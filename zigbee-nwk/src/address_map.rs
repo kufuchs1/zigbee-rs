@@ -9,11 +9,13 @@
 //! only ever describes devices this one hears directly. Knowing a device's
 //! address pair says nothing about whether it is one hop away; routing on
 //! such an entry would unicast straight to a multi-hop device, fail with
-//! NO_ACK and tear down the route instead of discovering one.
+//! `NO_ACK` and tear down the route instead of discovering one.
 //!
 //! Entries are kept in least-recently-updated order; a full map evicts the
 //! oldest pair.
 
+#[cfg(not(feature = "router"))]
+use core::iter::empty;
 use zigbee_types::{IeeeAddress, ShortAddress};
 
 /// Capacity of the address map.
@@ -30,28 +32,62 @@ pub const MAX_ADDRESS_MAP_ENTRIES: usize = 0;
 
 /// One IEEE ↔ short address pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AddressMapEntry {
-    pub network_address: ShortAddress,
+#[non_exhaustive]
+pub struct Entry {
+    /// The device's 64-bit IEEE address.
     pub ieee_address:    IeeeAddress,
+    /// The 16-bit network address the device holds.
+    pub network_address: ShortAddress,
 }
 
 /// The NWK address map.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct AddressMap {
+    /// The recorded pairs, least recently updated first.
     #[cfg(feature = "router")]
-    entries: heapless::Vec<AddressMapEntry, MAX_ADDRESS_MAP_ENTRIES>,
+    entries: heapless::Vec<Entry, MAX_ADDRESS_MAP_ENTRIES>,
 }
 
 #[cfg(feature = "router")]
 impl AddressMap {
-    pub const fn new() -> Self { Self { entries: heapless::Vec::new() } }
+    /// Forget every pairing.
+    #[inline]
+    pub fn clear(&mut self) { self.entries.clear(); }
 
     /// IEEE address recorded for `short`.
+    #[inline]
+    #[must_use = "the address is only looked up"]
     pub fn ieee_of(&self, short: ShortAddress) -> Option<IeeeAddress> {
         self.entries.iter().find(|entry| entry.network_address == short).map(|entry| entry.ieee_address)
     }
 
+    /// Whether no pair is recorded.
+    #[inline]
+    #[must_use = "the map is only queried"]
+    pub const fn is_empty(&self) -> bool { self.entries.is_empty() }
+
+    /// All recorded pairs, least recently updated first.
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = &Entry> { self.entries.iter() }
+
+    /// The number of recorded pairs.
+    #[inline]
+    #[must_use = "the map is only queried"]
+    pub const fn len(&self) -> usize { self.entries.len() }
+
+    /// An empty map.
+    #[inline]
+    #[must_use = "the map is only built"]
+    pub const fn new() -> Self { Self { entries: heapless::Vec::new() } }
+
+    /// Forget the pairing recorded for `short`.
+    #[inline]
+    pub fn remove(&mut self, short: ShortAddress) { self.entries.retain(|entry| entry.network_address != short); }
+
     /// Network address recorded for `ieee`.
+    #[inline]
+    #[must_use = "the address is only looked up"]
     pub fn short_of(&self, ieee: &IeeeAddress) -> Option<ShortAddress> {
         self.entries.iter().find(|entry| entry.ieee_address == *ieee).map(|entry| entry.network_address)
     }
@@ -60,57 +96,65 @@ impl AddressMap {
     ///
     /// Any older entry naming either address is replaced, so the two lookups
     /// can never disagree. A full map evicts its least-recently-updated pair.
+    #[inline]
     pub fn update(&mut self, short: ShortAddress, ieee: IeeeAddress) {
         self.entries.retain(|entry| entry.network_address != short && entry.ieee_address != ieee);
-        if self.entries.is_full() {
+        if self.entries.is_full() && !self.entries.is_empty() {
             self.entries.remove(0);
         }
-        let _ = self.entries.push(AddressMapEntry { network_address: short, ieee_address: ieee });
+        // The map has room now: the push cannot fail.
+        self.entries.push(Entry { ieee_address: ieee, network_address: short }).unwrap_or_else(drop);
     }
-
-    /// Forget the pairing recorded for `short`.
-    pub fn remove(&mut self, short: ShortAddress) { self.entries.retain(|entry| entry.network_address != short); }
-
-    /// Forget every pairing.
-    pub fn clear(&mut self) { self.entries.clear(); }
-
-    /// All recorded pairs, least recently updated first.
-    pub fn iter(&self) -> impl Iterator<Item = &AddressMapEntry> { self.entries.iter() }
-
-    pub fn len(&self) -> usize { self.entries.len() }
-
-    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
 }
 
 /// Without the `router` feature the map has no storage and every operation
 /// is a no-op, so nothing of it is linked into an end-device image.
 #[cfg(not(feature = "router"))]
 impl AddressMap {
+    /// Forget every pairing.
+    #[inline]
+    pub const fn clear(&mut self) {}
+
+    /// IEEE address recorded for `short`.
+    #[inline]
+    #[must_use = "the address is only looked up"]
+    pub const fn ieee_of(&self, _short: ShortAddress) -> Option<IeeeAddress> { None }
+
+    /// Whether no pair is recorded.
+    #[inline]
+    #[must_use = "the map is only queried"]
+    pub const fn is_empty(&self) -> bool { true }
+
+    /// All recorded pairs, least recently updated first.
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = &Entry> { empty() }
+
+    /// The number of recorded pairs.
+    #[inline]
+    #[must_use = "the map is only queried"]
+    pub const fn len(&self) -> usize { 0 }
+
+    /// An empty map.
+    #[inline]
+    #[must_use = "the map is only built"]
     pub const fn new() -> Self { Self {} }
 
-    #[inline(always)]
-    pub fn ieee_of(&self, _short: ShortAddress) -> Option<IeeeAddress> { None }
+    /// Forget the pairing recorded for `short`.
+    #[inline]
+    pub const fn remove(&mut self, _short: ShortAddress) {}
 
-    #[inline(always)]
-    pub fn short_of(&self, _ieee: &IeeeAddress) -> Option<ShortAddress> { None }
+    /// Network address recorded for `ieee`.
+    #[inline]
+    #[must_use = "the address is only looked up"]
+    pub const fn short_of(&self, _ieee: &IeeeAddress) -> Option<ShortAddress> { None }
 
-    #[inline(always)]
-    pub fn update(&mut self, _short: ShortAddress, _ieee: IeeeAddress) {}
-
-    #[inline(always)]
-    pub fn remove(&mut self, _short: ShortAddress) {}
-
-    #[inline(always)]
-    pub fn clear(&mut self) {}
-
-    pub fn iter(&self) -> impl Iterator<Item = &AddressMapEntry> { core::iter::empty() }
-
-    pub fn len(&self) -> usize { 0 }
-
-    pub fn is_empty(&self) -> bool { true }
+    /// Record `short` ↔ `ieee` as the current pairing.
+    #[inline]
+    pub const fn update(&mut self, _short: ShortAddress, _ieee: IeeeAddress) {}
 }
 
-#[cfg(all(test, feature = "router"))]
+#[cfg(test)]
+#[cfg(feature = "router")]
 mod tests {
     use super::*;
 
@@ -135,12 +179,12 @@ mod tests {
     fn a_full_map_evicts_the_least_recently_updated_pair() {
         let mut map = AddressMap::new();
         // Distinct IEEE per entry even when the map holds more than 255.
-        let ieee = |i: u16| {
-            let [lo, hi] = (i + 1).to_le_bytes();
+        let ieee = |index: u16| {
+            let [lo, hi] = index.wrapping_add(1).to_le_bytes();
             [lo, hi, 1, 1, 1, 1, 1, 1]
         };
-        for i in 0..MAX_ADDRESS_MAP_ENTRIES as u16 {
-            map.update(ShortAddress(i + 1), ieee(i));
+        for index in (0_u16..).take(MAX_ADDRESS_MAP_ENTRIES) {
+            map.update(ShortAddress(index.wrapping_add(1)), ieee(index));
         }
         assert_eq!(map.len(), MAX_ADDRESS_MAP_ENTRIES);
         // Refresh the oldest pair so the second one becomes the oldest.

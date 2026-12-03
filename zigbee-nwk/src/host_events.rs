@@ -25,9 +25,29 @@
 #[cfg(feature = "host-passthrough")]
 use crate::NwkLayer;
 #[cfg(feature = "host-passthrough")]
+use crate::neighbor::Relationship::{Child, UnauthenticatedChild};
+#[cfg(feature = "host-passthrough")]
+use core::mem::take;
+#[cfg(feature = "host-passthrough")]
+use heapless::Deque;
+#[cfg(feature = "host-passthrough")]
 use zigbee_mac::MacDriver;
 #[cfg(feature = "host-passthrough")]
 use zigbee_types::{IeeeAddress, MacAddress, ShortAddress};
+
+/// Run a host-departure hook (`host-passthrough`); without the feature the
+/// hook is not compiled at all.
+#[cfg(feature = "host-passthrough")]
+macro_rules! host_event {
+    ($hook:expr) => {
+        $hook
+    };
+}
+/// Without `host-passthrough` the hook is not compiled at all.
+#[cfg(not(feature = "host-passthrough"))]
+macro_rules! host_event {
+    ($hook:expr) => {};
+}
 
 /// Departures held until the composition root drains them.
 #[cfg(feature = "host-passthrough")]
@@ -42,66 +62,83 @@ pub const HOST_POLL_QUEUE_LEN: usize = 8;
 /// One MAC Data Request of a child of this node.
 #[cfg(feature = "host-passthrough")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NwkChildPoll {
-    pub short_address:     ShortAddress,
     /// Frame Pending of the MAC ACK to this poll; `None` when the MAC does
     /// not know it exactly ([`crate::ChildPoll::ack_frame_pending`]).
     pub ack_frame_pending: Option<bool>,
+    /// The child's short address.
+    pub short_address:     ShortAddress,
 }
 
 /// Why a device left this node's tables.
 #[cfg(feature = "host-passthrough")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "kufuchs1/pmg24_rust matches every cause and builds `Leave` in its tests; the wildcard arm belongs to the \
+              integration step"
+)]
 pub enum NwkDepartureCause {
-    /// It announced its departure with a NWK Leave; `rejoin` is the Leave's
-    /// rejoin bit (it expects to rejoin the same network).
-    Leave { rejoin: bool },
     /// A child of this node aged out: an end device missed its End Device
     /// Timeout, or a router child stopped sending Link Status.
     ChildTimedOut,
+    /// It announced its departure with a NWK Leave.
+    Leave {
+        /// The Leave's rejoin bit: it expects to rejoin the same network.
+        rejoin: bool,
+    },
 }
 
 /// One device that left this node's tables.
 #[cfg(feature = "host-passthrough")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NwkDeparture {
-    /// Its (former) short address.
-    pub short_address: ShortAddress,
+    /// Why it left.
+    pub cause:         NwkDepartureCause,
+    /// It was a child of this node.
+    pub child:         bool,
     /// Its IEEE address when this node knew it (neighbour table or address
     /// map).
     pub ieee_address:  Option<IeeeAddress>,
-    /// It was a child of this node.
-    pub child:         bool,
-    pub cause:         NwkDepartureCause,
+    /// Its (former) short address.
+    pub short_address: ShortAddress,
 }
 
 /// The bounded departure and poll queues; zero-sized without
 /// `host-passthrough`.
 pub(crate) struct HostNwkEvents {
-    #[cfg(feature = "host-passthrough")]
-    queue:         heapless::Deque<NwkDeparture, HOST_DEPARTURE_QUEUE_LEN>,
+    /// Departures lost because the queue was full, since the last drain.
     #[cfg(feature = "host-passthrough")]
     dropped:       u16,
+    /// Child polls, oldest first.
     #[cfg(feature = "host-passthrough")]
-    polls:         heapless::Deque<NwkChildPoll, HOST_POLL_QUEUE_LEN>,
+    polls:         Deque<NwkChildPoll, HOST_POLL_QUEUE_LEN>,
+    /// Child polls lost because the queue was full, since the last drain.
     #[cfg(feature = "host-passthrough")]
     polls_dropped: u16,
+    /// Departures, oldest first.
+    #[cfg(feature = "host-passthrough")]
+    queue:         Deque<NwkDeparture, HOST_DEPARTURE_QUEUE_LEN>,
 }
 
 impl HostNwkEvents {
+    /// Empty queues.
     pub(crate) const fn new() -> Self {
         Self {
             #[cfg(feature = "host-passthrough")]
-            queue:                                              heapless::Deque::new(),
-            #[cfg(feature = "host-passthrough")]
             dropped:                                            0,
             #[cfg(feature = "host-passthrough")]
-            polls:                                              heapless::Deque::new(),
+            polls:                                              Deque::new(),
             #[cfg(feature = "host-passthrough")]
             polls_dropped:                                      0,
+            #[cfg(feature = "host-passthrough")]
+            queue:                                              Deque::new(),
         }
     }
 
+    /// Record `departure`, or count it as lost when the queue is full.
     #[cfg(feature = "host-passthrough")]
     fn push(&mut self, departure: NwkDeparture) {
         if self.queue.push_back(departure).is_err() {
@@ -110,38 +147,16 @@ impl HostNwkEvents {
     }
 }
 
-/// Run a host-departure hook (`host-passthrough`); without the feature the
-/// hook is not compiled at all.
-#[cfg(feature = "host-passthrough")]
-macro_rules! host_event {
-    ($hook:expr) => {
-        $hook
-    };
-}
-#[cfg(not(feature = "host-passthrough"))]
-macro_rules! host_event {
-    ($hook:expr) => {};
-}
-pub(crate) use host_event;
-
 #[cfg(feature = "host-passthrough")]
 impl<M: MacDriver> NwkLayer<M> {
-    /// Record a Leave indication from `src`, before its neighbour entry is
-    /// removed.
-    pub(crate) fn host_note_leave(&mut self, src: ShortAddress, rejoin: bool) {
-        let child = self.neighbors.find_by_short(src).is_some_and(|entry| {
-            matches!(
-                entry.relationship,
-                crate::neighbor::Relationship::Child | crate::neighbor::Relationship::UnauthenticatedChild
-            )
-        });
-        let ieee_address = self.find_ieee_by_short(src);
-        self.host_events.push(NwkDeparture {
-            short_address: src,
-            ieee_address,
-            child,
-            cause: NwkDepartureCause::Leave { rejoin },
-        });
+    /// Forget recorded departures and polls (the network was left or
+    /// reset).
+    #[inline]
+    pub fn clear_host_departures(&mut self) {
+        self.host_events.queue.clear();
+        self.host_events.dropped = 0;
+        self.host_events.polls.clear();
+        self.host_events.polls_dropped = 0;
     }
 
     /// Record children evicted by
@@ -151,27 +166,28 @@ impl<M: MacDriver> NwkLayer<M> {
             // The neighbour entry is gone; the address map may still know it.
             let ieee_address = self.address_map.ieee_of(short);
             self.host_events.push(NwkDeparture {
-                short_address: short,
-                ieee_address,
-                child: true,
                 cause: NwkDepartureCause::ChildTimedOut,
+                child: true,
+                ieee_address,
+                short_address: short,
             });
         }
     }
 
-    /// Oldest recorded departure (`host-passthrough`).
-    pub fn take_host_departure(&mut self) -> Option<NwkDeparture> { self.host_events.queue.pop_front() }
-
-    /// Departures lost because the queue was full, since the last call.
-    pub fn take_host_departures_dropped(&mut self) -> u16 { core::mem::take(&mut self.host_events.dropped) }
-
-    /// Forget recorded departures and polls (the network was left or
-    /// reset).
-    pub fn clear_host_departures(&mut self) {
-        self.host_events.queue.clear();
-        self.host_events.dropped = 0;
-        self.host_events.polls.clear();
-        self.host_events.polls_dropped = 0;
+    /// Record a Leave indication from `src`, before its neighbour entry is
+    /// removed.
+    pub(crate) fn host_note_leave(&mut self, src: ShortAddress, rejoin: bool) {
+        let child = self
+            .neighbors
+            .find_by_short(src)
+            .is_some_and(|entry| matches!(entry.relationship, Child | UnauthenticatedChild));
+        let ieee_address = self.find_ieee_by_short(src);
+        self.host_events.push(NwkDeparture {
+            cause: NwkDepartureCause::Leave { rejoin },
+            child,
+            ieee_address,
+            short_address: src,
+        });
     }
 
     /// Record a MAC Data Request from `source` if it is a child of this
@@ -181,16 +197,26 @@ impl<M: MacDriver> NwkLayer<M> {
             return;
         };
         let events = &mut self.host_events;
-        if events.polls.is_full() {
-            events.polls.pop_front();
+        if events.polls.is_full() && events.polls.pop_front().is_some() {
             events.polls_dropped = events.polls_dropped.saturating_add(1);
         }
-        let _ = events.polls.push_back(NwkChildPoll { short_address, ack_frame_pending });
+        // The queue has room now: the push cannot fail.
+        events.polls.push_back(NwkChildPoll { ack_frame_pending, short_address }).unwrap_or_else(drop);
     }
 
+    /// Oldest recorded departure (`host-passthrough`).
+    #[inline]
+    pub fn take_host_departure(&mut self) -> Option<NwkDeparture> { self.host_events.queue.pop_front() }
+
+    /// Departures lost because the queue was full, since the last call.
+    #[inline]
+    pub fn take_host_departures_dropped(&mut self) -> u16 { take(&mut self.host_events.dropped) }
+
     /// Oldest recorded child poll (`host-passthrough`).
+    #[inline]
     pub fn take_host_poll(&mut self) -> Option<NwkChildPoll> { self.host_events.polls.pop_front() }
 
     /// Child polls lost because the queue was full, since the last call.
-    pub fn take_host_polls_dropped(&mut self) -> u16 { core::mem::take(&mut self.host_events.polls_dropped) }
+    #[inline]
+    pub fn take_host_polls_dropped(&mut self) -> u16 { take(&mut self.host_events.polls_dropped) }
 }

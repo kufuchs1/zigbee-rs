@@ -844,11 +844,11 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Used by concentrators (coordinators) to establish reverse routes
     /// from all routers back to the concentrator.
     pub async fn send_many_to_one_rreq(&mut self) -> Result<(), NwkStatus> {
-        self.concentrator_rreq_due = false;
-        self.concentrator_counter = 0;
+        self.concentrator.rreq_due = false;
+        self.concentrator.counter = 0;
         let rreq_id = self.nib.next_route_request_id();
         let rreq = RouteRequest {
-            command_options:  self.concentrator_type.rreq_options(),
+            command_options:  self.concentrator.kind.rreq_options(),
             route_request_id: rreq_id,
             dst_addr:         ALL_ROUTERS_AND_COORDINATOR,
             path_cost:        0,
@@ -861,11 +861,11 @@ impl<M: MacDriver> NwkLayer<M> {
             "[NWK] Sending many-to-one RREQ (id={}, addr=0x{:04X}, {:?})",
             rreq_id,
             self.nib.network_address.0,
-            self.concentrator_type,
+            self.concentrator.kind,
         );
 
         // Use concentrator_radius instead of default broadcast radius
-        let radius = self.concentrator_radius;
+        let radius = self.concentrator.radius;
         self.send_nwk_command_with_radius(
             ALL_ROUTERS_AND_COORDINATOR,
             NwkCommandId::RouteRequest,
@@ -1018,8 +1018,8 @@ impl<M: MacDriver> NwkLayer<M> {
         zigbee_types::await_out_of_line!(self.service_broadcast_tx());
 
         // Send link status if due
-        if self.link_status_due {
-            self.link_status_due = false;
+        if self.link_status.due {
+            self.link_status.due = false;
             if let Err(e) = self.send_link_status().await {
                 log::warn!("[NWK] Failed to send periodic link status: {:?}", e);
             }
@@ -1046,8 +1046,8 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         // Send concentrator many-to-one RREQ if due
-        if self.concentrator_rreq_due && self.joined {
-            self.concentrator_rreq_due = false;
+        if self.concentrator.rreq_due && self.joined {
+            self.concentrator.rreq_due = false;
             if let Err(e) = self.send_many_to_one_rreq().await {
                 log::warn!("[NWK] Failed to send concentrator RREQ: {:?}", e);
             }

@@ -3,521 +3,15 @@
 //! Implements NWK frame header encoding/decoding per Zigbee PRO R22 spec
 //! Chapter 3.3. Handles both data frames and command frames.
 
+use heapless::Vec;
 use zigbee_types::{IeeeAddress, PanId, ShortAddress};
 
-/// nwkcProtocolVersion (R22 Table 3-57): every Zigbee PRO NWK frame carries 2.
+/// `nwkcProtocolVersion` (R22 Table 3-57): every Zigbee PRO NWK frame
+/// carries 2.
 pub const NWKC_PROTOCOL_VERSION: u8 = 0x02;
 
-/// Read a full 64-bit IEEE address at `*offset`, advancing it. `None` when the
-/// buffer is truncated.
-fn read_ieee(data: &[u8], offset: &mut usize) -> Option<IeeeAddress> {
-    let bytes = data.get(*offset..*offset + 8)?;
-    let mut addr = [0u8; 8];
-    addr.copy_from_slice(bytes);
-    *offset += 8;
-    Some(addr)
-}
-
-/// NWK frame types (2-bit field in Frame Control)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum NwkFrameType {
-    Data     = 0b00,
-    Command  = 0b01,
-    InterPan = 0b11,
-}
-
-/// NWK command frame identifiers (Table 3-42)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum NwkCommandId {
-    RouteRequest      = 0x01,
-    RouteReply        = 0x02,
-    NetworkStatus     = 0x03,
-    Leave             = 0x04,
-    RouteRecord       = 0x05,
-    RejoinRequest     = 0x06,
-    RejoinResponse    = 0x07,
-    LinkStatus        = 0x08,
-    NetworkReport     = 0x09,
-    NetworkUpdate     = 0x0A,
-    EdTimeoutRequest  = 0x0B,
-    EdTimeoutResponse = 0x0C,
-    LinkPowerDelta    = 0x0D,
-}
-
-impl NwkCommandId {
-    /// Parse a command ID byte. Returns None for unknown IDs.
-    pub fn from_u8(val: u8) -> Option<Self> {
-        match val {
-            0x01 => Some(Self::RouteRequest),
-            0x02 => Some(Self::RouteReply),
-            0x03 => Some(Self::NetworkStatus),
-            0x04 => Some(Self::Leave),
-            0x05 => Some(Self::RouteRecord),
-            0x06 => Some(Self::RejoinRequest),
-            0x07 => Some(Self::RejoinResponse),
-            0x08 => Some(Self::LinkStatus),
-            0x09 => Some(Self::NetworkReport),
-            0x0A => Some(Self::NetworkUpdate),
-            0x0B => Some(Self::EdTimeoutRequest),
-            0x0C => Some(Self::EdTimeoutResponse),
-            0x0D => Some(Self::LinkPowerDelta),
-            _ => None,
-        }
-    }
-}
-
-/// NWK frame control field (16 bits)
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NwkFrameControl {
-    /// Frame type (2 bits)
-    pub frame_type:           u8,
-    /// Protocol version (4 bits) — always 0x02 for Zigbee PRO
-    pub protocol_version:     u8,
-    /// Discover route (2 bits): 0=suppress, 1=enable
-    pub discover_route:       u8,
-    /// Multicast flag
-    pub multicast:            bool,
-    /// Security enabled
-    pub security:             bool,
-    /// Source route present
-    pub source_route:         bool,
-    /// Destination IEEE address present
-    pub dst_ieee_present:     bool,
-    /// Source IEEE address present
-    pub src_ieee_present:     bool,
-    /// End device initiator
-    pub end_device_initiator: bool,
-}
-
-impl NwkFrameControl {
-    pub fn parse(raw: u16) -> Self {
-        Self {
-            frame_type:           (raw & 0x03) as u8,
-            protocol_version:     ((raw >> 2) & 0x0F) as u8,
-            discover_route:       ((raw >> 6) & 0x03) as u8,
-            multicast:            (raw >> 8) & 1 != 0,
-            security:             (raw >> 9) & 1 != 0,
-            source_route:         (raw >> 10) & 1 != 0,
-            dst_ieee_present:     (raw >> 11) & 1 != 0,
-            src_ieee_present:     (raw >> 12) & 1 != 0,
-            end_device_initiator: (raw >> 13) & 1 != 0,
-        }
-    }
-
-    pub fn serialize(&self) -> u16 {
-        let mut fc: u16 = 0;
-        fc |= (self.frame_type as u16) & 0x03;
-        fc |= ((self.protocol_version as u16) & 0x0F) << 2;
-        fc |= ((self.discover_route as u16) & 0x03) << 6;
-        if self.multicast {
-            fc |= 1 << 8;
-        }
-        if self.security {
-            fc |= 1 << 9;
-        }
-        if self.source_route {
-            fc |= 1 << 10;
-        }
-        if self.dst_ieee_present {
-            fc |= 1 << 11;
-        }
-        if self.src_ieee_present {
-            fc |= 1 << 12;
-        }
-        if self.end_device_initiator {
-            fc |= 1 << 13;
-        }
-        fc
-    }
-}
-
-/// NWK frame header
-#[derive(Debug, Clone)]
-pub struct NwkHeader {
-    pub frame_control:     NwkFrameControl,
-    pub dst_addr:          ShortAddress,
-    pub src_addr:          ShortAddress,
-    pub radius:            u8,
-    pub seq_number:        u8,
-    /// Optional destination IEEE address (when dst_ieee_present)
-    pub dst_ieee:          Option<IeeeAddress>,
-    /// Optional source IEEE address (when src_ieee_present)
-    pub src_ieee:          Option<IeeeAddress>,
-    /// Multicast control (when multicast flag set)
-    pub multicast_control: Option<u8>,
-    /// Source route subframe (when source_route flag set)
-    pub source_route:      Option<SourceRoute>,
-}
-
-/// Source route subframe
-#[derive(Debug, Clone)]
-pub struct SourceRoute {
-    pub relay_count: u8,
-    pub relay_index: u8,
-    pub relay_list:  heapless::Vec<ShortAddress, 16>,
-}
-
-impl NwkHeader {
-    /// Parse a NWK header from raw bytes. Returns (header, bytes_consumed).
-    pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
-        if data.len() < 8 {
-            return None;
-        }
-
-        let fc_raw = u16::from_le_bytes([data[0], data[1]]);
-        let frame_control = NwkFrameControl::parse(fc_raw);
-        // R22 §3.3.1.1.2: a frame carrying a protocol version other than
-        // nwkcProtocolVersion (0x02) is not ours to interpret.
-        if frame_control.protocol_version != NWKC_PROTOCOL_VERSION {
-            return None;
-        }
-        let dst_addr = ShortAddress(u16::from_le_bytes([data[2], data[3]]));
-        let src_addr = ShortAddress(u16::from_le_bytes([data[4], data[5]]));
-        let radius = data[6];
-        let seq_number = data[7];
-
-        let mut offset = 8;
-
-        // Optional fields announced by the frame control must be present in
-        // full. Skipping a truncated field would silently shift every later
-        // offset and hand the upper layer a misaligned payload.
-        let dst_ieee = if frame_control.dst_ieee_present { Some(read_ieee(data, &mut offset)?) } else { None };
-        let src_ieee = if frame_control.src_ieee_present { Some(read_ieee(data, &mut offset)?) } else { None };
-        let multicast_control = if frame_control.multicast {
-            let mc = *data.get(offset)?;
-            offset += 1;
-            Some(mc)
-        } else {
-            None
-        };
-
-        // Source route subframe
-        let source_route = if frame_control.source_route {
-            if data.len() < offset + 2 {
-                return None;
-            }
-            let relay_count = data[offset];
-            let relay_index = data[offset + 1];
-            offset += 2;
-            let relay_count_usize = relay_count as usize;
-            // An empty relay list (count 0, index 0) is sent by some
-            // coordinators (Telink zb_sdk sample gateway) for a destination
-            // one hop away; it is a direct delivery and is accepted.
-            let empty = relay_count == 0 && relay_index == 0;
-            if (!empty && relay_index >= relay_count)
-                || relay_count_usize > 16
-                || data.len() < offset + relay_count_usize * 2
-            {
-                return None;
-            }
-            let mut relay_list = heapless::Vec::new();
-            for _ in 0..relay_count {
-                let relay = ShortAddress(u16::from_le_bytes([data[offset], data[offset + 1]]));
-                relay_list.push(relay).ok()?;
-                offset += 2;
-            }
-            Some(SourceRoute { relay_count, relay_index, relay_list })
-        } else {
-            None
-        };
-
-        Some((
-            Self {
-                frame_control,
-                dst_addr,
-                src_addr,
-                radius,
-                seq_number,
-                dst_ieee,
-                src_ieee,
-                multicast_control,
-                source_route,
-            },
-            offset,
-        ))
-    }
-
-    /// Serialize the NWK header into a buffer. Returns bytes written.
-    pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        let fc = self.frame_control.serialize();
-        buf[0] = (fc & 0xFF) as u8;
-        buf[1] = ((fc >> 8) & 0xFF) as u8;
-        buf[2] = (self.dst_addr.0 & 0xFF) as u8;
-        buf[3] = ((self.dst_addr.0 >> 8) & 0xFF) as u8;
-        buf[4] = (self.src_addr.0 & 0xFF) as u8;
-        buf[5] = ((self.src_addr.0 >> 8) & 0xFF) as u8;
-        buf[6] = self.radius;
-        buf[7] = self.seq_number;
-
-        let mut offset = 8;
-
-        if let Some(ref ieee) = self.dst_ieee {
-            buf[offset..offset + 8].copy_from_slice(ieee);
-            offset += 8;
-        }
-        if let Some(ref ieee) = self.src_ieee {
-            buf[offset..offset + 8].copy_from_slice(ieee);
-            offset += 8;
-        }
-        if let Some(mc) = self.multicast_control {
-            buf[offset] = mc;
-            offset += 1;
-        }
-        if let Some(ref sr) = self.source_route {
-            buf[offset] = sr.relay_count;
-            buf[offset + 1] = sr.relay_index;
-            offset += 2;
-            for relay in &sr.relay_list {
-                buf[offset] = (relay.0 & 0xFF) as u8;
-                buf[offset + 1] = ((relay.0 >> 8) & 0xFF) as u8;
-                offset += 2;
-            }
-        }
-
-        offset
-    }
-}
-
-/// NWK command payloads
-/// Leave command (NWK command ID 0x04)
-#[derive(Debug, Clone, Copy)]
-pub struct LeaveCommand {
-    pub remove_children: bool,
-    /// `true` asks the receiver to leave; `false` indicates the sender left.
-    pub request:         bool,
-    pub rejoin:          bool,
-}
-
-impl LeaveCommand {
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.is_empty() {
-            return None;
-        }
-        Some(Self {
-            remove_children: data[0] & (1 << 7) != 0,
-            request:         data[0] & (1 << 6) != 0,
-            rejoin:          data[0] & (1 << 5) != 0,
-        })
-    }
-
-    pub fn serialize(&self) -> u8 {
-        let mut cmd_opts: u8 = 0;
-        if self.remove_children {
-            cmd_opts |= 1 << 7;
-        }
-        if self.request {
-            cmd_opts |= 1 << 6;
-        }
-        if self.rejoin {
-            cmd_opts |= 1 << 5;
-        }
-        cmd_opts
-    }
-}
-
-/// Rejoin Request command (NWK command ID 0x06)
-#[derive(Debug, Clone, Copy)]
-pub struct RejoinRequest {
-    pub capability_info: u8,
-}
-
-/// Rejoin Response command (NWK command ID 0x07)
-#[derive(Debug, Clone, Copy)]
-pub struct RejoinResponse {
-    pub short_address: ShortAddress,
-    pub rejoin_status: u8,
-}
-
-impl RejoinResponse {
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < 3 {
-            return None;
-        }
-        Some(Self { short_address: ShortAddress(u16::from_le_bytes([data[0], data[1]])), rejoin_status: data[2] })
-    }
-}
-
-/// Route Request command (NWK command ID 0x01)
-#[derive(Debug, Clone)]
-pub struct RouteRequest {
-    pub command_options:  u8,
-    pub route_request_id: u8,
-    pub dst_addr:         ShortAddress,
-    pub path_cost:        u8,
-    pub dst_ieee:         Option<IeeeAddress>,
-}
-
-impl RouteRequest {
-    /// Command options bit 5: the payload carries the destination IEEE
-    /// address (R22 §3.4.1.3.1).
-    pub const OPTION_DST_IEEE: u8 = 1 << 5;
-
-    /// Parse a Route Request from the payload (after command ID byte).
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < 5 {
-            return None;
-        }
-        let command_options = data[0];
-        let route_request_id = data[1];
-        let dst_addr = ShortAddress(u16::from_le_bytes([data[2], data[3]]));
-        let path_cost = data[4];
-        let dst_ieee = if command_options & Self::OPTION_DST_IEEE != 0 { Some(read_ieee(data, &mut 5)?) } else { None };
-        Some(Self { command_options, route_request_id, dst_addr, path_cost, dst_ieee })
-    }
-
-    /// Serialize to buffer. Returns bytes written.
-    ///
-    /// The destination IEEE address bit follows `dst_ieee`: R22 §3.4.1.3.1
-    /// sets it "if, and only if" the address is present, so a caller cannot
-    /// put a payload on air whose option byte disagrees with its length.
-    pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        buf[0] = (self.command_options & !Self::OPTION_DST_IEEE)
-            | if self.dst_ieee.is_some() { Self::OPTION_DST_IEEE } else { 0 };
-        buf[1] = self.route_request_id;
-        buf[2] = (self.dst_addr.0 & 0xFF) as u8;
-        buf[3] = ((self.dst_addr.0 >> 8) & 0xFF) as u8;
-        buf[4] = self.path_cost;
-        let mut offset = 5;
-        if let Some(ref ieee) = self.dst_ieee {
-            buf[offset..offset + 8].copy_from_slice(ieee);
-            offset += 8;
-        }
-        offset
-    }
-}
-
-/// Route Reply command (NWK command ID 0x02)
-#[derive(Debug, Clone)]
-pub struct RouteReply {
-    pub command_options:  u8,
-    pub route_request_id: u8,
-    pub originator:       ShortAddress,
-    pub responder:        ShortAddress,
-    pub path_cost:        u8,
-    pub originator_ieee:  Option<IeeeAddress>,
-    pub responder_ieee:   Option<IeeeAddress>,
-}
-
-impl RouteReply {
-    /// Parse a Route Reply from the payload (after command ID byte).
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < 7 {
-            return None;
-        }
-        let command_options = data[0];
-        let route_request_id = data[1];
-        let originator = ShortAddress(u16::from_le_bytes([data[2], data[3]]));
-        let responder = ShortAddress(u16::from_le_bytes([data[4], data[5]]));
-        let path_cost = data[6];
-        let mut offset = 7;
-        let originator_ieee = if command_options & (1 << 4) != 0 { Some(read_ieee(data, &mut offset)?) } else { None };
-        let responder_ieee = if command_options & (1 << 5) != 0 { Some(read_ieee(data, &mut offset)?) } else { None };
-        Some(Self {
-            command_options,
-            route_request_id,
-            originator,
-            responder,
-            path_cost,
-            originator_ieee,
-            responder_ieee,
-        })
-    }
-
-    /// Serialize to buffer. Returns bytes written.
-    pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        buf[0] = self.command_options;
-        buf[1] = self.route_request_id;
-        buf[2] = (self.originator.0 & 0xFF) as u8;
-        buf[3] = ((self.originator.0 >> 8) & 0xFF) as u8;
-        buf[4] = (self.responder.0 & 0xFF) as u8;
-        buf[5] = ((self.responder.0 >> 8) & 0xFF) as u8;
-        buf[6] = self.path_cost;
-        let mut offset = 7;
-        if let Some(ref ieee) = self.originator_ieee {
-            buf[offset..offset + 8].copy_from_slice(ieee);
-            offset += 8;
-        }
-        if let Some(ref ieee) = self.responder_ieee {
-            buf[offset..offset + 8].copy_from_slice(ieee);
-            offset += 8;
-        }
-        offset
-    }
-}
-
-/// Network Status command (NWK command ID 0x03)
-///
-/// Sent when a routing error occurs (e.g., relay failure, no route available).
-/// See Zigbee R22 Table 3-51.
-#[derive(Debug, Clone, Copy)]
-pub struct NetworkStatusCommand {
-    /// Status code (Table 3-51):
-    /// 0x00 = No route available
-    /// 0x01 = Tree link failure
-    /// 0x02 = Non-tree link failure
-    /// 0x03 = Low battery level
-    /// 0x04 = No routing capacity
-    /// 0x05 = No indirect capacity
-    /// 0x06 = Indirect transaction expiry
-    /// 0x07 = Target device unavailable
-    /// 0x08 = Target address unallocated
-    /// 0x09 = Parent link failure
-    /// 0x0A = Validate route
-    /// 0x0B = Source route failure
-    /// 0x0C = Many-to-one route failure
-    /// 0x0D = Address conflict
-    pub status_code: u8,
-    /// Destination address that triggered the error
-    pub destination: ShortAddress,
-}
-
-impl NetworkStatusCommand {
-    /// R22 Table 3-51 — the destination address field names an address that
-    /// two devices in this network are using (§3.6.1.9.3).
-    pub const ADDRESS_CONFLICT: u8 = 0x0D;
-    pub const MANY_TO_ONE_ROUTE_FAILURE: u8 = 0x0C;
-    /// R22 Table 3-51 — network address update, reported to the next higher
-    /// layer when address conflict resolution assigns a new short address
-    /// (§3.6.1.9.3).
-    pub const NETWORK_ADDRESS_UPDATE: u8 = 0x10;
-    pub const NON_TREE_LINK_FAILURE: u8 = 0x02;
-    pub const NO_ROUTE_AVAILABLE: u8 = 0x00;
-    /// R22 Table 3-51 — PAN identifier update, reported to the next higher
-    /// layer when a Network Update command changes the short PAN ID
-    /// (§3.6.1.13.2, §3.6.1.13.3).
-    pub const PAN_ID_UPDATE: u8 = 0x0F;
-    pub const SOURCE_ROUTE_FAILURE: u8 = 0x0B;
-    pub const TREE_LINK_FAILURE: u8 = 0x01;
-
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < 3 {
-            return None;
-        }
-        Some(Self { status_code: data[0], destination: ShortAddress(u16::from_le_bytes([data[1], data[2]])) })
-    }
-
-    pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        buf[0] = self.status_code;
-        buf[1] = (self.destination.0 & 0xFF) as u8;
-        buf[2] = ((self.destination.0 >> 8) & 0xFF) as u8;
-        3
-    }
-}
-
-/// Link status entry (one router neighbor's link costs, R22 Figure 3-23).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkStatusEntry {
-    pub address:       ShortAddress,
-    /// This device's own estimate of the link cost *from* the neighbor
-    /// (1..=7). R22 §3.4.8.3.2.
-    pub incoming_cost: u8,
-    /// The neighbor table's outgoing cost for this neighbor — the cost the
-    /// neighbor last reported for the reverse direction. `0` means no Link
-    /// Status naming this device has been received from it (R22 §3.6.1.5).
-    pub outgoing_cost: u8,
-}
+/// The most relays a source route subframe this stack handles names.
+const MAX_SOURCE_ROUTE_RELAYS: usize = 16;
 
 /// Entry count carried by the 5-bit entry-count sub-field (R22 Figure 3-22).
 pub const MAX_LINK_STATUS_ENTRIES: usize = 31;
@@ -538,132 +32,6 @@ pub const LINK_STATUS_LAST_FRAME: u8 = 0x40;
 /// Command options bits 0-4 — entry count.
 pub const LINK_STATUS_COUNT_MASK: u8 = 0x1F;
 
-/// Link Status command (NWK command ID 0x08) built for transmission.
-///
-/// R22 §3.4.8.3.1: the command options octet carries the entry count in bits
-/// 0-4, the first-frame flag in bit 5 and the last-frame flag in bit 6. A
-/// sender whose whole link status fits in one frame sets **both** flags.
-#[derive(Debug, Clone)]
-pub struct LinkStatusCommand {
-    /// First frame of this sender's link status list.
-    pub first_frame: bool,
-    /// Last frame of this sender's link status list.
-    pub last_frame:  bool,
-    pub entries:     heapless::Vec<LinkStatusEntry, LINK_STATUS_ENTRIES_PER_FRAME>,
-}
-
-impl LinkStatusCommand {
-    /// Serialized size of this command's payload (after the command ID byte).
-    pub fn wire_size(&self) -> usize { 1 + 3 * self.entries.len() }
-
-    /// Serialize to buffer. Returns bytes written, or `None` if `buf` is too
-    /// small for the whole list — a truncated list would advertise link costs
-    /// for entries that are not in the frame.
-    pub fn serialize(&self, buf: &mut [u8]) -> Option<usize> {
-        let size = self.wire_size();
-        if buf.len() < size {
-            return None;
-        }
-        let mut options = (self.entries.len() as u8) & LINK_STATUS_COUNT_MASK;
-        if self.first_frame {
-            options |= LINK_STATUS_FIRST_FRAME;
-        }
-        if self.last_frame {
-            options |= LINK_STATUS_LAST_FRAME;
-        }
-        buf[0] = options;
-        let mut offset = 1;
-        for entry in &self.entries {
-            buf[offset] = (entry.address.0 & 0xFF) as u8;
-            buf[offset + 1] = ((entry.address.0 >> 8) & 0xFF) as u8;
-            // R22 Figure 3-23: incoming cost in bits 0-2, bit 3 reserved,
-            // outgoing cost in bits 4-6, bit 7 reserved.
-            buf[offset + 2] = (entry.incoming_cost & 0x07) | ((entry.outgoing_cost & 0x07) << 4);
-            offset += 3;
-        }
-        Some(size)
-    }
-}
-
-/// A received Link Status command, borrowed from the authenticated payload.
-///
-/// Receive processing (R22 §3.6.3.4.2) only needs the covered address range
-/// and this device's own entry, so the list is never copied: a sender may
-/// legitimately carry up to [`MAX_LINK_STATUS_ENTRIES`] entries, which is more
-/// than this stack ever transmits itself.
-#[derive(Debug, Clone, Copy)]
-pub struct LinkStatusReport<'a> {
-    first_frame: bool,
-    last_frame:  bool,
-    entries:     &'a [u8],
-}
-
-impl<'a> LinkStatusReport<'a> {
-    /// Parse a Link Status payload (after the command ID byte).
-    ///
-    /// Returns `None` when the frame carries fewer entry octets than its own
-    /// entry count claims: a short list would otherwise silently change the
-    /// covered address range and, with it, whether a missing entry means
-    /// "cost unknown" or "this frame says nothing about me".
-    pub fn parse(data: &'a [u8]) -> Option<Self> {
-        let options = *data.first()?;
-        let count = (options & LINK_STATUS_COUNT_MASK) as usize;
-        let end = 1 + 3 * count;
-        if data.len() < end {
-            return None;
-        }
-        Some(Self {
-            first_frame: options & LINK_STATUS_FIRST_FRAME != 0,
-            last_frame:  options & LINK_STATUS_LAST_FRAME != 0,
-            entries:     &data[1..end],
-        })
-    }
-
-    pub const fn first_frame(&self) -> bool { self.first_frame }
-
-    pub const fn last_frame(&self) -> bool { self.last_frame }
-
-    pub const fn len(&self) -> usize { self.entries.len() / 3 }
-
-    pub const fn is_empty(&self) -> bool { self.entries.is_empty() }
-
-    /// Iterate the entries in the order they appear on the wire (R22 requires
-    /// ascending network address order).
-    pub fn iter(&self) -> impl Iterator<Item = LinkStatusEntry> + 'a {
-        self.entries.as_chunks::<3>().0.iter().map(|chunk| LinkStatusEntry {
-            address:       ShortAddress(u16::from_le_bytes([chunk[0], chunk[1]])),
-            incoming_cost: chunk[2] & 0x07,
-            outgoing_cost: (chunk[2] >> 4) & 0x07,
-        })
-    }
-
-    /// Whether `address` falls inside the range this frame describes.
-    ///
-    /// R22 §3.6.3.4.2 derives the range from the first and last addresses in
-    /// the list together with the first-frame and last-frame flags: a first
-    /// frame covers everything below its first entry and a last frame
-    /// everything above its last entry, so a single frame (both flags) covers
-    /// the whole address space and an intermediate fragment covers only the
-    /// span it lists.
-    pub fn covers(&self, address: ShortAddress) -> bool {
-        let mut entries = self.iter();
-        let Some(first) = entries.next() else {
-            // An empty list only says something when it is the sender's whole
-            // link status: "no router neighbors at all".
-            return self.first_frame && self.last_frame;
-        };
-        let last = entries.last().unwrap_or(first);
-        let lower = if self.first_frame { 0x0000 } else { first.address.0 };
-        let upper = if self.last_frame { 0xFFFF } else { last.address.0 };
-        (lower..=upper).contains(&address.0)
-    }
-
-    /// The incoming cost this sender reported for `address`, if listed.
-    pub fn incoming_cost_for(&self, address: ShortAddress) -> Option<u8> {
-        self.iter().find(|entry| entry.address == address).map(|entry| entry.incoming_cost)
-    }
-}
-
 // ── Network Report / Network Update (R22 §3.4.9, §3.4.10) ───────
 
 /// Command options bits 0-4 — report/update information record count.
@@ -676,113 +44,6 @@ pub const NWK_REPORT_PAN_ID_CONFLICT: u8 = 0x00;
 pub const NWK_UPDATE_PAN_ID_UPDATE: u8 = 0x00;
 /// PAN identifiers this stack reports in one PAN ID conflict report.
 pub const MAX_PAN_ID_CONFLICT_REPORT: usize = 8;
-
-/// Network Report command (NWK command ID 0x09) of type PAN identifier
-/// conflict.
-///
-/// Payload (R22 Figure 3-24): command options, the 64-bit EPID of the
-/// reporter's network, then `count` 16-bit PAN identifiers observed in the
-/// reporter's neighborhood (R22 Figure 3-27).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PanIdConflictReport {
-    pub epid:    IeeeAddress,
-    pub pan_ids: heapless::Vec<PanId, MAX_PAN_ID_CONFLICT_REPORT>,
-}
-
-impl PanIdConflictReport {
-    pub fn wire_size(&self) -> usize { 9 + 2 * self.pan_ids.len() }
-
-    pub fn serialize(&self, buf: &mut [u8]) -> Option<usize> {
-        let size = self.wire_size();
-        if buf.len() < size {
-            return None;
-        }
-        buf[0] =
-            ((self.pan_ids.len() as u8) & NWK_REPORT_COUNT_MASK) | (NWK_REPORT_PAN_ID_CONFLICT << NWK_REPORT_ID_SHIFT);
-        buf[1..9].copy_from_slice(&self.epid);
-        let mut offset = 9;
-        for pan_id in &self.pan_ids {
-            buf[offset..offset + 2].copy_from_slice(&pan_id.0.to_le_bytes());
-            offset += 2;
-        }
-        Some(size)
-    }
-
-    /// Parse a Network Report payload (after the command ID byte).
-    ///
-    /// Returns `None` for a truncated frame, and for a report command
-    /// identifier this stack does not implement — R22 defines only PAN
-    /// identifier conflict (0x00); 0x01..=0x07 are reserved.
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < 9 {
-            return None;
-        }
-        let count = (data[0] & NWK_REPORT_COUNT_MASK) as usize;
-        if data[0] >> NWK_REPORT_ID_SHIFT != NWK_REPORT_PAN_ID_CONFLICT {
-            return None;
-        }
-        let end = 9 + 2 * count;
-        if data.len() < end {
-            return None;
-        }
-        let mut epid = [0u8; 8];
-        epid.copy_from_slice(&data[1..9]);
-        let mut pan_ids = heapless::Vec::new();
-        for chunk in data[9..end].as_chunks::<2>().0 {
-            // A report from a dense neighborhood may name more PAN IDs than
-            // this build stores. The excess is dropped rather than rejecting
-            // the report: every PAN ID that *is* kept still constrains the
-            // replacement PAN ID choice.
-            let _ = pan_ids.push(PanId(u16::from_le_bytes([chunk[0], chunk[1]])));
-        }
-        Some(Self { epid, pan_ids })
-    }
-}
-
-/// Network Update command (NWK command ID 0x0A) of type PAN identifier update.
-///
-/// Payload (R22 Figure 3-28): command options, the 64-bit EPID of the network
-/// being updated, the sender's `nwkUpdateId`, then the single new 16-bit PAN
-/// identifier (R22 Figure 3-31).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PanIdUpdate {
-    pub epid:       IeeeAddress,
-    pub update_id:  u8,
-    pub new_pan_id: PanId,
-}
-
-impl PanIdUpdate {
-    pub const WIRE_SIZE: usize = 12;
-
-    pub fn serialize(&self, buf: &mut [u8]) -> Option<usize> {
-        if buf.len() < Self::WIRE_SIZE {
-            return None;
-        }
-        // R22 §3.4.10.3.4: a PAN identifier update carries exactly one record.
-        buf[0] = 1 | (NWK_UPDATE_PAN_ID_UPDATE << NWK_REPORT_ID_SHIFT);
-        buf[1..9].copy_from_slice(&self.epid);
-        buf[9] = self.update_id;
-        buf[10..12].copy_from_slice(&self.new_pan_id.0.to_le_bytes());
-        Some(Self::WIRE_SIZE)
-    }
-
-    /// Parse a Network Update payload (after the command ID byte).
-    ///
-    /// Returns `None` for a truncated frame, an update command identifier
-    /// other than PAN identifier update, or a record count other than the
-    /// single record R22 §3.4.10.3.4 mandates for that type.
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < Self::WIRE_SIZE {
-            return None;
-        }
-        if data[0] >> NWK_REPORT_ID_SHIFT != NWK_UPDATE_PAN_ID_UPDATE || data[0] & NWK_REPORT_COUNT_MASK != 1 {
-            return None;
-        }
-        let mut epid = [0u8; 8];
-        epid.copy_from_slice(&data[1..9]);
-        Some(Self { epid, update_id: data[9], new_pan_id: PanId(u16::from_le_bytes([data[10], data[11]])) })
-    }
-}
 
 // ── End Device Timeout ──────────────────────────────────────────
 
@@ -814,31 +75,1005 @@ pub const PARENT_INFO_ED_TIMEOUT_REQUEST_KEEPALIVE: u8 = 0x02;
 /// Defined `nwkParentInformation` bits; every other bit is reserved.
 pub const PARENT_INFO_MASK: u8 = PARENT_INFO_MAC_DATA_POLL_KEEPALIVE | PARENT_INFO_ED_TIMEOUT_REQUEST_KEEPALIVE;
 
-/// Convert a Requested Timeout Enumeration into seconds.
-///
-/// R22 Table 3-59 is arithmetic rather than a table lookup: enumeration 0 is
-/// 10 seconds and every other enumeration `n` is `2^(n-1) * 2` minutes, i.e.
-/// `120 << (n - 1)` seconds. Values above [`ED_TIMEOUT_ENUM_MAX`] are not
-/// defined and are rejected instead of being clamped, so a corrupt persisted
-/// or received enumeration can never silently become a valid deadline.
-pub const fn ed_timeout_enum_to_seconds(timeout_enum: u8) -> Option<u32> {
-    match timeout_enum {
-        0 => Some(10),
-        1..=ED_TIMEOUT_ENUM_MAX => Some(120u32 << (timeout_enum - 1)),
-        _ => None,
+/// Reads the fields of a frame front to back.
+struct Reader<'data> {
+    /// The bytes not read yet.
+    rest: &'data [u8],
+}
+
+impl<'data> Reader<'data> {
+    /// The next `N` bytes, `None` when the frame is shorter.
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, rest) = self.rest.split_first_chunk::<N>()?;
+        self.rest = rest;
+        Some(*head)
+    }
+
+    /// The next byte, `None` when the frame is shorter.
+    fn byte(&mut self) -> Option<u8> {
+        let (&byte, rest) = self.rest.split_first()?;
+        self.rest = rest;
+        Some(byte)
+    }
+
+    /// The next 64-bit IEEE address, `None` when the frame is truncated.
+    fn ieee(&mut self) -> Option<IeeeAddress> { self.array() }
+
+    /// A reader of `data`.
+    const fn new(data: &'data [u8]) -> Self { Self { rest: data } }
+
+    /// The next short address, `None` when the frame is truncated.
+    fn short(&mut self) -> Option<ShortAddress> { self.u16().map(ShortAddress) }
+
+    /// The next little-endian 16-bit field, `None` when the frame is
+    /// truncated.
+    fn u16(&mut self) -> Option<u16> { self.array().map(u16::from_le_bytes) }
+}
+
+/// Writes the fields of a frame front to back, never past the end of its
+/// buffer.
+struct Writer<'buf> {
+    /// The buffer the frame goes to.
+    buf: &'buf mut [u8],
+    /// The bytes written so far.
+    len: usize,
+}
+
+impl<'buf> Writer<'buf> {
+    /// Write `byte`, `None` when the buffer is full.
+    fn byte(&mut self, byte: u8) -> Option<()> { self.put(&[byte]) }
+
+    /// A writer at the start of `buf`.
+    const fn new(buf: &'buf mut [u8]) -> Self { Self { buf, len: 0 } }
+
+    /// Write `bytes`, `None` when they do not fit.
+    fn put(&mut self, bytes: &[u8]) -> Option<()> {
+        let end = self.len.checked_add(bytes.len())?;
+        self.buf.get_mut(self.len..end)?.copy_from_slice(bytes);
+        self.len = end;
+        Some(())
+    }
+
+    /// Write `value` little-endian, `None` when it does not fit.
+    fn u16(&mut self, value: u16) -> Option<()> { self.put(&value.to_le_bytes()) }
+}
+
+/// NWK frame types (2-bit field in Frame Control).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "kufuchs1/pmg24_rust and zigbee-runtime cast the frame type to its wire code with `as`, which a \
+              non-exhaustive enum forbids outside this crate"
+)]
+pub enum NwkFrameType {
+    /// A data frame.
+    Data     = 0b00,
+    /// A NWK command frame.
+    Command  = 0b01,
+    /// An inter-PAN frame.
+    InterPan = 0b11,
+}
+
+impl From<NwkFrameType> for u8 {
+    /// The 2-bit frame type field on the wire.
+    #[inline]
+    fn from(frame_type: NwkFrameType) -> Self {
+        match frame_type {
+            NwkFrameType::Data => 0b00,
+            NwkFrameType::Command => 0b01,
+            NwkFrameType::InterPan => 0b11,
+        }
     }
 }
 
-/// The End Device Timeout enumeration a parent applies to a child whose
-/// enumeration comes from outside the R22 exchange (a backup, a host): the
-/// value itself when it is defined (`0..=`[`ED_TIMEOUT_ENUM_MAX`]), otherwise
-/// the R22 default [`ED_TIMEOUT_ENUM_DEFAULT`] (256 min).
+/// NWK command frame identifiers (Table 3-42).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "kufuchs1/pmg24_rust and zigbee-runtime cast the command identifier to its wire code with `as`, which \
+              a non-exhaustive enum forbids outside this crate"
+)]
+pub enum NwkCommandId {
+    /// Route Request.
+    RouteRequest      = 0x01,
+    /// Route Reply.
+    RouteReply        = 0x02,
+    /// Network Status.
+    NetworkStatus     = 0x03,
+    /// Leave.
+    Leave             = 0x04,
+    /// Route Record.
+    RouteRecord       = 0x05,
+    /// Rejoin Request.
+    RejoinRequest     = 0x06,
+    /// Rejoin Response.
+    RejoinResponse    = 0x07,
+    /// Link Status.
+    LinkStatus        = 0x08,
+    /// Network Report.
+    NetworkReport     = 0x09,
+    /// Network Update.
+    NetworkUpdate     = 0x0A,
+    /// End Device Timeout Request.
+    EdTimeoutRequest  = 0x0B,
+    /// End Device Timeout Response.
+    EdTimeoutResponse = 0x0C,
+    /// Link Power Delta.
+    LinkPowerDelta    = 0x0D,
+}
+
+impl From<NwkCommandId> for u8 {
+    /// The command identifier on the wire (Table 3-42).
+    #[inline]
+    fn from(id: NwkCommandId) -> Self {
+        match id {
+            NwkCommandId::RouteRequest => 0x01,
+            NwkCommandId::RouteReply => 0x02,
+            NwkCommandId::NetworkStatus => 0x03,
+            NwkCommandId::Leave => 0x04,
+            NwkCommandId::RouteRecord => 0x05,
+            NwkCommandId::RejoinRequest => 0x06,
+            NwkCommandId::RejoinResponse => 0x07,
+            NwkCommandId::LinkStatus => 0x08,
+            NwkCommandId::NetworkReport => 0x09,
+            NwkCommandId::NetworkUpdate => 0x0A,
+            NwkCommandId::EdTimeoutRequest => 0x0B,
+            NwkCommandId::EdTimeoutResponse => 0x0C,
+            NwkCommandId::LinkPowerDelta => 0x0D,
+        }
+    }
+}
+
+impl NwkCommandId {
+    /// Parse a command ID byte. Returns None for unknown IDs.
+    #[inline]
+    #[must_use = "an unknown identifier is to be dropped"]
+    pub const fn from_u8(val: u8) -> Option<Self> {
+        match val {
+            0x01 => Some(Self::RouteRequest),
+            0x02 => Some(Self::RouteReply),
+            0x03 => Some(Self::NetworkStatus),
+            0x04 => Some(Self::Leave),
+            0x05 => Some(Self::RouteRecord),
+            0x06 => Some(Self::RejoinRequest),
+            0x07 => Some(Self::RejoinResponse),
+            0x08 => Some(Self::LinkStatus),
+            0x09 => Some(Self::NetworkReport),
+            0x0A => Some(Self::NetworkUpdate),
+            0x0B => Some(Self::EdTimeoutRequest),
+            0x0C => Some(Self::EdTimeoutResponse),
+            0x0D => Some(Self::LinkPowerDelta),
+            _ => None,
+        }
+    }
+}
+
+/// NWK frame control field (16 bits).
+#[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    clippy::struct_excessive_bools,
+    reason = "one field per R22 frame control sub-field, which kufuchs1/pmg24_rust and the stack's other crates \
+              build with struct literals"
+)]
+pub struct NwkFrameControl {
+    /// Discover route (2 bits): 0=suppress, 1=enable.
+    pub discover_route:       u8,
+    /// Destination IEEE address present.
+    pub dst_ieee_present:     bool,
+    /// End device initiator.
+    pub end_device_initiator: bool,
+    /// Frame type (2 bits).
+    pub frame_type:           u8,
+    /// Multicast flag.
+    pub multicast:            bool,
+    /// Protocol version (4 bits) — always 0x02 for Zigbee PRO.
+    pub protocol_version:     u8,
+    /// Security enabled.
+    pub security:             bool,
+    /// Source route present.
+    pub source_route:         bool,
+    /// Source IEEE address present.
+    pub src_ieee_present:     bool,
+}
+
+impl NwkFrameControl {
+    /// The destination IEEE address bit of the high octet.
+    const DST_IEEE_PRESENT: u8 = 1 << 3_u32;
+    /// The end device initiator bit of the high octet.
+    const END_DEVICE_INITIATOR: u8 = 1 << 5_u32;
+    /// The multicast bit of the high octet.
+    const MULTICAST: u8 = 1;
+    /// The security bit of the high octet.
+    const SECURITY: u8 = 1 << 1_u32;
+    /// The source route bit of the high octet.
+    const SOURCE_ROUTE: u8 = 1 << 2_u32;
+    /// The source IEEE address bit of the high octet.
+    const SRC_IEEE_PRESENT: u8 = 1 << 4_u32;
+
+    /// Decode the 16-bit frame control field.
+    #[inline]
+    #[must_use = "the frame control says how the rest of the header reads"]
+    pub const fn parse(raw: u16) -> Self {
+        let [low, high] = raw.to_le_bytes();
+        Self {
+            discover_route:       (low >> 6_u32) & 0x03,
+            dst_ieee_present:     high & Self::DST_IEEE_PRESENT != 0,
+            end_device_initiator: high & Self::END_DEVICE_INITIATOR != 0,
+            frame_type:           low & 0x03,
+            multicast:            high & Self::MULTICAST != 0,
+            protocol_version:     (low >> 2_u32) & 0x0F,
+            security:             high & Self::SECURITY != 0,
+            source_route:         high & Self::SOURCE_ROUTE != 0,
+            src_ieee_present:     high & Self::SRC_IEEE_PRESENT != 0,
+        }
+    }
+
+    /// Encode the 16-bit frame control field.
+    #[inline]
+    #[must_use = "the encoded field is to be written to the frame"]
+    pub const fn serialize(&self) -> u16 {
+        let low = (self.frame_type & 0x03)
+            | ((self.protocol_version & 0x0F) << 2_u32)
+            | ((self.discover_route & 0x03) << 6_u32);
+        let mut high = 0;
+        if self.multicast {
+            high |= Self::MULTICAST;
+        }
+        if self.security {
+            high |= Self::SECURITY;
+        }
+        if self.source_route {
+            high |= Self::SOURCE_ROUTE;
+        }
+        if self.dst_ieee_present {
+            high |= Self::DST_IEEE_PRESENT;
+        }
+        if self.src_ieee_present {
+            high |= Self::SRC_IEEE_PRESENT;
+        }
+        if self.end_device_initiator {
+            high |= Self::END_DEVICE_INITIATOR;
+        }
+        u16::from_le_bytes([low, high])
+    }
+}
+
+/// NWK frame header.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "kufuchs1/pmg24_rust and the stack's other crates build headers with struct literals"
+)]
+pub struct NwkHeader {
+    /// Destination short address.
+    pub dst_addr:          ShortAddress,
+    /// Optional destination IEEE address (when `dst_ieee_present`).
+    pub dst_ieee:          Option<IeeeAddress>,
+    /// Frame control field.
+    pub frame_control:     NwkFrameControl,
+    /// Multicast control (when multicast flag set).
+    pub multicast_control: Option<u8>,
+    /// Radius: the hops the frame may still travel.
+    pub radius:            u8,
+    /// Sequence number.
+    pub seq_number:        u8,
+    /// Source route subframe (when `source_route` flag set).
+    pub source_route:      Option<SourceRoute>,
+    /// Source short address.
+    pub src_addr:          ShortAddress,
+    /// Optional source IEEE address (when `src_ieee_present`).
+    pub src_ieee:          Option<IeeeAddress>,
+}
+
+/// Source route subframe.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SourceRoute {
+    /// The number of relays in `relay_list`.
+    pub relay_count: u8,
+    /// The index of the next relay in `relay_list`.
+    pub relay_index: u8,
+    /// The relays, from the destination's end of the route.
+    pub relay_list:  Vec<ShortAddress, MAX_SOURCE_ROUTE_RELAYS>,
+}
+
+impl NwkHeader {
+    /// Parse a NWK header from raw bytes. Returns `(header, bytes_consumed)`.
+    #[inline]
+    #[must_use = "a header that does not parse drops the frame"]
+    pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
+        let mut reader = Reader::new(data);
+        let frame_control = NwkFrameControl::parse(reader.u16()?);
+        let dst_addr = reader.short()?;
+        let src_addr = reader.short()?;
+        let radius = reader.byte()?;
+        let seq_number = reader.byte()?;
+        // R22 §3.3.1.1.2: a frame carrying a protocol version other than
+        // nwkcProtocolVersion (0x02) is not ours to interpret.
+        if frame_control.protocol_version != NWKC_PROTOCOL_VERSION {
+            return None;
+        }
+
+        // Optional fields announced by the frame control must be present in
+        // full. Skipping a truncated field would silently shift every later
+        // offset and hand the upper layer a misaligned payload.
+        let dst_ieee = if frame_control.dst_ieee_present { Some(reader.ieee()?) } else { None };
+        let src_ieee = if frame_control.src_ieee_present { Some(reader.ieee()?) } else { None };
+        let multicast_control = if frame_control.multicast { Some(reader.byte()?) } else { None };
+        let source_route = if frame_control.source_route { Some(SourceRoute::read(&mut reader)?) } else { None };
+
+        Some((
+            Self {
+                dst_addr,
+                dst_ieee,
+                frame_control,
+                multicast_control,
+                radius,
+                seq_number,
+                source_route,
+                src_addr,
+                src_ieee,
+            },
+            data.len().saturating_sub(reader.rest.len()),
+        ))
+    }
+
+    /// Serialize the NWK header into a buffer. Returns bytes written, 0 when
+    /// `buf` is too short for the header.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> usize {
+        let mut writer = Writer::new(buf);
+        self.write(&mut writer).map_or(0, |()| writer.len)
+    }
+
+    /// Write the header, `None` when it does not fit.
+    fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
+        writer.u16(self.frame_control.serialize())?;
+        writer.u16(self.dst_addr.0)?;
+        writer.u16(self.src_addr.0)?;
+        writer.byte(self.radius)?;
+        writer.byte(self.seq_number)?;
+        if let Some(ieee) = self.dst_ieee {
+            writer.put(&ieee)?;
+        }
+        if let Some(ieee) = self.src_ieee {
+            writer.put(&ieee)?;
+        }
+        if let Some(control) = self.multicast_control {
+            writer.byte(control)?;
+        }
+        if let Some(route) = self.source_route.as_ref() {
+            writer.byte(route.relay_count)?;
+            writer.byte(route.relay_index)?;
+            for relay in &route.relay_list {
+                writer.u16(relay.0)?;
+            }
+        }
+        Some(())
+    }
+}
+
+impl SourceRoute {
+    /// Read a source route subframe, `None` when it is truncated or
+    /// inconsistent.
+    fn read(reader: &mut Reader<'_>) -> Option<Self> {
+        let relay_count = reader.byte()?;
+        let relay_index = reader.byte()?;
+        // An empty relay list (count 0, index 0) is sent by some
+        // coordinators (Telink zb_sdk sample gateway) for a destination
+        // one hop away; it is a direct delivery and is accepted.
+        let empty = relay_count == 0 && relay_index == 0;
+        if (!empty && relay_index >= relay_count) || usize::from(relay_count) > MAX_SOURCE_ROUTE_RELAYS {
+            return None;
+        }
+        let mut relay_list = Vec::new();
+        for _ in 0..relay_count {
+            relay_list.push(reader.short()?).ok()?;
+        }
+        Some(Self { relay_count, relay_index, relay_list })
+    }
+}
+
+/// Leave command (NWK command ID 0x04).
+#[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime and the stack's integration tests build Leave commands with struct literals"
+)]
+pub struct LeaveCommand {
+    /// Rejoin after leaving.
+    pub rejoin:          bool,
+    /// Remove the children too.
+    pub remove_children: bool,
+    /// `true` asks the receiver to leave; `false` indicates the sender left.
+    pub request:         bool,
+}
+
+impl LeaveCommand {
+    /// The rejoin bit of the command options.
+    const REJOIN: u8 = 1 << 5_u32;
+    /// The remove children bit of the command options.
+    const REMOVE_CHILDREN: u8 = 1 << 7_u32;
+    /// The request bit of the command options.
+    const REQUEST: u8 = 1 << 6_u32;
+
+    /// Parse a Leave payload (after the command ID byte).
+    #[inline]
+    #[must_use = "a Leave that does not parse is dropped"]
+    pub const fn parse(data: &[u8]) -> Option<Self> {
+        let Some(&options) = data.first() else {
+            return None;
+        };
+        Some(Self {
+            rejoin:          options & Self::REJOIN != 0,
+            remove_children: options & Self::REMOVE_CHILDREN != 0,
+            request:         options & Self::REQUEST != 0,
+        })
+    }
+
+    /// The command options octet.
+    #[inline]
+    #[must_use = "the options octet is to be written to the frame"]
+    pub const fn serialize(&self) -> u8 {
+        let mut cmd_opts = 0;
+        if self.remove_children {
+            cmd_opts |= Self::REMOVE_CHILDREN;
+        }
+        if self.request {
+            cmd_opts |= Self::REQUEST;
+        }
+        if self.rejoin {
+            cmd_opts |= Self::REJOIN;
+        }
+        cmd_opts
+    }
+}
+
+/// Rejoin Request command (NWK command ID 0x06).
+#[derive(Debug, Clone, Copy)]
+#[expect(clippy::exhaustive_structs, reason = "the router application builds Rejoin Requests with struct literals")]
+pub struct RejoinRequest {
+    /// The capability information of the rejoining device.
+    pub capability_info: u8,
+}
+
+/// Rejoin Response command (NWK command ID 0x07).
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct RejoinResponse {
+    /// The rejoin status.
+    pub rejoin_status: u8,
+    /// The short address the device is to use.
+    pub short_address: ShortAddress,
+}
+
+impl RejoinResponse {
+    /// Parse a Rejoin Response payload (after the command ID byte).
+    #[inline]
+    #[must_use = "a Rejoin Response that does not parse is dropped"]
+    pub const fn parse(data: &[u8]) -> Option<Self> {
+        let Some(&[lo, hi, rejoin_status]) = data.first_chunk::<3>() else {
+            return None;
+        };
+        Some(Self { rejoin_status, short_address: ShortAddress(u16::from_le_bytes([lo, hi])) })
+    }
+}
+
+/// Route Request command (NWK command ID 0x01).
+#[derive(Debug, Clone)]
+#[expect(clippy::exhaustive_structs, reason = "zigbee-runtime builds Route Requests with struct literals")]
+pub struct RouteRequest {
+    /// Command options.
+    pub command_options:  u8,
+    /// The destination short address.
+    pub dst_addr:         ShortAddress,
+    /// The destination IEEE address, when carried.
+    pub dst_ieee:         Option<IeeeAddress>,
+    /// The path cost so far.
+    pub path_cost:        u8,
+    /// The route request identifier.
+    pub route_request_id: u8,
+}
+
+impl RouteRequest {
+    /// Command options bit 5: the payload carries the destination IEEE
+    /// address (R22 §3.4.1.3.1).
+    pub const OPTION_DST_IEEE: u8 = 1 << 5_u32;
+
+    /// Parse a Route Request from the payload (after command ID byte).
+    #[inline]
+    #[must_use = "a Route Request that does not parse is dropped"]
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let mut reader = Reader::new(data);
+        let command_options = reader.byte()?;
+        let route_request_id = reader.byte()?;
+        let dst_addr = reader.short()?;
+        let path_cost = reader.byte()?;
+        let dst_ieee = if command_options & Self::OPTION_DST_IEEE != 0 { Some(reader.ieee()?) } else { None };
+        Some(Self { command_options, dst_addr, dst_ieee, path_cost, route_request_id })
+    }
+
+    /// Serialize to buffer. Returns bytes written, 0 when `buf` is too
+    /// short.
+    ///
+    /// The destination IEEE address bit follows `dst_ieee`: R22 §3.4.1.3.1
+    /// sets it "if, and only if" the address is present, so a caller cannot
+    /// put a payload on air whose option byte disagrees with its length.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> usize {
+        let mut writer = Writer::new(buf);
+        self.write(&mut writer).map_or(0, |()| writer.len)
+    }
+
+    /// Write the payload, `None` when it does not fit.
+    fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
+        let ieee_option = if self.dst_ieee.is_some() { Self::OPTION_DST_IEEE } else { 0 };
+        writer.byte((self.command_options & !Self::OPTION_DST_IEEE) | ieee_option)?;
+        writer.byte(self.route_request_id)?;
+        writer.u16(self.dst_addr.0)?;
+        writer.byte(self.path_cost)?;
+        if let Some(ieee) = self.dst_ieee {
+            writer.put(&ieee)?;
+        }
+        Some(())
+    }
+}
+
+/// Route Reply command (NWK command ID 0x02).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RouteReply {
+    /// Command options.
+    pub command_options:  u8,
+    /// The originator of the Route Request.
+    pub originator:       ShortAddress,
+    /// The originator's IEEE address, when carried.
+    pub originator_ieee:  Option<IeeeAddress>,
+    /// The path cost.
+    pub path_cost:        u8,
+    /// The device that answered the Route Request.
+    pub responder:        ShortAddress,
+    /// The responder's IEEE address, when carried.
+    pub responder_ieee:   Option<IeeeAddress>,
+    /// The route request identifier.
+    pub route_request_id: u8,
+}
+
+impl RouteReply {
+    /// Command options bit 4: the payload carries the originator IEEE
+    /// address (R22 §3.4.2.3.1).
+    pub const OPTION_ORIGINATOR_IEEE: u8 = 1 << 4_u32;
+    /// Command options bit 5: the payload carries the responder IEEE
+    /// address (R22 §3.4.2.3.1).
+    pub const OPTION_RESPONDER_IEEE: u8 = 1 << 5_u32;
+
+    /// Parse a Route Reply from the payload (after command ID byte).
+    #[inline]
+    #[must_use = "a Route Reply that does not parse is dropped"]
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let mut reader = Reader::new(data);
+        let command_options = reader.byte()?;
+        let route_request_id = reader.byte()?;
+        let originator = reader.short()?;
+        let responder = reader.short()?;
+        let path_cost = reader.byte()?;
+        let originator_ieee =
+            if command_options & Self::OPTION_ORIGINATOR_IEEE != 0 { Some(reader.ieee()?) } else { None };
+        let responder_ieee =
+            if command_options & Self::OPTION_RESPONDER_IEEE != 0 { Some(reader.ieee()?) } else { None };
+        Some(Self {
+            command_options,
+            originator,
+            originator_ieee,
+            path_cost,
+            responder,
+            responder_ieee,
+            route_request_id,
+        })
+    }
+
+    /// Serialize to buffer. Returns bytes written, 0 when `buf` is too
+    /// short.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> usize {
+        let mut writer = Writer::new(buf);
+        self.write(&mut writer).map_or(0, |()| writer.len)
+    }
+
+    /// Write the payload, `None` when it does not fit.
+    fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
+        writer.byte(self.command_options)?;
+        writer.byte(self.route_request_id)?;
+        writer.u16(self.originator.0)?;
+        writer.u16(self.responder.0)?;
+        writer.byte(self.path_cost)?;
+        if let Some(ieee) = self.originator_ieee {
+            writer.put(&ieee)?;
+        }
+        if let Some(ieee) = self.responder_ieee {
+            writer.put(&ieee)?;
+        }
+        Some(())
+    }
+}
+
+/// Network Status command (NWK command ID 0x03).
 ///
-/// An unknown value is never widened to the longest window: a child the
-/// parent knows nothing about gets exactly what a child that never
-/// negotiated gets.
-pub const fn ed_timeout_enum_or_default(timeout_enum: u8) -> u8 {
-    if timeout_enum <= ED_TIMEOUT_ENUM_MAX { timeout_enum } else { ED_TIMEOUT_ENUM_DEFAULT }
+/// Sent when a routing error occurs (e.g., relay failure, no route available).
+/// See Zigbee R22 Table 3-51.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct NetworkStatusCommand {
+    /// Destination address that triggered the error.
+    pub destination: ShortAddress,
+    /// Status code (Table 3-51).
+    ///
+    /// 0x00 = No route available,
+    /// 0x01 = Tree link failure,
+    /// 0x02 = Non-tree link failure,
+    /// 0x03 = Low battery level,
+    /// 0x04 = No routing capacity,
+    /// 0x05 = No indirect capacity,
+    /// 0x06 = Indirect transaction expiry,
+    /// 0x07 = Target device unavailable,
+    /// 0x08 = Target address unallocated,
+    /// 0x09 = Parent link failure,
+    /// 0x0A = Validate route,
+    /// 0x0B = Source route failure,
+    /// 0x0C = Many-to-one route failure,
+    /// 0x0D = Address conflict.
+    pub status_code: u8,
+}
+
+impl NetworkStatusCommand {
+    /// R22 Table 3-51 — the destination address field names an address that
+    /// two devices in this network are using (§3.6.1.9.3).
+    pub const ADDRESS_CONFLICT: u8 = 0x0D;
+    /// R22 Table 3-51 — a many-to-one route failed.
+    pub const MANY_TO_ONE_ROUTE_FAILURE: u8 = 0x0C;
+    /// R22 Table 3-51 — network address update, reported to the next higher
+    /// layer when address conflict resolution assigns a new short address
+    /// (§3.6.1.9.3).
+    pub const NETWORK_ADDRESS_UPDATE: u8 = 0x10;
+    /// R22 Table 3-51 — a link off the tree failed.
+    pub const NON_TREE_LINK_FAILURE: u8 = 0x02;
+    /// R22 Table 3-51 — no route is available.
+    pub const NO_ROUTE_AVAILABLE: u8 = 0x00;
+    /// R22 Table 3-51 — PAN identifier update, reported to the next higher
+    /// layer when a Network Update command changes the short PAN ID
+    /// (§3.6.1.13.2, §3.6.1.13.3).
+    pub const PAN_ID_UPDATE: u8 = 0x0F;
+    /// R22 Table 3-51 — a source route failed.
+    pub const SOURCE_ROUTE_FAILURE: u8 = 0x0B;
+    /// R22 Table 3-51 — a tree link failed.
+    pub const TREE_LINK_FAILURE: u8 = 0x01;
+
+    /// Parse a Network Status payload (after the command ID byte).
+    #[inline]
+    #[must_use = "a Network Status that does not parse is dropped"]
+    pub const fn parse(data: &[u8]) -> Option<Self> {
+        let Some(&[status_code, lo, hi]) = data.first_chunk::<3>() else {
+            return None;
+        };
+        Some(Self { destination: ShortAddress(u16::from_le_bytes([lo, hi])), status_code })
+    }
+
+    /// Serialize to buffer. Returns bytes written, 0 when `buf` is too
+    /// short.
+    #[inline]
+    pub const fn serialize(&self, buf: &mut [u8]) -> usize {
+        let [lo, hi] = self.destination.0.to_le_bytes();
+        let Some(out) = buf.first_chunk_mut::<3>() else {
+            return 0;
+        };
+        *out = [self.status_code, lo, hi];
+        out.len()
+    }
+}
+
+/// Link status entry (one router neighbor's link costs, R22 Figure 3-23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LinkStatusEntry {
+    /// The router neighbor.
+    pub address:       ShortAddress,
+    /// This device's own estimate of the link cost *from* the neighbor
+    /// (1..=7). R22 §3.4.8.3.2.
+    pub incoming_cost: u8,
+    /// The neighbor table's outgoing cost for this neighbor — the cost the
+    /// neighbor last reported for the reverse direction. `0` means no Link
+    /// Status naming this device has been received from it (R22 §3.6.1.5).
+    pub outgoing_cost: u8,
+}
+
+impl LinkStatusEntry {
+    /// The entry for `address` with `incoming_cost` and `outgoing_cost`.
+    #[inline]
+    #[must_use = "an entry does nothing until it is put in a Link Status"]
+    pub const fn new(address: ShortAddress, incoming_cost: u8, outgoing_cost: u8) -> Self {
+        Self { address, incoming_cost, outgoing_cost }
+    }
+}
+
+/// Link Status command (NWK command ID 0x08) built for transmission.
+///
+/// R22 §3.4.8.3.1: the command options octet carries the entry count in bits
+/// 0-4, the first-frame flag in bit 5 and the last-frame flag in bit 6. A
+/// sender whose whole link status fits in one frame sets **both** flags.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct LinkStatusCommand {
+    /// The entries, in ascending network address order.
+    pub entries:     Vec<LinkStatusEntry, LINK_STATUS_ENTRIES_PER_FRAME>,
+    /// First frame of this sender's link status list.
+    pub first_frame: bool,
+    /// Last frame of this sender's link status list.
+    pub last_frame:  bool,
+}
+
+impl LinkStatusCommand {
+    /// An empty frame with the `first_frame` and `last_frame` flags.
+    #[inline]
+    #[must_use = "a command does nothing until it is serialized"]
+    pub const fn new(first_frame: bool, last_frame: bool) -> Self {
+        Self { entries: Vec::new(), first_frame, last_frame }
+    }
+
+    /// Serialize to buffer. Returns bytes written, or `None` if `buf` is too
+    /// small for the whole list — a truncated list would advertise link costs
+    /// for entries that are not in the frame.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Option<usize> {
+        let size = self.wire_size();
+        if buf.len() < size {
+            return None;
+        }
+        let mut options = u8::try_from(self.entries.len()).ok()? & LINK_STATUS_COUNT_MASK;
+        if self.first_frame {
+            options |= LINK_STATUS_FIRST_FRAME;
+        }
+        if self.last_frame {
+            options |= LINK_STATUS_LAST_FRAME;
+        }
+        let mut writer = Writer::new(buf);
+        writer.byte(options)?;
+        for entry in &self.entries {
+            writer.u16(entry.address.0)?;
+            // R22 Figure 3-23: incoming cost in bits 0-2, bit 3 reserved,
+            // outgoing cost in bits 4-6, bit 7 reserved.
+            writer.byte((entry.incoming_cost & 0x07) | ((entry.outgoing_cost & 0x07) << 4_u32))?;
+        }
+        Some(size)
+    }
+
+    /// Serialized size of this command's payload (after the command ID byte).
+    #[inline]
+    #[must_use = "the size is what the frame must hold"]
+    pub const fn wire_size(&self) -> usize { self.entries.len().saturating_mul(3).saturating_add(1) }
+}
+
+/// A received Link Status command, borrowed from the authenticated payload.
+///
+/// Receive processing (R22 §3.6.3.4.2) only needs the covered address range
+/// and this device's own entry, so the list is never copied: a sender may
+/// legitimately carry up to [`MAX_LINK_STATUS_ENTRIES`] entries, which is more
+/// than this stack ever transmits itself.
+#[derive(Debug, Clone, Copy)]
+pub struct LinkStatusReport<'frame> {
+    /// The entries, three octets each.
+    entries:     &'frame [u8],
+    /// First frame of the sender's link status list.
+    first_frame: bool,
+    /// Last frame of the sender's link status list.
+    last_frame:  bool,
+}
+
+impl<'frame> LinkStatusReport<'frame> {
+    /// Whether `address` falls inside the range this frame describes.
+    ///
+    /// R22 §3.6.3.4.2 derives the range from the first and last addresses in
+    /// the list together with the first-frame and last-frame flags: a first
+    /// frame covers everything below its first entry and a last frame
+    /// everything above its last entry, so a single frame (both flags) covers
+    /// the whole address space and an intermediate fragment covers only the
+    /// span it lists.
+    #[inline]
+    #[must_use = "a frame that does not cover this device says nothing about its link"]
+    pub fn covers(&self, address: ShortAddress) -> bool {
+        let mut entries = self.iter();
+        let Some(first) = entries.next() else {
+            // An empty list only says something when it is the sender's whole
+            // link status: "no router neighbors at all".
+            return self.first_frame && self.last_frame;
+        };
+        let last = entries.last().unwrap_or(first);
+        let lower = if self.first_frame { 0 } else { first.address.0 };
+        let upper = if self.last_frame { u16::MAX } else { last.address.0 };
+        (lower..=upper).contains(&address.0)
+    }
+
+    /// First frame of the sender's link status list.
+    #[inline]
+    #[must_use = "the flag bounds the covered address range"]
+    pub const fn first_frame(&self) -> bool { self.first_frame }
+
+    /// The incoming cost this sender reported for `address`, if listed.
+    #[inline]
+    #[must_use = "the cost is this device's outgoing cost to the sender"]
+    pub fn incoming_cost_for(&self, address: ShortAddress) -> Option<u8> {
+        self.iter().find(|entry| entry.address == address).map(|entry| entry.incoming_cost)
+    }
+
+    /// Whether the frame lists no entry.
+    #[inline]
+    #[must_use = "an empty list covers only a whole link status"]
+    pub const fn is_empty(&self) -> bool { self.entries.is_empty() }
+
+    /// Iterate the entries in the order they appear on the wire (R22 requires
+    /// ascending network address order).
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = LinkStatusEntry> + 'frame {
+        self.entries.as_chunks::<3>().0.iter().map(|&[lo, hi, costs]| LinkStatusEntry {
+            address:       ShortAddress(u16::from_le_bytes([lo, hi])),
+            incoming_cost: costs & 0x07,
+            outgoing_cost: (costs >> 4_u32) & 0x07,
+        })
+    }
+
+    /// Last frame of the sender's link status list.
+    #[inline]
+    #[must_use = "the flag bounds the covered address range"]
+    pub const fn last_frame(&self) -> bool { self.last_frame }
+
+    /// The number of entries.
+    #[inline]
+    #[must_use = "the count is the number of router neighbors listed"]
+    pub const fn len(&self) -> usize { self.entries.len().div_euclid(3) }
+
+    /// Parse a Link Status payload (after the command ID byte).
+    ///
+    /// Returns `None` when the frame carries fewer entry octets than its own
+    /// entry count claims: a short list would otherwise silently change the
+    /// covered address range and, with it, whether a missing entry means
+    /// "cost unknown" or "this frame says nothing about me".
+    #[inline]
+    #[must_use = "a Link Status that does not parse is dropped"]
+    pub fn parse(data: &'frame [u8]) -> Option<Self> {
+        let (&options, rest) = data.split_first()?;
+        let count = usize::from(options & LINK_STATUS_COUNT_MASK);
+        Some(Self {
+            entries:     rest.get(..count.saturating_mul(3))?,
+            first_frame: options & LINK_STATUS_FIRST_FRAME != 0,
+            last_frame:  options & LINK_STATUS_LAST_FRAME != 0,
+        })
+    }
+}
+
+/// Network Report command (NWK command ID 0x09) of type PAN identifier
+/// conflict.
+///
+/// Payload (R22 Figure 3-24): command options, the 64-bit EPID of the
+/// reporter's network, then `count` 16-bit PAN identifiers observed in the
+/// reporter's neighborhood (R22 Figure 3-27).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PanIdConflictReport {
+    /// The extended PAN identifier of the reporter's network.
+    pub epid:    IeeeAddress,
+    /// The PAN identifiers in the reporter's neighborhood.
+    pub pan_ids: Vec<PanId, MAX_PAN_ID_CONFLICT_REPORT>,
+}
+
+impl PanIdConflictReport {
+    /// A report of `epid`'s network naming no PAN identifier yet.
+    #[inline]
+    #[must_use = "a report does nothing until it is serialized"]
+    pub const fn new(epid: IeeeAddress) -> Self { Self { epid, pan_ids: Vec::new() } }
+
+    /// Parse a Network Report payload (after the command ID byte).
+    ///
+    /// Returns `None` for a truncated frame, and for a report command
+    /// identifier this stack does not implement — R22 defines only PAN
+    /// identifier conflict (0x00); 0x01..=0x07 are reserved.
+    #[inline]
+    #[must_use = "a Network Report that does not parse is dropped"]
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let mut reader = Reader::new(data);
+        let options = reader.byte()?;
+        let epid = reader.ieee()?;
+        if options >> NWK_REPORT_ID_SHIFT != NWK_REPORT_PAN_ID_CONFLICT {
+            return None;
+        }
+        let mut pan_ids = Vec::new();
+        for _ in 0..options & NWK_REPORT_COUNT_MASK {
+            let pan_id = PanId(reader.u16()?);
+            // A report from a dense neighborhood may name more PAN IDs than
+            // this build stores. The excess is dropped rather than rejecting
+            // the report: every PAN ID that *is* kept still constrains the
+            // replacement PAN ID choice.
+            pan_ids.push(pan_id).unwrap_or_else(drop);
+        }
+        Some(Self { epid, pan_ids })
+    }
+
+    /// Serialize to buffer. Returns bytes written, or `None` if `buf` is too
+    /// small for the whole report.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Option<usize> {
+        let size = self.wire_size();
+        if buf.len() < size {
+            return None;
+        }
+        let count = u8::try_from(self.pan_ids.len()).ok()? & NWK_REPORT_COUNT_MASK;
+        let mut writer = Writer::new(buf);
+        writer.byte(count | (NWK_REPORT_PAN_ID_CONFLICT << NWK_REPORT_ID_SHIFT))?;
+        writer.put(&self.epid)?;
+        for pan_id in &self.pan_ids {
+            writer.u16(pan_id.0)?;
+        }
+        Some(size)
+    }
+
+    /// Serialized size of this command's payload (after the command ID byte).
+    #[inline]
+    #[must_use = "the size is what the frame must hold"]
+    pub const fn wire_size(&self) -> usize { self.pan_ids.len().saturating_mul(2).saturating_add(9) }
+}
+
+/// Network Update command (NWK command ID 0x0A) of type PAN identifier update.
+///
+/// Payload (R22 Figure 3-28): command options, the 64-bit EPID of the network
+/// being updated, the sender's `nwkUpdateId`, then the single new 16-bit PAN
+/// identifier (R22 Figure 3-31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "zigbee-runtime builds PAN identifier updates with struct literals")]
+pub struct PanIdUpdate {
+    /// The extended PAN identifier of the network being updated.
+    pub epid:       IeeeAddress,
+    /// The new PAN identifier.
+    pub new_pan_id: PanId,
+    /// The sender's `nwkUpdateId`.
+    pub update_id:  u8,
+}
+
+impl PanIdUpdate {
+    /// The size of the payload (after the command ID byte).
+    pub const WIRE_SIZE: usize = 12;
+
+    /// Parse a Network Update payload (after the command ID byte).
+    ///
+    /// Returns `None` for a truncated frame, an update command identifier
+    /// other than PAN identifier update, or a record count other than the
+    /// single record R22 §3.4.10.3.4 mandates for that type.
+    #[inline]
+    #[must_use = "a Network Update that does not parse is dropped"]
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let mut reader = Reader::new(data);
+        let options = reader.byte()?;
+        let epid = reader.ieee()?;
+        let update_id = reader.byte()?;
+        let new_pan_id = PanId(reader.u16()?);
+        if options >> NWK_REPORT_ID_SHIFT != NWK_UPDATE_PAN_ID_UPDATE || options & NWK_REPORT_COUNT_MASK != 1 {
+            return None;
+        }
+        Some(Self { epid, new_pan_id, update_id })
+    }
+
+    /// Serialize to buffer. Returns bytes written, or `None` if `buf` is too
+    /// small.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Option<usize> {
+        let mut writer = Writer::new(buf);
+        // R22 §3.4.10.3.4: a PAN identifier update carries exactly one record.
+        writer.byte(1 | (NWK_UPDATE_PAN_ID_UPDATE << NWK_REPORT_ID_SHIFT))?;
+        writer.put(&self.epid)?;
+        writer.byte(self.update_id)?;
+        writer.u16(self.new_pan_id.0)?;
+        Some(writer.len)
+    }
 }
 
 /// End Device Timeout Request (NWK command 0x0B).
@@ -854,49 +1089,66 @@ pub const fn ed_timeout_enum_or_default(timeout_enum: u8) -> u8 {
 ///   Earlier drafts carried keepalive-capability bits here; a R22 parent
 ///   rejects a non-zero value, so this crate never sets one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EdTimeoutRequest {
-    /// Requested Timeout Enumeration (0..=14), see table above.
-    pub requested_timeout: u8,
     /// End Device Configuration — reserved in R22, always 0.
     pub ed_config:         u8,
+    /// Requested Timeout Enumeration (0..=14), see table above.
+    pub requested_timeout: u8,
 }
 
 impl EdTimeoutRequest {
+    /// Create with the maximum timeout (enumeration 14 ≈ 11 days).
+    #[inline]
+    #[must_use = "a request does nothing until it is serialized"]
+    pub const fn max_timeout() -> Self { Self { ed_config: 0, requested_timeout: ED_TIMEOUT_ENUM_REQUESTED } }
+
     /// Create a request for `requested_timeout`, rejecting undefined
     /// enumerations.
+    #[inline]
+    #[must_use = "a request does nothing until it is serialized"]
     pub const fn new(requested_timeout: u8) -> Option<Self> {
         if requested_timeout > ED_TIMEOUT_ENUM_MAX {
             return None;
         }
         Some(Self {
-            requested_timeout,
             // Reserved in R22 — see the type documentation.
             ed_config: 0,
+            requested_timeout,
         })
-    }
-
-    /// Create with the maximum timeout (enumeration 14 ≈ 11 days).
-    pub const fn max_timeout() -> Self { Self { requested_timeout: ED_TIMEOUT_ENUM_REQUESTED, ed_config: 0 } }
-
-    /// The requested timeout in seconds, or `None` if the enumeration is
-    /// undefined.
-    pub const fn timeout_seconds(&self) -> Option<u32> { ed_timeout_enum_to_seconds(self.requested_timeout) }
-
-    pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        buf[0] = self.requested_timeout;
-        buf[1] = self.ed_config;
-        2
     }
 
     /// Parse a request payload, rejecting undefined enumerations and any
     /// non-zero reserved End Device Configuration byte. Trailing bytes from a
     /// future revision are ignored.
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < 2 || data[0] > ED_TIMEOUT_ENUM_MAX || data[1] != 0 {
+    #[inline]
+    #[must_use = "a request that does not parse is refused"]
+    pub const fn parse(data: &[u8]) -> Option<Self> {
+        let Some(&[requested_timeout, ed_config]) = data.first_chunk::<2>() else {
+            return None;
+        };
+        if requested_timeout > ED_TIMEOUT_ENUM_MAX || ed_config != 0 {
             return None;
         }
-        Some(Self { requested_timeout: data[0], ed_config: data[1] })
+        Some(Self { ed_config, requested_timeout })
     }
+
+    /// Serialize to buffer. Returns bytes written, 0 when `buf` is too
+    /// short.
+    #[inline]
+    pub const fn serialize(&self, buf: &mut [u8]) -> usize {
+        let Some(out) = buf.first_chunk_mut::<2>() else {
+            return 0;
+        };
+        *out = [self.requested_timeout, self.ed_config];
+        out.len()
+    }
+
+    /// The requested timeout in seconds, or `None` if the enumeration is
+    /// undefined.
+    #[inline]
+    #[must_use = "the timeout is the child's keepalive deadline"]
+    pub const fn timeout_seconds(&self) -> Option<u32> { ed_timeout_enum_to_seconds(self.requested_timeout) }
 }
 
 /// End Device Timeout Response (NWK command 0x0C).
@@ -906,29 +1158,75 @@ impl EdTimeoutRequest {
 /// - byte 1: `nwkParentInformation` — bit0 MAC Data Poll keepalive, bit1 End
 ///   Device Timeout Request keepalive, other bits reserved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EdTimeoutResponse {
-    /// 0x00 = success, 0x01 = incorrect value.
-    pub status:      u8,
     /// Parent information: bit0 = MAC Data Poll Keepalive supported,
     /// bit1 = End Device Timeout Request keepalive supported.
     pub parent_info: u8,
+    /// 0x00 = success, 0x01 = incorrect value.
+    pub status:      u8,
 }
 
 impl EdTimeoutResponse {
-    pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        buf[0] = self.status;
-        buf[1] = self.parent_info;
-        2
-    }
+    /// A response with `status` and `parent_info`.
+    #[inline]
+    #[must_use = "a response does nothing until it is serialized"]
+    pub const fn new(status: u8, parent_info: u8) -> Self { Self { parent_info, status } }
 
     /// Parse a response payload. Exactly two bytes are meaningful; trailing
     /// bytes added by a future revision are ignored rather than rejected.
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < 2 {
+    #[inline]
+    #[must_use = "a response that does not parse is dropped"]
+    pub const fn parse(data: &[u8]) -> Option<Self> {
+        let Some(&[status, parent_info]) = data.first_chunk::<2>() else {
             return None;
-        }
-        Some(Self { status: data[0], parent_info: data[1] })
+        };
+        Some(Self { parent_info, status })
     }
+
+    /// Serialize to buffer. Returns bytes written, 0 when `buf` is too
+    /// short.
+    #[inline]
+    pub const fn serialize(&self, buf: &mut [u8]) -> usize {
+        let Some(out) = buf.first_chunk_mut::<2>() else {
+            return 0;
+        };
+        *out = [self.status, self.parent_info];
+        out.len()
+    }
+}
+
+/// Convert a Requested Timeout Enumeration into seconds.
+///
+/// R22 Table 3-59 is arithmetic rather than a table lookup: enumeration 0 is
+/// 10 seconds and every other enumeration `n` is `2^(n-1) * 2` minutes, i.e.
+/// `120 << (n - 1)` seconds. Values above [`ED_TIMEOUT_ENUM_MAX`] are not
+/// defined and are rejected instead of being clamped, so a corrupt persisted
+/// or received enumeration can never silently become a valid deadline.
+#[inline]
+#[must_use = "the timeout is a keepalive deadline"]
+pub const fn ed_timeout_enum_to_seconds(timeout_enum: u8) -> Option<u32> {
+    match timeout_enum {
+        0 => Some(10),
+        1..=ED_TIMEOUT_ENUM_MAX => 120_u32.checked_shl(timeout_enum.wrapping_sub(1).widen()),
+        _ => None,
+    }
+}
+
+/// The End Device Timeout enumeration a parent applies to a child whose
+/// enumeration comes from outside the R22 exchange.
+///
+/// For an enumeration from a backup or a host, that is the value itself when
+/// it is defined (0 to [`ED_TIMEOUT_ENUM_MAX`]), otherwise the R22 default
+/// [`ED_TIMEOUT_ENUM_DEFAULT`] (256 min).
+///
+/// An unknown value is never widened to the longest window: a child the
+/// parent knows nothing about gets exactly what a child that never
+/// negotiated gets.
+#[inline]
+#[must_use = "the enumeration is the child's timeout"]
+pub const fn ed_timeout_enum_or_default(timeout_enum: u8) -> u8 {
+    if timeout_enum <= ED_TIMEOUT_ENUM_MAX { timeout_enum } else { ED_TIMEOUT_ENUM_DEFAULT }
 }
 
 #[cfg(test)]
@@ -944,13 +1242,34 @@ mod tests {
         LinkStatusEntry,
         LinkStatusReport,
         NWK_REPORT_ID_SHIFT,
+        NwkCommandId,
         NwkHeader,
         PanIdConflictReport,
         PanIdUpdate,
+        RouteReply,
+        RouteRequest,
         ed_timeout_enum_or_default,
         ed_timeout_enum_to_seconds,
     };
     use zigbee_types::{PanId, ShortAddress};
+
+    #[test]
+    fn every_command_identifier_round_trips_through_its_wire_code() {
+        for code in 0x01..=0x0D_u8 {
+            assert_eq!(NwkCommandId::from_u8(code).map(u8::from), Some(code));
+        }
+        assert_eq!(NwkCommandId::from_u8(0x00), None);
+        assert_eq!(NwkCommandId::from_u8(0x0E), None);
+    }
+
+    /// `parts` one after the other in an array of `N` bytes.
+    fn concat<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
+        let mut out = [0_u8; N];
+        for (slot, &byte) in out.iter_mut().zip(parts.iter().flat_map(|part| part.iter())) {
+            *slot = byte;
+        }
+        out
+    }
 
     #[test]
     fn rejects_malformed_source_route_subframes() {
@@ -977,14 +1296,14 @@ mod tests {
         // Telink zb_sdk gateway: source-route flag, relay count 0, index 0,
         // followed by the payload.
         let frame: &[u8] = &[0x48, 0x04, 0x74, 0xF3, 0x00, 0x00, 0x1E, 0x28, 0, 0, 0xAA];
-        let (hdr, consumed) = NwkHeader::parse(frame).unwrap();
-        let sr = hdr.source_route.as_ref().unwrap();
-        assert_eq!((sr.relay_count, sr.relay_index), (0, 0));
-        assert!(sr.relay_list.is_empty());
-        assert_eq!(consumed, frame.len() - 1);
-        let mut out = [0u8; 16];
-        let n = hdr.serialize(&mut out);
-        assert_eq!(&out[..n], &frame[..consumed]);
+        let (hdr, consumed) = assert_some!(NwkHeader::parse(frame));
+        let route = assert_some!(hdr.source_route.as_ref());
+        assert_eq!((route.relay_count, route.relay_index), (0, 0));
+        assert!(route.relay_list.is_empty());
+        assert_eq!(consumed, frame.len().saturating_sub(1));
+        let mut out = [0_u8; 16];
+        let written = hdr.serialize(&mut out);
+        assert_eq!(out.get(..written), frame.get(..consumed));
     }
 
     #[test]
@@ -1000,13 +1319,9 @@ mod tests {
         }
 
         // The complete versions parse and consume every optional field.
-        let mut full = [0u8; 8 + 8 + 8 + 1 + 2];
-        full[..8].copy_from_slice(&[0x08, 0x19, 1, 0, 2, 0, 5, 1]);
-        full[8..16].fill(0xD1);
-        full[16..24].fill(0x51);
-        full[24] = 0x0C;
-        full[25..].copy_from_slice(&[0xAA, 0xBB]);
-        let (hdr, consumed) = NwkHeader::parse(&full).unwrap();
+        let full: [u8; 8 + 8 + 8 + 1 + 2] =
+            concat(&[&[0x08, 0x19, 1, 0, 2, 0, 5, 1], &[0xD1; 8], &[0x51; 8], &[0x0C], &[0xAA, 0xBB]]);
+        let (hdr, consumed) = assert_some!(NwkHeader::parse(&full));
         assert_eq!(consumed, 25);
         assert_eq!(hdr.dst_ieee, Some([0xD1; 8]));
         assert_eq!(hdr.src_ieee, Some([0x51; 8]));
@@ -1022,65 +1337,67 @@ mod tests {
     }
 
     #[test]
+    fn a_header_that_does_not_fit_the_buffer_writes_nothing_usable() {
+        let (hdr, consumed) = assert_some!(NwkHeader::parse(&[0x08, 0x00, 1, 0, 2, 0, 5, 1]));
+        assert_eq!(consumed, 8);
+        let mut short = [0_u8; 7];
+        assert_eq!(hdr.serialize(&mut short), 0);
+        let mut exact = [0_u8; 8];
+        assert_eq!(hdr.serialize(&mut exact), 8);
+    }
+
+    #[test]
     fn route_request_destination_ieee_bit_follows_the_address() {
-        use super::RouteRequest;
-        use zigbee_types::ShortAddress;
         // R22 §3.4.1.3.1: bit 5 is set if, and only if, the IEEE address is
         // carried. Many-to-one bits (3-4) and the multicast bit (6) pass.
         let with_ieee = RouteRequest {
             command_options:  0x08,
-            route_request_id: 0x12,
             dst_addr:         ShortAddress(0x23D9),
-            path_cost:        0,
             dst_ieee:         Some([0x5D, 0x5C, 0x5B, 0x5A, 0x00, 0x4B, 0x12, 0x00]),
+            path_cost:        0,
+            route_request_id: 0x12,
         };
-        let mut buf = [0u8; 16];
-        let len = with_ieee.serialize(&mut buf);
-        assert_eq!(&buf[..len], &[0x28, 0x12, 0xD9, 0x23, 0x00, 0x5D, 0x5C, 0x5B, 0x5A, 0x00, 0x4B, 0x12, 0x00]);
-        let parsed = RouteRequest::parse(&buf[..len]).unwrap();
+        let mut buf = [0_u8; 16];
+        let with_len = with_ieee.serialize(&mut buf);
+        let on_air = assert_some!(buf.get(..with_len));
+        assert_eq!(on_air, &[0x28, 0x12, 0xD9, 0x23, 0x00, 0x5D, 0x5C, 0x5B, 0x5A, 0x00, 0x4B, 0x12, 0x00]);
+        let parsed = assert_some!(RouteRequest::parse(on_air));
         assert_eq!(parsed.dst_ieee, with_ieee.dst_ieee);
 
         // A stale bit without an address is not put on air.
         let without = RouteRequest { command_options: 0x20, dst_ieee: None, ..with_ieee };
-        let len = without.serialize(&mut buf);
-        assert_eq!(&buf[..len], &[0x00, 0x12, 0xD9, 0x23, 0x00]);
+        let without_len = without.serialize(&mut buf);
+        assert_eq!(buf.get(..without_len), Some([0x00, 0x12, 0xD9, 0x23, 0x00].as_slice()));
     }
 
     #[test]
     fn route_commands_reject_truncated_optional_ieee_addresses() {
-        use super::{RouteReply, RouteRequest};
         // RREQ with the destination-IEEE option but only 3 address bytes.
         assert!(RouteRequest::parse(&[0x20, 1, 0x34, 0x12, 0, 1, 2, 3]).is_none());
-        let mut rreq = [0u8; 13];
-        rreq[..5].copy_from_slice(&[0x20, 1, 0x34, 0x12, 0]);
-        rreq[5..].fill(0xEE);
-        assert_eq!(RouteRequest::parse(&rreq).unwrap().dst_ieee, Some([0xEE; 8]));
+        let request: [u8; 13] = concat(&[&[0x20, 1, 0x34, 0x12, 0], &[0xEE; 8]]);
+        assert_eq!(assert_some!(RouteRequest::parse(&request)).dst_ieee, Some([0xEE; 8]));
 
         // RREP with both IEEE options: originator complete, responder cut
         // short.
-        let mut rrep = [0u8; 7 + 8 + 4];
-        rrep[..7].copy_from_slice(&[0x30, 1, 1, 0, 2, 0, 3]);
-        assert!(RouteReply::parse(&rrep).is_none());
+        let truncated: [u8; 7 + 8 + 4] = concat(&[&[0x30, 1, 1, 0, 2, 0, 3]]);
+        assert!(RouteReply::parse(&truncated).is_none());
         // Originator IEEE flagged but absent.
         assert!(RouteReply::parse(&[0x10, 1, 1, 0, 2, 0, 3]).is_none());
-        let mut ok = [0u8; 7 + 16];
-        ok[..7].copy_from_slice(&[0x30, 1, 1, 0, 2, 0, 3]);
-        ok[7..15].fill(0x0A);
-        ok[15..].fill(0x0B);
-        let parsed = RouteReply::parse(&ok).unwrap();
+        let complete: [u8; 7 + 16] = concat(&[&[0x30, 1, 1, 0, 2, 0, 3], &[0x0A; 8], &[0x0B; 8]]);
+        let parsed = assert_some!(RouteReply::parse(&complete));
         assert_eq!(parsed.originator_ieee, Some([0x0A; 8]));
         assert_eq!(parsed.responder_ieee, Some([0x0B; 8]));
     }
 
     #[test]
     fn ed_timeout_request_reserves_the_configuration_byte() {
-        let mut buf = [0xAAu8; 2];
+        let mut buf = [0xAA_u8; 2];
         assert_eq!(EdTimeoutRequest::max_timeout().serialize(&mut buf), 2);
         assert_eq!(buf, [ED_TIMEOUT_ENUM_MAX, 0x00]);
 
-        let mut buf = [0xAAu8; 2];
-        assert_eq!(EdTimeoutRequest::new(8).unwrap().serialize(&mut buf), 2);
-        assert_eq!(buf, [8, 0x00]);
+        let mut default_buf = [0xAA_u8; 2];
+        assert_eq!(assert_some!(EdTimeoutRequest::new(8)).serialize(&mut default_buf), 2);
+        assert_eq!(default_buf, [8, 0x00]);
     }
 
     #[test]
@@ -1088,7 +1405,7 @@ mod tests {
         for defined in 0..=ED_TIMEOUT_ENUM_MAX {
             assert_eq!(ed_timeout_enum_or_default(defined), defined);
         }
-        for undefined in [ED_TIMEOUT_ENUM_MAX + 1, 0x7F, 0xFF] {
+        for undefined in [ED_TIMEOUT_ENUM_MAX.saturating_add(1), 0x7F, 0xFF] {
             assert_eq!(
                 ed_timeout_enum_or_default(undefined),
                 ED_TIMEOUT_ENUM_DEFAULT,
@@ -1099,7 +1416,7 @@ mod tests {
 
     #[test]
     fn ed_timeout_request_rejects_undefined_enumerations() {
-        assert_eq!(EdTimeoutRequest::new(ED_TIMEOUT_ENUM_MAX + 1), None);
+        assert_eq!(EdTimeoutRequest::new(ED_TIMEOUT_ENUM_MAX.saturating_add(1)), None);
         assert_eq!(EdTimeoutRequest::new(0xFF), None);
         assert!(EdTimeoutRequest::new(0).is_some());
         assert!(EdTimeoutRequest::new(ED_TIMEOUT_ENUM_MAX).is_some());
@@ -1111,7 +1428,7 @@ mod tests {
         // Reserved End Device Configuration byte must be zero in R22.
         assert_eq!(EdTimeoutRequest::parse(&[14, 0x02]), None);
         assert_eq!(EdTimeoutRequest::parse(&[15, 0x00]), None);
-        assert_eq!(EdTimeoutRequest::parse(&[14, 0x00, 0x99]), Some(EdTimeoutRequest::max_timeout()),);
+        assert_eq!(EdTimeoutRequest::parse(&[14, 0x00, 0x99]), Some(EdTimeoutRequest::max_timeout()));
     }
 
     #[test]
@@ -1120,15 +1437,16 @@ mod tests {
         assert_eq!(ed_timeout_enum_to_seconds(1), Some(120));
         assert_eq!(ed_timeout_enum_to_seconds(2), Some(240));
         assert_eq!(ed_timeout_enum_to_seconds(8), Some(256 * 60));
-        assert_eq!(ed_timeout_enum_to_seconds(14), Some(16384 * 60));
+        // 16384 minutes.
+        assert_eq!(ed_timeout_enum_to_seconds(14), Some(0x4000 * 60));
         assert_eq!(ed_timeout_enum_to_seconds(15), None);
         assert_eq!(ed_timeout_enum_to_seconds(0xFF), None);
     }
 
     #[test]
     fn ed_timeout_response_round_trips_and_ignores_trailing_bytes() {
-        let response = EdTimeoutResponse { status: 0x00, parent_info: 0x03 };
-        let mut buf = [0xAAu8; 2];
+        let response = EdTimeoutResponse::new(0x00, 0x03);
+        let mut buf = [0xAA_u8; 2];
         assert_eq!(response.serialize(&mut buf), 2);
         assert_eq!(buf, [0x00, 0x03]);
         assert_eq!(EdTimeoutResponse::parse(&buf), Some(response));
@@ -1143,20 +1461,18 @@ mod tests {
         // R22 Figure 3-22: entry count bits 0-4, first frame bit 5, last frame
         // bit 6. R22 Figure 3-23: incoming cost bits 0-2, bit 3 reserved,
         // outgoing cost bits 4-6, bit 7 reserved.
-        let mut command = LinkStatusCommand { first_frame: true, last_frame: true, entries: heapless::Vec::new() };
-        command
-            .entries
-            .push(LinkStatusEntry { address: ShortAddress(0x1234), incoming_cost: 3, outgoing_cost: 5 })
-            .unwrap();
+        let mut command = LinkStatusCommand::new(true, true);
+        assert_ok!(command.entries.push(LinkStatusEntry::new(ShortAddress(0x1234), 3, 5)));
 
-        let mut buf = [0xAAu8; 8];
+        let mut buf = [0xAA_u8; 8];
         assert_eq!(command.serialize(&mut buf), Some(4));
-        assert_eq!(buf[..4], [0x61, 0x34, 0x12, 0x53]);
+        let payload = assert_some!(buf.get(..4));
+        assert_eq!(payload, [0x61, 0x34, 0x12, 0x53]);
 
-        let report = LinkStatusReport::parse(&buf[..4]).expect("the frame parses");
+        let report = assert_some!(LinkStatusReport::parse(payload), "the frame parses");
         assert!(report.first_frame() && report.last_frame());
         assert_eq!(report.len(), 1);
-        let entry = report.iter().next().unwrap();
+        let entry = assert_some!(report.iter().next());
         assert_eq!(entry.address, ShortAddress(0x1234));
         assert_eq!(entry.incoming_cost, 3);
         assert_eq!(entry.outgoing_cost, 5);
@@ -1166,8 +1482,8 @@ mod tests {
     fn link_status_reserved_bits_are_not_decoded_as_cost() {
         // Bits 3 and 7 are reserved: a sender that sets them must not change
         // the costs a receiver reads.
-        let report = LinkStatusReport::parse(&[0x61, 0x34, 0x12, 0x53 | 0x88]).expect("the frame parses");
-        let entry = report.iter().next().unwrap();
+        let report = assert_some!(LinkStatusReport::parse(&[0x61, 0x34, 0x12, 0x53 | 0x88]), "the frame parses");
+        let entry = assert_some!(report.iter().next());
         assert_eq!(entry.incoming_cost, 3);
         assert_eq!(entry.outgoing_cost, 5);
     }
@@ -1182,22 +1498,22 @@ mod tests {
 
     #[test]
     fn link_status_covered_range_follows_the_first_and_last_flags() {
-        let entries = [0x02u8 | LINK_STATUS_FIRST_FRAME, 0x00, 0x10, 0x11, 0x00, 0x20, 0x11];
-        let first = LinkStatusReport::parse(&entries).expect("the frame parses");
+        let entries = [0x02_u8 | LINK_STATUS_FIRST_FRAME, 0x00, 0x10, 0x11, 0x00, 0x20, 0x11];
+        let first = assert_some!(LinkStatusReport::parse(&entries), "the frame parses");
         // A first frame covers everything below its first entry ...
         assert!(first.covers(ShortAddress(0x0001)));
         assert!(first.covers(ShortAddress(0x2000)));
         // ... but nothing above its last entry, because a later frame does.
         assert!(!first.covers(ShortAddress(0x2001)));
 
-        let last = [0x02u8 | LINK_STATUS_LAST_FRAME, 0x00, 0x20, 0x11, 0x00, 0x30, 0x11];
-        let last = LinkStatusReport::parse(&last).expect("the frame parses");
+        let last_entries = [0x02_u8 | LINK_STATUS_LAST_FRAME, 0x00, 0x20, 0x11, 0x00, 0x30, 0x11];
+        let last = assert_some!(LinkStatusReport::parse(&last_entries), "the frame parses");
         assert!(!last.covers(ShortAddress(0x1FFF)));
         assert!(last.covers(ShortAddress(0x3000)));
         assert!(last.covers(ShortAddress(0xF000)));
 
-        let middle = [0x02u8, 0x00, 0x20, 0x11, 0x00, 0x30, 0x11];
-        let middle = LinkStatusReport::parse(&middle).expect("the frame parses");
+        let middle_entries = [0x02_u8, 0x00, 0x20, 0x11, 0x00, 0x30, 0x11];
+        let middle = assert_some!(LinkStatusReport::parse(&middle_entries), "the frame parses");
         assert!(!middle.covers(ShortAddress(0x1000)));
         assert!(middle.covers(ShortAddress(0x2500)));
         assert!(!middle.covers(ShortAddress(0x4000)));
@@ -1207,12 +1523,14 @@ mod tests {
     fn an_empty_single_frame_link_status_covers_every_address() {
         // "I have no router neighbours at all" is a statement about the whole
         // address space; an empty *fragment* says nothing.
-        let whole =
-            LinkStatusReport::parse(&[LINK_STATUS_FIRST_FRAME | LINK_STATUS_LAST_FRAME]).expect("the frame parses");
+        let whole = assert_some!(
+            LinkStatusReport::parse(&[LINK_STATUS_FIRST_FRAME | LINK_STATUS_LAST_FRAME]),
+            "the frame parses"
+        );
         assert!(whole.covers(ShortAddress(0x1234)));
         assert_eq!(whole.incoming_cost_for(ShortAddress(0x1234)), None);
 
-        let fragment = LinkStatusReport::parse(&[0x00]).expect("the frame parses");
+        let fragment = assert_some!(LinkStatusReport::parse(&[0x00]), "the frame parses");
         assert!(!fragment.covers(ShortAddress(0x1234)));
     }
 
@@ -1220,54 +1538,52 @@ mod tests {
 
     #[test]
     fn pan_id_conflict_report_round_trips_with_the_r22_field_order() {
-        let mut report = PanIdConflictReport { epid: [0x11; 8], pan_ids: heapless::Vec::new() };
-        report.pan_ids.push(PanId(0x1234)).unwrap();
-        report.pan_ids.push(PanId(0xABCD)).unwrap();
+        let mut report = PanIdConflictReport::new([0x11; 8]);
+        assert_ok!(report.pan_ids.push(PanId(0x1234)));
+        assert_ok!(report.pan_ids.push(PanId(0xABCD)));
 
-        let mut buf = [0xAAu8; 16];
+        let mut buf = [0xAA_u8; 16];
         assert_eq!(report.serialize(&mut buf), Some(13));
         // Command options: count 2 in bits 0-4, report identifier 0 (PAN ID
         // conflict) in bits 5-7.
-        assert_eq!(buf[0], 0x02);
-        assert_eq!(buf[1..9], [0x11; 8]);
-        assert_eq!(buf[9..13], [0x34, 0x12, 0xCD, 0xAB]);
-        assert_eq!(PanIdConflictReport::parse(&buf[..13]), Some(report));
+        let expected: [u8; 13] = concat(&[&[0x02], &[0x11; 8], &[0x34, 0x12, 0xCD, 0xAB]]);
+        let payload = assert_some!(buf.get(..13));
+        assert_eq!(payload, expected);
+        assert_eq!(PanIdConflictReport::parse(payload), Some(report));
     }
 
     #[test]
     fn network_report_rejects_reserved_types_and_truncation() {
-        let mut buf = [0u8; 13];
-        buf[0] = 0x02 | (1 << NWK_REPORT_ID_SHIFT); // reserved report type 1
-        assert!(PanIdConflictReport::parse(&buf).is_none());
+        // Reserved report type 1.
+        let reserved: [u8; 13] = concat(&[&[0x02 | (1 << NWK_REPORT_ID_SHIFT)]]);
+        assert!(PanIdConflictReport::parse(&reserved).is_none());
 
-        let mut buf = [0u8; 12];
-        buf[0] = 0x02; // two PAN IDs claimed, only one supplied
-        assert!(PanIdConflictReport::parse(&buf).is_none());
+        // Two PAN IDs claimed, only one supplied.
+        let truncated: [u8; 12] = concat(&[&[0x02]]);
+        assert!(PanIdConflictReport::parse(&truncated).is_none());
         assert!(PanIdConflictReport::parse(&[0x00; 8]).is_none());
     }
 
     #[test]
     fn pan_id_update_round_trips_with_the_r22_field_order() {
-        let update = PanIdUpdate { epid: [0x22; 8], update_id: 7, new_pan_id: PanId(0xBEEF) };
-        let mut buf = [0xAAu8; PanIdUpdate::WIRE_SIZE];
+        let update = PanIdUpdate { epid: [0x22; 8], new_pan_id: PanId(0xBEEF), update_id: 7 };
+        let mut buf = [0xAA_u8; PanIdUpdate::WIRE_SIZE];
         assert_eq!(update.serialize(&mut buf), Some(12));
         // One record, update identifier 0 (PAN identifier update).
-        assert_eq!(buf[0], 0x01);
-        assert_eq!(buf[1..9], [0x22; 8]);
-        assert_eq!(buf[9], 7);
-        assert_eq!(buf[10..12], [0xEF, 0xBE]);
+        let expected: [u8; PanIdUpdate::WIRE_SIZE] = concat(&[&[0x01], &[0x22; 8], &[7], &[0xEF, 0xBE]]);
+        assert_eq!(buf, expected);
         assert_eq!(PanIdUpdate::parse(&buf), Some(update));
     }
 
     #[test]
     fn network_update_rejects_reserved_types_and_wrong_record_counts() {
-        let mut buf = [0u8; PanIdUpdate::WIRE_SIZE];
-        buf[0] = 0x01 | (1 << NWK_REPORT_ID_SHIFT); // reserved update type 1
-        assert!(PanIdUpdate::parse(&buf).is_none());
+        // Reserved update type 1.
+        let reserved: [u8; PanIdUpdate::WIRE_SIZE] = concat(&[&[0x01 | (1 << NWK_REPORT_ID_SHIFT)]]);
+        assert!(PanIdUpdate::parse(&reserved).is_none());
 
-        let mut buf = [0u8; PanIdUpdate::WIRE_SIZE];
-        buf[0] = 0x02; // R22 §3.4.10.3.4 allows exactly one record
-        assert!(PanIdUpdate::parse(&buf).is_none());
+        // R22 §3.4.10.3.4 allows exactly one record.
+        let two_records: [u8; PanIdUpdate::WIRE_SIZE] = concat(&[&[0x02]]);
+        assert!(PanIdUpdate::parse(&two_records).is_none());
 
         assert!(PanIdUpdate::parse(&[0x01; 11]).is_none());
     }

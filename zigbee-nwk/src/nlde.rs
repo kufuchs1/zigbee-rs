@@ -430,7 +430,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // attaching an empty subframe would put a relay count of zero on air
         // and force every receiver to fall back to its routing table anyway.
         #[cfg(feature = "router")]
-        let source_route_subframe = if self.concentrator_active {
+        let source_route_subframe = if self.concentrator.active {
             self.source_route_table.lookup(dst_addr).filter(|relays| !relays.is_empty()).map(|relays| {
                 let mut relay_list = heapless::Vec::new();
                 for addr in relays {
@@ -827,6 +827,7 @@ impl<M: MacDriver> NwkLayer<M> {
             entry.refresh_end_device_timeout();
             entry.age = 0;
             entry.keepalive_confirmed = true;
+            #[cfg(feature = "router")]
             self.mark_child_countdowns();
         }
 
@@ -1237,8 +1238,8 @@ impl<M: MacDriver> NwkLayer<M> {
         // picked up after some later frame that reported nothing. The same
         // holds for the frame's authentication status, which the layers above
         // read while this frame is being delivered.
-        self.pending_command_outcome = None;
-        self.rx_authenticated = false;
+        self.rx_frame.command_outcome = None;
+        self.rx_frame.authenticated = false;
 
         // Parse NWK header
         let (header, consumed) = NwkHeader::parse(mac_payload)?;
@@ -1416,7 +1417,7 @@ impl<M: MacDriver> NwkLayer<M> {
         };
         // A network without NWK security has no stronger evidence to offer, so
         // its plaintext headers are all the identity there is.
-        self.rx_authenticated = !self.nib.security_enabled || payload.security_source().is_some();
+        self.rx_frame.authenticated = !self.nib.security_enabled || payload.security_source().is_some();
 
         // ── R22 §3.6.1.9.2 address conflict detection ──
         // Runs on the authenticated frame only (see above) and records what it
@@ -1449,7 +1450,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // transmitting neighbour's LQI average and incoming link cost; a
         // router heard for the first time becomes a neighbour.
         #[cfg(feature = "router")]
-        if self.rx_authenticated {
+        if self.rx_frame.authenticated {
             self.observe_transmitting_neighbor(
                 &header,
                 prev_hop.unwrap_or(src),
@@ -2976,9 +2977,9 @@ impl<M: MacDriver> NwkLayer<M> {
             }
         }
         let replace =
-            self.pending_command_outcome.as_ref().is_none_or(|existing| priority(&outcome) > priority(existing));
+            self.rx_frame.command_outcome.as_ref().is_none_or(|existing| priority(&outcome) > priority(existing));
         if replace {
-            self.pending_command_outcome = Some(outcome);
+            self.rx_frame.command_outcome = Some(outcome);
         }
     }
 
@@ -3352,7 +3353,7 @@ impl<M: MacDriver> NwkLayer<M> {
         if dst != self.nib.network_address && dst != ShortAddress::BROADCAST_RX_ON_WHEN_IDLE {
             return None;
         }
-        crate::host_events::host_event!(self.host_note_leave(src, leave.rejoin));
+        host_event!(self.host_note_leave(src, leave.rejoin));
         #[cfg(feature = "router")]
         let departing_child = self.neighbors.find_by_short(src).and_then(|entry| {
             matches!(
