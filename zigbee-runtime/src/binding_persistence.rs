@@ -5,45 +5,57 @@ use crate::{
     role::DeviceRole,
     security_store::{PersistentReplayCounter, SecurityStateStore, SecurityStoreError},
 };
+use zigbee_aps::{
+    ApsStatus,
+    frames::{ApsFrameType, ApsHeader},
+};
 use zigbee_mac::MacDriver;
-use zigbee_zdo::{ZdoError, handler::PreparedBindingResponse};
+use zigbee_zdo::{BIND_REQ, UNBIND_REQ, ZdoError, handler::PreparedBindingResponse};
 
+/// Why [`ZigbeeDevice::complete_binding_persistence`] could not complete the
+/// pending Bind/Unbind transaction. The transaction stays pending; retrying
+/// never reapplies the binding mutation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "the router application names `binding_persistence::BindingPersistenceError`; the rename belongs to the \
+              integration step"
+)]
 pub enum BindingPersistenceError {
-    SnapshotRequired,
-    Security(SecurityStoreError),
-    Acknowledgement(zigbee_aps::ApsStatus),
+    /// Sending the pending APS acknowledgement failed.
+    Acknowledgement(ApsStatus),
+    /// Sending the prepared ZDO Bind/Unbind response failed.
     Response(ZdoError),
+    /// Committing the security state failed.
+    Security(SecurityStoreError),
+    /// The live APS tables differ from the last stored snapshot: store the
+    /// APS-table snapshot first.
+    SnapshotRequired,
 }
 
 impl From<SecurityStoreError> for BindingPersistenceError {
+    #[inline]
     fn from(error: SecurityStoreError) -> Self { Self::Security(error) }
 }
 
+/// The single Bind/Unbind transaction a store-backed receive keeps until the
+/// APS-table store and the security journal have committed.
 #[derive(Default)]
 pub(crate) struct BindingPersistence {
-    pub(crate) enabled:  bool,
-    pub(crate) response: Option<PreparedBindingResponse>,
-}
-
-pub(crate) fn is_binding_request(payload: &[u8]) -> bool {
-    use zigbee_aps::frames::{ApsFrameType, ApsHeader};
-
-    ApsHeader::parse(payload).is_some_and(|(header, _)| {
-        header.frame_control.frame_type == ApsFrameType::Data as u8
-            && header.dst_endpoint == Some(0)
-            && matches!(header.cluster_id, Some(zigbee_zdo::BIND_REQ | zigbee_zdo::UNBIND_REQ))
-    })
+    /// The composition owns a durable APS-table store
+    /// ([`ZigbeeDevice::set_binding_persistence_enabled`]).
+    pub enabled:  bool,
+    /// The prepared ZDO response held back until the commit.
+    pub response: Option<PreparedBindingResponse>,
 }
 
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
-    /// Select only when the composition owns a durable APS-table store.
-    /// Store-backed receive then retains one prepared Bind/Unbind response
-    /// until that store and the security journal have committed. Compositions
-    /// without this opt-in retain their existing volatile behavior.
-    pub fn set_binding_persistence_enabled(&mut self, enabled: bool) { self.binding_persistence.enabled = enabled; }
-
-    pub fn binding_persistence_pending(&self) -> bool { self.binding_persistence.response.is_some() }
+    /// Whether a prepared Bind/Unbind response waits for
+    /// [`Self::complete_binding_persistence`].
+    #[inline]
+    #[must_use = "the transaction state is only queried"]
+    pub const fn binding_persistence_pending(&self) -> bool { self.binding_persistence.response.is_some() }
 
     /// Complete after successfully saving the APS-table snapshot. No new
     /// receive may overwrite this single transaction before completion.
@@ -51,10 +63,20 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Replay floors precede the ACK, which precedes the ZDO response. The
     /// prepared response and any unsent ACK remain owned across errors or
     /// cancellation; retry never reapplies the binding mutation.
-    pub async fn complete_binding_persistence<S: SecurityStateStore>(
-        &mut self,
-        store: &mut S,
-    ) -> Result<(), BindingPersistenceError> {
+    ///
+    /// # Errors
+    ///
+    /// [`BindingPersistenceError::SnapshotRequired`] while the live APS tables
+    /// are not stored yet, [`BindingPersistenceError::Security`] when the
+    /// security state cannot be committed, and
+    /// [`BindingPersistenceError::Acknowledgement`] or
+    /// [`BindingPersistenceError::Response`] when sending the APS
+    /// acknowledgement or the ZDO response fails.
+    #[inline]
+    pub async fn complete_binding_persistence<S>(&mut self, store: &mut S) -> Result<(), BindingPersistenceError>
+    where
+        S: SecurityStateStore,
+    {
         let Some(response) = self.binding_persistence.response else {
             return Ok(());
         };
@@ -77,21 +99,40 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         self.binding_persistence.response = None;
         Ok(())
     }
+
+    /// Select only when the composition owns a durable APS-table store.
+    /// Store-backed receive then retains one prepared Bind/Unbind response
+    /// until that store and the security journal have committed. Compositions
+    /// without this opt-in retain their existing volatile behavior.
+    #[inline]
+    pub const fn set_binding_persistence_enabled(&mut self, enabled: bool) {
+        self.binding_persistence.enabled = enabled;
+    }
+}
+
+/// Whether the APS frame `payload` is a ZDO Bind or Unbind request.
+pub(crate) fn is_binding_request(payload: &[u8]) -> bool {
+    ApsHeader::parse(payload).is_some_and(|(header, _)| {
+        header.frame_control.frame_type == u8::from(ApsFrameType::Data)
+            && header.dst_endpoint == Some(0)
+            && matches!(header.cluster_id, Some(BIND_REQ | UNBIND_REQ))
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::BindingPersistence;
     use core::mem::size_of;
+    use zigbee_aps::security::ApsReplayCounter;
+    use zigbee_zdo::handler::PreparedBindingResponse;
 
     #[test]
     fn binding_transaction_metadata_stays_bounded() {
         let response = size_of::<PreparedBindingResponse>();
         let runtime = size_of::<BindingPersistence>();
-        let aps = size_of::<Option<zigbee_aps::security::ApsReplayCounter>>();
-        assert_eq!(response, 6);
-        assert!(runtime <= 12);
-        assert!(aps <= 32);
-        std::println!("binding metadata: response={response}, runtime={runtime}, APS replay={aps}");
+        let aps = size_of::<Option<ApsReplayCounter>>();
+        assert_eq!(response, 6, "prepared binding response is {response} bytes");
+        assert!(runtime <= 12, "runtime binding metadata is {runtime} bytes");
+        assert!(aps <= 32, "APS replay counter is {aps} bytes");
     }
 }

@@ -6,17 +6,39 @@
 //! ZDP dispatcher in [`crate::handler`].
 
 use crate::{
+    ZDP_MAX_RX_PAYLOAD,
     ZdoError,
-    descriptors::{NodeDescriptor, PowerDescriptor, SimpleDescriptor},
+    ZdpStatus,
+    codec::{Reader, Writer},
+    descriptors::{MAX_CLUSTERS, NodeDescriptor, PowerDescriptor, SimpleDescriptor, write_clusters},
 };
 use heapless::Vec;
 use zigbee_types::{IeeeAddress, ShortAddress};
+
+/// Largest `NumAssocDev` one unfragmented address response can carry.
+///
+/// `(ZDP_MAX_RX_PAYLOAD - TSN(1) - 13) / 2 = 43`, reached by an unsecured
+/// frame. A NWK-secured response holds at most 34 and a concentrator's own
+/// response 25, so every frame this stack can receive or send fits.
+pub const NWK_ADDR_RSP_MAX_ASSOC_DEV: usize = (ZDP_MAX_RX_PAYLOAD - 1 - NwkAddrRsp::MIN_SIZE - 2).div_euclid(2);
+
+const _: () = assert!(NWK_ADDR_RSP_MAX_ASSOC_DEV == 43, "43 addresses fill an unsecured frame");
+
+/// Capacity of the endpoint lists of [`ActiveEpRsp`] and [`MatchDescRsp`].
+const MAX_ENDPOINT_LIST: usize = 32;
+
+// An endpoint count goes on the wire as one byte.
+const _: () = assert!(MAX_ENDPOINT_LIST <= 0xFF, "an endpoint count is one byte");
+
+/// Size of the `Status | NWKAddrOfInterest` prefix of a descriptor response.
+const RSP_HEADER_LEN: usize = 3;
 
 // ── NWK_addr (0x0000 / 0x8000) ─────────────────────────────────
 
 /// Request type field for address discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum RequestType {
     /// Single device response.
     Single   = 0x00,
@@ -24,55 +46,89 @@ pub enum RequestType {
     Extended = 0x01,
 }
 
-/// NWK_addr_req — resolve an IEEE address to a NWK address.
+impl RequestType {
+    /// The request type with the code `code`.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidData`] for a reserved code.
+    const fn parse(code: u8) -> Result<Self, ZdoError> {
+        match code {
+            0 => Ok(Self::Single),
+            1 => Ok(Self::Extended),
+            _ => Err(ZdoError::InvalidData),
+        }
+    }
+}
+
+impl From<RequestType> for u8 {
+    /// The request type field on the wire.
+    #[inline]
+    fn from(request_type: RequestType) -> Self {
+        match request_type {
+            RequestType::Single => 0x00,
+            RequestType::Extended => 0x01,
+        }
+    }
+}
+
+/// `NWK_addr_req` — resolve an IEEE address to a NWK address.
 ///
 /// ```text
 /// IEEE_addr(8) | request_type(1) | start_index(1)
 /// ```
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack's tests build `NwkAddrReq` with a struct literal; the switch belongs to the integration step"
+)]
 pub struct NwkAddrReq {
+    /// IEEE address to resolve.
     pub ieee_addr:    IeeeAddress,
+    /// Single or extended response.
     pub request_type: RequestType,
+    /// First associated device to list in an extended response.
     pub start_index:  u8,
 }
 
 impl NwkAddrReq {
+    /// On-the-wire size in bytes.
     pub const MIN_SIZE: usize = 10;
 
+    /// Parse a `NWK_addr_req` payload.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than
+    /// [`Self::MIN_SIZE`], [`ZdoError::InvalidData`] for a reserved request
+    /// type.
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        let mut reader = Reader::new(data);
+        let ieee_addr = reader.array()?;
+        let [request_type, start_index] = reader.array()?;
+        Ok(Self { ieee_addr, request_type: RequestType::parse(request_type)?, start_index })
+    }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
+    /// [`Self::MIN_SIZE`].
+    #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::MIN_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
-        buf[0..8].copy_from_slice(&self.ieee_addr);
-        buf[8] = self.request_type as u8;
-        buf[9] = self.start_index;
-        Ok(Self::MIN_SIZE)
-    }
-
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < Self::MIN_SIZE {
-            return Err(ZdoError::InvalidLength);
-        }
-        let mut ieee_addr = [0u8; 8];
-        ieee_addr.copy_from_slice(&data[0..8]);
-        let request_type = match data[8] {
-            0 => RequestType::Single,
-            1 => RequestType::Extended,
-            _ => return Err(ZdoError::InvalidData),
-        };
-        Ok(Self { ieee_addr, request_type, start_index: data[9] })
+        let mut writer = Writer::new(buf);
+        writer.put(&self.ieee_addr)?;
+        writer.put(&[self.request_type.into(), self.start_index])?;
+        Ok(writer.len())
     }
 }
 
-/// Largest `NumAssocDev` one unfragmented address response can carry:
-/// `(ZDP_MAX_RX_PAYLOAD - TSN(1) - 13) / 2 = 43`, reached by an unsecured
-/// frame. A NWK-secured response holds at most 34 and a concentrator's own
-/// response 25, so every frame this stack can receive or send fits.
-pub const NWK_ADDR_RSP_MAX_ASSOC_DEV: usize = (crate::ZDP_MAX_RX_PAYLOAD - 1 - NwkAddrRsp::MIN_SIZE - 2) / 2;
-
-const _: () = assert!(NWK_ADDR_RSP_MAX_ASSOC_DEV == 43);
-
-/// NWK_addr_rsp — response to [`NwkAddrReq`] (R22 Table 2-92).
+/// `NWK_addr_rsp` — response to [`NwkAddrReq`] (R22 Table 2-92).
 ///
 /// ```text
 /// status(1) | IEEE_addr(8) | NWK_addr(2) | [num_assoc(1) | [start_idx(1) | assoc_list(2·N)]]
@@ -89,455 +145,671 @@ const _: () = assert!(NWK_ADDR_RSP_MAX_ASSOC_DEV == 43);
 /// Single and non-SUCCESS responses, and matching the form to the request type
 /// and status is left to the caller.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-bdb's tests and kufuchs1/pmg24_rust build `NwkAddrRsp` with struct literals; the switch belongs \
+              to the integration step"
+)]
 pub struct NwkAddrRsp {
-    pub status:         crate::ZdpStatus,
-    pub ieee_addr:      IeeeAddress,
-    pub nwk_addr:       ShortAddress,
-    pub num_assoc_dev:  u8,
-    pub start_index:    u8,
+    /// Short addresses of the listed associated devices.
     pub assoc_dev_list: Vec<ShortAddress, NWK_ADDR_RSP_MAX_ASSOC_DEV>,
+    /// IEEE address of the device.
+    pub ieee_addr:      IeeeAddress,
+    /// Number of associated devices listed (0 omits the list).
+    pub num_assoc_dev:  u8,
+    /// Short address of the device.
+    pub nwk_addr:       ShortAddress,
+    /// Index of the first listed associated device.
+    pub start_index:    u8,
+    /// Outcome of the request.
+    pub status:         ZdpStatus,
 }
 
 impl NwkAddrRsp {
+    /// Size without the association extension.
     pub const MIN_SIZE: usize = 11;
 
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let total = Self::MIN_SIZE + if self.num_assoc_dev > 0 { 2 + self.assoc_dev_list.len() * 2 } else { 0 };
-        if buf.len() < total {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        buf[0] = self.status as u8;
-        buf[1..9].copy_from_slice(&self.ieee_addr);
-        buf[9..11].copy_from_slice(&self.nwk_addr.0.to_le_bytes());
-        let mut off = 11;
-        if self.num_assoc_dev > 0 {
-            buf[off] = self.num_assoc_dev;
-            off += 1;
-            buf[off] = self.start_index;
-            off += 1;
-            for a in self.assoc_dev_list.iter() {
-                buf[off..off + 2].copy_from_slice(&a.0.to_le_bytes());
-                off += 2;
-            }
-        }
-        Ok(off)
-    }
-
+    /// Parse a `NWK_addr_rsp` / `IEEE_addr_rsp` payload.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] for a truncated frame,
+    /// [`ZdoError::InvalidData`] for an unknown status or a list longer than
+    /// [`NWK_ADDR_RSP_MAX_ASSOC_DEV`].
+    #[inline]
     pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         if data.len() < Self::MIN_SIZE {
             return Err(ZdoError::InvalidLength);
         }
-        let status = crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?;
-        let mut ieee_addr = [0u8; 8];
-        ieee_addr.copy_from_slice(&data[1..9]);
-        let nwk_addr = ShortAddress(u16::from_le_bytes([data[9], data[10]]));
-        let (num_assoc_dev, start_index, list) = match &data[Self::MIN_SIZE..] {
-            [] | [0] => (0, 0, &[][..]),
+        let mut reader = Reader::new(data);
+        let status = read_status(&mut reader)?;
+        let ieee_addr = reader.array()?;
+        let nwk_addr = reader.short_address()?;
+        let (num_assoc_dev, start_index) = match *reader.rest() {
+            [] | [0] => (0, 0),
             [_] => return Err(ZdoError::InvalidLength),
-            [num, start, list @ ..] => (*num, *start, list),
+            [..] => (reader.byte()?, reader.byte()?),
         };
-        let count = usize::from(num_assoc_dev);
-        let list = list.get(..2 * count).ok_or(ZdoError::InvalidLength)?;
+        let count = num_assoc_dev.widen::<usize>();
+        let list = reader.take(count.saturating_mul(2))?;
         if count > NWK_ADDR_RSP_MAX_ASSOC_DEV {
             return Err(ZdoError::InvalidData);
         }
-        let mut assoc_dev_list = Vec::new();
-        for a in list.as_chunks::<2>().0 {
-            assoc_dev_list.push(ShortAddress(u16::from_le_bytes([a[0], a[1]]))).map_err(|_| ZdoError::InvalidData)?;
+        let assoc_dev_list =
+            list.as_chunks::<2>().0.iter().copied().map(|address| ShortAddress(u16::from_le_bytes(address))).collect();
+        Ok(Self { assoc_dev_list, ieee_addr, num_assoc_dev, nwk_addr, start_index, status })
+    }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// The association extension is written when `num_assoc_dev` is not 0.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        let extension =
+            if self.num_assoc_dev > 0 { self.assoc_dev_list.len().saturating_mul(2).saturating_add(2) } else { 0 };
+        if buf.len() < Self::MIN_SIZE.saturating_add(extension) {
+            return Err(ZdoError::BufferTooSmall);
         }
-        Ok(Self { status, ieee_addr, nwk_addr, num_assoc_dev, start_index, assoc_dev_list })
+        let mut writer = Writer::new(buf);
+        writer.byte(self.status.into())?;
+        writer.put(&self.ieee_addr)?;
+        writer.short_address(self.nwk_addr)?;
+        if self.num_assoc_dev > 0 {
+            writer.put(&[self.num_assoc_dev, self.start_index])?;
+            for address in &self.assoc_dev_list {
+                writer.short_address(*address)?;
+            }
+        }
+        Ok(writer.len())
     }
 }
 
 // ── IEEE_addr (0x0001 / 0x8001) ─────────────────────────────────
 
-/// IEEE_addr_req — resolve a NWK address to an IEEE address.
+/// `IEEE_addr_req` — resolve a NWK address to an IEEE address.
 ///
 /// ```text
 /// NWK_addr_of_interest(2) | request_type(1) | start_index(1)
 /// ```
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack's tests build `IeeeAddrReq` with a struct literal; the switch belongs to the integration step"
+)]
 pub struct IeeeAddrReq {
+    /// Short address to resolve.
     pub nwk_addr_of_interest: ShortAddress,
+    /// Single or extended response.
     pub request_type:         RequestType,
+    /// First associated device to list in an extended response.
     pub start_index:          u8,
 }
 
 impl IeeeAddrReq {
+    /// On-the-wire size in bytes.
     pub const MIN_SIZE: usize = 4;
 
+    /// Parse an `IEEE_addr_req` payload.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than
+    /// [`Self::MIN_SIZE`], [`ZdoError::InvalidData`] for a reserved request
+    /// type.
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        let mut reader = Reader::new(data);
+        let nwk_addr_of_interest = reader.short_address()?;
+        let [request_type, start_index] = reader.array()?;
+        Ok(Self { nwk_addr_of_interest, request_type: RequestType::parse(request_type)?, start_index })
+    }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
+    /// [`Self::MIN_SIZE`].
+    #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::MIN_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
-        buf[0..2].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        buf[2] = self.request_type as u8;
-        buf[3] = self.start_index;
-        Ok(Self::MIN_SIZE)
-    }
-
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < Self::MIN_SIZE {
-            return Err(ZdoError::InvalidLength);
-        }
-        let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[0], data[1]]));
-        let request_type = match data[2] {
-            0 => RequestType::Single,
-            1 => RequestType::Extended,
-            _ => return Err(ZdoError::InvalidData),
-        };
-        Ok(Self { nwk_addr_of_interest, request_type, start_index: data[3] })
+        let mut writer = Writer::new(buf);
+        writer.short_address(self.nwk_addr_of_interest)?;
+        writer.put(&[self.request_type.into(), self.start_index])?;
+        Ok(writer.len())
     }
 }
 
-/// IEEE_addr_rsp — same structure as [`NwkAddrRsp`].
+/// `IEEE_addr_rsp` — same structure as [`NwkAddrRsp`].
 pub type IeeeAddrRsp = NwkAddrRsp;
 
 // ── Node_Desc (0x0002 / 0x8002) ────────────────────────────────
 
-/// Node_Desc_req: `NWK_addr_of_interest(2)`
+/// `Node_Desc_req`: `NWK_addr_of_interest(2)`.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack's tests build `NodeDescReq` with a struct literal; the switch belongs to the integration step"
+)]
 pub struct NodeDescReq {
+    /// Short address of the device whose descriptor is requested.
     pub nwk_addr_of_interest: ShortAddress,
 }
 
 impl NodeDescReq {
+    /// On-the-wire size in bytes.
     pub const SIZE: usize = 2;
 
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        if buf.len() < Self::SIZE {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        buf[0..2].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        Ok(Self::SIZE)
+    /// Parse a `Node_Desc_req` payload.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than
+    /// [`Self::SIZE`].
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        Ok(Self { nwk_addr_of_interest: Reader::new(data).short_address()? })
     }
 
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < Self::SIZE {
-            return Err(ZdoError::InvalidLength);
-        }
-        Ok(Self { nwk_addr_of_interest: ShortAddress(u16::from_le_bytes([data[0], data[1]])) })
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
+    /// [`Self::SIZE`].
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        let mut writer = Writer::new(buf);
+        writer.short_address(self.nwk_addr_of_interest)?;
+        Ok(writer.len())
     }
 }
 
-/// Node_Desc_rsp: `status(1) | NWK_addr(2) | node_descriptor(13)`
+/// `Node_Desc_rsp`: `status(1) | NWK_addr(2) | node_descriptor(13)`.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "kufuchs1/pmg24_rust and zigbee-bdb's tests build `NodeDescRsp` with struct literals; the switch belongs \
+              to the integration step"
+)]
 pub struct NodeDescRsp {
-    pub status:               crate::ZdpStatus,
-    pub nwk_addr_of_interest: ShortAddress,
+    /// The node descriptor, present on success.
     pub node_descriptor:      Option<NodeDescriptor>,
+    /// Short address of the device the descriptor describes.
+    pub nwk_addr_of_interest: ShortAddress,
+    /// Outcome of the request.
+    pub status:               ZdpStatus,
 }
 
 impl NodeDescRsp {
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let min = 3;
-        if buf.len() < min {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        buf[0] = self.status as u8;
-        buf[1..3].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        if let Some(ref nd) = self.node_descriptor {
-            let n = nd.serialize(&mut buf[3..])?;
-            Ok(3 + n)
-        } else {
-            Ok(3)
-        }
-    }
-
+    /// Parse a `Node_Desc_rsp` payload.
+    ///
+    /// The descriptor is kept when the status is SUCCESS and the payload
+    /// holds a complete one.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than three bytes,
+    /// [`ZdoError::InvalidData`] for an unknown status or a malformed
+    /// descriptor.
+    #[inline]
     pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < 3 {
-            return Err(ZdoError::InvalidLength);
-        }
-        let status = crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?;
-        let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[1], data[2]]));
-        let node_descriptor = if status == crate::ZdpStatus::Success && data.len() >= 3 + NodeDescriptor::WIRE_SIZE {
-            Some(NodeDescriptor::parse(&data[3..])?)
+        let (status, nwk_addr_of_interest, descriptor) = read_rsp_header(data)?;
+        let node_descriptor = if status == ZdpStatus::Success && descriptor.len() >= NodeDescriptor::WIRE_SIZE {
+            Some(NodeDescriptor::parse(descriptor)?)
         } else {
             None
         };
-        Ok(Self { status, nwk_addr_of_interest, node_descriptor })
+        Ok(Self { node_descriptor, nwk_addr_of_interest, status })
+    }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        let mut writer = write_rsp_header(buf, self.status, self.nwk_addr_of_interest)?;
+        if let Some(descriptor) = self.node_descriptor {
+            let len = descriptor.serialize(writer.tail())?;
+            writer.skip(len)?;
+        }
+        Ok(writer.len())
     }
 }
 
 // ── Power_Desc (0x0003 / 0x8003) ───────────────────────────────
 
-/// Power_Desc_req: `NWK_addr_of_interest(2)`
+/// `Power_Desc_req`: `NWK_addr_of_interest(2)`.
 pub type PowerDescReq = NodeDescReq;
 
-/// Power_Desc_rsp: `status(1) | NWK_addr(2) | power_descriptor(2)`
+/// `Power_Desc_rsp`: `status(1) | NWK_addr(2) | power_descriptor(2)`.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "kufuchs1/pmg24_rust builds `PowerDescRsp` with a struct literal; the switch belongs to the integration \
+              step"
+)]
 pub struct PowerDescRsp {
-    pub status:               crate::ZdpStatus,
+    /// Short address of the device the descriptor describes.
     pub nwk_addr_of_interest: ShortAddress,
+    /// The power descriptor, present on success.
     pub power_descriptor:     Option<PowerDescriptor>,
+    /// Outcome of the request.
+    pub status:               ZdpStatus,
 }
 
 impl PowerDescRsp {
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        if buf.len() < 3 {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        buf[0] = self.status as u8;
-        buf[1..3].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        if let Some(ref pd) = self.power_descriptor {
-            let n = pd.serialize(&mut buf[3..])?;
-            Ok(3 + n)
-        } else {
-            Ok(3)
-        }
-    }
-
+    /// Parse a `Power_Desc_rsp` payload.
+    ///
+    /// The descriptor is kept when the status is SUCCESS and the payload
+    /// holds a complete one.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than three bytes,
+    /// [`ZdoError::InvalidData`] for an unknown status.
+    #[inline]
     pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < 3 {
-            return Err(ZdoError::InvalidLength);
-        }
-        let status = crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?;
-        let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[1], data[2]]));
-        let power_descriptor = if status == crate::ZdpStatus::Success && data.len() >= 3 + PowerDescriptor::WIRE_SIZE {
-            Some(PowerDescriptor::parse(&data[3..])?)
+        let (status, nwk_addr_of_interest, descriptor) = read_rsp_header(data)?;
+        let power_descriptor = if status == ZdpStatus::Success && descriptor.len() >= PowerDescriptor::WIRE_SIZE {
+            Some(PowerDescriptor::parse(descriptor)?)
         } else {
             None
         };
-        Ok(Self { status, nwk_addr_of_interest, power_descriptor })
+        Ok(Self { nwk_addr_of_interest, power_descriptor, status })
+    }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        let mut writer = write_rsp_header(buf, self.status, self.nwk_addr_of_interest)?;
+        if let Some(descriptor) = self.power_descriptor {
+            let len = descriptor.serialize(writer.tail())?;
+            writer.skip(len)?;
+        }
+        Ok(writer.len())
     }
 }
 
 // ── Simple_Desc (0x0004 / 0x8004) ──────────────────────────────
 
-/// Simple_Desc_req: `NWK_addr_of_interest(2) | endpoint(1)`
+/// `Simple_Desc_req`: `NWK_addr_of_interest(2) | endpoint(1)`.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack's tests build `SimpleDescReq` with a struct literal; the switch belongs to the integration step"
+)]
 pub struct SimpleDescReq {
-    pub nwk_addr_of_interest: ShortAddress,
+    /// Endpoint whose descriptor is requested.
     pub endpoint:             u8,
+    /// Short address of the device whose descriptor is requested.
+    pub nwk_addr_of_interest: ShortAddress,
 }
 
 impl SimpleDescReq {
+    /// On-the-wire size in bytes.
     pub const SIZE: usize = 3;
 
+    /// Parse a `Simple_Desc_req` payload.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than
+    /// [`Self::SIZE`].
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        let mut reader = Reader::new(data);
+        let nwk_addr_of_interest = reader.short_address()?;
+        Ok(Self { endpoint: reader.byte()?, nwk_addr_of_interest })
+    }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
+    /// [`Self::SIZE`].
+    #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
-        buf[0..2].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        buf[2] = self.endpoint;
-        Ok(Self::SIZE)
-    }
-
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < Self::SIZE {
-            return Err(ZdoError::InvalidLength);
-        }
-        Ok(Self {
-            nwk_addr_of_interest: ShortAddress(u16::from_le_bytes([data[0], data[1]])),
-            endpoint:             data[2],
-        })
+        let mut writer = Writer::new(buf);
+        writer.short_address(self.nwk_addr_of_interest)?;
+        writer.byte(self.endpoint)?;
+        Ok(writer.len())
     }
 }
 
-/// Simple_Desc_rsp: `status(1) | NWK_addr(2) | length(1) |
-/// simple_descriptor(var)`
+/// `Simple_Desc_rsp`: `status(1) | NWK_addr(2) | length(1) |
+/// simple_descriptor(var)`.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-bdb's tests and kufuchs1/pmg24_rust build `SimpleDescRsp` with struct literals; the switch \
+              belongs to the integration step"
+)]
 pub struct SimpleDescRsp {
-    pub status:               crate::ZdpStatus,
+    /// Short address of the device the descriptor describes.
     pub nwk_addr_of_interest: ShortAddress,
+    /// The simple descriptor, present on success.
     pub simple_descriptor:    Option<SimpleDescriptor>,
+    /// Outcome of the request.
+    pub status:               ZdpStatus,
 }
 
 impl SimpleDescRsp {
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        if buf.len() < 4 {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        buf[0] = self.status as u8;
-        buf[1..3].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        if let Some(ref sd) = self.simple_descriptor {
-            let desc_len = sd.wire_size();
-            buf[3] = desc_len as u8;
-            let n = sd.serialize(&mut buf[4..])?;
-            Ok(4 + n)
-        } else {
-            buf[3] = 0;
-            Ok(4)
-        }
-    }
-
+    /// Parse a `Simple_Desc_rsp` payload.
+    ///
+    /// The descriptor is kept when its length is not 0 and the payload holds
+    /// that many bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than four bytes or
+    /// the descriptor is truncated, [`ZdoError::InvalidData`] for an unknown
+    /// status or a malformed descriptor.
+    #[inline]
     pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < 4 {
+        if data.len() < RSP_HEADER_LEN.saturating_add(1) {
             return Err(ZdoError::InvalidLength);
         }
-        let status = crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?;
-        let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[1], data[2]]));
-        let desc_len = data[3] as usize;
-        let simple_descriptor = if desc_len > 0 && data.len() >= 4 + desc_len {
-            Some(SimpleDescriptor::parse(&data[4..4 + desc_len])?)
+        let (status, nwk_addr_of_interest, rest) = read_rsp_header(data)?;
+        let mut reader = Reader::new(rest);
+        let descriptor_len = reader.byte()?.widen();
+        let simple_descriptor = reader
+            .take(descriptor_len)
+            .ok()
+            .filter(|descriptor| !descriptor.is_empty())
+            .map(SimpleDescriptor::parse)
+            .transpose()?;
+        Ok(Self { nwk_addr_of_interest, simple_descriptor, status })
+    }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        if buf.len() <= RSP_HEADER_LEN {
+            return Err(ZdoError::BufferTooSmall);
+        }
+        let mut writer = write_rsp_header(buf, self.status, self.nwk_addr_of_interest)?;
+        if let Some(descriptor) = self.simple_descriptor.as_ref() {
+            // At most 8 + 2 · 2 · `MAX_CLUSTERS` = 72 bytes.
+            writer.byte(descriptor.wire_size().truncate())?;
+            let len = descriptor.serialize(writer.tail())?;
+            writer.skip(len)?;
         } else {
-            None
-        };
-        Ok(Self { status, nwk_addr_of_interest, simple_descriptor })
+            writer.byte(0)?;
+        }
+        Ok(writer.len())
     }
 }
 
 // ── Active_EP (0x0005 / 0x8005) ────────────────────────────────
 
-/// Active_EP_req: `NWK_addr_of_interest(2)`
+/// `Active_EP_req`: `NWK_addr_of_interest(2)`.
 pub type ActiveEpReq = NodeDescReq;
 
-/// Active_EP_rsp: `status(1) | NWK_addr(2) | EP_count(1) | EP_list(N)`
+/// `Active_EP_rsp`: `status(1) | NWK_addr(2) | EP_count(1) | EP_list(N)`.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "kufuchs1/pmg24_rust builds `ActiveEpRsp` with a struct literal; the switch belongs to the integration \
+              step"
+)]
 pub struct ActiveEpRsp {
-    pub status:               crate::ZdpStatus,
+    /// The active endpoints.
+    pub active_ep_list:       Vec<u8, MAX_ENDPOINT_LIST>,
+    /// Short address of the device the list describes.
     pub nwk_addr_of_interest: ShortAddress,
-    pub active_ep_list:       Vec<u8, 32>,
+    /// Outcome of the request.
+    pub status:               ZdpStatus,
 }
 
 impl ActiveEpRsp {
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let total = 4 + self.active_ep_list.len();
-        if buf.len() < total {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        buf[0] = self.status as u8;
-        buf[1..3].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        buf[3] = self.active_ep_list.len() as u8;
-        buf[4..total].copy_from_slice(&self.active_ep_list);
-        Ok(total)
+    /// Parse an `Active_EP_rsp` payload, keeping the first 32 endpoints.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than its endpoint
+    /// count announces, [`ZdoError::InvalidData`] for an unknown status.
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        let (status, nwk_addr_of_interest, active_ep_list) = parse_endpoint_list_rsp(data)?;
+        Ok(Self { active_ep_list, nwk_addr_of_interest, status })
     }
 
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < 4 {
-            return Err(ZdoError::InvalidLength);
-        }
-        let status = crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?;
-        let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[1], data[2]]));
-        let count = data[3] as usize;
-        if data.len() < 4 + count {
-            return Err(ZdoError::InvalidLength);
-        }
-        let mut active_ep_list = Vec::new();
-        for &ep in &data[4..4 + count] {
-            let _ = active_ep_list.push(ep);
-        }
-        Ok(Self { status, nwk_addr_of_interest, active_ep_list })
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        serialize_endpoint_list_rsp(buf, self.status, self.nwk_addr_of_interest, &self.active_ep_list)
     }
 }
 
 // ── Match_Desc (0x0006 / 0x8006) ───────────────────────────────
 
-/// Match_Desc_req.
+/// `Match_Desc_req`.
 ///
 /// ```text
 /// NWK_addr(2) | profile_id(2) | num_in(1) | in_clusters(2·N) |
 /// num_out(1) | out_clusters(2·M)
 /// ```
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack's tests build `MatchDescReq` with a struct literal; the switch belongs to the integration step"
+)]
 pub struct MatchDescReq {
+    /// Server (input) clusters to match.
+    pub input_clusters:       Vec<u16, MAX_CLUSTERS>,
+    /// Short address of the device to search, or a broadcast address.
     pub nwk_addr_of_interest: ShortAddress,
+    /// Client (output) clusters to match.
+    pub output_clusters:      Vec<u16, MAX_CLUSTERS>,
+    /// Application profile to match.
     pub profile_id:           u16,
-    pub input_clusters:       Vec<u16, 16>,
-    pub output_clusters:      Vec<u16, 16>,
 }
 
 impl MatchDescReq {
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let total = 5 + self.input_clusters.len() * 2 + 1 + self.output_clusters.len() * 2;
-        if buf.len() < total {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        let mut off = 0;
-        buf[off..off + 2].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        off += 2;
-        buf[off..off + 2].copy_from_slice(&self.profile_id.to_le_bytes());
-        off += 2;
-        buf[off] = self.input_clusters.len() as u8;
-        off += 1;
-        for &c in self.input_clusters.iter() {
-            buf[off..off + 2].copy_from_slice(&c.to_le_bytes());
-            off += 2;
-        }
-        buf[off] = self.output_clusters.len() as u8;
-        off += 1;
-        for &c in self.output_clusters.iter() {
-            buf[off..off + 2].copy_from_slice(&c.to_le_bytes());
-            off += 2;
-        }
-        Ok(off)
-    }
-
+    /// Parse a `Match_Desc_req` payload, keeping the first 16 clusters of
+    /// each list.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than its cluster
+    /// counts announce.
+    #[inline]
     pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         if data.len() < 5 {
             return Err(ZdoError::InvalidLength);
         }
-        let mut off = 0;
-        let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[off], data[off + 1]]));
-        off += 2;
-        let profile_id = u16::from_le_bytes([data[off], data[off + 1]]);
-        off += 2;
+        let mut reader = Reader::new(data);
+        let nwk_addr_of_interest = reader.short_address()?;
+        let profile_id = reader.u16()?;
+        let input_count = reader.byte()?.widen::<usize>();
+        let input_clusters = first_clusters(reader.take(input_count.saturating_mul(2))?);
+        let output_count = reader.byte()?.widen::<usize>();
+        let output_clusters = first_clusters(reader.take(output_count.saturating_mul(2))?);
+        Ok(Self { input_clusters, nwk_addr_of_interest, output_clusters, profile_id })
+    }
 
-        let in_count = data[off] as usize;
-        off += 1;
-        if data.len() < off + in_count * 2 + 1 {
-            return Err(ZdoError::InvalidLength);
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the request does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        let clusters = self.input_clusters.len().saturating_add(self.output_clusters.len());
+        if buf.len() < clusters.saturating_mul(2).saturating_add(6) {
+            return Err(ZdoError::BufferTooSmall);
         }
-        let mut input_clusters = Vec::new();
-        for _ in 0..in_count {
-            let c = u16::from_le_bytes([data[off], data[off + 1]]);
-            let _ = input_clusters.push(c);
-            off += 2;
-        }
-
-        let out_count = data[off] as usize;
-        off += 1;
-        if data.len() < off + out_count * 2 {
-            return Err(ZdoError::InvalidLength);
-        }
-        let mut output_clusters = Vec::new();
-        for _ in 0..out_count {
-            let c = u16::from_le_bytes([data[off], data[off + 1]]);
-            let _ = output_clusters.push(c);
-            off += 2;
-        }
-
-        Ok(Self { nwk_addr_of_interest, profile_id, input_clusters, output_clusters })
+        let mut writer = Writer::new(buf);
+        writer.short_address(self.nwk_addr_of_interest)?;
+        writer.u16(self.profile_id)?;
+        write_clusters(&mut writer, &self.input_clusters)?;
+        write_clusters(&mut writer, &self.output_clusters)?;
+        Ok(writer.len())
     }
 }
 
-/// Match_Desc_rsp: `status(1) | NWK_addr(2) | match_len(1) | match_list(N)`
+/// `Match_Desc_rsp`: `status(1) | NWK_addr(2) | match_len(1) |
+/// match_list(N)`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MatchDescRsp {
-    pub status:               crate::ZdpStatus,
+    /// The matching endpoints.
+    pub match_list:           Vec<u8, MAX_ENDPOINT_LIST>,
+    /// Short address of the device the list describes.
     pub nwk_addr_of_interest: ShortAddress,
-    pub match_list:           Vec<u8, 32>,
+    /// Outcome of the request.
+    pub status:               ZdpStatus,
 }
 
 impl MatchDescRsp {
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let total = 4 + self.match_list.len();
-        if buf.len() < total {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        buf[0] = self.status as u8;
-        buf[1..3].copy_from_slice(&self.nwk_addr_of_interest.0.to_le_bytes());
-        buf[3] = self.match_list.len() as u8;
-        buf[4..total].copy_from_slice(&self.match_list);
-        Ok(total)
+    /// A response with `status` for `nwk_addr_of_interest` that lists
+    /// `match_list`.
+    #[inline]
+    #[must_use = "the response is only built"]
+    pub const fn new(
+        status: ZdpStatus,
+        nwk_addr_of_interest: ShortAddress,
+        match_list: Vec<u8, MAX_ENDPOINT_LIST>,
+    ) -> Self {
+        Self { match_list, nwk_addr_of_interest, status }
     }
 
+    /// Parse a `Match_Desc_rsp` payload, keeping the first 32 endpoints.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than its endpoint
+    /// count announces, [`ZdoError::InvalidData`] for an unknown status.
+    #[inline]
     pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < 4 {
-            return Err(ZdoError::InvalidLength);
-        }
-        let status = crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?;
-        let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[1], data[2]]));
-        let count = data[3] as usize;
-        if data.len() < 4 + count {
-            return Err(ZdoError::InvalidLength);
-        }
-        let mut match_list = Vec::new();
-        for &ep in &data[4..4 + count] {
-            let _ = match_list.push(ep);
-        }
-        Ok(Self { status, nwk_addr_of_interest, match_list })
+        let (status, nwk_addr_of_interest, match_list) = parse_endpoint_list_rsp(data)?;
+        Ok(Self { match_list, nwk_addr_of_interest, status })
     }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        serialize_endpoint_list_rsp(buf, self.status, self.nwk_addr_of_interest, &self.match_list)
+    }
+}
+
+// ── Shared field codecs ─────────────────────────────────────────
+
+/// The first [`MAX_CLUSTERS`] cluster identifiers in `list` (two
+/// little-endian bytes each); later ones are dropped.
+fn first_clusters(list: &[u8]) -> Vec<u16, MAX_CLUSTERS> {
+    list.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).take(MAX_CLUSTERS).collect()
+}
+
+/// Parse `Status | NWKAddrOfInterest | Count | List(Count)`, keeping the
+/// first [`MAX_ENDPOINT_LIST`] list entries.
+///
+/// # Errors
+///
+/// [`ZdoError::InvalidLength`] when `data` is shorter than four bytes or its
+/// count announces, [`ZdoError::InvalidData`] for an unknown status.
+fn parse_endpoint_list_rsp(data: &[u8]) -> Result<(ZdpStatus, ShortAddress, Vec<u8, MAX_ENDPOINT_LIST>), ZdoError> {
+    if data.len() <= RSP_HEADER_LEN {
+        return Err(ZdoError::InvalidLength);
+    }
+    let (status, nwk_addr_of_interest, rest) = read_rsp_header(data)?;
+    let mut reader = Reader::new(rest);
+    let count = reader.byte()?.widen::<usize>();
+    let list = reader.take(count)?;
+    Ok((status, nwk_addr_of_interest, list.iter().copied().take(MAX_ENDPOINT_LIST).collect()))
+}
+
+/// Parse `Status | NWKAddrOfInterest`, returning them and the bytes after
+/// them.
+///
+/// # Errors
+///
+/// [`ZdoError::InvalidLength`] when `data` is shorter than three bytes,
+/// [`ZdoError::InvalidData`] for an unknown status.
+fn read_rsp_header(data: &[u8]) -> Result<(ZdpStatus, ShortAddress, &[u8]), ZdoError> {
+    if data.len() < RSP_HEADER_LEN {
+        return Err(ZdoError::InvalidLength);
+    }
+    let mut reader = Reader::new(data);
+    let status = read_status(&mut reader)?;
+    let nwk_addr_of_interest = reader.short_address()?;
+    Ok((status, nwk_addr_of_interest, reader.rest()))
+}
+
+/// Read a ZDP status byte.
+///
+/// # Errors
+///
+/// [`ZdoError::InvalidLength`] when the frame is exhausted,
+/// [`ZdoError::InvalidData`] for an unknown status.
+fn read_status(reader: &mut Reader<'_>) -> Result<ZdpStatus, ZdoError> {
+    ZdpStatus::from_u8(reader.byte()?).ok_or(ZdoError::InvalidData)
+}
+
+/// Serialize `Status | NWKAddrOfInterest | Count | List`.
+///
+/// # Errors
+///
+/// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
+fn serialize_endpoint_list_rsp(
+    buf: &mut [u8],
+    status: ZdpStatus,
+    nwk_addr_of_interest: ShortAddress,
+    list: &[u8],
+) -> Result<usize, ZdoError> {
+    if buf.len() <= RSP_HEADER_LEN.saturating_add(list.len()) {
+        return Err(ZdoError::BufferTooSmall);
+    }
+    let mut writer = write_rsp_header(buf, status, nwk_addr_of_interest)?;
+    // At most `MAX_ENDPOINT_LIST` endpoints (asserted to fit a byte).
+    writer.byte(list.len().truncate())?;
+    writer.put(list)?;
+    Ok(writer.len())
+}
+
+/// Start a response in `buf` with `Status | NWKAddrOfInterest`.
+///
+/// # Errors
+///
+/// [`ZdoError::BufferTooSmall`] when `buf` is shorter than three bytes.
+fn write_rsp_header(
+    buf: &mut [u8],
+    status: ZdpStatus,
+    nwk_addr_of_interest: ShortAddress,
+) -> Result<Writer<'_>, ZdoError> {
+    let mut writer = Writer::new(buf);
+    writer.byte(status.into())?;
+    writer.short_address(nwk_addr_of_interest)?;
+    Ok(writer)
 }
 
 #[cfg(test)]
@@ -553,45 +825,47 @@ mod addr_rsp_tests {
     //!   Extended SUCCESS form with no associated devices;
     //! * `13 + 2·N` octets — `NumAssocDev = N ≥ 1` followed by `StartIndex` and
     //!   `N` 16-bit addresses (trailing octets are ignored).
-    extern crate std;
 
     use super::*;
-    use crate::ZdpStatus;
-    use std::{
-        format,
-        panic::{AssertUnwindSafe, catch_unwind},
-        string::String,
-        vec::Vec as StdVec,
-    };
+    use crate::ZDP_MAX_PAYLOAD;
+    use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec as StdVec};
+    use core::{iter, panic::AssertUnwindSafe};
+    use std::panic::catch_unwind;
 
     const IEEE: IeeeAddress = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
     const NWK: u16 = 0x1234;
+    /// Short address of the first listed associated device.
+    const FIRST_ASSOC: u16 = 0x2000;
+    /// Octets of a response with the extension header and no list.
+    const EXTENSION_HEADER_END: usize = 13;
 
-    fn base() -> StdVec<u8> {
-        let mut v = StdVec::new();
-        v.push(ZdpStatus::Success as u8);
-        v.extend_from_slice(&IEEE);
-        v.extend_from_slice(&NWK.to_le_bytes());
-        v
-    }
-
-    fn with_entries(num: u8, start: u8, entries: usize) -> StdVec<u8> {
-        let mut v = base();
-        v.push(num);
-        v.push(start);
-        for i in 0..entries {
-            v.extend_from_slice(&(0x2000u16 + i as u16).to_le_bytes());
-        }
-        v
-    }
-
+    /// The parse result, or the message of the panic it raised.
     type Outcome = Result<Result<NwkAddrRsp, ZdoError>, String>;
 
+    fn base() -> StdVec<u8> {
+        let mut frame = StdVec::new();
+        frame.push(u8::from(ZdpStatus::Success));
+        frame.extend_from_slice(&IEEE);
+        frame.extend_from_slice(&NWK.to_le_bytes());
+        frame
+    }
+
+    fn with_entries(num: u8, start: u8, entries: u16) -> StdVec<u8> {
+        let mut frame = base();
+        frame.push(num);
+        frame.push(start);
+        for index in 0..entries {
+            frame.extend_from_slice(&FIRST_ASSOC.strict_add(index).to_le_bytes());
+        }
+        frame
+    }
+
     fn parse_catching(data: &[u8]) -> Outcome {
-        catch_unwind(AssertUnwindSafe(|| NwkAddrRsp::parse(data))).map_err(|p| {
-            p.downcast_ref::<String>()
+        catch_unwind(AssertUnwindSafe(|| NwkAddrRsp::parse(data))).map_err(|payload| {
+            payload
+                .downcast_ref::<String>()
                 .cloned()
-                .or_else(|| p.downcast_ref::<&str>().map(|s| String::from(*s)))
+                .or_else(|| payload.downcast_ref::<&str>().map(|message| String::from(*message)))
                 .unwrap_or_default()
         })
     }
@@ -600,30 +874,31 @@ mod addr_rsp_tests {
     #[test]
     fn nwk_addr_rsp_length_table_0_to_14() {
         let mut failures = StdVec::new();
-        for len in 0..=14usize {
-            let nums: &[u8] = if len > 11 { &[0, 1, 2, 0x21, 0xFF] } else { &[0] };
+        for len in 0_usize..=14 {
+            let nums: &[u8] = if len > NwkAddrRsp::MIN_SIZE { &[0, 1, 2, 0x21, 0xFF] } else { &[0] };
             for &num in nums {
                 let mut data = base();
-                data.resize(len.max(11), 0xAB);
+                data.resize(len.max(NwkAddrRsp::MIN_SIZE), 0xAB);
                 data.truncate(len);
-                if len > 11 {
-                    data[11] = num;
+                if let Some(count) = data.get_mut(NwkAddrRsp::MIN_SIZE) {
+                    *count = num;
                 }
                 let outcome = parse_catching(&data);
-                let ok = match (len, num, &outcome) {
-                    (0..=10, _, Ok(Err(ZdoError::InvalidLength))) => true,
-                    (11, _, Ok(Ok(r))) => r.num_assoc_dev == 0 && r.assoc_dev_list.is_empty(),
-                    // NumAssocDev = 0 means "no associated devices": no list
-                    // may be fabricated, whatever follows.
-                    (12.., 0, Ok(Ok(r))) => r.num_assoc_dev == 0 && r.assoc_dev_list.is_empty(),
+                let description = format!("len={len:2} num=0x{num:02X} -> {outcome:?}");
+                let ok = match (len, num, outcome) {
                     // NumAssocDev ≥ 1 needs StartIndex + 2·N octets; a frame of
                     // at most 14 octets can carry neither N = 1 (needs 15) nor
                     // more.
-                    (12.., 1.., Ok(Err(_))) => true,
+                    (0..=10, _, Ok(Err(ZdoError::InvalidLength))) | (12.., 1.., Ok(Err(_))) => true,
+                    // NumAssocDev = 0 means "no associated devices": no list
+                    // may be fabricated, whatever follows.
+                    (11, _, Ok(Ok(rsp))) | (12.., 0, Ok(Ok(rsp))) => {
+                        rsp.num_assoc_dev == 0 && rsp.assoc_dev_list.is_empty()
+                    },
                     _ => false,
                 };
                 if !ok {
-                    failures.push(format!("len={len:2} num=0x{num:02X} -> {outcome:?}"));
+                    failures.push(description);
                 }
             }
         }
@@ -635,7 +910,7 @@ mod addr_rsp_tests {
     fn nwk_addr_rsp_parses_the_extended_response_without_associated_devices() {
         let mut data = base();
         data.push(0);
-        let rsp = NwkAddrRsp::parse(&data).expect("12-octet NumAssocDev=0 is an accepted structural form");
+        let rsp = assert_ok!(NwkAddrRsp::parse(&data), "12-octet NumAssocDev=0 is an accepted structural form");
         assert_eq!(rsp.status, ZdpStatus::Success);
         assert_eq!(rsp.ieee_addr, IEEE);
         assert_eq!(rsp.nwk_addr, ShortAddress(NWK));
@@ -646,25 +921,26 @@ mod addr_rsp_tests {
     /// Positive controls: exactly base length, and complete extension frames.
     #[test]
     fn nwk_addr_rsp_parses_complete_frames() {
-        let rsp = NwkAddrRsp::parse(&base()).unwrap();
+        let rsp = assert_ok!(NwkAddrRsp::parse(&base()));
         assert_eq!((rsp.num_assoc_dev, rsp.assoc_dev_list.len()), (0, 0));
 
-        for n in [1u8, 2, 5, 32] {
-            let data = with_entries(n, 7, n as usize);
-            assert_eq!(data.len(), 13 + 2 * n as usize);
-            let rsp = NwkAddrRsp::parse(&data).unwrap();
-            assert_eq!(rsp.num_assoc_dev, n);
-            assert_eq!(rsp.start_index, 7);
-            assert_eq!(rsp.assoc_dev_list.len(), n as usize);
-            assert_eq!(rsp.assoc_dev_list[0], ShortAddress(0x2000));
+        for count in [1_u8, 2, 5, 32] {
+            let data = with_entries(count, 7, count.into());
+            assert_eq!(data.len(), EXTENSION_HEADER_END.strict_add(usize::from(count).strict_mul(2)));
+            let parsed = assert_ok!(NwkAddrRsp::parse(&data));
+            assert_eq!(parsed.num_assoc_dev, count);
+            assert_eq!(parsed.start_index, 7);
+            assert_eq!(parsed.assoc_dev_list.len(), usize::from(count));
+            assert_eq!(parsed.assoc_dev_list.first(), Some(&ShortAddress(FIRST_ASSOC)));
         }
     }
 
-    /// A complete extension header (NumAssocDev + StartIndex) with a missing,
-    /// partial or short list is truncated and must not be silently accepted.
+    /// A complete extension header (`NumAssocDev` + `StartIndex`) with a
+    /// missing, partial or short list is truncated and must not be silently
+    /// accepted.
     #[test]
     fn nwk_addr_rsp_rejects_a_list_shorter_than_num_assoc_dev() {
-        let cases: &[(u8, usize, usize)] = &[
+        let cases: &[(u8, u16, usize)] = &[
             (1, 0, 0), // 13 octets: header only
             (1, 0, 1), // 14 octets: half an address
             (2, 1, 0), // 15 octets: one of two addresses
@@ -674,7 +950,7 @@ mod addr_rsp_tests {
         let mut failures = StdVec::new();
         for &(num, entries, extra) in cases {
             let mut data = with_entries(num, 0, entries);
-            data.extend(core::iter::repeat_n(0xCD, extra));
+            data.extend(iter::repeat_n(0xCD, extra));
             let outcome = parse_catching(&data);
             if !matches!(outcome, Ok(Err(_))) {
                 failures
@@ -689,15 +965,15 @@ mod addr_rsp_tests {
     #[test]
     fn nwk_addr_rsp_never_silently_drops_entries_beyond_capacity() {
         let mut failures = StdVec::new();
-        for n in [33u8, 57, 0xFF] {
-            let data = with_entries(n, 0, n as usize);
+        for count in [33_u8, 57, 0xFF] {
+            let data = with_entries(count, 0, count.into());
             match parse_catching(&data) {
                 Ok(Err(_)) => {},
-                Ok(Ok(r)) if r.assoc_dev_list.len() == n as usize => {},
+                Ok(Ok(rsp)) if rsp.assoc_dev_list.len() == usize::from(count) => {},
                 other => failures.push(format!(
-                    "num={n} len={} -> list.len()={:?}",
+                    "num={count} len={} -> list.len()={:?}",
                     data.len(),
-                    other.map(|r| r.map(|r| r.assoc_dev_list.len()))
+                    other.map(|parsed| parsed.map(|rsp| rsp.assoc_dev_list.len()))
                 )),
             }
         }
@@ -709,23 +985,33 @@ mod addr_rsp_tests {
     /// rejected explicitly instead of being shortened.
     #[test]
     fn nwk_addr_rsp_capacity_is_the_largest_single_frame_list() {
-        let secured_max = (crate::ZDP_MAX_PAYLOAD - 1 - NwkAddrRsp::MIN_SIZE - 2) / 2;
+        let secured_max = ZDP_MAX_PAYLOAD.strict_sub(EXTENSION_HEADER_END).strict_sub(1).div_euclid(2);
         assert_eq!(secured_max, 34);
         assert_eq!(NWK_ADDR_RSP_MAX_ASSOC_DEV, 43);
         // TSN + largest list fills the unsecured ASDU; one more entry would
         // not.
-        assert_eq!(1 + NwkAddrRsp::MIN_SIZE + 2 + 2 * NWK_ADDR_RSP_MAX_ASSOC_DEV, crate::ZDP_MAX_RX_PAYLOAD);
-        for n in [secured_max, NWK_ADDR_RSP_MAX_ASSOC_DEV] {
-            let data = with_entries(n as u8, 3, n);
-            let rsp = NwkAddrRsp::parse(&data).unwrap();
-            assert_eq!(usize::from(rsp.num_assoc_dev), n);
-            assert_eq!(rsp.assoc_dev_list.len(), n);
-            assert_eq!(rsp.assoc_dev_list[n - 1], ShortAddress(0x2000 + n as u16 - 1));
+        assert_eq!(
+            EXTENSION_HEADER_END.strict_add(1).strict_add(NWK_ADDR_RSP_MAX_ASSOC_DEV.strict_mul(2)),
+            ZDP_MAX_RX_PAYLOAD
+        );
+        for entries in [secured_max, NWK_ADDR_RSP_MAX_ASSOC_DEV] {
+            let count = assert_ok!(u8::try_from(entries));
+            let data = with_entries(count, 3, count.into());
+            let rsp = assert_ok!(NwkAddrRsp::parse(&data));
+            assert_eq!(usize::from(rsp.num_assoc_dev), entries);
+            assert_eq!(rsp.assoc_dev_list.len(), entries);
+            assert_eq!(
+                rsp.assoc_dev_list.last(),
+                Some(&ShortAddress(FIRST_ASSOC.strict_add(count.into()).strict_sub(1)))
+            );
         }
-        let over = NWK_ADDR_RSP_MAX_ASSOC_DEV + 1;
-        assert!(matches!(NwkAddrRsp::parse(&with_entries(over as u8, 0, over)), Err(ZdoError::InvalidData)));
+        let over = assert_ok!(u8::try_from(NWK_ADDR_RSP_MAX_ASSOC_DEV.strict_add(1)));
+        assert!(matches!(NwkAddrRsp::parse(&with_entries(over, 0, over.into())), Err(ZdoError::InvalidData)));
         // A truncated over-capacity frame reports the truncation first.
-        assert!(matches!(NwkAddrRsp::parse(&with_entries(over as u8, 0, over - 1)), Err(ZdoError::InvalidLength)));
+        assert!(matches!(
+            NwkAddrRsp::parse(&with_entries(over, 0, u16::from(over).strict_sub(1))),
+            Err(ZdoError::InvalidLength)
+        ));
     }
 
     /// The parser intentionally checks structure identically for every
@@ -737,59 +1023,59 @@ mod addr_rsp_tests {
     fn nwk_addr_rsp_structure_is_status_independent_and_ignores_trailing_octets() {
         let mut data = with_entries(2, 9, 2);
         data.extend_from_slice(&[0xEE, 0xEE, 0xEE]);
-        let rsp = NwkAddrRsp::parse(&data).unwrap();
+        let rsp = assert_ok!(NwkAddrRsp::parse(&data));
         assert_eq!(rsp.assoc_dev_list.len(), 2);
         assert_eq!(rsp.start_index, 9);
 
         let mut zero = with_entries(0, 5, 0);
         zero.extend_from_slice(&[0x01, 0x02]);
-        let rsp = NwkAddrRsp::parse(&zero).unwrap();
-        assert_eq!((rsp.num_assoc_dev, rsp.start_index), (0, 5));
-        assert!(rsp.assoc_dev_list.is_empty());
+        let rsp_without_devices = assert_ok!(NwkAddrRsp::parse(&zero));
+        assert_eq!((rsp_without_devices.num_assoc_dev, rsp_without_devices.start_index), (0, 5));
+        assert!(rsp_without_devices.assoc_dev_list.is_empty());
 
         for status in [ZdpStatus::DeviceNotFound, ZdpStatus::InvRequestType] {
-            let mut ok = with_entries(1, 0, 1);
-            ok[0] = status as u8;
-            assert_eq!(NwkAddrRsp::parse(&ok).unwrap().status, status);
-            let mut bad = with_entries(1, 0, 0);
-            bad[0] = status as u8;
-            assert!(matches!(NwkAddrRsp::parse(&bad), Err(ZdoError::InvalidLength)));
+            let mut complete = with_entries(1, 0, 1);
+            *assert_some!(complete.first_mut()) = status.into();
+            assert_eq!(assert_ok!(NwkAddrRsp::parse(&complete)).status, status);
+            let mut truncated = with_entries(1, 0, 0);
+            *assert_some!(truncated.first_mut()) = status.into();
+            assert!(matches!(NwkAddrRsp::parse(&truncated), Err(ZdoError::InvalidLength)));
         }
     }
 
     /// Arbitrary short byte strings never panic: exhaustive over every
-    /// length 0..=16 × every NumAssocDev value × boundary fillers, plus a
+    /// length 0..=16 × every `NumAssocDev` value × boundary fillers, plus a
     /// seeded random sweep up to 48 octets.
     #[test]
     fn nwk_addr_rsp_parse_never_panics_on_arbitrary_short_input() {
-        let mut panics: std::collections::BTreeMap<usize, (u32, String)> = Default::default();
+        let mut panics: BTreeMap<usize, (u32, String)> = BTreeMap::default();
         let mut record = |data: &[u8]| {
-            if let Err(msg) = parse_catching(data) {
-                let e = panics.entry(data.len()).or_insert((0, msg));
-                e.0 += 1;
+            if let Err(message) = parse_catching(data) {
+                let entry = panics.entry(data.len()).or_insert((0, message));
+                entry.0 = entry.0.strict_add(1);
             }
         };
-        for len in 0..=16usize {
-            for fill in [0x00u8, 0x01, 0x7F, 0xFF] {
-                for num in 0..=255u8 {
-                    let mut data = std::vec![fill; len];
-                    if len > 11 {
-                        data[11] = num;
+        for len in 0_usize..=16 {
+            for fill in [0x00_u8, 0x01, 0x7F, 0xFF] {
+                for num in 0_u8..=255 {
+                    let mut data = vec![fill; len];
+                    if let Some(count) = data.get_mut(NwkAddrRsp::MIN_SIZE) {
+                        *count = num;
                     }
                     record(&data);
                 }
             }
         }
-        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
         let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
+            seed ^= seed << 13_u32;
+            seed ^= seed >> 7_u32;
+            seed ^= seed << 17_u32;
             seed
         };
-        for _ in 0..20_000 {
-            let len = (next() % 49) as usize;
-            let data: StdVec<u8> = (0..len).map(|_| next() as u8).collect();
+        for _ in 0_u32..20_000 {
+            let len = usize::try_from(next().rem_euclid(49)).unwrap_or_default();
+            let data: StdVec<u8> = iter::repeat_with(|| next().truncate()).take(len).collect();
             record(&data);
         }
         assert!(panics.is_empty(), "NwkAddrRsp::parse panicked (len -> (count, first message)): {panics:#?}");

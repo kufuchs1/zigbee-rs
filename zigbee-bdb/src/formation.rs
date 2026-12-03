@@ -22,11 +22,28 @@ use crate::{
     CounterReservation,
     NetworkSecurityState,
     SecurityPersistenceError,
-    attributes::BDB_MIN_COMMISSIONING_TIME,
+    attributes::{BDB_MIN_COMMISSIONING_TIME, BdbCommissioningStatus, NodeJoinLinkKeyType},
 };
+#[cfg(any(not(feature = "end-device"), feature = "formation"))]
+use core::future::ready;
 use zigbee_mac::MacDriver;
 use zigbee_nwk::DeviceType;
 use zigbee_types::ShortAddress;
+
+/// Joining window opened by a successful formation.
+///
+/// `bdbcMinCommissioningTime`, capped to the 254 s a `Mgmt_Permit_Joining_req`
+/// can carry without meaning "forever". With `formation-joining-closed` the
+/// formed network stays closed (0 s, also broadcast to routers): on a network
+/// co-processor only the host decides when joining opens.
+const FORMATION_PERMIT_JOIN_S: u8 = if cfg!(feature = "formation-joining-closed") {
+    0
+} else {
+    match BDB_MIN_COMMISSIONING_TIME.to_le_bytes() {
+        [seconds @ 0..=254, 0] => seconds,
+        _ => 254,
+    }
+};
 
 /// Durable commit point for a freshly formed network.
 ///
@@ -34,7 +51,18 @@ use zigbee_types::ShortAddress;
 /// returned outgoing NWK frame-counter range, and mark the formed network
 /// committed before returning `Ok`. BDB does not expose the network or open
 /// permit joining until this operation succeeds.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-runtime implements `formation::FormationPersistence` for its security store; the rename belongs \
+              to the integration step"
+)]
 pub trait FormationPersistence {
+    /// Persist the formed network `state` and reserve its outgoing NWK
+    /// frame counters.
+    ///
+    /// # Errors
+    ///
+    /// The state could not be durably committed; formation is rolled back.
     fn commit_formed_network(
         &mut self,
         state: &NetworkSecurityState,
@@ -45,6 +73,7 @@ impl<F> FormationPersistence for F
 where
     F: FnMut(&NetworkSecurityState) -> Result<CounterReservation, SecurityPersistenceError>,
 {
+    #[inline]
     fn commit_formed_network(
         &mut self,
         state: &NetworkSecurityState,
@@ -59,11 +88,22 @@ impl<M: MacDriver> BdbLayer<M> {
     /// Formation without durable storage is deliberately rejected. Use
     /// [`Self::network_formation_with_persistence`] so the network key,
     /// identity, and outgoing counter reservation survive reset before any
-    /// joining window is exposed.
-    pub async fn network_formation(&mut self) -> Result<(), BdbStatus> {
+    /// joining window is exposed. The same awaitable entry point as
+    /// [`Self::network_formation_with_persistence`], already resolved.
+    ///
+    /// An end-device image without `formation` has the state machine's
+    /// refusing entry point instead (the module is only compiled there for
+    /// its tests).
+    ///
+    /// # Errors
+    ///
+    /// Always [`BdbStatus::PersistenceFailure`].
+    #[cfg(any(not(feature = "end-device"), feature = "formation"))]
+    #[inline]
+    pub fn network_formation(&mut self) -> impl Future<Output = Result<(), BdbStatus>> {
         log::error!("[BDB:Formation] Durable persistence is required");
-        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::FormationFailure;
-        Err(BdbStatus::PersistenceFailure)
+        self.attributes.commissioning_status = BdbCommissioningStatus::FormationFailure;
+        ready(Err(BdbStatus::PersistenceFailure))
     }
 
     /// Execute Network Formation with a durable formed-network commit.
@@ -71,40 +111,51 @@ impl<M: MacDriver> BdbLayer<M> {
     /// A Zigbee coordinator forms a centralized network and becomes its Trust
     /// Center. A coordinator-capable Zigbee router forms a distributed-
     /// security network with no Trust Center.
+    ///
+    /// # Errors
+    ///
+    /// [`BdbStatus::NotPermitted`] when this node may not own a PAN (an end
+    /// device, a MAC without coordinator capability, a router without the
+    /// distributed-security link key) or is already on a network;
+    /// [`BdbStatus::FormationFailure`] when no random network key is
+    /// available, no channel set formed a network or permit joining could
+    /// not be opened; [`BdbStatus::PersistenceFailure`] when the formed
+    /// network could not be durably committed.
+    #[inline]
     pub async fn network_formation_with_persistence<P>(&mut self, persistence: &mut P) -> Result<(), BdbStatus>
     where
         P: FormationPersistence + ?Sized,
     {
-        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::InProgress;
+        self.attributes.commissioning_status = BdbCommissioningStatus::InProgress;
 
         // Step 1: verify that this logical role may own a PAN.
         let device_type = self.zdo.nwk().device_type();
         if matches!(device_type, DeviceType::EndDevice) || !self.zdo.nwk().mac().capabilities().coordinator {
             log::warn!("[BDB:Formation] Device cannot form a network");
-            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
+            self.attributes.commissioning_status = BdbCommissioningStatus::NotPermitted;
             return Err(BdbStatus::NotPermitted);
         }
         if device_type == DeviceType::Router && self.zdo.aps().security().distributed_security_link_key().is_none() {
             log::warn!("[BDB:Formation] Distributed-security link key is not provisioned");
-            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
+            self.attributes.commissioning_status = BdbCommissioningStatus::NotPermitted;
             return Err(BdbStatus::NotPermitted);
         }
 
         if self.attributes.node_is_on_a_network {
             log::info!("[BDB:Formation] Already on a network");
-            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::OnANetwork;
+            self.attributes.commissioning_status = BdbCommissioningStatus::OnANetwork;
             return Err(BdbStatus::NotPermitted);
         }
 
         // Acquire security material before NLME starts a PAN. If entropy is
         // unavailable, fail without leaving an active unsecured network.
-        let mut nwk_key = [0u8; 16];
+        let mut nwk_key = [0_u8; 16];
         if self.zdo.nwk_mut().mac_mut().fill_random(&mut nwk_key).is_err() {
-            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::FormationFailure;
+            self.attributes.commissioning_status = BdbCommissioningStatus::FormationFailure;
             return Err(BdbStatus::FormationFailure);
         }
 
-        log::info!("[BDB:Formation] Forming new network…");
+        log::info!("[BDB:Formation] Forming new network...");
 
         // Step 2: Attempt formation on primary channels
         let channel_sets = [self.attributes.primary_channel_set, self.attributes.secondary_channel_set];
@@ -115,20 +166,20 @@ impl<M: MacDriver> BdbLayer<M> {
             }
 
             let set_name = if idx == 0 { "primary" } else { "secondary" };
-            log::debug!("[BDB:Formation] Trying {} channels: 0x{:08X}", set_name, channel_mask.0,);
+            log::debug!("[BDB:Formation] Trying {set_name} channels: 0x{:08X}", channel_mask.0);
 
             match self.zdo.nlme_network_formation(channel_mask, self.attributes.scan_duration).await {
                 Ok(()) => {
-                    log::info!("[BDB:Formation] Network formed on {} channels", set_name);
+                    log::info!("[BDB:Formation] Network formed on {set_name} channels");
                     return self.post_formation_setup(nwk_key, persistence).await;
                 },
-                Err(e) => {
-                    log::debug!("[BDB:Formation] Formation failed on {} channels: {:?}", set_name, e,);
+                Err(error) => {
+                    log::debug!("[BDB:Formation] Formation failed on {set_name} channels: {error:?}");
                 },
             }
         }
 
-        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::FormationFailure;
+        self.attributes.commissioning_status = BdbCommissioningStatus::FormationFailure;
         Err(BdbStatus::FormationFailure)
     }
 
@@ -140,9 +191,9 @@ impl<M: MacDriver> BdbLayer<M> {
         let ieee = self.zdo.nwk().nib().ieee_address;
         let centralized = self.zdo.nwk().device_type() == DeviceType::Coordinator;
         let (trust_center_address, designated_coordinator, node_join_link_key_type) = if centralized {
-            (ieee, true, crate::attributes::NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey)
+            (ieee, true, NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey)
         } else {
-            ([0xFF; 8], false, crate::attributes::NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey)
+            ([0xFF; 8], false, NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey)
         };
 
         // Install the fresh key only long enough to construct and reserve the
@@ -151,11 +202,9 @@ impl<M: MacDriver> BdbLayer<M> {
         // request becomes visible.
         let key_seq: u8 = 0;
         self.zdo.nwk_mut().security_mut().set_network_key(nwk_key, key_seq);
-        {
-            let nib = self.zdo.nwk_mut().nib_mut();
-            nib.active_key_seq_number = key_seq;
-            nib.security_enabled = true;
-        }
+        let provisional = self.zdo.nwk_mut().nib_mut();
+        provisional.active_key_seq_number = key_seq;
+        provisional.security_enabled = true;
 
         let nib = self.zdo.nwk().nib();
         let state = NetworkSecurityState {
@@ -184,7 +233,7 @@ impl<M: MacDriver> BdbLayer<M> {
                 return Err(BdbStatus::PersistenceFailure);
             },
             Err(error) => {
-                log::error!("[BDB:Formation] Failed to commit formed network: {:?}", error);
+                log::error!("[BDB:Formation] Failed to commit formed network: {error:?}");
                 self.rollback_uncommitted_formation();
                 return Err(BdbStatus::PersistenceFailure);
             },
@@ -204,56 +253,50 @@ impl<M: MacDriver> BdbLayer<M> {
         self.zdo.aps_mut().aib_mut().aps_designated_coordinator = designated_coordinator;
         self.attributes.node_join_link_key_type = node_join_link_key_type;
         self.attributes.node_is_on_a_network = true;
-        log::info!("[BDB:Formation] Network state committed, NWK key installed (seq={})", key_seq);
+        log::info!("[BDB:Formation] Network state committed, NWK key installed (seq={key_seq})");
 
         // Only a durably committed network may advertise a joining window.
         let duration = FORMATION_PERMIT_JOIN_S;
-        if let Err(e) = self.zdo.nlme_permit_joining(duration).await {
-            log::warn!("[BDB:Formation] Failed to open permit joining: {:?}", e);
-            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::FormationFailure;
+        if let Err(error) = self.zdo.nlme_permit_joining(duration).await {
+            log::warn!("[BDB:Formation] Failed to open permit joining: {error:?}");
+            self.attributes.commissioning_status = BdbCommissioningStatus::FormationFailure;
             return Err(BdbStatus::FormationFailure);
         }
 
         // Broadcast Mgmt_Permit_Joining_req so all routers open
-        if let Err(e) =
+        if let Err(error) =
             self.zdo.mgmt_permit_joining_req(ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR, duration, true).await
         {
-            log::warn!("[BDB:Formation] Failed to broadcast permit joining: {:?}", e);
-            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::FormationFailure;
+            log::warn!("[BDB:Formation] Failed to broadcast permit joining: {error:?}");
+            self.attributes.commissioning_status = BdbCommissioningStatus::FormationFailure;
             return Err(BdbStatus::FormationFailure);
         }
 
-        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::Success;
+        self.attributes.commissioning_status = BdbCommissioningStatus::Success;
 
-        log::info!("[BDB:Formation] Network ready, permit joining open for {}s", duration,);
+        log::info!("[BDB:Formation] Network ready, permit joining open for {duration}s");
         Ok(())
     }
 
+    /// Reset the provisional PAN of a formation that was not durably
+    /// committed, and report the formation failed.
     fn rollback_uncommitted_formation(&mut self) {
-        let _ = self.zdo.nlme_reset(false);
+        if let Err(error) = self.zdo.nlme_reset(false) {
+            log::warn!("[BDB:Formation] Failed to reset the uncommitted network: {error:?}");
+        }
         self.attributes.node_is_on_a_network = false;
-        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::FormationFailure;
+        self.attributes.commissioning_status = BdbCommissioningStatus::FormationFailure;
     }
 }
-
-/// Joining window opened by a successful formation.
-///
-/// `bdbcMinCommissioningTime`, capped to the 254 s a Mgmt_Permit_Joining_req
-/// can carry without meaning "forever". With `formation-joining-closed` the
-/// formed network stays closed (0 s, also broadcast to routers): on a network
-/// co-processor only the host decides when joining opens.
-const FORMATION_PERMIT_JOIN_S: u8 = if cfg!(feature = "formation-joining-closed") {
-    0
-} else if BDB_MIN_COMMISSIONING_TIME > 254 {
-    254
-} else {
-    BDB_MIN_COMMISSIONING_TIME as u8
-};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::future::Future;
+    use core::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
     use zigbee_aps::ApsLayer;
     use zigbee_mac::mock::MockMac;
     use zigbee_nwk::{NwkLayer, frames::NwkHeader};
@@ -261,13 +304,14 @@ mod tests {
 
     const IEEE: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
 
-    fn block_on<F: Future>(future: F) -> F::Output {
-        use core::task::{Context, Poll, Waker};
-
+    fn block_on<F>(future: F) -> F::Output
+    where
+        F: Future,
+    {
         let mut context = Context::from_waker(Waker::noop());
-        let mut future = core::pin::pin!(future);
+        let mut pinned = pin!(future);
         loop {
-            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            if let Poll::Ready(output) = pinned.as_mut().poll(&mut context) {
                 return output;
             }
         }
@@ -280,6 +324,7 @@ mod tests {
         BdbLayer::new(ZdoLayer::new(aps))
     }
 
+    #[cfg(any(not(feature = "end-device"), feature = "formation"))]
     #[test]
     fn formation_without_persistence_fails_before_starting_a_pan() {
         let mut bdb = coordinator_bdb();
@@ -293,7 +338,7 @@ mod tests {
     #[test]
     fn persistence_failure_rolls_back_before_permit_joining() {
         let mut bdb = coordinator_bdb();
-        let mut persist_calls = 0;
+        let mut persist_calls = 0_u32;
         let mut persistence = |state: &NetworkSecurityState| {
             persist_calls += 1;
             assert_eq!(state.short_address, ShortAddress::COORDINATOR.0);
@@ -306,7 +351,7 @@ mod tests {
             block_on(bdb.network_formation_with_persistence(&mut persistence)),
             Err(BdbStatus::PersistenceFailure)
         );
-        assert_eq!(persist_calls, 1);
+        assert_eq!(persist_calls, 1_u32);
         assert!(!bdb.zdo().nwk().is_joined());
         assert!(!bdb.is_on_network());
         assert!(bdb.zdo().nwk().security().active_key().is_none());
@@ -328,10 +373,10 @@ mod tests {
 
         assert_eq!(block_on(bdb.network_formation_with_persistence(&mut persistence)), Ok(()));
 
-        let committed = committed.expect("formed state must be committed");
-        assert_eq!(committed.short_address, ShortAddress::COORDINATOR.0);
-        assert_eq!(committed.ieee_address, IEEE);
-        assert_eq!(committed.trust_center_address, IEEE);
+        let formed = assert_some!(committed, "formed state must be committed");
+        assert_eq!(formed.short_address, ShortAddress::COORDINATOR.0);
+        assert_eq!(formed.ieee_address, IEEE);
+        assert_eq!(formed.trust_center_address, IEEE);
         assert!(bdb.zdo().nwk().is_joined());
         assert!(bdb.is_on_network());
         // A network co-processor build leaves joining to the host.
@@ -341,7 +386,8 @@ mod tests {
 
         let history = bdb.zdo().nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
-        let (header, _) = NwkHeader::parse(history[0].payload.as_slice()).unwrap();
+        let first = assert_some!(history.first());
+        let (header, _) = assert_some!(NwkHeader::parse(first.payload.as_slice()));
         assert_eq!(header.dst_addr, ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR);
     }
 }
