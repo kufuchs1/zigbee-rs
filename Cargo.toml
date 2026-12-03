@@ -112,7 +112,7 @@ void = { git = "https://github.com/reem/rust-void", branch = "master" }
 
 # The lints of nrf-ble / nrf-ll. A package opts in with `[lints] workspace =
 # true` once it is clean; until then its own `[lints.rust]` table (if any)
-# stays. No package has opted in yet.
+# stays. Opted in: zigbee-types.
 [workspace.lints.rust]
 warnings = "deny"
 

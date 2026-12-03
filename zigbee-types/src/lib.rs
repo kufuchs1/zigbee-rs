@@ -5,6 +5,8 @@
 
 #![no_std]
 
+use core::{future::Future, mem::MaybeUninit, pin::Pin};
+
 /// Await a sub-future through a `Pin<&mut dyn Future>` so its poll code is
 /// emitted once behind a vtable instead of being inlined into the caller's
 /// coroutine.
@@ -55,108 +57,136 @@ macro_rules! await_in_place {
     }};
 }
 
-/// Construct a future directly in its pinned slot; see [`await_in_place!`].
-#[doc(hidden)]
-#[inline(never)]
-pub fn emplace_future<F: core::future::Future>(
-    mut slot: core::pin::Pin<&mut Option<F>>,
-    make: impl FnOnce() -> F,
-) -> core::pin::Pin<&mut F> {
-    slot.set(Some(make()));
-    match slot.as_pin_mut() {
-        Some(future) => future,
-        None => unreachable!(),
-    }
-}
-
-/// Initialize one field of a value under construction in caller-provided
-/// storage, from a short frame of its own.
-///
-/// A `write_into`-style constructor that writes every field with
-/// `ptr.write(Table::new())` reserves a temporary for each table in its own
-/// frame, and the optimizer does not overlap them: the frame becomes the sum
-/// of the tables, nested under every layer above it. This helper builds one
-/// field per call: `slot` is `dereferenceable` and `noalias`, so `make` can
-/// usually build the value in place, and at worst its temporary is a single
-/// table in a frame that has returned before the next field is built.
-///
-/// # Safety
-/// `field` must be valid for writes and properly aligned for `T` (a field
-/// of storage that is being initialized). Any previous value is
-/// overwritten without being dropped.
-#[inline(never)]
-pub unsafe fn init_field<T>(field: *mut T, make: impl FnOnce() -> T) {
-    // SAFETY: the caller guarantees `field` is valid and aligned;
-    // `MaybeUninit<T>` has the layout of `T` and no validity invariant.
-    let slot = unsafe { &mut *field.cast::<core::mem::MaybeUninit<T>>() };
-    slot.write(make());
-}
-
-/// IEEE 802.15.4 extended address (EUI-64)
+/// IEEE 802.15.4 extended address (EUI-64).
 pub type IeeeAddress = [u8; 8];
 
-/// IEEE 802.15.4 short address (16-bit network address)
+/// IEEE 802.15.4 short address (16-bit network address).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack crates and kufuchs1/pmg24_rust build and destructure the address as `ShortAddress(n)`"
+)]
 pub struct ShortAddress(pub u16);
 
 impl ShortAddress {
+    /// Every device on the network (`0xFFFF`).
     pub const BROADCAST: Self = Self(0xFFFF);
+    /// Every router and the coordinator (`0xFFFC`).
     pub const BROADCAST_ROUTERS_AND_COORDINATOR: Self = Self(0xFFFC);
+    /// Every device whose receiver is on when idle (`0xFFFD`).
     pub const BROADCAST_RX_ON_WHEN_IDLE: Self = Self(0xFFFD);
+    /// The coordinator's address (`0x0000`).
     pub const COORDINATOR: Self = Self(0x0000);
+    /// No short address assigned yet (`0xFFFE`).
     pub const UNASSIGNED: Self = Self(0xFFFE);
 }
 
-/// PAN identifier (16-bit)
+/// PAN identifier (16-bit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack crates and kufuchs1/pmg24_rust build and destructure the identifier as `PanId(n)`"
+)]
 pub struct PanId(pub u16);
 
 impl PanId {
+    /// Every PAN (`0xFFFF`).
     pub const BROADCAST: Self = Self(0xFFFF);
 }
 
-/// MAC address — either short (16-bit) or extended (64-bit)
+/// MAC address — either short (16-bit) or extended (64-bit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the stack crates and kufuchs1/pmg24_rust match both address modes without a wildcard arm"
+)]
 pub enum MacAddress {
-    Short(PanId, ShortAddress),
+    /// An extended address in a PAN.
     Extended(PanId, IeeeAddress),
+    /// A short address in a PAN.
+    Short(PanId, ShortAddress),
 }
 
 impl MacAddress {
-    pub fn pan_id(&self) -> PanId {
-        match self {
-            Self::Short(pan, _) => *pan,
-            Self::Extended(pan, _) => *pan,
+    /// The PAN the address is in.
+    #[inline]
+    #[must_use = "the PAN identifier is only read"]
+    pub const fn pan_id(&self) -> PanId {
+        match *self {
+            Self::Extended(pan, _) | Self::Short(pan, _) => pan,
         }
     }
 }
 
-/// 802.15.4 channel number (11-26 for 2.4 GHz Zigbee)
+/// 802.15.4 channel number (11-26 for 2.4 GHz Zigbee).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the stack crates and kufuchs1/pmg24_rust name the 2.4 GHz channels and match them without a wildcard arm"
+)]
 pub enum Channel {
+    /// Channel 11, 2405 MHz.
     Ch11 = 11,
+    /// Channel 12, 2410 MHz.
     Ch12 = 12,
+    /// Channel 13, 2415 MHz.
     Ch13 = 13,
+    /// Channel 14, 2420 MHz.
     Ch14 = 14,
+    /// Channel 15, 2425 MHz.
     Ch15 = 15,
+    /// Channel 16, 2430 MHz.
     Ch16 = 16,
+    /// Channel 17, 2435 MHz.
     Ch17 = 17,
+    /// Channel 18, 2440 MHz.
     Ch18 = 18,
+    /// Channel 19, 2445 MHz.
     Ch19 = 19,
+    /// Channel 20, 2450 MHz.
     Ch20 = 20,
+    /// Channel 21, 2455 MHz.
     Ch21 = 21,
+    /// Channel 22, 2460 MHz.
     Ch22 = 22,
+    /// Channel 23, 2465 MHz.
     Ch23 = 23,
+    /// Channel 24, 2470 MHz.
     Ch24 = 24,
+    /// Channel 25, 2475 MHz.
     Ch25 = 25,
+    /// Channel 26, 2480 MHz.
     Ch26 = 26,
 }
 
 impl Channel {
-    pub fn from_number(n: u8) -> Option<Self> {
+    /// The sixteen 2.4 GHz channels, in ascending order.
+    pub const ALL: [Self; 16] = [
+        Self::Ch11,
+        Self::Ch12,
+        Self::Ch13,
+        Self::Ch14,
+        Self::Ch15,
+        Self::Ch16,
+        Self::Ch17,
+        Self::Ch18,
+        Self::Ch19,
+        Self::Ch20,
+        Self::Ch21,
+        Self::Ch22,
+        Self::Ch23,
+        Self::Ch24,
+        Self::Ch25,
+        Self::Ch26,
+    ];
+
+    /// The channel numbered `n`, if it is a 2.4 GHz channel (11 to 26).
+    #[inline]
+    #[must_use = "the channel is only looked up"]
+    pub const fn from_number(n: u8) -> Option<Self> {
         match n {
             11 => Some(Self::Ch11),
             12 => Some(Self::Ch12),
@@ -178,44 +208,101 @@ impl Channel {
         }
     }
 
-    pub fn number(self) -> u8 { self as u8 }
-}
-
-/// Bitmask of channels (bits 11..26 for 2.4 GHz)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ChannelMask(pub u32);
-
-impl ChannelMask {
-    /// All 2.4 GHz Zigbee channels (11-26)
-    pub const ALL_2_4GHZ: Self = Self(0x07FFF800);
-    /// Zigbee preferred channels: 11, 14, 15, 19, 20, 24, 25
-    pub const PREFERRED: Self = Self((1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25));
-
-    pub fn contains(self, channel: Channel) -> bool { self.0 & (1 << channel.number()) != 0 }
-
-    pub fn iter(self) -> ChannelMaskIter { ChannelMaskIter { mask: self, current: 11 } }
-}
-
-pub struct ChannelMaskIter {
-    mask:    ChannelMask,
-    current: u8,
-}
-
-impl Iterator for ChannelMaskIter {
-    type Item = Channel;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        while self.current <= 26 {
-            let ch = self.current;
-            self.current += 1;
-            if self.mask.0 & (1 << ch) != 0 {
-                return Channel::from_number(ch);
-            }
+    /// The channel's number (11 to 26).
+    #[inline]
+    #[must_use = "the number is only read"]
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::Ch11 => 11,
+            Self::Ch12 => 12,
+            Self::Ch13 => 13,
+            Self::Ch14 => 14,
+            Self::Ch15 => 15,
+            Self::Ch16 => 16,
+            Self::Ch17 => 17,
+            Self::Ch18 => 18,
+            Self::Ch19 => 19,
+            Self::Ch20 => 20,
+            Self::Ch21 => 21,
+            Self::Ch22 => 22,
+            Self::Ch23 => 23,
+            Self::Ch24 => 24,
+            Self::Ch25 => 25,
+            Self::Ch26 => 26,
         }
-        None
     }
 }
 
-/// Transmit power in dBm
+/// Bitmask of channels (bits 11..26 for 2.4 GHz).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack crates and kufuchs1/pmg24_rust build and read the mask as `ChannelMask(bits)`"
+)]
+pub struct ChannelMask(pub u32);
+
+impl ChannelMask {
+    /// All 2.4 GHz Zigbee channels (11-26).
+    pub const ALL_2_4GHZ: Self = Self(0x07FF_F800);
+    /// Zigbee preferred channels: 11, 14, 15, 19, 20, 24, 25.
+    pub const PREFERRED: Self = Self((1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25));
+
+    /// Whether the mask has `channel`'s bit set.
+    #[inline]
+    #[must_use = "the membership is only read"]
+    pub const fn contains(self, channel: Channel) -> bool { self.0 & (1 << channel.number()) != 0 }
+
+    /// The 2.4 GHz channels in the mask, in ascending order.
+    #[inline]
+    pub fn iter(self) -> impl Iterator<Item = Channel> {
+        Channel::ALL.into_iter().filter(move |&channel| self.contains(channel))
+    }
+}
+
+/// Transmit power in dBm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack crates and kufuchs1/pmg24_rust build and read the power as `TxPower(dbm)`"
+)]
 pub struct TxPower(pub i8);
+
+/// Construct a future directly in its pinned slot; see [`await_in_place!`].
+#[doc(hidden)]
+#[inline(never)]
+pub fn emplace_future<F, M>(slot: Pin<&mut Option<F>>, make: M) -> Pin<&mut F>
+where
+    F: Future,
+    M: FnOnce() -> F,
+{
+    // SAFETY: `Option::insert` drops the slot's previous content in place, as
+    // `Pin::set` does, and moves nothing out of it; the future it returns stays
+    // in the pinned slot, the projection `Option::as_pin_mut` makes as well.
+    unsafe { slot.map_unchecked_mut(|option| option.insert(make())) }
+}
+
+/// Initialize one field of a value under construction in caller-provided
+/// storage, from a short frame of its own.
+///
+/// A `write_into`-style constructor that writes every field with
+/// `ptr.write(Table::new())` reserves a temporary for each table in its own
+/// frame, and the optimizer does not overlap them: the frame becomes the sum
+/// of the tables, nested under every layer above it. This helper builds one
+/// field per call: `slot` is `dereferenceable` and `noalias`, so `make` can
+/// usually build the value in place, and at worst its temporary is a single
+/// table in a frame that has returned before the next field is built.
+///
+/// # Safety
+/// `field` must be valid for writes and properly aligned for `T` (a field
+/// of storage that is being initialized). Any previous value is
+/// overwritten without being dropped.
+#[inline(never)]
+pub unsafe fn init_field<T, M>(field: *mut T, make: M)
+where
+    M: FnOnce() -> T,
+{
+    // SAFETY: the caller guarantees `field` is valid and aligned;
+    // `MaybeUninit<T>` has the layout of `T` and no validity invariant.
+    let slot = unsafe { &mut *field.cast::<MaybeUninit<T>>() };
+    slot.write(make());
+}

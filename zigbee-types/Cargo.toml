@@ -8,3 +8,6 @@ description = "Core types for zigbee-rs: addresses, channels, PAN IDs"
 
 [dependencies]
 # no_std by default, zero dependencies
+
+[lints]
+workspace = true

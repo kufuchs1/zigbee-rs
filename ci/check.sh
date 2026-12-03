@@ -10,8 +10,8 @@
 # and hide a graph that does not build on its own.
 #
 # Clippy runs with the default lint set and -D warnings for packages that
-# have not opted into the workspace lint table yet (none has); an opted-in
-# package is listed in OPTED_IN and gets the table through its manifest.
+# have not opted into the workspace lint table yet; an opted-in package is
+# listed in OPTED_IN and gets the table through its manifest.
 # Exits non-zero if any step fails; prints one line per step.
 set -u
 cd "$(dirname "$0")/.."
@@ -115,7 +115,6 @@ run cargo build --locked -p router-app --target $THUMB --features router,green-p
 
 # ---- Clippy ---------------------------------------------------------------
 CLIPPY_HOST=(
-    "-p zigbee-types --all-targets"
     "-p zigbee-crypto --all-targets --features kat"
     "-p zigbee-mac --all-targets --features mock"
     "-p zigbee-mac --all-targets --features timed-tx,green-power,mock"
@@ -156,8 +155,8 @@ run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
 run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE" -- -D warnings
 run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
 run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
-# Packages on the owner's lint table ([lints] workspace = true): none yet.
-OPTED_IN=()
+# Packages on the owner's lint table ([lints] workspace = true).
+OPTED_IN=(zigbee-types)
 for package in "${OPTED_IN[@]}"; do
     run cargo clippy --locked -p "$package" --all-targets
 done
