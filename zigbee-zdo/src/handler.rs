@@ -710,7 +710,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         // admission remains subject to the configured Trust Center through
         // the existing Update-Device path.
         let is_trust_center = self.aps().is_trust_center();
-        if is_trust_center && (!self.trust_center_allow_remote_policy_change || self.trust_center_use_whitelist) {
+        if is_trust_center && self.trust_center_policy.refuses_remote_change() {
             *status = ZDP_STATUS_NOT_AUTHORIZED;
             return Ok(1);
         }
@@ -928,7 +928,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     ///
     /// The ZDO copy is refreshed at join/restore; the NIB is authoritative and
     /// also tracks address changes, so it wins whenever it names a real device.
-    fn local_short_address(&self) -> ShortAddress {
+    const fn local_short_address(&self) -> ShortAddress {
         let nib_addr = self.nwk().nib().network_address;
         if is_unicast_short(nib_addr) { nib_addr } else { self.local_nwk_addr() }
     }
@@ -1175,7 +1175,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// R22 2.4.4.3.2-4: list responses carry "as many entries as fit" in one
     /// frame; the budget is [`crate::ZDP_MAX_PAYLOAD`] minus the source-route
     /// subframe a concentrator may add to the unicast response.
-    fn zdp_response_capacity(&self) -> usize {
+    const fn zdp_response_capacity(&self) -> usize {
         let reserve = if self.nwk().is_concentrator() { ZDP_SOURCE_ROUTE_RESERVE } else { 0 };
         ZDP_MAX_PAYLOAD.saturating_sub(reserve).saturating_sub(1)
     }
@@ -1318,7 +1318,7 @@ fn reply(
 }
 
 /// The short address `address` names, if it is one.
-const fn short_address(address: ApsAddress) -> Option<ShortAddress> {
+pub(crate) const fn short_address(address: ApsAddress) -> Option<ShortAddress> {
     match address {
         ApsAddress::Short(short) => Some(short),
         ApsAddress::Extended(_) | ApsAddress::Group(_) => None,

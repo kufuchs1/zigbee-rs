@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Zigbee PRO R22 ZDO/ZDP layer — device object and device profile"
 
+[lints]
+workspace = true
+
 [dependencies]
 heapless = { workspace = true }
 zigbee-types = { version = "0.1.0", path = "../zigbee-types" }

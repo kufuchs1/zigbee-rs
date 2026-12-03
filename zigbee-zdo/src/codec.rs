@@ -86,6 +86,13 @@ impl<'buf> Writer<'buf> {
     /// [`ZdoError::BufferTooSmall`] when the buffer is full.
     pub fn byte(&mut self, byte: u8) -> Result<(), ZdoError> { self.put(&[byte]) }
 
+    /// The written part of the buffer, which outlives the writer.
+    pub fn into_written(self) -> &'buf [u8] {
+        let Self { buf, len } = self;
+        let written: &'buf [u8] = buf;
+        written.get(..len).unwrap_or_default()
+    }
+
     /// The bytes written so far.
     pub const fn len(&self) -> usize { self.len }
 
