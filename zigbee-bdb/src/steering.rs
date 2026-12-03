@@ -40,17 +40,6 @@ use zigbee_types::{ChannelMask, IeeeAddress, ShortAddress};
 use zigbee_zdo::discovery::NodeDescRsp;
 use zigbee_zdo::{ZdoLayer, ZdpStatus};
 
-#[cfg(feature = "trace")]
-macro_rules! bdb_diag {
-    ($($arg:tt)*) => {
-        log::trace!($($arg)*);
-    };
-}
-#[cfg(not(feature = "trace"))]
-macro_rules! bdb_diag {
-    ($($arg:tt)*) => {};
-}
-
 // The unique Trust Center link-key handshake timing/budget lives in the
 // event-driven state machine (`crate::tclk_exchange`).
 #[cfg(feature = "centralized-tclk")]
@@ -2033,7 +2022,6 @@ impl<M: MacDriver> BdbLayer<M> {
                         // Step 3: Attempt join
                         match self.zdo.nlme_join(network).await {
                             Ok(addr) => {
-                                bdb_diag!("[BDB] nlme_join=ok addr=0x{:04X}", addr.0);
                                 self.steering_diagnostics.association_complete_us =
                                     self.zdo.aps().nwk().mac().monotonic_micros();
                                 self.steering_diagnostics.join_successes =
@@ -2045,7 +2033,6 @@ impl<M: MacDriver> BdbLayer<M> {
                             },
                             Err(e) => {
                                 self.steering_diagnostics.last_join_status = e as u8;
-                                bdb_diag!("[BDB] nlme_join=err {:?}", e);
                                 log::warn!("[BDB:Steering] Join failed: {:?}", e);
                                 continue;
                             },
@@ -2071,8 +2058,6 @@ impl<M: MacDriver> BdbLayer<M> {
 
                     if !key_received {
                         self.steering_diagnostics.stage = SteeringStage::TransportKeyMissing;
-                        bdb_diag!("[BDB] transport_key=missing");
-                        bdb_diag!("[BDB] reset pan=0x{:04X} reason=no_transport_key", network.pan_id.0);
                         log::warn!(
                             "[BDB:Steering] Transport-Key not received — resetting and trying next parent on PAN 0x{:04X}",
                             network.pan_id.0,
@@ -2117,7 +2102,6 @@ impl<M: MacDriver> BdbLayer<M> {
                     self.steering_diagnostics.stage = SteeringStage::Announcing;
                     self.zdo.set_local_nwk_addr(nwk_addr);
                     self.zdo.set_local_ieee_addr(ieee);
-                    bdb_diag!("[BDB] zdo_local addr=0x{:04X} ieee={:02X?}", nwk_addr.0, ieee);
                     // The join, the installed network key and the reserved
                     // security counters survive a failed announce: retry the
                     // broadcast in place and fail commissioning explicitly only
@@ -2126,7 +2110,6 @@ impl<M: MacDriver> BdbLayer<M> {
                     // already reserved outgoing frame-counter space.
                     if let Err(status) = self.announce_with_retry(announce, nwk_addr, ieee).await {
                         self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NoNetwork;
-                        bdb_diag!("[BDB] device_annce=failed status={:?}", status);
                         log::error!(
                             "[BDB:Steering] Device_annce failed after {} attempts ({:?}) — \
                              keeping association/key/counters, commissioning failed",
@@ -2181,7 +2164,6 @@ impl<M: MacDriver> BdbLayer<M> {
                         self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::Success;
                         self.steering_diagnostics.stage = SteeringStage::Complete;
                         self.steering_diagnostics.tclk_complete_us = now;
-                        bdb_diag!("[BDB] steering=distributed_complete addr=0x{:04X}", nwk_addr.0);
                         log::info!(
                             "[BDB:Steering] Distributed-security commissioning complete as 0x{:04X}",
                             nwk_addr.0,
@@ -2203,7 +2185,6 @@ impl<M: MacDriver> BdbLayer<M> {
                         self.attributes.tc_link_key_exchange_attempts = 0;
                         exchange.baseline_handshake_counters(&self.zdo.aps().security_handshake_stats());
                         self.tclk_exchange = Some(exchange);
-                        bdb_diag!("[BDB] steering=network_up addr=0x{:04X}", nwk_addr.0);
                         log::info!("[BDB:Steering] Network up as 0x{:04X} — unique TCLK exchange armed", nwk_addr.0,);
                         return Ok(());
                     }
@@ -2268,7 +2249,6 @@ impl<M: MacDriver> BdbLayer<M> {
             self.steering_diagnostics.device_annce_attempts = attempt;
             match announce.transmit(&mut self.zdo, nwk_addr, ieee).await {
                 Ok(()) => {
-                    bdb_diag!("[BDB] device_annce=ok attempt={}", attempt);
                     if attempt > 1 {
                         log::info!(
                             "[BDB:Steering] Device_annce succeeded on attempt {}/{}",
@@ -2282,7 +2262,6 @@ impl<M: MacDriver> BdbLayer<M> {
                     last_error = status;
                     self.steering_diagnostics.device_annce_failures =
                         self.steering_diagnostics.device_annce_failures.saturating_add(1);
-                    bdb_diag!("[BDB] device_annce=retry attempt={} status={:?}", attempt, status);
                     log::warn!(
                         "[BDB:Steering] Device_annce attempt {}/{} failed: {:?}",
                         attempt,
@@ -2917,7 +2896,6 @@ impl<M: MacDriver> BdbLayer<M> {
         self.steering_diagnostics.stage = SteeringStage::Complete;
         self.steering_diagnostics.tclk_complete_us = self.zdo.aps().nwk().mac().monotonic_micros();
         ex.stage = TclkStage::Complete;
-        bdb_diag!("[BDB] tclk_exchange=complete");
         log::info!("[BDB:Steering] Commissioning security complete");
         TclkProgress::Complete
     }
@@ -3209,7 +3187,6 @@ impl<M: MacDriver> BdbLayer<M> {
                 empty_count = 0;
                 data_frames += 1;
                 key_received = key;
-                bdb_diag!("[BDB] key_wait[{}] total={}", total_rounds, data_frames);
             } else {
                 empty_count += 1;
             }
@@ -3235,14 +3212,6 @@ impl<M: MacDriver> BdbLayer<M> {
         if let Some((nwk_hdr, nwk_consumed)) = zigbee_nwk::frames::NwkHeader::parse(mac_payload) {
             self.steering_diagnostics.nwk_header_len = nwk_consumed.min(u8::MAX as usize) as u8;
             self.steering_diagnostics.nwk_security = nwk_hdr.frame_control.security;
-            bdb_diag!(
-                "[BDB] nwk type={} src=0x{:04X} dst=0x{:04X} sec={} used={}",
-                nwk_hdr.frame_control.frame_type,
-                nwk_hdr.src_addr.0,
-                nwk_hdr.dst_addr.0,
-                nwk_hdr.frame_control.security as u8,
-                nwk_consumed
-            );
             log::info!(
                 "[BDB:Steering] NWK: type={} src=0x{:04X} dst=0x{:04X} sec={}",
                 nwk_hdr.frame_control.frame_type,
@@ -3265,7 +3234,6 @@ impl<M: MacDriver> BdbLayer<M> {
             self.process_key_wait_frame(mac_payload, &nwk_hdr, nwk_consumed, 0)
         } else if mac_payload.len() > 2 {
             self.steering_diagnostics.key_frame_result = KeyFrameResult::NwkParseFailed;
-            bdb_diag!("[BDB] nwk_parse=fail len={}", mac_payload.len());
             log::warn!(
                 "[BDB:Steering] NWK parse FAIL: len={} {}",
                 mac_payload.len(),
@@ -3300,12 +3268,6 @@ impl<M: MacDriver> BdbLayer<M> {
         if nwk_hdr.frame_control.security {
             let parse_result = zigbee_nwk::security::NwkSecurityHeader::parse(after_nwk);
             if let Some((sec_hdr, sec_consumed)) = parse_result {
-                bdb_diag!(
-                    "[BDB] nwk_sec key_seq={} sec_used={} cipher_len={}",
-                    sec_hdr.key_seq_number,
-                    sec_consumed,
-                    after_nwk.len().saturating_sub(sec_consumed)
-                );
                 if let Some(key) =
                     self.zdo.aps().nwk().security().key_by_seq(sec_hdr.key_seq_number).map(|key_entry| key_entry.key)
                 {
@@ -3323,13 +3285,11 @@ impl<M: MacDriver> BdbLayer<M> {
                         &sec_hdr,
                     );
                     if let Some(pt) = active_pt {
-                        bdb_diag!("[BDB] nwk_decrypt=ok active_key len={}", pt.len());
                         let len = pt.len().min(128);
                         buf[..len].copy_from_slice(&pt[..len]);
                         payload_data = Some((buf, len));
                     } else {
                         self.steering_diagnostics.key_frame_result = KeyFrameResult::ActiveKeyDecryptFailed;
-                        bdb_diag!("[BDB] nwk_decrypt=fail active_key");
                         log::warn!("[BDB:Steering] NWK decrypt failed");
                         payload_data = None;
                     }
@@ -3351,18 +3311,15 @@ impl<M: MacDriver> BdbLayer<M> {
                     //
                     // So: when sec=1 and we have no NWK key, simply drop.
                     self.steering_diagnostics.key_frame_result = KeyFrameResult::SecuredNoActiveKey;
-                    bdb_diag!("[BDB] sec=1 no_active_key — drop (KT is APS-layer, not NWK)");
                     payload_data = None;
                 }
             } else {
                 self.steering_diagnostics.key_frame_result = KeyFrameResult::SecurityHeaderParseFailed;
-                bdb_diag!("[BDB] nwk_sec=parse_fail len={}", after_nwk.len());
                 log::warn!("[BDB:Steering] NWK security header parse failed");
                 payload_data = None;
             }
         } else {
             // NWK security OFF — this is what Transport-Key looks like
-            bdb_diag!("[BDB] nwk_unsecured after_nwk={}", after_nwk.len());
             log::info!("[BDB:Steering] NWK unsecured frame! {} bytes — possible Transport-Key", after_nwk.len());
             let len = after_nwk.len().min(128);
             buf[..len].copy_from_slice(&after_nwk[..len]);
@@ -3374,14 +3331,6 @@ impl<M: MacDriver> BdbLayer<M> {
             let mut aps_buf = zigbee_aps::apsde::ApsFrameBuffer::new();
             // Log first 20 bytes hex for debugging APS parsing
             if len >= 4 {
-                bdb_diag!(
-                    "[BDB] aps first={:02X} {:02X} {:02X} {:02X} len={}",
-                    data[0],
-                    data[1],
-                    data[2],
-                    data[3],
-                    len
-                );
                 log::info!(
                     "[BDB:Steering] APS payload hex: {:02X} {:02X} {:02X} {:02X} (len={})",
                     data[0],
@@ -3408,16 +3357,13 @@ impl<M: MacDriver> BdbLayer<M> {
 
             if self.zdo.aps().nwk().security().active_key().is_some() {
                 self.steering_diagnostics.key_frame_result = KeyFrameResult::KeyInstalled;
-                bdb_diag!("[BDB] aps_process=key_installed");
                 log::info!("[BDB:Steering] NWK key received from TC!");
                 return Some(true);
             }
             self.steering_diagnostics.key_frame_result = KeyFrameResult::ApsProcessedNoKey;
-            bdb_diag!("[BDB] aps_process=no_key");
             log::info!("[BDB:Steering] APS processed but no key installed yet");
             Some(false)
         } else {
-            bdb_diag!("[BDB] payload_data=none");
             None
         }
     }

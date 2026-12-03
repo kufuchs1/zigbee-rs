@@ -65,19 +65,6 @@ use zigbee_nwk::DeviceType;
 use zigbee_nwk::NwkStatus;
 use zigbee_types::{IeeeAddress, ShortAddress};
 
-/// Trace-level diagnostics of the APS data path (the `trace` feature).
-#[cfg(feature = "trace")]
-macro_rules! aps_diag {
-    ($($arg:tt)*) => {
-        log::trace!($($arg)*);
-    };
-}
-/// Trace-level diagnostics of the APS data path, compiled out without the
-/// `trace` feature.
-#[cfg(not(feature = "trace"))]
-macro_rules! aps_diag {
-    ($($arg:tt)*) => {};
-}
 /// Record the APS security of the data frame being delivered upward
 /// (`host-passthrough`); without the feature no code is generated.
 #[cfg(feature = "host-passthrough")]
@@ -1509,13 +1496,10 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Parses the key data and installs it into the appropriate security
     /// context (NWK key → `NwkSecurity`, link key → APS security table).
     fn handle_transport_key(&mut self, data: &[u8], src: ShortAddress, security: IncomingCommandSecurity) {
-        aps_diag!("[APS] Transport-Key! {} bytes from 0x{:04X}", data.len(), src.0);
         let Some((&key_type, rest)) = data.split_first() else {
-            aps_diag!("[APS] Transport-Key payload too short");
             return;
         };
         let Some((&key_octets, descriptor)) = rest.split_first_chunk::<16>() else {
-            aps_diag!("[APS] Transport-Key payload too short");
             return;
         };
         // Work on a local copy of the transported key that is wiped once the
@@ -1534,7 +1518,6 @@ impl<M: MacDriver> ApsLayer<M> {
         security: IncomingCommandSecurity,
         key: &AesKey,
     ) {
-        aps_diag!("[APS] Transport-Key type={}", key_type);
         if self.nwk.security().active_key().is_some() && !security.nwk_authenticated() {
             log::warn!("[APS] rejecting Transport-Key without NWK authentication");
             return;
@@ -1736,7 +1719,6 @@ impl<M: MacDriver> ApsLayer<M> {
         join_method: Option<NetworkKeyJoinMethod>,
         broadcast_update: bool,
     ) {
-        aps_diag!("[APS] Installing NWK key seq={}", key_seq);
         if join_method.is_some() {
             self.nwk_mut().security_mut().set_network_key(*key, key_seq);
             let nib = self.nwk_mut().nib_mut();
@@ -1757,7 +1739,6 @@ impl<M: MacDriver> ApsLayer<M> {
         if self.network_key_persistence.enabled {
             self.network_key_persistence.pending = true;
         }
-        aps_diag!("[APS] NWK key installed");
     }
 
     /// Whether this device is the configured centralized Trust Center.
@@ -2004,7 +1985,6 @@ impl<M: MacDriver> ApsLayer<M> {
         defer_data_replay: bool,
         replay_commit: &mut dyn FnMut(ApsReplayCounter) -> bool,
     ) -> Option<ApsdeDataIndication<'frame>> {
-        aps_diag!("[APS] RX {} bytes", nwk_payload.len());
         if self.durable_commit_pending() {
             return None;
         }
@@ -2015,12 +1995,6 @@ impl<M: MacDriver> ApsLayer<M> {
         self.fragment_rx.finalize_delivered();
 
         let (header, consumed) = ApsHeader::parse(nwk_payload)?;
-        aps_diag!(
-            "[APS] type={} sec={} consumed={}",
-            header.frame_control.frame_type,
-            header.frame_control.security,
-            consumed
-        );
         let after_header = nwk_payload.get(consumed..)?;
 
         // Phase 1: APS security decryption.
@@ -2235,7 +2209,6 @@ impl<M: MacDriver> ApsLayer<M> {
             nwk_secured: frame.nwk_security.secured,
             nwk_source: frame.nwk_security.source,
         };
-        aps_diag!("[APS] command ID={:02X} data={}", cmd_id, cmd_data.len());
         self.dispatch_command(cmd_id, cmd_data, frame.nwk_src, security);
         if let Some(aps) = frame.aps {
             // Decrypted security commands carry key material (Transport-Key)
@@ -3276,7 +3249,6 @@ where
     P: ForwardAesProvider,
 {
     let after_header = frame.nwk_payload.get(frame.header_len..)?;
-    aps_diag!("[APS] secured payload has {} bytes", after_header.len());
     let Some((mut sec_hdr, sec_consumed)) = ApsSecurityHeader::parse(after_header) else {
         log::debug!("[APS] security header parse failed for {} bytes", after_header.len());
         return None;
@@ -3290,13 +3262,6 @@ where
         sec_hdr.source_address = frame.nwk_src_ieee.and_then(nonzero_ieee).or_else(|| nonzero_ieee(frame.tc_address));
     }
     let ciphertext = after_header.get(sec_consumed..)?;
-    aps_diag!(
-        "[APS] sec: ctrl={:02X} fc={} sc={} ct={}",
-        sec_hdr.security_control,
-        sec_hdr.frame_counter,
-        sec_consumed,
-        ciphertext.len()
-    );
     let aad_end = frame.header_len.checked_add(sec_consumed)?;
     // AAD must use the ACTUAL security level (5 = ENC-MIC-32), not the OTA
     // value (0). The sender computes CCM* with actual level, then zeroes it for
@@ -3311,13 +3276,6 @@ where
     let aad = aad_buf_patched.get(..aad_len)?;
 
     let key_id = ApsSecurityHeader::key_identifier(sec_hdr.security_control);
-    aps_diag!(
-        "[APS] key_id={} aad_len={} ct_len={} src_ieee={}",
-        key_id,
-        aad_len,
-        ciphertext.len(),
-        u8::from(sec_hdr.source_address.is_some()),
-    );
     if ![KEY_ID_DATA_KEY, KEY_ID_KEY_TRANSPORT, KEY_ID_KEY_LOAD].contains(&key_id) {
         log::warn!("[APS] Unsupported key_id={key_id} in APS security");
         return None;
@@ -3614,24 +3572,20 @@ where
 
     // Try decrypt with patched AAD (standard: OTA level→5).
     if decrypt_into(provider, security, payload.aad, payload.ciphertext, &key, header, decrypted_buf) {
-        aps_diag!("[APS] decrypt succeeded with patched AAD");
         return true;
     }
 
     // Fallback: try with un-patched AAD (original OTA security level)
     if decrypt_into(provider, security, payload.aad_raw, payload.ciphertext, &key, header, decrypted_buf) {
-        aps_diag!("[APS] decrypt succeeded with raw AAD");
         return true;
     }
 
     // Fallback for key-transport: try raw TC link key (some impls don't derive)
     if payload.key_id == KEY_ID_KEY_TRANSPORT && global_origin && !payload.nwk_has_active_key {
         if decrypt_into(provider, security, payload.aad, payload.ciphertext, base_link_key, header, decrypted_buf) {
-            aps_diag!("[APS] key-transport decrypt succeeded with raw TC key");
             return true;
         }
         if decrypt_into(provider, security, payload.aad_raw, payload.ciphertext, base_link_key, header, decrypted_buf) {
-            aps_diag!("[APS] key-transport decrypt succeeded with raw TC key and raw AAD");
             return true;
         }
     }

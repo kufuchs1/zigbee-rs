@@ -8,15 +8,7 @@ use crate::{
     data_types::{self, ZclDataType, ZclValue},
 };
 
-/// Compact reporting capacity for a product with one application endpoint
-/// and a small, fixed report set.
-#[cfg(feature = "compact-single-endpoint")]
-pub const MAX_REPORT_CONFIGS: usize = 4;
-/// Reduced reporting capacity for devices with tightly constrained SRAM.
-#[cfg(all(not(feature = "compact-single-endpoint"), feature = "constrained-memory"))]
-pub const MAX_REPORT_CONFIGS: usize = 8;
 /// Default reporting capacity for general-purpose products.
-#[cfg(all(not(feature = "compact-single-endpoint"), not(feature = "constrained-memory")))]
 pub const MAX_REPORT_CONFIGS: usize = 16;
 
 /// Direction field in a reporting configuration record.
@@ -781,14 +773,7 @@ mod tests {
 
     #[test]
     fn capacity_features_select_the_smallest_requested_table() {
-        let expected = if cfg!(feature = "compact-single-endpoint") {
-            4
-        } else if cfg!(feature = "constrained-memory") {
-            8
-        } else {
-            16
-        };
-        assert_eq!(MAX_REPORT_CONFIGS, expected);
+        assert_eq!(MAX_REPORT_CONFIGS, 16);
     }
 
     #[test]

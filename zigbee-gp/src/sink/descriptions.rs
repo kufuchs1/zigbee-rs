@@ -56,30 +56,6 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     pub(super) fn description_deadline(&self, deadline: Option<u32>) -> Option<u32> { deadline }
 }
 
-#[cfg(all(feature = "translation-table", not(feature = "app-description")))]
-impl<const N: usize, const Q: usize> Sink<N, Q> {
-    #[inline(always)]
-    pub(super) fn refuses_description(&self, a: &ApplicationInformation<'_>) -> bool {
-        a.bits & app_info::APPLICATION_DESCRIPTION != 0
-    }
-
-    #[inline(always)]
-    pub(super) fn configured_description(&mut self, _pc: &PairingConfiguration<'_>) -> (u8, Option<SinkOutcome>) {
-        (FAILURE, None)
-    }
-
-    #[inline(always)]
-    pub(super) fn configured_with_description(&mut self, _pc: &PairingConfiguration<'_>) -> (u8, Option<SinkOutcome>) {
-        (zcl_status::SUCCESS, Some(SinkOutcome::Commissioned))
-    }
-}
-
-#[cfg(feature = "translation-table")]
-use crate::config::{ApplicationInformation, PairingConfiguration, app_info};
-/// ZCL FAILURE.
-#[cfg(all(feature = "translation-table", not(feature = "app-description")))]
-const FAILURE: u8 = 0x01;
-
 #[cfg(feature = "app-description")]
 pub(super) use imp::PendingState;
 #[cfg(feature = "app-description")]
@@ -327,74 +303,6 @@ mod imp {
             let c = self.pending.collecting.take()?;
             let i = self.pending_index(&c.gpd)?;
             Some((self.pending.swap_remove(i).entry, c.params))
-        }
-    }
-
-    #[cfg(feature = "translation-table")]
-    impl<const N: usize, const Q: usize> Sink<N, Q> {
-        /// Extend / Replace with application description: accepted when the
-        /// descriptors are well formed.
-        pub(in crate::sink) fn refuses_description(&self, a: &ApplicationInformation<'_>) -> bool {
-            a.bits & app_info::APPLICATION_DESCRIPTION != 0
-                && !a.application_description.is_some_and(|(total, count, reports)| {
-                    ApplicationDescription::from_parts(total, count, reports).is_ok()
-                })
-        }
-
-        /// Action 0b101: descriptors for the GPD being collected (completing
-        /// its pairing once all are known) or for a paired GPD.
-        pub(in crate::sink) fn configured_description(
-            &mut self,
-            pc: &PairingConfiguration<'_>,
-        ) -> (u8, Option<SinkOutcome>) {
-            let Some(Ok(desc)) = pc
-                .application_information
-                .and_then(|a| a.application_description)
-                .map(|(total, count, reports)| ApplicationDescription::from_parts(total, count, reports))
-            else {
-                return (zcl_status::INVALID_FIELD, None);
-            };
-            if self.is_collecting(&pc.gpd_id) {
-                return match self.absorb(&desc) {
-                    Err(_) => (zcl_status::INVALID_FIELD, None),
-                    Ok(false) => (zcl_status::SUCCESS, Some(SinkOutcome::CommissioningStep)),
-                    Ok(true) => match self.take_collected() {
-                        Some((entry, _)) => (zcl_status::SUCCESS, Some(self.finalize(entry))),
-                        None => (zcl_status::NOT_FOUND, None),
-                    },
-                };
-            }
-            if self.find(&pc.gpd_id).is_none() {
-                return (zcl_status::NOT_FOUND, None);
-            }
-            self.report_configured(pc.gpd_id, &desc);
-            (zcl_status::SUCCESS, None)
-        }
-
-        /// Extend / Replace done: report the descriptors it carried.
-        pub(in crate::sink) fn configured_with_description(
-            &mut self,
-            pc: &PairingConfiguration<'_>,
-        ) -> (u8, Option<SinkOutcome>) {
-            if let Some(Ok(desc)) = pc
-                .application_information
-                .and_then(|a| a.application_description)
-                .map(|(total, count, reports)| ApplicationDescription::from_parts(total, count, reports))
-            {
-                self.report_configured(pc.gpd_id, &desc);
-            }
-            (zcl_status::SUCCESS, Some(SinkOutcome::Commissioned))
-        }
-
-        fn report_configured(&mut self, gpd_id: GpdId, desc: &ApplicationDescription<'_>) {
-            if let Ok(reports) = heapless::Vec::from_slice(desc.reports) {
-                self.event(SinkEvent::ApplicationDescription(ApplicationDescriptionReports {
-                    gpd_id,
-                    total_reports: desc.total_reports,
-                    report_count: desc.report_count,
-                    reports,
-                }));
-            }
         }
     }
 }

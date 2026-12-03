@@ -15,13 +15,7 @@
 //! * [`proxy`] (feature `proxy`) – the Proxy Basic state machine and proxy
 //!   table;
 //! * [`sink`] and [`translation`] (feature `sink`) – the GP sink / combo state
-//!   machine, Sink Table and GPD → ZCL command translation;
-//! * [`config`] (feature `sink`) – GP Pairing Configuration and Translation
-//!   Table command codecs, and Sink/Proxy Table Response decoders, for sinks
-//!   and commissioning tools;
-//! * [`translation_table`] (feature `translation-table`) – the sink's per-GPD
-//!   Translation Table and paired endpoints;
-//! * [`gpd`] (feature `gpd`) – Green Power Device-side transmission helpers.
+//!   machine, Sink Table and GPD → ZCL command translation.
 //!
 //! The crate never touches a radio, a clock or flash directly. Callers feed
 //! received frames and the current monotonic time in milliseconds, and drain
@@ -51,14 +45,10 @@ pub mod frame;
 pub mod security;
 pub mod types;
 
-#[cfg(feature = "sink")] pub mod config;
 #[cfg(feature = "proxy")] pub mod counter;
-#[cfg(feature = "gpd")] pub mod gpd;
 #[cfg(feature = "proxy")] pub mod proxy;
 #[cfg(feature = "sink")] pub mod sink;
 #[cfg(feature = "sink")] pub mod translation;
-#[cfg(feature = "translation-table")]
-pub mod translation_table;
 
 /// The Green Power endpoint (GPEP).
 pub const GP_ENDPOINT: u8 = 242;

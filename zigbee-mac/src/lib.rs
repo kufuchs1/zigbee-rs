@@ -42,7 +42,6 @@ mod test_assert;
 mod macros;
 pub mod ack_pending;
 pub mod frames;
-#[cfg(feature = "timed-tx")] pub mod gp_reply;
 pub mod lqi;
 pub mod phy;
 pub mod pib;
@@ -137,32 +136,10 @@ pub enum MacError {
 ///
 /// The primitives are MLME scan, association, start/reset, PIB access and
 /// orphan/poll handling, the MCPS data service, MAC command events for
-/// parents, timed transmission (`timed-tx`), diagnostics and the capability
-/// query.
+/// parents, diagnostics and the capability query.
 pub trait MacDriver: PlatformServices {
-    /// Arm a Green Power `TempMaster` reply in the radio: `frame` (a MAC frame
-    /// without FCS) is started `offset_us` after the end of the next
-    /// unprotected rxAfterTx GPDF from `SrcID` `src_id`, by the radio's own
-    /// receive and timer interrupts (see [`gp_reply`]). Replaces an armed
-    /// reply.
-    ///
-    /// # Errors
-    ///
-    /// [`MacError::Unsupported`] when the radio cannot; the caller then
-    /// relies on [`Self::transmit_raw_at`] from the task.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn arm_gp_reply(&mut self, _src_id: u32, _frame: &[u8], _offset_us: u32) -> Result<(), MacError> {
-        Err(MacError::Unsupported)
-    }
-
     /// Returns the hardware capabilities of this MAC backend.
     fn capabilities(&self) -> MacCapabilities;
-
-    /// Cancel an armed reply.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn disarm_gp_reply(&mut self) {}
 
     /// Receive the next MAC command event independently of MCPS data.
     ///
@@ -342,27 +319,6 @@ pub trait MacDriver: PlatformServices {
     #[inline]
     fn set_indirect_data_pending(&mut self, _child: MacAddress, _pending: bool) -> Result<(), MacError> {
         Err(MacError::Unsupported)
-    }
-
-    /// What became of the last armed reply that was triggered, once.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::Outcome> { None }
-
-    /// Whether [`Self::transmit_raw_at`] works and received payloads carry
-    /// [`MacFrame::rx_end_us`].
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn timed_tx_supported(&self) -> bool { false }
-
-    /// Transmit a complete MAC frame (without FCS) starting at `at_us`
-    /// ([`PlatformServices::monotonic_micros`] time), without CSMA-CA and
-    /// without an ACK request; see [`RadioPhy::transmit_at`]. A missed
-    /// instant is [`MacError::TransactionExpired`]; nothing was sent.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn transmit_raw_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), MacError>> {
-        future::ready(Err(MacError::Unsupported))
     }
 }
 

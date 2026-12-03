@@ -29,17 +29,13 @@
 //! `green-power-server-gpd-cmd-maps.c`) and the zigpy sink used by Home
 //! Assistant; the functions below name the Silicon Labs routine they mirror.
 //!
-//! With the `translation-table` feature the sink also accepts GP Pairing
-//! Configuration and GP Translation Table Update/Request from a
-//! commissioning tool (`configuration`, [`crate::translation_table`]).
-//!
 //! With the `channel-request` feature the sink answers a GPD's Channel
 //! Request during commissioning with a Channel Configuration
 //! (`maintenance`).
 //!
 //! Not implemented (rejected explicitly, not silently accepted): GP
-//! Translation Table Update/Request and GP Pairing Configuration without
-//! `translation-table`, Application Description (multi-sensor report
+//! Translation Table Update/Request and GP Pairing Configuration (there is
+//! no per-GPD Translation Table), Application Description (multi-sensor report
 //! descriptors) without `app-description`, GPD Channel Request handling
 //! without `channel-request`, key provisioning to a GPD without
 //! `key-provisioning` (shared-key attributes, key in the Commissioning
@@ -104,14 +100,8 @@ pub const DEFAULT_SINK_COUNTER_PERSIST_STRIDE: u32 = 64;
 pub const MAX_PENDING_COMMISSIONING: usize = 2;
 /// Application events kept until [`Sink::take_event`].
 pub const SINK_EVENT_QUEUE_LEN: usize = 3;
-/// Translated commands kept until [`Sink::take_command`] (with
-/// `translation-table` one GPD command may produce several).
-#[cfg(not(feature = "translation-table"))]
+/// Translated commands kept until [`Sink::take_command`].
 pub const SINK_COMMAND_QUEUE_LEN: usize = 2;
-/// Translated commands kept until [`Sink::take_command`] (with
-/// `translation-table` one GPD command may produce several).
-#[cfg(feature = "translation-table")]
-pub const SINK_COMMAND_QUEUE_LEN: usize = 4;
 
 /// gpsCommissioningExitMode bits (`GpSinkCommissioningModeExitMode`).
 pub mod exit_mode_attr {
@@ -207,12 +197,8 @@ pub const SINK_FUNCTIONALITY: u32 = functionality::GP_FEATURE
     | functionality::SECURITY_LEVEL_2
     | functionality::SECURITY_LEVEL_3
     | functionality::IEEE_ADDRESS;
-/// gpsFunctionality bits of `translation-table`: CT-based commissioning
-/// (GP Pairing Configuration, bit 11) and the Translation Table (bit 18).
-#[cfg(feature = "translation-table")]
-pub const CONFIGURATION_FUNCTIONALITY: u32 = functionality::CT_BASED_COMMISSIONING | 1 << 18;
-/// gpsFunctionality bits of `translation-table` (none without it).
-#[cfg(not(feature = "translation-table"))]
+/// gpsFunctionality bits of the sink configuration commands: none (no
+/// Translation Table).
 pub const CONFIGURATION_FUNCTIONALITY: u32 = 0;
 /// gpsFunctionality bit of `channel-request`: GPD maintenance (bit 12).
 #[cfg(feature = "channel-request")]
@@ -308,10 +294,6 @@ pub struct SinkEntry {
     pub groups:             heapless::Vec<SinkGroup, MAX_SINK_GROUPS>,
     /// Groupcast radius (0 = stack default).
     pub groupcast_radius:   u8,
-    /// Endpoints GP Pairing Configuration paired the GPD to (not part of
-    /// the Sink Table attribute; persisted by the runtime's GP journal).
-    #[cfg(feature = "translation-table")]
-    pub paired_endpoints:   crate::translation_table::PairedEndpoints,
     persisted_counter:      u32,
     /// The last write stored the counter exactly ([`crate::counter`]).
     counter_exact:          bool,
@@ -334,8 +316,6 @@ impl SinkEntry {
             device_id: 0xFF,
             groups: heapless::Vec::new(),
             groupcast_radius: 0,
-            #[cfg(feature = "translation-table")]
-            paired_endpoints: crate::translation_table::PairedEndpoints::Default,
             persisted_counter: 0,
             counter_exact: false,
         }
@@ -774,12 +754,9 @@ pub struct SinkTx {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SinkStats {
     /// Frames that could not be queued for transmission.
-    pub tx_dropped:           u32,
+    pub tx_dropped:     u32,
     /// Events dropped because the application did not take them.
-    pub events_dropped:       u32,
-    /// Explicit translations skipped (payload too long, or none to derive).
-    #[cfg(feature = "translation-table")]
-    pub translations_dropped: u32,
+    pub events_dropped: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -832,12 +809,6 @@ enum Out {
         tsn:     u8,
         request: SinkTableRequest,
     },
-    #[cfg(feature = "translation-table")]
-    TranslationTableResponse {
-        dst:         u16,
-        tsn:         u8,
-        start_index: u8,
-    },
     /// GP Response carrying a Channel Configuration for SrcID 0.
     #[cfg(feature = "channel-request")]
     ChannelConfiguration {
@@ -846,13 +817,6 @@ enum Out {
         tx_channel:  u8,
         /// Channel Configuration payload byte.
         config:      u8,
-    },
-    /// GP Pairing removing this sink's pairing (group or unicast).
-    #[cfg(feature = "translation-table")]
-    PairingRemoveSink {
-        gpd_id: GpdId,
-        mode:   CommunicationMode,
-        group:  Option<u16>,
     },
 }
 
@@ -929,8 +893,6 @@ pub struct Sink<const N: usize, const Q: usize> {
     /// Bounds exact frame-counter writes ([`crate::counter`]).
     exact_budget: crate::counter::ExactBudget,
     stats: SinkStats,
-    #[cfg(feature = "translation-table")]
-    translations: configuration::SinkTranslationTable,
     /// Last Channel Configuration queued: (TempMaster, channel byte, ms).
     #[cfg(feature = "channel-request")]
     last_channel_configuration: Option<(u16, u8, u32)>,
@@ -962,14 +924,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             group_changes: heapless::Deque::new(),
             dirty: false,
             exact_budget: crate::counter::ExactBudget::new(),
-            stats: SinkStats {
-                tx_dropped: 0,
-                events_dropped: 0,
-                #[cfg(feature = "translation-table")]
-                translations_dropped: 0,
-            },
-            #[cfg(feature = "translation-table")]
-            translations: configuration::SinkTranslationTable::new(),
+            stats: SinkStats { tx_dropped: 0, events_dropped: 0 },
             #[cfg(feature = "channel-request")]
             last_channel_configuration: None,
             #[cfg(feature = "involve-tc")]
@@ -1018,8 +973,6 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         self.commands.clear();
         self.events.clear();
         self.group_changes.clear();
-        #[cfg(feature = "translation-table")]
-        self.translations.clear();
         self.dirty = true;
     }
 
@@ -1181,20 +1134,6 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                 client_cmd::SINK_TABLE_RESPONSE,
                 Some(tsn),
                 self.sink_table_response(&request, &mut payload),
-            ),
-            #[cfg(feature = "translation-table")]
-            Out::TranslationTableResponse { dst, tsn, start_index } => (
-                unicast(dst),
-                client_cmd::TRANSLATION_TABLE_RESPONSE,
-                Some(tsn),
-                self.translation_table_response(start_index, &mut payload),
-            ),
-            #[cfg(feature = "translation-table")]
-            Out::PairingRemoveSink { gpd_id, mode, group } => (
-                broadcast,
-                client_cmd::PAIRING,
-                None,
-                self.pairing_remove_sink(gpd_id, mode, group).encode(&mut payload),
             ),
         };
         payload.truncate(len.ok()?);
@@ -1545,15 +1484,11 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                 }
                 Ok((zcl_status::SUCCESS, None))
             },
-            #[cfg(feature = "translation-table")]
-            server_cmd::TRANSLATION_TABLE_UPDATE
-            | server_cmd::TRANSLATION_TABLE_REQUEST
-            | server_cmd::PAIRING_CONFIGURATION => self.on_configuration_command(command),
             #[cfg(feature = "pairing-search")]
             server_cmd::PAIRING_SEARCH => self.on_pairing_search(src_nwk, payload),
             // Proxy → sink commands with nothing for a sink to do (gecko_sdk
-            // handles neither) and, without `translation-table`, the
-            // configuration commands.
+            // handles neither) and the configuration commands (no
+            // Translation Table).
             _ => Err(Error::Unsupported),
         }
     }
@@ -1832,10 +1767,6 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             self.dirty = true;
         }
         let device_id = e.device_id;
-        #[cfg(feature = "translation-table")]
-        if let Some(outcome) = self.translate_configured(i, rx) {
-            return outcome;
-        }
         if let (Some(endpoint), Some(translation)) =
             (self.config.endpoint, translation::translate(rx.command_id, rx.payload))
         {
@@ -2140,8 +2071,6 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         let e = self.table.swap_remove(i);
         self.dup.forget(&e.gpd_id);
         self.release_groups(&e.group_ids());
-        #[cfg(feature = "translation-table")]
-        self.translations.remove_gpd(&e.gpd_id);
         self.queue(Out::PairingRemove {
             gpd_id:   e.gpd_id,
             mode:     e.communication_mode,
@@ -3119,9 +3048,7 @@ mod tests {
         assert_eq!(command(&drain(&mut s, 0)[0]).0, client_cmd::PROXY_COMMISSIONING_MODE);
         assert_eq!(send(&mut s, 0, 0xFFFF, 0xFF), zcl_status::SUCCESS);
         assert!(!s.in_commissioning_mode());
-        // Translation Table and Pairing Configuration need
-        // `translation-table`.
-        #[cfg(not(feature = "translation-table"))]
+        // Translation Table and Pairing Configuration are not supported.
         assert_eq!(
             s.on_server_command(
                 &mut aes,
@@ -3337,8 +3264,6 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         let e = self.table.swap_remove(i);
         self.dup.forget(&e.gpd_id);
         self.release_groups(&e.group_ids());
-        #[cfg(feature = "translation-table")]
-        self.translations.remove_gpd(&e.gpd_id);
         self.dirty = true;
         self.event(SinkEvent::Decommissioned { gpd_id: e.gpd_id });
         true
@@ -3425,11 +3350,6 @@ mod import_tests {
         assert!(s.entries().is_empty());
     }
 }
-
-#[cfg(feature = "translation-table")]
-mod configuration;
-#[cfg(feature = "translation-table")]
-pub use configuration::{SINK_TRANSLATION_ENTRIES, SinkTranslationTable};
 
 #[cfg(feature = "involve-tc")] mod involve_tc;
 #[cfg(feature = "channel-request")]

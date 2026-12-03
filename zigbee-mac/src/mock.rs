@@ -6,7 +6,6 @@
 //! Its queues and histories have fixed capacities; an entry that does not
 //! fit any more is dropped, as a radio's full receive queue drops a frame.
 
-#[cfg(feature = "timed-tx")] use crate::gp_reply;
 use crate::{
     AssociationStatus,
     EdList,
@@ -57,20 +56,6 @@ struct Association {
     permit:               bool = false,
 }
 
-/// Armed GP reply support and state (`timed-tx`).
-#[cfg(feature = "timed-tx")]
-#[derive(Debug)]
-struct GpReply {
-    /// The armed reply: `SrcID`, MAC frame without FCS, offset in µs.
-    armed:     Option<(u32, Vec<u8, 127>, u32)> = None,
-    /// Replies the simulated radio sent by itself.
-    history:   Vec<TimedTxRecord, 8> = Vec::new(),
-    /// Outcome of the last triggered reply.
-    outcome:   Option<gp_reply::Outcome> = None,
-    /// [`MacDriver::arm_gp_reply`] succeeds.
-    supported: bool = false,
-}
-
 /// Configurable mock MAC for stack testing.
 ///
 /// # Example
@@ -116,9 +101,6 @@ pub struct MockMac {
     command_queue:               Vec<MacCommandEvent, 8> = Vec::new(),
     /// `macDSN`.
     dsn:                         u8 = 0,
-    /// Armed GP reply support and state (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    gp_reply:                    GpReply = GpReply { .. },
     /// `macExtendedAddress`.
     ieee_address:                IeeeAddress,
     /// Recorded Frame Pending updates.
@@ -157,13 +139,6 @@ pub struct MockMac {
     short_address:               ShortAddress = ShortAddress(0xFFFF),
     /// The mock clock in µs.
     time_micros:                 u32 = 0,
-    /// Timed transmission (`timed-tx`): `None` unsupported, else whether
-    /// every instant is met.
-    #[cfg(feature = "timed-tx")]
-    timed_tx:                    Option<bool> = None,
-    /// Frames sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    timed_tx_history:            Vec<TimedTxRecord, 8> = Vec::new(),
     /// MCPS-DATA requests still to fail.
     tx_failures:                 u32 = 0,
     /// Transmitted frames.
@@ -173,23 +148,6 @@ pub struct MockMac {
     tx_history_before_reset:     Vec<TxRecord, 16> = Vec::new(),
     /// `phyTransmitPower` in dBm.
     tx_power:                    i8 = 0,
-}
-
-/// A frame sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
-#[cfg(feature = "timed-tx")]
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct TimedTxRecord {
-    /// AES keyings (see [`MockMac::aes_keyings`]) before the call: lets a
-    /// test check that a timed reply went out before the stack decrypted
-    /// anything else.
-    pub aes_keyings_before: u32,
-    /// Requested start instant.
-    pub at_us:              u32,
-    /// Mock clock when the call was made.
-    pub called_us:          u32,
-    /// Complete MAC frame without FCS.
-    pub frame:              Vec<u8, 127>,
 }
 
 /// Record of a transmitted frame (for test assertions).
@@ -227,14 +185,6 @@ impl MockMac {
     #[must_use = "the count is only read"]
     pub const fn aes_keyings(&self) -> u32 { self.aes_keyings }
 
-    /// The armed GP reply: `SrcID`, MAC frame without FCS, offset in µs.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    #[must_use = "the reply is only read"]
-    pub fn armed_gp_reply(&self) -> Option<(u32, &[u8], u32)> {
-        self.gp_reply.armed.as_ref().map(|armed| (armed.0, armed.1.as_slice(), armed.2))
-    }
-
     /// `macAssociationPermit`.
     #[inline]
     #[must_use = "the attribute is only read"]
@@ -268,12 +218,6 @@ impl MockMac {
     /// Enqueue a frame that will be delivered via `mcps_data_indication`.
     #[inline]
     pub fn enqueue_rx(&mut self, ind: McpsDataIndication) { push_or_drop(&mut self.rx_queue, ind); }
-
-    /// GP replies the simulated radio sent by itself (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    #[must_use = "the history is only read"]
-    pub fn gp_reply_history(&self) -> &[TimedTxRecord] { &self.gp_reply.history }
 
     /// Every Frame Pending update this MAC was asked to make.
     #[inline]
@@ -311,28 +255,6 @@ impl MockMac {
     #[inline]
     #[must_use = "the count is only read"]
     pub const fn queued_poll_responses(&self) -> usize { self.poll_queue.len() }
-
-    /// Simulate the radio's receive interrupt for `mac_frame` (MAC header
-    /// on, no FCS) ending at `rx_end_us`: an armed reply it triggers is
-    /// sent at `rx_end_us` + offset (recorded in
-    /// [`Self::gp_reply_history`]), and disarmed. Returns whether it fired.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    pub fn radio_receive_gp_trigger(&mut self, mac_frame: &[u8], rx_end_us: u32) -> bool {
-        let Some((src_id, frame, offset_us)) =
-            self.gp_reply.armed.take_if(|armed| gp_reply::gpdf_triggers_reply(mac_frame, armed.0))
-        else {
-            return false;
-        };
-        push_or_drop(&mut self.gp_reply.history, TimedTxRecord {
-            aes_keyings_before: self.aes_keyings,
-            at_us: rx_end_us.wrapping_add(offset_us),
-            called_us: rx_end_us,
-            frame,
-        });
-        self.gp_reply.outcome = Some(gp_reply::Outcome::new(src_id, Ok(()), offset_us));
-        true
-    }
 
     /// MLME-ASSOCIATE.response: record it and queue its delivery.
     fn record_association_response(&mut self, rsp: MlmeAssociateResponse) -> Result<(), MacError> {
@@ -470,17 +392,6 @@ impl MockMac {
         Ok(())
     }
 
-    /// Let [`MacDriver::arm_gp_reply`] succeed (`timed-tx`), as on a radio
-    /// that starts the reply from its own interrupts.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    pub fn set_gp_reply_radio(&mut self, supported: bool) {
-        self.gp_reply.supported = supported;
-        if !supported {
-            self.gp_reply.armed = None;
-        }
-    }
-
     /// Set the simulated delay before the next poll result.
     #[inline]
     pub const fn set_poll_delay_us(&mut self, delay_us: u32) { self.poll_delay_us = delay_us; }
@@ -504,25 +415,12 @@ impl MockMac {
     #[inline]
     pub const fn set_time_micros(&mut self, now_us: u32) { self.time_micros = now_us; }
 
-    /// Enable timed transmission (`timed-tx`). `meets_instants` is `true`
-    /// for a radio that meets every instant; `false` makes every
-    /// [`MacDriver::transmit_raw_at`] report a missed instant.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    pub const fn set_timed_tx(&mut self, meets_instants: bool) { self.timed_tx = Some(meets_instants); }
-
     /// Fail the next `count` MCPS-DATA transmissions with `MacError::NoAck`.
     ///
     /// Models a parent that has gone out of range, so callers can exercise
     /// their bounded transmit-failure recovery without hardware.
     #[inline]
     pub const fn set_tx_failures(&mut self, count: u32) { self.tx_failures = count; }
-
-    /// Frames sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    #[must_use = "the history is only read"]
-    pub fn timed_tx_history(&self) -> &[TimedTxRecord] { &self.timed_tx_history }
 
     /// MCPS-DATA: record the frame, or fail it while failures are pending.
     fn transmit(&mut self, req: &McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
@@ -542,29 +440,6 @@ impl MockMac {
         });
         self.dsn = self.dsn.wrapping_add(1);
         Ok(McpsDataConfirm::new(req.msdu_handle))
-    }
-
-    /// Timed transmission (`timed-tx`): record the frame and advance the
-    /// clock to its instant.
-    #[cfg(feature = "timed-tx")]
-    fn transmit_at(&mut self, frame: &[u8], at_us: u32) -> Result<(), MacError> {
-        let Some(meets_instants) = self.timed_tx else {
-            return Err(MacError::Unsupported);
-        };
-        if !meets_instants {
-            return Err(MacError::TransactionExpired);
-        }
-        let record = TimedTxRecord {
-            aes_keyings_before: self.aes_keyings,
-            at_us,
-            called_us: self.time_micros,
-            frame: Vec::from_slice(frame).or(Err(MacError::FrameTooLong))?,
-        };
-        self.timed_tx_history.push(record).or(Err(MacError::TransactionOverflow))?;
-        if at_us.wrapping_sub(self.time_micros).cast_signed() > 0_i32 {
-            self.time_micros = at_us;
-        }
-        Ok(())
     }
 
     /// Get all transmitted frames for verification.
@@ -616,17 +491,6 @@ impl PlatformServices for MockMac {
 }
 
 impl MacDriver for MockMac {
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn arm_gp_reply(&mut self, src_id: u32, frame: &[u8], offset_us: u32) -> Result<(), MacError> {
-        if !self.gp_reply.supported {
-            return Err(MacError::Unsupported);
-        }
-        let reply = Vec::from_slice(frame).or(Err(MacError::FrameTooLong))?;
-        self.gp_reply.armed = Some((src_id, reply, offset_us));
-        Ok(())
-    }
-
     #[inline]
     fn capabilities(&self) -> MacCapabilities {
         MacCapabilities {
@@ -638,10 +502,6 @@ impl MacDriver for MockMac {
             tx_power_min:      TxPower(-20),
         }
     }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn disarm_gp_reply(&mut self) { self.gp_reply.armed = None; }
 
     #[inline]
     fn mac_command_event(&mut self) -> impl Future<Output = Result<MacCommandEvent, MacError>> {
@@ -845,20 +705,6 @@ impl MacDriver for MockMac {
     #[inline]
     fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {
         self.indirect_pending_history.push((child, pending)).or(Err(MacError::TransactionOverflow))
-    }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::Outcome> { self.gp_reply.outcome.take() }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn timed_tx_supported(&self) -> bool { self.timed_tx.is_some() }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn transmit_raw_at(&mut self, frame: &[u8], at_us: u32) -> impl Future<Output = Result<(), MacError>> {
-        future::ready(self.transmit_at(frame, at_us))
     }
 }
 

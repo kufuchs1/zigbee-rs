@@ -1,11 +1,12 @@
 //! Zigbee Cluster Library (ZCL) implementation for Zigbee PRO R22 / ZCL Rev 8.
 //!
 //! This crate provides a `#![no_std]` ZCL layer with frame parsing, foundation
-//! commands, data types, attribute storage, reporting, and standard cluster
-//! implementations. All collections use `heapless` — no heap allocation.
-//! `float32` and `float64` support is enabled by default; integer-only products
-//! may disable either capability, in which case incoming values of that type
-//! are rejected with `InvalidDataType`.
+//! commands, data types, attribute storage, reporting, and the cluster
+//! implementations the runtime serves (Basic, Identify, Groups, Scenes, On/Off,
+//! Poll Control, IAS Zone; Temperature Measurement as the reporting test
+//! fixture). All collections use `heapless` — no heap
+//! allocation. Floating-point values are not supported: incoming values of a
+//! float type are rejected with `InvalidDataType`.
 
 #![no_std]
 
@@ -15,7 +16,6 @@ pub mod data_types;
 pub mod foundation;
 pub mod frame;
 pub mod reporting;
-pub mod transition;
 
 /// A 16-bit Zigbee Cluster identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

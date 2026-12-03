@@ -155,19 +155,11 @@ impl<T: TxOffload + 'static, const FALLBACK: bool, const POWER: i8, const REPORT
     };
     const POLL_EXTENDED_FALLBACK: bool = FALLBACK;
 
-    #[cfg(feature = "timed-tx")]
-    fn arm_gp_reply(&mut self, _src_id: u32, _frame: &[u8], _offset_us: u32) -> Result<(), PhyError> {
-        Err(PhyError::Unsupported)
-    }
-
     fn capabilities(&self) -> PhyCapabilities { self.capabilities }
 
     fn clear_ack_frame_pending(&mut self) { self.hw_pending_cleared = true; }
 
     fn default_tx_power_dbm(&self) -> i8 { Self::DEFAULT_TX_POWER_DBM }
-
-    #[cfg(feature = "timed-tx")]
-    fn disarm_gp_reply(&mut self) {}
 
     fn energy_detect(&mut self, _duration_us: u32) -> impl Future<Output = Result<u8, PhyError>> {
         future::ready(self.energy)
@@ -216,14 +208,6 @@ impl<T: TxOffload + 'static, const FALLBACK: bool, const POWER: i8, const REPORT
     }
 
     fn sleep(&mut self) -> Result<(), PhyError> { Ok(()) }
-
-    #[cfg(feature = "timed-tx")]
-    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::Outcome> { None }
-
-    #[cfg(feature = "timed-tx")]
-    fn transmit_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), PhyError>> {
-        future::ready(Err(PhyError::Unsupported))
-    }
 
     fn transmit_offloaded(
         &mut self,
@@ -590,31 +574,6 @@ fn receive_data_sends_software_ack_for_exact_unicast() {
     assert_eq!(core.phy().sent_acks.as_slice(), [(0x2A, false)]);
 }
 
-/// `timed-tx`: the PHY's end-of-frame time reaches the data indication,
-/// and [`PhyRxFrame::set`] clears a stale one.
-#[test]
-#[cfg(feature = "timed-tx")]
-fn received_frame_end_time_reaches_the_indication() {
-    let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    let gpdf = [
-        0x01, 0x08, 0xA7, 0xFF, 0xFF, 0xFF, 0xFF, // MAC header, seq 0xA7
-        0x8C, 0x10, 0x32, 0x54, 0x76, 0x98, 0x20, // NWK FC v3, SrcID, Off
-    ];
-    let mut frame = assert_ok!(PhyRxFrame::from_slice(&gpdf, 150));
-    assert_eq!(frame.rx_end_us(), 0);
-    frame.set_rx_end_us(0xDEAD_BEEF);
-    assert_ok!(core.phy_mut().rx_frames.push_back(Ok(Some(frame))));
-
-    let indication = assert_ok!(block_on(core.receive_data(5_000)));
-    assert_eq!(indication.payload.rx_end_us(), 0xDEAD_BEEF);
-    #[cfg(feature = "green-power")]
-    assert_eq!(indication.payload.mac_sequence(), 0xA7);
-
-    assert_ok!(frame.set(&gpdf, 150));
-    assert_eq!(frame.rx_end_us(), 0);
-}
-
 /// `rx-rssi`: the PHY's RSSI reaches the data indication; a frame whose
 /// PHY does not measure it reports `RSSI_UNKNOWN_DBM`.
 #[test]
@@ -639,19 +598,6 @@ fn received_frame_rssi_reaches_the_indication() {
     let second = assert_ok!(block_on(core.receive_data(5_000)));
     assert_eq!(second.payload.rssi_dbm(), -128);
     assert_eq!(MacFrame::new().rssi_dbm(), -128);
-}
-
-/// `timed-tx` on a PHY without it: not advertised, and a timed
-/// transmission is refused without touching the radio. A missed instant
-/// maps to `TransactionExpired`.
-#[test]
-#[cfg(feature = "timed-tx")]
-fn timed_tx_is_refused_by_a_phy_without_it() {
-    let mut core = assert_some!(core());
-    assert!(!core.timed_tx_supported());
-    assert_eq!(block_on(core.transmit_raw_at(&[0x01, 0x08, 0x00], 1_000)), Err(MacError::Unsupported));
-    assert_eq!(core.phy().tx_attempts, 0);
-    assert_eq!(phy_error(PhyError::Missed), MacError::TransactionExpired);
 }
 
 /// A Green Power data frame (GP 1.1 A.1.4.1: MAC FC 0x0801 — data,

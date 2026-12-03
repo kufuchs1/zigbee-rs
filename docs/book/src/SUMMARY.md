@@ -29,10 +29,7 @@
 - [ZCL Foundation](./zcl-clusters/foundation.md)
 - [General Clusters](./zcl-clusters/general.md)
 - [Measurement & Sensing](./zcl-clusters/measurement.md)
-- [Lighting](./zcl-clusters/lighting.md)
-- [HVAC](./zcl-clusters/hvac.md)
-- [Closures & Security](./zcl-clusters/closures-security.md)
-- [Smart Energy](./zcl-clusters/smart-energy.md)
+- [Security](./zcl-clusters/security.md)
 - [Writing Custom Clusters](./zcl-clusters/custom-clusters.md)
 
 ---
@@ -45,11 +42,9 @@
 
 # Advanced Topics
 
-- [Power Management](./advanced/power.md)
 - [NV Storage](./advanced/nv-storage.md)
 - [Security](./advanced/security.md)
 - [Hardware Crypto](./advanced/hardware-crypto.md)
-- [OTA Updates](./advanced/ota.md)
 - [Porting a Radio to SoftMacCore](./advanced/soft-mac-porting.md)
 - [Coordinator & Router](./advanced/coordinator-router.md)
 - [Green Power (design draft)](./advanced/green-power.md)

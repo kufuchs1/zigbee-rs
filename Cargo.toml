@@ -6,7 +6,7 @@
 # Test each package with its own feature set (`-p`, never several packages
 # in one command): resolver 2 unifies the features of every package a
 # command selects, so the NCP-only runtime features (global-aps-counter,
-# host-passthrough) would leak into the end-device and router tests.
+# host-passthrough) would leak into the default and router tests.
 [workspace]
 resolver = "2"
 members = [
@@ -20,7 +20,6 @@ members = [
     "zigbee-zcl",
     "zigbee-gp",
     "zigbee-runtime",
-    "zigbee",
     "apps/router",
     "tests",
     "efr32s2-hal",
@@ -36,7 +35,6 @@ default-members = [
     "zigbee-zcl",
     "zigbee-gp",
     "zigbee-runtime",
-    "zigbee",
     "apps/router",
     "tests",
 ]
@@ -61,7 +59,6 @@ embedded-hal = { git = "https://github.com/rust-embedded/embedded-hal", branch =
 embedded-storage = { git = "https://github.com/rust-embedded-community/embedded-storage", branch = "master" }
 heapless = { git = "https://github.com/rust-embedded/heapless", branch = "main" }
 log = { git = "https://github.com/rust-lang/log", branch = "main" }
-pollster = { git = "https://github.com/zesterer/pollster", branch = "master" }
 tokio = { git = "https://github.com/tokio-rs/tokio", branch = "master" }
 
 # Every crate in the graph that has a compatible upstream branch. Older
@@ -97,7 +94,6 @@ vcell = { git = "https://github.com/japaric/vcell", branch = "master" }
 embedded-storage = { git = "https://github.com/rust-embedded-community/embedded-storage", branch = "master" }
 log = { git = "https://github.com/rust-lang/log", branch = "main" }
 pin-project-lite = { git = "https://github.com/taiki-e/pin-project-lite", branch = "main" }
-pollster = { git = "https://github.com/zesterer/pollster", branch = "master" }
 tokio = { git = "https://github.com/tokio-rs/tokio", branch = "master" }
 tokio-macros = { git = "https://github.com/tokio-rs/tokio", branch = "master" }
 proc-macro2 = { git = "https://github.com/dtolnay/proc-macro2", branch = "master" }

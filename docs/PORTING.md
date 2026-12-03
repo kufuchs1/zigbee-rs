@@ -114,6 +114,52 @@ feature-gated items from the files at `09c8223`
 every item gated on `efr32mg24` its variant for the new die, and widen the
 single-chip `compile_error!` in `efr32s2-hal/src/lib.rs` to "exactly one".
 
+## What the PMG24 prune removed (paths at `8b75a517`)
+
+A second commit after `8b75a517` cut the stack down to what the PMG24
+coordinator NCP (`kufuchs1/pmg24_rust`: `firmware/`, `crates/ncp-core`,
+`crates/ezsp-ncp`, `crates/ncp-sim`) builds, runs and tests. `8b75a517` still
+has all of it; restore a path with
+
+```bash
+git checkout 8b75a517 -- <path>
+```
+
+and re-add its feature, `mod` declaration and `ci/check.sh` lines from the
+same commit (`git show 8b75a517:<crate>/Cargo.toml`).
+
+Kept: the coordinator and Trust Center, the router functions including the
+parent side (child table, indirect delivery), routing and source routes,
+the Green Power proxy (Basic) and sink as the NCP uses them, every NV store
+and the security journal, and the chip seams (`RadioPhy`/`MacDriver`,
+`PlatformServices`, `ForwardAesProvider`, the time driver, the `NorFlash`
+adapters). The child-side End Device role code that the router-app
+frontends and the runtime tests still construct (`build()`,
+`AlwaysOnEndDeviceApp`) is kept as well; the sleepy and polling features are
+gone.
+
+| removed | crate: feature | paths at `8b75a517` |
+|---|---|---|
+| the `zigbee` facade crate | — | `zigbee/` |
+| sleepy End Device and End Device role features | `zigbee-aps`: `sleepy-end-device`; `zigbee-zdo`: `end-device`; `zigbee-bdb`: `end-device`, `sleepy-end-device`; `zigbee-runtime`: `end-device`, `sleepy-end-device` | the items gated on them in those crates |
+| Finding & Binding (initiator and target) | `zigbee-bdb`: `finding-binding`, `finding-binding-target`; `zigbee-runtime`: the same | `zigbee-bdb/src/finding_binding.rs` |
+| Touchlink | `zigbee-bdb`: `touchlink` | `zigbee-bdb/src/touchlink.rs`, `zigbee-zcl/src/clusters/touchlink.rs` |
+| OTA client, transport and firmware writer | `zigbee-zcl`: `ota`; `zigbee-runtime`: `ota` | `zigbee-runtime/src/ota.rs`, `ota_transport.rs`, `firmware_writer.rs`, `zigbee-zcl/src/clusters/ota.rs`, `ota_image.rs`, `tests/src/ota_tests.rs`, `ota_policy_tests.rs` |
+| runtime device profiles, templates and synthetic sensors | — | `zigbee-runtime/src/templates.rs`, `synthetic_sensor.rs`, `profile/{air_quality,dimmable_light,occupancy_light,on_off_light,plant_sensor,smart_plug,thermostat}.rs` (`profile/mod.rs` keeps the traits and `range_extender`) |
+| ZCL clusters the NCP does not serve, transitions and floats | `zigbee-zcl`, `zigbee-bdb`, `zigbee-runtime`: `float32`, `float64`; `zigbee-zcl`: `green-power` | `zigbee-zcl/src/clusters/{alarms,analog_*,ballast_config,binary_*,carbon_dioxide,color_control,device_temp_config,diagnostics,door_lock,electrical,fan_control,flow_measurement,green_power,green_power_legacy,humidity,ias_ace,ias_wd,illuminance,illuminance_level,level_control,metering,multistate_input,occupancy,on_off_switch_config,pm25,power_config,pressure,soil_moisture,thermostat,thermostat_ui,time,window_covering}.rs`, `zigbee-zcl/src/transition.rs` (kept: Basic, Identify, Groups, Scenes, On/Off, Poll Control, IAS Zone, Temperature) |
+| reduced-capacity graphs | `zigbee-zdo`, `zigbee-zcl`, `zigbee-runtime`: `constrained-memory`, `compact-single-endpoint`; `zigbee-runtime`: `legacy-nv` | the items gated on them |
+| the GPD side of Green Power | `zigbee-gp`: `gpd` | `zigbee-gp/src/gpd.rs`, `zigbee-mac/src/gp_reply.rs` |
+| GP proxy bidirectional/full mode and the translation table | `zigbee-gp`: `proxy-bidirectional`, `proxy-full`, `translation-table`, `compact-translation-table`; `zigbee-runtime` and `router-app`: `green-power-bidirectional`, `green-power-full-proxy`, `green-power-translation-table`, `green-power-pairing-search` | `zigbee-gp/src/translation_table.rs`, `config.rs`, `config/`, `sink/configuration.rs` (and its `tests.rs`), `zigbee-runtime/src/gp_store/translations.rs`, `src/green_power/{local_config,pairing_search,translation_tests,channel_request_tests,key_provisioning_tests}.rs` |
+| `router-app` features without NCP use | `router-app`: `rejoin-request`, `green-power-channel-request`, `green-power-involve-tc`, `green-power-key-provisioning`, `green-power-sink-pairing-search` (and the GP features above) | `apps/router/Cargo.toml` |
+| tracing and timed transmit | `zigbee-nwk`, `zigbee-aps`, `zigbee-bdb`, `zigbee-runtime`: `trace`; `zigbee-mac`: `timed-tx` | the items gated on them, with the `nwk_diag!`, `aps_diag!`, `bdb_diag!` and `rt_trace!` trace calls |
+| cross-layer tests of removed code | — | `tests/src/integration_tests.rs` (it used the facade crate) and the cluster/template tests of `tests/src/` |
+| book chapters | — | `docs/book/src/zcl-clusters/{lighting,hvac,smart-energy}.md`, `advanced/ota.md`, `advanced/power.md`, and the removed sections of `zcl-clusters/closures-security.md` (now `security.md`), `general.md`, `measurement.md` and `core-concepts/bdb.md` |
+
+The `runtime` features `green-power-channel-request`,
+`green-power-involve-tc`, `green-power-key-provisioning`,
+`green-power-app-description` and `green-power-sink-pairing-search` stay:
+the NCP enables them for its sink.
+
 ## Bringing restored code onto the conventions
 
 The repository follows the conventions of `kufuchs1/nrf-ble` and

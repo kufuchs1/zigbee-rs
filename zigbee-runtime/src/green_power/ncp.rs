@@ -415,8 +415,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let now_ms = self.gp_now_ms();
         let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
         self.green_power.proxy.set_own_nwk(own_nwk);
-        #[cfg(feature = "green-power-bidirectional")]
-        self.gp_sync_bidirectional();
         let mut reply = None;
         match self.green_power.proxy.on_client_command(own_nwk, command_id, payload, now_ms, &mut reply) {
             Ok(effects) => self.gp_apply_effects(&effects),
@@ -535,7 +533,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// host, and one addressed to this node is only copied.
     pub(super) fn gp_proxy_poll(&mut self, now_ms: u32) -> Option<GpTx> {
         loop {
-            let tx = super::pairing_search::poll(&mut self.green_power, now_ms)?;
+            let tx = self.green_power.proxy.poll(now_ms)?;
             if !host_sink() {
                 return Some(tx);
             }

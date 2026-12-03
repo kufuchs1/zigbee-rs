@@ -3,16 +3,6 @@
 //! Routes incoming APS frames on endpoint 0 to the appropriate ZDP handler,
 //! builds the response, and sends it back through the APS layer.
 
-#[cfg(any(not(feature = "end-device"), feature = "router"))]
-use crate::network_mgmt::{
-    MgmtLqiReq,
-    MgmtNwkUpdateReq,
-    MgmtNwkUpdateRsp,
-    MgmtPermitJoiningReq,
-    MgmtRtgReq,
-    NeighborTableRecord,
-    RoutingTableRecord,
-};
 use crate::{
     ACTIVE_EP_REQ,
     ACTIVE_EP_RSP,
@@ -27,9 +17,13 @@ use crate::{
     MGMT_LEAVE_REQ,
     MGMT_LEAVE_RSP,
     MGMT_LQI_REQ,
+    MGMT_LQI_RSP,
     MGMT_NWK_UPDATE_REQ,
+    MGMT_NWK_UPDATE_RSP,
     MGMT_PERMIT_JOINING_REQ,
+    MGMT_PERMIT_JOINING_RSP,
     MGMT_RTG_REQ,
+    MGMT_RTG_RSP,
     NODE_DESC_REQ,
     NODE_DESC_RSP,
     NWK_ADDR_REQ,
@@ -60,12 +54,21 @@ use crate::{
         SimpleDescReq,
         SimpleDescRsp,
     },
-    network_mgmt::{BindingTableRecord, MgmtBindReq, MgmtLeaveReq},
+    network_mgmt::{
+        BindingTableRecord,
+        MgmtBindReq,
+        MgmtLeaveReq,
+        MgmtLqiReq,
+        MgmtNwkUpdateReq,
+        MgmtNwkUpdateRsp,
+        MgmtPermitJoiningReq,
+        MgmtRtgReq,
+        NeighborTableRecord,
+        RoutingTableRecord,
+    },
 };
 #[cfg(feature = "router")]
 use crate::{BROADCAST_ROUTERS, PARENT_ANNCE_RSP};
-#[cfg(any(not(feature = "end-device"), feature = "router"))]
-use crate::{MGMT_LQI_RSP, MGMT_NWK_UPDATE_RSP, MGMT_PERMIT_JOINING_RSP, MGMT_RTG_RSP};
 use heapless::Vec;
 use zigbee_aps::{
     ApsAddress,
@@ -74,19 +77,15 @@ use zigbee_aps::{
     binding::{BindingDst, BindingEntry},
 };
 use zigbee_mac::MacDriver;
-use zigbee_nwk::DeviceType;
-#[cfg(any(not(feature = "end-device"), feature = "router", test))]
-use zigbee_nwk::nlme::nwk_update_id_is_newer;
-#[cfg(any(not(feature = "end-device"), feature = "router"))]
 use zigbee_nwk::{
+    DeviceType,
     neighbor::{NeighborDeviceType, Relationship},
+    nlme::nwk_update_id_is_newer,
     routing::RouteStatus,
 };
-#[cfg(any(not(feature = "end-device"), feature = "router"))]
-use zigbee_types::ChannelMask;
 #[cfg(feature = "router")]
 use zigbee_types::IeeeAddress;
-use zigbee_types::ShortAddress;
+use zigbee_types::{ChannelMask, ShortAddress};
 
 /// Bit 15 of a ZDP cluster identifier: set on responses, clear on requests.
 ///
@@ -98,7 +97,6 @@ const ZDP_RESPONSE_BIT: u16 = 0x8000;
 /// Trust Center policy procedures return APS-internal status values to the
 /// ZDO implementation. Those values are not valid ZDP status encodings, so a
 /// policy denial is exposed on the wire as the standard ZDP security denial.
-#[cfg(any(not(feature = "end-device"), feature = "router"))]
 const ZDP_STATUS_NOT_AUTHORIZED: u8 = 0x8D;
 
 /// `Status | TotalEntries | StartIndex | ListCount` prefix of the Mgmt
@@ -112,11 +110,9 @@ const RESPONSE_BUFFER_LEN: usize = 256;
 const MAX_ENDPOINT_LIST: usize = 32;
 
 /// Capacity of the energy list of `Mgmt_NWK_Update_notify`.
-#[cfg(any(not(feature = "end-device"), feature = "router"))]
 const MAX_ENERGY_VALUES: usize = 16;
 
 /// Highest IEEE 802.15.4 channel number a channel mask can name.
-#[cfg(any(not(feature = "end-device"), feature = "router"))]
 const MAX_CHANNEL: u32 = 26;
 
 /// An already-applied Bind/Unbind result whose transmission is owned by the
@@ -132,7 +128,6 @@ pub struct PreparedBindingResponse {
 }
 
 /// Outcome of validating an incoming `nwkUpdateId` against the local one.
-#[cfg(any(not(feature = "end-device"), feature = "router", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UpdateIdAdoption {
     /// Adopt the incoming update state and apply the requested change.
@@ -296,7 +291,6 @@ impl<M: MacDriver> ZdoLayer<M> {
     ///
     /// Returns the response cluster and payload length, or `None` when the
     /// request is answered with silence.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     async fn dispatch_router_management(
         &mut self,
         cluster: u16,
@@ -522,15 +516,11 @@ impl<M: MacDriver> ZdoLayer<M> {
         let mut rsp_buf = [0_u8; RESPONSE_BUFFER_LEN];
         let (rsp_tsn, rsp_payload) = rsp_buf.split_first_mut().ok_or(ZdoError::BufferTooSmall)?;
         *rsp_tsn = tsn;
-        #[cfg(any(not(feature = "end-device"), feature = "router"))]
         let answer = if matches!(cluster, MGMT_LQI_REQ | MGMT_RTG_REQ | MGMT_PERMIT_JOINING_REQ | MGMT_NWK_UPDATE_REQ) {
             self.dispatch_router_management(cluster, unicast, payload, rsp_payload).await?
         } else {
             self.dispatch_request(cluster, unicast, src_short, payload, rsp_payload)?
         };
-        // The router-only management requests are unknown requests here.
-        #[cfg(all(feature = "end-device", not(feature = "router")))]
-        let answer = self.dispatch_request(cluster, unicast, src_short, payload, rsp_payload)?;
         let Some((rsp_cluster, len)) = answer else {
             return Ok(());
         };
@@ -624,7 +614,6 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 
     /// `Mgmt_Lqi_req`: as many 22-byte neighbor records as fit `rsp`.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn handle_mgmt_lqi_req(&self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
         let req = MgmtLqiReq::parse(payload)?;
         let (header, mut writer) = mgmt_list(rsp)?;
@@ -668,7 +657,6 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// `Mgmt_NWK_Update_req`: an energy scan, a channel change or a network
     /// manager change.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     async fn handle_mgmt_nwk_update_req(&mut self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
         match MgmtNwkUpdateReq::parse(payload)? {
             MgmtNwkUpdateReq::EdScan { scan_channels, scan_duration, scan_count } => {
@@ -710,7 +698,6 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// `Mgmt_Permit_Joining_req`: open or close the network for joining,
     /// subject to the Trust Center policy.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     async fn handle_mgmt_permit_joining_req(&mut self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
         let req = MgmtPermitJoiningReq::parse(payload)?;
         let status = rsp.first_mut().ok_or(ZdoError::BufferTooSmall)?;
@@ -748,7 +735,6 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 
     /// `Mgmt_Rtg_req`: as many 5-byte routing records as fit `rsp`.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn handle_mgmt_rtg_req(&self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
         let req = MgmtRtgReq::parse(payload)?;
         let (header, mut writer) = mgmt_list(rsp)?;
@@ -1064,7 +1050,6 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// R22 §3.4.12 channel change of `Mgmt_NWK_Update_req`: the status of
     /// the response.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn update_channel(&mut self, scan_channels: u32, nwk_update_id: u8) -> ZdpStatus {
         // The single channel bit set in scan_channels (the lowest one).
         let lowest = scan_channels.trailing_zeros();
@@ -1121,7 +1106,6 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// R22 §3.4.12 network manager change of `Mgmt_NWK_Update_req`: the
     /// status of the response.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn update_network_manager(&mut self, nwk_manager_addr: ShortAddress, nwk_update_id: u8) -> ZdpStatus {
         let current_manager = self.nwk().nib().nwk_manager_addr;
         match nwk_update_id_adoption(
@@ -1294,7 +1278,6 @@ fn mgmt_list_header(total: usize, start: u8, count: u8) -> [u8; MGMT_LIST_HEADER
 ///
 /// This never mutates anything, so the caller can validate before touching the
 /// NIB or PIB.
-#[cfg(any(not(feature = "end-device"), feature = "router", test))]
 pub(crate) const fn nwk_update_id_adoption(local: Option<u8>, incoming: u8, already_matches: bool) -> UpdateIdAdoption {
     let Some(local_id) = local else {
         return UpdateIdAdoption::Adopt;
@@ -1406,16 +1389,15 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use zigbee_aps::{ApsLayer, frames::ApsHeader};
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
-    use zigbee_mac::PlatformServices as _;
-    use zigbee_mac::mock::MockMac;
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
-    use zigbee_nwk::conflict::NETWORK_BROADCAST_DELIVERY_TIME_US;
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
-    use zigbee_nwk::neighbor::MAX_NEIGHBORS;
+    use zigbee_mac::{PlatformServices as _, mock::MockMac};
     #[cfg(feature = "router")]
     use zigbee_nwk::{ChildPollOutcome, frames::ED_TIMEOUT_ENUM_DEFAULT, routing::ConcentratorType};
-    use zigbee_nwk::{NwkLayer, frames::NwkHeader};
+    use zigbee_nwk::{
+        NwkLayer,
+        conflict::NETWORK_BROADCAST_DELIVERY_TIME_US,
+        frames::NwkHeader,
+        neighbor::MAX_NEIGHBORS,
+    };
     #[cfg(feature = "router")]
     use zigbee_types::MacAddress;
     use zigbee_types::PanId;
@@ -1432,13 +1414,10 @@ mod tests {
     #[cfg(feature = "router")]
     const CHILD_2_IEEE: [u8; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7];
     /// The channel the `Mgmt_NWK_Update` tests start on.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     const START_CHANNEL: u8 = 15;
     /// The channel the `Mgmt_NWK_Update` tests move to.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     const NEW_CHANNEL: u8 = 20;
     /// The network manager the `Mgmt_NWK_Update` tests appoint.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     const NEW_MANAGER: ShortAddress = ShortAddress(0x1A2B);
     /// Octets of an `NWK_addr_rsp`/`IEEE_addr_rsp` frame (TSN included)
     /// before the `NumAssocDev` field.
@@ -1614,7 +1593,6 @@ mod tests {
     }
 
     /// A commissioned device holding a known-good `nwkUpdateId`.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn test_zdo_on_channel(update_id: Option<u8>) -> ZdoLayer<MockMac> {
         let mut zdo = test_zdo();
         let nib = zdo.nwk_mut().nib_mut();
@@ -1625,13 +1603,11 @@ mod tests {
 
     /// A `Mgmt_NWK_Update_req` frame with the `scan_channels` mask and
     /// `ScanDuration` 0xFE: a channel change.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn channel_mask_change(tsn: u8, scan_channels: u32, nwk_update_id: u8) -> StdVec<u8> {
         [[tsn].as_slice(), &scan_channels.to_le_bytes(), &[0xFE, nwk_update_id]].concat()
     }
 
     /// A `Mgmt_NWK_Update_req` frame moving the network to `channel`.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn channel_change(tsn: u8, channel: u8, nwk_update_id: u8) -> StdVec<u8> {
         channel_mask_change(tsn, 1_u32.strict_shl(channel.into()), nwk_update_id)
     }
@@ -1639,7 +1615,6 @@ mod tests {
     /// An accepted channel change waits for nwkNetworkBroadcastDeliveryTime
     /// (R22 §2.4.3.3.9): still on the old channel just before it, on the new
     /// one right after.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn assert_switches_after_delivery_time(zdo: &mut ZdoLayer<MockMac>, from: u8, to: u8) {
         assert_eq!(zdo.nwk().pending_channel_change(), Some(to));
         let start = zdo.nwk().mac().monotonic_micros();
@@ -1654,13 +1629,11 @@ mod tests {
     }
 
     /// A `Mgmt_NWK_Update_req` frame appointing `manager`.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn manager_change(tsn: u8, manager: ShortAddress, nwk_update_id: u8) -> StdVec<u8> {
         [[tsn].as_slice(), &0_u32.to_le_bytes(), &[0xFF, nwk_update_id], &short_bytes(manager)].concat()
     }
 
     /// The status of the `Mgmt_NWK_Update_rsp` the MAC sent last.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn zdp_status(zdo: &ZdoLayer<MockMac>) -> Option<u8> {
         let (cluster, body) = last_zdp_tx(zdo)?;
         assert_eq!(cluster, MGMT_NWK_UPDATE_RSP);
@@ -1669,7 +1642,6 @@ mod tests {
 
     /// Deliver a unicast `Mgmt_NWK_Update_req` and return the response
     /// status.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn nwk_update(zdo: &mut ZdoLayer<MockMac>, payload: &[u8]) -> Option<u8> {
         handle(zdo, &unicast(MGMT_NWK_UPDATE_REQ, payload));
         zdp_status(zdo)
@@ -1995,60 +1967,6 @@ mod tests {
         assert_eq!(zdo.diagnostics().response_attempts, 0);
     }
 
-    /// An end device answers the router-only management requests
-    /// `NOT_SUPPORTED`.
-    #[test]
-    #[cfg(all(feature = "end-device", not(feature = "router")))]
-    fn end_device_optional_management_unicasts_answer_not_supported() {
-        for cluster in [MGMT_LQI_REQ, MGMT_RTG_REQ, MGMT_PERMIT_JOINING_REQ, MGMT_NWK_UPDATE_REQ] {
-            let mut zdo = test_zdo();
-            handle(&mut zdo, &unicast(cluster, &[0x5E]));
-
-            let (response_cluster, body) = assert_some!(last_zdp_tx(&zdo), "response frame");
-            assert_eq!(response_cluster, cluster | ZDP_RESPONSE_BIT);
-            assert_eq!(body.as_slice(), &[0x5E, code(ZdpStatus::NotSupported)]);
-        }
-    }
-
-    /// An end device drops broadcasts of the router-only management
-    /// requests.
-    #[test]
-    #[cfg(all(feature = "end-device", not(feature = "router")))]
-    fn end_device_optional_management_broadcasts_are_dropped() {
-        for cluster in [MGMT_LQI_REQ, MGMT_RTG_REQ, MGMT_PERMIT_JOINING_REQ, MGMT_NWK_UPDATE_REQ] {
-            let mut zdo = test_zdo();
-            handle(&mut zdo, &broadcast(cluster, &[0x5F]));
-
-            assert_eq!(tx_count(&zdo), 0);
-            assert_eq!(zdo.diagnostics().response_attempts, 0);
-        }
-    }
-
-    /// The leaf fallback deliberately compiles out optional table and
-    /// network-management *servers*, but it must not turn the mandatory
-    /// binding-table query or full `Mgmt_Leave` processing into generic
-    /// `NOT_SUPPORTED` replies.
-    #[test]
-    #[cfg(all(feature = "end-device", not(feature = "router")))]
-    fn end_device_fallback_retains_mgmt_bind_and_mgmt_leave() {
-        let mut zdo = test_zdo();
-
-        // Mgmt_Bind_req: TSN followed by the first binding-table index. The
-        // empty local table still has the four mandatory response fields.
-        handle(&mut zdo, &unicast(MGMT_BIND_REQ, &[0x60, 0x00]));
-        let (bind_cluster, bind_body) = assert_some!(last_zdp_tx(&zdo), "Mgmt_Bind_rsp");
-        assert_eq!(bind_cluster, MGMT_BIND_RSP);
-        assert_eq!(bind_body.as_slice(), &[0x60, code(ZdpStatus::Success), 0x00, 0x00, 0x00]);
-
-        zdo.nwk_mut().mac_mut().clear_tx_history();
-        // Rejoin=0, removeChildren=0. The parent is the authorized source
-        // in `unicast`, so this must reach the real Mgmt_Leave classifier.
-        handle(&mut zdo, &unicast(MGMT_LEAVE_REQ, &mgmt_leave(0x61, LOCAL_IEEE, 0)));
-        let (leave_cluster, leave_body) = assert_some!(last_zdp_tx(&zdo), "Mgmt_Leave_rsp");
-        assert_eq!(leave_cluster, MGMT_LEAVE_RSP);
-        assert_eq!(leave_body.as_slice(), &[0x61, code(ZdpStatus::Success)]);
-    }
-
     /// A group-addressed request of an undefined cluster is dropped.
     #[test]
     fn undefined_group_request_is_dropped() {
@@ -2082,7 +2000,6 @@ mod tests {
     /// A broadcast `Mgmt_Permit_Joining_req` opens joining without an
     /// answer.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn broadcast_permit_joining_is_applied_without_a_response() {
         let mut zdo = test_zdo_for(DeviceType::Router);
         handle(&mut zdo, &broadcast(MGMT_PERMIT_JOINING_REQ, &[0x5D, 60, 1]));
@@ -2296,7 +2213,6 @@ mod tests {
     /// A newer channel change is adopted, and a retransmission of it is
     /// idempotent.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_adopts_a_newer_channel_change() {
         let mut zdo = test_zdo_on_channel(Some(4));
         let payload = channel_change(0x61, NEW_CHANNEL, 5);
@@ -2310,7 +2226,6 @@ mod tests {
 
     /// Wrap-aware: 0x00 is newer than 0xFF, not eight generations older.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_adopts_a_channel_change_across_the_wrap() {
         let mut zdo = test_zdo_on_channel(Some(0xFF));
         let payload = channel_change(0x62, NEW_CHANNEL, 0x00);
@@ -2322,7 +2237,6 @@ mod tests {
     /// A stale request must not move the radio off-channel: a device that
     /// followed it would be deaf on a channel the network has left behind.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_rejects_a_stale_channel_change_without_retuning() {
         let mut zdo = test_zdo_on_channel(Some(9));
         let payload = channel_change(0x63, NEW_CHANNEL, 8);
@@ -2334,7 +2248,6 @@ mod tests {
 
     /// The unorderable half-window distance is refused, not guessed at.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_rejects_an_ambiguous_channel_change() {
         let mut zdo = test_zdo_on_channel(Some(0x00));
         let payload = channel_change(0x64, NEW_CHANNEL, 0x80);
@@ -2346,7 +2259,6 @@ mod tests {
     /// Equal update ID, same channel: a retransmission. Confirm, change
     /// nothing.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_treats_an_equal_matching_channel_change_as_idempotent() {
         let mut zdo = test_zdo_on_channel(Some(3));
         let payload = channel_change(0x65, START_CHANNEL, 3);
@@ -2358,7 +2270,6 @@ mod tests {
     /// Equal update ID but a *different* channel: two network states claiming
     /// the same update ID. Refuse rather than split the network.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_rejects_an_equal_but_conflicting_channel_change() {
         let mut zdo = test_zdo_on_channel(Some(3));
         let payload = channel_change(0x66, NEW_CHANNEL, 3);
@@ -2370,7 +2281,6 @@ mod tests {
     /// Unknown local state has nothing to order the request against, so the
     /// incoming ID is adopted — and becomes known-good from then on.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_adopts_a_channel_change_when_local_state_is_unknown() {
         let mut zdo = test_zdo_on_channel(None);
         assert_eq!(zdo.nwk().nib().nwk_update_id(), None);
@@ -2394,7 +2304,6 @@ mod tests {
     /// A channel-change request that names no channel is refused before the
     /// update state is even consulted.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_rejects_a_channel_change_without_a_channel() {
         let mut zdo = test_zdo_on_channel(Some(3));
         let payload = channel_mask_change(0x6A, 0, 9);
@@ -2406,7 +2315,6 @@ mod tests {
     /// A network manager change follows the update-ID rules of a channel
     /// change.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_nwk_update_manager_change_follows_the_same_rules() {
         // Newer: adopted.
         let mut zdo = test_zdo_on_channel(Some(4));
@@ -2446,7 +2354,6 @@ mod tests {
 
     /// `Mgmt_Lqi_rsp` lists only the neighbor records that fit one frame.
     #[test]
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     fn mgmt_lqi_response_carries_only_the_records_that_fit_one_frame() {
         let mut zdo = test_zdo_for(DeviceType::Router);
         let neighbors = assert_ok!(u8::try_from(MAX_NEIGHBORS.min(16)));

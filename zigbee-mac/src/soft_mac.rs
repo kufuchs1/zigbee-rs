@@ -31,7 +31,6 @@
 mod parent;
 #[cfg(test)] mod tests;
 
-#[cfg(feature = "timed-tx")] use crate::gp_reply;
 use crate::{
     AckResult,
     AddressMode,
@@ -1539,12 +1538,6 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> zigbee_crypto:
 }
 
 impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for Core<P, R, RX> {
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn arm_gp_reply(&mut self, src_id: u32, frame: &[u8], offset_us: u32) -> Result<(), MacError> {
-        self.phy.arm_gp_reply(src_id, frame, offset_us).map_err(phy_error)
-    }
-
     #[inline]
     fn capabilities(&self) -> MacCapabilities {
         let phy = self.phy.capabilities();
@@ -1557,10 +1550,6 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
             tx_power_min:      TxPower(phy.tx_power_min),
         }
     }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn disarm_gp_reply(&mut self) { self.phy.disarm_gp_reply(); }
 
     #[inline]
     fn mac_command_event(&mut self) -> impl Future<Output = Result<MacCommandEvent, MacError>> {
@@ -1671,23 +1660,6 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
     #[inline]
     fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {
         R::set_frame_pending(self, child, pending)
-    }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::Outcome> { self.phy.take_gp_reply_outcome() }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn timed_tx_supported(&self) -> bool { P::TIMED_TX }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    async fn transmit_raw_at(&mut self, frame: &[u8], at_us: u32) -> Result<(), MacError> {
-        if !P::TIMED_TX {
-            return Err(MacError::Unsupported);
-        }
-        self.phy.transmit_at(frame, at_us).await.map_err(phy_error)
     }
 }
 
@@ -2080,28 +2052,15 @@ const fn address_filter(pib: &MacPib) -> Option<PhyAddressFilter> {
 }
 
 /// The payload of a data indication.
-#[cfg(not(any(feature = "green-power", feature = "timed-tx")))]
+#[cfg(not(feature = "green-power"))]
 fn indication_payload(payload: &[u8], _frame: &PhyRxFrame, _sequence: u8) -> Option<MacFrame> {
     MacFrame::from_slice(payload)
 }
 
 /// The payload of a data indication with its MAC sequence number.
-#[cfg(all(feature = "green-power", not(feature = "timed-tx")))]
+#[cfg(feature = "green-power")]
 fn indication_payload(payload: &[u8], _frame: &PhyRxFrame, sequence: u8) -> Option<MacFrame> {
     Some(MacFrame::from_slice(payload)?.with_mac_sequence(sequence))
-}
-
-/// The payload of a data indication with the PHY's end-of-frame time.
-#[cfg(all(feature = "timed-tx", not(feature = "green-power")))]
-fn indication_payload(payload: &[u8], frame: &PhyRxFrame, _sequence: u8) -> Option<MacFrame> {
-    Some(MacFrame::from_slice(payload)?.with_rx_end_us(frame.rx_end_us()))
-}
-
-/// The payload of a data indication with the PHY's end-of-frame time and the
-/// MAC sequence number.
-#[cfg(all(feature = "timed-tx", feature = "green-power"))]
-fn indication_payload(payload: &[u8], frame: &PhyRxFrame, sequence: u8) -> Option<MacFrame> {
-    Some(MacFrame::from_slice(payload)?.with_rx_end_us(frame.rx_end_us()).with_mac_sequence(sequence))
 }
 
 /// Whether `address` is the all-zero (unset) IEEE address.
@@ -2123,8 +2082,6 @@ const fn phy_error(error: PhyError) -> MacError {
         PhyError::FrameTooLong => MacError::FrameTooLong,
         PhyError::CrcFailed | PhyError::Hardware => MacError::RadioError,
         PhyError::Unsupported => MacError::Unsupported,
-        #[cfg(feature = "timed-tx")]
-        PhyError::Missed => MacError::TransactionExpired,
     }
 }
 

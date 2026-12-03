@@ -261,15 +261,6 @@ pub enum ZdoError {
 
 // ── The ZDO layer ───────────────────────────────────────────────
 
-/// Maximum application endpoints retained in the local descriptor registry.
-///
-/// `compact-single-endpoint` is a product-topology choice, not a Zigbee role:
-/// it keeps room for the selected application endpoint plus one spare.
-#[cfg(feature = "compact-single-endpoint")]
-pub const MAX_LOCAL_ENDPOINTS: usize = 2;
-#[cfg(all(not(feature = "compact-single-endpoint"), feature = "constrained-memory"))]
-pub const MAX_LOCAL_ENDPOINTS: usize = 4;
-#[cfg(all(not(feature = "compact-single-endpoint"), not(feature = "constrained-memory")))]
 pub const MAX_LOCAL_ENDPOINTS: usize = 32;
 
 // ── ZDP frame budget ────────────────────────────────────────────
@@ -1111,14 +1102,7 @@ mod capacity_tests {
 
     #[test]
     fn capacity_features_select_the_smallest_requested_table() {
-        let expected = if cfg!(feature = "compact-single-endpoint") {
-            2
-        } else if cfg!(feature = "constrained-memory") {
-            4
-        } else {
-            32
-        };
-        assert_eq!(MAX_LOCAL_ENDPOINTS, expected);
+        assert_eq!(MAX_LOCAL_ENDPOINTS, 32);
     }
 
     #[test]

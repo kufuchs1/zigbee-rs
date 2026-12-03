@@ -59,8 +59,7 @@
 /// A newly accepted distinct cluster necessarily occupies at least one entry
 /// in the reporting engine, so matching that engine's capacity guarantees the
 /// remote tracker cannot fill before the command itself fails with
-/// `InsufficientSpace`. This also follows the `constrained-memory` feature
-/// automatically instead of tying reporting capacity to the Zigbee role.
+/// `InsufficientSpace`.
 pub const MAX_REMOTE_REPORTING_CLUSTERS: usize = zigbee_zcl::foundation::reporting::MAX_REPORT_CONFIGS;
 
 /// Outcome of recording one fully successful outbound Configure Reporting.

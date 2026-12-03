@@ -16,18 +16,6 @@ use crate::{
         Cluster,
         ClusterRole,
         append,
-        color_control::{
-            ATTR_COLOR_LOOP_ACTIVE,
-            ATTR_COLOR_LOOP_DIRECTION,
-            ATTR_COLOR_LOOP_TIME,
-            ATTR_COLOR_TEMPERATURE_MIREDS,
-            ATTR_CURRENT_SATURATION,
-            ATTR_CURRENT_X,
-            ATTR_CURRENT_Y,
-            ATTR_ENHANCED_CURRENT_HUE,
-            ColorControlCluster,
-        },
-        level_control::{ATTR_CURRENT_LEVEL, LevelControlCluster},
         on_off::{ATTR_ON_OFF, OnOffCluster},
         status_byte,
     },
@@ -164,8 +152,7 @@ impl SceneContext for NoSceneContext {
     }
 }
 
-/// A cluster whose state is part of a scene (`OnOff`, Level Control, Color
-/// Control, ...).
+/// A cluster whose state is part of a scene (`OnOff`).
 pub trait SceneCapable: Cluster {
     /// Apply recalled `(attribute, value)` pairs. The default writes the
     /// values directly (an immediate transition).
@@ -187,41 +174,6 @@ impl SceneCapable for OnOffCluster {
 
     #[inline]
     fn scene_attributes(&self) -> &'static [AttributeId] { &[ATTR_ON_OFF] }
-}
-
-/// Level Control extension field set: `CurrentLevel`.
-impl SceneCapable for LevelControlCluster {
-    #[inline]
-    fn scene_apply(&mut self, id: AttributeId, value: ZclValue, _transition_ds: u16) {
-        apply_directly(self.attributes_mut(), id, value);
-    }
-
-    #[inline]
-    fn scene_attributes(&self) -> &'static [AttributeId] { &[ATTR_CURRENT_LEVEL] }
-}
-
-/// Color Control extension field set (ZCL r8 §5.2.2.5): `CurrentX`,
-/// `CurrentY`, `EnhancedCurrentHue`, `CurrentSaturation`, `ColorLoopActive`,
-/// `ColorLoopDirection`, `ColorLoopTime`, `ColorTemperatureMireds`.
-impl SceneCapable for ColorControlCluster {
-    #[inline]
-    fn scene_apply(&mut self, id: AttributeId, value: ZclValue, _transition_ds: u16) {
-        apply_directly(self.attributes_mut(), id, value);
-    }
-
-    #[inline]
-    fn scene_attributes(&self) -> &'static [AttributeId] {
-        &[
-            ATTR_CURRENT_X,
-            ATTR_CURRENT_Y,
-            ATTR_ENHANCED_CURRENT_HUE,
-            ATTR_CURRENT_SATURATION,
-            ATTR_COLOR_LOOP_ACTIVE,
-            ATTR_COLOR_LOOP_DIRECTION,
-            ATTR_COLOR_LOOP_TIME,
-            ATTR_COLOR_TEMPERATURE_MIREDS,
-        ]
-    }
 }
 
 /// A scene table driven with endpoint context (implemented by
@@ -709,12 +661,10 @@ mod tests {
     #[test]
     fn capture_exceeding_capacity_is_insufficient_space() {
         let mut scenes = ScenesCluster::new();
-        let mut first = ColorControlCluster::new();
-        let mut second = ColorControlCluster::new();
-        let mut third = ColorControlCluster::new();
+        let mut on_off: [OnOffCluster; 9] = core::array::from_fn(|_| OnOffCluster::new());
         let member = |_group: u16| true;
-        // 3 × (3 header + 13 value bytes) = 48 > MAX_EXTENSION_DATA.
-        let mut clusters: [&mut dyn SceneCapable; 3] = [&mut first, &mut second, &mut third];
+        // 9 × (3 header + 1 value byte) = 36 > MAX_EXTENSION_DATA.
+        let mut clusters = on_off.each_mut().map(|cluster| cluster as &mut dyn SceneCapable);
         let mut endpoint = SceneEndpoint::new(&mut clusters, &member);
         let rsp = scenes.handle_command_with(CMD_STORE_SCENE, &[0, 0, 1], &mut endpoint);
         assert_eq!(status_of(&rsp), Some(status_byte(ZclStatus::InsufficientSpace)));
@@ -748,11 +698,9 @@ mod tests {
     fn store_and_recall_round_trip_through_scene_capable_clusters() {
         let mut scenes = ScenesCluster::new();
         let mut on_off = OnOffCluster::new();
-        let mut level = LevelControlCluster::new();
         let member = |group: u16| group == 0x0010;
         assert_eq!(on_off.handle_command(CMD_ON, &[]).err(), None);
-        assert_eq!(level.handle_command(CommandId(0x00), &[0x80, 0, 0]).err(), None);
-        let mut clusters: [&mut dyn SceneCapable; 2] = [&mut on_off, &mut level];
+        let mut clusters: [&mut dyn SceneCapable; 1] = [&mut on_off];
         let mut endpoint = SceneEndpoint::new(&mut clusters, &member);
         let stored = scenes.handle_command_with(CMD_STORE_SCENE, &[0x10, 0x00, 3], &mut endpoint);
         assert_eq!(status_of(&stored), Some(status_byte(ZclStatus::Success)));
@@ -765,20 +713,15 @@ mod tests {
         );
         let membership = scenes.handle_command_with(CMD_GET_SCENE_MEMBERSHIP, &[0x20, 0x00], &mut endpoint);
         assert_eq!(status_of(&membership), Some(status_byte(ZclStatus::InvalidField)));
-        // View shows the captured field sets: OnOff=1, CurrentLevel=0x80.
+        // View shows the captured field set: OnOff=1.
         let view = scenes.handle_command(CMD_VIEW_SCENE, &[0x10, 0x00, 3]);
-        assert_eq!(
-            view.as_ref().ok().and_then(|bytes| bytes.get(7..)),
-            Some(&[0x06, 0x00, 1, 1, 0x08, 0x00, 1, 0x80][..])
-        );
+        assert_eq!(view.as_ref().ok().and_then(|bytes| bytes.get(7..)), Some(&[0x06, 0x00, 1, 1][..]));
 
         assert_eq!(on_off.handle_command(CMD_OFF, &[]).err(), None);
-        assert_eq!(level.handle_command(CommandId(0x00), &[0x10, 0, 0]).err(), None);
-        let mut recall_clusters: [&mut dyn SceneCapable; 2] = [&mut on_off, &mut level];
+        let mut recall_clusters: [&mut dyn SceneCapable; 1] = [&mut on_off];
         let mut recall_endpoint = SceneEndpoint::new(&mut recall_clusters, &member);
         assert_eq!(scenes.handle_command_with(CMD_RECALL_SCENE, &[0x10, 0x00, 3], &mut recall_endpoint).err(), None);
         assert!(on_off.is_on());
-        assert_eq!(level.attributes().get(ATTR_CURRENT_LEVEL), Some(&ZclValue::U8(0x80)));
         assert_eq!(scenes.attributes().get(ATTR_SCENE_VALID), Some(&ZclValue::Bool(true)));
     }
 }

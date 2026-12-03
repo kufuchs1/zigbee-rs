@@ -6,8 +6,6 @@
 //! |---------------------|---------------------|----------|
 //! | Network Steering    | [`steering`]        | §§8.1–8.2 |
 //! | Network Formation   | [`formation`]       | §8.3     |
-//! | Finding & Binding   | [`finding_binding`] | §§8.4–8.5 |
-//! | Touchlink           | `touchlink` feature | §§8.6–8.7 |
 //!
 //! # Architecture
 //! ```text
@@ -20,8 +18,6 @@
 //! │  ├── state_machine: top-level FSM    │
 //! │  ├── steering: join existing network │
 //! │  ├── formation: create network       │
-//! │  ├── finding_binding: EZ-Mode F&B    │
-//! │  ├── touchlink: experimental feature │
 //! │  └── attributes: BDB attributes      │
 //! └──────────────┬───────────────────────┘
 //!                │ ZDP services / NLME-*
@@ -42,16 +38,12 @@
 mod test_assert;
 
 pub mod attributes;
-#[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-pub mod finding_binding;
-#[cfg(any(not(feature = "end-device"), feature = "formation", test))]
 pub mod formation;
 pub mod security_persistence;
 pub mod state_machine;
 pub mod steering;
 #[cfg(feature = "centralized-tclk")]
 pub mod tclk_exchange;
-#[cfg(feature = "touchlink")] pub mod touchlink;
 #[cfg(feature = "trust-center")]
 pub mod trust_center;
 
@@ -247,62 +239,20 @@ impl SteeringDiagnostics {
 /// ```
 // `multiple_inherent_impl` is checked at the type: the expectation sits here,
 // where it holds under every feature set (which `impl` block comes first
-// depends on the features that compile the F&B and formation modules).
+// depends on the features that compile the formation module).
 #[expect(
     clippy::multiple_inherent_impl,
-    reason = "the BDB layer's commissioning methods live in one module each (state machine, steering, formation, \
-              finding & binding, touchlink)"
-)]
-#[cfg_attr(
-    any(feature = "finding-binding", feature = "finding-binding-target", test),
-    expect(
-        clippy::partial_pub_fields,
-        reason = "zigbee-runtime reads and writes the Finding & Binding hand-over fields `fb_identify_responses`, \
-                  `fb_target_request` and `fb_window_remaining` directly; accessors belong to the integration step"
-    )
+    reason = "the BDB layer's commissioning methods live in one module each (state machine, steering, \
+              formation)"
 )]
 pub struct BdbLayer<M: MacDriver> {
     /// The BDB attributes and the implementation-owned commissioning state.
-    attributes: BdbAttributes,
-    /// The target currently being resolved/bound (IEEE lookup → `Simple_Desc` →
-    /// binding), if any.
-    #[cfg(any(feature = "finding-binding", test))]
-    fb_current: Option<finding_binding::FbTarget>,
-    /// IEEE address resolved for `fb_current`, once known. Never a `[0; 8]`
-    /// placeholder — a unicast binding is only created once this is `Some`.
-    #[cfg(any(feature = "finding-binding", test))]
-    fb_current_ieee: Option<zigbee_types::IeeeAddress>,
-    /// Collected F&B identify query responses: (`nwk_addr`, `endpoint`).
-    #[cfg(any(feature = "finding-binding", test))]
-    pub fb_identify_responses: heapless::Vec<(u16, u8), 8>,
-    /// Endpoint being used for F&B initiator procedure.
-    #[cfg(any(feature = "finding-binding", test))]
-    fb_initiator_endpoint: u8,
-    /// Current stage of the event-driven F&B initiator descriptor/binding
-    /// state machine. `Idle` when no initiator procedure is running.
-    #[cfg(any(feature = "finding-binding", test))]
-    fb_stage: finding_binding::FbStage,
-    /// Remaining Find & Bind target Identify interval, armed only after the
-    /// runtime has applied [`Self::fb_target_request`] to the ZCL cluster.
-    #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-    fb_target_remaining: Option<u16>,
-    /// Pending Find & Bind target request: (`endpoint`,
-    /// `identify_time_secs`).
-    #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-    pub fb_target_request: Option<(u8, u16)>,
-    /// Deduplicated (`nwk_addr`, `endpoint`) targets still to be processed
-    /// after the identify-response collection window closed.
-    #[cfg(any(feature = "finding-binding", test))]
-    fb_targets: heapless::Vec<finding_binding::FbTarget, 8>,
-    /// F&B initiator window — seconds remaining to collect responses.
-    /// When > 0, the initiator is waiting for Identify Query Responses.
-    #[cfg(any(feature = "finding-binding", test))]
-    pub fb_window_remaining: u16,
+    attributes:           BdbAttributes,
     /// The next previous-network rejoin scans the widened BDB channel sets
     /// instead of only the last operating channel (set after a failure).
-    rejoin_scan_widened: bool,
+    rejoin_scan_widened:  bool,
     /// The state of the commissioning state machine.
-    state: BdbState,
+    state:                BdbState,
     /// Telemetry of the last off-network steering attempt.
     steering_diagnostics: SteeringDiagnostics,
     /// In-flight event-driven unique Trust Center link-key exchange.
@@ -311,9 +261,9 @@ pub struct BdbLayer<M: MacDriver> {
     /// tick/poll via [`BdbLayer::advance_tclk_exchange`]. `None` when no
     /// post-network commissioning security handshake is pending.
     #[cfg(feature = "centralized-tclk")]
-    tclk_exchange: Option<TclkExchange>,
+    tclk_exchange:        Option<TclkExchange>,
     /// The ZDO layer, and through it the APS, NWK and MAC layers.
-    zdo: ZdoLayer<M>,
+    zdo:                  ZdoLayer<M>,
 }
 
 impl<M: MacDriver> BdbLayer<M> {
@@ -367,24 +317,6 @@ impl<M: MacDriver> BdbLayer<M> {
     pub fn new(zdo: ZdoLayer<M>) -> Self {
         Self {
             attributes: BdbAttributes::default(),
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_current: None,
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_current_ieee: None,
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_identify_responses: heapless::Vec::new(),
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_initiator_endpoint: 0,
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_stage: finding_binding::FbStage::Idle,
-            #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-            fb_target_remaining: None,
-            #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-            fb_target_request: None,
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_targets: heapless::Vec::new(),
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_window_remaining: 0,
             rejoin_scan_widened: false,
             state: BdbState::Idle,
             steering_diagnostics: SteeringDiagnostics::default(),
@@ -397,43 +329,13 @@ impl<M: MacDriver> BdbLayer<M> {
     /// Reset BDB attributes to factory defaults.
     ///
     /// Called as part of factory reset — restores all BDB attributes
-    /// to their default values and clears internal F&B state.
+    /// to their default values.
     #[inline]
     pub fn reset_attributes(&mut self) {
-        // Never leak a pending ZDO request-response slot: cancel it before
-        // the F&B state that references it is discarded.
-        #[cfg(any(feature = "finding-binding", test))]
-        if let Some(slot) = self.fb_stage.pending_slot() {
-            self.zdo.cancel_pending(slot);
-        }
         self.attributes = BdbAttributes::default();
-        #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-        self.reset_finding_binding_target();
-        #[cfg(any(feature = "finding-binding", test))]
-        self.reset_finding_binding_initiator();
         #[cfg(feature = "centralized-tclk")]
         self.discard_tclk_exchange();
         self.state = BdbState::Idle;
-    }
-
-    /// Forget the Finding & Binding initiator procedure: its responses,
-    /// targets and stage.
-    #[cfg(any(feature = "finding-binding", test))]
-    fn reset_finding_binding_initiator(&mut self) {
-        self.fb_identify_responses.clear();
-        self.fb_window_remaining = 0;
-        self.fb_initiator_endpoint = 0;
-        self.fb_stage = finding_binding::FbStage::Idle;
-        self.fb_targets.clear();
-        self.fb_current = None;
-        self.fb_current_ieee = None;
-    }
-
-    /// Forget the Finding & Binding target procedure.
-    #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-    const fn reset_finding_binding_target(&mut self) {
-        self.fb_target_request = None;
-        self.fb_target_remaining = None;
     }
 
     /// Provision this node's install code (joiner side).
@@ -531,24 +433,6 @@ impl<M: MacDriver> BdbLayer<M> {
         }
 
         write_field!(attributes, BdbAttributes::default());
-        #[cfg(any(feature = "finding-binding", test))]
-        write_field!(fb_current, None);
-        #[cfg(any(feature = "finding-binding", test))]
-        write_field!(fb_current_ieee, None);
-        #[cfg(any(feature = "finding-binding", test))]
-        write_field!(fb_identify_responses, heapless::Vec::new());
-        #[cfg(any(feature = "finding-binding", test))]
-        write_field!(fb_initiator_endpoint, 0);
-        #[cfg(any(feature = "finding-binding", test))]
-        write_field!(fb_stage, finding_binding::FbStage::Idle);
-        #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-        write_field!(fb_target_remaining, None);
-        #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
-        write_field!(fb_target_request, None);
-        #[cfg(any(feature = "finding-binding", test))]
-        write_field!(fb_targets, heapless::Vec::new());
-        #[cfg(any(feature = "finding-binding", test))]
-        write_field!(fb_window_remaining, 0);
         write_field!(rejoin_scan_widened, false);
         write_field!(state, BdbState::Idle);
         write_field!(steering_diagnostics, SteeringDiagnostics::default());

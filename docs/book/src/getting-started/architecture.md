@@ -117,17 +117,6 @@ A `WakeController::wait` operation is atomic from the application's point of
 view: prepare the MAC/radio, wait, restore every required clock/radio/MAC
 invariant, then return.
 
-### OTA-first routing
-
-Every stack event is offered to `OtaLifecycle::handle_event` before generic
-application matching. An OTA implementation reports that activation is
-pending; it does not reset directly. The shared lifecycle first checkpoints
-network keys and security counters, then invokes activation.
-
-`NoOta` is not a permissive fallback. It implements the lifecycle only for a
-profile that explicitly implements `NonOtaProfile`, so a profile advertising
-the OTA client cannot accidentally be paired with no transport.
-
 ### Absent status hardware
 
 `NoStatus::PRESENT` is `false`. Policy validation ignores meaningless blink

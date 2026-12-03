@@ -23,44 +23,13 @@ global-aps-counter = ["trust-center", "zigbee-runtime/global-aps-counter"]
 ncp-capacity = ["global-aps-counter", "zigbee-runtime/ncp-capacity"]
 # Compact NCP tables (zigbee-runtime `ncp-capacity-compact`).
 ncp-capacity-compact = ["ncp-capacity", "zigbee-runtime/ncp-capacity-compact"]
-# Maintenance rejoin requests through `RouterObserver::take_rejoin_request`.
-# Off by default so products that never request one carry no request path.
-rejoin-request = []
 # Green Power Proxy Basic: runs the runtime GP proxy on joined routers and
 # persists its Proxy Table through the store given to
 # `set_green_power_store`. Off by default: images without it are unchanged.
 green-power = ["router", "zigbee-runtime/green-power"]
-# GP TempMaster (bidirectional proxy). Needs a MAC with `timed-tx`.
-green-power-bidirectional = ["green-power", "zigbee-runtime/green-power-bidirectional"]
-# Experimental Full Proxy capabilities; product images must opt in explicitly.
-green-power-full-proxy = ["green-power-bidirectional", "zigbee-runtime/green-power-full-proxy"]
 # Experimental GP Combo / Sink (GP server); the Sink Table shares the store
 # given to `set_green_power_store`. Product images must opt in explicitly.
 green-power-sink = ["green-power", "zigbee-runtime/green-power-sink"]
-# GP Pairing Configuration and the Translation Table on the combo's sink;
-# translations and paired endpoints share the GP journal. Product images
-# must opt in explicitly.
-green-power-translation-table = [
-    "green-power-sink",
-    "zigbee-runtime/green-power-translation-table",
-]
-# The combo's sink answers GPD Channel Requests during commissioning.
-# Product images must opt in explicitly.
-green-power-channel-request = ["green-power-sink", "zigbee-runtime/green-power-channel-request"]
-# gpsSecurityLevel InvolveTC derived from the join; product images must opt
-# in explicitly.
-green-power-involve-tc = ["green-power-sink", "zigbee-runtime/green-power-involve-tc"]
-# GPD key provisioning on the combo's sink (shared key attributes, keys for
-# GPDs that ask for one, out-of-band keys). Product images must opt in
-# explicitly.
-green-power-key-provisioning = ["green-power-sink", "zigbee-runtime/green-power-key-provisioning"]
-# The sink answers GP Pairing Search; the proxy searches for GPDs it has no
-# entry for (rate-limited). Product images must opt in explicitly.
-green-power-sink-pairing-search = [
-    "green-power-sink",
-    "zigbee-runtime/green-power-sink-pairing-search",
-]
-green-power-pairing-search = ["green-power", "zigbee-runtime/green-power-pairing-search"]
 
 [dependencies]
 zigbee-aps = { path = "../../zigbee-aps" }

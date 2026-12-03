@@ -25,7 +25,7 @@ cargo test -p zigbee-tests
 
 Test each package with its own feature set (`-p`, one package per command):
 Cargo unifies the features of every package a command selects, which would
-give the end-device tests the coordinator's tables.
+give the router tests the coordinator NCP's tables.
 
 ## Check the EFR32MG24 support
 

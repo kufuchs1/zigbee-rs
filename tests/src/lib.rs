@@ -3,11 +3,8 @@
 #[cfg(test)] mod aps_tests;
 #[cfg(test)] mod bdb_tests;
 #[cfg(test)] mod cluster_tests;
-#[cfg(test)] mod integration_tests;
 #[cfg(test)] mod mac_tests;
 #[cfg(test)] mod nwk_tests;
-#[cfg(test)] mod ota_policy_tests;
-#[cfg(test)] mod ota_tests;
 #[cfg(test)] mod runtime_tests;
 #[cfg(test)] mod types_tests;
 #[cfg(test)] mod zcl_tests;

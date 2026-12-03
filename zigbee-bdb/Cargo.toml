@@ -13,31 +13,17 @@ zigbee-crypto = { version = "0.1.0", path = "../zigbee-crypto", optional = true 
 zigbee-mac  = { version = "0.1.0", path = "../zigbee-mac" }
 zigbee-nwk  = { version = "0.1.0", path = "../zigbee-nwk" }
 zigbee-aps  = { version = "0.1.0", path = "../zigbee-aps" }
-zigbee-zcl  = { version = "0.1.0", path = "../zigbee-zcl", default-features = false }
 zigbee-zdo  = { version = "0.1.0", path = "../zigbee-zdo" }
 log = { workspace = true }
 
 [features]
-default = [
-    "float32",
-    "float64",
-    "router",
-    "centralized-tclk",
-    "distributed-security",
-]
+default = ["router", "centralized-tclk", "distributed-security"]
 centralized-tclk = []
 distributed-security = []
-end-device = ["centralized-tclk"]
-sleepy-end-device = ["end-device", "zigbee-aps/sleepy-end-device"]
-# Keep formation independently selectable for host tests without enabling
-# router behavior in an end-device production graph.
+# Formation without the router behaviour, for host tests.
 formation = []
 # Formation leaves joining closed (network co-processors: the host opens it).
 formation-joining-closed = ["formation"]
-finding-binding = ["finding-binding-target"]
-finding-binding-target = []
-float32 = ["zigbee-zcl/float32"]
-float64 = ["zigbee-zcl/float64"]
 router = ["centralized-tclk", "distributed-security", "formation"]
 # Joiner-side install-code provisioning (`BdbLayer::set_install_code`).
 install-code = ["centralized-tclk", "dep:zigbee-crypto"]
@@ -48,8 +34,6 @@ ncp-capacity = ["trust-center", "zigbee-aps/ncp-capacity"]
 # Compact coordinator NCP: 128 Trust Center devices and the compact APS/NWK
 # tables.
 ncp-capacity-compact = ["ncp-capacity", "zigbee-aps/ncp-capacity-compact"]
-trace = ["zigbee-aps/trace", "zigbee-nwk/trace"]
-touchlink = []
 
 [dev-dependencies]
 zigbee-mac = { version = "0.1.0", path = "../zigbee-mac", features = ["mock"] }

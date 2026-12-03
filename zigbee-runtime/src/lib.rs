@@ -35,17 +35,6 @@
 #[macro_use]
 mod test_assert;
 
-#[cfg(feature = "trace")]
-macro_rules! rt_trace {
-    ($($arg:tt)*) => {
-        log::trace!($($arg)*);
-    };
-}
-#[cfg(not(feature = "trace"))]
-macro_rules! rt_trace {
-    ($($arg:tt)*) => {};
-}
-
 /// Await a future with its state machine emitted out of line.
 ///
 /// An `async fn` body compiles to a coroutine whose resume function is a
@@ -100,7 +89,6 @@ pub mod binding_persistence;
 pub mod builder;
 pub mod child_store;
 pub mod event_loop;
-pub mod firmware_writer;
 #[cfg(test)] mod flash_source_guard;
 pub mod log_nv;
 #[cfg(feature = "router")]
@@ -111,8 +99,6 @@ use network_key_forwarding::ParentNetworkKeyForwarding;
 pub use network_key_forwarding::{DEFAULT_NETWORK_KEY_MAX_POLL_INTERVAL_US, NETWORK_KEY_DISTRIBUTION_WINDOW_US};
 pub mod node;
 pub mod nv_storage;
-#[cfg(feature = "ota")] pub mod ota;
-#[cfg(feature = "ota")] pub mod ota_transport;
 #[cfg(all(feature = "green-power", not(feature = "router")))]
 compile_error!("`green-power` implements the GP proxy of a router: enable `router` too");
 #[cfg(feature = "green-power")] pub mod gp_store;
@@ -125,8 +111,6 @@ pub mod reporting_store;
 pub mod role;
 pub mod security_journal;
 pub mod security_store;
-pub mod synthetic_sensor;
-pub mod templates;
 #[cfg(feature = "trust-center")]
 pub mod trust_center_runtime;
 #[cfg(feature = "trust-center")]
@@ -286,14 +270,6 @@ fn aps_route_metadata(aps_indication: &zigbee_aps::apsde::ApsdeDataIndication<'_
         _ => 0,
     };
 
-    rt_trace!(
-        "[RT] aps dst_ep={} prof=0x{:04X} cluster=0x{:04X} src=0x{:04X} payload={}",
-        dst_ep,
-        profile_id,
-        cluster_id,
-        src_addr,
-        aps_indication.payload.len()
-    );
     log::info!(
         "[RX] APS dst_ep={} prof=0x{:04X} cluster=0x{:04X} src=0x{:04X} len={}",
         dst_ep,
@@ -458,13 +434,7 @@ mod builder_cluster_tests {
 
     #[test]
     fn endpoint_capacity_features_select_the_smallest_requested_table() {
-        let expected = if cfg!(feature = "compact-single-endpoint") {
-            2
-        } else if cfg!(feature = "router") {
-            8
-        } else {
-            4
-        };
+        let expected = if cfg!(feature = "router") { 8 } else { 4 };
         assert_eq!(MAX_ENDPOINTS, expected);
     }
 
@@ -773,9 +743,7 @@ mod resume_tests {
     };
     use zigbee_mac::{EdValue, MacDriver, PibAttribute, PibValue, mock::MockMac};
     use zigbee_nwk::DeviceType;
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
-    use zigbee_types::ChannelMask;
-    use zigbee_types::ShortAddress;
+    use zigbee_types::{ChannelMask, ShortAddress};
 
     fn block_on<F: Future>(future: F) -> F::Output {
         let mut context = Context::from_waker(Waker::noop());
@@ -876,7 +844,6 @@ mod resume_tests {
         }
     }
 
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     #[test]
     fn trust_center_key_replacement_retries_an_exact_shared_key_tombstone() {
         const PARTNER: [u8; 8] = [0x31; 8];
@@ -967,7 +934,6 @@ mod resume_tests {
         assert!(retained.contains(&retained_global));
     }
 
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     #[test]
     fn fresh_coordinator_formation_is_committed_with_reserved_security() {
         const IEEE_ADDRESS: [u8; 8] = [0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x46];
@@ -1021,7 +987,6 @@ mod resume_tests {
     /// dropped by the next tick, and a queued Rejoin action is refused. The
     /// coordinator stays on its network; the rejoin sequence is not part of
     /// its tick.
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     #[test]
     fn coordinator_tick_drops_a_pending_rejoin_and_refuses_rejoin_actions() {
         const IEEE_ADDRESS: [u8; 8] = [0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x46];
@@ -1145,7 +1110,6 @@ mod resume_tests {
         assert!(device.bdb().zdo().aps().aib().aps_designated_coordinator);
     }
 
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     #[test]
     fn distributed_router_formation_and_restart_preserve_the_security_model() {
         const IEEE_ADDRESS: [u8; 8] = [0x02, 0x44, 0x49, 0x53, 0x54, 0x52, 0x30, 0x31];
@@ -6649,19 +6613,10 @@ pub(crate) struct EndpointIdentifyCluster {
     pub(crate) cluster:  IdentifyCluster,
 }
 
-/// Maximum number of endpoints on a device (endpoint 0 is ZDO, 1-240 are
-/// application).
-///
-/// `compact-single-endpoint` retains the selected application endpoint plus
-/// one spare without tying capacity to the logical Zigbee role.
-#[cfg(feature = "compact-single-endpoint")]
-pub const MAX_ENDPOINTS: usize = 2;
-#[cfg(all(not(feature = "compact-single-endpoint"), feature = "router"))]
+#[cfg(feature = "router")]
 pub const MAX_ENDPOINTS: usize = 8;
-#[cfg(all(not(feature = "compact-single-endpoint"), not(feature = "router")))]
+#[cfg(not(feature = "router"))]
 pub const MAX_ENDPOINTS: usize = 4;
-#[cfg(feature = "compact-single-endpoint")]
-const _: () = assert!(MAX_ENDPOINTS <= zigbee_zdo::MAX_LOCAL_ENDPOINTS);
 
 /// Which rejoin procedures the persisted security regime permits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6674,15 +6629,6 @@ enum RejoinFallback {
     TrustCenterRejoin,
 }
 
-/// Counters the legacy NV restore skips past the stored floor. Older records
-/// stored the live counter rather than a write-ahead limit.
-#[cfg(feature = "legacy-nv")]
-pub const LEGACY_NV_FRAME_COUNTER_MARGIN: u32 = 1000;
-/// Size of each write-ahead NWK frame-counter reservation in legacy NV.
-/// The device stops securing frames when it is exhausted until the next
-/// successful `save_state`.
-#[cfg(feature = "legacy-nv")]
-pub const LEGACY_NV_FRAME_COUNTER_RESERVATION: u32 = 4096;
 /// Maximum clusters per endpoint
 #[cfg(feature = "router")]
 pub const MAX_CLUSTERS_PER_ENDPOINT: usize = 16;
@@ -8150,19 +8096,14 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
         if self.bdb.zdo().nwk().device_type() == zigbee_nwk::DeviceType::Coordinator {
             return Err(event_loop::StartError::CommissioningFailed(zigbee_bdb::BdbStatus::NotPermitted));
         }
-        rt_trace!("[RT] start: init");
         let r = self.bdb.initialize();
-        rt_trace!("[RT] bdb_init={}", if r.is_ok() { "ok" } else { "ERR" });
         if r.is_err() {
             return Err(event_loop::StartError::InitFailed);
         }
-        rt_trace!("[RT] start: commission");
         let r = self.bdb.network_steering().await;
-        rt_trace!("[RT] bdb_comm={}", if r.is_ok() { "ok" } else { "ERR" });
         if let Err(status) = r {
             return Err(event_loop::StartError::CommissioningFailed(status));
         }
-        rt_trace!("[RT] start: finish");
         self.finish_join().await
     }
 
@@ -8187,11 +8128,9 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
         if self.bdb.zdo().nwk().device_type() != zigbee_nwk::DeviceType::Coordinator {
             return Err(event_loop::StartError::CommissioningFailed(zigbee_bdb::BdbStatus::NotPermitted));
         }
-        rt_trace!("[RT] start coordinator: init");
         if self.bdb.initialize().is_err() {
             return Err(event_loop::StartError::InitFailed);
         }
-        rt_trace!("[RT] start coordinator: form");
         self.bdb.network_formation().await.map_err(event_loop::StartError::CommissioningFailed)?;
         self.finish_join().await
     }
@@ -8894,7 +8833,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
                 Ok(())
             },
             Err(status) => {
-                rt_trace!("[RT] start_router=err {:?}", status);
                 log::error!("[Runtime] NLME-START-ROUTER failed after resume: {:?}", status);
                 self.bdb.zdo_mut().nwk_mut().set_joined(false);
                 Err(event_loop::StartError::InitFailed)
@@ -11447,12 +11385,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
                     R::ed_advance_timers(self, elapsed_secs);
 
                     self.reporting.tick(elapsed_secs);
-                    #[cfg(any(feature = "finding-binding", feature = "finding-binding-target"))]
-                    self.apply_fb_target_request();
-                    #[cfg(feature = "finding-binding")]
-                    await_out_of_line!(self.run_finding_binding_tick(elapsed_secs));
-                    #[cfg(all(feature = "finding-binding-target", not(feature = "finding-binding")))]
-                    self.run_finding_binding_target_tick(elapsed_secs);
                     await_out_of_line!(self.send_due_reports(clusters));
                     self.update_pending_tx_flag();
 
@@ -11646,225 +11578,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
                 Ok(event_loop::TickResult::Event(event_loop::StackEvent::CommissioningComplete { success: false }))
             },
         }
-    }
-
-    /// Save critical network state to non-volatile storage.
-    ///
-    /// Call after: join, key update, bind/unbind, group changes, or before
-    /// sleep.
-    ///
-    /// Every write error is returned; the record is only complete when this
-    /// returns `Ok`. The NWK frame counter is persisted write-ahead: the stored
-    /// value is a reservation limit that every counter the device can transmit
-    /// stays below, and the live NIB reservation is only extended after that
-    /// limit is durably written.
-    ///
-    /// This legacy item-by-item format is not crash-safe as a whole and does
-    /// not persist the Trust Center link key, APS key table, bindings or
-    /// groups. New secured devices must use `SecurityStateStore` and
-    /// `start_or_resume_with_security_store()`.
-    #[cfg(feature = "legacy-nv")]
-    #[deprecated(
-        note = "legacy NV does not persist TCLK/bindings; use SecurityStateStore with start_or_resume_with_security_store()"
-    )]
-    pub fn save_state(&mut self, nv: &mut dyn NvStorage) -> Result<(), crate::nv_storage::NvError> {
-        // Write-ahead the frame counter first so a later item failure can never
-        // leave the NIB transmitting above the durable limit.
-        if let Some(key_entry) = self.bdb.zdo().nwk().security().active_key() {
-            let (key, seq) = (key_entry.key, key_entry.seq_number);
-            let nib = self.bdb.zdo().nwk().nib();
-            let current = nib.outgoing_frame_counter;
-            let limit =
-                current.saturating_add(LEGACY_NV_FRAME_COUNTER_RESERVATION).max(nib.outgoing_frame_counter_limit);
-            nv.write(NvItemId::NwkFrameCounter, &limit.to_le_bytes())?;
-            let extended = self.bdb.zdo_mut().nwk_mut().nib_mut().set_frame_counter_reservation(current, limit);
-            debug_assert!(extended);
-            nv.write(NvItemId::NwkKey, &key)?;
-            nv.write(NvItemId::NwkKeySeqNum, &[seq])?;
-        }
-
-        let nib = self.bdb.zdo().nwk().nib();
-        // Network identity
-        nv.write(NvItemId::NwkPanId, &nib.pan_id.0.to_le_bytes())?;
-        nv.write(NvItemId::NwkChannel, &[nib.logical_channel])?;
-        nv.write(NvItemId::NwkShortAddress, &nib.network_address.0.to_le_bytes())?;
-        nv.write(NvItemId::NwkExtendedPanId, &nib.extended_pan_id)?;
-        nv.write(NvItemId::NwkIeeeAddress, &nib.ieee_address)?;
-        nv.write(NvItemId::NwkDepth, &[nib.depth])?;
-        nv.write(NvItemId::NwkParentAddress, &nib.parent_address.0.to_le_bytes())?;
-        // Only a known-good `nwkUpdateId` may be written. Persisting the
-        // placeholder of an unknown state would let the next boot read back a
-        // "known" 0 and start rejecting every beacon in 0x81..=0xFF as stale,
-        // so the item is removed instead and the unknown state survives.
-        match nib.nwk_update_id() {
-            Some(update_id) => nv.write(NvItemId::NwkUpdateId, &[update_id])?,
-            None => match nv.delete(NvItemId::NwkUpdateId) {
-                Ok(()) | Err(crate::nv_storage::NvError::NotFound) => {},
-                Err(error) => return Err(error),
-            },
-        }
-
-        // BDB state
-        let attributes = self.bdb.attributes();
-        nv.write(NvItemId::BdbCommissioningMode, &[attributes.commissioning_mode.0])?;
-        nv.write(NvItemId::BdbPrimaryChannelSet, &attributes.primary_channel_set.0.to_le_bytes())?;
-        nv.write(NvItemId::BdbSecondaryChannelSet, &attributes.secondary_channel_set.0.to_le_bytes())?;
-        nv.write(NvItemId::BdbCommissioningGroupId, &attributes.commissioning_group_id.to_le_bytes())?;
-        // Written last: a record interrupted part-way still restores as
-        // "not on a network" (or as the previous complete record).
-        let on_network: u8 = if self.bdb.is_on_network() { 1 } else { 0 };
-        nv.write(NvItemId::BdbNodeIsOnNetwork, &[on_network])?;
-
-        log::debug!(
-            "[NV] Saved network state (PAN=0x{:04X}, ch={}, addr=0x{:04X})",
-            nib.pan_id.0,
-            nib.logical_channel,
-            nib.network_address.0
-        );
-        Ok(())
-    }
-
-    /// Restore network state from non-volatile storage.
-    ///
-    /// Call on startup before `start()`. If state is found, the device can
-    /// attempt rejoin instead of full commissioning.
-    /// Returns `Ok(true)` if valid state was restored and `Ok(false)` when
-    /// there is no complete on-network record.
-    ///
-    /// The stored frame counter is treated as a floor: the device resumes
-    /// `LEGACY_NV_FRAME_COUNTER_MARGIN` above it (covering records written by
-    /// the older format, which stored the live counter rather than a limit)
-    /// and writes the new reservation limit back *before* installing it, so a
-    /// reset between restore and the next save can never reuse a counter. If
-    /// that write-ahead fails nothing is applied and the error is returned.
-    ///
-    /// This legacy format is not suitable for production secured restore; use
-    /// `restore_security_state()` through
-    /// `start_or_resume_with_security_store()` instead.
-    #[cfg(feature = "legacy-nv")]
-    #[deprecated(
-        note = "legacy NV does not persist TCLK/bindings; use SecurityStateStore with start_or_resume_with_security_store()"
-    )]
-    pub fn restore_state(&mut self, nv: &mut dyn NvStorage) -> Result<bool, crate::nv_storage::NvError> {
-        let mut buf = [0u8; 16];
-
-        // Check if we have stored network state
-        let on_network = match nv.read(NvItemId::BdbNodeIsOnNetwork, &mut buf) {
-            Ok(1) => buf[0] != 0,
-            _ => return Ok(false),
-        };
-        if !on_network {
-            return Ok(false);
-        }
-
-        // Read and validate the whole record before touching the NIB.
-        let pan_id = match nv.read(NvItemId::NwkPanId, &mut buf) {
-            Ok(2) => PanId(u16::from_le_bytes([buf[0], buf[1]])),
-            _ => return Ok(false),
-        };
-        let channel = match nv.read(NvItemId::NwkChannel, &mut buf) {
-            Ok(1) => buf[0],
-            _ => return Ok(false),
-        };
-        let short_addr = match nv.read(NvItemId::NwkShortAddress, &mut buf) {
-            Ok(2) => ShortAddress(u16::from_le_bytes([buf[0], buf[1]])),
-            _ => return Ok(false),
-        };
-        let mut epid = [0u8; 8];
-        if nv.read(NvItemId::NwkExtendedPanId, &mut epid).is_err() {
-            return Ok(false);
-        }
-        let depth = match nv.read(NvItemId::NwkDepth, &mut buf) {
-            Ok(1) => buf[0],
-            _ => 1,
-        };
-        let parent = match nv.read(NvItemId::NwkParentAddress, &mut buf) {
-            Ok(2) => ShortAddress(u16::from_le_bytes([buf[0], buf[1]])),
-            _ => ShortAddress(0x0000),
-        };
-        // A record written before this item existed — or one saved while the
-        // update state was unknown — says nothing about the network's update
-        // state. Restore "unknown" rather than a known 0.
-        let update_id = match nv.read(NvItemId::NwkUpdateId, &mut buf) {
-            Ok(1) => Some(buf[0]),
-            _ => {
-                log::debug!("[NV] No NwkUpdateId item — nwkUpdateId restored as unknown");
-                None
-            },
-        };
-        let mut ieee = None;
-        let mut ieee_buf = [0u8; 8];
-        if let Ok(8) = nv.read(NvItemId::NwkIeeeAddress, &mut ieee_buf) {
-            ieee = Some(ieee_buf);
-        }
-
-        let mut network_key = None;
-        let mut key_buf = [0u8; 16];
-        if let Ok(16) = nv.read(NvItemId::NwkKey, &mut key_buf) {
-            let seq = match nv.read(NvItemId::NwkKeySeqNum, &mut buf) {
-                Ok(1) => buf[0],
-                _ => 0,
-            };
-            // A key without its counter floor cannot be resumed safely.
-            let stored = match nv.read(NvItemId::NwkFrameCounter, &mut buf) {
-                Ok(4) => u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
-                _ => return Ok(false),
-            };
-            let current = stored.saturating_add(LEGACY_NV_FRAME_COUNTER_MARGIN);
-            let limit = current.saturating_add(LEGACY_NV_FRAME_COUNTER_RESERVATION);
-            // Write-ahead: the new limit is durable before any counter below
-            // it can be transmitted.
-            nv.write(NvItemId::NwkFrameCounter, &limit.to_le_bytes())?;
-            network_key = Some((key_buf, seq, current, limit, stored));
-        }
-
-        // Apply to NIB
-        {
-            let nib = self.bdb.zdo_mut().nwk_mut().nib_mut();
-            nib.pan_id = pan_id;
-            nib.logical_channel = channel;
-            nib.network_address = short_addr;
-            nib.extended_pan_id = epid;
-            nib.depth = depth;
-            nib.parent_address = parent;
-            nib.restore_nwk_update_id(update_id);
-            // Restore IEEE address (critical for NWK security headers)
-            if let Some(ieee) = ieee {
-                nib.ieee_address = ieee;
-            }
-        }
-
-        if let Some((key, seq, current, limit, stored)) = network_key {
-            self.bdb.zdo_mut().nwk_mut().security_mut().set_network_key(key, seq);
-            let nib = self.bdb.zdo_mut().nwk_mut().nib_mut();
-            nib.active_key_seq_number = seq;
-            nib.security_enabled = true;
-            let installed = nib.set_frame_counter_reservation(current, limit);
-            debug_assert!(installed);
-            log::info!("[NV] Restored NWK key seq={}, fc={} (stored floor={}, limit={})", seq, current, stored, limit);
-        }
-
-        // Mark as on-network in BDB
-        self.bdb.attributes_mut().node_is_on_a_network = true;
-
-        // Restore BDB attributes
-        if let Ok(1) = nv.read(NvItemId::BdbCommissioningMode, &mut buf) {
-            self.bdb.attributes_mut().commissioning_mode = zigbee_bdb::CommissioningMode(buf[0]);
-        }
-        if let Ok(4) = nv.read(NvItemId::BdbPrimaryChannelSet, &mut buf) {
-            self.bdb.attributes_mut().primary_channel_set =
-                ChannelMask(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]));
-        }
-        if let Ok(4) = nv.read(NvItemId::BdbSecondaryChannelSet, &mut buf) {
-            self.bdb.attributes_mut().secondary_channel_set =
-                ChannelMask(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]));
-        }
-        if let Ok(2) = nv.read(NvItemId::BdbCommissioningGroupId, &mut buf) {
-            self.bdb.attributes_mut().commissioning_group_id = u16::from_le_bytes([buf[0], buf[1]]);
-        }
-
-        log::info!("[NV] Restored network state (PAN=0x{:04X}, ch={}, addr=0x{:04X})", pan_id.0, channel, short_addr.0);
-        Ok(true)
     }
 
     // ── MAC proxy ───────────────────────────────────────────
@@ -12458,7 +12171,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
     ) -> Option<event_loop::StackEvent> {
         match command {
             zigbee_nwk::nlde::NwkCommandOutcome::ParentLeft { src } => {
-                rt_trace!("[RT] parent_left src=0x{:04X}", src.0);
                 log::warn!("[RX] Parent 0x{:04X} left the network", src.0);
                 // The interview belongs to the network we just lost the parent
                 // for; drop it now rather than waiting for the eventual
@@ -12469,7 +12181,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
                 Some(event_loop::StackEvent::RejoinRequested)
             },
             zigbee_nwk::nlde::NwkCommandOutcome::LeaveRequested { src, rejoin, remove_children } => {
-                rt_trace!("[RT] leave src=0x{:04X} remove_children={} rejoin={}", src.0, remove_children, rejoin);
                 log::warn!(
                     "[RX] NWK Leave request from 0x{:04X} (remove_children={}, rejoin={})",
                     src.0,
@@ -12763,7 +12474,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
 
         // Green Power data frames (NWK protocol version 3) bypass the Zigbee
         // NWK layer, which only speaks protocol version 2.
-        #[cfg(all(feature = "green-power", not(feature = "green-power-bidirectional")))]
+        #[cfg(feature = "green-power")]
         if zigbee_gp::frame::is_gpdf(mac_payload) {
             self.gp_receive_gpdf(indication);
             // Combo: the sink's translation of a GPDF heard directly.
@@ -12771,28 +12482,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
             return self.gp_sink_deliver(clusters);
             #[cfg(not(feature = "green-power-sink"))]
             return None;
-        }
-        // A bidirectional GPD listens gpTxOffset after this GPDF; the
-        // TempMaster reply goes out from here, before any other work of the
-        // event loop (persistence, reporting) can delay it.
-        #[cfg(all(feature = "green-power-bidirectional", not(feature = "green-power-sink")))]
-        if zigbee_gp::frame::is_gpdf(mac_payload) {
-            if let Some(downlink) = self.gp_receive_gpdf_bidirectional(indication) {
-                self.gp_send_downlink(downlink).await;
-            }
-            return None;
-        }
-        // Combo TempMaster: the reply goes out before the proxy and the sink
-        // process the GPDF (the sink's commissioning work and its logging
-        // cost more than the 20 ms gpTxOffset on hardware).
-        #[cfg(all(feature = "green-power-bidirectional", feature = "green-power-sink"))]
-        if zigbee_gp::frame::is_gpdf(mac_payload) {
-            if let Some(downlink) = self.gp_downlink_first(indication) {
-                self.gp_send_downlink(downlink).await;
-            }
-            self.gp_receive_gpdf(indication);
-            // Combo: the sink's translation of a GPDF heard directly.
-            return self.gp_sink_deliver(clusters);
         }
 
         // NWK layer: header parsing, broadcast eligibility, BTR/relay for
@@ -12861,7 +12550,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
             match unpack_nwk_indication(scratch_nwk, nwk_indication) {
                 Some(v) => v,
                 None => {
-                    rt_trace!("[RT] nwk_rx=dropped len={}", mac_payload.len());
                     return None;
                 },
             }
@@ -12873,7 +12561,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
             && self.binding_persistence.enabled
             && binding_persistence::is_binding_request(&buf[..len]);
 
-        rt_trace!("[RT] nwk src=0x{:04X} dst=0x{:04X} sec={} len={}", src.0, dst.0, nwk_security as u8, len);
         log::info!("[RX] NWK data src=0x{:04X} dst=0x{:04X} sec={} len={}", src.0, dst.0, nwk_security, len);
 
         if matches!(
@@ -12958,7 +12645,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
         let aps_indication = match aps_indication {
             Some(v) => v,
             None => {
-                rt_trace!("[RT] aps_process=none");
                 // An APS *command* frame never produces a data indication, and
                 // neither does a duplicate that was dropped after its
                 // acknowledgement was regenerated (R22 §2.2.4.1.3). Either way
@@ -13015,12 +12701,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
             }
             // ZDO endpoint — dispatch to ZDP handler which sends responses
             // directly through the APS layer.
-            rt_trace!(
-                "[RT] zdo_req cluster=0x{:04X} from=0x{:04X} len={}",
-                cluster_id,
-                src_addr,
-                aps_indication.payload.len()
-            );
             log::info!(
                 "[Runtime] ZDO request: cluster=0x{:04X} from 0x{:04X} len={}",
                 cluster_id,
@@ -13070,11 +12750,9 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
             if !defer_mgmt_leave_response {
                 match await_out_of_line!(self.bdb.zdo_mut().handle_indication(&aps_indication)) {
                     Ok(()) => {
-                        rt_trace!("[RT] zdo_ok cluster=0x{:04X}", cluster_id);
                         log::info!("[Runtime] ZDO OK cluster=0x{:04X}", cluster_id);
                     },
                     Err(e) => {
-                        rt_trace!("[RT] zdo_fail cluster=0x{:04X} err={:?}", cluster_id, e);
                         log::warn!("[Runtime] ZDO FAIL cluster=0x{:04X}: {:?}", cluster_id, e,);
                     },
                 }
@@ -13222,9 +12900,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
             dst_ep,
             group.map(|group| aps.group_member_endpoints(group)),
         );
-        if targets.is_empty() {
-            rt_trace!("[RT] zcl_rx no member endpoint for dst_ep={}", dst_ep);
-        }
         // Only IAS Zone needs the sender's identity (Zone Enroll Response).
         let src_ieee = if cluster_id == zigbee_zcl::ClusterId::IAS_ZONE.0 {
             self.source_ieee(ShortAddress(src_addr))
@@ -13272,11 +12947,6 @@ impl<M: MacDriver, R: crate::role::DeviceRole> ZigbeeDevice<M, R> {
                             aps.apsme_remove_all_groups(&zigbee_aps::apsme::ApsmeRemoveAllGroupsRequest { endpoint });
                     },
                 }
-            }
-
-            #[cfg(feature = "finding-binding")]
-            if let Some((addr, ep)) = outcome.fb_identify_target {
-                let _ = self.bdb.fb_identify_responses.push((addr, ep));
             }
 
             if event.is_none() {
@@ -14325,223 +13995,6 @@ mod parent_router_tests {
         }
     }
 
-    /// GP TempMaster end to end (`green-power-bidirectional`): the sink's GP
-    /// Response appoints this router TempMaster for a bidirectional GPD
-    /// (zigpy sends a Commissioning Reply this way); the GPD's next rxAfterTx
-    /// Commissioning GPDF triggers the queued GPDF, transmitted with timed
-    /// TX gpTxOffset (20 ms) after the end of the received frame, once.
-    #[cfg(feature = "green-power-bidirectional")]
-    #[test]
-    fn gp_tempmaster_answers_rx_after_tx_at_the_tx_offset() {
-        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
-        use zigbee_gp::{
-            cluster::{Response, client_cmd},
-            types::GpdId,
-        };
-
-        const SRC: u32 = 0x1234_5678;
-        // Commissioning Reply options: none of PAN ID / key / ... present.
-        const REPLY: [u8; 1] = [0x00];
-        // Unprotected Data GPDF, NWK FC extension, rxAfterTx, SrcID,
-        // Commissioning (0xE0): device 0x02, options RxOnCapability.
-        const COMMISSIONING: [u8; 9] = [0x8C, 0x40, 0x78, 0x56, 0x34, 0x12, 0xE0, 0x02, 0x02];
-        const RX_END_US: u32 = 4_000_000;
-
-        // One sink for the whole test: its NWK frame counter must advance.
-        let mut sink = centralized_coordinator();
-        let mut gp_response = |temp_master: u16| {
-            let channel = 15;
-            let response = Response {
-                gpd_id:                     GpdId::SrcId(SRC),
-                transmit_on_endpoint_match: false,
-                temp_master_short:          temp_master,
-                temp_master_tx_channel:     channel - 11,
-                command_id:                 0xF0,
-                payload:                    &REPLY,
-            };
-            let mut zcl = [0u8; 64];
-            zcl[..3].copy_from_slice(&[0x19, 0x43, client_cmd::RESPONSE]);
-            let len = 3 + response.encode(&mut zcl[3..]).unwrap();
-            block_on(sink.bdb.zdo_mut().aps_mut().apsde_data_request(&ApsdeDataRequest {
-                dst_addr_mode:  ApsAddressMode::Short,
-                dst_address:    ApsAddress::Short(ShortAddress(0xFFFD)),
-                dst_endpoint:   242,
-                profile_id:     0xA1E0,
-                cluster_id:     0x0021,
-                src_endpoint:   242,
-                payload:        &zcl[..len],
-                tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
-                radius:         0,
-                alias_src_addr: None,
-                alias_seq:      None,
-            }))
-            .unwrap();
-            McpsDataIndication {
-                src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-                dst_address:  MacAddress::Short(PAN, ShortAddress(0xFFFF)),
-                lqi:          200,
-                payload:      MacFrame::from_slice(sink.mac().tx_history().last().unwrap().payload.as_slice()).unwrap(),
-                security_use: false,
-            }
-        };
-        // A joined router's NIB carries the channel of its PIB.
-        let joined_router = || {
-            let mut router = centralized_router();
-            router.bdb.zdo_mut().nwk_mut().nib_mut().logical_channel = 15;
-            router
-        };
-        let gpdf = |mac_seq: u8| McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-            dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-            lqi:          180,
-            payload:      MacFrame::from_slice(&COMMISSIONING)
-                .unwrap()
-                .with_mac_sequence(mac_seq)
-                .with_rx_end_us(RX_END_US),
-            security_use: false,
-        };
-
-        // Without timed TX the proxy is unidirectional: the Response is
-        // refused and nothing is sent into the window.
-        let mut router = joined_router();
-        router.mac_mut().set_time_micros(RX_END_US + 900);
-        let response = gp_response(ROUTER.0);
-        assert!(block_on(router.process_incoming(&response, &mut [])).is_none());
-        assert!(block_on(router.process_incoming(&gpdf(1), &mut [])).is_none());
-        assert!(!router.gp_proxy().bidirectional());
-
-        let mut router = joined_router();
-        router.mac_mut().set_timed_tx(true);
-        router.mac_mut().set_time_micros(RX_END_US + 900);
-        // A Response appointing another proxy queues nothing.
-        let other = gp_response(0x5B1C);
-        assert!(block_on(router.process_incoming(&other, &mut [])).is_none());
-        assert!(block_on(router.process_incoming(&gpdf(1), &mut [])).is_none());
-        assert!(router.mac().timed_tx_history().is_empty());
-
-        let response = gp_response(ROUTER.0);
-        assert!(block_on(router.process_incoming(&response, &mut [])).is_none());
-        assert!(router.gp_proxy().bidirectional());
-        router.mac_mut().set_time_micros(RX_END_US + 900);
-        assert!(block_on(router.process_incoming(&gpdf(2), &mut [])).is_none());
-        let sent = router.mac().timed_tx_history();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].at_us, RX_END_US + 20_000);
-        // MAC: data, short broadcast destination, no source, no ACK request.
-        assert_eq!(&sent[0].frame[..2], &[0x01, 0x08]);
-        assert_eq!(&sent[0].frame[3..7], &[0xFF; 4]);
-        let reply = zigbee_gp::frame::parse(&sent[0].frame[7..], sent[0].frame[2], None).unwrap();
-        assert!(reply.header.to_gpd);
-        assert!(!reply.header.rx_after_tx);
-        assert_eq!(reply.header.gpd_id, Some(GpdId::SrcId(SRC)));
-        assert_eq!(reply.clear_command_id(), Some(0xF0));
-        assert_eq!(&sent[0].frame[sent[0].frame.len() - REPLY.len()..], &REPLY);
-
-        // The queued GPDF is sent once; the next window gets nothing.
-        router.mac_mut().set_time_micros(RX_END_US + 900);
-        assert!(block_on(router.process_incoming(&gpdf(3), &mut [])).is_none());
-        assert_eq!(router.mac().timed_tx_history().len(), 1);
-
-        // A missed instant is reported by the MAC and not retried.
-        let response = gp_response(ROUTER.0);
-        assert!(block_on(router.process_incoming(&response, &mut [])).is_none());
-        router.mac_mut().set_timed_tx(false);
-        router.mac_mut().set_time_micros(RX_END_US + 900);
-        assert!(block_on(router.process_incoming(&gpdf(4), &mut [])).is_none());
-        assert_eq!(router.mac().timed_tx_history().len(), 1);
-    }
-
-    /// GP Channel Configuration delivery off the operational channel
-    /// (`green-power-full-proxy`, GP 1.1 A.3.9.1 step 8): the TempMaster
-    /// tunes the radio to the GPD's transmit channel, answers its Channel
-    /// Request there and returns to the operational channel.
-    #[cfg(feature = "green-power-full-proxy")]
-    #[test]
-    fn gp_tempmaster_delivers_channel_configuration_on_the_transmit_channel() {
-        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
-        use zigbee_gp::{
-            cluster::{Response, client_cmd},
-            types::GpdId,
-        };
-        use zigbee_mac::{PibAttribute, PibValue};
-
-        const OPERATIONAL: u8 = 15;
-        const TRANSMIT: u8 = 20;
-        // Basic Channel Configuration: operational channel 15.
-        const CONFIGURATION: [u8; 1] = [0x10 | (OPERATIONAL - 11)];
-        // Maintenance GPDF without extension: Channel Request (0xE3).
-        const CHANNEL_REQUEST: [u8; 3] = [0x0D, 0xE3, 0x99];
-        const RX_END_US: u32 = 4_000_000;
-
-        let mut sink = centralized_coordinator();
-        let response = Response {
-            gpd_id:                     GpdId::SrcId(0),
-            transmit_on_endpoint_match: false,
-            temp_master_short:          ROUTER.0,
-            temp_master_tx_channel:     TRANSMIT - 11,
-            command_id:                 0xF3,
-            payload:                    &CONFIGURATION,
-        };
-        let mut zcl = [0u8; 64];
-        zcl[..3].copy_from_slice(&[0x19, 0x43, client_cmd::RESPONSE]);
-        let len = 3 + response.encode(&mut zcl[3..]).unwrap();
-        block_on(sink.bdb.zdo_mut().aps_mut().apsde_data_request(&ApsdeDataRequest {
-            dst_addr_mode:  ApsAddressMode::Short,
-            dst_address:    ApsAddress::Short(ShortAddress(0xFFFD)),
-            dst_endpoint:   242,
-            profile_id:     0xA1E0,
-            cluster_id:     0x0021,
-            src_endpoint:   242,
-            payload:        &zcl[..len],
-            tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
-            radius:         0,
-            alias_src_addr: None,
-            alias_seq:      None,
-        }))
-        .unwrap();
-        let response = McpsDataIndication {
-            src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN, ShortAddress(0xFFFF)),
-            lqi:          200,
-            payload:      MacFrame::from_slice(sink.mac().tx_history().last().unwrap().payload.as_slice()).unwrap(),
-            security_use: false,
-        };
-        let channel_request = McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-            dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-            lqi:          180,
-            payload:      MacFrame::from_slice(&CHANNEL_REQUEST)
-                .unwrap()
-                .with_mac_sequence(7)
-                .with_rx_end_us(RX_END_US),
-            security_use: false,
-        };
-
-        let mut router = centralized_router();
-        router.bdb.zdo_mut().nwk_mut().nib_mut().logical_channel = OPERATIONAL;
-        router.mac_mut().set_timed_tx(true);
-        let radio_channel = |router: &mut ZigbeeDevice<MockMac, _>| {
-            let mac: &mut MockMac = router.mac_mut();
-            match block_on(mac.mlme_get(PibAttribute::PhyCurrentChannel)) {
-                Ok(PibValue::U8(channel)) => channel,
-                other => panic!("{other:?}"),
-            }
-        };
-        block_on(router.mac_mut().mlme_set(PibAttribute::PhyCurrentChannel, PibValue::U8(OPERATIONAL))).unwrap();
-
-        assert!(block_on(router.process_incoming(&response, &mut [])).is_none());
-        assert_eq!(router.gp_next_wait_us(), Some(0));
-        block_on(router.gp_poll());
-        assert_eq!(radio_channel(&mut router), TRANSMIT);
-
-        router.mac_mut().set_time_micros(RX_END_US + 900);
-        assert!(block_on(router.process_incoming(&channel_request, &mut [])).is_none());
-        let sent = router.mac().timed_tx_history();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(&sent[0].frame[7..], &[0x0D, 0xF3, CONFIGURATION[0]]);
-        assert_eq!(radio_channel(&mut router), OPERATIONAL);
-    }
-
     /// GP Proxy Basic end to end: a sink's GP Pairing arrives over the
     /// secured NWK, a paired L3 GPDF is tunnelled as a groupcast GP
     /// Notification under the GPD alias, a replay is rejected, and the
@@ -14715,297 +14168,6 @@ mod parent_router_tests {
             .gp_sink_mut()
             .set_config(zigbee_gp::sink::SinkConfig { endpoint: Some(1), ..zigbee_gp::sink::SinkConfig::default() });
         device
-    }
-
-    /// Combo as its own TempMaster (`green-power-sink` +
-    /// `green-power-bidirectional`): the sink hears a bidirectional GPD's
-    /// Commissioning GPDF directly and answers with a GP Response appointing
-    /// this node; the GPD's next rxAfterTx GPDF must get the Commissioning
-    /// Reply by timed TX, also when another sink (zigpy) answers the same
-    /// GPDF with a Response appointing another proxy in between.
-    #[cfg(all(feature = "green-power-sink", feature = "green-power-bidirectional"))]
-    #[test]
-    fn gp_combo_is_its_own_temp_master_for_direct_bidirectional_commissioning() {
-        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
-        use zigbee_gp::{
-            cluster::{Response, client_cmd},
-            commissioning::{CommissioningPayload, CommissioningSecurity},
-            frame::{FrameType, GpdfParams},
-            security::{self, DEFAULT_TC_LINK_KEY, Direction},
-            types::{GpdId, KeyType, SecurityLevel},
-        };
-
-        const SRC: u32 = 0x6A2B_3E41;
-        const KEY: [u8; 16] = [0x5D; 16];
-        const RX_END_US: u32 = 4_000_000;
-        let gpd = GpdId::SrcId(SRC);
-        let commissioning = |mac_seq: u8| {
-            let wrapped =
-                security::wrap_key(&mut MockMac::new([0; 8]), &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &KEY)
-                    .unwrap();
-            let p = CommissioningPayload {
-                device_id:              0x33,
-                mac_seq_num_capability: false,
-                rx_on_capability:       true,
-                pan_id_request:         false,
-                security_key_request:   false,
-                fixed_location:         true,
-                security:               Some(CommissioningSecurity {
-                    level:            SecurityLevel::Encrypted,
-                    key_type:         KeyType::IndividualKey,
-                    key:              Some((wrapped.key, Some(u32::from_le_bytes(wrapped.mic)))),
-                    outgoing_counter: Some(6000),
-                }),
-                app_info:               None,
-            };
-            let mut b = [0u8; 64];
-            let n = p.encode(&mut b).unwrap();
-            let mut raw = [0u8; 127];
-            let len = security::build_gpdf(
-                &mut MockMac::new([0; 8]),
-                None,
-                &GpdfParams {
-                    frame_type:         FrameType::Data,
-                    auto_commissioning: false,
-                    src_id:             Some(SRC),
-                    security_level:     SecurityLevel::None,
-                    individual_key:     false,
-                    rx_after_tx:        true,
-                    to_gpd:             false,
-                    frame_counter:      0,
-                },
-                mac_seq,
-                0xE0,
-                &b[..n],
-                &mut raw,
-            )
-            .unwrap();
-            McpsDataIndication {
-                src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                lqi:          180,
-                payload:      MacFrame::from_slice(&raw[7..len])
-                    .unwrap()
-                    .with_mac_sequence(mac_seq)
-                    .with_rx_end_us(RX_END_US),
-                security_use: false,
-            }
-        };
-        // zigpy's GP Response for the same GPD, appointing `temp_master`.
-        let mut coordinator = centralized_coordinator();
-        let mut zigpy_response = |temp_master: u16| {
-            let response = Response {
-                gpd_id:                     gpd,
-                transmit_on_endpoint_match: false,
-                temp_master_short:          temp_master,
-                temp_master_tx_channel:     15 - 11,
-                command_id:                 0xF0,
-                payload:                    &[0x00],
-            };
-            let mut zcl = [0u8; 64];
-            zcl[..3].copy_from_slice(&[0x19, 0x43, client_cmd::RESPONSE]);
-            let len = 3 + response.encode(&mut zcl[3..]).unwrap();
-            block_on(coordinator.bdb.zdo_mut().aps_mut().apsde_data_request(&ApsdeDataRequest {
-                dst_addr_mode:  ApsAddressMode::Short,
-                dst_address:    ApsAddress::Short(ShortAddress(0xFFFD)),
-                dst_endpoint:   242,
-                profile_id:     0xA1E0,
-                cluster_id:     0x0021,
-                src_endpoint:   242,
-                payload:        &zcl[..len],
-                tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
-                radius:         0,
-                alias_src_addr: None,
-                alias_seq:      None,
-            }))
-            .unwrap();
-            McpsDataIndication {
-                src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-                dst_address:  MacAddress::Short(PAN, ShortAddress(0xFFFF)),
-                lqi:          200,
-                payload:      MacFrame::from_slice(coordinator.mac().tx_history().last().unwrap().payload.as_slice())
-                    .unwrap(),
-                security_use: false,
-            }
-        };
-
-        for zigpy_in_between in [None, Some(0x4A76u16), Some(ROUTER.0)] {
-            let mut router = gp_combo_router();
-            router.mac_mut().set_timed_tx(true);
-            router.gp_sink_enter_commissioning(true).unwrap();
-            block_on(router.gp_poll());
-            router.mac_mut().clear_tx_history();
-
-            // First Commissioning GPDF: nothing queued yet; the sink answers.
-            router.mac_mut().set_time_micros(RX_END_US + 900);
-            assert!(block_on(router.process_incoming(&commissioning(1), &mut [])).is_none());
-            assert!(router.mac().timed_tx_history().is_empty());
-            block_on(router.gp_poll());
-            assert!(router.gp_proxy().bidirectional(), "case {zigpy_in_between:?}: the combo must be a TempMaster");
-            if let Some(temp_master) = zigpy_in_between {
-                let response = zigpy_response(temp_master);
-                block_on(router.process_incoming(&response, &mut []));
-            }
-
-            // The GPD retries; the Commissioning Reply goes out in its window,
-            // before the stack decrypts anything (the sink unwraps the GPD
-            // key of this Commissioning GPDF only after the TX).
-            router.mac_mut().set_time_micros(RX_END_US + 900);
-            let keyings = router.mac().aes_keyings();
-            block_on(router.process_incoming(&commissioning(2), &mut []));
-            assert!(router.mac().aes_keyings() > keyings, "the sink processes the GPDF");
-            let sent = router.mac().timed_tx_history();
-            assert_eq!(sent.len(), 1, "case {zigpy_in_between:?}: Commissioning Reply in the window");
-            assert_eq!(sent[0].at_us, RX_END_US + 20_000);
-            assert_eq!(
-                sent[0].aes_keyings_before, keyings,
-                "case {zigpy_in_between:?}: the reply must leave before the sink's work"
-            );
-            let reply = zigbee_gp::frame::parse(&sent[0].frame[7..], sent[0].frame[2], None).unwrap();
-            assert!(reply.header.to_gpd);
-            assert_eq!(reply.header.gpd_id, Some(gpd));
-            assert_eq!(reply.clear_command_id(), Some(0xF0));
-        }
-    }
-
-    /// The Commissioning Reply is armed in the radio as soon as the sink
-    /// queues it; the radio sends it gpTxOffset after the GPD's next
-    /// Commissioning GPDF however late the task handles that GPDF, and the
-    /// task then neither sends it again nor keeps it queued. Seen on
-    /// hardware 2026-11-17: the task saw triggers 68–173 ms late.
-    #[cfg(all(feature = "green-power-sink", feature = "green-power-bidirectional"))]
-    #[test]
-    fn gp_combo_radio_sends_the_armed_reply_however_late_the_task_is() {
-        use zigbee_gp::{
-            commissioning::{CommissioningPayload, CommissioningSecurity},
-            frame::{FrameType, GpdfParams},
-            security::{self, DEFAULT_TC_LINK_KEY, Direction},
-            types::{GpdId, KeyType, SecurityLevel},
-        };
-
-        const SRC: u32 = 0x6A2B_3E41;
-        const KEY: [u8; 16] = [0x5D; 16];
-        let gpd = GpdId::SrcId(SRC);
-        // Unprotected Commissioning GPDF carrying a TC-LK-protected key, as
-        // the MG22 sends it: (MAC frame, indication).
-        let commissioning = |mac_seq: u8, rx_end_us: u32| {
-            let wrapped =
-                security::wrap_key(&mut MockMac::new([0; 8]), &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &KEY)
-                    .unwrap();
-            let p = CommissioningPayload {
-                device_id:              0x33,
-                mac_seq_num_capability: false,
-                rx_on_capability:       true,
-                pan_id_request:         false,
-                security_key_request:   false,
-                fixed_location:         true,
-                security:               Some(CommissioningSecurity {
-                    level:            SecurityLevel::Encrypted,
-                    key_type:         KeyType::IndividualKey,
-                    key:              Some((wrapped.key, Some(u32::from_le_bytes(wrapped.mic)))),
-                    outgoing_counter: Some(6000),
-                }),
-                app_info:               None,
-            };
-            let mut b = [0u8; 64];
-            let n = p.encode(&mut b).unwrap();
-            let mut raw = [0u8; 127];
-            let len = security::build_gpdf(
-                &mut MockMac::new([0; 8]),
-                None,
-                &GpdfParams {
-                    frame_type:         FrameType::Data,
-                    auto_commissioning: false,
-                    src_id:             Some(SRC),
-                    security_level:     SecurityLevel::None,
-                    individual_key:     false,
-                    rx_after_tx:        true,
-                    to_gpd:             false,
-                    frame_counter:      0,
-                },
-                mac_seq,
-                0xE0,
-                &b[..n],
-                &mut raw,
-            )
-            .unwrap();
-            let indication = McpsDataIndication {
-                src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                lqi:          180,
-                payload:      MacFrame::from_slice(&raw[7..len])
-                    .unwrap()
-                    .with_mac_sequence(mac_seq)
-                    .with_rx_end_us(rx_end_us),
-                security_use: false,
-            };
-            (heapless::Vec::<u8, 127>::from_slice(&raw[..len]).unwrap(), indication)
-        };
-
-        for radio_first in [true, false] {
-            let mut router = gp_combo_router();
-            router.mac_mut().set_timed_tx(true);
-            router.mac_mut().set_gp_reply_radio(true);
-            router.gp_sink_enter_commissioning(true).unwrap();
-            block_on(router.gp_poll());
-            assert!(router.mac().armed_gp_reply().is_none());
-
-            // First attempt: the sink answers; the reply is armed at once.
-            router.mac_mut().set_time_micros(1_000_000);
-            let (_, first) = commissioning(1, 1_000_000);
-            block_on(router.process_incoming(&first, &mut []));
-            block_on(router.gp_poll());
-            let (armed_src, armed, offset) = router.mac().armed_gp_reply().unwrap();
-            assert_eq!((armed_src, offset), (SRC, 20_000));
-            let reply = zigbee_gp::frame::parse(&armed[7..], armed[2], None).unwrap();
-            assert!(reply.header.to_gpd && !reply.header.rx_after_tx);
-            assert_eq!(reply.header.gpd_id, Some(gpd));
-            assert_eq!(reply.header.security_level, SecurityLevel::None);
-            assert_eq!(reply.clear_command_id(), Some(0xF0));
-            let armed = heapless::Vec::<u8, 127>::from_slice(armed).unwrap();
-
-            // Second attempt, 500 ms later; the task sees it 150 ms late.
-            let rx_end = 1_500_000;
-            let (mac_frame, second) = commissioning(2, rx_end);
-            router.mac_mut().set_time_micros(rx_end + 150_000);
-            if radio_first {
-                assert!(router.mac_mut().radio_receive_gp_trigger(&mac_frame, rx_end));
-                block_on(router.process_incoming(&second, &mut []));
-            } else {
-                // The task was quick; the radio still sends at the instant.
-                block_on(router.process_incoming(&second, &mut []));
-                assert!(router.mac_mut().radio_receive_gp_trigger(&mac_frame, rx_end));
-            }
-            assert!(
-                router.mac().timed_tx_history().is_empty(),
-                "radio_first {radio_first}: the task must not send the reply again"
-            );
-            let sent = router.mac().gp_reply_history();
-            assert_eq!(sent.len(), 1);
-            assert_eq!(sent[0].at_us, rx_end + 20_000);
-            assert_eq!(sent[0].frame, armed);
-
-            // The sink answered the second attempt too (a GPD that missed the
-            // reply retries; one that got it sends Success instead): its new
-            // reply is armed, with the next MAC sequence number, and serves
-            // the third attempt — again from the radio only.
-            block_on(router.gp_poll());
-            let (_, rearmed, _) = router.mac().armed_gp_reply().unwrap();
-            assert_eq!(rearmed[2], armed[2].wrapping_add(1));
-            assert_eq!(rearmed[3..], armed[3..]);
-            let (mac_frame, third) = commissioning(3, 2_000_000);
-            router.mac_mut().set_time_micros(2_000_900);
-            block_on(router.process_incoming(&third, &mut []));
-            assert!(router.mac_mut().radio_receive_gp_trigger(&mac_frame, 2_000_000));
-            assert!(router.mac().timed_tx_history().is_empty());
-            assert_eq!(router.mac().gp_reply_history().len(), 2);
-            // Leaving the network disarms the radio.
-            block_on(router.gp_poll());
-            assert!(router.mac().armed_gp_reply().is_some());
-            let _ = block_on(router.leave());
-            block_on(router.gp_poll());
-            assert!(router.mac().armed_gp_reply().is_none());
-        }
     }
 
     /// GP Combo end to end (`green-power-sink`): sink commissioning mode,
@@ -17515,243 +16677,6 @@ mod role_tests {
     }
 }
 
-/// Legacy item-by-item NV persistence of `nwkUpdateId` (R22 §3.6.1.4.1).
-///
-/// The item is optional in that format: records written before it existed
-/// carry no update state at all. Restoring such a record as a *known* `0`
-/// would arm the rejoin staleness gate against a value the device never
-/// learned, and every beacon in `0x81..=0xFF` would then look stale.
-#[cfg(all(test, feature = "legacy-nv"))]
-#[allow(deprecated)]
-mod legacy_nv_update_id_tests {
-    use super::ZigbeeDevice;
-    use crate::nv_storage::{NvError, NvItemId, NvStorage, RamNvStorage};
-    use zigbee_mac::mock::MockMac;
-    use zigbee_nwk::DeviceType;
-
-    const IEEE: [u8; 8] = [0x21; 8];
-
-    fn new_device() -> ZigbeeDevice<MockMac> {
-        ZigbeeDevice::builder(MockMac::new(IEEE)).device_type(DeviceType::EndDevice).build()
-    }
-
-    /// A minimal legacy record that `restore_state` accepts, without the
-    /// `NwkUpdateId` item.
-    fn write_legacy_record(nv: &mut RamNvStorage) {
-        nv.write(NvItemId::BdbNodeIsOnNetwork, &[1]).unwrap();
-        nv.write(NvItemId::NwkPanId, &0x1A2Bu16.to_le_bytes()).unwrap();
-        nv.write(NvItemId::NwkChannel, &[15]).unwrap();
-        nv.write(NvItemId::NwkShortAddress, &0x4321u16.to_le_bytes()).unwrap();
-        nv.write(NvItemId::NwkExtendedPanId, &[0xAA; 8]).unwrap();
-        nv.write(NvItemId::NwkIeeeAddress, &IEEE).unwrap();
-        nv.write(NvItemId::NwkDepth, &[1]).unwrap();
-        nv.write(NvItemId::NwkParentAddress, &0x0000u16.to_le_bytes()).unwrap();
-    }
-
-    #[test]
-    fn legacy_restore_without_the_item_leaves_the_update_id_unknown() {
-        let mut nv = RamNvStorage::new();
-        write_legacy_record(&mut nv);
-        assert!(!nv.exists(NvItemId::NwkUpdateId).unwrap());
-
-        let mut device = new_device();
-        assert_eq!(device.restore_state(&mut nv), Ok(true));
-
-        let nib = device.bdb.zdo().nwk().nib();
-        assert_eq!(nib.nwk_update_id(), None, "an absent NwkUpdateId item must restore as unknown, never as a known 0");
-        assert!(!nib.update_id_valid);
-
-        // The rest of the record still restored.
-        assert_eq!(nib.logical_channel, 15);
-        assert_eq!(nib.network_address.0, 0x4321);
-    }
-
-    #[test]
-    fn legacy_restore_with_the_item_marks_the_update_id_known() {
-        let mut nv = RamNvStorage::new();
-        write_legacy_record(&mut nv);
-        nv.write(NvItemId::NwkUpdateId, &[0x2A]).unwrap();
-
-        let mut device = new_device();
-        assert_eq!(device.restore_state(&mut nv), Ok(true));
-        assert_eq!(device.bdb.zdo().nwk().nib().nwk_update_id(), Some(0x2A));
-
-        // Including a genuine, authoritative 0.
-        let mut nv = RamNvStorage::new();
-        write_legacy_record(&mut nv);
-        nv.write(NvItemId::NwkUpdateId, &[0]).unwrap();
-        let mut device = new_device();
-        assert_eq!(device.restore_state(&mut nv), Ok(true));
-        assert_eq!(device.bdb.zdo().nwk().nib().nwk_update_id(), Some(0));
-    }
-
-    /// A malformed item is not authoritative either.
-    #[test]
-    fn legacy_restore_ignores_a_wrong_length_item() {
-        let mut nv = RamNvStorage::new();
-        write_legacy_record(&mut nv);
-        nv.write(NvItemId::NwkUpdateId, &[0x07, 0x08]).unwrap();
-
-        let mut device = new_device();
-        assert_eq!(device.restore_state(&mut nv), Ok(true));
-        assert_eq!(device.bdb.zdo().nwk().nib().nwk_update_id(), None);
-    }
-
-    #[test]
-    fn saving_an_unknown_update_id_removes_the_item_instead_of_writing_zero() {
-        let mut nv = RamNvStorage::new();
-        // A stale item from a previous commissioning.
-        nv.write(NvItemId::NwkUpdateId, &[0x2A]).unwrap();
-
-        let mut device = new_device();
-        assert_eq!(device.bdb.zdo().nwk().nib().nwk_update_id(), None);
-        device.save_state(&mut nv).unwrap();
-
-        assert!(
-            !nv.exists(NvItemId::NwkUpdateId).unwrap(),
-            "an unknown update state must not be persisted as a known value"
-        );
-    }
-
-    #[test]
-    fn saving_a_known_update_id_writes_the_item() {
-        let mut nv = RamNvStorage::new();
-        let mut device = new_device();
-        device.bdb.zdo_mut().nwk_mut().nib_mut().set_nwk_update_id(0x2A);
-        device.save_state(&mut nv).unwrap();
-
-        let mut buf = [0u8; 4];
-        assert_eq!(nv.read(NvItemId::NwkUpdateId, &mut buf).unwrap(), 1);
-        assert_eq!(buf[0], 0x2A);
-    }
-
-    /// Save/reboot/restore round trip: an unknown state stays unknown across a
-    /// reboot, and cannot be promoted to a known `0`.
-    #[test]
-    fn an_unknown_update_id_survives_a_save_and_restore_cycle_as_unknown() {
-        let mut nv = RamNvStorage::new();
-        write_legacy_record(&mut nv);
-        nv.write(NvItemId::NwkUpdateId, &[0x2A]).unwrap();
-
-        let mut device = new_device();
-        assert_eq!(device.restore_state(&mut nv), Ok(true));
-        assert_eq!(device.bdb.zdo().nwk().nib().nwk_update_id(), Some(0x2A));
-
-        // Something clears the update state (a leave, say) and the record is
-        // saved again.
-        device.bdb.zdo_mut().nwk_mut().nib_mut().clear_nwk_update_id();
-        write_legacy_record(&mut nv);
-        device.save_state(&mut nv).unwrap();
-
-        let mut rebooted = new_device();
-        assert_eq!(rebooted.restore_state(&mut nv), Ok(true));
-        assert_eq!(rebooted.bdb.zdo().nwk().nib().nwk_update_id(), None);
-    }
-
-    /// Fails every write to one item; everything else is RAM-backed.
-    struct FailingItemNv {
-        inner: RamNvStorage,
-        fail:  NvItemId,
-    }
-
-    impl NvStorage for FailingItemNv {
-        fn read(&mut self, id: NvItemId, buf: &mut [u8]) -> Result<usize, NvError> { self.inner.read(id, buf) }
-
-        fn write(&mut self, id: NvItemId, data: &[u8]) -> Result<(), NvError> {
-            if id == self.fail {
-                return Err(NvError::HardwareError);
-            }
-            self.inner.write(id, data)
-        }
-
-        fn delete(&mut self, id: NvItemId) -> Result<(), NvError> { self.inner.delete(id) }
-
-        fn exists(&mut self, id: NvItemId) -> Result<bool, NvError> { self.inner.exists(id) }
-
-        fn item_length(&mut self, id: NvItemId) -> Result<usize, NvError> { self.inner.item_length(id) }
-
-        fn compact(&mut self) -> Result<(), NvError> { self.inner.compact() }
-    }
-
-    fn stored_counter(nv: &mut dyn NvStorage) -> u32 {
-        let mut buf = [0u8; 4];
-        assert_eq!(nv.read(NvItemId::NwkFrameCounter, &mut buf).unwrap(), 4);
-        u32::from_le_bytes(buf)
-    }
-
-    fn write_secured_record(nv: &mut RamNvStorage, counter: u32) {
-        write_legacy_record(nv);
-        nv.write(NvItemId::NwkKey, &[0x5A; 16]).unwrap();
-        nv.write(NvItemId::NwkKeySeqNum, &[3]).unwrap();
-        nv.write(NvItemId::NwkFrameCounter, &counter.to_le_bytes()).unwrap();
-    }
-
-    #[test]
-    fn restore_writes_the_counter_reservation_ahead_of_use() {
-        let mut nv = RamNvStorage::new();
-        write_secured_record(&mut nv, 500);
-
-        let mut device = new_device();
-        assert_eq!(device.restore_state(&mut nv), Ok(true));
-        let nib = device.bdb.zdo().nwk().nib();
-        let current = 500 + super::LEGACY_NV_FRAME_COUNTER_MARGIN;
-        let limit = current + super::LEGACY_NV_FRAME_COUNTER_RESERVATION;
-        assert_eq!(nib.outgoing_frame_counter, current);
-        assert_eq!(nib.outgoing_frame_counter_limit, limit);
-        assert_eq!(nib.active_key_seq_number, 3);
-        // Durable before any counter of the reservation is used: a reset
-        // right now resumes above every counter this boot can transmit.
-        assert_eq!(stored_counter(&mut nv), limit);
-
-        let mut rebooted = new_device();
-        assert_eq!(rebooted.restore_state(&mut nv), Ok(true));
-        assert!(rebooted.bdb.zdo().nwk().nib().outgoing_frame_counter >= limit);
-    }
-
-    #[test]
-    fn a_failed_counter_write_ahead_restores_nothing() {
-        let mut ram = RamNvStorage::new();
-        write_secured_record(&mut ram, 500);
-        let mut nv = FailingItemNv { inner: ram, fail: NvItemId::NwkFrameCounter };
-
-        let mut device = new_device();
-        assert_eq!(device.restore_state(&mut nv), Err(NvError::HardwareError));
-        assert!(!device.bdb.is_on_network());
-        assert_ne!(device.bdb.zdo().nwk().nib().network_address.0, 0x4321);
-        assert_eq!(device.bdb.zdo().nwk().nib().outgoing_frame_counter_limit, 0);
-    }
-
-    #[test]
-    fn save_reports_write_errors_and_extends_only_a_durable_reservation() {
-        let mut ram = RamNvStorage::new();
-        write_secured_record(&mut ram, 500);
-        let mut device = new_device();
-        assert_eq!(device.restore_state(&mut ram), Ok(true));
-        let before = device.bdb.zdo().nwk().nib().outgoing_frame_counter_limit;
-        // Consume most of the reservation.
-        let current = before - 10;
-        device.bdb.zdo_mut().nwk_mut().nib_mut().set_frame_counter_reservation(current, before);
-
-        let mut failing = FailingItemNv { inner: ram, fail: NvItemId::NwkFrameCounter };
-        assert_eq!(device.save_state(&mut failing), Err(NvError::HardwareError));
-        assert_eq!(
-            device.bdb.zdo().nwk().nib().outgoing_frame_counter_limit,
-            before,
-            "a reservation must not grow past what is durably stored"
-        );
-
-        let mut ram = failing.inner;
-        assert_eq!(device.save_state(&mut ram), Ok(()));
-        let extended = current + super::LEGACY_NV_FRAME_COUNTER_RESERVATION;
-        assert_eq!(device.bdb.zdo().nwk().nib().outgoing_frame_counter_limit, extended);
-        assert_eq!(stored_counter(&mut ram), extended);
-
-        // Any later item failure is reported, not swallowed.
-        let mut failing = FailingItemNv { inner: ram, fail: NvItemId::BdbNodeIsOnNetwork };
-        assert_eq!(device.save_state(&mut failing), Err(NvError::HardwareError));
-    }
-}
-
 // Kept at the end of the file: inserting code above existing functions
 // shifts their panic-location line numbers and changes every image built
 // from this crate.
@@ -17834,21 +16759,6 @@ mod spare_erase;
 #[cfg(feature = "ncp-capacity")]
 pub mod trust_center_stream;
 
-/// Combo GP Pairing Configuration and Translation Table, end to end.
-#[cfg(all(test, feature = "router", feature = "green-power-translation-table"))]
-#[path = "green_power/translation_tests.rs"]
-mod gp_translation_tests;
-
-/// GP sink configuration issued by the local application.
-#[cfg(feature = "green-power-translation-table")]
-#[path = "green_power/local_config.rs"]
-mod gp_local_config;
-
-/// GPD Channel Request on a combo, end to end.
-#[cfg(all(test, feature = "router", feature = "green-power-channel-request", feature = "green-power-bidirectional"))]
-#[path = "green_power/channel_request_tests.rs"]
-mod gp_channel_request_tests;
-
 /// gpsSecurityLevel InvolveTC from the join.
 #[cfg(feature = "green-power-involve-tc")]
 #[path = "green_power/involve_tc.rs"]
@@ -17858,8 +16768,3 @@ mod gp_involve_tc;
 #[cfg(feature = "green-power-sink")]
 #[path = "green_power/sink_keys.rs"]
 mod gp_sink_keys;
-
-/// GPD key provisioning on a combo, end to end.
-#[cfg(all(test, feature = "router", feature = "green-power-key-provisioning", feature = "green-power-bidirectional"))]
-#[path = "green_power/key_provisioning_tests.rs"]
-mod gp_key_provisioning_tests;

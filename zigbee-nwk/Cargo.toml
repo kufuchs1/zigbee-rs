@@ -19,7 +19,6 @@ log = { workspace = true }
 [features]
 default = []
 router = []
-trace = []
 # Green Power alias transmission (GP 1.1 A.3.6.3.3). Off by default.
 green-power = []
 # Coordinator network co-processor table sizes (ZRHP spec 8.2/8.9):

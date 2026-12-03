@@ -360,26 +360,23 @@ pub fn validate_write_undivided_dyn(
     WriteAttributesResponse { records }
 }
 
-#[cfg(all(test, any(not(feature = "float32"), not(feature = "float64"))))]
+#[cfg(test)]
 mod tests {
-    use super::WriteAttributesRequest;
-    #[cfg(not(feature = "float32"))]
     use super::{
         WriteAttributeRecord,
+        WriteAttributesRequest,
         process_write_dyn,
         process_write_no_response_dyn,
         process_write_undivided_dyn,
         validate_write_undivided_dyn,
     };
-    #[cfg(not(feature = "float32"))]
-    use crate::ZclStatus;
-    #[cfg(not(feature = "float32"))]
-    use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-    #[cfg(not(feature = "float32"))]
-    use crate::data_types::ZclValue;
-    use crate::{AttributeId, data_types::ZclDataType};
+    use crate::{
+        AttributeId,
+        ZclStatus,
+        attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+        data_types::{ZclDataType, ZclValue},
+    };
 
-    #[cfg(not(feature = "float32"))]
     const MIXED_FLOAT32_PAYLOAD: [u8; 16] = [
         0x01,
         0x00,
@@ -399,7 +396,6 @@ mod tests {
         0x56,
     ];
 
-    #[cfg(not(feature = "float32"))]
     fn writable_store() -> AttributeStore<2> {
         let mut store = AttributeStore::new();
         store
@@ -430,7 +426,6 @@ mod tests {
     /// Store fixture with a writable `0x0001` (U8) and a **read-only** `0x0003`
     /// (U8), used to exercise interleaved processed failures next to a
     /// parse-time disabled-type failure.
-    #[cfg(not(feature = "float32"))]
     fn store_with_readonly() -> AttributeStore<4> {
         let mut store = AttributeStore::new();
         store
@@ -463,7 +458,6 @@ mod tests {
     /// *duplicate unsupported* record must serialize its failure statuses in
     /// exact request order. Before the ordinal-preserving merge, the disabled
     /// type (parsed aside) was appended last, so it surfaced out of order.
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn interleaved_failures_serialize_in_request_order() {
         // ord0: 0x0009 unsupported | ord1: 0x1234 Float32 (disabled)
@@ -526,7 +520,6 @@ mod tests {
     /// `record.data_type`) admitted, letting `set` fail after the first record
     /// had already committed. `validate_set` now predicts the `set` failure, so
     /// nothing applies.
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn undivided_declared_type_ok_but_value_type_mismatch_applies_nothing() {
         let request = WriteAttributesRequest {
@@ -557,7 +550,6 @@ mod tests {
         assert_eq!(response.records[1].status, ZclStatus::InvalidDataType);
     }
 
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn disabled_float32_is_reported_as_an_invalid_data_type() {
         let outcome = WriteAttributesRequest::parse_checked(&MIXED_FLOAT32_PAYLOAD).unwrap();
@@ -572,7 +564,6 @@ mod tests {
         assert_eq!(outcome.invalid_data_types[0].record.status, crate::ZclStatus::InvalidDataType);
     }
 
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn regular_mixed_write_applies_valid_records_and_reports_disabled_float() {
         let outcome = WriteAttributesRequest::parse_checked(&MIXED_FLOAT32_PAYLOAD).unwrap();
@@ -587,7 +578,6 @@ mod tests {
         assert_eq!(&payload[..len], &[ZclStatus::InvalidDataType as u8, 0x34, 0x12]);
     }
 
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn undivided_mixed_write_validates_all_records_without_applying_any() {
         let outcome = WriteAttributesRequest::parse_checked(&MIXED_FLOAT32_PAYLOAD).unwrap();
@@ -602,7 +592,6 @@ mod tests {
         assert_eq!(&payload[..len], &[ZclStatus::InvalidDataType as u8, 0x34, 0x12]);
     }
 
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn no_response_mixed_write_applies_valid_records() {
         let outcome = WriteAttributesRequest::parse_checked(&MIXED_FLOAT32_PAYLOAD).unwrap();
@@ -617,7 +606,6 @@ mod tests {
     /// through the same `process_write_dyn` engine, so an all-valid undivided
     /// write must apply every record and report all-success — byte-identical to
     /// the regular write for the same records.
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn undivided_all_valid_write_applies_every_record() {
         let request = WriteAttributesRequest {
@@ -657,7 +645,6 @@ mod tests {
     /// `process_write_undivided_dyn` must apply *nothing* and return the
     /// validation statuses (not the apply statuses). This guards the "all or
     /// nothing" contract preserved by the refactor.
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn undivided_write_with_one_failing_record_applies_nothing() {
         let request = WriteAttributesRequest {
@@ -689,7 +676,6 @@ mod tests {
         assert_eq!(response.records[1].status, ZclStatus::UnsupportedAttribute);
     }
 
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn no_response_write_applies_same_records_as_regular_write() {
         // The no-response path delegates to `process_write_dyn`; its observable
@@ -705,7 +691,6 @@ mod tests {
         assert_eq!(no_resp_store.get(AttributeId(0x0002)), regular_store.get(AttributeId(0x0002)));
     }
 
-    #[cfg(not(feature = "float64"))]
     #[test]
     fn disabled_float64_is_reported_as_an_invalid_data_type() {
         let payload = [0x78, 0x56, ZclDataType::Float64 as u8, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -723,7 +708,6 @@ mod tests {
         assert!(WriteAttributesRequest::parse_checked(&payload).is_err());
     }
 
-    #[cfg(not(feature = "float64"))]
     #[test]
     fn disabled_records_count_toward_max_write_attrs() {
         // Disabled data types still occupy a record slot, so they count toward

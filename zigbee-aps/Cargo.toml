@@ -18,7 +18,6 @@ zigbee-mac = { version = "0.1.0", path = "../zigbee-mac" }
 log = { workspace = true }
 
 [features]
-sleepy-end-device = []
 # R22 §2.2.8.4.5 APS fragmentation: windowed transmit and reassembly of ASDUs
 # up to 256 octets. Routers enable it; end-device images (tight flash/RAM
 # budgets) leave it off and drop fragmented frames as DEFRAG_UNSUPPORTED.
@@ -35,7 +34,6 @@ global-aps-counter = ["trust-center"]
 # data frame, the handle of the last acknowledged unicast). Off by default:
 # images without it are unchanged.
 host-passthrough = []
-trace = ["zigbee-nwk/trace"]
 # Green Power alias transmission for GP Notification tunnelling. Off by default.
 green-power = ["zigbee-nwk/green-power"]
 # Coordinator network co-processor capacity (ZRHP spec 8.9): a 256-entry APS

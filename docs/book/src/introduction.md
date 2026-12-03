@@ -1,7 +1,7 @@
 # Introduction
 
 `zigbee-rs` is a heap-free, `no_std`, pure-Rust Zigbee PRO stack with reusable
-sleepy-sensor, router, and coordinator application frontends.
+router and coordinator application frontends.
 
 This book describes the `main` branch of `kufuchs1/zigbee-rs`, derived from
 `faronov/zigbee-rs` and trimmed to the portable stack and the EFR32MG24
@@ -9,7 +9,10 @@ This book describes the `main` branch of `kufuchs1/zigbee-rs`, derived from
 is Zigbee Core R22 (`05-3474-22`) with BDB 3.0.1 (`16-02828-012`). Some
 chapters still mention the upstream sensor, end-device and Green Power
 device applications and other chips; their code is in the history at
-commit `09c8223`.
+commit `09c8223`. Sleepy End Device polling, Finding & Binding, Touchlink,
+OTA, the device profiles and templates and most ZCL clusters were removed
+after commit `8b75a517` (`docs/PORTING.md`, "What the PMG24 prune
+removed"); chapters that still mention them describe that commit.
 
 ## What is shared
 
@@ -33,7 +36,7 @@ The stack supplies:
 - NWK routing and security;
 - APS security, binding, groups, and fragmentation;
 - ZDO discovery and device management;
-- ZCL clusters, reporting, and OTA transport;
+- ZCL foundation, reporting and the clusters the NCP serves;
 - BDB commissioning;
 - crash-safe security-state and child-table persistence;
 - reusable finite application lifecycles.

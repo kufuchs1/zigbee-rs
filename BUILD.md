@@ -3,7 +3,7 @@
 This file records the build and check commands for `main`. A successful
 build proves compilation, linking, and the checks named below.
 It does not prove radio timing, flash
-durability, sleep current, or OTA activation on hardware.
+durability or sleep current on hardware.
 
 Validation terms in this file are strict:
 
@@ -49,9 +49,8 @@ ci/check.sh
 It prints one `ok`/`FAIL` line per step and exits non-zero on a failure:
 
 - **host tests**, one package per command in its own feature graph: every
-  stack crate without features, as an end device (`sleepy-end-device`,
-  `end-device`, `finding-binding-target`), as a router (`router`,
-  `green-power`), with all features, and with the coordinator NCP feature
+  stack crate without features, as a router (`router`, `green-power`), with
+  all features, and with the coordinator NCP feature
   sets of `kufuchs1/pmg24_rust` (`zigbee-runtime`
   `centralized-tclk,trust-center,global-aps-counter,host-passthrough,`
   `ncp-capacity,green-power-ncp` and the further `green-power-*` and
@@ -66,11 +65,12 @@ It prints one `ok`/`FAIL` line per step and exits non-zero on a failure:
 - **target builds** on `thumbv8m.main-none-eabihf`: the HAL with the
   PMG24 image features (`efr32mg24-pa20,hfxo-38m4hz,rt,time-driver,`
   `isr-ack,usart0-host`), the MAC backend (`efr32mg24,pan-coordinator,`
-  `ncp-capacity`), the runtime and router-app with the NCP features, and an
-  end-device and a router graph;
+  `ncp-capacity`), the runtime and router-app with the NCP features, and a
+  router graph;
 - **Clippy** with `-D warnings` over the same graphs on the host and the
   target; packages that opt into the workspace lint table (`[lints]
-  workspace = true`: zigbee-types, zigbee-crypto and zigbee-mac) get the
+  workspace = true`: zigbee-types, zigbee-crypto, zigbee-mac, zigbee-nwk
+  and zigbee-aps) get the
   owner's lint table through their manifests instead;
 - `cargo fmt --all --check` and `cargo doc --no-deps` (with the HAL and
   the MAC backend documented under the image features).
@@ -78,7 +78,7 @@ It prints one `ok`/`FAIL` line per step and exits non-zero on a failure:
 Do not test several packages in one command (`cargo test -p a -p b`,
 `--workspace` with features): Cargo unifies the features of every selected
 package, so the NCP-only runtime features (`global-aps-counter`,
-`host-passthrough`) would reach the end-device and router graphs and hide
+`host-passthrough`) would reach the default and router graphs and hide
 a graph that does not build on its own. `efr32s2-hal` is a workspace member
 but not a default member, since it needs a chip feature.
 

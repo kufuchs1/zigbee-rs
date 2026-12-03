@@ -252,13 +252,6 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
     /// same value as the hardware-proven nRF and `PHY62x2` backends.
     const POLL_RESPONSE_WAIT_US: u32 = 1_500_000;
 
-    /// No reply armed in the radio yet (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn arm_gp_reply(&mut self, _src_id: u32, _frame: &[u8], _offset_us: u32) -> Result<(), PhyError> {
-        Err(PhyError::Unsupported)
-    }
-
     #[inline]
     fn capabilities(&self) -> PhyCapabilities {
         PhyCapabilities {
@@ -274,10 +267,6 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
 
     #[inline]
     fn default_tx_power_dbm(&self) -> i8 { Self::DEFAULT_TX_POWER_DBM }
-
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn disarm_gp_reply(&mut self) {}
 
     #[inline]
     fn energy_detect(&mut self, duration_us: u32) -> impl Future<Output = Result<u8, PhyError>> {
@@ -375,18 +364,6 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
         self.radio.idle();
         self.asleep = true;
         Ok(())
-    }
-
-    /// No reply armed in the radio yet (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::Outcome> { None }
-
-    /// No timed transmission yet (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn transmit_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), PhyError>> {
-        future::ready(Err(PhyError::Unsupported))
     }
 
     /// Never called: the PHY transmits through [`AckWaitTx`].

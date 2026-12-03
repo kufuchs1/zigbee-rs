@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Zigbee Green Power (GP) stub, proxy and GPD building blocks for zigbee-rs"
+description = "Zigbee Green Power (GP) proxy and sink building blocks for zigbee-rs"
 
 [dependencies]
 heapless = { workspace = true }
@@ -18,25 +18,12 @@ default = []
 # groupcast / lightweight-unicast GP Notification tunnelling with aliasing,
 # duplicate filtering and Device_annce alias-conflict handling.
 proxy = []
-# Bidirectional proxy operation: gpTxQueue, GP Response handling, TempMaster
-# role (Commissioning Reply / Channel Configuration delivery).
-proxy-bidirectional = ["proxy"]
-# Full proxy capability gate. Currently enables full-unicast Pairing,
-# Notification retries / acknowledgements, and protected IEEE-addressed
-# GPDF authentication / forwarding.
-proxy-full = ["proxy-bidirectional"]
 # GP Combo / Sink (GP server): Sink Table, sink commissioning mode, GPD
 # commissioning (direct and through Commissioning Notifications, including
 # bidirectional commissioning through a TempMaster), operational processing
 # of direct GPDFs and GP Notifications, Sink Table Request, and built-in
-# GPD → ZCL translation. A combo device also runs the proxy; bidirectional
-# and full proxy stay separate opt-ins.
+# GPD → ZCL translation. A combo device also runs the proxy.
 sink = ["proxy"]
-# GP Pairing Configuration reception and the Translation Table (GP
-# Translation Table Update/Request, per-GPD translations to any local
-# endpoint, paired endpoints) on top of the sink. Off by default: sinks
-# without it are unchanged.
-translation-table = ["sink"]
 # GPD Channel Request on the sink: while in commissioning mode the sink
 # answers a GPD's Channel Request (received directly or tunnelled by a
 # proxy) with a GP Response carrying a Channel Configuration for the
@@ -58,16 +45,8 @@ key-provisioning = ["sink"]
 # GPD Application Description (0xE4): the sink collects the report
 # descriptors a multi-sensor / Compact Attribute Reporting GPD announces in
 # its Commissioning command before it completes the pairing, and hands them
-# to the application ([`sink::SinkEvent::ApplicationDescription`]); with
-# `translation-table` also GP Pairing Configuration action 0b101.
+# to the application ([`sink::SinkEvent::ApplicationDescription`]).
 app-description = ["sink"]
 # GP Pairing Search (client → server 0x01) answered by the sink: a GP
 # Pairing for a matching Sink Table entry, sent to the searching proxy.
-# The proxy-side search is zigbee-runtime `green-power-pairing-search`.
 pairing-search = ["sink"]
-# A 4-entry Translation Table instead of 16 (a sink whose large Sink Table
-# leaves little persistent room, e.g. the 16-entry ZRHP NCP sink).
-compact-translation-table = []
-# Green Power Device side: GPDF builder, commissioning payload builder, key
-# wrapping and outgoing frame-counter handling.
-gpd = []

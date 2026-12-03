@@ -32,10 +32,6 @@
 //! after its write was triggered but before the journal write in the same
 //! router loop pass completed.
 
-/// The Sink Table's translation section (`green-power-translation-table`).
-#[cfg(feature = "green-power-translation-table")]
-mod translations;
-
 #[cfg(feature = "green-power-sink")]
 use crate::green_power::GP_SINK_TABLE_ENTRIES;
 use crate::{ZigbeeDevice, green_power::GP_PROXY_TABLE_ENTRIES, role::DeviceRole, security_journal::crc32};
@@ -127,23 +123,14 @@ const LAYOUT_ENTRIES: usize =
 #[cfg(not(feature = "green-power-sink"))]
 const LAYOUT_ENTRIES: usize = GP_PROXY_TABLE_ENTRIES;
 
-/// Sink record byte 7: the record carries the translation section after
-/// the Sink Table payload (`green-power-translation-table`). Zero, and not
-/// checked, in journals written before it.
-#[cfg(feature = "green-power-translation-table")]
-const SINK_RECORD_HAS_TRANSLATIONS: u8 = 0x02;
 /// Capacity of [`PersistentGpProxyTable`]'s Sink Table buffer: the payload
-/// and, with `green-power-translation-table`, the translation section
-/// behind it.
+/// and the section behind it (none: there is no Translation Table).
 #[cfg(feature = "green-power-sink")]
 const SINK_PAYLOAD_CAPACITY: usize = MAX_ENCODED_GP_SINK_TABLE_LEN + SINK_TAIL_CAPACITY;
-/// Capacity of the translation section behind the Sink Table payload: none
-/// without `green-power-translation-table`.
-#[cfg(all(feature = "green-power-sink", not(feature = "green-power-translation-table")))]
+/// Capacity of the section behind the Sink Table payload: none (the
+/// Translation Table section of earlier builds is gone).
+#[cfg(feature = "green-power-sink")]
 const SINK_TAIL_CAPACITY: usize = 0;
-/// Capacity of the translation section behind the Sink Table payload.
-#[cfg(feature = "green-power-translation-table")]
-const SINK_TAIL_CAPACITY: usize = translations::MAX_TAIL_LEN;
 
 const _: () = assert!(
     RECORD_PAYLOAD_OFFSET + MAX_ENCODED_GP_PROXY_TABLE_LEN <= RECORD_CRC_OFFSET,
@@ -169,11 +156,6 @@ const _: () = assert!(GP_SINK_TABLE_ENTRIES <= EXACT_MASK_BITS, "every Sink Tabl
 const _: () = assert!(
     GP_PROXY_TABLE_ENTRIES < 1 << SINK_COUNTER_INDEX.trailing_zeros(),
     "Proxy Table entry indexes leave the sink counter bit clear"
-);
-#[cfg(feature = "green-power-translation-table")]
-const _: () = assert!(
-    RECORD_PAYLOAD_OFFSET + MAX_ENCODED_GP_SINK_TABLE_LEN + SINK_TAIL_CAPACITY <= RECORD_CRC_OFFSET,
-    "the largest Sink Table payload and translation section fit a sink record"
 );
 
 /// Writes the attribute encoding of one entry into a buffer; returns its
@@ -392,13 +374,6 @@ impl Default for PersistentGpProxyTable {
     fn default() -> Self { Self::empty([0; 8]) }
 }
 
-#[cfg_attr(
-    feature = "green-power-translation-table",
-    expect(
-        clippy::multiple_inherent_impl,
-        reason = "the Sink Table's translation section lives in its own module (gp_store/translations.rs)"
-    )
-)]
 impl PersistentGpProxyTable {
     /// Encode `entries` for the network `extended_pan_id`.
     ///
@@ -763,13 +738,6 @@ impl Base {
     }
 }
 
-#[cfg_attr(
-    feature = "green-power-translation-table",
-    expect(
-        clippy::multiple_inherent_impl,
-        reason = "the Sink Table's translation section lives in its own module (gp_store/translations.rs)"
-    )
-)]
 impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     /// Whether the flash can program counter records (body, then commit).
     const COUNTER_RECORDS: bool = COUNTER_COMMIT_OFFSET.is_multiple_of(S::WRITE_SIZE)
@@ -1152,10 +1120,6 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             return Ok(snapshot.sink_len() == 0);
         };
         let address = self.slot_address(usize::from(base.sector), usize::from(sink.slot))?;
-        #[cfg(feature = "green-power-translation-table")]
-        if !self.same_translation_tail(address, sink.len, snapshot)? {
-            return Ok(false);
-        }
         self.same_payload(address, sink.len, snapshot.sink_payload(), layout)
     }
 
@@ -1277,8 +1241,6 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     ) -> Result<(Option<SinkBase>, EntryLayout), GpStoreError> {
         if let Some(target) = snapshot.as_deref_mut() {
             target.set_sink_validated(&[0]);
-            #[cfg(feature = "green-power-translation-table")]
-            target.set_translation_tail(&[]);
         }
         let Some(sink_slot) = slot.checked_sub(1) else {
             return Ok((None, EntryLayout::empty()));
@@ -1306,8 +1268,6 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         };
         if let Some(target) = snapshot.as_deref_mut() {
             target.set_sink_validated(payload);
-            #[cfg(feature = "green-power-translation-table")]
-            target.set_translation_tail(translations::stored_tail(record, len));
         }
         Ok((Some(sink), layout))
     }
@@ -1513,8 +1473,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             self.gp_sink_mut().restore(entry?).map_err(|_full| GpStoreError::Full)?;
             restored = restored.saturating_add(1);
         }
-        #[cfg(feature = "green-power-translation-table")]
-        snapshot.restore_translations(self.gp_sink_mut())?;
         self.gp_restore_groups();
         self.gp_take_dirty();
         Ok(restored)
@@ -1541,17 +1499,10 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         #[cfg(not(feature = "green-power-sink"))]
         let result = PersistentGpProxyTable::capture(extended_pan_id, self.gp_proxy().entries())
             .and_then(|snapshot| store.store(&snapshot));
-        #[cfg(all(feature = "green-power-sink", not(feature = "green-power-translation-table")))]
+        #[cfg(feature = "green-power-sink")]
         let result = PersistentGpProxyTable::capture(extended_pan_id, self.gp_proxy().entries())
             .and_then(|snapshot| snapshot.with_sink(self.gp_sink().entries()))
             .and_then(|snapshot| store.store(&snapshot));
-        #[cfg(feature = "green-power-translation-table")]
-        let result = PersistentGpProxyTable::capture(extended_pan_id, self.gp_proxy().entries())
-            .and_then(|snapshot| snapshot.with_sink(self.gp_sink().entries()))
-            .and_then(|mut snapshot| {
-                snapshot.set_translations(self.gp_sink())?;
-                store.store(&snapshot)
-            });
         if result.is_err() {
             self.gp_mark_dirty();
         }
@@ -1671,22 +1622,12 @@ fn set_bit(bits: u32, index: usize, value: bool) -> u32 { if value { bits | bit(
 
 /// Byte 7 of a snapshot's sink record: without the translation table, no
 /// translation section follows the Sink Table payload.
-#[cfg(all(feature = "green-power-sink", not(feature = "green-power-translation-table")))]
+#[cfg(feature = "green-power-sink")]
 const fn sink_record_flags(_: &PersistentGpProxyTable) -> u8 { 0 }
 
-/// Byte 7 of a snapshot's sink record.
-#[cfg(feature = "green-power-translation-table")]
-fn sink_record_flags(snapshot: &PersistentGpProxyTable) -> u8 {
-    if sink_record_tail(snapshot).is_empty() { 0 } else { SINK_RECORD_HAS_TRANSLATIONS }
-}
-
 /// The translation section written after a snapshot's Sink Table payload.
-#[cfg(all(feature = "green-power-sink", not(feature = "green-power-translation-table")))]
+#[cfg(feature = "green-power-sink")]
 const fn sink_record_tail(_: &PersistentGpProxyTable) -> &[u8] { &[] }
-
-/// The translation section written after a snapshot's Sink Table payload.
-#[cfg(feature = "green-power-translation-table")]
-fn sink_record_tail(snapshot: &PersistentGpProxyTable) -> &[u8] { snapshot.translation_tail() }
 
 /// Offset of the entry after the one at `at` with a `len`-byte encoding.
 fn skip(at: usize, len: usize) -> Option<usize> { at.checked_add(1)?.checked_add(len) }

@@ -280,78 +280,6 @@ fn independent_l3_gpdf_decrypts() {
     assert_eq!(&clear[1..], v::ATTR_REPORT_TEMP);
 }
 
-#[cfg(feature = "gpd")]
-#[test]
-fn gpd_builder_matches_independent_gpdf() {
-    use zigbee_gp::gpd::{CounterReservation, Gpd, GpdConfig, GpdSecurity, TxOptions};
-    let mut aes = SoftwareAesProvider;
-    let mut g = Gpd::new(
-        GpdConfig {
-            src_id:   v::SRC_ID,
-            security: Some(GpdSecurity {
-                level:    SecurityLevel::Encrypted,
-                key_type: KeyType::IndividualKey,
-                key:      GPD_KEY,
-            }),
-        },
-        0,
-    )
-    .unwrap();
-    let mut c = CounterReservation::resume(0x11, 16);
-    c.reserved(c.pending_reservation().unwrap().unwrap());
-    let mut out = [0u8; 127];
-    let n = g
-        .data_frame(&mut aes, &mut c, TxOptions::default(), cmd::ATTRIBUTE_REPORTING, v::ATTR_REPORT_TEMP, &mut out)
-        .unwrap();
-    assert_eq!(&out[..n], v::GPDF_L3_TEMP_REPORT);
-    let n = g
-        .data_frame(
-            &mut aes,
-            &mut c,
-            TxOptions::default(),
-            cmd::MULTI_CLUSTER_REPORTING,
-            v::MULTI_CLUSTER_REPORT_TEMP_HUM_BATT,
-            &mut out,
-        )
-        .unwrap();
-    assert_eq!(&out[..n], v::GPDF_L3_MULTI_REPORT);
-    let n = g.data_frame(&mut aes, &mut c, TxOptions::default(), cmd::TOGGLE, &[], &mut out).unwrap();
-    assert_eq!(&out[..n], v::GPDF_L3_TOGGLE);
-}
-
-#[cfg(feature = "gpd")]
-#[test]
-fn gpd_commissioning_frame_payload_matches_zigpy() {
-    use zigbee_gp::gpd::{CounterReservation, Gpd, GpdConfig, GpdSecurity};
-    let mut aes = SoftwareAesProvider;
-    let mut g = Gpd::new(
-        GpdConfig {
-            src_id:   v::SRC_ID,
-            security: Some(GpdSecurity {
-                level:    SecurityLevel::Encrypted,
-                key_type: KeyType::IndividualKey,
-                key:      GPD_KEY,
-            }),
-        },
-        4,
-    )
-    .unwrap();
-    let mut c = CounterReservation::resume(16, 16);
-    c.reserved(c.pending_reservation().unwrap().unwrap());
-    let mut p = sensor_commissioning();
-    p.security = None; // filled in by the builder
-    let mut out = [0u8; 127];
-    let n = g.commissioning_frame(&mut aes, &mut c, &DEFAULT_TC_LINK_KEY, p, false, &mut out).unwrap();
-    // zigpy stores 16 as the last counter received; data starts at 17.
-    assert_eq!(c.peek(), 17);
-    let mac = parse_mac(&out[..n]).unwrap();
-    assert_eq!(mac.seq, 5);
-    let f = parse(&out[mac.payload_offset..n], mac.seq, None).unwrap();
-    assert_eq!(f.header.security_level, SecurityLevel::None);
-    assert_eq!(f.payload[0], cmd::COMMISSIONING);
-    assert_eq!(&f.payload[1..], v::COMMISSIONING_SENSOR_L3);
-}
-
 #[cfg(feature = "proxy")]
 mod proxy {
     use super::*;
@@ -429,32 +357,6 @@ mod proxy {
         assert_eq!(p.entries().len(), 1);
         p.on_client_command(0, client_cmd::PAIRING, v::PAIRING_REMOVE, 10, &mut reply).unwrap();
         assert_eq!(p.entries().len(), 0);
-    }
-
-    /// zigpy appoints the proxy TempMaster for a GPD that opened an
-    /// rxAfterTx window; the proxy answers with the trigger's security
-    /// parameters (independent AES-CCM vector, A.1.5.2.2).
-    #[cfg(feature = "proxy-bidirectional")]
-    #[test]
-    fn zigpy_response_is_delivered_as_sealed_downlink() {
-        let mut p: Proxy<4, 4> = Proxy::new(ProxyConfig::default());
-        p.set_own_nwk(0x1234);
-        p.set_bidirectional_capable(true);
-        p.set_operational_channel(25);
-        let mut reply = None;
-        p.on_client_command(0, client_cmd::PAIRING, v::PAIRING_ADD_L3, 0, &mut reply).unwrap();
-        p.on_client_command(0, client_cmd::RESPONSE, v::RESPONSE_COMMISSIONING_REPLY, 0, &mut reply).unwrap();
-
-        let raw = v::GPDF_L3_TOGGLE_RX_AFTER_TX;
-        let mac = parse_mac(raw).unwrap();
-        let f = parse(&raw[mac.payload_offset..], mac.seq, None).unwrap();
-        let mut aes = SoftwareAesProvider;
-        let mut out = [0u8; 64];
-        let n = p.take_downlink(&mut aes, &f, 10, 0x77, &mut out).unwrap();
-        assert_eq!(&out[..7], &[0x01, 0x08, 0x77, 0xFF, 0xFF, 0xFF, 0xFF]);
-        assert_eq!(&out[7..n], v::DOWNLINK_L3_COMMISSIONING_REPLY_NWK);
-        // The trigger itself is still tunnelled, flagged rxAfterTx.
-        assert_eq!(p.on_gpdf(&mut aes, &f, LINK, 10), GpdfOutcome::Notification);
     }
 }
 

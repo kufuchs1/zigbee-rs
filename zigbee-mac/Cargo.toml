@@ -33,12 +33,6 @@ green-power = []
 # network co-processor's host indications. Off by default; images without it
 # are unchanged.
 rx-rssi = []
-# Timed transmission: `RadioPhy::transmit_at` / `MacDriver::transmit_raw_at`
-# and the end-of-frame receive time in `PhyRxFrame`/`MacFrame`. Used by the
-# Green Power TempMaster (gpTxQueue) to answer inside a GPD's rxAfterTx
-# window. Needs a PHY that implements it (the EFR32 Series 2 backend does
-# not yet). Off by default; images without it are unchanged.
-timed-tx = []
 # IEEE 802.15.4 retransmission rejection in the soft MAC's parent role: an
 # acknowledged data frame repeated with the same source and DSN within 500 ms
 # (its sender missed the Imm-Ack) is acknowledged again and dropped before

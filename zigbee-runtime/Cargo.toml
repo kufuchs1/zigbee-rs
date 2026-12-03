@@ -22,36 +22,14 @@ zigbee-gp = { version = "0.1.0", path = "../zigbee-gp", optional = true, feature
 log = { workspace = true }
 
 [features]
-default = [
-    "float32",
-    "float64",
-    "finding-binding",
-    "centralized-tclk",
-    "distributed-security",
-    "groups",
-]
-float32 = ["zigbee-bdb/float32", "zigbee-zcl/float32"]
-float64 = ["zigbee-bdb/float64", "zigbee-zcl/float64"]
+default = ["centralized-tclk", "distributed-security", "groups"]
 centralized-tclk = ["zigbee-bdb/centralized-tclk"]
 distributed-security = ["zigbee-bdb/distributed-security"]
 groups = []
-end-device = [
-    "centralized-tclk",
-    "zigbee-bdb/end-device",
-    "zigbee-zdo/end-device",
-]
-sleepy-end-device = [
-    "end-device",
-    "zigbee-aps/sleepy-end-device",
-    "zigbee-bdb/sleepy-end-device",
-]
 application-link-key-installation = []
-finding-binding = ["zigbee-bdb/finding-binding"]
-finding-binding-target = ["zigbee-bdb/finding-binding-target"]
 router = [
     "centralized-tclk",
     "distributed-security",
-    "finding-binding",
     "groups",
     "zigbee-aps/router",
     "zigbee-bdb/router",
@@ -65,6 +43,10 @@ trust-center = ["router", "zigbee-aps/trust-center", "zigbee-bdb/trust-center"]
 # start = max(every per-key limit, the NWK limit). Off by default: images
 # without it are unchanged.
 global-aps-counter = ["trust-center", "zigbee-aps/global-aps-counter"]
+# Erase the spare sector of the Trust Center and child journals ahead of
+# their rollover, in owner-chosen quiet moments (`pre_erase_step`), instead
+# of inside the store. Off by default: images without it are unchanged.
+journal-pre-erase = []
 # Coordinator network co-processor capacity (ZRHP spec 8.2/8.9): 256 Trust
 # Center devices and APS link keys, a 512-entry address map, 96 neighbors
 # with 64 persisted children (1 024-byte child-journal slots), a 128-entry
@@ -73,19 +55,12 @@ global-aps-counter = ["trust-center", "zigbee-aps/global-aps-counter"]
 # removal intents) with the streamed multi-slot journal
 # `trust_center_stream::TrustCenterStreamJournal`. Needs the global APS
 # counter. Off by default: images without it are unchanged.
-# Erase the spare sector of the Trust Center and child journals ahead of
-# their rollover, in owner-chosen quiet moments (`pre_erase_step`), instead
-# of inside the store. Off by default: images without it are unchanged.
-journal-pre-erase = []
 ncp-capacity = [
     "global-aps-counter",
     "zigbee-aps/ncp-capacity",
     "zigbee-bdb/ncp-capacity",
     "zigbee-mac/ncp-capacity",
     "zigbee-nwk/ncp-capacity",
-    # The 16-entry Sink Table leaves room for 4 translations in the GP
-    # journal's sink record (only with `green-power-translation-table`).
-    "zigbee-gp?/compact-translation-table",
 ]
 # Compact coordinator NCP tables (128 Trust Center devices and link keys,
 # 256 address-map entries, 64 neighbors with 32 children, 64 source routes)
@@ -105,7 +80,6 @@ host-passthrough = [
     "zigbee-nwk/host-passthrough",
     "zigbee-zdo/host-passthrough",
 ]
-ota = []
 # Green Power Proxy Basic (GP 1.1) for routers: GPDF reception, Proxy Table,
 # GP Notification / Commissioning Notification tunnelling with NWK aliasing.
 # Requires `router`. Off by default: images built without it are unchanged.
@@ -115,44 +89,17 @@ green-power = [
     "zigbee-mac/green-power",
     "zigbee-aps/green-power",
     "zigbee-nwk/green-power",
-    "zigbee-zcl/green-power",
-]
-# Green Power TempMaster (bidirectional proxy, GP 1.1 A.3.9.1): queue a GP
-# Response's GPDF in the gpTxQueue and send it into a bidirectional GPD's
-# rxAfterTx window, gpTxOffset (20 ms) after the end of its GPDF. Needs a MAC
-# with timed transmission (`zigbee-mac/timed-tx`); on a MAC without it the
-# proxy stays unidirectional and rejects such Responses. Off by default.
-green-power-bidirectional = [
-    "green-power",
-    "zigbee-gp/proxy-bidirectional",
-    "zigbee-mac/timed-tx",
-]
-# Experimental Full Proxy support. Opts into full-unicast retries and
-# IEEE-addressed GPD reception/forwarding in addition to bidirectional
-# commissioning.
-green-power-full-proxy = [
-    "green-power-bidirectional",
-    "zigbee-gp/proxy-full",
 ]
 # Experimental GP Combo / Sink: the GP server on endpoint 242 (Sink Table,
 # sink commissioning mode, GPD commissioning, GP Notification processing),
 # GPDFs heard directly processed locally, and translated GPD commands
 # delivered to one local application endpoint. Sink Table persistence shares
-# the GP journal. Needs no timed TX: bidirectional commissioning of a GPD the
-# combo hears directly also needs `green-power-bidirectional`; through other
-# TempMasters it always works. Off by default: images built without it are
-# unchanged.
+# the GP journal. Bidirectional commissioning works through other proxies
+# acting as TempMaster (this proxy has no timed transmission). Off by
+# default: images built without it are unchanged.
 green-power-sink = ["green-power", "zigbee-gp/sink"]
-# GP Pairing Configuration and the Translation Table on the combo's sink
-# (GP Translation Table Update/Request, per-GPD translations to any local
-# endpoint and ZCL command, paired endpoints); translations and paired
-# endpoints are persisted in the GP journal's sink record. Off by default:
-# images built without it are unchanged.
-green-power-translation-table = ["green-power-sink", "zigbee-gp/translation-table"]
 # The sink answers a GPD's Channel Request during commissioning with a
-# Channel Configuration (GP Response through a TempMaster; a combo that
-# hears the GPD directly is its own TempMaster with
-# `green-power-bidirectional`).
+# Channel Configuration (GP Response through a TempMaster).
 green-power-channel-request = ["green-power-sink", "zigbee-gp/channel-request"]
 # gpsSecurityLevel InvolveTC: writable, derived from how the node joined
 # (`ZigbeeDevice::gp_sink_derive_involve_tc`), refusing GPD commissioning on
@@ -171,10 +118,6 @@ green-power-app-description = ["green-power-sink", "zigbee-gp/app-description"]
 # The sink answers GP Pairing Search with GP Pairing for a matching Sink
 # Table entry (`zigbee-gp/pairing-search`). Off by default.
 green-power-sink-pairing-search = ["green-power-sink", "zigbee-gp/pairing-search"]
-# The proxy broadcasts GP Pairing Search for a GPD it has no Proxy Table
-# entry for (rate-limited: one search per minute, the same GPD again after
-# 15 minutes). Off by default: images built without it are unchanged.
-green-power-pairing-search = ["green-power"]
 # ZRHP network co-processor integration of the GP combo (spec 7.11,
 # `green_power::ncp`): one sink authority switchable at runtime between the
 # runtime's sink (NCP_SINK) and the host's (HOST_SINK: GP server frames and
@@ -184,19 +127,6 @@ green-power-pairing-search = ["green-power"]
 # for the 16-entry Sink Table. Off by default: images without it are
 # unchanged.
 green-power-ncp = ["green-power-sink", "host-passthrough"]
-# Deprecated item-by-item `save_state`/`restore_state` persistence. It does not
-# persist the Trust Center link key, APS keys, bindings or groups; production
-# devices use `SecurityStateStore`. Kept only for tests and mock examples.
-legacy-nv = []
-trace = ["zigbee-bdb/trace", "zigbee-aps/trace", "zigbee-nwk/trace"]
-constrained-memory = [
-    "zigbee-zcl/constrained-memory",
-    "zigbee-zdo/constrained-memory",
-]
-compact-single-endpoint = [
-    "zigbee-zcl/compact-single-endpoint",
-    "zigbee-zdo/compact-single-endpoint",
-]
 
 [dev-dependencies]
 critical-section = { workspace = true, features = ["std"] }

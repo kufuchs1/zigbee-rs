@@ -6,8 +6,6 @@ use core::{
 };
 use zigbee_aps::ApsLayer;
 use zigbee_bdb::BdbLayer;
-#[cfg(feature = "end-device")]
-use zigbee_bdb::BdbStatus;
 use zigbee_mac::mock::MockMac;
 use zigbee_nwk::{DeviceType, NwkLayer, frames::NwkHeader};
 use zigbee_types::{PanId, ShortAddress};
@@ -64,16 +62,4 @@ fn no_router_end_device_broadcasts_mgmt_permit_joining() {
     let (header, _) = NwkHeader::parse(history[0].payload.as_slice()).unwrap();
     assert_eq!(header.dst_addr, ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR);
     assert!(!bdb.zdo().nwk().nib().permit_joining);
-}
-
-#[cfg(feature = "end-device")]
-#[test]
-fn end_device_formation_is_explicitly_rejected() {
-    let mac = MockMac::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
-    let nwk = NwkLayer::new(mac, DeviceType::EndDevice);
-    let aps = ApsLayer::new(nwk);
-    let zdo = ZdoLayer::new(aps);
-    let mut bdb = BdbLayer::new(zdo);
-
-    assert_eq!(block_on(bdb.network_formation()), Err(BdbStatus::NotPermitted));
 }

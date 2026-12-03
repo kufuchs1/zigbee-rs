@@ -162,9 +162,6 @@ pub struct MacFrame {
     /// Received signal strength in dBm (`rx-rssi`).
     #[cfg(feature = "rx-rssi")]
     rssi_dbm:     i8 = RSSI_UNKNOWN_DBM,
-    /// End-of-frame receive time (`timed-tx`), see `PhyRxFrame::rx_end_us`.
-    #[cfg(feature = "timed-tx")]
-    rx_end_us:    u32 = 0,
 }
 
 impl MacFrame {
@@ -208,13 +205,6 @@ impl MacFrame {
     #[must_use = "the RSSI is only read"]
     pub const fn rssi_dbm(&self) -> i8 { self.rssi_dbm }
 
-    /// [`crate::PlatformServices::monotonic_micros`] at the end of the
-    /// received frame; 0 when not time-stamped (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    #[must_use = "the time is only read"]
-    pub const fn rx_end_us(&self) -> u32 { self.rx_end_us }
-
     /// Record the RSSI of a received frame (`rx-rssi`).
     #[cfg(feature = "rx-rssi")]
     pub(crate) const fn set_rssi_dbm(&mut self, rssi_dbm: i8) { self.rssi_dbm = rssi_dbm; }
@@ -234,15 +224,6 @@ impl MacFrame {
     #[must_use = "the frame is only built"]
     pub const fn with_rssi_dbm(mut self, rssi_dbm: i8) -> Self {
         self.rssi_dbm = rssi_dbm;
-        self
-    }
-
-    /// Record the end-of-frame receive time (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    #[must_use = "the frame is only built"]
-    pub const fn with_rx_end_us(mut self, rx_end_us: u32) -> Self {
-        self.rx_end_us = rx_end_us;
         self
     }
 }

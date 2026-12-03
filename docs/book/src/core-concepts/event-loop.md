@@ -59,15 +59,6 @@ The `WakeController` performs the atomic MAC prepare/wait/restore operation and
 returns `WakeReason::{Button, Timer, Activity}` (`Activity`: pending
 radio/interrupt work prevented sleep).
 
-### OTA before generic events
-
-Every `StackEvent` is first passed to `OtaLifecycle::handle_event`. Only
-`NotHandled` falls through to generic sensor matching. An OTA implementation
-reports pending activation; `SensorApp` checkpoints security state before
-calling the reset-causing activation method.
-
-`NoOta` is valid only with `NonOtaProfile`.
-
 ## Router/coordinator lifecycle
 
 `router_app` exposes:

@@ -1,9 +1,9 @@
-//! Tests for the runtime: builder API, NV storage, power management, templates.
+//! Tests for the runtime: builder API, NV storage, power management.
 
 use core::mem::MaybeUninit;
 use zigbee_mac::mock::MockMac;
 use zigbee_nwk::DeviceType;
-use zigbee_runtime::{nv_storage::*, power::*, templates, *};
+use zigbee_runtime::{nv_storage::*, power::*, *};
 use zigbee_types::*;
 use zigbee_zcl::{ClusterId, DeviceId};
 
@@ -63,40 +63,6 @@ fn test_device_builder_channel_mask() {
     let device = ZigbeeDevice::builder(make_mock()).channels(mask).build();
 
     assert_eq!(device.channel_mask(), mask);
-}
-
-// ── Template Tests ───────────────────────────────────
-
-#[test]
-fn test_temperature_sensor_template() {
-    let device = templates::temperature_sensor(make_mock()).build();
-    assert_eq!(device.device_type(), DeviceType::EndDevice);
-    assert_eq!(device.endpoints().len(), 1);
-    assert_eq!(device.endpoints()[0].endpoint, 1);
-    assert_eq!(device.endpoints()[0].profile_id, 0x0104);
-    assert_eq!(device.endpoints()[0].device_id, DeviceId::TEMPERATURE_SENSOR);
-    assert!(device.endpoints()[0].server_clusters.contains(&ClusterId::TEMPERATURE));
-}
-
-#[test]
-fn test_on_off_light_template() {
-    let device = templates::on_off_light(make_mock()).device_type(DeviceType::Router).build_router();
-    assert_eq!(device.device_type(), DeviceType::Router);
-    assert!(device.endpoints()[0].server_clusters.contains(&ClusterId::ON_OFF));
-}
-
-#[test]
-fn test_color_temperature_light_template() {
-    let device = templates::color_temperature_light(make_mock()).device_type(DeviceType::Router).build_router();
-    assert!(device.endpoints()[0].server_clusters.contains(&ClusterId::COLOR_CONTROL));
-    assert!(device.endpoints()[0].server_clusters.contains(&ClusterId::LEVEL_CONTROL));
-    assert!(device.endpoints()[0].server_clusters.contains(&ClusterId::ON_OFF));
-}
-
-#[test]
-fn test_smart_plug_template() {
-    let device = templates::smart_plug(make_mock()).device_type(DeviceType::Router).build_router();
-    assert!(device.endpoints()[0].server_clusters.contains(&ClusterId::ELECTRICAL_MEASUREMENT));
 }
 
 // ── NV Storage Tests ─────────────────────────────────

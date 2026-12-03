@@ -103,11 +103,9 @@ struct ConfigureReportingOutcome {
 /// two `M`-generic side effects the async caller must apply against the
 /// APS/BDB layers after the borrow of runtime-local state is released.
 pub(crate) struct LocalZclOutcome {
-    pub(crate) event:              Option<event_loop::StackEvent>,
+    pub(crate) event:        Option<event_loop::StackEvent>,
     #[cfg(any(feature = "groups", test))]
-    pub(crate) group_action:       Option<GroupTableAction>,
-    #[cfg(any(feature = "finding-binding", test))]
-    pub(crate) fb_identify_target: Option<(u16, u8)>,
+    pub(crate) group_action: Option<GroupTableAction>,
 }
 
 /// Borrowed, `M`-independent runtime state needed to dispatch a local ZCL
@@ -118,34 +116,32 @@ pub(crate) struct LocalZclOutcome {
 /// queue and a serialization scratch buffer) — none of them mention the radio
 /// backend, so the dispatcher built on top compiles once regardless of `M`.
 pub(crate) struct LocalZclCtx<'a, 'c, const N: usize> {
-    endpoints:          &'a [EndpointConfig],
-    basic_cluster:      &'a mut BasicCluster,
-    identify_clusters:  &'a mut [EndpointIdentifyCluster],
-    reporting:          &'a mut ReportingEngine,
+    endpoints:         &'a [EndpointConfig],
+    basic_cluster:     &'a mut BasicCluster,
+    identify_clusters: &'a mut [EndpointIdentifyCluster],
+    reporting:         &'a mut ReportingEngine,
     /// Interview record of clusters a remote client configured in full.
     ///
     /// Held next to, and kept strictly distinct from, `reporting`: the engine
     /// above also contains the product's own default configurations.
-    remote_reporting:   &'a mut RemoteReportingState,
-    pending_responses:  &'a mut heapless::Vec<PendingZclResponse, N>,
-    clusters:           &'a mut [ClusterRef<'c>],
-    zcl_scratch:        &'a mut [u8; 253],
+    remote_reporting:  &'a mut RemoteReportingState,
+    pending_responses: &'a mut heapless::Vec<PendingZclResponse, N>,
+    clusters:          &'a mut [ClusterRef<'c>],
+    zcl_scratch:       &'a mut [u8; 253],
     /// `false` when the frame arrived groupcast or broadcast (NWK broadcast
     /// address or APS group delivery). ZCL r8 §2.5.12.2 restricts Default
     /// Response to unicast commands, and the Groups cluster (§3.6.2.3)
     /// suppresses its responses to groupcast/broadcast requests.
-    unicast:            bool,
+    unicast:           bool,
     /// IEEE address of the sender when known: a Zone Enroll Response is only
     /// accepted from the zone's CIE (ZCL r8 §8.2.2.3.1).
-    src_ieee:           Option<u64>,
+    src_ieee:          Option<u64>,
     /// APS group table: the group membership Scenes commands are checked
     /// against (ZCL r8 §3.7.2.4).
     #[cfg(any(feature = "groups", test))]
-    group_table:        Option<&'a zigbee_aps::group::GroupTable>,
+    group_table:       Option<&'a zigbee_aps::group::GroupTable>,
     #[cfg(any(feature = "groups", test))]
-    group_action:       Option<GroupTableAction>,
-    #[cfg(any(feature = "finding-binding", test))]
-    fb_identify_target: Option<(u16, u8)>,
+    group_action:      Option<GroupTableAction>,
 }
 
 impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
@@ -175,8 +171,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
             group_table: None,
             #[cfg(any(feature = "groups", test))]
             group_action: None,
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_identify_target: None,
         }
     }
 
@@ -295,8 +289,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
             event,
             #[cfg(any(feature = "groups", test))]
             group_action: self.group_action,
-            #[cfg(any(feature = "finding-binding", test))]
-            fb_identify_target: self.fb_identify_target,
         }
     }
 
@@ -475,12 +467,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
             } else {
                 ZclStatus::UnsupportedAttribute
             };
-            rt_trace!(
-                "[RT] zcl_cfg attr=0x{:04X} dir={} status=0x{:02X}",
-                cfg.attribute_id.0,
-                cfg.direction as u8,
-                status as u8,
-            );
             if status != ZclStatus::Success {
                 outcome.all_succeeded = false;
                 let pos = outcome.response_len;
@@ -523,7 +509,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
         payload: &[u8],
     ) -> Option<event_loop::StackEvent> {
         // Application endpoint — parse ZCL frame
-        rt_trace!("[RT] zcl ep={} cluster=0x{:04X} from=0x{:04X} len={}", dst_ep, cluster_id, src_addr, payload.len());
         log::info!(
             "[Runtime] ZCL frame: ep={} cluster=0x{:04X} from 0x{:04X} len={}",
             dst_ep,
@@ -540,15 +525,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
         };
 
         let cmd_id = zcl_frame.header.command_id.0;
-        rt_trace!(
-            "[RT] zcl_cmd ep={} cluster=0x{:04X} cmd=0x{:02X} seq={} dir={:?} payload={}",
-            dst_ep,
-            cluster_id,
-            cmd_id,
-            zcl_frame.header.seq_number,
-            zcl_frame.header.direction(),
-            zcl_frame.payload.len(),
-        );
 
         // Manufacturer-specific commands (ZCL r8 §2.4.1.1.3). No manufacturer
         // extension is registered with the runtime, so such a frame must not
@@ -558,7 +534,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
         // change no state. No event is raised: the frame carries no standard
         // meaning an application could act on.
         if let Some(status) = zcl_frame.header.manufacturer_specific_unsupported_status() {
-            rt_trace!("[RT] zcl_manuf_unsupported ep={} cluster=0x{:04X} cmd=0x{:02X}", dst_ep, cluster_id, cmd_id,);
             self.queue_default_response_for(&zcl_frame.header, src_addr, src_endpoint, dst_ep, cluster_id, status);
             return None;
         }
@@ -616,17 +591,10 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
             && zcl_frame.header.direction() == ClusterDirection::ClientToServer
         {
             let payload = zcl_frame.payload.as_slice();
-            rt_trace!("[RT] zcl_cfg_reporting ep={} cluster=0x{:04X} len={}", dst_ep, cluster_id, payload.len(),);
             // Parse the *whole* command before touching any state: a
             // malformed tail must not leave earlier records applied with no
             // response explaining it.
             let Some(records) = crate::zcl_wire::count_configure_reporting_records(payload) else {
-                rt_trace!(
-                    "[RT] zcl_cfg_reporting malformed ep={} cluster=0x{:04X} len={}",
-                    dst_ep,
-                    cluster_id,
-                    payload.len(),
-                );
                 self.queue_default_response_for(
                     &zcl_frame.header,
                     src_addr,
@@ -681,12 +649,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
                     },
                 }
                 let configured_clusters = self.remote_reporting.cluster_count(dst_ep);
-                rt_trace!(
-                    "[RT] zcl_cfg_reporting remote_ok ep={} cluster=0x{:04X} clusters={}",
-                    dst_ep,
-                    cluster_id,
-                    configured_clusters,
-                );
                 return Some(event_loop::StackEvent::ReportingConfigured {
                     src_addr,
                     source_endpoint: src_endpoint,
@@ -776,13 +738,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
             if let Some(req) =
                 zigbee_zcl::foundation::read_attributes::ReadAttributesRequest::parse(zcl_frame.payload.as_slice())
             {
-                rt_trace!(
-                    "[RT] zcl_read ep={} cluster=0x{:04X} attrs={} from=0x{:04X}",
-                    dst_ep,
-                    cluster_id,
-                    req.attributes.len(),
-                    src_addr,
-                );
                 log::info!(
                     "[ZCL] ReadAttr ep={} cluster=0x{:04X} attrs={} from 0x{:04X}",
                     dst_ep,
@@ -802,13 +757,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
                     let payload_buf = &mut self.zcl_scratch[..GLOBAL_RESPONSE_PAYLOAD_CAP];
                     let (payload_len, _records) =
                         crate::zcl_wire::serialize_read_attributes_response(&response, payload_buf);
-                    rt_trace!(
-                        "[RT] zcl_read_rsp cluster=0x{:04X} len={} records={}/{}",
-                        cluster_id,
-                        payload_len,
-                        _records,
-                        response.records.len(),
-                    );
                     log::info!("[ZCL] ReadAttr response: {} bytes, {} records queued", payload_len, _records,);
                     queue_global_response_for_direction_inner(
                         self.pending_responses,
@@ -825,12 +773,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
                         &payload_buf[..payload_len],
                     );
                 } else {
-                    rt_trace!(
-                        "[RT] zcl_read no_cluster ep={} cluster=0x{:04X} have={}",
-                        dst_ep,
-                        cluster_id,
-                        self.clusters.len(),
-                    );
                     log::warn!(
                         "[ZCL] ReadAttr: no cluster found for ep={} cluster=0x{:04X} (have {} clusters)",
                         dst_ep,
@@ -838,13 +780,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
                         self.clusters.len(),
                     );
                 }
-            } else {
-                rt_trace!(
-                    "[RT] zcl_read parse_fail ep={} cluster=0x{:04X} len={}",
-                    dst_ep,
-                    cluster_id,
-                    zcl_frame.payload.len(),
-                );
             }
             return Some(command_received_event(
                 src_addr,
@@ -1106,19 +1041,6 @@ impl<'a, 'c, const N: usize> LocalZclCtx<'a, 'c, N> {
 
         // ── Cluster-specific command dispatch ────────────────────
         if zcl_frame.header.frame_type() == zigbee_zcl::frame::ZclFrameType::ClusterSpecific {
-            #[cfg(any(feature = "finding-binding", test))]
-            {
-                // Intercept Identify Query Response (cluster 0x0003, cmd
-                // 0x00, server→client) for F&B initiator target collection.
-                if cluster_id == ClusterId::IDENTIFY.0
-                    && cmd_id == zigbee_zcl::clusters::identify::CMD_IDENTIFY_QUERY_RESPONSE.0
-                    && zcl_frame.header.direction() == ClusterDirection::ServerToClient
-                {
-                    self.fb_identify_target = Some((src_addr, src_endpoint));
-                    log::debug!("[Runtime] F&B: Identify Query Response from 0x{:04X} ep {}", src_addr, src_endpoint,);
-                }
-            }
-
             if zcl_frame.header.direction() == ClusterDirection::ServerToClient {
                 return Some(cluster_command_received_event(
                     src_addr,
@@ -1498,13 +1420,11 @@ fn queue_frame<const N: usize>(
 ) {
     let mut zcl_buf = [0u8; 256];
     let Ok(len) = frame.serialize(&mut zcl_buf) else {
-        rt_trace!("[RT] zcl_queue serialize_fail cluster=0x{:04X}", cluster_id);
         return;
     };
     let mut data = heapless::Vec::new();
     for &b in &zcl_buf[..len] {
         if data.push(b).is_err() {
-            rt_trace!("[RT] zcl_queue frame_dropped cluster=0x{:04X} len={} cap={}", cluster_id, len, data.capacity(),);
             return;
         }
     }
@@ -1559,7 +1479,6 @@ fn queue_global_response_for_direction_inner<const N: usize>(
     let mut frame = ZclFrame::new_global(seq, CommandId(response_cmd), direction, true);
     for &b in payload {
         if frame.payload.push(b).is_err() {
-            rt_trace!("[RT] zcl_queue payload_truncated cluster=0x{:04X} cap={}", cluster_id, frame.payload.capacity(),);
             break;
         }
     }
@@ -1647,7 +1566,6 @@ mod tests {
             groups::GroupsCluster,
             identify::IdentifyCluster,
             on_off::{ATTR_START_UP_ON_OFF, CMD_ON, OnOffCluster},
-            ota::OtaCluster,
             temperature::TemperatureCluster,
         },
         data_types::ZclValue,
@@ -2037,7 +1955,6 @@ mod tests {
 
         assert!(outcome.event.is_some());
         assert!(outcome.group_action.is_none());
-        assert!(outcome.fb_identify_target.is_none());
         assert_eq!(fx.pending.len(), 1);
 
         // Read Attributes Response record: attr(04 00) status(00) type(0x42
@@ -2045,39 +1962,6 @@ mod tests {
         let expected =
             expected_global_response(0x01, &[0x04, 0x00, 0x00, 0x42, 0x06, b'T', b'e', b's', b't', b'C', b'o']);
         assert_eq!(fx.pending[0].zcl_data.as_slice(), expected.as_slice());
-        assert_eq!(fx.pending[0].dst_addr.0, SRC_ADDR);
-        assert_eq!(fx.pending[0].dst_endpoint, SRC_EP);
-        assert_eq!(fx.pending[0].src_endpoint, EP);
-    }
-
-    #[test]
-    fn ota_client_read_attributes_frame_1643_queues_response() {
-        let mut fx = Fixture::with_clusters(&[], &[ClusterId::OTA_UPGRADE]);
-        let mut ota = OtaCluster::new(0x1234, 0x0001, 0x0102_0304);
-        let mut clusters = [ClusterRef { endpoint: EP, cluster: &mut ota }];
-
-        // Captured ZHA interview frame 1643: global, server→client, TSN 7,
-        // Read Attributes, CurrentFileVersion (0x0002).
-        let request = [0x18, 0x07, 0x00, 0x02, 0x00];
-        let outcome = fx.dispatch(&mut clusters, ClusterId::OTA_UPGRADE.0, &request);
-
-        assert!(matches!(
-            outcome.event,
-            Some(crate::event_loop::StackEvent::CommandReceived {
-                frame_type: zigbee_zcl::frame::ZclFrameType::Global,
-                ..
-            })
-        ));
-        assert_eq!(fx.pending.len(), 1);
-        assert_eq!(fx.pending[0].zcl_data.as_slice(), &[
-            0x10, // global, client→server, disable default response
-            0x07, // matching TSN
-            0x01, // Read Attributes Response
-            0x02, 0x00, // CurrentFileVersion
-            0x00, // SUCCESS
-            0x23, // uint32
-            0x04, 0x03, 0x02, 0x01,
-        ]);
         assert_eq!(fx.pending[0].dst_addr.0, SRC_ADDR);
         assert_eq!(fx.pending[0].dst_endpoint, SRC_EP);
         assert_eq!(fx.pending[0].src_endpoint, EP);
@@ -2297,7 +2181,6 @@ mod tests {
     /// a type is genuinely disabled (`cargo test -p zigbee-runtime
     /// --no-default-features`) — with both float features on, no standard
     /// type is disabled.
-    #[cfg(not(feature = "float32"))]
     #[test]
     fn disabled_data_type_is_not_counted() {
         let mut fx = Fixture::new(&[ClusterId::TEMPERATURE]);

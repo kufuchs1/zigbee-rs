@@ -178,18 +178,6 @@ physical flash resource. Parent/coordinator products must size the logical
 sector for replay-domain count, traffic, and erase endurance; 4 KiB is only the
 compatibility default.
 
-### OTA
-
-| API | use |
-|---|---|
-| `OtaManager` | Zigbee OTA cluster protocol state |
-| `OtaSession` | common server lock, retries, APS requests, and activation deferral |
-| `FirmwareWriter` | product staging/verification/activation backend |
-| `WithOta` | compile-time OTA client profile composition |
-
-The sensor application routes OTA events first and checkpoints security before
-calling activation.
-
 ## Protocol crates
 
 | crate | responsibility |

@@ -44,20 +44,6 @@ use zigbee_mac::{
 };
 use zigbee_types::{ChannelMask, IeeeAddress, MacAddress, PanId, ShortAddress};
 
-/// Trace-level diagnostics of the NLME, compiled in with the `trace` feature.
-#[cfg(feature = "trace")]
-macro_rules! nwk_diag {
-    ($($arg:tt)*) => {
-        log::trace!($($arg)*);
-    };
-}
-/// Trace-level diagnostics of the NLME, compiled out without the `trace`
-/// feature.
-#[cfg(not(feature = "trace"))]
-macro_rules! nwk_diag {
-    ($($arg:tt)*) => {};
-}
-
 /// Highest link cost that R22 §3.6.1.4.1/§3.6.1.4.2 accept for a prospective
 /// parent.
 ///
@@ -666,16 +652,6 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Join by MAC association through the parent that sent the beacon of
     /// `network`.
     async fn join_via_association(&mut self, network: &NetworkDescriptor) -> Result<ShortAddress, NwkStatus> {
-        nwk_diag!(
-            "[NWK] join_assoc: pan=0x{:04X} ch={} via=0x{:04X} permit={} ed_cap={} rtr_cap={}",
-            network.pan_id.0,
-            network.logical_channel,
-            network.router_address.0,
-            network.permit_joining,
-            network.end_device_capacity,
-            network.router_capacity,
-        );
-
         // Check capacity
         let has_capacity = match self.device_type {
             DeviceType::Router => network.router_capacity,
@@ -683,11 +659,9 @@ impl<M: MacDriver> NwkLayer<M> {
             DeviceType::Coordinator => true,
         };
         if !has_capacity {
-            nwk_diag!("[NWK] join rejected: no capacity for {:?}", self.device_type);
             return Err(NwkStatus::NotPermitted);
         }
         if !network.permit_joining {
-            nwk_diag!("[NWK] join rejected: association permit is closed");
             return Err(NwkStatus::NotPermitted);
         }
 
@@ -695,13 +669,6 @@ impl<M: MacDriver> NwkLayer<M> {
         // on diagnostic features; sleepy devices can still obtain indirect
         // Transport-Key frames through MAC polling.
         let cap = zigbee_capability_info(self.device_type, self.rx_on_when_idle);
-
-        nwk_diag!(
-            "[NWK] assoc: ffd={} rx_on={} dev_type={:?}",
-            cap.device_type_ffd,
-            cap.rx_on_when_idle,
-            self.device_type,
-        );
 
         // Perform MAC association
         let join_target =
@@ -715,12 +682,11 @@ impl<M: MacDriver> NwkLayer<M> {
                 coord_address:   coord_addr,
             })
             .await
-            .map_err(|error| {
-                nwk_diag!("[NWK] association failed: {:?}", error);
-                if error == MacError::NoAck { NwkStatus::NoNetworks } else { NwkStatus::StartupFailure }
-            })?;
-
-        nwk_diag!("[NWK] assoc result: status={:?} addr=0x{:04X}", result.status, result.short_address.0);
+            .map_err(
+                |error| {
+                    if error == MacError::NoAck { NwkStatus::NoNetworks } else { NwkStatus::StartupFailure }
+                },
+            )?;
 
         if result.status != AssociationStatus::Success {
             return Err(NwkStatus::NotPermitted);
@@ -1058,8 +1024,6 @@ impl<M: MacDriver> NwkLayer<M> {
         channel_mask: ChannelMask,
         scan_duration: u8,
     ) -> Result<heapless::Vec<NetworkDescriptor, 16>, NwkStatus> {
-        nwk_diag!("[NWK] discovery mask=0x{:08X}", channel_mask.0);
-
         // Set macAutoRequest = false during scan
         self.set_pib_best_effort(PibAttribute::MacAutoRequest, PibValue::Bool(false)).await;
 
@@ -1072,18 +1036,8 @@ impl<M: MacDriver> NwkLayer<M> {
         // Restore macAutoRequest
         self.set_pib_best_effort(PibAttribute::MacAutoRequest, PibValue::Bool(true)).await;
 
-        nwk_diag!("[NWK] discovery found {} PAN descriptors", scan_result.pan_descriptors.len());
-
         let mut networks: heapless::Vec<NetworkDescriptor, 16> = heapless::Vec::new();
         for pd in &scan_result.pan_descriptors {
-            nwk_diag!(
-                "[NWK] PD ch={} proto={} stack={} depth={} permit={}",
-                pd.channel,
-                pd.zigbee_beacon.protocol_id,
-                pd.zigbee_beacon.stack_profile,
-                pd.zigbee_beacon.device_depth,
-                pd.superframe_spec.association_permit,
-            );
             // Filter: only Zigbee PRO beacons (protocol_id = 0, stack_profile =
             // 2)
             if pd.zigbee_beacon.protocol_id != 0 {

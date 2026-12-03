@@ -4,20 +4,17 @@
 standardises how devices join networks, form networks, and find each other.
 Before BDB, every manufacturer invented its own commissioning process — some
 used button sequences, others relied on proprietary apps.  BDB defines four
-universal methods so that any Zigbee 3.0 device can join any Zigbee 3.0
+universal methods (zigbee-rs implements two of them) so that any Zigbee 3.0 device can join any Zigbee 3.0
 network.
 
 > zigbee-rs uses **BDB 3.0.1 (`16-02828-012`) with Zigbee PRO R22** as
-> its production baseline. Touchlink remains experimental, is compiled out by
-> default, and is never advertised as an available commissioning method unless
-> the `zigbee-bdb/touchlink` feature and the application capability bit are
-> both enabled.
+> its production baseline. It implements Network Steering and Network
+> Formation; Finding & Binding and Touchlink were removed (see
+> `docs/PORTING.md`, "What the prune removed") and are never advertised.
 
-The feature name `sleepy-end-device` describes End Device polling and power
-behavior. It does **not** select a security model: it implies `end-device`,
-which keeps centralized joining/TCLK handling (`centralized-tclk`).
-Distributed-security joining needs the `distributed-security` feature, which is
-on by default (and implied by `router`) but not by `sleepy-end-device`.
+Distributed-security joining needs the `distributed-security` feature, which
+is on by default and implied by `router`; centralized Trust Center link-key
+handling is `centralized-tclk`.
 
 ```text
 ┌──────────────────────────────────────┐
@@ -29,11 +26,9 @@ on by default (and implied by `router`) but not by `sleepy-end-device`.
 │  ├── state_machine: top-level FSM    │
 │  ├── steering:      join network     │
 │  ├── formation:     create network   │
-│  ├── finding_binding: EZ-Mode F&B    │
 │  ├── tclk_exchange: unique TCLK      │
 │  ├── trust_center:  TC policy        │
 │  ├── security_persistence            │
-│  ├── touchlink:     proximity comm.  │
 │  └── attributes:    BDB attributes   │
 └──────────────┬───────────────────────┘
                │ ZDP services / NLME-*
@@ -48,8 +43,8 @@ on by default (and implied by `router`) but not by `sleepy-end-device`.
 |---|---|---|
 | **Network Steering** | Join an existing network (or open it for others) | End Devices, Routers |
 | **Network Formation** | Create a new PAN from scratch | Coordinators |
-| **Finding & Binding** | Initiator automatically creates bindings between compatible endpoints | Any role whose product enables the full initiator feature |
-| **Touchlink** | Join via physical proximity (Inter-PAN) | Lights, remotes |
+| **Finding & Binding** | Not implemented: the bit is kept for the BDB attribute, a device never advertises it | — |
+| **Touchlink** | Not implemented: the bit is kept for the BDB attribute | — |
 
 Each mode can be enabled or disabled independently through a bitmask:
 
@@ -59,8 +54,8 @@ use zigbee_bdb::CommissioningMode;
 // Enable only steering (most common for end devices)
 let mode = CommissioningMode::STEERING;
 
-// Enable steering + finding & binding
-let mode = CommissioningMode::STEERING.or(CommissioningMode::FINDING_BINDING);
+// Enable steering + formation (a coordinator)
+let mode = CommissioningMode::STEERING.or(CommissioningMode::FORMATION);
 
 // Request every compiled and device-supported method
 let mode = CommissioningMode::ALL; // 0x0F; still gated by capabilities
@@ -77,8 +72,8 @@ The four bits:
 |---|---|---|
 | `CommissioningMode::STEERING` | `0x01` | Network Steering |
 | `CommissioningMode::FORMATION` | `0x02` | Network Formation |
-| `CommissioningMode::FINDING_BINDING` | `0x04` | Finding & Binding |
-| `CommissioningMode::TOUCHLINK` | `0x08` | Touchlink |
+| `CommissioningMode::FINDING_BINDING` | `0x04` | Finding & Binding (not implemented) |
+| `CommissioningMode::TOUCHLINK` | `0x08` | Touchlink (not implemented) |
 | `CommissioningMode::ALL` | `0x0F` | All of the above |
 
 ## The `BdbLayer` Struct
@@ -130,19 +125,11 @@ aren't available for the device type:
          │          └────┬──────────┘             │
          │               │                        │
          │       ┌───────▼────────┐               │
-         │  TL?  │   Touchlink    │──► fail ──┐   │
+         │  NS?  │ NetworkSteering│──► fail ──┐   │
          │       └───────┬────────┘           │   │
          │               │ skip/done          │   │
          │       ┌───────▼────────┐           │   │
-         │  NS?  │ NetworkSteering│──► fail ──┤   │
-         │       └───────┬────────┘           │   │
-         │               │ skip/done          │   │
-         │       ┌───────▼────────┐           │   │
-         │  NF?  │NetworkFormation│──► fail ──┤   │
-         │       └───────┬────────┘           │   │
-         │               │ skip/done          │   │
-         │       ┌───────▼────────┐           │   │
-         │  FB?  │FindingBinding  │──► fail ──┘   │
+         │  NF?  │NetworkFormation│──► fail ──┘   │
          │       └───────┬────────┘               │
          │               │                        │
          └───────────────┴────────────────────────┘
@@ -154,10 +141,8 @@ aren't available for the device type:
 pub enum BdbState {
     Idle,              // No commissioning in progress
     Initializing,      // Running BDB initialization
-    NetworkSteering,   // Scanning / joining a network
     NetworkFormation,  // Creating a new PAN
-    FindingBinding,    // EZ-Mode automatic binding
-    Touchlink,         // Proximity commissioning
+    NetworkSteering,   // Scanning / joining a network
 }
 ```
 
@@ -168,16 +153,14 @@ capability mask automatically:
 
 | Device Type | Available Modes |
 |---|---|
-| **Coordinator** | Steering + Formation (only if the MAC reports coordinator capability); optional Finding & Binding / Touchlink |
-| **Router** | Steering; optional Finding & Binding / Touchlink |
-| **End Device** | Steering; optional Finding & Binding / Touchlink |
+| **Coordinator** | Steering + Formation (only if the MAC reports coordinator capability) |
+| **Router** | Steering |
+| **End Device** | Steering |
 
 The requested mode is intersected with the capability mask to produce the
-*effective* commissioning mode. Finding & Binding initiator behavior must be
-enabled explicitly in `node_commissioning_capability`. Touchlink additionally
-requires the off-by-default Cargo feature. Unsupported bits are removed; if
-no requested method remains, `commission()` returns `NotPermitted` rather than
-reporting success.
+*effective* commissioning mode. Unsupported bits are removed; if no requested
+method remains, `commission()` returns `NotPermitted` rather than reporting
+success.
 
 ## Initialization
 
@@ -325,7 +308,7 @@ while let TclkProgress::InProgress = bdb.advance_tclk_exchange(None).await {
 ```
 
 When steering arms the TCLK exchange, `commission()` returns at network-up
-without running the later methods (Formation, Finding & Binding).
+without running the later methods (Formation).
 
 The steering retry budget is controlled by `steering_attempts_remaining`
 (default: 5).  Each call to `steer_off_network` decrements this counter.
@@ -394,142 +377,6 @@ Formation supports two security models:
 - **Distributed**: formed by a Router; routers form their own trust domain
   with no central TC (`node_join_link_key_type` =
   `DistributedSecurityGlobalLinkKey`).
-
-## Finding & Binding (EZ-Mode)
-
-Finding & Binding (F&B) automatically creates bindings between compatible
-endpoints on different devices.  It uses the **Identify cluster** (0x0003) to
-discover targets.
-
-There are two roles:
-
-- `finding-binding-target` compiles only the target-side Identify and response
-  plumbing. `apps/sensor-sed` selects this smaller capability.
-- `finding-binding` includes `finding-binding-target` and adds the full
-  initiator state machine described below.
-
-### Initiator — The Device That Creates Bindings
-
-The initiator broadcasts an **Identify Query** and waits for responses from
-devices that are currently in Identify mode (e.g., LED blinking after a button
-press).
-
-```text
-1. Send a NWK-secured Identify Query:
-   • NWK destination 0xFFFF
-   • APS destination endpoint 0xFF
-   • actual initiator source endpoint and profile
-2. Collect responses for 180 seconds (bdbcMinCommissioningTime)
-3. Deduplicate each responding (NWK address, endpoint)
-4. For each target:
-   a. In unicast mode, resolve its IEEE address from cache or IEEE_addr_req
-   b. Send an asynchronous Simple_Desc_req for the responding endpoint
-   c. Match clusters:
-      • Our output clusters ↔ their input clusters
-      • Our input clusters ↔ their output clusters
-   d. If commissioning_group_id == 0xFFFF:
-      • create local unicast bindings to (IEEE address, endpoint)
-   e. Otherwise:
-      • create group bindings instead of unicast bindings
-      • send APS-acknowledged Groups Add Group to the target
-```
-
-```rust
-// Start F&B initiator on endpoint 1 (commission() always uses endpoint 1)
-bdb.finding_binding_initiator(1).await?;
-
-// In your event loop, tick every second:
-loop {
-    // ... process incoming frames ...
-    let completed = bdb.tick_finding_binding(1).await;
-    if completed {
-        println!("F&B finished!");
-        break;
-    }
-    sleep(1_second).await;
-}
-```
-
-The cluster matching algorithm:
-- A binding is created when the initiator's **output** cluster matches the
-  target's **input** cluster (client → server).
-- And when the initiator's **input** cluster matches the target's **output**
-  cluster (server → client).
-- Both endpoints must share the same profile ID (or one must be the wildcard
-  `0xFFFF`).
-- Unicast and group mode are mutually exclusive. Group mode does not require
-  the target's IEEE address.
-- IEEE and Simple Descriptor responses are handled by bounded, asynchronous
-  pending-response slots, so normal APS/ZDO/ZCL processing continues while
-  each five-second response window is open.
-- Bindings are created only in the initiator's local APS binding table; F&B
-  does not send a remote ZDP `Bind_req`.
-
-### Target — The Device That Gets Bound To
-
-The target enters Identify mode and waits for an initiator to discover it:
-
-```rust
-// Enter F&B target mode on endpoint 1 (LED blinks for 180 seconds)
-bdb.finding_binding_target(1).await?;
-```
-
-The node must be on a network and the endpoint must have an Identify server
-cluster, otherwise `NotOnNetwork` / `NotPermitted` is returned. This sets
-`fb_target_request` to `Some((endpoint, 180))`.  Your runtime reads
-this and writes the `IdentifyTime` attribute on the Identify cluster, which
-makes the device respond to Identify Query broadcasts.
-
-The target's normal APS/ZCL processing handles the Identify Query and
-`Simple_Desc_req`. In group mode it also handles the Groups `Add Group`
-command.
-
-Target support alone does not make the device an F&B initiator and does not
-set the `FINDING_BINDING` commissioning-mode bit.
-
-## Touchlink
-
-Touchlink (formerly ZLL commissioning) is a proximity-based method.  Devices
-must be brought physically close together (RSSI threshold: **-40 dBm**).
-
-```text
-1. Initiator sends Scan Request via Inter-PAN on each primary channel
-   └── Channels: 11, 15, 20, 25
-2. Target responds if RSSI > -40 dBm
-3. Initiator sends Network Start/Join Request
-4. Target applies network parameters and joins
-```
-
-### Current Status
-
-> **⚠️ Touchlink is experimental and incomplete.**
->
-> The `touchlink` module only exists with the off-by-default `touchlink`
-> feature. `touchlink_commissioning()` sends Scan Requests as ordinary MAC
-> frames; without Inter-PAN support in the MAC no Scan Response arrives and it
-> returns `Err(BdbStatus::TouchlinkFailure)`, restoring the operating channel.
-
-Key types and constants:
-
-```rust
-use zigbee_bdb::touchlink::*;
-
-// Touchlink primary channels
-const TOUCHLINK_PRIMARY_CHANNELS: [u8; 4] = [11, 15, 20, 25];
-
-// RSSI threshold for proximity detection
-const TOUCHLINK_RSSI_THRESHOLD: i8 = -40; // dBm
-
-// Pre-configured link key for key transport
-const TOUCHLINK_PRECONFIGURED_LINK_KEY: [u8; 16] = [0xD0, ..., 0xDF];
-
-// Command IDs (cluster 0x1000)
-touchlink::command_id::SCAN_REQUEST          // 0x00
-touchlink::command_id::SCAN_RESPONSE         // 0x01
-touchlink::command_id::NETWORK_START_REQUEST // 0x10
-touchlink::command_id::FACTORY_NEW_RESET     // 0x07
-// ... and more
-```
 
 ## BDB Attributes
 
@@ -792,65 +639,6 @@ centralized security network. A failed key-state commit sends no
 `Device_annce`, keeps the durable rejoin-pending marker, and retries after
 reboot with the old committed state.
 
-## Complete Example: End Device Commissioning
-
-Here's how a typical temperature sensor joins a network:
-
-```rust
-use zigbee_bdb::{BdbLayer, BdbStatus, CommissioningMode};
-use zigbee_bdb::attributes::BDB_PRIMARY_CHANNEL_SET;
-
-// 1. Create the stack (MAC → NWK → APS → ZDO → BDB)
-let mac = MyMacDriver::new();
-let nwk = NwkLayer::new(mac, DeviceType::EndDevice);
-let aps = ApsLayer::new(nwk);
-let zdo = ZdoLayer::new(aps);
-let mut bdb = BdbLayer::new(zdo);
-
-// 2. Register our endpoint (temperature sensor)
-bdb.zdo_mut().register_endpoint(SimpleDescriptor {
-    endpoint: 1,
-    profile_id: 0x0104,               // Home Automation
-    device_id: 0x0302,                // Temperature Sensor
-    device_version: 1,
-    input_clusters: vec![
-        0x0000,   // Basic
-        0x0003,   // Identify
-        0x0402,   // Temperature Measurement
-    ].into(),
-    output_clusters: heapless::Vec::new(),
-});
-
-// 3. Initialize BDB (F&B must be enabled as a capability first)
-bdb.attributes_mut().node_commissioning_capability =
-    CommissioningMode::FINDING_BINDING;
-bdb.initialize()?;
-
-// 4. Configure commissioning
-bdb.attributes_mut().commissioning_mode =
-    CommissioningMode::STEERING.or(CommissioningMode::FINDING_BINDING);
-
-// 5. Commission! This will:
-//    - Skip Touchlink (not requested)
-//    - Run Network Steering (scan, join, announce) and arm the TCLK exchange
-//    - Skip Formation (we're an End Device, not supported)
-//    - Return at network-up while the TCLK exchange is armed
-bdb.commission().await?;
-while let TclkProgress::InProgress = bdb.advance_tclk_exchange(None).await {}
-
-// 6. We're on the network! Now run Finding & Binding on endpoint 1
-assert!(bdb.is_on_network());
-bdb.finding_binding_initiator(1).await?;
-
-// 7. Now send periodic temperature reports via indirect addressing
-//    (bindings were created by F&B)
-loop {
-    let temp = read_temperature_sensor();
-    send_zcl_report(bdb.zdo_mut().aps_mut(), 0x0402, temp).await;
-    sleep(60_seconds).await;
-}
-```
-
 ## Complete Example: Coordinator Formation
 
 And here's how a coordinator creates and manages a network:
@@ -889,10 +677,6 @@ devices onto the network:
   (scanning channels, joining the best PAN, TC key exchange).
 - **Network Formation** lets coordinators create new PANs with proper Trust
   Center configuration.
-- **Finding & Binding** automates the tedious process of creating bindings
-  between compatible devices using the Identify cluster.
-- **Touchlink** enables proximity-based commissioning for consumer-friendly
-  experiences (experimental, feature-gated — Inter-PAN MAC support needed).
 - The **state machine** runs methods in priority order and handles fallbacks.
 - **Factory reset** and **rejoin** provide recovery paths when things go wrong.
 

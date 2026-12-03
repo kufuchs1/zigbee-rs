@@ -259,11 +259,6 @@ version = "0.2.19"
 source = "git+https://github.com/taiki-e/pin-project-lite?branch=main#84b4841c36fc562b54b8c4be8f31d741cf20dc83"
 
 [[package]]
-name = "pollster"
-version = "1.0.3"
-source = "git+https://github.com/zesterer/pollster?branch=master#3870c2593a34f012868e874ec5e4552487ad0b6a"
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "git+https://github.com/dtolnay/proc-macro2?branch=master#d1de9ba2366bdf35f2959ac7cc478fe5bfb556b7"
@@ -408,23 +403,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zigbee"
-version = "0.1.0"
-dependencies = [
- "heapless",
- "log",
- "zigbee-aps",
- "zigbee-bdb",
- "zigbee-crypto",
- "zigbee-mac",
- "zigbee-nwk",
- "zigbee-runtime",
- "zigbee-types",
- "zigbee-zcl",
- "zigbee-zdo",
-]
-
-[[package]]
 name = "zigbee-aps"
 version = "0.1.0"
 dependencies = [
@@ -447,7 +425,6 @@ dependencies = [
  "zigbee-mac",
  "zigbee-nwk",
  "zigbee-types",
- "zigbee-zcl",
  "zigbee-zdo",
 ]
 
@@ -515,9 +492,7 @@ name = "zigbee-tests"
 version = "0.1.0"
 dependencies = [
  "heapless",
- "pollster",
  "tokio",
- "zigbee",
  "zigbee-aps",
  "zigbee-bdb",
  "zigbee-mac",

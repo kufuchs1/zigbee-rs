@@ -13,6 +13,14 @@ crypto, time and flash seams are unchanged, and
 [docs/PORTING.md](docs/PORTING.md) lists every removed backend with its path
 at `09c8223` and what a new chip needs.
 
+A second prune after `8b75a517` removed the stack features the PMG24 NCP
+does not enable: the sleepy End Device features, Finding & Binding,
+Touchlink, the OTA client, the runtime device profiles and templates, the ZCL
+clusters it does not serve, the GPD side and the bidirectional/translation
+parts of Green Power, and the `zigbee` facade crate.
+[docs/PORTING.md](docs/PORTING.md#what-the-pmg24-prune-removed-paths-at-8b75a517)
+lists them; `git checkout 8b75a517 -- <path>` restores any of them.
+
 The normative target is Zigbee Core R22 (`05-3474-22`) with BDB 3.0.1
 (`16-02828-012`). Passing host/build matrices is not a certification claim.
 
@@ -26,11 +34,10 @@ zigbee-mac       MacDriver/RadioPhy traits, the software MAC (SoftMacCore),
 zigbee-nwk       NWK: formation, join, routing, security
 zigbee-aps       APS: security, binding, groups, fragmentation
 zigbee-zdo       ZDO/ZDP
-zigbee-bdb       BDB commissioning (formation, steering, Finding & Binding, TCLK)
-zigbee-zcl       ZCL foundation and clusters
-zigbee-gp        Green Power proxy and sink
+zigbee-bdb       BDB commissioning (formation, steering, TCLK exchange)
+zigbee-zcl       ZCL foundation, reporting and the clusters the NCP serves
+zigbee-gp        Green Power proxy (Basic) and sink
 zigbee-runtime   ZigbeeNode: event loop, Trust Center, persistent stores
-zigbee           umbrella crate over the layers
 apps/router      router-app: always-on ED, router and coordinator lifecycles
 tests            cross-layer host tests
 efr32s2-hal      EFR32 Series 2 HAL (EFR32MG24 variant), pure-Rust radio
@@ -102,19 +109,15 @@ instead of searching again. See
 
 ## Feature boundaries
 
-- `sleepy-end-device` is the truthful End Device polling/power feature name.
-  It retains centralized joining and TCLK handling. Distributed-security
-  joining is an orthogonal capability; products that provision no
-  distributed key may disable it.
-- `finding-binding-target` provides only the target side: Identify mode and
-  normal response handling. Full initiator Finding & Binding is the separate
-  `finding-binding` feature, which includes target support.
+- `centralized-tclk` and `distributed-security` are orthogonal security
+  capabilities; products that provision no distributed key may disable the
+  latter.
+- `router` adds the parent side (child table, indirect delivery) and
+  routing; `trust-center` the centralized Trust Center; `ncp-capacity`
+  (`ncp-capacity-compact`) the coordinator NCP's table sizes.
 - `application-link-key-installation` is an optional product capability. It is
   enabled only when the composition also owns durable APS-table storage;
   `NoApsTables` rejects installation rather than accepting a volatile key.
-- `compact-single-endpoint` is an orthogonal product-capacity choice, not a
-  Zigbee role or behavior cut. It provides two application-endpoint slots and
-  four reporting entries.
 
 ## Why the configuration is static
 
@@ -125,7 +128,7 @@ or broad “platform” god trait in the embedded application path.
 - Cargo features select genuinely alternative hardware or image variants.
 - Narrow traits describe one capability at a time.
 - Concrete generic types preserve ownership and let the linker remove unused
-  peripherals, status behavior, OTA, parent support, and diagnostics.
+  peripherals, status behavior, parent support, and diagnostics.
 - `heapless` and fixed-capacity tables bound memory use.
 
 Public application composition uses no trait objects or allocation.

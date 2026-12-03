@@ -86,43 +86,6 @@ pub const GP_SINK_TX_QUEUE_DEPTH: usize = 4;
 #[cfg(feature = "green-power-sink")]
 pub type GpSink = zigbee_gp::sink::Sink<GP_SINK_TABLE_ENTRIES, GP_SINK_TX_QUEUE_DEPTH>;
 
-/// Largest GPDF the TempMaster sends to a GPD: 7-octet MAC header, NWK
-/// header with SrcID and frame counter (10), command ID plus
-/// [`zigbee_gp::proxy::MAX_DOWNLINK_PAYLOAD`], MIC (4).
-#[cfg(feature = "green-power-bidirectional")]
-const GP_DOWNLINK_FRAME_LEN: usize = 7 + 10 + 1 + zigbee_gp::proxy::MAX_DOWNLINK_PAYLOAD + 4;
-
-/// A GPDF from the gpTxQueue, due in a GPD's receive window.
-#[cfg(feature = "green-power-bidirectional")]
-pub(crate) struct GpDownlink {
-    frame:    [u8; GP_DOWNLINK_FRAME_LEN],
-    len:      u8,
-    /// Start instant ([`zigbee_mac::PlatformServices::monotonic_micros`]).
-    at_us:    u32,
-    /// When the reply was built (`green-power-sink`: logged after the TX
-    /// with the instant, to show the latency budget).
-    #[cfg(feature = "green-power-sink")]
-    built_us: u32,
-}
-
-/// The gpTxQueue GPDF armed in the radio ([`MacDriver::arm_gp_reply`]):
-/// the radio's interrupts send it gpTxOffset after the GPD's next
-/// unprotected `rxAfterTx` GPDF, however late the task handles that GPDF.
-/// On the ESP32-H2 combo the task saw triggers 68–173 ms after they ended
-/// during a commissioning burst (2026-11-17), far past the 20 ms instant.
-#[cfg(feature = "green-power-bidirectional")]
-pub(crate) struct GpRadioReply {
-    /// The MAC cannot arm replies: only the task path is used.
-    unsupported: bool,
-    /// Bytes of the armed frame (MAC sequence number 0), 0 = none armed.
-    len:         u8,
-    src_id:      u32,
-    frame:       [u8; GP_DOWNLINK_FRAME_LEN],
-    /// [`zigbee_mac::PlatformServices::monotonic_micros`] when armed: only
-    /// GPDFs that ended later can have triggered it.
-    armed_at_us: u32,
-}
-
 /// Bound on transmissions per [`ZigbeeDevice::gp_poll`] call, so one call
 /// cannot monopolise the event loop.
 const MAX_TX_PER_POLL: usize = 4;
@@ -174,25 +137,17 @@ struct OutFrame {
 
 /// Green Power runtime state of a router (`green-power` feature).
 pub struct GreenPowerState {
-    proxy:       GpProxy,
-    clock:       GpClock,
+    proxy:      GpProxy,
+    clock:      GpClock,
     /// A reply (Proxy Table / Read Attributes Response) for the next
     /// [`ZigbeeDevice::gp_poll`].
-    reply:       Option<OutFrame>,
-    tsn:         u8,
-    #[cfg(feature = "green-power-pairing-search")]
-    search:      pairing_search::SearchState,
-    /// Channel tuned to for a Channel Configuration delivery (`None`:
-    /// operational).
-    #[cfg(feature = "green-power-full-proxy")]
-    off_channel: Option<u8>,
-    #[cfg(feature = "green-power-bidirectional")]
-    radio_reply: GpRadioReply,
+    reply:      Option<OutFrame>,
+    tsn:        u8,
     #[cfg(feature = "green-power-sink")]
-    sink:        GpSink,
+    sink:       GpSink,
     /// The GP frame being handled was APS-unicast to this node.
     #[cfg(feature = "green-power-sink")]
-    rx_unicast:  bool,
+    rx_unicast: bool,
 }
 
 impl GreenPowerState {
@@ -202,18 +157,6 @@ impl GreenPowerState {
             clock: GpClock::new(),
             reply: None,
             tsn: 0,
-            #[cfg(feature = "green-power-pairing-search")]
-            search: pairing_search::SearchState::new(),
-            #[cfg(feature = "green-power-full-proxy")]
-            off_channel: None,
-            #[cfg(feature = "green-power-bidirectional")]
-            radio_reply: GpRadioReply {
-                unsupported: false,
-                len:         0,
-                src_id:      0,
-                frame:       [0; GP_DOWNLINK_FRAME_LEN],
-                armed_at_us: 0,
-            },
             #[cfg(feature = "green-power-sink")]
             sink: GpSink::new(zigbee_gp::sink::SinkConfig::default()),
             #[cfg(feature = "green-power-sink")]
@@ -242,11 +185,6 @@ impl GreenPowerState {
     pub(crate) fn clear(&mut self) {
         self.proxy.clear();
         self.reply = None;
-        // Leave and rejoin retune the radio themselves.
-        #[cfg(feature = "green-power-full-proxy")]
-        {
-            self.off_channel = None;
-        }
         #[cfg(feature = "green-power-sink")]
         self.sink.clear();
     }
@@ -332,182 +270,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         self.green_power.clock.advance(now_us)
     }
 
-    /// Tell the proxy whether it can act as TempMaster (the MAC transmits
-    /// at an instant) and on which channel it operates.
-    #[cfg(feature = "green-power-bidirectional")]
-    fn gp_sync_bidirectional(&mut self) {
-        let capable = self.bdb.zdo().nwk().mac().timed_tx_supported();
-        let channel = self.bdb.zdo().nwk().nib().logical_channel;
-        let proxy = &mut self.green_power.proxy;
-        if proxy.bidirectional() != capable {
-            proxy.set_bidirectional_capable(capable);
-        }
-        proxy.set_operational_channel(channel);
-    }
-
-    /// Combo TempMaster (`green-power-sink`): only the gpTxQueue GPDF a
-    /// received GPDF triggers, built and scheduled for
-    /// [`Self::gp_send_downlink`]. The caller transmits it *before* the proxy
-    /// and the sink process the GPDF with [`Self::gp_receive_gpdf`]: the
-    /// sink's commissioning work (key unwrap, logging) on the same frame
-    /// pushed the reply past its instant on hardware (2026-11-17). The
-    /// reply is built from the Proxy Table entry before `on_gpdf` advances
-    /// the GPD's counter, as without the sink.
-    #[cfg(all(feature = "green-power-bidirectional", feature = "green-power-sink"))]
-    #[inline(never)]
-    pub(crate) fn gp_downlink_first(&mut self, indication: &McpsDataIndication) -> Option<GpDownlink> {
-        if !self.gp_active() {
-            return None;
-        }
-        self.gp_sync_bidirectional();
-        self.gp_take_downlink(indication)
-    }
-
-    /// Handle a received GPDF (NWK protocol version 3) as TempMaster: the
-    /// proxy processes it as [`Self::gp_receive_gpdf`] does, and the gpTxQueue
-    /// GPDF it triggers (GP 1.1 A.3.9.1) is returned, already built and
-    /// scheduled [`ProxyConfig::tx_offset_us`] after the end of
-    /// `indication`, for [`Self::gp_send_downlink`].
-    #[cfg(all(feature = "green-power-bidirectional", not(feature = "green-power-sink")))]
-    #[inline(never)]
-    pub(crate) fn gp_receive_gpdf_bidirectional(&mut self, indication: &McpsDataIndication) -> Option<GpDownlink> {
-        if !self.gp_active() {
-            return None;
-        }
-        self.gp_sync_bidirectional();
-        let downlink = self.gp_take_downlink(indication);
-        self.gp_receive_gpdf(indication);
-        downlink
-    }
-
-    /// Build the queued GPDF a received GPDF triggers, before
-    /// [`Proxy::on_gpdf`] advances the GPD's frame counter: a protected
-    /// trigger is verified against, and the reply protected with, the
-    /// Proxy Table entry.
-    #[cfg(feature = "green-power-bidirectional")]
-    fn gp_take_downlink(&mut self, indication: &McpsDataIndication) -> Option<GpDownlink> {
-        if !self.green_power.proxy.bidirectional() {
-            return None;
-        }
-        let rx_end_us = indication.payload.rx_end_us();
-        self.gp_radio_reply_outcome();
-        let now_ms = self.gp_now_ms();
-        let mac_src_ieee = match indication.src_address {
-            MacAddress::Extended(_, ieee) => Some(ieee),
-            _ => None,
-        };
-        let frame =
-            zigbee_gp::frame::parse(indication.payload.as_slice(), indication.payload.mac_sequence(), mac_src_ieee)
-                .ok()?;
-        // A trigger of the reply armed in the radio (the criteria of
-        // `zigbee_mac::gp_reply::gpdf_triggers_reply`) is the radio's to
-        // answer, and already answered when the task is late: no second,
-        // timed transmission from the task.
-        let armed = &self.green_power.radio_reply;
-        let h = &frame.header;
-        if armed.len != 0
-            && rx_end_us.wrapping_sub(armed.armed_at_us) as i32 > 0
-            && h.frame_type == zigbee_gp::frame::FrameType::Data
-            && h.gpd_id == Some(zigbee_gp::types::GpdId::SrcId(armed.src_id))
-            && !h.security_level.is_protected()
-            && h.rx_after_tx
-            && !h.to_gpd
-        {
-            return None;
-        }
-        let mut downlink = GpDownlink {
-            frame: [0; GP_DOWNLINK_FRAME_LEN],
-            len: 0,
-            at_us: rx_end_us.wrapping_add(self.green_power.proxy.config().tx_offset_us),
-            #[cfg(feature = "green-power-sink")]
-            built_us: 0,
-        };
-        let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        // The MAC sequence number is set from macDSN when sending.
-        let len = self.green_power.proxy.take_downlink(mac, &frame, now_ms, 0, &mut downlink.frame)?;
-        downlink.len = len as u8;
-        #[cfg(feature = "green-power-sink")]
-        {
-            downlink.built_us = self.bdb.zdo().nwk().mac().monotonic_micros();
-        }
-        Some(downlink)
-    }
-
-    /// Send a TempMaster GPDF at its instant, with the next macDSN, no
-    /// CSMA/CA and no ACK request (GP 1.1 A.1.5.2.2).
-    #[cfg(feature = "green-power-bidirectional")]
-    #[inline(never)]
-    pub(crate) async fn gp_send_downlink(&mut self, mut downlink: GpDownlink) {
-        use zigbee_mac::pib::{PibAttribute, PibValue};
-        let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        if let Ok(PibValue::U8(dsn)) = mac.mlme_get(PibAttribute::MacDsn).await {
-            downlink.frame[2] = dsn;
-            let _ = mac.mlme_set(PibAttribute::MacDsn, PibValue::U8(dsn.wrapping_add(1))).await;
-        }
-        let frame = &downlink.frame[..usize::from(downlink.len)];
-        let result = mac.transmit_raw_at(frame, downlink.at_us).await;
-        #[cfg(not(feature = "green-power-sink"))]
-        match result {
-            Ok(()) => log::info!("[GP] TempMaster GPDF sent ({} B)", downlink.len),
-            Err(error) => log::warn!("[GP] TempMaster GPDF not sent: {:?}", error),
-        }
-        // After the TX: the reply was built `built` µs after the end of the
-        // triggering GPDF, was due at `due` and the MAC returned at `done`.
-        #[cfg(feature = "green-power-sink")]
-        {
-            let tx_offset = self.green_power.proxy.config().tx_offset_us;
-            let rx_end = downlink.at_us.wrapping_sub(tx_offset);
-            let done = self.bdb.zdo().nwk().mac().monotonic_micros().wrapping_sub(rx_end);
-            let built = downlink.built_us.wrapping_sub(rx_end) as i32;
-            match result {
-                Ok(()) => log::info!(
-                    "[GP] TempMaster GPDF sent ({} B): built +{} us, due +{} us, done +{} us after the GPDF",
-                    downlink.len,
-                    built,
-                    tx_offset,
-                    done as i32
-                ),
-                Err(error) => log::warn!(
-                    "[GP] TempMaster GPDF not sent: {:?}: built +{} us, due +{} us, done +{} us after the GPDF",
-                    error,
-                    built,
-                    tx_offset,
-                    done as i32
-                ),
-            }
-        }
-        // A delivered Channel Configuration ends a temporary channel.
-        #[cfg(feature = "green-power-full-proxy")]
-        self.gp_sync_radio_channel().await;
-    }
-
-    /// Tune the radio to the channel the proxy needs: a GPD's transmit
-    /// channel while a Channel Configuration waits for delivery (GP 1.1
-    /// A.3.9.1 step 8), otherwise back to the operational channel.
-    #[cfg(feature = "green-power-full-proxy")]
-    async fn gp_sync_radio_channel(&mut self) {
-        let now_ms = self.gp_now_ms();
-        let wanted = self.green_power.proxy.transmit_channel(now_ms);
-        if wanted == self.green_power.off_channel {
-            return;
-        }
-        let channel = wanted.unwrap_or(self.bdb.zdo().nwk().nib().logical_channel);
-        let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        match mac.mlme_set(zigbee_mac::PibAttribute::PhyCurrentChannel, zigbee_mac::PibValue::U8(channel)).await {
-            Ok(()) => {
-                log::info!("[GP] radio on channel {}", channel);
-                self.green_power.off_channel = wanted;
-            },
-            Err(error) => {
-                log::warn!("[GP] channel {} switch failed: {:?}", channel, error);
-                if wanted.is_some() {
-                    // Give up the delivery rather than retrying every pass.
-                    self.green_power.proxy.abandon_transmit_channel();
-                }
-            },
-        }
-    }
-
     /// Handle a received GPDF (NWK protocol version 3). Never reaches the
     /// Zigbee NWK layer.
     #[inline(never)]
@@ -535,7 +297,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         self.green_power.proxy.set_own_nwk(own_nwk);
         let link = link_from_lqi(indication.lqi);
         let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        let outcome = pairing_search::on_gpdf(&mut self.green_power, mac, &frame, link, now_ms);
+        let outcome = self.green_power.proxy.on_gpdf(mac, &frame, link, now_ms);
         match outcome {
             GpdfOutcome::Dropped(reason) => {
                 log::debug!("[GP] GPDF {:?} dropped: {:?}", frame.header.gpd_id, reason)
@@ -593,8 +355,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let now_ms = self.gp_now_ms();
         let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
         self.green_power.proxy.set_own_nwk(own_nwk);
-        #[cfg(feature = "green-power-bidirectional")]
-        self.gp_sync_bidirectional();
         let to_client = fc & ZCL_SERVER_TO_CLIENT != 0;
         if fc & 0x03 == ZCL_CLUSTER_SPECIFIC {
             if to_client {
@@ -730,7 +490,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Apply Write Attributes to the Full Proxy retry controls and answer
     /// unsupported/read-only attributes with their ZCL status.
     fn gp_write_attributes(&mut self, src_addr: u16, tsn: u8, request: &[u8]) {
-        let (command_id, payload) = gp_write_attributes_response(&mut self.green_power.proxy, request);
+        let (command_id, payload) = gp_write_attributes_response(&self.green_power.proxy, request);
         self.green_power.reply = Some(OutFrame {
             tx:                GpTx {
                 dest:   DestAddr::Unicast { nwk: src_addr, ieee: None },
@@ -776,13 +536,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         if self.green_power.reply.is_some() {
             return Some(0);
         }
-        #[cfg(feature = "green-power-full-proxy")]
-        {
-            let now_ms = self.gp_now_ms();
-            if self.green_power.proxy.transmit_channel(now_ms) != self.green_power.off_channel {
-                return Some(0);
-            }
-        }
         #[cfg(feature = "green-power-sink")]
         if self.green_power.sink.has_tx() {
             return Some(0);
@@ -811,20 +564,10 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     pub async fn gp_poll(&mut self) {
         if !self.gp_active() {
             self.green_power.reply = None;
-            #[cfg(feature = "green-power-bidirectional")]
-            self.gp_disarm_radio_reply();
             return;
         }
-        // Retune first: due network frames are sent only on the operational
-        // channel, a Channel Configuration only on the GPD's.
-        #[cfg(feature = "green-power-full-proxy")]
-        self.gp_sync_radio_channel().await;
         let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
         self.green_power.proxy.set_own_nwk(own_nwk);
-        // Before the sink queues new replies: a reply the radio sent leaves
-        // the gpTxQueue, a newer one for the same GPD stays.
-        #[cfg(feature = "green-power-bidirectional")]
-        self.gp_radio_reply_outcome();
         for _ in 0..MAX_TX_PER_POLL {
             // The sink's frames share the reply slot (one transmit path).
             #[cfg(feature = "green-power-sink")]
@@ -844,92 +587,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 },
             };
             self.gp_transmit(frame).await;
-        }
-        #[cfg(feature = "green-power-bidirectional")]
-        self.gp_sync_radio_reply().await;
-    }
-
-    /// Keep the radio armed with the gpTxQueue GPDF it can send by itself
-    /// ([`Proxy::radio_downlink`]), after reporting what became of the last
-    /// armed one. The MAC sequence number is taken from macDSN when arming.
-    #[cfg(feature = "green-power-bidirectional")]
-    #[inline(never)]
-    async fn gp_sync_radio_reply(&mut self) {
-        use zigbee_mac::pib::{PibAttribute, PibValue};
-        if self.green_power.radio_reply.unsupported {
-            return;
-        }
-        self.gp_radio_reply_outcome();
-        let now_ms = self.gp_now_ms();
-        let mut frame = [0u8; GP_DOWNLINK_FRAME_LEN];
-        let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        let candidate = self.green_power.proxy.radio_downlink(mac, now_ms, 0, &mut frame);
-        let armed = &self.green_power.radio_reply;
-        let current = (armed.len != 0).then(|| (armed.src_id, &armed.frame[..usize::from(armed.len)]));
-        if candidate.map(|(src_id, len)| (src_id, &frame[..len])) == current {
-            return;
-        }
-        let Some((src_id, len)) = candidate else {
-            self.gp_disarm_radio_reply();
-            return;
-        };
-        let mut on_air = frame;
-        if let Ok(PibValue::U8(dsn)) = mac.mlme_get(PibAttribute::MacDsn).await {
-            on_air[2] = dsn;
-            let _ = mac.mlme_set(PibAttribute::MacDsn, PibValue::U8(dsn.wrapping_add(1))).await;
-        }
-        let offset_us = self.green_power.proxy.config().tx_offset_us;
-        let armed_at_us = mac.monotonic_micros();
-        let reply = &mut self.green_power.radio_reply;
-        match mac.arm_gp_reply(src_id, &on_air[..len], offset_us) {
-            Ok(()) => {
-                reply.len = len as u8;
-                reply.src_id = src_id;
-                reply.frame = frame;
-                reply.armed_at_us = armed_at_us;
-            },
-            Err(zigbee_mac::MacError::Unsupported) => {
-                reply.unsupported = true;
-                reply.len = 0;
-            },
-            // E.g. a reply counting down: retried on the next poll.
-            Err(_) => reply.len = 0,
-        }
-    }
-
-    #[cfg(feature = "green-power-bidirectional")]
-    fn gp_disarm_radio_reply(&mut self) {
-        if self.green_power.radio_reply.len != 0 {
-            self.green_power.radio_reply.len = 0;
-            self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().disarm_gp_reply();
-        }
-    }
-
-    /// Report the radio's last armed reply, once; a sent GPDF leaves the
-    /// gpTxQueue. Any outcome disarms the radio.
-    #[cfg(feature = "green-power-bidirectional")]
-    fn gp_radio_reply_outcome(&mut self) {
-        let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        let Some(outcome) = mac.take_gp_reply_outcome() else {
-            return;
-        };
-        let reply = &mut self.green_power.radio_reply;
-        let len = reply.len;
-        reply.len = 0;
-        match outcome.result {
-            Ok(()) => {
-                self.green_power.proxy.radio_downlink_sent(outcome.src_id);
-                log::info!(
-                    "[GP] TempMaster GPDF sent by the radio ({} B): on air +{} us after the GPDF",
-                    len,
-                    outcome.after_us
-                );
-            },
-            Err(error) => log::warn!(
-                "[GP] TempMaster GPDF not sent by the radio: {:?} at +{} us after the GPDF",
-                error,
-                outcome.after_us
-            ),
         }
     }
 
@@ -1290,19 +947,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         self.gp_sink_sync();
         let now_ms = self.gp_now_ms();
         let out = self.green_power.sink.poll(now_ms)?;
-        #[cfg(feature = "green-power-bidirectional")]
-        if let TxFrame::GpCommand { command_id: zigbee_gp::cluster::client_cmd::RESPONSE, payload } = &out.tx.frame {
-            self.gp_sync_bidirectional();
-            let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
-            let proxy = &mut self.green_power.proxy;
-            proxy.set_own_nwk(own_nwk);
-            let mut reply = None;
-            if let Err(error) =
-                proxy.on_client_command(own_nwk, zigbee_gp::cluster::client_cmd::RESPONSE, payload, now_ms, &mut reply)
-            {
-                log::warn!("[GP] own proxy refused the sink's GP Response: {:?}", error);
-            }
-        }
         Some(OutFrame {
             tx:                out.tx,
             zcl_frame_control: ZCL_CLUSTER_SPECIFIC | ZCL_SERVER_TO_CLIENT | ZCL_DISABLE_DEFAULT_RESPONSE,
@@ -1312,14 +956,13 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 }
 
 /// Build the response to a GP client-attribute Write Attributes request.
-/// Malformed records are rejected as a whole before the proxy configuration
-/// is changed.
+/// The proxy's attributes are all read-only here: a known attribute answers
+/// READ_ONLY, an unknown one UNSUPPORTED_ATTRIBUTE, and malformed records
+/// are rejected as a whole.
 fn gp_write_attributes_response(
-    proxy: &mut GpProxy,
+    proxy: &GpProxy,
     request: &[u8],
 ) -> (u8, heapless::Vec<u8, { zigbee_gp::proxy::MAX_GP_COMMAND_LEN }>) {
-    #[cfg(feature = "green-power-full-proxy")]
-    use zigbee_zcl::data_types::ZclValue;
     use zigbee_zcl::{
         ZclStatus,
         foundation::write_attributes::{WriteAttributeStatusRecord, WriteAttributesRequest, WriteAttributesResponse},
@@ -1331,10 +974,6 @@ fn gp_write_attributes_response(
         return (ZCL_DEFAULT_RESPONSE, payload);
     };
 
-    #[cfg(feature = "green-power-full-proxy")]
-    let mut config = *proxy.config();
-    #[cfg(feature = "green-power-full-proxy")]
-    let mut config_changed = false;
     let mut response = WriteAttributesResponse { records: heapless::Vec::new() };
     let mut valid_records = parsed.request.records.iter();
     let mut invalid_records = parsed.invalid_data_types.iter().peekable();
@@ -1346,37 +985,13 @@ fn gp_write_attributes_response(
         } else {
             valid_records.next().map(|record| {
                 let id = record.id.0;
-                let status = match id {
-                    #[cfg(feature = "green-power-full-proxy")]
-                    zigbee_gp::cluster::attr::GPP_NOTIFICATION_RETRY_NUMBER => {
-                        match (record.data_type, &record.value) {
-                            (zigbee_zcl::data_types::ZclDataType::U8, ZclValue::U8(value)) => {
-                                config.notification_retry_number = *value;
-                                config_changed = true;
-                                ZclStatus::Success
-                            },
-                            _ => ZclStatus::InvalidDataType,
-                        }
-                    },
-                    #[cfg(feature = "green-power-full-proxy")]
-                    zigbee_gp::cluster::attr::GPP_NOTIFICATION_RETRY_TIMER => match (record.data_type, &record.value) {
-                        (zigbee_zcl::data_types::ZclDataType::U8, ZclValue::U8(value)) => {
-                            config.notification_retry_timer_ms = *value;
-                            config_changed = true;
-                            ZclStatus::Success
-                        },
-                        _ => ZclStatus::InvalidDataType,
-                    },
-                    _ => {
-                        let mut value = [0u8; zigbee_gp::proxy::MAX_GP_COMMAND_LEN];
-                        match proxy.read_attribute(id, &mut value) {
-                            Ok(Some(_)) | Err(zigbee_gp::Error::BufferFull) => ZclStatus::ReadOnly,
-                            Ok(None) => ZclStatus::UnsupportedAttribute,
-                            Err(error) => {
-                                log::warn!("[GP] attribute 0x{:04X} read failed: {:?}", id, error);
-                                ZclStatus::Failure
-                            },
-                        }
+                let mut value = [0u8; zigbee_gp::proxy::MAX_GP_COMMAND_LEN];
+                let status = match proxy.read_attribute(id, &mut value) {
+                    Ok(Some(_)) | Err(zigbee_gp::Error::BufferFull) => ZclStatus::ReadOnly,
+                    Ok(None) => ZclStatus::UnsupportedAttribute,
+                    Err(error) => {
+                        log::warn!("[GP] attribute 0x{:04X} read failed: {:?}", id, error);
+                        ZclStatus::Failure
                     },
                 };
                 WriteAttributeStatusRecord { status, id: record.id }
@@ -1387,10 +1002,6 @@ fn gp_write_attributes_response(
         }
     }
 
-    #[cfg(feature = "green-power-full-proxy")]
-    if config_changed {
-        proxy.set_config(config);
-    }
     let mut payload = heapless::Vec::new();
     let mut encoded = [0u8; zigbee_gp::proxy::MAX_GP_COMMAND_LEN];
     let len = response.serialize(&mut encoded);
@@ -1407,7 +1018,7 @@ fn gp_write_attributes_response(
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// The proxy's next due frame.
     #[inline(always)]
-    fn gp_proxy_poll(&mut self, now_ms: u32) -> Option<GpTx> { pairing_search::poll(&mut self.green_power, now_ms) }
+    fn gp_proxy_poll(&mut self, now_ms: u32) -> Option<GpTx> { self.green_power.proxy.poll(now_ms) }
 }
 
 #[cfg(all(feature = "green-power-sink", not(feature = "green-power-ncp")))]
@@ -1465,54 +1076,6 @@ mod tests {
         assert_eq!(parse_zcl(&[0x19, 0x07]), None);
     }
 
-    #[cfg(feature = "green-power-full-proxy")]
-    #[test]
-    fn write_attributes_updates_full_proxy_retry_controls() {
-        let mut proxy = GpProxy::new(ProxyConfig::default());
-        let (command, response) = gp_write_attributes_response(&mut proxy, &[
-            0x12, 0x00, 0x20, 0x03, // retry count
-            0x13, 0x00, 0x20, 0x32, // retry timer, 50 ms
-        ]);
-        assert_eq!(command, ZCL_WRITE_ATTRIBUTES_RESPONSE);
-        assert_eq!(response.as_slice(), &[0]);
-        assert_eq!(proxy.config().notification_retry_number, 3);
-        assert_eq!(proxy.config().notification_retry_timer_ms, 50);
-    }
-
-    #[cfg(feature = "green-power-full-proxy")]
-    #[test]
-    fn malformed_write_attributes_does_not_change_proxy_config() {
-        let mut proxy = GpProxy::new(ProxyConfig::default());
-        let (command, response) = gp_write_attributes_response(&mut proxy, &[0x12, 0x00, 0x20]);
-        assert_eq!(command, ZCL_DEFAULT_RESPONSE);
-        assert_eq!(response.as_slice(), &[ZCL_WRITE_ATTRIBUTES, zigbee_zcl::ZclStatus::MalformedCommand as u8]);
-        assert_eq!(proxy.config().notification_retry_number, zigbee_gp::proxy::DEFAULT_NOTIFICATION_RETRY_NUMBER);
-    }
-
-    #[cfg(feature = "green-power-full-proxy")]
-    #[test]
-    fn write_attributes_reports_type_read_only_and_unknown_errors() {
-        let mut proxy = GpProxy::new(ProxyConfig::default());
-        let (command, response) = gp_write_attributes_response(&mut proxy, &[
-            0x12, 0x00, 0x21, 0x03, 0x00, // retry count with wrong type
-            0x10, 0x00, 0x20, 0x03, // read-only max proxy table entries
-            0x34, 0x12, 0x20, 0x03, // unknown attribute
-        ]);
-        assert_eq!(command, ZCL_WRITE_ATTRIBUTES_RESPONSE);
-        assert_eq!(response.as_slice(), &[
-            zigbee_zcl::ZclStatus::InvalidDataType as u8,
-            0x12,
-            0x00,
-            zigbee_zcl::ZclStatus::ReadOnly as u8,
-            0x10,
-            0x00,
-            ZCL_UNSUPPORTED_ATTRIBUTE,
-            0x34,
-            0x12,
-        ]);
-        assert_eq!(proxy.config().notification_retry_number, zigbee_gp::proxy::DEFAULT_NOTIFICATION_RETRY_NUMBER);
-    }
-
     #[test]
     fn lqi_link_estimate_is_monotonic_and_in_range() {
         let low = link_from_lqi(0);
@@ -1530,5 +1093,3 @@ mod tests {
         }
     }
 }
-
-mod pairing_search;

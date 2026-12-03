@@ -3,59 +3,14 @@
 //! Each sub-module implements one cluster, exposing attribute constants,
 //! command IDs, and a struct that implements the [`Cluster`] trait.
 
-pub mod alarms;
-#[cfg(feature = "float32")] pub mod analog_input;
-#[cfg(feature = "float32")] pub mod analog_output;
-#[cfg(feature = "float32")] pub mod analog_value;
-pub mod ballast_config;
 pub mod basic;
-pub mod binary_input;
-pub mod binary_output;
-pub mod binary_value;
-#[cfg(feature = "float32")]
-pub mod carbon_dioxide;
-pub mod color_control;
-pub mod device_temp_config;
-pub mod diagnostics;
-pub mod door_lock;
-pub mod electrical;
-pub mod fan_control;
-pub mod flow_measurement;
-#[cfg(feature = "green-power")]
-pub mod green_power;
-/// Pre-GP skeleton (wrong sink attribute IDs, accepts every command), kept
-/// only so images built without `green-power` stay byte-identical.
-#[cfg(not(feature = "green-power"))]
-#[path = "clusters/green_power_legacy.rs"]
-pub mod green_power;
 pub mod groups;
-pub mod humidity;
-pub mod ias_ace;
-pub mod ias_wd;
 pub mod ias_zone;
 pub mod identify;
-pub mod illuminance;
-pub mod illuminance_level;
-pub mod level_control;
-pub mod metering;
-pub mod multistate_input;
-pub mod occupancy;
 pub mod on_off;
-pub mod on_off_switch_config;
-pub mod ota;
-pub mod ota_image;
-#[cfg(feature = "float32")] pub mod pm25;
 pub mod poll_control;
-pub mod power_config;
-pub mod pressure;
 pub mod scenes;
-pub mod soil_moisture;
 pub mod temperature;
-pub mod thermostat;
-pub mod thermostat_ui;
-pub mod time;
-pub mod touchlink;
-pub mod window_covering;
 
 use crate::{
     AttributeId,

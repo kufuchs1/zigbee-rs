@@ -6,7 +6,6 @@
 //! `PhyCapabilities` and [`RxFrame`] as `PhyRxFrame`.
 
 use crate::TxOffload;
-#[cfg(feature = "timed-tx")] use crate::gp_reply;
 use core::future::{self, Future};
 use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
 
@@ -76,11 +75,6 @@ pub enum Error {
     Hardware,
     /// The requested channel is invalid or unsupported.
     InvalidChannel,
-    /// A timed transmission ([`Radio::transmit_at`]) could not start at
-    /// its instant: the instant had passed, or lay further ahead than the
-    /// PHY waits. Nothing was sent.
-    #[cfg(feature = "timed-tx")]
-    Missed,
     /// The operation is not implemented by this PHY.
     Unsupported,
 }
@@ -115,19 +109,15 @@ pub enum PollAckReport {
 #[non_exhaustive]
 pub struct RxFrame {
     /// The received bytes, valid up to the length.
-    data:      [u8; MAX_PHY_FRAME_LEN],
+    data:     [u8; MAX_PHY_FRAME_LEN],
     /// Length (bits 6..0) and [`Self::acked_without_frame_pending`] (bit 7,
     /// [`ACKED_WITHOUT_FP`]): the flag costs no byte in every receive queue.
-    len:       u8,
+    len:      u8,
     /// IEEE 802.15.4 LQI normalized to `0..=255` (larger is better).
-    lqi:       u8,
+    lqi:      u8,
     /// Received signal strength in dBm (`rx-rssi`).
     #[cfg(feature = "rx-rssi")]
-    rssi_dbm:  i8,
-    /// [`crate::PlatformServices::monotonic_micros`] at the last octet
-    /// (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    rx_end_us: u32,
+    rssi_dbm: i8,
 }
 
 impl RxFrame {
@@ -138,8 +128,6 @@ impl RxFrame {
         lqi: 0,
         #[cfg(feature = "rx-rssi")]
         rssi_dbm: RSSI_UNKNOWN_DBM,
-        #[cfg(feature = "timed-tx")]
-        rx_end_us: 0,
     };
 
     /// The frame is a MAC Data Request that the PHY's hardware or interrupt
@@ -200,14 +188,6 @@ impl RxFrame {
     #[must_use = "the RSSI is only read"]
     pub const fn rssi_dbm(&self) -> i8 { self.rssi_dbm }
 
-    /// [`crate::PlatformServices::monotonic_micros`] at the last octet
-    /// (`timed-tx`, [`Radio::TIMED_TX`] PHYs; 0 otherwise). [`Self::set`]
-    /// and [`Self::set_len`] clear it, so the PHY records it after them.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    #[must_use = "the time is only read"]
-    pub const fn rx_end_us(&self) -> u32 { self.rx_end_us }
-
     /// Overwrite this frame in place with `data` and `lqi`.
     ///
     /// Used by [`Radio::receive`] implementations to fill the caller's
@@ -247,8 +227,6 @@ impl RxFrame {
         }
         self.len = len.truncate();
         self.lqi = lqi;
-        #[cfg(feature = "timed-tx")]
-        self.set_rx_end_us(0);
         Ok(())
     }
 
@@ -256,11 +234,6 @@ impl RxFrame {
     #[cfg(feature = "rx-rssi")]
     #[inline]
     pub const fn set_rssi_dbm(&mut self, rssi_dbm: i8) { self.rssi_dbm = rssi_dbm; }
-
-    /// Record the end-of-frame receive time (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    pub const fn set_rx_end_us(&mut self, rx_end_us: u32) { self.rx_end_us = rx_end_us; }
 }
 
 /// MAC PIB transmit parameters handed to a [`crate::FullTx`] PHY.
@@ -318,11 +291,6 @@ pub trait Radio {
     /// with Frame Pending set, in microseconds.
     const POLL_RESPONSE_WAIT_US: u32 = 30_000;
 
-    /// Whether [`Self::transmit_at`] is implemented and every received
-    /// frame carries [`RxFrame::rx_end_us`] (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    const TIMED_TX: bool = false;
-
     /// Transmit-path offload level: [`crate::SoftwareTx`] (software CSMA-CA,
     /// ACK wait and retries), [`crate::AckWaitTx`] or [`crate::FullTx`].
     ///
@@ -330,21 +298,6 @@ pub trait Radio {
     /// selected path is compiled and its future is exactly as large as that
     /// path needs.
     type Tx: TxOffload;
-
-    /// Arm `frame` (a MAC frame without FCS) to start `offset_us` after the
-    /// end of the next received frame [`gp_reply::gpdf_triggers_reply`]
-    /// accepts for `src_id`, from the radio's own interrupts (`timed-tx`).
-    /// Replaces an armed frame.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Unsupported`] by default; a PHY that arms replies reports
-    /// a frame it cannot hold.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn arm_gp_reply(&mut self, _src_id: u32, _frame: &[u8], _offset_us: u32) -> Result<(), Error> {
-        Err(Error::Unsupported)
-    }
 
     /// Return the optional hardware features implemented by this PHY.
     fn capabilities(&self) -> Capabilities;
@@ -358,11 +311,6 @@ pub trait Radio {
     /// PHY's runtime configuration (an RF front-end module) defines it.
     #[inline]
     fn default_tx_power_dbm(&self) -> i8 { Self::DEFAULT_TX_POWER_DBM }
-
-    /// Cancel an armed reply (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn disarm_gp_reply(&mut self) {}
 
     /// Perform energy detection for `duration_us`.
     ///
@@ -474,33 +422,6 @@ pub trait Radio {
     #[inline]
     fn sleep(&mut self) -> Result<(), Error> { Ok(()) }
 
-    /// Outcome of the last triggered reply, once (`timed-tx`).
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::Outcome> { None }
-
-    /// Transmit one MAC frame (without FCS) so that its first preamble
-    /// symbol goes on air at `at_us`
-    /// ([`crate::PlatformServices::monotonic_micros`] time), without CCA and
-    /// without waiting for an ACK (`timed-tx`).
-    ///
-    /// Used for transmissions into a receive window the peer opens at a
-    /// fixed offset after its own frame, e.g. a Green Power proxy answering
-    /// a GPD's `rxAfterTx` GPDF (GP 1.1 A.1.5.2.1, gpTxOffset).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Missed`] without transmitting when `at_us` has already
-    /// passed by more than the PHY's start tolerance or lies further ahead
-    /// than it is prepared to wait; the PHY documents both bounds.
-    /// [`Error::ChannelBusy`] when the radio itself refused until that
-    /// tolerance passed. [`Error::Unsupported`] by default.
-    #[cfg(feature = "timed-tx")]
-    #[inline]
-    fn transmit_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), Error>> {
-        future::ready(Err(Error::Unsupported))
-    }
-
     /// [`crate::FullTx`]: complete unslotted CSMA-CA and, when
     /// `ack_requested`, ACK wait with up to `params.max_frame_retries`
     /// retransmissions.
@@ -599,7 +520,7 @@ mod tests {
         assert!(!frame.acked_without_frame_pending());
         // No byte for the flag: data, length and LQI only (receive queues
         // hold many frames; a TLSR8258 stack gate caught one more byte).
-        if !cfg!(feature = "rx-rssi") && !cfg!(feature = "timed-tx") {
+        if !cfg!(feature = "rx-rssi") {
             assert_eq!(mem::size_of::<RxFrame>(), MAX_PHY_FRAME_LEN + 2);
         }
     }

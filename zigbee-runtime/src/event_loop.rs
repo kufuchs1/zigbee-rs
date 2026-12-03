@@ -59,10 +59,6 @@ use zigbee_bdb::BdbStatus;
 use zigbee_bdb::TclkProgress;
 use zigbee_mac::MacDriver;
 use zigbee_types::{IeeeAddress, ShortAddress};
-#[cfg(any(feature = "finding-binding", feature = "finding-binding-target"))]
-use zigbee_zcl::clusters::Cluster as _;
-#[cfg(any(feature = "finding-binding", feature = "finding-binding-target"))]
-use zigbee_zcl::{AttributeId, data_types::ZclValue};
 use zigbee_zcl::{
     foundation::reporting::{AttributeReport, ReportAttributes},
     frame::ZclFrameType,
@@ -513,21 +509,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         self.power_now_ms
     }
 
-    /// Start identifying on the endpoint a Finding & Binding target request
-    /// named: set its Identify cluster's `IdentifyTime`.
-    #[cfg(any(feature = "finding-binding", feature = "finding-binding-target"))]
-    #[inline(never)]
-    pub(crate) fn apply_fb_target_request(&mut self) {
-        if let Some((ep, time_secs)) = self.bdb.fb_target_request.take()
-            && let Some(entry) = self.identify_clusters.iter_mut().find(|entry| entry.endpoint == ep)
-        {
-            if let Err(status) = entry.cluster.attributes_mut().set(AttributeId(0x0000), ZclValue::U16(time_secs)) {
-                log::warn!("[Runtime] F&B target: IdentifyTime not set on ep {ep}: {status:?}");
-            }
-            log::info!("[Runtime] F&B target: set IdentifyTime={time_secs}s on ep {ep}");
-        }
-    }
-
     /// Shorten a non-event tick result while commissioning security is running.
     ///
     /// The handshake advances one bounded step per tick, so the application
@@ -548,14 +529,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     pub(crate) async fn flush_pending_responses(&mut self) {
         while let Some(resp) = self.pending_responses.pop() {
-            rt_trace!(
-                "[RT] zcl_tx dst=0x{:04X} src_ep={} dst_ep={} cluster=0x{:04X} len={}",
-                resp.dst_addr.0,
-                resp.src_endpoint,
-                resp.dst_endpoint,
-                resp.cluster_id,
-                resp.zcl_data.len(),
-            );
             log::info!(
                 "[Runtime] Sending ZCL response: dst=0x{:04X} ep={} cluster=0x{:04X} len={}",
                 resp.dst_addr.0,
@@ -567,15 +540,12 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 .send_zcl_frame(resp.dst_addr, resp.dst_endpoint, resp.src_endpoint, resp.cluster_id, &resp.zcl_data)
                 .await
             {
-                rt_trace!("[RT] zcl_tx_err dst=0x{:04X} cluster=0x{:04X}", resp.dst_addr.0, resp.cluster_id,);
                 log::warn!(
                     "[Runtime] ZCL response send failed: dst=0x{:04X} ep={} cluster=0x{:04X}",
                     resp.dst_addr.0,
                     resp.dst_endpoint,
                     resp.cluster_id,
                 );
-            } else {
-                rt_trace!("[RT] zcl_tx_ok dst=0x{:04X} cluster=0x{:04X}", resp.dst_addr.0, resp.cluster_id,);
             }
         }
     }
@@ -781,23 +751,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     #[inline]
     pub(crate) fn run_end_device_nwk_maintenance(&mut self, elapsed_secs: u16) {
         self.bdb.zdo_mut().aps_mut().nwk_mut().tick_end_device_maintenance(elapsed_secs);
-    }
-
-    /// Advance a Finding & Binding target's identify window.
-    #[cfg(all(feature = "finding-binding-target", not(feature = "finding-binding")))]
-    #[inline(never)]
-    pub(crate) const fn run_finding_binding_target_tick(&mut self, elapsed_secs: u16) {
-        // Whether the window is still open: the tick has nothing to do with it.
-        let _: bool = self.bdb.tick_finding_binding_target(elapsed_secs);
-    }
-
-    /// Advance Finding & Binding (initiator and target).
-    #[cfg(feature = "finding-binding")]
-    #[inline(never)]
-    pub(crate) async fn run_finding_binding_tick(&mut self, elapsed_secs: u16) {
-        // Whether Finding & Binding is still running: the tick has nothing to
-        // do with it.
-        let _: bool = self.bdb.tick_finding_binding(elapsed_secs).await;
     }
 
     /// Drive periodic NWK maintenance for this device's role.
@@ -1128,12 +1081,6 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         R::ed_advance_timers(self, elapsed_secs);
 
         self.reporting.tick(elapsed_secs);
-        #[cfg(any(feature = "finding-binding", feature = "finding-binding-target"))]
-        self.apply_fb_target_request();
-        #[cfg(feature = "finding-binding")]
-        self.run_finding_binding_tick(elapsed_secs).await;
-        #[cfg(all(feature = "finding-binding-target", not(feature = "finding-binding")))]
-        self.run_finding_binding_target_tick(elapsed_secs);
         self.send_due_reports(clusters).await;
         self.update_pending_tx_flag();
 

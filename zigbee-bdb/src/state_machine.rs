@@ -1,8 +1,8 @@
 //! BDB initialization and commissioning state machine (BDB v3.0.1 §§7–8).
 //!
-//! The state machine orchestrates the four commissioning methods in priority
-//! order: Touchlink (when explicitly enabled) → Steering → Formation →
-//! Finding & Binding.
+//! The state machine orchestrates the commissioning methods this stack links
+//! in priority order: Steering → Formation. Finding & Binding and Touchlink
+//! are not linked; their [`CommissioningMode`] bits are never advertised.
 //!
 //! ```text
 //!                         ┌──────────┐
@@ -14,43 +14,23 @@
 //!              │          └────┬──────────┘             │
 //!              │               │                        │
 //!              │       ┌───────▼────────┐               │
-//!              │  TL?  │   Touchlink    │──► fail ──┐   │
+//!              │  NS?  │ NetworkSteering│──► fail ──┐   │
 //!              │       └───────┬────────┘           │   │
 //!              │               │ skip/done          │   │
 //!              │       ┌───────▼────────┐           │   │
-//!              │  NS?  │ NetworkSteering│──► fail ──┤   │
-//!              │       └───────┬────────┘           │   │
-//!              │               │ skip/done          │   │
-//!              │       ┌───────▼────────┐           │   │
-//!              │  NF?  │NetworkFormation│──► fail ──┤   │
-//!              │       └───────┬────────┘           │   │
-//!              │               │ skip/done          │   │
-//!              │       ┌───────▼────────┐           │   │
-//!              │  FB?  │FindingBinding  │──► fail ──┘   │
+//!              │  NF?  │NetworkFormation│──► fail ──┘   │
 //!              │       └───────┬────────┘               │
 //!              │               │                        │
 //!              └───────────────┴────────────────────────┘
 //! ```
 
-#[cfg(any(not(feature = "end-device"), feature = "router"))]
-use crate::formation::FormationPersistence;
-use crate::{BdbLayer, BdbStatus, attributes::BdbCommissioningStatus};
-#[cfg(all(feature = "end-device", not(feature = "formation")))]
-use core::future::ready;
+use crate::{BdbLayer, BdbStatus, attributes::BdbCommissioningStatus, formation::FormationPersistence};
 use zigbee_aps::NetworkKeyJoinMethod;
 use zigbee_mac::MacDriver;
 use zigbee_nwk::{DeviceType, security::NwkReplayCounter};
 use zigbee_types::ChannelMask;
 
 // ── Commissioning mode bitmask ──────────────────────────────
-
-/// The optional commissioning methods this build links, which
-/// [`BdbLayer::initialize`] advertises only when the application requests
-/// them: the Finding & Binding initiator and Touchlink.
-const OPTIONAL_CAPABILITIES: CommissioningMode = CommissioningMode(
-    if cfg!(any(feature = "finding-binding", test)) { CommissioningMode::FINDING_BINDING.0 } else { 0 }
-        | if cfg!(feature = "touchlink") { CommissioningMode::TOUCHLINK.0 } else { 0 },
-);
 
 /// Bitmask of enabled commissioning methods (BDB spec Table 5).
 ///
@@ -102,8 +82,6 @@ impl CommissioningMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BdbState {
-    /// Finding & Binding is in progress (spec §§8.4–8.5).
-    FindingBinding,
     /// No commissioning in progress.
     Idle,
     /// Running BDB initialisation (spec §7.1).
@@ -112,8 +90,6 @@ pub enum BdbState {
     NetworkFormation,
     /// Network Steering is in progress (spec §§8.1–8.2).
     NetworkSteering,
-    /// Touchlink commissioning is in progress (spec §§8.6–8.7).
-    Touchlink,
 }
 
 // ── State machine implementation ────────────────────────────
@@ -150,34 +126,12 @@ impl CommissioningOutcome {
     }
 }
 
-/// An end-device image does not link coordinator network formation.
-///
-/// Keep the public BDB entry point so generic downstream application code gets
-/// an explicit `NotPermitted` result rather than a configuration-dependent
-/// missing method.
-#[cfg(all(feature = "end-device", not(feature = "formation")))]
-impl<M: MacDriver> BdbLayer<M> {
-    /// Network Formation, which an end device cannot perform: the same
-    /// awaitable entry point as the formation module's, already resolved.
-    ///
-    /// # Errors
-    ///
-    /// Always [`BdbStatus::NotPermitted`].
-    #[inline]
-    pub fn network_formation(&mut self) -> impl Future<Output = Result<(), BdbStatus>> {
-        self.attributes.commissioning_status = BdbCommissioningStatus::NotPermitted;
-        ready(Err(BdbStatus::NotPermitted))
-    }
-}
-
 impl<M: MacDriver> BdbLayer<M> {
     /// Top-level commissioning dispatcher (BDB spec §8).
     ///
     /// Runs each enabled commissioning method in the spec-defined order:
-    /// 1. Touchlink (if enabled)
-    /// 2. Network Steering (if enabled)
-    /// 3. Network Formation (if enabled and coordinator-capable)
-    /// 4. Finding & Binding (if enabled and on a network)
+    /// 1. Network Steering (if enabled)
+    /// 2. Network Formation (if enabled and coordinator-capable)
     ///
     /// Returns `Ok` once at least one method has started successfully. Network
     /// Steering returns at network-up; when it arms the unique-TCLK exchange,
@@ -194,21 +148,13 @@ impl<M: MacDriver> BdbLayer<M> {
     /// No commissioning method is available ([`BdbStatus::NotPermitted`]),
     /// or every method that ran failed (the last failure).
     #[inline]
-    pub async fn commission(&mut self) -> Result<(), BdbStatus> {
-        self.commission_inner(
-            #[cfg(any(not(feature = "end-device"), feature = "router"))]
-            None,
-        )
-        .await
-    }
+    pub async fn commission(&mut self) -> Result<(), BdbStatus> { self.commission_inner(None).await }
 
     /// Run the enabled commissioning methods, with the formed-network commit
     /// `formation_persistence` for Network Formation.
     async fn commission_inner(
         &mut self,
-        #[cfg(any(not(feature = "end-device"), feature = "router"))] formation_persistence: Option<
-            &mut dyn FormationPersistence,
-        >,
+        formation_persistence: Option<&mut dyn FormationPersistence>,
     ) -> Result<(), BdbStatus> {
         let mode = self.attributes.commissioning_mode;
         let cap = self.attributes.node_commissioning_capability;
@@ -229,14 +175,6 @@ impl<M: MacDriver> BdbLayer<M> {
 
         let mut outcome = CommissioningOutcome::default();
 
-        // ── 1. Touchlink ────────────────────────────────────
-        #[cfg(feature = "touchlink")]
-        if effective.contains(CommissioningMode::TOUCHLINK) {
-            self.state = BdbState::Touchlink;
-            let result = self.touchlink_commissioning().await;
-            outcome.record("Touchlink", "succeeded", result);
-        }
-
         // ── 2. Network Steering ─────────────────────────────
         if effective.contains(CommissioningMode::STEERING) {
             self.state = BdbState::NetworkSteering;
@@ -250,7 +188,6 @@ impl<M: MacDriver> BdbLayer<M> {
         }
 
         // ── 3. Network Formation ────────────────────────────
-        #[cfg(any(not(feature = "end-device"), feature = "router"))]
         if effective.contains(CommissioningMode::FORMATION) {
             self.state = BdbState::NetworkFormation;
             let result = match formation_persistence {
@@ -258,14 +195,6 @@ impl<M: MacDriver> BdbLayer<M> {
                 None => self.network_formation().await,
             };
             outcome.record("Network Formation", "succeeded", result);
-        }
-
-        // ── 4. Finding & Binding ────────────────────────────
-        #[cfg(any(feature = "finding-binding", test))]
-        if effective.contains(CommissioningMode::FINDING_BINDING) {
-            self.state = BdbState::FindingBinding;
-            let result = self.finding_binding_initiator(1).await;
-            outcome.record("Finding & Binding", "succeeded", result);
         }
 
         self.state = BdbState::Idle;
@@ -280,7 +209,6 @@ impl<M: MacDriver> BdbLayer<M> {
     /// # Errors
     ///
     /// As [`Self::commission`].
-    #[cfg(any(not(feature = "end-device"), feature = "router"))]
     #[inline]
     pub async fn commission_with_formation_persistence(
         &mut self,
@@ -341,23 +269,17 @@ impl<M: MacDriver> BdbLayer<M> {
         }
 
         // Network steering is mandatory. Formation depends on the logical
-        // type; optional F&B and Touchlink capabilities must be explicitly
-        // enabled by the application before initialization.
+        // type; this stack links neither Finding & Binding nor Touchlink.
         let device_type = self.zdo.nwk().device_type();
         // Advertise formation only when the radio can actually own a PAN:
         // `network_formation_with_persistence` rejects a MAC without
         // coordinator capability, so the capability bitmap must agree.
-        let formation = if cfg!(any(not(feature = "end-device"), feature = "router"))
-            && device_type == DeviceType::Coordinator
-            && self.zdo.nwk().mac().capabilities().coordinator
-        {
+        let formation = if device_type == DeviceType::Coordinator && self.zdo.nwk().mac().capabilities().coordinator {
             CommissioningMode::FORMATION
         } else {
             CommissioningMode::empty()
         };
-        let requested = self.attributes.node_commissioning_capability;
-        let optional = CommissioningMode(requested.0 & OPTIONAL_CAPABILITIES.0);
-        let cap = CommissioningMode::STEERING.or(formation).or(optional);
+        let cap = CommissioningMode::STEERING.or(formation);
         self.attributes.node_commissioning_capability = cap;
 
         // Sync on-network state with NWK layer
@@ -613,7 +535,7 @@ impl<M: MacDriver> BdbLayer<M> {
             log::debug!("[BDB] Factory reset: NWK reset failed: {error:?}");
         }
         // No ZDO client transaction survives a factory reset: release every
-        // request-response slot (F&B, TCLK Node_Desc, application requests).
+        // request-response slot (TCLK Node_Desc, application requests).
         self.zdo.cancel_all_pending();
 
         // Step 3: Clear APS state — binding table, group table, key table
@@ -852,12 +774,12 @@ mod tests {
     }
 
     #[test]
-    fn initialization_preserves_requested_finding_binding_test_capability() {
+    fn initialization_never_advertises_finding_binding() {
         let mut bdb = restored_bdb(false);
         bdb.attributes_mut().node_commissioning_capability = CommissioningMode::FINDING_BINDING;
 
         assert_eq!(bdb.initialize(), Ok(()));
-        assert!(bdb.attributes().node_commissioning_capability.contains(CommissioningMode::FINDING_BINDING));
+        assert!(!bdb.attributes().node_commissioning_capability.contains(CommissioningMode::FINDING_BINDING));
     }
 
     #[cfg(feature = "centralized-tclk")]
@@ -906,18 +828,6 @@ mod tests {
         assert_eq!(block_on(bdb.trust_center_rejoin_previous_network()), Err(BdbStatus::SteeringFailure));
         assert!(!bdb.zdo().nwk().mac().tx_history().is_empty());
         assert_eq!(bdb.zdo().nwk().nib().logical_channel, 20);
-    }
-
-    /// An end device without formation keeps the entry point, which refuses.
-    #[cfg(all(feature = "end-device", not(feature = "formation")))]
-    #[test]
-    fn an_end_device_cannot_form_a_network() {
-        let mut bdb = restored_bdb(false);
-        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
-
-        assert_eq!(block_on(bdb.network_formation()), Err(BdbStatus::NotPermitted));
-        assert_eq!(bdb.attributes().commissioning_status, BdbCommissioningStatus::NotPermitted);
-        assert!(bdb.zdo().nwk().mac().tx_history().is_empty());
     }
 
     #[test]

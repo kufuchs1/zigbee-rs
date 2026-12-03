@@ -24,7 +24,6 @@ use crate::{
     SecurityPersistenceError,
     attributes::{BDB_MIN_COMMISSIONING_TIME, BdbCommissioningStatus, NodeJoinLinkKeyType},
 };
-#[cfg(any(not(feature = "end-device"), feature = "formation"))]
 use core::future::ready;
 use zigbee_mac::MacDriver;
 use zigbee_nwk::DeviceType;
@@ -98,7 +97,6 @@ impl<M: MacDriver> BdbLayer<M> {
     /// # Errors
     ///
     /// Always [`BdbStatus::PersistenceFailure`].
-    #[cfg(any(not(feature = "end-device"), feature = "formation"))]
     #[inline]
     pub fn network_formation(&mut self) -> impl Future<Output = Result<(), BdbStatus>> {
         log::error!("[BDB:Formation] Durable persistence is required");
@@ -324,7 +322,6 @@ mod tests {
         BdbLayer::new(ZdoLayer::new(aps))
     }
 
-    #[cfg(any(not(feature = "end-device"), feature = "formation"))]
     #[test]
     fn formation_without_persistence_fails_before_starting_a_pan() {
         let mut bdb = coordinator_bdb();
