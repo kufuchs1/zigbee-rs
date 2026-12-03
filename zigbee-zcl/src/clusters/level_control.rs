@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
     transition::TransitionManager,
 };
@@ -72,27 +72,27 @@ impl LevelControlCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_CURRENT_LEVEL, ZclDataType::U8, AttributeAccess::Reportable, "CurrentLevel"),
+            AttributeDefinition::new(ATTR_CURRENT_LEVEL, ZclDataType::U8, AttributeAccess::Reportable, "CurrentLevel"),
             ZclValue::U8(0x00),
         );
         register(
             &mut store,
-            definition(ATTR_REMAINING_TIME, ZclDataType::U16, AttributeAccess::ReadOnly, "RemainingTime"),
+            AttributeDefinition::new(ATTR_REMAINING_TIME, ZclDataType::U16, AttributeAccess::ReadOnly, "RemainingTime"),
             ZclValue::U16(0),
         );
         register(
             &mut store,
-            definition(ATTR_MIN_LEVEL, ZclDataType::U8, AttributeAccess::ReadOnly, "MinLevel"),
+            AttributeDefinition::new(ATTR_MIN_LEVEL, ZclDataType::U8, AttributeAccess::ReadOnly, "MinLevel"),
             ZclValue::U8(0x01),
         );
         register(
             &mut store,
-            definition(ATTR_MAX_LEVEL, ZclDataType::U8, AttributeAccess::ReadOnly, "MaxLevel"),
+            AttributeDefinition::new(ATTR_MAX_LEVEL, ZclDataType::U8, AttributeAccess::ReadOnly, "MaxLevel"),
             ZclValue::U8(0xFE),
         );
         register(
             &mut store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_ON_OFF_TRANSITION_TIME,
                 ZclDataType::U16,
                 AttributeAccess::ReadWrite,
@@ -102,24 +102,29 @@ impl LevelControlCluster {
         );
         register(
             &mut store,
-            definition(ATTR_ON_LEVEL, ZclDataType::U8, AttributeAccess::ReadWrite, "OnLevel"),
+            AttributeDefinition::new(ATTR_ON_LEVEL, ZclDataType::U8, AttributeAccess::ReadWrite, "OnLevel"),
             ZclValue::U8(0xFF),
         );
         register(
             &mut store,
-            definition(ATTR_OPTIONS, ZclDataType::Bitmap8, AttributeAccess::ReadWrite, "Options"),
+            AttributeDefinition::new(ATTR_OPTIONS, ZclDataType::Bitmap8, AttributeAccess::ReadWrite, "Options"),
             ZclValue::Bitmap8(0x00),
         );
         register(
             &mut store,
-            definition(ATTR_STARTUP_CURRENT_LEVEL, ZclDataType::U8, AttributeAccess::ReadWrite, "StartUpCurrentLevel"),
+            AttributeDefinition::new(
+                ATTR_STARTUP_CURRENT_LEVEL,
+                ZclDataType::U8,
+                AttributeAccess::ReadWrite,
+                "StartUpCurrentLevel",
+            ),
             ZclValue::U8(0xFF),
         );
         Self { store, transitions: TransitionManager::new() }
     }
 
     /// Set `CurrentLevel`.
-    fn set_level(&mut self, level: u8) { update(&mut self.store, ATTR_CURRENT_LEVEL, ZclValue::U8(level)); }
+    fn set_level(&mut self, level: u8) { self.store.update(ATTR_CURRENT_LEVEL, ZclValue::U8(level)); }
 
     /// Advance all active transitions by `elapsed_ds` deciseconds.
     /// Updates `CurrentLevel` and `RemainingTime` attributes.
@@ -129,11 +134,11 @@ impl LevelControlCluster {
         for (attr_id, value) in updates {
             if attr_id == ATTR_CURRENT_LEVEL.0 {
                 let clamped = u8::try_from(value.clamp(0_i32, 254_i32)).unwrap_or(0xFE);
-                update(&mut self.store, ATTR_CURRENT_LEVEL, ZclValue::U8(clamped));
+                self.store.update(ATTR_CURRENT_LEVEL, ZclValue::U8(clamped));
             }
         }
         let remaining = self.transitions.max_remaining_ds();
-        update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(remaining));
+        self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(remaining));
     }
 }
 
@@ -175,11 +180,11 @@ impl Cluster for LevelControlCluster {
                 if transition_time == 0 {
                     self.set_level(level);
                     self.transitions.stop(ATTR_CURRENT_LEVEL.0);
-                    update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(0));
+                    self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(0));
                 } else {
                     let current = i32::from(self.current_level());
                     self.transitions.start(ATTR_CURRENT_LEVEL.0, current, i32::from(level), transition_time);
-                    update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(transition_time));
+                    self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(transition_time));
                 }
                 Ok(heapless::Vec::new())
             },
@@ -199,11 +204,11 @@ impl Cluster for LevelControlCluster {
                     // rate is in units/second, time in deciseconds
                     let time_ds = diff.saturating_mul(10).div_euclid(units_per_second.get()).max(1);
                     self.transitions.start(ATTR_CURRENT_LEVEL.0, i32::from(current), i32::from(target), time_ds);
-                    update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(time_ds));
+                    self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(time_ds));
                 } else {
                     self.set_level(target);
                     self.transitions.stop(ATTR_CURRENT_LEVEL.0);
-                    update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(0));
+                    self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(0));
                 }
                 Ok(heapless::Vec::new())
             },
@@ -225,7 +230,7 @@ impl Cluster for LevelControlCluster {
                 if transition_time == 0 {
                     self.set_level(new_level);
                     self.transitions.stop(ATTR_CURRENT_LEVEL.0);
-                    update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(0));
+                    self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(0));
                 } else {
                     self.transitions.start(
                         ATTR_CURRENT_LEVEL.0,
@@ -233,13 +238,13 @@ impl Cluster for LevelControlCluster {
                         i32::from(new_level),
                         transition_time,
                     );
-                    update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(transition_time));
+                    self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(transition_time));
                 }
                 Ok(heapless::Vec::new())
             },
             CMD_STOP | CMD_STOP_WITH_ON_OFF => {
                 self.transitions.stop_all();
-                update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(0));
+                self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(0));
                 Ok(heapless::Vec::new())
             },
             _ => Err(ZclStatus::UnsupClusterCommand),
@@ -270,12 +275,12 @@ impl Cluster for LevelControlCluster {
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
         self.transitions.stop_all();
-        update(&mut self.store, ATTR_CURRENT_LEVEL, ZclValue::U8(0x00));
-        update(&mut self.store, ATTR_REMAINING_TIME, ZclValue::U16(0));
-        update(&mut self.store, ATTR_ON_OFF_TRANSITION_TIME, ZclValue::U16(0));
-        update(&mut self.store, ATTR_ON_LEVEL, ZclValue::U8(0xFF));
-        update(&mut self.store, ATTR_OPTIONS, ZclValue::Bitmap8(0x00));
-        update(&mut self.store, ATTR_STARTUP_CURRENT_LEVEL, ZclValue::U8(0xFF));
+        self.store.update(ATTR_CURRENT_LEVEL, ZclValue::U8(0x00));
+        self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(0));
+        self.store.update(ATTR_ON_OFF_TRANSITION_TIME, ZclValue::U16(0));
+        self.store.update(ATTR_ON_LEVEL, ZclValue::U8(0xFF));
+        self.store.update(ATTR_OPTIONS, ZclValue::Bitmap8(0x00));
+        self.store.update(ATTR_STARTUP_CURRENT_LEVEL, ZclValue::U8(0xFF));
     }
 }
 

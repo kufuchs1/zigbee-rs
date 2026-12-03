@@ -6,7 +6,7 @@ use crate::{
     CommandId,
     ZclStatus,
     attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -153,32 +153,37 @@ impl IasZoneCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_ZONE_STATE, ZclDataType::Enum8, AttributeAccess::ReadOnly, "ZoneState"),
+            AttributeDefinition::new(ATTR_ZONE_STATE, ZclDataType::Enum8, AttributeAccess::ReadOnly, "ZoneState"),
             ZclValue::Enum8(ZONE_STATE_NOT_ENROLLED),
         );
         register(
             &mut store,
-            definition(ATTR_ZONE_TYPE, ZclDataType::Enum16, AttributeAccess::ReadOnly, "ZoneType"),
+            AttributeDefinition::new(ATTR_ZONE_TYPE, ZclDataType::Enum16, AttributeAccess::ReadOnly, "ZoneType"),
             ZclValue::Enum16(zone_type),
         );
         register(
             &mut store,
-            definition(ATTR_ZONE_STATUS, ZclDataType::Bitmap16, AttributeAccess::ReadOnly, "ZoneStatus"),
+            AttributeDefinition::new(ATTR_ZONE_STATUS, ZclDataType::Bitmap16, AttributeAccess::ReadOnly, "ZoneStatus"),
             ZclValue::Bitmap16(0),
         );
         register(
             &mut store,
-            definition(ATTR_IAS_CIE_ADDRESS, ZclDataType::IeeeAddr, AttributeAccess::ReadWrite, "IAS_CIE_Address"),
+            AttributeDefinition::new(
+                ATTR_IAS_CIE_ADDRESS,
+                ZclDataType::IeeeAddr,
+                AttributeAccess::ReadWrite,
+                "IAS_CIE_Address",
+            ),
             ZclValue::IeeeAddr(0),
         );
         register(
             &mut store,
-            definition(ATTR_ZONE_ID, ZclDataType::U8, AttributeAccess::ReadOnly, "ZoneID"),
+            AttributeDefinition::new(ATTR_ZONE_ID, ZclDataType::U8, AttributeAccess::ReadOnly, "ZoneID"),
             ZclValue::U8(0xFF),
         );
         register(
             &mut store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_NUM_ZONE_SENSITIVITY_LEVELS,
                 ZclDataType::U8,
                 AttributeAccess::ReadOnly,
@@ -188,7 +193,7 @@ impl IasZoneCluster {
         );
         register(
             &mut store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_CURRENT_ZONE_SENSITIVITY_LEVEL,
                 ZclDataType::U8,
                 AttributeAccess::ReadWrite,
@@ -209,15 +214,11 @@ impl IasZoneCluster {
 
     /// Set the CIE IEEE address (written by the CIE during enrollment setup).
     #[inline]
-    pub fn set_cie_address(&mut self, ieee: u64) {
-        update(&mut self.store, ATTR_IAS_CIE_ADDRESS, ZclValue::IeeeAddr(ieee));
-    }
+    pub fn set_cie_address(&mut self, ieee: u64) { self.store.update(ATTR_IAS_CIE_ADDRESS, ZclValue::IeeeAddr(ieee)); }
 
     /// Update zone status bits.
     #[inline]
-    pub fn set_zone_status(&mut self, status: u16) {
-        update(&mut self.store, ATTR_ZONE_STATUS, ZclValue::Bitmap16(status));
-    }
+    pub fn set_zone_status(&mut self, status: u16) { self.store.update(ATTR_ZONE_STATUS, ZclValue::Bitmap16(status)); }
 }
 
 impl AttributeStoreMutAccess for IasZoneCluster {
@@ -279,8 +280,8 @@ impl Cluster for IasZoneCluster {
                 } else {
                     (ZONE_STATE_NOT_ENROLLED, 0xFF)
                 };
-                update(&mut self.store, ATTR_ZONE_STATE, ZclValue::Enum8(state));
-                update(&mut self.store, ATTR_ZONE_ID, ZclValue::U8(zone_id));
+                self.store.update(ATTR_ZONE_STATE, ZclValue::Enum8(state));
+                self.store.update(ATTR_ZONE_ID, ZclValue::U8(zone_id));
                 Ok(heapless::Vec::new())
             },
             CMD_INITIATE_NORMAL_OP_MODE => Ok(heapless::Vec::new()),
@@ -293,7 +294,7 @@ impl Cluster for IasZoneCluster {
                 // Only supported sensitivity levels are applied; an
                 // unsupported level keeps the current one.
                 if self.sensitivity_supported(level) {
-                    update(&mut self.store, ATTR_CURRENT_ZONE_SENSITIVITY_LEVEL, ZclValue::U8(level));
+                    self.store.update(ATTR_CURRENT_ZONE_SENSITIVITY_LEVEL, ZclValue::U8(level));
                 }
                 Ok(heapless::Vec::new())
             },
@@ -334,9 +335,7 @@ impl Cluster for IasZoneCluster {
     /// `ZoneType` is a physical-capability constructor parameter.
     /// `CurrentZoneSensitivityLevel` is the only attribute reset here.
     #[inline]
-    fn reset_to_factory_defaults(&mut self) {
-        update(&mut self.store, ATTR_CURRENT_ZONE_SENSITIVITY_LEVEL, ZclValue::U8(0));
-    }
+    fn reset_to_factory_defaults(&mut self) { self.store.update(ATTR_CURRENT_ZONE_SENSITIVITY_LEVEL, ZclValue::U8(0)); }
 }
 
 #[cfg(test)]

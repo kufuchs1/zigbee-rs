@@ -7,8 +7,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -44,12 +44,17 @@ impl OnOffSwitchConfigCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_SWITCH_TYPE, ZclDataType::Enum8, AttributeAccess::ReadOnly, "SwitchType"),
+            AttributeDefinition::new(ATTR_SWITCH_TYPE, ZclDataType::Enum8, AttributeAccess::ReadOnly, "SwitchType"),
             ZclValue::Enum8(switch_type),
         );
         register(
             &mut store,
-            definition(ATTR_SWITCH_ACTIONS, ZclDataType::Enum8, AttributeAccess::ReadWrite, "SwitchActions"),
+            AttributeDefinition::new(
+                ATTR_SWITCH_ACTIONS,
+                ZclDataType::Enum8,
+                AttributeAccess::ReadWrite,
+                "SwitchActions",
+            ),
             ZclValue::Enum8(SWITCH_ACTION_ON_OFF),
         );
         Self { store }
@@ -95,6 +100,6 @@ impl Cluster for OnOffSwitchConfigCluster {
     fn reset_to_factory_defaults(&mut self) {
         // SwitchType is a physical-capability constructor parameter and is
         // preserved; SwitchActions is the only writable attribute.
-        update(&mut self.store, ATTR_SWITCH_ACTIONS, ZclValue::Enum8(SWITCH_ACTION_ON_OFF));
+        self.store.update(ATTR_SWITCH_ACTIONS, ZclValue::Enum8(SWITCH_ACTION_ON_OFF));
     }
 }

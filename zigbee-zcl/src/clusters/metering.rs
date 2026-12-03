@@ -9,8 +9,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -83,7 +83,7 @@ impl MeteringCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_CURRENT_SUMMATION_DELIVERED,
                 ZclDataType::U48,
                 AttributeAccess::Reportable,
@@ -93,7 +93,7 @@ impl MeteringCluster {
         );
         register(
             &mut store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_CURRENT_SUMMATION_RECEIVED,
                 ZclDataType::U48,
                 AttributeAccess::Reportable,
@@ -103,22 +103,27 @@ impl MeteringCluster {
         );
         register(
             &mut store,
-            definition(ATTR_UNIT_OF_MEASURE, ZclDataType::Enum8, AttributeAccess::ReadOnly, "UnitOfMeasure"),
+            AttributeDefinition::new(
+                ATTR_UNIT_OF_MEASURE,
+                ZclDataType::Enum8,
+                AttributeAccess::ReadOnly,
+                "UnitOfMeasure",
+            ),
             ZclValue::Enum8(unit),
         );
         register(
             &mut store,
-            definition(ATTR_MULTIPLIER, ZclDataType::U24, AttributeAccess::ReadOnly, "Multiplier"),
+            AttributeDefinition::new(ATTR_MULTIPLIER, ZclDataType::U24, AttributeAccess::ReadOnly, "Multiplier"),
             ZclValue::U24(multiplier),
         );
         register(
             &mut store,
-            definition(ATTR_DIVISOR, ZclDataType::U24, AttributeAccess::ReadOnly, "Divisor"),
+            AttributeDefinition::new(ATTR_DIVISOR, ZclDataType::U24, AttributeAccess::ReadOnly, "Divisor"),
             ZclValue::U24(divisor),
         );
         register(
             &mut store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_SUMMATION_FORMATTING,
                 ZclDataType::Bitmap8,
                 AttributeAccess::ReadOnly,
@@ -128,12 +133,17 @@ impl MeteringCluster {
         );
         register(
             &mut store,
-            definition(ATTR_DEMAND_FORMATTING, ZclDataType::Bitmap8, AttributeAccess::ReadOnly, "DemandFormatting"),
+            AttributeDefinition::new(
+                ATTR_DEMAND_FORMATTING,
+                ZclDataType::Bitmap8,
+                AttributeAccess::ReadOnly,
+                "DemandFormatting",
+            ),
             ZclValue::Bitmap8(0x00),
         );
         register(
             &mut store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_METERING_DEVICE_TYPE,
                 ZclDataType::Bitmap8,
                 AttributeAccess::ReadOnly,
@@ -143,12 +153,17 @@ impl MeteringCluster {
         );
         register(
             &mut store,
-            definition(ATTR_INSTANTANEOUS_DEMAND, ZclDataType::I32, AttributeAccess::Reportable, "InstantaneousDemand"),
+            AttributeDefinition::new(
+                ATTR_INSTANTANEOUS_DEMAND,
+                ZclDataType::I32,
+                AttributeAccess::Reportable,
+                "InstantaneousDemand",
+            ),
             ZclValue::I32(0),
         );
         register(
             &mut store,
-            definition(ATTR_POWER_FACTOR, ZclDataType::I8, AttributeAccess::ReadOnly, "PowerFactor"),
+            AttributeDefinition::new(ATTR_POWER_FACTOR, ZclDataType::I8, AttributeAccess::ReadOnly, "PowerFactor"),
             ZclValue::I8(0),
         );
         Self { store }
@@ -157,13 +172,13 @@ impl MeteringCluster {
     /// Set the instantaneous demand in watts (signed).
     #[inline]
     pub fn set_instantaneous_demand(&mut self, watts: i32) {
-        update(&mut self.store, ATTR_INSTANTANEOUS_DEMAND, ZclValue::I32(watts));
+        self.store.update(ATTR_INSTANTANEOUS_DEMAND, ZclValue::I32(watts));
     }
 
     /// Restore the cumulative delivered-energy counter from durable storage.
     #[inline]
     pub fn set_total_delivered(&mut self, wh: u64) {
-        update(&mut self.store, ATTR_CURRENT_SUMMATION_DELIVERED, ZclValue::U48(wh.min(MAX_U48)));
+        self.store.update(ATTR_CURRENT_SUMMATION_DELIVERED, ZclValue::U48(wh.min(MAX_U48)));
     }
 }
 

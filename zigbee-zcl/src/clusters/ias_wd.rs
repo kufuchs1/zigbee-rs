@@ -8,8 +8,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -78,7 +78,7 @@ impl IasWdCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_MAX_DURATION, ZclDataType::U16, AttributeAccess::ReadWrite, "MaxDuration"),
+            AttributeDefinition::new(ATTR_MAX_DURATION, ZclDataType::U16, AttributeAccess::ReadWrite, "MaxDuration"),
             ZclValue::U16(240),
         );
         Self { store, warning_duration: 0, warning_mode: 0 }
@@ -170,7 +170,7 @@ impl Cluster for IasWdCluster {
 
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        update(&mut self.store, ATTR_MAX_DURATION, ZclValue::U16(240));
+        self.store.update(ATTR_MAX_DURATION, ZclValue::U16(240));
         self.warning_mode = 0;
         self.warning_duration = 0;
     }

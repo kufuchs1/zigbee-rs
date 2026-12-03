@@ -8,8 +8,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -45,17 +45,22 @@ impl IlluminanceLevelCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_LEVEL_STATUS, ZclDataType::U8, AttributeAccess::Reportable, "LevelStatus"),
+            AttributeDefinition::new(ATTR_LEVEL_STATUS, ZclDataType::U8, AttributeAccess::Reportable, "LevelStatus"),
             ZclValue::U8(LEVEL_ON_TARGET),
         );
         register(
             &mut store,
-            definition(ATTR_LIGHT_SENSOR_TYPE, ZclDataType::U8, AttributeAccess::ReadOnly, "LightSensorType"),
+            AttributeDefinition::new(
+                ATTR_LIGHT_SENSOR_TYPE,
+                ZclDataType::U8,
+                AttributeAccess::ReadOnly,
+                "LightSensorType",
+            ),
             ZclValue::U8(0xFF), // unknown
         );
         register(
             &mut store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_ILLUMINANCE_TARGET_LEVEL,
                 ZclDataType::U16,
                 AttributeAccess::ReadWrite,
@@ -68,7 +73,7 @@ impl IlluminanceLevelCluster {
 
     /// Set the level status.
     #[inline]
-    pub fn set_level_status(&mut self, status: u8) { update(&mut self.store, ATTR_LEVEL_STATUS, ZclValue::U8(status)); }
+    pub fn set_level_status(&mut self, status: u8) { self.store.update(ATTR_LEVEL_STATUS, ZclValue::U8(status)); }
 }
 
 impl Cluster for IlluminanceLevelCluster {
@@ -107,7 +112,7 @@ impl Cluster for IlluminanceLevelCluster {
 
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        update(&mut self.store, ATTR_ILLUMINANCE_TARGET_LEVEL, ZclValue::U16(0));
+        self.store.update(ATTR_ILLUMINANCE_TARGET_LEVEL, ZclValue::U16(0));
         // LevelStatus is a live threshold-comparison output fed by the
         // driver via `set_level_status`, not a client-writable attribute.
     }

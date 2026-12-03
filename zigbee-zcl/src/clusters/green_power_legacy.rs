@@ -9,8 +9,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -162,7 +162,7 @@ impl GreenPowerCluster {
     fn register_proxy_attributes(store: &mut AttributeStore<16>) {
         register(
             store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_GPP_MAX_PROXY_TABLE_ENTRIES,
                 ZclDataType::U8,
                 AttributeAccess::ReadOnly,
@@ -172,12 +172,17 @@ impl GreenPowerCluster {
         );
         register(
             store,
-            definition(ATTR_PROXY_TABLE, ZclDataType::OctetString, AttributeAccess::ReadOnly, "ProxyTable"),
+            AttributeDefinition::new(
+                ATTR_PROXY_TABLE,
+                ZclDataType::OctetString,
+                AttributeAccess::ReadOnly,
+                "ProxyTable",
+            ),
             ZclValue::OctetString(heapless::Vec::new()),
         );
         register(
             store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_GPP_NOTIFICATION_RETRY_NUMBER,
                 ZclDataType::U8,
                 AttributeAccess::ReadOnly,
@@ -187,7 +192,7 @@ impl GreenPowerCluster {
         );
         register(
             store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_GPP_NOTIFICATION_RETRY_TIMER,
                 ZclDataType::U8,
                 AttributeAccess::ReadOnly,
@@ -197,22 +202,37 @@ impl GreenPowerCluster {
         );
         register(
             store,
-            definition(ATTR_GPP_MAX_SEARCH_COUNTER, ZclDataType::U8, AttributeAccess::ReadOnly, "GppMaxSearchCounter"),
+            AttributeDefinition::new(
+                ATTR_GPP_MAX_SEARCH_COUNTER,
+                ZclDataType::U8,
+                AttributeAccess::ReadOnly,
+                "GppMaxSearchCounter",
+            ),
             ZclValue::U8(10),
         );
         register(
             store,
-            definition(ATTR_GPP_BLOCKED_GPD_ID, ZclDataType::OctetString, AttributeAccess::ReadOnly, "GppBlockedGPDID"),
+            AttributeDefinition::new(
+                ATTR_GPP_BLOCKED_GPD_ID,
+                ZclDataType::OctetString,
+                AttributeAccess::ReadOnly,
+                "GppBlockedGPDID",
+            ),
             ZclValue::OctetString(heapless::Vec::new()),
         );
         register(
             store,
-            definition(ATTR_GPP_FUNCTIONALITY, ZclDataType::Bitmap32, AttributeAccess::ReadOnly, "GppFunctionality"),
+            AttributeDefinition::new(
+                ATTR_GPP_FUNCTIONALITY,
+                ZclDataType::Bitmap32,
+                AttributeAccess::ReadOnly,
+                "GppFunctionality",
+            ),
             ZclValue::Bitmap32(0x00FF_FFFF),
         );
         register(
             store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_GPP_ACTIVE_FUNCTIONALITY,
                 ZclDataType::Bitmap32,
                 AttributeAccess::ReadOnly,
@@ -226,12 +246,17 @@ impl GreenPowerCluster {
     fn register_sink_attributes(store: &mut AttributeStore<16>) {
         register(
             store,
-            definition(ATTR_GPS_SINK_TABLE, ZclDataType::OctetString, AttributeAccess::ReadOnly, "GpsSinkTable"),
+            AttributeDefinition::new(
+                ATTR_GPS_SINK_TABLE,
+                ZclDataType::OctetString,
+                AttributeAccess::ReadOnly,
+                "GpsSinkTable",
+            ),
             ZclValue::OctetString(heapless::Vec::new()),
         );
         register(
             store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_GPS_COMMUNICATION_MODE,
                 ZclDataType::Bitmap8,
                 AttributeAccess::ReadWrite,
@@ -241,7 +266,7 @@ impl GreenPowerCluster {
         );
         register(
             store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_GPS_COMMISSIONING_EXIT_MODE,
                 ZclDataType::Bitmap8,
                 AttributeAccess::ReadWrite,
@@ -251,7 +276,7 @@ impl GreenPowerCluster {
         );
         register(
             store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_GPS_COMMISSIONING_WINDOW,
                 ZclDataType::U16,
                 AttributeAccess::ReadWrite,
@@ -261,17 +286,27 @@ impl GreenPowerCluster {
         );
         register(
             store,
-            definition(ATTR_GPS_SECURITY_LEVEL, ZclDataType::Bitmap8, AttributeAccess::ReadWrite, "GpsSecurityLevel"),
+            AttributeDefinition::new(
+                ATTR_GPS_SECURITY_LEVEL,
+                ZclDataType::Bitmap8,
+                AttributeAccess::ReadWrite,
+                "GpsSecurityLevel",
+            ),
             ZclValue::Bitmap8(0x06),
         );
         register(
             store,
-            definition(ATTR_GPS_FUNCTIONALITY, ZclDataType::Bitmap32, AttributeAccess::ReadOnly, "GpsFunctionality"),
+            AttributeDefinition::new(
+                ATTR_GPS_FUNCTIONALITY,
+                ZclDataType::Bitmap32,
+                AttributeAccess::ReadOnly,
+                "GpsFunctionality",
+            ),
             ZclValue::Bitmap32(0x00FF_FFFF),
         );
         register(
             store,
-            definition(
+            AttributeDefinition::new(
                 ATTR_GPS_ACTIVE_FUNCTIONALITY,
                 ZclDataType::Bitmap32,
                 AttributeAccess::ReadOnly,
@@ -358,10 +393,10 @@ impl Cluster for GreenPowerCluster {
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
         if matches!(self.role, GpRole::Sink | GpRole::Combined) {
-            update(&mut self.store, ATTR_GPS_COMMUNICATION_MODE, ZclValue::Bitmap8(0x01));
-            update(&mut self.store, ATTR_GPS_COMMISSIONING_EXIT_MODE, ZclValue::Bitmap8(0x01));
-            update(&mut self.store, ATTR_GPS_COMMISSIONING_WINDOW, ZclValue::U16(180));
-            update(&mut self.store, ATTR_GPS_SECURITY_LEVEL, ZclValue::Bitmap8(0x06));
+            self.store.update(ATTR_GPS_COMMUNICATION_MODE, ZclValue::Bitmap8(0x01));
+            self.store.update(ATTR_GPS_COMMISSIONING_EXIT_MODE, ZclValue::Bitmap8(0x01));
+            self.store.update(ATTR_GPS_COMMISSIONING_WINDOW, ZclValue::U16(180));
+            self.store.update(ATTR_GPS_SECURITY_LEVEL, ZclValue::Bitmap8(0x06));
         }
     }
 }

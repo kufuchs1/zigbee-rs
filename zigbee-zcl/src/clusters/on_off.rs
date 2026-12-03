@@ -6,7 +6,7 @@ use crate::{
     CommandId,
     ZclStatus,
     attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -70,34 +70,44 @@ impl OnOffCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_ON_OFF, ZclDataType::Bool, AttributeAccess::Reportable, "OnOff"),
+            AttributeDefinition::new(ATTR_ON_OFF, ZclDataType::Bool, AttributeAccess::Reportable, "OnOff"),
             ZclValue::Bool(false),
         );
         register(
             &mut store,
-            definition(ATTR_GLOBAL_SCENE_CONTROL, ZclDataType::Bool, AttributeAccess::ReadOnly, "GlobalSceneControl"),
+            AttributeDefinition::new(
+                ATTR_GLOBAL_SCENE_CONTROL,
+                ZclDataType::Bool,
+                AttributeAccess::ReadOnly,
+                "GlobalSceneControl",
+            ),
             ZclValue::Bool(true),
         );
         register(
             &mut store,
-            definition(ATTR_ON_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "OnTime"),
+            AttributeDefinition::new(ATTR_ON_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "OnTime"),
             ZclValue::U16(0),
         );
         register(
             &mut store,
-            definition(ATTR_OFF_WAIT_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "OffWaitTime"),
+            AttributeDefinition::new(ATTR_OFF_WAIT_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "OffWaitTime"),
             ZclValue::U16(0),
         );
         register(
             &mut store,
-            definition(ATTR_START_UP_ON_OFF, ZclDataType::Enum8, AttributeAccess::ReadWrite, "StartUpOnOff"),
+            AttributeDefinition::new(
+                ATTR_START_UP_ON_OFF,
+                ZclDataType::Enum8,
+                AttributeAccess::ReadWrite,
+                "StartUpOnOff",
+            ),
             ZclValue::Enum8(0xFF), // Previous
         );
         Self { store }
     }
 
     /// Set `OnOff`.
-    fn set_on_off(&mut self, on: bool) { update(&mut self.store, ATTR_ON_OFF, ZclValue::Bool(on)); }
+    fn set_on_off(&mut self, on: bool) { self.store.update(ATTR_ON_OFF, ZclValue::Bool(on)); }
 
     /// Tick the On/Off cluster timers (call every 100ms = 1/10th second).
     ///
@@ -121,18 +131,18 @@ impl OnOffCluster {
             (true, 1.., _) => {
                 let elapsed_on = u16::try_from(elapsed_deciseconds).map_or(on_time, |elapsed| elapsed.min(on_time));
                 let new_on = on_time.saturating_sub(elapsed_on);
-                update(&mut self.store, ATTR_ON_TIME, ZclValue::U16(new_on));
+                self.store.update(ATTR_ON_TIME, ZclValue::U16(new_on));
                 if new_on == 0 {
                     // OnTime expired — turn off, start off-wait countdown
                     self.set_on_off(false);
                     let elapsed_off = elapsed_deciseconds.saturating_sub(u32::from(elapsed_on));
                     let new_wait = off_wait.saturating_sub(u16::try_from(elapsed_off).unwrap_or(u16::MAX));
-                    update(&mut self.store, ATTR_OFF_WAIT_TIME, ZclValue::U16(new_wait));
+                    self.store.update(ATTR_OFF_WAIT_TIME, ZclValue::U16(new_wait));
                 }
             },
             (false, _, 1..) => {
                 let new_wait = off_wait.saturating_sub(u16::try_from(elapsed_deciseconds).unwrap_or(u16::MAX));
-                update(&mut self.store, ATTR_OFF_WAIT_TIME, ZclValue::U16(new_wait));
+                self.store.update(ATTR_OFF_WAIT_TIME, ZclValue::U16(new_wait));
             },
             _ => {},
         }
@@ -141,16 +151,16 @@ impl OnOffCluster {
     /// Off semantics (ZCL r8 §3.8.2.3.1): `OnOff` = FALSE and `OnTime` = 0.
     fn turn_off(&mut self) {
         self.set_on_off(false);
-        update(&mut self.store, ATTR_ON_TIME, ZclValue::U16(0));
+        self.store.update(ATTR_ON_TIME, ZclValue::U16(0));
     }
 
     /// On semantics (ZCL r8 §3.8.2.3.2): `OnOff` = TRUE, `GlobalSceneControl` =
     /// TRUE, and `OffWaitTime` is cleared when `OnTime` is 0.
     fn turn_on(&mut self) {
         self.set_on_off(true);
-        update(&mut self.store, ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(true));
+        self.store.update(ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(true));
         if self.u16_attr(ATTR_ON_TIME) == 0 {
-            update(&mut self.store, ATTR_OFF_WAIT_TIME, ZclValue::U16(0));
+            self.store.update(ATTR_OFF_WAIT_TIME, ZclValue::U16(0));
         }
     }
 
@@ -286,11 +296,11 @@ impl Cluster for OnOffCluster {
     /// their factory-shipped values alongside the writable timers/config.
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        update(&mut self.store, ATTR_ON_OFF, ZclValue::Bool(false));
-        update(&mut self.store, ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(true));
-        update(&mut self.store, ATTR_ON_TIME, ZclValue::U16(0));
-        update(&mut self.store, ATTR_OFF_WAIT_TIME, ZclValue::U16(0));
-        update(&mut self.store, ATTR_START_UP_ON_OFF, ZclValue::Enum8(0xFF));
+        self.store.update(ATTR_ON_OFF, ZclValue::Bool(false));
+        self.store.update(ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(true));
+        self.store.update(ATTR_ON_TIME, ZclValue::U16(0));
+        self.store.update(ATTR_OFF_WAIT_TIME, ZclValue::U16(0));
+        self.store.update(ATTR_START_UP_ON_OFF, ZclValue::Enum8(0xFF));
     }
 }
 

@@ -8,8 +8,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -37,22 +37,37 @@ impl FlowMeasurementCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_MEASURED_VALUE, ZclDataType::U16, AttributeAccess::Reportable, "MeasuredValue"),
+            AttributeDefinition::new(
+                ATTR_MEASURED_VALUE,
+                ZclDataType::U16,
+                AttributeAccess::Reportable,
+                "MeasuredValue",
+            ),
             ZclValue::U16(0),
         );
         register(
             &mut store,
-            definition(ATTR_MIN_MEASURED_VALUE, ZclDataType::U16, AttributeAccess::ReadOnly, "MinMeasuredValue"),
+            AttributeDefinition::new(
+                ATTR_MIN_MEASURED_VALUE,
+                ZclDataType::U16,
+                AttributeAccess::ReadOnly,
+                "MinMeasuredValue",
+            ),
             ZclValue::U16(min),
         );
         register(
             &mut store,
-            definition(ATTR_MAX_MEASURED_VALUE, ZclDataType::U16, AttributeAccess::ReadOnly, "MaxMeasuredValue"),
+            AttributeDefinition::new(
+                ATTR_MAX_MEASURED_VALUE,
+                ZclDataType::U16,
+                AttributeAccess::ReadOnly,
+                "MaxMeasuredValue",
+            ),
             ZclValue::U16(max),
         );
         register(
             &mut store,
-            definition(ATTR_TOLERANCE, ZclDataType::U16, AttributeAccess::ReadOnly, "Tolerance"),
+            AttributeDefinition::new(ATTR_TOLERANCE, ZclDataType::U16, AttributeAccess::ReadOnly, "Tolerance"),
             ZclValue::U16(0),
         );
         Self { store }
@@ -60,7 +75,7 @@ impl FlowMeasurementCluster {
 
     /// Update the measured flow value (in units of 0.1 m³/h).
     #[inline]
-    pub fn set_flow(&mut self, value: u16) { update(&mut self.store, ATTR_MEASURED_VALUE, ZclValue::U16(value)); }
+    pub fn set_flow(&mut self, value: u16) { self.store.update(ATTR_MEASURED_VALUE, ZclValue::U16(value)); }
 }
 
 impl Cluster for FlowMeasurementCluster {

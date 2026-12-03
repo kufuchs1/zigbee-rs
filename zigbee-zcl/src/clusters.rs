@@ -62,8 +62,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    data_types::{ZclDataType, ZclValue},
+    attribute::{AttributeDefinition, AttributeStore},
+    data_types::ZclValue,
 };
 
 /// A cluster's part in behaviour that spans more than one cluster or needs
@@ -273,17 +273,6 @@ impl<const N: usize> AttributeStoreMutAccess for AttributeStore<N> {
     }
 }
 
-/// The definition of attribute `id`, called `name`, of type `data_type` with
-/// `access`.
-pub(crate) const fn definition(
-    id: AttributeId,
-    data_type: ZclDataType,
-    access: AttributeAccess,
-    name: &'static str,
-) -> AttributeDefinition {
-    AttributeDefinition { id, data_type, access, name }
-}
-
 /// Register attribute `definition` with its `initial` value in the store of
 /// a cluster server.
 ///
@@ -296,16 +285,6 @@ pub(crate) fn register<const N: usize>(
 ) {
     let registered = store.register(definition, initial);
     debug_assert!(registered.is_ok(), "a cluster server's store holds every attribute it registers");
-}
-
-/// Set attribute `id`, which the cluster server registered itself, to
-/// `value`, bypassing access control.
-///
-/// Setting fails only for an attribute the store does not hold, which a debug
-/// build checks.
-pub(crate) fn update<const N: usize>(store: &mut AttributeStore<N>, id: AttributeId, value: ZclValue) {
-    let updated = store.set_raw(id, value);
-    debug_assert!(updated.is_ok(), "a cluster server updates only attributes it registered");
 }
 
 /// The wire value of `status`.

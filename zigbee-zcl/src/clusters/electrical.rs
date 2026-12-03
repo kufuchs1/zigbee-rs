@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -28,6 +28,149 @@ pub const ATTR_AC_CURRENT_MULTIPLIER: AttributeId = AttributeId(0x0602);
 pub const ATTR_AC_CURRENT_DIVISOR: AttributeId = AttributeId(0x0603);
 pub const ATTR_AC_POWER_MULTIPLIER: AttributeId = AttributeId(0x0604);
 pub const ATTR_AC_POWER_DIVISOR: AttributeId = AttributeId(0x0605);
+
+/// The attributes of the Electrical Measurement cluster with their initial
+/// values.
+const ATTRIBUTES: [AttributeValue; 17] = [
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MEASUREMENT_TYPE,
+            ZclDataType::U32,
+            AttributeAccess::ReadOnly,
+            "MeasurementType",
+        ),
+        value:      ZclValue::U32(0x0000_0008),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(ATTR_DC_VOLTAGE, ZclDataType::I16, AttributeAccess::ReadOnly, "DCVoltage"),
+        value:      ZclValue::I16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(ATTR_DC_CURRENT, ZclDataType::I16, AttributeAccess::ReadOnly, "DCCurrent"),
+        value:      ZclValue::I16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(ATTR_DC_POWER, ZclDataType::I16, AttributeAccess::ReadOnly, "DCPower"),
+        value:      ZclValue::I16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_AC_FREQUENCY,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ACFrequency",
+        ),
+        value:      ZclValue::U16(50),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_RMS_VOLTAGE,
+            ZclDataType::U16,
+            AttributeAccess::Reportable,
+            "RMSVoltage",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_RMS_CURRENT,
+            ZclDataType::U16,
+            AttributeAccess::Reportable,
+            "RMSCurrent",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_ACTIVE_POWER,
+            ZclDataType::I16,
+            AttributeAccess::Reportable,
+            "ActivePower",
+        ),
+        value:      ZclValue::I16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_REACTIVE_POWER,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "ReactivePower",
+        ),
+        value:      ZclValue::I16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_APPARENT_POWER,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ApparentPower",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_POWER_FACTOR,
+            ZclDataType::I8,
+            AttributeAccess::ReadOnly,
+            "PowerFactor",
+        ),
+        value:      ZclValue::I8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_AC_VOLTAGE_MULTIPLIER,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ACVoltageMultiplier",
+        ),
+        value:      ZclValue::U16(1),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_AC_VOLTAGE_DIVISOR,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ACVoltageDivisor",
+        ),
+        value:      ZclValue::U16(1),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_AC_CURRENT_MULTIPLIER,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ACCurrentMultiplier",
+        ),
+        value:      ZclValue::U16(1),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_AC_CURRENT_DIVISOR,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ACCurrentDivisor",
+        ),
+        value:      ZclValue::U16(1),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_AC_POWER_MULTIPLIER,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ACPowerMultiplier",
+        ),
+        value:      ZclValue::U16(1),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_AC_POWER_DIVISOR,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ACPowerDivisor",
+        ),
+        value:      ZclValue::U16(1),
+    },
+];
 
 /// Scaling applied by clients to the raw AC measurement attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,95 +227,7 @@ impl Default for ElectricalMeasurementCluster {
 impl ElectricalMeasurementCluster {
     #[inline]
     #[must_use = "the cluster is only built"]
-    pub fn new() -> Self {
-        let mut store = AttributeStore::new();
-        register(
-            &mut store,
-            definition(ATTR_MEASUREMENT_TYPE, ZclDataType::U32, AttributeAccess::ReadOnly, "MeasurementType"),
-            ZclValue::U32(0x0000_0008),
-        );
-        register(
-            &mut store,
-            definition(ATTR_DC_VOLTAGE, ZclDataType::I16, AttributeAccess::ReadOnly, "DCVoltage"),
-            ZclValue::I16(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_DC_CURRENT, ZclDataType::I16, AttributeAccess::ReadOnly, "DCCurrent"),
-            ZclValue::I16(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_DC_POWER, ZclDataType::I16, AttributeAccess::ReadOnly, "DCPower"),
-            ZclValue::I16(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_AC_FREQUENCY, ZclDataType::U16, AttributeAccess::ReadOnly, "ACFrequency"),
-            ZclValue::U16(50),
-        );
-        register(
-            &mut store,
-            definition(ATTR_RMS_VOLTAGE, ZclDataType::U16, AttributeAccess::Reportable, "RMSVoltage"),
-            ZclValue::U16(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_RMS_CURRENT, ZclDataType::U16, AttributeAccess::Reportable, "RMSCurrent"),
-            ZclValue::U16(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_ACTIVE_POWER, ZclDataType::I16, AttributeAccess::Reportable, "ActivePower"),
-            ZclValue::I16(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_REACTIVE_POWER, ZclDataType::I16, AttributeAccess::ReadOnly, "ReactivePower"),
-            ZclValue::I16(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_APPARENT_POWER, ZclDataType::U16, AttributeAccess::ReadOnly, "ApparentPower"),
-            ZclValue::U16(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_POWER_FACTOR, ZclDataType::I8, AttributeAccess::ReadOnly, "PowerFactor"),
-            ZclValue::I8(0),
-        );
-        register(
-            &mut store,
-            definition(ATTR_AC_VOLTAGE_MULTIPLIER, ZclDataType::U16, AttributeAccess::ReadOnly, "ACVoltageMultiplier"),
-            ZclValue::U16(1),
-        );
-        register(
-            &mut store,
-            definition(ATTR_AC_VOLTAGE_DIVISOR, ZclDataType::U16, AttributeAccess::ReadOnly, "ACVoltageDivisor"),
-            ZclValue::U16(1),
-        );
-        register(
-            &mut store,
-            definition(ATTR_AC_CURRENT_MULTIPLIER, ZclDataType::U16, AttributeAccess::ReadOnly, "ACCurrentMultiplier"),
-            ZclValue::U16(1),
-        );
-        register(
-            &mut store,
-            definition(ATTR_AC_CURRENT_DIVISOR, ZclDataType::U16, AttributeAccess::ReadOnly, "ACCurrentDivisor"),
-            ZclValue::U16(1),
-        );
-        register(
-            &mut store,
-            definition(ATTR_AC_POWER_MULTIPLIER, ZclDataType::U16, AttributeAccess::ReadOnly, "ACPowerMultiplier"),
-            ZclValue::U16(1),
-        );
-        register(
-            &mut store,
-            definition(ATTR_AC_POWER_DIVISOR, ZclDataType::U16, AttributeAccess::ReadOnly, "ACPowerDivisor"),
-            ZclValue::U16(1),
-        );
-        Self { store }
-    }
+    pub const fn new() -> Self { Self { store: AttributeStore::from_array(ATTRIBUTES) } }
 
     /// Configure the multiplier/divisor pairs used to interpret AC readings.
     ///
@@ -197,7 +252,7 @@ impl ElectricalMeasurementCluster {
             (ATTR_AC_POWER_DIVISOR, scaling.power_divisor),
         ];
         for (attribute, value) in values {
-            update(&mut self.store, attribute, ZclValue::U16(value));
+            self.store.update(attribute, ZclValue::U16(value));
         }
         Ok(())
     }
@@ -205,9 +260,9 @@ impl ElectricalMeasurementCluster {
     /// Update electrical measurements.
     #[inline]
     pub fn set_measurements(&mut self, voltage: u16, current: u16, power: i16) {
-        update(&mut self.store, ATTR_RMS_VOLTAGE, ZclValue::U16(voltage));
-        update(&mut self.store, ATTR_RMS_CURRENT, ZclValue::U16(current));
-        update(&mut self.store, ATTR_ACTIVE_POWER, ZclValue::I16(power));
+        self.store.update(ATTR_RMS_VOLTAGE, ZclValue::U16(voltage));
+        self.store.update(ATTR_RMS_CURRENT, ZclValue::U16(current));
+        self.store.update(ATTR_ACTIVE_POWER, ZclValue::I16(power));
     }
 }
 

@@ -5,14 +5,13 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
     clusters::{
         AttributeStoreAccess,
         AttributeStoreMutAccess,
         Cluster,
         ClusterRole,
         append,
-        definition,
         register,
         response,
         status_byte,
@@ -134,7 +133,7 @@ impl GroupsCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_NAME_SUPPORT, ZclDataType::Bitmap8, AttributeAccess::ReadOnly, "NameSupport"),
+            AttributeDefinition::new(ATTR_NAME_SUPPORT, ZclDataType::Bitmap8, AttributeAccess::ReadOnly, "NameSupport"),
             ZclValue::Bitmap8(0x00), // Group names not supported
         );
         Self { groups: heapless::Vec::new(), last_action: GroupAction::None, store }

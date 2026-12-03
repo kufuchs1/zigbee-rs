@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -63,12 +63,17 @@ impl FanControlCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_FAN_MODE, ZclDataType::Enum8, AttributeAccess::ReadWrite, "FanMode"),
+            AttributeDefinition::new(ATTR_FAN_MODE, ZclDataType::Enum8, AttributeAccess::ReadWrite, "FanMode"),
             ZclValue::Enum8(FAN_MODE_AUTO),
         );
         register(
             &mut store,
-            definition(ATTR_FAN_MODE_SEQUENCE, ZclDataType::Enum8, AttributeAccess::ReadWrite, "FanModeSequence"),
+            AttributeDefinition::new(
+                ATTR_FAN_MODE_SEQUENCE,
+                ZclDataType::Enum8,
+                AttributeAccess::ReadWrite,
+                "FanModeSequence",
+            ),
             ZclValue::Enum8(FAN_SEQ_LOW_MED_HIGH_AUTO),
         );
         Self { store }
@@ -76,7 +81,7 @@ impl FanControlCluster {
 
     /// Set the fan mode.
     #[inline]
-    pub fn set_fan_mode(&mut self, mode: u8) { update(&mut self.store, ATTR_FAN_MODE, ZclValue::Enum8(mode)); }
+    pub fn set_fan_mode(&mut self, mode: u8) { self.store.update(ATTR_FAN_MODE, ZclValue::Enum8(mode)); }
 }
 
 impl Cluster for FanControlCluster {
@@ -115,7 +120,7 @@ impl Cluster for FanControlCluster {
 
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        update(&mut self.store, ATTR_FAN_MODE, ZclValue::Enum8(FAN_MODE_AUTO));
-        update(&mut self.store, ATTR_FAN_MODE_SEQUENCE, ZclValue::Enum8(FAN_SEQ_LOW_MED_HIGH_AUTO));
+        self.store.update(ATTR_FAN_MODE, ZclValue::Enum8(FAN_MODE_AUTO));
+        self.store.update(ATTR_FAN_MODE_SEQUENCE, ZclValue::Enum8(FAN_SEQ_LOW_MED_HIGH_AUTO));
     }
 }

@@ -9,8 +9,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -177,7 +177,7 @@ impl GreenPowerCluster {
         if matches!(role, GpRole::Proxy | GpRole::Combined) {
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPP_MAX_PROXY_TABLE_ENTRIES,
                     ZclDataType::U8,
                     AttributeAccess::ReadOnly,
@@ -187,7 +187,7 @@ impl GreenPowerCluster {
             );
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPP_NOTIFICATION_RETRY_NUMBER,
                     ZclDataType::U8,
                     AttributeAccess::ReadWrite,
@@ -197,7 +197,7 @@ impl GreenPowerCluster {
             );
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPP_NOTIFICATION_RETRY_TIMER,
                     ZclDataType::U8,
                     AttributeAccess::ReadWrite,
@@ -207,7 +207,7 @@ impl GreenPowerCluster {
             );
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPP_MAX_SEARCH_COUNTER,
                     ZclDataType::U8,
                     AttributeAccess::ReadWrite,
@@ -220,7 +220,7 @@ impl GreenPowerCluster {
         if matches!(role, GpRole::Sink | GpRole::Combined) {
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPS_MAX_SINK_TABLE_ENTRIES,
                     ZclDataType::U8,
                     AttributeAccess::ReadOnly,
@@ -230,7 +230,7 @@ impl GreenPowerCluster {
             );
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPS_COMMUNICATION_MODE,
                     ZclDataType::Bitmap8,
                     AttributeAccess::ReadWrite,
@@ -240,7 +240,7 @@ impl GreenPowerCluster {
             );
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPS_COMMISSIONING_EXIT_MODE,
                     ZclDataType::Bitmap8,
                     AttributeAccess::ReadWrite,
@@ -250,7 +250,7 @@ impl GreenPowerCluster {
             );
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPS_COMMISSIONING_WINDOW,
                     ZclDataType::U16,
                     AttributeAccess::ReadWrite,
@@ -260,7 +260,7 @@ impl GreenPowerCluster {
             );
             register(
                 &mut store,
-                definition(
+                AttributeDefinition::new(
                     ATTR_GPS_SECURITY_LEVEL,
                     ZclDataType::Bitmap8,
                     AttributeAccess::ReadWrite,
@@ -320,27 +320,15 @@ impl Cluster for GreenPowerCluster {
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
         if matches!(self.role, GpRole::Proxy | GpRole::Combined) {
-            update(
-                &mut self.store,
-                ATTR_GPP_NOTIFICATION_RETRY_NUMBER,
-                ZclValue::U8(DEFAULT_GPP_NOTIFICATION_RETRY_NUMBER),
-            );
-            update(
-                &mut self.store,
-                ATTR_GPP_NOTIFICATION_RETRY_TIMER,
-                ZclValue::U8(DEFAULT_GPP_NOTIFICATION_RETRY_TIMER_MS),
-            );
-            update(&mut self.store, ATTR_GPP_MAX_SEARCH_COUNTER, ZclValue::U8(DEFAULT_GPP_MAX_SEARCH_COUNTER));
+            self.store.update(ATTR_GPP_NOTIFICATION_RETRY_NUMBER, ZclValue::U8(DEFAULT_GPP_NOTIFICATION_RETRY_NUMBER));
+            self.store.update(ATTR_GPP_NOTIFICATION_RETRY_TIMER, ZclValue::U8(DEFAULT_GPP_NOTIFICATION_RETRY_TIMER_MS));
+            self.store.update(ATTR_GPP_MAX_SEARCH_COUNTER, ZclValue::U8(DEFAULT_GPP_MAX_SEARCH_COUNTER));
         }
         if matches!(self.role, GpRole::Sink | GpRole::Combined) {
-            update(&mut self.store, ATTR_GPS_COMMUNICATION_MODE, ZclValue::Bitmap8(DEFAULT_GPS_COMMUNICATION_MODE));
-            update(
-                &mut self.store,
-                ATTR_GPS_COMMISSIONING_EXIT_MODE,
-                ZclValue::Bitmap8(DEFAULT_GPS_COMMISSIONING_EXIT_MODE),
-            );
-            update(&mut self.store, ATTR_GPS_COMMISSIONING_WINDOW, ZclValue::U16(DEFAULT_GPS_COMMISSIONING_WINDOW_S));
-            update(&mut self.store, ATTR_GPS_SECURITY_LEVEL, ZclValue::Bitmap8(DEFAULT_GPS_SECURITY_LEVEL));
+            self.store.update(ATTR_GPS_COMMUNICATION_MODE, ZclValue::Bitmap8(DEFAULT_GPS_COMMUNICATION_MODE));
+            self.store.update(ATTR_GPS_COMMISSIONING_EXIT_MODE, ZclValue::Bitmap8(DEFAULT_GPS_COMMISSIONING_EXIT_MODE));
+            self.store.update(ATTR_GPS_COMMISSIONING_WINDOW, ZclValue::U16(DEFAULT_GPS_COMMISSIONING_WINDOW_S));
+            self.store.update(ATTR_GPS_SECURITY_LEVEL, ZclValue::Bitmap8(DEFAULT_GPS_SECURITY_LEVEL));
         }
     }
 }

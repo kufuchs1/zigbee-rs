@@ -9,17 +9,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{
-        AttributeStoreAccess,
-        AttributeStoreMutAccess,
-        Cluster,
-        ClusterRole,
-        definition,
-        register,
-        response,
-        update,
-    },
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register, response},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -118,7 +109,7 @@ impl IasAceCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_PANEL_STATUS, ZclDataType::Enum8, AttributeAccess::ReadOnly, "PanelStatus"),
+            AttributeDefinition::new(ATTR_PANEL_STATUS, ZclDataType::Enum8, AttributeAccess::ReadOnly, "PanelStatus"),
             ZclValue::Enum8(PANEL_STATUS_DISARMED),
         );
         Self { store }
@@ -163,19 +154,19 @@ impl Cluster for IasAceCluster {
                 };
                 let notification = match arm_mode {
                     ARM_MODE_DISARM => {
-                        update(&mut self.store, ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_DISARMED));
+                        self.store.update(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_DISARMED));
                         ARM_NOTIF_ALL_ZONES_DISARMED
                     },
                     ARM_MODE_ARM_DAY_ZONES_ONLY => {
-                        update(&mut self.store, ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_STAY));
+                        self.store.update(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_STAY));
                         ARM_NOTIF_ONLY_DAY_ZONES_ARMED
                     },
                     ARM_MODE_ARM_NIGHT_ZONES_ONLY => {
-                        update(&mut self.store, ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_NIGHT));
+                        self.store.update(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_NIGHT));
                         ARM_NOTIF_ONLY_NIGHT_ZONES_ARMED
                     },
                     ARM_MODE_ARM_ALL_ZONES => {
-                        update(&mut self.store, ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_AWAY));
+                        self.store.update(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_AWAY));
                         ARM_NOTIF_ALL_ZONES_ARMED
                     },
                     _ => ARM_NOTIF_INVALID_ARM_CODE,
@@ -185,15 +176,15 @@ impl Cluster for IasAceCluster {
                 response(&[notification])
             },
             CMD_EMERGENCY => {
-                update(&mut self.store, ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
+                self.store.update(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
                 Ok(self.build_panel_status_payload(ALARM_STATUS_EMERGENCY))
             },
             CMD_FIRE => {
-                update(&mut self.store, ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
+                self.store.update(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
                 Ok(self.build_panel_status_payload(ALARM_STATUS_FIRE))
             },
             CMD_PANIC => {
-                update(&mut self.store, ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
+                self.store.update(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
                 Ok(self.build_panel_status_payload(ALARM_STATUS_POLICE_PANIC))
             },
             CMD_GET_PANEL_STATUS => Ok(self.build_panel_status_payload(ALARM_STATUS_NO_ALARM)),
@@ -258,6 +249,6 @@ impl Cluster for IasAceCluster {
     /// Basic cluster reset returns it to the idle, disarmed state.
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        update(&mut self.store, ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_DISARMED));
+        self.store.update(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_DISARMED));
     }
 }

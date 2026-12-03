@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -60,7 +60,7 @@ impl IdentifyCluster {
         let mut store = AttributeStore::new();
         register(
             &mut store,
-            definition(ATTR_IDENTIFY_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "IdentifyTime"),
+            AttributeDefinition::new(ATTR_IDENTIFY_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "IdentifyTime"),
             ZclValue::U16(0),
         );
         Self { pending_effect: None, store }
@@ -76,7 +76,7 @@ impl IdentifyCluster {
     pub fn tick(&mut self, elapsed_secs: u16) {
         if let Some(&ZclValue::U16(time)) = self.store.get(ATTR_IDENTIFY_TIME) {
             let remaining = time.saturating_sub(elapsed_secs);
-            update(&mut self.store, ATTR_IDENTIFY_TIME, ZclValue::U16(remaining));
+            self.store.update(ATTR_IDENTIFY_TIME, ZclValue::U16(remaining));
         }
     }
 }
@@ -104,7 +104,7 @@ impl Cluster for IdentifyCluster {
                 let Some(&time) = payload.first_chunk::<2>() else {
                     return Err(ZclStatus::MalformedCommand);
                 };
-                update(&mut self.store, ATTR_IDENTIFY_TIME, ZclValue::U16(u16::from_le_bytes(time)));
+                self.store.update(ATTR_IDENTIFY_TIME, ZclValue::U16(u16::from_le_bytes(time)));
                 Ok(heapless::Vec::new())
             },
             CMD_IDENTIFY_QUERY => {
@@ -145,7 +145,7 @@ impl Cluster for IdentifyCluster {
 
     #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        update(&mut self.store, ATTR_IDENTIFY_TIME, ZclValue::U16(0));
+        self.store.update(ATTR_IDENTIFY_TIME, ZclValue::U16(0));
         self.pending_effect = None;
     }
 }
