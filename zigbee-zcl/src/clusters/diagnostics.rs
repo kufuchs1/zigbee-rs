@@ -7,8 +7,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -29,184 +29,220 @@ pub const ATTR_APS_TX_UCAST_FAIL: AttributeId = AttributeId(0x010B);
 pub const ATTR_LAST_MESSAGE_LQI: AttributeId = AttributeId(0x011C);
 pub const ATTR_LAST_MESSAGE_RSSI: AttributeId = AttributeId(0x011D);
 
+/// The attributes of a new cluster with their values, in registration order.
+const ATTRIBUTES: [AttributeValue; 15] = [
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_NUMBER_OF_RESETS,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "NumberOfResets",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAC_RX_BCAST,
+            ZclDataType::U32,
+            AttributeAccess::ReadOnly,
+            "MacRxBcast",
+        ),
+        value:      ZclValue::U32(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAC_TX_BCAST,
+            ZclDataType::U32,
+            AttributeAccess::ReadOnly,
+            "MacTxBcast",
+        ),
+        value:      ZclValue::U32(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAC_RX_UCAST,
+            ZclDataType::U32,
+            AttributeAccess::ReadOnly,
+            "MacRxUcast",
+        ),
+        value:      ZclValue::U32(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAC_TX_UCAST,
+            ZclDataType::U32,
+            AttributeAccess::ReadOnly,
+            "MacTxUcast",
+        ),
+        value:      ZclValue::U32(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAC_TX_UCAST_RETRY,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "MacTxUcastRetry",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAC_TX_UCAST_FAIL,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "MacTxUcastFail",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_APS_RX_BCAST,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "APSRxBcast",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_APS_TX_BCAST,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "APSTxBcast",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_APS_RX_UCAST,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "APSRxUcast",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_APS_TX_UCAST_SUCCESS,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "APSTxUcastSuccess",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_APS_TX_UCAST_RETRY,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "APSTxUcastRetry",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_APS_TX_UCAST_FAIL,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "APSTxUcastFail",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_LAST_MESSAGE_LQI,
+            ZclDataType::U8,
+            AttributeAccess::ReadOnly,
+            "LastMessageLQI",
+        ),
+        value:      ZclValue::U8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_LAST_MESSAGE_RSSI,
+            ZclDataType::I8,
+            AttributeAccess::ReadOnly,
+            "LastMessageRSSI",
+        ),
+        value:      ZclValue::I8(0),
+    },
+];
+
 /// Diagnostics cluster implementation.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "public name of zigbee-zcl (`clusters::diagnostics::DiagnosticsCluster`); the rename belongs to the \
+              integration step"
+)]
 pub struct DiagnosticsCluster {
+    /// The cluster's attributes.
     store: AttributeStore<15>,
 }
 
 impl Default for DiagnosticsCluster {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl DiagnosticsCluster {
-    pub fn new() -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_NUMBER_OF_RESETS,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "NumberOfResets",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAC_RX_BCAST,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MacRxBcast",
-            },
-            ZclValue::U32(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAC_TX_BCAST,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MacTxBcast",
-            },
-            ZclValue::U32(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAC_RX_UCAST,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MacRxUcast",
-            },
-            ZclValue::U32(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAC_TX_UCAST,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MacTxUcast",
-            },
-            ZclValue::U32(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAC_TX_UCAST_RETRY,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MacTxUcastRetry",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAC_TX_UCAST_FAIL,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MacTxUcastFail",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_APS_RX_BCAST,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "APSRxBcast",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_APS_TX_BCAST,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "APSTxBcast",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_APS_RX_UCAST,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "APSRxUcast",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_APS_TX_UCAST_SUCCESS,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "APSTxUcastSuccess",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_APS_TX_UCAST_RETRY,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "APSTxUcastRetry",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_APS_TX_UCAST_FAIL,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "APSTxUcastFail",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LAST_MESSAGE_LQI,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "LastMessageLQI",
-            },
-            ZclValue::U8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LAST_MESSAGE_RSSI,
-                data_type: ZclDataType::I8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "LastMessageRSSI",
-            },
-            ZclValue::I8(0),
-        );
-        Self { store }
-    }
-
     /// Increment a U16 or U32 counter attribute by one (saturating).
+    #[inline]
     pub fn increment_counter(&mut self, attr: AttributeId) {
         match self.store.get(attr) {
-            Some(ZclValue::U16(v)) => {
-                let _ = self.store.set_raw(attr, ZclValue::U16(v.saturating_add(1)));
+            Some(&ZclValue::U16(count)) => {
+                self.store.update(attr, ZclValue::U16(count.saturating_add(1)));
             },
-            Some(ZclValue::U32(v)) => {
-                let _ = self.store.set_raw(attr, ZclValue::U32(v.saturating_add(1)));
+            Some(&ZclValue::U32(count)) => {
+                self.store.update(attr, ZclValue::U32(count.saturating_add(1)));
             },
             _ => {},
         }
     }
+
+    /// A cluster with every attribute at its default.
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub const fn new() -> Self { Self { store: AttributeStore::from_array(ATTRIBUTES) } }
 }
 
 impl Cluster for DiagnosticsCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId(0x0B05) }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         // No cluster-specific commands defined for Diagnostics cluster.
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
     /// No writable attributes: every counter is a monitoring statistic
     /// maintained by the stack, not application state a Basic cluster reset
     /// should discard.
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {}
 }
