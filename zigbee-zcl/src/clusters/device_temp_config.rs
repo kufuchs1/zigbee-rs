@@ -11,8 +11,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -27,154 +27,190 @@ pub const ATTR_LOW_TEMP_DWELL_TRIP_POINT: AttributeId = AttributeId(0x0013);
 pub const ATTR_HIGH_TEMP_DWELL_TRIP_POINT: AttributeId = AttributeId(0x0014);
 pub const TEMPERATURE_UNAVAILABLE: i16 = i16::MIN;
 
+/// The attributes of a new cluster with their values, in registration order.
+const ATTRIBUTES: [AttributeValue; 9] = [
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_CURRENT_TEMPERATURE,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "CurrentTemperature",
+        ),
+        value:      ZclValue::I16(TEMPERATURE_UNAVAILABLE),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MIN_TEMP_EXPERIENCED,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "MinTempExperienced",
+        ),
+        value:      ZclValue::I16(TEMPERATURE_UNAVAILABLE),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAX_TEMP_EXPERIENCED,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "MaxTempExperienced",
+        ),
+        value:      ZclValue::I16(TEMPERATURE_UNAVAILABLE),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_OVER_TEMP_TOTAL_DWELL,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "OverTempTotalDwell",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_DEVICE_TEMP_ALARM_MASK,
+            ZclDataType::U8,
+            AttributeAccess::ReadWrite,
+            "DeviceTempAlarmMask",
+        ),
+        value:      ZclValue::U8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_LOW_TEMP_THRESHOLD,
+            ZclDataType::I16,
+            AttributeAccess::ReadWrite,
+            "LowTempThreshold",
+        ),
+        value:      ZclValue::I16(-4000),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_HIGH_TEMP_THRESHOLD,
+            ZclDataType::I16,
+            AttributeAccess::ReadWrite,
+            "HighTempThreshold",
+        ),
+        value:      ZclValue::I16(8500),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_LOW_TEMP_DWELL_TRIP_POINT,
+            ZclDataType::U24,
+            AttributeAccess::ReadWrite,
+            "LowTempDwellTripPoint",
+        ),
+        value:      ZclValue::U32(1),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_HIGH_TEMP_DWELL_TRIP_POINT,
+            ZclDataType::U24,
+            AttributeAccess::ReadWrite,
+            "HighTempDwellTripPoint",
+        ),
+        value:      ZclValue::U32(1),
+    },
+];
+
 /// Device Temperature Configuration cluster.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "public name of zigbee-zcl (`clusters::device_temp_config::DeviceTempConfigCluster`); the rename belongs \
+              to the integration step"
+)]
 pub struct DeviceTempConfigCluster {
+    /// The cluster's attributes.
     store: AttributeStore<9>,
 }
 
 impl Default for DeviceTempConfigCluster {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl DeviceTempConfigCluster {
-    pub fn new() -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_CURRENT_TEMPERATURE,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "CurrentTemperature",
-            },
-            ZclValue::I16(TEMPERATURE_UNAVAILABLE),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MIN_TEMP_EXPERIENCED,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MinTempExperienced",
-            },
-            ZclValue::I16(TEMPERATURE_UNAVAILABLE),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAX_TEMP_EXPERIENCED,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MaxTempExperienced",
-            },
-            ZclValue::I16(TEMPERATURE_UNAVAILABLE),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OVER_TEMP_TOTAL_DWELL,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "OverTempTotalDwell",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_DEVICE_TEMP_ALARM_MASK,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "DeviceTempAlarmMask",
-            },
-            ZclValue::U8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LOW_TEMP_THRESHOLD,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "LowTempThreshold",
-            },
-            ZclValue::I16(-4000),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_HIGH_TEMP_THRESHOLD,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "HighTempThreshold",
-            },
-            ZclValue::I16(8500),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LOW_TEMP_DWELL_TRIP_POINT,
-                data_type: ZclDataType::U24,
-                access:    AttributeAccess::ReadWrite,
-                name:      "LowTempDwellTripPoint",
-            },
-            ZclValue::U32(1),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_HIGH_TEMP_DWELL_TRIP_POINT,
-                data_type: ZclDataType::U24,
-                access:    AttributeAccess::ReadWrite,
-                name:      "HighTempDwellTripPoint",
-            },
-            ZclValue::U32(1),
-        );
-        Self { store }
-    }
+    /// A cluster with every attribute at its default.
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub const fn new() -> Self { Self { store: AttributeStore::from_array(ATTRIBUTES) } }
 
     /// Update the current device temperature in **centi-degrees Celsius**
     /// (e.g., pass 2500 for 25.00 °C).  Also updates `MinTempExperienced`
     /// and `MaxTempExperienced` when the new value extends the observed range.
+    #[inline]
     pub fn set_temperature(&mut self, temp_centi_c: i16) {
         let initialized =
             !matches!(self.store.get(ATTR_CURRENT_TEMPERATURE), Some(ZclValue::I16(TEMPERATURE_UNAVAILABLE)));
 
-        let _ = self.store.set_raw(ATTR_CURRENT_TEMPERATURE, ZclValue::I16(temp_centi_c));
+        self.store.update(ATTR_CURRENT_TEMPERATURE, ZclValue::I16(temp_centi_c));
 
         if !initialized {
-            let _ = self.store.set_raw(ATTR_MIN_TEMP_EXPERIENCED, ZclValue::I16(temp_centi_c));
-            let _ = self.store.set_raw(ATTR_MAX_TEMP_EXPERIENCED, ZclValue::I16(temp_centi_c));
+            self.store.update(ATTR_MIN_TEMP_EXPERIENCED, ZclValue::I16(temp_centi_c));
+            self.store.update(ATTR_MAX_TEMP_EXPERIENCED, ZclValue::I16(temp_centi_c));
             return;
         }
 
         let current_min = match self.store.get(ATTR_MIN_TEMP_EXPERIENCED) {
-            Some(ZclValue::I16(v)) => *v,
+            Some(&ZclValue::I16(value)) => value,
             _ => i16::MAX,
         };
         if temp_centi_c < current_min {
-            let _ = self.store.set_raw(ATTR_MIN_TEMP_EXPERIENCED, ZclValue::I16(temp_centi_c));
+            self.store.update(ATTR_MIN_TEMP_EXPERIENCED, ZclValue::I16(temp_centi_c));
         }
 
         let current_max = match self.store.get(ATTR_MAX_TEMP_EXPERIENCED) {
-            Some(ZclValue::I16(v)) => *v,
+            Some(&ZclValue::I16(value)) => value,
             _ => i16::MIN,
         };
         if temp_centi_c > current_max {
-            let _ = self.store.set_raw(ATTR_MAX_TEMP_EXPERIENCED, ZclValue::I16(temp_centi_c));
+            self.store.update(ATTR_MAX_TEMP_EXPERIENCED, ZclValue::I16(temp_centi_c));
         }
     }
 }
 
 impl Cluster for DeviceTempConfigCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::DEVICE_TEMP_CONFIG }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
         // CurrentTemperature/MinTempExperienced/MaxTempExperienced/
         // OverTempTotalDwell are read-only history fed by the driver via
         // `set_temperature` and are preserved.
-        let _ = self.store.set_raw(ATTR_DEVICE_TEMP_ALARM_MASK, ZclValue::U8(0));
-        let _ = self.store.set_raw(ATTR_LOW_TEMP_THRESHOLD, ZclValue::I16(-4000));
-        let _ = self.store.set_raw(ATTR_HIGH_TEMP_THRESHOLD, ZclValue::I16(8500));
-        let _ = self.store.set_raw(ATTR_LOW_TEMP_DWELL_TRIP_POINT, ZclValue::U32(1));
-        let _ = self.store.set_raw(ATTR_HIGH_TEMP_DWELL_TRIP_POINT, ZclValue::U32(1));
+        self.store.update(ATTR_DEVICE_TEMP_ALARM_MASK, ZclValue::U8(0));
+        self.store.update(ATTR_LOW_TEMP_THRESHOLD, ZclValue::I16(-4000));
+        self.store.update(ATTR_HIGH_TEMP_THRESHOLD, ZclValue::I16(8500));
+        self.store.update(ATTR_LOW_TEMP_DWELL_TRIP_POINT, ZclValue::U32(1));
+        self.store.update(ATTR_HIGH_TEMP_DWELL_TRIP_POINT, ZclValue::U32(1));
     }
 }

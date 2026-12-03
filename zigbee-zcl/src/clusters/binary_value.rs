@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -22,96 +22,130 @@ pub const ATTR_RELINQUISH_DEFAULT: AttributeId = AttributeId(0x0068);
 pub const ATTR_STATUS_FLAGS: AttributeId = AttributeId(0x006F);
 pub const ATTR_APPLICATION_TYPE: AttributeId = AttributeId(0x0100);
 
+/// The attributes of a new cluster with their values, in registration order.
+const ATTRIBUTES: [AttributeValue; 6] = [
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_OUT_OF_SERVICE,
+            ZclDataType::Bool,
+            AttributeAccess::ReadWrite,
+            "OutOfService",
+        ),
+        value:      ZclValue::Bool(false),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_PRESENT_VALUE,
+            ZclDataType::Bool,
+            AttributeAccess::ReadWrite,
+            "PresentValue",
+        ),
+        value:      ZclValue::Bool(false),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_STATUS_FLAGS,
+            ZclDataType::U8,
+            AttributeAccess::ReadOnly,
+            "StatusFlags",
+        ),
+        value:      ZclValue::U8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_RELIABILITY,
+            ZclDataType::U8,
+            AttributeAccess::ReadWrite,
+            "Reliability",
+        ),
+        value:      ZclValue::U8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_RELINQUISH_DEFAULT,
+            ZclDataType::Bool,
+            AttributeAccess::ReadWrite,
+            "RelinquishDefault",
+        ),
+        value:      ZclValue::Bool(false),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_APPLICATION_TYPE,
+            ZclDataType::U32,
+            AttributeAccess::ReadOnly,
+            "ApplicationType",
+        ),
+        value:      ZclValue::U32(0),
+    },
+];
+
 /// Binary Value cluster.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "public name of zigbee-zcl (`clusters::binary_value::BinaryValueCluster`); the rename belongs to the \
+              integration step"
+)]
 pub struct BinaryValueCluster {
+    /// The cluster's attributes.
     store: AttributeStore<8>,
 }
 
 impl Default for BinaryValueCluster {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl BinaryValueCluster {
-    pub fn new() -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OUT_OF_SERVICE,
-                data_type: ZclDataType::Bool,
-                access:    AttributeAccess::ReadWrite,
-                name:      "OutOfService",
-            },
-            ZclValue::Bool(false),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_PRESENT_VALUE,
-                data_type: ZclDataType::Bool,
-                access:    AttributeAccess::ReadWrite,
-                name:      "PresentValue",
-            },
-            ZclValue::Bool(false),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_STATUS_FLAGS,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "StatusFlags",
-            },
-            ZclValue::U8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_RELIABILITY,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "Reliability",
-            },
-            ZclValue::U8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_RELINQUISH_DEFAULT,
-                data_type: ZclDataType::Bool,
-                access:    AttributeAccess::ReadWrite,
-                name:      "RelinquishDefault",
-            },
-            ZclValue::Bool(false),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_APPLICATION_TYPE,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ApplicationType",
-            },
-            ZclValue::U32(0),
-        );
-        Self { store }
-    }
+    /// A cluster with every attribute at its default.
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub const fn new() -> Self { Self { store: AttributeStore::from_array(ATTRIBUTES) } }
 
     /// Set the binary value.
-    pub fn set_present_value(&mut self, active: bool) {
-        let _ = self.store.set_raw(ATTR_PRESENT_VALUE, ZclValue::Bool(active));
-    }
+    #[inline]
+    pub fn set_present_value(&mut self, active: bool) { self.store.update(ATTR_PRESENT_VALUE, ZclValue::Bool(active)); }
 }
 
 impl Cluster for BinaryValueCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::BINARY_VALUE }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self.store.set_raw(ATTR_OUT_OF_SERVICE, ZclValue::Bool(false));
-        let _ = self.store.set_raw(ATTR_PRESENT_VALUE, ZclValue::Bool(false));
-        let _ = self.store.set_raw(ATTR_RELIABILITY, ZclValue::U8(0));
-        let _ = self.store.set_raw(ATTR_RELINQUISH_DEFAULT, ZclValue::Bool(false));
+        self.store.update(ATTR_OUT_OF_SERVICE, ZclValue::Bool(false));
+        self.store.update(ATTR_PRESENT_VALUE, ZclValue::Bool(false));
+        self.store.update(ATTR_RELIABILITY, ZclValue::U8(0));
+        self.store.update(ATTR_RELINQUISH_DEFAULT, ZclValue::Bool(false));
     }
 }
