@@ -701,7 +701,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
             return Err(MacError::InvalidParameter);
         }
         self.phy.set_channel(channel).map_err(phy_error)?;
-        self.pib.current_channel = channel;
+        self.pib.set_current_channel(channel);
         Ok(())
     }
 
@@ -714,8 +714,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
             extended_address: self.pib.extended_address(),
         });
         self.phy.set_address_filter(filter).map_err(phy_error)?;
-        self.pib.pan_id = pan_id;
-        self.pib.short_address = short_address;
+        self.pib.set_addresses(pan_id, short_address);
         Ok(())
     }
 
@@ -1347,7 +1346,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
         let kind = data[0] & 0x07;
         if let Want::Beacons(channel, descriptors) = want {
             if kind == 0x00
-                && let Some(descriptor) = parse_beacon(*channel, data, frame.lqi)
+                && let Some(descriptor) = parse_beacon(*channel, data, frame.lqi())
             {
                 upsert_pan_descriptor(descriptors, descriptor);
             }
@@ -1407,7 +1406,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             None
         } else if command {
             if R::PARENT {
-                let lqi = frame.lqi;
+                let lqi = frame.lqi();
                 let ack_frame_pending = match ack {
                     Some((_, frame_pending)) => Some(frame_pending),
                     None => self.auto_ack_frame_pending(data, exact, acked_without_frame_pending),
@@ -1446,13 +1445,13 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
         rx_indication! {frame, McpsDataIndication {
             src_address: source,
             dst_address: destination,
-            lqi: frame.lqi,
+            lqi: frame.lqi(),
             #[cfg(not(any(feature = "green-power", feature = "timed-tx")))]
             payload: MacFrame::from_slice(&data[payload_offset..])?,
             #[cfg(all(feature = "green-power", not(feature = "timed-tx")))]
             payload: MacFrame::from_slice(&data[payload_offset..])?.with_mac_sequence(data[2]),
             #[cfg(feature = "timed-tx")]
-            payload: timed_payload(&data[payload_offset..], data[2], frame.rx_end_us)?,
+            payload: timed_payload(&data[payload_offset..], data[2], frame.rx_end_us())?,
             security_use,
         }}
     }
@@ -1494,9 +1493,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             MacAddress::Short(_, address) => (address, [0; 8]),
             MacAddress::Extended(_, address) => (ShortAddress(0xFFFF), address),
         };
-        self.pib.coord_short_address = coord_short;
-        self.pib.coord_extended_address = coord_extended;
-        self.pib.associated_pan_coord = false;
+        self.pib.set_coordinator(coord_short, coord_extended);
         self.pending_rx.clear();
         self.pending_error = None;
         Ok(())
@@ -1504,9 +1501,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
 
     fn clear_association(&mut self) -> Result<(), MacError> {
         self.set_addresses(PanId(0xFFFF), ShortAddress(0xFFFF))?;
-        self.pib.coord_short_address = ShortAddress(0xFFFF);
-        self.pib.coord_extended_address = [0; 8];
-        self.pib.associated_pan_coord = false;
+        self.pib.set_coordinator(ShortAddress(0xFFFF), [0; 8]);
         self.pending_rx.clear();
         self.pending_error = None;
         Ok(())
@@ -1545,7 +1540,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
                 return Err(MacError::AssociationDenied);
             }
             self.set_addresses(self.pib.pan_id(), short_address)?;
-            self.pib.associated_pan_coord = true;
+            self.pib.set_associated_pan_coord(true);
         }
         Ok(MlmeAssociateConfirm { short_address, status })
     }
@@ -2188,8 +2183,8 @@ mod tests {
             0x8C, 0x10, 0x32, 0x54, 0x76, 0x98, 0x20, // NWK FC v3, SrcID, Off
         ];
         let mut frame = PhyRxFrame::from_slice(&gpdf, 150).unwrap();
-        assert_eq!(frame.rx_end_us, 0);
-        frame.rx_end_us = 0xDEAD_BEEF;
+        assert_eq!(frame.rx_end_us(), 0);
+        frame.set_rx_end_us(0xDEAD_BEEF);
         core.phy_mut().rx_frames.push_back(Ok(Some(frame))).unwrap();
 
         let indication = block_on(core.receive_data(5_000)).unwrap();
@@ -2198,7 +2193,7 @@ mod tests {
         assert_eq!(indication.payload.mac_sequence(), 0xA7);
 
         frame.set(&gpdf, 150).unwrap();
-        assert_eq!(frame.rx_end_us, 0);
+        assert_eq!(frame.rx_end_us(), 0);
     }
 
     /// `rx-rssi`: the PHY's RSSI reaches the data indication; a frame whose
@@ -2213,9 +2208,9 @@ mod tests {
             0x8C, 0x10, 0x32, 0x54, 0x76, 0x98, 0x20, // NWK FC v3, SrcID, Off
         ];
         let unmeasured = PhyRxFrame::from_slice(&gpdf, 150).unwrap();
-        assert_eq!(unmeasured.rssi_dbm, crate::RSSI_UNKNOWN_DBM);
+        assert_eq!(unmeasured.rssi_dbm(), crate::RSSI_UNKNOWN_DBM);
         let mut measured = unmeasured;
-        measured.rssi_dbm = -57;
+        measured.set_rssi_dbm(-57);
         let rx = &mut core.phy_mut().rx_frames;
         rx.push_back(Ok(Some(measured))).unwrap();
         rx.push_back(Ok(Some(unmeasured))).unwrap();

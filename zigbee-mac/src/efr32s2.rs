@@ -43,19 +43,21 @@ use crate::{
     AckWaitTx,
     MAX_PHY_FRAME_LEN,
     MacError,
+    MacPib,
     MacRole,
     Parent,
     PhyAddressFilter,
     PhyCapabilities,
     PhyError,
     PhyRxFrame,
+    PibAttribute,
+    PibValue,
     PlatformServices,
     PollAckReport,
     RadioPhy,
     SoftMacCore,
     TxParams,
     lqi,
-    pib::{MacPib, PibAttribute, PibValue},
 };
 use core::future::{self, Future};
 use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio, RadioError, RadioToken};

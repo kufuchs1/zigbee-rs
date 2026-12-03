@@ -28,7 +28,10 @@
 // `clamp` and `abs_diff` of the LQI scale in a const fn (`const_cmp`,
 // `const_trait_impl`), and `widen`/`truncate` (`integer_widen_truncate`) for
 // the conversions that cannot lose bits or keep the low bits on purpose.
-#![feature(const_cmp, const_trait_impl, integer_widen_truncate)]
+// Default values on struct fields (`default_field_values`), so the PIB's
+// IEEE 802.15.4 defaults stand at their fields and its constructor writes
+// `..`.
+#![feature(const_cmp, const_trait_impl, default_field_values, integer_widen_truncate)]
 
 /// The assertions of the tests that hand back the value they check.
 #[cfg(test)]
@@ -63,19 +66,20 @@ use core::future::{self, Future};
 pub use phy::RSSI_UNKNOWN_DBM;
 pub use phy::{
     AckResult,
+    AddressFilter as PhyAddressFilter,
+    Capabilities as PhyCapabilities,
+    Error as PhyError,
     MAX_PHY_FRAME_LEN,
-    PhyAddressFilter,
-    PhyCapabilities,
-    PhyError,
-    PhyRxFrame,
     PollAckReport,
-    RadioPhy,
+    Radio as RadioPhy,
+    RxFrame as PhyRxFrame,
     TxParams,
 };
-pub use pib::{MacPib, PibAttribute, PibError, PibValue};
-pub use platform::{ForwardAesProvider, PlatformServices, WrappingTickExtender};
+pub use pib::{Error as PibError, PibAttribute, PibValue, State as MacPib};
+pub use platform::{Services as PlatformServices, WrappingTickExtender};
 pub use primitives::*;
 pub use soft_mac::{AckWaitTx, EndDevice, FullTx, MacRole, Parent, SoftMacCore, SoftwareTx, TxOffload};
+pub use zigbee_crypto::ForwardAesProvider;
 use zigbee_types::{MacAddress, TxPower};
 
 // ── Error types ─────────────────────────────────────────────────

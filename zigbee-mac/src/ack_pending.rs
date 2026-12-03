@@ -7,7 +7,7 @@
 //! exact child identity from a received MAC Data Request.
 //!
 //! The parent MAC core arms an entry through
-//! [`RadioPhy::set_ack_frame_pending`](crate::phy::RadioPhy::set_ack_frame_pending)
+//! [`RadioPhy::set_ack_frame_pending`](crate::RadioPhy::set_ack_frame_pending)
 //! with exactly one owner: the PHY. The core's software pending queue for
 //! this ACK path stays at `PENDING = 0`.
 //!

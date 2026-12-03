@@ -10,7 +10,7 @@
 macro_rules! rx_indication {
     ($frame:expr, $indication:expr) => {{
         let mut indication = $indication;
-        indication.payload.set_rssi_dbm($frame.rssi_dbm);
+        indication.payload.set_rssi_dbm($frame.rssi_dbm());
         Some(indication)
     }};
 }
@@ -30,7 +30,7 @@ macro_rules! rx_indication {
 #[cfg_attr(not(feature = "_efr32s2"), expect(unused_macros, reason = "no chip backend is built"))]
 macro_rules! rx_rssi {
     ($frame:expr, $rssi_dbm:expr) => {
-        $frame.rssi_dbm = $rssi_dbm
+        $frame.set_rssi_dbm($rssi_dbm)
     };
 }
 
