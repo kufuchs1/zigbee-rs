@@ -4,7 +4,7 @@
 
 use aes::{
     Aes128,
-    cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
+    cipher::{BlockCipherEncrypt, KeyInit},
 };
 
 pub mod ctr_drbg;
@@ -107,7 +107,7 @@ pub struct SoftwareAes128(Aes128);
 
 impl SoftwareAes128 {
     /// Expand `key` into round keys ready for [`Aes128Forward::encrypt_block`].
-    pub fn new(key: &AesKey) -> Self { Self(Aes128::new(GenericArray::from_slice(key))) }
+    pub fn new(key: &AesKey) -> Self { Self(Aes128::new(key.into())) }
 }
 
 impl Aes128Forward for SoftwareAes128 {
@@ -116,9 +116,7 @@ impl Aes128Forward for SoftwareAes128 {
 
     #[inline(always)]
     fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), Self::Error> {
-        let mut generic = GenericArray::clone_from_slice(block);
-        self.0.encrypt_block(&mut generic);
-        block.copy_from_slice(generic.as_slice());
+        self.0.encrypt_block(block.into());
         Ok(())
     }
 }

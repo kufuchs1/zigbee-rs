@@ -28,6 +28,18 @@ and the components clippy, rustfmt, rust-src and llvm-tools.
 `.cargo/config.toml` builds for the host (`target = "host-tuple"`); target
 builds pass `--target thumbv8m.main-none-eabihf`.
 
+## Dependencies
+
+Every external crate comes from its upstream git `main`/`master` branch
+(`[workspace.dependencies]` in the root `Cargo.toml`), and
+`[patch.crates-io]` there makes every transitive copy resolve to the same
+git sources: one Embassy (`embassy-time`, `embassy-time-driver`,
+`embassy-time-queue-utils`, `embassy-futures`), one `heapless`, one
+`critical-section`, the RustCrypto `aes`/`cipher` stack. `Cargo.lock`
+records the commits the matrix last passed with; `cargo update` moves
+them to the branches' current heads, after which `ci/check.sh` shows
+whether an upstream change needs the code adapted.
+
 ## The check matrix
 
 ```bash

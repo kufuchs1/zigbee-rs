@@ -127,6 +127,16 @@ The repository follows the conventions of `kufuchs1/nrf-ble` and
   `#[expect(clippy::…, reason = "…")]` goes only on the smallest item, with a
   precise reason, where a real fix is impossible (register layout, FFI or
   linker contract, vendor ABI). Never `#[allow]`;
+- every external crate from its upstream git `main`/`master` branch,
+  declared once in `[workspace.dependencies]` of the root `Cargo.toml`
+  (members use `{ workspace = true }`), never a crates.io version. The
+  root `[patch.crates-io]` table points every transitive copy at the same
+  git sources (one Embassy, one `embassy-time`); a chip's HAL (for example
+  `embassy-nrf` or `esp-hal`) and the crates it pulls in get their entries
+  there too. A restored manifest's crates.io requirements are converted to
+  this, and code that used an older release is adapted to the API on
+  `main`. Only crates whose upstream branch has moved to an incompatible
+  major version stay on crates.io (the root `Cargo.toml` lists them);
 - no cfg, feature or optional dependency that serves no code in the tree;
 - vendor SDK code (Silicon Labs MSLA, TI, Espressif, Nordic, ...) is never
   copied: register addresses and values are facts taken from headers and

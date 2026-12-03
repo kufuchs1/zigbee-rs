@@ -8,7 +8,7 @@ description = "Zigbee device runtime — event loop, device builder, NV storage"
 
 [dependencies]
 # `host-passthrough` queue only.
-critical-section = { version = "1.2", optional = true }
+critical-section = { workspace = true, optional = true }
 embedded-storage = { workspace = true }
 heapless = { workspace = true }
 zigbee-types = { version = "0.1.0", path = "../zigbee-types" }
@@ -199,7 +199,7 @@ compact-single-endpoint = [
 ]
 
 [dev-dependencies]
-critical-section = { version = "1.2", features = ["std"] }
+critical-section = { workspace = true, features = ["std"] }
 # Runtime unit tests expose coordinator helpers under `cfg(test)`; compile the
 # BDB formation implementation without enabling router behavior.
 zigbee-bdb = { path = "../zigbee-bdb", default-features = false, features = ["formation"] }

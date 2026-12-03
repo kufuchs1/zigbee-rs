@@ -46,10 +46,69 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kufuchs1/zigbee-rs"
 
+# Every external crate from its upstream git main/master branch, like
+# nrf-ble and nrf-ll; [patch.crates-io] below makes every transitive copy
+# resolve to the same git sources (one embassy, one embassy-time).
 [workspace.dependencies]
-embedded-storage = "0.3"
-heapless = "0.9"
-log = "0.4"
+aes = { git = "https://github.com/RustCrypto/block-ciphers", branch = "master", default-features = false }
+cortex-m = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
+critical-section = { git = "https://github.com/rust-embedded/critical-section", branch = "main" }
+embassy-futures = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+embassy-time = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+embedded-hal = { git = "https://github.com/rust-embedded/embedded-hal", branch = "master" }
+embedded-storage = { git = "https://github.com/rust-embedded-community/embedded-storage", branch = "master" }
+heapless = { git = "https://github.com/rust-embedded/heapless", branch = "main" }
+log = { git = "https://github.com/rust-lang/log", branch = "main" }
+pollster = { git = "https://github.com/zesterer/pollster", branch = "master" }
+tokio = { git = "https://github.com/tokio-rs/tokio", branch = "master" }
+
+# Every crate in the graph that has a compatible upstream branch. Older
+# majors whose upstream branch has moved on stay on crates.io: cortex-m's
+# bare-metal 0.2 (rustc_version 0.2, semver 0.9, semver-parser 0.7),
+# bitfield 0.13 and embedded-hal 0.2 (nb 0.1), heapless's hash32 0.3,
+# embassy-time's futures-core 0.3, cpufeatures's libc 0.2 (both branches are
+# 1.0 pre-releases), and unitrait-macros' syn 2. unitrait itself comes from
+# the git revision Embassy pins.
+[patch.crates-io]
+embassy-executor-timer-queue = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+embassy-futures = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+embassy-time = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
+aes = { git = "https://github.com/RustCrypto/block-ciphers", branch = "master" }
+cipher = { git = "https://github.com/RustCrypto/traits", branch = "master" }
+crypto-common = { git = "https://github.com/RustCrypto/traits", branch = "master" }
+hybrid-array = { git = "https://github.com/RustCrypto/hybrid-array", branch = "master" }
+cpubits = { git = "https://github.com/RustCrypto/utils", branch = "master" }
+cpufeatures = { git = "https://github.com/RustCrypto/utils", branch = "master" }
+inout = { git = "https://github.com/RustCrypto/utils", branch = "master" }
+typenum = { git = "https://github.com/paholg/typenum", branch = "main" }
+cortex-m = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
+cortex-m-macros = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
+critical-section = { git = "https://github.com/rust-embedded/critical-section", branch = "main" }
+embedded-hal = { git = "https://github.com/rust-embedded/embedded-hal", branch = "master" }
+embedded-hal-async = { git = "https://github.com/rust-embedded/embedded-hal", branch = "master" }
+heapless = { git = "https://github.com/rust-embedded/heapless", branch = "main" }
+nb = { git = "https://github.com/rust-embedded/nb", branch = "master" }
+volatile-register = { git = "https://github.com/rust-embedded/volatile-register", branch = "master" }
+vcell = { git = "https://github.com/japaric/vcell", branch = "master" }
+embedded-storage = { git = "https://github.com/rust-embedded-community/embedded-storage", branch = "master" }
+log = { git = "https://github.com/rust-lang/log", branch = "main" }
+pin-project-lite = { git = "https://github.com/taiki-e/pin-project-lite", branch = "main" }
+pollster = { git = "https://github.com/zesterer/pollster", branch = "master" }
+tokio = { git = "https://github.com/tokio-rs/tokio", branch = "master" }
+tokio-macros = { git = "https://github.com/tokio-rs/tokio", branch = "master" }
+proc-macro2 = { git = "https://github.com/dtolnay/proc-macro2", branch = "master" }
+quote = { git = "https://github.com/dtolnay/quote", branch = "master" }
+syn = { git = "https://github.com/dtolnay/syn", branch = "master" }
+unicode-ident = { git = "https://github.com/dtolnay/unicode-ident", branch = "master" }
+byteorder = { git = "https://github.com/BurntSushi/byteorder", branch = "master" }
+document-features = { git = "https://github.com/slint-ui/document-features", branch = "master" }
+litrs = { git = "https://github.com/LukasKalbertodt/litrs", branch = "main" }
+stable_deref_trait = { git = "https://github.com/storyyeller/stable_deref_trait", branch = "master" }
+void = { git = "https://github.com/reem/rust-void", branch = "master" }
 
 # The lints of nrf-ble / nrf-ll. A package opts in with `[lints] workspace =
 # true` once it is clean; until then its own `[lints.rust]` table (if any)

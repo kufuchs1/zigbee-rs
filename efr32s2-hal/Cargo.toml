@@ -47,11 +47,11 @@ isr-ack = []
 usart0-host = []
 
 [dependencies]
-cortex-m = "0.7"
-embedded-hal = "1.0"
+cortex-m = { workspace = true }
+embedded-hal = { workspace = true }
 embedded-storage = { workspace = true }
-embassy-time-driver = { version = "0.2", optional = true }
-embassy-time-queue-utils = { version = "0.1", optional = true }
+embassy-time-driver = { workspace = true, optional = true }
+embassy-time-queue-utils = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Host-only: reference AES for the engine models and the shared KAT suite.
