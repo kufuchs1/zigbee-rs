@@ -444,7 +444,7 @@ impl PersistentApsTables {
     /// Whether the snapshot holds no binding, group or application key.
     #[inline]
     #[must_use = "the snapshot is only queried"]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.bindings.is_empty() && self.groups.is_empty() && self.application_keys.is_empty()
     }
 
@@ -456,7 +456,7 @@ impl PersistentApsTables {
     /// Empty snapshot bound to `extended_pan_id`.
     #[inline]
     #[must_use = "the snapshot is only built"]
-    pub fn new(extended_pan_id: IeeeAddress) -> Self {
+    pub const fn new(extended_pan_id: IeeeAddress) -> Self {
         Self { application_keys: Vec::new(), bindings: BindingTable::new(), extended_pan_id, groups: GroupTable::new() }
     }
 
