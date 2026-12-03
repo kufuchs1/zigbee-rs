@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -31,89 +31,127 @@ pub const KEYPAD_LEVEL5: u8 = 0x05;
 pub const SCHEDULE_ENABLED: u8 = 0x00;
 pub const SCHEDULE_DISABLED: u8 = 0x01;
 
+/// The attributes of a new cluster with their values, in registration order.
+const ATTRIBUTES: [AttributeValue; 3] = [
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_TEMPERATURE_DISPLAY_MODE,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadWrite,
+            "TemperatureDisplayMode",
+        ),
+        value:      ZclValue::Enum8(DISPLAY_CELSIUS),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_KEYPAD_LOCKOUT,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadWrite,
+            "KeypadLockout",
+        ),
+        value:      ZclValue::Enum8(KEYPAD_NO_LOCKOUT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_SCHEDULE_PROGRAMMING_VISIBILITY,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadWrite,
+            "ScheduleProgrammingVisibility",
+        ),
+        value:      ZclValue::Enum8(SCHEDULE_ENABLED),
+    },
+];
+
 /// Thermostat User Interface Configuration cluster.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "public name of zigbee-zcl (`clusters::thermostat_ui::ThermostatUiCluster`); the rename belongs to the \
+              integration step"
+)]
 pub struct ThermostatUiCluster {
+    /// The cluster's attributes.
     store: AttributeStore<3>,
 }
 
 impl Default for ThermostatUiCluster {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl ThermostatUiCluster {
-    pub fn new() -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_TEMPERATURE_DISPLAY_MODE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "TemperatureDisplayMode",
-            },
-            ZclValue::Enum8(DISPLAY_CELSIUS),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_KEYPAD_LOCKOUT,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "KeypadLockout",
-            },
-            ZclValue::Enum8(KEYPAD_NO_LOCKOUT),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_SCHEDULE_PROGRAMMING_VISIBILITY,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "ScheduleProgrammingVisibility",
-            },
-            ZclValue::Enum8(SCHEDULE_ENABLED),
-        );
-        Self { store }
-    }
-
     /// Get current temperature display mode.
-    pub fn display_mode(&self) -> u8 {
-        match self.store.get(ATTR_TEMPERATURE_DISPLAY_MODE) {
-            Some(ZclValue::Enum8(v)) => *v,
-            _ => DISPLAY_CELSIUS,
-        }
-    }
+    #[inline]
+    #[must_use = "the display mode is only read"]
+    pub fn display_mode(&self) -> u8 { self.enum8(ATTR_TEMPERATURE_DISPLAY_MODE, DISPLAY_CELSIUS) }
 
-    /// Set temperature display mode.
-    pub fn set_display_mode(&mut self, mode: u8) {
-        let _ = self.store.set_raw(ATTR_TEMPERATURE_DISPLAY_MODE, ZclValue::Enum8(mode));
+    /// The value of the 8-bit enumeration attribute `id`, `default` when
+    /// unset.
+    fn enum8(&self, id: AttributeId, default: u8) -> u8 {
+        match self.store.get(id) {
+            Some(&ZclValue::Enum8(value)) => value,
+            _ => default,
+        }
     }
 
     /// Get current keypad lockout level.
-    pub fn keypad_lockout(&self) -> u8 {
-        match self.store.get(ATTR_KEYPAD_LOCKOUT) {
-            Some(ZclValue::Enum8(v)) => *v,
-            _ => KEYPAD_NO_LOCKOUT,
-        }
+    #[inline]
+    #[must_use = "the keypad lockout level is only read"]
+    pub fn keypad_lockout(&self) -> u8 { self.enum8(ATTR_KEYPAD_LOCKOUT, KEYPAD_NO_LOCKOUT) }
+
+    /// A cluster with every attribute at its default.
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub const fn new() -> Self { Self { store: AttributeStore::from_array(ATTRIBUTES) } }
+
+    /// Set temperature display mode.
+    #[inline]
+    pub fn set_display_mode(&mut self, mode: u8) {
+        self.store.update(ATTR_TEMPERATURE_DISPLAY_MODE, ZclValue::Enum8(mode));
     }
 
     /// Set keypad lockout level.
-    pub fn set_keypad_lockout(&mut self, level: u8) {
-        let _ = self.store.set_raw(ATTR_KEYPAD_LOCKOUT, ZclValue::Enum8(level));
-    }
+    #[inline]
+    pub fn set_keypad_lockout(&mut self, level: u8) { self.store.update(ATTR_KEYPAD_LOCKOUT, ZclValue::Enum8(level)); }
 }
 
 impl Cluster for ThermostatUiCluster {
-    fn cluster_id(&self) -> ClusterId { ClusterId(0x0204) }
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
+    fn cluster_id(&self) -> ClusterId { ClusterId::THERMOSTAT_UI }
+
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self.store.set_raw(ATTR_TEMPERATURE_DISPLAY_MODE, ZclValue::Enum8(DISPLAY_CELSIUS));
-        let _ = self.store.set_raw(ATTR_KEYPAD_LOCKOUT, ZclValue::Enum8(KEYPAD_NO_LOCKOUT));
-        let _ = self.store.set_raw(ATTR_SCHEDULE_PROGRAMMING_VISIBILITY, ZclValue::Enum8(SCHEDULE_ENABLED));
+        self.store.update(ATTR_TEMPERATURE_DISPLAY_MODE, ZclValue::Enum8(DISPLAY_CELSIUS));
+        self.store.update(ATTR_KEYPAD_LOCKOUT, ZclValue::Enum8(KEYPAD_NO_LOCKOUT));
+        self.store.update(ATTR_SCHEDULE_PROGRAMMING_VISIBILITY, ZclValue::Enum8(SCHEDULE_ENABLED));
     }
 }

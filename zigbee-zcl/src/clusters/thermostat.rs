@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -45,185 +45,344 @@ pub const CMD_CLEAR_WEEKLY_SCHEDULE: CommandId = CommandId(0x03);
 // Command IDs (server to client)
 pub const CMD_GET_WEEKLY_SCHEDULE_RESPONSE: CommandId = CommandId(0x00);
 
+/// `OccupiedCoolingSetpoint` of a new cluster: 26.00 °C.
+const DEFAULT_OCCUPIED_COOLING_SETPOINT: i16 = 2600;
+/// `OccupiedHeatingSetpoint` of a new cluster: 20.00 °C.
+const DEFAULT_OCCUPIED_HEATING_SETPOINT: i16 = 2000;
+/// Lowest heating setpoint of a new cluster: 7.00 °C.
+const DEFAULT_MIN_HEAT_SETPOINT_LIMIT: i16 = 700;
+/// Highest heating setpoint of a new cluster: 30.00 °C.
+const DEFAULT_MAX_HEAT_SETPOINT_LIMIT: i16 = 3000;
+/// Lowest cooling setpoint of a new cluster: 16.00 °C.
+const DEFAULT_MIN_COOL_SETPOINT_LIMIT: i16 = 1600;
+/// Highest cooling setpoint of a new cluster: 32.00 °C.
+const DEFAULT_MAX_COOL_SETPOINT_LIMIT: i16 = 3200;
+/// `ControlSequenceOfOperation`: cooling and heating.
+const CONTROL_SEQUENCE_COOLING_AND_HEATING: u8 = 0x04;
+/// `Occupancy` bit 0: the space is occupied.
+const OCCUPANCY_OCCUPIED: u8 = 0x01;
+
+/// Setpoint Raise/Lower mode: the heating setpoint.
+const SETPOINT_MODE_HEAT: u8 = 0x00;
+/// Setpoint Raise/Lower mode: the cooling setpoint.
+const SETPOINT_MODE_COOL: u8 = 0x01;
+/// Setpoint Raise/Lower mode: both setpoints.
+const SETPOINT_MODE_BOTH: u8 = 0x02;
+/// Setpoint Raise/Lower steps are 0.1 °C, setpoints 0.01 °C.
+const SETPOINT_STEP_HUNDREDTHS: i16 = 10;
+
+/// Weekly schedule mode bit: transitions carry a heating setpoint.
+const SCHEDULE_MODE_HEAT: u8 = 0x01;
+/// Weekly schedule mode bit: transitions carry a cooling setpoint.
+const SCHEDULE_MODE_COOL: u8 = 0x02;
+
+/// The attributes of a new cluster with their values, in registration order.
+const ATTRIBUTES: [AttributeValue; 16] = [
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_LOCAL_TEMPERATURE,
+            ZclDataType::I16,
+            AttributeAccess::Reportable,
+            "LocalTemperature",
+        ),
+        value:      ZclValue::I16(2200),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_OUTDOOR_TEMPERATURE,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "OutdoorTemperature",
+        ),
+        value:      ZclValue::I16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(ATTR_OCCUPANCY, ZclDataType::U8, AttributeAccess::ReadOnly, "Occupancy"),
+        value:      ZclValue::U8(OCCUPANCY_OCCUPIED),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_ABS_MIN_HEAT_SETPOINT_LIMIT,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "AbsMinHeatSetpointLimit",
+        ),
+        value:      ZclValue::I16(DEFAULT_MIN_HEAT_SETPOINT_LIMIT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_ABS_MAX_HEAT_SETPOINT_LIMIT,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "AbsMaxHeatSetpointLimit",
+        ),
+        value:      ZclValue::I16(DEFAULT_MAX_HEAT_SETPOINT_LIMIT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_ABS_MIN_COOL_SETPOINT_LIMIT,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "AbsMinCoolSetpointLimit",
+        ),
+        value:      ZclValue::I16(DEFAULT_MIN_COOL_SETPOINT_LIMIT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_ABS_MAX_COOL_SETPOINT_LIMIT,
+            ZclDataType::I16,
+            AttributeAccess::ReadOnly,
+            "AbsMaxCoolSetpointLimit",
+        ),
+        value:      ZclValue::I16(DEFAULT_MAX_COOL_SETPOINT_LIMIT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_OCCUPIED_COOLING_SETPOINT,
+            ZclDataType::I16,
+            AttributeAccess::ReadWrite,
+            "OccupiedCoolingSetpoint",
+        ),
+        value:      ZclValue::I16(DEFAULT_OCCUPIED_COOLING_SETPOINT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_OCCUPIED_HEATING_SETPOINT,
+            ZclDataType::I16,
+            AttributeAccess::ReadWrite,
+            "OccupiedHeatingSetpoint",
+        ),
+        value:      ZclValue::I16(DEFAULT_OCCUPIED_HEATING_SETPOINT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MIN_HEAT_SETPOINT_LIMIT,
+            ZclDataType::I16,
+            AttributeAccess::ReadWrite,
+            "MinHeatSetpointLimit",
+        ),
+        value:      ZclValue::I16(DEFAULT_MIN_HEAT_SETPOINT_LIMIT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAX_HEAT_SETPOINT_LIMIT,
+            ZclDataType::I16,
+            AttributeAccess::ReadWrite,
+            "MaxHeatSetpointLimit",
+        ),
+        value:      ZclValue::I16(DEFAULT_MAX_HEAT_SETPOINT_LIMIT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MIN_COOL_SETPOINT_LIMIT,
+            ZclDataType::I16,
+            AttributeAccess::ReadWrite,
+            "MinCoolSetpointLimit",
+        ),
+        value:      ZclValue::I16(DEFAULT_MIN_COOL_SETPOINT_LIMIT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAX_COOL_SETPOINT_LIMIT,
+            ZclDataType::I16,
+            AttributeAccess::ReadWrite,
+            "MaxCoolSetpointLimit",
+        ),
+        value:      ZclValue::I16(DEFAULT_MAX_COOL_SETPOINT_LIMIT),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_CONTROL_SEQUENCE_OF_OPERATION,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadWrite,
+            "ControlSequenceOfOperation",
+        ),
+        value:      ZclValue::Enum8(CONTROL_SEQUENCE_COOLING_AND_HEATING),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_SYSTEM_MODE,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadWrite,
+            "SystemMode",
+        ),
+        value:      ZclValue::Enum8(SYSTEM_MODE_AUTO),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_THERMOSTAT_RUNNING_MODE,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadOnly,
+            "ThermostatRunningMode",
+        ),
+        value:      ZclValue::Enum8(SYSTEM_MODE_OFF),
+    },
+];
+
 /// A single schedule transition (time + setpoints).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ScheduleTransition {
-    pub transition_time: u16, // minutes since midnight
-    pub heat_setpoint:   Option<i16>,
+    /// The cooling setpoint from this transition on (0.01 °C), when the
+    /// entry's mode has cooling.
     pub cool_setpoint:   Option<i16>,
+    /// The heating setpoint from this transition on (0.01 °C), when the
+    /// entry's mode has heating.
+    pub heat_setpoint:   Option<i16>,
+    /// Minutes since midnight.
+    pub transition_time: u16,
 }
 
 /// A weekly schedule entry for one or more days.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WeeklyScheduleEntry {
-    pub days_of_week: u8, // bitmask: bit0=Sunday .. bit6=Saturday
-    pub mode:         u8, // 0x01=heat, 0x02=cool, 0x03=both
+    /// The days the entry applies to: bit 0 = Sunday … bit 6 = Saturday.
+    pub days_of_week: u8,
+    /// The setpoints of its transitions: 0x01 heat, 0x02 cool, 0x03 both.
+    pub mode:         u8,
+    /// The day's transitions.
     pub transitions:  heapless::Vec<ScheduleTransition, 10>,
 }
 
 /// Thermostat cluster implementation.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-runtime names `clusters::thermostat::ThermostatCluster`; the rename belongs to the integration step"
+)]
 pub struct ThermostatCluster {
-    store:    AttributeStore<18>,
+    /// The weekly schedule, one entry per days and mode.
     schedule: heapless::Vec<WeeklyScheduleEntry, 16>,
+    /// The cluster's attributes.
+    store:    AttributeStore<18>,
 }
 
 impl Default for ThermostatCluster {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl ThermostatCluster {
-    pub fn new() -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LOCAL_TEMPERATURE,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::Reportable,
-                name:      "LocalTemperature",
-            },
-            ZclValue::I16(2200), // 22.00 deg C
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OUTDOOR_TEMPERATURE,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "OutdoorTemperature",
-            },
-            ZclValue::I16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OCCUPANCY,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "Occupancy",
-            },
-            ZclValue::U8(0x01), // Occupied
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ABS_MIN_HEAT_SETPOINT_LIMIT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "AbsMinHeatSetpointLimit",
-            },
-            ZclValue::I16(700), // 7.00 deg C
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ABS_MAX_HEAT_SETPOINT_LIMIT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "AbsMaxHeatSetpointLimit",
-            },
-            ZclValue::I16(3000), // 30.00 deg C
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ABS_MIN_COOL_SETPOINT_LIMIT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "AbsMinCoolSetpointLimit",
-            },
-            ZclValue::I16(1600), // 16.00 deg C
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ABS_MAX_COOL_SETPOINT_LIMIT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "AbsMaxCoolSetpointLimit",
-            },
-            ZclValue::I16(3200), // 32.00 deg C
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OCCUPIED_COOLING_SETPOINT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "OccupiedCoolingSetpoint",
-            },
-            ZclValue::I16(2600), // 26.00 deg C
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OCCUPIED_HEATING_SETPOINT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "OccupiedHeatingSetpoint",
-            },
-            ZclValue::I16(2000), // 20.00 deg C
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MIN_HEAT_SETPOINT_LIMIT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "MinHeatSetpointLimit",
-            },
-            ZclValue::I16(700),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAX_HEAT_SETPOINT_LIMIT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "MaxHeatSetpointLimit",
-            },
-            ZclValue::I16(3000),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MIN_COOL_SETPOINT_LIMIT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "MinCoolSetpointLimit",
-            },
-            ZclValue::I16(1600),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAX_COOL_SETPOINT_LIMIT,
-                data_type: ZclDataType::I16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "MaxCoolSetpointLimit",
-            },
-            ZclValue::I16(3200),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_CONTROL_SEQUENCE_OF_OPERATION,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "ControlSequenceOfOperation",
-            },
-            ZclValue::Enum8(0x04), // Cooling and heating
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_SYSTEM_MODE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "SystemMode",
-            },
-            ZclValue::Enum8(SYSTEM_MODE_AUTO),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_THERMOSTAT_RUNNING_MODE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ThermostatRunningMode",
-            },
-            ZclValue::Enum8(0x00), // Off
-        );
-        Self { store, schedule: heapless::Vec::new() }
+    /// The value of the 8-bit enumeration attribute `id`, `default` when
+    /// unset.
+    fn enum8(&self, id: AttributeId, default: u8) -> u8 {
+        match self.store.get(id) {
+            Some(&ZclValue::Enum8(value)) => value,
+            _ => default,
+        }
+    }
+
+    /// Answer Get Weekly Schedule with the first entry for any of the
+    /// requested days and modes, or an empty schedule for them.
+    fn get_weekly_schedule(&self, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        // Payload: days_to_return(u8) + mode_to_return(u8)
+        let &[days_to_return, mode_to_return] = payload.first_chunk::<2>().ok_or(ZclStatus::MalformedCommand)?;
+        let mut resp = heapless::Vec::new();
+        let Some(entry) = self
+            .schedule
+            .iter()
+            .find(|entry| entry.days_of_week & days_to_return != 0 && entry.mode & mode_to_return != 0)
+        else {
+            // Return empty schedule for requested days/mode
+            resp.extend_from_slice(&[0, days_to_return, mode_to_return])
+                .map_err(|_full| ZclStatus::InsufficientSpace)?;
+            return Ok(resp);
+        };
+        let count = u8::try_from(entry.transitions.len()).map_err(|_too_many| ZclStatus::InsufficientSpace)?;
+        resp.extend_from_slice(&[count, entry.days_of_week, entry.mode])
+            .map_err(|_full| ZclStatus::InsufficientSpace)?;
+        for transition in &entry.transitions {
+            resp.extend_from_slice(&transition.transition_time.to_le_bytes())
+                .map_err(|_full| ZclStatus::InsufficientSpace)?;
+            if entry.mode & SCHEDULE_MODE_HEAT != 0 {
+                resp.extend_from_slice(&transition.heat_setpoint.unwrap_or(0).to_le_bytes())
+                    .map_err(|_full| ZclStatus::InsufficientSpace)?;
+            }
+            if entry.mode & SCHEDULE_MODE_COOL != 0 {
+                resp.extend_from_slice(&transition.cool_setpoint.unwrap_or(0).to_le_bytes())
+                    .map_err(|_full| ZclStatus::InsufficientSpace)?;
+            }
+        }
+        Ok(resp)
+    }
+
+    /// The value of the 16-bit signed attribute `id`, `default` when unset.
+    fn i16_attribute(&self, id: AttributeId, default: i16) -> i16 {
+        match self.store.get(id) {
+            Some(&ZclValue::I16(value)) => value,
+            _ => default,
+        }
+    }
+
+    /// A cluster with every attribute at its default and an empty schedule.
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub const fn new() -> Self {
+        Self { schedule: heapless::Vec::new(), store: AttributeStore::from_array(ATTRIBUTES) }
+    }
+
+    /// The setpoint at the front of `bytes` when `present`, and the bytes
+    /// after it.
+    fn schedule_setpoint(bytes: &[u8], present: bool) -> Result<(Option<i16>, &[u8]), ZclStatus> {
+        if !present {
+            return Ok((None, bytes));
+        }
+        let (&setpoint, rest) = bytes.split_first_chunk::<2>().ok_or(ZclStatus::MalformedCommand)?;
+        Ok((Some(i16::from_le_bytes(setpoint)), rest))
     }
 
     /// Update the local temperature reading (in 0.01 deg C).
+    #[inline]
     pub fn set_local_temperature(&mut self, hundredths: i16) {
-        let _ = self.store.set_raw(ATTR_LOCAL_TEMPERATURE, ZclValue::I16(hundredths));
+        self.store.update(ATTR_LOCAL_TEMPERATURE, ZclValue::I16(hundredths));
+    }
+
+    /// Store a Set Weekly Schedule entry, replacing the one for the same days
+    /// and mode.
+    fn set_weekly_schedule(&mut self, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        // Payload: num_transitions(u8) + day_of_week(u8) + mode(u8) +
+        // transitions
+        let (&[num_transitions, day_of_week, mode], mut rest) =
+            payload.split_first_chunk::<3>().ok_or(ZclStatus::MalformedCommand)?;
+        let mut transitions = heapless::Vec::new();
+        for _ in 0..num_transitions {
+            let (&time, after_time) = rest.split_first_chunk::<2>().ok_or(ZclStatus::MalformedCommand)?;
+            let (heat_setpoint, after_heat) = Self::schedule_setpoint(after_time, mode & SCHEDULE_MODE_HEAT != 0)?;
+            let (cool_setpoint, after_cool) = Self::schedule_setpoint(after_heat, mode & SCHEDULE_MODE_COOL != 0)?;
+            rest = after_cool;
+            transitions
+                .push(ScheduleTransition { cool_setpoint, heat_setpoint, transition_time: u16::from_le_bytes(time) })
+                .map_err(|_full| ZclStatus::InsufficientSpace)?;
+        }
+        let entry = WeeklyScheduleEntry { days_of_week: day_of_week, mode, transitions };
+        // Replace any existing entry for same days+mode, or append
+        if let Some(existing) =
+            self.schedule.iter_mut().find(|existing| existing.days_of_week == day_of_week && existing.mode == mode)
+        {
+            *existing = entry;
+        } else {
+            self.schedule.push(entry).map_err(|_full| ZclStatus::InsufficientSpace)?;
+        }
+        Ok(heapless::Vec::new())
+    }
+
+    /// Raise or lower the setpoints Setpoint Raise/Lower names by its amount
+    /// in 0.1 °C steps.
+    fn setpoint_raise_lower(&mut self, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        let &[mode, amount] = payload.first_chunk::<2>().ok_or(ZclStatus::MalformedCommand)?;
+        // Convert to 0.01 deg C
+        let delta = i16::from(amount.cast_signed()).saturating_mul(SETPOINT_STEP_HUNDREDTHS);
+        if matches!(mode, SETPOINT_MODE_HEAT | SETPOINT_MODE_BOTH)
+            && let Some(&ZclValue::I16(current)) = self.store.get(ATTR_OCCUPIED_HEATING_SETPOINT)
+        {
+            self.store.update(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(current.saturating_add(delta)));
+        }
+        if matches!(mode, SETPOINT_MODE_COOL | SETPOINT_MODE_BOTH)
+            && let Some(&ZclValue::I16(current)) = self.store.get(ATTR_OCCUPIED_COOLING_SETPOINT)
+        {
+            self.store.update(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(current.saturating_add(delta)));
+        }
+        Ok(heapless::Vec::new())
     }
 
     /// Advance schedule execution.
@@ -233,203 +392,69 @@ impl ThermostatCluster {
     ///
     /// Finds the latest schedule transition that has already passed for the
     /// given day and applies its setpoints, then updates running mode.
+    #[inline]
     pub fn tick(&mut self, day_of_week: u8, minutes_since_midnight: u16) {
-        let mut best_time: Option<u16> = None;
-        let mut best_heat: Option<i16> = None;
-        let mut best_cool: Option<i16> = None;
-
-        for entry in self.schedule.iter() {
-            if entry.days_of_week & day_of_week == 0 {
-                continue;
+        // The last of the latest transitions wins.
+        let current = self
+            .schedule
+            .iter()
+            .filter(|entry| entry.days_of_week & day_of_week != 0)
+            .flat_map(|entry| entry.transitions.iter())
+            .filter(|transition| transition.transition_time <= minutes_since_midnight)
+            .max_by_key(|transition| transition.transition_time);
+        if let Some(transition) = current {
+            if let Some(heat) = transition.heat_setpoint {
+                self.store.update(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(heat));
             }
-            for t in entry.transitions.iter() {
-                if t.transition_time <= minutes_since_midnight
-                    && (best_time.is_none() || t.transition_time >= best_time.unwrap())
-                {
-                    best_time = Some(t.transition_time);
-                    best_heat = t.heat_setpoint;
-                    best_cool = t.cool_setpoint;
-                }
-            }
-        }
-
-        if best_time.is_some() {
-            if let Some(heat) = best_heat {
-                let _ = self.store.set(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(heat));
-            }
-            if let Some(cool) = best_cool {
-                let _ = self.store.set(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(cool));
+            if let Some(cool) = transition.cool_setpoint {
+                self.store.update(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(cool));
             }
         }
 
         // Update running mode based on system mode and current temperature vs
         // setpoints
-        let system_mode = match self.store.get(ATTR_SYSTEM_MODE) {
-            Some(ZclValue::Enum8(v)) => *v,
-            _ => SYSTEM_MODE_OFF,
-        };
-        let local_temp = match self.store.get(ATTR_LOCAL_TEMPERATURE) {
-            Some(ZclValue::I16(v)) => *v,
-            _ => 0,
-        };
-        let heat_sp = match self.store.get(ATTR_OCCUPIED_HEATING_SETPOINT) {
-            Some(ZclValue::I16(v)) => *v,
-            _ => 2000,
-        };
-        let cool_sp = match self.store.get(ATTR_OCCUPIED_COOLING_SETPOINT) {
-            Some(ZclValue::I16(v)) => *v,
-            _ => 2600,
-        };
+        let system_mode = self.enum8(ATTR_SYSTEM_MODE, SYSTEM_MODE_OFF);
+        let local_temp = self.i16_attribute(ATTR_LOCAL_TEMPERATURE, 0);
+        let heat_sp = self.i16_attribute(ATTR_OCCUPIED_HEATING_SETPOINT, DEFAULT_OCCUPIED_HEATING_SETPOINT);
+        let cool_sp = self.i16_attribute(ATTR_OCCUPIED_COOLING_SETPOINT, DEFAULT_OCCUPIED_COOLING_SETPOINT);
 
         let running_mode = match system_mode {
-            SYSTEM_MODE_OFF | SYSTEM_MODE_FAN_ONLY => SYSTEM_MODE_OFF,
-            SYSTEM_MODE_HEAT | SYSTEM_MODE_EMERGENCY_HEAT => {
-                if local_temp < heat_sp {
-                    SYSTEM_MODE_HEAT
-                } else {
-                    SYSTEM_MODE_OFF
-                }
+            // Auto heats first, then cools.
+            SYSTEM_MODE_HEAT | SYSTEM_MODE_EMERGENCY_HEAT | SYSTEM_MODE_AUTO if local_temp < heat_sp => {
+                SYSTEM_MODE_HEAT
             },
-            SYSTEM_MODE_COOL => {
-                if local_temp > cool_sp {
-                    SYSTEM_MODE_COOL
-                } else {
-                    SYSTEM_MODE_OFF
-                }
-            },
-            SYSTEM_MODE_AUTO => {
-                if local_temp < heat_sp {
-                    SYSTEM_MODE_HEAT
-                } else if local_temp > cool_sp {
-                    SYSTEM_MODE_COOL
-                } else {
-                    SYSTEM_MODE_OFF
-                }
-            },
+            SYSTEM_MODE_COOL | SYSTEM_MODE_AUTO if local_temp > cool_sp => SYSTEM_MODE_COOL,
+            // Off, fan only, unknown modes and setpoints already reached.
             _ => SYSTEM_MODE_OFF,
         };
-        let _ = self.store.set_raw(ATTR_THERMOSTAT_RUNNING_MODE, ZclValue::Enum8(running_mode));
+        self.store.update(ATTR_THERMOSTAT_RUNNING_MODE, ZclValue::Enum8(running_mode));
     }
 }
 
 impl Cluster for ThermostatCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::THERMOSTAT }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> {
+        heapless::Vec::from_array([CMD_GET_WEEKLY_SCHEDULE_RESPONSE.0])
+    }
+
+    #[inline]
     fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
-            CMD_SETPOINT_RAISE_LOWER => {
-                if payload.len() < 2 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mode = payload[0]; // 0=heat, 1=cool, 2=both
-                let amount = payload[1] as i8 as i16 * 10; // Convert to 0.01 deg C
-
-                if (mode == 0 || mode == 2)
-                    && let Some(ZclValue::I16(cur)) = self.store.get(ATTR_OCCUPIED_HEATING_SETPOINT)
-                {
-                    let new_val = cur.saturating_add(amount);
-                    let _ = self.store.set(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(new_val));
-                }
-                if (mode == 1 || mode == 2)
-                    && let Some(ZclValue::I16(cur)) = self.store.get(ATTR_OCCUPIED_COOLING_SETPOINT)
-                {
-                    let new_val = cur.saturating_add(amount);
-                    let _ = self.store.set(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(new_val));
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_SET_WEEKLY_SCHEDULE => {
-                // Payload: num_transitions(u8) + day_of_week(u8) + mode(u8) +
-                // transitions
-                if payload.len() < 3 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let num_transitions = payload[0] as usize;
-                let day_of_week = payload[1];
-                let mode = payload[2];
-                let mut offset = 3;
-                let mut transitions: heapless::Vec<ScheduleTransition, 10> = heapless::Vec::new();
-                for _ in 0..num_transitions {
-                    if offset + 2 > payload.len() {
-                        return Err(ZclStatus::MalformedCommand);
-                    }
-                    let transition_time = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
-                    offset += 2;
-                    let heat_setpoint = if mode & 0x01 != 0 {
-                        if offset + 2 > payload.len() {
-                            return Err(ZclStatus::MalformedCommand);
-                        }
-                        let v = i16::from_le_bytes([payload[offset], payload[offset + 1]]);
-                        offset += 2;
-                        Some(v)
-                    } else {
-                        None
-                    };
-                    let cool_setpoint = if mode & 0x02 != 0 {
-                        if offset + 2 > payload.len() {
-                            return Err(ZclStatus::MalformedCommand);
-                        }
-                        let v = i16::from_le_bytes([payload[offset], payload[offset + 1]]);
-                        offset += 2;
-                        Some(v)
-                    } else {
-                        None
-                    };
-                    let _ = transitions.push(ScheduleTransition { transition_time, heat_setpoint, cool_setpoint });
-                }
-                let entry = WeeklyScheduleEntry { days_of_week: day_of_week, mode, transitions };
-                // Replace any existing entry for same days+mode, or append
-                let mut replaced = false;
-                for existing in self.schedule.iter_mut() {
-                    if existing.days_of_week == day_of_week && existing.mode == mode {
-                        *existing = entry.clone();
-                        replaced = true;
-                        break;
-                    }
-                }
-                if !replaced {
-                    let _ = self.schedule.push(entry);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_GET_WEEKLY_SCHEDULE => {
-                // Payload: days_to_return(u8) + mode_to_return(u8)
-                if payload.len() < 2 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let days_to_return = payload[0];
-                let mode_to_return = payload[1];
-                // Find first matching entry
-                let mut resp = heapless::Vec::new();
-                let mut found = false;
-                for entry in self.schedule.iter() {
-                    if entry.days_of_week & days_to_return != 0 && entry.mode & mode_to_return != 0 {
-                        let _ = resp.push(entry.transitions.len() as u8);
-                        let _ = resp.push(entry.days_of_week);
-                        let _ = resp.push(entry.mode);
-                        for t in entry.transitions.iter() {
-                            let _ = resp.extend_from_slice(&t.transition_time.to_le_bytes());
-                            if entry.mode & 0x01 != 0 {
-                                let sp = t.heat_setpoint.unwrap_or(0);
-                                let _ = resp.extend_from_slice(&sp.to_le_bytes());
-                            }
-                            if entry.mode & 0x02 != 0 {
-                                let sp = t.cool_setpoint.unwrap_or(0);
-                                let _ = resp.extend_from_slice(&sp.to_le_bytes());
-                            }
-                        }
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    // Return empty schedule for requested days/mode
-                    let _ = resp.push(0);
-                    let _ = resp.push(days_to_return);
-                    let _ = resp.push(mode_to_return);
-                }
-                Ok(resp)
-            },
+            CMD_SETPOINT_RAISE_LOWER => self.setpoint_raise_lower(payload),
+            CMD_SET_WEEKLY_SCHEDULE => self.set_weekly_schedule(payload),
+            CMD_GET_WEEKLY_SCHEDULE => self.get_weekly_schedule(payload),
             CMD_CLEAR_WEEKLY_SCHEDULE => {
                 self.schedule.clear();
                 Ok(heapless::Vec::new())
@@ -438,23 +463,25 @@ impl Cluster for ThermostatCluster {
         }
     }
 
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
+
+    #[inline]
     fn received_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::from_slice(&[
+        heapless::Vec::from_array([
             CMD_SETPOINT_RAISE_LOWER.0,
             CMD_SET_WEEKLY_SCHEDULE.0,
             CMD_GET_WEEKLY_SCHEDULE.0,
             CMD_CLEAR_WEEKLY_SCHEDULE.0,
         ])
-        .unwrap_or_default()
     }
-
-    fn generated_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::from_slice(&[CMD_GET_WEEKLY_SCHEDULE_RESPONSE.0]).unwrap_or_default()
-    }
-
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
-
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// `LocalTemperature`/`OutdoorTemperature`/`Occupancy` are live sensor
     /// readings fed by the driver and the absolute setpoint limits are
@@ -463,15 +490,16 @@ impl Cluster for ThermostatCluster {
     /// so it is cleared the same way `ClearWeeklySchedule` does.
     /// `ThermostatRunningMode` is a derived read-only value recomputed by
     /// `tick` from the writable attributes reset below.
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
         self.schedule.clear();
-        let _ = self.store.set_raw(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(2600));
-        let _ = self.store.set_raw(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(2000));
-        let _ = self.store.set_raw(ATTR_MIN_HEAT_SETPOINT_LIMIT, ZclValue::I16(700));
-        let _ = self.store.set_raw(ATTR_MAX_HEAT_SETPOINT_LIMIT, ZclValue::I16(3000));
-        let _ = self.store.set_raw(ATTR_MIN_COOL_SETPOINT_LIMIT, ZclValue::I16(1600));
-        let _ = self.store.set_raw(ATTR_MAX_COOL_SETPOINT_LIMIT, ZclValue::I16(3200));
-        let _ = self.store.set_raw(ATTR_CONTROL_SEQUENCE_OF_OPERATION, ZclValue::Enum8(0x04));
-        let _ = self.store.set_raw(ATTR_SYSTEM_MODE, ZclValue::Enum8(SYSTEM_MODE_AUTO));
+        self.store.update(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(DEFAULT_OCCUPIED_COOLING_SETPOINT));
+        self.store.update(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(DEFAULT_OCCUPIED_HEATING_SETPOINT));
+        self.store.update(ATTR_MIN_HEAT_SETPOINT_LIMIT, ZclValue::I16(DEFAULT_MIN_HEAT_SETPOINT_LIMIT));
+        self.store.update(ATTR_MAX_HEAT_SETPOINT_LIMIT, ZclValue::I16(DEFAULT_MAX_HEAT_SETPOINT_LIMIT));
+        self.store.update(ATTR_MIN_COOL_SETPOINT_LIMIT, ZclValue::I16(DEFAULT_MIN_COOL_SETPOINT_LIMIT));
+        self.store.update(ATTR_MAX_COOL_SETPOINT_LIMIT, ZclValue::I16(DEFAULT_MAX_COOL_SETPOINT_LIMIT));
+        self.store.update(ATTR_CONTROL_SEQUENCE_OF_OPERATION, ZclValue::Enum8(CONTROL_SEQUENCE_COOLING_AND_HEATING));
+        self.store.update(ATTR_SYSTEM_MODE, ZclValue::Enum8(SYSTEM_MODE_AUTO));
     }
 }
