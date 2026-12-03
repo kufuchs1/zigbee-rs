@@ -1,7 +1,8 @@
 //! Interrupt vector table (`__INTERRUPTS`) and `Interrupt` numbers.
 //!
 //! Generated from the GSDK 4.5.0 device headers (`IRQn_Type`). Enable the
-//! `rt` feature and link the matching `link/<chip>/device.x`; handlers are
+//! `rt` feature: the build script then puts the matching `link/<chip>/device.x`
+//! on the linker's search path for cortex-m-rt's `link.x`. Handlers are
 //! overridden by defining an `extern "C"` function with the vector name.
 
 #[cfg(feature = "efr32mg24")]

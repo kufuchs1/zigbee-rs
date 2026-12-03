@@ -29,7 +29,8 @@ hfxo-39mhz = []
 # equals the stock EmberZNet images' RAIL configuration (GSDK
 # `config_38M4Hz`) but has not run on this stack on hardware yet.
 hfxo-38m4hz = []
-# Provide `__INTERRUPTS` for cortex-m-rt's `device` feature.
+# Provide `__INTERRUPTS` for cortex-m-rt's `device` feature; the build script
+# puts the chip's `link/<chip>/device.x` on the linker's search path.
 rt = []
 # Embassy time driver on the RTCC (32,768 Hz, runs in EM2). Defines the
 # `RTCC` interrupt handler.

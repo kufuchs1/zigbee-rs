@@ -23,7 +23,10 @@ image (board, product, composition root) lives in the firmware repository.
    (`#[cfg(all(target_arch = "arm", target_os = "none"))]` around the MMIO).
    `efr32s2-hal` is the model: one chip feature per die
    (`efr32mg24`, selected through a PA variant), crystal features, and the
-   image features `rt` (vector table for `cortex-m-rt`'s `device`),
+   image features `rt` (vector table for `cortex-m-rt`'s `device`; the
+   HAL's build script puts the chip's `device.x` on the linker's search
+   path, so an image that takes the HAL through git needs no path into
+   Cargo's checkout),
    `time-driver`, `isr-ack` and `usart0-host`.
 
 2. **A MAC backend** in `zigbee-mac/src/<family>/`, behind the chip
