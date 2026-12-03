@@ -115,7 +115,6 @@ run cargo build --locked -p router-app --target $THUMB --features router,green-p
 
 # ---- Clippy ---------------------------------------------------------------
 CLIPPY_HOST=(
-    "-p zigbee-crypto --all-targets --features kat"
     "-p zigbee-mac --all-targets --features mock"
     "-p zigbee-mac --all-targets --features timed-tx,green-power,mock"
     "-p zigbee-mac --all-targets --features pan-coordinator,rx-retransmission-filter,rx-rssi,mock"
@@ -156,10 +155,13 @@ run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE" 
 run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
 run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
 # Packages on the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types)
+OPTED_IN=(zigbee-types zigbee-crypto)
 for package in "${OPTED_IN[@]}"; do
     run cargo clippy --locked -p "$package" --all-targets
 done
+# The opted-in packages' other feature sets and the image target.
+run cargo clippy --locked -p zigbee-crypto --all-targets --features kat
+run cargo clippy --locked -p zigbee-crypto --target $THUMB
 
 # ---- Formatting and docs ---------------------------------------------------
 run cargo fmt --all --check

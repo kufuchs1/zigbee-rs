@@ -15,3 +15,6 @@ heapless = { workspace = true }
 # for host tests of platform AES engine models. No code is added to images
 # that do not enable it.
 kat = []
+
+[lints]
+workspace = true

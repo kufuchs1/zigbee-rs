@@ -24,16 +24,9 @@ use crate::{
     ccm_star_decrypt_with,
     ccm_star_encrypt_with,
     derive_install_code_key_with,
+    xor_into,
 };
-
-/// One AES-128 single-block known answer.
-#[derive(Debug, Clone, Copy)]
-pub struct BlockVector {
-    pub name:       &'static str,
-    pub key:        AesKey,
-    pub plaintext:  [u8; 16],
-    pub ciphertext: [u8; 16],
-}
+use heapless::Vec;
 
 /// FIPS-197 Appendix B and C.1, SP 800-38A F.1.1 (first block) and the
 /// all-zero key/plaintext block.
@@ -64,19 +57,7 @@ pub const AES128_BLOCK_VECTORS: [BlockVector; 4] = [
     },
 ];
 
-/// One CCM* frame: `aad` is authenticated, `plaintext` is encrypted, and
-/// `sealed` is the encrypted payload followed by a `mic_len`-byte MIC.
-#[derive(Debug, Clone, Copy)]
-pub struct CcmStarVector {
-    pub name:      &'static str,
-    pub key:       AesKey,
-    pub nonce:     [u8; CCM_STAR_NONCE_LEN],
-    pub aad:       &'static [u8],
-    pub plaintext: &'static [u8],
-    pub mic_len:   usize,
-    pub sealed:    &'static [u8],
-}
-
+/// The key of the IEEE 802.15.4-2006 Annex C vectors.
 const IEEE_KEY: AesKey =
     [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF];
 
@@ -111,7 +92,7 @@ pub const IEEE_802_15_4_CCM_STAR_VECTORS: [CcmStarVector; 2] = [
 
 /// Zigbee CCM* (`M = 4`, `L = 2`) frames: a NWK-shaped golden vector and a
 /// captured APS Transport-Key, both cross-checked against the independent
-/// RustCrypto `ccm` implementation.
+/// `RustCrypto` `ccm` implementation.
 pub const ZIGBEE_CCM_STAR_VECTORS: [CcmStarVector; 2] = [
     CcmStarVector {
         name:      "Zigbee NWK golden frame",
@@ -153,9 +134,45 @@ pub const INSTALL_CODE_VECTOR: ([u8; 18], AesKey) =
 /// Longest AAD or payload the reference CCM* accepts.
 pub const MAX_REFERENCE_LEN: usize = 128;
 
+/// One AES-128 single-block known answer.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct BlockVector {
+    /// The expected ciphertext block.
+    pub ciphertext: [u8; 16],
+    /// The key.
+    pub key:        AesKey,
+    /// Where the vector comes from, reported in a [`Failure`].
+    pub name:       &'static str,
+    /// The plaintext block.
+    pub plaintext:  [u8; 16],
+}
+
+/// One CCM* frame: `aad` is authenticated, `plaintext` is encrypted, and
+/// `sealed` is the encrypted payload followed by a `mic_len`-byte MIC.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct CcmStarVector {
+    /// The authenticated, unencrypted data.
+    pub aad:       &'static [u8],
+    /// The key.
+    pub key:       AesKey,
+    /// The MIC length `M`: 0, 4, 8 or 16.
+    pub mic_len:   usize,
+    /// Where the vector comes from, reported in a [`Failure`].
+    pub name:      &'static str,
+    /// The nonce.
+    pub nonce:     [u8; CCM_STAR_NONCE_LEN],
+    /// The payload before encryption.
+    pub plaintext: &'static [u8],
+    /// The encrypted payload followed by the MIC.
+    pub sealed:    &'static [u8],
+}
+
 /// Which known answer an engine failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KatFailure {
+#[non_exhaustive]
+pub enum Failure {
     /// The engine reported an error for the named vector.
     Engine(&'static str),
     /// The engine produced a wrong result for the named vector.
@@ -163,7 +180,16 @@ pub enum KatFailure {
 }
 
 /// Run every vector in this module through `provider`.
-pub fn run_all<P: ForwardAesProvider>(provider: &mut P) -> Result<(), KatFailure> {
+///
+/// # Errors
+///
+/// The first vector the engine fails, as [`Failure::Engine`] if it reported
+/// an error and as [`Failure::Mismatch`] if it computed a wrong result.
+#[inline]
+pub fn run_all<P>(provider: &mut P) -> Result<(), Failure>
+where
+    P: ForwardAesProvider,
+{
     run_block_vectors(provider)?;
     for vector in &IEEE_802_15_4_CCM_STAR_VECTORS {
         run_reference_ccm_star(provider, vector)?;
@@ -176,136 +202,169 @@ pub fn run_all<P: ForwardAesProvider>(provider: &mut P) -> Result<(), KatFailure
 }
 
 /// Encrypt every [`AES128_BLOCK_VECTORS`] entry, re-keying for each.
-pub fn run_block_vectors<P: ForwardAesProvider>(provider: &mut P) -> Result<(), KatFailure> {
+///
+/// # Errors
+///
+/// The first vector the engine fails, as in [`run_all`].
+#[inline]
+pub fn run_block_vectors<P>(provider: &mut P) -> Result<(), Failure>
+where
+    P: ForwardAesProvider,
+{
     for vector in &AES128_BLOCK_VECTORS {
         let mut block = vector.plaintext;
-        provider.forward_cipher(&vector.key).encrypt_block(&mut block).map_err(|_| KatFailure::Engine(vector.name))?;
+        engine(provider.forward_cipher(&vector.key).encrypt_block(&mut block), vector.name)?;
         if block != vector.ciphertext {
-            return Err(KatFailure::Mismatch(vector.name));
+            return Err(Failure::Mismatch(vector.name));
         }
     }
     Ok(())
 }
 
 /// Seal `vector` with the reference CCM* (any MIC length) and compare.
-pub fn run_reference_ccm_star<P: ForwardAesProvider>(
-    provider: &mut P,
-    vector: &CcmStarVector,
-) -> Result<(), KatFailure> {
-    let mut sealed = [0u8; MAX_REFERENCE_LEN + 16];
-    let len = {
-        let mut cipher = provider.forward_cipher(&vector.key);
-        reference_ccm_star_seal(&mut cipher, vector, &mut sealed)?
-    };
-    if &sealed[..len] != vector.sealed {
-        return Err(KatFailure::Mismatch(vector.name));
+///
+/// # Errors
+///
+/// [`Failure::Engine`] if the engine reports an error, [`Failure::Mismatch`]
+/// if the sealed frame differs or the vector is out of the reference's
+/// range.
+#[inline]
+pub fn run_reference_ccm_star<P>(provider: &mut P, vector: &CcmStarVector) -> Result<(), Failure>
+where
+    P: ForwardAesProvider,
+{
+    let sealed = reference_ccm_star_seal(&mut provider.forward_cipher(&vector.key), vector)?;
+    if sealed.as_slice() != vector.sealed {
+        return Err(Failure::Mismatch(vector.name));
     }
     Ok(())
 }
 
 /// Seal and open a `M = 4` vector through the production CCM* functions.
-pub fn run_production_ccm_star<P: ForwardAesProvider>(
-    provider: &mut P,
-    vector: &CcmStarVector,
-) -> Result<(), KatFailure> {
+///
+/// # Errors
+///
+/// [`Failure::Engine`] if the engine reports an error, [`Failure::Mismatch`]
+/// if the sealed or the opened frame differs.
+#[inline]
+pub fn run_production_ccm_star<P>(provider: &mut P, vector: &CcmStarVector) -> Result<(), Failure>
+where
+    P: ForwardAesProvider,
+{
     let mut cipher = provider.forward_cipher(&vector.key);
-    let sealed = ccm_star_encrypt_with(&mut cipher, &vector.nonce, vector.aad, vector.plaintext)
-        .map_err(|_| KatFailure::Engine(vector.name))?
-        .ok_or(KatFailure::Mismatch(vector.name))?;
+    let sealed = engine(ccm_star_encrypt_with(&mut cipher, &vector.nonce, vector.aad, vector.plaintext), vector.name)?
+        .ok_or(Failure::Mismatch(vector.name))?;
     if sealed.as_slice() != vector.sealed {
-        return Err(KatFailure::Mismatch(vector.name));
+        return Err(Failure::Mismatch(vector.name));
     }
-    let opened = ccm_star_decrypt_with(&mut cipher, &vector.nonce, vector.aad, vector.sealed)
-        .map_err(|_| KatFailure::Engine(vector.name))?
-        .ok_or(KatFailure::Mismatch(vector.name))?;
+    let opened = engine(ccm_star_decrypt_with(&mut cipher, &vector.nonce, vector.aad, vector.sealed), vector.name)?
+        .ok_or(Failure::Mismatch(vector.name))?;
     if opened.as_slice() != vector.plaintext {
-        return Err(KatFailure::Mismatch(vector.name));
+        return Err(Failure::Mismatch(vector.name));
     }
     Ok(())
 }
 
 /// Derive [`INSTALL_CODE_VECTOR`] with AES-MMO (re-keys every block).
-pub fn run_install_code<P: ForwardAesProvider>(provider: &mut P) -> Result<(), KatFailure> {
+///
+/// # Errors
+///
+/// [`Failure::Engine`] if the derivation fails, [`Failure::Mismatch`] if it
+/// derives another key.
+#[inline]
+pub fn run_install_code<P>(provider: &mut P) -> Result<(), Failure>
+where
+    P: ForwardAesProvider,
+{
+    /// The name the failures report.
     const NAME: &str = "Zigbee install-code AES-MMO";
     let (code, expected) = INSTALL_CODE_VECTOR;
-    let key = derive_install_code_key_with(provider, &code).map_err(|_| KatFailure::Engine(NAME))?;
+    let key = engine(derive_install_code_key_with(provider, &code), NAME)?;
     if key != expected {
-        return Err(KatFailure::Mismatch(NAME));
+        return Err(Failure::Mismatch(NAME));
     }
     Ok(())
 }
 
-fn encrypt<C: Aes128Forward>(cipher: &mut C, block: &mut [u8; 16], name: &'static str) -> Result<(), KatFailure> {
-    cipher.encrypt_block(block).map_err(|_| KatFailure::Engine(name))
+/// `result`, an error of the engine reported as [`Failure::Engine`] of the
+/// vector `name`.
+///
+/// The engine's own error is opaque to the generic suite, which reports only
+/// which vector it failed.
+fn engine<T, E>(result: Result<T, E>, name: &'static str) -> Result<T, Failure> {
+    result.or(Err(Failure::Engine(name)))
 }
 
 /// Straightforward CCM* (`L = 2`, MIC length 0, 4, 8 or 16) written from
 /// IEEE 802.15.4-2006 Annex B, independent of the production `M = 4` code.
-fn reference_ccm_star_seal<C: Aes128Forward>(
+fn reference_ccm_star_seal<C>(
     cipher: &mut C,
     vector: &CcmStarVector,
-    out: &mut [u8; MAX_REFERENCE_LEN + 16],
-) -> Result<usize, KatFailure> {
+) -> Result<Vec<u8, { MAX_REFERENCE_LEN + 16 }>, Failure>
+where
+    C: Aes128Forward,
+{
     let name = vector.name;
-    let m = vector.mic_len;
-    if !matches!(m, 0 | 4 | 8 | 16)
-        || vector.aad.len() > MAX_REFERENCE_LEN
-        || vector.plaintext.len() > MAX_REFERENCE_LEN
-    {
-        return Err(KatFailure::Mismatch(name));
-    }
+    let mismatch = Failure::Mismatch(name);
+    // `M' = (M - 2) / 2` in bits 5..3 of the flags, zero for no MIC.
+    let mic_flags = match vector.mic_len {
+        0 => 0,
+        4 => 0x08,
+        8 => 0x18,
+        16 => 0x38,
+        _ => return Err(mismatch),
+    };
+    let (Ok(aad_len), Ok(payload_len)) = (u16::try_from(vector.aad.len()), u16::try_from(vector.plaintext.len()))
+    else {
+        return Err(mismatch);
+    };
+    let adata_flag = if vector.aad.is_empty() { 0 } else { 0x40 };
 
     // Authentication: B0 then the length-prefixed AAD, then the payload,
-    // each zero-padded to whole blocks.
-    let mut x = [0u8; 16];
-    x[0] = if vector.aad.is_empty() { 0 } else { 0x40 } | (if m == 0 { 0 } else { (((m - 2) / 2) as u8) << 3 }) | 0x01;
-    x[1..14].copy_from_slice(&vector.nonce);
-    x[14..16].copy_from_slice(&(vector.plaintext.len() as u16).to_be_bytes());
-    encrypt(cipher, &mut x, name)?;
+    // each zero-padded to whole blocks (a short last chunk XORs as if padded).
+    let mut mac = [0_u8; 16];
+    mac[0] = adata_flag | mic_flags | 0x01;
+    mac[1..14].copy_from_slice(&vector.nonce);
+    mac[14..].copy_from_slice(&payload_len.to_be_bytes());
+    engine(cipher.encrypt_block(&mut mac), name)?;
 
-    let mut auth = [0u8; MAX_REFERENCE_LEN + 2 + 16];
-    let mut auth_len = 0;
+    let mut auth = Vec::<u8, { MAX_REFERENCE_LEN + 2 }>::new();
     if !vector.aad.is_empty() {
-        auth[..2].copy_from_slice(&(vector.aad.len() as u16).to_be_bytes());
-        auth[2..2 + vector.aad.len()].copy_from_slice(vector.aad);
-        auth_len = (2 + vector.aad.len()).div_ceil(16) * 16;
+        auth.extend_from_slice(&aad_len.to_be_bytes()).or(Err(mismatch))?;
+        auth.extend_from_slice(vector.aad).or(Err(mismatch))?;
     }
-    for chunk in auth[..auth_len].chunks(16).chain(vector.plaintext.chunks(16)) {
-        for (state, byte) in x.iter_mut().zip(chunk) {
-            *state ^= byte;
-        }
-        encrypt(cipher, &mut x, name)?;
+    for chunk in auth.chunks(16).chain(vector.plaintext.chunks(16)) {
+        xor_into(&mut mac, chunk);
+        engine(cipher.encrypt_block(&mut mac), name)?;
     }
 
     // Encryption: counter blocks A_i = 0x01 | nonce | i.
     let counter_block = |index: u16| {
-        let mut a = [0u8; 16];
-        a[0] = 0x01;
-        a[1..14].copy_from_slice(&vector.nonce);
-        a[14..16].copy_from_slice(&index.to_be_bytes());
-        a
+        let mut block = [0_u8; 16];
+        block[0] = 0x01;
+        block[1..14].copy_from_slice(&vector.nonce);
+        block[14..].copy_from_slice(&index.to_be_bytes());
+        block
     };
-    let payload_len = vector.plaintext.len();
-    for (index, chunk) in vector.plaintext.chunks(16).enumerate() {
-        let mut keystream = counter_block(index as u16 + 1);
-        encrypt(cipher, &mut keystream, name)?;
-        let start = index * 16;
-        for (offset, (&plain, &key)) in chunk.iter().zip(keystream.iter()).enumerate() {
-            out[start + offset] = plain ^ key;
-        }
+    let mut sealed = Vec::new();
+    sealed.extend_from_slice(vector.plaintext).or(Err(mismatch))?;
+    for (index, chunk) in (1..=u16::MAX).zip(sealed.chunks_mut(16)) {
+        let mut keystream = counter_block(index);
+        engine(cipher.encrypt_block(&mut keystream), name)?;
+        xor_into(chunk, &keystream);
     }
     let mut s0 = counter_block(0);
-    encrypt(cipher, &mut s0, name)?;
-    for index in 0..m {
-        out[payload_len + index] = x[index] ^ s0[index];
-    }
-    Ok(payload_len + m)
+    engine(cipher.encrypt_block(&mut s0), name)?;
+    xor_into(&mut mac, &s0);
+    sealed.extend_from_slice(mac.get(..vector.mic_len).ok_or(mismatch)?).or(Err(mismatch))?;
+    Ok(sealed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::SoftwareAesProvider;
+    use core::convert::Infallible;
 
     #[test]
     fn software_aes_passes_every_known_answer() {
@@ -324,7 +383,7 @@ mod tests {
         struct Broken;
         struct BrokenCipher;
         impl Aes128Forward for BrokenCipher {
-            type Error = core::convert::Infallible;
+            type Error = Infallible;
 
             fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), Self::Error> {
                 block[0] ^= 1;
@@ -334,6 +393,6 @@ mod tests {
         impl ForwardAesProvider for Broken {
             fn forward_cipher(&mut self, _key: &AesKey) -> impl Aes128Forward + '_ { BrokenCipher }
         }
-        assert_eq!(run_all(&mut Broken), Err(KatFailure::Mismatch("FIPS-197 C.1")));
+        assert_eq!(run_all(&mut Broken), Err(Failure::Mismatch("FIPS-197 C.1")));
     }
 }

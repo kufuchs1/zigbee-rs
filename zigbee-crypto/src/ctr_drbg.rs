@@ -5,7 +5,7 @@
 //! (SP 800-90A 10.2.1.3.1): the caller conditions its noise source first
 //! (e.g. with the SP 800-90B CBC-MAC vetted conditioning component). There is
 //! no nonce in the no-df construction; an optional personalization string of
-//! up to 256 bits is XORed into the seed material.
+//! up to 256 bits is added to the seed material with XOR.
 //!
 //! The block cipher comes from a [`ForwardAesProvider`], so a platform AES
 //! engine serves the DRBG through the same owner as CCM*: the DRBG keeps only
@@ -19,99 +19,99 @@
 //! resistance is inherent: every generate request ends with the `Update`
 //! step.
 
-use crate::{Aes128Forward, AesKey, ForwardAesProvider, zeroize};
+pub mod self_test;
+
+use crate::{Aes128Forward as _, AesKey, ForwardAesProvider, copy_prefix, xor_into, zeroize};
 
 /// AES block length in bytes.
 pub const BLOCK_LEN: usize = 16;
-/// `seedlen` in bytes (entropy input and personalization string length).
-pub const SEED_LEN: usize = 32;
 /// SP 800-90A Table 3: at most 2^19 bits per generate request.
 pub const MAX_REQUEST_BYTES: usize = 1 << 16;
 /// SP 800-90A Table 3 bound on `reseed_interval` (2^48 requests).
 pub const MAX_RESEED_INTERVAL: u64 = 1 << 48;
-
-/// Failure of a DRBG operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrbgError {
-    /// The block cipher failed; the DRBG was uninstantiated.
-    Cipher,
-    /// `reseed_counter` exceeded `reseed_interval`; reseed before generating.
-    ReseedRequired,
-    /// More than [`MAX_REQUEST_BYTES`] requested in one generate call.
-    RequestTooLarge,
-    /// A `reseed_interval` of zero or above [`MAX_RESEED_INTERVAL`].
-    InvalidReseedInterval,
-}
+/// `seedlen` in bytes (entropy input and personalization string length).
+pub const SEED_LEN: usize = 32;
 
 /// Working state of an instantiated AES-128 `CTR_DRBG` (no df).
 ///
 /// Dropping it wipes `Key` and `V`.
 pub struct CtrDrbg {
+    /// `Key`.
     key:             AesKey,
-    v:               [u8; BLOCK_LEN],
+    /// `reseed_counter`: generate requests since the last (re)seed, plus one.
     reseed_counter:  u64,
+    /// `reseed_interval`: the most generate requests between two seeds.
     reseed_interval: u64,
+    /// `V`, the counter block.
+    value:           [u8; BLOCK_LEN],
+}
+
+/// Failure of a DRBG operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DrbgError {
+    /// The block cipher failed; the DRBG was uninstantiated.
+    Cipher,
+    /// A `reseed_interval` of zero or above [`MAX_RESEED_INTERVAL`].
+    InvalidReseedInterval,
+    /// More than [`MAX_REQUEST_BYTES`] requested in one generate call.
+    RequestTooLarge,
+    /// `reseed_counter` exceeded `reseed_interval`; reseed before generating.
+    ReseedRequired,
 }
 
 impl CtrDrbg {
-    /// `CTR_DRBG_Instantiate_algorithm` (10.2.1.3.1): `Key = 0`, `V = 0`,
-    /// then `Update(entropy_input XOR personalization_string)`.
+    /// The counter-mode loop shared by `Update` (10.2.1.2 step 2) and
+    /// `Generate` (10.2.1.5.1 step 4).
     ///
-    /// `entropy_input` must carry full entropy; it is not retained.
-    pub fn instantiate<P: ForwardAesProvider>(
-        aes: &mut P,
-        entropy_input: &[u8; SEED_LEN],
-        personalization: Option<&[u8; SEED_LEN]>,
-        reseed_interval: u64,
-    ) -> Result<Self, DrbgError> {
-        if reseed_interval == 0 || reseed_interval > MAX_RESEED_INTERVAL {
-            return Err(DrbgError::InvalidReseedInterval);
+    /// `V = (V + 1) mod 2^128`, then the next output block is
+    /// `Encrypt(Key, V)`, until `output` is full (the last block truncated).
+    /// A cipher error zeroises `output`, wipes the state and returns
+    /// [`DrbgError::Cipher`].
+    fn ctr_blocks<P>(&mut self, aes: &mut P, output: &mut [u8]) -> Result<(), DrbgError>
+    where
+        P: ForwardAesProvider,
+    {
+        let mut block = [0_u8; BLOCK_LEN];
+        let encrypted = {
+            let mut cipher = aes.forward_cipher(&self.key);
+            output.chunks_mut(BLOCK_LEN).try_for_each(|chunk| {
+                increment(&mut self.value);
+                block = self.value;
+                cipher.encrypt_block(&mut block).ok()?;
+                copy_prefix(chunk, &block);
+                Some(())
+            })
+        };
+        zeroize(&mut block);
+        if encrypted.is_none() {
+            zeroize(output);
+            self.wipe();
+            return Err(DrbgError::Cipher);
         }
-        let mut drbg = Self { key: [0; 16], v: [0; BLOCK_LEN], reseed_counter: 1, reseed_interval };
-        // From `Key = 0, V = 0` the instantiate steps are exactly the reseed
-        // steps, with the personalization string as `additional_input`.
-        drbg.reseed(aes, entropy_input, personalization)?;
-        Ok(drbg)
-    }
-
-    /// `CTR_DRBG_Reseed_algorithm` (10.2.1.4.1):
-    /// `Update(entropy_input XOR additional_input)`, `reseed_counter = 1`.
-    ///
-    /// On a cipher error the state is wiped and the DRBG must be
-    /// re-instantiated.
-    pub fn reseed<P: ForwardAesProvider>(
-        &mut self,
-        aes: &mut P,
-        entropy_input: &[u8; SEED_LEN],
-        additional_input: Option<&[u8; SEED_LEN]>,
-    ) -> Result<(), DrbgError> {
-        let mut seed_material = *entropy_input;
-        if let Some(additional_input) = additional_input {
-            xor_into(&mut seed_material, additional_input);
-        }
-        let result = self.update(aes, Some(&seed_material));
-        zeroize(&mut seed_material);
-        result?;
-        self.reseed_counter = 1;
         Ok(())
     }
-
-    /// Whether the next [`Self::generate`] call needs a reseed first.
-    pub const fn reseed_required(&self) -> bool { self.reseed_counter > self.reseed_interval }
-
-    /// Generate requests served since the last (re)seed.
-    pub const fn requests_since_seed(&self) -> u64 { self.reseed_counter - 1 }
 
     /// `CTR_DRBG_Generate_algorithm` (10.2.1.5.1) for `output.len()` bytes.
     ///
     /// On any error `output` is zeroised; on a cipher error the DRBG state is
     /// also wiped.
-    pub fn generate<P: ForwardAesProvider>(
+    ///
+    /// # Errors
+    ///
+    /// [`DrbgError::ReseedRequired`] once the reseed interval is used up (or
+    /// the state was wiped), [`DrbgError::RequestTooLarge`] for more than
+    /// [`MAX_REQUEST_BYTES`], and [`DrbgError::Cipher`] if the cipher fails.
+    #[inline]
+    pub fn generate<P>(
         &mut self,
         aes: &mut P,
         output: &mut [u8],
         additional_input: Option<&[u8; SEED_LEN]>,
-    ) -> Result<(), DrbgError> {
+    ) -> Result<(), DrbgError>
+    where
+        P: ForwardAesProvider,
+    {
         let result = self.generate_inner(aes, output, additional_input);
         if result.is_err() {
             zeroize(output);
@@ -119,12 +119,16 @@ impl CtrDrbg {
         result
     }
 
-    fn generate_inner<P: ForwardAesProvider>(
+    /// [`Self::generate`] up to the zeroisation of `output` on an error.
+    fn generate_inner<P>(
         &mut self,
         aes: &mut P,
         output: &mut [u8],
         additional_input: Option<&[u8; SEED_LEN]>,
-    ) -> Result<(), DrbgError> {
+    ) -> Result<(), DrbgError>
+    where
+        P: ForwardAesProvider,
+    {
         if self.reseed_required() {
             return Err(DrbgError::ReseedRequired);
         }
@@ -139,124 +143,119 @@ impl CtrDrbg {
 
         // Step 6: Update(additional_input), with a zero string when absent.
         self.update(aes, additional_input)?;
-        self.reseed_counter += 1;
+        // At most `reseed_interval`, at most 2^48, here: no overflow.
+        self.reseed_counter = self.reseed_counter.saturating_add(1);
         Ok(())
     }
 
-    /// `CTR_DRBG_Update` (10.2.1.2). `None` means `provided_data = 0^seedlen`.
-    fn update<P: ForwardAesProvider>(
+    /// `CTR_DRBG_Instantiate_algorithm` (10.2.1.3.1): `Key = 0`, `V = 0`,
+    /// then `Update(entropy_input XOR personalization_string)`.
+    ///
+    /// `entropy_input` must carry full entropy; it is not retained.
+    ///
+    /// # Errors
+    ///
+    /// [`DrbgError::InvalidReseedInterval`] for a `reseed_interval` of zero or
+    /// above [`MAX_RESEED_INTERVAL`], [`DrbgError::Cipher`] if the cipher
+    /// fails.
+    #[inline]
+    pub fn instantiate<P>(
+        aes: &mut P,
+        entropy_input: &[u8; SEED_LEN],
+        personalization: Option<&[u8; SEED_LEN]>,
+        reseed_interval: u64,
+    ) -> Result<Self, DrbgError>
+    where
+        P: ForwardAesProvider,
+    {
+        if reseed_interval == 0 || reseed_interval > MAX_RESEED_INTERVAL {
+            return Err(DrbgError::InvalidReseedInterval);
+        }
+        let mut drbg = Self { key: [0; 16], value: [0; BLOCK_LEN], reseed_counter: 1, reseed_interval };
+        // From `Key = 0, V = 0` the instantiate steps are exactly the reseed
+        // steps, with the personalization string as `additional_input`.
+        drbg.reseed(aes, entropy_input, personalization)?;
+        Ok(drbg)
+    }
+
+    /// Generate requests served since the last (re)seed.
+    #[inline]
+    #[must_use = "the count is only read"]
+    pub const fn requests_since_seed(&self) -> u64 { self.reseed_counter.saturating_sub(1) }
+
+    /// `CTR_DRBG_Reseed_algorithm` (10.2.1.4.1):
+    /// `Update(entropy_input XOR additional_input)`, `reseed_counter = 1`.
+    ///
+    /// On a cipher error the state is wiped and the DRBG must be
+    /// re-instantiated.
+    ///
+    /// # Errors
+    ///
+    /// [`DrbgError::Cipher`] if the cipher fails.
+    #[inline]
+    pub fn reseed<P>(
         &mut self,
         aes: &mut P,
-        provided_data: Option<&[u8; SEED_LEN]>,
-    ) -> Result<(), DrbgError> {
-        let mut temp = [0u8; SEED_LEN];
-        self.ctr_blocks(aes, &mut temp)?;
-        if let Some(provided_data) = provided_data {
-            xor_into(&mut temp, provided_data);
+        entropy_input: &[u8; SEED_LEN],
+        additional_input: Option<&[u8; SEED_LEN]>,
+    ) -> Result<(), DrbgError>
+    where
+        P: ForwardAesProvider,
+    {
+        let mut seed_material = *entropy_input;
+        if let Some(additional) = additional_input {
+            xor_into(&mut seed_material, additional);
         }
-        self.key.copy_from_slice(&temp[..16]);
-        self.v.copy_from_slice(&temp[16..]);
-        zeroize(&mut temp);
+        let result = self.update(aes, Some(&seed_material));
+        zeroize(&mut seed_material);
+        result?;
+        self.reseed_counter = 1;
         Ok(())
     }
 
-    /// The counter-mode loop shared by `Update` (10.2.1.2 step 2) and
-    /// `Generate` (10.2.1.5.1 step 4): `V = (V + 1) mod 2^128`, then the next
-    /// output block is `Encrypt(Key, V)`, until `output` is full (the last
-    /// block truncated). A cipher error zeroises `output`, wipes the state
-    /// and returns [`DrbgError::Cipher`].
-    fn ctr_blocks<P: ForwardAesProvider>(&mut self, aes: &mut P, output: &mut [u8]) -> Result<(), DrbgError> {
-        let mut block = [0u8; BLOCK_LEN];
-        let mut failed = false;
-        {
-            let mut cipher = aes.forward_cipher(&self.key);
-            for chunk in output.chunks_mut(BLOCK_LEN) {
-                increment(&mut self.v);
-                block = self.v;
-                if cipher.encrypt_block(&mut block).is_err() {
-                    failed = true;
-                    break;
-                }
-                chunk.copy_from_slice(&block[..chunk.len()]);
-            }
+    /// Whether the next [`Self::generate`] call needs a reseed first.
+    #[inline]
+    #[must_use = "the state is only read"]
+    pub const fn reseed_required(&self) -> bool { self.reseed_counter > self.reseed_interval }
+
+    /// `CTR_DRBG_Update` (10.2.1.2). `None` means `provided_data = 0^seedlen`.
+    fn update<P>(&mut self, aes: &mut P, provided_data: Option<&[u8; SEED_LEN]>) -> Result<(), DrbgError>
+    where
+        P: ForwardAesProvider,
+    {
+        let mut temp = [0_u8; SEED_LEN];
+        self.ctr_blocks(aes, &mut temp)?;
+        if let Some(data) = provided_data {
+            xor_into(&mut temp, data);
         }
-        zeroize(&mut block);
-        if failed {
-            zeroize(output);
-            self.wipe();
-            return Err(DrbgError::Cipher);
-        }
+        self.key.copy_from_slice(&temp[..16]);
+        self.value.copy_from_slice(&temp[16..]);
+        zeroize(&mut temp);
         Ok(())
     }
 
     /// Wipe the working state; the DRBG can no longer generate.
     fn wipe(&mut self) {
         zeroize(&mut self.key);
-        zeroize(&mut self.v);
+        zeroize(&mut self.value);
         self.reseed_counter = u64::MAX;
         self.reseed_interval = 0;
     }
 }
 
 impl Drop for CtrDrbg {
+    #[inline]
     fn drop(&mut self) { self.wipe(); }
 }
 
-fn xor_into(target: &mut [u8; SEED_LEN], source: &[u8; SEED_LEN]) {
-    for (target, source) in target.iter_mut().zip(source) {
-        *target ^= source;
-    }
-}
-
 /// `V = (V + 1) mod 2^128`, big-endian.
-fn increment(v: &mut [u8; BLOCK_LEN]) {
-    for byte in v.iter_mut().rev() {
+fn increment(counter: &mut [u8; BLOCK_LEN]) {
+    for byte in counter.iter_mut().rev() {
         let (next, carry) = byte.overflowing_add(1);
         *byte = next;
         if !carry {
             break;
         }
-    }
-}
-
-/// One known-answer vector for an on-target self-test: NIST CAVP
-/// `drbgvectors_no_reseed/CTR_DRBG.rsp` (CAVS 14.3), `[AES-128 no df]`,
-/// `[PredictionResistance = False]`, no personalization or additional
-/// input, `COUNT = 0`: instantiate, generate 512 bits (discarded), generate
-/// 512 bits.
-pub mod self_test {
-    use super::*;
-
-    /// `EntropyInput`.
-    pub const ENTROPY_INPUT: [u8; SEED_LEN] = [
-        0xCE, 0x50, 0xF3, 0x3D, 0xA5, 0xD4, 0xC1, 0xD3, 0xD4, 0x00, 0x4E, 0xB3, 0x52, 0x44, 0xB7, 0xF2, 0xCD, 0x7F,
-        0x2E, 0x50, 0x76, 0xFB, 0xF6, 0x78, 0x0A, 0x7F, 0xF6, 0x34, 0xB2, 0x49, 0xA5, 0xFC,
-    ];
-    /// `ReturnedBits` (the second 512-bit generate).
-    pub const RETURNED_BITS: [u8; 64] = [
-        0x65, 0x45, 0xC0, 0x52, 0x9D, 0x37, 0x24, 0x43, 0xB3, 0x92, 0xCE, 0xB3, 0xAE, 0x3A, 0x99, 0xA3, 0x0F, 0x96,
-        0x3E, 0xAF, 0x31, 0x32, 0x80, 0xF1, 0xD1, 0xA1, 0xE8, 0x7F, 0x9D, 0xB3, 0x73, 0xD3, 0x61, 0xE7, 0x5D, 0x18,
-        0x01, 0x82, 0x66, 0x49, 0x9C, 0xCC, 0xD6, 0x4D, 0x9B, 0xBB, 0x8D, 0xE0, 0x18, 0x5F, 0x21, 0x33, 0x83, 0x08,
-        0x0F, 0xAD, 0xDE, 0xC4, 0x6B, 0xAE, 0x1F, 0x78, 0x4E, 0x5A,
-    ];
-
-    /// Failure of [`run`].
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum SelfTestError {
-        Drbg(DrbgError),
-        Mismatch,
-    }
-
-    /// Run the vector through `aes`. Nothing from the test leaks into a
-    /// live DRBG: the test instance is wiped on drop.
-    pub fn run<P: ForwardAesProvider>(aes: &mut P) -> Result<(), SelfTestError> {
-        let mut drbg = CtrDrbg::instantiate(aes, &ENTROPY_INPUT, None, 2).map_err(SelfTestError::Drbg)?;
-        let mut output = [0u8; 64];
-        drbg.generate(aes, &mut output, None).map_err(SelfTestError::Drbg)?;
-        drbg.generate(aes, &mut output, None).map_err(SelfTestError::Drbg)?;
-        let matches = output == RETURNED_BITS;
-        zeroize(&mut output);
-        if matches { Ok(()) } else { Err(SelfTestError::Mismatch) }
     }
 }
 
@@ -272,39 +271,87 @@ mod tests {
     //! * `drbgvectors_pr_false`: Instantiate, Reseed(`EntropyInputReseed`,
     //!   `AdditionalInputReseed`), Generate, Generate.
     //!
-    //! <https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/random-number-generators>
+    //! See
+    //! <https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/random-number-generators>.
     use super::*;
-    use crate::SoftwareAesProvider;
+    use crate::{Aes128Forward, SoftwareAes128, SoftwareAesProvider};
 
-    fn hex<const N: usize>(text: &str) -> [u8; N] {
-        assert_eq!(text.len(), 2 * N, "{text}");
-        let mut out = [0u8; N];
-        for (index, byte) in out.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16).unwrap();
-        }
-        out
+    /// The cipher of [`FailingProvider`].
+    struct FailingCipher<'budget> {
+        /// Blocks left before the cipher fails.
+        budget: &'budget mut usize,
+        /// The cipher while the budget lasts.
+        inner:  SoftwareAes128,
     }
 
-    fn opt(text: &str) -> Option<[u8; SEED_LEN]> { (!text.is_empty()).then(|| hex(text)) }
+    /// A cipher that fails after `budget` blocks.
+    struct FailingProvider {
+        /// Blocks left before the cipher fails.
+        budget: usize,
+    }
 
+    /// One CAVP vector; an empty string is an absent input.
     struct Vector {
-        entropy:         &'static str,
-        personalization: &'static str,
-        reseed:          Option<(&'static str, &'static str)>,
+        /// `AdditionalInput` of the two generate calls.
         additional:      [&'static str; 2],
+        /// `EntropyInput`.
+        entropy:         &'static str,
+        /// `PersonalizationString`.
+        personalization: &'static str,
+        /// `EntropyInputReseed` and `AdditionalInputReseed`, if reseeded.
+        reseed:          Option<(&'static str, &'static str)>,
+        /// `ReturnedBits`.
         returned:        &'static str,
     }
 
+    impl Aes128Forward for FailingCipher<'_> {
+        type Error = ();
+
+        fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), ()> {
+            *self.budget = self.budget.checked_sub(1).ok_or(())?;
+            let Ok(()) = self.inner.encrypt_block(block);
+            Ok(())
+        }
+    }
+
+    impl ForwardAesProvider for FailingProvider {
+        fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ {
+            FailingCipher { inner: SoftwareAes128::new(key), budget: &mut self.budget }
+        }
+    }
+
+    /// The `N` bytes written as hexadecimal digits in `text`.
+    fn hex<const N: usize>(text: &str) -> [u8; N] {
+        let mut digits = text.chars().map(|character| character.to_digit(16));
+        let mut out = [0; N];
+        for octet in &mut out {
+            let value = digits
+                .next()
+                .flatten()
+                .zip(digits.next().flatten())
+                .map(|(high, low)| high.strict_mul(16).strict_add(low));
+            assert!(value.is_some(), "two hexadecimal digits for each octet: {text}");
+            *octet = value.and_then(|both| u8::try_from(both).ok()).unwrap_or_default();
+        }
+        assert!(digits.next().is_none(), "too long: {text}");
+        out
+    }
+
+    /// A seed-length input, absent if `text` is empty.
+    fn opt(text: &str) -> Option<[u8; SEED_LEN]> { (!text.is_empty()).then(|| hex(text)) }
+
+    /// Run `vector` through the software AES and check its returned bits.
     fn check(vector: &Vector) {
         let mut aes = SoftwareAesProvider::new();
         let personalization = opt(vector.personalization);
-        let mut drbg = CtrDrbg::instantiate(&mut aes, &hex(vector.entropy), personalization.as_ref(), 1 << 20).unwrap();
+        let mut drbg =
+            assert_ok!(CtrDrbg::instantiate(&mut aes, &hex(vector.entropy), personalization.as_ref(), 1 << 20));
         if let Some((entropy, additional)) = vector.reseed {
-            drbg.reseed(&mut aes, &hex(entropy), opt(additional).as_ref()).unwrap();
+            assert_eq!(drbg.reseed(&mut aes, &hex(entropy), opt(additional).as_ref()), Ok(()));
         }
-        let mut output = [0u8; 64];
+        let mut output = [0_u8; 64];
         for additional in vector.additional {
-            drbg.generate(&mut aes, &mut output, opt(additional).as_ref()).unwrap();
+            assert_eq!(drbg.generate(&mut aes, &mut output, opt(additional).as_ref()), Ok(()));
         }
         assert_eq!(output, hex::<64>(vector.returned));
     }
@@ -424,30 +471,30 @@ mod tests {
     #[test]
     fn partial_blocks_are_a_prefix_of_full_blocks() {
         let mut aes = SoftwareAesProvider::new();
-        let entropy = [7u8; SEED_LEN];
-        let mut a = CtrDrbg::instantiate(&mut aes, &entropy, None, 8).unwrap();
-        let mut b = CtrDrbg::instantiate(&mut aes, &entropy, None, 8).unwrap();
-        let mut full = [0u8; 32];
-        let mut partial = [0u8; 21];
-        a.generate(&mut aes, &mut full, None).unwrap();
-        b.generate(&mut aes, &mut partial, None).unwrap();
-        assert_eq!(&full[..21], &partial[..]);
+        let entropy = [7_u8; SEED_LEN];
+        let mut first = assert_ok!(CtrDrbg::instantiate(&mut aes, &entropy, None, 8));
+        let mut second = assert_ok!(CtrDrbg::instantiate(&mut aes, &entropy, None, 8));
+        let mut full = [0_u8; 32];
+        let mut partial = [0_u8; 21];
+        assert_eq!(first.generate(&mut aes, &mut full, None), Ok(()));
+        assert_eq!(second.generate(&mut aes, &mut partial, None), Ok(()));
+        assert_eq!(full[..21], partial);
     }
 
     #[test]
     fn reseed_interval_is_enforced() {
         let mut aes = SoftwareAesProvider::new();
-        let mut drbg = CtrDrbg::instantiate(&mut aes, &[1; SEED_LEN], None, 2).unwrap();
-        let mut out = [0u8; 16];
-        drbg.generate(&mut aes, &mut out, None).unwrap();
-        drbg.generate(&mut aes, &mut out, None).unwrap();
+        let mut drbg = assert_ok!(CtrDrbg::instantiate(&mut aes, &[1; SEED_LEN], None, 2));
+        let mut out = [0_u8; 16];
+        assert_eq!(drbg.generate(&mut aes, &mut out, None), Ok(()));
+        assert_eq!(drbg.generate(&mut aes, &mut out, None), Ok(()));
         assert!(drbg.reseed_required());
         out = [0xA5; 16];
         assert_eq!(drbg.generate(&mut aes, &mut out, None), Err(DrbgError::ReseedRequired));
         assert_eq!(out, [0; 16], "a refused request must not leave stale bytes");
-        drbg.reseed(&mut aes, &[2; SEED_LEN], None).unwrap();
+        assert_eq!(drbg.reseed(&mut aes, &[2; SEED_LEN], None), Ok(()));
         assert_eq!(drbg.requests_since_seed(), 0);
-        drbg.generate(&mut aes, &mut out, None).unwrap();
+        assert_eq!(drbg.generate(&mut aes, &mut out, None), Ok(()));
     }
 
     #[test]
@@ -463,45 +510,16 @@ mod tests {
         ));
     }
 
-    /// A cipher that fails after `budget` blocks.
-    struct FailingProvider {
-        budget: usize,
-    }
-
-    struct FailingCipher<'a> {
-        inner:  crate::SoftwareAes128,
-        budget: &'a mut usize,
-    }
-
-    impl Aes128Forward for FailingCipher<'_> {
-        type Error = ();
-
-        fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), ()> {
-            if *self.budget == 0 {
-                return Err(());
-            }
-            *self.budget -= 1;
-            let _ = self.inner.encrypt_block(block);
-            Ok(())
-        }
-    }
-
-    impl ForwardAesProvider for FailingProvider {
-        fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ {
-            FailingCipher { inner: crate::SoftwareAes128::new(key), budget: &mut self.budget }
-        }
-    }
-
     #[test]
     fn cipher_failure_wipes_state_and_output() {
         // Instantiate needs 2 blocks; then fail in the middle of generate.
-        let mut aes = FailingProvider { budget: 3 };
-        let mut drbg = CtrDrbg::instantiate(&mut aes, &[3; SEED_LEN], None, 16).unwrap();
-        let mut out = [0xA5u8; 48];
-        assert_eq!(drbg.generate(&mut aes, &mut out, None), Err(DrbgError::Cipher));
+        let mut failing = FailingProvider { budget: 3 };
+        let mut drbg = assert_ok!(CtrDrbg::instantiate(&mut failing, &[3; SEED_LEN], None, 16));
+        let mut out = [0xA5_u8; 48];
+        assert_eq!(drbg.generate(&mut failing, &mut out, None), Err(DrbgError::Cipher));
         assert_eq!(out, [0; 48]);
         assert_eq!(drbg.key, [0; 16]);
-        assert_eq!(drbg.v, [0; 16]);
+        assert_eq!(drbg.value, [0; 16]);
         // The wiped DRBG refuses to generate even with a working cipher.
         let mut aes = SoftwareAesProvider::new();
         out = [0xA5; 48];
@@ -517,12 +535,12 @@ mod tests {
 
     #[test]
     fn counter_increment_wraps_big_endian() {
-        let mut v = [0xFF; 16];
-        increment(&mut v);
-        assert_eq!(v, [0; 16]);
-        let mut v = [0; 16];
-        v[15] = 0xFF;
-        increment(&mut v);
-        assert_eq!(v[14..], [1, 0]);
+        let mut all_ones = [0xFF; 16];
+        increment(&mut all_ones);
+        assert_eq!(all_ones, [0; 16]);
+        let mut low_byte_full = [0; 16];
+        low_byte_full[15] = 0xFF;
+        increment(&mut low_byte_full);
+        assert_eq!(low_byte_full[14..], [1, 0]);
     }
 }
