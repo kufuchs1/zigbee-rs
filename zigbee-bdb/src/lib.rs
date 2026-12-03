@@ -27,6 +27,10 @@
 //! ```
 
 #![no_std]
+// Integer conversions that say whether they can lose bits (`widen`,
+// `truncate`), also in constant contexts (`integer_widen_truncate`,
+// `const_trait_impl`).
+#![feature(const_trait_impl, integer_widen_truncate)]
 // The commissioning API's types are re-exported at the root, where the
 // runtime and the applications name them; the lint on `pub use` sits on the
 // crate, as a lint attribute on the `use` itself has no effect.
@@ -59,7 +63,9 @@ pub use security_persistence::{
 };
 pub use state_machine::{BdbState, CommissioningMode};
 #[cfg(feature = "centralized-tclk")]
-pub use tclk_exchange::{TclkExchange, TclkProgress, TclkStage};
+use tclk_exchange::TclkExchange;
+#[cfg(feature = "centralized-tclk")]
+pub use tclk_exchange::{TclkProgress, TclkStage};
 #[cfg(feature = "centralized-tclk")]
 use zigbee_aps::security::{AesKey, DEFAULT_TC_LINK_KEY};
 #[cfg(feature = "install-code")]

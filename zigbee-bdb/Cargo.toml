@@ -37,3 +37,6 @@ ncp-capacity-compact = ["ncp-capacity", "zigbee-aps/ncp-capacity-compact"]
 
 [dev-dependencies]
 zigbee-mac = { version = "0.1.0", path = "../zigbee-mac", features = ["mock"] }
+
+[lints]
+workspace = true
