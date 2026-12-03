@@ -23,7 +23,7 @@ use crate::{
     APS_ACK_WAIT_DURATION_US,
     ApsLayer,
     ApsStatus,
-    apsde::{ApsdeDataConfirm, ApsdeDataRequest},
+    apsde::{ApsdeDataConfirm, ApsdeDataRequest, nwk_status_to_aps},
     fragment::{APS_MAX_FRAGMENT_BLOCKS, APS_MAX_FRAGMENTED_ASDU, clamp_window_size},
     frames::{
         ApsDeliveryMode,
@@ -34,6 +34,8 @@ use crate::{
         FRAG_FIRST,
         FRAG_SUBSEQUENT,
     },
+    security::{ApsKeyOrigin, ApsSecurityHeader},
+    zeroize,
 };
 use zigbee_mac::MacDriver;
 use zigbee_types::{IeeeAddress, ShortAddress};
@@ -49,83 +51,69 @@ pub const APS_FRAGMENT_BLOCK_SIZE: usize = 64;
 /// (14-octet auxiliary header with extended nonce + 4-octet MIC).
 pub const APS_SECURED_FRAGMENT_BLOCK_SIZE: usize = 48;
 
+/// One block of the transaction ready for the NWK data service: the NWK
+/// destination, whether the NWK key secures it, its radius and the APS frame.
+type DueFragment = (ShortAddress, bool, u8, heapless::Vec<u8, 128>);
+
 /// APS security of a fragmented transaction.
 #[derive(Debug, Clone, Copy)]
 struct FragmentTxSecurity {
-    origin:   crate::security::ApsKeyOrigin,
+    /// The link key that secures every block.
+    origin:   ApsKeyOrigin,
+    /// This device's IEEE address, the extended nonce source of every block.
     src_ieee: IeeeAddress,
 }
 
 /// State of the outgoing fragmented transaction.
-pub(crate) struct FragmentTxSession {
-    dst:              ShortAddress,
-    confirm:          ApsdeDataConfirm,
-    dst_endpoint:     u8,
-    src_endpoint:     u8,
-    cluster_id:       u16,
-    profile_id:       u16,
-    radius:           u8,
-    use_nwk_key:      bool,
-    security:         Option<FragmentTxSecurity>,
-    payload:          [u8; APS_MAX_FRAGMENTED_ASDU],
-    len:              u16,
-    block_size:       u8,
-    total:            u8,
-    window_size:      u8,
-    window_start:     u8,
+pub struct FragmentTxSession {
     /// Bit *n* = block *n* acknowledged.
     acked:            u16,
+    /// ASDU octets per block.
+    block_size:       u8,
+    /// Cluster identifier of every block.
+    cluster_id:       u16,
+    /// The confirm reported when the transaction ends.
+    confirm:          ApsdeDataConfirm,
+    /// NWK destination.
+    dst:              ShortAddress,
+    /// Destination endpoint of every block.
+    dst_endpoint:     u8,
     /// Bit *n* = block *n* must be (re)sent.
     due:              u16,
-    retries:          u8,
+    /// Length of the ASDU.
+    len:              u16,
+    /// `apscMaxFrameRetries` of the transaction.
     max_retries:      u8,
+    /// The ASDU.
+    payload:          [u8; APS_MAX_FRAGMENTED_ASDU],
+    /// Profile identifier of every block.
+    profile_id:       u16,
+    /// NWK radius of every block.
+    radius:           u8,
+    /// Acknowledgement timeouts of the current window so far.
+    retries:          u8,
+    /// APS security of every block, `None` for an unsecured transaction.
+    security:         Option<FragmentTxSecurity>,
+    /// Source endpoint of every block.
+    src_endpoint:     u8,
+    /// Number of blocks.
+    total:            u8,
+    /// Whether the NWK key secures every block.
+    use_nwk_key:      bool,
     /// Waiting for an acknowledgement since `waiting_since_us`.
     waiting:          bool,
+    /// Monotonic time the acknowledgement wait started.
     waiting_since_us: u32,
+    /// `apsMaxWindowSize` of the transaction.
+    window_size:      u8,
+    /// First block of the current transmission window.
+    window_start:     u8,
 }
 
 impl FragmentTxSession {
-    fn window_end(&self) -> u8 { self.window_start.saturating_add(self.window_size).min(self.total) }
-
-    fn window_mask(&self) -> u16 {
-        (self.window_start..self.window_end()).fold(0u16, |mask, block| mask | (1u16 << block))
-    }
-
-    fn all_mask(&self) -> u16 { if self.total >= 16 { u16::MAX } else { (1u16 << self.total) - 1 } }
-
-    fn lowest_unacked_in_window(&self) -> Option<u8> {
-        (self.window_start..self.window_end()).find(|block| self.acked & (1u16 << block) == 0)
-    }
-
-    fn block(&self, block: u8) -> &[u8] {
-        let size = usize::from(self.block_size);
-        let start = usize::from(block) * size;
-        let end = (start + size).min(usize::from(self.len));
-        &self.payload[start..end]
-    }
-
-    fn header(&self, block: u8) -> ApsHeader {
-        ApsHeader {
-            frame_control:   ApsFrameControl {
-                frame_type:      ApsFrameType::Data as u8,
-                delivery_mode:   ApsDeliveryMode::Unicast as u8,
-                ack_format:      false,
-                security:        self.security.is_some(),
-                ack_request:     true,
-                extended_header: true,
-            },
-            dst_endpoint:    Some(self.dst_endpoint),
-            group_address:   None,
-            cluster_id:      Some(self.cluster_id),
-            profile_id:      Some(self.profile_id),
-            src_endpoint:    Some(self.src_endpoint),
-            aps_counter:     self.confirm.aps_counter,
-            extended_header: Some(ApsExtendedHeader {
-                fragmentation: if block == 0 { FRAG_FIRST } else { FRAG_SUBSEQUENT },
-                block_number:  if block == 0 { self.total } else { block },
-                ack_bitfield:  None,
-            }),
-        }
+    /// Bits of every block of the transaction.
+    fn all_mask(&self) -> u16 {
+        1_u16.checked_shl(u32::from(self.total)).map_or(u16::MAX, |first_unused| first_unused.wrapping_sub(1))
     }
 
     /// Apply a windowed acknowledgement. Returns whether any block was newly
@@ -134,14 +122,14 @@ impl FragmentTxSession {
         if window_start != self.window_start {
             return false;
         }
-        let mut newly = 0u16;
+        let mut newly = 0_u16;
         for bit in 0..self.window_size {
             let block = self.window_start.saturating_add(bit);
             if block >= self.total {
                 break;
             }
-            if bitfield & (1 << bit) != 0 && self.acked & (1u16 << block) == 0 {
-                newly |= 1u16 << block;
+            if bitfield & (1_u8 << bit) != 0 && self.acked & (1_u16 << block) == 0 {
+                newly |= 1_u16 << block;
             }
         }
         if newly == 0 {
@@ -152,20 +140,249 @@ impl FragmentTxSession {
         self.retries = 0;
         self.waiting = false;
         let window = self.window_mask();
-        if self.acked & window == window && self.window_end() < self.total {
+        let resend = if self.acked & window == window && self.window_end() < self.total {
             // Window complete: advance and send the whole next window.
             self.window_start = self.window_end();
-            self.due |= self.window_mask() & !self.acked;
-        } else if let Some(block) = self.lowest_unacked_in_window() {
-            self.due |= 1u16 << block;
+            self.window_mask() & !self.acked
+        } else {
+            self.lowest_unacked_in_window().map_or(0, |block| 1_u16 << block)
+        };
+        self.due |= resend;
+        true
+    }
+
+    /// The ASDU octets of `block`.
+    fn block(&self, block: u8) -> &[u8] {
+        let size = usize::from(self.block_size);
+        let start = usize::from(block).saturating_mul(size);
+        let end = start.saturating_add(size).min(usize::from(self.len));
+        self.payload.get(start..end).unwrap_or_default()
+    }
+
+    /// Whether every block is acknowledged.
+    fn complete(&self) -> bool { self.acked == self.all_mask() }
+
+    /// The APS header of `block`.
+    fn header(&self, block: u8) -> ApsHeader {
+        ApsHeader {
+            aps_counter:     self.confirm.aps_counter,
+            cluster_id:      Some(self.cluster_id),
+            dst_endpoint:    Some(self.dst_endpoint),
+            extended_header: Some(ApsExtendedHeader {
+                ack_bitfield:  None,
+                block_number:  if block == 0 { self.total } else { block },
+                fragmentation: if block == 0 { FRAG_FIRST } else { FRAG_SUBSEQUENT },
+            }),
+            frame_control:   ApsFrameControl {
+                ack_format:      false,
+                ack_request:     true,
+                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
+                extended_header: true,
+                frame_type:      u8::from(ApsFrameType::Data),
+                security:        self.security.is_some(),
+            },
+            group_address:   None,
+            profile_id:      Some(self.profile_id),
+            src_endpoint:    Some(self.src_endpoint),
+        }
+    }
+
+    /// The lowest block of the current window not acknowledged yet.
+    fn lowest_unacked_in_window(&self) -> Option<u8> {
+        (self.window_start..self.window_end()).find(|block| self.acked & (1_u16 << block) == 0)
+    }
+
+    /// End (exclusive) of the current transmission window.
+    fn window_end(&self) -> u8 { self.window_start.saturating_add(self.window_size).min(self.total) }
+
+    /// Bits of the blocks of the current transmission window.
+    fn window_mask(&self) -> u16 {
+        (self.window_start..self.window_end()).fold(0_u16, |mask, block| mask | (1_u16 << block))
+    }
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the APS layer's services live in one module each (APSDE, APSME, fragmentation)"
+)]
+impl<M: MacDriver> ApsLayer<M> {
+    /// Drop the transaction in flight and wipe its ASDU.
+    fn drop_fragment_tx(&mut self) {
+        if let Some(mut session) = self.fragment_tx.take() {
+            zeroize(&mut session.payload);
+        }
+    }
+
+    /// End the transaction in flight with `status`, reported by
+    /// [`Self::take_fragmented_tx_confirm`].
+    fn finish_fragment_tx(&mut self, status: ApsStatus) {
+        if let Some(session) = self.fragment_tx.as_ref() {
+            let mut confirm = session.confirm;
+            confirm.status = status;
+            log::debug!(
+                "[APS frag] transaction counter={} to 0x{:04X} finished: {:?}",
+                confirm.aps_counter,
+                session.dst.0,
+                status
+            );
+            self.fragment_tx_confirm = Some(confirm);
+        }
+        self.drop_fragment_tx();
+    }
+
+    /// Whether a fragmented transaction is in flight.
+    #[inline]
+    #[must_use = "the transaction is only queried"]
+    pub const fn fragmented_tx_active(&self) -> bool { self.fragment_tx.is_some() }
+
+    /// Handle an incoming windowed acknowledgement. Returns whether it
+    /// belonged to the fragmented transaction in flight.
+    pub(crate) fn handle_fragment_ack(
+        &mut self,
+        src: ShortAddress,
+        aps_counter: u8,
+        ext: ApsExtendedHeader,
+        aps_secured: bool,
+    ) -> bool {
+        let Some(session) = self.fragment_tx.as_mut() else {
+            return false;
+        };
+        if session.dst != src || session.confirm.aps_counter != aps_counter {
+            return false;
+        }
+        // An APS-secured transaction is only advanced by an ACK the partner
+        // secured with the link key; anyone holding just the network key
+        // could forge an unsecured one.
+        if session.security.is_some() && !aps_secured {
+            log::warn!("[APS frag] ignoring unsecured ACK for an APS-secured transaction");
+            return true;
+        }
+        let Some(bitfield) = ext.ack_bitfield else {
+            return true;
+        };
+        if session.apply_ack(ext.block_number, bitfield) && session.complete() {
+            self.finish_fragment_tx(ApsStatus::Success);
         }
         true
     }
 
-    fn complete(&self) -> bool { self.acked == self.all_mask() }
-}
+    /// Build the lowest due block and mark it sent. Starts the
+    /// acknowledgement timer once no block of the window is left to send.
+    pub(crate) fn next_due_fragment(&mut self) -> Option<DueFragment> {
+        let in_flight = self.fragment_tx.as_ref()?;
+        if in_flight.due == 0 {
+            return None;
+        }
+        let block = u8::try_from(in_flight.due.trailing_zeros()).ok()?;
+        let (dst, use_nwk_key, radius) = (in_flight.dst, in_flight.use_nwk_key, in_flight.radius);
+        let mut header_buf = [0_u8; 16];
+        let header_len = in_flight.header(block).serialize(&mut header_buf);
+        let header = header_buf.get(..header_len)?;
 
-impl<M: MacDriver> ApsLayer<M> {
+        let built = match in_flight.security {
+            None => Some(plain_fragment(header, in_flight.block(block))?),
+            Some(security) => {
+                let mut chunk = [0_u8; APS_SECURED_FRAGMENT_BLOCK_SIZE];
+                let block_data = in_flight.block(block);
+                let chunk_len = block_data.len();
+                chunk.get_mut(..chunk_len)?.copy_from_slice(block_data);
+                let secured = self.secure_fragment(header, chunk.get(..chunk_len)?, &security);
+                zeroize(&mut chunk);
+                secured
+            },
+        };
+        let Some(frame) = built else {
+            // No key or counter left: the transaction cannot continue.
+            log::error!("[APS frag] cannot secure block {block}; aborting");
+            self.finish_fragment_tx(ApsStatus::SecurityFail);
+            return None;
+        };
+
+        let now = self.nwk.mac().monotonic_micros();
+        let sent = self.fragment_tx.as_mut()?;
+        sent.due &= !(1_u16 << block);
+        if sent.due == 0 {
+            sent.waiting = true;
+            sent.waiting_since_us = now;
+        }
+        Some((dst, use_nwk_key, radius, frame))
+    }
+
+    /// Run the acknowledgement timer of the fragmented transaction.
+    pub(crate) fn poll_fragment_tx_timeout(&mut self) {
+        let now = self.nwk.mac().monotonic_micros();
+        let Some(session) = self.fragment_tx.as_mut() else {
+            return;
+        };
+        if !session.waiting || now.wrapping_sub(session.waiting_since_us) < APS_ACK_WAIT_DURATION_US {
+            return;
+        }
+        if session.retries >= session.max_retries {
+            log::warn!(
+                "[APS frag] no acknowledgement for counter={} after {} retries",
+                session.confirm.aps_counter,
+                session.retries
+            );
+            self.finish_fragment_tx(ApsStatus::NoAck);
+            return;
+        }
+        session.retries = session.retries.saturating_add(1);
+        session.waiting = false;
+        if let Some(block) = session.lowest_unacked_in_window() {
+            session.due |= 1_u16 << block;
+        }
+    }
+
+    /// Secure `chunk` behind the APS header `header` with the link key of
+    /// `security` and a fresh frame counter, `None` when the key or the
+    /// counters are gone.
+    fn secure_fragment(
+        &mut self,
+        header: &[u8],
+        chunk: &[u8],
+        security: &FragmentTxSecurity,
+    ) -> Option<heapless::Vec<u8, 128>> {
+        let mut key = self.security.key_for_origin(&security.origin)?;
+        let frame = self.next_frame_counter_for(&security.origin).and_then(|frame_counter| {
+            let sec_hdr = ApsSecurityHeader {
+                security_control: ApsSecurityHeader::APS_DEFAULT_EXT_NONCE,
+                frame_counter,
+                source_address: Some(security.src_ieee),
+                key_seq_number: None,
+            };
+            self.assemble_secured_frame(header, chunk, &key, &sec_hdr)
+        });
+        zeroize(&mut key);
+        frame
+    }
+
+    /// Send every due block, `apsInterframeDelay` apart.
+    async fn send_due_fragments(&mut self) {
+        while self.fragment_tx.as_ref().is_some_and(|session| session.due != 0) {
+            let delay_us = u32::from(self.aib.aps_interframe_delay).saturating_mul(1000);
+            self.nwk.mac_mut().delay_micros(delay_us).await;
+            let Some((dst, use_nwk_key, radius, frame)) = self.next_due_fragment() else {
+                break;
+            };
+            if let Err(error) = self.nwk.nlde_data_request(dst, radius, &frame, use_nwk_key, true).await {
+                // A lost block is recovered by the acknowledgement timer.
+                log::debug!("[APS frag] block to 0x{:04X} not sent: {error:?}", dst.0);
+            }
+        }
+    }
+
+    /// Drive the fragmented transaction: run its acknowledgement timer and
+    /// send due blocks `apsInterframeDelay` apart.
+    ///
+    /// Call after processing received frames and from periodic maintenance.
+    /// [`Self::age_ack_table`] performs the same work without the
+    /// inter-frame delay, returning the blocks for the caller to send.
+    #[inline]
+    pub async fn service_fragment_tx(&mut self) {
+        self.poll_fragment_tx_timeout();
+        self.send_due_fragments().await;
+    }
+
     /// Start a fragmented APSDE-DATA transaction (R22 §2.2.8.4.5.1) and send
     /// its first transmission window.
     ///
@@ -201,44 +418,50 @@ impl<M: MacDriver> ApsLayer<M> {
         } else {
             None
         };
-        let block_size = if security.is_some() { APS_SECURED_FRAGMENT_BLOCK_SIZE } else { APS_FRAGMENT_BLOCK_SIZE };
-        let total = req.payload.len().div_ceil(block_size);
-        if total > usize::from(APS_MAX_FRAGMENT_BLOCKS) || total < 2 {
+        let block_octets = if security.is_some() { APS_SECURED_FRAGMENT_BLOCK_SIZE } else { APS_FRAGMENT_BLOCK_SIZE };
+        let block_count = req.payload.len().div_ceil(block_octets);
+        if block_count > usize::from(APS_MAX_FRAGMENT_BLOCKS) || block_count < 2 {
             return Err(ApsStatus::AsduTooLong);
         }
+        let (Ok(len), Ok(block_size), Ok(total)) =
+            (u16::try_from(req.payload.len()), u8::try_from(block_octets), u8::try_from(block_count))
+        else {
+            return Err(ApsStatus::AsduTooLong);
+        };
 
         let aps_counter = self.next_aps_counter();
-        let mut payload = [0u8; APS_MAX_FRAGMENTED_ASDU];
-        payload[..req.payload.len()].copy_from_slice(req.payload);
-        let mut session = FragmentTxSession {
-            dst: nwk_dst,
-            confirm: ApsdeDataConfirm {
-                status: ApsStatus::Success,
-                dst_addr_mode: req.dst_addr_mode,
-                dst_address: req.dst_address,
-                dst_endpoint: req.dst_endpoint,
-                src_endpoint: req.src_endpoint,
-                aps_counter,
-            },
+        let mut payload = [0_u8; APS_MAX_FRAGMENTED_ASDU];
+        payload.get_mut(..req.payload.len()).ok_or(ApsStatus::AsduTooLong)?.copy_from_slice(req.payload);
+        let confirm = ApsdeDataConfirm {
+            status: ApsStatus::Success,
+            dst_addr_mode: req.dst_addr_mode,
+            dst_address: req.dst_address,
             dst_endpoint: req.dst_endpoint,
             src_endpoint: req.src_endpoint,
+            aps_counter,
+        };
+        let mut session = FragmentTxSession {
+            acked: 0,
+            block_size,
             cluster_id: req.cluster_id,
+            confirm,
+            dst: nwk_dst,
+            dst_endpoint: req.dst_endpoint,
+            due: 0,
+            len,
+            max_retries: self.aib.aps_max_frame_retries,
+            payload,
             profile_id: req.profile_id,
             radius,
-            use_nwk_key: req.tx_options.use_nwk_key,
-            security,
-            payload,
-            len: req.payload.len() as u16,
-            block_size: block_size as u8,
-            total: total as u8,
-            window_size: clamp_window_size(self.aib.aps_max_window_size),
-            window_start: 0,
-            acked: 0,
-            due: 0,
             retries: 0,
-            max_retries: self.aib.aps_max_frame_retries,
+            security,
+            src_endpoint: req.src_endpoint,
+            total,
+            use_nwk_key: req.tx_options.use_nwk_key,
             waiting: false,
             waiting_since_us: self.nwk.mac().monotonic_micros(),
+            window_size: clamp_window_size(self.aib.aps_max_window_size),
+            window_start: 0,
         };
         session.due = session.window_mask();
         self.fragment_tx = Some(session);
@@ -246,221 +469,71 @@ impl<M: MacDriver> ApsLayer<M> {
 
         // The first block must reach the NWK layer, otherwise the request
         // fails synchronously like an unfragmented one.
-        let Some((dst, use_nwk_key, radius, frame)) = self.next_due_fragment() else {
+        let Some((first_dst, first_use_nwk_key, first_radius, first_frame)) = self.next_due_fragment() else {
             self.drop_fragment_tx();
             return Err(ApsStatus::SecurityFail);
         };
-        if let Err(error) = self.nwk.nlde_data_request(dst, radius, &frame, use_nwk_key, true).await {
+        if let Err(error) =
+            self.nwk.nlde_data_request(first_dst, first_radius, &first_frame, first_use_nwk_key, true).await
+        {
             self.drop_fragment_tx();
-            return Err(crate::apsde::nwk_status_to_aps(error));
+            return Err(nwk_status_to_aps(error));
         }
         self.send_due_fragments().await;
-        Ok(ApsdeDataConfirm {
-            status: ApsStatus::Success,
-            dst_addr_mode: req.dst_addr_mode,
-            dst_address: req.dst_address,
-            dst_endpoint: req.dst_endpoint,
-            src_endpoint: req.src_endpoint,
-            aps_counter,
-        })
+        Ok(confirm)
     }
-
-    fn drop_fragment_tx(&mut self) {
-        if let Some(mut session) = self.fragment_tx.take() {
-            crate::zeroize(&mut session.payload);
-        }
-    }
-
-    fn finish_fragment_tx(&mut self, status: ApsStatus) {
-        if let Some(session) = self.fragment_tx.as_ref() {
-            let mut confirm = session.confirm;
-            confirm.status = status;
-            log::debug!(
-                "[APS frag] transaction counter={} to 0x{:04X} finished: {:?}",
-                confirm.aps_counter,
-                session.dst.0,
-                status
-            );
-            self.fragment_tx_confirm = Some(confirm);
-        }
-        self.drop_fragment_tx();
-    }
-
-    /// Build the lowest due block and mark it sent. Starts the
-    /// acknowledgement timer once no block of the window is left to send.
-    pub(crate) fn next_due_fragment(&mut self) -> Option<(ShortAddress, bool, u8, heapless::Vec<u8, 128>)> {
-        let session = self.fragment_tx.as_ref()?;
-        if session.due == 0 {
-            return None;
-        }
-        let block = session.due.trailing_zeros() as u8;
-        let header = session.header(block);
-        let security = session.security;
-        let (dst, use_nwk_key, radius) = (session.dst, session.use_nwk_key, session.radius);
-        let mut header_buf = [0u8; 16];
-        let header_len = header.serialize(&mut header_buf);
-
-        let frame = match security {
-            None => {
-                let session = self.fragment_tx.as_ref()?;
-                let chunk = session.block(block);
-                let mut frame = heapless::Vec::<u8, 128>::new();
-                frame.extend_from_slice(&header_buf[..header_len]).ok()?;
-                frame.extend_from_slice(chunk).ok()?;
-                Some(frame)
-            },
-            Some(security) => {
-                let mut chunk = [0u8; APS_SECURED_FRAGMENT_BLOCK_SIZE];
-                let chunk_len = {
-                    let block_data = self.fragment_tx.as_ref()?.block(block);
-                    chunk[..block_data.len()].copy_from_slice(block_data);
-                    block_data.len()
-                };
-                let frame = self.secure_fragment(&header_buf[..header_len], &chunk[..chunk_len], &security);
-                crate::zeroize(&mut chunk);
-                frame
-            },
-        };
-        let Some(frame) = frame else {
-            // No key or counter left: the transaction cannot continue.
-            log::error!("[APS frag] cannot secure block {}; aborting", block);
-            self.finish_fragment_tx(ApsStatus::SecurityFail);
-            return None;
-        };
-
-        let now = self.nwk.mac().monotonic_micros();
-        let session = self.fragment_tx.as_mut()?;
-        session.due &= !(1u16 << block);
-        if session.due == 0 {
-            session.waiting = true;
-            session.waiting_since_us = now;
-        }
-        Some((dst, use_nwk_key, radius, frame))
-    }
-
-    fn secure_fragment(
-        &mut self,
-        header: &[u8],
-        chunk: &[u8],
-        security: &FragmentTxSecurity,
-    ) -> Option<heapless::Vec<u8, 128>> {
-        let key = self.security.key_for_origin(&security.origin)?;
-        let frame_counter = self.next_frame_counter_for(&security.origin)?;
-        let sec_hdr = crate::security::ApsSecurityHeader {
-            security_control: crate::security::ApsSecurityHeader::APS_DEFAULT_EXT_NONCE,
-            frame_counter,
-            source_address: Some(security.src_ieee),
-            key_seq_number: None,
-        };
-        let mut key = key;
-        let frame = self.assemble_secured_frame(header, chunk, &key, &sec_hdr);
-        crate::zeroize(&mut key);
-        frame
-    }
-
-    /// Send every due block, `apsInterframeDelay` apart.
-    async fn send_due_fragments(&mut self) {
-        while let Some((dst, use_nwk_key, radius, frame)) = {
-            let pending = self.fragment_tx.as_ref().is_some_and(|session| session.due != 0);
-            if pending {
-                let delay_us = u32::from(self.aib.aps_interframe_delay) * 1000;
-                self.nwk.mac_mut().delay_micros(delay_us).await;
-                self.next_due_fragment()
-            } else {
-                None
-            }
-        } {
-            // A lost block is recovered by the acknowledgement timer.
-            let _ = self.nwk.nlde_data_request(dst, radius, &frame, use_nwk_key, true).await;
-        }
-    }
-
-    /// Run the acknowledgement timer of the fragmented transaction.
-    pub(crate) fn poll_fragment_tx_timeout(&mut self) {
-        let now = self.nwk.mac().monotonic_micros();
-        let Some(session) = self.fragment_tx.as_mut() else {
-            return;
-        };
-        if !session.waiting || now.wrapping_sub(session.waiting_since_us) < APS_ACK_WAIT_DURATION_US {
-            return;
-        }
-        if session.retries >= session.max_retries {
-            log::warn!(
-                "[APS frag] no acknowledgement for counter={} after {} retries",
-                session.confirm.aps_counter,
-                session.retries
-            );
-            self.finish_fragment_tx(ApsStatus::NoAck);
-            return;
-        }
-        session.retries += 1;
-        session.waiting = false;
-        if let Some(block) = session.lowest_unacked_in_window() {
-            session.due |= 1u16 << block;
-        }
-    }
-
-    /// Handle an incoming windowed acknowledgement. Returns whether it
-    /// belonged to the fragmented transaction in flight.
-    pub(crate) fn handle_fragment_ack(
-        &mut self,
-        src: ShortAddress,
-        aps_counter: u8,
-        ext: &ApsExtendedHeader,
-        aps_secured: bool,
-    ) -> bool {
-        let Some(session) = self.fragment_tx.as_mut() else {
-            return false;
-        };
-        if session.dst != src || session.confirm.aps_counter != aps_counter {
-            return false;
-        }
-        // An APS-secured transaction is only advanced by an ACK the partner
-        // secured with the link key; anyone holding just the network key
-        // could forge an unsecured one.
-        if session.security.is_some() && !aps_secured {
-            log::warn!("[APS frag] ignoring unsecured ACK for an APS-secured transaction");
-            return true;
-        }
-        let Some(bitfield) = ext.ack_bitfield else {
-            return true;
-        };
-        if session.apply_ack(ext.block_number, bitfield) && session.complete() {
-            self.finish_fragment_tx(ApsStatus::Success);
-        }
-        true
-    }
-
-    /// Drive the fragmented transaction: run its acknowledgement timer and
-    /// send due blocks `apsInterframeDelay` apart.
-    ///
-    /// Call after processing received frames and from periodic maintenance.
-    /// [`Self::age_ack_table`] performs the same work without the
-    /// inter-frame delay, returning the blocks for the caller to send.
-    pub async fn service_fragment_tx(&mut self) {
-        self.poll_fragment_tx_timeout();
-        self.send_due_fragments().await;
-    }
-
-    /// Whether a fragmented transaction is in flight.
-    pub fn fragmented_tx_active(&self) -> bool { self.fragment_tx.is_some() }
 }
 
-#[cfg(all(test, feature = "router"))]
+/// The unsecured APS frame of a block: `header` followed by `chunk`, `None`
+/// when it does not fit a frame.
+fn plain_fragment(header: &[u8], chunk: &[u8]) -> Option<heapless::Vec<u8, 128>> {
+    let mut frame = heapless::Vec::<u8, 128>::new();
+    frame.extend_from_slice(header).ok()?;
+    frame.extend_from_slice(chunk).ok()?;
+    Some(frame)
+}
+
+#[cfg(test)]
+#[cfg(feature = "router")]
 mod tests {
-    use super::*;
+    use super::{
+        APS_ACK_WAIT_DURATION_US,
+        APS_MAX_FRAGMENTED_ASDU,
+        ApsDeliveryMode,
+        ApsExtendedHeader,
+        ApsFrameControl,
+        ApsFrameType,
+        ApsHeader,
+        ApsLayer,
+        ApsSecurityHeader,
+        ApsStatus,
+        ApsdeDataRequest,
+        FRAG_FIRST,
+        IeeeAddress,
+        ShortAddress,
+    };
     use crate::{
         ApsAddress,
         ApsAddressMode,
         ApsTxOptions,
         apsde::{ApsFrameBuffer, IncomingNwkSecurity},
+        security::{ApsKeyType, ApsLinkKeyEntry},
     };
+    use alloc::vec::Vec;
     use core::{
+        array::from_fn,
         future::Future,
+        pin::pin,
+        slice::SliceIndex,
         task::{Context, Poll, Waker},
     };
-    use zigbee_mac::{PlatformServices, mock::MockMac};
-    use zigbee_nwk::{DeviceType, NwkLayer};
+    use zigbee_mac::{PlatformServices as _, mock::MockMac};
+    use zigbee_nwk::{
+        DeviceType,
+        NwkLayer,
+        frames::NwkHeader,
+        security::{NwkSecurity, NwkSecurityHeader},
+    };
     use zigbee_types::PanId;
 
     const LOCAL_IEEE: IeeeAddress = [0x10; 8];
@@ -469,38 +542,46 @@ mod tests {
     const PEER: ShortAddress = ShortAddress(0x0000);
     const NETWORK_KEY: [u8; 16] = [0x31; 16];
 
-    fn block_on<F: Future>(future: F) -> F::Output {
+    fn block_on<F>(future: F) -> F::Output
+    where
+        F: Future,
+    {
         let mut context = Context::from_waker(Waker::noop());
-        let mut future = std::pin::pin!(future);
+        let mut pinned = pin!(future);
         loop {
-            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            if let Poll::Ready(output) = pinned.as_mut().poll(&mut context) {
                 return output;
             }
         }
     }
 
+    /// `global-aps-counter`: stand in for the coordinator's reservation.
+    #[cfg(feature = "global-aps-counter")]
+    fn reserve_counters(aps: &mut ApsLayer<MockMac>) {
+        assert!(aps.security_mut().set_global_outgoing_counter(0, 0x1000), "the reservation is installed");
+    }
+
+    /// Without `global-aps-counter` every link key carries its own counters.
+    #[cfg(not(feature = "global-aps-counter"))]
+    const fn reserve_counters(_aps: &mut ApsLayer<MockMac>) {}
+
     fn node() -> ApsLayer<MockMac> {
         let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::Router);
         nwk.set_joined(true);
-        {
-            let nib = nwk.nib_mut();
-            nib.pan_id = PanId(0x1234);
-            nib.network_address = LOCAL;
-            nib.parent_address = ShortAddress::COORDINATOR;
-            nib.ieee_address = LOCAL_IEEE;
-            nib.security_enabled = true;
-            nib.outgoing_frame_counter_limit = 0x1000;
-        }
+        let nib = nwk.nib_mut();
+        nib.pan_id = PanId(0x1234);
+        nib.network_address = LOCAL;
+        nib.parent_address = ShortAddress::COORDINATOR;
+        nib.ieee_address = LOCAL_IEEE;
+        nib.security_enabled = true;
+        nib.outgoing_frame_counter_limit = 0x1000;
         nwk.security_mut().set_network_key(NETWORK_KEY, 0);
-        #[allow(unused_mut)]
         let mut aps = ApsLayer::new(nwk);
-        // `global-aps-counter`: stand in for the coordinator's reservation.
-        #[cfg(feature = "global-aps-counter")]
-        assert!(aps.security_mut().set_global_outgoing_counter(0, 0x1000));
+        reserve_counters(&mut aps);
         aps
     }
 
-    fn options(security_enabled: bool, ack_request: bool) -> ApsTxOptions {
+    const fn options(security_enabled: bool, ack_request: bool) -> ApsTxOptions {
         ApsTxOptions {
             security_enabled,
             use_nwk_key: true,
@@ -510,12 +591,12 @@ mod tests {
         }
     }
 
-    fn request<'a>(
-        payload: &'a [u8],
+    const fn request(
+        payload: &[u8],
         dst: ApsAddress,
         mode: ApsAddressMode,
         tx_options: ApsTxOptions,
-    ) -> ApsdeDataRequest<'a> {
+    ) -> ApsdeDataRequest<'_> {
         ApsdeDataRequest {
             dst_addr_mode: mode,
             dst_address: dst,
@@ -531,59 +612,69 @@ mod tests {
         }
     }
 
-    /// APS frames (NWK payloads) of every transmission so far.
-    fn sent_aps_frames(aps: &ApsLayer<MockMac>) -> std::vec::Vec<std::vec::Vec<u8>> {
-        aps.nwk()
-            .mac()
-            .tx_history()
-            .iter()
-            .map(|record| {
-                let bytes = record.payload.as_slice();
-                let (header, header_len) = zigbee_nwk::frames::NwkHeader::parse(bytes).unwrap();
-                assert!(header.frame_control.security);
-                let (sec, sec_len) = zigbee_nwk::security::NwkSecurityHeader::parse(&bytes[header_len..]).unwrap();
-                let aad_len = header_len + sec_len;
-                let mut aad = [0u8; 64];
-                aad[..aad_len].copy_from_slice(&bytes[..aad_len]);
-                aad[header_len] = (aad[header_len] & !0x07) | 0x05;
-                zigbee_nwk::security::NwkSecurity::new()
-                    .decrypt(&aad[..aad_len], &bytes[aad_len..], &NETWORK_KEY, &sec)
-                    .unwrap()
-                    .to_vec()
-            })
-            .collect()
+    /// The APS frame (NWK payload) of one NWK-secured transmission, `None`
+    /// when it is not NWK-secured or does not decrypt.
+    fn aps_frame_of(bytes: &[u8]) -> Option<Vec<u8>> {
+        let (header, header_len) = NwkHeader::parse(bytes)?;
+        if !header.frame_control.security {
+            return None;
+        }
+        let (sec, sec_len) = NwkSecurityHeader::parse(bytes.get(header_len..)?)?;
+        let aad_len = header_len.checked_add(sec_len)?;
+        let mut aad = [0_u8; 64];
+        aad.get_mut(..aad_len)?.copy_from_slice(bytes.get(..aad_len)?);
+        let security_control = aad.get_mut(header_len)?;
+        *security_control = (*security_control & !0x07) | 0x05;
+        let plain = NwkSecurity::new().decrypt(aad.get(..aad_len)?, bytes.get(aad_len..)?, &NETWORK_KEY, &sec)?;
+        Some(plain.to_vec())
     }
 
+    /// APS frames (NWK payloads) of every transmission so far, `None` when
+    /// one of them is not a NWK-secured frame.
+    fn sent_aps_frames(aps: &ApsLayer<MockMac>) -> Option<Vec<Vec<u8>>> {
+        aps.nwk().mac().tx_history().iter().map(|record| aps_frame_of(record.payload.as_slice())).collect()
+    }
+
+    /// The octets `range` of the frame `index` of `frames`.
+    fn octets<R>(frames: &[Vec<u8>], index: usize, range: R) -> Option<&[u8]>
+    where
+        R: SliceIndex<[u8], Output = [u8]>,
+    {
+        frames.get(index)?.get(range)
+    }
+
+    /// An unsecured windowed acknowledgement of the transaction `counter`,
+    /// empty when it does not fit.
     fn ack_frame(counter: u8, window_start: u8, bitfield: u8) -> heapless::Vec<u8, 32> {
         let header = ApsHeader {
-            frame_control:   ApsFrameControl {
-                frame_type:      ApsFrameType::Ack as u8,
-                delivery_mode:   ApsDeliveryMode::Unicast as u8,
-                ack_format:      false,
-                security:        false,
-                ack_request:     false,
-                extended_header: true,
-            },
-            dst_endpoint:    Some(2),
-            group_address:   None,
+            aps_counter:     counter,
             cluster_id:      Some(0x0006),
+            dst_endpoint:    Some(2),
+            extended_header: Some(ApsExtendedHeader {
+                ack_bitfield:  Some(bitfield),
+                block_number:  window_start,
+                fragmentation: FRAG_FIRST,
+            }),
+            frame_control:   ApsFrameControl {
+                ack_format:      false,
+                ack_request:     false,
+                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
+                extended_header: true,
+                frame_type:      u8::from(ApsFrameType::Ack),
+                security:        false,
+            },
+            group_address:   None,
             profile_id:      Some(0x0104),
             src_endpoint:    Some(1),
-            aps_counter:     counter,
-            extended_header: Some(ApsExtendedHeader {
-                fragmentation: FRAG_FIRST,
-                block_number:  window_start,
-                ack_bitfield:  Some(bitfield),
-            }),
         };
-        let mut buf = [0u8; 32];
+        let mut buf = [0_u8; 32];
         let len = header.serialize(&mut buf);
-        heapless::Vec::from_slice(&buf[..len]).unwrap()
+        buf.get(..len).and_then(|frame| heapless::Vec::from_slice(frame).ok()).unwrap_or_default()
     }
 
     fn receive(aps: &mut ApsLayer<MockMac>, frame: &[u8]) {
         let mut buf = ApsFrameBuffer::new();
-        let _ = aps.process_incoming_aps_frame(
+        let indication = aps.process_incoming_aps_frame(
             frame,
             PEER,
             LOCAL,
@@ -591,11 +682,12 @@ mod tests {
             IncomingNwkSecurity::new(true, Some(PEER_IEEE)),
             &mut buf,
         );
+        assert!(indication.is_none(), "an acknowledgement delivers no indication");
     }
 
     fn advance(aps: &mut ApsLayer<MockMac>, micros: u32) { block_on(aps.nwk_mut().mac_mut().delay_micros(micros)); }
 
-    fn payload() -> [u8; 200] { core::array::from_fn(|index| index as u8) }
+    fn payload() -> [u8; 200] { from_fn(usize::truncate) }
 
     /// R22 §2.2.8.4.5.1 with window size 2 and 4 blocks: the window is sent,
     /// an ACK advances it, and the final ACK confirms SUCCESS.
@@ -604,86 +696,85 @@ mod tests {
         let mut aps = node();
         aps.aib_mut().aps_max_window_size = 2;
         let data = payload();
-        let confirm = block_on(aps.apsde_data_request(&request(
+        let confirm = assert_ok!(block_on(aps.apsde_data_request(&request(
             &data,
             ApsAddress::Short(PEER),
             ApsAddressMode::Short,
             options(false, true),
-        )))
-        .unwrap();
+        ))));
         let counter = confirm.aps_counter;
-        let frames = sent_aps_frames(&aps);
-        assert_eq!(frames.len(), 2, "first window only");
+        let first_window = assert_some!(sent_aps_frames(&aps));
+        assert_eq!(first_window.len(), 2, "first window only");
         // Block 0: FC data|AR|ext, ..., counter, ext FC first, total 4.
-        assert_eq!(frames[0][0], 0xC0);
-        assert_eq!(&frames[0][8..10], &[0x01, 4]);
-        assert_eq!(&frames[0][10..], &data[..64]);
-        assert_eq!(&frames[1][8..10], &[0x02, 1]);
-        assert_eq!(&frames[1][10..], &data[64..128]);
-        assert!(aps.has_pending_ack());
+        assert_eq!(octets(&first_window, 0, ..1), Some(&[0xC0][..]));
+        assert_eq!(octets(&first_window, 0, 8..10), Some(&[0x01, 4][..]));
+        assert_eq!(octets(&first_window, 0, 10..), data.get(..64));
+        assert_eq!(octets(&first_window, 1, 8..10), Some(&[0x02, 1][..]));
+        assert_eq!(octets(&first_window, 1, 10..), data.get(64..128));
+        assert!(aps.has_pending_ack(), "the transaction awaits its acknowledgement");
         // Fragment windows are driven by the CPU, not by a parent poll.
-        assert!(!aps.awaits_unicast_ack_only());
+        assert!(!aps.awaits_unicast_ack_only(), "the transaction is not a plain unicast");
 
         // A partial ACK (block 1 missing) resends block 1 only.
         receive(&mut aps, &ack_frame(counter, 0, 0b1111_1101));
         block_on(aps.service_fragment_tx());
-        let frames = sent_aps_frames(&aps);
-        assert_eq!(frames.len(), 3);
-        assert_eq!(&frames[2][8..10], &[0x02, 1]);
+        let after_partial_ack = assert_some!(sent_aps_frames(&aps));
+        assert_eq!(after_partial_ack.len(), 3);
+        assert_eq!(octets(&after_partial_ack, 2, 8..10), Some(&[0x02, 1][..]));
 
         // Window [0,1] complete → window [2,3] is sent.
         receive(&mut aps, &ack_frame(counter, 0, 0xFF));
         block_on(aps.service_fragment_tx());
-        let frames = sent_aps_frames(&aps);
-        assert_eq!(frames.len(), 5);
-        assert_eq!(&frames[3][8..10], &[0x02, 2]);
-        assert_eq!(&frames[4][8..10], &[0x02, 3]);
-        assert_eq!(&frames[4][10..], &data[192..]);
-        assert!(aps.take_fragmented_tx_confirm().is_none());
+        let second_window = assert_some!(sent_aps_frames(&aps));
+        assert_eq!(second_window.len(), 5);
+        assert_eq!(octets(&second_window, 3, 8..10), Some(&[0x02, 2][..]));
+        assert_eq!(octets(&second_window, 4, 8..10), Some(&[0x02, 3][..]));
+        assert_eq!(octets(&second_window, 4, 10..), data.get(192..));
+        assert!(aps.take_fragmented_tx_confirm().is_none(), "the transaction is still in flight");
 
         // An ACK for the wrong window is ignored.
         receive(&mut aps, &ack_frame(counter, 0, 0xFF));
-        assert!(aps.fragmented_tx_active());
+        assert!(aps.fragmented_tx_active(), "an ACK of a passed window changes nothing");
         receive(&mut aps, &ack_frame(counter, 2, 0xFF));
-        let done = aps.take_fragmented_tx_confirm().expect("transaction finished");
+        let done = assert_some!(aps.take_fragmented_tx_confirm(), "transaction finished");
         assert_eq!(done.status, ApsStatus::Success);
         assert_eq!(done.aps_counter, counter);
-        assert!(!aps.fragmented_tx_active());
-        assert!(!aps.has_pending_ack());
-        assert!(!aps.awaits_unicast_ack_only());
+        assert!(!aps.fragmented_tx_active(), "the transaction is over");
+        assert!(!aps.has_pending_ack(), "no acknowledgement is awaited");
+        assert!(!aps.awaits_unicast_ack_only(), "no unicast is awaited");
     }
 
     /// Without acknowledgements the lowest unacknowledged block is resent
-    /// every `apscAckWaitDuration` until `apscMaxFrameRetries`, then NO_ACK.
+    /// every `apscAckWaitDuration` until `apscMaxFrameRetries`, then `NO_ACK`.
     #[test]
     fn missing_acknowledgements_retry_then_fail_with_no_ack() {
         let mut aps = node();
         let data = payload();
-        block_on(aps.apsde_data_request(&request(
+        assert_ok!(block_on(aps.apsde_data_request(&request(
             &data,
             ApsAddress::Short(PEER),
             ApsAddressMode::Short,
             options(false, true),
-        )))
-        .unwrap();
-        assert_eq!(sent_aps_frames(&aps).len(), 4, "window 8 covers all 4 blocks");
+        ))));
+        assert_eq!(sent_aps_frames(&aps).map(|frames| frames.len()), Some(4), "window 8 covers all 4 blocks");
 
         let retries = aps.aib().aps_max_frame_retries;
         for attempt in 0..retries {
-            advance(&mut aps, APS_ACK_WAIT_DURATION_US - 1);
+            advance(&mut aps, APS_ACK_WAIT_DURATION_US.saturating_sub(1));
             block_on(aps.service_fragment_tx());
-            assert_eq!(sent_aps_frames(&aps).len(), 4 + usize::from(attempt));
+            assert_eq!(sent_aps_frames(&aps).map(|frames| frames.len()), Some(4_usize.saturating_add(attempt.into())));
             advance(&mut aps, 1);
             // The runtime maintenance path (age_ack_table) emits the retry.
             let retransmissions = aps.age_ack_table();
             assert_eq!(retransmissions.len(), 1);
-            assert_eq!(retransmissions[0].dst_addr, PEER);
-            assert_eq!(&retransmissions[0].frame[8..10], &[0x01, 4], "block 0 again");
-            block_on(aps.nwk_mut().nlde_data_request(PEER, 10, &retransmissions[0].frame, true, true)).unwrap();
+            let retry = assert_some!(retransmissions.first());
+            assert_eq!(retry.dst_addr, PEER);
+            assert_eq!(retry.frame.get(8..10), Some(&[0x01, 4][..]), "block 0 again");
+            assert_ok!(block_on(aps.nwk_mut().nlde_data_request(PEER, 10, &retry.frame, true, true)));
         }
         advance(&mut aps, APS_ACK_WAIT_DURATION_US);
-        assert!(aps.age_ack_table().is_empty());
-        let done = aps.take_fragmented_tx_confirm().expect("transaction failed");
+        assert!(aps.age_ack_table().is_empty(), "no retry is left");
+        let done = assert_some!(aps.take_fragmented_tx_confirm(), "transaction failed");
         assert_eq!(done.status, ApsStatus::NoAck);
     }
 
@@ -702,7 +793,7 @@ mod tests {
                 Some(ApsStatus::AsduTooLong)
             );
         }
-        let oversize = [0u8; APS_MAX_FRAGMENTED_ASDU + 1];
+        let oversize = [0_u8; APS_MAX_FRAGMENTED_ASDU + 1];
         assert_eq!(
             block_on(aps.apsde_data_request(&request(
                 &oversize,
@@ -713,7 +804,7 @@ mod tests {
             .err(),
             Some(ApsStatus::AsduTooLong)
         );
-        assert!(aps.nwk().mac().tx_history().is_empty());
+        assert!(aps.nwk().mac().tx_history().is_empty(), "nothing is sent");
     }
 
     /// A second transaction while one is in flight is refused.
@@ -722,7 +813,7 @@ mod tests {
         let mut aps = node();
         let data = payload();
         let req = request(&data, ApsAddress::Short(PEER), ApsAddressMode::Short, options(false, true));
-        block_on(aps.apsde_data_request(&req)).unwrap();
+        assert_ok!(block_on(aps.apsde_data_request(&req)));
         assert_eq!(block_on(aps.apsde_data_request(&req)).err(), Some(ApsStatus::TableFull));
     }
 
@@ -734,32 +825,29 @@ mod tests {
         let key = [0x77; 16];
         aps.aib_mut().aps_trust_center_address = PEER_IEEE;
         aps.nwk_mut().update_neighbor_address(PEER, PEER_IEEE);
-        aps.security_mut()
-            .add_key(crate::security::ApsLinkKeyEntry {
-                partner_address: PEER_IEEE,
-                key,
-                key_type: crate::security::ApsKeyType::TrustCenterLinkKey,
-                outgoing_frame_counter: 10,
-                outgoing_frame_counter_limit: 1000,
-                incoming_frame_counter: 0,
-                incoming_frame_counter_valid: false,
-            })
-            .unwrap();
+        assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            partner_address: PEER_IEEE,
+            key,
+            key_type: ApsKeyType::TrustCenterLinkKey,
+            outgoing_frame_counter: 10,
+            outgoing_frame_counter_limit: 1000,
+            incoming_frame_counter: 0,
+            incoming_frame_counter_valid: false,
+        }));
         let data = payload();
-        let confirm = block_on(aps.apsde_data_request(&request(
+        let confirm = assert_ok!(block_on(aps.apsde_data_request(&request(
             &data,
             ApsAddress::Short(PEER),
             ApsAddressMode::Short,
             options(true, true),
-        )))
-        .unwrap();
-        let frames = sent_aps_frames(&aps);
+        ))));
+        let frames = assert_some!(sent_aps_frames(&aps));
         assert_eq!(frames.len(), 5, "200 octets in 48-octet secured blocks");
-        let mut counters = std::vec::Vec::new();
+        let mut counters = Vec::new();
         for frame in &frames {
-            let (header, header_len) = ApsHeader::parse(frame).unwrap();
-            assert!(header.frame_control.security);
-            let (sec, _) = crate::security::ApsSecurityHeader::parse(&frame[header_len..]).unwrap();
+            let (header, header_len) = assert_some!(ApsHeader::parse(frame));
+            assert!(header.frame_control.security, "every block is APS-secured");
+            let (sec, _) = assert_some!(ApsSecurityHeader::parse(assert_some!(frame.get(header_len..))));
             counters.push(sec.frame_counter);
         }
         counters.dedup();

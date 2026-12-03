@@ -1255,7 +1255,7 @@ impl<M: MacDriver> ApsLayer<M> {
                     && ext.fragmentation != FRAG_NONE
                 {
                     #[cfg(feature = "fragmentation")]
-                    self.handle_fragment_ack(nwk_src, header.aps_counter, ext, aps_secured);
+                    self.handle_fragment_ack(nwk_src, header.aps_counter, *ext, aps_secured);
                     return None;
                 }
                 if !self.confirm_ack_with_security(nwk_src.0, header.aps_counter, aps_secured) {
@@ -1473,7 +1473,7 @@ impl<M: MacDriver> ApsLayer<M> {
         header: &ApsHeader,
         nwk_src: ShortAddress,
         aps_security: Option<crate::security::ApsKeyOrigin>,
-        fragment: Option<crate::fragment::FragmentAck>,
+        fragment: Option<crate::fragment::Ack>,
     ) {
         // Only an acknowledged unicast is ever acknowledged (R22 §2.2.4.1.3).
         if !header.frame_control.ack_request || header.frame_control.delivery_mode != ApsDeliveryMode::Unicast as u8 {
@@ -1532,7 +1532,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 header,
                 nwk_src,
                 aps_security,
-                Some(crate::fragment::FragmentAck { fragmentation: ext.fragmentation, window_start, bitfield: 0xFF }),
+                Some(crate::fragment::Ack { fragmentation: ext.fragmentation, window_start, bitfield: 0xFF }),
             );
             return None;
         }
@@ -1541,19 +1541,11 @@ impl<M: MacDriver> ApsLayer<M> {
         let now = self.nwk.mac().monotonic_micros();
         let window_size = self.aib.aps_max_window_size;
         let block = if ext.fragmentation == crate::frames::FRAG_FIRST { 0 } else { ext.block_number };
+        let transaction = crate::fragment::Transaction::new(src, src_ieee, counter);
         let outcome = {
             let payload: &[u8] =
                 if block_in_decrypted_buf { &decrypted_buf.data[..decrypted_buf.len] } else { after_header };
-            self.fragment_rx.insert_block(
-                now,
-                window_size,
-                src,
-                src_ieee,
-                counter,
-                ext.fragmentation,
-                ext.block_number,
-                payload,
-            )
+            self.fragment_rx.insert_block(now, window_size, &transaction, ext.fragmentation, ext.block_number, payload)
         };
         if block_in_decrypted_buf {
             // The block now lives in the reassembly session.
@@ -1561,7 +1553,7 @@ impl<M: MacDriver> ApsLayer<M> {
         }
         let rollback = crate::ApsRxRollback::FragmentBlock { src_addr: src, aps_counter: counter, block };
         match outcome {
-            crate::fragment::FragmentOutcome::Pending { ack, stored } => {
+            crate::fragment::Outcome::Pending { ack, stored } => {
                 if stored {
                     self.pending_rx_rollback = Some(rollback);
                 }
@@ -1570,8 +1562,8 @@ impl<M: MacDriver> ApsLayer<M> {
                 }
                 None
             },
-            crate::fragment::FragmentOutcome::Complete { ack } => {
-                let len = self.fragment_rx.take_reassembled(src, src_ieee, counter, &mut decrypted_buf.data)?;
+            crate::fragment::Outcome::Complete { ack } => {
+                let len = self.fragment_rx.take_reassembled(&transaction, &mut decrypted_buf.data)?;
                 decrypted_buf.len = len;
                 self.record_duplicate(src, counter, Some(ack.window_start));
                 self.pending_rx_rollback = Some(rollback);
@@ -1579,7 +1571,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 log::debug!("[APS] reassembled {} octets from 0x{:04X} counter={}", len, src, counter);
                 Some(())
             },
-            crate::fragment::FragmentOutcome::Rejected => {
+            crate::fragment::Outcome::Rejected => {
                 log::warn!("[APS] rejected fragment block {} from 0x{:04X} counter={}", block, src, counter);
                 None
             },
@@ -4655,7 +4647,7 @@ mod tests {
         let key = [0xB7; 16];
 
         assert_eq!(
-            block_on(aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
+            block_on(aps.apsme_transport_key(&crate::apsme::TransportKeyRequest {
                 dst_address: CHILD_IEEE,
                 key_type: crate::security::ApsKeyType::TrustCenterLinkKey,
                 key,
@@ -4669,7 +4661,7 @@ mod tests {
 
         let reservation = crate::apsme::ApsFrameCounterReservation::new(0x2000, 0x2400).unwrap();
         assert_eq!(
-            block_on(aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
+            block_on(aps.apsme_transport_key(&crate::apsme::TransportKeyRequest {
                 dst_address: CHILD_IEEE,
                 key_type: crate::security::ApsKeyType::TrustCenterLinkKey,
                 key,
@@ -4692,7 +4684,7 @@ mod tests {
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
         let next_key = [0xB4; 16];
         assert_eq!(
-            block_on(aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
+            block_on(aps.apsme_transport_key(&crate::apsme::TransportKeyRequest {
                 dst_address: BROADCAST_IEEE,
                 key_type: crate::security::ApsKeyType::NetworkKey,
                 key: next_key,
@@ -4716,7 +4708,7 @@ mod tests {
         assert_eq!(&command[19..27], &BROADCAST_NETWORK_KEY_DESTINATION);
 
         assert_eq!(
-            block_on(aps.apsme_switch_key(&crate::apsme::ApsmeSwitchKeyRequest {
+            block_on(aps.apsme_switch_key(&crate::apsme::SwitchKeyRequest {
                 dst_address:    BROADCAST_IEEE,
                 key_seq_number: 7,
             })),
@@ -7484,7 +7476,7 @@ mod tests {
         assert_eq!(ack.aps_counter, counter);
         assert_eq!(
             ack.fragment,
-            Some(crate::fragment::FragmentAck { fragmentation: FRAG_FIRST, window_start: 0, bitfield: 0xFF })
+            Some(crate::fragment::Ack { fragmentation: FRAG_FIRST, window_start: 0, bitfield: 0xFF })
         );
 
         // On air: ACK frame with extended header, block number and bitfield.

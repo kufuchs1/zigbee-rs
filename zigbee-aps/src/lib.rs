@@ -31,8 +31,18 @@
 
 #![no_std]
 #![allow(async_fn_in_trait)]
+// Integer conversions that cannot lose bits (`widen`) or keep the low bits on
+// purpose (`truncate`), also in constant contexts (`integer_widen_truncate`,
+// `const_trait_impl`).
+#![feature(const_trait_impl, integer_widen_truncate)]
 
+#[cfg(test)] extern crate alloc;
 #[cfg(test)] extern crate std;
+
+/// The assertions of the tests that hand back the value they check.
+#[cfg(test)]
+#[macro_use]
+mod test_assert;
 
 pub mod aib;
 pub mod apsde;
@@ -315,7 +325,7 @@ pub struct PendingApsAck {
     /// Windowed acknowledgement of a fragmented transaction
     /// (R22 §2.2.5.2.3): when `Some`, the ACK carries the extended header with
     /// the block number of the receive window and the ACK bitfield.
-    pub fragment:     Option<fragment::FragmentAck>,
+    pub fragment:     Option<fragment::Ack>,
     /// APS security of the acknowledged data frame. When `Some`, the ACK is
     /// APS-secured with the same key, so the sender can authenticate that the
     /// acknowledgement came from the key holder.
@@ -556,6 +566,10 @@ pub enum NetworkKeyForwardingIntent {
 /// The APS layer — owns the NWK layer and all APS state.
 ///
 /// Generic over `M: MacDriver` (the hardware abstraction).
+// `multiple_inherent_impl` is checked at the type, and each `impl` block
+// after the first expects it: the lint has to run here under the default
+// lint set as well, or those expectations go unfulfilled.
+#[warn(clippy::multiple_inherent_impl)]
 pub struct ApsLayer<M: MacDriver> {
     /// Underlying NWK layer
     nwk: NwkLayer<M>,
@@ -631,9 +645,13 @@ pub struct ApsLayer<M: MacDriver> {
     pin_next_ack: bool,
     host_rx: HostRxSecurity,
     /// Fragment reassembly buffer for incoming fragmented frames
-    fragment_rx: fragment::FragmentReassembly,
+    fragment_rx: fragment::Reassembly,
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the APS layer's services live in one module each (APSDE, APSME, fragmentation)"
+)]
 impl<M: MacDriver> ApsLayer<M> {
     /// Create a new APS layer wrapping the given NWK layer.
     #[inline(never)]
@@ -679,7 +697,7 @@ impl<M: MacDriver> ApsLayer<M> {
             pin_next_ack: false,
             host_rx: HostRxSecurity::new(),
             next_ack_generation: 1,
-            fragment_rx: fragment::FragmentReassembly::new(),
+            fragment_rx: fragment::Reassembly::new(),
         }
     }
 
@@ -732,7 +750,7 @@ impl<M: MacDriver> ApsLayer<M> {
             core::ptr::addr_of_mut!((*slot).pin_next_ack).write(false);
             core::ptr::addr_of_mut!((*slot).consecutive_ack_failures).write(0);
             core::ptr::addr_of_mut!((*slot).host_rx).write(HostRxSecurity::new());
-            init_field(core::ptr::addr_of_mut!((*slot).fragment_rx), fragment::FragmentReassembly::new);
+            init_field(core::ptr::addr_of_mut!((*slot).fragment_rx), fragment::Reassembly::new);
         }
     }
 
@@ -1459,10 +1477,10 @@ impl<M: MacDriver> ApsLayer<M> {
     pub fn security_mut(&mut self) -> &mut security::ApsSecurity { &mut self.security }
 
     /// Reference to the fragment reassembly buffer.
-    pub fn fragment_rx(&self) -> &fragment::FragmentReassembly { &self.fragment_rx }
+    pub fn fragment_rx(&self) -> &fragment::Reassembly { &self.fragment_rx }
 
     /// Mutable reference to the fragment reassembly buffer.
-    pub fn fragment_rx_mut(&mut self) -> &mut fragment::FragmentReassembly { &mut self.fragment_rx }
+    pub fn fragment_rx_mut(&mut self) -> &mut fragment::Reassembly { &mut self.fragment_rx }
 }
 
 /// APS security of a received data frame (`host-passthrough`).
@@ -1549,6 +1567,10 @@ pub(crate) use host_rx_security;
 
 /// Network co-processor surface (`host-passthrough`).
 #[cfg(feature = "host-passthrough")]
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the APS layer's services live in one module each (APSDE, APSME, fragmentation)"
+)]
 impl<M: MacDriver> ApsLayer<M> {
     /// APS security of the last data frame this layer delivered upward.
     /// Read it while handling that frame's indication.

@@ -71,7 +71,7 @@ let aps_mut = bdb.zdo_mut().aps_mut();
 | `aps.group_table_mut()` | `&mut GroupTable` | Add/remove groups |
 | `aps.security()` | `&ApsSecurity` | Inspect link keys |
 | `aps.security_mut()` | `&mut ApsSecurity` | Add/remove link keys |
-| `aps.fragment_rx()` | `&FragmentReassembly` | Inspect reassembly state |
+| `aps.fragment_rx()` | `&fragment::Reassembly` | Inspect reassembly state |
 
 ## Addressing Modes
 
@@ -327,20 +327,13 @@ table.clear();     // remove all
 The formal Zigbee management primitives go through `ApsLayer` methods:
 
 ```rust
-use zigbee_aps::apsme::{ApsmeBindRequest, ApsmeBindConfirm};
-use zigbee_aps::binding::BindingDstMode;
+use zigbee_aps::apsme::{BindConfirm, BindRequest};
 
-let req = ApsmeBindRequest {
-    src_addr: our_ieee,
-    src_endpoint: 1,
-    cluster_id: 0x0006,
-    dst_addr_mode: BindingDstMode::Extended,
-    dst_addr: remote_ieee,
-    dst_endpoint: 1,
-    group_address: 0,
-};
+// Bind cluster 0x0006 of our endpoint 1 to endpoint 1 of the remote device
+// (`BindRequest::group` binds to a group address instead).
+let req = BindRequest::unicast(our_ieee, 1, 0x0006, remote_ieee, 1);
 
-let confirm: ApsmeBindConfirm = aps.apsme_bind(&req);
+let confirm: BindConfirm = aps.apsme_bind(&req);
 assert_eq!(confirm.status, ApsStatus::Success);
 
 // To unbind:
@@ -408,10 +401,10 @@ R22 §2.2.8.4.5 windowed fragmentation (transmit and reassembly of ASDUs up
 to **`APS_MAX_FRAGMENTED_ASDU` = 256 bytes**, at most
 `APS_MAX_FRAGMENT_BLOCKS` = 16 blocks) is compiled in only with the
 `fragmentation` Cargo feature, which `router` enables.  End-device images
-leave it off: `FragmentReassembly` then has no slots, oversized sends fail with
+leave it off: `fragment::Reassembly` then has no slots, oversized sends fail with
 `AsduTooLong`, and received fragments are dropped (`DEFRAG_UNSUPPORTED`).
 
-With the feature, the `FragmentReassembly` context manages **4 concurrent
+With the feature, the `fragment::Reassembly` context manages **4 concurrent
 reassembly sessions** with `router` (1 otherwise).  You don't call
 fragmentation directly — it works behind the scenes:
 
@@ -419,7 +412,7 @@ fragmentation directly — it works behind the scenes:
    the payload exceeds `APS_MAX_PAYLOAD` (80 bytes), the APS layer sends it as
    numbered blocks in windows of `apsMaxWindowSize` (1..=8).
 
-2. **Receiver side**: `FragmentReassembly` stores each block by block number
+2. **Receiver side**: `fragment::Reassembly` stores each block by block number
    for the session `(src_addr, aps_counter)`, answers with the R22 windowed
    acknowledgement (block number + ACK bitfield), and delivers the ASDU once
    every block is present.
@@ -440,28 +433,32 @@ aps.age_dup_table(); // also expires stale reassembly sessions
 If you need to inspect reassembly state:
 
 ```rust
+use zigbee_aps::fragment::{Outcome, Transaction};
+
 let frag = aps.fragment_rx_mut();
+// The sender's short address, its IEEE address (Option<IeeeAddress>) and the
+// APS counter all blocks share.
+let transaction = Transaction::new(src_addr, src_ieee, aps_counter);
 
 // Offer one block; the outcome carries the windowed ACK to send
 match frag.insert_block(
     now_us,          // platform monotonic time
     window_size,     // apsMaxWindowSize
-    src_addr,        // sender short addr
-    src_ieee,        // Option<IeeeAddress>
-    aps_counter,     // APS counter
+    &transaction,
     fragmentation,   // FRAG_FIRST / FRAG_SUBSEQUENT sub-field
     block_field,     // block count (first) or block number (subsequent)
     &fragment_data,
 ) {
-    FragmentOutcome::Complete { ack } => {
+    Outcome::Complete { ack } => {
         let mut asdu = [0u8; APS_MAX_FRAGMENTED_ASDU];
-        if let Some(len) = frag.take_reassembled(src_addr, src_ieee, aps_counter, &mut asdu) {
+        if let Some(len) = frag.take_reassembled(&transaction, &mut asdu) {
             process(&asdu[..len]);
             frag.finalize_delivered(); // free delivered sessions
         }
     }
-    FragmentOutcome::Pending { ack, .. } => { /* send ack if Some */ }
-    FragmentOutcome::Rejected => { /* drop without acknowledging */ }
+    Outcome::Pending { ack, .. } => { /* send ack if Some */ }
+    Outcome::Rejected => { /* drop without acknowledging */ }
+    _ => {}
 }
 ```
 
@@ -564,34 +561,26 @@ counter to the entry whose MIC actually verified
 
 ```rust
 // Distribute a key to another device (each primitive returns an ApsStatus)
-aps.apsme_transport_key(&ApsmeTransportKeyRequest {
-    dst_address: remote_ieee,
-    key_type: ApsKeyType::ApplicationLinkKey,
-    key: my_app_key,
-    key_seq_number: 0, // used only for NetworkKey
-    // Durable outgoing-counter reservation for a transported link key;
-    // None for NetworkKey
-    link_key_counter_reservation: Some(reservation),
-}).await;
+use zigbee_aps::apsme::{RequestKeyRequest, SwitchKeyRequest, TransportKeyRequest, VerifyKeyRequest};
 
-// Request a key from the Trust Center
-aps.apsme_request_key(&ApsmeRequestKeyRequest {
-    dst_address: tc_ieee,
-    key_type: ApsKeyType::TrustCenterLinkKey,
-    partner_address: None,
-}).await;
+// A link key travels with the durable outgoing-counter reservation it is
+// used with; a network key (TransportKeyRequest::network_key) with its
+// sequence number.
+aps.apsme_transport_key(&TransportKeyRequest::link_key(
+    remote_ieee,
+    ApsKeyType::ApplicationLinkKey,
+    my_app_key,
+    reservation,
+)).await;
+
+// Request a key from the Trust Center (no partner: not an application key)
+aps.apsme_request_key(&RequestKeyRequest::new(tc_ieee, ApsKeyType::TrustCenterLinkKey, None)).await;
 
 // Switch all devices to a new network key
-aps.apsme_switch_key(&ApsmeSwitchKeyRequest {
-    dst_address: broadcast_ieee,
-    key_seq_number: 1,
-}).await;
+aps.apsme_switch_key(&SwitchKeyRequest::new(broadcast_ieee, 1)).await;
 
 // Verify a TC link key
-aps.apsme_verify_key(&ApsmeVerifyKeyRequest {
-    dst_address: tc_ieee,
-    key_type: ApsKeyType::TrustCenterLinkKey,
-}).await;
+aps.apsme_verify_key(&VerifyKeyRequest::new(tc_ieee, ApsKeyType::TrustCenterLinkKey)).await;
 ```
 
 ### APS Security Header
@@ -639,16 +628,16 @@ pub struct Aib {
 Read and write attributes through the APSME-GET / APSME-SET interface:
 
 ```rust
-use zigbee_aps::aib::AibAttribute;
+use zigbee_aps::aib::Attribute;
 
 // Read
-let is_tc = aps.apsme_get_bool(AibAttribute::ApsDesignatedCoordinator)?;
-let window = aps.apsme_get_u8(AibAttribute::ApsMaxWindowSize)?;
-let mask = aps.apsme_get_u32(AibAttribute::ApsChannelMaskList)?;
+let is_tc = aps.apsme_get_bool(Attribute::ApsDesignatedCoordinator)?;
+let window = aps.apsme_get_u8(Attribute::ApsMaxWindowSize)?;
+let mask = aps.apsme_get_u32(Attribute::ApsChannelMaskList)?;
 
 // Write
-aps.apsme_set_bool(AibAttribute::ApsSecurityEnabled, true);
-aps.apsme_set_u8(AibAttribute::ApsInterframeDelay, 20);
+aps.apsme_set_bool(Attribute::ApsSecurityEnabled, true);
+aps.apsme_set_u8(Attribute::ApsInterframeDelay, 20);
 ```
 
 ## `ApsStatus` — All Variants
