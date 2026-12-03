@@ -2,7 +2,7 @@
 //!
 //! This mirrors the Silicon Labs GSDK 4.5 split between the *network-steering*
 //! plugin (scan → join → initial Transport-Key) and the *update-tc-link-key*
-//! plugin (Node_Desc → APS Request-Key → Verify-Key → Confirm-Key), which the
+//! plugin (`Node_Desc` → APS Request-Key → Verify-Key → Confirm-Key), which the
 //! stack advances through scheduled events **after** the network is up.
 //!
 //! In this crate the pre-network work stays awaited inside
@@ -33,13 +33,18 @@
 //! wrapping-safe overall deadline that cannot expire before all attempt
 //! budgets have been available.
 
+use crate::BdbStatus;
+use zigbee_aps::{
+    ApsSecurityHandshakeStats,
+    security::{AesKey, DEFAULT_TC_LINK_KEY},
+};
 use zigbee_types::{IeeeAddress, ShortAddress};
 
 /// Transmissions allowed per message type before that stage's budget is
 /// exhausted (GSDK `EMBER_AF_PLUGIN_UPDATE_TC_LINK_KEY_MAX_ATTEMPTS`).
 ///
 /// The budget is *per message type* and is reset when a new message type is
-/// started, so Node_Desc, Request-Key and Verify-Key each get their own three
+/// started, so `Node_Desc`, Request-Key and Verify-Key each get their own three
 /// transmissions.
 pub(crate) const TCLK_MESSAGE_ATTEMPTS: u8 = 3;
 
@@ -52,7 +57,7 @@ pub(crate) const TCLK_MESSAGE_ATTEMPTS: u8 = 3;
 /// remaining far shorter than the old whole-procedure 5 s cooldown.
 pub(crate) const TCLK_RETRY_BACKOFF_US: u32 = 250_000;
 
-/// Delay after `Device_annce` before the first Node_Desc request.
+/// Delay after `Device_annce` before the first `Node_Desc` request.
 ///
 /// GSDK schedules the update-tc-link-key event with a short jitter right after
 /// the announce; a fixed short delay keeps the whole first authentication pass
@@ -92,17 +97,22 @@ pub(crate) const TCLK_FIRST_PASS_BUDGET_US: u32 =
 
 /// Maximum inter-attempt delay when each message type needs all three
 /// transmissions before one full response window succeeds.
-pub(crate) const TCLK_MAX_RETRY_BACKOFF_BUDGET_US: u32 = (TCLK_MESSAGE_ATTEMPTS as u32 - 1) * 3 * TCLK_RETRY_BACKOFF_US;
+pub(crate) const TCLK_MAX_RETRY_BACKOFF_BUDGET_US: u32 =
+    (TCLK_MESSAGE_ATTEMPTS.widen::<u32>() - 1) * 3 * TCLK_RETRY_BACKOFF_US;
 
 /// Maximum time spent waiting for responses if every message type consumes
 /// its complete BDB attempt budget.
 pub(crate) const TCLK_MAX_RESPONSE_WINDOW_BUDGET_US: u32 =
-    TCLK_MESSAGE_ATTEMPTS as u32 * 3 * BDBC_TC_LINK_KEY_EXCHANGE_TIMEOUT_US;
+    TCLK_MESSAGE_ATTEMPTS.widen::<u32>() * 3 * BDBC_TC_LINK_KEY_EXCHANGE_TIMEOUT_US;
 
-const _: () = assert!(TCLK_FIRST_PASS_BUDGET_US < TCLK_EXCHANGE_DEADLINE_US);
+const _: () = assert!(
+    TCLK_FIRST_PASS_BUDGET_US < TCLK_EXCHANGE_DEADLINE_US,
+    "the first authentication pass must fit inside the overall deadline"
+);
 const _: () = assert!(
     TCLK_EXCHANGE_START_DELAY_US + TCLK_MAX_RESPONSE_WINDOW_BUDGET_US + TCLK_MAX_RETRY_BACKOFF_BUDGET_US
-        < TCLK_EXCHANGE_DEADLINE_US
+        < TCLK_EXCHANGE_DEADLINE_US,
+    "every permitted attempt must fit inside the overall deadline"
 );
 
 /// Stage of the bounded unique-TCLK handshake.
@@ -114,34 +124,38 @@ const _: () = assert!(
 /// `Await*` stages check non-blocking state and enforce that message type's
 /// response window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TclkStage {
-    /// Waiting out the post-announce start delay before the first probe.
-    StartDelay,
-    /// Send Node_Desc_req to the Trust Center.
-    SendNodeDesc,
-    /// Pace a Node_Desc_req retransmission after a synchronous send failure.
-    RetryNodeDesc,
-    /// Await the Node_Desc_rsp to determine the Trust Center stack revision.
-    AwaitNodeDesc,
-    /// Send the APS Request-Key for a unique Trust Center link key.
-    SendRequestKey,
-    /// Pace a Request-Key retransmission after a synchronous send failure.
-    RetryRequestKey,
-    /// Await installation of the unique Trust Center link key.
-    AwaitTclk,
-    /// Send the APS Verify-Key proving possession of the unique key.
-    SendVerifyKey,
-    /// Pace Verify-Key after a send failure or rejected Confirm-Key.
-    RetryVerifyKey,
     /// Await a successful Confirm-Key from the Trust Center.
     AwaitConfirmKey,
+    /// Await the `Node_Desc_rsp` to determine the Trust Center stack revision.
+    AwaitNodeDesc,
+    /// Await installation of the unique Trust Center link key.
+    AwaitTclk,
     /// Terminal: exchange completed (pre-R21 or confirmed unique key).
     Complete,
     /// Terminal: exchange failed (deadline or an exhausted message budget).
     Failed,
+    /// Pace a `Node_Desc_req` retransmission after a synchronous send failure.
+    RetryNodeDesc,
+    /// Pace a Request-Key retransmission after a synchronous send failure.
+    RetryRequestKey,
+    /// Pace Verify-Key after a send failure or rejected Confirm-Key.
+    RetryVerifyKey,
+    /// Send `Node_Desc_req` to the Trust Center.
+    SendNodeDesc,
+    /// Send the APS Request-Key for a unique Trust Center link key.
+    SendRequestKey,
+    /// Send the APS Verify-Key proving possession of the unique key.
+    SendVerifyKey,
+    /// Waiting out the post-announce start delay before the first probe.
+    StartDelay,
 }
 
 impl TclkStage {
+    /// Whether this stage is terminal.
+    pub(crate) const fn is_terminal(self) -> bool { matches!(self, Self::Complete | Self::Failed) }
+
     /// Timing window that applies while this stage is current.
     pub(crate) const fn window_us(self) -> u32 {
         match self {
@@ -153,60 +167,111 @@ impl TclkStage {
             Self::Complete | Self::Failed => TCLK_EXCHANGE_DEADLINE_US,
         }
     }
-
-    /// Whether this stage is terminal.
-    pub(crate) const fn is_terminal(self) -> bool { matches!(self, Self::Complete | Self::Failed) }
 }
 
 /// Result of advancing the exchange by one bounded step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "zigbee-runtime matches every outcome of `advance_tclk_exchange` without a wildcard arm; the wildcard \
+              belongs to the integration step"
+)]
 pub enum TclkProgress {
-    /// The exchange is still running; call again next tick/poll.
-    InProgress,
     /// The unique-TCLK exchange finished successfully (or was not required).
     Complete,
     /// The exchange failed; the device left the network and cleaned up.
-    Failed(crate::BdbStatus),
+    Failed(BdbStatus),
+    /// The exchange is still running; call again next tick/poll.
+    InProgress,
 }
 
 /// Bounded storage for an in-flight unique-TCLK exchange.
 ///
 /// Stored in [`crate::BdbLayer`] between ticks. Contains no heap allocations
 /// and no borrows — the driver takes it out, advances one step, and stores it
-/// back while `InProgress`.
+/// back while `InProgress`. Only the BDB layer arms and advances one, so the
+/// type and its fields are crate-internal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TclkExchange {
-    pub stage: TclkStage,
-    pub(crate) tc_addr: ShortAddress,
-    pub(crate) tc_ieee: IeeeAddress,
-    /// Node_Desc_req transmissions left.
-    pub(crate) node_desc_budget: u8,
-    /// APS Request-Key transmissions left.
-    pub(crate) request_key_budget: u8,
-    /// APS Verify-Key transmissions left.
-    pub(crate) verify_key_budget: u8,
+pub(crate) struct TclkExchange {
     /// Monotonic time at which the exchange was armed (overall deadline base).
-    pub(crate) armed_at_us: u32,
-    /// Monotonic time at which the current stage's window started.
-    pub(crate) stage_started_us: u32,
-    pub(crate) node_desc_slot: Option<usize>,
-    pub(crate) confirm_success_baseline: u32,
-    pub(crate) confirm_reject_baseline: u32,
-    pub(crate) verify_key_was_sent: bool,
+    pub armed_at_us:              u32,
     /// Per-message transmission budget (`bdbTCLinkKeyExchangeAttemptsMax`,
     /// clamped to `1..=TCLK_MESSAGE_ATTEMPTS`).
-    pub(crate) attempts_max: u8,
+    pub attempts_max:             u8,
+    /// Confirm-Key rejections counted by the APS layer when this exchange
+    /// last looked.
+    pub confirm_reject_baseline:  u32,
+    /// Confirm-Key successes counted by the APS layer when this exchange
+    /// last looked.
+    pub confirm_success_baseline: u32,
     /// Initial link key the node joined with (global or install-code
     /// derived). Only a Trust Center link key *different* from this one is a
     /// replacement obtained by the exchange (BDB v3.0.1 §10.2.5).
-    pub(crate) join_link_key: zigbee_aps::security::AesKey,
+    pub join_link_key:            AesKey,
+    /// `Node_Desc_req` transmissions left.
+    pub node_desc_budget:         u8,
+    /// ZDO response slot of the in-flight `Node_Desc_req`.
+    pub node_desc_slot:           Option<usize>,
+    /// APS Request-Key transmissions left.
+    pub request_key_budget:       u8,
+    /// Current stage of the handshake.
+    pub stage:                    TclkStage,
+    /// Monotonic time at which the current stage's window started.
+    pub stage_started_us:         u32,
+    /// Short address of the Trust Center.
+    pub tc_addr:                  ShortAddress,
+    /// IEEE address of the Trust Center.
+    pub tc_ieee:                  IeeeAddress,
+    /// APS Verify-Key transmissions left.
+    pub verify_key_budget:        u8,
+    /// Whether at least one Verify-Key transmission succeeded for this key.
+    pub verify_key_was_sent:      bool,
 }
 
 impl TclkExchange {
+    /// Capture the APS security-handshake counters this exchange is measured
+    /// against.
+    ///
+    /// Those counters are layer-wide and survive a previous exchange, so every
+    /// "did something new happen?" test in this state machine is a comparison
+    /// against the value observed when *this* exchange was armed.
+    pub(crate) const fn baseline_handshake_counters(&mut self, stats: &ApsSecurityHandshakeStats) {
+        self.confirm_success_baseline = stats.confirm_key_successes;
+        self.confirm_reject_baseline = stats.confirm_key_rejections;
+    }
+
+    /// Key-establishment attempts made so far (`bdbTCLinkKeyExchangeAttempts`,
+    /// BDB v3.0.1 §10.2.5): the APS Request-Key transmissions for a new
+    /// Trust Center link key.
+    pub(crate) const fn current_attempts(&self) -> u8 { self.attempts_max.saturating_sub(self.request_key_budget) }
+
+    /// Whether the overall handshake deadline has expired (wrapping-safe).
+    pub(crate) const fn deadline_expired(&self, now: u32) -> bool {
+        now.wrapping_sub(self.armed_at_us) >= TCLK_EXCHANGE_DEADLINE_US
+    }
+
+    /// Enter `stage` and start its response window at `now`.
+    pub(crate) const fn enter(&mut self, stage: TclkStage, now: u32) {
+        self.stage = stage;
+        self.stage_started_us = now;
+    }
+
+    /// Whether another `Node_Desc_req` transmission is still allowed.
+    pub(crate) const fn has_node_desc_attempt(&self) -> bool { self.node_desc_budget > 0 }
+
+    /// Whether another Request-Key transmission is still allowed.
+    pub(crate) const fn has_request_key_attempt(&self) -> bool { self.request_key_budget > 0 }
+
+    /// Whether another Verify-Key transmission is still allowed.
+    pub(crate) const fn has_verify_key_attempt(&self) -> bool { self.verify_key_budget > 0 }
+
+    /// Record a successful Verify-Key transmission.
+    pub(crate) const fn mark_verify_key_sent(&mut self) { self.verify_key_was_sent = true; }
+
     /// Arm a fresh exchange immediately after `Device_annce`.
     ///
     /// `now` is the current monotonic time in microseconds.
-    pub(crate) fn new(tc_addr: ShortAddress, tc_ieee: IeeeAddress, now: u32) -> Self {
+    pub(crate) const fn new(tc_addr: ShortAddress, tc_ieee: IeeeAddress, now: u32) -> Self {
         Self {
             stage: TclkStage::StartDelay,
             tc_addr,
@@ -221,15 +286,52 @@ impl TclkExchange {
             confirm_reject_baseline: 0,
             verify_key_was_sent: false,
             attempts_max: TCLK_MESSAGE_ATTEMPTS,
-            join_link_key: zigbee_aps::security::DEFAULT_TC_LINK_KEY,
+            join_link_key: DEFAULT_TC_LINK_KEY,
         }
     }
 
-    /// Record the initial link key the node joined with.
-    pub(crate) fn with_join_link_key(mut self, key: zigbee_aps::security::AesKey) -> Self {
-        self.join_link_key = key;
-        self
+    /// Restore the Verify-Key budget when a *new* key establishment starts.
+    ///
+    /// GSDK applies `maxAttempts` per message type and resets it when the next
+    /// message type begins, so a fresh Request-Key gets a fresh Verify-Key
+    /// budget for the replacement key.
+    pub(crate) const fn reset_verify_key_budget(&mut self) {
+        self.verify_key_budget = self.attempts_max;
+        self.verify_key_was_sent = false;
     }
+
+    /// Whether the current stage has exhausted its timing window
+    /// (wrapping-safe).
+    pub(crate) const fn stage_timed_out(&self, now: u32) -> bool {
+        now.wrapping_sub(self.stage_started_us) >= self.stage.window_us()
+    }
+
+    /// Whether the post-announce start delay has elapsed.
+    pub(crate) const fn start_delay_elapsed(&self, now: u32) -> bool {
+        now.wrapping_sub(self.armed_at_us) >= TCLK_EXCHANGE_START_DELAY_US
+    }
+
+    /// Consume one transmission from `budget`. `false` when exhausted.
+    const fn take(budget: &mut u8) -> bool {
+        if let Some(left) = budget.checked_sub(1) {
+            *budget = left;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consume one `Node_Desc_req` transmission. `false` when exhausted.
+    pub(crate) const fn take_node_desc_attempt(&mut self) -> bool { Self::take(&mut self.node_desc_budget) }
+
+    /// Consume one APS Request-Key transmission. `false` when exhausted.
+    pub(crate) const fn take_request_key_attempt(&mut self) -> bool { Self::take(&mut self.request_key_budget) }
+
+    /// Consume one APS Verify-Key transmission. `false` when exhausted.
+    pub(crate) const fn take_verify_key_attempt(&mut self) -> bool { Self::take(&mut self.verify_key_budget) }
+
+    /// Whether at least one Verify-Key transmission succeeded for this key.
+    pub(crate) const fn verify_key_was_sent(&self) -> bool { self.verify_key_was_sent }
 
     /// Apply `bdbTCLinkKeyExchangeAttemptsMax` to every message budget.
     ///
@@ -237,92 +339,18 @@ impl TclkExchange {
     /// overall deadline, which is sized for the maximum budget, always leaves
     /// every permitted attempt its full BDB response window.
     pub(crate) fn with_attempts_max(mut self, attempts_max: u8) -> Self {
-        let attempts_max = attempts_max.clamp(1, TCLK_MESSAGE_ATTEMPTS);
-        self.attempts_max = attempts_max;
-        self.node_desc_budget = attempts_max;
-        self.request_key_budget = attempts_max;
-        self.verify_key_budget = attempts_max;
+        let clamped = attempts_max.clamp(1, TCLK_MESSAGE_ATTEMPTS);
+        self.attempts_max = clamped;
+        self.node_desc_budget = clamped;
+        self.request_key_budget = clamped;
+        self.verify_key_budget = clamped;
         self
     }
 
-    /// Key-establishment attempts made so far (`bdbTCLinkKeyExchangeAttempts`,
-    /// BDB v3.0.1 §10.2.5): the APS Request-Key transmissions for a new
-    /// Trust Center link key.
-    pub(crate) fn current_attempts(&self) -> u8 { self.attempts_max.saturating_sub(self.request_key_budget) }
-
-    /// Capture the APS security-handshake counters this exchange is measured
-    /// against.
-    ///
-    /// Those counters are layer-wide and survive a previous exchange, so every
-    /// "did something new happen?" test in this state machine is a comparison
-    /// against the value observed when *this* exchange was armed.
-    pub(crate) fn baseline_handshake_counters(&mut self, stats: &zigbee_aps::ApsSecurityHandshakeStats) {
-        self.confirm_success_baseline = stats.confirm_key_successes;
-        self.confirm_reject_baseline = stats.confirm_key_rejections;
-    }
-
-    /// Whether the post-announce start delay has elapsed.
-    pub(crate) fn start_delay_elapsed(&self, now: u32) -> bool {
-        now.wrapping_sub(self.armed_at_us) >= TCLK_EXCHANGE_START_DELAY_US
-    }
-
-    /// Whether the overall handshake deadline has expired (wrapping-safe).
-    pub(crate) fn deadline_expired(&self, now: u32) -> bool {
-        now.wrapping_sub(self.armed_at_us) >= TCLK_EXCHANGE_DEADLINE_US
-    }
-
-    /// Whether the current stage has exhausted its timing window
-    /// (wrapping-safe).
-    pub(crate) fn stage_timed_out(&self, now: u32) -> bool {
-        now.wrapping_sub(self.stage_started_us) >= self.stage.window_us()
-    }
-
-    /// Enter `stage` and start its response window at `now`.
-    pub(crate) fn enter(&mut self, stage: TclkStage, now: u32) {
-        self.stage = stage;
-        self.stage_started_us = now;
-    }
-
-    /// Consume one Node_Desc_req transmission. `false` when exhausted.
-    pub(crate) fn take_node_desc_attempt(&mut self) -> bool { Self::take(&mut self.node_desc_budget) }
-
-    /// Whether another Node_Desc_req transmission is still allowed.
-    pub(crate) fn has_node_desc_attempt(&self) -> bool { self.node_desc_budget > 0 }
-
-    /// Consume one APS Request-Key transmission. `false` when exhausted.
-    pub(crate) fn take_request_key_attempt(&mut self) -> bool { Self::take(&mut self.request_key_budget) }
-
-    /// Consume one APS Verify-Key transmission. `false` when exhausted.
-    pub(crate) fn take_verify_key_attempt(&mut self) -> bool { Self::take(&mut self.verify_key_budget) }
-
-    /// Whether another Verify-Key transmission is still allowed.
-    pub(crate) fn has_verify_key_attempt(&self) -> bool { self.verify_key_budget > 0 }
-
-    /// Whether at least one Verify-Key transmission succeeded for this key.
-    pub(crate) fn verify_key_was_sent(&self) -> bool { self.verify_key_was_sent }
-
-    /// Record a successful Verify-Key transmission.
-    pub(crate) fn mark_verify_key_sent(&mut self) { self.verify_key_was_sent = true; }
-
-    /// Whether another Request-Key transmission is still allowed.
-    pub(crate) fn has_request_key_attempt(&self) -> bool { self.request_key_budget > 0 }
-
-    /// Restore the Verify-Key budget when a *new* key establishment starts.
-    ///
-    /// GSDK applies `maxAttempts` per message type and resets it when the next
-    /// message type begins, so a fresh Request-Key gets a fresh Verify-Key
-    /// budget for the replacement key.
-    pub(crate) fn reset_verify_key_budget(&mut self) {
-        self.verify_key_budget = self.attempts_max;
-        self.verify_key_was_sent = false;
-    }
-
-    fn take(budget: &mut u8) -> bool {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        true
+    /// Record the initial link key the node joined with.
+    pub(crate) const fn with_join_link_key(mut self, key: AesKey) -> Self {
+        self.join_link_key = key;
+        self
     }
 }
 
@@ -425,22 +453,22 @@ mod tests {
         assert_eq!(armed(0).with_attempts_max(0).attempts_max, 1);
         assert_eq!(armed(0).with_attempts_max(u8::MAX).attempts_max, TCLK_MESSAGE_ATTEMPTS);
 
-        let mut ex = armed(0).with_attempts_max(2);
-        assert_eq!(ex.current_attempts(), 0);
+        let mut twice = armed(0).with_attempts_max(2);
+        assert_eq!(twice.current_attempts(), 0);
         // Node_Desc probing is not a key-establishment attempt.
-        assert!(ex.take_node_desc_attempt());
-        assert_eq!(ex.current_attempts(), 0);
-        assert!(ex.take_request_key_attempt());
-        assert_eq!(ex.current_attempts(), 1);
-        assert!(ex.take_request_key_attempt());
-        assert!(!ex.take_request_key_attempt());
-        assert_eq!(ex.current_attempts(), 2);
-        ex.enter(TclkStage::SendVerifyKey, 0);
-        assert!(ex.take_verify_key_attempt());
-        assert!(ex.take_verify_key_attempt());
-        assert!(!ex.take_verify_key_attempt());
-        ex.reset_verify_key_budget();
-        assert_eq!(ex.verify_key_budget, 2);
+        assert!(twice.take_node_desc_attempt());
+        assert_eq!(twice.current_attempts(), 0);
+        assert!(twice.take_request_key_attempt());
+        assert_eq!(twice.current_attempts(), 1);
+        assert!(twice.take_request_key_attempt());
+        assert!(!twice.take_request_key_attempt());
+        assert_eq!(twice.current_attempts(), 2);
+        twice.enter(TclkStage::SendVerifyKey, 0);
+        assert!(twice.take_verify_key_attempt());
+        assert!(twice.take_verify_key_attempt());
+        assert!(!twice.take_verify_key_attempt());
+        twice.reset_verify_key_budget();
+        assert_eq!(twice.verify_key_budget, 2);
     }
 
     #[test]
@@ -450,7 +478,7 @@ mod tests {
             assert!(
                 TCLK_EXCHANGE_START_DELAY_US + TCLK_MAX_RESPONSE_WINDOW_BUDGET_US + TCLK_MAX_RETRY_BACKOFF_BUDGET_US
                     < TCLK_EXCHANGE_DEADLINE_US
-            )
+            );
         };
         assert_eq!(TCLK_FIRST_PASS_BUDGET_US, 15_300_000);
         assert_eq!(TCLK_MAX_RESPONSE_WINDOW_BUDGET_US, 45_000_000);

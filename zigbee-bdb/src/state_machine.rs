@@ -556,7 +556,7 @@ impl<M: MacDriver> BdbLayer<M> {
 
     /// Roll a failed rejoin back to off-network, with the commissioning
     /// status `commissioning_status`.
-    fn rollback_failed_rejoin(&mut self, commissioning_status: BdbCommissioningStatus) {
+    const fn rollback_failed_rejoin(&mut self, commissioning_status: BdbCommissioningStatus) {
         self.zdo.nwk_mut().set_joined(false);
         self.attributes.node_is_on_a_network = false;
         self.attributes.commissioning_status = commissioning_status;
@@ -602,7 +602,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// node that missed a channel change (`Mgmt_NWK_Update` / frequency
     /// agility) recovers on its next attempt without making every attempt
     /// pay for a full scan. Success returns to the last-channel first scan.
-    fn rejoin_channel_mask(&self) -> ChannelMask {
+    const fn rejoin_channel_mask(&self) -> ChannelMask {
         let last_channel = 1_u32 << self.zdo.nwk().nib().logical_channel;
         if !self.rejoin_scan_widened {
             return ChannelMask(last_channel);
