@@ -2,18 +2,20 @@
 name = "zigbee-tests"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 
-[dependencies]
-zigbee-types = { path = "../zigbee-types" }
+# Cross-layer host tests of the stack (every module is `#[cfg(test)]`).
+[dev-dependencies]
+heapless = { workspace = true }
+pollster = "0.4"
+tokio = { version = "1", features = ["macros", "rt"] }
+zigbee = { path = "../zigbee" }
+zigbee-aps = { path = "../zigbee-aps" }
+zigbee-bdb = { path = "../zigbee-bdb" }
 zigbee-mac = { path = "../zigbee-mac", features = ["mock"] }
 zigbee-nwk = { path = "../zigbee-nwk", features = ["router"] }
-zigbee-aps = { path = "../zigbee-aps" }
-zigbee-zdo = { path = "../zigbee-zdo" }
-zigbee-bdb = { path = "../zigbee-bdb" }
-zigbee-zcl = { path = "../zigbee-zcl" }
 zigbee-runtime = { path = "../zigbee-runtime", features = ["ota", "router"] }
-zigbee = { path = "../zigbee" }
-heapless = "0.9"
-tokio = { version = "1", features = ["macros", "rt"] }
-pollster = "0.4"
+zigbee-types = { path = "../zigbee-types" }
+zigbee-zcl = { path = "../zigbee-zcl" }
+zigbee-zdo = { path = "../zigbee-zdo" }

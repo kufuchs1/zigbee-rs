@@ -1,95 +1,43 @@
 # Quick Start
 
-Start with a host example. It exercises the same finite application frontend
-without requiring a radio board.
+The stack is host-tested: every layer runs on the host against the mock MAC
+(`zigbee-mac` feature `mock`), so no radio board is needed to work on it.
 
 ## Prerequisites
 
 ```bash
-rustup toolchain install nightly-2026-03-23
-git clone https://github.com/faronov/zigbee-rs.git
+git clone https://github.com/kufuchs1/zigbee-rs.git
 cd zigbee-rs
 ```
 
-The general toolchain is pinned. Do not substitute a moving nightly when
-comparing code size or embedded behavior.
+`rust-toolchain.toml` selects nightly with the `thumbv8m.main-none-eabihf`
+target, clippy, rustfmt, rust-src and llvm-tools; `.cargo/config.toml` builds
+for the host by default.
 
-## Run the sleepy-sensor application
-
-```bash
-cd examples/mock-sleepy-sensor
-cargo +nightly-2026-03-23 run --locked
-```
-
-The example builds a `ZigbeeNode`, explicit `SensorSedParts`, and a
-`SensorApp`. It calls `initialize()` once and `step()` four times, so the
-process terminates and is suitable for tests and debuggers.
-
-The composition is the same shape used by hardware products:
-
-```rust,ignore
-let mut app = SensorApp::new(
-    node,
-    &POLICY,
-    SensorSedParts {
-        wake: HostWake::default(),
-        status: NoStatus,
-        environment: DemoEnvironment::default(),
-        battery,
-        ota: NoOta,
-        actions: NoUserAction,
-        supervisor: HostSupervisor,
-        diagnostics: HostDiagnostics,
-    },
-)?;
-
-app.initialize().await?;
-for _ in 1..=4 {
-    app.step().await?;
-}
-```
-
-`run()` is the non-returning wrapper used by most firmware roots.
-
-## Run typed router examples
+## Run the tests
 
 ```bash
-cd ../mock-light
-cargo +nightly-2026-03-23 run --locked
-
-cd ../mock-coordinator
-cargo +nightly-2026-03-23 run --locked
+ci/check.sh                       # the whole matrix
+cargo test -p zigbee-runtime --features router
+cargo test -p router-app --all-features
+cargo test -p zigbee-tests
 ```
 
-`mock-light` uses `RelayRouterApp + NoChildren`. `mock-coordinator` uses
-`TrustCenterCoordinatorApp + PersistentChildren`, forms a PAN, persists it, and proves
-that the next initialization restarts the same PAN rather than forming again.
+Test each package with its own feature set (`-p`, one package per command):
+Cargo unifies the features of every package a command selects, which would
+give the end-device tests the coordinator's tables.
 
-## Run the core tests
+## Check the EFR32MG24 support
 
 ```bash
-cd ../..
-cargo +nightly-2026-03-23 test --workspace --locked
-cargo +nightly-2026-03-23 test -p sensor-sed-app --features ota --locked
-cargo +nightly-2026-03-23 test -p zigbee-runtime --features router --locked
+cargo test -p efr32s2-hal --features efr32mg24-pa20,hfxo-38m4hz,usart0-host
+cargo clippy -p efr32s2-hal --target thumbv8m.main-none-eabihf \
+    --features efr32mg24-pa20,hfxo-38m4hz,rt,time-driver,isr-ack,usart0-host
+cargo clippy -p zigbee-mac --target thumbv8m.main-none-eabihf \
+    --features efr32mg24,pan-coordinator,ncp-capacity,efr32s2-hal/efr32mg24-pa20,efr32s2-hal/hfxo-38m4hz
 ```
 
-## Build hardware firmware
-
-Hardware crates are not root-workspace members. Use their own directory and
-the target-specific pinned toolchain:
-
-```bash
-cd examples/nrf52840-sensor
-cargo +nightly-2026-03-23 build --release --locked
-```
-
-ESP32 and PHY6222 use `nightly-2026-08-01`. Telink uses
-`tc32-1.98.1-20261003-31a272`. See the
-[platform guides](../platform-guides/nrf.md) and
-[`BUILD.md`](https://github.com/faronov/zigbee-rs/blob/master/BUILD.md)
-before flashing.
-
-A successful build is not a hardware-support claim. Read the target guide's
-validation section and preserve its bootloader, security journal, factory
-identity, and OTA regions.
+Firmware images are not built here: the SONOFF Dongle-PMG24 coordinator
+image lives in `kufuchs1/pmg24_rust`, which depends on this repository.
+A successful build is not a hardware-support claim; read the
+[EFR32MG24 guide](../platform-guides/efr32.md) for what was validated.

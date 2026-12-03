@@ -2,12 +2,10 @@
 //!
 //! This implements the subset needed by the supported boards: crystal mode
 //! at 38.4 MHz (39 MHz on xG24 boards with `hfxo-39mhz`), divide-by-one
-//! HCLK/PCLK, and the GSDK `CMU_HFXOINIT_DEFAULT` values. The HFXO register
-//! layout and the init defaults are identical for Series 2 config 1 (xG21)
-//! and config 2 (xG22); xG22 additionally gates the HFXO bus clock in
-//! `CMU_CLKEN0`, which must be opened first.
+//! HCLK/PCLK, and the GSDK `CMU_HFXOINIT_DEFAULT` values. The HFXO bus clock
+//! is gated in `CMU_CLKEN0`, which must be opened first.
 //!
-//! xG24 (config 4) differs (GSDK 4.5.0 `efr32mg24_hfxo.h`, `em_cmu.c`
+//! xG24 (config 4) differs from Series 2 configs 1 and 2 (GSDK 4.5.0 `efr32mg24_hfxo.h`, `em_cmu.c`
 //! `CMU_HFXOInit`, `sl_device_init_hfxo_s2.c`): the block moved to
 //! `0x4A00_4000`, `CTRL.FORCEEN`/`DISONDEMAND` are bits 16/24, there is no
 //! `FSMLOCK`/`MANUALOVERRIDE` but a `STATUS.SYNCBUSY` to wait for, the XO
@@ -21,22 +19,11 @@ use crate::chip::BusClock;
 const CMU_BASE: u32 = 0x4000_8000;
 const CMU_LOCK: u32 = CMU_BASE + 0x010;
 const CMU_SYSCLKCTRL: u32 = CMU_BASE + 0x070;
-#[cfg(any(feature = "efr32mg22", feature = "efr32mg24"))]
+#[cfg(feature = "efr32mg24")]
 const CMU_CLKEN0: u32 = CMU_BASE + 0x064;
-#[cfg(any(feature = "efr32mg22", feature = "efr32mg24"))]
+#[cfg(feature = "efr32mg24")]
 const CMU_CLKEN1: u32 = CMU_BASE + 0x068;
-/// xG22 `CMU_CRYPTOACCCLKCTRL` (PKEN bit 0, AESEN bit 1).
-#[cfg(feature = "efr32mg22")]
-const CMU_IADCCLKCTRL: u32 = CMU_BASE + 0x180;
-#[cfg(feature = "efr32mg22")]
-const CMU_IADCCLKCTRL_CLKSEL_MASK: u32 = 0x3;
-#[cfg(feature = "efr32mg22")]
-const CMU_IADCCLKCTRL_CLKSEL_FSRCO: u32 = 0x2;
-#[cfg(feature = "efr32mg22")]
-const CMU_CRYPTOACCCLKCTRL: u32 = CMU_BASE + 0x260;
-#[cfg(feature = "efr32mg22")]
-const CMU_CRYPTOACCCLKCTRL_PKEN_AESEN: u32 = 0x3;
-/// Present on xG21, xG22 and xG24 at the same offset.
+/// The same offset on every Series 2 die.
 const CMU_RADIOCLKCTRL: u32 = CMU_BASE + 0x280;
 
 const HFXO_BASE: u32 = crate::chip::base::HFXO0;
@@ -45,21 +32,7 @@ const HFXO_XTALCTRL: u32 = HFXO_BASE + 0x018;
 const HFXO_CFG: u32 = HFXO_BASE + 0x020;
 const HFXO_CTRL: u32 = HFXO_BASE + 0x028;
 const HFXO_STATUS: u32 = HFXO_BASE + 0x058;
-/// xG22 only: `HFXO_CMD.MANUALOVERRIDE` releases FSMLOCK after the first lock
-/// (GSDK `CMU_HFXOInit`); xG21 has no such command and unlocks on its own.
-#[cfg(feature = "efr32mg22")]
-const HFXO_CMD: u32 = HFXO_BASE + 0x050;
-#[cfg(feature = "efr32mg22")]
-const HFXO_CMD_MANUALOVERRIDE: u32 = 1 << 1;
 const HFXO_LOCK: u32 = HFXO_BASE + 0x080;
-/// xG21: undocumented HFXO low-power / squaring-buffer control and peak
-/// detector registers adjusted by GSDK `CHIP_Init` on revision A parts.
-#[cfg(feature = "efr32mg21")]
-const HFXO_LOWPWRCTRL: u32 = HFXO_BASE + 0x030;
-#[cfg(feature = "efr32mg21")]
-const HFXO_PKDETCTRL: u32 = HFXO_BASE + 0x034;
-#[cfg(feature = "efr32mg21")]
-const SYSCFG_CHIPREV: u32 = 0x4007_C014;
 
 const SET_ALIAS_OFFSET: u32 = 0x1000;
 const CLEAR_ALIAS_OFFSET: u32 = 0x2000;
@@ -72,10 +45,6 @@ const CMU_SYSCLKCTRL_PCLKPRESC_MASK: u32 = 1 << 10;
 const CMU_SYSCLKCTRL_HCLKPRESC_MASK: u32 = 0x3 << 12;
 
 const HFXO_LOCK_UNLOCK: u32 = 0x580E;
-#[cfg(not(feature = "efr32mg24"))]
-const HFXO_CTRL_FORCEEN: u32 = 1 << 0;
-#[cfg(not(feature = "efr32mg24"))]
-const HFXO_CTRL_DISONDEMAND: u32 = 1 << 1;
 #[cfg(feature = "efr32mg24")]
 const HFXO_CTRL_FORCEEN: u32 = 1 << 16;
 #[cfg(feature = "efr32mg24")]
@@ -91,8 +60,6 @@ const HFXO_CTRL_FORCEXO2GNDANA: u32 = 1 << 5;
 const HFXO_STATUS_RDY: u32 = 1 << 0;
 const HFXO_STATUS_COREBIASOPTRDY: u32 = 1 << 1;
 const HFXO_STATUS_ENS: u32 = 1 << 16;
-#[cfg(not(feature = "efr32mg24"))]
-const HFXO_STATUS_FSMLOCK: u32 = 1 << 30;
 /// xG24: register writes still crossing into the HFXO clock domain.
 #[cfg(feature = "efr32mg24")]
 const HFXO_STATUS_SYNCBUSY: u32 = 1 << 30;
@@ -175,8 +142,6 @@ impl ClockControl {
             .ok_or(ClockError::FsrcoSelectTimeout)?;
 
             write(HFXO_LOCK, HFXO_LOCK_UNLOCK);
-            #[cfg(not(feature = "efr32mg24"))]
-            write(HFXO_CTRL + SET_ALIAS_OFFSET, HFXO_CTRL_DISONDEMAND);
             #[cfg(feature = "efr32mg24")]
             write(
                 HFXO_CTRL + SET_ALIAS_OFFSET,
@@ -186,8 +151,6 @@ impl ClockControl {
             wait_clear(HFXO_STATUS, HFXO_STATUS_ENS).ok_or(ClockError::HfxoStopTimeout)?;
             #[cfg(feature = "efr32mg24")]
             wait_clear(HFXO_STATUS, HFXO_STATUS_SYNCBUSY).ok_or(ClockError::HfxoStopTimeout)?;
-            #[cfg(feature = "efr32mg21")]
-            hfxo_rev_a_errata();
 
             // GSDK CMU_HFXOINIT_DEFAULT for Series-2 config 1:
             // 416 us CBLSP timeout, 833 us first-lock timeout, startup bias
@@ -199,15 +162,6 @@ impl ClockControl {
                 steady_xtalctrl(config.ctune as u8),
             );
             modify(HFXO_CFG, HFXO_CFG_CONFIG_MASK, 0); // crystal mode
-            #[cfg(not(feature = "efr32mg24"))]
-            modify(
-                HFXO_CTRL,
-                HFXO_CTRL_FORCEEN
-                    | HFXO_CTRL_DISONDEMAND
-                    | HFXO_CTRL_FORCEXI2GNDANA
-                    | HFXO_CTRL_FORCEXO2GNDANA,
-                HFXO_CTRL_FORCEEN,
-            );
             #[cfg(feature = "efr32mg24")]
             modify(
                 HFXO_CTRL,
@@ -219,11 +173,6 @@ impl ClockControl {
                 HFXO_CTRL_FORCEEN,
             );
 
-            #[cfg(not(feature = "efr32mg24"))]
-            let ready = HFXO_STATUS_RDY
-                | HFXO_STATUS_COREBIASOPTRDY
-                | HFXO_STATUS_ENS
-                | HFXO_STATUS_FSMLOCK;
             #[cfg(feature = "efr32mg24")]
             let ready = HFXO_STATUS_RDY | HFXO_STATUS_COREBIASOPTRDY | HFXO_STATUS_ENS;
             wait_value(HFXO_STATUS, ready, ready).ok_or(ClockError::HfxoStartTimeout)?;
@@ -231,10 +180,6 @@ impl ClockControl {
             // Finish the first-lock optimization, then use the shorter 83 us
             // timeout and retain the optimized core-bias value.
             write(HFXO_CTRL + SET_ALIAS_OFFSET, HFXO_CTRL_DISONDEMAND);
-            #[cfg(feature = "efr32mg22")]
-            write(HFXO_CMD, HFXO_CMD_MANUALOVERRIDE);
-            #[cfg(not(feature = "efr32mg24"))]
-            wait_clear(HFXO_STATUS, HFXO_STATUS_FSMLOCK).ok_or(ClockError::HfxoUnlockTimeout)?;
             modify(HFXO_XTALCFG, HFXO_XTALCFG_TIMEOUTSTEADY_MASK, 2 << 20);
             write(
                 HFXO_XTALCTRL + SET_ALIAS_OFFSET,
@@ -271,14 +216,10 @@ impl ClockControl {
     }
 }
 
-/// Open one peripheral bus clock (xG22/xG24 `CMU_CLKEN0/1`; no-op on xG21).
+/// Open one peripheral bus clock (`CMU_CLKEN0/1`).
 #[inline]
 pub fn enable_bus_clock(clock: BusClock) {
-    #[cfg(all(
-        any(feature = "efr32mg22", feature = "efr32mg24"),
-        target_arch = "arm",
-        target_os = "none"
-    ))]
+    #[cfg(all(feature = "efr32mg24", target_arch = "arm", target_os = "none"))]
     unsafe {
         let register = if clock.register == 0 {
             CMU_CLKEN0
@@ -288,117 +229,21 @@ pub fn enable_bus_clock(clock: BusClock) {
         write(CMU_LOCK, CMU_LOCK_UNLOCK);
         write(register + SET_ALIAS_OFFSET, 1 << clock.bit);
     }
-    #[cfg(not(all(
-        any(feature = "efr32mg22", feature = "efr32mg24"),
-        target_arch = "arm",
-        target_os = "none"
-    )))]
+    #[cfg(not(all(feature = "efr32mg24", target_arch = "arm", target_os = "none")))]
     let _ = clock;
-}
-
-/// Clock IADC0 from FSRCO (20 MHz) instead of EM01GRPACLK, so the IADC
-/// timing does not depend on the HFXO/DPLL state (xG22).
-#[cfg(feature = "efr32mg22")]
-pub(crate) fn select_iadc_clock_fsrco() {
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    unsafe {
-        write(CMU_LOCK, CMU_LOCK_UNLOCK);
-        modify(
-            CMU_IADCCLKCTRL,
-            CMU_IADCCLKCTRL_CLKSEL_MASK,
-            CMU_IADCCLKCTRL_CLKSEL_FSRCO,
-        );
-    }
-}
-
-/// Users of the xG22 CRYPTOACC clock gates (bus clock `CMU_CLKEN1.CRYPTOACC`
-/// and `CMU_CRYPTOACCCLKCTRL.PKEN | AESEN`).
-#[cfg(feature = "efr32mg22")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum CryptoaccUser {
-    /// The BA431 TRNG (`crate::trng::Trng`), for its whole lifetime.
-    Trng = 1 << 0,
-    /// The BA411E AES engine (`crate::crypto::cryptoacc`), per request.
-    Aes = 1 << 1,
-}
-
-/// Bit set of [`CryptoaccUser`]s holding the CRYPTOACC clocks.
-#[cfg(feature = "efr32mg22")]
-static CRYPTOACC_USERS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
-
-/// `true` if the clocks may be gated once `user` leaves a holder set of
-/// `before`.
-#[cfg(feature = "efr32mg22")]
-const fn cryptoacc_last_user(before: u8, user: CryptoaccUser) -> bool {
-    before & !(user as u8) == 0
-}
-
-/// Take `user`'s reference on the CRYPTOACC clocks and open them, as GSDK
-/// `cryptoacc_management_acquire` does.
-///
-/// The TRNG and the AES engine share these gates; the reference set makes
-/// sure neither user gates the clocks while the other one runs. Both users
-/// are thread-mode only (no CRYPTOACC access from interrupt handlers).
-#[cfg(feature = "efr32mg22")]
-pub(crate) fn cryptoacc_acquire(user: CryptoaccUser) {
-    CRYPTOACC_USERS.fetch_or(user as u8, core::sync::atomic::Ordering::AcqRel);
-    enable_cryptoacc();
-}
-
-/// Drop `user`'s reference; gate the clocks (`cryptoacc_management_release`)
-/// only if no other user holds them.
-#[cfg(feature = "efr32mg22")]
-pub(crate) fn cryptoacc_release(user: CryptoaccUser) {
-    let before = CRYPTOACC_USERS.fetch_and(!(user as u8), core::sync::atomic::Ordering::AcqRel);
-    if cryptoacc_last_user(before, user) {
-        disable_cryptoacc();
-    }
-}
-
-/// Open the CRYPTOACC bus clock and its PK/AES engine clocks (xG22).
-#[cfg(feature = "efr32mg22")]
-fn enable_cryptoacc() {
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    unsafe {
-        write(CMU_LOCK, CMU_LOCK_UNLOCK);
-        write(CMU_CLKEN1 + SET_ALIAS_OFFSET, 1 << BusClock::CRYPTOACC.bit);
-        write(
-            CMU_CRYPTOACCCLKCTRL + SET_ALIAS_OFFSET,
-            CMU_CRYPTOACCCLKCTRL_PKEN_AESEN,
-        );
-    }
-}
-
-/// Gate the CRYPTOACC clocks again.
-#[cfg(feature = "efr32mg22")]
-fn disable_cryptoacc() {
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    unsafe {
-        write(CMU_LOCK, CMU_LOCK_UNLOCK);
-        write(
-            CMU_CRYPTOACCCLKCTRL + CLEAR_ALIAS_OFFSET,
-            CMU_CRYPTOACCCLKCTRL_PKEN_AESEN,
-        );
-        write(
-            CMU_CLKEN1 + CLEAR_ALIAS_OFFSET,
-            1 << BusClock::CRYPTOACC.bit,
-        );
-    }
 }
 
 /// Open the radio-subsystem bus clocks and enable the radio clock tree.
 ///
-/// xG22: `CMU_CLKEN1` bits 0..=12 plus `RADIOCLKCTRL.EN`, matching what
-/// RAIL's `CMU_ClockEnable(cmuClock_RFECA…)` path leaves set. xG21 has no
-/// per-peripheral `CLKENn` gates, but the radio blocks still sit behind
-/// `CMU_RADIOCLKCTRL.EN` (same offset 0x280, `efr32mg21_cmu.h`); any FRC
-/// access before it is set is a precise bus fault.
+/// The radio bits of `CMU_CLKEN1` ([`crate::chip::CLKEN1_RADIO_MASK`]) plus
+/// `RADIOCLKCTRL.EN`, matching what RAIL's `CMU_ClockEnable(cmuClock_RFECA…)`
+/// path leaves set. Any FRC access before `CMU_RADIOCLKCTRL.EN` is set is a
+/// precise bus fault.
 pub fn enable_radio_clocks() {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     unsafe {
         write(CMU_LOCK, CMU_LOCK_UNLOCK);
-        #[cfg(any(feature = "efr32mg22", feature = "efr32mg24"))]
+        #[cfg(feature = "efr32mg24")]
         write(
             CMU_CLKEN1 + SET_ALIAS_OFFSET,
             crate::chip::CLKEN1_RADIO_MASK,
@@ -411,14 +256,6 @@ const fn initial_xtalcfg() -> u32 {
     // TIMEOUTCBLSB=11, TIMEOUTSTEADY(first lock)=11,
     // COREBIASSTARTUP=32, COREBIASSTARTUPI=32.
     (11 << 24) | (11 << 20) | (32 << 6) | 32
-}
-
-#[cfg(not(feature = "efr32mg24"))]
-const fn steady_xtalctrl(ctune: u8) -> u32 {
-    // COREDGENANA=none, CTUNEFIXANA=both, CTUNEXOANA/CTUNEXIANA=ctune,
-    // COREBIASANA=60. Series 2 config 1 and 2 have no XI/XO CTUNE delta
-    // (GSDK `CMU_HFXOInit` only adds one for configs 3+).
-    (3 << 24) | ((ctune as u32) << 16) | ((ctune as u32) << 8) | 60
 }
 
 /// xG24 `CMU_HFXOCTuneDeltaGet()`: XO = XI + 40, clamped to 255.
@@ -482,36 +319,9 @@ unsafe fn wait_value(address: u32, mask: u32, expected: u32) -> Option<()> {
     None
 }
 
-/// GSDK 4.5.0 `CHIP_Init` (`_SILICON_LABS_32B_SERIES_2_CONFIG_1`): on
-/// revision A (major 1) xG21 parts, while the HFXO is stopped, change the
-/// default peak-detector and low-power settings and raise the squaring
-/// buffer (SQBUF) bias current. Applied for parity with GSDK; on the ZBT-1
-/// (rev A1) it was not by itself the cause of the early "TX completes but
-/// nothing is radiated" failure — that was the PA power-ramp sequence
-/// (`RAC.PAENCTRL.PARAMP` with `PACTRL.PAENPOWERRAMPINGCLK`, see
-/// `radio::xg21::pa_ramp_up`).
-#[cfg(feature = "efr32mg21")]
-unsafe fn hfxo_rev_a_errata() {
-    unsafe {
-        if read(SYSCFG_CHIPREV) & 0x3F != 1 {
-            return;
-        }
-        modify(HFXO_PKDETCTRL, !0xFF80_00FF, 0x0017_8500);
-        modify(HFXO_LOWPWRCTRL, 0x0000_F000, 0x0000_C000);
-        modify(HFXO_LOWPWRCTRL, 0x0000_0700, 0x0000_0700);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    #[cfg(not(feature = "efr32mg24"))]
-    fn gsdk_config_one_defaults_are_encoded_exactly() {
-        assert_eq!(initial_xtalcfg(), 0x0BB0_0820);
-        assert_eq!(steady_xtalctrl(133), 0x0385_853C);
-    }
 
     #[test]
     #[cfg(feature = "efr32mg24")]
@@ -551,18 +361,4 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "efr32mg22")]
-    #[test]
-    fn cryptoacc_clocks_stop_only_after_the_last_user() {
-        use CryptoaccUser::{Aes, Trng};
-        let both = Aes as u8 | Trng as u8;
-        // AES request finishing while the TRNG runs: keep the clocks.
-        assert!(!cryptoacc_last_user(both, Aes));
-        // TRNG release during an AES request: keep the clocks.
-        assert!(!cryptoacc_last_user(both, Trng));
-        assert!(cryptoacc_last_user(Aes as u8, Aes));
-        assert!(cryptoacc_last_user(Trng as u8, Trng));
-        // A release without a matching acquire still gates (fail-safe).
-        assert!(cryptoacc_last_user(0, Aes));
-    }
 }

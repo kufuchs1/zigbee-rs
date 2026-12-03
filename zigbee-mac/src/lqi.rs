@@ -11,36 +11,12 @@
 //! Backends whose hardware reports something else convert here, exactly once,
 //! at the point where the value enters the stack.
 //!
-//! Two conversions live here:
-//!
-//! * [`nrf_from_hardware`] — Nordic's energy-detect byte, which has a
-//!   vendor-documented scale factor.
-//! * [`from_rssi_dbm`] — the RSSI-derived estimate used by backends whose
-//!   radios expose no IEEE-normalized quality byte at all (EFR32, EFR32S2,
-//!   PHY6222, CC2340). A raw modem value on an undocumented scale is *not* an
-//!   acceptable substitute and must never reach the stack.
-
-/// Convert a Nordic nRF5x hardware LQI byte into an IEEE 802.15.4 LQI.
-///
-/// The nRF52 radio appends an energy-detect value (`ED`) after the payload in
-/// IEEE 802.15.4 mode; `embassy_nrf::radio::ieee802154::Packet::lqi()` returns
-/// that raw byte unchanged. The Nordic product specification defines the
-/// conversion as
-///
-/// ```text
-/// LQI = ED * ED_RSSISCALE   with ED_RSSISCALE = 4, saturating at 255
-/// ```
-///
-/// so a raw byte of `63` already maps to `252` and anything from `64` upwards
-/// saturates at `255`. Without this multiply the stack sees roughly a quarter
-/// of the real link quality: a healthy link is reported as poor, link cost is
-/// inflated, and R22 parent selection rejects perfectly good parents through
-/// the link-cost gate.
-///
-/// Saturating multiply in 8-bit, per the Nordic definition.
-pub const fn nrf_from_hardware(hardware_lqi: u8) -> u8 {
-    hardware_lqi.saturating_mul(4)
-}
+//! The conversion that lives here, [`from_rssi_dbm`], is the RSSI-derived
+//! estimate used by backends whose radios expose no IEEE-normalized quality
+//! byte at all (the EFR32 Series 2). A raw modem value on an undocumented
+//! scale is *not* an acceptable substitute and must never reach the stack.
+//! (Upstream's Nordic conversion, `nrf_from_hardware`, is in this file at
+//! commit `09c8223`.)
 
 /// Lowest RSSI still distinguished by [`from_rssi_dbm`]; anything at or below
 /// this maps to LQI `0`.
@@ -58,7 +34,7 @@ pub const RSSI_CEILING_DBM: i8 = -20;
 /// R22 §3.6.3.1 leaves the LQI computation implementation-defined: a radio may
 /// derive it from signal strength, from a chip-correlation/SNR estimate, or
 /// from both. Backends whose hardware exposes no IEEE-normalized correlation
-/// value — EFR32, EFR32S2, PHY6222 and CC2340 — use signal strength, which is
+/// value (the EFR32 Series 2) use signal strength, which is
 /// the only calibrated, documented per-frame quality metric those radios
 /// report.
 ///
@@ -109,49 +85,6 @@ pub const fn from_rssi_dbm(rssi_dbm: i8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn nrf_lqi_is_a_saturating_times_four() {
-        // No signal stays no signal.
-        assert_eq!(nrf_from_hardware(0), 0);
-        // Mid-scale hardware readings scale linearly.
-        assert_eq!(nrf_from_hardware(1), 4);
-        assert_eq!(nrf_from_hardware(32), 128);
-        // Largest raw value that does not saturate.
-        assert_eq!(nrf_from_hardware(63), 252);
-        // ED_RSSISCALE saturates at 255 from raw 64 upwards.
-        assert_eq!(nrf_from_hardware(64), 255);
-        assert_eq!(nrf_from_hardware(65), 255);
-        assert_eq!(nrf_from_hardware(128), 255);
-        assert_eq!(nrf_from_hardware(u8::MAX), 255);
-    }
-
-    #[test]
-    fn nrf_lqi_normalisation_is_monotonic() {
-        let mut previous = 0u8;
-        for raw in 0..=u8::MAX {
-            let normalized = nrf_from_hardware(raw);
-            assert!(
-                normalized >= previous,
-                "raw {raw} produced {normalized}, below the previous {previous}"
-            );
-            previous = normalized;
-        }
-        assert_eq!(previous, 255);
-    }
-
-    /// The bug this helper fixes: raw hardware bytes look like poor links.
-    ///
-    /// A raw byte of 55 is a strong link (220 on the IEEE scale, link cost 1),
-    /// but used unconverted it lands in the weak band and inflates NWK link
-    /// cost.
-    #[test]
-    fn raw_hardware_lqi_would_understate_link_quality() {
-        let raw = 55u8;
-        let normalized = nrf_from_hardware(raw);
-        assert_eq!(normalized, 220);
-        assert!(u16::from(normalized) > u16::from(raw) * 3);
-    }
 
     // ── from_rssi_dbm ────────────────────────────────────────────────
 

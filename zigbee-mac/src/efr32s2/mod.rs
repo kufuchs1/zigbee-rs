@@ -1,4 +1,7 @@
-//! EFR32 Series 2 (EFR32MG21 / MG22 / MG24) [`RadioPhy`] for [`SoftMacCore`].
+//! EFR32 Series 2 (EFR32MG24) [`RadioPhy`] for [`SoftMacCore`].
+//!
+//! Items that depend on the die carry its chip feature (`efr32mg24`); another
+//! xG2x variant adds its own (docs/PORTING.md).
 //!
 //! The radio itself is `efr32s2_hal::radio`: a pure-Rust driver that programs
 //! RAC/FRC/MODEM/AGC/SYNTH/BUFC directly from GSDK-verified register values
@@ -28,26 +31,12 @@
 //!   window. With `isr-ack` the interrupt also drops ACKs, frames for
 //!   other nodes and frames it could not acknowledge in time, which keeps
 //!   the (2 KiB) RX buffer drained between receive windows.
-//! - **AES** — xG22: hardware only (`aes`, CRYPTOACC). The composition
-//!   root installs the engine with `install_aes_engine` (on-silicon KAT);
-//!   without it every CCM*/MMO request fails. No software AES is linked.
-//!   xG21/xG24: software AES (`zigbee-crypto`) until the Secure Engine
-//!   backends (branches `aes-hw-efr32mg21`/`-mg24`) are hardware-proven.
-//!
-//! Validation: on EFR32MG22 (WSTK + BRD4183A) the sleepy sensor joins ZHA,
-//! is interviewed and reports through this PHY. On EFR32MG21 (Home Assistant
-//! Connect ZBT-1) the HAL is lab-tested: raw TX/RX, beacons, CCA/ED and ACK
-//! exchange with the ZHA coordinator.
+//! - **AES** — software AES (`zigbee-crypto`) until a Secure Engine
+//!   backend is hardware-proven.
 //!
 //! The board/product selects the default `phyTransmitPower` with the const
-//! parameter of [`Efr32s2RadioPhy`] (e.g. a 20 dBm-capable xG21 module that
-//! is certified for less).
-
-#[cfg(feature = "efr32mg22")]
-mod aes;
-
-#[cfg(feature = "efr32mg22")]
-pub use aes::{Efr32s2Aes128, Efr32s2AesError};
+//! parameter of [`Efr32s2RadioPhy`] (e.g. a 20 dBm-capable module that is
+//! certified for less).
 
 use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio, RadioError, RadioToken};
 use embassy_futures::yield_now;
@@ -76,10 +65,6 @@ pub struct Efr32s2RadioPhy<const DEFAULT_TX_DBM: i8 = 0> {
     asleep: bool,
     /// Most recent HAL error other than `NoAck`/`ChannelBusy` (diagnostics).
     last_error: Option<RadioError>,
-    /// Hardware AES engine ([`Efr32s2RadioPhy::install_aes_engine`]); the
-    /// only AES this PHY provides.
-    #[cfg(all(feature = "efr32mg22", target_arch = "arm", target_os = "none"))]
-    aes: Option<efr32s2_hal::crypto::AesEngine>,
 }
 
 /// The EFR32 Series 2 MAC: the shared software MAC over [`Efr32s2RadioPhy`].
@@ -106,18 +91,10 @@ pub type Efr32s2RouterMac<const DEFAULT_TX_DBM: i8 = 0> =
 /// xG24: EmberZNet's precedence (`efr32s2_hal::devinfo::ieee_address`): the
 /// `MFG_CUSTOM_EUI_64` token when programmed, else DEVINFO, so a stick
 /// moved from its stock EmberZNet NCP keeps the coordinator IEEE its
-/// devices know as the Trust Center. xG21/xG22 keep the DEVINFO EUI-64
-/// their deployed images were commissioned with (switching would move the
-/// IEEE of a unit with a custom token and reset its network state).
+/// devices know as the Trust Center.
+#[cfg(feature = "efr32mg24")]
 pub fn factory_ieee() -> IeeeAddress {
-    #[cfg(feature = "efr32mg24")]
-    {
-        efr32s2_hal::devinfo::ieee_address().0
-    }
-    #[cfg(not(feature = "efr32mg24"))]
-    {
-        efr32s2_hal::devinfo::eui64()
-    }
+    efr32s2_hal::devinfo::ieee_address().0
 }
 
 impl<const D: i8> Efr32s2RadioPhy<D> {
@@ -132,8 +109,6 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
             rx_on_when_idle: false,
             asleep: false,
             last_error: None,
-            #[cfg(all(feature = "efr32mg22", target_arch = "arm", target_os = "none"))]
-            aes: None,
         })
     }
 
@@ -415,8 +390,7 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
     }
 }
 
-/// xG21/xG24: software AES until a Secure Engine backend is hardware-proven.
-#[cfg(any(feature = "efr32mg21", feature = "efr32mg24"))]
+/// Software AES until a Secure Engine backend is hardware-proven.
 impl<const D: i8> zigbee_crypto::ForwardAesProvider for Efr32s2RadioPhy<D> {}
 
 impl<const D: i8> PlatformServices for Efr32s2RadioPhy<D> {
@@ -428,7 +402,7 @@ impl<const D: i8> PlatformServices for Efr32s2RadioPhy<D> {
         Timer::after_micros(u64::from(duration_us)).await;
     }
 
-    /// xG24: Secure Engine TRNG; xG21/xG22: none (never the xorshift).
+    /// The Secure Engine TRNG (never the HAL's xorshift).
     fn fill_random(&mut self, output: &mut [u8]) -> Result<(), MacError> {
         fill_random(output)
     }
@@ -518,16 +492,7 @@ mod tests {
     }
 }
 
-// Entropy source per die (appended so the lines above, which end up in log
-// and panic locations of the MG21/MG22 images, keep their numbers).
-
-/// The HAL's xorshift is not cryptographic, and xG21/xG22 have no TRNG
-/// driver yet: entropy is unavailable and callers fail explicitly.
-#[cfg(not(feature = "efr32mg24"))]
-#[inline(always)]
-fn fill_random(_output: &mut [u8]) -> Result<(), MacError> {
-    Err(MacError::Unsupported)
-}
+// Entropy source per die.
 
 /// xG24: the Secure Engine TRNG over the SE mailbox (not yet run on
 /// hardware); a mailbox error is reported, never replaced.
@@ -539,8 +504,7 @@ fn fill_random(output: &mut [u8]) -> Result<(), MacError> {
 /// Secure Engine TRNG failures as MAC errors. `Unsupported` stays reserved
 /// for a build without an SE (the platform contract for "no entropy
 /// source"). An SE that does not answer, refuses the mailbox or has a
-/// poisoned mailbox is a hardware fault (`RadioError`, as a failed TRNG on
-/// the CC26x2 backend); a non-OK SE result (refused command, failed health
+/// poisoned mailbox is a hardware fault (`RadioError`); a non-OK SE result (refused command, failed health
 /// test) is a failed security service; a mailbox held by another caller
 /// is transient (`Other`). Whether a poisoned mailbox ends in a reset is
 /// the product's policy (`efr32s2_hal::se::is_poisoned`).

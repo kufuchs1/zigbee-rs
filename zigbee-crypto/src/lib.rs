@@ -102,8 +102,8 @@ pub trait Aes128Forward {
 /// Default, always-available [`Aes128Forward`] implementation: the
 /// RustCrypto `aes` crate's constant-time-by-design software AES-128.
 /// Used by every current public function in this crate
-/// ([`ccm_star_encrypt`]/[`ccm_star_decrypt`]) on every platform, including
-/// TLSR8258 unless a caller explicitly opts into the hardware backend via
+/// ([`ccm_star_encrypt`]/[`ccm_star_decrypt`]) on every platform, unless a
+/// caller explicitly opts into a hardware backend via
 /// [`ccm_star_encrypt_with`]/[`ccm_star_decrypt_with`].
 pub struct SoftwareAes128(Aes128);
 
@@ -152,8 +152,8 @@ impl Aes128Forward for SoftwareAes128 {
 ///
 /// The provided default returns [`SoftwareAes128`] on every platform, so a
 /// backend that says nothing keeps the exact software behaviour this crate
-/// has always had. A platform with an AES accelerator (e.g. the TLSR8258 —
-/// see `tlsr8258::HardwareAes128`) overrides
+/// has always had. A platform with an AES accelerator (docs/PORTING.md)
+/// overrides
 /// [`forward_cipher`](Self::forward_cipher) to hand back a hardware-backed
 /// [`Aes128Forward`]; because the override returns a *different* concrete
 /// type, nothing in that platform's image references [`SoftwareAes128`] and
@@ -528,164 +528,6 @@ fn constant_time_mic_eq(expected: &[u8; CCM_STAR_MIC_LEN], actual: &[u8]) -> boo
         difference |= expected[i] ^ actual[i];
     }
     difference == 0
-}
-
-/// Optional TLSR8258 hardware-AES backend for [`Aes128Forward`]. Only
-/// compiled when this crate's `tlsr8258` feature is enabled (which pulls
-/// in `tlsr8258-hal` as an optional dependency) **and** the target
-/// architecture is `tc32` — enabling the feature on any other target
-/// (e.g. running this crate's host tests with `--features tlsr8258` by
-/// mistake) leaves this module empty rather than failing to build, since
-/// `tlsr8258_hal::aes::AesEngine`'s actual register-driving methods are
-/// themselves `#[cfg(target_arch = "tc32")]`-gated in the HAL crate.
-#[cfg(feature = "tlsr8258")]
-pub mod tlsr8258 {
-    #[cfg(target_arch = "tc32")]
-    mod hardware {
-        use crate::{Aes128Forward, AesKey};
-        use tlsr8258_hal::aes::{AesEngine, AesError};
-
-        /// [`Aes128Forward`] implementation backed by the TLSR8258's
-        /// hardware AES-128 ECB accelerator ([`AesEngine`]).
-        ///
-        /// Holds the raw key as plain bytes (the hardware accelerator
-        /// takes the raw 16-byte key directly on every block — see
-        /// `tlsr8258_hal::aes`'s module docs — there is no separate
-        /// "key schedule" step to cache) and a `&mut AesEngine` borrowed
-        /// from the caller, so constructing this type does not duplicate
-        /// [`AesEngine`]'s own exclusive-ownership guarantee (backed by the
-        /// zero-sized `tlsr8258_hal::peripherals::Aes` token) — callers
-        /// keep whatever `AesEngine` they already own and can freely reuse
-        /// it (with different keys) across multiple `HardwareAes128`
-        /// values without this type introducing a second, competing
-        /// notion of ownership.
-        pub struct HardwareAes128<'engine> {
-            engine: &'engine mut AesEngine,
-            key: AesKey,
-        }
-
-        impl<'engine> HardwareAes128<'engine> {
-            /// Borrow `engine` and remember `key` for subsequent
-            /// [`Aes128Forward::encrypt_block`] calls.
-            pub fn new(engine: &'engine mut AesEngine, key: AesKey) -> Self {
-                Self { engine, key }
-            }
-        }
-
-        impl Aes128Forward for HardwareAes128<'_> {
-            /// See [`tlsr8258_hal::aes::AesError`] — bounded
-            /// timeout/hardware errors only, never an unbounded spin, per
-            /// that module's own contract.
-            type Error = AesError;
-
-            #[inline(always)]
-            fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), Self::Error> {
-                self.engine.encrypt_block(&self.key, block)
-            }
-        }
-    }
-
-    #[cfg(target_arch = "tc32")]
-    pub use hardware::HardwareAes128;
-}
-
-/// Optional BL702 hardware-AES backend for [`Aes128Forward`]. Only compiled
-/// when this crate's `bl702` feature is enabled (which pulls in `bl702-hal`
-/// as an optional dependency) **and** the target architecture is `riscv32`
-/// — enabling the feature on any other target (e.g. running this crate's
-/// host tests with `--features bl702` by mistake) leaves this module empty
-/// rather than failing to build, since `bl702_hal::aes::AesEngine`'s actual
-/// register-driving methods are themselves `#[cfg(target_arch = "riscv32")]`
-/// gated in the HAL crate.
-///
-/// Mirrors the `tlsr8258` module above; the only differences are the HAL
-/// crate and the target-architecture gate. The BL702 accelerator is the
-/// SEC_ENG AES-128 ECB block — see `bl702_hal::aes` for its (open-source
-/// vendor-driver-derived) register contract and its not-yet-silicon-proven
-/// caveat.
-#[cfg(feature = "bl702")]
-pub mod bl702 {
-    #[cfg(target_arch = "riscv32")]
-    mod hardware {
-        use bl702_hal::aes::{AesEngine, AesError};
-
-        use crate::{Aes128Forward, AesKey};
-
-        /// [`Aes128Forward`] implementation backed by the BL702's SEC_ENG
-        /// hardware AES-128 ECB accelerator ([`AesEngine`]).
-        ///
-        /// Holds the raw key bytes (the accelerator takes the 16-byte key
-        /// directly on every block — see `bl702_hal::aes` — there is no
-        /// separate cached key schedule) and a `&mut AesEngine` borrowed
-        /// from the caller, so this type does not duplicate [`AesEngine`]'s
-        /// own exclusive-ownership guarantee (backed by the zero-sized
-        /// `bl702_hal::peripherals::Aes` token). Callers keep whatever
-        /// `AesEngine` they already own and can reuse it (with different
-        /// keys) across multiple `HardwareAes128` values.
-        pub struct HardwareAes128<'engine> {
-            engine: &'engine mut AesEngine,
-            key: AesKey,
-        }
-
-        impl<'engine> HardwareAes128<'engine> {
-            /// Borrow `engine` and remember `key` for subsequent
-            /// [`Aes128Forward::encrypt_block`] calls.
-            pub fn new(engine: &'engine mut AesEngine, key: AesKey) -> Self {
-                Self { engine, key }
-            }
-        }
-
-        impl Aes128Forward for HardwareAes128<'_> {
-            /// See [`bl702_hal::aes::AesError`] — bounded timeout/hardware
-            /// errors only, never an unbounded spin, per that module's
-            /// contract.
-            type Error = AesError;
-
-            #[inline(always)]
-            fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), Self::Error> {
-                self.engine.encrypt_block(&self.key, block)
-            }
-        }
-    }
-
-    #[cfg(target_arch = "riscv32")]
-    pub use hardware::HardwareAes128;
-}
-
-/// Optional EFR32MG1 CRYPTO hardware-AES backend for [`Aes128Forward`].
-#[cfg(feature = "efr32mg1")]
-pub mod efr32mg1 {
-    #[cfg(target_arch = "arm")]
-    mod hardware {
-        use efr32mg1_hal::crypto::{AesEngine, AesError};
-
-        use crate::{Aes128Forward, AesKey};
-
-        /// Keyed AES-128 forward permutation borrowing the platform-owned
-        /// EFR32MG1 CRYPTO engine.
-        pub struct HardwareAes128<'engine> {
-            engine: &'engine mut AesEngine,
-            key: AesKey,
-        }
-
-        impl<'engine> HardwareAes128<'engine> {
-            pub fn new(engine: &'engine mut AesEngine, key: AesKey) -> Self {
-                Self { engine, key }
-            }
-        }
-
-        impl Aes128Forward for HardwareAes128<'_> {
-            type Error = AesError;
-
-            #[inline(always)]
-            fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), Self::Error> {
-                self.engine.encrypt_block(&self.key, block)
-            }
-        }
-    }
-
-    #[cfg(target_arch = "arm")]
-    pub use hardware::HardwareAes128;
 }
 
 #[cfg(test)]

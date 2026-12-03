@@ -1,294 +1,69 @@
 [package]
 name = "zigbee-mac"
 version = "0.1.0"
-edition = "2024"
-build = "build.rs"
-license = "MIT OR Apache-2.0"
-description = "IEEE 802.15.4 MAC abstraction for zigbee-rs — trait + multi-platform backends"
-repository = "https://github.com/zigbee-rs/zigbee-rs"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "IEEE 802.15.4 MAC abstraction for zigbee-rs — trait, software MAC and the EFR32MG24 backend"
 
 [dependencies]
-heapless = "0.9"
+heapless = { workspace = true }
 zigbee-types = { version = "0.1.0", path = "../zigbee-types" }
 zigbee-crypto = { version = "0.1.0", path = "../zigbee-crypto" }
-tlsr8258-hal = { path = "../tlsr8258-hal", optional = true }
-bl702-hal = { path = "../bl702-hal", optional = true }
-efr32mg1-hal = { path = "../efr32mg1-hal", optional = true }
+
+# Chip backends (docs/PORTING.md): each chip feature pulls in its HAL and
+# the Embassy primitives its `RadioPhy` uses.
 efr32s2-hal = { path = "../efr32s2-hal", optional = true }
-cc26x2-hal = { path = "../cc26x2-hal", optional = true }
-# Only the `LAES` AES engine is used (the CC2340 radio driver is in
-# `src/cc2340`); the application runtime stays with the board.
-cc2340r5-hal = { path = "../cc2340r5-hal", optional = true, default-features = false }
-
-# ── ESP32-C6 / H2 / C5 backend ───────────────────────────────
-# Version ranges, not pins: C6/H2 images resolve (and lock) esp-hal 1.0.0 /
-# esp-radio 0.17.0 (`vendor/esp-hal`, `vendor/esp-radio`); ESP32-C5 images
-# need the first release train with C5 support and lock esp-hal 1.1.x /
-# esp-radio 0.18.0 (`vendor/esp-radio-0.18`). Each example's lockfile
-# selects exactly one train; nothing here is unified across them.
-esp-hal = { version = ">=1.0.0, <1.2", features = ["rt", "unstable"], default-features = false, optional = true }
-# `ieee802154-tx-when-rx-full` (vendor/esp-radio/LOCAL-PATCHES.md): upstream
-# refuses every transmission while its receive queue is full, which wedges an
-# end device that stops draining it and starves a router's forwarding.
-# `ieee802154-tx-ack-watchdog` (same file): leave an automatic-ACK state that
-# ended with neither AckTxDone nor an RX abort; otherwise the radio refuses
-# every transmission and never restarts its receiver. Every ESP image.
-esp-radio = { version = ">=0.17.0, <0.19", features = ["ieee802154", "ieee802154-tx-when-rx-full", "ieee802154-tx-ack-watchdog", "unstable"], default-features = false, optional = true }
-esp-alloc = { version = ">=0.9.0, <0.11", optional = true }
-esp-sync = { version = ">=0.1.0, <0.3", optional = true }
-
-# ── nRF backends ─────────────────────────────────────────────
-# Each chip variant needs its own embassy-nrf instance with the
-# correct chip feature flag. We use Cargo renamed deps so both
-# can coexist in Cargo.toml (only one is activated at a time).
-embassy-nrf52840 = { package = "embassy-nrf", version = "0.3", features = ["nrf52840"], optional = true }
-embassy-nrf52833 = { package = "embassy-nrf", version = "0.3", features = ["nrf52833"], optional = true }
-
-# ── BL702 backend ─────────────────────────────────────────────
-# Provides an experimental direct-register Rust RadioPhy driven by the shared
-# SoftMacCore. No vendor archive or Rust HAL dependency is required by the
-# radio implementation.
-
-# ── Telink TLSR82xx HAL backend ───────────────────────────────
-# Local-only: override via .cargo/config.toml [patch] or --manifest-path
-# tlsr82xx-hal = { path = "../tlsr82xx-hal", optional = true, default-features = false, features = ["chip-8258"] }
-
-# ── Shared Embassy async primitives (used by multiple backends)
-embassy-sync = { version = "0.7", optional = true }
-embassy-time = { version = "0.4", optional = true }
+embassy-time = { version = "0.5", optional = true }
 embassy-futures = { version = "0.1", optional = true }
-rtt-target = { version = "0.6", optional = true }
-
-# ── Logging ─────────────────────────────────────────────────
-log = "0.4"
+log = { workspace = true, optional = true }
 
 [features]
 default = []
-alloc = []
 mock = []
 # Green Power: carry the received MAC sequence number in `MacFrame`
-# (unsecured GPDF replay/duplicate counter). Off by default; shipped images
-# are byte-identical without it.
+# (unsecured GPDF replay/duplicate counter). Off by default; images are
+# byte-identical without it.
 green-power = []
-# Received-frame RSSI (dBm, last hop) in `PhyRxFrame`/`MacFrame`, measured
-# by the ESP32 PHY and `RSSI_UNKNOWN_DBM` (-128) on other backends. Used by
-# the network co-processor's host indications. Off by default; images without
-# it are unchanged.
+# Received-frame RSSI (dBm, last hop) in `PhyRxFrame`/`MacFrame`
+# (`RSSI_UNKNOWN_DBM`, -128, where the PHY does not measure it). Used by the
+# network co-processor's host indications. Off by default; images without it
+# are unchanged.
 rx-rssi = []
 # Timed transmission: `RadioPhy::transmit_at` / `MacDriver::transmit_raw_at`
 # and the end-of-frame receive time in `PhyRxFrame`/`MacFrame`. Used by the
 # Green Power TempMaster (gpTxQueue) to answer inside a GPD's rxAfterTx
-# window. Off by default; images without it are unchanged. On ESP32-C6/H2 it
-# time-stamps every received frame in the RX_DONE interrupt
-# (vendor/esp-radio/LOCAL-PATCHES.md).
-timed-tx = ["esp-radio?/ieee802154-rx-timestamp", "esp-radio?/ieee802154-triggered-tx"]
-# External (PTA) coexistence on ESP32-H2 (esp-radio `ieee802154-extcoex`):
-# a transmission the arbiter refuses (no grant) fails at once as a busy
-# channel (CSMA-CA backs off; a timed transmission reports `Missed`)
-# instead of surfacing as the 10 ms TX-done timeout. Off by default; images
-# without it are unchanged.
-esp-extcoex = ["esp-radio?/ieee802154-extcoex"]
-
-# Platform backends
-esp32c6 = [
-    "alloc",
-    "dep:esp-radio", "dep:esp-hal", "dep:esp-alloc", "dep:esp-sync",
-    "esp-radio/esp32c6", "esp-hal/esp32c6", "esp-alloc/esp32c6", "esp-sync/esp32c6",
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-esp32h2 = [
-    "alloc",
-    "dep:esp-radio", "dep:esp-hal", "dep:esp-alloc", "dep:esp-sync",
-    "esp-radio/esp32h2", "esp-hal/esp32h2", "esp-alloc/esp32h2", "esp-sync/esp32h2",
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-# ESP32-C5 (esp-hal 1.1 / esp-radio 0.18 train). The chip features of the
-# esp-* crates are enabled by the C5 image itself (examples/esp32c5-sensor):
-# the C6/H2 releases pinned by the other lockfiles have no `esp32c5`
-# feature, and naming it here would break their resolution.
-esp32c5 = [
-    "alloc",
-    "dep:esp-radio", "dep:esp-hal", "dep:esp-alloc", "dep:esp-sync",
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-# ESP32-C6/H2/C5 parent (router) role: Frame Pending in the hardware auto-ACK,
-# decided by a bounded source table in the RX_DONE interrupt
-# (vendor/esp-radio/LOCAL-PATCHES.md). Only router images enable it.
-esp-parent = ["esp-radio?/ieee802154-ack-pending"]
+# window. Needs a PHY that implements it (the EFR32 Series 2 backend does
+# not yet). Off by default; images without it are unchanged.
+timed-tx = []
 # IEEE 802.15.4 retransmission rejection in the soft MAC's parent role: an
 # acknowledged data frame repeated with the same source and DSN within 500 ms
 # (its sender missed the Imm-Ack) is acknowledged again and dropped before
 # NWK, where it would count and log as a frame-counter replay. Counted by
 # `MacDriver::rx_retransmissions_rejected`. Costs a 4-sender table (~72 B)
-# in every copy of a parent MAC; the network co-processor
-# (`apps/ncp-coordinator`) enables it. Off by default: router and end-device
-# images are unchanged (the TLSR8258 router's boot frame has no room for it).
+# in every copy of a parent MAC; the network co-processor enables it. Off by
+# default: router and end-device images are unchanged.
 rx-retransmission-filter = []
 # Zigbee coordinator on a parent-capable soft MAC: accept PAN-coordinator
 # MLME-START (short address 0x0000) and report `coordinator` capability.
 # Only coordinator/NCP images enable it; router images stay unchanged.
 pan-coordinator = []
-# Coordinator network co-processor capacity (ZRHP spec 8.9): the ESP parent
-# Frame Pending source table grows 16 -> 64 (one entry per sleepy child with
-# a queued indirect frame). Off by default: images without it are unchanged.
+# Coordinator network co-processor capacity, set by `zigbee-runtime`'s
+# `ncp-capacity` with the other layers' table sizes. No MAC table depends on
+# it yet (the EFR32 Series 2 Frame Pending table is the HAL's, fixed at 8
+# short + 8 extended); a backend with a software Frame Pending table sizes it
+# here. Off by default: images without it are unchanged.
 ncp-capacity = []
-# ESP32-C6/H2 hardware energy-detect scan (local esp-radio patch
-# `ieee802154-energy-detect`): NWK formation channel selection and
-# Mgmt_NWK_Update ED scans. Off by default; images without it are unchanged.
-energy-detect = ["esp-radio?/ieee802154-energy-detect"]
-nrf52840 = [
-    "hardware-aes-nrf",
-    "dep:embassy-nrf52840",
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-nrf52833 = [
-    "hardware-aes-nrf",
-    "dep:embassy-nrf52833",
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-
-# Interrupt-driven nRF PHY (`NrfIsrRadioPhy`): Imm-Ack sent from the RADIO
-# ISR at aTurnaroundTime with a HAL Frame Pending source table. Used by the
-# nRF router and always-on end-device images; requires `nrf52840` or
-# `nrf52833`. Kept opt-in so sleepy images compile the unchanged MAC.
-nrf-isr-phy = []
-
-# External RF front-end module (PA/LNA) policy: antenna-referred TX power
-# split, received-level and CCA-threshold correction (`fem`). Pure and
-# platform-independent; selected by a platform FEM backend.
-fem = []
-# nRF52833/nRF52840 FEM pin control (`nrf::NrfFem`): CTX/CRX (and optional
-# PDN) switched by RADIO events through PPI + GPIOTE, attached to
-# `NrfRadioPhy` or `NrfIsrRadioPhy` by the composition root. Off by default:
-# every image without it is byte-identical. Hardware-unverified (no FEM
-# board has been tested); see docs/book/src/platform-guides/nrf.md.
-nrf-fem = ["fem"]
-
-# Nordic ECB hardware AES-128 is mandatory for both nRF production backends.
-# This marker feature is pulled in by each chip feature; it is not an
-# independently selectable software/hardware switch.
-hardware-aes-nrf = []
-
-bl702 = [
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-
-cc2340 = [
-    "hardware-aes-cc2340",
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-# CC2340R5 `LAES` hardware AES-128 is mandatory for the CC2340 backend:
-# `Cc2340RadioPhy` overrides `ForwardAesProvider::forward_cipher` with the
-# HAL engine installed by the composition root, so no software AES is
-# linked. Marker pulled in by `cc2340`; not an independent switch.
-hardware-aes-cc2340 = ["dep:cc2340r5-hal"]
-# Lab-only raw ADC-noise access (`Cc2340RadioPhy::lab_capture_raw_noise`)
-# for the entropy characterisation binary. Raw samples are the DRBG's
-# entropy input: no product image may enable this.
-cc2340-entropy-lab = ["cc2340"]
-
-tlsr8258 = [
-    "dep:tlsr8258-hal",
-]
-# Backward-compatible alias for the former ambiguous feature name.
-telink = ["tlsr8258"]
-
-# TLSR8258 hardware AES-128 accelerator backend.
-#
-# Kept as an explicit low-level feature so non-product test compositions can
-# still choose their provider. The production Telink sensor/router enable it
-# unconditionally. The MAC takes ownership of the
-# `tlsr8258_hal::aes::AesEngine` and overrides
-# `ForwardAesProvider::forward_cipher` to hand CCM*/MMO a hardware-backed
-# cipher, which lets dead-code elimination drop the RustCrypto software AES
-# core from the image. The backend is silicon-proven through commissioning,
-# sustained secured traffic, and reset/resume.
-hardware-aes = [
-    "tlsr8258",
-    "zigbee-crypto/tlsr8258",
-]
-
-# TLSR8258 reset-on-wake restoration hooks. Kept separate from `tlsr8258`
-# so the validated full-SRAM SUSPEND production images do not gain a second
-# resume path until the dedicated proof is selected.
-telink-retention-proof = [
-    "tlsr8258",
-    "tlsr8258-hal/retention-proof",
-]
-
-# BL702 SEC_ENG hardware AES-128 accelerator backend.
-#
-# Kept as a separate low-level feature because it selects different HAL and
-# crypto backends from Telink. The production BL702 sensor enables it
-# unconditionally. `Bl702RadioPhy` takes
-# ownership of the `bl702_hal::aes::AesEngine` and overrides
-# `ForwardAesProvider::forward_cipher` to hand CCM*/MMO a hardware-backed
-# cipher, letting dead-code elimination drop the RustCrypto software AES core
-# from the image. Startup KATs and full secured ZHA commissioning are
-# silicon-proven; silent reset/resume remains pending.
-hardware-aes-bl702 = [
-    "bl702",
-    "dep:bl702-hal",
-    "zigbee-crypto/bl702",
-]
-
-# Telink with HAL crate — requires local tlsr82xx-hal (not available in CI)
-# telink-hal = [
-#     "tlsr8258",
-#     "dep:tlsr82xx-hal",
-# ]
-
-phy6222 = [
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-# PHY62x2 radio counters and the RX software FCS cross-check (bring-up/lab
-# builds); without it `RadioStats` counters stay zero and cost no XIP.
-phy6222-diag = ["phy6222"]
-
-efr32 = [
-    "dep:embassy-sync", "dep:embassy-time", "dep:embassy-futures", "dep:rtt-target",
-]
-efr32-trace = []
-
-# EFR32MG1 CRYPTO AES-128 backend for NWK/APS CCM* and AES-MMO.
-hardware-aes-efr32mg1 = [
-    "efr32",
-    "dep:efr32mg1-hal",
-    "zigbee-crypto/efr32mg1",
-]
 
 # EFR32 Series 2 `Efr32s2RadioPhy` on `SoftMacCore` (pure-Rust radio in
-# `efr32s2-hal`). Select exactly one chip.
-efr32mg21 = [
-    "dep:efr32s2-hal", "efr32s2-hal/efr32mg21",
-    "dep:embassy-time", "dep:embassy-futures",
-]
-efr32mg22 = [
-    "dep:efr32s2-hal", "efr32s2-hal/efr32mg22",
-    "dep:embassy-time", "dep:embassy-futures",
-]
+# `efr32s2-hal`): what every xG2x die shares; set by the chip features, not
+# meant to be enabled on its own. Select exactly one chip.
+_efr32s2 = ["dep:efr32s2-hal", "dep:embassy-time", "dep:embassy-futures", "dep:log"]
 # EFR32MG24: the board crate also selects the PA variant
 # (`efr32s2-hal/efr32mg24-pa10` or `-pa20`) and the crystal
-# (`efr32s2-hal/hfxo-39mhz`, hardware-validated on both PA variants, or
-# `hfxo-38m4hz`, the stock Dongle-M PHY, first HIL pending). A build that
-# names no crystal makes `Efr32s2RadioPhy::new` return `PhyError::Hardware`
-# (HAL `RadioError::Unsupported`), while the stack above it builds and
-# links. The IEEE address follows EmberZNet's precedence on xG24
-# (`MFG_CUSTOM_EUI_64` token, else DEVINFO).
-efr32mg24 = [
-    "dep:efr32s2-hal", "efr32s2-hal/efr32mg24",
-    "dep:embassy-time", "dep:embassy-futures",
-]
-
-# TI CC26x2/CC13x2 `Cc26x2RadioPhy` on `SoftMacCore` (pure-Rust RF core
-# driver in `cc26x2-hal`). The image selects the chip feature of
-# `cc26x2-hal` (e.g. `cc2652p`, `cc2652p7`).
-cc26x2 = ["dep:cc26x2-hal", "dep:embassy-time", "dep:embassy-futures"]
-
-# STM32WB coprocessor MAC mapping (`stm32wb::Stm32wbMac`). Dependency-free:
-# the IPCC/mailbox transport lives in `stm32wb-hal`, so enabling this adds no
-# crates to any lockfile.
-stm32wb = []
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("tc32"))'] }
+# (`efr32s2-hal/hfxo-39mhz` or `hfxo-38m4hz`). A build that names no crystal
+# makes `Efr32s2RadioPhy::new` return `PhyError::Hardware` (HAL
+# `RadioError::Unsupported`), while the stack above it builds and links. The
+# IEEE address follows EmberZNet's precedence on xG24 (`MFG_CUSTOM_EUI_64`
+# token, else DEVINFO).
+efr32mg24 = ["_efr32s2", "efr32s2-hal/efr32mg24"]

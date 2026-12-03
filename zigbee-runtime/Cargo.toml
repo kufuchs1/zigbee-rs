@@ -1,15 +1,16 @@
 [package]
 name = "zigbee-runtime"
 version = "0.1.0"
-edition = "2024"
-license = "MIT OR Apache-2.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Zigbee device runtime — event loop, device builder, NV storage"
 
 [dependencies]
 # `host-passthrough` queue only.
 critical-section = { version = "1.2", optional = true }
 embedded-storage = { workspace = true }
-heapless = "0.9"
+heapless = { workspace = true }
 zigbee-types = { version = "0.1.0", path = "../zigbee-types" }
 zigbee-mac = { version = "0.1.0", path = "../zigbee-mac" }
 zigbee-nwk = { version = "0.1.0", path = "../zigbee-nwk" }
@@ -18,7 +19,7 @@ zigbee-zdo = { version = "0.1.0", path = "../zigbee-zdo" }
 zigbee-bdb = { version = "0.1.0", path = "../zigbee-bdb", default-features = false }
 zigbee-zcl = { version = "0.1.0", path = "../zigbee-zcl", default-features = false }
 zigbee-gp = { version = "0.1.0", path = "../zigbee-gp", optional = true, features = ["proxy"] }
-log = "0.4"
+log = { workspace = true }
 
 [features]
 default = [
@@ -209,6 +210,3 @@ zigbee-mac = { path = "../zigbee-mac", features = ["mock"] }
 # sleepy sensors. The router-side host tests are gated on this crate's own
 # `router` feature (`cargo test -p zigbee-runtime --features router`), which
 # forwards to `zigbee-aps/router` and `zigbee-nwk/router`.
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_arch, values("tc32"))'] }

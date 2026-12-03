@@ -186,13 +186,13 @@ device following the reset.
 
 | product | staging/activation | status |
 |---|---|---|
-| ESP32-C6 | same product writer/layout as H2; optional `signed-ota` | signed sensor (TEST-ONLY): ZHA upgrade 0.2.0→0.2.1 (about 43 min, two parent-loss rejoins during the download) activated, rebooted into `ota_1`, confirmed and kept its NWK address with forward-only frame counters ([results](./bootloader.md#esp32-c6-signed-zha-ota-2026-11-13)). Refusal runs were done on the H2 only. Default builds have no signature check and no exact-image OTA run. |
-| ESP32-H2 | same product writer/layout; optional `signed-ota` (`SignedEspWriter`: MCUboot envelope, ECDSA P-256, version check against the container) | prior H2 run demonstrated v1→v2 activation/reboot/network retention. Signed thermometer (TEST-ONLY): ZHA upgrade 0.2.0→0.2.1 (about 44 min) activated, rebooted, confirmed and kept its network; wrong-key and disguised-downgrade images were downloaded and refused at verify, `otadata` unchanged ([results](./bootloader.md#esp32-h2-signed-zha-ota-2026-11-10)). Default builds have no signature check. |
+| ESP32-C6 | same product writer/layout as H2; optional `signed-ota` | signed sensor (TEST-ONLY): ZHA upgrade 0.2.0→0.2.1 (about 43 min, two parent-loss rejoins during the download) activated, rebooted into `ota_1`, confirmed and kept its NWK address with forward-only frame counters (results). Refusal runs were done on the H2 only. Default builds have no signature check and no exact-image OTA run. |
+| ESP32-H2 | same product writer/layout; optional `signed-ota` (`SignedEspWriter`: MCUboot envelope, ECDSA P-256, version check against the container) | prior H2 run demonstrated v1→v2 activation/reboot/network retention. Signed thermometer (TEST-ONLY): ZHA upgrade 0.2.0→0.2.1 (about 44 min) activated, rebooted, confirmed and kept its network; wrong-key and disguised-downgrade images were downloaded and refused at verify, `otadata` unchanged (results). Default builds have no signature check. |
 | EFR32MG1 | Gecko Bootloader storage slot 0 through `BootloaderFlashAccess` | writer implemented; real Zigbee download/install/reboot open |
 | nRF52840/52833 | no writer in current products | `NoOta` |
-| EFR32MG22 devkit (`sed,zrs-boot`) | `efr32s2-boot` loader (ECDSA P-256, trial boot, confirm after rejoin); download into the secondary slot `0x40000..0x7C000` | ZHA upgrade 0.2.0→0.2.1 (about 25 min) booted, confirmed and kept its network; wrong-key and disguised-downgrade images were downloaded and refused at verify, with no install request ([results](./bootloader.md#mg22-zha-ota-2026-11-10)). Default shipped builds have no OTA. |
-| BL702 | overwrite-only `bl702-xt-zb1-boot` loader (`bootloaders/bl702-boot` shell of the [bootloader core](./bootloader.md), SHA-256 + ECDSA P-256, downgrades refused); download into the secondary slot `0x87000..0xFE000` | one XT-ZB1 upgraded 0.1.0→0.1.1 over ZHA (299 KB, ~33 min), resumed after a server abort, booted the new image and kept its network (commit `8aeee49`). The v2 loader (trial boot and confirm) upgraded 0.2.0→0.2.1 over ZHA and survived 46 manual power cuts in a lab soak ([results](./bootloader.md#results-2026-11-08)) |
-| CC2340R5 | `bootloaders/cc2340r5-boot` shell of the [bootloader core](./bootloader.md); no product loader binary or writer | `NoOta`; loader build/host-tested only |
+| EFR32MG22 devkit (`sed,zrs-boot`) | `efr32s2-boot` loader (ECDSA P-256, trial boot, confirm after rejoin); download into the secondary slot `0x40000..0x7C000` | ZHA upgrade 0.2.0→0.2.1 (about 25 min) booted, confirmed and kept its network; wrong-key and disguised-downgrade images were downloaded and refused at verify, with no install request (results). Default shipped builds have no OTA. |
+| BL702 | overwrite-only `bl702-xt-zb1-boot` loader (`bootloaders/bl702-boot` shell of the bootloader core, SHA-256 + ECDSA P-256, downgrades refused); download into the secondary slot `0x87000..0xFE000` | one XT-ZB1 upgraded 0.1.0→0.1.1 over ZHA (299 KB, ~33 min), resumed after a server abort, booted the new image and kept its network (commit `8aeee49`). The v2 loader (trial boot and confirm) upgraded 0.2.0→0.2.1 over ZHA and survived 46 manual power cuts in a lab soak (results) |
+| CC2340R5 | `bootloaders/cc2340r5-boot` shell of the bootloader core; no product loader binary or writer | `NoOta`; loader build/host-tested only |
 | PHY6222/PB-03F/EFR32MG21/TLSR8258 | no product writer | `NoOta` |
 
 ## Manufacturer code and image types
@@ -254,7 +254,7 @@ ragged final word with `0xFF`, and re-reads the image to verify magic, chip ID,
 and SHA-256. OTA writes cannot enter `zbnv`. A failed verify or an abort
 erases the slot's first sector, so a refused or partial image cannot be booted
 by a bootloader fallback; a suspended download keeps its data
-([discard rules](./bootloader.md#application-side-verification-esp32-telink)).
+(discard rules).
 
 Package a new image from the selected example:
 
@@ -269,7 +269,7 @@ not exact-image HIL reruns, and have not been regenerated for the
 2026-09-08 application images.
 
 Signed images (`signed-ota`) are built with `tools/create-esp32-ota.py`;
-see [application-side verification](./bootloader.md#application-side-verification-esp32-telink).
+see application-side verification.
 
 ## EFR32MG1 ownership
 

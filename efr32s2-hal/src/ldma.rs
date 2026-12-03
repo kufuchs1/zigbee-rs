@@ -58,11 +58,6 @@ pub(crate) const CH_LOOP: u32 = 0x04;
 pub(crate) const CH_DST: u32 = 0x10;
 pub(crate) const CH_LINK: u32 = 0x14;
 
-/// `LDMAXBAR CH[n].REQSEL`.
-#[cfg(not(feature = "efr32mg24"))]
-pub(crate) const fn xbar_reqsel(n: u32) -> u32 {
-    4 * n
-}
 /// `LDMAXBAR CH[n].REQSEL` (after `IPVERSION` on xG24).
 #[cfg(feature = "efr32mg24")]
 pub(crate) const fn xbar_reqsel(n: u32) -> u32 {
@@ -150,8 +145,6 @@ mod tests {
     fn xbar_request_select_offset_per_die() {
         #[cfg(feature = "efr32mg24")]
         assert_eq!(xbar_reqsel(0), 0x4);
-        #[cfg(not(feature = "efr32mg24"))]
-        assert_eq!(xbar_reqsel(0), 0x0);
         assert_eq!(xbar_reqsel(1) - xbar_reqsel(0), 4);
         // _LDMAXBAR_CH_REQSEL_SOURCESEL_USART0 = 4, SIGSEL_USART0RXDATAV = 0.
         assert_eq!(REQSEL_USART0_RXDATAV, 0x0004_0000);

@@ -1,7 +1,7 @@
 # Porting a Radio Backend to `SoftMacCore`
 
 Every MLME/MCPS procedure lives once, in
-[`zigbee_mac::SoftMacCore`](https://github.com/faronov/zigbee-rs/blob/master/zigbee-mac/src/soft_mac.rs):
+[`zigbee_mac::SoftMacCore`](https://github.com/kufuchs1/zigbee-rs/blob/main/zigbee-mac/src/soft_mac.rs):
 
 - active, passive and ED scan;
 - association, including direct and indirect responses;
@@ -360,7 +360,7 @@ python3 tools/mac-footprint.py compare tools/mac-footprint-baseline.json new.jso
 ```
 
 Before changing a backend, build its images at the parent commit. The
-committed baseline (see [Firmware Size](./firmware-size.md#mac-unification-footprint-baseline))
+committed baseline (see Firmware Size)
 also works, but drifts as unrelated work lands.
 
 `compare` exits non-zero if any of these grew:
@@ -390,7 +390,7 @@ To find growth:
    may grow in `flash` only (approved at about +6.2–6.5 KB; +3.2–3.4 KB
    on the slimmed core); their `data`, `bss`, `pool`, `stack` and
    `mac_chain` must still not grow against the legacy MAC (see
-   [Firmware size](firmware-size.md#mac-unification-footprint-baseline)).
+   Firmware size).
    The same `flash`-only exception was approved for `efr32mg1-sensor`
    (about +2.3 KB) in exchange for lower `stack`, `bss`, `pool` and
    `mac_chain`.

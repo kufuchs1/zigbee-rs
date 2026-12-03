@@ -1,13 +1,13 @@
 [package]
 name = "zigbee-bdb"
 version = "0.1.0"
-edition = "2024"
-license = "MIT OR Apache-2.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Zigbee PRO R22 BDB layer — Base Device Behavior commissioning (v3.0.1)"
-repository = "https://github.com/zigbee-rs/zigbee-rs"
 
 [dependencies]
-heapless = "0.9"
+heapless = { workspace = true }
 zigbee-types = { version = "0.1.0", path = "../zigbee-types" }
 zigbee-crypto = { version = "0.1.0", path = "../zigbee-crypto", optional = true }
 zigbee-mac  = { version = "0.1.0", path = "../zigbee-mac" }
@@ -15,7 +15,7 @@ zigbee-nwk  = { version = "0.1.0", path = "../zigbee-nwk" }
 zigbee-aps  = { version = "0.1.0", path = "../zigbee-aps" }
 zigbee-zcl  = { version = "0.1.0", path = "../zigbee-zcl", default-features = false }
 zigbee-zdo  = { version = "0.1.0", path = "../zigbee-zdo" }
-log = "0.4"
+log = { workspace = true }
 
 [features]
 default = [

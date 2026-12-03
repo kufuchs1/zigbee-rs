@@ -224,4 +224,4 @@ async `zigbee_sensor::Sensor` trait, and examples pull them as git
 dependencies pinned by revision.
 
 See [Architecture](../getting-started/architecture.md) and the
-[platform guides](../platform-guides/nrf.md) for concrete compositions.
+platform guides for concrete compositions.

@@ -451,120 +451,18 @@ pub trait RadioPhy {
     }
 }
 
-#[cfg(all(
-    feature = "timed-tx",
-    any(test, feature = "esp32c6", feature = "esp32h2", feature = "esp32c5")
-))]
-#[inline(always)]
-pub(crate) fn transmit_with_deadline(
-    start_at_us: u32,
-    late_us: u32,
-    mut now: impl FnMut() -> u32,
-    mut transmit: impl FnMut() -> Result<(), PhyError>,
-) -> Result<(), PhyError> {
-    // A deadline that passes while the radio refuses as busy is a channel
-    // access failure, not a late caller: the two need different fixes.
-    let mut refused = false;
-    loop {
-        if now().wrapping_sub(start_at_us) as i32 > late_us as i32 {
-            return Err(if refused {
-                PhyError::ChannelBusy
-            } else {
-                PhyError::Missed
-            });
-        }
-        match transmit() {
-            Err(PhyError::ChannelBusy) => {
-                refused = true;
-                core::hint::spin_loop();
-            }
-            result => return result,
-        }
-    }
-}
-
 /// RSSI reported for a received frame whose PHY does not measure it
 /// (`rx-rssi`): [`PhyRxFrame::rssi_dbm`] and `MacFrame::rssi_dbm` carry the
 /// received signal strength of the frame in dBm, or this value.
 ///
-/// Measured by the ESP32-C6/H2/C5 PHY (the RSSI byte the radio stores in
-/// place of the FCS), the CC26x2 PHY (the RF core's RX entry) and the EFR32
-/// Series 2 PHY (the RX trailer through the HAL); every other backend reports
-/// this value.
+/// Measured by the EFR32 Series 2 PHY (the RX trailer through the HAL);
+/// every other backend reports this value.
 #[cfg(feature = "rx-rssi")]
 pub const RSSI_UNKNOWN_DBM: i8 = -128;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(feature = "timed-tx")]
-    #[test]
-    fn timed_transmit_rejects_late_first_attempt() {
-        assert_eq!(
-            transmit_with_deadline(1_000, 300, || 1_301, || panic!("transmitted late")),
-            Err(PhyError::Missed)
-        );
-    }
-
-    #[cfg(feature = "timed-tx")]
-    #[test]
-    fn timed_transmit_rechecks_deadline_after_busy() {
-        use core::cell::Cell;
-
-        let attempts = Cell::new(0);
-        let clock_reads = Cell::new(0);
-        let result = transmit_with_deadline(
-            1_000,
-            300,
-            || {
-                let reads = clock_reads.get();
-                clock_reads.set(reads + 1);
-                if reads == 0 { 1_300 } else { 1_301 }
-            },
-            || {
-                attempts.set(attempts.get() + 1);
-                if attempts.get() == 1 {
-                    Err(PhyError::ChannelBusy)
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        // The radio refused until the deadline: reported as a busy channel.
-        assert_eq!(result, Err(PhyError::ChannelBusy));
-        assert_eq!(attempts.get(), 1);
-    }
-
-    #[cfg(feature = "timed-tx")]
-    #[test]
-    fn timed_transmit_allows_boundary_across_clock_wrap_and_preserves_errors() {
-        use core::cell::Cell;
-
-        let start = u32::MAX - 100;
-        let attempts = Cell::new(0);
-        assert_eq!(
-            transmit_with_deadline(
-                start,
-                300,
-                || start.wrapping_add(300),
-                || {
-                    attempts.set(attempts.get() + 1);
-                    if attempts.get() == 1 {
-                        Err(PhyError::ChannelBusy)
-                    } else {
-                        Ok(())
-                    }
-                },
-            ),
-            Ok(())
-        );
-        assert_eq!(attempts.get(), 2);
-        assert_eq!(
-            transmit_with_deadline(start, 300, || start, || Err(PhyError::Hardware)),
-            Err(PhyError::Hardware)
-        );
-    }
 
     #[test]
     fn received_frame_owns_fcs_free_bytes() {

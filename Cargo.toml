@@ -1,3 +1,12 @@
+# The portable Zigbee PRO stack and its EFR32MG24 support. Every crate is a
+# member; the default members are the host-tested ones. `efr32s2-hal` needs
+# a chip feature and is checked on its own (ci/check.sh):
+#   cargo test -p efr32s2-hal --features efr32mg24-pa20,hfxo-38m4hz
+#   cargo clippy -p efr32s2-hal --target thumbv8m.main-none-eabihf --features ...
+# Test each package with its own feature set (`-p`, never several packages
+# in one command): resolver 2 unifies the features of every package a
+# command selects, so the NCP-only runtime features (global-aps-counter,
+# host-passthrough) would leak into the end-device and router tests.
 [workspace]
 resolver = "2"
 members = [
@@ -9,133 +18,67 @@ members = [
     "zigbee-zdo",
     "zigbee-bdb",
     "zigbee-zcl",
+    "zigbee-gp",
     "zigbee-runtime",
     "zigbee",
-    "zigbee-gp",
-    "zigbee-zrhp",
     "apps/router",
-    "apps/sensor-sed",
-    "apps/gpd",
-    "examples/mock-sensor",
-    "examples/mock-coordinator",
-    "examples/mock-light",
-    "examples/mock-sleepy-sensor",
     "tests",
-    "tools/phy62x2-image",
-    "tools/radio-lab-protocol",
-    "tools/zrhp-host",
-    "tools/efr32-gbl",
-    "mcuboot-image",
-    "bootloaders/core",
-    "bootloaders/cortex-m-boot",
-    "bootloaders/layout",
-    "esp32h2-sleep",
-]
-exclude = [
-    "cc26x2-hal",
-    "cc2340r5-hal",
-    "boards/cc26x2-dongle",
-    "products/cc26x2-dongle",
-    "examples/cc26x2-router",
-    "products/cc26x2-ncp",
-    "examples/cc26x2-ncp",
-    "vendor/esp-hal",
-    "vendor/esp-radio",
-    "vendor/esp-radio-0.18",
-    "vendor/embassy-stm32-wpan",
-    "examples/nrf52840-sensor",
-    "examples/nrf52840-sensor-uf2",
-    "examples/nrf52840-router",
-    "examples/nrf52840-ncp",
-    "products/nrf52840-ncp",
-    "examples/nrf52833-sensor",
-    "examples/esp32c6-sensor",
-    "examples/esp32h2-sensor",
-    "examples/esp32c5-sensor",
-    "examples/bl702-sensor",
-    "examples/cc2340-sensor",
-    "examples/telink-tlsr8258-sensor",
-    "examples/telink-tlsr8258-ed",
-    "examples/telink-tlsr8258-router",
-    "tools/efr32mg1-lab",
-    "tools/efr32s2-lab",
-    "tools/nrf52840-radio-lab",
-    "examples/telink-tlsr8258-radio",
-    "tlsr8258-hal",
-    "tlsr8258-rt",
-    "boards/tlsr8258-tb04",
-    "apps/nrf-sensor",
-    "apps/tlsr8258-sensor",
-    "boards/nrf52840-dk",
-    "boards/nrf52833-dk",
-    "boards/phy62x2-evk",
-    "boards/pb03f-kit",
-    "products/pb03f-kit",
-    "boards/esp32-zigbee-devkit",
-    "boards/efr32mg1-tradfri",
-    "products/efr32mg1-tradfri",
-    "products/esp32-zigbee-devkit",
-    "products/esp32-zigbee-ncp",
-    # NCP-only runtime features (global-aps-counter, host-passthrough) must
-    # not unify into the workspace test build: own manifest and lockfile.
-    "apps/ncp-coordinator",
-    "esp-serial-stream",
-    "boards/esp-thread-br-h2",
-    "examples/esp32-ncp",
-    "products/nrf52840-sensor",
-    "products/nrf52833-sensor",
-    "products/bl702-xt-zb1",
-    "products/tlsr8258-tb04",
-    "boards/efr32mg21-devkit",
-    "boards/efr32mg22-devkit",
-    "boards/ha-connect-zbt1",
-    "boards/rf-bm-mg24b1",
-    "boards/sonoff-dongle-m",
-    "boards/efr32mg24-brd4187",
-    "boards/efr32mg24-ek2703a",
-    "products/efr32mg24",
-    "examples/efr32mg24-router",
-    "examples/efr32mg24-ncp",
-    "products/efr32mg22-sensor",
-    "products/efr32mg22-gpd",
-    "products/ha-connect-zbt1",
-    "boards/bl702-xt-zb1",
-    "bl702-hal",
-    "efr32mg1-hal",
     "efr32s2-hal",
-    "examples/phy6222-sensor",
-    "examples/pb03f-kit",
-    "examples/efr32mg1-sensor",
-    "examples/efr32mg21-sensor",
-    "examples/efr32mg22-sensor",
-    "examples/efr32mg22-gpd",
-    "examples/ha-connect-zbt1",
-    "phy6222-hal",
-    "stm32wb-hal",
-    "boards/stm32wb5mm-dk",
-    "products/stm32wb5mm-dk-router",
-    "examples/stm32wb5mm-dk-router",
-    "products/stm32wb-router",
-    "apps/stm32wb-router",
-    "boards/nucleo-wb55",
-    "products/nucleo-wb55-router",
-    "examples/nucleo-wb55-router",
-    "boards/wb55-usb-dongle",
-    "products/wb55-dongle-router",
-    "examples/wb55-dongle-router",
-    "tools/stm32wb-fus-shim",
+]
+default-members = [
+    "zigbee-types",
+    "zigbee-crypto",
+    "zigbee-mac",
+    "zigbee-nwk",
+    "zigbee-aps",
+    "zigbee-zdo",
+    "zigbee-bdb",
+    "zigbee-zcl",
+    "zigbee-gp",
+    "zigbee-runtime",
+    "zigbee",
+    "apps/router",
+    "tests",
 ]
 
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/faronov/zigbee-rs"
+repository = "https://github.com/kufuchs1/zigbee-rs"
 
 [workspace.dependencies]
 embedded-storage = "0.3"
 heapless = "0.9"
 log = "0.4"
 
-[patch.crates-io]
-esp-hal = { path = "vendor/esp-hal" }
-esp-radio = { path = "vendor/esp-radio" }
+# The lints of nrf-ble / nrf-ll. A package opts in with `[lints] workspace =
+# true` once it is clean; until then its own `[lints.rust]` table (if any)
+# stays. No package has opted in yet.
+[workspace.lints.rust]
+warnings = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = 1 }
+pedantic = { level = "deny", priority = 1 }
+restriction = { level = "deny", priority = 1 }
+nursery = { level = "deny", priority = 1 }
+blanket_clippy_restriction_lints = { level = "allow", priority = 2 }
+# Contradicts needless_return.
+implicit_return = { level = "allow", priority = 2 }
+# Contradicts mod_module_files.
+self_named_module_files = { level = "allow", priority = 2 }
+# Contradicts pub_without_shorthand.
+pub_with_shorthand = { level = "allow", priority = 2 }
+# Contradicts unseparated_literal_suffix.
+separated_literal_suffix = { level = "allow", priority = 2 }
+# Contradicts rest_pattern_accessible_field.
+unneeded_field_pattern = { level = "allow", priority = 2 }
+question_mark_used = { level = "allow", priority = 2 }
+# Contradicts too_many_lines and cognitive_complexity.
+single_call_fn = { level = "allow", priority = 2 }
+# Zigbee and IEEE 802.15.4 frames are little endian; AES-CCM* blocks and
+# AES-MMO big endian.
+little_endian_bytes = { level = "allow", priority = 2 }
+big_endian_bytes = { level = "allow", priority = 2 }
+# Fires in defmt's macro expansions.
+missing_asserts_for_indexing = { level = "allow", priority = 2 }

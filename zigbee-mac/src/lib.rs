@@ -15,19 +15,14 @@
 //! └────────────────┬────────────────────────┘
 //!                  │ MacDriver trait
 //! ┌────────────────┴────────────────────────┐
-//! │  MAC backends: esp / nrf / bl702 / …     │  platform-specific
+//! │  MAC backends: efr32s2 / mock            │  platform-specific
 //! └─────────────────────────────────────────┘
 //! ```
 
 #![no_std]
 #![allow(async_fn_in_trait)]
 
-#[cfg(feature = "alloc")]
-extern crate alloc;
-
 pub mod ack_pending;
-#[cfg(any(test, feature = "fem"))]
-pub mod fem;
 pub mod frames;
 #[cfg(feature = "timed-tx")]
 pub mod gp_reply;
@@ -38,66 +33,12 @@ pub mod platform;
 pub mod primitives;
 pub mod soft_mac;
 
-#[cfg(any(
-    test,
-    feature = "esp32c6",
-    feature = "esp32h2",
-    feature = "esp32c5",
-    feature = "nrf52840",
-    any(feature = "nrf52833", feature = "cc26x2")
-))]
-mod aes_kat;
+// Chip backends: a `RadioPhy` driven by `SoftMacCore`, one module per chip
+// family behind its chip features. docs/PORTING.md describes how to add one.
 
-#[cfg(any(test, feature = "esp32c6", feature = "esp32h2", feature = "esp32c5"))]
-mod esp_aes;
-
-#[cfg(any(test, feature = "esp32c6", feature = "esp32h2", feature = "esp32c5"))]
-mod esp_identity;
-
-#[cfg(any(test, feature = "esp32c6", feature = "esp32h2", feature = "esp32c5"))]
-mod esp_rssi;
-
-#[cfg(any(test, feature = "esp32c6", feature = "esp32h2", feature = "esp32c5"))]
-mod esp_phy_track;
-
-#[cfg(any(test, feature = "nrf52840", feature = "nrf52833"))]
-mod nrf_aes;
-
-#[cfg(any(test, feature = "nrf-isr-phy"))]
-pub mod nrf_ack;
-
-#[cfg(any(test, feature = "nrf-fem"))]
-pub mod nrf_fem;
-
-#[cfg(any(feature = "esp32c6", feature = "esp32h2", feature = "esp32c5"))]
-pub mod esp;
-
-#[cfg(any(feature = "nrf52840", feature = "nrf52833"))]
-pub mod nrf;
-
-#[cfg(feature = "bl702")]
-pub mod bl702;
-
-#[cfg(feature = "cc2340")]
-pub mod cc2340;
-
-#[cfg(feature = "tlsr8258")]
-pub mod telink;
-
-#[cfg(feature = "phy6222")]
-pub mod phy6222;
-
-#[cfg(feature = "efr32")]
-pub mod efr32;
-
-#[cfg(any(feature = "efr32mg21", feature = "efr32mg22", feature = "efr32mg24"))]
+/// EFR32 Series 2 (EFR32MG24) backend on `efr32s2-hal`.
+#[cfg(feature = "efr32mg24")]
 pub mod efr32s2;
-
-#[cfg(feature = "cc26x2")]
-pub mod cc26x2;
-
-#[cfg(any(test, feature = "stm32wb"))]
-pub mod stm32wb;
 
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;

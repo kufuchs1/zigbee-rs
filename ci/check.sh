@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# The full check matrix: the stack's host tests in each package's own feature
+# graph (end device, router, Trust Center, the coordinator NCP of
+# kufuchs1/pmg24_rust), the EFR32MG24 HAL and MAC backend on the host and on
+# thumbv8m.main-none-eabihf, Clippy, formatting and docs.
+#
+# One package per cargo command: Cargo unifies the features of every package
+# a command selects, so a combined run would give the end-device and router
+# tests the NCP-only runtime features (global-aps-counter, host-passthrough)
+# and hide a graph that does not build on its own.
+#
+# Clippy runs with the default lint set and -D warnings for packages that
+# have not opted into the workspace lint table yet (none has); an opted-in
+# package is listed in OPTED_IN and gets the table through its manifest.
+# Exits non-zero if any step fails; prints one line per step.
+set -u
+cd "$(dirname "$0")/.."
+FAILED=0
+LOG="${TMPDIR:-/tmp}/zigbee-rs-check.log"
+run() {
+    if "$@" >"$LOG" 2>&1; then
+        echo "ok    $*"
+    else
+        echo "FAIL  $*"
+        tail -40 "$LOG"
+        FAILED=1
+    fi
+}
+THUMB=thumbv8m.main-none-eabihf
+
+# Feature sets of the PMG24 coordinator NCP (kufuchs1/pmg24_rust,
+# crates/ncp-core and firmware/Cargo.toml).
+NCP_RUNTIME=centralized-tclk,trust-center,global-aps-counter,host-passthrough,ncp-capacity,green-power-ncp
+NCP_RUNTIME_ALL=$NCP_RUNTIME,green-power-channel-request,green-power-involve-tc,green-power-key-provisioning,green-power-app-description,green-power-sink-pairing-search,journal-pre-erase
+NCP_ROUTER=centralized-tclk,global-aps-counter,ncp-capacity,green-power-sink
+# The EFR32MG24 as on the SONOFF Dongle-PMG24: 20 dBm PA, 38.4 MHz HFXO. The
+# image sets the time driver's tick rate (the RTCC's 32 768 Hz).
+TICK=embassy-time-driver/tick-hz-32_768
+HAL_IMAGE=efr32mg24-pa20,hfxo-38m4hz,rt,time-driver,isr-ack,usart0-host,$TICK
+MAC_IMAGE=efr32mg24,pan-coordinator,ncp-capacity,efr32s2-hal/efr32mg24-pa20,efr32s2-hal/hfxo-38m4hz
+
+# ---- The default members together (what `cargo test` runs) ----------------
+run cargo test --locked
+
+# ---- Each stack crate in its own feature graph -----------------------------
+run cargo test --locked -p zigbee-types
+run cargo test --locked -p zigbee-crypto
+run cargo test --locked -p zigbee-crypto --features kat
+run cargo test --locked -p zigbee-mac --features mock
+run cargo test --locked -p zigbee-mac --features timed-tx,green-power,mock --lib
+run cargo test --locked -p zigbee-mac --features pan-coordinator,rx-retransmission-filter --lib
+run cargo test --locked -p zigbee-mac --features rx-rssi,mock --lib
+run cargo test --locked -p zigbee-nwk
+run cargo test --locked -p zigbee-nwk --features router,ncp-capacity
+run cargo test --locked -p zigbee-nwk --features router,green-power
+run cargo test --locked -p zigbee-nwk --features router,host-passthrough
+run cargo test --locked -p zigbee-nwk --features router,adaptive-indirect
+run cargo test --locked -p zigbee-aps
+run cargo test --locked -p zigbee-aps --features sleepy-end-device
+run cargo test --locked -p zigbee-aps --features ncp-capacity
+run cargo test --locked -p zigbee-aps --all-features
+run cargo test --locked -p zigbee-zdo
+run cargo test --locked -p zigbee-zdo --features end-device
+run cargo test --locked -p zigbee-zdo --features router
+run cargo test --locked -p zigbee-zdo --features router,host-passthrough
+run cargo test --locked -p zigbee-bdb
+run cargo test --locked -p zigbee-bdb --no-default-features
+run cargo test --locked -p zigbee-bdb --no-default-features --features sleepy-end-device,finding-binding-target
+run cargo test --locked -p zigbee-bdb --features ncp-capacity
+run cargo test --locked -p zigbee-bdb --all-features
+for set in "" float32 float64; do
+    run cargo test --locked -p zigbee-zcl --no-default-features ${set:+--features $set}
+done
+run cargo test --locked -p zigbee-zcl --features green-power
+run cargo test --locked -p zigbee-gp
+run cargo test --locked -p zigbee-gp --no-default-features
+run cargo test --locked -p zigbee-gp --features sink
+run cargo test --locked -p zigbee-gp --all-features
+run cargo test --locked -p zigbee-runtime
+run cargo test --locked -p zigbee-runtime --no-default-features
+run cargo test --locked -p zigbee-runtime --no-default-features --features sleepy-end-device,finding-binding-target
+run cargo test --locked -p zigbee-runtime --features router
+run cargo test --locked -p zigbee-runtime --features ncp-capacity,green-power-ncp,host-passthrough
+run cargo test --locked -p zigbee-runtime --no-default-features --features "$NCP_RUNTIME_ALL"
+run cargo test --locked -p zigbee-runtime --no-default-features --features "$NCP_RUNTIME_ALL,ncp-capacity-compact"
+run cargo test --locked -p zigbee-runtime --all-features
+run cargo test --locked -p router-app
+run cargo test --locked -p router-app --no-default-features --test production_graph
+run cargo test --locked -p router-app --no-default-features --features "$NCP_ROUTER"
+run cargo test --locked -p router-app --all-features
+run cargo test --locked -p zigbee
+run cargo test --locked -p zigbee --no-default-features --test production_graph
+run cargo test --locked -p zigbee-tests
+run cargo test --locked -p zigbee-tests --all-features
+
+# ---- EFR32MG24: HAL host tests (register maps, radio tables, SE framing) ---
+for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,isr-ack efr32mg24-pa20,hfxo-39mhz \
+    efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE"; do
+    run cargo test --locked -p efr32s2-hal --features "$set"
+done
+# The MAC backend's host tests: ACK filter, error mapping, SE TRNG errors.
+for pa in pa20 pa10; do
+    run cargo test --locked -p zigbee-mac --features "efr32mg24,efr32s2-hal/efr32mg24-$pa" --lib efr32s2
+done
+
+# ---- EFR32MG24 on the target ----------------------------------------------
+run cargo build --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
+run cargo build --locked -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
+run cargo build --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
+run cargo build --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
+run cargo build --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
+run cargo build --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER"
+run cargo build --locked -p zigbee-runtime --target $THUMB --no-default-features --features sleepy-end-device,finding-binding-target
+run cargo build --locked -p router-app --target $THUMB --features router,green-power
+
+# ---- Clippy ---------------------------------------------------------------
+CLIPPY_HOST=(
+    "-p zigbee-types --all-targets"
+    "-p zigbee-crypto --all-targets --features kat"
+    "-p zigbee-mac --all-targets --features mock"
+    "-p zigbee-mac --all-targets --features timed-tx,green-power,mock"
+    "-p zigbee-mac --all-targets --features pan-coordinator,rx-retransmission-filter,rx-rssi,mock"
+    "-p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20"
+    "-p zigbee-nwk --all-targets"
+    "-p zigbee-nwk --all-targets --features router,green-power"
+    "-p zigbee-aps --all-targets"
+    "-p zigbee-aps --all-targets --all-features"
+    "-p zigbee-zdo --all-targets"
+    "-p zigbee-zdo --all-targets --features router"
+    "-p zigbee-bdb --all-targets"
+    "-p zigbee-bdb --all-targets --no-default-features"
+    "-p zigbee-bdb --all-targets --no-default-features --features sleepy-end-device,finding-binding-target"
+    "-p zigbee-bdb --all-targets --all-features"
+    "-p zigbee-zcl --all-targets --no-default-features"
+    "-p zigbee-zcl --all-targets --features green-power"
+    "-p zigbee-gp --all-targets --no-default-features"
+    "-p zigbee-gp --all-targets --features sink"
+    "-p zigbee-gp --all-targets --all-features"
+    "-p zigbee-runtime --all-targets"
+    "-p zigbee-runtime --all-targets --no-default-features"
+    "-p zigbee-runtime --all-targets --no-default-features --features sleepy-end-device,finding-binding-target"
+    "-p zigbee-runtime --all-targets --no-default-features --features $NCP_RUNTIME_ALL"
+    "-p zigbee-runtime --all-targets --all-features"
+    "-p router-app --all-targets --all-features"
+    "-p router-app --all-targets --no-default-features --features $NCP_ROUTER"
+    "-p zigbee --all-targets"
+    "-p zigbee-tests --all-targets"
+    "-p efr32s2-hal --all-targets --features efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack"
+    "-p efr32s2-hal --all-targets --features efr32mg24-pa10,hfxo-39mhz"
+)
+for args in "${CLIPPY_HOST[@]}"; do
+    # shellcheck disable=SC2086 # the argument strings are word lists
+    run cargo clippy --locked $args -- -D warnings
+done
+run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE" -- -D warnings
+run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE" -- -D warnings
+run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
+run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
+# Packages on the owner's lint table ([lints] workspace = true): none yet.
+OPTED_IN=()
+for package in "${OPTED_IN[@]}"; do
+    run cargo clippy --locked -p "$package" --all-targets
+done
+
+# ---- Formatting and docs ---------------------------------------------------
+run cargo fmt --all --check
+run cargo doc --locked --no-deps
+run cargo doc --locked --no-deps -p efr32s2-hal --features "$HAL_IMAGE"
+run cargo doc --locked --no-deps -p zigbee-mac --features "$MAC_IMAGE,mock"
+exit $FAILED

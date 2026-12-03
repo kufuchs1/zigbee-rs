@@ -35,32 +35,8 @@ const CMU_LOCK_UNLOCK: u32 = 0x93F7;
 const CMU_RTCCCLKCTRL: u32 = base::CMU + 0x240;
 const CMU_RTCCCLKCTRL_LFRCO: u32 = 1;
 
-#[cfg(not(feature = "efr32mg24"))]
-use rtcc_regs::*;
 #[cfg(feature = "efr32mg24")]
 use sysrtc_regs::*;
-
-#[cfg(not(feature = "efr32mg24"))]
-mod rtcc_regs {
-    use super::base;
-
-    pub const RTCC_EN: u32 = base::RTCC + 0x04;
-    pub const RTCC_CFG: u32 = base::RTCC + 0x08;
-    pub const RTCC_CMD: u32 = base::RTCC + 0x0C;
-    pub const RTCC_STATUS: u32 = base::RTCC + 0x10;
-    pub const RTCC_IF: u32 = base::RTCC + 0x14;
-    pub const RTCC_IEN: u32 = base::RTCC + 0x18;
-    pub const RTCC_CNT: u32 = base::RTCC + 0x20;
-    pub const RTCC_SYNCBUSY: u32 = base::RTCC + 0x28;
-    pub const RTCC_LOCK: u32 = base::RTCC + 0x2C;
-    /// `CC[n]` is `{CTRL, OCVALUE, ICVALUE}` at `0x30 + 12 n`.
-    pub const fn rtcc_cc_ctrl(channel: usize) -> u32 {
-        base::RTCC + 0x30 + 12 * channel as u32
-    }
-    pub const fn rtcc_cc_ocvalue(channel: usize) -> u32 {
-        rtcc_cc_ctrl(channel) + 4
-    }
-}
 
 /// SYSRTC0 (xG24) under the RTCC names this module uses.
 #[cfg(feature = "efr32mg24")]
@@ -97,12 +73,8 @@ const CLR: u32 = 0x2000;
 const RTCC_CMD_START: u32 = 1 << 0;
 const RTCC_CMD_STOP: u32 = 1 << 1;
 const RTCC_STATUS_RUNNING: u32 = 1 << 0;
-#[cfg(not(feature = "efr32mg24"))]
-const RTCC_LOCK_UNLOCK: u32 = 0xAEE8;
 #[cfg(feature = "efr32mg24")]
 const RTCC_LOCK_UNLOCK: u32 = 0x4776;
-#[cfg(not(feature = "efr32mg24"))]
-const RTCC_CC_CTRL_MODE_OUTPUTCOMPARE: u32 = 2;
 
 /// `RTCC_IF` overflow flag.
 pub const IF_OF: u32 = 1 << 0;
@@ -110,22 +82,6 @@ pub const IF_OF: u32 = 1 << 0;
 // (GSDK `efr32mg21_rtcc.h`: CC0..CC2 at bits 2/3/4; `efr32mg22_rtcc.h`:
 // bits 4/6/8, with the odd bits reserved for capture). IF and IEN share
 // the layout.
-/// `RTCC_IF` channel-0 compare flag (Embassy time driver).
-#[cfg(feature = "efr32mg21")]
-pub const IF_CC0: u32 = 1 << 2;
-/// `RTCC_IF` channel-1 compare flag (blocking EM2 sleep).
-#[cfg(feature = "efr32mg21")]
-pub const IF_CC1: u32 = 1 << 3;
-#[cfg(all(test, feature = "efr32mg21"))]
-const IF_CC2: u32 = 1 << 4;
-/// `RTCC_IF` channel-0 compare flag (Embassy time driver).
-#[cfg(feature = "efr32mg22")]
-pub const IF_CC0: u32 = 1 << 4;
-/// `RTCC_IF` channel-1 compare flag (blocking EM2 sleep).
-#[cfg(feature = "efr32mg22")]
-pub const IF_CC1: u32 = 1 << 6;
-#[cfg(all(test, feature = "efr32mg22"))]
-const IF_CC2: u32 = 1 << 8;
 /// `SYSRTC_GRP0_IF` compare-0 flag (Embassy time driver).
 #[cfg(feature = "efr32mg24")]
 pub const IF_CC0: u32 = 1 << 1;
@@ -261,51 +217,6 @@ pub struct RtccToken {
 impl RtccToken {
     pub(crate) const fn new() -> Self {
         Self { _private: () }
-    }
-
-    /// Clock the RTCC from the LFRCO and start it at zero.
-    ///
-    /// Mirrors GSDK `sleeptimer_hal_init_timer` + `RTCC_Init`: compare
-    /// channels in output-compare mode with interrupts disabled, all flags
-    /// cleared, prescaler DIV1, `DEBUGRUN = 0`.
-    #[cfg(not(feature = "efr32mg24"))]
-    pub fn start(self) -> Result<Rtcc, RtccError> {
-        crate::clock::enable_bus_clock(BusClock::LFRCO);
-        crate::clock::enable_bus_clock(BusClock::RTCC);
-        unsafe {
-            write(CMU_LOCK, CMU_LOCK_UNLOCK);
-            write(CMU_RTCCCLKCTRL, CMU_RTCCCLKCTRL_LFRCO);
-            write(RTCC_LOCK, RTCC_LOCK_UNLOCK);
-            if read(RTCC_EN) != 0 {
-                wait_sync()?;
-                write(RTCC_CMD, RTCC_CMD_STOP);
-                wait_sync()?;
-            }
-            write(RTCC_EN + CLR, 1);
-            write(RTCC_CFG, 0);
-            write(rtcc_cc_ctrl(0), RTCC_CC_CTRL_MODE_OUTPUTCOMPARE);
-            write(rtcc_cc_ctrl(1), RTCC_CC_CTRL_MODE_OUTPUTCOMPARE);
-            write(RTCC_EN + SET, 1);
-            write(RTCC_IEN, 0);
-            write(RTCC_IF + CLR, u32::MAX);
-            wait_sync()?;
-            write(RTCC_CNT, 0);
-            wait_sync()?;
-            write(RTCC_CMD, RTCC_CMD_START);
-            wait_sync()?;
-            let mut running = false;
-            for _ in 0..START_TIMEOUT_ITERATIONS {
-                if read(RTCC_STATUS) & RTCC_STATUS_RUNNING != 0 {
-                    running = true;
-                    break;
-                }
-            }
-            if !running {
-                return Err(RtccError::StartTimeout);
-            }
-        }
-        WRAPS.store(0, Ordering::Relaxed);
-        Ok(Rtcc { _token: self })
     }
 
     /// Clock SYSRTC0 from the LFRCO and start it at zero (xG24).
@@ -507,23 +418,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "efr32mg24"))]
-    fn register_map_matches_gsdk_offsets() {
-        // offsetof() from GSDK 4.5.0 efr32mg2{1,2}_rtcc.h / _cmu.h.
-        assert_eq!(rtcc_cc_ctrl(0), 0x4800_0030);
-        assert_eq!(rtcc_cc_ocvalue(0), 0x4800_0034);
-        assert_eq!(rtcc_cc_ctrl(1), 0x4800_003C);
-        assert_eq!(rtcc_cc_ocvalue(1), 0x4800_0040);
-        assert_eq!(CMU_RTCCCLKCTRL, 0x4000_8240);
-        assert_eq!(RTCC_SYNCBUSY, 0x4800_0028);
-    }
-
-    #[test]
     fn compare_flags_match_gsdk() {
-        #[cfg(feature = "efr32mg21")]
-        assert_eq!((IF_CC0, IF_CC1, IF_CC2), (0x04, 0x08, 0x10));
-        #[cfg(feature = "efr32mg22")]
-        assert_eq!((IF_CC0, IF_CC1, IF_CC2), (0x10, 0x40, 0x100));
         #[cfg(feature = "efr32mg24")]
         assert_eq!((IF_CC0, IF_CC1, IF_CC2), (0x02, 0x04, 0x08));
     }

@@ -617,7 +617,7 @@ only they announce another device's address conflict; a non-routing build keeps
 none of that code. It still detects and resolves a conflict on its *own*
 address, which R22 resolves by rejoining.
 
-[`zigbee_nwk::conflict`]: https://github.com/faronov/zigbee-rs/blob/master/zigbee-nwk/src/conflict.rs
+[`zigbee_nwk::conflict`]: https://github.com/kufuchs1/zigbee-rs/blob/main/zigbee-nwk/src/conflict.rs
 
 ### Table Operations
 

@@ -262,9 +262,4 @@ mod tests {
         assert_eq!(clkdiv(19_200_000, 400_000), 4);
     }
 
-    #[test]
-    #[cfg(feature = "efr32mg22")]
-    fn xg22_route_offset() {
-        assert_eq!(base::GPIO + route::I2C0_ROUTEEN, 0x4003_C490);
-    }
 }

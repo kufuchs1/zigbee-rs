@@ -112,5 +112,5 @@ release toolchain. Recorded ESP32-C6 regression-budget failures remain
 historical evidence, not current build blockers. Physical OTA-slot fit alone
 is still not hardware acceptance or a conformance claim.
 
-See [`BUILD.md`](https://github.com/faronov/zigbee-rs/blob/master/BUILD.md)
+See [`BUILD.md`](https://github.com/kufuchs1/zigbee-rs/blob/main/BUILD.md)
 for exact target commands and evidence.

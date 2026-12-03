@@ -169,7 +169,7 @@ request rather than returning only its valid prefix.
 
 `zigbee-runtime` additionally records which `(endpoint, cluster)` pairs a
 **remote** client configured, in
-[`remote_reporting`](https://github.com/faronov/zigbee-rs/blob/master/zigbee-runtime/src/remote_reporting.rs) — separate from the
+[`remote_reporting`](https://github.com/kufuchs1/zigbee-rs/blob/main/zigbee-runtime/src/remote_reporting.rs) — separate from the
 `ReportingEngine`, which also holds the product's own default configurations.
 A cluster is recorded only when the whole command was well formed *and every
 record returned `SUCCESS`*, the command was non-empty, and every record used

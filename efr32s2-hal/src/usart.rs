@@ -38,31 +38,23 @@ pub const PCLK_HZ: u32 = crate::clock::HFXO_HZ;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instance {
     Usart0,
-    #[cfg(not(feature = "efr32mg24"))]
-    Usart1,
 }
 
 impl Instance {
     const fn base(self) -> u32 {
         match self {
             Self::Usart0 => base::USART0,
-            #[cfg(not(feature = "efr32mg24"))]
-            Self::Usart1 => base::USART1,
         }
     }
     const fn routeen(self) -> u32 {
         base::GPIO
             + match self {
                 Self::Usart0 => route::USART0_ROUTEEN,
-                #[cfg(not(feature = "efr32mg24"))]
-                Self::Usart1 => route::USART1_ROUTEEN,
             }
     }
     const fn clock(self) -> BusClock {
         match self {
             Self::Usart0 => BusClock::USART0,
-            #[cfg(not(feature = "efr32mg24"))]
-            Self::Usart1 => BusClock::USART1,
         }
     }
 }
@@ -183,17 +175,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "efr32mg22")]
-    fn xg22_vcom_route_addresses() {
-        assert_eq!(Instance::Usart1.base(), 0x4006_0000);
-        assert_eq!(Instance::Usart1.routeen(), 0x4003_C63C);
-        assert_eq!(
-            Instance::Usart1.routeen() + TXROUTE_FROM_ROUTEEN,
-            0x4003_C654
-        );
-    }
-
-    #[test]
     #[cfg(feature = "efr32mg24")]
     fn xg24_route_addresses() {
         // GSDK 4.5.0 efr32mg24a410f1536im48.h / efr32mg24_gpio.h.
@@ -214,10 +195,4 @@ mod tests {
         assert_eq!(clkdiv(39_000_000, 921_600), 424);
     }
 
-    #[test]
-    #[cfg(feature = "efr32mg21")]
-    fn xg21_route_addresses() {
-        assert_eq!(Instance::Usart0.base(), 0x4005_8000);
-        assert_eq!(Instance::Usart1.routeen(), 0x4003_C5CC);
-    }
 }

@@ -1,12 +1,13 @@
 [package]
 name = "zigbee"
 version = "0.1.0"
-edition = "2024"
-license = "MIT OR Apache-2.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Complete Zigbee PRO R22 stack — coordinator, router, and end device support"
 
 [dependencies]
-heapless = "0.9"
+heapless = { workspace = true }
 zigbee-types = { version = "0.1.0", path = "../zigbee-types" }
 zigbee-crypto = { version = "0.1.0", path = "../zigbee-crypto" }
 zigbee-mac = { version = "0.1.0", path = "../zigbee-mac" }
@@ -17,7 +18,7 @@ zigbee-bdb = { version = "0.1.0", path = "../zigbee-bdb", default-features = fal
 zigbee-zcl = { version = "0.1.0", path = "../zigbee-zcl", default-features = false }
 # Keep the runtime tick driver enabled alongside BDB's TCLK state machine.
 zigbee-runtime = { version = "0.1.0", path = "../zigbee-runtime", default-features = false, features = ["centralized-tclk"] }
-log = "0.4"
+log = { workspace = true }
 
 [features]
 default = ["float32", "float64", "centralized-tclk", "distributed-security", "groups"]

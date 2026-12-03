@@ -187,7 +187,7 @@ entropy). Optional behaviour is selected at compile time:
 
 Every real backend now runs on `SoftMacCore`. See [Soft MAC Porting](../advanced/soft-mac-porting.md) for
 the `RadioPhy` contract and port status, and
-[Firmware Size](../advanced/firmware-size.md#mac-unification-footprint-baseline) for the per-image MAC footprint
+Firmware Size for the per-image MAC footprint
 measured by `tools/mac-footprint.py`.
 
 ### Choosing a Backend
@@ -207,7 +207,7 @@ not only a feature change. The composition root must also select:
 - product identity/profile/policy/storage/linker/OTA;
 - narrow wake/status/sensor/supervisor/diagnostic adapters.
 
-Use the [platform guides](../platform-guides/nrf.md) to choose only among paths
+Use the platform guides to choose only among paths
 whose validation level meets the product's requirements. A compile-only
 backend is not a production recommendation.
 

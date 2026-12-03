@@ -7,7 +7,6 @@
 # Getting Started
 
 - [Quick Start](./getting-started/quickstart.md)
-- [Web Flasher](./getting-started/web-flasher.md)
 - [Your First Device](./getting-started/first-device.md)
 - [Architecture Overview](./getting-started/architecture.md)
 
@@ -40,15 +39,7 @@
 
 # Platform Guides
 
-- [ESP32-C6 / ESP32-H2 / ESP32-C5](./platform-guides/esp32.md)
-- [nRF52840 / nRF52833](./platform-guides/nrf.md)
-- [BL702](./platform-guides/bl702.md)
-- [CC2340](./platform-guides/cc2340.md)
-- [CC26x2 / CC13x2 (CC2652P, CC2652P7)](./platform-guides/cc26x2.md)
-- [Telink TLSR8258](./platform-guides/telink.md)
-- [PHY6222](./platform-guides/phy6222.md)
-- [EFR32 (MG1, MG21, MG22 & MG24)](./platform-guides/efr32.md)
-- [STM32WB (STM32WB5MM-DK, P-NUCLEO-WB55)](./platform-guides/stm32wb.md)
+- [EFR32MG24](./platform-guides/efr32.md)
 
 ---
 
@@ -59,13 +50,9 @@
 - [Security](./advanced/security.md)
 - [Hardware Crypto](./advanced/hardware-crypto.md)
 - [OTA Updates](./advanced/ota.md)
-- [Bootloader Core](./advanced/bootloader.md)
-- [Firmware Size](./advanced/firmware-size.md)
 - [Porting a Radio to SoftMacCore](./advanced/soft-mac-porting.md)
 - [Coordinator & Router](./advanced/coordinator-router.md)
-- [Host ↔ Coordinator Protocol (ZRHP design)](./advanced/host-protocol.md)
 - [Green Power (design draft)](./advanced/green-power.md)
-- [Sniffing & Frame Injection](./advanced/radio-lab.md)
 
 ---
 

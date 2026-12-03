@@ -44,16 +44,10 @@
 //!   a Frame Pending bit from a source-match table, and timer interrupts
 //!   send it at the turnaround time (see `isr_ack.rs`).
 //!
-//! The per-chip tables and the radio state hand-shake (xG22: `RAC.SEQIF`
-//! with the sequencer clock-gated; xG21: a driver-owned sequencer vector
-//! table) live in `xg21.rs` / `xg22.rs`.
+//! The per-chip tables and the radio state hand-shake live in one module per
+//! die, included as `chip` by its chip feature: `xg24.rs`. Another xG2x die
+//! adds its own (`xg21.rs`/`xg22.rs` at commit 09c8223 are templates).
 
-#[cfg(feature = "efr32mg21")]
-#[path = "xg21.rs"]
-mod chip;
-#[cfg(feature = "efr32mg22")]
-#[path = "xg22.rs"]
-mod chip;
 #[cfg(feature = "isr-ack")]
 mod isr_ack;
 // The `FRC` handler only reaches the vector table through `rt`.
@@ -309,7 +303,7 @@ impl RacState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RadioError {
-    /// No validated register tables for this die (xG21 today).
+    /// No validated register tables for this die and crystal.
     Unsupported,
     /// The radio state machine did not leave `SHUTDOWN` after init.
     Shutdown,
@@ -1659,10 +1653,6 @@ mod tests {
 
     #[test]
     fn tx_power_range_follows_the_pa_table() {
-        #[cfg(feature = "efr32mg22")]
-        assert_eq!(TX_POWER_RANGE_DBM, (-25, 6));
-        #[cfg(feature = "efr32mg21")]
-        assert_eq!(TX_POWER_RANGE_DBM, (-30, 20));
         #[cfg(all(
             feature = "efr32mg24-pa20",
             any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")
@@ -1909,15 +1899,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "efr32mg22")]
-    fn power_table_selection() {
-        assert_eq!(tx_power_entry(0), (0, 0x2F, 0x444));
-        assert_eq!(tx_power_entry(5), (0, 0x2F, 0x444));
-        assert_eq!(tx_power_entry(200), (60, 0x4F, 0x333));
-        assert_eq!(tx_power_entry(-1000).1, 0x20);
-    }
-
-    #[test]
     #[cfg(not(feature = "hfxo-39mhz"))]
     fn locnt_target_matches_rail_reference() {
         // xG22 channel 15 snapshots: RX LOCNTTARGET 0xFCB, TX (CW) 0xFC9.
@@ -1927,40 +1908,9 @@ mod tests {
         assert_eq!(locnt_target(freq, 0x0010_4911, false), 0xFC9);
     }
 
-    #[test]
-    #[cfg(feature = "efr32mg22")]
-    fn init_table_is_sorted_and_gates_sequencer() {
-        let table = chip::INIT;
-        assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
-        let rac_ctrl = table.iter().find(|e| e.0 == 0xB802_0014).unwrap().1;
-        assert_ne!(rac_ctrl & (1 << 27), 0, "SEQCLKDIS must be set");
-        assert_eq!(rac_ctrl & (1 << 26), 0, "CPUWAITDIS would stall the RSM");
-        assert_eq!(chip::LAYOUT.bufc, 0xBA00_0000);
-    }
-
-    #[test]
-    #[cfg(feature = "efr32mg21")]
-    fn xg21_tables() {
-        let table = chip::INIT;
-        assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
-        // The sequencer is configured by `seq_init`, never from RAIL state.
-        for reg in [0xB802_0064, 0xB802_0068] {
-            assert!(table.iter().all(|e| e.0 != reg));
-        }
-        // Per-state registers are not duplicated in the static table.
-        for reg in chip::IDLE.regs {
-            assert!(table.iter().all(|e| e.0 != *reg));
-        }
-        assert!(chip::TX_POWER.windows(2).all(|w| w[0].0 < w[1].0));
-        assert_eq!(tx_power_entry(100), (100, 0xDC, 0x37));
-        assert_eq!(tx_power_entry(105), (100, 0xDC, 0x37));
-        assert_eq!(tx_power_entry(-1000).0, -300);
-        assert_eq!(chip::LAYOUT.bufc, 0x5400_4000);
-    }
 }
 
-// xG24 tables (appended so the line numbers above, which end up in panic
-// locations of the MG21/MG22 images, stay unchanged).
+// The per-die tables.
 #[cfg(feature = "efr32mg24")]
 #[path = "xg24.rs"]
 mod chip;

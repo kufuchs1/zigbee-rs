@@ -17,18 +17,9 @@ use embedded_storage::nor_flash::{
     ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
 };
 
-/// Main flash of the F512 parts (e.g. EFR32MG22C224F512 on BRD4183A); the
-/// MG21 devkit product also confines itself to this range. Also the
-/// conservative bound when DEVINFO does not report a plausible size, and
-/// the host-build capacity.
-#[cfg(not(feature = "efr32mg24"))]
-pub const FLASH_CAPACITY: usize = 512 * 1024;
 /// EFR32MG24: the smallest part (F768), [`crate::chip::FLASH_SIZE`].
 #[cfg(feature = "efr32mg24")]
 pub const FLASH_CAPACITY: usize = crate::chip::FLASH_SIZE as usize;
-/// Largest main flash in the supported families (EFR32MG21 F1024).
-#[cfg(not(feature = "efr32mg24"))]
-pub const MAX_FLASH_CAPACITY: usize = 1024 * 1024;
 /// Largest main flash of the EFR32MG24 family (F1536).
 #[cfg(feature = "efr32mg24")]
 pub const MAX_FLASH_CAPACITY: usize = 1536 * 1024;

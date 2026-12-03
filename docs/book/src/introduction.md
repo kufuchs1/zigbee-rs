@@ -3,9 +3,13 @@
 `zigbee-rs` is a heap-free, `no_std`, pure-Rust Zigbee PRO stack with reusable
 sleepy-sensor, router, and coordinator application frontends.
 
-This book describes the `master` branch. The normative target is Zigbee Core
-R22 (`05-3474-22`) with BDB 3.0.1 (`16-02828-012`). GitHub Pages is rebuilt
-from `master` by the CI `deploy-site` job after the core checks pass.
+This book describes the `main` branch of `kufuchs1/zigbee-rs`, derived from
+`faronov/zigbee-rs` and trimmed to the portable stack and the EFR32MG24
+(`docs/PORTING.md` describes how to add another chip). The normative target
+is Zigbee Core R22 (`05-3474-22`) with BDB 3.0.1 (`16-02828-012`). Some
+chapters still mention the upstream sensor, end-device and Green Power
+device applications and other chips; their code is in the history at
+commit `09c8223`.
 
 ## What is shared
 
@@ -14,7 +18,7 @@ The protocol and lifecycle path is:
 ```text
 application profile
         |
-sensor-sed / router-app
+router-app
         |
 zigbee-runtime::ZigbeeNode
         |
@@ -101,4 +105,4 @@ explicitly identified.
 Start with [Architecture](getting-started/architecture.md), then run the
 [Quick Start](getting-started/quickstart.md). Exact toolchains, measurements,
 and build commands are in the repository's
-[`BUILD.md`](https://github.com/faronov/zigbee-rs/blob/master/BUILD.md).
+[`BUILD.md`](https://github.com/kufuchs1/zigbee-rs/blob/main/BUILD.md).

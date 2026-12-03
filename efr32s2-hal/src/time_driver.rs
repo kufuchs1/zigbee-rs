@@ -100,10 +100,6 @@ extern "C" fn RTCC() {
 
 // ---- Per-die interrupt line (appended: keeps the lines above stable) ----
 
-/// The time base's interrupt line: RTCC, or SYSRTC_APP on xG24, where
-/// [`crate::rtcc`] runs on SYSRTC0.
-#[cfg(not(feature = "efr32mg24"))]
-const TIME_IRQ: Interrupt = Interrupt::RTCC;
 #[cfg(feature = "efr32mg24")]
 const TIME_IRQ: Interrupt = Interrupt::SYSRTC_APP;
 

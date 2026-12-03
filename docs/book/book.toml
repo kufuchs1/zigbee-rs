@@ -11,6 +11,6 @@ build-dir = "book"
 [output.html]
 default-theme = "rust"
 preferred-dark-theme = "ayu"
-git-repository-url = "https://github.com/faronov/zigbee-rs"
-edit-url-template = "https://github.com/faronov/zigbee-rs/edit/master/docs/book/{path}"
+git-repository-url = "https://github.com/kufuchs1/zigbee-rs"
+edit-url-template = "https://github.com/kufuchs1/zigbee-rs/edit/main/docs/book/{path}"
 site-url = "/zigbee-rs/"

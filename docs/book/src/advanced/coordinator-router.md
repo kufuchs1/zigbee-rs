@@ -120,7 +120,7 @@ Link Status, child admission, pending transactions, or indirect delivery.
 The `router` bins (`nrf52840-router`, `nrf52833-router`) use `ParentRouterApp`
 over `NrfRouterMac` = `SoftMacCore<NrfIsrRadioPhy, Parent<8, 8, 0>>`. The
 RADIO ISR sends the Imm-Ack and sets Frame Pending from a HAL source-match
-table; see the [nRF platform guide](../platform-guides/nrf.md#node-roles).
+table; see the nRF platform guide.
 
 ### TLSR8258
 

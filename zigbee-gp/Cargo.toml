@@ -1,13 +1,13 @@
 [package]
 name = "zigbee-gp"
 version = "0.1.0"
-edition = "2024"
-license = "MIT OR Apache-2.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 description = "Zigbee Green Power (GP) stub, proxy and GPD building blocks for zigbee-rs"
-repository = "https://github.com/zigbee-rs/zigbee-rs"
 
 [dependencies]
-heapless = "0.9"
+heapless = { workspace = true }
 zigbee-types = { path = "../zigbee-types" }
 zigbee-crypto = { path = "../zigbee-crypto" }
 

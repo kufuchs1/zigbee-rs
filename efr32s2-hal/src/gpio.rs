@@ -7,9 +7,6 @@
 use core::marker::PhantomData;
 
 const GPIO_BASE: u32 = 0x4003_C000;
-/// Offset of `P[0]` (`efr32mg2x_gpio.h`): `PORTA_CTRL` sits at 0x30 on xG24.
-#[cfg(not(feature = "efr32mg24"))]
-const PORT_OFFSET: u32 = 0;
 #[cfg(feature = "efr32mg24")]
 const PORT_OFFSET: u32 = 0x30;
 const PORT_STRIDE: u32 = 0x30;
@@ -396,30 +393,6 @@ mod tests {
             _mode: PhantomData,
         };
         assert_eq!(pb0.mode_register(), (0x4003_C064, 0));
-    }
-
-    #[test]
-    #[cfg(not(feature = "efr32mg24"))]
-    fn series_two_pin_registers_match_brd4181a_pins() {
-        let led = Pin::<Disabled> {
-            port: Port::B,
-            number: 0,
-            _mode: PhantomData,
-        };
-        assert_eq!(led.mode_register(), (0x4003_C034, 0));
-        assert_eq!(led.port_base() + DOUT_OFFSET, 0x4003_C040);
-        assert_eq!(
-            led.port_base() + SET_ALIAS_OFFSET + DOUT_OFFSET,
-            0x4003_D040
-        );
-
-        let button = Pin::<Disabled> {
-            port: Port::D,
-            number: 2,
-            _mode: PhantomData,
-        };
-        assert_eq!(button.mode_register(), (0x4003_C094, 8));
-        assert_eq!(button.port_base() + DIN_OFFSET, 0x4003_C0A4);
     }
 
     #[test]
