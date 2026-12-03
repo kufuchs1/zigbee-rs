@@ -3,7 +3,10 @@
 //! Each descriptor type has `serialize` / `parse` methods that operate on
 //! raw byte slices using little-endian encoding per the Zigbee PRO R22 spec.
 
-use crate::ZdoError;
+use crate::{
+    ZdoError,
+    codec::{Reader, Writer},
+};
 use heapless::Vec;
 
 /// Maximum input/output clusters in a [`SimpleDescriptor`].
@@ -18,24 +21,56 @@ pub const MAX_CLUSTERS: usize = 16;
 /// security behaviour.
 pub const STACK_COMPLIANCE_REVISION: u8 = 22;
 
+/// Capacity of a [`ComplexDescriptor`] in bytes.
+const COMPLEX_DESCRIPTOR_CAPACITY: usize = 64;
+
+/// Capacity of a [`UserDescriptor`] in characters.
+const USER_DESCRIPTOR_CAPACITY: usize = 16;
+
+// A cluster or character count goes on the wire as one byte.
+const _: () =
+    assert!(MAX_CLUSTERS <= 0xFF && USER_DESCRIPTOR_CAPACITY <= 0xFF, "a cluster or character count is one byte");
+
+/// Bit position of the Stack Compliance Revision in the server mask.
+const STACK_REVISION_SHIFT: u32 = 9;
+
 // ── Logical type (3 bits, Node Descriptor) ──────────────────────
 
 /// Zigbee logical device type (3-bit field in the Node Descriptor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum LogicalType {
+    /// The PAN coordinator.
     Coordinator = 0x00,
+    /// A router.
     Router      = 0x01,
+    /// An end device.
     EndDevice   = 0x02,
 }
 
 impl LogicalType {
-    pub fn from_u8(val: u8) -> Option<Self> {
+    /// The logical type in the low three bits of `val`, if they name one.
+    #[inline]
+    #[must_use = "the code is only decoded"]
+    pub const fn from_u8(val: u8) -> Option<Self> {
         match val & 0x07 {
             0x00 => Some(Self::Coordinator),
             0x01 => Some(Self::Router),
             0x02 => Some(Self::EndDevice),
             _ => None,
+        }
+    }
+}
+
+impl From<LogicalType> for u8 {
+    /// The 3-bit logical type field on the wire.
+    #[inline]
+    fn from(logical_type: LogicalType) -> Self {
+        match logical_type {
+            LogicalType::Coordinator => 0x00,
+            LogicalType::Router => 0x01,
+            LogicalType::EndDevice => 0x02,
         }
     }
 }
@@ -56,26 +91,40 @@ impl LogicalType {
 /// Byte 12: descriptor_capabilities
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime and the stack's tests build `NodeDescriptor` with struct literals; the switch belongs to \
+              the integration step"
+)]
 pub struct NodeDescriptor {
-    pub logical_type:            LogicalType,
-    pub complex_desc_available:  bool,
-    pub user_desc_available:     bool,
     /// Deprecated APS flags (bits 5-7 of byte 0). Usually 0.
     pub aps_flags:               u8,
+    /// Whether the node has a complex descriptor.
+    pub complex_desc_available:  bool,
+    /// Descriptor capability flags.
+    pub descriptor_capabilities: u8,
     /// 5-bit bitmask: bit 3 = 2.4 GHz.
     pub frequency_band:          u8,
+    /// Logical device type.
+    pub logical_type:            LogicalType,
     /// MAC capability flags byte.
     pub mac_capabilities:        u8,
+    /// Manufacturer code allocated by the Connectivity Standards Alliance.
     pub manufacturer_code:       u16,
+    /// Largest NSDU the node can take in one frame.
     pub max_buffer_size:         u8,
+    /// Largest ASDU the node can receive, fragmented or not.
     pub max_incoming_transfer:   u16,
+    /// Largest ASDU the node can send, fragmented or not.
+    pub max_outgoing_transfer:   u16,
     /// Server mask (Primary Trust Center, Backup Trust Center, …).
     pub server_mask:             u16,
-    pub max_outgoing_transfer:   u16,
-    pub descriptor_capabilities: u8,
+    /// Whether the node has a user descriptor.
+    pub user_desc_available:     bool,
 }
 
 impl Default for NodeDescriptor {
+    #[inline]
     fn default() -> Self {
         Self {
             logical_type:            LogicalType::EndDevice,
@@ -125,72 +174,104 @@ impl NodeDescriptor {
     /// On-the-wire size in bytes.
     pub const WIRE_SIZE: usize = 13;
 
-    /// Build a server mask from service bits and a stack compliance revision.
+    /// Parse from a byte slice.
     ///
-    /// Reserved bits 7-8 are forced clear, and the revision is clamped to the
-    /// seven bits the field actually has.
-    pub const fn server_mask(services: u16, stack_revision: u8) -> u16 {
-        (services & Self::SERVER_SERVICE_MASK)
-            | (((stack_revision & Self::MAX_STACK_REVISION) as u16) << 9) & Self::SERVER_STACK_REVISION_MASK
-    }
-
-    /// Zigbee stack compliance revision encoded in server-mask bits 9..=15.
-    pub const fn stack_revision(&self) -> u8 { ((self.server_mask >> 9) & Self::MAX_STACK_REVISION as u16) as u8 }
-
-    /// Replace the stack compliance revision, leaving the service bits intact.
-    pub const fn set_stack_revision(&mut self, stack_revision: u8) {
-        self.server_mask = Self::server_mask(self.server_mask, stack_revision);
-    }
-
-    /// Builder-style [`Self::set_stack_revision`].
-    pub const fn with_stack_revision(mut self, stack_revision: u8) -> Self {
-        self.set_stack_revision(stack_revision);
-        self
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than
+    /// [`Self::WIRE_SIZE`], [`ZdoError::InvalidData`] for a reserved logical
+    /// type.
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        let mut reader = Reader::new(data);
+        let flags = reader.byte()?;
+        let band = reader.byte()?;
+        let mac_capabilities = reader.byte()?;
+        let manufacturer_code = reader.u16()?;
+        let max_buffer_size = reader.byte()?;
+        let max_incoming_transfer = reader.u16()?;
+        let server_mask = reader.u16()?;
+        let max_outgoing_transfer = reader.u16()?;
+        let descriptor_capabilities = reader.byte()?;
+        Ok(Self {
+            aps_flags: band & 0x07,
+            complex_desc_available: flags & 0x08 != 0,
+            descriptor_capabilities,
+            frequency_band: (band >> 3_u32) & 0x1F,
+            logical_type: LogicalType::from_u8(flags & 0x07).ok_or(ZdoError::InvalidData)?,
+            mac_capabilities,
+            manufacturer_code,
+            max_buffer_size,
+            max_incoming_transfer,
+            max_outgoing_transfer,
+            server_mask,
+            user_desc_available: flags & 0x10 != 0,
+        })
     }
 
     /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
+    /// [`Self::WIRE_SIZE`].
+    #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::WIRE_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
+        let mut writer = Writer::new(buf);
         // Byte 0: logical_type(0-2) | complex_desc(3) | user_desc(4) |
         // reserved(5-7)
-        buf[0] = (self.logical_type as u8 & 0x07)
-            | if self.complex_desc_available { 0x08 } else { 0 }
-            | if self.user_desc_available { 0x10 } else { 0 };
+        writer.byte(
+            (u8::from(self.logical_type) & 0x07)
+                | if self.complex_desc_available { 0x08 } else { 0 }
+                | if self.user_desc_available { 0x10 } else { 0 },
+        )?;
         // Byte 1: aps_flags(0-2) | frequency_band(3-7)  [Zigbee spec Table
         // 2.29]
-        buf[1] = (self.aps_flags & 0x07) | ((self.frequency_band & 0x1F) << 3);
-        buf[2] = self.mac_capabilities;
-        buf[3..5].copy_from_slice(&self.manufacturer_code.to_le_bytes());
-        buf[5] = self.max_buffer_size;
-        buf[6..8].copy_from_slice(&self.max_incoming_transfer.to_le_bytes());
-        buf[8..10].copy_from_slice(&self.server_mask.to_le_bytes());
-        buf[10..12].copy_from_slice(&self.max_outgoing_transfer.to_le_bytes());
-        buf[12] = self.descriptor_capabilities;
-        Ok(Self::WIRE_SIZE)
+        writer.byte((self.aps_flags & 0x07) | ((self.frequency_band & 0x1F) << 3_u32))?;
+        writer.byte(self.mac_capabilities)?;
+        writer.u16(self.manufacturer_code)?;
+        writer.byte(self.max_buffer_size)?;
+        writer.u16(self.max_incoming_transfer)?;
+        writer.u16(self.server_mask)?;
+        writer.u16(self.max_outgoing_transfer)?;
+        writer.byte(self.descriptor_capabilities)?;
+        Ok(writer.len())
     }
 
-    /// Parse from a byte slice.
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < Self::WIRE_SIZE {
-            return Err(ZdoError::InvalidLength);
-        }
-        let logical_type = LogicalType::from_u8(data[0] & 0x07).ok_or(ZdoError::InvalidData)?;
-        Ok(Self {
-            logical_type,
-            complex_desc_available: data[0] & 0x08 != 0,
-            user_desc_available: data[0] & 0x10 != 0,
-            aps_flags: data[1] & 0x07,
-            frequency_band: (data[1] >> 3) & 0x1F,
-            mac_capabilities: data[2],
-            manufacturer_code: u16::from_le_bytes([data[3], data[4]]),
-            max_buffer_size: data[5],
-            max_incoming_transfer: u16::from_le_bytes([data[6], data[7]]),
-            server_mask: u16::from_le_bytes([data[8], data[9]]),
-            max_outgoing_transfer: u16::from_le_bytes([data[10], data[11]]),
-            descriptor_capabilities: data[12],
-        })
+    /// Build a server mask from service bits and a stack compliance revision.
+    ///
+    /// Reserved bits 7-8 are forced clear, and the revision is clamped to the
+    /// seven bits the field actually has.
+    #[inline]
+    #[must_use = "the mask is only built"]
+    pub const fn server_mask(services: u16, stack_revision: u8) -> u16 {
+        (services & Self::SERVER_SERVICE_MASK)
+            | ((stack_revision & Self::MAX_STACK_REVISION).widen::<u16>() << STACK_REVISION_SHIFT)
+                & Self::SERVER_STACK_REVISION_MASK
+    }
+
+    /// Replace the stack compliance revision, leaving the service bits intact.
+    #[inline]
+    pub const fn set_stack_revision(&mut self, stack_revision: u8) {
+        self.server_mask = Self::server_mask(self.server_mask, stack_revision);
+    }
+
+    /// Zigbee stack compliance revision encoded in server-mask bits 9..=15.
+    #[inline]
+    #[must_use = "the revision is only read"]
+    pub const fn stack_revision(&self) -> u8 {
+        (self.server_mask >> STACK_REVISION_SHIFT).truncate::<u8>() & Self::MAX_STACK_REVISION
+    }
+
+    /// Builder-style [`Self::set_stack_revision`].
+    #[inline]
+    #[must_use = "the descriptor is returned, not changed in place"]
+    pub const fn with_stack_revision(mut self, stack_revision: u8) -> Self {
+        self.set_stack_revision(stack_revision);
+        self
     }
 }
 
@@ -203,18 +284,20 @@ impl NodeDescriptor {
 /// Byte 1:  current_power_source(4) | current_power_level(4)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PowerDescriptor {
-    /// Current power mode (4 bits).
-    pub current_power_mode:      u8,
     /// Available power sources (4-bit bitmask).
     pub available_power_sources: u8,
-    /// Current power source (4-bit bitmask).
-    pub current_power_source:    u8,
     /// Current power source level (4 bits).
     pub current_power_level:     u8,
+    /// Current power mode (4 bits).
+    pub current_power_mode:      u8,
+    /// Current power source (4-bit bitmask).
+    pub current_power_source:    u8,
 }
 
 impl Default for PowerDescriptor {
+    #[inline]
     fn default() -> Self {
         Self {
             current_power_mode:      0,
@@ -226,27 +309,40 @@ impl Default for PowerDescriptor {
 }
 
 impl PowerDescriptor {
+    /// On-the-wire size in bytes.
     pub const WIRE_SIZE: usize = 2;
 
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        if buf.len() < Self::WIRE_SIZE {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        buf[0] = (self.current_power_mode & 0x0F) | ((self.available_power_sources & 0x0F) << 4);
-        buf[1] = (self.current_power_source & 0x0F) | ((self.current_power_level & 0x0F) << 4);
-        Ok(Self::WIRE_SIZE)
+    /// Parse from a byte slice.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than
+    /// [`Self::WIRE_SIZE`].
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        let [mode, source] = Reader::new(data).array()?;
+        Ok(Self {
+            available_power_sources: (mode >> 4_u32) & 0x0F,
+            current_power_level:     (source >> 4_u32) & 0x0F,
+            current_power_mode:      mode & 0x0F,
+            current_power_source:    source & 0x0F,
+        })
     }
 
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < Self::WIRE_SIZE {
-            return Err(ZdoError::InvalidLength);
-        }
-        Ok(Self {
-            current_power_mode:      data[0] & 0x0F,
-            available_power_sources: (data[0] >> 4) & 0x0F,
-            current_power_source:    data[1] & 0x0F,
-            current_power_level:     (data[1] >> 4) & 0x0F,
-        })
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
+    /// [`Self::WIRE_SIZE`].
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        let mut writer = Writer::new(buf);
+        writer.put(&[
+            (self.current_power_mode & 0x0F) | ((self.available_power_sources & 0x0F) << 4_u32),
+            (self.current_power_source & 0x0F) | ((self.current_power_level & 0x0F) << 4_u32),
+        ])?;
+        Ok(writer.len())
     }
 }
 
@@ -265,97 +361,86 @@ impl PowerDescriptor {
 /// Following:    output_cluster_list (2·M bytes, LE each)
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-bdb, zigbee-runtime and the stack's tests build `SimpleDescriptor` with struct literals; the \
+              switch belongs to the integration step"
+)]
 pub struct SimpleDescriptor {
-    pub endpoint:        u8,
-    pub profile_id:      u16,
+    /// Application device identifier.
     pub device_id:       u16,
+    /// Application device version (4 bits).
     pub device_version:  u8,
+    /// Endpoint the descriptor describes.
+    pub endpoint:        u8,
+    /// Server (input) clusters of the endpoint.
     pub input_clusters:  Vec<u16, MAX_CLUSTERS>,
+    /// Client (output) clusters of the endpoint.
     pub output_clusters: Vec<u16, MAX_CLUSTERS>,
+    /// Application profile identifier.
+    pub profile_id:      u16,
 }
 
 impl SimpleDescriptor {
     /// Minimum size with zero clusters: endpoint(1) + profile(2) + device(2) +
-    /// version(1) + in_count(1) + out_count(1) = 8.
+    /// version(1) + `in_count`(1) + `out_count`(1) = 8.
     pub const MIN_WIRE_SIZE: usize = 8;
 
-    /// Calculate the serialized size.
-    pub fn wire_size(&self) -> usize {
-        Self::MIN_WIRE_SIZE + self.input_clusters.len() * 2 + self.output_clusters.len() * 2
-    }
-
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let needed = self.wire_size();
-        if buf.len() < needed {
-            return Err(ZdoError::BufferTooSmall);
-        }
-        let mut off = 0;
-        buf[off] = self.endpoint;
-        off += 1;
-        buf[off..off + 2].copy_from_slice(&self.profile_id.to_le_bytes());
-        off += 2;
-        buf[off..off + 2].copy_from_slice(&self.device_id.to_le_bytes());
-        off += 2;
-        buf[off] = self.device_version & 0x0F;
-        off += 1;
-        // Input clusters
-        buf[off] = self.input_clusters.len() as u8;
-        off += 1;
-        for &c in self.input_clusters.iter() {
-            buf[off..off + 2].copy_from_slice(&c.to_le_bytes());
-            off += 2;
-        }
-        // Output clusters
-        buf[off] = self.output_clusters.len() as u8;
-        off += 1;
-        for &c in self.output_clusters.iter() {
-            buf[off..off + 2].copy_from_slice(&c.to_le_bytes());
-            off += 2;
-        }
-        Ok(off)
-    }
-
+    /// Parse from a byte slice.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than the cluster
+    /// counts announce, [`ZdoError::InvalidData`] when a cluster list is
+    /// longer than [`MAX_CLUSTERS`].
+    #[inline]
     pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         if data.len() < Self::MIN_WIRE_SIZE {
             return Err(ZdoError::InvalidLength);
         }
-        let mut off = 0;
-        let endpoint = data[off];
-        off += 1;
-        let profile_id = u16::from_le_bytes([data[off], data[off + 1]]);
-        off += 2;
-        let device_id = u16::from_le_bytes([data[off], data[off + 1]]);
-        off += 2;
-        let device_version = data[off] & 0x0F;
-        off += 1;
-
-        // Input clusters
-        let in_count = data[off] as usize;
-        off += 1;
-        if data.len() < off + in_count * 2 + 1 {
+        let mut reader = Reader::new(data);
+        let endpoint = reader.byte()?;
+        let profile_id = reader.u16()?;
+        let device_id = reader.u16()?;
+        let device_version = reader.byte()? & 0x0F;
+        let input = cluster_list(&mut reader)?;
+        // The output count must follow the input list before the input list
+        // is checked against the capacity.
+        if reader.rest().is_empty() {
             return Err(ZdoError::InvalidLength);
         }
-        let mut input_clusters = Vec::new();
-        for _ in 0..in_count {
-            let c = u16::from_le_bytes([data[off], data[off + 1]]);
-            input_clusters.push(c).map_err(|_| ZdoError::InvalidData)?;
-            off += 2;
-        }
+        let input_clusters = clusters(input)?;
+        let output_clusters = clusters(cluster_list(&mut reader)?)?;
+        Ok(Self { device_id, device_version, endpoint, input_clusters, output_clusters, profile_id })
+    }
 
-        // Output clusters
-        let out_count = data[off] as usize;
-        off += 1;
-        if data.len() < off + out_count * 2 {
-            return Err(ZdoError::InvalidLength);
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
+    /// [`Self::wire_size`].
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        if buf.len() < self.wire_size() {
+            return Err(ZdoError::BufferTooSmall);
         }
-        let mut output_clusters = Vec::new();
-        for _ in 0..out_count {
-            let c = u16::from_le_bytes([data[off], data[off + 1]]);
-            output_clusters.push(c).map_err(|_| ZdoError::InvalidData)?;
-            off += 2;
-        }
+        let mut writer = Writer::new(buf);
+        writer.byte(self.endpoint)?;
+        writer.u16(self.profile_id)?;
+        writer.u16(self.device_id)?;
+        writer.byte(self.device_version & 0x0F)?;
+        write_clusters(&mut writer, &self.input_clusters)?;
+        write_clusters(&mut writer, &self.output_clusters)?;
+        Ok(writer.len())
+    }
 
-        Ok(Self { endpoint, profile_id, device_id, device_version, input_clusters, output_clusters })
+    /// Calculate the serialized size.
+    #[inline]
+    #[must_use = "the size is only computed"]
+    pub const fn wire_size(&self) -> usize {
+        Self::MIN_WIRE_SIZE
+            .saturating_add(self.input_clusters.len().saturating_add(self.output_clusters.len()).saturating_mul(2))
     }
 }
 
@@ -365,69 +450,122 @@ impl SimpleDescriptor {
 ///
 /// The full Complex Descriptor is a list of compressed XML tags; we store
 /// the raw bytes and expose a length.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ComplexDescriptor {
-    pub data: Vec<u8, 64>,
-}
-
-impl Default for ComplexDescriptor {
-    fn default() -> Self { Self { data: Vec::new() } }
+    /// The raw descriptor bytes.
+    pub data: Vec<u8, COMPLEX_DESCRIPTOR_CAPACITY>,
 }
 
 impl ComplexDescriptor {
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let len = self.data.len();
-        if buf.len() < len {
-            return Err(ZdoError::BufferTooSmall);
+    /// Parse from a byte slice: every byte belongs to the descriptor.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidData`] when `data` is longer than 64 bytes.
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        if data.len() > COMPLEX_DESCRIPTOR_CAPACITY {
+            return Err(ZdoError::InvalidData);
         }
-        buf[..len].copy_from_slice(&self.data);
-        Ok(len)
+        Ok(Self { data: data.iter().copied().collect() })
     }
 
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        let mut v = Vec::new();
-        for &b in data {
-            v.push(b).map_err(|_| ZdoError::InvalidData)?;
-        }
-        Ok(Self { data: v })
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the descriptor does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        let mut writer = Writer::new(buf);
+        writer.put(&self.data)?;
+        Ok(writer.len())
     }
 }
 
 // ── User Descriptor (≤ 16 ASCII characters) ─────────────────────
 
 /// User Descriptor — up to 16 characters of user-settable text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct UserDescriptor {
-    pub data: Vec<u8, 16>,
-}
-
-impl Default for UserDescriptor {
-    fn default() -> Self { Self { data: Vec::new() } }
+    /// The characters of the descriptor.
+    pub data: Vec<u8, USER_DESCRIPTOR_CAPACITY>,
 }
 
 impl UserDescriptor {
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let len = self.data.len();
-        if buf.len() < 1 + len {
-            return Err(ZdoError::BufferTooSmall);
+    /// Parse a length byte and that many characters.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when `data` is shorter than its length
+    /// byte announces, [`ZdoError::InvalidData`] when the text is longer than
+    /// 16 characters.
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        let mut reader = Reader::new(data);
+        let len = reader.byte()?;
+        let text = reader.take(len.widen())?;
+        if text.len() > USER_DESCRIPTOR_CAPACITY {
+            return Err(ZdoError::InvalidData);
         }
-        buf[0] = len as u8;
-        buf[1..1 + len].copy_from_slice(&self.data);
-        Ok(1 + len)
+        Ok(Self { data: text.iter().copied().collect() })
     }
 
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.is_empty() {
-            return Err(ZdoError::InvalidLength);
+    /// Serialize the length byte and the characters into `buf`, returning
+    /// the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when the descriptor does not fit `buf`.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+        if buf.len() <= self.data.len() {
+            return Err(ZdoError::BufferTooSmall);
         }
-        let len = data[0] as usize;
-        if data.len() < 1 + len {
-            return Err(ZdoError::InvalidLength);
-        }
-        let mut v = Vec::new();
-        for &b in &data[1..1 + len] {
-            v.push(b).map_err(|_| ZdoError::InvalidData)?;
-        }
-        Ok(Self { data: v })
+        let mut writer = Writer::new(buf);
+        // At most `USER_DESCRIPTOR_CAPACITY` characters (asserted to fit a
+        // byte).
+        writer.byte(self.data.len().truncate())?;
+        writer.put(&self.data)?;
+        Ok(writer.len())
     }
+}
+
+// ── Cluster lists ───────────────────────────────────────────────
+
+/// Read a cluster count and that many little-endian cluster identifiers, as
+/// raw bytes.
+fn cluster_list<'data>(reader: &mut Reader<'data>) -> Result<&'data [u8], ZdoError> {
+    let count = reader.byte()?;
+    reader.take(count.widen::<usize>().saturating_mul(2))
+}
+
+/// The cluster identifiers in `list` (two little-endian bytes each).
+///
+/// # Errors
+///
+/// [`ZdoError::InvalidData`] when there are more than `N`.
+pub(crate) fn clusters<const N: usize>(list: &[u8]) -> Result<Vec<u16, N>, ZdoError> {
+    let (pairs, _) = list.as_chunks::<2>();
+    if pairs.len() > N {
+        return Err(ZdoError::InvalidData);
+    }
+    Ok(pairs.iter().copied().map(u16::from_le_bytes).collect())
+}
+
+/// Write the count of `clusters`, then each cluster identifier
+/// little-endian.
+///
+/// # Errors
+///
+/// [`ZdoError::BufferTooSmall`] when they do not fit.
+pub(crate) fn write_clusters(writer: &mut Writer<'_>, clusters: &[u16]) -> Result<(), ZdoError> {
+    // A cluster list holds at most `MAX_CLUSTERS` (asserted to fit a byte).
+    writer.byte(clusters.len().truncate())?;
+    for cluster in clusters {
+        writer.u16(*cluster)?;
+    }
+    Ok(())
 }
