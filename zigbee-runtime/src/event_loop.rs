@@ -786,7 +786,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Advance a Finding & Binding target's identify window.
     #[cfg(all(feature = "finding-binding-target", not(feature = "finding-binding")))]
     #[inline(never)]
-    pub(crate) fn run_finding_binding_target_tick(&mut self, elapsed_secs: u16) {
+    pub(crate) const fn run_finding_binding_target_tick(&mut self, elapsed_secs: u16) {
         // Whether the window is still open: the tick has nothing to do with it.
         let _: bool = self.bdb.tick_finding_binding_target(elapsed_secs);
     }
