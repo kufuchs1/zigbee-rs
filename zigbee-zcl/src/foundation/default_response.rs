@@ -7,6 +7,11 @@ use crate::ZclStatus;
 /// Sent in reply to any command that does not have a cluster-specific response,
 /// unless the sender set "disable default response" in the frame control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-tests builds responses with struct literals; the switch to a constructor belongs to the \
+              integration step"
+)]
 pub struct DefaultResponse {
     /// The command ID that this is a response to.
     pub command_id: u8,
@@ -15,21 +20,20 @@ pub struct DefaultResponse {
 }
 
 impl DefaultResponse {
-    /// Parse from ZCL payload (2 bytes: command_id + status).
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < 2 {
-            return None;
-        }
-        Some(Self { command_id: data[0], status: ZclStatus::from_u8(data[1]) })
+    /// Parse from ZCL payload (2 bytes: `command_id` + `status`).
+    #[inline]
+    #[must_use = "the response is only parsed"]
+    pub const fn parse(data: &[u8]) -> Option<Self> {
+        let [command_id, status, ..] = *data else { return None };
+        Some(Self { command_id, status: ZclStatus::from_u8(status) })
     }
 
-    /// Serialize to ZCL payload bytes. Returns bytes written (always 2).
-    pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        if buf.len() < 2 {
-            return 0;
-        }
-        buf[0] = self.command_id;
-        buf[1] = self.status as u8;
+    /// Serialize to ZCL payload bytes. Returns bytes written (2, or 0 when
+    /// `buf` is shorter).
+    #[inline]
+    pub const fn serialize(&self, buf: &mut [u8]) -> usize {
+        let Some(out) = buf.first_chunk_mut::<2>() else { return 0 };
+        *out = [self.command_id, u8::from(self.status)];
         2
     }
 }

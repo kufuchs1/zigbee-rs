@@ -3,9 +3,19 @@
 //! Defines every standard data type ID and a value enum for storing typed
 //! attribute values in a `no_std` context.
 
+use core::mem;
+
+/// Maximum size (bytes) of an inline string/octet-string value.
+pub const MAX_STRING_LEN: usize = 32;
+
 /// Standard ZCL data type identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "zigbee-runtime casts it to its wire tag with `as`, which a non-exhaustive enum forbids; the switch to \
+              `u8::from` belongs to the integration step"
+)]
 pub enum ZclDataType {
     NoData         = 0x00,
     Bool           = 0x10,
@@ -48,7 +58,9 @@ pub enum ZclDataType {
 
 impl ZclDataType {
     /// Try to create a `ZclDataType` from its wire byte.
-    pub fn from_u8(val: u8) -> Option<Self> {
+    #[inline]
+    #[must_use = "the data type is only decoded"]
+    pub const fn from_u8(val: u8) -> Option<Self> {
         match val {
             0x00 => Some(Self::NoData),
             0x10 => Some(Self::Bool),
@@ -92,70 +104,116 @@ impl ZclDataType {
     }
 }
 
-/// Return the fixed wire size (in bytes) for a data type, or `None` for
-/// variable-length types.
-pub fn data_type_size(dt: ZclDataType) -> Option<usize> {
-    // The discriminant is the ZCL type tag (ZCL r8 Table 2-11). Tags
-    // 0x08..=0x37 (dataN, bool, bitmapN, uintN, intN, enumN) encode the
-    // width in their low three bits; the remaining fixed-size tags are
-    // listed explicitly. Every other tag is variable length.
-    let t = dt as u8;
-    Some(match t {
-        0x00 => 0,
-        0x08..=0x37 => (t & 7) as usize + 1,
-        0x38..=0x3A => 2 << (t - 0x38), // semi, single, double
-        0xE8 | 0xE9 => 2,               // cluster/attribute ID
-        0xE0..=0xEA => 4,               // ToD, date, UTC, BACnet OID
-        0xF0 | 0xF1 => 8 << (t - 0xF0), // EUI64, key128
-        _ => return None,
-    })
+const impl From<ZclDataType> for u8 {
+    /// The data type tag on the wire (ZCL r8 Table 2-11).
+    #[inline]
+    fn from(data_type: ZclDataType) -> Self {
+        match data_type {
+            ZclDataType::NoData => 0x00,
+            ZclDataType::Bool => 0x10,
+            ZclDataType::Bitmap8 => 0x18,
+            ZclDataType::Bitmap16 => 0x19,
+            ZclDataType::Bitmap32 => 0x1B,
+            ZclDataType::Bitmap64 => 0x1F,
+            ZclDataType::U8 => 0x20,
+            ZclDataType::U16 => 0x21,
+            ZclDataType::U24 => 0x22,
+            ZclDataType::U32 => 0x23,
+            ZclDataType::U48 => 0x25,
+            ZclDataType::U64 => 0x27,
+            ZclDataType::I8 => 0x28,
+            ZclDataType::I16 => 0x29,
+            ZclDataType::I32 => 0x2B,
+            ZclDataType::I64 => 0x2F,
+            ZclDataType::Enum8 => 0x30,
+            ZclDataType::Enum16 => 0x31,
+            ZclDataType::Float16 => 0x38,
+            ZclDataType::Float32 => 0x39,
+            ZclDataType::Float64 => 0x3A,
+            ZclDataType::OctetString => 0x41,
+            ZclDataType::CharString => 0x42,
+            ZclDataType::OctetString16 => 0x43,
+            ZclDataType::CharString16 => 0x44,
+            ZclDataType::Array => 0x48,
+            ZclDataType::Struct => 0x4C,
+            ZclDataType::Set => 0x50,
+            ZclDataType::Bag => 0x51,
+            ZclDataType::TimeOfDay => 0xE0,
+            ZclDataType::Date => 0xE1,
+            ZclDataType::UtcTime => 0xE2,
+            ZclDataType::ClusterId => 0xE8,
+            ZclDataType::AttributeId => 0xE9,
+            ZclDataType::BacNetOid => 0xEA,
+            ZclDataType::IeeeAddr => 0xF0,
+            ZclDataType::SecurityKey128 => 0xF1,
+        }
+    }
 }
-
-/// Whether support for this data type is enabled in the current build.
-pub const fn is_data_type_enabled(dt: ZclDataType) -> bool {
-    !matches!(dt, ZclDataType::Float32 | ZclDataType::Float64)
-}
-
-/// Maximum size (bytes) of an inline string/octet-string value.
-pub const MAX_STRING_LEN: usize = 32;
 
 /// Typed ZCL value matching the data type system.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ZclValue {
-    NoData,
-    Bool(bool),
-    Bitmap8(u8),
+    /// 16-bit bitmap.
     Bitmap16(u16),
+    /// 32-bit bitmap.
     Bitmap32(u32),
+    /// 64-bit bitmap.
     Bitmap64(u64),
-    U8(u8),
-    U16(u16),
-    U24(u32),
-    U32(u32),
-    U48(u64),
-    U64(u64),
-    I8(i8),
-    I16(i16),
-    I32(i32),
-    I64(i64),
-    Enum8(u8),
+    /// 8-bit bitmap.
+    Bitmap8(u8),
+    /// Boolean.
+    Bool(bool),
+    /// Character string stored inline (length-prefixed on the wire).
+    CharString(heapless::Vec<u8, MAX_STRING_LEN>),
+    /// 16-bit enumeration.
     Enum16(u16),
+    /// 8-bit enumeration.
+    Enum8(u8),
     /// Semi-precision float, kept as raw IEEE 754 binary16 bits.
     Float16(u16),
+    /// Single-precision float.
     Float32(f32),
+    /// Double-precision float.
     Float64(f64),
-    /// Octet/char string stored inline (length-prefixed on the wire).
-    OctetString(heapless::Vec<u8, MAX_STRING_LEN>),
-    CharString(heapless::Vec<u8, MAX_STRING_LEN>),
-    UtcTime(u32),
+    /// Signed 16-bit integer.
+    I16(i16),
+    /// Signed 32-bit integer.
+    I32(i32),
+    /// Signed 64-bit integer.
+    I64(i64),
+    /// Signed 8-bit integer.
+    I8(i8),
+    /// IEEE (EUI-64) address.
     IeeeAddr(u64),
+    /// No data.
+    NoData,
+    /// Octet string stored inline (length-prefixed on the wire).
+    OctetString(heapless::Vec<u8, MAX_STRING_LEN>),
+    /// 128-bit security key.
     SecurityKey128([u8; 16]),
+    /// Unsigned 16-bit integer.
+    U16(u16),
+    /// Unsigned 24-bit integer.
+    U24(u32),
+    /// Unsigned 32-bit integer.
+    U32(u32),
+    /// Unsigned 48-bit integer.
+    U48(u64),
+    /// Unsigned 64-bit integer.
+    U64(u64),
+    /// Unsigned 8-bit integer.
+    U8(u8),
+    /// UTC time (seconds since 2000-01-01).
+    UtcTime(u32),
 }
 
 impl ZclValue {
     /// Return the ZCL data type tag for this value.
-    pub fn data_type(&self) -> ZclDataType {
-        match self {
+    #[inline]
+    #[must_use = "the value is only queried"]
+    pub const fn data_type(&self) -> ZclDataType {
+        match *self {
             Self::NoData => ZclDataType::NoData,
             Self::Bool(_) => ZclDataType::Bool,
             Self::Bitmap8(_) => ZclDataType::Bitmap8,
@@ -185,177 +243,260 @@ impl ZclValue {
         }
     }
 
-    /// Number of bytes this value occupies on the wire (excluding the
-    /// data-type tag).
-    pub fn wire_len(&self) -> usize {
-        match self {
-            Self::OctetString(v) | Self::CharString(v) => 1 + v.len(),
-            Self::SecurityKey128(_) => 16,
-            _ => self.scalar_le().1,
+    /// Deserialize a ZCL value of a known type from a buffer.
+    /// Returns `(value, bytes_consumed)`.
+    #[inline]
+    #[must_use = "the value is only parsed"]
+    pub fn deserialize(dt: ZclDataType, data: &[u8]) -> Option<(Self, usize)> {
+        if !is_data_type_enabled(dt) {
+            return None;
+        }
+        if matches!(dt, ZclDataType::OctetString | ZclDataType::CharString) {
+            let (&len, after_len) = data.split_first()?;
+            let bytes = heapless::Vec::from_slice(after_len.get(..len.widen::<usize>())?).ok()?;
+            let value = if dt == ZclDataType::OctetString { Self::OctetString(bytes) } else { Self::CharString(bytes) };
+            return Some((value, len.widen::<usize>().saturating_add(1)));
+        }
+        // Fixed-size types: read `width` little-endian bytes.
+        let width = data_type_size(dt)?;
+        let bytes = data.get(..width)?;
+        if dt == ZclDataType::SecurityKey128 {
+            return Some((Self::SecurityKey128(bytes.try_into().ok()?), 16));
+        }
+        let mut le = [0_u8; 8];
+        le.get_mut(..width)?.copy_from_slice(bytes);
+        let raw = u64::from_le_bytes(le);
+        let value = match dt {
+            ZclDataType::NoData => Self::NoData,
+            ZclDataType::Bool => Self::Bool(raw != 0),
+            ZclDataType::U8 => Self::U8(raw.truncate()),
+            ZclDataType::Enum8 => Self::Enum8(raw.truncate()),
+            ZclDataType::Bitmap8 => Self::Bitmap8(raw.truncate()),
+            ZclDataType::I8 => Self::I8(raw.truncate::<u8>().cast_signed()),
+            ZclDataType::U16 => Self::U16(raw.truncate()),
+            ZclDataType::Enum16 => Self::Enum16(raw.truncate()),
+            ZclDataType::Bitmap16 => Self::Bitmap16(raw.truncate()),
+            ZclDataType::Float16 => Self::Float16(raw.truncate()),
+            ZclDataType::I16 => Self::I16(raw.truncate::<u16>().cast_signed()),
+            ZclDataType::U24 => Self::U24(raw.truncate()),
+            ZclDataType::U32 => Self::U32(raw.truncate()),
+            ZclDataType::Bitmap32 => Self::Bitmap32(raw.truncate()),
+            ZclDataType::UtcTime => Self::UtcTime(raw.truncate()),
+            ZclDataType::I32 => Self::I32(raw.truncate::<u32>().cast_signed()),
+            ZclDataType::U48 => Self::U48(raw),
+            ZclDataType::U64 => Self::U64(raw),
+            ZclDataType::Bitmap64 => Self::Bitmap64(raw),
+            ZclDataType::IeeeAddr => Self::IeeeAddr(raw),
+            ZclDataType::I64 => Self::I64(raw.cast_signed()),
+            // Other fixed-size types (ClusterId, AttributeId, TimeOfDay,
+            // Date, BACnet OID) have no inline representation; the floats
+            // and the strings were handled above.
+            ZclDataType::Float32
+            | ZclDataType::Float64
+            | ZclDataType::OctetString
+            | ZclDataType::CharString
+            | ZclDataType::OctetString16
+            | ZclDataType::CharString16
+            | ZclDataType::Array
+            | ZclDataType::Struct
+            | ZclDataType::Set
+            | ZclDataType::Bag
+            | ZclDataType::TimeOfDay
+            | ZclDataType::Date
+            | ZclDataType::ClusterId
+            | ZclDataType::AttributeId
+            | ZclDataType::BacNetOid
+            | ZclDataType::SecurityKey128 => return None,
+        };
+        Some((value, width))
+    }
+
+    /// Check if the absolute difference between `self` and `other` reaches a
+    /// reportable-change threshold (ZCL r8 §2.5.7.1.7).
+    ///
+    /// Used by the reporting engine for `reportable_change` comparison.
+    /// Returns `true` if `self != other` and `|self - other| >= |threshold|`.
+    /// The reportable change is a magnitude: a negative signed threshold is
+    /// interpreted by its absolute value. For non-numeric or mismatched types,
+    /// returns `true` if the values differ.
+    #[inline]
+    #[must_use = "the values are only compared"]
+    pub fn exceeds_threshold(&self, other: &Self, threshold: &Self) -> bool {
+        let kind = mem::discriminant(self);
+        let same_type = kind == mem::discriminant(other) && kind == mem::discriminant(threshold);
+        if same_type
+            && let (Some((current, signed)), Some((previous, _)), Some((change, _))) =
+                (self.int_bits(), other.int_bits(), threshold.int_bits())
+        {
+            let (diff, magnitude) = if signed {
+                (current.cast_signed().abs_diff(previous.cast_signed()), change.cast_signed().unsigned_abs())
+            } else {
+                (current.abs_diff(previous), change)
+            };
+            return diff != 0 && diff >= magnitude;
+        }
+        match (self, other) {
+            (&Self::Float32(current), &Self::Float32(previous)) => current.to_bits() != previous.to_bits(),
+            (&Self::Float64(current), &Self::Float64(previous)) => current.to_bits() != previous.to_bits(),
+            (&Self::Float32(_) | &Self::Float64(_), _) | (_, &Self::Float32(_) | &Self::Float64(_)) => true,
+            // For non-numeric or mismatched types, any difference triggers
+            _ => self != other,
         }
     }
 
-    /// Little-endian bytes and width of a fixed-size scalar value.
-    fn scalar_le(&self) -> ([u8; 8], usize) {
-        let (v, n): (u64, usize) = match *self {
-            Self::Bool(v) => (v as u64, 1),
-            Self::U8(v) | Self::Enum8(v) | Self::Bitmap8(v) => (v as u64, 1),
-            Self::I8(v) => (v as u8 as u64, 1),
-            Self::U16(v) | Self::Enum16(v) | Self::Bitmap16(v) | Self::Float16(v) => (v as u64, 2),
-            Self::I16(v) => (v as u16 as u64, 2),
-            Self::U24(v) => (v as u64, 3),
-            Self::U32(v) | Self::UtcTime(v) | Self::Bitmap32(v) => (v as u64, 4),
-            Self::I32(v) => (v as u32 as u64, 4),
-            Self::Float32(v) => (v.to_bits() as u64, 4),
-            Self::U48(v) => (v, 6),
-            Self::U64(v) | Self::IeeeAddr(v) | Self::Bitmap64(v) => (v, 8),
-            Self::I64(v) => (v as u64, 8),
-            Self::Float64(v) => (v.to_bits(), 8),
-            Self::NoData | Self::OctetString(_) | Self::CharString(_) | Self::SecurityKey128(_) => (0, 0),
+    /// Little-endian bytes and width of a fixed-size value; a width of 0 for
+    /// `NoData` and the strings.
+    const fn fixed_le(&self) -> ([u8; 16], usize) {
+        let (bits, width): (u64, usize) = match *self {
+            Self::SecurityKey128(key) => return (key, 16),
+            Self::Bool(value) => (u64::from(value), 1),
+            Self::U8(value) | Self::Enum8(value) | Self::Bitmap8(value) => (value.widen(), 1),
+            Self::I8(value) => (value.cast_unsigned().widen(), 1),
+            Self::U16(value) | Self::Enum16(value) | Self::Bitmap16(value) | Self::Float16(value) => (value.widen(), 2),
+            Self::I16(value) => (value.cast_unsigned().widen(), 2),
+            Self::U24(value) => (value.widen(), 3),
+            Self::U32(value) | Self::UtcTime(value) | Self::Bitmap32(value) => (value.widen(), 4),
+            Self::I32(value) => (value.cast_unsigned().widen(), 4),
+            Self::Float32(value) => (value.to_bits().widen(), 4),
+            Self::U48(value) => (value, 6),
+            Self::U64(value) | Self::IeeeAddr(value) | Self::Bitmap64(value) => (value, 8),
+            Self::I64(value) => (value.cast_unsigned(), 8),
+            Self::Float64(value) => (value.to_bits(), 8),
+            Self::NoData | Self::OctetString(_) | Self::CharString(_) => (0, 0),
         };
-        (v.to_le_bytes(), n)
+        (bits.widen::<u128>().to_le_bytes(), width)
+    }
+
+    /// Integer value (sign-extended to 64 bits for signed types) and
+    /// signedness, for reportable-change comparison.
+    const fn int_bits(&self) -> Option<(u64, bool)> {
+        Some(match *self {
+            Self::U8(value) => (value.widen(), false),
+            Self::U16(value) => (value.widen(), false),
+            Self::U24(value) | Self::U32(value) | Self::UtcTime(value) => (value.widen(), false),
+            Self::U48(value) | Self::U64(value) => (value, false),
+            Self::I8(value) => (value.widen::<i64>().cast_unsigned(), true),
+            Self::I16(value) => (value.widen::<i64>().cast_unsigned(), true),
+            Self::I32(value) => (value.widen::<i64>().cast_unsigned(), true),
+            Self::I64(value) => (value.cast_unsigned(), true),
+            Self::Bitmap16(_)
+            | Self::Bitmap32(_)
+            | Self::Bitmap64(_)
+            | Self::Bitmap8(_)
+            | Self::Bool(_)
+            | Self::CharString(_)
+            | Self::Enum16(_)
+            | Self::Enum8(_)
+            | Self::Float16(_)
+            | Self::Float32(_)
+            | Self::Float64(_)
+            | Self::IeeeAddr(_)
+            | Self::NoData
+            | Self::OctetString(_)
+            | Self::SecurityKey128(_) => return None,
+        })
+    }
+
+    /// Serialize this value to a buffer (little-endian, ZCL wire format).
+    /// Returns the number of bytes written, or 0 (nothing written) when the
+    /// buffer is too small. Never panics.
+    #[inline]
+    pub fn serialize(&self, buf: &mut [u8]) -> usize { self.try_serialize(buf).unwrap_or(0) }
+
+    /// The bytes of a string value, `None` for the other types.
+    #[expect(
+        clippy::pattern_type_mismatch,
+        reason = "`ref_patterns` and `needless_borrowed_reference` reject the explicit \
+                  `&Self::OctetString(ref bytes)`, so the string borrows through the default binding mode"
+    )]
+    const fn string_bytes(&self) -> Option<&heapless::Vec<u8, MAX_STRING_LEN>> {
+        if let Self::OctetString(bytes) | Self::CharString(bytes) = self { Some(bytes) } else { None }
     }
 
     /// Serialize this value to `buf` (little-endian, ZCL wire format).
     ///
     /// Returns `None` without writing anything if `buf` is shorter than
     /// [`wire_len`](Self::wire_len).
+    #[inline]
     pub fn try_serialize(&self, buf: &mut [u8]) -> Option<usize> {
-        let (le, n);
-        // (length-prefix flag, payload)
-        let (p, src): (bool, &[u8]) = match self {
-            Self::OctetString(v) | Self::CharString(v) => (true, v),
-            Self::SecurityKey128(k) => (false, k),
-            _ => {
-                (le, n) = self.scalar_le();
-                (false, &le[..n])
-            },
+        let fixed;
+        // (length prefix, payload)
+        let (length_prefix, payload): (Option<u8>, &[u8]) = if let Some(bytes) = self.string_bytes() {
+            // A string holds at most `MAX_STRING_LEN` (32) bytes.
+            (Some(bytes.len().truncate()), bytes)
+        } else {
+            let (bytes, width) = self.fixed_le();
+            fixed = bytes;
+            (None, fixed.get(..width)?)
         };
-        let out = buf.get_mut(..p as usize + src.len())?;
-        if p {
-            out[0] = src.len() as u8;
-        }
-        out[p as usize..].copy_from_slice(src);
-        Some(out.len())
+        let total = usize::from(length_prefix.is_some()).saturating_add(payload.len());
+        let out = buf.get_mut(..total)?;
+        let payload_out = match length_prefix {
+            Some(len) => {
+                let (first, rest) = out.split_first_mut()?;
+                *first = len;
+                rest
+            },
+            None => out,
+        };
+        payload_out.copy_from_slice(payload);
+        Some(total)
     }
 
-    /// Serialize this value to a buffer (little-endian, ZCL wire format).
-    /// Returns the number of bytes written, or 0 (nothing written) when the
-    /// buffer is too small. Never panics.
-    pub fn serialize(&self, buf: &mut [u8]) -> usize { self.try_serialize(buf).unwrap_or(0) }
-
-    /// Deserialize a ZCL value of a known type from a buffer.
-    /// Returns `(value, bytes_consumed)`.
-    pub fn deserialize(dt: ZclDataType, data: &[u8]) -> Option<(Self, usize)> {
-        if !is_data_type_enabled(dt) {
-            return None;
-        }
-        if matches!(dt, ZclDataType::OctetString | ZclDataType::CharString) {
-            let len = *data.first()? as usize;
-            let v = heapless::Vec::from_slice(data.get(1..1 + len)?).ok()?;
-            let value = if dt == ZclDataType::OctetString { Self::OctetString(v) } else { Self::CharString(v) };
-            return Some((value, 1 + len));
-        }
-        // Fixed-size types: read `n` little-endian bytes.
-        let n = data_type_size(dt)?;
-        let b = data.get(..n)?;
-        if dt == ZclDataType::SecurityKey128 {
-            let mut key = [0u8; 16];
-            key.copy_from_slice(b);
-            return Some((Self::SecurityKey128(key), 16));
-        }
-        let mut le = [0u8; 8];
-        le[..n].copy_from_slice(b);
-        let u = u64::from_le_bytes(le);
-        let value = match dt {
-            ZclDataType::NoData => Self::NoData,
-            ZclDataType::Bool => Self::Bool(u != 0),
-            ZclDataType::U8 => Self::U8(u as u8),
-            ZclDataType::Enum8 => Self::Enum8(u as u8),
-            ZclDataType::Bitmap8 => Self::Bitmap8(u as u8),
-            ZclDataType::I8 => Self::I8(u as i8),
-            ZclDataType::U16 => Self::U16(u as u16),
-            ZclDataType::Enum16 => Self::Enum16(u as u16),
-            ZclDataType::Bitmap16 => Self::Bitmap16(u as u16),
-            ZclDataType::Float16 => Self::Float16(u as u16),
-            ZclDataType::I16 => Self::I16(u as i16),
-            ZclDataType::U24 => Self::U24(u as u32),
-            ZclDataType::U32 => Self::U32(u as u32),
-            ZclDataType::Bitmap32 => Self::Bitmap32(u as u32),
-            ZclDataType::UtcTime => Self::UtcTime(u as u32),
-            ZclDataType::I32 => Self::I32(u as i32),
-            ZclDataType::U48 => Self::U48(u),
-            ZclDataType::U64 => Self::U64(u),
-            ZclDataType::Bitmap64 => Self::Bitmap64(u),
-            ZclDataType::IeeeAddr => Self::IeeeAddr(u),
-            ZclDataType::I64 => Self::I64(u as i64),
-            // Other fixed-size types (ClusterId, AttributeId, TimeOfDay,
-            // Date, BACnet OID) have no inline representation.
-            _ => return None,
-        };
-        Some((value, n))
+    /// Number of bytes this value occupies on the wire (excluding the
+    /// data-type tag).
+    #[inline]
+    #[must_use = "the value is only measured"]
+    pub const fn wire_len(&self) -> usize {
+        if let Some(bytes) = self.string_bytes() { bytes.len().saturating_add(1) } else { self.fixed_le().1 }
     }
 }
 
-impl ZclValue {
-    /// Integer value (sign-extended to 64 bits for signed types) and
-    /// signedness, for reportable-change comparison.
-    fn int_bits(&self) -> Option<(u64, bool)> {
-        Some(match *self {
-            Self::U8(v) => (v as u64, false),
-            Self::U16(v) => (v as u64, false),
-            Self::U24(v) | Self::U32(v) | Self::UtcTime(v) => (v as u64, false),
-            Self::U48(v) | Self::U64(v) => (v, false),
-            Self::I8(v) => (v as i64 as u64, true),
-            Self::I16(v) => (v as i64 as u64, true),
-            Self::I32(v) => (v as i64 as u64, true),
-            Self::I64(v) => (v as u64, true),
-            _ => return None,
-        })
-    }
+/// Return the fixed wire size (in bytes) for a data type, or `None` for
+/// variable-length types.
+#[inline]
+#[must_use = "the size is only looked up"]
+pub const fn data_type_size(dt: ZclDataType) -> Option<usize> {
+    // The discriminant is the ZCL type tag (ZCL r8 Table 2-11). Tags
+    // 0x08..=0x37 (dataN, bool, bitmapN, uintN, intN, enumN) encode the
+    // width in their low three bits; the remaining fixed-size tags are
+    // listed explicitly. Every other tag is variable length.
+    let tag = u8::from(dt);
+    Some(match tag {
+        0x00 => 0,
+        0x08..=0x37 => (tag & 7).widen::<usize>().saturating_add(1),
+        0x38 | 0xE8 | 0xE9 => 2, // semi; cluster/attribute ID
+        0x39 | 0xE0..=0xEA => 4, // single; ToD, date, UTC, BACnet OID
+        0x3A | 0xF0 => 8,        // double; EUI64
+        0xF1 => 16,              // key128
+        _ => return None,
+    })
+}
 
-    /// Check if the absolute difference between `self` and `other` reaches a
-    /// reportable-change threshold (ZCL r8 §2.5.7.1.7).
-    ///
-    /// Used by the reporting engine for reportable_change comparison.
-    /// Returns `true` if `self != other` and `|self - other| >= |threshold|`.
-    /// The reportable change is a magnitude: a negative signed threshold is
-    /// interpreted by its absolute value. For non-numeric or mismatched types,
-    /// returns `true` if the values differ.
-    pub fn exceeds_threshold(&self, other: &ZclValue, threshold: &ZclValue) -> bool {
-        let d = core::mem::discriminant(self);
-        let same_type = d == core::mem::discriminant(other) && d == core::mem::discriminant(threshold);
-        if same_type
-            && let (Some((a, signed)), Some((b, _)), Some((t, _))) =
-                (self.int_bits(), other.int_bits(), threshold.int_bits())
-        {
-            let (diff, t) =
-                if signed { ((a as i64).abs_diff(b as i64), (t as i64).unsigned_abs()) } else { (a.abs_diff(b), t) };
-            return diff != 0 && diff >= t;
-        }
-        match (self, other, threshold) {
-            (ZclValue::Float32(a), ZclValue::Float32(b), _) => a.to_bits() != b.to_bits(),
-            (ZclValue::Float32(_), _, _) | (_, ZclValue::Float32(_), _) => true,
-            (ZclValue::Float64(a), ZclValue::Float64(b), _) => a.to_bits() != b.to_bits(),
-            (ZclValue::Float64(_), _, _) | (_, ZclValue::Float64(_), _) => true,
-            // For non-numeric or mismatched types, any difference triggers
-            _ => self != other,
-        }
-    }
+/// Whether support for this data type is enabled in the current build.
+#[inline]
+#[must_use = "the data type is only queried"]
+pub const fn is_data_type_enabled(dt: ZclDataType) -> bool {
+    !matches!(dt, ZclDataType::Float32 | ZclDataType::Float64)
 }
 
 /// Convenience free function: serialize a value into `buf`.
 /// Returns the number of bytes written.
+#[inline]
 pub fn serialize_value(val: &ZclValue, buf: &mut [u8]) -> usize { val.serialize(buf) }
 
 /// Convenience free function: parse a value of a known type from `data`.
 /// Returns `(value, bytes_consumed)`.
+#[inline]
+#[must_use = "the value is only parsed"]
 pub fn parse_value(data_type: ZclDataType, data: &[u8]) -> Option<(ZclValue, usize)> {
     ZclValue::deserialize(data_type, data)
 }
 
 /// Whether a data type is "analog" (supports reportable change thresholds).
-pub fn is_analog_type(dt: ZclDataType) -> bool {
+#[inline]
+#[must_use = "the data type is only queried"]
+pub const fn is_analog_type(dt: ZclDataType) -> bool {
     matches!(
         dt,
         ZclDataType::U8
@@ -378,7 +519,9 @@ pub fn is_analog_type(dt: ZclDataType) -> bool {
 }
 
 /// Whether a data type is "discrete" (does not support reportable change).
-pub fn is_discrete_type(dt: ZclDataType) -> bool { !is_analog_type(dt) }
+#[inline]
+#[must_use = "the data type is only queried"]
+pub const fn is_discrete_type(dt: ZclDataType) -> bool { !is_analog_type(dt) }
 
 #[cfg(test)]
 mod tests {
@@ -386,42 +529,50 @@ mod tests {
 
     #[test]
     fn data_type_size_matches_zcl_table() {
-        use ZclDataType::*;
         let fixed = [
-            (NoData, 0),
-            (Bool, 1),
-            (Bitmap8, 1),
-            (Bitmap16, 2),
-            (Bitmap32, 4),
-            (Bitmap64, 8),
-            (U8, 1),
-            (U16, 2),
-            (U24, 3),
-            (U32, 4),
-            (U48, 6),
-            (U64, 8),
-            (I8, 1),
-            (I16, 2),
-            (I32, 4),
-            (I64, 8),
-            (Enum8, 1),
-            (Enum16, 2),
-            (Float16, 2),
-            (Float32, 4),
-            (Float64, 8),
-            (TimeOfDay, 4),
-            (Date, 4),
-            (UtcTime, 4),
-            (ClusterId, 2),
-            (AttributeId, 2),
-            (BacNetOid, 4),
-            (IeeeAddr, 8),
-            (SecurityKey128, 16),
+            (ZclDataType::NoData, 0),
+            (ZclDataType::Bool, 1),
+            (ZclDataType::Bitmap8, 1),
+            (ZclDataType::Bitmap16, 2),
+            (ZclDataType::Bitmap32, 4),
+            (ZclDataType::Bitmap64, 8),
+            (ZclDataType::U8, 1),
+            (ZclDataType::U16, 2),
+            (ZclDataType::U24, 3),
+            (ZclDataType::U32, 4),
+            (ZclDataType::U48, 6),
+            (ZclDataType::U64, 8),
+            (ZclDataType::I8, 1),
+            (ZclDataType::I16, 2),
+            (ZclDataType::I32, 4),
+            (ZclDataType::I64, 8),
+            (ZclDataType::Enum8, 1),
+            (ZclDataType::Enum16, 2),
+            (ZclDataType::Float16, 2),
+            (ZclDataType::Float32, 4),
+            (ZclDataType::Float64, 8),
+            (ZclDataType::TimeOfDay, 4),
+            (ZclDataType::Date, 4),
+            (ZclDataType::UtcTime, 4),
+            (ZclDataType::ClusterId, 2),
+            (ZclDataType::AttributeId, 2),
+            (ZclDataType::BacNetOid, 4),
+            (ZclDataType::IeeeAddr, 8),
+            (ZclDataType::SecurityKey128, 16),
         ];
         for (dt, n) in fixed {
             assert_eq!(super::data_type_size(dt), Some(n), "{dt:?}");
         }
-        for dt in [OctetString, CharString, OctetString16, CharString16, Array, Struct, Set, Bag] {
+        for dt in [
+            ZclDataType::OctetString,
+            ZclDataType::CharString,
+            ZclDataType::OctetString16,
+            ZclDataType::CharString16,
+            ZclDataType::Array,
+            ZclDataType::Struct,
+            ZclDataType::Set,
+            ZclDataType::Bag,
+        ] {
             assert_eq!(super::data_type_size(dt), None, "{dt:?}");
         }
     }
@@ -429,13 +580,13 @@ mod tests {
     #[test]
     fn serialize_never_panics_on_short_buffers() {
         let mut long = heapless::Vec::new();
-        long.extend_from_slice(&[b'x'; super::MAX_STRING_LEN]).unwrap();
+        assert_ok!(long.extend_from_slice(&[b'x'; super::MAX_STRING_LEN]));
         let values = [
             ZclValue::NoData,
             ZclValue::Bool(true),
             ZclValue::U8(1),
             ZclValue::I16(-2),
-            ZclValue::U24(0x123456),
+            ZclValue::U24(0x0012_3456),
             ZclValue::I32(-3),
             ZclValue::U48(0x1234_5678_9ABC),
             ZclValue::I64(-4),
@@ -447,20 +598,22 @@ mod tests {
             ZclValue::CharString(long.clone()),
             ZclValue::OctetString(long),
         ];
-        for v in &values {
-            let n = v.wire_len();
-            for len in 0..n {
-                let mut buf = [0xAAu8; 64];
-                assert_eq!(v.try_serialize(&mut buf[..len]), None);
-                assert_eq!(v.serialize(&mut buf[..len]), 0);
-                assert!(buf.iter().all(|&b| b == 0xAA), "partial write for {v:?}");
+        for value in &values {
+            let len = value.wire_len();
+            for short in 0..len {
+                let mut buf = [0xAA_u8; 64];
+                let part = assert_some!(buf.get_mut(..short));
+                assert_eq!(value.try_serialize(part), None);
+                assert_eq!(value.serialize(part), 0);
+                assert!(buf.iter().all(|&byte| byte == 0xAA), "partial write for {value:?}");
             }
-            let mut buf = [0u8; 64];
-            assert_eq!(v.try_serialize(&mut buf[..n]), Some(n));
-            if super::is_data_type_enabled(v.data_type()) && *v != ZclValue::NoData {
-                let (back, used) = ZclValue::deserialize(v.data_type(), &buf[..n]).unwrap();
-                assert_eq!(used, n);
-                assert_eq!(&back, v);
+            let mut buf = [0_u8; 64];
+            let wire = assert_some!(buf.get_mut(..len));
+            assert_eq!(value.try_serialize(wire), Some(len));
+            if super::is_data_type_enabled(value.data_type()) && *value != ZclValue::NoData {
+                let (back, used) = assert_some!(ZclValue::deserialize(value.data_type(), wire));
+                assert_eq!(used, len);
+                assert_eq!(&back, value);
             }
         }
     }
@@ -489,9 +642,9 @@ mod tests {
     #[test]
     fn float16_is_decoded_consistently_with_analog_classification() {
         assert!(super::is_analog_type(ZclDataType::Float16));
-        let (v, n) = ZclValue::deserialize(ZclDataType::Float16, &[0x00, 0x3C]).unwrap();
-        assert_eq!((v.clone(), n), (ZclValue::Float16(0x3C00), 2));
-        assert_eq!(v.data_type(), ZclDataType::Float16);
+        let (value, len) = assert_some!(ZclValue::deserialize(ZclDataType::Float16, &[0x00, 0x3C]));
+        assert_eq!((value.clone(), len), (ZclValue::Float16(0x3C00), 2));
+        assert_eq!(value.data_type(), ZclDataType::Float16);
         // 1.0 -> 2.0 crosses 0.5; 1.0 -> 1.0 does not.
         assert!(ZclValue::Float16(0x4000).exceeds_threshold(&ZclValue::Float16(0x3C00), &ZclValue::Float16(0x3800)));
         assert!(!ZclValue::Float16(0x3C00).exceeds_threshold(&ZclValue::Float16(0x3C00), &ZclValue::Float16(0x3800)));

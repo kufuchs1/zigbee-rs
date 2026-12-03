@@ -5,7 +5,8 @@ use crate::{
     ZclStatus,
     attribute::AttributeStore,
     clusters::AttributeStoreAccess,
-    data_types::{self, ZclDataType, ZclValue},
+    data_types::{ZclDataType, ZclValue, is_analog_type},
+    foundation::PayloadWriter,
 };
 
 /// Default reporting capacity for general-purpose products.
@@ -13,6 +14,12 @@ pub const MAX_REPORT_CONFIGS: usize = 16;
 
 /// Direction field in a reporting configuration record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "zigbee-runtime casts it to its wire code with `as`, which a non-exhaustive enum forbids; the switch to \
+              `u8::from` belongs to the integration step"
+)]
 pub enum ReportDirection {
     /// Send reports (direction = 0x00).
     Send    = 0x00,
@@ -20,39 +27,197 @@ pub enum ReportDirection {
     Receive = 0x01,
 }
 
+impl ReportDirection {
+    /// The direction with the wire code `code`, `None` for a reserved one.
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0x00 => Some(Self::Send),
+            0x01 => Some(Self::Receive),
+            _ => None,
+        }
+    }
+}
+
+const impl From<ReportDirection> for u8 {
+    /// The direction field on the wire (ZCL r8 §2.5.7.1.1).
+    #[inline]
+    fn from(direction: ReportDirection) -> Self {
+        match direction {
+            ReportDirection::Send => 0x00,
+            ReportDirection::Receive => 0x01,
+        }
+    }
+}
+
 /// Reporting configuration for a single attribute.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime and zigbee-tests build configurations with struct literals; the switch to a constructor \
+              belongs to the integration step"
+)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingConfig`; the rename belongs to the integration \
+              step"
+)]
 pub struct ReportingConfig {
-    pub direction:         ReportDirection,
+    /// The attribute reported.
     pub attribute_id:      AttributeId,
+    /// The attribute's data type (`NoData` for a Receive configuration).
     pub data_type:         ZclDataType,
+    /// Whether this device sends or receives the reports.
+    pub direction:         ReportDirection,
+    /// Maximum interval: 0 disables periodic reports; 0xFFFF disables automatic
+    /// reports. The timeout period of a Receive configuration.
+    pub max_interval:      u16,
     /// Minimum reporting interval in seconds.
     pub min_interval:      u16,
-    /// Maximum interval: 0 disables periodic reports; 0xFFFF disables automatic
-    /// reports.
-    pub max_interval:      u16,
     /// Minimum change to trigger a report (for analog types).
     pub reportable_change: Option<ZclValue>,
 }
 
 /// Configure Reporting request (command 0x06).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConfigureReportingRequest {
+    /// The configuration records, in request order.
     pub configs: heapless::Vec<ReportingConfig, MAX_REPORT_CONFIGS>,
 }
 
 /// A single status record in the Configure Reporting Response.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to the \
+              integration step"
+)]
 pub struct ConfigureReportingStatusRecord {
-    pub status:       ZclStatus,
-    pub direction:    ReportDirection,
+    /// The attribute configured.
     pub attribute_id: AttributeId,
+    /// The direction of the configuration.
+    pub direction:    ReportDirection,
+    /// The outcome of the configuration.
+    pub status:       ZclStatus,
 }
 
 /// Configure Reporting response (command 0x07).
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to the \
+              integration step"
+)]
 pub struct ConfigureReportingResponse {
+    /// One status record per configuration record, in request order.
     pub records: heapless::Vec<ConfigureReportingStatusRecord, MAX_REPORT_CONFIGS>,
+}
+
+/// An attribute report record (used in Report Attributes command 0x0A).
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime and zigbee-tests build reports with struct literals; the switch to a constructor belongs \
+              to the integration step"
+)]
+pub struct AttributeReport {
+    /// The attribute's data type.
+    pub data_type: ZclDataType,
+    /// The attribute reported.
+    pub id:        AttributeId,
+    /// The attribute's value.
+    pub value:     ZclValue,
+}
+
+/// Report Attributes payload (command 0x0A).
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime builds payloads with struct literals; the switch to a constructor belongs to the \
+              integration step"
+)]
+pub struct ReportAttributes {
+    /// The reports, in payload order.
+    pub reports: heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS>,
+}
+
+/// Internal state for a single configured report.
+#[derive(Debug, Clone)]
+struct ReportState {
+    /// The cluster of the reported attribute.
+    cluster_id: u16,
+    /// The reporting configuration.
+    config:     ReportingConfig,
+    /// Seconds elapsed since the last report was sent.
+    elapsed:    u16,
+    /// The endpoint of the reported attribute.
+    endpoint:   u8,
+    /// An explicit request made the report due on the next pass.
+    forced:     bool,
+    /// Last reported value (for change detection).
+    last_value: Option<ZclValue>,
+}
+
+/// Engine that tracks configured reports and decides when to generate them.
+#[derive(Debug)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingEngine`; the rename belongs to the integration \
+              step"
+)]
+pub struct ReportingEngine {
+    /// The configured reports, in configuration order.
+    states: heapless::Vec<ReportState, MAX_REPORT_CONFIGS>,
+}
+
+/// Read Reporting Configuration request (command 0x08).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ReadReportingConfigRequest {
+    /// The configurations to read, in request order.
+    pub records: heapless::Vec<ReadReportingConfigRecord, MAX_REPORT_CONFIGS>,
+}
+
+/// A single record in the Read Reporting Configuration request.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ReadReportingConfigRecord {
+    /// The attribute whose configuration is read.
+    pub attribute_id: AttributeId,
+    /// The direction of the configuration.
+    pub direction:    ReportDirection,
+}
+
+/// Read Reporting Configuration Response (command 0x09).
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to the \
+              integration step"
+)]
+pub struct ReadReportingConfigResponse {
+    /// One record per configuration read, in request order.
+    pub records: heapless::Vec<ReadReportingConfigResponseRecord, MAX_REPORT_CONFIGS>,
+}
+
+/// A single record in the Read Reporting Configuration Response.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to the \
+              integration step"
+)]
+pub struct ReadReportingConfigResponseRecord {
+    /// The attribute whose configuration is read.
+    pub attribute_id: AttributeId,
+    /// Present only when status == Success and direction == Send.
+    pub config:       Option<ReportingConfig>,
+    /// The direction of the configuration.
+    pub direction:    ReportDirection,
+    /// The outcome of the read.
+    pub status:       ZclStatus,
+    /// Timeout period, present when status == Success and direction == Receive.
+    pub timeout:      Option<u16>,
 }
 
 impl ConfigureReportingResponse {
@@ -60,97 +225,69 @@ impl ConfigureReportingResponse {
     ///
     /// Per ZCL spec: if all statuses are Success, send a single record with
     /// status=Success only. Otherwise, send individual status records.
+    #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        // Check if all succeeded
-        let all_success = self.records.iter().all(|r| r.status == ZclStatus::Success);
-        if all_success {
-            if buf.is_empty() {
-                return 0;
-            }
-            buf[0] = ZclStatus::Success as u8;
-            return 1;
+        let mut out = PayloadWriter::new(buf);
+        if self.records.iter().all(|record| record.status == ZclStatus::Success) {
+            return usize::from(out.put(&[u8::from(ZclStatus::Success)]).is_some());
         }
-        let mut pos = 0;
-        for rec in &self.records {
-            // Need 1 (status) + 1 (direction) + 2 (attr_id) = 4 bytes
-            if pos + 4 > buf.len() {
+        for record in &self.records {
+            let [low, high] = record.attribute_id.0.to_le_bytes();
+            if out.put(&[u8::from(record.status), u8::from(record.direction), low, high]).is_none() {
                 break;
             }
-            buf[pos] = rec.status as u8;
-            pos += 1;
-            buf[pos] = rec.direction as u8;
-            pos += 1;
-            let b = rec.attribute_id.0.to_le_bytes();
-            buf[pos] = b[0];
-            buf[pos + 1] = b[1];
-            pos += 2;
         }
-        pos
+        out.len()
     }
 }
 
-/// An attribute report record (used in Report Attributes command 0x0A).
-#[derive(Debug, Clone)]
-pub struct AttributeReport {
-    pub id:        AttributeId,
-    pub data_type: ZclDataType,
-    pub value:     ZclValue,
-}
-
-/// Report Attributes payload (command 0x0A).
-#[derive(Debug, Clone)]
-pub struct ReportAttributes {
-    pub reports: heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS>,
-}
-
 impl ReportAttributes {
+    /// Number of leading reports that [`serialize`](Self::serialize) can fit
+    /// in `capacity` bytes. Callers can use this to avoid marking reports
+    /// as sent that were not transmitted.
+    #[inline]
+    #[must_use = "the reports are only measured"]
+    pub fn records_fitting(&self, capacity: usize) -> usize {
+        let mut used = 0_usize;
+        self.reports
+            .iter()
+            .take_while(|report| {
+                used = used.saturating_add(3).saturating_add(report.value.wire_len());
+                used <= capacity
+            })
+            .count()
+    }
+
     /// Serialize Report Attributes payload to ZCL wire format.
     ///
     /// Only complete records are written; serialization stops at the first
     /// record that does not fit. Never panics.
+    #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        let mut pos = 0;
-        for rpt in &self.reports {
-            let rest = &mut buf[pos..];
-            let Some(hdr) = rest.get_mut(..3) else { break };
-            hdr[..2].copy_from_slice(&rpt.id.0.to_le_bytes());
-            hdr[2] = rpt.data_type as u8;
-            let Some(n) = rpt.value.try_serialize(&mut rest[3..]) else {
-                break;
-            };
-            pos += 3 + n;
-        }
-        pos
-    }
-
-    /// Number of leading reports that [`serialize`](Self::serialize) can fit
-    /// in `capacity` bytes. Callers can use this to avoid marking reports
-    /// as sent that were not transmitted.
-    pub fn records_fitting(&self, capacity: usize) -> usize {
-        let mut used = 0;
-        let mut count = 0;
-        for rpt in &self.reports {
-            used += 3 + rpt.value.wire_len();
-            if used > capacity {
+        let mut out = PayloadWriter::new(buf);
+        for report in &self.reports {
+            let [low, high] = report.id.0.to_le_bytes();
+            if out.put_value(&[low, high, u8::from(report.data_type)], &report.value).is_none() {
                 break;
             }
-            count += 1;
         }
-        count
+        out.len()
     }
 }
 
 impl ConfigureReportingRequest {
     /// Parse a non-empty sequence of complete reporting records.
+    #[inline]
+    #[must_use = "the request is only parsed"]
     pub fn parse(data: &[u8]) -> Option<Self> {
         if data.is_empty() {
             return None;
         }
         let mut configs = heapless::Vec::new();
-        let mut i = 0;
-        while i < data.len() {
-            let (config, consumed) = ReportingConfig::parse_record(&data[i..])?;
-            i += consumed;
+        let mut rest = data;
+        while !rest.is_empty() {
+            let (config, consumed) = ReportingConfig::parse_record(rest)?;
+            rest = rest.get(consumed..)?;
             configs.push(config).ok()?;
         }
         Some(Self { configs })
@@ -158,112 +295,78 @@ impl ConfigureReportingRequest {
 }
 
 impl ReportingConfig {
-    /// Parse one Configure Reporting attribute record (ZCL wire format).
-    ///
-    /// Returns the configuration and the number of bytes consumed.
-    pub fn parse_record(data: &[u8]) -> Option<(Self, usize)> {
-        let direction = match *data.first()? {
-            0x00 => ReportDirection::Send,
-            0x01 => ReportDirection::Receive,
-            _ => return None,
-        };
-        let mut i = 1;
-        if i + 2 > data.len() {
-            return None;
-        }
-        let attr_id = AttributeId(u16::from_le_bytes([data[i], data[i + 1]]));
-        i += 2;
-
-        if direction == ReportDirection::Send {
-            if i + 5 > data.len() {
-                return None;
-            }
-            let dt = ZclDataType::from_u8(data[i])?;
-            i += 1;
-            let min_interval = u16::from_le_bytes([data[i], data[i + 1]]);
-            i += 2;
-            let max_interval = u16::from_le_bytes([data[i], data[i + 1]]);
-            i += 2;
-            // Reportable change only for analog types
-            let reportable_change = if data_types::is_analog_type(dt) {
-                let (val, consumed) = ZclValue::deserialize(dt, &data[i..])?;
-                i += consumed;
-                Some(val)
-            } else {
-                None
-            };
-            Some((
-                ReportingConfig {
-                    direction,
-                    attribute_id: attr_id,
-                    data_type: dt,
-                    min_interval,
-                    max_interval,
-                    reportable_change,
-                },
-                i,
-            ))
-        } else {
-            // Receive direction: timeout period
-            if i + 2 > data.len() {
-                return None;
-            }
-            let timeout = u16::from_le_bytes([data[i], data[i + 1]]);
-            i += 2;
-            Some((
-                ReportingConfig {
-                    direction,
-                    attribute_id: attr_id,
-                    data_type: ZclDataType::NoData,
-                    min_interval: 0,
-                    max_interval: timeout,
-                    reportable_change: None,
-                },
-                i,
-            ))
-        }
-    }
-
     /// Serialize this configuration as one Configure Reporting attribute
     /// record (the exact inverse of [`parse_record`](Self::parse_record)).
     ///
     /// Returns `None` without a usable result when `buf` is too short or an
     /// analog Send record has no representable reportable change.
+    #[inline]
     pub fn encode_record(&self, buf: &mut [u8]) -> Option<usize> {
-        let head = buf.get_mut(..3)?;
-        head[0] = self.direction as u8;
-        head[1..3].copy_from_slice(&self.attribute_id.0.to_le_bytes());
+        let mut out = PayloadWriter::new(buf);
+        let direction = u8::from(self.direction);
+        let [id_low, id_high] = self.attribute_id.0.to_le_bytes();
+        let [max_low, max_high] = self.max_interval.to_le_bytes();
         if self.direction == ReportDirection::Receive {
-            buf.get_mut(3..5)?.copy_from_slice(&self.max_interval.to_le_bytes());
-            return Some(5);
+            out.put(&[direction, id_low, id_high, max_low, max_high])?;
+            return Some(out.len());
         }
-        let body = buf.get_mut(3..8)?;
-        body[0] = self.data_type as u8;
-        body[1..3].copy_from_slice(&self.min_interval.to_le_bytes());
-        body[3..5].copy_from_slice(&self.max_interval.to_le_bytes());
-        if !data_types::is_analog_type(self.data_type) {
-            return Some(8);
+        let [min_low, min_high] = self.min_interval.to_le_bytes();
+        let record = [direction, id_low, id_high, u8::from(self.data_type), min_low, min_high, max_low, max_high];
+        if is_analog_type(self.data_type) {
+            out.put_value(&record, self.reportable_change.as_ref()?)?;
+        } else {
+            out.put(&record)?;
         }
-        let change = self.reportable_change.as_ref()?;
-        let n = change.try_serialize(buf.get_mut(8..)?)?;
-        Some(8 + n)
+        Some(out.len())
+    }
+
+    /// Parse one Configure Reporting attribute record (ZCL wire format).
+    ///
+    /// Returns the configuration and the number of bytes consumed.
+    #[inline]
+    #[must_use = "the record is only parsed"]
+    pub fn parse_record(data: &[u8]) -> Option<(Self, usize)> {
+        let (&direction_code, after_direction) = data.split_first()?;
+        let direction = ReportDirection::from_code(direction_code)?;
+        let (&id_bytes, after_id) = after_direction.split_first_chunk::<2>()?;
+        let attribute_id = AttributeId(u16::from_le_bytes(id_bytes));
+
+        if direction == ReportDirection::Receive {
+            // Receive direction: timeout period
+            let (&timeout, _) = after_id.split_first_chunk::<2>()?;
+            let config = Self {
+                attribute_id,
+                data_type: ZclDataType::NoData,
+                direction,
+                max_interval: u16::from_le_bytes(timeout),
+                min_interval: 0,
+                reportable_change: None,
+            };
+            return Some((config, 5));
+        }
+        let (&[tag, min_low, min_high, max_low, max_high], after_intervals) = after_id.split_first_chunk::<5>()?;
+        let data_type = ZclDataType::from_u8(tag)?;
+        // Reportable change only for analog types
+        let (reportable_change, change_len) = if is_analog_type(data_type) {
+            let (change, consumed) = ZclValue::deserialize(data_type, after_intervals)?;
+            (Some(change), consumed)
+        } else {
+            (None, 0)
+        };
+        let config = Self {
+            attribute_id,
+            data_type,
+            direction,
+            max_interval: u16::from_le_bytes([max_low, max_high]),
+            min_interval: u16::from_le_bytes([min_low, min_high]),
+            reportable_change,
+        };
+        Some((config, change_len.saturating_add(8)))
     }
 }
 
-/// Internal state for a single configured report.
-#[derive(Debug, Clone)]
-struct ReportState {
-    endpoint:   u8,
-    cluster_id: u16,
-    config:     ReportingConfig,
-    /// Seconds elapsed since the last report was sent.
-    elapsed:    u16,
-    /// Last reported value (for change detection).
-    last_value: Option<ZclValue>,
-    forced:     bool,
-}
-
 impl ReportState {
+    /// Whether a report of `current` is due.
     fn report_due(&self, current: &ZclValue) -> bool {
         if self.forced {
             return true;
@@ -277,13 +380,14 @@ impl ReportState {
         if self.elapsed < self.config.min_interval {
             return false;
         }
-        match (&self.last_value, &self.config.reportable_change) {
+        match (self.last_value.as_ref(), self.config.reportable_change.as_ref()) {
             (Some(last), Some(change)) => current.exceeds_threshold(last, change),
             (Some(last), None) => last != current,
             (None, _) => true,
         }
     }
 
+    /// Record that `current` was reported.
     fn reported(&mut self, current: &ZclValue) {
         self.elapsed = 0;
         self.last_value = Some(current.clone());
@@ -291,25 +395,143 @@ impl ReportState {
     }
 }
 
-/// Engine that tracks configured reports and decides when to generate them.
-#[derive(Debug)]
-pub struct ReportingEngine {
-    states: heapless::Vec<ReportState, MAX_REPORT_CONFIGS>,
-}
-
 impl Default for ReportingEngine {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl ReportingEngine {
-    pub const fn new() -> Self { Self { states: heapless::Vec::new() } }
+    /// Check reports for a cluster using a type-erased attribute store (trait
+    /// object).
+    ///
+    /// Appends due reports to the provided `out` vec. Used by the runtime to
+    /// work with `dyn AttributeStoreAccess` without knowing the concrete `N`.
+    #[inline]
+    pub fn check_and_collect_dyn(
+        &mut self,
+        endpoint: u8,
+        cluster_id: u16,
+        store: &dyn AttributeStoreAccess,
+        out: &mut heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS>,
+    ) {
+        for state in &mut self.states {
+            if state.config.direction != ReportDirection::Send {
+                continue;
+            }
+            if state.endpoint != endpoint || state.cluster_id != cluster_id {
+                continue;
+            }
+
+            let Some(current) = store.get(state.config.attribute_id) else { continue };
+
+            if state.report_due(current) {
+                state.reported(current);
+                if let Some(definition) = store.find(state.config.attribute_id) {
+                    // A full `out` drops the report, as the caller asked for
+                    // no more.
+                    out.push(AttributeReport {
+                        data_type: definition.data_type,
+                        id:        state.config.attribute_id,
+                        value:     current.clone(),
+                    })
+                    .unwrap_or_else(drop);
+                }
+            }
+        }
+    }
+
+    /// Check all configured reports and generate a `ReportAttributes` payload
+    /// if any reports are due.
+    #[inline]
+    pub fn check_and_report<const N: usize>(&mut self, store: &AttributeStore<N>) -> Option<ReportAttributes> {
+        self.check_and_report_filtered(None, None, store)
+    }
+
+    /// Check reports for a specific cluster and generate a `ReportAttributes`
+    /// payload if any are due.
+    #[inline]
+    pub fn check_and_report_cluster<const N: usize>(
+        &mut self,
+        endpoint: u8,
+        cluster_id: u16,
+        store: &AttributeStore<N>,
+    ) -> Option<ReportAttributes> {
+        self.check_and_report_filtered(Some(endpoint), Some(cluster_id), store)
+    }
+
+    /// Check the reports of endpoint `filter_ep` and cluster `filter_cluster`
+    /// (every endpoint or cluster for `None`) and generate a
+    /// `ReportAttributes` payload if any are due.
+    fn check_and_report_filtered<const N: usize>(
+        &mut self,
+        filter_ep: Option<u8>,
+        filter_cluster: Option<u16>,
+        store: &AttributeStore<N>,
+    ) -> Option<ReportAttributes> {
+        // As many reports as configurations.
+        let mut reports: heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS> = heapless::Vec::new();
+
+        for state in &mut self.states {
+            if state.config.direction != ReportDirection::Send {
+                continue;
+            }
+
+            // Filter by endpoint/cluster if specified
+            if let Some(endpoint) = filter_ep
+                && state.endpoint != endpoint
+            {
+                continue;
+            }
+            if let Some(cluster) = filter_cluster
+                && state.cluster_id != cluster
+            {
+                continue;
+            }
+
+            let Some(current) = store.get(state.config.attribute_id) else { continue };
+
+            if state.report_due(current) {
+                state.reported(current);
+                if let Some(definition) = store.find(state.config.attribute_id) {
+                    reports
+                        .push(AttributeReport {
+                            data_type: definition.data_type,
+                            id:        state.config.attribute_id,
+                            value:     current.clone(),
+                        })
+                        .unwrap_or_else(drop);
+                }
+            }
+        }
+
+        if reports.is_empty() { None } else { Some(ReportAttributes { reports }) }
+    }
+
+    /// Every stored configuration as `(endpoint, cluster_id, config)`, in
+    /// insertion order. Used to snapshot the engine for persistence.
+    #[inline]
+    pub fn configs(&self) -> impl Iterator<Item = (u8, u16, &ReportingConfig)> {
+        self.states.iter().map(|state| (state.endpoint, state.cluster_id, &state.config))
+    }
 
     /// Add or replace a reporting configuration (legacy, no cluster tracking).
+    ///
+    /// # Errors
+    ///
+    /// `InsufficientSpace` when [`MAX_REPORT_CONFIGS`] other configurations
+    /// are stored.
+    #[inline]
     pub fn configure(&mut self, config: ReportingConfig) -> Result<(), ZclStatus> {
         self.configure_for_cluster(0, 0, config)
     }
 
     /// Add or replace a reporting configuration for a specific cluster.
+    ///
+    /// # Errors
+    ///
+    /// `InsufficientSpace` when [`MAX_REPORT_CONFIGS`] other configurations
+    /// are stored.
+    #[inline]
     pub fn configure_for_cluster(
         &mut self,
         endpoint: u8,
@@ -317,7 +539,7 @@ impl ReportingEngine {
         config: ReportingConfig,
     ) -> Result<(), ZclStatus> {
         // Replace existing config for the same attribute on the same cluster
-        for state in self.states.iter_mut() {
+        for state in &mut self.states {
             if state.endpoint == endpoint
                 && state.cluster_id == cluster_id
                 && state.config.attribute_id == config.attribute_id
@@ -331,15 +553,23 @@ impl ReportingEngine {
             }
         }
         self.states
-            .push(ReportState { endpoint, cluster_id, config, elapsed: 0, last_value: None, forced: false })
-            .map_err(|_| ZclStatus::InsufficientSpace)
+            .push(ReportState { cluster_id, config, elapsed: 0, endpoint, forced: false, last_value: None })
+            .or(Err(ZclStatus::InsufficientSpace))
     }
 
-    /// Advance all timers by `elapsed_secs`.
-    pub fn tick(&mut self, elapsed_secs: u16) {
-        for state in self.states.iter_mut() {
-            state.elapsed = state.elapsed.saturating_add(elapsed_secs);
+    /// Count how many distinct clusters have reporting configured on an
+    /// endpoint.
+    #[inline]
+    #[must_use = "the configurations are only counted"]
+    pub fn configured_cluster_count(&self, endpoint: u8) -> usize {
+        // As many clusters as configurations at most.
+        let mut seen: heapless::Vec<u16, MAX_REPORT_CONFIGS> = heapless::Vec::new();
+        for state in &self.states {
+            if state.endpoint == endpoint && !seen.contains(&state.cluster_id) {
+                seen.push(state.cluster_id).unwrap_or_else(drop);
+            }
         }
+        seen.len()
     }
 
     /// Make every locally-sent report due on the next reporting pass.
@@ -348,101 +578,18 @@ impl ReportingEngine {
     /// threshold exactly once, including when automatic reporting is disabled.
     /// It is intended for explicit operator actions such as a device button
     /// requesting an immediate telemetry snapshot.
+    #[inline]
     pub fn force_all_due(&mut self) {
-        for state in self.states.iter_mut() {
+        for state in &mut self.states {
             if state.config.direction == ReportDirection::Send {
                 state.forced = true;
             }
         }
     }
 
-    /// Check all configured reports and generate a `ReportAttributes` payload
-    /// if any reports are due.
-    pub fn check_and_report<const N: usize>(&mut self, store: &AttributeStore<N>) -> Option<ReportAttributes> {
-        self.check_and_report_filtered(None, None, store)
-    }
-
-    /// Check reports for a specific cluster and generate a `ReportAttributes`
-    /// payload if any are due.
-    pub fn check_and_report_cluster<const N: usize>(
-        &mut self,
-        endpoint: u8,
-        cluster_id: u16,
-        store: &AttributeStore<N>,
-    ) -> Option<ReportAttributes> {
-        self.check_and_report_filtered(Some(endpoint), Some(cluster_id), store)
-    }
-
-    fn check_and_report_filtered<const N: usize>(
-        &mut self,
-        filter_ep: Option<u8>,
-        filter_cluster: Option<u16>,
-        store: &AttributeStore<N>,
-    ) -> Option<ReportAttributes> {
-        let mut reports: heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS> = heapless::Vec::new();
-
-        for state in self.states.iter_mut() {
-            if state.config.direction != ReportDirection::Send {
-                continue;
-            }
-
-            // Filter by endpoint/cluster if specified
-            if let Some(ep) = filter_ep
-                && state.endpoint != ep
-            {
-                continue;
-            }
-            if let Some(cl) = filter_cluster
-                && state.cluster_id != cl
-            {
-                continue;
-            }
-
-            let current = store.get(state.config.attribute_id);
-            let current = match current {
-                Some(v) => v,
-                None => continue,
-            };
-
-            if state.report_due(current) {
-                state.reported(current);
-                if let Some(def) = store.find(state.config.attribute_id) {
-                    let _ = reports.push(AttributeReport {
-                        id:        state.config.attribute_id,
-                        data_type: def.data_type,
-                        value:     current.clone(),
-                    });
-                }
-            }
-        }
-
-        if reports.is_empty() { None } else { Some(ReportAttributes { reports }) }
-    }
-
-    /// Check if any reporting has been configured for a specific cluster.
-    ///
-    /// Returns `true` if at least one attribute on this cluster/endpoint has
-    /// a reporting configuration. Useful for detecting when ZHA has completed
-    /// its Configure Reporting step for a given cluster (interview detection).
-    pub fn has_cluster_configured(&self, endpoint: u8, cluster_id: u16) -> bool {
-        self.states.iter().any(|s| s.endpoint == endpoint && s.cluster_id == cluster_id)
-    }
-
-    /// Count how many distinct clusters have reporting configured on an
-    /// endpoint.
-    pub fn configured_cluster_count(&self, endpoint: u8) -> usize {
-        let mut count = 0u16;
-        let mut seen: heapless::Vec<u16, MAX_REPORT_CONFIGS> = heapless::Vec::new();
-        for s in self.states.iter() {
-            if s.endpoint == endpoint && !seen.contains(&s.cluster_id) {
-                let _ = seen.push(s.cluster_id);
-                count += 1;
-            }
-        }
-        count as usize
-    }
-
     /// Look up the reporting configuration for a specific attribute.
+    #[inline]
+    #[must_use = "the configuration is only looked up"]
     pub fn get_config(
         &self,
         endpoint: u8,
@@ -452,175 +599,124 @@ impl ReportingEngine {
     ) -> Option<&ReportingConfig> {
         self.states
             .iter()
-            .find(|s| {
-                s.endpoint == endpoint
-                    && s.cluster_id == cluster_id
-                    && s.config.direction == direction
-                    && s.config.attribute_id == attr_id
+            .find(|state| {
+                state.endpoint == endpoint
+                    && state.cluster_id == cluster_id
+                    && state.config.direction == direction
+                    && state.config.attribute_id == attr_id
             })
-            .map(|s| &s.config)
+            .map(|state| &state.config)
     }
 
-    /// Every stored configuration as `(endpoint, cluster_id, config)`, in
-    /// insertion order. Used to snapshot the engine for persistence.
-    pub fn configs(&self) -> impl Iterator<Item = (u8, u16, &ReportingConfig)> {
-        self.states.iter().map(|s| (s.endpoint, s.cluster_id, &s.config))
-    }
-
-    /// Check reports for a cluster using a type-erased attribute store (trait
-    /// object).
+    /// Check if any reporting has been configured for a specific cluster.
     ///
-    /// Appends due reports to the provided `out` vec. Used by the runtime to
-    /// work with `dyn AttributeStoreAccess` without knowing the concrete `N`.
-    pub fn check_and_collect_dyn(
-        &mut self,
-        endpoint: u8,
-        cluster_id: u16,
-        store: &dyn AttributeStoreAccess,
-        out: &mut heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS>,
-    ) {
-        for state in self.states.iter_mut() {
-            if state.config.direction != ReportDirection::Send {
-                continue;
-            }
-            if state.endpoint != endpoint || state.cluster_id != cluster_id {
-                continue;
-            }
+    /// Returns `true` if at least one attribute on this cluster/endpoint has
+    /// a reporting configuration. Useful for detecting when ZHA has completed
+    /// its Configure Reporting step for a given cluster (interview detection).
+    #[inline]
+    #[must_use = "the configurations are only queried"]
+    pub fn has_cluster_configured(&self, endpoint: u8, cluster_id: u16) -> bool {
+        self.states.iter().any(|state| state.endpoint == endpoint && state.cluster_id == cluster_id)
+    }
 
-            let current = match store.get(state.config.attribute_id) {
-                Some(v) => v,
-                None => continue,
-            };
+    /// An engine without configurations.
+    #[inline]
+    #[must_use = "the engine is only built"]
+    pub const fn new() -> Self { Self { states: heapless::Vec::new() } }
 
-            if state.report_due(current) {
-                state.reported(current);
-                if let Some(def) = store.find(state.config.attribute_id) {
-                    let _ = out.push(AttributeReport {
-                        id:        state.config.attribute_id,
-                        data_type: def.data_type,
-                        value:     current.clone(),
-                    });
-                }
-            }
+    /// Advance all timers by `elapsed_secs`.
+    #[inline]
+    pub fn tick(&mut self, elapsed_secs: u16) {
+        for state in &mut self.states {
+            state.elapsed = state.elapsed.saturating_add(elapsed_secs);
         }
     }
-}
-
-/// Whether a data type is "analog" (supports reportable change).
-fn is_analog_type(dt: ZclDataType) -> bool { data_types::is_analog_type(dt) }
-
-/// Read Reporting Configuration request (command 0x08).
-#[derive(Debug, Clone)]
-pub struct ReadReportingConfigRequest {
-    pub records: heapless::Vec<ReadReportingConfigRecord, MAX_REPORT_CONFIGS>,
-}
-
-/// A single record in the Read Reporting Configuration request.
-#[derive(Debug, Clone)]
-pub struct ReadReportingConfigRecord {
-    pub direction:    ReportDirection,
-    pub attribute_id: AttributeId,
 }
 
 impl ReadReportingConfigRequest {
     /// Parse a non-empty sequence of complete reporting records.
+    #[inline]
+    #[must_use = "the request is only parsed"]
     pub fn parse(data: &[u8]) -> Option<Self> {
-        if data.is_empty() || !data.len().is_multiple_of(3) {
+        let (record_bytes, remainder) = data.as_chunks::<3>();
+        if record_bytes.is_empty() || !remainder.is_empty() {
             return None;
         }
         let mut records = heapless::Vec::new();
-        let mut i = 0;
-        while i + 2 < data.len() {
-            let direction = match data[i] {
-                0x00 => ReportDirection::Send,
-                0x01 => ReportDirection::Receive,
-                _ => return None,
-            };
-            i += 1;
-            let attr_id = AttributeId(u16::from_le_bytes([data[i], data[i + 1]]));
-            i += 2;
-            records.push(ReadReportingConfigRecord { direction, attribute_id: attr_id }).ok()?;
+        for &[direction_code, id_low, id_high] in record_bytes {
+            let direction = ReportDirection::from_code(direction_code)?;
+            let attribute_id = AttributeId(u16::from_le_bytes([id_low, id_high]));
+            records.push(ReadReportingConfigRecord { attribute_id, direction }).ok()?;
         }
         Some(Self { records })
     }
 }
 
-/// Read Reporting Configuration Response (command 0x09).
-#[derive(Debug, Clone)]
-pub struct ReadReportingConfigResponse {
-    pub records: heapless::Vec<ReadReportingConfigResponseRecord, MAX_REPORT_CONFIGS>,
-}
-
-/// A single record in the Read Reporting Configuration Response.
-#[derive(Debug, Clone)]
-pub struct ReadReportingConfigResponseRecord {
-    pub status:       ZclStatus,
-    pub direction:    ReportDirection,
-    pub attribute_id: AttributeId,
-    /// Present only when status == Success and direction == Send.
-    pub config:       Option<ReportingConfig>,
-    /// Timeout period, present when status == Success and direction == Receive.
-    pub timeout:      Option<u16>,
-}
-
 impl ReadReportingConfigResponse {
     /// Serialize the response to ZCL payload bytes.
-    /// Direction-aware: Send records get data_type/min/max/change,
+    /// Direction-aware: Send records get `data_type`/min/max/change,
     /// Receive records get timeout only (per ZCL spec §2.5.7.1.6).
     ///
     /// Only complete records are written: serialization stops at the first
     /// record that does not fit, so the payload carries as many records as
     /// fit and stays well-formed. Never panics.
+    #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        let mut pos = 0;
-        for rec in &self.records {
-            match rec.serialize_into(&mut buf[pos..]) {
-                Some(n) => pos += n,
-                None => break,
+        let mut out = PayloadWriter::new(buf);
+        for record in &self.records {
+            if record.serialize_into(&mut out).is_none() {
+                break;
             }
         }
-        pos
+        out.len()
     }
 }
 
 impl ReadReportingConfigResponseRecord {
-    /// Serialize one complete record, or `None` if it does not fit.
-    fn serialize_into(&self, buf: &mut [u8]) -> Option<usize> {
-        let hdr = buf.get_mut(..4)?;
-        hdr[1] = self.direction as u8;
-        hdr[2..4].copy_from_slice(&self.attribute_id.0.to_le_bytes());
-        let mut status = self.status;
-        let mut pos = 4;
-        if status == ZclStatus::Success {
-            match (self.direction, &self.config, self.timeout) {
-                (ReportDirection::Send, Some(cfg), _) => {
-                    let b = buf.get_mut(4..9)?;
-                    b[0] = cfg.data_type as u8;
-                    b[1..3].copy_from_slice(&cfg.min_interval.to_le_bytes());
-                    b[3..5].copy_from_slice(&cfg.max_interval.to_le_bytes());
-                    pos = 9;
-                    // The reportable change field is present for analog
-                    // types only, and then it is mandatory.
-                    if is_analog_type(cfg.data_type) {
-                        match &cfg.reportable_change {
-                            Some(change) => pos += change.try_serialize(&mut buf[9..])?,
-                            None => {
-                                status = ZclStatus::Failure;
-                                pos = 4;
-                            },
-                        }
-                    }
-                },
-                (ReportDirection::Receive, _, Some(timeout)) => {
-                    buf.get_mut(4..6)?.copy_from_slice(&timeout.to_le_bytes());
-                    pos = 6;
-                },
-                // A success record without its body cannot be encoded.
-                _ => status = ZclStatus::Failure,
-            }
+    /// Append one complete record to `out`, or `None` if it does not fit.
+    fn serialize_into(&self, out: &mut PayloadWriter<'_>) -> Option<()> {
+        let direction = u8::from(self.direction);
+        let [id_low, id_high] = self.attribute_id.0.to_le_bytes();
+        let failure = [u8::from(ZclStatus::Failure), direction, id_low, id_high];
+        if self.status != ZclStatus::Success {
+            return out.put(&[u8::from(self.status), direction, id_low, id_high]);
         }
-        buf[0] = status as u8;
-        Some(pos)
+        let success = u8::from(ZclStatus::Success);
+        match (self.direction, self.config.as_ref(), self.timeout) {
+            (ReportDirection::Send, Some(config), _) => {
+                let [min_low, min_high] = config.min_interval.to_le_bytes();
+                let [max_low, max_high] = config.max_interval.to_le_bytes();
+                let record = [
+                    success,
+                    direction,
+                    id_low,
+                    id_high,
+                    u8::from(config.data_type),
+                    min_low,
+                    min_high,
+                    max_low,
+                    max_high,
+                ];
+                // The reportable change field is present for analog types
+                // only, and then it is mandatory.
+                if !is_analog_type(config.data_type) {
+                    return out.put(&record);
+                }
+                match config.reportable_change.as_ref() {
+                    Some(change) => out.put_value(&record, change),
+                    // Reported as a failure where the record would fit
+                    // without its change.
+                    None if out.fits(record.len()) => out.put(&failure),
+                    None => None,
+                }
+            },
+            (ReportDirection::Receive, _, Some(timeout)) => {
+                let [low, high] = timeout.to_le_bytes();
+                out.put(&[success, direction, id_low, id_high, low, high])
+            },
+            // A success record without its body cannot be encoded.
+            _ => out.put(&failure),
+        }
     }
 }
 
@@ -629,24 +725,29 @@ mod tests {
     use super::*;
     use crate::attribute::{AttributeAccess, AttributeDefinition};
 
-    fn config(attribute_id: u16) -> ReportingConfig {
+    /// A Send configuration of U16 attribute `attribute_id`: 1 s minimum,
+    /// 60 s maximum, a change of 1.
+    const fn config(attribute_id: u16) -> ReportingConfig {
         ReportingConfig {
-            direction:         ReportDirection::Send,
             attribute_id:      AttributeId(attribute_id),
             data_type:         ZclDataType::U16,
-            min_interval:      1,
+            direction:         ReportDirection::Send,
             max_interval:      60,
+            min_interval:      1,
             reportable_change: Some(ZclValue::U16(1)),
         }
     }
+
+    /// The wire code of `status`.
+    const fn code(status: ZclStatus) -> u8 { u8::from(status) }
 
     #[test]
     fn configure_reporting_rejects_every_incomplete_record_prefix() {
         for complete in [&[0, 0, 0, 0x21, 30, 0, 60, 0, 1, 0][..], &[1, 0, 0, 30, 0][..]] {
             for len in 0..complete.len() {
-                assert!(ConfigureReportingRequest::parse(&complete[..len]).is_none());
+                assert!(ConfigureReportingRequest::parse(assert_some!(complete.get(..len))).is_none());
             }
-            assert_eq!(ConfigureReportingRequest::parse(complete).unwrap().configs.len(), 1);
+            assert_eq!(assert_some!(ConfigureReportingRequest::parse(complete)).configs.len(), 1);
         }
     }
 
@@ -654,41 +755,37 @@ mod tests {
     fn configure_reporting_does_not_accept_a_valid_prefix_with_a_truncated_tail() {
         let payload = [0, 0, 0, 0x21, 30, 0, 60, 0, 1, 0, 1, 1, 0, 30, 0];
         for len in 11..payload.len() {
-            assert!(ConfigureReportingRequest::parse(&payload[..len]).is_none());
+            assert!(ConfigureReportingRequest::parse(assert_some!(payload.get(..len))).is_none());
         }
-        assert_eq!(ConfigureReportingRequest::parse(&payload).unwrap().configs.len(), 2);
+        assert_eq!(assert_some!(ConfigureReportingRequest::parse(&payload)).configs.len(), 2);
     }
 
     #[test]
     fn read_reporting_rejects_empty_payload_and_trailing_record_bytes() {
         let payload = [0, 0, 0, 1, 1, 0];
         for len in [0, 1, 2, 4, 5] {
-            assert!(ReadReportingConfigRequest::parse(&payload[..len]).is_none());
+            assert!(ReadReportingConfigRequest::parse(assert_some!(payload.get(..len))).is_none());
         }
-        assert_eq!(ReadReportingConfigRequest::parse(&payload).unwrap().records.len(), 2);
+        assert_eq!(assert_some!(ReadReportingConfigRequest::parse(&payload)).records.len(), 2);
     }
 
+    /// An engine reporting attribute 0 of endpoint 1, cluster 0x0402 with
+    /// the intervals `min` and `max`, and the store holding it (100).
     fn fixture(min: u16, max: u16) -> (ReportingEngine, AttributeStore<1>) {
         let mut cfg = config(0);
         cfg.min_interval = min;
         cfg.max_interval = max;
         let mut engine = ReportingEngine::new();
-        engine.configure_for_cluster(1, 0x0402, cfg).unwrap();
+        assert_eq!(engine.configure_for_cluster(1, 0x0402, cfg), Ok(()));
         let mut store = AttributeStore::new();
-        store
-            .register(
-                AttributeDefinition {
-                    id:        AttributeId(0),
-                    data_type: ZclDataType::U16,
-                    access:    AttributeAccess::Reportable,
-                    name:      "measured",
-                },
-                ZclValue::U16(100),
-            )
-            .unwrap();
+        let measured =
+            AttributeDefinition::new(AttributeId(0), ZclDataType::U16, AttributeAccess::Reportable, "measured");
+        assert_eq!(store.register(measured, ZclValue::U16(100)), Ok(()));
         (engine, store)
     }
 
+    /// Whether a report of endpoint 1, cluster 0x0402 is due, through the
+    /// type-erased path when `dynamic`.
     fn reports_due(engine: &mut ReportingEngine, store: &AttributeStore<1>, dynamic: bool) -> bool {
         if dynamic {
             let mut out = heapless::Vec::new();
@@ -709,7 +806,7 @@ mod tests {
             engine.tick(1);
             assert!(reports_due(&mut engine, &store, dynamic));
             assert!(!reports_due(&mut engine, &store, dynamic));
-            store.set_raw(AttributeId(0), ZclValue::U16(101)).unwrap();
+            assert_ok!(store.set_raw(AttributeId(0), ZclValue::U16(101)));
             engine.tick(29);
             assert!(!reports_due(&mut engine, &store, dynamic));
             engine.tick(1);
@@ -724,7 +821,7 @@ mod tests {
         for dynamic in [false, true] {
             let (mut engine, mut store) = fixture(0, 0xFFFF);
             assert!(!reports_due(&mut engine, &store, dynamic));
-            store.set_raw(AttributeId(0), ZclValue::U16(101)).unwrap();
+            assert_ok!(store.set_raw(AttributeId(0), ZclValue::U16(101)));
             engine.tick(u16::MAX);
             assert!(!reports_due(&mut engine, &store, dynamic));
             engine.tick(1);
@@ -753,7 +850,7 @@ mod tests {
             engine.force_all_due();
             let mut cfg = config(0);
             cfg.max_interval = 0xFFFF;
-            engine.configure_for_cluster(1, 0x0402, cfg).unwrap();
+            assert_ok!(engine.configure_for_cluster(1, 0x0402, cfg));
             assert!(!reports_due(&mut engine, &store, dynamic));
         }
     }
@@ -779,38 +876,33 @@ mod tests {
     #[test]
     fn reporting_overflow_is_explicit() {
         let mut engine = ReportingEngine::new();
-        for index in 0..MAX_REPORT_CONFIGS {
-            assert_eq!(engine.configure_for_cluster(1, index as u16, config(index as u16)), Ok(()));
+        let max = assert_ok!(u16::try_from(MAX_REPORT_CONFIGS));
+        for index in 0..max {
+            assert_eq!(engine.configure_for_cluster(1, index, config(index)), Ok(()));
         }
-        assert_eq!(
-            engine.configure_for_cluster(1, MAX_REPORT_CONFIGS as u16, config(MAX_REPORT_CONFIGS as u16),),
-            Err(ZclStatus::InsufficientSpace)
-        );
+        assert_eq!(engine.configure_for_cluster(1, max, config(max)), Err(ZclStatus::InsufficientSpace));
     }
 
     #[test]
     fn report_attributes_serializes_complete_records_only() {
-        let s = ZclValue::CharString(heapless::Vec::from_slice(&[b'r'; 32]).unwrap());
+        let string = ZclValue::CharString(assert_ok!(heapless::Vec::from_slice(&[b'r'; 32])));
         let mut reports = heapless::Vec::new();
-        for id in 0..3u16 {
-            reports
-                .push(AttributeReport {
-                    id:        AttributeId(id),
-                    data_type: ZclDataType::CharString,
-                    value:     s.clone(),
-                })
-                .unwrap();
+        for id in 0..3_u16 {
+            assert_ok!(reports.push(AttributeReport {
+                data_type: ZclDataType::CharString,
+                id:        AttributeId(id),
+                value:     string.clone(),
+            }));
         }
         let rpt = ReportAttributes { reports };
         for cap in 0..128 {
-            let mut buf = [0u8; 128];
-            let n = rpt.serialize(&mut buf[..cap]);
+            let mut buf = [0_u8; 128];
+            let len = rpt.serialize(assert_some!(buf.get_mut(..cap)));
             // 36 bytes per record (2 id + 1 type + 1 len + 32)
-            assert_eq!(n, (cap / 36).min(3) * 36, "cap {cap}");
-            assert_eq!(rpt.records_fitting(cap), n / 36);
-            for rec in buf[..n].chunks(36) {
-                assert_eq!(rec[2], ZclDataType::CharString as u8);
-                assert_eq!(rec[3], 32);
+            assert_eq!(len, cap.div_euclid(36).min(3).saturating_mul(36), "cap {cap}");
+            assert_eq!(rpt.records_fitting(cap), len.div_euclid(36));
+            for record in assert_some!(buf.get(..len)).as_chunks::<36>().0 {
+                assert_eq!(record.get(2..4), Some(&[u8::from(ZclDataType::CharString), 32][..]));
             }
         }
     }
@@ -821,126 +913,120 @@ mod tests {
         let mut cfg64 = config(1);
         cfg64.data_type = ZclDataType::U64;
         cfg64.reportable_change = Some(ZclValue::U64(5));
-        for (i, (dir, cfg, timeout)) in [
+        for (id, (direction, cfg, timeout)) in (0_u16..).zip([
             (ReportDirection::Send, Some(cfg64), None),
-            (ReportDirection::Receive, None, Some(30u16)),
+            (ReportDirection::Receive, None, Some(30_u16)),
             (ReportDirection::Send, Some(config(2)), None),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            records
-                .push(ReadReportingConfigResponseRecord {
-                    status: ZclStatus::Success,
-                    direction: dir,
-                    attribute_id: AttributeId(i as u16),
-                    config: cfg,
-                    timeout,
-                })
-                .unwrap();
+        ]) {
+            assert_ok!(records.push(ReadReportingConfigResponseRecord {
+                attribute_id: AttributeId(id),
+                config: cfg,
+                direction,
+                status: ZclStatus::Success,
+                timeout,
+            }));
         }
         let resp = ReadReportingConfigResponse { records };
         // Record sizes: 4+5+8, 4+2, 4+5+2.
-        let ends = [17usize, 23, 34];
+        let ends = [17_usize, 23, 34];
         for cap in 0..48 {
-            let mut buf = [0u8; 48];
-            let n = resp.serialize(&mut buf[..cap]);
-            let expected = ends.iter().copied().filter(|&e| e <= cap).max().unwrap_or(0);
-            assert_eq!(n, expected, "cap {cap}");
+            let mut buf = [0_u8; 48];
+            let len = resp.serialize(assert_some!(buf.get_mut(..cap)));
+            let expected = ends.iter().copied().filter(|&end| end <= cap).max().unwrap_or(0);
+            assert_eq!(len, expected, "cap {cap}");
         }
     }
 
     #[test]
     fn read_reporting_config_success_without_body_is_failure_and_digital_has_no_change() {
         let mut records = heapless::Vec::new();
-        records
-            .push(ReadReportingConfigResponseRecord {
-                status:       ZclStatus::Success,
-                direction:    ReportDirection::Send,
-                attribute_id: AttributeId(7),
-                config:       None,
-                timeout:      None,
-            })
-            .unwrap();
+        assert_ok!(records.push(ReadReportingConfigResponseRecord {
+            attribute_id: AttributeId(7),
+            config:       None,
+            direction:    ReportDirection::Send,
+            status:       ZclStatus::Success,
+            timeout:      None,
+        }));
         let mut digital = config(8);
         digital.data_type = ZclDataType::Bool;
-        records
-            .push(ReadReportingConfigResponseRecord {
-                status:       ZclStatus::Success,
-                direction:    ReportDirection::Send,
-                attribute_id: AttributeId(8),
-                config:       Some(digital),
-                timeout:      None,
-            })
-            .unwrap();
+        assert_ok!(records.push(ReadReportingConfigResponseRecord {
+            attribute_id: AttributeId(8),
+            config:       Some(digital),
+            direction:    ReportDirection::Send,
+            status:       ZclStatus::Success,
+            timeout:      None,
+        }));
         // Analog type with no stored reportable change: cannot be encoded.
         let mut analog = config(9);
         analog.reportable_change = None;
-        records
-            .push(ReadReportingConfigResponseRecord {
-                status:       ZclStatus::Success,
-                direction:    ReportDirection::Send,
-                attribute_id: AttributeId(9),
-                config:       Some(analog),
-                timeout:      None,
-            })
-            .unwrap();
-        let mut buf = [0u8; 32];
-        let n = ReadReportingConfigResponse { records }.serialize(&mut buf);
-        assert_eq!(&buf[..n], &[
-            ZclStatus::Failure as u8,
-            0,
-            7,
-            0,
-            ZclStatus::Success as u8,
-            0,
-            8,
-            0,
-            ZclDataType::Bool as u8,
-            1,
-            0,
-            60,
-            0,
-            ZclStatus::Failure as u8,
-            0,
-            9,
-            0
-        ]);
+        assert_ok!(records.push(ReadReportingConfigResponseRecord {
+            attribute_id: AttributeId(9),
+            config:       Some(analog),
+            direction:    ReportDirection::Send,
+            status:       ZclStatus::Success,
+            timeout:      None,
+        }));
+        let mut buf = [0_u8; 32];
+        let len = ReadReportingConfigResponse { records }.serialize(&mut buf);
+        assert_eq!(
+            buf.get(..len),
+            Some(
+                &[
+                    code(ZclStatus::Failure),
+                    0,
+                    7,
+                    0,
+                    code(ZclStatus::Success),
+                    0,
+                    8,
+                    0,
+                    u8::from(ZclDataType::Bool),
+                    1,
+                    0,
+                    60,
+                    0,
+                    code(ZclStatus::Failure),
+                    0,
+                    9,
+                    0
+                ][..]
+            )
+        );
     }
 
     #[test]
     fn reporting_record_encode_is_the_inverse_of_parse() {
         let send = ReportingConfig {
-            direction:         ReportDirection::Send,
             attribute_id:      AttributeId(0),
             data_type:         ZclDataType::I16,
-            min_interval:      30,
+            direction:         ReportDirection::Send,
             max_interval:      900,
+            min_interval:      30,
             reportable_change: Some(ZclValue::I16(50)),
         };
-        let digital = ReportingConfig { data_type: ZclDataType::Bool, reportable_change: None, ..send.clone() };
+        let digital = ReportingConfig { data_type: ZclDataType::Bool, reportable_change: None, ..send };
         let receive = ReportingConfig {
-            direction:         ReportDirection::Receive,
             attribute_id:      AttributeId(7),
             data_type:         ZclDataType::NoData,
-            min_interval:      0,
+            direction:         ReportDirection::Receive,
             max_interval:      120,
+            min_interval:      0,
             reportable_change: None,
         };
         for (config, expected_len) in [(send, 10), (digital, 8), (receive, 5)] {
-            let mut buf = [0u8; 16];
-            let n = config.encode_record(&mut buf).unwrap();
-            assert_eq!(n, expected_len);
-            let (parsed, consumed) = ReportingConfig::parse_record(&buf[..n]).unwrap();
-            assert_eq!(consumed, n);
+            let mut buf = [0_u8; 16];
+            let len = assert_some!(config.encode_record(&mut buf));
+            assert_eq!(len, expected_len);
+            let (parsed, consumed) = assert_some!(ReportingConfig::parse_record(assert_some!(buf.get(..len))));
+            assert_eq!(consumed, len);
             assert_eq!(parsed.direction, config.direction);
             assert_eq!(parsed.attribute_id, config.attribute_id);
             assert_eq!(parsed.data_type, config.data_type);
             assert_eq!(parsed.min_interval, config.min_interval);
             assert_eq!(parsed.max_interval, config.max_interval);
             assert_eq!(parsed.reportable_change, config.reportable_change);
-            for short in 0..n {
-                assert!(config.encode_record(&mut buf[..short]).is_none());
+            for short in 0..len {
+                assert!(config.encode_record(assert_some!(buf.get_mut(..short))).is_none());
             }
         }
     }
@@ -949,19 +1035,21 @@ mod tests {
     fn analog_record_without_change_cannot_be_encoded() {
         let mut config = config(0);
         config.reportable_change = None;
-        assert!(config.encode_record(&mut [0u8; 16]).is_none());
+        assert!(config.encode_record(&mut [0_u8; 16]).is_none());
     }
 
     #[test]
     fn engine_lists_every_configuration_in_insertion_order() {
         let mut engine = ReportingEngine::new();
-        engine.configure_for_cluster(1, 0x0402, config(0)).unwrap();
-        engine.configure_for_cluster(2, 0x0405, config(1)).unwrap();
+        assert_ok!(engine.configure_for_cluster(1, 0x0402, config(0)));
+        assert_ok!(engine.configure_for_cluster(2, 0x0405, config(1)));
         let mut replacement = config(0);
         replacement.max_interval = 300;
-        engine.configure_for_cluster(1, 0x0402, replacement).unwrap();
-        let listed: heapless::Vec<_, 4> =
-            engine.configs().map(|(ep, cluster, cfg)| (ep, cluster, cfg.attribute_id.0, cfg.max_interval)).collect();
+        assert_ok!(engine.configure_for_cluster(1, 0x0402, replacement));
+        let listed: heapless::Vec<_, 4> = engine
+            .configs()
+            .map(|(endpoint, cluster, cfg)| (endpoint, cluster, cfg.attribute_id.0, cfg.max_interval))
+            .collect();
         assert_eq!(listed.as_slice(), &[(1, 0x0402, 0, 300), (2, 0x0405, 1, 60)]);
     }
 }

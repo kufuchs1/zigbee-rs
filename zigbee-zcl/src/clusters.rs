@@ -243,12 +243,7 @@ pub(crate) fn register<const N: usize>(
 }
 
 /// The wire value of `status`.
-#[expect(
-    clippy::as_conversions,
-    reason = "`ZclStatus` is defined in lib.rs, outside this step, without `From<ZclStatus> for u8`; the conversion \
-              belongs to the integration step"
-)]
-pub(crate) const fn status_byte(status: ZclStatus) -> u8 { status as u8 }
+pub(crate) const fn status_byte(status: ZclStatus) -> u8 { u8::from(status) }
 
 /// A command response payload holding `bytes`.
 ///

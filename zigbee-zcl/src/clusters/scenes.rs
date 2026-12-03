@@ -641,6 +641,7 @@ fn apply_directly(attributes: &mut dyn AttributeStoreMutAccess, id: AttributeId,
 mod tests {
     use super::*;
     use crate::clusters::on_off::{CMD_OFF, CMD_ON};
+    use core::array;
 
     /// An Add Scene payload for scene `scene` of `group` with a 5 s
     /// transition, an empty name and the extension field sets `ext`.
@@ -661,10 +662,10 @@ mod tests {
     #[test]
     fn capture_exceeding_capacity_is_insufficient_space() {
         let mut scenes = ScenesCluster::new();
-        let mut on_off: [OnOffCluster; 9] = core::array::from_fn(|_| OnOffCluster::new());
+        let mut on_off: [OnOffCluster; 9] = array::from_fn(|_| OnOffCluster::new());
         let member = |_group: u16| true;
         // 9 × (3 header + 1 value byte) = 36 > MAX_EXTENSION_DATA.
-        let mut clusters = on_off.each_mut().map(|cluster| cluster as &mut dyn SceneCapable);
+        let mut clusters = on_off.each_mut().map(|cluster| -> &mut dyn SceneCapable { cluster });
         let mut endpoint = SceneEndpoint::new(&mut clusters, &member);
         let rsp = scenes.handle_command_with(CMD_STORE_SCENE, &[0, 0, 1], &mut endpoint);
         assert_eq!(status_of(&rsp), Some(status_byte(ZclStatus::InsufficientSpace)));

@@ -106,7 +106,6 @@ run cargo build --locked -p router-app --target $THUMB --features router,green-p
 
 # ---- Clippy ---------------------------------------------------------------
 CLIPPY_HOST=(
-    "-p zigbee-zcl --all-targets"
     "-p zigbee-gp --all-targets --no-default-features"
     "-p zigbee-gp --all-targets --features sink"
     "-p zigbee-gp --all-targets --all-features"
@@ -128,7 +127,7 @@ run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
 run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
 run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
 # Packages on the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb)
+OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl)
 for package in "${OPTED_IN[@]}"; do
     run cargo clippy --locked -p "$package" --all-targets
 done
@@ -159,6 +158,7 @@ run cargo clippy --locked -p zigbee-bdb --all-targets --no-default-features
 run cargo clippy --locked -p zigbee-bdb --all-targets --no-default-features --features formation
 run cargo clippy --locked -p zigbee-bdb --all-targets --features ncp-capacity
 run cargo clippy --locked -p zigbee-bdb --all-targets --all-features
+run cargo clippy --locked -p zigbee-zcl --target $THUMB
 
 # ---- Formatting and docs ---------------------------------------------------
 run cargo fmt --all --check
