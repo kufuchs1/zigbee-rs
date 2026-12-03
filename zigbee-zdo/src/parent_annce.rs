@@ -123,6 +123,10 @@ pub fn parse_parent_annce_rsp(data: &[u8]) -> Option<(u8, ChildList)> {
     Some((status, list))
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the ZDO layer's services live in one module each (`Device_annce`, ZDP dispatcher, `Parent_annce`, host endpoints)"
+)]
 impl<M: MacDriver> ZdoLayer<M> {
     fn clear_pending_parent_annce(&mut self) {
         for slot in &mut self.pending_responses {
