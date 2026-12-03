@@ -26,6 +26,9 @@ pub const RSSI_FLOOR_DBM: i8 = -100;
 /// this maps to LQI `255`.
 pub const RSSI_CEILING_DBM: i8 = -20;
 
+/// Width of the window from [`RSSI_FLOOR_DBM`] to [`RSSI_CEILING_DBM`] in dB.
+const WINDOW_DB: u16 = RSSI_CEILING_DBM.abs_diff(RSSI_FLOOR_DBM).widen();
+
 /// Derive an IEEE 802.15.4 LQI in `0..=255` from a received-signal strength in
 /// dBm.
 ///
@@ -41,9 +44,8 @@ pub const RSSI_CEILING_DBM: i8 = -20;
 /// # Policy
 ///
 /// This is *this stack's* initial LQI estimate policy, not a hardware-derived
-/// curve: RSSI is clamped to
-/// [`RSSI_FLOOR_DBM`]`..=`[`RSSI_CEILING_DBM`] and mapped linearly onto
-/// `0..=255`.
+/// curve: RSSI is clamped to the window from [`RSSI_FLOOR_DBM`] to
+/// [`RSSI_CEILING_DBM`] and mapped linearly onto `0..=255`.
 ///
 /// ```text
 /// LQI = (clamp(rssi, -100, -20) + 100) * 255 / 80
@@ -65,21 +67,13 @@ pub const RSSI_CEILING_DBM: i8 = -20;
 /// still outstanding and must be done per backend before these numbers can be
 /// called production-accurate. Do not substitute a different curve without
 /// that hardware evidence.
+#[inline]
+#[must_use = "the LQI is only computed"]
 pub const fn from_rssi_dbm(rssi_dbm: i8) -> u8 {
-    let floor = RSSI_FLOOR_DBM as i16;
-    let ceiling = RSSI_CEILING_DBM as i16;
-    let raw = rssi_dbm as i16;
-
-    // `i16::clamp` is not a `const fn`, so branch explicitly.
-    let clamped = if raw < floor {
-        floor
-    } else if raw > ceiling {
-        ceiling
-    } else {
-        raw
-    };
-
-    (((clamped - floor) as u16) * 255 / 80) as u8
+    // 0..=80 dB above the floor, scaled onto 0..=255 (rounded down), so the
+    // quotient always fits a byte.
+    let above_floor: u16 = rssi_dbm.clamp(RSSI_FLOOR_DBM, RSSI_CEILING_DBM).abs_diff(RSSI_FLOOR_DBM).widen();
+    above_floor.strict_mul(255).strict_div(WINDOW_DB).truncate()
 }
 
 #[cfg(test)]
@@ -108,7 +102,7 @@ mod tests {
 
     #[test]
     fn rssi_mapping_is_monotonic_over_the_whole_i8_range() {
-        let mut previous = 0u8;
+        let mut previous = 0_u8;
         for raw in i8::MIN..=i8::MAX {
             let normalized = from_rssi_dbm(raw);
             assert!(normalized >= previous, "rssi {raw} dBm produced {normalized}, below the previous {previous}");
@@ -132,8 +126,8 @@ mod tests {
     #[test]
     fn rssi_mapping_matches_the_previous_per_backend_formula() {
         for raw in i8::MIN..=i8::MAX {
-            let clamped = (raw as i16).clamp(-100, -20);
-            let expected = (((clamped + 100) as u16) * 255 / 80) as u8;
+            let clamped = i16::from(raw).clamp(-100, -20);
+            let expected: u8 = clamped.strict_add(100).cast_unsigned().strict_mul(255).strict_div(80).truncate();
             assert_eq!(from_rssi_dbm(raw), expected, "mismatch at {raw} dBm");
         }
     }

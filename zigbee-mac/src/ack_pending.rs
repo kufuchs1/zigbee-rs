@@ -2,7 +2,7 @@
 //!
 //! A parent whose radio sends the Imm-Ack itself (hardware auto-ACK) has to
 //! decide the ACK's Frame Pending bit in the receive interrupt, before the
-//! turnaround elapses. [`AckPendingTable`] is the heap-free set of armed child
+//! turnaround elapses. [`Table`] is the heap-free set of armed child
 //! identities that a PHY consults there; [`data_request_source`] extracts the
 //! exact child identity from a received MAC Data Request.
 //!
@@ -20,9 +20,13 @@ use zigbee_types::{MacAddress, PanId, ShortAddress};
 /// MAC command identifier of a Data Request (IEEE 802.15.4-2015 §7.5.5).
 const CMD_DATA_REQUEST: u8 = 0x04;
 
+/// The address of a free slot.
+const EMPTY: MacAddress = MacAddress::Short(PanId(0), ShortAddress(0));
+
 /// Why an entry could not be armed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AckPendingError {
+#[non_exhaustive]
+pub enum Error {
     /// Broadcast PAN, broadcast/reserved short address or all-ones EUI-64.
     InvalidAddress,
     /// Every slot is armed; the caller must report a transaction overflow.
@@ -35,120 +39,109 @@ pub enum AckPendingError {
 /// Entries are kept in a contiguous prefix; lookup is a bounded linear scan
 /// of at most `N` entries, which keeps the interrupt-time cost fixed.
 #[derive(Debug, Clone)]
-pub struct AckPendingTable<const N: usize> {
+pub struct Table<const N: usize> {
+    /// The armed sources in `entries[..len]`, free slots after them.
     entries: [MacAddress; N],
+    /// Number of armed sources.
     len:     usize,
 }
 
-const EMPTY: MacAddress = MacAddress::Short(PanId(0), ShortAddress(0));
-
-impl<const N: usize> AckPendingTable<N> {
-    pub const fn new() -> Self { Self { entries: [EMPTY; N], len: 0 } }
-
-    /// Number of armed sources.
-    pub const fn len(&self) -> usize { self.len }
-
-    pub const fn is_empty(&self) -> bool { self.len == 0 }
-
-    /// Arm (`pending`) or disarm one source. Disarming an unknown source
-    /// succeeds; arming an already armed source is idempotent.
-    pub fn set(&mut self, address: MacAddress, pending: bool) -> Result<(), AckPendingError> {
-        if !valid_address(&address) {
-            return Err(AckPendingError::InvalidAddress);
-        }
-        match (self.position(&address), pending) {
-            (Some(_), true) | (None, false) => Ok(()),
-            (Some(index), false) => {
-                self.len -= 1;
-                self.entries[index] = self.entries[self.len];
-                self.entries[self.len] = EMPTY;
-                Ok(())
-            },
-            (None, true) => {
-                let slot = self.entries.get_mut(self.len).ok_or(AckPendingError::TableFull)?;
-                *slot = address;
-                self.len += 1;
-                Ok(())
-            },
-        }
-    }
-
-    /// Whether `address` is armed.
-    pub fn contains(&self, address: &MacAddress) -> bool { self.position(address).is_some() }
-
-    /// Frame Pending for the ACK of `frame` (MHR + payload, no FCS): true
-    /// only for a valid, unsecured Data Request from an armed source.
-    pub fn frame_pending(&self, frame: &[u8]) -> bool {
-        data_request_source(frame).is_some_and(|source| self.contains(&source))
-    }
+impl<const N: usize> Table<N> {
+    /// The armed sources.
+    fn armed(&self) -> &[MacAddress] { self.entries.get(..self.len).unwrap_or_default() }
 
     /// Disarm every source (MLME-RESET).
-    pub fn clear(&mut self) {
+    #[inline]
+    pub const fn clear(&mut self) {
         self.entries = [EMPTY; N];
         self.len = 0;
     }
 
-    fn position(&self, address: &MacAddress) -> Option<usize> {
-        self.entries[..self.len].iter().position(|entry| entry == address)
+    /// Whether `address` is armed.
+    #[inline]
+    #[must_use = "the membership is only read"]
+    pub fn contains(&self, address: &MacAddress) -> bool { self.armed().contains(address) }
+
+    /// Frame Pending for the ACK of `frame` (MHR + payload, no FCS): true
+    /// only for a valid, unsecured Data Request from an armed source.
+    #[inline]
+    #[must_use = "the Frame Pending bit is only computed"]
+    pub fn frame_pending(&self, frame: &[u8]) -> bool {
+        data_request_source(frame).is_some_and(|source| self.contains(&source))
+    }
+
+    /// Whether no source is armed.
+    #[inline]
+    #[must_use = "the emptiness is only read"]
+    pub const fn is_empty(&self) -> bool { self.len == 0 }
+
+    /// Number of armed sources.
+    #[inline]
+    #[must_use = "the count is only read"]
+    pub const fn len(&self) -> usize { self.len }
+
+    /// An empty table.
+    #[inline]
+    #[must_use = "the table is only built"]
+    pub const fn new() -> Self { Self { entries: [EMPTY; N], len: 0 } }
+
+    /// Arm (`pending`) or disarm one source. Disarming an unknown source
+    /// succeeds; arming an already armed source is idempotent.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidAddress`] for a broadcast PAN, a broadcast or
+    /// reserved short address or the all-ones EUI-64, [`Error::TableFull`]
+    /// when a new source finds every slot armed.
+    #[inline]
+    pub fn set(&mut self, address: MacAddress, pending: bool) -> Result<(), Error> {
+        if !valid_address(&address) {
+            return Err(Error::InvalidAddress);
+        }
+        match (self.armed().iter().position(|entry| *entry == address), pending) {
+            (Some(_), true) | (None, false) => {},
+            (Some(index), false) => {
+                // The last armed entry moves into the freed slot.
+                if let Some((last, others)) = self.entries.get_mut(..self.len).and_then(<[_]>::split_last_mut) {
+                    if let Some(slot) = others.get_mut(index) {
+                        *slot = *last;
+                    }
+                    *last = EMPTY;
+                    self.len = others.len();
+                }
+            },
+            (None, true) => {
+                let slot = self.entries.get_mut(self.len).ok_or(Error::TableFull)?;
+                *slot = address;
+                self.len = self.len.strict_add(1);
+            },
+        }
+        Ok(())
     }
 }
 
-impl<const N: usize> Default for AckPendingTable<N> {
+impl<const N: usize> Default for Table<N> {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
-fn valid_address(address: &MacAddress) -> bool {
-    match *address {
-        MacAddress::Short(pan, short) => pan != PanId::BROADCAST && short.0 < 0xFFF8,
-        MacAddress::Extended(pan, ieee) => pan != PanId::BROADCAST && ieee != [0xFF; 8],
-    }
+/// One acknowledged Data Request and its ACK's Frame Pending bit.
+#[derive(Debug, Clone, Copy)]
+struct Decision {
+    /// Frame Pending in the ACK.
+    frame_pending: bool,
+    /// Sequence number of the Data Request.
+    sequence:      u8,
+    /// Source of the Data Request.
+    source:        MacAddress,
 }
 
-/// Exact source identity of a valid, unsecured, ACK-requesting MAC Data
-/// Request (`frame` is MHR + payload without FCS). The source PAN is the
-/// destination PAN under PAN-ID compression and must otherwise equal it.
-pub fn data_request_source(frame: &[u8]) -> Option<MacAddress> {
-    let fc = u16::from_le_bytes([*frame.first()?, *frame.get(1)?]);
-    let frame_type = fc & 0x07;
-    let security = fc & (1 << 3) != 0;
-    let ack_request = fc & (1 << 5) != 0;
-    if frame_type != 0x03 || security || !ack_request {
-        return None;
+impl Decision {
+    /// Whether this is the decision for the Data Request `sequence` from
+    /// `source`.
+    fn answered(&self, source: &MacAddress, sequence: u8) -> bool {
+        self.source == *source && self.sequence == sequence
     }
-    let dst_mode = (fc >> 10) & 0x03;
-    let src_mode = (fc >> 14) & 0x03;
-    if !matches!(dst_mode, 2 | 3) || !matches!(src_mode, 2 | 3) {
-        return None;
-    }
-
-    let mut offset = 3;
-    let dst_pan = read_u16(frame, offset)?;
-    offset += 2 + if dst_mode == 2 { 2 } else { 8 };
-    let src_pan = if fc & (1 << 6) != 0 {
-        dst_pan
-    } else {
-        let pan = read_u16(frame, offset)?;
-        offset += 2;
-        pan
-    };
-    if src_pan != dst_pan {
-        return None;
-    }
-    let pan = PanId(src_pan);
-    let source = if src_mode == 2 {
-        let short = read_u16(frame, offset)?;
-        offset += 2;
-        MacAddress::Short(pan, ShortAddress(short))
-    } else {
-        let mut ieee = [0u8; 8];
-        ieee.copy_from_slice(frame.get(offset..offset + 8)?);
-        offset += 8;
-        MacAddress::Extended(pan, ieee)
-    };
-    if frame.len() != offset + 1 || frame[offset] != CMD_DATA_REQUEST || !valid_address(&source) {
-        return None;
-    }
-    Some(source)
 }
 
 /// The Frame Pending decisions of the auto-ACKs to received Data Requests,
@@ -164,61 +157,128 @@ pub fn data_request_source(frame: &[u8]) -> Option<MacAddress> {
 /// reports `None` (the decision is unknown).
 #[derive(Debug, Clone)]
 pub struct PollAckLog<const N: usize> {
-    entries: [(MacAddress, u8, bool); N],
+    /// Ring of `len` decisions from `head` on.
+    entries: [Decision; N],
     /// Index of the oldest entry.
     head:    usize,
+    /// Number of recorded decisions.
     len:     usize,
 }
 
 impl<const N: usize> PollAckLog<N> {
-    pub const fn new() -> Self { Self { entries: [(EMPTY, 0, false); N], head: 0, len: 0 } }
+    /// Forget every decision (MLME-RESET).
+    #[inline]
+    pub const fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+
+    /// The `nth` oldest decision, if recorded.
+    fn entry(&self, nth: usize) -> Option<&Decision> { self.entries.get(self.slot(nth)?) }
+
+    /// An empty log.
+    #[inline]
+    #[must_use = "the table is only built"]
+    pub const fn new() -> Self {
+        Self { entries: [Decision { frame_pending: false, sequence: 0, source: EMPTY }; N], head: 0, len: 0 }
+    }
 
     /// The ACK to the Data Request `sequence` from `source` carried
     /// `frame_pending` (interrupt side).
+    #[inline]
     pub fn record(&mut self, source: MacAddress, sequence: u8, frame_pending: bool) {
-        if N == 0 {
-            return;
-        }
         if self.len == N {
-            self.head = (self.head + 1) % N;
-            self.len -= 1;
+            // Full: the oldest decision makes room (none in a log for N = 0).
+            let Some(next) = self.slot(1) else {
+                return;
+            };
+            self.head = next;
+            self.len = N.strict_sub(1);
         }
-        self.entries[(self.head + self.len) % N] = (source, sequence, frame_pending);
-        self.len += 1;
+        if let Some(entry) = self.slot(self.len).and_then(|slot| self.entries.get_mut(slot)) {
+            *entry = Decision { frame_pending, sequence, source };
+            self.len = self.len.strict_add(1);
+        }
     }
+
+    /// The index in `entries` of the `nth` oldest decision; `None` for
+    /// N = 0.
+    const fn slot(&self, nth: usize) -> Option<usize> { self.head.strict_add(nth).checked_rem(N) }
 
     /// The Frame Pending bit of the ACK to the Data Request `sequence` from
-    /// `source`, now out of the receive queue; `None` if it was not
-    /// recorded, was overwritten, or cannot be told apart: a later record of
-    /// the same poll (a MAC retransmission after a lost ACK) with the other
-    /// decision, which this frame is if the queue dropped the first copy.
+    /// `source`, now out of the receive queue.
+    ///
+    /// `None` if it was not recorded, was overwritten, or cannot be told
+    /// apart: a later record of the same poll (a MAC retransmission after a
+    /// lost ACK) with the other decision, which this frame is if the queue
+    /// dropped the first copy.
+    #[inline]
     pub fn take(&mut self, source: &MacAddress, sequence: u8) -> Option<bool> {
-        let is_poll = |i: usize| {
-            let (address, seq, _) = &self.entries[(self.head + i) % N];
-            address == source && *seq == sequence
-        };
-        let skip = (0..self.len).find(|&i| is_poll(i))?;
-        let (_, _, frame_pending) = self.entries[(self.head + skip) % N];
-        let ambiguous =
-            (skip + 1..self.len).any(|i| is_poll(i) && self.entries[(self.head + i) % N].2 != frame_pending);
-        self.head = (self.head + skip + 1) % N;
-        self.len -= skip + 1;
+        let answered = |nth: usize| self.entry(nth).is_some_and(|entry| entry.answered(source, sequence));
+        let skip = (0..self.len).find(|nth| answered(*nth))?;
+        let frame_pending = self.entry(skip)?.frame_pending;
+        let taken = skip.strict_add(1);
+        let ambiguous = (taken..self.len)
+            .any(|nth| answered(nth) && self.entry(nth).is_some_and(|entry| entry.frame_pending != frame_pending));
+        self.head = self.slot(taken)?;
+        self.len = self.len.strict_sub(taken);
         (!ambiguous).then_some(frame_pending)
-    }
-
-    /// Forget every decision (MLME-RESET).
-    pub fn clear(&mut self) {
-        self.head = 0;
-        self.len = 0;
     }
 }
 
 impl<const N: usize> Default for PollAckLog<N> {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
-fn read_u16(frame: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes([*frame.get(offset)?, *frame.get(offset + 1)?]))
+/// Exact source identity of a valid, unsecured, ACK-requesting MAC Data
+/// Request.
+///
+/// `frame` is MHR + payload without FCS. The source PAN is the destination
+/// PAN under PAN-ID compression and must otherwise equal it.
+#[inline]
+#[must_use = "the source is only parsed"]
+pub fn data_request_source(frame: &[u8]) -> Option<MacAddress> {
+    let (&frame_control, header) = frame.split_first_chunk::<2>()?;
+    let fc = u16::from_le_bytes(frame_control);
+    // A MAC command (type 3) without security (bit 3) and with the ACK
+    // request (bit 5).
+    if fc & 0x0007 != 0x0003 || fc & 0x0008 != 0 || fc & 0x0020 == 0 {
+        return None;
+    }
+    // Both addressing modes short (2) or extended (3).
+    let dst_mode = (fc >> 10_u8) & 0x03;
+    let src_mode = (fc >> 14_u8) & 0x03;
+    if !matches!(dst_mode, 2 | 3) || !matches!(src_mode, 2 | 3) {
+        return None;
+    }
+
+    // The sequence number, the destination PAN ID and address.
+    let (&dst_pan, after_dst_pan) = header.get(1..)?.split_first_chunk::<2>()?;
+    let src_fields = after_dst_pan.get(if dst_mode == 2 { 2 } else { 8 }..)?;
+    let (src_pan, src_address) =
+        if fc & 0x0040 == 0 { src_fields.split_first_chunk::<2>()? } else { (&dst_pan, src_fields) };
+    if *src_pan != dst_pan {
+        return None;
+    }
+    let pan = PanId(u16::from_le_bytes(dst_pan));
+    let (source, payload) = if src_mode == 2 {
+        let (&short, command) = src_address.split_first_chunk::<2>()?;
+        (MacAddress::Short(pan, ShortAddress(u16::from_le_bytes(short))), command)
+    } else {
+        let (&ieee, command) = src_address.split_first_chunk::<8>()?;
+        (MacAddress::Extended(pan, ieee), command)
+    };
+    (payload == [CMD_DATA_REQUEST] && valid_address(&source)).then_some(source)
+}
+
+/// Whether `address` can be armed: neither the broadcast PAN nor a
+/// broadcast/reserved short address or the all-ones EUI-64.
+const fn valid_address(address: &MacAddress) -> bool {
+    match *address {
+        MacAddress::Short(pan, short) => pan.0 != PanId::BROADCAST.0 && short.0 < 0xFFF8,
+        MacAddress::Extended(pan, ieee) => pan.0 != PanId::BROADCAST.0 && ieee != [0xFF; 8],
+    }
 }
 
 #[cfg(test)]
@@ -242,7 +302,7 @@ mod tests {
     fn request_extended(parent: u16, child: [u8; 8]) -> [u8; 16] {
         let [p0, p1] = PAN.to_le_bytes();
         let [d0, d1] = parent.to_le_bytes();
-        let mut frame = [0u8; 16];
+        let mut frame = [0_u8; 16];
         frame[..7].copy_from_slice(&[0x63, 0xC8, 7, p0, p1, d0, d1]);
         frame[7..15].copy_from_slice(&child);
         frame[15] = CMD_DATA_REQUEST;
@@ -251,8 +311,8 @@ mod tests {
 
     #[test]
     fn matches_only_armed_data_request_source() {
-        let mut table = AckPendingTable::<4>::new();
-        table.set(short(0x3344), true).unwrap();
+        let mut table = Table::<4>::new();
+        assert_ok!(table.set(short(0x3344), true));
 
         assert!(table.frame_pending(&request_short(1, 0x0001, 0x3344)));
         assert!(!table.frame_pending(&request_short(2, 0x0001, 0x3345)));
@@ -262,15 +322,15 @@ mod tests {
         data[0] = 0x61;
         assert!(!table.frame_pending(&data));
 
-        table.set(short(0x3344), false).unwrap();
+        assert_ok!(table.set(short(0x3344), false));
         assert!(!table.frame_pending(&request_short(1, 0x0001, 0x3344)));
         assert!(table.is_empty());
     }
 
     #[test]
     fn extended_source_and_pan_must_match() {
-        let mut table = AckPendingTable::<4>::new();
-        table.set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true).unwrap();
+        let mut table = Table::<4>::new();
+        assert_ok!(table.set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true));
         assert!(table.frame_pending(&request_extended(0x0001, CHILD_EXT)));
 
         let mut other = CHILD_EXT;
@@ -278,7 +338,7 @@ mod tests {
         assert!(!table.frame_pending(&request_extended(0x0001, other)));
 
         // Same short address on another PAN is a different source.
-        table.set(short(0x1111), true).unwrap();
+        assert_ok!(table.set(short(0x1111), true));
         let mut foreign = request_short(1, 0x0001, 0x1111);
         foreign[3] ^= 1;
         assert!(!table.frame_pending(&foreign));
@@ -290,11 +350,11 @@ mod tests {
         assert_eq!(data_request_source(&request), Some(short(0x3344)));
 
         let mut secured = request;
-        secured[0] |= 1 << 3;
+        secured[0] |= 0x08;
         assert_eq!(data_request_source(&secured), None);
 
         let mut no_ack = request;
-        no_ack[0] &= !(1 << 5);
+        no_ack[0] &= !0x20;
         assert_eq!(data_request_source(&no_ack), None);
 
         let mut other_command = request;
@@ -302,12 +362,12 @@ mod tests {
         assert_eq!(data_request_source(&other_command), None);
 
         // FCS (or RSSI/LQI) left attached: not an exact Data Request.
-        let mut with_fcs = [0u8; 12];
+        let mut with_fcs = [0_u8; 12];
         with_fcs[..10].copy_from_slice(&request);
         assert_eq!(data_request_source(&with_fcs), None);
 
-        for len in 0..request.len() {
-            assert_eq!(data_request_source(&request[..len]), None);
+        for prefix in (0..request.len()).filter_map(|len| request.get(..len)) {
+            assert_eq!(data_request_source(prefix), None);
         }
     }
 
@@ -320,34 +380,31 @@ mod tests {
             0x80,
         ];
         assert_eq!(data_request_source(&association_request), None);
-        let mut table = AckPendingTable::<4>::new();
-        table.set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true).unwrap();
+        let mut table = Table::<4>::new();
+        assert_ok!(table.set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true));
         assert!(!table.frame_pending(&association_request));
     }
 
     #[test]
     fn bounded_validated_and_clearable() {
-        let mut table = AckPendingTable::<3>::new();
+        let mut table = Table::<3>::new();
         for address in 0..3 {
-            table.set(short(address), true).unwrap();
+            assert_ok!(table.set(short(address), true));
         }
         // Re-arming an armed source does not consume a slot.
-        table.set(short(1), true).unwrap();
-        assert_eq!(table.set(short(9), true), Err(AckPendingError::TableFull));
+        assert_ok!(table.set(short(1), true));
+        assert_eq!(table.set(short(9), true), Err(Error::TableFull));
         assert_eq!(table.len(), 3);
 
         // Removing from the middle keeps the remaining entries.
-        table.set(short(1), false).unwrap();
+        assert_ok!(table.set(short(1), false));
         assert!(table.contains(&short(0)) && table.contains(&short(2)));
         assert!(!table.contains(&short(1)));
-        table.set(short(9), true).unwrap();
+        assert_ok!(table.set(short(9), true));
 
-        assert_eq!(table.set(short(0xFFFF), true), Err(AckPendingError::InvalidAddress));
-        assert_eq!(
-            table.set(MacAddress::Short(PanId::BROADCAST, ShortAddress(1)), true),
-            Err(AckPendingError::InvalidAddress)
-        );
-        assert_eq!(table.set(MacAddress::Extended(PanId(PAN), [0xFF; 8]), true), Err(AckPendingError::InvalidAddress));
+        assert_eq!(table.set(short(0xFFFF), true), Err(Error::InvalidAddress));
+        assert_eq!(table.set(MacAddress::Short(PanId::BROADCAST, ShortAddress(1)), true), Err(Error::InvalidAddress));
+        assert_eq!(table.set(MacAddress::Extended(PanId(PAN), [0xFF; 8]), true), Err(Error::InvalidAddress));
 
         table.clear();
         assert!(table.is_empty());
@@ -359,9 +416,10 @@ mod tests {
         let mut log = PollAckLog::<4>::new();
         // Polls of more children than the log holds, each taken in turn:
         // nothing accumulates per child.
-        for child in 0x1000u16..0x1040 {
-            log.record(short(child), child as u8, false);
-            assert_eq!(log.take(&short(child), child as u8), Some(false));
+        for sequence in 0_u8..0x40 {
+            let child = 0x1000 | u16::from(sequence);
+            log.record(short(child), sequence, false);
+            assert_eq!(log.take(&short(child), sequence), Some(false));
         }
         // Two polls queued before the task reads them: the stale one
         // (FP = 0) and the next one (FP = 1, the response armed meanwhile).

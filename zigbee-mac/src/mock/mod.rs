@@ -92,7 +92,7 @@ pub struct MockMac {
 struct MockGpReply {
     supported: bool,
     armed:     Option<(u32, Vec<u8, 127>, u32)>,
-    outcome:   Option<crate::gp_reply::GpReplyOutcome>,
+    outcome:   Option<crate::gp_reply::Outcome>,
     history:   Vec<TimedTxRecord, 8>,
 }
 
@@ -224,7 +224,7 @@ impl MockMac {
             called_us: rx_end_us,
             aes_keyings_before: self.aes_keyings,
         });
-        self.gp_reply.outcome = Some(crate::gp_reply::GpReplyOutcome { src_id, result: Ok(()), after_us: offset_us });
+        self.gp_reply.outcome = Some(crate::gp_reply::Outcome { src_id, result: Ok(()), after_us: offset_us });
         true
     }
 
@@ -685,7 +685,7 @@ impl MacDriver for MockMac {
     fn disarm_gp_reply(&mut self) { self.gp_reply.armed = None; }
 
     #[cfg(feature = "timed-tx")]
-    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::GpReplyOutcome> { self.gp_reply.outcome.take() }
+    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::Outcome> { self.gp_reply.outcome.take() }
 
     fn rx_retransmissions_rejected(&self) -> Option<u32> { self.rx_retransmissions_rejected }
 

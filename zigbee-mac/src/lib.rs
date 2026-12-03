@@ -20,8 +20,23 @@
 //! ```
 
 #![no_std]
-#![allow(async_fn_in_trait)]
+// The PHY abstraction, the PIB, the platform services and the primitives are
+// re-exported at the root, where every backend and layer names them; the lint
+// on `pub use` sits on the crate, as a lint attribute on the `use` itself has
+// no effect.
+#![expect(clippy::pub_use, reason = "the MAC's building blocks are re-exported at the root")]
+// `clamp` and `abs_diff` of the LQI scale in a const fn (`const_cmp`,
+// `const_trait_impl`), and `widen`/`truncate` (`integer_widen_truncate`) for
+// the conversions that cannot lose bits or keep the low bits on purpose.
+#![feature(const_cmp, const_trait_impl, integer_widen_truncate)]
 
+/// The assertions of the tests that hand back the value they check.
+#[cfg(test)]
+#[macro_use]
+mod test_assert;
+/// The receive path's macros, first: they serve the modules after them.
+#[macro_use]
+mod macros;
 pub mod ack_pending;
 pub mod frames;
 #[cfg(feature = "timed-tx")] pub mod gp_reply;
@@ -30,6 +45,7 @@ pub mod phy;
 pub mod pib;
 pub mod platform;
 pub mod primitives;
+mod sealed;
 pub mod soft_mac;
 
 // Chip backends: a `RadioPhy` driven by `SoftMacCore`, one module per chip
@@ -41,7 +57,10 @@ pub mod efr32s2;
 
 #[cfg(any(test, feature = "mock"))] pub mod mock;
 
+use core::future::{self, Future};
 // Re-exports for convenience
+#[cfg(feature = "rx-rssi")]
+pub use phy::RSSI_UNKNOWN_DBM;
 pub use phy::{
     AckResult,
     MAX_PHY_FRAME_LEN,
@@ -61,41 +80,42 @@ use zigbee_types::{MacAddress, TxPower};
 
 // ── Error types ─────────────────────────────────────────────────
 
-/// MAC layer error
+/// MAC layer error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MacError {
-    /// No beacon received during scan
-    NoBeacon,
-    /// Invalid parameters supplied to primitive
-    InvalidParameter,
-    /// Radio hardware error
-    RadioError,
-    /// Channel access failure (CSMA-CA failed)
-    ChannelAccessFailure,
-    /// No acknowledgement received
-    NoAck,
-    /// Frame too long for PHY
-    FrameTooLong,
-    /// Operation not supported by this backend
-    Unsupported,
-    /// Security processing failed
-    SecurityError,
-    /// Frame pending in indirect queue
-    TransactionOverflow,
-    /// Transaction expired before delivery
-    TransactionExpired,
-    /// Scan already in progress
-    ScanInProgress,
-    /// Superframe tracking lost
-    TrackingOff,
-    /// Association denied by coordinator
+    /// Association denied by coordinator.
     AssociationDenied,
-    /// PAN at capacity
-    PanAtCapacity,
-    /// Unknown error
-    Other,
-    /// No data frame received within timeout
+    /// Channel access failure (CSMA-CA failed).
+    ChannelAccessFailure,
+    /// Frame too long for PHY.
+    FrameTooLong,
+    /// Invalid parameters supplied to primitive.
+    InvalidParameter,
+    /// No acknowledgement received.
+    NoAck,
+    /// No beacon received during scan.
+    NoBeacon,
+    /// No data frame received within timeout.
     NoData,
+    /// Unknown error.
+    Other,
+    /// PAN at capacity.
+    PanAtCapacity,
+    /// Radio hardware error.
+    RadioError,
+    /// Scan already in progress.
+    ScanInProgress,
+    /// Security processing failed.
+    SecurityError,
+    /// Superframe tracking lost.
+    TrackingOff,
+    /// Transaction expired before delivery.
+    TransactionExpired,
+    /// Frame pending in indirect queue.
+    TransactionOverflow,
+    /// Operation not supported by this backend.
+    Unsupported,
 }
 
 // ── The MAC Driver trait ────────────────────────────────────────
@@ -108,24 +128,101 @@ pub enum MacError {
 ///
 /// All methods are async to accommodate interrupt-driven radios with
 /// Embassy/async executors. Implementations MUST be safe to call from
-/// a single-threaded async executor (no `Send`/`Sync` requirement).
+/// a single-threaded async executor (no `Send`/`Sync` requirement), so the
+/// futures carry no `Send` bound.
+///
+/// The primitives are MLME scan, association, start/reset, PIB access and
+/// orphan/poll handling, the MCPS data service, MAC command events for
+/// parents, timed transmission (`timed-tx`), diagnostics and the capability
+/// query.
 pub trait MacDriver: PlatformServices {
-    // ── MLME: Scan ──────────────────────────────────────────
-
-    /// MLME-SCAN.request — perform ED, Active, Passive, or Orphan scan.
+    /// Arm a Green Power `TempMaster` reply in the radio: `frame` (a MAC frame
+    /// without FCS) is started `offset_us` after the end of the next
+    /// unprotected rxAfterTx GPDF from `SrcID` `src_id`, by the radio's own
+    /// receive and timer interrupts (see [`gp_reply`]). Replaces an armed
+    /// reply.
     ///
-    /// Scans the channels specified in `req.channel_mask` for the given
-    /// `req.scan_duration`. Returns discovered PAN descriptors (active/passive)
-    /// or energy measurements (ED scan).
-    async fn mlme_scan(&mut self, req: MlmeScanRequest) -> Result<MlmeScanConfirm, MacError>;
+    /// # Errors
+    ///
+    /// [`MacError::Unsupported`] when the radio cannot; the caller then
+    /// relies on [`Self::transmit_raw_at`] from the task.
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn arm_gp_reply(&mut self, _src_id: u32, _frame: &[u8], _offset_us: u32) -> Result<(), MacError> {
+        Err(MacError::Unsupported)
+    }
 
-    // ── MLME: Association ───────────────────────────────────
+    /// Returns the hardware capabilities of this MAC backend.
+    fn capabilities(&self) -> MacCapabilities;
+
+    /// Cancel an armed reply.
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn disarm_gp_reply(&mut self) {}
+
+    /// Receive the next MAC command event independently of MCPS data.
+    ///
+    /// Backends that do not expose command frames retain their existing
+    /// behavior through this default no-event implementation.
+    #[inline]
+    fn mac_command_event(&mut self) -> impl Future<Output = Result<MacCommandEvent, MacError>> {
+        future::ready(Err(MacError::NoData))
+    }
+
+    /// Receive a MAC command event before `timeout_us` expires.
+    ///
+    /// Implementations must retain any normal data frame observed while
+    /// waiting so it remains available through `mcps_data_indication`.
+    #[inline]
+    fn mac_command_event_timeout(
+        &mut self,
+        _timeout_us: u32,
+    ) -> impl Future<Output = Result<MacCommandEvent, MacError>> {
+        self.mac_command_event()
+    }
+
+    /// MCPS-DATA.request — transmit a MAC frame.
+    ///
+    /// Sends `req.payload` to `req.dst_address` with the specified options
+    /// (ack request, security, etc.). Returns TX confirmation.
+    fn mcps_data(&mut self, req: McpsDataRequest<'_>) -> impl Future<Output = Result<McpsDataConfirm, MacError>>;
+
+    /// MCPS-DATA.indication — receive the next incoming MAC frame.
+    ///
+    /// Blocks until a frame is received from the radio. The caller is
+    /// responsible for filtering by frame type / addressing.
+    fn mcps_data_indication(&mut self) -> impl Future<Output = Result<McpsDataIndication, MacError>>;
+
+    /// Receive the next incoming MAC frame before `timeout_us` expires.
+    ///
+    /// Unlike [`Self::mcps_data_indication`], this primitive must not block
+    /// beyond the supplied timeout and returns [`MacError::NoData`] when the
+    /// deadline expires.
+    fn mcps_data_indication_timeout(
+        &mut self,
+        timeout_us: u32,
+    ) -> impl Future<Output = Result<McpsDataIndication, MacError>>;
+
+    /// Transmit one indirect transaction already dequeued by the upper layer.
+    ///
+    /// This is called only after a matching Data Request event. It does not
+    /// transfer queue ownership to the backend.
+    #[inline]
+    fn mcps_indirect_data(
+        &mut self,
+        _req: McpsDataRequest<'_>,
+    ) -> impl Future<Output = Result<McpsDataConfirm, MacError>> {
+        future::ready(Err(MacError::Unsupported))
+    }
 
     /// MLME-ASSOCIATE.request — request association with a coordinator.
     ///
     /// Sends an Association Request command to `req.coord_address` on
     /// `req.channel`. Returns the assigned short address on success.
-    async fn mlme_associate(&mut self, req: MlmeAssociateRequest) -> Result<MlmeAssociateConfirm, MacError>;
+    fn mlme_associate(
+        &mut self,
+        req: MlmeAssociateRequest,
+    ) -> impl Future<Output = Result<MlmeAssociateConfirm, MacError>>;
 
     /// MLME-ASSOCIATE.response — respond to an association indication.
     ///
@@ -133,57 +230,21 @@ pub trait MacDriver: PlatformServices {
     /// bounded indirect transaction, sets ACK Frame Pending for the joining
     /// EUI-64, and transmits only after that device sends a matching extended
     /// address Data Request. `Ok(())` confirms queueing, not over-air delivery.
-    async fn mlme_associate_response(&mut self, rsp: MlmeAssociateResponse) -> Result<(), MacError>;
+    fn mlme_associate_response(&mut self, rsp: MlmeAssociateResponse) -> impl Future<Output = Result<(), MacError>>;
 
     /// Transmit an on-demand beacon after a Beacon Request.
     ///
     /// Backends that cannot act as a parent retain an unsupported default.
-    async fn mlme_beacon_response(&mut self, _rsp: MlmeBeaconResponse) -> Result<(), MacError> {
-        Err(MacError::Unsupported)
+    #[inline]
+    fn mlme_beacon_response(&mut self, _rsp: MlmeBeaconResponse) -> impl Future<Output = Result<(), MacError>> {
+        future::ready(Err(MacError::Unsupported))
     }
 
     /// MLME-DISASSOCIATE.request — leave the PAN.
-    async fn mlme_disassociate(&mut self, req: MlmeDisassociateRequest) -> Result<(), MacError>;
-
-    // ── MLME: Start / Reset ─────────────────────────────────
-
-    /// MLME-RESET.request — reset MAC to default state.
-    ///
-    /// If `set_default_pib` is true, all PIB attributes are reset to defaults.
-    fn mlme_reset(&mut self, set_default_pib: bool) -> Result<(), MacError>;
-
-    /// MLME-START.request — start a PAN (coordinator) or begin transmitting
-    /// beacons (router). End devices do not use this.
-    async fn mlme_start(&mut self, req: MlmeStartRequest) -> Result<(), MacError>;
-
-    // ── MLME: PIB access ────────────────────────────────────
+    fn mlme_disassociate(&mut self, req: MlmeDisassociateRequest) -> impl Future<Output = Result<(), MacError>>;
 
     /// MLME-GET.request — read a MAC PIB attribute.
-    async fn mlme_get(&self, attr: PibAttribute) -> Result<PibValue, MacError>;
-
-    /// MLME-SET.request — write a MAC PIB attribute.
-    async fn mlme_set(&mut self, attr: PibAttribute, value: PibValue) -> Result<(), MacError>;
-
-    // ── MLME: Orphan / Sync / Poll ──────────────────────────
-
-    /// MLME-POLL.request — request data from coordinator (for sleepy devices).
-    ///
-    /// Sends a Data Request command to the coordinator and waits for
-    /// any pending indirect frame.
-    async fn mlme_poll(&mut self) -> Result<Option<MacFrame>, MacError>;
-
-    /// MLME-POLL of a joined end device that knows its short address.
-    ///
-    /// Like [`Self::mlme_poll`], but a backend that follows an empty
-    /// short-source poll with a second, extended-source one
-    /// ([`crate::RadioPhy::POLL_EXTENDED_FALLBACK`]) does not: a parent keys
-    /// the frames of a joined child by its short address. The EUI-64 poll
-    /// only retrieves what a parent queues by extended address while the
-    /// child cannot know its short address yet — an Association or Rejoin
-    /// Response, some parents' join Transport-Key — so join and rejoin keep
-    /// [`Self::mlme_poll`]. Defaults to [`Self::mlme_poll`] (the same
-    /// future, no extra state machine).
-    fn mlme_poll_joined(&mut self) -> impl Future<Output = Result<Option<MacFrame>, MacError>> { self.mlme_poll() }
+    fn mlme_get(&self, attr: PibAttribute) -> impl Future<Output = Result<PibValue, MacError>>;
 
     /// MLME-ORPHAN.response — answer an orphan notification from a child.
     ///
@@ -196,38 +257,72 @@ pub trait MacDriver: PlatformServices {
     ///
     /// Backends that cannot act as a parent retain this unsupported default,
     /// so the capability claim stays truthful.
-    async fn mlme_orphan_response(&mut self, _rsp: MlmeOrphanResponse) -> Result<(), MacError> {
-        Err(MacError::Unsupported)
+    #[inline]
+    fn mlme_orphan_response(&mut self, _rsp: MlmeOrphanResponse) -> impl Future<Output = Result<(), MacError>> {
+        future::ready(Err(MacError::Unsupported))
     }
+
+    /// MLME-POLL.request — request data from coordinator (for sleepy devices).
+    ///
+    /// Sends a Data Request command to the coordinator and waits for
+    /// any pending indirect frame.
+    fn mlme_poll(&mut self) -> impl Future<Output = Result<Option<MacFrame>, MacError>>;
+
+    /// MLME-POLL of a joined end device that knows its short address.
+    ///
+    /// Like [`Self::mlme_poll`], but a backend that follows an empty
+    /// short-source poll with a second, extended-source one
+    /// ([`crate::RadioPhy::POLL_EXTENDED_FALLBACK`]) does not: a parent keys
+    /// the frames of a joined child by its short address. The EUI-64 poll
+    /// only retrieves what a parent queues by extended address while the
+    /// child cannot know its short address yet — an Association or Rejoin
+    /// Response, some parents' join Transport-Key — so join and rejoin keep
+    /// [`Self::mlme_poll`]. Defaults to [`Self::mlme_poll`] (the same
+    /// future, no extra state machine).
+    #[inline]
+    fn mlme_poll_joined(&mut self) -> impl Future<Output = Result<Option<MacFrame>, MacError>> { self.mlme_poll() }
 
     /// Poll the coordinator, discarding any response completed after the
     /// supplied timeout.
-    async fn mlme_poll_timeout(&mut self, timeout_us: u32) -> Result<Option<MacFrame>, MacError> {
-        let started = self.monotonic_micros();
-        let result = self.mlme_poll().await?;
-        if self.monotonic_micros().wrapping_sub(started) >= timeout_us { Ok(None) } else { Ok(result) }
+    #[inline]
+    fn mlme_poll_timeout(&mut self, timeout_us: u32) -> impl Future<Output = Result<Option<MacFrame>, MacError>> {
+        async move {
+            let started = self.monotonic_micros();
+            let result = self.mlme_poll().await?;
+            if self.monotonic_micros().wrapping_sub(started) >= timeout_us { Ok(None) } else { Ok(result) }
+        }
     }
 
-    // ── MCPS: Data service ──────────────────────────────────
-
-    /// MCPS-DATA.request — transmit a MAC frame.
+    /// MLME-RESET.request — reset MAC to default state.
     ///
-    /// Sends `req.payload` to `req.dst_address` with the specified options
-    /// (ack request, security, etc.). Returns TX confirmation.
-    async fn mcps_data(&mut self, req: McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError>;
-
-    /// MCPS-DATA.indication — receive the next incoming MAC frame.
+    /// If `set_default_pib` is true, all PIB attributes are reset to defaults.
     ///
-    /// Blocks until a frame is received from the radio. The caller is
-    /// responsible for filtering by frame type / addressing.
-    async fn mcps_data_indication(&mut self) -> Result<McpsDataIndication, MacError>;
-
-    /// Receive the next incoming MAC frame before `timeout_us` expires.
+    /// # Errors
     ///
-    /// Unlike [`Self::mcps_data_indication`], this primitive must not block
-    /// beyond the supplied timeout and returns [`MacError::NoData`] when the
-    /// deadline expires.
-    async fn mcps_data_indication_timeout(&mut self, timeout_us: u32) -> Result<McpsDataIndication, MacError>;
+    /// The backend's error when the radio cannot be reset.
+    fn mlme_reset(&mut self, set_default_pib: bool) -> Result<(), MacError>;
+
+    /// MLME-SCAN.request — perform ED, Active, Passive, or Orphan scan.
+    ///
+    /// Scans the channels specified in `req.channel_mask` for the given
+    /// `req.scan_duration`. Returns discovered PAN descriptors (active/passive)
+    /// or energy measurements (ED scan).
+    fn mlme_scan(&mut self, req: MlmeScanRequest) -> impl Future<Output = Result<MlmeScanConfirm, MacError>>;
+
+    /// MLME-SET.request — write a MAC PIB attribute.
+    fn mlme_set(&mut self, attr: PibAttribute, value: PibValue) -> impl Future<Output = Result<(), MacError>>;
+
+    /// MLME-START.request — start a PAN (coordinator) or begin transmitting
+    /// beacons (router). End devices do not use this.
+    fn mlme_start(&mut self, req: MlmeStartRequest) -> impl Future<Output = Result<(), MacError>>;
+
+    /// IEEE 802.15.4 retransmissions rejected since boot (wrapping): an
+    /// acknowledged data frame to this device repeated by its sender with the
+    /// same source address and DSN shortly after (the sender missed the ACK),
+    /// acknowledged again and dropped instead of being indicated twice.
+    /// `None` when the backend does not detect them.
+    #[inline]
+    fn rx_retransmissions_rejected(&self) -> Option<u32> { None }
 
     /// Configure whether ACKs to Data Requests from `child` carry the Frame
     /// Pending bit.
@@ -235,39 +330,25 @@ pub trait MacDriver: PlatformServices {
     /// The caller owns the indirect transaction queue and must arm this
     /// before the child polls, then clear it after its last queued transaction
     /// is dequeued. Implementations must bound the remembered child set.
+    ///
+    /// # Errors
+    ///
+    /// [`MacError::Unsupported`] for a backend that cannot act as a parent;
+    /// the backend's error when its bounded child set is full.
+    #[inline]
     fn set_indirect_data_pending(&mut self, _child: MacAddress, _pending: bool) -> Result<(), MacError> {
         Err(MacError::Unsupported)
     }
 
-    /// Transmit one indirect transaction already dequeued by the upper layer.
-    ///
-    /// This is called only after a matching Data Request event. It does not
-    /// transfer queue ownership to the backend.
-    async fn mcps_indirect_data(&mut self, _req: McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
-        Err(MacError::Unsupported)
-    }
-
-    // ── MAC management/command events ─────────────────────
-
-    /// Receive the next MAC command event independently of MCPS data.
-    ///
-    /// Backends that do not expose command frames retain their existing
-    /// behavior through this default no-event implementation.
-    async fn mac_command_event(&mut self) -> Result<MacCommandEvent, MacError> { Err(MacError::NoData) }
-
-    /// Receive a MAC command event before `timeout_us` expires.
-    ///
-    /// Implementations must retain any normal data frame observed while
-    /// waiting so it remains available through `mcps_data_indication`.
-    async fn mac_command_event_timeout(&mut self, _timeout_us: u32) -> Result<MacCommandEvent, MacError> {
-        self.mac_command_event().await
-    }
-
-    // ── Timed transmission (`timed-tx`) ─────────────────────
+    /// What became of the last armed reply that was triggered, once.
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::Outcome> { None }
 
     /// Whether [`Self::transmit_raw_at`] works and received payloads carry
     /// [`MacFrame::rx_end_us`].
     #[cfg(feature = "timed-tx")]
+    #[inline]
     fn timed_tx_supported(&self) -> bool { false }
 
     /// Transmit a complete MAC frame (without FCS) starting at `at_us`
@@ -275,53 +356,20 @@ pub trait MacDriver: PlatformServices {
     /// without an ACK request; see [`RadioPhy::transmit_at`]. A missed
     /// instant is [`MacError::TransactionExpired`]; nothing was sent.
     #[cfg(feature = "timed-tx")]
-    async fn transmit_raw_at(&mut self, _frame: &[u8], _at_us: u32) -> Result<(), MacError> {
-        Err(MacError::Unsupported)
+    #[inline]
+    fn transmit_raw_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), MacError>> {
+        future::ready(Err(MacError::Unsupported))
     }
-
-    /// Arm a Green Power TempMaster reply in the radio: `frame` (a MAC frame
-    /// without FCS) is started `offset_us` after the end of the next
-    /// unprotected rxAfterTx GPDF from SrcID `src_id`, by the radio's own
-    /// receive and timer interrupts (see [`gp_reply`]). Replaces an armed
-    /// reply. [`MacError::Unsupported`] when the radio cannot; the caller
-    /// then relies on [`Self::transmit_raw_at`] from the task.
-    #[cfg(feature = "timed-tx")]
-    fn arm_gp_reply(&mut self, _src_id: u32, _frame: &[u8], _offset_us: u32) -> Result<(), MacError> {
-        Err(MacError::Unsupported)
-    }
-
-    /// Cancel an armed reply.
-    #[cfg(feature = "timed-tx")]
-    fn disarm_gp_reply(&mut self) {}
-
-    /// What became of the last armed reply that was triggered, once.
-    #[cfg(feature = "timed-tx")]
-    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::GpReplyOutcome> { None }
-
-    // ── Diagnostics ─────────────────────────────────────────
-
-    /// IEEE 802.15.4 retransmissions rejected since boot (wrapping): an
-    /// acknowledged data frame to this device repeated by its sender with the
-    /// same source address and DSN shortly after (the sender missed the ACK),
-    /// acknowledged again and dropped instead of being indicated twice.
-    /// `None` when the backend does not detect them.
-    fn rx_retransmissions_rejected(&self) -> Option<u32> { None }
-
-    // ── Capability queries ──────────────────────────────────
-
-    /// Returns the hardware capabilities of this MAC backend.
-    fn capabilities(&self) -> MacCapabilities;
 }
 
 // ── Capability descriptor ───────────────────────────────────────
 
 /// What this MAC backend can do — lets the stack adapt behavior.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct MacCapabilities {
-    /// Can act as PAN coordinator (start network, assign addresses)
+    /// Can act as PAN coordinator (start network, assign addresses).
     pub coordinator:       bool,
-    /// Can act as router (relay frames)
-    pub router:            bool,
     /// Whether the backend performs autonomous MAC-level 802.15.4 security
     /// in hardware (frame encryption/authentication offloaded to the radio).
     ///
@@ -330,11 +378,14 @@ pub struct MacCapabilities {
     /// sources the block cipher from a hardware accelerator via
     /// `ForwardAesProvider` — reports `false`.
     pub hardware_security: bool,
-    /// Maximum frame payload size (typically 127 - overhead)
+    /// Maximum frame payload size (typically 127 - overhead).
     pub max_payload:       u16,
-    /// Supported TX power range
-    pub tx_power_min:      TxPower,
+    /// Can act as router (relay frames).
+    pub router:            bool,
+    /// Highest supported TX power.
     pub tx_power_max:      TxPower,
+    /// Lowest supported TX power.
+    pub tx_power_min:      TxPower,
 }
 
 impl MacCapabilities {
@@ -361,17 +412,19 @@ impl MacCapabilities {
     /// `ParentMacDriver`) must stop using this constructor and state its
     /// capabilities explicitly, which is the point at which the claim is
     /// reviewed.
+    #[inline]
+    #[must_use = "the capabilities are only built"]
     pub const fn non_parent(max_payload: u16, tx_power_min: TxPower, tx_power_max: TxPower) -> Self {
         Self {
             coordinator: false,
-            router: false,
             // Every in-tree backend performs Zigbee CCM* in the portable Rust
             // stack, so none offloads autonomous MAC-level security. A
             // backend that genuinely does must not use this constructor.
             hardware_security: false,
             max_payload,
-            tx_power_min,
+            router: false,
             tx_power_max,
+            tx_power_min,
         }
     }
 }
@@ -420,50 +473,3 @@ impl MacCapabilities {
 /// trait is deferred to a later slice (it ripples through every backend and the
 /// feature-gated `receive`/`tick` parent interleaving).
 pub trait ParentMacDriver: MacDriver + sealed::SealedParent {}
-
-pub(crate) mod sealed {
-    /// Seals [`ParentMacDriver`](super::ParentMacDriver) to in-tree backends.
-    ///
-    /// Only backends defined in this crate can name and implement this trait,
-    /// so the parent-capability assertion cannot be forged by a downstream
-    /// crate. See the `ParentMacDriver` docs for why this is an audited
-    /// assertion rather than a compiler-checked proof.
-    pub trait SealedParent {}
-}
-
-/// `Some(indication)` for a frame received from the PHY. With `rx-rssi` the
-/// indication's payload also carries the frame's RSSI; without it this is
-/// exactly `Some(indication)`.
-#[cfg(feature = "rx-rssi")]
-macro_rules! rx_indication {
-    ($frame:expr, $indication:expr) => {{
-        let mut indication = $indication;
-        indication.payload.set_rssi_dbm($frame.rssi_dbm);
-        Some(indication)
-    }};
-}
-#[cfg(not(feature = "rx-rssi"))]
-macro_rules! rx_indication {
-    ($frame:expr, $indication:expr) => {
-        Some($indication)
-    };
-}
-pub(crate) use rx_indication;
-
-/// Store a received frame's RSSI (`rx-rssi`); without the feature the
-/// arguments are not evaluated and no code is generated.
-#[cfg(feature = "rx-rssi")]
-#[allow(unused_macros)]
-macro_rules! rx_rssi {
-    ($frame:expr, $rssi_dbm:expr) => {
-        $frame.rssi_dbm = $rssi_dbm
-    };
-}
-#[cfg(not(feature = "rx-rssi"))]
-#[allow(unused_macros)]
-macro_rules! rx_rssi {
-    ($frame:expr, $rssi_dbm:expr) => {};
-}
-#[cfg(feature = "rx-rssi")]
-pub use phy::RSSI_UNKNOWN_DBM;
-#[allow(unused_imports)] pub(crate) use rx_rssi;

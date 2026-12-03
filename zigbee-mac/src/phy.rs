@@ -1,5 +1,6 @@
 //! Minimal hardware boundary for an IEEE 802.15.4 radio.
 
+use core::future::{self, Future};
 use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
 
 /// Maximum MAC frame length excluding the two-byte FCS.
@@ -265,7 +266,7 @@ pub trait RadioPhy {
     /// `frame` excludes the FCS; the PHY must append it. A busy CCA is
     /// reported as [`PhyError::ChannelBusy`] so the software MAC can apply its
     /// own backoff and retry policy.
-    async fn try_transmit(&mut self, frame: &[u8]) -> Result<(), PhyError>;
+    fn try_transmit(&mut self, frame: &[u8]) -> impl Future<Output = Result<(), PhyError>>;
 
     /// Send an immediate ACK without CCA.
     ///
@@ -273,7 +274,7 @@ pub trait RadioPhy {
     /// within the IEEE 802.15.4 ACK timing window. A backend with hardware
     /// auto-ACK may return [`PhyError::Unsupported`]; the software MAC must not
     /// call this method when `hardware_auto_ack` is true.
-    async fn send_ack(&mut self, sequence: u8, frame_pending: bool) -> Result<(), PhyError>;
+    fn send_ack(&mut self, sequence: u8, frame_pending: bool) -> impl Future<Output = Result<(), PhyError>>;
 
     /// Receive one valid MAC frame within `timeout_us` into `frame`.
     ///
@@ -285,7 +286,7 @@ pub trait RadioPhy {
     /// MAC's retained-frame slot, so the received bytes are never copied
     /// through the stack. Dropping this future before completion must leave
     /// the radio usable by subsequent PHY operations.
-    async fn receive(&mut self, timeout_us: u32, frame: &mut PhyRxFrame) -> Result<bool, PhyError>;
+    fn receive(&mut self, timeout_us: u32, frame: &mut PhyRxFrame) -> impl Future<Output = Result<bool, PhyError>>;
 
     /// Select an IEEE 802.15.4 channel.
     fn set_channel(&mut self, channel: u8) -> Result<(), PhyError>;
@@ -298,7 +299,7 @@ pub trait RadioPhy {
     /// The result follows the IEEE 802.15.4 ED scale: 0 is the receiver floor,
     /// 255 is the maximum detectable energy, and larger values always mean
     /// more channel energy.
-    async fn energy_detect(&mut self, duration_us: u32) -> Result<u8, PhyError>;
+    fn energy_detect(&mut self, duration_us: u32) -> impl Future<Output = Result<u8, PhyError>>;
 
     /// Configure or disable hardware address filtering and auto-ACK matching.
     ///
@@ -314,8 +315,11 @@ pub trait RadioPhy {
     /// CCA. Non-ACK frames received inside the window must stay available to
     /// later [`Self::receive`] calls (and be acknowledged by the PHY when
     /// `hardware_auto_ack` is set).
-    async fn try_transmit_acknowledged(&mut self, _frame: &[u8]) -> Result<Option<AckResult>, PhyError> {
-        Err(PhyError::Unsupported)
+    fn try_transmit_acknowledged(
+        &mut self,
+        _frame: &[u8],
+    ) -> impl Future<Output = Result<Option<AckResult>, PhyError>> {
+        future::ready(Err(PhyError::Unsupported))
     }
 
     /// [`crate::FullTx`]: complete unslotted CSMA-CA and, when
@@ -327,13 +331,13 @@ pub trait RadioPhy {
     /// went unacknowledged (the software MAC distinguishes the two by
     /// `ack_requested`), and [`PhyError::ChannelBusy`] for a channel-access
     /// failure after `params.max_csma_backoffs`.
-    async fn transmit_offloaded(
+    fn transmit_offloaded(
         &mut self,
         _frame: &[u8],
         _ack_requested: bool,
         _params: TxParams,
-    ) -> Result<Option<AckResult>, PhyError> {
-        Err(PhyError::Unsupported)
+    ) -> impl Future<Output = Result<Option<AckResult>, PhyError>> {
+        future::ready(Err(PhyError::Unsupported))
     }
 
     /// Arm or clear the Frame Pending bit that a **hardware / ISR**
@@ -375,7 +379,9 @@ pub trait RadioPhy {
     /// [`PhyError::ChannelBusy`] when the radio itself refused until that
     /// tolerance passed.
     #[cfg(feature = "timed-tx")]
-    async fn transmit_at(&mut self, _frame: &[u8], _at_us: u32) -> Result<(), PhyError> { Err(PhyError::Unsupported) }
+    fn transmit_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), PhyError>> {
+        future::ready(Err(PhyError::Unsupported))
+    }
 
     /// Arm `frame` (a MAC frame without FCS) to start `offset_us` after the
     /// end of the next received frame [`crate::gp_reply::gpdf_triggers_reply`]
@@ -392,7 +398,7 @@ pub trait RadioPhy {
 
     /// Outcome of the last triggered reply, once (`timed-tx`).
     #[cfg(feature = "timed-tx")]
-    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::GpReplyOutcome> { None }
+    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::Outcome> { None }
 
     /// Follow `macRxOnWhenIdle`: keep the receiver (and its ISR receive /
     /// auto-ACK path) armed between MAC operations when `enabled`.

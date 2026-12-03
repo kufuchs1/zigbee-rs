@@ -1,7 +1,7 @@
 //! Mandatory platform services used by protocol layers.
 
 use crate::MacError;
-use core::cell::Cell;
+use core::{cell::Cell, future::Future};
 pub use zigbee_crypto::ForwardAesProvider;
 
 /// Clock, delay, and entropy services required by the portable stack.
@@ -19,7 +19,7 @@ pub trait PlatformServices: ForwardAesProvider {
     fn monotonic_micros(&self) -> u32;
 
     /// Delay protocol progress for at least `duration_us` microseconds.
-    async fn delay_micros(&mut self, duration_us: u32);
+    fn delay_micros(&mut self, duration_us: u32) -> impl Future<Output = ()>;
 
     /// Fill `output` with cryptographically secure random bytes.
     ///

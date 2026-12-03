@@ -58,6 +58,7 @@ use crate::{
     RadioPhy,
     ScanType,
     frames::{
+        DataFrame,
         build_association_request,
         build_beacon_request,
         build_data_frame,
@@ -957,16 +958,16 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
                 req.dst_address,
                 MacAddress::Short(_, address) if address.0 == 0xFFFF
             );
-        let frame = build_data_frame(
-            self.pib.next_dsn(),
-            req.src_addr_mode,
-            self.pib.short_address(),
-            &self.pib.extended_address(),
-            &req.dst_address,
-            req.payload,
-            ack_requested,
-            req.tx_options.frame_pending,
-        )
+        let frame = build_data_frame(&DataFrame {
+            ack_request:   ack_requested,
+            dst_address:   &req.dst_address,
+            frame_pending: req.tx_options.frame_pending,
+            own_extended:  &self.pib.extended_address(),
+            own_short:     self.pib.short_address(),
+            payload:       req.payload,
+            sequence:      self.pib.next_dsn(),
+            src_addr_mode: req.src_addr_mode,
+        })
         .map_err(|_| MacError::FrameTooLong)?;
         Ok((frame, ack_requested))
     }
@@ -1442,7 +1443,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             return None;
         }
 
-        crate::rx_indication! {frame, McpsDataIndication {
+        rx_indication! {frame, McpsDataIndication {
             src_address: source,
             dst_address: destination,
             lqi: frame.lqi,
@@ -1629,9 +1630,7 @@ macro_rules! soft_mac_driver_common {
         fn disarm_gp_reply(&mut self) { self.phy.disarm_gp_reply(); }
 
         #[cfg(feature = "timed-tx")]
-        fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::GpReplyOutcome> {
-            self.phy.take_gp_reply_outcome()
-        }
+        fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::Outcome> { self.phy.take_gp_reply_outcome() }
 
         fn capabilities(&self) -> MacCapabilities {
             let phy = self.phy.capabilities();
@@ -2157,16 +2156,16 @@ mod tests {
         let mut core = core();
         core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
-        let incoming = build_data_frame(
-            0x2A,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xCC],
-            true,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xCC],
+            sequence:      0x2A,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap()))).unwrap();
 
@@ -2284,16 +2283,16 @@ mod tests {
     fn receive_data_never_acks_broadcast() {
         let mut core = core();
         core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
-        let incoming = build_data_frame(
-            0x2B,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
-            &[0xDD],
-            true,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xDD],
+            sequence:      0x2B,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 170).unwrap()))).unwrap();
 
@@ -2309,16 +2308,16 @@ mod tests {
         core.phy_mut().capabilities.hardware_auto_ack = true;
         core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
-        let incoming = build_data_frame(
-            0x2C,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xEE],
-            true,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xEE],
+            sequence:      0x2C,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 160).unwrap()))).unwrap();
 
@@ -2382,16 +2381,16 @@ mod tests {
     #[cfg(feature = "rx-retransmission-filter")]
     #[test]
     fn frames_without_an_ack_request_are_never_retransmissions() {
-        let frame = build_data_frame(
-            0x2A,
-            AddressMode::Short,
-            ShortAddress(0x0011),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(TO_ROUTER)),
-            &[0xEE],
-            false,
-            false,
-        )
+        let frame = build_data_frame(&DataFrame {
+            ack_request:   false,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(TO_ROUTER)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0011),
+            payload:       &[0xEE],
+            sequence:      0x2A,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         let frame = PhyRxFrame::from_slice(&frame, 200).unwrap();
         let mut core = parent_receiving(&[frame, frame]);
@@ -2578,16 +2577,16 @@ mod tests {
     fn association_captures_and_acks_post_response_data() {
         let mut core = core();
         let response = association_response(0x44, ShortAddress(0x5678), 0);
-        let transport_key = build_data_frame(
-            0x55,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xA5, 0x5A],
-            true,
-            false,
-        )
+        let transport_key = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xA5, 0x5A],
+            sequence:      0x55,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         for frame in [
             Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap()),
@@ -2612,16 +2611,16 @@ mod tests {
         let mut core = core();
         let response = association_response(0x44, ShortAddress(0x5678), 0);
         let data = |sequence: u8, destination: u16, payload: u8, ack: bool| {
-            build_data_frame(
+            build_data_frame(&DataFrame {
+                ack_request: ack,
+                dst_address: &MacAddress::Short(PanId(0x1234), ShortAddress(destination)),
+                frame_pending: false,
+                own_extended: &[0; 8],
+                own_short: ShortAddress(0x0000),
+                payload: &[payload],
                 sequence,
-                AddressMode::Short,
-                ShortAddress(0x0000),
-                &[0; 8],
-                &MacAddress::Short(PanId(0x1234), ShortAddress(destination)),
-                &[payload],
-                ack,
-                false,
-            )
+                src_addr_mode: AddressMode::Short,
+            })
             .unwrap()
         };
         core.phy_mut()
@@ -2819,16 +2818,16 @@ mod tests {
         core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
         core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
-        let incoming = build_data_frame(
-            0x33,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xA1, 0xB2],
-            true,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xA1, 0xB2],
+            sequence:      0x33,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         core.phy_mut()
             .rx_frames
@@ -2845,49 +2844,49 @@ mod tests {
     #[test]
     fn poll_response_ignores_traffic_not_sent_by_parent_to_us() {
         let mut core = associated_core();
-        let neighbour_broadcast = build_data_frame(
-            0x40,
-            AddressMode::Short,
-            ShortAddress(0x1111),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
-            &[0xBB],
-            false,
-            false,
-        )
+        let neighbour_broadcast = build_data_frame(&DataFrame {
+            ack_request:   false,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x1111),
+            payload:       &[0xBB],
+            sequence:      0x40,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
-        let neighbour_unicast = build_data_frame(
-            0x41,
-            AddressMode::Short,
-            ShortAddress(0x2222),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xCC],
-            true,
-            false,
-        )
+        let neighbour_unicast = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x2222),
+            payload:       &[0xCC],
+            sequence:      0x41,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
-        let parent_broadcast = build_data_frame(
-            0x42,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
-            &[0xDD],
-            false,
-            false,
-        )
+        let parent_broadcast = build_data_frame(&DataFrame {
+            ack_request:   false,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xDD],
+            sequence:      0x42,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
-        let parent_unicast = build_data_frame(
-            0x43,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xEE],
-            true,
-            false,
-        )
+        let parent_unicast = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xEE],
+            sequence:      0x43,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         let rx = &mut core.phy_mut().rx_frames;
         rx.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap()))).unwrap();
@@ -2915,16 +2914,16 @@ mod tests {
         core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
         core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
-        let incoming = build_data_frame(
-            0x33,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xC3],
-            false,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   false,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xC3],
+            sequence:      0x33,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 190).unwrap()))).unwrap();
         core.phy_mut()
@@ -2943,16 +2942,16 @@ mod tests {
         let mut core = core();
         core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
-        let incoming = build_data_frame(
-            0x34,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xD4],
-            true,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xD4],
+            sequence:      0x34,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 190).unwrap()))).unwrap();
         core.phy_mut()
@@ -3095,16 +3094,16 @@ mod tests {
     fn busy_software_ack_is_not_fatal() {
         let mut core = associated_core();
         core.phy_mut().ack_result = Err(PhyError::ChannelBusy);
-        let incoming = build_data_frame(
-            0x2A,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xCC],
-            true,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xCC],
+            sequence:      0x2A,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap()))).unwrap();
 
@@ -3118,16 +3117,16 @@ mod tests {
     fn hardware_ack_error_other_than_busy_is_reported() {
         let mut core = associated_core();
         core.phy_mut().ack_result = Err(PhyError::Hardware);
-        let incoming = build_data_frame(
-            0x2A,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0xCC],
-            true,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0xCC],
+            sequence:      0x2A,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap()))).unwrap();
 
@@ -3141,16 +3140,16 @@ mod tests {
         let mut core = associated_core_of::<SoftwareTx, true>();
         let first = core.pib().dsn();
         let second = first.wrapping_add(1);
-        let incoming = build_data_frame(
-            0x50,
-            AddressMode::Short,
-            ShortAddress(0x0000),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
-            &[0x5A],
-            false,
-            false,
-        )
+        let incoming = build_data_frame(&DataFrame {
+            ack_request:   false,
+            dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     ShortAddress(0x0000),
+            payload:       &[0x5A],
+            sequence:      0x50,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         let rx = &mut core.phy_mut().rx_frames;
         rx.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap()))).unwrap();
@@ -3578,16 +3577,16 @@ mod tests {
     #[test]
     fn parent_reports_association_requests_and_keeps_data_for_mcps() {
         let mut core = parent_core();
-        let data = build_data_frame(
-            0x40,
-            AddressMode::Short,
-            CHILD_SHORT,
-            &[0; 8],
-            &MacAddress::Short(PAN, ROUTER),
-            &[0xDA],
-            true,
-            false,
-        )
+        let data = build_data_frame(&DataFrame {
+            ack_request:   true,
+            dst_address:   &MacAddress::Short(PAN, ROUTER),
+            frame_pending: false,
+            own_extended:  &[0; 8],
+            own_short:     CHILD_SHORT,
+            payload:       &[0xDA],
+            sequence:      0x40,
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         rx(&mut core, &data);
         rx(
@@ -3671,16 +3670,16 @@ mod tests {
     }
 
     fn unicast_data(sequence: u8, source: u16, destination: u16, payload: u8) -> PhyRxFrame {
-        let frame = build_data_frame(
+        let frame = build_data_frame(&DataFrame {
+            ack_request: true,
+            dst_address: &MacAddress::Short(PanId(0x1234), ShortAddress(destination)),
+            frame_pending: false,
+            own_extended: &[0; 8],
+            own_short: ShortAddress(source),
+            payload: &[payload],
             sequence,
-            AddressMode::Short,
-            ShortAddress(source),
-            &[0; 8],
-            &MacAddress::Short(PanId(0x1234), ShortAddress(destination)),
-            &[payload],
-            true,
-            false,
-        )
+            src_addr_mode: AddressMode::Short,
+        })
         .unwrap();
         PhyRxFrame::from_slice(&frame, 190).unwrap()
     }
