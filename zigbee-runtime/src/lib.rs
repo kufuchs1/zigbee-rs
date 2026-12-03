@@ -30,6 +30,11 @@
 
 #[cfg(test)] extern crate std;
 
+/// The assertions of the tests that hand back the value they check.
+#[cfg(test)]
+#[macro_use]
+mod test_assert;
+
 #[cfg(feature = "trace")]
 macro_rules! rt_trace {
     ($($arg:tt)*) => {
@@ -6999,6 +7004,10 @@ struct DeferredMgmtLeave {
     request:              zigbee_zdo::network_mgmt::MgmtLeaveReq,
 }
 
+// `multiple_inherent_impl` is checked at the type, and each `impl` block
+// after the first expects it: the lint has to run here under the default
+// lint set as well, or those expectations go unfulfilled.
+#[warn(clippy::multiple_inherent_impl)]
 pub struct ZigbeeDevice<M: MacDriver, R: crate::role::DeviceRole = crate::role::EndDevice> {
     /// BDB layer (transitively owns ZDO → APS → NWK → MAC).
     bdb: BdbLayer<M>,
