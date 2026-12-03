@@ -33,6 +33,14 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+// Integer conversions that keep the low bits on purpose (`truncate`) or
+// cannot lose bits (`widen`).
+#![feature(integer_widen_truncate)]
+
+/// The assertions of the tests that hand back the value they check.
+#[cfg(test)]
+#[macro_use]
+mod test_assert;
 
 mod codec;
 
