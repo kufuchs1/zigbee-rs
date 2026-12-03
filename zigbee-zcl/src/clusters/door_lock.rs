@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -76,196 +76,279 @@ pub const OPERATING_MODE_PRIVACY: u8 = 0x02;
 pub const OPERATING_MODE_NO_RF_LOCK: u8 = 0x03;
 pub const OPERATING_MODE_PASSAGE: u8 = 0x04;
 
+/// Command response status: the command succeeded.
+const STATUS_SUCCESS: u8 = 0x00;
+/// Set PIN Code response status: the PIN table has no room for the user.
+const STATUS_MEMORY_FULL: u8 = 0x02;
+
+/// The attributes of a new cluster with their values, in registration order.
+const ATTRIBUTES: [AttributeValue; 16] = [
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_LOCK_STATE,
+            ZclDataType::Enum8,
+            AttributeAccess::Reportable,
+            "LockState",
+        ),
+        value:      ZclValue::Enum8(LOCK_STATE_UNDEFINED),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(ATTR_LOCK_TYPE, ZclDataType::Enum8, AttributeAccess::ReadOnly, "LockType"),
+        // The constructor replaces it with the lock's own type.
+        value:      ZclValue::Enum8(LOCK_TYPE_OTHER),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_ACTUATOR_ENABLED,
+            ZclDataType::Bool,
+            AttributeAccess::ReadOnly,
+            "ActuatorEnabled",
+        ),
+        value:      ZclValue::Bool(true),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_DOOR_STATE,
+            ZclDataType::Enum8,
+            AttributeAccess::Reportable,
+            "DoorState",
+        ),
+        value:      ZclValue::Enum8(DOOR_STATE_UNDEFINED),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_DOOR_OPEN_EVENTS,
+            ZclDataType::U32,
+            AttributeAccess::ReadWrite,
+            "DoorOpenEvents",
+        ),
+        value:      ZclValue::U32(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_DOOR_CLOSED_EVENTS,
+            ZclDataType::U32,
+            AttributeAccess::ReadWrite,
+            "DoorClosedEvents",
+        ),
+        value:      ZclValue::U32(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_OPEN_PERIOD,
+            ZclDataType::U16,
+            AttributeAccess::ReadWrite,
+            "OpenPeriod",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_NUM_LOG_RECORDS_SUPPORTED,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "NumberOfLogRecordsSupported",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_NUM_TOTAL_USERS_SUPPORTED,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "NumberOfTotalUsersSupported",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_NUM_PIN_USERS_SUPPORTED,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "NumberOfPINUsersSupported",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_NUM_RFID_USERS_SUPPORTED,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "NumberOfRFIDUsersSupported",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MAX_PIN_CODE_LENGTH,
+            ZclDataType::U8,
+            AttributeAccess::ReadOnly,
+            "MaxPINCodeLength",
+        ),
+        value:      ZclValue::U8(8),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_MIN_PIN_CODE_LENGTH,
+            ZclDataType::U8,
+            AttributeAccess::ReadOnly,
+            "MinPINCodeLength",
+        ),
+        value:      ZclValue::U8(4),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_LANGUAGE,
+            ZclDataType::CharString,
+            AttributeAccess::ReadWrite,
+            "Language",
+        ),
+        value:      ZclValue::CharString(heapless::Vec::from_array(*b"en")),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_AUTO_RELOCK_TIME,
+            ZclDataType::U32,
+            AttributeAccess::ReadWrite,
+            "AutoRelockTime",
+        ),
+        value:      ZclValue::U32(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_OPERATING_MODE,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadWrite,
+            "OperatingMode",
+        ),
+        value:      ZclValue::Enum8(OPERATING_MODE_NORMAL),
+    },
+];
+
 /// A PIN code entry for a user.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PinEntry {
-    pub status:    u8, // 0=available, 1=occupied_enabled, 3=occupied_disabled
-    pub user_type: u8, // 0=unrestricted, 1=year_day, 2=week_day, 3=master
+    /// The PIN code.
     pub pin:       heapless::Vec<u8, 8>,
+    /// The user status: 0 available, 1 occupied and enabled, 3 occupied and
+    /// disabled.
+    pub status:    u8,
+    /// The user type: 0 unrestricted, 1 year day, 2 week day, 3 master.
+    pub user_type: u8,
 }
 
 /// Door Lock cluster.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "public name of zigbee-zcl (`clusters::door_lock::DoorLockCluster`); the rename belongs to the \
+              integration step"
+)]
 pub struct DoorLockCluster {
-    store: AttributeStore<16>,
-    pins: heapless::Vec<(u16, PinEntry), 8>,
     /// Seconds remaining until automatic re-lock (0 = inactive).
-    pub auto_relock_remaining: u32,
+    auto_relock_remaining: u32,
+    /// The PIN codes by user ID.
+    pins:                  heapless::Vec<(u16, PinEntry), 8>,
+    /// The cluster's attributes.
+    store:                 AttributeStore<16>,
 }
 
 impl DoorLockCluster {
-    pub fn new(lock_type: u8) -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LOCK_STATE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::Reportable,
-                name:      "LockState",
-            },
-            ZclValue::Enum8(LOCK_STATE_UNDEFINED),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LOCK_TYPE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "LockType",
-            },
-            ZclValue::Enum8(lock_type),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ACTUATOR_ENABLED,
-                data_type: ZclDataType::Bool,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ActuatorEnabled",
-            },
-            ZclValue::Bool(true),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_DOOR_STATE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::Reportable,
-                name:      "DoorState",
-            },
-            ZclValue::Enum8(DOOR_STATE_UNDEFINED),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_DOOR_OPEN_EVENTS,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadWrite,
-                name:      "DoorOpenEvents",
-            },
-            ZclValue::U32(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_DOOR_CLOSED_EVENTS,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadWrite,
-                name:      "DoorClosedEvents",
-            },
-            ZclValue::U32(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OPEN_PERIOD,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "OpenPeriod",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_NUM_LOG_RECORDS_SUPPORTED,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "NumberOfLogRecordsSupported",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_NUM_TOTAL_USERS_SUPPORTED,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "NumberOfTotalUsersSupported",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_NUM_PIN_USERS_SUPPORTED,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "NumberOfPINUsersSupported",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_NUM_RFID_USERS_SUPPORTED,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "NumberOfRFIDUsersSupported",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAX_PIN_CODE_LENGTH,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MaxPINCodeLength",
-            },
-            ZclValue::U8(8),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MIN_PIN_CODE_LENGTH,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MinPINCodeLength",
-            },
-            ZclValue::U8(4),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LANGUAGE,
-                data_type: ZclDataType::CharString,
-                access:    AttributeAccess::ReadWrite,
-                name:      "Language",
-            },
-            ZclValue::CharString(heapless::Vec::from_slice(b"en").unwrap_or_default()),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_AUTO_RELOCK_TIME,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadWrite,
-                name:      "AutoRelockTime",
-            },
-            ZclValue::U32(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OPERATING_MODE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "OperatingMode",
-            },
-            ZclValue::Enum8(OPERATING_MODE_NORMAL),
-        );
-        Self { store, pins: heapless::Vec::new(), auto_relock_remaining: 0 }
+    /// Seconds remaining until automatic re-lock (0 = inactive).
+    #[inline]
+    #[must_use = "the timer is only read"]
+    pub const fn auto_relock_remaining(&self) -> u32 { self.auto_relock_remaining }
+
+    /// A response payload holding only `status`.
+    const fn build_status_response(status: u8) -> heapless::Vec<u8, 64> { heapless::Vec::from_array([status]) }
+
+    /// Answer Get PIN Code with the user's status, type and code (all zero
+    /// for a user without a PIN code).
+    fn get_pin_code(&self, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        // Payload: user_id(2)
+        let (user_id, _) = Self::user_id(payload)?;
+        let (status, user_type, pin) = self
+            .pins
+            .iter()
+            .find(|slot| slot.0 == user_id)
+            .map_or((0x00, 0x00, [].as_slice()), |slot| (slot.1.status, slot.1.user_type, slot.1.pin.as_slice()));
+        // A PIN entry holds at most 8 bytes.
+        let pin_len = u8::try_from(pin.len()).map_err(|_too_long| ZclStatus::Failure)?;
+        Self::response(&[&user_id.to_le_bytes(), &[status, user_type, pin_len], pin])
+    }
+
+    /// Answer Get User Status with the user's status (0, available, for an
+    /// unknown user).
+    fn get_user_status(&self, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        // Payload: user_id(2)
+        let (user_id, _) = Self::user_id(payload)?;
+        let status = self.pins.iter().find(|slot| slot.0 == user_id).map_or(0x00, |slot| slot.1.status);
+        Self::response(&[&user_id.to_le_bytes(), &[status]])
     }
 
     /// Get current lock state.
+    #[inline]
+    #[must_use = "the lock state is only read"]
     pub fn lock_state(&self) -> u8 {
         match self.store.get(ATTR_LOCK_STATE) {
-            Some(ZclValue::Enum8(v)) => *v,
+            Some(&ZclValue::Enum8(value)) => value,
             _ => LOCK_STATE_UNDEFINED,
         }
     }
 
-    /// Set lock state directly.
-    pub fn set_lock_state(&mut self, state: u8) { let _ = self.store.set_raw(ATTR_LOCK_STATE, ZclValue::Enum8(state)); }
-
-    /// Set door state directly.
-    pub fn set_door_state(&mut self, state: u8) { let _ = self.store.set_raw(ATTR_DOOR_STATE, ZclValue::Enum8(state)); }
-
-    fn build_status_response(status: u8) -> heapless::Vec<u8, 64> {
-        let mut resp = heapless::Vec::new();
-        let _ = resp.push(status);
-        resp
+    /// A Door Lock cluster of a lock of type `lock_type`.
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub fn new(lock_type: u8) -> Self {
+        let mut store = AttributeStore::from_array(ATTRIBUTES);
+        store.update(ATTR_LOCK_TYPE, ZclValue::Enum8(lock_type));
+        Self { auto_relock_remaining: 0, pins: heapless::Vec::new(), store }
     }
 
-    /// Start the auto-relock countdown from the ATTR_AUTO_RELOCK_TIME value.
+    /// A response payload of `parts`, one after the other.
+    fn response(parts: &[&[u8]]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        let mut resp = heapless::Vec::new();
+        for part in parts {
+            resp.extend_from_slice(part).map_err(|_full| ZclStatus::InsufficientSpace)?;
+        }
+        Ok(resp)
+    }
+
+    /// Set door state directly.
+    #[inline]
+    pub fn set_door_state(&mut self, state: u8) { self.store.update(ATTR_DOOR_STATE, ZclValue::Enum8(state)); }
+
+    /// Set lock state directly.
+    #[inline]
+    pub fn set_lock_state(&mut self, state: u8) { self.store.update(ATTR_LOCK_STATE, ZclValue::Enum8(state)); }
+
+    /// Store or replace the user's PIN code, answering with the status of
+    /// Set PIN Code: success, or memory full when the PIN table has no room
+    /// for a new user.
+    fn set_pin_code(&mut self, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        // Payload: user_id(2) + user_status(1) + user_type(1) + pin_len(1) +
+        // pin[]
+        let (user_id, after_id) = Self::user_id(payload)?;
+        let (&[user_status, user_type, pin_len], after_len) =
+            after_id.split_first_chunk::<3>().ok_or(ZclStatus::MalformedCommand)?;
+        let code = after_len.get(..usize::from(pin_len)).ok_or(ZclStatus::MalformedCommand)?;
+        // A code longer than an entry holds is stored empty.
+        let entry =
+            PinEntry { pin: heapless::Vec::from_slice(code).unwrap_or_default(), status: user_status, user_type };
+        let stored = match self.pins.iter_mut().find(|slot| slot.0 == user_id) {
+            Some(slot) => {
+                slot.1 = entry;
+                true
+            },
+            None => self.pins.push((user_id, entry)).is_ok(),
+        };
+        Ok(Self::build_status_response(if stored { STATUS_SUCCESS } else { STATUS_MEMORY_FULL }))
+    }
+
+    /// Start the auto-relock countdown from the `AutoRelockTime` value.
     fn start_auto_relock_timer(&mut self) {
         let timeout = match self.store.get(ATTR_AUTO_RELOCK_TIME) {
-            Some(ZclValue::U32(v)) => *v,
+            Some(&ZclValue::U32(value)) => value,
             _ => 0,
         };
         self.auto_relock_remaining = timeout;
@@ -273,29 +356,58 @@ impl DoorLockCluster {
 
     /// Call every 1 second. Decrements the auto-relock timer and locks
     /// the door when it expires.
+    #[inline]
     pub fn tick(&mut self) {
         if self.auto_relock_remaining > 0 && self.lock_state() == LOCK_STATE_UNLOCKED {
-            self.auto_relock_remaining -= 1;
+            self.auto_relock_remaining = self.auto_relock_remaining.saturating_sub(1);
             if self.auto_relock_remaining == 0 {
                 self.set_lock_state(LOCK_STATE_LOCKED);
             }
         }
     }
+
+    /// The user ID at the start of `payload` and the bytes after it.
+    fn user_id(payload: &[u8]) -> Result<(u16, &[u8]), ZclStatus> {
+        let (&user_id, rest) = payload.split_first_chunk::<2>().ok_or(ZclStatus::MalformedCommand)?;
+        Ok((u16::from_le_bytes(user_id), rest))
+    }
 }
 
 impl Cluster for DoorLockCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::DOOR_LOCK }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> {
+        heapless::Vec::from_array([
+            CMD_LOCK_DOOR_RSP.0,
+            CMD_UNLOCK_DOOR_RSP.0,
+            CMD_TOGGLE_RSP.0,
+            CMD_OPERATING_EVENT_NOTIFICATION.0,
+            CMD_PROGRAMMING_EVENT_NOTIFICATION.0,
+        ])
+    }
+
+    #[inline]
     fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_LOCK_DOOR => {
                 self.set_lock_state(LOCK_STATE_LOCKED);
-                Ok(Self::build_status_response(0x00))
+                Ok(Self::build_status_response(STATUS_SUCCESS))
             },
             CMD_UNLOCK_DOOR => {
                 self.set_lock_state(LOCK_STATE_UNLOCKED);
                 self.start_auto_relock_timer();
-                Ok(Self::build_status_response(0x00))
+                Ok(Self::build_status_response(STATUS_SUCCESS))
             },
             CMD_TOGGLE => {
                 let new_state =
@@ -304,7 +416,7 @@ impl Cluster for DoorLockCluster {
                 if new_state == LOCK_STATE_UNLOCKED {
                     self.start_auto_relock_timer();
                 }
-                Ok(Self::build_status_response(0x00))
+                Ok(Self::build_status_response(STATUS_SUCCESS))
             },
             CMD_UNLOCK_WITH_TIMEOUT => {
                 if payload.len() < 2 {
@@ -312,104 +424,47 @@ impl Cluster for DoorLockCluster {
                 }
                 self.set_lock_state(LOCK_STATE_UNLOCKED);
                 self.start_auto_relock_timer();
-                Ok(Self::build_status_response(0x00))
+                Ok(Self::build_status_response(STATUS_SUCCESS))
             },
-            CMD_SET_PIN_CODE => {
-                // Payload: user_id(2) + user_status(1) + user_type(1) +
-                // pin_len(1) + pin[]
-                if payload.len() < 5 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let user_id = u16::from_le_bytes([payload[0], payload[1]]);
-                let user_status = payload[2];
-                let user_type = payload[3];
-                let pin_len = payload[4] as usize;
-                if payload.len() < 5 + pin_len {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mut pin = heapless::Vec::new();
-                let _ = pin.extend_from_slice(&payload[5..5 + pin_len]);
-                let entry = PinEntry { status: user_status, user_type, pin };
-                // Update existing or insert new
-                let mut found = false;
-                for (id, existing) in self.pins.iter_mut() {
-                    if *id == user_id {
-                        *existing = entry.clone();
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    let _ = self.pins.push((user_id, entry));
-                }
-                Ok(Self::build_status_response(0x00)) // success
-            },
-            CMD_GET_PIN_CODE => {
-                // Payload: user_id(2)
-                if payload.len() < 2 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let user_id = u16::from_le_bytes([payload[0], payload[1]]);
-                let mut resp = heapless::Vec::new();
-                let _ = resp.extend_from_slice(&user_id.to_le_bytes());
-                if let Some((_, entry)) = self.pins.iter().find(|(id, _)| *id == user_id) {
-                    let _ = resp.push(entry.status);
-                    let _ = resp.push(entry.user_type);
-                    let _ = resp.push(entry.pin.len() as u8);
-                    let _ = resp.extend_from_slice(&entry.pin);
-                } else {
-                    let _ = resp.push(0x00); // available
-                    let _ = resp.push(0x00); // unrestricted
-                    let _ = resp.push(0x00); // no pin
-                }
-                Ok(resp)
-            },
+            CMD_SET_PIN_CODE => self.set_pin_code(payload),
+            CMD_GET_PIN_CODE => self.get_pin_code(payload),
             CMD_CLEAR_PIN_CODE => {
                 // Payload: user_id(2)
-                if payload.len() < 2 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let user_id = u16::from_le_bytes([payload[0], payload[1]]);
-                self.pins.retain(|(id, _)| *id != user_id);
-                Ok(Self::build_status_response(0x00))
+                let (user_id, _) = Self::user_id(payload)?;
+                self.pins.retain(|&(id, _)| id != user_id);
+                Ok(Self::build_status_response(STATUS_SUCCESS))
             },
             CMD_CLEAR_ALL_PIN_CODES => {
                 self.pins.clear();
-                Ok(Self::build_status_response(0x00))
+                Ok(Self::build_status_response(STATUS_SUCCESS))
             },
             CMD_SET_USER_STATUS => {
                 // Payload: user_id(2) + status(1)
-                if payload.len() < 3 {
-                    return Err(ZclStatus::MalformedCommand);
+                let (user_id, rest) = Self::user_id(payload)?;
+                let &new_status = rest.first().ok_or(ZclStatus::MalformedCommand)?;
+                if let Some(slot) = self.pins.iter_mut().find(|slot| slot.0 == user_id) {
+                    slot.1.status = new_status;
                 }
-                let user_id = u16::from_le_bytes([payload[0], payload[1]]);
-                let new_status = payload[2];
-                for (id, entry) in self.pins.iter_mut() {
-                    if *id == user_id {
-                        entry.status = new_status;
-                        break;
-                    }
-                }
-                Ok(Self::build_status_response(0x00))
+                Ok(Self::build_status_response(STATUS_SUCCESS))
             },
-            CMD_GET_USER_STATUS => {
-                // Payload: user_id(2)
-                if payload.len() < 2 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let user_id = u16::from_le_bytes([payload[0], payload[1]]);
-                let mut resp = heapless::Vec::new();
-                let _ = resp.extend_from_slice(&user_id.to_le_bytes());
-                let status = self.pins.iter().find(|(id, _)| *id == user_id).map(|(_, e)| e.status).unwrap_or(0x00); // available if not found
-                let _ = resp.push(status);
-                Ok(resp)
-            },
+            CMD_GET_USER_STATUS => self.get_user_status(payload),
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
 
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
+
+    #[inline]
     fn received_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::from_slice(&[
+        heapless::Vec::from_array([
             CMD_LOCK_DOOR.0,
             CMD_UNLOCK_DOOR.0,
             CMD_TOGGLE.0,
@@ -421,23 +476,7 @@ impl Cluster for DoorLockCluster {
             CMD_SET_USER_STATUS.0,
             CMD_GET_USER_STATUS.0,
         ])
-        .unwrap_or_default()
     }
-
-    fn generated_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::from_slice(&[
-            CMD_LOCK_DOOR_RSP.0,
-            CMD_UNLOCK_DOOR_RSP.0,
-            CMD_TOGGLE_RSP.0,
-            CMD_OPERATING_EVENT_NOTIFICATION.0,
-            CMD_PROGRAMMING_EVENT_NOTIFICATION.0,
-        ])
-        .unwrap_or_default()
-    }
-
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
-
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// PIN/RFID user codes (`pins`) are a security credential store and
     /// MUST NOT be cleared by a Basic cluster reset (only an explicit,
@@ -448,16 +487,15 @@ impl Cluster for DoorLockCluster {
     /// to avoid ever falsely reporting an unlocked/open state. Only the
     /// writable configuration attributes and the transient auto-relock
     /// timer are reset.
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
         self.auto_relock_remaining = 0;
-        let _ = self.store.set_raw(ATTR_DOOR_OPEN_EVENTS, ZclValue::U32(0));
-        let _ = self.store.set_raw(ATTR_DOOR_CLOSED_EVENTS, ZclValue::U32(0));
-        let _ = self.store.set_raw(ATTR_OPEN_PERIOD, ZclValue::U16(0));
-        let _ = self
-            .store
-            .set_raw(ATTR_LANGUAGE, ZclValue::CharString(heapless::Vec::from_slice(b"en").unwrap_or_default()));
-        let _ = self.store.set_raw(ATTR_AUTO_RELOCK_TIME, ZclValue::U32(0));
-        let _ = self.store.set_raw(ATTR_OPERATING_MODE, ZclValue::Enum8(OPERATING_MODE_NORMAL));
+        self.store.update(ATTR_DOOR_OPEN_EVENTS, ZclValue::U32(0));
+        self.store.update(ATTR_DOOR_CLOSED_EVENTS, ZclValue::U32(0));
+        self.store.update(ATTR_OPEN_PERIOD, ZclValue::U16(0));
+        self.store.update(ATTR_LANGUAGE, ZclValue::CharString(heapless::Vec::from_array(*b"en")));
+        self.store.update(ATTR_AUTO_RELOCK_TIME, ZclValue::U32(0));
+        self.store.update(ATTR_OPERATING_MODE, ZclValue::Enum8(OPERATING_MODE_NORMAL));
     }
 }
 
@@ -468,24 +506,29 @@ mod tests {
     #[test]
     fn reset_preserves_pin_codes_and_lock_state_but_clears_config_and_timer() {
         let mut cluster = DoorLockCluster::new(LOCK_TYPE_DEAD_BOLT);
-        cluster.handle_command(CMD_SET_PIN_CODE, &[0x01, 0x00, 0x01, 0x00, 0x04, 1, 2, 3, 4]).unwrap();
-        cluster.attributes_mut().set(ATTR_AUTO_RELOCK_TIME, ZclValue::U32(60)).unwrap();
-        cluster.handle_command(CMD_UNLOCK_DOOR, &[]).unwrap();
-        cluster.attributes_mut().set(ATTR_OPEN_PERIOD, ZclValue::U16(30)).unwrap();
+        assert_eq!(
+            cluster.handle_command(CMD_SET_PIN_CODE, &[0x01, 0x00, 0x01, 0x00, 0x04, 1, 2, 3, 4]).as_deref(),
+            Ok(&[STATUS_SUCCESS][..])
+        );
+        assert_eq!(cluster.attributes_mut().set(ATTR_AUTO_RELOCK_TIME, ZclValue::U32(60)), Ok(()));
+        assert_eq!(cluster.handle_command(CMD_UNLOCK_DOOR, &[]).as_deref(), Ok(&[STATUS_SUCCESS][..]));
+        assert_eq!(cluster.attributes_mut().set(ATTR_OPEN_PERIOD, ZclValue::U16(30)), Ok(()));
         assert_eq!(cluster.lock_state(), LOCK_STATE_UNLOCKED);
-        assert_eq!(cluster.auto_relock_remaining, 60);
+        assert_eq!(cluster.auto_relock_remaining(), 60);
 
         Cluster::reset_to_factory_defaults(&mut cluster);
 
         // Security-sensitive state survives the reset.
         assert_eq!(cluster.lock_state(), LOCK_STATE_UNLOCKED);
-        let mut resp = cluster.handle_command(CMD_GET_PIN_CODE, &[0x01, 0x00]).unwrap();
-        // user_id(2) + status(1) + user_type(1) + pin_len(1) + pin(4)
-        assert_eq!(resp.len(), 9);
-        assert_eq!(resp.remove(4), 4); // pin_len preserved (code not cleared)
+        // user_id(2) + status(1) + user_type(1) + pin_len(1) + pin(4): the
+        // code is not cleared.
+        assert_eq!(
+            cluster.handle_command(CMD_GET_PIN_CODE, &[0x01, 0x00]).as_deref(),
+            Ok(&[0x01, 0x00, 0x01, 0x00, 0x04, 1, 2, 3, 4][..])
+        );
 
         // Transient/config state is reset.
-        assert_eq!(cluster.auto_relock_remaining, 0);
+        assert_eq!(cluster.auto_relock_remaining(), 0);
         assert_eq!(cluster.attributes().get(ATTR_OPEN_PERIOD), Some(&ZclValue::U16(0)));
         assert_eq!(cluster.attributes().get(ATTR_AUTO_RELOCK_TIME), Some(&ZclValue::U32(0)));
     }

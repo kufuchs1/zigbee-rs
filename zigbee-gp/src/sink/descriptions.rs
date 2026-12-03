@@ -110,7 +110,8 @@ mod imp {
         /// Report descriptors in `reports`.
         pub report_count:  u8,
         /// Report descriptors not reported before, back to back as
-        /// received ([`crate::app_description::Reports`] parses them).
+        /// received ([`crate::app_description::ApplicationDescription::iter`]
+        /// parses them).
         pub reports:       heapless::Vec<u8, MAX_GPD_PAYLOAD>,
     }
 

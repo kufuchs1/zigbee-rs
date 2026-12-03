@@ -26,7 +26,7 @@ pub mod green_power;
 /// Pre-GP skeleton (wrong sink attribute IDs, accepts every command), kept
 /// only so images built without `green-power` stay byte-identical.
 #[cfg(not(feature = "green-power"))]
-#[path = "green_power_legacy.rs"]
+#[path = "clusters/green_power_legacy.rs"]
 pub mod green_power;
 pub mod groups;
 pub mod humidity;
@@ -57,64 +57,87 @@ pub mod time;
 pub mod touchlink;
 pub mod window_covering;
 
-use crate::{ClusterId, CommandId, ZclStatus, attribute::AttributeStore};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeDefinition, AttributeStore},
+    data_types::ZclValue,
+};
 
 /// A cluster's part in behaviour that spans more than one cluster or needs
 /// context only the endpoint dispatcher has, reachable through a
 /// `dyn Cluster`.
-pub enum ClusterRole<'a> {
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "zigbee-runtime matches every role without a wildcard arm; the switch belongs to the integration step"
+)]
+pub enum ClusterRole<'cluster> {
     /// Nothing beyond its own commands and attributes.
     None,
+    /// A cluster whose state is stored in and recalled from scenes.
+    SceneState(&'cluster mut dyn scenes::SceneCapable),
     /// The endpoint's scene table (ZCL r8 §3.7). Reached only through the
     /// Scenes server's own vtable, so images without a Scenes server do not
     /// link the scene-table command handling.
-    SceneTable(&'a mut dyn scenes::SceneTable),
-    /// A cluster whose state is stored in and recalled from scenes.
-    SceneState(&'a mut dyn scenes::SceneCapable),
+    SceneTable(&'cluster mut dyn scenes::SceneTable),
 }
 
 /// Trait that all cluster implementations must satisfy.
 pub trait Cluster {
-    /// The cluster identifier for this cluster.
-    fn cluster_id(&self) -> ClusterId;
-
-    /// Handle a cluster-specific command.
-    ///
-    /// Returns the response payload on success, or a ZCL status on failure.
-    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus>;
-
-    /// Handle a cluster-specific command received from the node whose IEEE
-    /// address is `src_ieee` (`None` when the dispatcher could not resolve
-    /// it). Clusters whose commands are only valid from a particular peer
-    /// override this; e.g. an IAS Zone server accepts a Zone Enroll Response
-    /// only from its CIE (ZCL r8 §8.2.2.3.1). Dispatchers call this rather
-    /// than [`Self::handle_command`].
-    fn handle_command_from(
-        &mut self,
-        src_ieee: Option<u64>,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
-        let _ = src_ieee;
-        self.handle_command(cmd_id, payload)
-    }
-
     /// Immutable access to the cluster's attribute store.
     fn attributes(&self) -> &dyn AttributeStoreAccess;
 
     /// Mutable access to the cluster's attribute store.
     fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess;
 
-    /// Command IDs this cluster can receive (client→server).
-    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+    /// The cluster identifier for this cluster.
+    fn cluster_id(&self) -> ClusterId;
 
     /// This cluster's [`ClusterRole`]. A cluster implementing
     /// [`scenes::SceneCapable`] returns [`ClusterRole::SceneState`] so its
     /// state is captured by Store Scene and restored by Recall Scene.
+    #[inline]
     fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
 
     /// Command IDs this cluster can generate (server→client).
+    #[inline]
     fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    /// Handle a cluster-specific command.
+    ///
+    /// Returns the response payload on success.
+    ///
+    /// # Errors
+    ///
+    /// The ZCL status of the default response when the command is not
+    /// supported, malformed or cannot be carried out.
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus>;
+
+    /// Handle a cluster-specific command received from the node whose IEEE
+    /// address is `_src_ieee` (`None` when the dispatcher could not resolve
+    /// it). Clusters whose commands are only valid from a particular peer
+    /// override this; e.g. an IAS Zone server accepts a Zone Enroll Response
+    /// only from its CIE (ZCL r8 §8.2.2.3.1). Dispatchers call this rather
+    /// than [`Self::handle_command`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::handle_command`].
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
+
+    /// Command IDs this cluster can receive (client→server).
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
     /// Restore this cluster's writable application attributes and transient
     /// command/effect state to their constructor (factory) defaults, as part
@@ -141,23 +164,40 @@ pub trait Cluster {
 
 /// Type-erased read access to an attribute store.
 pub trait AttributeStoreAccess {
-    fn get(&self, id: crate::AttributeId) -> Option<&crate::data_types::ZclValue>;
-    fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition>;
-    fn len(&self) -> usize;
-    fn is_empty(&self) -> bool;
     /// Return all attribute IDs in the store (for discover attributes).
-    fn all_ids(&self) -> heapless::Vec<crate::AttributeId, 32> {
+    #[inline]
+    fn all_ids(&self) -> heapless::Vec<AttributeId, 32> {
         heapless::Vec::new() // default empty, overridden by real stores
     }
+    /// The definition of attribute `id`, if the store holds it.
+    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition>;
+    /// The current value of attribute `id`, if the store holds it.
+    fn get(&self, id: AttributeId) -> Option<&ZclValue>;
+    /// Whether the store holds no attribute.
+    fn is_empty(&self) -> bool;
+    /// The number of attributes in the store.
+    fn len(&self) -> usize;
 }
 
 /// Type-erased write access to an attribute store.
 pub trait AttributeStoreMutAccess {
-    fn set(&mut self, id: crate::AttributeId, value: crate::data_types::ZclValue) -> Result<(), ZclStatus>;
-    fn set_raw(&mut self, id: crate::AttributeId, value: crate::data_types::ZclValue) -> Result<(), ZclStatus>;
     /// Look up an attribute definition for validation (needed by Write
     /// Undivided).
-    fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition>;
+    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition>;
+    /// Write `value` into attribute `id`, respecting access control and type.
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedAttribute`, `ReadOnly`, `InvalidDataType` or a status the
+    /// store adds (see [`Self::validate_set`]); the store is then unchanged.
+    fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus>;
+    /// Write `value` into attribute `id`, bypassing access control (for
+    /// server-side updates such as a new sensor reading).
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedAttribute` when the store does not hold `id`.
+    fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus>;
     /// Report whether a [`Self::set`] of `value` into `id` would succeed,
     /// without mutating the store.
     ///
@@ -174,55 +214,102 @@ pub trait AttributeStoreMutAccess {
     /// reason MUST override this method so it stays exactly consistent with
     /// `set`; otherwise an undivided write it validates may still commit part
     /// of a batch.
-    fn validate_set(&self, id: crate::AttributeId, value: &crate::data_types::ZclValue) -> Result<(), ZclStatus> {
-        match self.find(id) {
-            Some(def) => {
-                if !def.access.is_writable() {
-                    Err(ZclStatus::ReadOnly)
-                } else if value.data_type() != def.data_type {
-                    Err(ZclStatus::InvalidDataType)
-                } else {
-                    Ok(())
-                }
-            },
-            None => Err(ZclStatus::UnsupportedAttribute),
+    ///
+    /// # Errors
+    ///
+    /// The status [`Self::set`] would fail with.
+    #[inline]
+    fn validate_set(&self, id: AttributeId, value: &ZclValue) -> Result<(), ZclStatus> {
+        let Some(def) = self.find(id) else {
+            return Err(ZclStatus::UnsupportedAttribute);
+        };
+        if !def.access.is_writable() {
+            Err(ZclStatus::ReadOnly)
+        } else if value.data_type() != def.data_type {
+            Err(ZclStatus::InvalidDataType)
+        } else {
+            Ok(())
         }
     }
 }
 
 impl<const N: usize> AttributeStoreAccess for AttributeStore<N> {
-    fn get(&self, id: crate::AttributeId) -> Option<&crate::data_types::ZclValue> { self.get(id) }
+    #[inline]
+    fn all_ids(&self) -> heapless::Vec<AttributeId, 32> {
+        // Discovery lists at most 32 attributes; a larger store is cut short
+        // as before.
+        self.iter().map(|attr| attr.definition.id).take(32).collect()
+    }
 
-    fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition> { self.find(id) }
+    #[inline]
+    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> { self.find(id) }
 
-    fn len(&self) -> usize { self.len() }
+    #[inline]
+    fn get(&self, id: AttributeId) -> Option<&ZclValue> { self.get(id) }
 
+    #[inline]
     fn is_empty(&self) -> bool { self.is_empty() }
 
-    fn all_ids(&self) -> heapless::Vec<crate::AttributeId, 32> {
-        let mut ids = heapless::Vec::new();
-        for attr in self.iter() {
-            let _ = ids.push(attr.definition.id);
-        }
-        ids
-    }
+    #[inline]
+    fn len(&self) -> usize { self.len() }
 }
 
 impl<const N: usize> AttributeStoreMutAccess for AttributeStore<N> {
-    fn set(&mut self, id: crate::AttributeId, value: crate::data_types::ZclValue) -> Result<(), ZclStatus> {
-        self.set(id, value)
-    }
+    #[inline]
+    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> { self.find(id) }
 
-    fn set_raw(&mut self, id: crate::AttributeId, value: crate::data_types::ZclValue) -> Result<(), ZclStatus> {
-        self.set_raw(id, value)
-    }
+    #[inline]
+    fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> { self.set(id, value) }
 
-    fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition> { self.find(id) }
+    #[inline]
+    fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> { self.set_raw(id, value) }
 
-    fn validate_set(&self, id: crate::AttributeId, value: &crate::data_types::ZclValue) -> Result<(), ZclStatus> {
+    #[inline]
+    fn validate_set(&self, id: AttributeId, value: &ZclValue) -> Result<(), ZclStatus> {
         // Exact preflight for the in-tree store: delegates to the same
         // `writable_slot` resolver used by `set`, so validation and the write
         // it guards can never diverge.
         self.validate_set(id, value)
     }
+}
+
+/// Register attribute `definition` with its `initial` value in the store of
+/// a cluster server.
+///
+/// A server sizes its store for the attributes it registers, each once, so
+/// the registration cannot fail; a debug build checks it.
+pub(crate) fn register<const N: usize>(
+    store: &mut AttributeStore<N>,
+    definition: AttributeDefinition,
+    initial: ZclValue,
+) {
+    let registered = store.register(definition, initial);
+    debug_assert!(registered.is_ok(), "a cluster server's store holds every attribute it registers");
+}
+
+/// The wire value of `status`.
+#[expect(
+    clippy::as_conversions,
+    reason = "`ZclStatus` is defined in lib.rs, outside this step, without `From<ZclStatus> for u8`; the conversion \
+              belongs to the integration step"
+)]
+pub(crate) const fn status_byte(status: ZclStatus) -> u8 { status as u8 }
+
+/// A command response payload holding `bytes`.
+///
+/// # Errors
+///
+/// `InsufficientSpace` when `bytes` exceed the 64-byte payload.
+pub(crate) fn response(bytes: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    heapless::Vec::from_slice(bytes).or(Err(ZclStatus::InsufficientSpace))
+}
+
+/// Append `bytes` to the command response payload `payload`.
+///
+/// # Errors
+///
+/// `InsufficientSpace` when the payload would exceed 64 bytes; it is then
+/// unchanged.
+pub(crate) fn append(payload: &mut heapless::Vec<u8, 64>, bytes: &[u8]) -> Result<(), ZclStatus> {
+    payload.extend_from_slice(bytes).or(Err(ZclStatus::InsufficientSpace))
 }

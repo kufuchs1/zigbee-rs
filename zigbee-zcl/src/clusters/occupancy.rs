@@ -6,7 +6,7 @@ use crate::{
     CommandId,
     ZclStatus,
     attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -27,113 +27,149 @@ pub const SENSOR_TYPE_PIR_AND_ULTRASONIC: u8 = 0x02;
 pub const SENSOR_TYPE_PHYSICAL_CONTACT: u8 = 0x03;
 
 /// Occupancy Sensing cluster.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-runtime names `occupancy::OccupancyCluster`; the rename of the cluster servers belongs to the \
+              integration step"
+)]
 pub struct OccupancyCluster {
+    /// The cluster's attributes.
     store: AttributeStore<10>,
 }
 
 impl OccupancyCluster {
+    #[inline]
+    #[must_use = "the cluster is only built"]
     pub fn new(sensor_type: u8) -> Self {
         let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OCCUPANCY,
-                data_type: ZclDataType::Bitmap8,
-                access:    AttributeAccess::Reportable,
-                name:      "Occupancy",
-            },
+        register(
+            &mut store,
+            AttributeDefinition::new(ATTR_OCCUPANCY, ZclDataType::Bitmap8, AttributeAccess::Reportable, "Occupancy"),
             ZclValue::Bitmap8(0x00),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OCCUPANCY_SENSOR_TYPE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "OccupancySensorType",
-            },
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_OCCUPANCY_SENSOR_TYPE,
+                ZclDataType::Enum8,
+                AttributeAccess::ReadOnly,
+                "OccupancySensorType",
+            ),
             ZclValue::Enum8(sensor_type),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OCCUPANCY_SENSOR_TYPE_BITMAP,
-                data_type: ZclDataType::Bitmap8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "OccupancySensorTypeBitmap",
-            },
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_OCCUPANCY_SENSOR_TYPE_BITMAP,
+                ZclDataType::Bitmap8,
+                AttributeAccess::ReadOnly,
+                "OccupancySensorTypeBitmap",
+            ),
             ZclValue::Bitmap8(1 << sensor_type),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_PIR_O_TO_U_DELAY,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "PIROccupiedToUnoccupiedDelay",
-            },
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_PIR_O_TO_U_DELAY,
+                ZclDataType::U16,
+                AttributeAccess::ReadWrite,
+                "PIROccupiedToUnoccupiedDelay",
+            ),
             ZclValue::U16(0),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_PIR_U_TO_O_DELAY,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "PIRUnoccupiedToOccupiedDelay",
-            },
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_PIR_U_TO_O_DELAY,
+                ZclDataType::U16,
+                AttributeAccess::ReadWrite,
+                "PIRUnoccupiedToOccupiedDelay",
+            ),
             ZclValue::U16(0),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_PIR_U_TO_O_THRESHOLD,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "PIRUnoccupiedToOccupiedThreshold",
-            },
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_PIR_U_TO_O_THRESHOLD,
+                ZclDataType::U8,
+                AttributeAccess::ReadWrite,
+                "PIRUnoccupiedToOccupiedThreshold",
+            ),
             ZclValue::U8(1),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ULTRASONIC_O_TO_U_DELAY,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "UltrasonicOccupiedToUnoccupiedDelay",
-            },
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_ULTRASONIC_O_TO_U_DELAY,
+                ZclDataType::U16,
+                AttributeAccess::ReadWrite,
+                "UltrasonicOccupiedToUnoccupiedDelay",
+            ),
             ZclValue::U16(0),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ULTRASONIC_U_TO_O_DELAY,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "UltrasonicUnoccupiedToOccupiedDelay",
-            },
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_ULTRASONIC_U_TO_O_DELAY,
+                ZclDataType::U16,
+                AttributeAccess::ReadWrite,
+                "UltrasonicUnoccupiedToOccupiedDelay",
+            ),
             ZclValue::U16(0),
         );
         Self { store }
     }
 
     /// Set the occupancy state (bit 0 = occupied).
+    #[inline]
     pub fn set_occupied(&mut self, occupied: bool) {
-        let _ = self.store.set_raw(ATTR_OCCUPANCY, ZclValue::Bitmap8(if occupied { 1 } else { 0 }));
+        self.store.update(ATTR_OCCUPANCY, ZclValue::Bitmap8(u8::from(occupied)));
     }
 }
 
 impl Cluster for OccupancyCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::OCCUPANCY }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
         // OccupancySensorType/Bitmap are physical-capability constructor
         // parameters and are preserved. Occupancy itself is a live sensor
         // reading fed by the driver via `set_occupied`.
-        let _ = self.store.set_raw(ATTR_PIR_O_TO_U_DELAY, ZclValue::U16(0));
-        let _ = self.store.set_raw(ATTR_PIR_U_TO_O_DELAY, ZclValue::U16(0));
-        let _ = self.store.set_raw(ATTR_PIR_U_TO_O_THRESHOLD, ZclValue::U8(1));
-        let _ = self.store.set_raw(ATTR_ULTRASONIC_O_TO_U_DELAY, ZclValue::U16(0));
-        let _ = self.store.set_raw(ATTR_ULTRASONIC_U_TO_O_DELAY, ZclValue::U16(0));
+        self.store.update(ATTR_PIR_O_TO_U_DELAY, ZclValue::U16(0));
+        self.store.update(ATTR_PIR_U_TO_O_DELAY, ZclValue::U16(0));
+        self.store.update(ATTR_PIR_U_TO_O_THRESHOLD, ZclValue::U8(1));
+        self.store.update(ATTR_ULTRASONIC_O_TO_U_DELAY, ZclValue::U16(0));
+        self.store.update(ATTR_ULTRASONIC_U_TO_O_DELAY, ZclValue::U16(0));
     }
 }

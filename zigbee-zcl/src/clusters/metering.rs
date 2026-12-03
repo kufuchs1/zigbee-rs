@@ -10,7 +10,7 @@ use crate::{
     CommandId,
     ZclStatus,
     attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -42,152 +42,185 @@ pub const DEVICE_TYPE_ELECTRIC: u8 = 0x00;
 pub const DEVICE_TYPE_GAS: u8 = 0x01;
 pub const DEVICE_TYPE_WATER: u8 = 0x02;
 
-const MAX_U48: u64 = (1u64 << 48) - 1;
+/// The largest value of a 48-bit summation counter.
+const MAX_U48: u64 = (1_u64 << 48_u32) - 1;
 
 /// Simple Metering cluster implementation.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-runtime names `metering::MeteringCluster`; the rename of the cluster servers belongs to the \
+              integration step"
+)]
 pub struct MeteringCluster {
+    /// The cluster's attributes.
     store: AttributeStore<10>,
 }
 
 impl MeteringCluster {
-    pub fn new(unit: u8, multiplier: u32, divisor: u32) -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_CURRENT_SUMMATION_DELIVERED,
-                data_type: ZclDataType::U48,
-                access:    AttributeAccess::Reportable,
-                name:      "CurrentSummationDelivered",
-            },
-            ZclValue::U48(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_CURRENT_SUMMATION_RECEIVED,
-                data_type: ZclDataType::U48,
-                access:    AttributeAccess::Reportable,
-                name:      "CurrentSummationReceived",
-            },
-            ZclValue::U48(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_UNIT_OF_MEASURE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "UnitOfMeasure",
-            },
-            ZclValue::Enum8(unit),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MULTIPLIER,
-                data_type: ZclDataType::U24,
-                access:    AttributeAccess::ReadOnly,
-                name:      "Multiplier",
-            },
-            ZclValue::U24(multiplier),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_DIVISOR,
-                data_type: ZclDataType::U24,
-                access:    AttributeAccess::ReadOnly,
-                name:      "Divisor",
-            },
-            ZclValue::U24(divisor),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_SUMMATION_FORMATTING,
-                data_type: ZclDataType::Bitmap8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "SummationFormatting",
-            },
-            ZclValue::Bitmap8(0x00),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_DEMAND_FORMATTING,
-                data_type: ZclDataType::Bitmap8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "DemandFormatting",
-            },
-            ZclValue::Bitmap8(0x00),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_METERING_DEVICE_TYPE,
-                data_type: ZclDataType::Bitmap8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MeteringDeviceType",
-            },
-            ZclValue::Bitmap8(0x00),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_INSTANTANEOUS_DEMAND,
-                data_type: ZclDataType::I32,
-                access:    AttributeAccess::Reportable,
-                name:      "InstantaneousDemand",
-            },
-            ZclValue::I32(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_POWER_FACTOR,
-                data_type: ZclDataType::I8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "PowerFactor",
-            },
-            ZclValue::I8(0),
-        );
-        Self { store }
-    }
-
     /// Add energy to the delivered summation counter.
+    #[inline]
     pub fn add_energy_delivered(&mut self, wh: u64) {
         let current = match self.store.get(ATTR_CURRENT_SUMMATION_DELIVERED) {
-            Some(ZclValue::U48(v)) => *v,
+            Some(&ZclValue::U48(value)) => value,
             _ => 0,
         };
         self.set_total_delivered(current.saturating_add(wh));
     }
 
-    /// Restore the cumulative delivered-energy counter from durable storage.
-    pub fn set_total_delivered(&mut self, wh: u64) {
-        let _ = self.store.set_raw(ATTR_CURRENT_SUMMATION_DELIVERED, ZclValue::U48(wh.min(MAX_U48)));
+    /// Get the total energy delivered counter.
+    #[inline]
+    #[must_use = "the attribute is only read"]
+    pub fn get_total_delivered(&self) -> u64 {
+        match self.store.get(ATTR_CURRENT_SUMMATION_DELIVERED) {
+            Some(&ZclValue::U48(value)) => value,
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub fn new(unit: u8, multiplier: u32, divisor: u32) -> Self {
+        let mut store = AttributeStore::new();
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_CURRENT_SUMMATION_DELIVERED,
+                ZclDataType::U48,
+                AttributeAccess::Reportable,
+                "CurrentSummationDelivered",
+            ),
+            ZclValue::U48(0),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_CURRENT_SUMMATION_RECEIVED,
+                ZclDataType::U48,
+                AttributeAccess::Reportable,
+                "CurrentSummationReceived",
+            ),
+            ZclValue::U48(0),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_UNIT_OF_MEASURE,
+                ZclDataType::Enum8,
+                AttributeAccess::ReadOnly,
+                "UnitOfMeasure",
+            ),
+            ZclValue::Enum8(unit),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(ATTR_MULTIPLIER, ZclDataType::U24, AttributeAccess::ReadOnly, "Multiplier"),
+            ZclValue::U24(multiplier),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(ATTR_DIVISOR, ZclDataType::U24, AttributeAccess::ReadOnly, "Divisor"),
+            ZclValue::U24(divisor),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_SUMMATION_FORMATTING,
+                ZclDataType::Bitmap8,
+                AttributeAccess::ReadOnly,
+                "SummationFormatting",
+            ),
+            ZclValue::Bitmap8(0x00),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_DEMAND_FORMATTING,
+                ZclDataType::Bitmap8,
+                AttributeAccess::ReadOnly,
+                "DemandFormatting",
+            ),
+            ZclValue::Bitmap8(0x00),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_METERING_DEVICE_TYPE,
+                ZclDataType::Bitmap8,
+                AttributeAccess::ReadOnly,
+                "MeteringDeviceType",
+            ),
+            ZclValue::Bitmap8(0x00),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(
+                ATTR_INSTANTANEOUS_DEMAND,
+                ZclDataType::I32,
+                AttributeAccess::Reportable,
+                "InstantaneousDemand",
+            ),
+            ZclValue::I32(0),
+        );
+        register(
+            &mut store,
+            AttributeDefinition::new(ATTR_POWER_FACTOR, ZclDataType::I8, AttributeAccess::ReadOnly, "PowerFactor"),
+            ZclValue::I8(0),
+        );
+        Self { store }
     }
 
     /// Set the instantaneous demand in watts (signed).
+    #[inline]
     pub fn set_instantaneous_demand(&mut self, watts: i32) {
-        let _ = self.store.set_raw(ATTR_INSTANTANEOUS_DEMAND, ZclValue::I32(watts));
+        self.store.update(ATTR_INSTANTANEOUS_DEMAND, ZclValue::I32(watts));
     }
 
-    /// Get the total energy delivered counter.
-    pub fn get_total_delivered(&self) -> u64 {
-        match self.store.get(ATTR_CURRENT_SUMMATION_DELIVERED) {
-            Some(ZclValue::U48(v)) => *v,
-            _ => 0,
-        }
+    /// Restore the cumulative delivered-energy counter from durable storage.
+    #[inline]
+    pub fn set_total_delivered(&mut self, wh: u64) {
+        self.store.update(ATTR_CURRENT_SUMMATION_DELIVERED, ZclValue::U48(wh.min(MAX_U48)));
     }
 }
 
 impl Cluster for MeteringCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::METERING }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
     /// No writable attributes. `CurrentSummationDelivered`/`...Received` are
     /// durable, billing-relevant cumulative registers and MUST survive a
     /// Basic cluster reset; the remaining attributes are fixed unit/scaling
     /// configuration supplied at construction.
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {}
 }
 

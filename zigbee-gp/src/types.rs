@@ -27,6 +27,18 @@ impl ApplicationId {
     }
 }
 
+impl From<ApplicationId> for u8 {
+    /// The 3-bit `ApplicationID` sub-field.
+    #[inline]
+    fn from(app: ApplicationId) -> Self {
+        match app {
+            ApplicationId::SrcId => 0b000,
+            ApplicationId::Lped => 0b001,
+            ApplicationId::Ieee => 0b010,
+        }
+    }
+}
+
 /// Identity of a Green Power Device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpdId {
@@ -124,6 +136,19 @@ impl SecurityLevel {
     pub fn is_protected(self) -> bool { matches!(self, Self::FullCounterMic | Self::Encrypted) }
 }
 
+impl From<SecurityLevel> for u8 {
+    /// The 2-bit security level sub-field.
+    #[inline]
+    fn from(level: SecurityLevel) -> Self {
+        match level {
+            SecurityLevel::None => 0b00,
+            SecurityLevel::Reserved => 0b01,
+            SecurityLevel::FullCounterMic => 0b10,
+            SecurityLevel::Encrypted => 0b11,
+        }
+    }
+}
+
 /// GP security key type (3 bits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -161,6 +186,21 @@ impl KeyType {
     pub fn is_individual(self) -> bool { matches!(self, Self::IndividualKey | Self::DerivedIndividualKey) }
 }
 
+impl From<KeyType> for u8 {
+    /// The 3-bit key type sub-field.
+    #[inline]
+    fn from(key_type: KeyType) -> Self {
+        match key_type {
+            KeyType::NoKey => 0b000,
+            KeyType::NwkKey => 0b001,
+            KeyType::GpdGroupKey => 0b010,
+            KeyType::NwkKeyDerivedGroupKey => 0b011,
+            KeyType::IndividualKey => 0b100,
+            KeyType::DerivedIndividualKey => 0b111,
+        }
+    }
+}
+
 /// GP communication mode (Pairing options / sink tables).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -188,6 +228,19 @@ impl CommunicationMode {
 
     /// Whether this is a unicast mode (carries sink IEEE + NWK).
     pub fn is_unicast(self) -> bool { matches!(self, Self::FullUnicast | Self::LightweightUnicast) }
+}
+
+impl From<CommunicationMode> for u8 {
+    /// The 2-bit communication mode sub-field.
+    #[inline]
+    fn from(mode: CommunicationMode) -> Self {
+        match mode {
+            CommunicationMode::FullUnicast => 0b00,
+            CommunicationMode::DerivedGroupcast => 0b01,
+            CommunicationMode::CommissionedGroupcast => 0b10,
+            CommunicationMode::LightweightUnicast => 0b11,
+        }
+    }
 }
 
 /// GPD command identifiers (GP spec Table 48/49).

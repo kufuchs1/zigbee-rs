@@ -1,68 +1,78 @@
-//! Device_annce (ZDP cluster 0x0013).
+//! `Device_annce` (ZDP cluster 0x0013).
 //!
 //! After a device joins a network it broadcasts a `Device_annce` so that
 //! other devices can update their address mappings.
 
-use crate::{DEVICE_ANNCE, ZdoError, ZdoLayer};
+use crate::{
+    DEVICE_ANNCE,
+    ZdoError,
+    ZdoLayer,
+    codec::{Reader, Writer},
+};
 use zigbee_mac::MacDriver;
 use zigbee_types::{IeeeAddress, ShortAddress};
 
 // ── Device_annce payload ────────────────────────────────────────
 
-/// Device_annce frame (11 bytes after the ZDP TSN).
+/// `Device_annce` frame (11 bytes after the ZDP TSN).
 ///
 /// ```text
 /// NWK_addr(2) | IEEE_addr(8) | capability(1)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack's tests build `DeviceAnnounce` with a struct literal; the switch belongs to the integration step"
+)]
 pub struct DeviceAnnounce {
-    pub nwk_addr:   ShortAddress,
-    pub ieee_addr:  IeeeAddress,
+    /// MAC capability flags of the announcing device.
     pub capability: u8,
+    /// IEEE address of the announcing device.
+    pub ieee_addr:  IeeeAddress,
+    /// Short address of the announcing device.
+    pub nwk_addr:   ShortAddress,
 }
 
 impl DeviceAnnounce {
+    /// On-the-wire size in bytes.
     pub const WIRE_SIZE: usize = 11;
 
+    /// Parse a `Device_annce` payload.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::InvalidLength`] when the payload is shorter than
+    /// [`Self::WIRE_SIZE`].
+    #[inline]
+    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        let mut reader = Reader::new(data);
+        let nwk_addr = reader.short_address()?;
+        let ieee_addr = reader.array()?;
+        Ok(Self { capability: reader.byte()?, ieee_addr, nwk_addr })
+    }
+
+    /// Serialize into `buf`, returning the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
+    /// [`Self::WIRE_SIZE`].
+    #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::WIRE_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
-        buf[0..2].copy_from_slice(&self.nwk_addr.0.to_le_bytes());
-        buf[2..10].copy_from_slice(&self.ieee_addr);
-        buf[10] = self.capability;
-        Ok(Self::WIRE_SIZE)
-    }
-
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
-        if data.len() < Self::WIRE_SIZE {
-            return Err(ZdoError::InvalidLength);
-        }
-        let nwk_addr = ShortAddress(u16::from_le_bytes([data[0], data[1]]));
-        let mut ieee_addr = [0u8; 8];
-        ieee_addr.copy_from_slice(&data[2..10]);
-        Ok(Self { nwk_addr, ieee_addr, capability: data[10] })
+        let mut writer = Writer::new(buf);
+        writer.short_address(self.nwk_addr)?;
+        writer.put(&self.ieee_addr)?;
+        writer.byte(self.capability)?;
+        Ok(writer.len())
     }
 }
 
 // ── ZdoLayer methods ────────────────────────────────────────────
 
 impl<M: MacDriver> ZdoLayer<M> {
-    /// Broadcast a `Device_annce` for this node (should be called after join).
-    pub async fn send_device_annce(&mut self) -> Result<(), ZdoError> {
-        let annce = DeviceAnnounce {
-            nwk_addr:   self.local_nwk_addr(),
-            ieee_addr:  self.local_ieee_addr(),
-            capability: self.node_descriptor().mac_capabilities,
-        };
-
-        let mut buf = [0u8; 1 + DeviceAnnounce::WIRE_SIZE]; // TSN + payload
-        buf[0] = self.next_seq();
-        annce.serialize(&mut buf[1..])?;
-
-        self.send_zdp_broadcast(DEVICE_ANNCE, &buf).await
-    }
-
     /// Process an incoming `Device_annce` (called by the handler).
     ///
     /// Updates the NWK neighbor table with the announced address mapping.
@@ -81,5 +91,28 @@ impl<M: MacDriver> ZdoLayer<M> {
         // is parked as a NWK lifecycle outcome for the runtime.
         self.nwk_mut().note_announced_address(annce.nwk_addr, annce.ieee_addr);
         Ok(annce)
+    }
+
+    /// Broadcast a `Device_annce` for this node (should be called after join).
+    ///
+    /// # Errors
+    ///
+    /// The APS layer's error when the broadcast cannot be sent.
+    #[inline]
+    pub async fn send_device_annce(&mut self) -> Result<(), ZdoError> {
+        let annce = DeviceAnnounce {
+            capability: self.node_descriptor().mac_capabilities,
+            ieee_addr:  self.local_ieee_addr(),
+            nwk_addr:   self.local_nwk_addr(),
+        };
+
+        // TSN + payload
+        let mut buf = [0_u8; 1 + DeviceAnnounce::WIRE_SIZE];
+        let mut writer = Writer::new(&mut buf);
+        writer.byte(self.next_seq())?;
+        let len = annce.serialize(writer.tail())?;
+        writer.skip(len)?;
+
+        self.send_zdp_broadcast(DEVICE_ANNCE, &buf).await
     }
 }
