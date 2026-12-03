@@ -78,6 +78,23 @@ macro_rules! aps_diag {
 macro_rules! aps_diag {
     ($($arg:tt)*) => {};
 }
+/// Record the APS security of the data frame being delivered upward
+/// (`host-passthrough`); without the feature no code is generated.
+#[cfg(feature = "host-passthrough")]
+macro_rules! host_rx_security {
+    ($aps:ident, $origin:expr, $used_default:expr) => {
+        $aps.host_rx.last = crate::ApsRxSecurity {
+            aps_secured: $origin.is_some(),
+            key_source:  crate::ApsRxKeySource::from_origin($origin, $used_default),
+        }
+    };
+}
+/// Record the APS security of the data frame being delivered upward
+/// (`host-passthrough`); without the feature no code is generated.
+#[cfg(not(feature = "host-passthrough"))]
+macro_rules! host_rx_security {
+    ($aps:ident, $origin:expr, $used_default:expr) => {};
+}
 
 /// Capacity of [`ApsFrameBuffer`].
 ///
@@ -842,15 +859,15 @@ impl<M: MacDriver> ApsLayer<M> {
         replay_commit: &mut dyn FnMut(ApsReplayCounter) -> bool,
     ) {
         if let Some(replay) = deferred.application_key {
-            if self.pending_application_key_persistence {
-                self.pending_application_key_replay = Some(replay);
+            if self.application_key_persistence.pending {
+                self.application_key_persistence.replay = Some(replay);
             } else {
                 self.commit_command_replay(replay, replay_commit);
             }
         }
         if let Some(replay) = deferred.network_key {
-            if self.pending_network_key_persistence {
-                self.pending_network_key_replay = Some(replay);
+            if self.network_key_persistence.pending {
+                self.network_key_persistence.replay = Some(replay);
             } else {
                 self.commit_command_replay(replay, replay_commit);
             }
@@ -981,11 +998,11 @@ impl<M: MacDriver> ApsLayer<M> {
             log::error!("[APS] Dropping frame while a data-frame durable commit is pending");
             return true;
         }
-        if self.pending_application_key_replay.is_some() {
+        if self.application_key_persistence.replay.is_some() {
             log::error!("[APS] Dropping frame while an application-key durable commit is pending");
             return true;
         }
-        if self.pending_network_key_replay.is_some() {
+        if self.network_key_persistence.replay.is_some() {
             log::error!("[APS] Dropping frame while a network-key durable commit is pending");
             return true;
         }
@@ -1030,7 +1047,7 @@ impl<M: MacDriver> ApsLayer<M> {
         {
             return Err(ApsStatus::InvalidParameter);
         }
-        let key = Secret(
+        let key = Secret::new(
             self.nwk
                 .security()
                 .staged_key()
@@ -1088,7 +1105,7 @@ impl<M: MacDriver> ApsLayer<M> {
         security: IncomingCommandSecurity,
         key: &AesKey,
     ) {
-        if !self.application_link_key_installation_enabled {
+        if !self.application_key_persistence.enabled {
             log::warn!("[APS] Transport-Key: application link keys require durable APS-table storage");
             return;
         }
@@ -1134,7 +1151,7 @@ impl<M: MacDriver> ApsLayer<M> {
             incoming_frame_counter_valid: false,
         };
         if self.security_mut().add_key(entry).is_ok() {
-            self.pending_application_key_persistence = true;
+            self.application_key_persistence.pending = true;
             log::info!("[APS] Application link key installed for partner {partner_ieee:02X?}");
         } else {
             log::error!("[APS] Application link key table full for partner {partner_ieee:02X?}");
@@ -1293,8 +1310,8 @@ impl<M: MacDriver> ApsLayer<M> {
         #[cfg(feature = "router")]
         {
             self.network_key_forwarding_intent = Some(NetworkKeyForwardingIntent::Stop);
-            if self.network_key_persistence_enabled {
-                self.pending_network_key_persistence = true;
+            if self.network_key_persistence.enabled {
+                self.network_key_persistence.pending = true;
             }
         }
         if key_type == WIRE_KEY_TYPE_HIGH_SECURITY_NETWORK {
@@ -1503,7 +1520,7 @@ impl<M: MacDriver> ApsLayer<M> {
         };
         // Work on a local copy of the transported key that is wiped once the
         // command is handled, whichever branch returns (finding F14).
-        let key = Secret(key_octets);
+        let key = Secret::new(key_octets);
         self.handle_transport_key_with(key_type, descriptor, src, security, &key);
     }
 
@@ -1737,8 +1754,8 @@ impl<M: MacDriver> ApsLayer<M> {
         }
         #[cfg(not(feature = "router"))]
         let _: bool = broadcast_update;
-        if self.network_key_persistence_enabled {
-            self.pending_network_key_persistence = true;
+        if self.network_key_persistence.enabled {
+            self.network_key_persistence.pending = true;
         }
         aps_diag!("[APS] NWK key installed");
     }
@@ -1839,6 +1856,13 @@ impl<M: MacDriver> ApsLayer<M> {
         // stack and prevents Request-Key from restarting at zero after boot.
         self.nwk.nib_mut().next_frame_counter()
     }
+
+    /// Reserve the next outgoing frame counter of the preconfigured global
+    /// Trust Center link key: with `global-aps-counter` the preconfigured
+    /// global keys take the one reserved APS counter instead of sharing the
+    /// NWK counter.
+    #[cfg(feature = "global-aps-counter")]
+    fn next_default_tc_link_key_frame_counter(&mut self) -> Option<u32> { self.security.next_global_frame_counter() }
 
     /// Reserve the next outgoing APS frame counter of `origin`.
     ///
@@ -2015,7 +2039,7 @@ impl<M: MacDriver> ApsLayer<M> {
         match ApsFrameType::from_u8(header.frame_control.frame_type)? {
             ApsFrameType::Data => {
                 let in_decrypted_buf = self.accept_data_frame(&frame, decrypted_buf)?;
-                crate::host_rx_security!(
+                host_rx_security!(
                     self,
                     frame.key_origin(),
                     frame.aps.is_some_and(|outcome| outcome.global_link_key == Some(GlobalLinkKey::Default))
@@ -2300,8 +2324,8 @@ impl<M: MacDriver> ApsLayer<M> {
     fn replay_deferral(&self, frame_type: u8, defer_data_replay: bool) -> ReplayDeferral {
         if frame_type == u8::from(ApsFrameType::Command) {
             ReplayDeferral::Command {
-                application_key: self.application_link_key_installation_enabled,
-                network_key:     self.network_key_persistence_enabled,
+                application_key: self.application_key_persistence.enabled,
+                network_key:     self.network_key_persistence.enabled,
             }
         } else if defer_data_replay && frame_type == u8::from(ApsFrameType::Data) {
             ReplayDeferral::Data
@@ -2410,7 +2434,7 @@ impl<M: MacDriver> ApsLayer<M> {
         }
         let material = self.next_installed_tc_link_key_material(*destination).ok_or(ApsStatus::SecurityFail)?;
         let key_load_key =
-            Secret(derive_key_load_key_with(self.nwk.mac_mut(), &material.key).ok_or(ApsStatus::SecurityFail)?);
+            Secret::new(derive_key_load_key_with(self.nwk.mac_mut(), &material.key).ok_or(ApsStatus::SecurityFail)?);
         let mut buf = Secret::<27>::zeroed();
         let command = write_parts(buf.as_mut_slice(), &[
             &[u8::from(ApsCommandId::TransportKey), WIRE_KEY_TYPE_APPLICATION_LINK],
@@ -2638,8 +2662,9 @@ impl<M: MacDriver> ApsLayer<M> {
             return Err(ApsStatus::InvalidParameter);
         }
         let material = self.next_installed_tc_link_key_material(*child_address).ok_or(ApsStatus::SecurityFail)?;
-        let key_transport_key =
-            Secret(derive_key_transport_key_with(self.nwk.mac_mut(), &material.key).ok_or(ApsStatus::SecurityFail)?);
+        let key_transport_key = Secret::new(
+            derive_key_transport_key_with(self.nwk.mac_mut(), &material.key).ok_or(ApsStatus::SecurityFail)?,
+        );
 
         let mut transport_buf = Secret::<35>::zeroed();
         let transport_command = write_parts(transport_buf.as_mut_slice(), &[
@@ -3048,7 +3073,7 @@ impl<M: MacDriver> ApsLayer<M> {
         } else {
             (derive_key_load_key_with(self.nwk.mac_mut(), &material.key), KEY_ID_KEY_LOAD)
         };
-        let security_key = Secret(derived_key.ok_or(ApsStatus::SecurityFail)?);
+        let security_key = Secret::new(derived_key.ok_or(ApsStatus::SecurityFail)?);
         let joining_child =
             network_key && self.nwk.known_child_by_ieee(dst_ieee).is_some() && !self.nwk.child_is_authorized(dst_ieee);
         self.send_link_key_secured_command(
@@ -6129,7 +6154,7 @@ mod tests {
         nwk.nib_mut().ieee_address = LOCAL_IEEE;
         let mut aps = ApsLayer::new(nwk);
         let original_tc = aps.aib().aps_trust_center_address;
-        aps.network_key_persistence_enabled = true;
+        aps.network_key_persistence.enabled = true;
         let mut transport = network_key_command([0xC7; 16], 1, LOCAL_IEEE);
         transport[1] = 0x05;
         aps.handle_transport_key(&transport[1..], ShortAddress::COORDINATOR, IncomingCommandSecurity {
@@ -6146,7 +6171,7 @@ mod tests {
         assert!(aps.nwk().security().staged_key().is_none());
         assert!(aps.network_key_join_method.is_none());
         assert!(aps.network_key_forwarding_intent().is_none());
-        assert!(!aps.pending_network_key_persistence);
+        assert!(!aps.network_key_persistence.pending);
     }
 
     #[test]
@@ -7537,7 +7562,7 @@ mod tests {
         assert_eq!(aps.nwk().mac().tx_history().len(), 1);
     }
 
-    #[cfg(feature = "green-power")]
+    #[cfg(all(feature = "router", feature = "green-power"))]
     fn gp_alias_request(
         mode: ApsAddressMode,
         address: ApsAddress,
