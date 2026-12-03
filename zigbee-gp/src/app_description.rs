@@ -26,14 +26,15 @@
 //! ```
 //!
 //! The same report descriptors follow the Application Information of a GP
-//! Pairing Configuration with action 0b101 (gecko_sdk
+//! Pairing Configuration with action 0b101 (`gecko_sdk`
 //! `emberAfFillCommandGreenPowerClusterGpPairingConfigurationSmart`).
 //! [`ApplicationDescription::decode`] validates every descriptor, so the
 //! iterators never meet malformed data; a descriptor is at least
-//! [`MIN_REPORT_LEN`] octets (gecko_sdk
+//! [`MIN_REPORT_LEN`] octets (`gecko_sdk`
 //! `GREEN_POWER_SERVER_MIN_REPORT_LENGTH`).
 
 use crate::{Error, Result, codec::Reader};
+use core::iter::from_fn;
 
 /// Shortest report descriptor: report ID, options, remaining length and one
 /// data point with one attribute record without offset or value.
@@ -57,27 +58,40 @@ const VALUE_PRESENT: u8 = 0x20;
 /// A validated Application Description command payload (after the command
 /// ID) or the report part of a GP Pairing Configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ApplicationDescription<'a> {
-    /// Reports the GPD describes in total.
-    pub total_reports: u8,
+#[non_exhaustive]
+pub struct ApplicationDescription<'desc> {
     /// Report descriptors in this frame.
     pub report_count:  u8,
     /// The report descriptors, back to back.
-    pub reports:       &'a [u8],
+    pub reports:       &'desc [u8],
+    /// Reports the GPD describes in total.
+    pub total_reports: u8,
 }
 
-impl<'a> ApplicationDescription<'a> {
+impl<'desc> ApplicationDescription<'desc> {
     /// Decode and validate an Application Description command payload.
-    pub fn decode(payload: &'a [u8]) -> Result<Self> {
-        let mut r = Reader::new(payload);
-        let total_reports = r.u8()?;
-        let report_count = r.u8()?;
-        Self::from_parts(total_reports, report_count, r.rest())
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Truncated`] when a field or descriptor is cut short,
+    /// [`Error::TrailingBytes`] when bytes follow the last descriptor and
+    /// [`Error::Unsupported`] for an invalid count or descriptor.
+    #[inline]
+    pub fn decode(payload: &'desc [u8]) -> Result<Self> {
+        let mut reader = Reader::new(payload);
+        let total_reports = reader.u8()?;
+        let report_count = reader.u8()?;
+        Self::from_parts(total_reports, report_count, reader.rest())
     }
 
     /// Validate `report_count` descriptors that fill `reports` exactly
     /// (GP Pairing Configuration application description).
-    pub fn from_parts(total_reports: u8, report_count: u8, reports: &'a [u8]) -> Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// As [`decode`](Self::decode).
+    #[inline]
+    pub fn from_parts(total_reports: u8, report_count: u8, reports: &'desc [u8]) -> Result<Self> {
         if report_count == 0 || total_reports < report_count {
             return Err(Error::Unsupported);
         }
@@ -88,91 +102,62 @@ impl<'a> ApplicationDescription<'a> {
         if !rest.is_empty() {
             return Err(Error::TrailingBytes);
         }
-        Ok(Self { total_reports, report_count, reports })
+        Ok(Self { report_count, reports, total_reports })
     }
 
     /// The report descriptors.
-    pub fn iter(&self) -> Reports<'a> { Reports(self.reports) }
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = ReportDescriptor<'desc>> + 'desc { walk(self.reports, report) }
 }
 
-/// Iterator over validated report descriptors.
-pub struct Reports<'a>(&'a [u8]);
-
-impl<'a> Iterator for Reports<'a> {
-    type Item = ReportDescriptor<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (item, rest) = report(self.0).ok()?;
-        self.0 = rest;
-        Some(item)
-    }
-}
+/// Decodes the item at the start of a buffer, returning it and the bytes
+/// after it.
+type Parse<'desc, T> = fn(&'desc [u8]) -> Result<(T, &'desc [u8])>;
 
 /// One report descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReportDescriptor<'a> {
+#[non_exhaustive]
+pub struct ReportDescriptor<'desc> {
+    /// The data point descriptors.
+    pub data_points: &'desc [u8],
+    /// The whole descriptor as received.
+    pub raw:         &'desc [u8],
     /// Report identifier (`0..total_reports`).
     pub report_id:   u8,
     /// Timeout period, when present.
     pub timeout:     Option<u16>,
-    /// The whole descriptor as received.
-    pub raw:         &'a [u8],
-    /// The data point descriptors.
-    pub data_points: &'a [u8],
 }
 
-impl<'a> ReportDescriptor<'a> {
+impl<'desc> ReportDescriptor<'desc> {
     /// The data point descriptors.
-    pub fn iter(&self) -> DataPoints<'a> { DataPoints(self.data_points) }
-}
-
-/// Iterator over the data point descriptors of a report.
-pub struct DataPoints<'a>(&'a [u8]);
-
-impl<'a> Iterator for DataPoints<'a> {
-    type Item = DataPoint<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (item, rest) = data_point(self.0).ok()?;
-        self.0 = rest;
-        Some(item)
-    }
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = DataPoint<'desc>> + 'desc { walk(self.data_points, data_point) }
 }
 
 /// One data point descriptor (a cluster of the report).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DataPoint<'a> {
-    /// Server (`true`) or client cluster.
-    pub server:          bool,
+#[non_exhaustive]
+pub struct DataPoint<'desc> {
     /// Cluster identifier.
     pub cluster_id:      u16,
     /// Manufacturer code, when present.
     pub manufacturer_id: Option<u16>,
     /// The attribute records.
-    pub records:         &'a [u8],
+    pub records:         &'desc [u8],
+    /// Server (`true`) or client cluster.
+    pub server:          bool,
 }
 
-impl<'a> DataPoint<'a> {
+impl<'desc> DataPoint<'desc> {
     /// The attribute records.
-    pub fn iter(&self) -> AttributeRecords<'a> { AttributeRecords(self.records) }
-}
-
-/// Iterator over the attribute records of a data point.
-pub struct AttributeRecords<'a>(&'a [u8]);
-
-impl<'a> Iterator for AttributeRecords<'a> {
-    type Item = AttributeRecord<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (item, rest) = attribute(self.0).ok()?;
-        self.0 = rest;
-        Some(item)
-    }
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = AttributeRecord<'desc>> + 'desc { walk(self.records, attribute) }
 }
 
 /// One attribute record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AttributeRecord<'a> {
+#[non_exhaustive]
+pub struct AttributeRecord<'desc> {
     /// Attribute identifier.
     pub attribute_id: u16,
     /// ZCL data type.
@@ -181,60 +166,79 @@ pub struct AttributeRecord<'a> {
     /// (after the report ID), when the attribute is reported.
     pub offset:       Option<u8>,
     /// Fixed attribute value, when present.
-    pub value:        Option<&'a [u8]>,
+    pub value:        Option<&'desc [u8]>,
 }
 
-/// Split `buf` after its first `len` octets.
-fn split(buf: &[u8], len: usize) -> Result<(&[u8], &[u8])> { buf.split_at_checked(len).ok_or(Error::Truncated) }
-
-fn report(buf: &[u8]) -> Result<(ReportDescriptor<'_>, &[u8])> {
-    let mut r = Reader::new(buf);
-    let report_id = r.u8()?;
-    let options = r.u8()?;
-    let timeout = if options & TIMEOUT_PRESENT != 0 { Some(r.u16()?) } else { None };
-    let len = usize::from(r.u8()?);
-    let data_points = r.bytes(len)?;
-    let (raw, rest) = split(buf, buf.len() - r.remaining())?;
-    if raw.len() < MIN_REPORT_LEN {
-        return Err(Error::Unsupported);
-    }
-    let mut dp = data_points;
-    while !dp.is_empty() {
-        dp = data_point(dp)?.1;
-    }
-    let report = ReportDescriptor { report_id, timeout, raw, data_points };
-    Ok((report, rest))
-}
-
-fn data_point(buf: &[u8]) -> Result<(DataPoint<'_>, &[u8])> {
-    let mut r = Reader::new(buf);
-    let options = r.u8()?;
-    let cluster_id = r.u16()?;
-    let manufacturer_id = if options & MANUFACTURER_PRESENT != 0 { Some(r.u16()?) } else { None };
-    let header = buf.len() - r.remaining();
-    let mut rest = r.rest();
-    for _ in 0..=(options & RECORDS_MASK) {
-        rest = attribute(rest)?.1;
-    }
-    let (_, tail) = split(buf, header)?;
-    let (records, _) = split(tail, tail.len() - rest.len())?;
-    let dp = DataPoint { server: options & SERVER_CLUSTER != 0, cluster_id, manufacturer_id, records };
-    Ok((dp, rest))
-}
-
+/// Decode the attribute record at the start of `buf`, returning it and the
+/// bytes after it.
 fn attribute(buf: &[u8]) -> Result<(AttributeRecord<'_>, &[u8])> {
-    let mut r = Reader::new(buf);
-    let attribute_id = r.u16()?;
-    let data_type = r.u8()?;
-    let options = r.u8()?;
-    let mut tail = Reader::new(r.bytes(usize::from(options & REMAINING_MASK))?);
+    let mut reader = Reader::new(buf);
+    let attribute_id = reader.u16()?;
+    let data_type = reader.u8()?;
+    let options = reader.u8()?;
+    let mut tail = Reader::new(reader.bytes(usize::from(options & REMAINING_MASK))?);
     let offset = if options & REPORTED != 0 { Some(tail.u8()?) } else { None };
     let value = tail.rest();
     if (options & VALUE_PRESENT != 0) == value.is_empty() {
         return Err(Error::Unsupported);
     }
     let record = AttributeRecord { attribute_id, data_type, offset, value: (!value.is_empty()).then_some(value) };
-    Ok((record, r.rest()))
+    Ok((record, reader.rest()))
+}
+
+/// Decode the data point descriptor at the start of `buf` and validate its
+/// attribute records, returning it and the bytes after it.
+fn data_point(buf: &[u8]) -> Result<(DataPoint<'_>, &[u8])> {
+    let mut reader = Reader::new(buf);
+    let options = reader.u8()?;
+    let cluster_id = reader.u16()?;
+    let manufacturer_id = if options & MANUFACTURER_PRESENT != 0 { Some(reader.u16()?) } else { None };
+    let records_and_rest = reader.rest();
+    let mut rest = records_and_rest;
+    for _ in 0..=(options & RECORDS_MASK) {
+        rest = attribute(rest)?.1;
+    }
+    let records = split(records_and_rest, records_and_rest.len().saturating_sub(rest.len()))?.0;
+    let point = DataPoint { cluster_id, manufacturer_id, records, server: options & SERVER_CLUSTER != 0 };
+    Ok((point, rest))
+}
+
+/// Decode the report descriptor at the start of `buf` and validate its data
+/// points, returning it and the bytes after it.
+fn report(buf: &[u8]) -> Result<(ReportDescriptor<'_>, &[u8])> {
+    let mut reader = Reader::new(buf);
+    let report_id = reader.u8()?;
+    let options = reader.u8()?;
+    let timeout = if options & TIMEOUT_PRESENT != 0 { Some(reader.u16()?) } else { None };
+    let len = usize::from(reader.u8()?);
+    let data_points = reader.bytes(len)?;
+    let (raw, rest) = split(buf, buf.len().saturating_sub(reader.remaining()))?;
+    if raw.len() < MIN_REPORT_LEN {
+        return Err(Error::Unsupported);
+    }
+    let mut points = data_points;
+    while !points.is_empty() {
+        points = data_point(points)?.1;
+    }
+    let descriptor = ReportDescriptor { data_points, raw, report_id, timeout };
+    Ok((descriptor, rest))
+}
+
+/// Split `buf` after its first `len` octets.
+fn split(buf: &[u8], len: usize) -> Result<(&[u8], &[u8])> { buf.split_at_checked(len).ok_or(Error::Truncated) }
+
+/// The items `parse` decodes from `buf` one after the other, until one does
+/// not decode.
+fn walk<'desc, T>(buf: &'desc [u8], parse: Parse<'desc, T>) -> impl Iterator<Item = T> + 'desc
+where
+    T: 'desc,
+{
+    let mut rest = buf;
+    from_fn(move || {
+        let (item, tail) = parse(rest).ok()?;
+        rest = tail;
+        Some(item)
+    })
 }
 
 #[cfg(test)]

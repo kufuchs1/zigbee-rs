@@ -26,8 +26,21 @@
 
 #![no_std]
 #![allow(async_fn_in_trait)]
+// Integer conversions that cannot lose bits (`widen`) or keep the low bits on
+// purpose (`truncate`), also in constant contexts (`integer_widen_truncate`,
+// `const_trait_impl`).
+#![feature(const_trait_impl, integer_widen_truncate)]
+
+#[cfg(test)] extern crate alloc;
+#[cfg(test)] extern crate std;
+
+/// The assertions of the tests that hand back the value they check.
+#[cfg(test)]
+#[macro_use]
+mod test_assert;
 
 pub mod binding_mgmt;
+mod codec;
 pub mod descriptors;
 pub mod device_announce;
 pub mod discovery;
@@ -177,6 +190,28 @@ impl ZdpStatus {
     }
 }
 
+impl From<ZdpStatus> for u8 {
+    /// The status code on the wire.
+    #[inline]
+    fn from(status: ZdpStatus) -> Self {
+        match status {
+            ZdpStatus::Success => 0x00,
+            ZdpStatus::InvRequestType => 0x80,
+            ZdpStatus::DeviceNotFound => 0x81,
+            ZdpStatus::InvalidEp => 0x82,
+            ZdpStatus::NotActive => 0x83,
+            ZdpStatus::NotSupported => 0x84,
+            ZdpStatus::Timeout => 0x85,
+            ZdpStatus::NoMatch => 0x86,
+            ZdpStatus::TableFull => 0x8C,
+            ZdpStatus::NoEntry => 0x88,
+            ZdpStatus::NoDescriptor => 0x89,
+            ZdpStatus::IllegalRequest => 0xA3,
+            ZdpStatus::TrustCenterPolicyNotSupported => 0xAA,
+        }
+    }
+}
+
 /// Backwards-compatible alias.
 pub type ZdoStatus = ZdpStatus;
 
@@ -286,6 +321,10 @@ const _: () = assert!(ZDP_MAX_RX_PAYLOAD == 100);
 ///
 /// Owns the APS layer and all ZDO-local state (descriptors, endpoint
 /// registry, address caches, etc.).
+// `multiple_inherent_impl` is checked at the type, and each `impl` block
+// after the first expects it: the lint has to run here under the default
+// lint set as well, or those expectations go unfulfilled.
+#[warn(clippy::multiple_inherent_impl)]
 pub struct ZdoLayer<M: MacDriver> {
     /// Underlying APS layer.
     aps: ApsLayer<M>,
@@ -363,6 +402,10 @@ impl Default for PendingZdpResponse {
     }
 }
 
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the ZDO layer's services live in one module each (`Device_annce`, ZDP dispatcher, `Parent_annce`, host endpoints)"
+)]
 impl<M: MacDriver> ZdoLayer<M> {
     /// Create a new ZDO layer wrapping the given APS layer.
     #[inline(never)]
@@ -1022,6 +1065,10 @@ fn bind_req_from_entry(entry: &BindingEntry) -> BindReq {
 /// endpoints, so the ZDO server answers `Active_EP_req`, `Simple_Desc_req`
 /// and `Match_Desc_req` over both.
 #[cfg(feature = "host-passthrough")]
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the ZDO layer's services live in one module each (`Device_annce`, ZDP dispatcher, `Parent_annce`, host endpoints)"
+)]
 impl<M: MacDriver> ZdoLayer<M> {
     /// Register `desc`, replacing the endpoint with the same number in place
     /// (its position in `Active_EP_rsp` is kept). Returns the replaced
