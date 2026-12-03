@@ -1687,7 +1687,6 @@ mod tests {
         future::Future,
         task::{Context, Poll, Waker},
     };
-    use std::{sync::Arc, task::Wake};
     use zigbee_types::{ChannelMask, PanId, ShortAddress};
 
     const IEEE: [u8; 8] = [0x02, 1, 2, 3, 4, 5, 6, 7];
@@ -1867,15 +1866,8 @@ mod tests {
         }
     }
 
-    struct NoopWake;
-
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
     fn block_on<F: Future>(future: F) -> F::Output {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut future = std::pin::pin!(future);
 
         loop {

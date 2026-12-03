@@ -337,7 +337,6 @@ mod tests {
         future::Future,
         task::{Context, Poll, Waker},
     };
-    use std::{sync::Arc, task::Wake};
     use zigbee_mac::mock::MockMac;
     use zigbee_nwk::DeviceType;
     use zigbee_zcl::clusters::ota::{
@@ -352,14 +351,8 @@ mod tests {
     const SERVER_A: (u16, u8) = (0x1111, 1);
     const SERVER_B: (u16, u8) = (0x2222, 1);
 
-    struct NoopWake;
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
     fn block_on<F: Future>(future: F) -> F::Output {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut future = core::pin::pin!(future);
         loop {
             if let Poll::Ready(output) = future.as_mut().poll(&mut context) {

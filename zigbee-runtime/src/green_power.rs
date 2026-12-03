@@ -694,7 +694,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     fn gp_read_attributes(&mut self, src_addr: u16, tsn: u8, request: &[u8]) {
         let mut payload = heapless::Vec::<u8, { zigbee_gp::proxy::MAX_GP_COMMAND_LEN }>::new();
         let mut value = [0u8; MAX_TX_PAYLOAD];
-        for id in request.chunks_exact(2) {
+        for id in request.as_chunks::<2>().0 {
             let id_bytes = [id[0], id[1]];
             let record_start = payload.len();
             let ok = match self.green_power.proxy.read_attribute(u16::from_le_bytes(id_bytes), &mut value) {
@@ -1015,7 +1015,7 @@ fn gp_read_attributes_payload(
 ) -> heapless::Vec<u8, { zigbee_gp::proxy::MAX_GP_COMMAND_LEN }> {
     let mut payload = heapless::Vec::new();
     let mut value = [0u8; MAX_TX_PAYLOAD];
-    for id in request.chunks_exact(2) {
+    for id in request.as_chunks::<2>().0 {
         let id_bytes = [id[0], id[1]];
         let record_start = payload.len();
         let ok = match read(u16::from_le_bytes(id_bytes), &mut value) {

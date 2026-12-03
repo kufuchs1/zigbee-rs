@@ -5044,29 +5044,43 @@ mod key_power_cuts {
         app.trust_center_mut().store_mut().load().unwrap().unwrap().device(&CHILD).unwrap().network_key_pending
     }
 
+    // One coordinator at a time per stack frame: each phase builds its own
+    // device and app (NCP-capacity tables) and hands the stores on.
     fn initial_completion_cut(fail_at: Option<usize>) -> Vec<Journal> {
         let mut stores = Stores::new();
-        let cuts = stores.cuts.clone();
-        {
-            let mut test_profile = profile();
-            let mut device = coordinator_device(&mut test_profile);
-            let mut running = app(&mut stores, &mut device, &mut test_profile);
-            block_on(running.initialize()).unwrap();
-            running.provision_trust_center_link_key(CHILD, [0x64; 16]).unwrap();
-            let store = running.trust_center_mut().store_mut();
-            let mut snapshot = store.load().unwrap().unwrap();
-            let child = snapshot.device_mut(&CHILD).unwrap();
-            child.device.parent_address = LOCAL_IEEE;
-            child.device.short_address = ShortAddress(SHORT);
-            child.network_key_pending = true;
-            store.store(&snapshot).unwrap();
-            let tc = std::mem::take(store);
-            drop(running);
-            stores.tc = tc;
-        }
+        provision_pending_child(&mut stores);
+        let trace = cut_child_announcement(&mut stores, fail_at);
+        recover_pending_completion(&mut stores, fail_at);
+        trace
+    }
+
+    /// A child provisioned with a unique link key whose network key delivery
+    /// is still pending, as the Trust Center journal holds it.
+    fn provision_pending_child(stores: &mut Stores) {
         let mut test_profile = profile();
         let mut device = coordinator_device(&mut test_profile);
-        let mut running = app(&mut stores, &mut device, &mut test_profile);
+        let mut running = app(stores, &mut device, &mut test_profile);
+        block_on(running.initialize()).unwrap();
+        running.provision_trust_center_link_key(CHILD, [0x64; 16]).unwrap();
+        let store = running.trust_center_mut().store_mut();
+        let mut snapshot = store.load().unwrap().unwrap();
+        let child = snapshot.device_mut(&CHILD).unwrap();
+        child.device.parent_address = LOCAL_IEEE;
+        child.device.short_address = ShortAddress(SHORT);
+        child.network_key_pending = true;
+        store.store(&snapshot).unwrap();
+        let tc = std::mem::take(store);
+        drop(running);
+        stores.tc = tc;
+    }
+
+    /// Deliver the key, then cut power at `fail_at` while the child's
+    /// announcement completes the intent; returns the journal trace.
+    fn cut_child_announcement(stores: &mut Stores, fail_at: Option<usize>) -> Vec<Journal> {
+        let cuts = stores.cuts.clone();
+        let mut test_profile = profile();
+        let mut device = coordinator_device(&mut test_profile);
+        let mut running = app(stores, &mut device, &mut test_profile);
         block_on(running.initialize()).unwrap();
         poll_child(&mut running).unwrap();
         assert!(running.node().device().mac().tx_history().iter().any(|frame| frame.indirect));
@@ -5081,10 +5095,15 @@ mod key_power_cuts {
         let tc = std::mem::take(running.trust_center_mut().store_mut());
         drop(running);
         stores.tc = tc;
+        trace
+    }
 
+    /// Restart after the cut: the intent survives exactly when the cut came
+    /// before its durable completion.
+    fn recover_pending_completion(stores: &mut Stores, fail_at: Option<usize>) {
         let mut test_profile = profile();
         let mut device = coordinator_device(&mut test_profile);
-        let mut recovered = app(&mut stores, &mut device, &mut test_profile);
+        let mut recovered = app(stores, &mut device, &mut test_profile);
         block_on(recovered.initialize()).unwrap();
         poll_child(&mut recovered).unwrap();
         assert_eq!(
@@ -5105,7 +5124,6 @@ mod key_power_cuts {
             Some(false)
         );
         assert!(recovered.coordinator().children().store().inner.table().unwrap().child(&CHILD).is_some());
-        trace
     }
 
     #[test]

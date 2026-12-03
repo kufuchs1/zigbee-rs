@@ -2189,16 +2189,10 @@ mod tests {
         const PARENT_ADDRESS: ShortAddress = ShortAddress(0x6B2F);
 
         fn block_on<F: core::future::Future>(future: F) -> F::Output {
-            use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-            use std::boxed::Box;
+            use core::task::{Context, Poll, Waker};
 
-            fn no_op(_: *const ()) {}
-            fn clone(_: *const ()) -> RawWaker { RawWaker::new(core::ptr::null(), &VTABLE) }
-            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, no_op, no_op, no_op);
-
-            let waker = unsafe { Waker::from_raw(clone(core::ptr::null())) };
-            let mut context = Context::from_waker(&waker);
-            let mut future = Box::pin(future);
+            let mut context = Context::from_waker(Waker::noop());
+            let mut future = core::pin::pin!(future);
             loop {
                 if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
                     return output;
@@ -2417,16 +2411,10 @@ mod tests {
         const NEW_PARENT_ADDRESS: ShortAddress = ShortAddress(0x6B2F);
 
         fn block_on<F: core::future::Future>(future: F) -> F::Output {
-            use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-            use std::boxed::Box;
+            use core::task::{Context, Poll, Waker};
 
-            fn no_op(_: *const ()) {}
-            fn clone(_: *const ()) -> RawWaker { RawWaker::new(core::ptr::null(), &VTABLE) }
-            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, no_op, no_op, no_op);
-
-            let waker = unsafe { Waker::from_raw(clone(core::ptr::null())) };
-            let mut context = Context::from_waker(&waker);
-            let mut future = Box::pin(future);
+            let mut context = Context::from_waker(Waker::noop());
+            let mut future = core::pin::pin!(future);
             loop {
                 if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
                     return output;

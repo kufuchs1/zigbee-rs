@@ -746,8 +746,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             #[cfg(feature = "green-power-sink")]
             sink: None,
         };
-        for index in 0..layout.entries {
-            base.counters[index] = layout.counter(payload, index).unwrap_or(0);
+        for (index, counter) in base.counters.iter_mut().enumerate().take(layout.entries) {
+            *counter = layout.counter(payload, index).unwrap_or(0);
         }
         if let Some(snapshot) = snapshot.as_deref_mut() {
             let mut extended_pan_id = [0u8; 8];
@@ -758,7 +758,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         if Self::COUNTER_RECORDS {
             'walk: for unit_slot in slot + 1..Self::SLOTS_PER_SECTOR {
                 self.read_slot(sector, unit_slot, &mut record)?;
-                for (unit_index, unit) in record.chunks_exact(GP_COUNTER_RECORD_SIZE).enumerate() {
+                for (unit_index, unit) in record.as_chunks::<GP_COUNTER_RECORD_SIZE>().0.iter().enumerate() {
                     if unit.iter().all(|byte| *byte == 0xFF) {
                         base.append =
                             (unit_slot * GP_PROXY_JOURNAL_SLOT_SIZE + unit_index * GP_COUNTER_RECORD_SIZE) as u16;
@@ -1098,8 +1098,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             #[cfg(feature = "green-power-sink")]
             sink: None,
         };
-        for index in 0..layout.entries {
-            base.counters[index] = layout.counter(payload, index).unwrap_or(0);
+        for (index, counter) in base.counters.iter_mut().enumerate().take(layout.entries) {
+            *counter = layout.counter(payload, index).unwrap_or(0);
         }
         self.current = Some(base);
         Ok(())
@@ -1248,8 +1248,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             counters: [0; GP_SINK_TABLE_ENTRIES],
             exact:    0,
         };
-        for index in 0..layout.entries {
-            sink.counters[index] = layout.counter(payload, index).unwrap_or(0);
+        for (index, counter) in sink.counters.iter_mut().enumerate().take(layout.entries) {
+            *counter = layout.counter(payload, index).unwrap_or(0);
         }
         if let Some(snapshot) = snapshot.as_deref_mut() {
             snapshot.set_sink_validated(payload);
@@ -1399,12 +1399,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
                 exact:    0,
             }),
         };
-        for index in 0..layout.entries {
-            base.counters[index] = layout.counter(payload, index).unwrap_or(0);
+        for (index, counter) in base.counters.iter_mut().enumerate().take(layout.entries) {
+            *counter = layout.counter(payload, index).unwrap_or(0);
         }
         if let Some(sink) = base.sink.as_mut() {
-            for index in 0..sink_layout.entries {
-                sink.counters[index] = sink_layout.counter(sink_payload, index).unwrap_or(0);
+            for (index, counter) in sink.counters.iter_mut().enumerate().take(sink_layout.entries) {
+                *counter = sink_layout.counter(sink_payload, index).unwrap_or(0);
             }
         }
         self.current = Some(base);

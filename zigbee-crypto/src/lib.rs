@@ -228,15 +228,12 @@ pub fn aes_mmo_hash(data: &[u8]) -> Result<AesKey, AesMmoError> {
 pub fn aes_mmo_hash_with<P: ForwardAesProvider>(provider: &mut P, data: &[u8]) -> Result<AesKey, AesMmoError> {
     let bit_len = data.len().checked_mul(8).and_then(|len| u16::try_from(len).ok()).ok_or(AesMmoError::InputTooLong)?;
     let mut hash = [0u8; 16];
-    let mut chunks = data.chunks_exact(16);
+    let (blocks, remainder) = data.as_chunks::<16>();
 
-    for chunk in &mut chunks {
-        let mut block = [0u8; 16];
-        block.copy_from_slice(chunk);
-        aes_mmo_compress(provider, &mut hash, &block)?;
+    for block in blocks {
+        aes_mmo_compress(provider, &mut hash, block)?;
     }
 
-    let remainder = chunks.remainder();
     let mut final_block = [0u8; 16];
     final_block[..remainder.len()].copy_from_slice(remainder);
     final_block[remainder.len()] = 0x80;

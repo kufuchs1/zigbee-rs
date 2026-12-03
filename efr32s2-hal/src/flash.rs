@@ -76,7 +76,7 @@ pub fn device_flash_capacity() -> usize {
         // SAFETY: DEVINFO is a read-only, always-mapped information page.
         let msize = unsafe { core::ptr::read_volatile(DEVINFO_MSIZE as *const u32) };
         let bytes = (msize & 0xFFFF) as usize * 1024;
-        if bytes >= FLASH_CAPACITY && bytes <= MAX_FLASH_CAPACITY && bytes.is_multiple_of(FLASH_PAGE_SIZE) {
+        if (FLASH_CAPACITY..=MAX_FLASH_CAPACITY).contains(&bytes) && bytes.is_multiple_of(FLASH_PAGE_SIZE) {
             return bytes;
         }
     }
@@ -283,7 +283,7 @@ fn program_burst_ram(offset: u32, bytes: &[u8]) -> Result<(), FlashError> {
             Ok(())
         };
 
-        for chunk in bytes.chunks_exact(4) {
+        for chunk in bytes.as_chunks::<4>().0 {
             if result.is_err() {
                 break;
             }

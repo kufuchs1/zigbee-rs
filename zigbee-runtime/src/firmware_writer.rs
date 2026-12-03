@@ -115,11 +115,17 @@ pub trait FirmwareWriter {
     fn resume(&mut self) -> Option<ResumeRecord> { None }
 }
 
+/// Largest slot a [`MockFirmwareWriter`] simulates (64 KiB): a larger
+/// requested slot is clamped to it. Small enough that constructing the mock
+/// stays well inside a host thread's stack in unoptimized builds.
+#[cfg(any(test, feature = "ota"))]
+pub const MOCK_SLOT_CAPACITY: usize = 64 * 1024;
+
 /// Mock firmware writer for host testing — stores data in a RAM buffer.
 #[cfg(any(test, feature = "ota"))]
 pub struct MockFirmwareWriter {
     /// RAM buffer simulating flash.
-    buffer:           heapless::Vec<u8, 262144>, // 256KB max
+    buffer:           heapless::Vec<u8, MOCK_SLOT_CAPACITY>,
     /// Number of bytes written so far.
     written:          u32,
     /// Whether the slot has been erased.
@@ -146,7 +152,7 @@ impl MockFirmwareWriter {
             written:          0,
             erased:           false,
             activated:        false,
-            max_size:         slot_size.min(262144),
+            max_size:         slot_size.min(MOCK_SLOT_CAPACITY as u32),
             checkpoint_every: 0,
             checkpoint:       None,
             checkpoints:      0,

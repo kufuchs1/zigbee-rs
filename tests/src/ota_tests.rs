@@ -965,8 +965,8 @@ fn ota_wait_for_data_resumes_download() {
     block[9..13].copy_from_slice(&0u32.to_le_bytes());
     block[13] = 48;
     // fill dummy data
-    for i in 14..62 {
-        block[i] = i as u8;
+    for (i, byte) in block.iter_mut().enumerate().take(62).skip(14) {
+        *byte = i as u8;
     }
     cluster.process_server_command(0x05, &block[..62]);
 
@@ -1472,7 +1472,7 @@ fn ota_manager_explicit_abort_discards_a_suspended_download() {
 
 // ── Resume after a reset (persistent checkpoints) ───────────────
 
-/// A "reset" keeps two managers, each holding a 256 KiB mock slot; run the
+/// A "reset" keeps two managers, each holding a 64 KiB mock slot; run the
 /// test on a thread with room for them.
 fn with_slot_stack(test: fn()) {
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(test).unwrap().join().unwrap();

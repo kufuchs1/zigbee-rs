@@ -310,7 +310,7 @@ fn zcl_value_serialize_deserialize_roundtrip() {
         (ZclDataType::I32, ZclValue::I32(-100_000)),
         (ZclDataType::U64, ZclValue::U64(0x0102030405060708)),
         (ZclDataType::Enum8, ZclValue::Enum8(0x03)),
-        (ZclDataType::Float32, ZclValue::Float32(3.14)),
+        (ZclDataType::Float32, ZclValue::Float32(6.02)),
         (ZclDataType::UtcTime, ZclValue::UtcTime(1_700_000_000)),
         (ZclDataType::IeeeAddr, ZclValue::IeeeAddr(0x00124B001CAFBABE)),
     ];

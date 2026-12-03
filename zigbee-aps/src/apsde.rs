@@ -3439,8 +3439,6 @@ mod tests {
     use core::future::Future;
     #[cfg(feature = "router")]
     use core::task::{Context, Poll, Waker};
-    #[cfg(feature = "router")] use std::sync::Arc;
-    #[cfg(feature = "router")] use std::task::Wake;
     #[cfg(feature = "router")]
     use zigbee_mac::CapabilityInfo;
     use zigbee_mac::mock::MockMac;
@@ -3464,17 +3462,8 @@ mod tests {
     const CHILD_SHORT: ShortAddress = ShortAddress(0x2222);
 
     #[cfg(feature = "router")]
-    struct NoopWake;
-
-    #[cfg(feature = "router")]
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
-    #[cfg(feature = "router")]
     fn block_on<F: Future>(future: F) -> F::Output {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(output) = future.as_mut().poll(&mut context) {

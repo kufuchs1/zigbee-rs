@@ -691,7 +691,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkWriter<'_, S, SECTOR_SIZE> {
                 buffer[COMMIT_OFFSET..COMMIT_OFFSET + 4].copy_from_slice(&COMMIT);
             }
             let mut read = [0u8; READBACK];
-            for (offset, expected) in buffer.chunks_exact(READBACK).enumerate() {
+            for (offset, expected) in buffer.as_chunks::<READBACK>().0.iter().enumerate() {
                 self.journal
                     .storage
                     .read(address + (offset * READBACK) as u32, &mut read)

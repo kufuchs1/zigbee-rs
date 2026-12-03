@@ -142,7 +142,7 @@ impl NwkAddrRsp {
             return Err(ZdoError::InvalidData);
         }
         let mut assoc_dev_list = Vec::new();
-        for a in list.chunks_exact(2) {
+        for a in list.as_chunks::<2>().0 {
             assoc_dev_list.push(ShortAddress(u16::from_le_bytes([a[0], a[1]]))).map_err(|_| ZdoError::InvalidData)?;
         }
         Ok(Self { status, ieee_addr, nwk_addr, num_assoc_dev, start_index, assoc_dev_list })

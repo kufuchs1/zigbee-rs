@@ -684,7 +684,6 @@ mod tests {
         future::Future,
         task::{Context, Poll, Waker},
     };
-    use std::{sync::Arc, task::Wake};
     use zigbee_mac::{PlatformServices, mock::MockMac};
     use zigbee_types::PanId;
 
@@ -698,14 +697,8 @@ mod tests {
     const PAN: PanId = PanId(0x1234);
     const EPID: IeeeAddress = [0xE0; 8];
 
-    struct NoopWake;
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
     fn block_on<F: Future>(future: F) -> F::Output {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(output) = future.as_mut().poll(&mut context) {

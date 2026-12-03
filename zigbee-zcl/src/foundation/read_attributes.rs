@@ -41,8 +41,13 @@ impl ReadAttributesRequest {
         // Requests naming more attributes than we can track are answered for
         // the first MAX_READ_ATTRS IDs instead of being dropped entirely; the
         // response could not carry more records in one frame anyway.
-        let attributes =
-            data.chunks_exact(2).take(MAX_READ_ATTRS).map(|c| AttributeId(u16::from_le_bytes([c[0], c[1]]))).collect();
+        let attributes = data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take(MAX_READ_ATTRS)
+            .map(|c| AttributeId(u16::from_le_bytes([c[0], c[1]])))
+            .collect();
         Some(Self { attributes })
     }
 
@@ -239,7 +244,7 @@ mod tests {
     #[test]
     fn request_with_more_than_max_ids_is_answered_for_the_first_max() {
         let mut payload = [0u8; 2 * (MAX_READ_ATTRS + 4)];
-        for (i, c) in payload.chunks_exact_mut(2).enumerate() {
+        for (i, c) in payload.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             c.copy_from_slice(&(i as u16).to_le_bytes());
         }
         let req = ReadAttributesRequest::parse(&payload).unwrap();

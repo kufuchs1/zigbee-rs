@@ -204,7 +204,7 @@ mod identify {
         assert!(!c.is_identifying());
 
         // Verify attribute is 0, not wrapped around
-        if let Some(ZclValue::U16(t)) = c.attributes().get(ATTR_IDENTIFY_TIME.into()) {
+        if let Some(ZclValue::U16(t)) = c.attributes().get(ATTR_IDENTIFY_TIME) {
             assert_eq!(*t, 0);
         } else {
             panic!("expected U16 attribute");
@@ -338,7 +338,7 @@ mod level_control {
     fn stop_clears_remaining_time() {
         let mut c = LevelControlCluster::new();
         c.handle_command(CMD_STOP, &[]).unwrap();
-        if let Some(ZclValue::U16(t)) = c.attributes().get(ATTR_REMAINING_TIME.into()) {
+        if let Some(ZclValue::U16(t)) = c.attributes().get(ATTR_REMAINING_TIME) {
             assert_eq!(*t, 0);
         }
     }
@@ -383,7 +383,7 @@ mod on_off {
         assert!(!c.is_on());
 
         // GlobalSceneControl should be false
-        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_GLOBAL_SCENE_CONTROL.into()) {
+        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_GLOBAL_SCENE_CONTROL) {
             assert!(!v);
         }
     }
@@ -396,7 +396,7 @@ mod on_off {
 
         c.handle_command(CMD_ON_WITH_RECALL_GLOBAL_SCENE, &[]).unwrap();
         assert!(c.is_on());
-        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_GLOBAL_SCENE_CONTROL.into()) {
+        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_GLOBAL_SCENE_CONTROL) {
             assert!(v);
         }
     }
@@ -411,10 +411,10 @@ mod on_off {
 
         c.handle_command(CMD_ON_WITH_TIMED_OFF, &payload).unwrap();
         assert!(c.is_on());
-        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_ON_TIME.into()) {
+        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_ON_TIME) {
             assert_eq!(*v, 100);
         }
-        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_OFF_WAIT_TIME.into()) {
+        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_OFF_WAIT_TIME) {
             assert_eq!(*v, 50);
         }
     }
@@ -444,7 +444,7 @@ mod on_off {
 
         c.handle_command(CMD_ON_WITH_TIMED_OFF, &payload).unwrap();
         assert!(c.is_on());
-        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_ON_TIME.into()) {
+        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_ON_TIME) {
             assert_eq!(*v, 200);
         }
     }
@@ -484,10 +484,10 @@ mod color_control {
     fn defaults() {
         let c = ColorControlCluster::new();
         assert_eq!(c.cluster_id(), ClusterId::COLOR_CONTROL);
-        if let Some(ZclValue::U16(x)) = c.attributes().get(ATTR_CURRENT_X.into()) {
+        if let Some(ZclValue::U16(x)) = c.attributes().get(ATTR_CURRENT_X) {
             assert_eq!(*x, 0x616B);
         }
-        if let Some(ZclValue::Enum8(m)) = c.attributes().get(ATTR_COLOR_MODE.into()) {
+        if let Some(ZclValue::Enum8(m)) = c.attributes().get(ATTR_COLOR_MODE) {
             assert_eq!(*m, COLOR_MODE_XY);
         }
     }
@@ -497,10 +497,10 @@ mod color_control {
         let mut c = ColorControlCluster::new();
         // hue=180, direction=0, transition=0
         c.handle_command(CMD_MOVE_TO_HUE, &[180, 0, 0, 0]).unwrap();
-        if let Some(ZclValue::U8(h)) = c.attributes().get(ATTR_CURRENT_HUE.into()) {
+        if let Some(ZclValue::U8(h)) = c.attributes().get(ATTR_CURRENT_HUE) {
             assert_eq!(*h, 180);
         }
-        if let Some(ZclValue::Enum8(m)) = c.attributes().get(ATTR_COLOR_MODE.into()) {
+        if let Some(ZclValue::Enum8(m)) = c.attributes().get(ATTR_COLOR_MODE) {
             assert_eq!(*m, COLOR_MODE_HUE_SAT);
         }
     }
@@ -509,7 +509,7 @@ mod color_control {
     fn move_to_saturation_sets_saturation() {
         let mut c = ColorControlCluster::new();
         c.handle_command(CMD_MOVE_TO_SATURATION, &[200, 0, 0]).unwrap();
-        if let Some(ZclValue::U8(s)) = c.attributes().get(ATTR_CURRENT_SATURATION.into()) {
+        if let Some(ZclValue::U8(s)) = c.attributes().get(ATTR_CURRENT_SATURATION) {
             assert_eq!(*s, 200);
         }
     }
@@ -518,10 +518,10 @@ mod color_control {
     fn move_to_hue_and_saturation() {
         let mut c = ColorControlCluster::new();
         c.handle_command(CMD_MOVE_TO_HUE_AND_SATURATION, &[120, 240, 0, 0]).unwrap();
-        if let Some(ZclValue::U8(h)) = c.attributes().get(ATTR_CURRENT_HUE.into()) {
+        if let Some(ZclValue::U8(h)) = c.attributes().get(ATTR_CURRENT_HUE) {
             assert_eq!(*h, 120);
         }
-        if let Some(ZclValue::U8(s)) = c.attributes().get(ATTR_CURRENT_SATURATION.into()) {
+        if let Some(ZclValue::U8(s)) = c.attributes().get(ATTR_CURRENT_SATURATION) {
             assert_eq!(*s, 240);
         }
     }
@@ -537,13 +537,13 @@ mod color_control {
         payload.extend_from_slice(&0u16.to_le_bytes()); // transition
         c.handle_command(CMD_MOVE_TO_COLOR, &payload).unwrap();
 
-        if let Some(ZclValue::U16(vx)) = c.attributes().get(ATTR_CURRENT_X.into()) {
+        if let Some(ZclValue::U16(vx)) = c.attributes().get(ATTR_CURRENT_X) {
             assert_eq!(*vx, 0x1234);
         }
-        if let Some(ZclValue::U16(vy)) = c.attributes().get(ATTR_CURRENT_Y.into()) {
+        if let Some(ZclValue::U16(vy)) = c.attributes().get(ATTR_CURRENT_Y) {
             assert_eq!(*vy, 0x5678);
         }
-        if let Some(ZclValue::Enum8(m)) = c.attributes().get(ATTR_COLOR_MODE.into()) {
+        if let Some(ZclValue::Enum8(m)) = c.attributes().get(ATTR_COLOR_MODE) {
             assert_eq!(*m, COLOR_MODE_XY);
         }
     }
@@ -557,10 +557,10 @@ mod color_control {
         payload.extend_from_slice(&0u16.to_le_bytes()); // transition
         c.handle_command(CMD_MOVE_TO_COLOR_TEMPERATURE, &payload).unwrap();
 
-        if let Some(ZclValue::U16(m)) = c.attributes().get(ATTR_COLOR_TEMPERATURE_MIREDS.into()) {
+        if let Some(ZclValue::U16(m)) = c.attributes().get(ATTR_COLOR_TEMPERATURE_MIREDS) {
             assert_eq!(*m, 370);
         }
-        if let Some(ZclValue::Enum8(m)) = c.attributes().get(ATTR_COLOR_MODE.into()) {
+        if let Some(ZclValue::Enum8(m)) = c.attributes().get(ATTR_COLOR_MODE) {
             assert_eq!(*m, COLOR_MODE_TEMPERATURE);
         }
     }
@@ -575,7 +575,7 @@ mod color_control {
         payload.extend_from_slice(&0u16.to_le_bytes()); // transition
         c.handle_command(CMD_ENHANCED_MOVE_TO_HUE, &payload).unwrap();
 
-        if let Some(ZclValue::U16(h)) = c.attributes().get(ATTR_ENHANCED_CURRENT_HUE.into()) {
+        if let Some(ZclValue::U16(h)) = c.attributes().get(ATTR_ENHANCED_CURRENT_HUE) {
             assert_eq!(*h, 0xBEEF);
         }
     }
@@ -587,13 +587,13 @@ mod color_control {
         let payload = [0x07, 1, 1, 50, 0, 0, 0];
         c.handle_command(CMD_COLOR_LOOP_SET, &payload).unwrap();
 
-        if let Some(ZclValue::U8(a)) = c.attributes().get(ATTR_COLOR_LOOP_ACTIVE.into()) {
+        if let Some(ZclValue::U8(a)) = c.attributes().get(ATTR_COLOR_LOOP_ACTIVE) {
             assert_eq!(*a, 1);
         }
-        if let Some(ZclValue::U8(d)) = c.attributes().get(ATTR_COLOR_LOOP_DIRECTION.into()) {
+        if let Some(ZclValue::U8(d)) = c.attributes().get(ATTR_COLOR_LOOP_DIRECTION) {
             assert_eq!(*d, 1);
         }
-        if let Some(ZclValue::U16(t)) = c.attributes().get(ATTR_COLOR_LOOP_TIME.into()) {
+        if let Some(ZclValue::U16(t)) = c.attributes().get(ATTR_COLOR_LOOP_TIME) {
             assert_eq!(*t, 50);
         }
     }
@@ -607,10 +607,10 @@ mod color_control {
         c.handle_command(CMD_COLOR_LOOP_SET, &payload).unwrap();
 
         // Active should still be default (0)
-        if let Some(ZclValue::U8(a)) = c.attributes().get(ATTR_COLOR_LOOP_ACTIVE.into()) {
+        if let Some(ZclValue::U8(a)) = c.attributes().get(ATTR_COLOR_LOOP_ACTIVE) {
             assert_eq!(*a, 0);
         }
-        if let Some(ZclValue::U8(d)) = c.attributes().get(ATTR_COLOR_LOOP_DIRECTION.into()) {
+        if let Some(ZclValue::U8(d)) = c.attributes().get(ATTR_COLOR_LOOP_DIRECTION) {
             assert_eq!(*d, 1); // updated
         }
     }
@@ -642,15 +642,15 @@ mod basic {
     #[test]
     fn attributes_set_from_constructor() {
         let c = BasicCluster::new("TestMfr", "Model-X", "20260101", "1.0.0", PowerSource::MainsSinglePhase);
-        if let Some(ZclValue::CharString(s)) = c.attributes().get(ATTR_MANUFACTURER_NAME.into()) {
+        if let Some(ZclValue::CharString(s)) = c.attributes().get(ATTR_MANUFACTURER_NAME) {
             assert_eq!(s.as_slice(), b"TestMfr");
         } else {
             panic!("missing ManufacturerName");
         }
-        if let Some(ZclValue::CharString(s)) = c.attributes().get(ATTR_MODEL_IDENTIFIER.into()) {
+        if let Some(ZclValue::CharString(s)) = c.attributes().get(ATTR_MODEL_IDENTIFIER) {
             assert_eq!(s.as_slice(), b"Model-X");
         }
-        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_ZCL_VERSION.into()) {
+        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_ZCL_VERSION) {
             assert_eq!(*v, 8);
         }
     }
@@ -666,7 +666,7 @@ mod basic {
     fn set_power_source() {
         let mut c = BasicCluster::new("", "", "", "", PowerSource::Unknown);
         c.set_power_source(PowerSource::MainsSinglePhaseWithBatteryBackup);
-        if let Some(ZclValue::Enum8(v)) = c.attributes().get(ATTR_POWER_SOURCE.into()) {
+        if let Some(ZclValue::Enum8(v)) = c.attributes().get(ATTR_POWER_SOURCE) {
             assert_eq!(*v, 0x81);
         }
     }
@@ -687,7 +687,7 @@ mod basic {
 
         let model = c.model_identifier();
         assert!(model.is_char_boundary(model.len()));
-        assert_eq!(model.as_bytes().len(), 31);
+        assert_eq!(model.len(), 31);
         assert_eq!(model, "1234567890123456789012345678901");
     }
 
@@ -721,7 +721,7 @@ mod measurement {
         use zigbee_zcl::clusters::humidity::*;
         let mut c = HumidityCluster::new(0, 10000);
         c.set_humidity(5500);
-        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_MEASURED_VALUE.into()) {
+        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_MEASURED_VALUE) {
             assert_eq!(*v, 5500);
         }
         assert_eq!(c.cluster_id(), ClusterId::HUMIDITY);
@@ -734,10 +734,10 @@ mod measurement {
     fn humidity_min_max_from_constructor() {
         use zigbee_zcl::clusters::humidity::*;
         let c = HumidityCluster::new(500, 9500);
-        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_MIN_MEASURED_VALUE.into()) {
+        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_MIN_MEASURED_VALUE) {
             assert_eq!(*v, 500);
         }
-        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_MAX_MEASURED_VALUE.into()) {
+        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_MAX_MEASURED_VALUE) {
             assert_eq!(*v, 9500);
         }
     }
@@ -747,7 +747,7 @@ mod measurement {
         use zigbee_zcl::clusters::pressure::*;
         let mut c = PressureCluster::new(300, 1100);
         c.set_pressure(1013);
-        if let Some(ZclValue::I16(v)) = c.attributes().get(ATTR_MEASURED_VALUE.into()) {
+        if let Some(ZclValue::I16(v)) = c.attributes().get(ATTR_MEASURED_VALUE) {
             assert_eq!(*v, 1013);
         }
         assert_eq!(c.cluster_id(), ClusterId::PRESSURE);
@@ -765,7 +765,7 @@ mod measurement {
         use zigbee_zcl::clusters::temperature::*;
         let mut c = TemperatureCluster::new(-4000, 12500);
         c.set_temperature(2350);
-        if let Some(ZclValue::I16(v)) = c.attributes().get(ATTR_MEASURED_VALUE.into()) {
+        if let Some(ZclValue::I16(v)) = c.attributes().get(ATTR_MEASURED_VALUE) {
             assert_eq!(*v, 2350);
         }
         assert_eq!(c.cluster_id(), ClusterId::TEMPERATURE);
@@ -784,16 +784,16 @@ mod measurement {
         c.set_battery_rated_voltage(15); // 1.5V
         c.set_battery_voltage_min_threshold(10); // 1.0V
 
-        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_VOLTAGE.into()) {
+        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_VOLTAGE) {
             assert_eq!(*v, 33);
         }
-        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_PERCENTAGE_REMAINING.into()) {
+        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_PERCENTAGE_REMAINING) {
             assert_eq!(*v, 200);
         }
-        if let Some(ZclValue::Enum8(v)) = c.attributes().get(ATTR_BATTERY_SIZE.into()) {
+        if let Some(ZclValue::Enum8(v)) = c.attributes().get(ATTR_BATTERY_SIZE) {
             assert_eq!(*v, 3);
         }
-        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_QUANTITY.into()) {
+        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_QUANTITY) {
             assert_eq!(*v, 2);
         }
     }
@@ -870,7 +870,7 @@ mod analog_binary {
 
         // Set present value
         c.set_present_value(42.5);
-        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_PRESENT_VALUE.into()) {
+        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_PRESENT_VALUE) {
             assert!((*v - 42.5).abs() < f32::EPSILON);
         }
 
@@ -885,12 +885,12 @@ mod analog_binary {
         assert_eq!(c.cluster_id(), ClusterId::BINARY_INPUT);
 
         // Present value starts false
-        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE.into()) {
+        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE) {
             assert!(!v);
         }
 
         c.set_present_value(true);
-        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE.into()) {
+        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE) {
             assert!(v);
         }
 
@@ -905,7 +905,7 @@ mod analog_binary {
         assert_eq!(c.cluster_id(), ClusterId::ANALOG_OUTPUT);
 
         c.set_present_value(99.9);
-        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_PRESENT_VALUE.into()) {
+        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_PRESENT_VALUE) {
             assert!((*v - 99.9).abs() < 0.01);
         }
 
@@ -919,12 +919,12 @@ mod analog_binary {
         assert_eq!(c.cluster_id(), ClusterId::BINARY_OUTPUT);
 
         c.set_present_value(true);
-        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE.into()) {
+        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE) {
             assert!(v);
         }
 
         c.set_present_value(false);
-        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE.into()) {
+        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE) {
             assert!(!v);
         }
     }
@@ -936,7 +936,7 @@ mod analog_binary {
         assert_eq!(c.cluster_id(), ClusterId::ANALOG_VALUE);
 
         c.set_present_value(-17.5);
-        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_PRESENT_VALUE.into()) {
+        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_PRESENT_VALUE) {
             assert!((*v - (-17.5)).abs() < f32::EPSILON);
         }
     }
@@ -948,7 +948,7 @@ mod analog_binary {
         assert_eq!(c.cluster_id(), ClusterId::BINARY_VALUE);
 
         c.set_present_value(true);
-        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE.into()) {
+        if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_PRESENT_VALUE) {
             assert!(v);
         }
     }
@@ -968,7 +968,7 @@ mod environmental {
         assert_eq!(c.cluster_id(), ClusterId::CARBON_DIOXIDE);
 
         c.set_co2_ppm(412.5);
-        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_MEASURED_VALUE.into()) {
+        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_MEASURED_VALUE) {
             assert!((*v - 412.5e-6).abs() < f32::EPSILON);
         }
 
@@ -982,7 +982,7 @@ mod environmental {
         assert_eq!(c.cluster_id(), ClusterId::PM25_MEASUREMENT);
 
         c.set_pm25(35.0);
-        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_MEASURED_VALUE.into()) {
+        if let Some(ZclValue::Float32(v)) = c.attributes().get(ATTR_MEASURED_VALUE) {
             assert!((*v - 35.0).abs() < f32::EPSILON);
         }
     }
@@ -994,7 +994,7 @@ mod environmental {
         assert_eq!(c.cluster_id(), ClusterId::SOIL_MOISTURE);
 
         c.set_moisture(4500); // 45%
-        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_MEASURED_VALUE.into()) {
+        if let Some(ZclValue::U16(v)) = c.attributes().get(ATTR_MEASURED_VALUE) {
             assert_eq!(*v, 4500);
         }
     }
@@ -1006,7 +1006,7 @@ mod environmental {
         assert_eq!(c.cluster_id(), ClusterId::ILLUMINANCE_LEVEL_SENSING);
 
         c.set_level_status(2); // "on target"
-        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_LEVEL_STATUS.into()) {
+        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_LEVEL_STATUS) {
             assert_eq!(*v, 2);
         }
     }
@@ -1026,21 +1026,21 @@ mod config_clusters {
         assert_eq!(c.cluster_id(), ClusterId::BALLAST_CONFIG);
 
         // Physical min/max defaults
-        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_PHYSICAL_MIN_LEVEL.into()) {
+        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_PHYSICAL_MIN_LEVEL) {
             assert_eq!(*v, 1);
         }
-        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_PHYSICAL_MAX_LEVEL.into()) {
+        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_PHYSICAL_MAX_LEVEL) {
             assert_eq!(*v, 254);
         }
 
         c.set_lamp_burn_hours(5000);
-        if let Some(ZclValue::U32(v)) = c.attributes().get(ATTR_LAMP_BURN_HOURS.into()) {
+        if let Some(ZclValue::U32(v)) = c.attributes().get(ATTR_LAMP_BURN_HOURS) {
             assert_eq!(*v, 5000);
         }
 
         // burn hours is masked to 24 bits
         c.set_lamp_burn_hours(0x01FFFFFF);
-        if let Some(ZclValue::U32(v)) = c.attributes().get(ATTR_LAMP_BURN_HOURS.into()) {
+        if let Some(ZclValue::U32(v)) = c.attributes().get(ATTR_LAMP_BURN_HOURS) {
             assert_eq!(*v, 0x00FFFFFF);
         }
 
@@ -1053,17 +1053,17 @@ mod config_clusters {
         let mut c = DeviceTempConfigCluster::new();
         assert_eq!(c.cluster_id(), ClusterId::DEVICE_TEMP_CONFIG);
 
-        assert_eq!(c.attributes().get(ATTR_CURRENT_TEMPERATURE.into()), Some(&ZclValue::I16(TEMPERATURE_UNAVAILABLE)));
+        assert_eq!(c.attributes().get(ATTR_CURRENT_TEMPERATURE), Some(&ZclValue::I16(TEMPERATURE_UNAVAILABLE)));
 
         c.set_temperature(4_200);
-        assert_eq!(c.attributes().get(ATTR_CURRENT_TEMPERATURE.into()), Some(&ZclValue::I16(4_200)));
-        assert_eq!(c.attributes().get(ATTR_MIN_TEMP_EXPERIENCED.into()), Some(&ZclValue::I16(4_200)));
-        assert_eq!(c.attributes().get(ATTR_MAX_TEMP_EXPERIENCED.into()), Some(&ZclValue::I16(4_200)));
+        assert_eq!(c.attributes().get(ATTR_CURRENT_TEMPERATURE), Some(&ZclValue::I16(4_200)));
+        assert_eq!(c.attributes().get(ATTR_MIN_TEMP_EXPERIENCED), Some(&ZclValue::I16(4_200)));
+        assert_eq!(c.attributes().get(ATTR_MAX_TEMP_EXPERIENCED), Some(&ZclValue::I16(4_200)));
 
         c.set_temperature(3_800);
         c.set_temperature(4_600);
-        assert_eq!(c.attributes().get(ATTR_MIN_TEMP_EXPERIENCED.into()), Some(&ZclValue::I16(3_800)));
-        assert_eq!(c.attributes().get(ATTR_MAX_TEMP_EXPERIENCED.into()), Some(&ZclValue::I16(4_600)));
+        assert_eq!(c.attributes().get(ATTR_MIN_TEMP_EXPERIENCED), Some(&ZclValue::I16(3_800)));
+        assert_eq!(c.attributes().get(ATTR_MAX_TEMP_EXPERIENCED), Some(&ZclValue::I16(4_600)));
 
         assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }

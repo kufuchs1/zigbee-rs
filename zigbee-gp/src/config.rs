@@ -205,7 +205,11 @@ impl<'a> PairingConfiguration<'a> {
 
     /// The commissioned (group, alias) pairs; alias `0xFFFF` means derived.
     pub fn group_list(&self) -> impl Iterator<Item = (u16, u16)> + 'a {
-        self.groups.chunks_exact(4).map(|c| (u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]])))
+        self.groups
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| (u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]])))
     }
 
     /// The 16-bit options field.

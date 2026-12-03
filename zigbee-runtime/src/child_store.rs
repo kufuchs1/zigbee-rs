@@ -1013,7 +1013,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         // Byte-exact read-back of the whole committed slot against the staged
         // record (header, payload, erased tail, CRC and commit marker).
         let mut chunk = [0u8; READBACK_CHUNK];
-        for (offset, expected) in record.chunks_exact(READBACK_CHUNK).enumerate() {
+        for (offset, expected) in record.as_chunks::<READBACK_CHUNK>().0.iter().enumerate() {
             self.storage
                 .read(address + (offset * READBACK_CHUNK) as u32, &mut chunk)
                 .map_err(|_| ChildStoreError::Hardware)?;

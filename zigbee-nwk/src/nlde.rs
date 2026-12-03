@@ -4074,7 +4074,6 @@ mod tests {
         future::Future,
         task::{Context, Poll, Waker},
     };
-    use std::{sync::Arc, task::Wake};
     #[cfg(feature = "router")]
     use zigbee_mac::CapabilityInfo;
     #[cfg(feature = "router")]
@@ -4099,16 +4098,9 @@ mod tests {
     #[cfg(feature = "router")]
     const EPID: IeeeAddress = [0xE0; 8];
 
-    struct NoopWake;
-
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
     /// Minimal executor: every MockMac primitive completes without yielding.
     fn block_on<F: Future>(future: F) -> F::Output {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
