@@ -771,7 +771,7 @@ fn read_rsp_header(data: &[u8]) -> Result<(ZdpStatus, ShortAddress, &[u8]), ZdoE
 ///
 /// [`ZdoError::InvalidLength`] when the frame is exhausted,
 /// [`ZdoError::InvalidData`] for an unknown status.
-fn read_status(reader: &mut Reader<'_>) -> Result<ZdpStatus, ZdoError> {
+pub(crate) fn read_status(reader: &mut Reader<'_>) -> Result<ZdpStatus, ZdoError> {
     ZdpStatus::from_u8(reader.byte()?).ok_or(ZdoError::InvalidData)
 }
 

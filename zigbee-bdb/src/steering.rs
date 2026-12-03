@@ -1170,7 +1170,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// Mirror the APS Confirm-Key counters into the steering diagnostics and
     /// return them.
     #[cfg(feature = "centralized-tclk")]
-    fn record_confirm_key_stats(&mut self) -> ApsSecurityHandshakeStats {
+    const fn record_confirm_key_stats(&mut self) -> ApsSecurityHandshakeStats {
         let stats = self.zdo.aps().security_handshake_stats();
         self.steering_diagnostics.confirm_key_frames = stats.confirm_key_received;
         self.steering_diagnostics.confirm_key_successes = stats.confirm_key_successes;
