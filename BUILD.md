@@ -70,8 +70,8 @@ It prints one `ok`/`FAIL` line per step and exits non-zero on a failure:
   end-device and a router graph;
 - **Clippy** with `-D warnings` over the same graphs on the host and the
   target; packages that opt into the workspace lint table (`[lints]
-  workspace = true`; none yet) get the owner's lint table through their
-  manifests;
+  workspace = true`: zigbee-types, zigbee-crypto and zigbee-mac) get the
+  owner's lint table through their manifests instead;
 - `cargo fmt --all --check` and `cargo doc --no-deps` (with the HAL and
   the MAC backend documented under the image features).
 

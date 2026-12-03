@@ -115,10 +115,6 @@ run cargo build --locked -p router-app --target $THUMB --features router,green-p
 
 # ---- Clippy ---------------------------------------------------------------
 CLIPPY_HOST=(
-    "-p zigbee-mac --all-targets --features mock"
-    "-p zigbee-mac --all-targets --features timed-tx,green-power,mock"
-    "-p zigbee-mac --all-targets --features pan-coordinator,rx-retransmission-filter,rx-rssi,mock"
-    "-p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20"
     "-p zigbee-nwk --all-targets"
     "-p zigbee-nwk --all-targets --features router,green-power"
     "-p zigbee-aps --all-targets"
@@ -151,17 +147,22 @@ for args in "${CLIPPY_HOST[@]}"; do
     run cargo clippy --locked $args -- -D warnings
 done
 run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE" -- -D warnings
-run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE" -- -D warnings
 run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
 run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
 # Packages on the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types zigbee-crypto)
+OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac)
 for package in "${OPTED_IN[@]}"; do
     run cargo clippy --locked -p "$package" --all-targets
 done
 # The opted-in packages' other feature sets and the image target.
 run cargo clippy --locked -p zigbee-crypto --all-targets --features kat
 run cargo clippy --locked -p zigbee-crypto --target $THUMB
+run cargo clippy --locked -p zigbee-mac --all-targets --features mock
+run cargo clippy --locked -p zigbee-mac --all-targets --features timed-tx,green-power,mock
+run cargo clippy --locked -p zigbee-mac --all-targets --features pan-coordinator,ncp-capacity,rx-retransmission-filter,rx-rssi,mock
+run cargo clippy --locked -p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20
+run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
+run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
 
 # ---- Formatting and docs ---------------------------------------------------
 run cargo fmt --all --check

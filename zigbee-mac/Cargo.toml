@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "IEEE 802.15.4 MAC abstraction for zigbee-rs — trait, software MAC and the EFR32MG24 backend"
 
+[lints]
+workspace = true
+
 [dependencies]
 heapless = { workspace = true }
 zigbee-types = { version = "0.1.0", path = "../zigbee-types" }

@@ -78,7 +78,7 @@ pub use phy::{
 pub use pib::{Error as PibError, PibAttribute, PibValue, State as MacPib};
 pub use platform::{Services as PlatformServices, WrappingTickExtender};
 pub use primitives::*;
-pub use soft_mac::{AckWaitTx, EndDevice, FullTx, MacRole, Parent, SoftMacCore, SoftwareTx, TxOffload};
+pub use soft_mac::{AckWaitTx, Core as SoftMacCore, EndDevice, FullTx, MacRole, Parent, SoftwareTx, TxOffload};
 pub use zigbee_crypto::ForwardAesProvider;
 use zigbee_types::{MacAddress, TxPower};
 
