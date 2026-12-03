@@ -504,6 +504,23 @@ impl ApsCommandId {
     }
 }
 
+impl From<ApsCommandId> for u8 {
+    /// The command identifier octet on the wire.
+    #[inline]
+    fn from(command: ApsCommandId) -> Self {
+        match command {
+            ApsCommandId::TransportKey => 0x05,
+            ApsCommandId::UpdateDevice => 0x06,
+            ApsCommandId::RemoveDevice => 0x07,
+            ApsCommandId::RequestKey => 0x08,
+            ApsCommandId::SwitchKey => 0x09,
+            ApsCommandId::Tunnel => 0x0E,
+            ApsCommandId::VerifyKey => 0x0F,
+            ApsCommandId::ConfirmKey => 0x10,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

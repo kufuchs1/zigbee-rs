@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
     transition::TransitionManager,
 };
@@ -55,210 +55,511 @@ pub const COLOR_MODE_HUE_SAT: u8 = 0x00;
 pub const COLOR_MODE_XY: u8 = 0x01;
 pub const COLOR_MODE_TEMPERATURE: u8 = 0x02;
 
+/// `EnhancedColorMode` value: enhanced hue and saturation.
+const ENHANCED_COLOR_MODE_ENHANCED_HUE_SAT: u8 = 0x03;
+
+/// Seconds a Move Color runs for at its rate.
+const MOVE_COLOR_SECS: i32 = 25;
+/// Deciseconds a Move Color runs for at its rate: [`MOVE_COLOR_SECS`].
+const MOVE_COLOR_TIME_DS: u16 = 250;
+
+/// The attributes of a new cluster with their values, in registration order.
+const ATTRIBUTES: [AttributeValue; 16] = [
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_CURRENT_HUE,
+            ZclDataType::U8,
+            AttributeAccess::Reportable,
+            "CurrentHue",
+        ),
+        value:      ZclValue::U8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_CURRENT_SATURATION,
+            ZclDataType::U8,
+            AttributeAccess::Reportable,
+            "CurrentSaturation",
+        ),
+        value:      ZclValue::U8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_REMAINING_TIME,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "RemainingTime",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(ATTR_CURRENT_X, ZclDataType::U16, AttributeAccess::Reportable, "CurrentX"),
+        value:      ZclValue::U16(0x616B), // Default per spec
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(ATTR_CURRENT_Y, ZclDataType::U16, AttributeAccess::Reportable, "CurrentY"),
+        value:      ZclValue::U16(0x607D), // Default per spec
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_COLOR_TEMPERATURE_MIREDS,
+            ZclDataType::U16,
+            AttributeAccess::Reportable,
+            "ColorTemperatureMireds",
+        ),
+        value:      ZclValue::U16(250),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_COLOR_MODE,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadOnly,
+            "ColorMode",
+        ),
+        value:      ZclValue::Enum8(COLOR_MODE_XY),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(ATTR_OPTIONS, ZclDataType::Bitmap8, AttributeAccess::ReadWrite, "Options"),
+        value:      ZclValue::Bitmap8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_ENHANCED_CURRENT_HUE,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "EnhancedCurrentHue",
+        ),
+        value:      ZclValue::U16(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_ENHANCED_COLOR_MODE,
+            ZclDataType::Enum8,
+            AttributeAccess::ReadOnly,
+            "EnhancedColorMode",
+        ),
+        value:      ZclValue::Enum8(COLOR_MODE_XY),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_COLOR_LOOP_ACTIVE,
+            ZclDataType::U8,
+            AttributeAccess::ReadOnly,
+            "ColorLoopActive",
+        ),
+        value:      ZclValue::U8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_COLOR_LOOP_DIRECTION,
+            ZclDataType::U8,
+            AttributeAccess::ReadOnly,
+            "ColorLoopDirection",
+        ),
+        value:      ZclValue::U8(0),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_COLOR_LOOP_TIME,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ColorLoopTime",
+        ),
+        value:      ZclValue::U16(25),
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_COLOR_CAPABILITIES,
+            ZclDataType::Bitmap16,
+            AttributeAccess::ReadOnly,
+            "ColorCapabilities",
+        ),
+        value:      ZclValue::Bitmap16(0x001F), // All capabilities
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_COLOR_TEMP_PHYSICAL_MIN,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ColorTempPhysicalMinMireds",
+        ),
+        value:      ZclValue::U16(153), // ~6500K
+    },
+    AttributeValue {
+        definition: AttributeDefinition::new(
+            ATTR_COLOR_TEMP_PHYSICAL_MAX,
+            ZclDataType::U16,
+            AttributeAccess::ReadOnly,
+            "ColorTempPhysicalMaxMireds",
+        ),
+        value:      ZclValue::U16(500), // ~2000K
+    },
+];
+
 /// Color Control cluster implementation.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "public name of zigbee-zcl (`clusters::color_control::ColorControlCluster`); the rename belongs to the \
+              integration step"
+)]
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "`transitions` is public like `LevelControlCluster::transitions`, which zigbee-runtime reads; accessors \
+              for both belong to the integration step"
+)]
 pub struct ColorControlCluster {
+    /// The cluster's attributes.
     store:           AttributeStore<20>,
+    /// The running transitions, by attribute identifier.
     pub transitions: TransitionManager<4>,
 }
 
 impl Default for ColorControlCluster {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl ColorControlCluster {
-    pub fn new() -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_CURRENT_HUE,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::Reportable,
-                name:      "CurrentHue",
-            },
-            ZclValue::U8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_CURRENT_SATURATION,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::Reportable,
-                name:      "CurrentSaturation",
-            },
-            ZclValue::U8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_REMAINING_TIME,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "RemainingTime",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_CURRENT_X,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::Reportable,
-                name:      "CurrentX",
-            },
-            ZclValue::U16(0x616B), // Default per spec
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_CURRENT_Y,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::Reportable,
-                name:      "CurrentY",
-            },
-            ZclValue::U16(0x607D), // Default per spec
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_COLOR_TEMPERATURE_MIREDS,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::Reportable,
-                name:      "ColorTemperatureMireds",
-            },
-            ZclValue::U16(250),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_COLOR_MODE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ColorMode",
-            },
-            ZclValue::Enum8(COLOR_MODE_XY),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OPTIONS,
-                data_type: ZclDataType::Bitmap8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "Options",
-            },
-            ZclValue::Bitmap8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ENHANCED_CURRENT_HUE,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "EnhancedCurrentHue",
-            },
-            ZclValue::U16(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ENHANCED_COLOR_MODE,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "EnhancedColorMode",
-            },
-            ZclValue::Enum8(COLOR_MODE_XY),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_COLOR_LOOP_ACTIVE,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ColorLoopActive",
-            },
-            ZclValue::U8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_COLOR_LOOP_DIRECTION,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ColorLoopDirection",
-            },
-            ZclValue::U8(0),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_COLOR_LOOP_TIME,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ColorLoopTime",
-            },
-            ZclValue::U16(25),
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_COLOR_CAPABILITIES,
-                data_type: ZclDataType::Bitmap16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ColorCapabilities",
-            },
-            ZclValue::Bitmap16(0x001F), // All capabilities
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_COLOR_TEMP_PHYSICAL_MIN,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ColorTempPhysicalMinMireds",
-            },
-            ZclValue::U16(153), // ~6500K
-        );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_COLOR_TEMP_PHYSICAL_MAX,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ColorTempPhysicalMaxMireds",
-            },
-            ZclValue::U16(500), // ~2000K
-        );
-        Self { store, transitions: TransitionManager::new() }
-    }
-
-    fn get_u8_attr(&self, attr: AttributeId) -> u8 {
-        match self.store.get(attr) {
-            Some(ZclValue::U8(v)) => *v,
-            _ => 0,
+    /// Color Loop Set: update flags(1) + action(1) + direction(1) +
+    /// time(2) + start hue(2), which is not used.
+    fn color_loop_set(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [update_flags, action, direction, time_lo, time_hi, _, _] = fields(payload)?;
+        if update_flags & 0x01 != 0 {
+            self.store.update(ATTR_COLOR_LOOP_ACTIVE, ZclValue::U8(u8::from(action > 0)));
         }
+        if update_flags & 0x02 != 0 {
+            self.store.update(ATTR_COLOR_LOOP_DIRECTION, ZclValue::U8(direction));
+        }
+        if update_flags & 0x04 != 0 {
+            self.store.update(ATTR_COLOR_LOOP_TIME, ZclValue::U16(u16::from_le_bytes([time_lo, time_hi])));
+        }
+        Ok(())
     }
 
+    /// Enhanced Move Hue: move mode(1) (0 stop, 1 up, 3 down) + rate(2).
+    fn enhanced_move_hue(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [mode, rate_lo, rate_hi] = fields(payload)?;
+        let rate = u16::from_le_bytes([rate_lo, rate_hi]);
+        self.store.update(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(ENHANCED_COLOR_MODE_ENHANCED_HUE_SAT));
+        if mode == 0 {
+            self.transitions.stop(ATTR_ENHANCED_CURRENT_HUE.0);
+        } else {
+            let current = self.get_u16_attr(ATTR_ENHANCED_CURRENT_HUE);
+            let target: u16 = if mode == 1 { 0xFFFE } else { 0 };
+            let time_ds = move_time_ds(u32::from(target.abs_diff(current)), u32::from(rate));
+            self.transitions.start(ATTR_ENHANCED_CURRENT_HUE.0, i32::from(current), i32::from(target), time_ds);
+        }
+        Ok(())
+    }
+
+    /// Enhanced Move to Hue: enhanced hue(2) + direction(1), which is not
+    /// used, + transition time(2).
+    fn enhanced_move_to_hue(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [hue_lo, hue_hi, _, time_lo, time_hi] = fields(payload)?;
+        self.store.update(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(ENHANCED_COLOR_MODE_ENHANCED_HUE_SAT));
+        self.move_u16(
+            ATTR_ENHANCED_CURRENT_HUE,
+            u16::from_le_bytes([hue_lo, hue_hi]),
+            u16::from_le_bytes([time_lo, time_hi]),
+        );
+        Ok(())
+    }
+
+    /// Enhanced Move to Hue and Saturation: enhanced hue(2) +
+    /// saturation(1) + transition time(2). An immediate move leaves running
+    /// transitions alone.
+    fn enhanced_move_to_hue_and_saturation(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [hue_lo, hue_hi, sat, time_lo, time_hi] = fields(payload)?;
+        let hue = u16::from_le_bytes([hue_lo, hue_hi]);
+        let transition = u16::from_le_bytes([time_lo, time_hi]);
+        self.store.update(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(ENHANCED_COLOR_MODE_ENHANCED_HUE_SAT));
+        if transition == 0 {
+            self.store.update(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(hue));
+            self.store.update(ATTR_CURRENT_SATURATION, ZclValue::U8(sat));
+        } else {
+            let cur_hue = i32::from(self.get_u16_attr(ATTR_ENHANCED_CURRENT_HUE));
+            let cur_sat = i32::from(self.get_u8_attr(ATTR_CURRENT_SATURATION));
+            self.transitions.start(ATTR_ENHANCED_CURRENT_HUE.0, cur_hue, i32::from(hue), transition);
+            self.transitions.start(ATTR_CURRENT_SATURATION.0, cur_sat, i32::from(sat), transition);
+        }
+        Ok(())
+    }
+
+    /// Enhanced Step Hue: step mode(1) (1 up, 3 down) + step size(2) +
+    /// transition time(2).
+    fn enhanced_step_hue(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [mode, step_lo, step_hi, time_lo, time_hi] = fields(payload)?;
+        let step_size = u16::from_le_bytes([step_lo, step_hi]);
+        let current = self.get_u16_attr(ATTR_ENHANCED_CURRENT_HUE);
+        self.store.update(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(ENHANCED_COLOR_MODE_ENHANCED_HUE_SAT));
+        let target = if mode == 1 { current.saturating_add(step_size) } else { current.saturating_sub(step_size) };
+        self.move_u16(ATTR_ENHANCED_CURRENT_HUE, target, u16::from_le_bytes([time_lo, time_hi]));
+        Ok(())
+    }
+
+    /// The value of the 16-bit attribute `attr`, 0 if it has another type.
     fn get_u16_attr(&self, attr: AttributeId) -> u16 {
         match self.store.get(attr) {
-            Some(ZclValue::U16(v)) => *v,
+            Some(&ZclValue::U16(value)) => value,
             _ => 0,
         }
+    }
+
+    /// The value of the 8-bit attribute `attr`, 0 if it has another type.
+    fn get_u8_attr(&self, attr: AttributeId) -> u8 {
+        match self.store.get(attr) {
+            Some(&ZclValue::U8(value)) => value,
+            _ => 0,
+        }
+    }
+
+    /// Move Color: rate X(2) + rate Y(2), signed units per second. The move
+    /// runs for [`MOVE_COLOR_TIME_DS`] towards the target it reaches then.
+    fn move_color(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [x_lo, x_hi, y_lo, y_hi] = fields(payload)?;
+        let rate_x = i16::from_le_bytes([x_lo, x_hi]);
+        let rate_y = i16::from_le_bytes([y_lo, y_hi]);
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
+        // Continuous move: calculate target based on rate direction
+        if rate_x == 0 && rate_y == 0 {
+            self.transitions.stop(ATTR_CURRENT_X.0);
+            self.transitions.stop(ATTR_CURRENT_Y.0);
+        } else {
+            let cur_x = i32::from(self.get_u16_attr(ATTR_CURRENT_X));
+            let cur_y = i32::from(self.get_u16_attr(ATTR_CURRENT_Y));
+            let target_x = clamp_u16(cur_x.saturating_add(i32::from(rate_x).saturating_mul(MOVE_COLOR_SECS)), 0xFEFF);
+            let target_y = clamp_u16(cur_y.saturating_add(i32::from(rate_y).saturating_mul(MOVE_COLOR_SECS)), 0xFEFF);
+            self.transitions.start(ATTR_CURRENT_X.0, cur_x, i32::from(target_x), MOVE_COLOR_TIME_DS);
+            self.transitions.start(ATTR_CURRENT_Y.0, cur_y, i32::from(target_y), MOVE_COLOR_TIME_DS);
+        }
+        Ok(())
+    }
+
+    /// Move Color Temperature: move mode(1) (1 up, 3 down, else stop) +
+    /// rate(2) + minimum(2) + maximum(2) mireds, 0 for the physical limit.
+    fn move_color_temperature(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [move_mode, rate_lo, rate_hi, min_lo, min_hi, max_lo, max_hi] = fields(payload)?;
+        let rate = u32::from(u16::from_le_bytes([rate_lo, rate_hi]));
+        let min_ct = u16::from_le_bytes([min_lo, min_hi]);
+        let max_ct = u16::from_le_bytes([max_lo, max_hi]);
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_TEMPERATURE));
+        let current = self.get_u16_attr(ATTR_COLOR_TEMPERATURE_MIREDS);
+        // A limit on the far side of the current value is reached in 1 ds.
+        let (target, distance) = match move_mode {
+            0x01 => {
+                let up = if max_ct > 0 { max_ct } else { 0xFEFF };
+                (up, up.saturating_sub(current))
+            },
+            0x03 => (min_ct, current.saturating_sub(min_ct)),
+            _ => {
+                self.transitions.stop(ATTR_COLOR_TEMPERATURE_MIREDS.0);
+                return Ok(());
+            },
+        };
+        let time_ds = move_time_ds(u32::from(distance), rate);
+        self.transitions.start(ATTR_COLOR_TEMPERATURE_MIREDS.0, i32::from(current), i32::from(target), time_ds);
+        Ok(())
+    }
+
+    /// Move Hue: move mode(1) (0 stop, 1 up, 3 down) + rate(1).
+    fn move_hue(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [mode, rate] = fields(payload)?;
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
+        self.move_u8_at_rate(ATTR_CURRENT_HUE, mode, rate);
+        Ok(())
+    }
+
+    /// Move Saturation: move mode(1) (0 stop, 1 up, 3 down) + rate(1).
+    fn move_saturation(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [mode, rate] = fields(payload)?;
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
+        self.move_u8_at_rate(ATTR_CURRENT_SATURATION, mode, rate);
+        Ok(())
+    }
+
+    /// Move to Color: X(2) + Y(2) + transition time(2).
+    fn move_to_color(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [x_lo, x_hi, y_lo, y_hi, time_lo, time_hi] = fields(payload)?;
+        let transition = u16::from_le_bytes([time_lo, time_hi]);
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
+        self.move_u16(ATTR_CURRENT_X, u16::from_le_bytes([x_lo, x_hi]), transition);
+        self.move_u16(ATTR_CURRENT_Y, u16::from_le_bytes([y_lo, y_hi]), transition);
+        Ok(())
+    }
+
+    /// Move to Color Temperature: mireds(2) + transition time(2), which is
+    /// not used: the move is immediate.
+    fn move_to_color_temperature(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [mireds_lo, mireds_hi, _, _] = fields(payload)?;
+        self.store.update(ATTR_COLOR_TEMPERATURE_MIREDS, ZclValue::U16(u16::from_le_bytes([mireds_lo, mireds_hi])));
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_TEMPERATURE));
+        Ok(())
+    }
+
+    /// Move to Hue: hue(1) + direction(1), which is not used, + transition
+    /// time(2).
+    fn move_to_hue(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [hue, _, time_lo, time_hi] = fields(payload)?;
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
+        self.move_u8(ATTR_CURRENT_HUE, hue, u16::from_le_bytes([time_lo, time_hi]));
+        Ok(())
+    }
+
+    /// Move to Hue and Saturation: hue(1) + saturation(1) + transition
+    /// time(2).
+    fn move_to_hue_and_saturation(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [hue, sat, time_lo, time_hi] = fields(payload)?;
+        let transition = u16::from_le_bytes([time_lo, time_hi]);
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
+        self.move_u8(ATTR_CURRENT_HUE, hue, transition);
+        self.move_u8(ATTR_CURRENT_SATURATION, sat, transition);
+        Ok(())
+    }
+
+    /// Move to Saturation: saturation(1) + transition time(2).
+    fn move_to_saturation(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [sat, time_lo, time_hi] = fields(payload)?;
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
+        self.move_u8(ATTR_CURRENT_SATURATION, sat, u16::from_le_bytes([time_lo, time_hi]));
+        Ok(())
+    }
+
+    /// Set the 16-bit attribute `id` to `target` at once (`time_ds` 0,
+    /// which stops its transition) or start a transition to it over
+    /// `time_ds` deciseconds.
+    fn move_u16(&mut self, id: AttributeId, target: u16, time_ds: u16) {
+        if time_ds == 0 {
+            self.store.update(id, ZclValue::U16(target));
+            self.transitions.stop(id.0);
+        } else {
+            let current = i32::from(self.get_u16_attr(id));
+            self.transitions.start(id.0, current, i32::from(target), time_ds);
+        }
+    }
+
+    /// Set the 8-bit attribute `id` to `target` at once (`time_ds` 0, which
+    /// stops its transition) or start a transition to it over `time_ds`
+    /// deciseconds.
+    fn move_u8(&mut self, id: AttributeId, target: u8, time_ds: u16) {
+        if time_ds == 0 {
+            self.store.update(id, ZclValue::U8(target));
+            self.transitions.stop(id.0);
+        } else {
+            let current = i32::from(self.get_u8_attr(id));
+            self.transitions.start(id.0, current, i32::from(target), time_ds);
+        }
+    }
+
+    /// Move the 8-bit attribute `id` up to 254 (`mode` 1) or down to 0 at
+    /// `rate` units per second, or stop it (`mode` 0).
+    fn move_u8_at_rate(&mut self, id: AttributeId, mode: u8, rate: u8) {
+        if mode == 0 {
+            self.transitions.stop(id.0);
+        } else {
+            let current = self.get_u8_attr(id);
+            let target: u8 = if mode == 1 { 254 } else { 0 };
+            let time_ds = move_time_ds(u32::from(target.abs_diff(current)), u32::from(rate));
+            self.transitions.start(id.0, i32::from(current), i32::from(target), time_ds);
+        }
+    }
+
+    /// A cluster with every attribute at its default and no transition.
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub fn new() -> Self {
+        Self { store: AttributeStore::from_array(ATTRIBUTES), transitions: TransitionManager::new() }
+    }
+
+    /// Step Color: step X(2) + step Y(2), signed, + transition time(2).
+    fn step_color(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [x_lo, x_hi, y_lo, y_hi, time_lo, time_hi] = fields(payload)?;
+        let step_x = i16::from_le_bytes([x_lo, x_hi]);
+        let step_y = i16::from_le_bytes([y_lo, y_hi]);
+        let transition = u16::from_le_bytes([time_lo, time_hi]);
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
+        let target_x =
+            clamp_u16(i32::from(self.get_u16_attr(ATTR_CURRENT_X)).saturating_add(i32::from(step_x)), 0xFEFF);
+        let target_y =
+            clamp_u16(i32::from(self.get_u16_attr(ATTR_CURRENT_Y)).saturating_add(i32::from(step_y)), 0xFEFF);
+        self.move_u16(ATTR_CURRENT_X, target_x, transition);
+        self.move_u16(ATTR_CURRENT_Y, target_y, transition);
+        Ok(())
+    }
+
+    /// Step Color Temperature: step mode(1) (1 up, 3 down) + step size(2) +
+    /// transition time(2) + minimum(2) + maximum(2) mireds, 0 for the
+    /// physical limit. An immediate step leaves a running transition alone.
+    fn step_color_temperature(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [step_mode, step_lo, step_hi, time_lo, time_hi, min_lo, min_hi, max_lo, max_hi] = fields(payload)?;
+        let step_size = u16::from_le_bytes([step_lo, step_hi]);
+        let transition = u16::from_le_bytes([time_lo, time_hi]);
+        let min_ct = u16::from_le_bytes([min_lo, min_hi]);
+        let max_ct = u16::from_le_bytes([max_lo, max_hi]);
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_TEMPERATURE));
+        let current = self.get_u16_attr(ATTR_COLOR_TEMPERATURE_MIREDS);
+        let target = match step_mode {
+            0x01 => {
+                let up = current.saturating_add(step_size).min(0xFEFF);
+                if max_ct > 0 { up.min(max_ct) } else { up }
+            },
+            0x03 => {
+                let down = current.saturating_sub(step_size);
+                if min_ct > 0 { down.max(min_ct) } else { down }
+            },
+            _ => current,
+        };
+        if transition == 0 {
+            self.store.update(ATTR_COLOR_TEMPERATURE_MIREDS, ZclValue::U16(target));
+        } else {
+            self.transitions.start(ATTR_COLOR_TEMPERATURE_MIREDS.0, i32::from(current), i32::from(target), transition);
+        }
+        Ok(())
+    }
+
+    /// Step Hue: step mode(1) (1 up, 3 down) + step size(1) + transition
+    /// time(1).
+    fn step_hue(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [mode, step_size, transition_time] = fields(payload)?;
+        let current = self.get_u8_attr(ATTR_CURRENT_HUE);
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
+        let target =
+            if mode == 1 { current.saturating_add(step_size).min(254) } else { current.saturating_sub(step_size) };
+        self.move_u8(ATTR_CURRENT_HUE, target, u16::from(transition_time));
+        Ok(())
+    }
+
+    /// Step Saturation: step mode(1) (1 up, 3 down) + step size(1) +
+    /// transition time(1).
+    fn step_saturation(&mut self, payload: &[u8]) -> Result<(), ZclStatus> {
+        let [mode, step_size, transition_time] = fields(payload)?;
+        let current = self.get_u8_attr(ATTR_CURRENT_SATURATION);
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
+        let target =
+            if mode == 1 { current.saturating_add(step_size).min(254) } else { current.saturating_sub(step_size) };
+        self.move_u8(ATTR_CURRENT_SATURATION, target, u16::from(transition_time));
+        Ok(())
     }
 
     /// Advance all active transitions by `elapsed_ds` deciseconds.
+    #[inline]
     pub fn tick(&mut self, elapsed_ds: u16) {
         let updates = self.transitions.tick(elapsed_ds);
-        for (attr_id, value) in &updates {
-            match *attr_id {
-                0x0000 => {
-                    let v = (*value).clamp(0, 254) as u8;
-                    let _ = self.store.set_raw(ATTR_CURRENT_HUE, ZclValue::U8(v));
+        for &(attr_id, value) in &updates {
+            match AttributeId(attr_id) {
+                ATTR_CURRENT_HUE => self.store.update(ATTR_CURRENT_HUE, ZclValue::U8(clamp_u8(value, 254))),
+                ATTR_CURRENT_SATURATION => {
+                    self.store.update(ATTR_CURRENT_SATURATION, ZclValue::U8(clamp_u8(value, 254)));
                 },
-                0x0001 => {
-                    let v = (*value).clamp(0, 254) as u8;
-                    let _ = self.store.set_raw(ATTR_CURRENT_SATURATION, ZclValue::U8(v));
-                },
-                0x0003 => {
-                    let v = (*value).clamp(0, 0xFEFF) as u16;
-                    let _ = self.store.set_raw(ATTR_CURRENT_X, ZclValue::U16(v));
-                },
-                0x0004 => {
-                    let v = (*value).clamp(0, 0xFEFF) as u16;
-                    let _ = self.store.set_raw(ATTR_CURRENT_Y, ZclValue::U16(v));
-                },
-                0x4000 => {
-                    let v = (*value).clamp(0, 0xFFFF) as u16;
-                    let _ = self.store.set_raw(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(v));
+                ATTR_CURRENT_X => self.store.update(ATTR_CURRENT_X, ZclValue::U16(clamp_u16(value, 0xFEFF))),
+                ATTR_CURRENT_Y => self.store.update(ATTR_CURRENT_Y, ZclValue::U16(clamp_u16(value, 0xFEFF))),
+                ATTR_ENHANCED_CURRENT_HUE => {
+                    self.store.update(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(clamp_u16(value, 0xFFFF)));
                 },
                 _ => {},
             }
         }
         let remaining = self.transitions.max_remaining_ds();
-        let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(remaining));
+        self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(remaining));
 
         // Color loop engine: cycle enhanced hue when active
         let loop_active = self.get_u8_attr(ATTR_COLOR_LOOP_ACTIVE);
@@ -270,8 +571,13 @@ impl ColorControlCluster {
                 // loop_time is in seconds; elapsed_ds is in 1/10th seconds
                 // Full hue cycle (0..65535) in loop_time seconds
                 // Step per tick = 65536 / (loop_time * 10 / elapsed_ds)
-                let steps_per_cycle = (loop_time as u32) * 10;
-                let hue_step = (65536u32 * elapsed_ds as u32).checked_div(steps_per_cycle).unwrap_or(1) as u16;
+                let steps_per_cycle = u32::from(loop_time).saturating_mul(10);
+                let full_step =
+                    u32::from(elapsed_ds).saturating_mul(0x1_0000).checked_div(steps_per_cycle).unwrap_or(1);
+                // The hue wraps around, so only the low 16 bits of the step
+                // count.
+                let [step_lo, step_hi, _, _] = full_step.to_le_bytes();
+                let hue_step = u16::from_le_bytes([step_lo, step_hi]);
                 let new_hue = if direction == 0x01 {
                     // Increment
                     current.wrapping_add(hue_step)
@@ -279,406 +585,78 @@ impl ColorControlCluster {
                     // Decrement
                     current.wrapping_sub(hue_step)
                 };
-                let _ = self.store.set_raw(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(new_hue));
+                self.store.update(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(new_hue));
                 // Update 8-bit hue too (high byte of enhanced)
-                let _ = self.store.set_raw(ATTR_CURRENT_HUE, ZclValue::U8((new_hue >> 8) as u8));
+                let [hue_high, _] = new_hue.to_be_bytes();
+                self.store.update(ATTR_CURRENT_HUE, ZclValue::U8(hue_high));
             }
         }
     }
 }
 
 impl Cluster for ColorControlCluster {
-    fn cluster_role(&mut self) -> super::ClusterRole<'_> { super::ClusterRole::SceneState(self) }
-
-    fn cluster_id(&self) -> ClusterId { ClusterId::COLOR_CONTROL }
-
-    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
-        match cmd_id {
-            CMD_MOVE_TO_HUE => {
-                if payload.len() < 4 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let hue = payload[0];
-                let _direction = payload[1];
-                let transition = u16::from_le_bytes([payload[2], payload[3]]);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
-                if transition == 0 {
-                    let _ = self.store.set_raw(ATTR_CURRENT_HUE, ZclValue::U8(hue));
-                    self.transitions.stop(ATTR_CURRENT_HUE.0);
-                } else {
-                    let current = self.get_u8_attr(ATTR_CURRENT_HUE) as i32;
-                    self.transitions.start(ATTR_CURRENT_HUE.0, current, hue as i32, transition);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_MOVE_HUE => {
-                if payload.len() < 2 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mode = payload[0]; // 0=stop, 1=up, 3=down
-                let rate = payload[1];
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
-                if mode == 0 {
-                    self.transitions.stop(ATTR_CURRENT_HUE.0);
-                } else {
-                    let current = self.get_u8_attr(ATTR_CURRENT_HUE) as i32;
-                    let target: i32 = if mode == 1 { 254 } else { 0 };
-                    let diff = (target - current).unsigned_abs();
-                    let time_ds = if rate > 0 { ((diff as u16) * 10 / (rate as u16)).max(1) } else { 1 };
-                    self.transitions.start(ATTR_CURRENT_HUE.0, current, target, time_ds);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_STEP_HUE => {
-                if payload.len() < 3 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mode = payload[0]; // 1=up, 3=down
-                let step_size = payload[1];
-                let transition_time = payload[2] as u16;
-                let current = self.get_u8_attr(ATTR_CURRENT_HUE);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
-                let target = if mode == 1 {
-                    current.saturating_add(step_size).min(254)
-                } else {
-                    current.saturating_sub(step_size)
-                };
-                if transition_time == 0 {
-                    let _ = self.store.set_raw(ATTR_CURRENT_HUE, ZclValue::U8(target));
-                    self.transitions.stop(ATTR_CURRENT_HUE.0);
-                } else {
-                    self.transitions.start(ATTR_CURRENT_HUE.0, current as i32, target as i32, transition_time);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_MOVE_TO_SATURATION => {
-                if payload.len() < 3 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let sat = payload[0];
-                let transition = u16::from_le_bytes([payload[1], payload[2]]);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
-                if transition == 0 {
-                    let _ = self.store.set_raw(ATTR_CURRENT_SATURATION, ZclValue::U8(sat));
-                    self.transitions.stop(ATTR_CURRENT_SATURATION.0);
-                } else {
-                    let current = self.get_u8_attr(ATTR_CURRENT_SATURATION) as i32;
-                    self.transitions.start(ATTR_CURRENT_SATURATION.0, current, sat as i32, transition);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_MOVE_SATURATION => {
-                if payload.len() < 2 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mode = payload[0]; // 0=stop, 1=up, 3=down
-                let rate = payload[1];
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
-                if mode == 0 {
-                    self.transitions.stop(ATTR_CURRENT_SATURATION.0);
-                } else {
-                    let current = self.get_u8_attr(ATTR_CURRENT_SATURATION) as i32;
-                    let target: i32 = if mode == 1 { 254 } else { 0 };
-                    let diff = (target - current).unsigned_abs();
-                    let time_ds = if rate > 0 { ((diff as u16) * 10 / (rate as u16)).max(1) } else { 1 };
-                    self.transitions.start(ATTR_CURRENT_SATURATION.0, current, target, time_ds);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_STEP_SATURATION => {
-                if payload.len() < 3 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mode = payload[0]; // 1=up, 3=down
-                let step_size = payload[1];
-                let transition_time = payload[2] as u16;
-                let current = self.get_u8_attr(ATTR_CURRENT_SATURATION);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
-                let target = if mode == 1 {
-                    current.saturating_add(step_size).min(254)
-                } else {
-                    current.saturating_sub(step_size)
-                };
-                if transition_time == 0 {
-                    let _ = self.store.set_raw(ATTR_CURRENT_SATURATION, ZclValue::U8(target));
-                    self.transitions.stop(ATTR_CURRENT_SATURATION.0);
-                } else {
-                    self.transitions.start(ATTR_CURRENT_SATURATION.0, current as i32, target as i32, transition_time);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_MOVE_TO_HUE_AND_SATURATION => {
-                if payload.len() < 4 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let hue = payload[0];
-                let sat = payload[1];
-                let transition = u16::from_le_bytes([payload[2], payload[3]]);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_HUE_SAT));
-                if transition == 0 {
-                    let _ = self.store.set_raw(ATTR_CURRENT_HUE, ZclValue::U8(hue));
-                    let _ = self.store.set_raw(ATTR_CURRENT_SATURATION, ZclValue::U8(sat));
-                    self.transitions.stop(ATTR_CURRENT_HUE.0);
-                    self.transitions.stop(ATTR_CURRENT_SATURATION.0);
-                } else {
-                    let cur_hue = self.get_u8_attr(ATTR_CURRENT_HUE) as i32;
-                    let cur_sat = self.get_u8_attr(ATTR_CURRENT_SATURATION) as i32;
-                    self.transitions.start(ATTR_CURRENT_HUE.0, cur_hue, hue as i32, transition);
-                    self.transitions.start(ATTR_CURRENT_SATURATION.0, cur_sat, sat as i32, transition);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_MOVE_TO_COLOR => {
-                if payload.len() < 6 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let x = u16::from_le_bytes([payload[0], payload[1]]);
-                let y = u16::from_le_bytes([payload[2], payload[3]]);
-                let transition = u16::from_le_bytes([payload[4], payload[5]]);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
-                if transition == 0 {
-                    let _ = self.store.set_raw(ATTR_CURRENT_X, ZclValue::U16(x));
-                    let _ = self.store.set_raw(ATTR_CURRENT_Y, ZclValue::U16(y));
-                    self.transitions.stop(ATTR_CURRENT_X.0);
-                    self.transitions.stop(ATTR_CURRENT_Y.0);
-                } else {
-                    let cur_x = self.get_u16_attr(ATTR_CURRENT_X) as i32;
-                    let cur_y = self.get_u16_attr(ATTR_CURRENT_Y) as i32;
-                    self.transitions.start(ATTR_CURRENT_X.0, cur_x, x as i32, transition);
-                    self.transitions.start(ATTR_CURRENT_Y.0, cur_y, y as i32, transition);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_MOVE_COLOR => {
-                if payload.len() < 4 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let rate_x = i16::from_le_bytes([payload[0], payload[1]]);
-                let rate_y = i16::from_le_bytes([payload[2], payload[3]]);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
-                // Continuous move: calculate target based on rate direction
-                if rate_x == 0 && rate_y == 0 {
-                    self.transitions.stop(ATTR_CURRENT_X.0);
-                    self.transitions.stop(ATTR_CURRENT_Y.0);
-                } else {
-                    let cur_x = self.get_u16_attr(ATTR_CURRENT_X) as i32;
-                    let cur_y = self.get_u16_attr(ATTR_CURRENT_Y) as i32;
-                    // Move for ~25 seconds (250 ds) toward limit
-                    let time_ds: u16 = 250;
-                    let target_x = (cur_x + (rate_x as i32) * (time_ds as i32) / 10).clamp(0, 0xFEFF);
-                    let target_y = (cur_y + (rate_y as i32) * (time_ds as i32) / 10).clamp(0, 0xFEFF);
-                    self.transitions.start(ATTR_CURRENT_X.0, cur_x, target_x, time_ds);
-                    self.transitions.start(ATTR_CURRENT_Y.0, cur_y, target_y, time_ds);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_STEP_COLOR => {
-                if payload.len() < 6 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let step_x = i16::from_le_bytes([payload[0], payload[1]]);
-                let step_y = i16::from_le_bytes([payload[2], payload[3]]);
-                let transition = u16::from_le_bytes([payload[4], payload[5]]);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
-                let cur_x = self.get_u16_attr(ATTR_CURRENT_X) as i32;
-                let cur_y = self.get_u16_attr(ATTR_CURRENT_Y) as i32;
-                let target_x = (cur_x + step_x as i32).clamp(0, 0xFEFF);
-                let target_y = (cur_y + step_y as i32).clamp(0, 0xFEFF);
-                if transition == 0 {
-                    let _ = self.store.set_raw(ATTR_CURRENT_X, ZclValue::U16(target_x as u16));
-                    let _ = self.store.set_raw(ATTR_CURRENT_Y, ZclValue::U16(target_y as u16));
-                    self.transitions.stop(ATTR_CURRENT_X.0);
-                    self.transitions.stop(ATTR_CURRENT_Y.0);
-                } else {
-                    self.transitions.start(ATTR_CURRENT_X.0, cur_x, target_x, transition);
-                    self.transitions.start(ATTR_CURRENT_Y.0, cur_y, target_y, transition);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_MOVE_TO_COLOR_TEMPERATURE => {
-                if payload.len() < 4 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mireds = u16::from_le_bytes([payload[0], payload[1]]);
-                let _transition = u16::from_le_bytes([payload[2], payload[3]]);
-                let _ = self.store.set_raw(ATTR_COLOR_TEMPERATURE_MIREDS, ZclValue::U16(mireds));
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_TEMPERATURE));
-                Ok(heapless::Vec::new())
-            },
-            CMD_ENHANCED_MOVE_TO_HUE => {
-                if payload.len() < 5 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let ehue = u16::from_le_bytes([payload[0], payload[1]]);
-                let _direction = payload[2];
-                let transition = u16::from_le_bytes([payload[3], payload[4]]);
-                let _ = self.store.set_raw(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(0x03));
-                if transition == 0 {
-                    let _ = self.store.set_raw(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(ehue));
-                    self.transitions.stop(ATTR_ENHANCED_CURRENT_HUE.0);
-                } else {
-                    let current = self.get_u16_attr(ATTR_ENHANCED_CURRENT_HUE) as i32;
-                    self.transitions.start(ATTR_ENHANCED_CURRENT_HUE.0, current, ehue as i32, transition);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_ENHANCED_MOVE_HUE => {
-                if payload.len() < 3 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mode = payload[0]; // 0=stop, 1=up, 3=down
-                let rate = u16::from_le_bytes([payload[1], payload[2]]);
-                let _ = self.store.set_raw(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(0x03));
-                if mode == 0 {
-                    self.transitions.stop(ATTR_ENHANCED_CURRENT_HUE.0);
-                } else {
-                    let current = self.get_u16_attr(ATTR_ENHANCED_CURRENT_HUE) as i32;
-                    let target: i32 = if mode == 1 { 0xFFFE } else { 0 };
-                    let diff = (target - current).unsigned_abs();
-                    let time_ds = if rate > 0 { (diff * 10 / (rate as u32)).min(0xFFFF) as u16 } else { 1 };
-                    let time_ds = time_ds.max(1);
-                    self.transitions.start(ATTR_ENHANCED_CURRENT_HUE.0, current, target, time_ds);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_ENHANCED_STEP_HUE => {
-                if payload.len() < 5 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let mode = payload[0]; // 1=up, 3=down
-                let step_size = u16::from_le_bytes([payload[1], payload[2]]);
-                let transition_time = u16::from_le_bytes([payload[3], payload[4]]);
-                let current = self.get_u16_attr(ATTR_ENHANCED_CURRENT_HUE);
-                let _ = self.store.set_raw(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(0x03));
-                let target =
-                    if mode == 1 { current.saturating_add(step_size) } else { current.saturating_sub(step_size) };
-                if transition_time == 0 {
-                    let _ = self.store.set_raw(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(target));
-                    self.transitions.stop(ATTR_ENHANCED_CURRENT_HUE.0);
-                } else {
-                    self.transitions.start(ATTR_ENHANCED_CURRENT_HUE.0, current as i32, target as i32, transition_time);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_ENHANCED_MOVE_TO_HUE_AND_SATURATION => {
-                if payload.len() < 5 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let ehue = u16::from_le_bytes([payload[0], payload[1]]);
-                let sat = payload[2];
-                let transition = u16::from_le_bytes([payload[3], payload[4]]);
-                let _ = self.store.set_raw(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(0x03));
-                if transition == 0 {
-                    let _ = self.store.set_raw(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(ehue));
-                    let _ = self.store.set_raw(ATTR_CURRENT_SATURATION, ZclValue::U8(sat));
-                } else {
-                    let cur_ehue = self.get_u16_attr(ATTR_ENHANCED_CURRENT_HUE) as i32;
-                    let cur_sat = self.get_u8_attr(ATTR_CURRENT_SATURATION) as i32;
-                    self.transitions.start(ATTR_ENHANCED_CURRENT_HUE.0, cur_ehue, ehue as i32, transition);
-                    self.transitions.start(ATTR_CURRENT_SATURATION.0, cur_sat, sat as i32, transition);
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_STOP_MOVE_STEP => {
-                self.transitions.stop_all();
-                let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(0));
-                Ok(heapless::Vec::new())
-            },
-            CMD_COLOR_LOOP_SET => {
-                if payload.len() < 7 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let update_flags = payload[0];
-                let action = payload[1];
-                let direction = payload[2];
-                let time = u16::from_le_bytes([payload[3], payload[4]]);
-                let _start_hue = u16::from_le_bytes([payload[5], payload[6]]);
-                if update_flags & 0x01 != 0 {
-                    let _ = self.store.set_raw(ATTR_COLOR_LOOP_ACTIVE, ZclValue::U8(if action > 0 { 1 } else { 0 }));
-                }
-                if update_flags & 0x02 != 0 {
-                    let _ = self.store.set_raw(ATTR_COLOR_LOOP_DIRECTION, ZclValue::U8(direction));
-                }
-                if update_flags & 0x04 != 0 {
-                    let _ = self.store.set_raw(ATTR_COLOR_LOOP_TIME, ZclValue::U16(time));
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_MOVE_COLOR_TEMPERATURE => {
-                if payload.len() < 7 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let move_mode = payload[0];
-                let rate = u16::from_le_bytes([payload[1], payload[2]]);
-                let min_ct = u16::from_le_bytes([payload[3], payload[4]]);
-                let max_ct = u16::from_le_bytes([payload[5], payload[6]]);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_TEMPERATURE));
-                let current = self.get_u16_attr(ATTR_COLOR_TEMPERATURE_MIREDS);
-                match move_mode {
-                    0x01 => {
-                        // Move up
-                        let target = if max_ct > 0 { max_ct } else { 65279 };
-                        let distance = target.saturating_sub(current) as i32;
-                        let time_ds = if rate > 0 { (distance * 10 / rate as i32).max(1) as u16 } else { 1 };
-                        self.transitions.start(ATTR_COLOR_TEMPERATURE_MIREDS.0, current as i32, target as i32, time_ds);
-                    },
-                    0x03 => {
-                        // Move down
-                        let target = if min_ct > 0 { min_ct } else { 0 };
-                        let distance = current.saturating_sub(target) as i32;
-                        let time_ds = if rate > 0 { (distance * 10 / rate as i32).max(1) as u16 } else { 1 };
-                        self.transitions.start(ATTR_COLOR_TEMPERATURE_MIREDS.0, current as i32, target as i32, time_ds);
-                    },
-                    _ => {
-                        // Stop
-                        self.transitions.stop(ATTR_COLOR_TEMPERATURE_MIREDS.0);
-                    },
-                }
-                Ok(heapless::Vec::new())
-            },
-            CMD_STEP_COLOR_TEMPERATURE => {
-                if payload.len() < 9 {
-                    return Err(ZclStatus::MalformedCommand);
-                }
-                let step_mode = payload[0];
-                let step_size = u16::from_le_bytes([payload[1], payload[2]]);
-                let transition = u16::from_le_bytes([payload[3], payload[4]]);
-                let min_ct = u16::from_le_bytes([payload[5], payload[6]]);
-                let max_ct = u16::from_le_bytes([payload[7], payload[8]]);
-                let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_TEMPERATURE));
-                let current = self.get_u16_attr(ATTR_COLOR_TEMPERATURE_MIREDS) as i32;
-                let target = match step_mode {
-                    0x01 => {
-                        let t = (current + step_size as i32).min(65279);
-                        if max_ct > 0 { t.min(max_ct as i32) } else { t }
-                    },
-                    0x03 => {
-                        let t = (current - step_size as i32).max(0);
-                        if min_ct > 0 { t.max(min_ct as i32) } else { t }
-                    },
-                    _ => current,
-                };
-                if transition == 0 {
-                    let _ = self.store.set_raw(ATTR_COLOR_TEMPERATURE_MIREDS, ZclValue::U16(target as u16));
-                } else {
-                    self.transitions.start(ATTR_COLOR_TEMPERATURE_MIREDS.0, current, target, transition);
-                }
-                Ok(heapless::Vec::new())
-            },
-            _ => Err(ZclStatus::UnsupClusterCommand),
-        }
-    }
-
+    #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
+    #[inline]
     fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
+    #[inline]
+    fn cluster_id(&self) -> ClusterId { ClusterId::COLOR_CONTROL }
+
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::SceneState(self) }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        match cmd_id {
+            CMD_MOVE_TO_HUE => self.move_to_hue(payload),
+            CMD_MOVE_HUE => self.move_hue(payload),
+            CMD_STEP_HUE => self.step_hue(payload),
+            CMD_MOVE_TO_SATURATION => self.move_to_saturation(payload),
+            CMD_MOVE_SATURATION => self.move_saturation(payload),
+            CMD_STEP_SATURATION => self.step_saturation(payload),
+            CMD_MOVE_TO_HUE_AND_SATURATION => self.move_to_hue_and_saturation(payload),
+            CMD_MOVE_TO_COLOR => self.move_to_color(payload),
+            CMD_MOVE_COLOR => self.move_color(payload),
+            CMD_STEP_COLOR => self.step_color(payload),
+            CMD_MOVE_TO_COLOR_TEMPERATURE => self.move_to_color_temperature(payload),
+            CMD_ENHANCED_MOVE_TO_HUE => self.enhanced_move_to_hue(payload),
+            CMD_ENHANCED_MOVE_HUE => self.enhanced_move_hue(payload),
+            CMD_ENHANCED_STEP_HUE => self.enhanced_step_hue(payload),
+            CMD_ENHANCED_MOVE_TO_HUE_AND_SATURATION => self.enhanced_move_to_hue_and_saturation(payload),
+            CMD_STOP_MOVE_STEP => {
+                self.transitions.stop_all();
+                self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(0));
+                Ok(())
+            },
+            CMD_COLOR_LOOP_SET => self.color_loop_set(payload),
+            CMD_MOVE_COLOR_TEMPERATURE => self.move_color_temperature(payload),
+            CMD_STEP_COLOR_TEMPERATURE => self.step_color_temperature(payload),
+            _ => Err(ZclStatus::UnsupClusterCommand),
+        }?;
+        Ok(heapless::Vec::new())
+    }
+
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
+
+    #[inline]
     fn received_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::from_slice(&[
+        heapless::Vec::from_array([
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x40, 0x41, 0x42, 0x43, 0x44, 0x47, 0x4B,
             0x4C,
         ])
-        .unwrap_or_default()
     }
 
     /// `CurrentHue`/`CurrentSaturation`/`CurrentX`/`CurrentY`/
@@ -689,20 +667,39 @@ impl Cluster for ColorControlCluster {
     /// alongside the writable `Options` attribute. `ColorCapabilities` and
     /// the physical color-temperature min/max are fixed capability
     /// constants and are left untouched.
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
         self.transitions.stop_all();
-        let _ = self.store.set_raw(ATTR_CURRENT_HUE, ZclValue::U8(0));
-        let _ = self.store.set_raw(ATTR_CURRENT_SATURATION, ZclValue::U8(0));
-        let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(0));
-        let _ = self.store.set_raw(ATTR_CURRENT_X, ZclValue::U16(0x616B));
-        let _ = self.store.set_raw(ATTR_CURRENT_Y, ZclValue::U16(0x607D));
-        let _ = self.store.set_raw(ATTR_COLOR_TEMPERATURE_MIREDS, ZclValue::U16(250));
-        let _ = self.store.set_raw(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
-        let _ = self.store.set_raw(ATTR_OPTIONS, ZclValue::Bitmap8(0));
-        let _ = self.store.set_raw(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(0));
-        let _ = self.store.set_raw(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
-        let _ = self.store.set_raw(ATTR_COLOR_LOOP_ACTIVE, ZclValue::U8(0));
-        let _ = self.store.set_raw(ATTR_COLOR_LOOP_DIRECTION, ZclValue::U8(0));
-        let _ = self.store.set_raw(ATTR_COLOR_LOOP_TIME, ZclValue::U16(25));
+        self.store.update(ATTR_CURRENT_HUE, ZclValue::U8(0));
+        self.store.update(ATTR_CURRENT_SATURATION, ZclValue::U8(0));
+        self.store.update(ATTR_REMAINING_TIME, ZclValue::U16(0));
+        self.store.update(ATTR_CURRENT_X, ZclValue::U16(0x616B));
+        self.store.update(ATTR_CURRENT_Y, ZclValue::U16(0x607D));
+        self.store.update(ATTR_COLOR_TEMPERATURE_MIREDS, ZclValue::U16(250));
+        self.store.update(ATTR_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
+        self.store.update(ATTR_OPTIONS, ZclValue::Bitmap8(0));
+        self.store.update(ATTR_ENHANCED_CURRENT_HUE, ZclValue::U16(0));
+        self.store.update(ATTR_ENHANCED_COLOR_MODE, ZclValue::Enum8(COLOR_MODE_XY));
+        self.store.update(ATTR_COLOR_LOOP_ACTIVE, ZclValue::U8(0));
+        self.store.update(ATTR_COLOR_LOOP_DIRECTION, ZclValue::U8(0));
+        self.store.update(ATTR_COLOR_LOOP_TIME, ZclValue::U16(25));
     }
+}
+
+/// `value` limited to `0..=max`, as a `u8`.
+fn clamp_u8(value: i32, max: u8) -> u8 { u8::try_from(value.clamp(0, i32::from(max))).unwrap_or(max) }
+
+/// `value` limited to `0..=max`, as a `u16`.
+fn clamp_u16(value: i32, max: u16) -> u16 { u16::try_from(value.clamp(0, i32::from(max))).unwrap_or(max) }
+
+/// The first `N` bytes of a command `payload`.
+fn fields<const N: usize>(payload: &[u8]) -> Result<[u8; N], ZclStatus> {
+    payload.first_chunk::<N>().copied().ok_or(ZclStatus::MalformedCommand)
+}
+
+/// Deciseconds to move `distance` units at `rate` units per second: at
+/// least 1 and at most `u16::MAX`, and 1 for a zero rate.
+fn move_time_ds(distance: u32, rate: u32) -> u16 {
+    let time_ds = distance.saturating_mul(10).checked_div(rate).unwrap_or(1).max(1);
+    u16::try_from(time_ds).unwrap_or(u16::MAX)
 }

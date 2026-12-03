@@ -191,6 +191,19 @@ impl ApsUpdateDeviceStatus {
     }
 }
 
+impl From<ApsUpdateDeviceStatus> for u8 {
+    /// The status octet of an Update-Device command on the wire.
+    #[inline]
+    fn from(status: ApsUpdateDeviceStatus) -> Self {
+        match status {
+            ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin => 0x00,
+            ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin => 0x01,
+            ApsUpdateDeviceStatus::DeviceLeft => 0x02,
+            ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin => 0x03,
+        }
+    }
+}
+
 /// Key type accepted in an APS Request-Key command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -215,6 +228,17 @@ impl ApsRequestKeyType {
             0x02 => Some(Self::ApplicationLink),
             0x04 => Some(Self::TrustCenterLink),
             _ => None,
+        }
+    }
+}
+
+impl From<ApsRequestKeyType> for u8 {
+    /// The key type octet of a Request-Key command on the wire.
+    #[inline]
+    fn from(key_type: ApsRequestKeyType) -> Self {
+        match key_type {
+            ApsRequestKeyType::ApplicationLink => 0x02,
+            ApsRequestKeyType::TrustCenterLink => 0x04,
         }
     }
 }

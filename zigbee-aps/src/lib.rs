@@ -178,6 +178,35 @@ pub enum ApsStatus {
     RouteError           = 0xD1,
 }
 
+impl From<ApsStatus> for u8 {
+    /// The status code on the wire (R22 Table 2-27).
+    #[inline]
+    fn from(status: ApsStatus) -> Self {
+        match status {
+            ApsStatus::Success => 0x00,
+            ApsStatus::AsduTooLong => 0xA0,
+            ApsStatus::DefragDeferred => 0xA1,
+            ApsStatus::DefragUnsupported => 0xA2,
+            ApsStatus::IllegalRequest => 0xA3,
+            ApsStatus::InvalidBinding => 0xA4,
+            ApsStatus::InvalidGroup => 0xA5,
+            ApsStatus::InvalidParameter => 0xA6,
+            ApsStatus::NoAck => 0xA7,
+            ApsStatus::NoBoundDevice => 0xA8,
+            ApsStatus::NoShortAddress => 0xA9,
+            ApsStatus::NotSupported => 0xAA,
+            ApsStatus::SecuredLinkKey => 0xAB,
+            ApsStatus::SecuredNwkKey => 0xAC,
+            ApsStatus::SecurityFail => 0xAD,
+            ApsStatus::TableFull => 0xAE,
+            ApsStatus::Unsecured => 0xAF,
+            ApsStatus::UnsupportedAttribute => 0xB0,
+            ApsStatus::RouteDiscoveryFailed => 0xD0,
+            ApsStatus::RouteError => 0xD1,
+        }
+    }
+}
+
 // ── APS address modes ───────────────────────────────────────────
 
 /// APS addressing modes (Zigbee spec Table 2-3)
