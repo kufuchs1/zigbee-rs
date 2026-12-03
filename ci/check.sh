@@ -115,8 +115,6 @@ run cargo build --locked -p router-app --target $THUMB --features router,green-p
 
 # ---- Clippy ---------------------------------------------------------------
 CLIPPY_HOST=(
-    "-p zigbee-nwk --all-targets"
-    "-p zigbee-nwk --all-targets --features router,green-power"
     "-p zigbee-aps --all-targets"
     "-p zigbee-aps --all-targets --all-features"
     "-p zigbee-zdo --all-targets"
@@ -150,7 +148,7 @@ run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
 run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
 run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
 # Packages on the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac)
+OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk)
 for package in "${OPTED_IN[@]}"; do
     run cargo clippy --locked -p "$package" --all-targets
 done
@@ -163,6 +161,11 @@ run cargo clippy --locked -p zigbee-mac --all-targets --features pan-coordinator
 run cargo clippy --locked -p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20
 run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
 run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
+for set in router,ncp-capacity router,green-power router,host-passthrough router,adaptive-indirect; do
+    run cargo clippy --locked -p zigbee-nwk --all-targets --features "$set"
+done
+run cargo clippy --locked -p zigbee-nwk --all-targets --all-features
+run cargo clippy --locked -p zigbee-nwk --target $THUMB --features router,ncp-capacity
 
 # ---- Formatting and docs ---------------------------------------------------
 run cargo fmt --all --check

@@ -34,6 +34,8 @@
 // purpose (`truncate`), also in constant contexts (`integer_widen_truncate`,
 // `const_trait_impl`).
 #![feature(const_trait_impl, integer_widen_truncate)]
+// Saturating integer conversions (`saturating_cast`), used by the routing code.
+#![cfg_attr(feature = "router", feature(integer_casts))]
 
 #[cfg(test)] extern crate alloc;
 #[cfg(test)] extern crate std;
@@ -42,8 +44,7 @@
 #[cfg(test)]
 #[macro_use]
 mod test_assert;
-/// Device departures for a network co-processor host; first, because its
-/// `host_event!` hook serves the modules after it.
+// First, because its `host_event!` hook serves the modules after it.
 #[macro_use]
 pub mod host_events;
 pub mod address_map;

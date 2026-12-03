@@ -8,10 +8,10 @@
 //!   that carries the Leave's rejoin bit;
 //! * a child aged out of the neighbour table: an end device that missed its End
 //!   Device Timeout, or a router child without Link Status
-//!   ([`NwkLayer::age_end_device_children`]).
+//!   (`NwkLayer::age_end_device_children`, with the router feature).
 //!
 //! Each is recorded in a bounded per-layer queue drained by the composition
-//! root with [`NwkLayer::take_host_departure`]. Departures reported through
+//! root with `NwkLayer::take_host_departure`. Departures reported through
 //! the Trust Center (Update-Device) are the Trust Center runtime's.
 //!
 //! Every MAC Data Request of a child of this node is recorded as well, with
@@ -19,7 +19,7 @@
 //! bounded queue (`NwkLayer::take_host_poll`): the host learns that a
 //! sleepy child is awake (ZRHP `EVT_CHILD_POLL`, rate-limited by the NCP).
 //!
-//! Without the feature [`HostNwkEvents`] is zero-sized and the recording
+//! Without the feature `HostNwkEvents` is zero-sized and the recording
 //! hooks expand to nothing, so other images are unchanged.
 
 #[cfg(feature = "host-passthrough")]

@@ -429,7 +429,7 @@ impl NwkSecurity {
     ///
     /// Returns `false`, recording nothing, when a new domain does not fit.
     /// No floor is evicted by this form; see
-    /// [`Self::commit_frame_counter_for_key_protecting`] on routers.
+    /// `commit_frame_counter_for_key_protecting` on routers.
     #[inline]
     pub fn commit_frame_counter_for_key(&mut self, source: &IeeeAddress, key_sequence: u8, counter: u32) -> bool {
         #[cfg(feature = "router")]

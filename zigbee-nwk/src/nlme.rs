@@ -62,7 +62,7 @@ macro_rules! nwk_diag {
 /// parent.
 ///
 /// Link costs are derived from beacon LQI via
-/// [`link_cost_from_lqi`](crate::neighbor::link_cost_from_lqi) and run from `1`
+/// [`link_cost_from_lqi`] and run from `1`
 /// (best) to `7` (worst); anything above this bound is not usable as a parent.
 pub const MAX_PARENT_LINK_COST: u8 = 3;
 /// How long a device waits for the Rejoin Response: `aResponseWaitTime`,
@@ -575,7 +575,7 @@ impl<M: MacDriver> NwkLayer<M> {
         };
         if sec_hdr.source_address != parent_ieee
             || self.incoming_replay_admission(
-                &sec_hdr.source_address,
+                sec_hdr.source_address,
                 sec_hdr.key_seq_number,
                 sec_hdr.frame_counter,
                 Some(&parent_ieee),
