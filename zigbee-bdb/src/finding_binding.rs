@@ -10,10 +10,9 @@
 //! ### Initiator (the device that creates bindings)
 //! 1. Enter Finding & Binding mode on a local endpoint
 //! 2. Broadcast Identify Query to 0xFFFF
-//! 3. For each responding (identifying) target:
-//!    a. Get `Simple_Desc` for each active endpoint
-//!    b. Match client clusters (our output) ↔ server clusters (their input)
-//!    c. Create a binding entry for each matching cluster
+//! 3. For each responding (identifying) target: a. Get `Simple_Desc` for each
+//!    active endpoint b. Match client clusters (our output) ↔ server clusters
+//!    (their input) c. Create a binding entry for each matching cluster
 //! 4. Exit F&B mode after `bdbcMinCommissioningTime` (180 s)
 //!
 //! ### Target (the device that gets bound TO)
@@ -27,6 +26,9 @@
 //! the target's **input** cluster (or vice versa), and both endpoints
 //! share the same application profile ID.
 
+#[cfg(any(feature = "finding-binding", test))]
+use crate::attributes::BDB_MIN_COMMISSIONING_TIME;
+use crate::{BdbLayer, BdbStatus};
 #[cfg(any(feature = "finding-binding", test))]
 use zigbee_aps::apsde::ApsdeDataRequest;
 #[cfg(any(feature = "finding-binding", test))]
@@ -48,10 +50,6 @@ use zigbee_zdo::ZdpStatus;
 use zigbee_zdo::descriptors::SimpleDescriptor;
 #[cfg(any(feature = "finding-binding", test))]
 use zigbee_zdo::discovery::{IeeeAddrRsp, SimpleDescRsp};
-
-#[cfg(any(feature = "finding-binding", test))]
-use crate::attributes::BDB_MIN_COMMISSIONING_TIME;
-use crate::{BdbLayer, BdbStatus};
 
 // ── Identify / Groups cluster constants ─────────────────────
 
@@ -86,20 +84,20 @@ const FB_ZDP_RESPONSE_TIMEOUT_US: u32 = 5_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FbTarget {
     /// NWK short address of the responding node.
-    pub(crate) short: ShortAddress,
+    pub(crate) short:    ShortAddress,
     /// APS source endpoint that sent the Identify Query Response.
     pub(crate) endpoint: u8,
 }
 
 /// Stage of the event-driven F&B initiator descriptor/binding state machine.
 ///
-/// Advances by exactly one bounded action per [`BdbLayer::tick_finding_binding`]
-/// call: a single non-blocking cache lookup, a single bounded transmit, or a
-/// single non-blocking check of an already-delivered ZDP response. Normal
-/// ZDO/ZCL/APS traffic (including the asynchronous `IEEE_addr_rsp` /
-/// `Simple_Desc_rsp` themselves, delivered by the runtime via
-/// [`zigbee_zdo::ZdoLayer::deliver_client_response`]) keeps flowing between
-/// steps.
+/// Advances by exactly one bounded action per
+/// [`BdbLayer::tick_finding_binding`] call: a single non-blocking cache lookup,
+/// a single bounded transmit, or a single non-blocking check of an
+/// already-delivered ZDP response. Normal ZDO/ZCL/APS traffic (including the
+/// asynchronous `IEEE_addr_rsp` / `Simple_Desc_rsp` themselves, delivered by
+/// the runtime via [`zigbee_zdo::ZdoLayer::deliver_client_response`]) keeps
+/// flowing between steps.
 #[cfg(any(feature = "finding-binding", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FbStage {
@@ -136,13 +134,11 @@ impl<M: MacDriver> BdbLayer<M> {
     /// cluster matching / binding creation.
     pub async fn finding_binding_initiator(&mut self, local_endpoint: u8) -> Result<(), BdbStatus> {
         if !self.attributes.node_is_on_a_network {
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NotOnANetwork;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotOnANetwork;
             return Err(BdbStatus::NotOnNetwork);
         }
         if self.fb_stage != FbStage::Idle {
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NotPermitted;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
             return Err(BdbStatus::NotPermitted);
         }
 
@@ -151,14 +147,12 @@ impl<M: MacDriver> BdbLayer<M> {
         // actual initiator endpoint using that endpoint's real profile, not
         // a hard-coded endpoint/profile.
         let Some(local_desc) = self.zdo.get_local_descriptor(local_endpoint) else {
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NotPermitted;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
             return Err(BdbStatus::NotPermitted);
         };
         let profile_id = local_desc.profile_id;
         let out_cluster_count = local_desc.output_clusters.len();
-        self.attributes.commissioning_status =
-            crate::attributes::BdbCommissioningStatus::InProgress;
+        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::InProgress;
 
         log::info!(
             "[BDB:F&B] Initiator start on ep {} (profile=0x{:04X}, out_clusters={})",
@@ -172,8 +166,7 @@ impl<M: MacDriver> BdbLayer<M> {
         self.fb_targets.clear();
         self.fb_current = None;
         self.fb_current_ieee = None;
-        self.send_identify_query_broadcast(local_endpoint, profile_id)
-            .await?;
+        self.send_identify_query_broadcast(local_endpoint, profile_id).await?;
 
         // Start the response collection window.
         self.fb_window_remaining = FB_WINDOW_SECONDS;
@@ -215,33 +208,22 @@ impl<M: MacDriver> BdbLayer<M> {
             return false;
         }
 
-        log::info!(
-            "[BDB:F&B] Window expired — {} response(s) collected",
-            self.fb_identify_responses.len(),
-        );
+        log::info!("[BDB:F&B] Window expired — {} response(s) collected", self.fb_identify_responses.len(),);
 
         // Deduplicate (short, endpoint) pairs — a retransmitted or repeated
         // Identify Query Response must not be processed twice.
         self.fb_targets.clear();
         for &(addr, ep) in &self.fb_identify_responses {
             let short = ShortAddress(addr);
-            if !self
-                .fb_targets
-                .iter()
-                .any(|t| t.short == short && t.endpoint == ep)
-            {
-                let _ = self.fb_targets.push(FbTarget {
-                    short,
-                    endpoint: ep,
-                });
+            if !self.fb_targets.iter().any(|t| t.short == short && t.endpoint == ep) {
+                let _ = self.fb_targets.push(FbTarget { short, endpoint: ep });
             }
         }
         self.fb_identify_responses.clear();
 
         if self.fb_targets.is_empty() {
             self.fb_stage = FbStage::Idle;
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NoIdentifyQueryResponse;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NoIdentifyQueryResponse;
             return true;
         }
 
@@ -262,8 +244,7 @@ impl<M: MacDriver> BdbLayer<M> {
             self.fb_current = None;
             self.fb_current_ieee = None;
             self.fb_stage = FbStage::Idle;
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::Success;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::Success;
             return true;
         }
         let target = self.fb_targets.remove(0);
@@ -280,8 +261,7 @@ impl<M: MacDriver> BdbLayer<M> {
         self.fb_current = None;
         self.fb_current_ieee = None;
         self.fb_targets.clear();
-        self.attributes.commissioning_status =
-            crate::attributes::BdbCommissioningStatus::BindingTableFull;
+        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::BindingTableFull;
     }
 
     /// One bounded step of IEEE-resolution / Simple_Desc_req / matching for
@@ -318,22 +298,15 @@ impl<M: MacDriver> BdbLayer<M> {
                 match self.zdo.start_ieee_addr_req(target.short).await {
                     Ok((slot, _tsn)) => {
                         let now = self.zdo.aps().nwk().mac().monotonic_micros();
-                        self.fb_stage = FbStage::AwaitIeee {
-                            slot,
-                            sent_at_us: now,
-                        };
+                        self.fb_stage = FbStage::AwaitIeee { slot, sent_at_us: now };
                         false
-                    }
+                    },
                     Err(e) => {
-                        log::debug!(
-                            "[BDB:F&B] IEEE_addr_req send failed for 0x{:04X}: {:?}",
-                            target.short.0,
-                            e,
-                        );
+                        log::debug!("[BDB:F&B] IEEE_addr_req send failed for 0x{:04X}: {:?}", target.short.0, e,);
                         self.advance_to_next_target()
-                    }
+                    },
                 }
-            }
+            },
             FbStage::AwaitIeee { slot, sent_at_us } => {
                 if let Some(payload) = self.zdo.take_response(slot) {
                     match IeeeAddrRsp::parse(&payload) {
@@ -345,54 +318,39 @@ impl<M: MacDriver> BdbLayer<M> {
                             self.fb_current_ieee = Some(rsp.ieee_addr);
                             self.fb_stage = FbStage::RequestSimpleDesc;
                             false
-                        }
+                        },
                         _ => {
-                            log::debug!(
-                                "[BDB:F&B] IEEE_addr_rsp invalid/mismatched for 0x{:04X}",
-                                target.short.0,
-                            );
+                            log::debug!("[BDB:F&B] IEEE_addr_rsp invalid/mismatched for 0x{:04X}", target.short.0,);
                             self.advance_to_next_target()
-                        }
+                        },
                     }
                 } else {
                     let now = self.zdo.aps().nwk().mac().monotonic_micros();
                     if now.wrapping_sub(sent_at_us) >= FB_ZDP_RESPONSE_TIMEOUT_US {
                         self.zdo.cancel_pending(slot);
-                        log::debug!(
-                            "[BDB:F&B] IEEE_addr_rsp timeout for 0x{:04X}",
-                            target.short.0,
-                        );
+                        log::debug!("[BDB:F&B] IEEE_addr_rsp timeout for 0x{:04X}", target.short.0,);
                         self.advance_to_next_target()
                     } else {
                         false
                     }
                 }
-            }
-            FbStage::RequestSimpleDesc => {
-                match self
-                    .zdo
-                    .start_simple_desc_req(target.short, target.endpoint)
-                    .await
-                {
-                    Ok((slot, _tsn)) => {
-                        let now = self.zdo.aps().nwk().mac().monotonic_micros();
-                        self.fb_stage = FbStage::AwaitSimpleDesc {
-                            slot,
-                            sent_at_us: now,
-                        };
-                        false
-                    }
-                    Err(e) => {
-                        log::debug!(
-                            "[BDB:F&B] Simple_Desc_req send failed for 0x{:04X} ep {}: {:?}",
-                            target.short.0,
-                            target.endpoint,
-                            e,
-                        );
-                        self.advance_to_next_target()
-                    }
-                }
-            }
+            },
+            FbStage::RequestSimpleDesc => match self.zdo.start_simple_desc_req(target.short, target.endpoint).await {
+                Ok((slot, _tsn)) => {
+                    let now = self.zdo.aps().nwk().mac().monotonic_micros();
+                    self.fb_stage = FbStage::AwaitSimpleDesc { slot, sent_at_us: now };
+                    false
+                },
+                Err(e) => {
+                    log::debug!(
+                        "[BDB:F&B] Simple_Desc_req send failed for 0x{:04X} ep {}: {:?}",
+                        target.short.0,
+                        target.endpoint,
+                        e,
+                    );
+                    self.advance_to_next_target()
+                },
+            },
             FbStage::AwaitSimpleDesc { slot, sent_at_us } => {
                 if let Some(payload) = self.zdo.take_response(slot) {
                     // Parse and consume the descriptor in this single bounded
@@ -411,13 +369,13 @@ impl<M: MacDriver> BdbLayer<M> {
                                     target.short.0,
                                     target.endpoint,
                                 );
-                            }
-                            Ok(_) => {}
+                            },
+                            Ok(_) => {},
                             Err(BdbStatus::BindingTableFull) => {
                                 self.fail_binding_table_full();
                                 return true;
-                            }
-                            Err(_) => {}
+                            },
+                            Err(_) => {},
                         }
                     } else {
                         log::debug!(
@@ -441,10 +399,10 @@ impl<M: MacDriver> BdbLayer<M> {
                         false
                     }
                 }
-            }
-            FbStage::Idle | FbStage::Collecting => unreachable!(
-                "tick_processing is only invoked from a descriptor/binding processing stage"
-            ),
+            },
+            FbStage::Idle | FbStage::Collecting => {
+                unreachable!("tick_processing is only invoked from a descriptor/binding processing stage")
+            },
         }
     }
 
@@ -454,11 +412,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// endpoint's own application profile, to NWK broadcast `0xFFFF` (all
     /// devices — including sleepy end devices — not `0xFFFD`), destination
     /// endpoint `0xFF` (broadcast to all endpoints).
-    async fn send_identify_query_broadcast(
-        &mut self,
-        local_endpoint: u8,
-        profile_id: u16,
-    ) -> Result<(), BdbStatus> {
+    async fn send_identify_query_broadcast(&mut self, local_endpoint: u8, profile_id: u16) -> Result<(), BdbStatus> {
         log::debug!(
             "[BDB:F&B] Broadcasting Identify Query from ep {} profile=0x{:04X} (window={}s)",
             local_endpoint,
@@ -467,7 +421,8 @@ impl<M: MacDriver> BdbLayer<M> {
         );
 
         // Build ZCL Identify Query frame:
-        // Frame control: cluster-specific, client-to-server, disable default response
+        // Frame control: cluster-specific, client-to-server, disable default
+        // response
         let fc = ZclFrameHeader::build_frame_control(
             ZclFrameType::ClusterSpecific,
             false,
@@ -485,10 +440,7 @@ impl<M: MacDriver> BdbLayer<M> {
             cluster_id: CLUSTER_IDENTIFY,
             src_endpoint: local_endpoint,
             payload: &zcl_frame,
-            tx_options: ApsTxOptions {
-                use_nwk_key: true,
-                ..ApsTxOptions::default()
-            },
+            tx_options: ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
             radius: 0,
             alias_src_addr: None,
             alias_seq: None,
@@ -498,30 +450,24 @@ impl<M: MacDriver> BdbLayer<M> {
             Ok(_) => {
                 log::debug!("[BDB:F&B] Identify Query broadcast sent");
                 Ok(())
-            }
+            },
             Err(e) => {
                 log::warn!("[BDB:F&B] Identify Query broadcast failed: {:?}", e);
                 Err(BdbStatus::NotPermitted)
-            }
+            },
         }
     }
 
     /// Match clusters against a freshly-received remote descriptor and create
     /// bindings for `fb_current`. The descriptor itself is a stack-local
     /// borrow — never stored in `self`.
-    async fn process_descriptor(
-        &mut self,
-        target: FbTarget,
-        remote: &SimpleDescriptor,
-    ) -> Result<usize, BdbStatus> {
+    async fn process_descriptor(&mut self, target: FbTarget, remote: &SimpleDescriptor) -> Result<usize, BdbStatus> {
         let local_ep = self.fb_initiator_endpoint;
         let Some(local_desc) = self.zdo.get_local_descriptor(local_ep) else {
             return Ok(0);
         };
         // Profile must match (or one must be wildcard 0xFFFF).
-        if local_desc.profile_id != remote.profile_id
-            && local_desc.profile_id != 0xFFFF
-            && remote.profile_id != 0xFFFF
+        if local_desc.profile_id != remote.profile_id && local_desc.profile_id != 0xFFFF && remote.profile_id != 0xFFFF
         {
             return Ok(0);
         }
@@ -565,20 +511,15 @@ impl<M: MacDriver> BdbLayer<M> {
             // Our output clusters → their input clusters (client → server)
             for &out_cluster in &local.output_clusters {
                 if remote.input_clusters.contains(&out_cluster) {
-                    let entry = BindingEntry::unicast(
-                        our_ieee,
-                        local.endpoint,
-                        out_cluster,
-                        remote_ieee,
-                        remote.endpoint,
-                    );
+                    let entry =
+                        BindingEntry::unicast(our_ieee, local.endpoint, out_cluster, remote_ieee, remote.endpoint);
                     match self.create_binding(&entry) {
                         Ok(true) => count += 1,
-                        Ok(false) => {}
+                        Ok(false) => {},
                         Err(BdbStatus::BindingTableFull) => {
                             return Err(BdbStatus::BindingTableFull);
-                        }
-                        Err(_) => {}
+                        },
+                        Err(_) => {},
                     }
                 }
             }
@@ -586,20 +527,15 @@ impl<M: MacDriver> BdbLayer<M> {
             // Our input clusters → their output clusters (server → client)
             for &in_cluster in &local.input_clusters {
                 if remote.output_clusters.contains(&in_cluster) {
-                    let entry = BindingEntry::unicast(
-                        our_ieee,
-                        local.endpoint,
-                        in_cluster,
-                        remote_ieee,
-                        remote.endpoint,
-                    );
+                    let entry =
+                        BindingEntry::unicast(our_ieee, local.endpoint, in_cluster, remote_ieee, remote.endpoint);
                     match self.create_binding(&entry) {
                         Ok(true) => count += 1,
-                        Ok(false) => {}
+                        Ok(false) => {},
                         Err(BdbStatus::BindingTableFull) => {
                             return Err(BdbStatus::BindingTableFull);
-                        }
-                        Err(_) => {}
+                        },
+                        Err(_) => {},
                     }
                 }
             }
@@ -608,18 +544,17 @@ impl<M: MacDriver> BdbLayer<M> {
             let mut group_binding_created = false;
             for &out_cluster in &local.output_clusters {
                 if remote.input_clusters.contains(&out_cluster) {
-                    let entry =
-                        BindingEntry::group(our_ieee, local.endpoint, out_cluster, group_id);
+                    let entry = BindingEntry::group(our_ieee, local.endpoint, out_cluster, group_id);
                     match self.create_binding(&entry) {
                         Ok(true) => {
                             count += 1;
                             group_binding_created = true;
-                        }
-                        Ok(false) => {}
+                        },
+                        Ok(false) => {},
                         Err(BdbStatus::BindingTableFull) => {
                             return Err(BdbStatus::BindingTableFull);
-                        }
-                        Err(_) => {}
+                        },
+                        Err(_) => {},
                     }
                 }
             }
@@ -627,8 +562,7 @@ impl<M: MacDriver> BdbLayer<M> {
             // this respondent endpoint — never report binding success without
             // having created a binding.
             if group_binding_created {
-                self.send_add_group(remote_addr, remote.endpoint, remote.profile_id, group_id)
-                    .await;
+                self.send_add_group(remote_addr, remote.endpoint, remote.profile_id, group_id).await;
             }
         }
 
@@ -661,13 +595,9 @@ impl<M: MacDriver> BdbLayer<M> {
 
         match self.zdo.aps_mut().binding_table_mut().add(entry.clone()) {
             Ok(()) => {
-                log::debug!(
-                    "[BDB:F&B] Binding created: ep {} cluster 0x{:04X}",
-                    entry.src_endpoint,
-                    entry.cluster_id,
-                );
+                log::debug!("[BDB:F&B] Binding created: ep {} cluster 0x{:04X}", entry.src_endpoint, entry.cluster_id,);
                 Ok(true)
-            }
+            },
             Err(_) => Err(BdbStatus::BindingTableFull),
         }
     }
@@ -675,13 +605,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// Send a unicast ZCL Groups `Add Group` command to the respondent
     /// endpoint, using that remote descriptor's profile and the real local
     /// initiator endpoint as source (BDB v3.0.1 §8.5).
-    async fn send_add_group(
-        &mut self,
-        dst: ShortAddress,
-        dst_endpoint: u8,
-        profile_id: u16,
-        group_id: u16,
-    ) {
+    async fn send_add_group(&mut self, dst: ShortAddress, dst_endpoint: u8, profile_id: u16, group_id: u16) {
         let fc = ZclFrameHeader::build_frame_control(
             ZclFrameType::ClusterSpecific,
             false,
@@ -705,29 +629,19 @@ impl<M: MacDriver> BdbLayer<M> {
             cluster_id: CLUSTER_GROUPS,
             src_endpoint: self.fb_initiator_endpoint,
             payload: &zcl_frame,
-            tx_options: ApsTxOptions {
-                use_nwk_key: true,
-                ack_request: true,
-                ..ApsTxOptions::default()
-            },
+            tx_options: ApsTxOptions { use_nwk_key: true, ack_request: true, ..ApsTxOptions::default() },
             radius: 0,
             alias_src_addr: None,
             alias_seq: None,
         };
 
         match self.zdo.aps_mut().apsde_data_request(&req).await {
-            Ok(_) => log::debug!(
-                "[BDB:F&B] Groups Add Group 0x{:04X} sent to 0x{:04X} ep {}",
-                group_id,
-                dst.0,
-                dst_endpoint,
-            ),
-            Err(e) => log::warn!(
-                "[BDB:F&B] Groups Add Group send to 0x{:04X} ep {} failed: {:?}",
-                dst.0,
-                dst_endpoint,
-                e,
-            ),
+            Ok(_) => {
+                log::debug!("[BDB:F&B] Groups Add Group 0x{:04X} sent to 0x{:04X} ep {}", group_id, dst.0, dst_endpoint,)
+            },
+            Err(e) => {
+                log::warn!("[BDB:F&B] Groups Add Group send to 0x{:04X} ep {} failed: {:?}", dst.0, dst_endpoint, e,)
+            },
         }
     }
 }
@@ -761,8 +675,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// seconds (180 s).
     pub async fn finding_binding_target(&mut self, local_endpoint: u8) -> Result<(), BdbStatus> {
         if !self.attributes.node_is_on_a_network {
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NotOnANetwork;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotOnANetwork;
             return Err(BdbStatus::NotOnNetwork);
         }
 
@@ -770,17 +683,14 @@ impl<M: MacDriver> BdbLayer<M> {
         // makes consumption of the queued IdentifyTime write a valid success
         // signal rather than merely evidence that a request was dequeued.
         let Some(descriptor) = self.zdo.get_local_descriptor(local_endpoint) else {
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NotPermitted;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
             return Err(BdbStatus::NotPermitted);
         };
         if !descriptor.input_clusters.contains(&CLUSTER_IDENTIFY) {
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NotPermitted;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
             return Err(BdbStatus::NotPermitted);
         }
-        self.attributes.commissioning_status =
-            crate::attributes::BdbCommissioningStatus::InProgress;
+        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::InProgress;
 
         log::info!(
             "[BDB:F&B] Target mode on ep {} for {}s",
@@ -791,10 +701,7 @@ impl<M: MacDriver> BdbLayer<M> {
         // Request the runtime to set IdentifyTime on the Identify cluster
         // for this endpoint to bdbcMinCommissioningTime (180 s).
         // The runtime reads this and writes the attribute on the next tick.
-        self.fb_target_request = Some((
-            local_endpoint,
-            crate::attributes::BDB_MIN_COMMISSIONING_TIME,
-        ));
+        self.fb_target_request = Some((local_endpoint, crate::attributes::BDB_MIN_COMMISSIONING_TIME));
 
         // The device's normal APS/ZCL processing handles incoming
         // Simple_Desc_req and Bind_req from the initiator.
@@ -813,26 +720,21 @@ impl<M: MacDriver> BdbLayer<M> {
 mod tests {
     use super::*;
     use core::future::Future;
-    use zigbee_aps::ApsLayer;
-    use zigbee_aps::apsde::ApsdeDataIndication;
-    use zigbee_aps::binding::BindingDst;
-    use zigbee_aps::frames::ApsHeader;
-    use zigbee_mac::PlatformServices;
-    use zigbee_mac::mock::MockMac;
-    use zigbee_nwk::frames::NwkHeader;
-    use zigbee_nwk::security::{NwkSecurity, NwkSecurityHeader};
-    use zigbee_nwk::{DeviceType, NwkLayer};
+    use zigbee_aps::{ApsLayer, apsde::ApsdeDataIndication, binding::BindingDst, frames::ApsHeader};
+    use zigbee_mac::{PlatformServices, mock::MockMac};
+    use zigbee_nwk::{
+        DeviceType,
+        NwkLayer,
+        frames::NwkHeader,
+        security::{NwkSecurity, NwkSecurityHeader},
+    };
     use zigbee_types::IeeeAddress;
-    use zigbee_zdo::ZdoLayer;
-    use zigbee_zdo::descriptors::SimpleDescriptor;
-    use zigbee_zdo::discovery::IeeeAddrRsp;
+    use zigbee_zdo::{ZdoLayer, descriptors::SimpleDescriptor, discovery::IeeeAddrRsp};
 
     fn block_on<F: Future>(future: F) -> F::Output {
         use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(core::ptr::null(), &VTABLE)
-        }
+        fn clone(_: *const ()) -> RawWaker { RawWaker::new(core::ptr::null(), &VTABLE) }
         static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
         let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
         let mut context = Context::from_waker(&waker);
@@ -853,18 +755,13 @@ mod tests {
     const ON_OFF_CLUSTER: u16 = 0x0006;
     const PROFILE_HA: u16 = 0x0104;
 
-    fn fb_ready_bdb() -> BdbLayer<MockMac> {
-        fb_ready_bdb_with_output_clusters(&[ON_OFF_CLUSTER])
-    }
+    fn fb_ready_bdb() -> BdbLayer<MockMac> { fb_ready_bdb_with_output_clusters(&[ON_OFF_CLUSTER]) }
 
     fn fb_ready_bdb_with_output_clusters(clusters: &[u16]) -> BdbLayer<MockMac> {
         fb_ready_bdb_with_clusters(&[], clusters)
     }
 
-    fn fb_ready_bdb_with_clusters(
-        input_clusters: &[u16],
-        output_clusters: &[u16],
-    ) -> BdbLayer<MockMac> {
+    fn fb_ready_bdb_with_clusters(input_clusters: &[u16], output_clusters: &[u16]) -> BdbLayer<MockMac> {
         let mac = MockMac::new(LOCAL_IEEE);
         let mut nwk = NwkLayer::new(mac, DeviceType::Router);
         nwk.set_joined(true);
@@ -896,15 +793,14 @@ mod tests {
             let _ = local_outputs.push(cluster);
         }
         let local_desc = SimpleDescriptor {
-            endpoint: LOCAL_EP,
-            profile_id: PROFILE_HA,
-            device_id: 0x0000,
-            device_version: 0,
-            input_clusters: local_inputs,
+            endpoint:        LOCAL_EP,
+            profile_id:      PROFILE_HA,
+            device_id:       0x0000,
+            device_version:  0,
+            input_clusters:  local_inputs,
             output_clusters: local_outputs,
         };
-        zdo.register_endpoint(local_desc)
-            .expect("register local endpoint");
+        zdo.register_endpoint(local_desc).expect("register local endpoint");
 
         let mut bdb = BdbLayer::new(zdo);
         bdb.attributes_mut().node_is_on_a_network = true;
@@ -914,13 +810,7 @@ mod tests {
     /// Advance the mock MAC's monotonic clock, as the runtime's own scheduler
     /// would between ticks.
     fn advance_time(bdb: &mut BdbLayer<MockMac>, micros: u32) {
-        block_on(
-            bdb.zdo_mut()
-                .aps_mut()
-                .nwk_mut()
-                .mac_mut()
-                .delay_micros(micros),
-        );
+        block_on(bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().delay_micros(micros));
     }
 
     fn remote_desc_with_input(endpoint: u8, profile_id: u16, cluster: u16) -> SimpleDescriptor {
@@ -952,24 +842,11 @@ mod tests {
     /// Parse the NWK destination, APS header, and trailing ZCL/ZDP payload of
     /// a transmitted frame, returning owned copies so the caller need not
     /// juggle borrows of `bdb`.
-    fn parsed_frame(
-        bdb: &BdbLayer<MockMac>,
-        index: usize,
-    ) -> (ShortAddress, ApsHeader, heapless::Vec<u8, 128>) {
-        let record = bdb
-            .zdo()
-            .nwk()
-            .mac()
-            .tx_history()
-            .get(index)
-            .expect("expected transmitted frame");
+    fn parsed_frame(bdb: &BdbLayer<MockMac>, index: usize) -> (ShortAddress, ApsHeader, heapless::Vec<u8, 128>) {
+        let record = bdb.zdo().nwk().mac().tx_history().get(index).expect("expected transmitted frame");
         let bytes = record.payload.as_slice();
-        let (nwk_header, nwk_len) =
-            NwkHeader::parse(bytes).expect("transmitted frame must contain a NWK header");
-        assert!(
-            nwk_header.frame_control.security,
-            "F&B traffic on an authenticated network must be NWK-secured"
-        );
+        let (nwk_header, nwk_len) = NwkHeader::parse(bytes).expect("transmitted frame must contain a NWK header");
+        assert!(nwk_header.frame_control.security, "F&B traffic on an authenticated network must be NWK-secured");
         let (security_header, security_len) =
             NwkSecurityHeader::parse(&bytes[nwk_len..]).expect("NWK auxiliary header");
         let aad_len = nwk_len + security_len;
@@ -977,15 +854,9 @@ mod tests {
         aad[..aad_len].copy_from_slice(&bytes[..aad_len]);
         aad[nwk_len] = (aad[nwk_len] & !0x07) | 0x05;
         let plaintext = NwkSecurity::new()
-            .decrypt(
-                &aad[..aad_len],
-                &bytes[aad_len..],
-                &NETWORK_KEY,
-                &security_header,
-            )
+            .decrypt(&aad[..aad_len], &bytes[aad_len..], &NETWORK_KEY, &security_header)
             .expect("outgoing F&B frame must authenticate");
-        let (aps_header, aps_len) =
-            ApsHeader::parse(&plaintext).expect("transmitted frame must contain an APS header");
+        let (aps_header, aps_len) = ApsHeader::parse(&plaintext).expect("transmitted frame must contain an APS header");
         let mut tail: heapless::Vec<u8, 128> = heapless::Vec::new();
         for &b in &plaintext[aps_len..] {
             let _ = tail.push(b);
@@ -1008,18 +879,18 @@ mod tests {
             let _ = payload.push(b);
         }
         let indication = ApsdeDataIndication {
-            dst_addr_mode: ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(bdb.zdo().local_nwk_addr()),
-            dst_endpoint: zigbee_zdo::ZDO_ENDPOINT,
-            src_addr_mode: ApsAddressMode::Short,
-            src_address: ApsAddress::Short(src),
-            src_endpoint: zigbee_zdo::ZDO_ENDPOINT,
-            profile_id: zigbee_zdo::ZDP_PROFILE_ID,
-            cluster_id: cluster,
-            payload: payload.as_slice(),
-            aps_counter: 0,
+            dst_addr_mode:   ApsAddressMode::Short,
+            dst_address:     ApsAddress::Short(bdb.zdo().local_nwk_addr()),
+            dst_endpoint:    zigbee_zdo::ZDO_ENDPOINT,
+            src_addr_mode:   ApsAddressMode::Short,
+            src_address:     ApsAddress::Short(src),
+            src_endpoint:    zigbee_zdo::ZDO_ENDPOINT,
+            profile_id:      zigbee_zdo::ZDP_PROFILE_ID,
+            cluster_id:      cluster,
+            payload:         payload.as_slice(),
+            aps_counter:     0,
             security_status: false,
-            lqi: 200,
+            lqi:             200,
         };
         bdb.zdo_mut().deliver_client_response(&indication)
     }
@@ -1039,9 +910,7 @@ mod tests {
     /// device that is routable (e.g. a known child) but whose IEEE address
     /// has not actually been learned yet.
     fn make_target_routable_without_cached_ieee(bdb: &mut BdbLayer<MockMac>) {
-        bdb.zdo_mut()
-            .nwk_mut()
-            .update_neighbor_address(TARGET_SHORT, [0u8; 8]);
+        bdb.zdo_mut().nwk_mut().update_neighbor_address(TARGET_SHORT, [0u8; 8]);
     }
 
     #[test]
@@ -1051,17 +920,9 @@ mod tests {
         assert_eq!(bdb.zdo().nwk().mac().tx_history().len(), 1);
 
         let (dst, aps_header, zcl) = parsed_frame(&bdb, 0);
-        assert_eq!(
-            dst,
-            ShortAddress(0xFFFF),
-            "must broadcast to all devices, not 0xFFFD"
-        );
+        assert_eq!(dst, ShortAddress(0xFFFF), "must broadcast to all devices, not 0xFFFD");
         assert_eq!(aps_header.dst_endpoint, Some(0xFF));
-        assert_eq!(
-            aps_header.src_endpoint,
-            Some(LOCAL_EP),
-            "must originate from the actual initiator endpoint"
-        );
+        assert_eq!(aps_header.src_endpoint, Some(LOCAL_EP), "must originate from the actual initiator endpoint");
         assert_eq!(
             aps_header.profile_id,
             Some(PROFILE_HA),
@@ -1076,11 +937,7 @@ mod tests {
         let mut bdb = fb_ready_bdb();
         assert_eq!(block_on(bdb.finding_binding_initiator(LOCAL_EP)), Ok(()));
         make_target_routable_without_cached_ieee(&mut bdb);
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
 
         let _ = bdb.fb_identify_responses.push((TARGET_SHORT.0, TARGET_EP));
         assert!(!block_on(bdb.tick_finding_binding(FB_WINDOW_SECONDS)));
@@ -1112,10 +969,7 @@ mod tests {
         advance_time(&mut bdb, FB_ZDP_RESPONSE_TIMEOUT_US);
         assert!(block_on(bdb.tick_finding_binding(0)));
         assert_eq!(bdb.fb_stage, FbStage::Idle);
-        assert!(
-            bdb.zdo().pending_tsn(slot).is_none(),
-            "the timed-out slot must not leak"
-        );
+        assert!(bdb.zdo().pending_tsn(slot).is_none(), "the timed-out slot must not leak");
         assert!(
             bdb.zdo().aps().binding_table().is_empty(),
             "a missing IEEE address must never fall back to a [0;8] binding"
@@ -1151,13 +1005,7 @@ mod tests {
         rsp[1..9].copy_from_slice(&TARGET_IEEE);
         rsp[9..11].copy_from_slice(&TARGET_SHORT.0.to_le_bytes());
         rsp[11] = 0; // NumAssocDev = 0, no StartIndex, no list
-        assert!(deliver_zdp_response(
-            &mut bdb,
-            TARGET_SHORT,
-            zigbee_zdo::IEEE_ADDR_RSP,
-            tsn,
-            &rsp,
-        ));
+        assert!(deliver_zdp_response(&mut bdb, TARGET_SHORT, zigbee_zdo::IEEE_ADDR_RSP, tsn, &rsp,));
 
         assert!(!block_on(bdb.tick_finding_binding(0)));
         assert_eq!(bdb.fb_stage, FbStage::RequestSimpleDesc);
@@ -1175,27 +1023,18 @@ mod tests {
 
         // Deliver IEEE_addr_rsp asynchronously.
         let ieee_slot = await_slot(&bdb);
-        let tsn = bdb
-            .zdo()
-            .pending_tsn(ieee_slot)
-            .expect("pending IEEE_addr_req must be registered");
+        let tsn = bdb.zdo().pending_tsn(ieee_slot).expect("pending IEEE_addr_req must be registered");
         let ieee_rsp = IeeeAddrRsp {
-            status: ZdpStatus::Success,
-            ieee_addr: TARGET_IEEE,
-            nwk_addr: TARGET_SHORT,
-            num_assoc_dev: 0,
-            start_index: 0,
+            status:         ZdpStatus::Success,
+            ieee_addr:      TARGET_IEEE,
+            nwk_addr:       TARGET_SHORT,
+            num_assoc_dev:  0,
+            start_index:    0,
             assoc_dev_list: heapless::Vec::new(),
         };
         let mut buf = [0u8; 32];
         let n = ieee_rsp.serialize(&mut buf).unwrap();
-        assert!(deliver_zdp_response(
-            &mut bdb,
-            TARGET_SHORT,
-            zigbee_zdo::IEEE_ADDR_RSP,
-            tsn,
-            &buf[..n],
-        ));
+        assert!(deliver_zdp_response(&mut bdb, TARGET_SHORT, zigbee_zdo::IEEE_ADDR_RSP, tsn, &buf[..n],));
 
         assert!(!block_on(bdb.tick_finding_binding(0)));
         assert_eq!(bdb.fb_stage, FbStage::RequestSimpleDesc);
@@ -1208,45 +1047,27 @@ mod tests {
 
         // Deliver Simple_Desc_rsp asynchronously.
         let desc_slot = await_slot(&bdb);
-        let tsn = bdb
-            .zdo()
-            .pending_tsn(desc_slot)
-            .expect("pending Simple_Desc_req must be registered");
+        let tsn = bdb.zdo().pending_tsn(desc_slot).expect("pending Simple_Desc_req must be registered");
         let remote = remote_desc_with_input(TARGET_EP, PROFILE_HA, ON_OFF_CLUSTER);
         let desc_rsp = zigbee_zdo::discovery::SimpleDescRsp {
-            status: ZdpStatus::Success,
+            status:               ZdpStatus::Success,
             nwk_addr_of_interest: TARGET_SHORT,
-            simple_descriptor: Some(remote),
+            simple_descriptor:    Some(remote),
         };
         let mut buf = [0u8; 64];
         let n = desc_rsp.serialize(&mut buf).unwrap();
-        assert!(deliver_zdp_response(
-            &mut bdb,
-            TARGET_SHORT,
-            zigbee_zdo::SIMPLE_DESC_RSP,
-            tsn,
-            &buf[..n],
-        ));
+        assert!(deliver_zdp_response(&mut bdb, TARGET_SHORT, zigbee_zdo::SIMPLE_DESC_RSP, tsn, &buf[..n],));
 
         assert!(block_on(bdb.tick_finding_binding(0)));
         assert_eq!(bdb.fb_stage, FbStage::Idle);
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::Success
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::Success);
 
         let entries = bdb.zdo().aps().binding_table().entries();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].src_addr, LOCAL_IEEE);
         assert_eq!(entries[0].src_endpoint, LOCAL_EP);
         assert_eq!(entries[0].cluster_id, ON_OFF_CLUSTER);
-        assert_eq!(
-            entries[0].dst,
-            BindingDst::Unicast {
-                dst_addr: TARGET_IEEE,
-                dst_endpoint: TARGET_EP,
-            }
-        );
+        assert_eq!(entries[0].dst, BindingDst::Unicast { dst_addr: TARGET_IEEE, dst_endpoint: TARGET_EP });
     }
 
     #[test]
@@ -1254,22 +1075,13 @@ mod tests {
         let mut bdb = fb_ready_bdb_with_clusters(&[ON_OFF_CLUSTER], &[]);
         bdb.fb_initiator_endpoint = LOCAL_EP;
         bdb.fb_current_ieee = Some(TARGET_IEEE);
-        let target = FbTarget {
-            short: TARGET_SHORT,
-            endpoint: TARGET_EP,
-        };
+        let target = FbTarget { short: TARGET_SHORT, endpoint: TARGET_EP };
         let remote = remote_desc_with_output(TARGET_EP, PROFILE_HA, ON_OFF_CLUSTER);
 
         assert_eq!(block_on(bdb.process_descriptor(target, &remote)), Ok(1),);
         let entries = bdb.zdo().aps().binding_table().entries();
         assert_eq!(entries.len(), 1);
-        assert_eq!(
-            entries[0].dst,
-            BindingDst::Unicast {
-                dst_addr: TARGET_IEEE,
-                dst_endpoint: TARGET_EP,
-            },
-        );
+        assert_eq!(entries[0].dst, BindingDst::Unicast { dst_addr: TARGET_IEEE, dst_endpoint: TARGET_EP },);
         assert_eq!(entries[0].cluster_id, ON_OFF_CLUSTER);
     }
 
@@ -1285,29 +1097,20 @@ mod tests {
         let slot = await_slot(&bdb);
         let tsn = bdb.zdo().pending_tsn(slot).unwrap();
         let response = IeeeAddrRsp {
-            status: ZdpStatus::Success,
-            ieee_addr: [0u8; 8],
-            nwk_addr: TARGET_SHORT,
-            num_assoc_dev: 0,
-            start_index: 0,
+            status:         ZdpStatus::Success,
+            ieee_addr:      [0u8; 8],
+            nwk_addr:       TARGET_SHORT,
+            num_assoc_dev:  0,
+            start_index:    0,
             assoc_dev_list: heapless::Vec::new(),
         };
         let mut body = [0u8; 32];
         let len = response.serialize(&mut body).unwrap();
-        assert!(deliver_zdp_response(
-            &mut bdb,
-            TARGET_SHORT,
-            zigbee_zdo::IEEE_ADDR_RSP,
-            tsn,
-            &body[..len],
-        ));
+        assert!(deliver_zdp_response(&mut bdb, TARGET_SHORT, zigbee_zdo::IEEE_ADDR_RSP, tsn, &body[..len],));
 
         assert!(block_on(bdb.tick_finding_binding(0)));
         assert!(bdb.zdo().aps().binding_table().is_empty());
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::Success,
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::Success,);
     }
 
     #[test]
@@ -1326,21 +1129,9 @@ mod tests {
         // The first unique target is already popped into `fb_current`; only
         // the second distinct target remains queued — the three duplicate
         // reports of the first target must not appear three times.
-        assert_eq!(
-            bdb.fb_current,
-            Some(FbTarget {
-                short: TARGET_SHORT,
-                endpoint: TARGET_EP,
-            })
-        );
+        assert_eq!(bdb.fb_current, Some(FbTarget { short: TARGET_SHORT, endpoint: TARGET_EP }));
         assert_eq!(bdb.fb_targets.len(), 1);
-        assert_eq!(
-            bdb.fb_targets[0],
-            FbTarget {
-                short: other,
-                endpoint: TARGET_EP,
-            }
-        );
+        assert_eq!(bdb.fb_targets[0], FbTarget { short: other, endpoint: TARGET_EP });
     }
 
     #[test]
@@ -1351,11 +1142,7 @@ mod tests {
 
         assert_eq!(block_on(bdb.finding_binding_initiator(LOCAL_EP)), Ok(()));
         make_target_routable_without_cached_ieee(&mut bdb);
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
         let _ = bdb.fb_identify_responses.push((TARGET_SHORT.0, TARGET_EP));
         assert!(!block_on(bdb.tick_finding_binding(FB_WINDOW_SECONDS)));
         assert!(!block_on(bdb.tick_finding_binding(0))); // skip IEEE resolution
@@ -1366,32 +1153,20 @@ mod tests {
         let tsn = bdb.zdo().pending_tsn(desc_slot).unwrap();
         let remote = remote_desc_with_input(TARGET_EP, PROFILE_HA, ON_OFF_CLUSTER);
         let desc_rsp = zigbee_zdo::discovery::SimpleDescRsp {
-            status: ZdpStatus::Success,
+            status:               ZdpStatus::Success,
             nwk_addr_of_interest: TARGET_SHORT,
-            simple_descriptor: Some(remote),
+            simple_descriptor:    Some(remote),
         };
         let mut buf = [0u8; 64];
         let n = desc_rsp.serialize(&mut buf).unwrap();
-        deliver_zdp_response(
-            &mut bdb,
-            TARGET_SHORT,
-            zigbee_zdo::SIMPLE_DESC_RSP,
-            tsn,
-            &buf[..n],
-        );
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        deliver_zdp_response(&mut bdb, TARGET_SHORT, zigbee_zdo::SIMPLE_DESC_RSP, tsn, &buf[..n]);
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
         assert!(block_on(bdb.tick_finding_binding(0)));
 
         // A group binding entry must have been created …
         let entries = bdb.zdo().aps().binding_table().entries();
         assert!(
-            entries
-                .iter()
-                .any(|e| e.dst == BindingDst::Group(GROUP_ID) && e.cluster_id == ON_OFF_CLUSTER),
+            entries.iter().any(|e| e.dst == BindingDst::Group(GROUP_ID) && e.cluster_id == ON_OFF_CLUSTER),
             "expected a group binding entry for group 0x{GROUP_ID:04X}"
         );
         assert_eq!(entries.len(), 1);
@@ -1418,11 +1193,7 @@ mod tests {
         // Fill the binding table completely with unrelated entries.
         for i in 0..zigbee_aps::binding::MAX_BINDING_ENTRIES as u16 {
             let entry = BindingEntry::unicast(LOCAL_IEEE, LOCAL_EP, i, [0xCC; 8], 9);
-            bdb.zdo_mut()
-                .aps_mut()
-                .binding_table_mut()
-                .add(entry)
-                .expect("table must accept entries up to capacity");
+            bdb.zdo_mut().aps_mut().binding_table_mut().add(entry).expect("table must accept entries up to capacity");
         }
         assert!(bdb.zdo().aps().binding_table().is_full());
 
@@ -1435,22 +1206,16 @@ mod tests {
         let ieee_slot = await_slot(&bdb);
         let tsn = bdb.zdo().pending_tsn(ieee_slot).unwrap();
         let ieee_rsp = IeeeAddrRsp {
-            status: ZdpStatus::Success,
-            ieee_addr: TARGET_IEEE,
-            nwk_addr: TARGET_SHORT,
-            num_assoc_dev: 0,
-            start_index: 0,
+            status:         ZdpStatus::Success,
+            ieee_addr:      TARGET_IEEE,
+            nwk_addr:       TARGET_SHORT,
+            num_assoc_dev:  0,
+            start_index:    0,
             assoc_dev_list: heapless::Vec::new(),
         };
         let mut buf = [0u8; 32];
         let n = ieee_rsp.serialize(&mut buf).unwrap();
-        deliver_zdp_response(
-            &mut bdb,
-            TARGET_SHORT,
-            zigbee_zdo::IEEE_ADDR_RSP,
-            tsn,
-            &buf[..n],
-        );
+        deliver_zdp_response(&mut bdb, TARGET_SHORT, zigbee_zdo::IEEE_ADDR_RSP, tsn, &buf[..n]);
         assert!(!block_on(bdb.tick_finding_binding(0))); // -> RequestSimpleDesc
         assert!(!block_on(bdb.tick_finding_binding(0))); // send Simple_Desc_req
 
@@ -1458,28 +1223,19 @@ mod tests {
         let tsn = bdb.zdo().pending_tsn(desc_slot).unwrap();
         let remote = remote_desc_with_input(TARGET_EP, PROFILE_HA, OVERFLOW_CLUSTER);
         let desc_rsp = zigbee_zdo::discovery::SimpleDescRsp {
-            status: ZdpStatus::Success,
+            status:               ZdpStatus::Success,
             nwk_addr_of_interest: TARGET_SHORT,
-            simple_descriptor: Some(remote),
+            simple_descriptor:    Some(remote),
         };
         let mut buf = [0u8; 64];
         let n = desc_rsp.serialize(&mut buf).unwrap();
-        deliver_zdp_response(
-            &mut bdb,
-            TARGET_SHORT,
-            zigbee_zdo::SIMPLE_DESC_RSP,
-            tsn,
-            &buf[..n],
-        );
+        deliver_zdp_response(&mut bdb, TARGET_SHORT, zigbee_zdo::SIMPLE_DESC_RSP, tsn, &buf[..n]);
 
         assert!(block_on(bdb.tick_finding_binding(0)));
         assert_eq!(bdb.fb_stage, FbStage::Idle);
         assert!(bdb.fb_targets.is_empty());
         assert!(bdb.fb_current.is_none());
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::BindingTableFull
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::BindingTableFull);
     }
 
     #[test]
@@ -1487,33 +1243,19 @@ mod tests {
         let mut bdb = fb_ready_bdb_with_clusters(&[CLUSTER_IDENTIFY], &[ON_OFF_CLUSTER]);
 
         assert_eq!(block_on(bdb.finding_binding_target(LOCAL_EP)), Ok(()));
-        assert_eq!(
-            bdb.fb_target_request,
-            Some((LOCAL_EP, crate::attributes::BDB_MIN_COMMISSIONING_TIME))
-        );
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::InProgress
-        );
+        assert_eq!(bdb.fb_target_request, Some((LOCAL_EP, crate::attributes::BDB_MIN_COMMISSIONING_TIME)));
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::InProgress);
 
         // Elapsed time alone cannot complete target commissioning: the ZCL
         // Identify cluster owns that timer, and the write is still pending.
-        assert!(!block_on(bdb.tick_finding_binding(
-            crate::attributes::BDB_MIN_COMMISSIONING_TIME
-        )));
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::InProgress
-        );
+        assert!(!block_on(bdb.tick_finding_binding(crate::attributes::BDB_MIN_COMMISSIONING_TIME)));
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::InProgress);
 
         // Consuming the request models a successful IdentifyTime write by the
         // runtime. BDB completes immediately instead of running a shadow timer.
         let _ = bdb.fb_target_request.take();
         assert!(block_on(bdb.tick_finding_binding(0)));
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::Success
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::Success);
         assert!(bdb.fb_target_remaining.is_none());
     }
 
@@ -1521,14 +1263,8 @@ mod tests {
     fn target_rejects_an_endpoint_without_an_identify_server() {
         let mut bdb = fb_ready_bdb();
 
-        assert_eq!(
-            block_on(bdb.finding_binding_target(LOCAL_EP)),
-            Err(BdbStatus::NotPermitted)
-        );
+        assert_eq!(block_on(bdb.finding_binding_target(LOCAL_EP)), Err(BdbStatus::NotPermitted));
         assert!(bdb.fb_target_request.is_none());
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::NotPermitted
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::NotPermitted);
     }
 }

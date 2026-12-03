@@ -47,19 +47,13 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     #[inline(always)]
-    pub(super) fn completable_index(&self, gpd: &GpdId) -> Option<usize> {
-        self.pending_index(gpd)
-    }
+    pub(super) fn completable_index(&self, gpd: &GpdId) -> Option<usize> { self.pending_index(gpd) }
 
     #[inline(always)]
-    pub(super) fn description_timers(&self, _now_ms: u32) -> &Option<CommissioningState> {
-        &self.commissioning
-    }
+    pub(super) fn description_timers(&self, _now_ms: u32) -> &Option<CommissioningState> { &self.commissioning }
 
     #[inline(always)]
-    pub(super) fn description_deadline(&self, deadline: Option<u32>) -> Option<u32> {
-        deadline
-    }
+    pub(super) fn description_deadline(&self, deadline: Option<u32>) -> Option<u32> { deadline }
 }
 
 #[cfg(all(feature = "translation-table", not(feature = "app-description")))]
@@ -70,18 +64,12 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     #[inline(always)]
-    pub(super) fn configured_description(
-        &mut self,
-        _pc: &PairingConfiguration<'_>,
-    ) -> (u8, Option<SinkOutcome>) {
+    pub(super) fn configured_description(&mut self, _pc: &PairingConfiguration<'_>) -> (u8, Option<SinkOutcome>) {
         (FAILURE, None)
     }
 
     #[inline(always)]
-    pub(super) fn configured_with_description(
-        &mut self,
-        _pc: &PairingConfiguration<'_>,
-    ) -> (u8, Option<SinkOutcome>) {
+    pub(super) fn configured_with_description(&mut self, _pc: &PairingConfiguration<'_>) -> (u8, Option<SinkOutcome>) {
         (zcl_status::SUCCESS, Some(SinkOutcome::Commissioned))
     }
 }
@@ -99,11 +87,9 @@ pub use imp::{APP_DESCRIPTION_TIMEOUT_MS, ApplicationDescriptionReports, MAX_REP
 
 #[cfg(feature = "app-description")]
 mod imp {
-    use core::ops::{Deref, DerefMut};
-
     use super::*;
-    use crate::app_description::ApplicationDescription;
-    use crate::frame::MAX_GPD_PAYLOAD;
+    use crate::{app_description::ApplicationDescription, frame::MAX_GPD_PAYLOAD};
+    use core::ops::{Deref, DerefMut};
 
     /// How long the sink collects report descriptors after the
     /// Commissioning command (gecko_sdk
@@ -118,44 +104,39 @@ mod imp {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ApplicationDescriptionReports {
         /// GPD identity.
-        pub gpd_id: GpdId,
+        pub gpd_id:        GpdId,
         /// Reports the GPD describes in total.
         pub total_reports: u8,
         /// Report descriptors in `reports`.
-        pub report_count: u8,
+        pub report_count:  u8,
         /// Report descriptors not reported before, back to back as
         /// received ([`crate::app_description::Reports`] parses them).
-        pub reports: heapless::Vec<u8, MAX_GPD_PAYLOAD>,
+        pub reports:       heapless::Vec<u8, MAX_GPD_PAYLOAD>,
     }
 
     /// The GPD whose report descriptors are being collected; its entry
     /// waits in the pending list.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(in crate::sink) struct Collecting {
-        gpd: GpdId,
+        gpd:         GpdId,
         /// Commissioning Reply contents, sent if the last report asks for
         /// one (with the key a GPD asked for, `key-provisioning`).
-        params: ReplyParams,
+        params:      ReplyParams,
         deadline_ms: u32,
         /// `total_reports` of the first Application Description (0: none).
-        total: u8,
+        total:       u8,
         /// Report identifiers received.
-        received: u32,
+        received:    u32,
     }
 
     /// The pending commissionings plus the GPD being collected.
     pub(in crate::sink) struct PendingState {
-        list: heapless::Vec<Pending, MAX_PENDING_COMMISSIONING>,
+        list:       heapless::Vec<Pending, MAX_PENDING_COMMISSIONING>,
         collecting: Option<Collecting>,
     }
 
     impl PendingState {
-        pub(in crate::sink) const fn new() -> Self {
-            Self {
-                list: heapless::Vec::new(),
-                collecting: None,
-            }
-        }
+        pub(in crate::sink) const fn new() -> Self { Self { list: heapless::Vec::new(), collecting: None } }
 
         /// Forget every pending commissioning and the collection.
         pub(in crate::sink) fn clear(&mut self) {
@@ -167,20 +148,14 @@ mod imp {
     impl Deref for PendingState {
         type Target = heapless::Vec<Pending, MAX_PENDING_COMMISSIONING>;
 
-        fn deref(&self) -> &Self::Target {
-            &self.list
-        }
+        fn deref(&self) -> &Self::Target { &self.list }
     }
 
     impl DerefMut for PendingState {
-        fn deref_mut(&mut self) -> &mut Self::Target {
-            &mut self.list
-        }
+        fn deref_mut(&mut self) -> &mut Self::Target { &mut self.list }
     }
 
-    fn all_reports(total: u8) -> u32 {
-        u32::MAX >> (32 - u32::from(total))
-    }
+    fn all_reports(total: u8) -> u32 { u32::MAX >> (32 - u32::from(total)) }
 
     impl<const N: usize, const Q: usize> Sink<N, Q> {
         /// The GPD whose descriptors are being collected, if any.
@@ -223,12 +198,8 @@ mod imp {
                     let Some((entry, params)) = self.take_collected() else {
                         return SinkOutcome::Dropped(NoEntry);
                     };
-                    if rx.rx_after_tx {
-                        self.send_reply(aes, entry, rx, &params)
-                    } else {
-                        self.finalize(entry)
-                    }
-                }
+                    if rx.rx_after_tx { self.send_reply(aes, entry, rx, &params) } else { self.finalize(entry) }
+                },
             }
         }
 
@@ -241,11 +212,7 @@ mod imp {
             rx: &Received<'_>,
             params: &ReplyParams,
         ) -> SinkOutcome {
-            if !p
-                .app_info
-                .as_ref()
-                .is_some_and(|a| a.app_description_follows)
-            {
+            if !p.app_info.as_ref().is_some_and(|a| a.app_description_follows) {
                 return self.finalize(entry);
             }
             let gpd = entry.gpd_id;
@@ -256,7 +223,7 @@ mod imp {
                 Some(c) => {
                     self.drop_pending(&c.gpd);
                     (0, 0)
-                }
+                },
                 None => (0, 0),
             };
             self.drop_pending(&gpd);
@@ -285,20 +252,14 @@ mod imp {
 
         /// Expire the collection; returns the commissioning state for the
         /// commissioning-window check that follows.
-        pub(in crate::sink) fn description_timers(
-            &mut self,
-            now_ms: u32,
-        ) -> &Option<CommissioningState> {
+        pub(in crate::sink) fn description_timers(&mut self, now_ms: u32) -> &Option<CommissioningState> {
             if let Some(c) = &self.pending.collecting
                 && due(now_ms, c.deadline_ms)
             {
                 let gpd_id = c.gpd;
                 self.pending.collecting = None;
                 self.drop_pending(&gpd_id);
-                self.event(SinkEvent::CommissioningFailed {
-                    gpd_id,
-                    reason: SinkDrop::DescriptionTimeout,
-                });
+                self.event(SinkEvent::CommissioningFailed { gpd_id, reason: SinkDrop::DescriptionTimeout });
             }
             &self.commissioning
         }
@@ -315,10 +276,7 @@ mod imp {
         }
 
         fn is_collecting(&self, gpd: &GpdId) -> bool {
-            self.pending
-                .collecting
-                .as_ref()
-                .is_some_and(|c| c.gpd.matches(gpd))
+            self.pending.collecting.as_ref().is_some_and(|c| c.gpd.matches(gpd))
         }
 
         fn drop_pending(&mut self, gpd: &GpdId) {
@@ -329,10 +287,7 @@ mod imp {
 
         /// Record the reports of `desc` for the GPD being collected and
         /// report the new ones; `Ok(true)` once all are known.
-        fn absorb(
-            &mut self,
-            desc: &ApplicationDescription<'_>,
-        ) -> core::result::Result<bool, SinkDrop> {
+        fn absorb(&mut self, desc: &ApplicationDescription<'_>) -> core::result::Result<bool, SinkDrop> {
             let Some(c) = self.pending.collecting.as_mut() else {
                 return Err(SinkDrop::NoEntry);
             };
@@ -356,14 +311,12 @@ mod imp {
             let complete = c.received == all_reports(total);
             let gpd_id = c.gpd;
             if report_count != 0 {
-                self.event(SinkEvent::ApplicationDescription(
-                    ApplicationDescriptionReports {
-                        gpd_id,
-                        total_reports: total,
-                        report_count,
-                        reports,
-                    },
-                ));
+                self.event(SinkEvent::ApplicationDescription(ApplicationDescriptionReports {
+                    gpd_id,
+                    total_reports: total,
+                    report_count,
+                    reports,
+                }));
             }
             Ok(complete)
         }
@@ -382,11 +335,9 @@ mod imp {
         /// descriptors are well formed.
         pub(in crate::sink) fn refuses_description(&self, a: &ApplicationInformation<'_>) -> bool {
             a.bits & app_info::APPLICATION_DESCRIPTION != 0
-                && !a
-                    .application_description
-                    .is_some_and(|(total, count, reports)| {
-                        ApplicationDescription::from_parts(total, count, reports).is_ok()
-                    })
+                && !a.application_description.is_some_and(|(total, count, reports)| {
+                    ApplicationDescription::from_parts(total, count, reports).is_ok()
+                })
         }
 
         /// Action 0b101: descriptors for the GPD being collected (completing
@@ -398,9 +349,7 @@ mod imp {
             let Some(Ok(desc)) = pc
                 .application_information
                 .and_then(|a| a.application_description)
-                .map(|(total, count, reports)| {
-                    ApplicationDescription::from_parts(total, count, reports)
-                })
+                .map(|(total, count, reports)| ApplicationDescription::from_parts(total, count, reports))
             else {
                 return (zcl_status::INVALID_FIELD, None);
             };
@@ -429,9 +378,7 @@ mod imp {
             if let Some(Ok(desc)) = pc
                 .application_information
                 .and_then(|a| a.application_description)
-                .map(|(total, count, reports)| {
-                    ApplicationDescription::from_parts(total, count, reports)
-                })
+                .map(|(total, count, reports)| ApplicationDescription::from_parts(total, count, reports))
             {
                 self.report_configured(pc.gpd_id, &desc);
             }
@@ -440,14 +387,12 @@ mod imp {
 
         fn report_configured(&mut self, gpd_id: GpdId, desc: &ApplicationDescription<'_>) {
             if let Ok(reports) = heapless::Vec::from_slice(desc.reports) {
-                self.event(SinkEvent::ApplicationDescription(
-                    ApplicationDescriptionReports {
-                        gpd_id,
-                        total_reports: desc.total_reports,
-                        report_count: desc.report_count,
-                        reports,
-                    },
-                ));
+                self.event(SinkEvent::ApplicationDescription(ApplicationDescriptionReports {
+                    gpd_id,
+                    total_reports: desc.total_reports,
+                    report_count: desc.report_count,
+                    reports,
+                }));
             }
         }
     }

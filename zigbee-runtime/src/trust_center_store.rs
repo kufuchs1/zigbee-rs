@@ -2,9 +2,9 @@
 
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
-use zigbee_bdb::attributes::NetworkKeyUpdateMethod;
-use zigbee_bdb::trust_center::{
-    MAX_TRUST_CENTER_DEVICES, TrustCenterDevice, TrustCenterKeyAttributes, TrustCenterKeyOrigin,
+use zigbee_bdb::{
+    attributes::NetworkKeyUpdateMethod,
+    trust_center::{MAX_TRUST_CENTER_DEVICES, TrustCenterDevice, TrustCenterKeyAttributes, TrustCenterKeyOrigin},
 };
 use zigbee_types::{IeeeAddress, ShortAddress};
 
@@ -56,8 +56,8 @@ pub const MAX_ENCODED_TRUST_CENTER_STATE_LEN: usize = STATE_HEADER_LEN
 #[repr(u8)]
 pub enum NetworkKeyRotationPhase {
     Distributing = 1,
-    Switching = 2,
-    Activating = 3,
+    Switching    = 2,
+    Activating   = 3,
     WaitingForPropagation = 4,
 }
 
@@ -76,8 +76,8 @@ impl NetworkKeyRotationPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetworkKeyRotation {
     pub target_sequence: u8,
-    pub phase: NetworkKeyRotationPhase,
-    pub method: NetworkKeyUpdateMethod,
+    pub phase:           NetworkKeyRotationPhase,
+    pub method:          NetworkKeyUpdateMethod,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,9 +112,9 @@ pub struct PendingTrustCenterLinkKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingApplicationLinkKey {
-    pub initiator_address: IeeeAddress,
-    pub responder_address: IeeeAddress,
-    pub key: [u8; 16],
+    pub initiator_address:      IeeeAddress,
+    pub responder_address:      IeeeAddress,
+    pub key:                    [u8; 16],
     /// Local send progress only; AR=0 supplies no peer installation receipt.
     pub delivered_to_initiator: bool,
     /// Local send progress only; AR=0 supplies no peer installation receipt.
@@ -137,17 +137,17 @@ pub struct PendingUnknownRemoval {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistentTrustCenterState {
-    extended_pan_id: IeeeAddress,
-    pending_application_key: Option<PendingApplicationLinkKey>,
-    rotation: Option<NetworkKeyRotation>,
-    application_key_requests: Vec<ApplicationKeyRequestEntry, MAX_APPLICATION_KEY_REQUESTS>,
-    devices: Vec<PersistentTrustCenterDevice, MAX_TRUST_CENTER_DEVICES>,
-    pending_unknown_removals: Vec<PendingUnknownRemoval, MAX_PENDING_UNKNOWN_REMOVALS>,
+    extended_pan_id:           IeeeAddress,
+    pending_application_key:   Option<PendingApplicationLinkKey>,
+    rotation:                  Option<NetworkKeyRotation>,
+    application_key_requests:  Vec<ApplicationKeyRequestEntry, MAX_APPLICATION_KEY_REQUESTS>,
+    devices:                   Vec<PersistentTrustCenterDevice, MAX_TRUST_CENTER_DEVICES>,
+    pending_unknown_removals:  Vec<PendingUnknownRemoval, MAX_PENDING_UNKNOWN_REMOVALS>,
     /// Exclusive, durably reserved limit of the global outgoing APS counter
     /// (`global-aps-counter`); 0 = never reserved (a record written before
     /// the migration, version <= 4).
     #[cfg(feature = "global-aps-counter")]
-    global_aps_limit: u32,
+    global_aps_limit:          u32,
     /// Root key of an EmberZNet Trust Center in hashed link-key mode, kept
     /// from a restored EZSP backup (`ncp-capacity`, record version 7): every
     /// device the table does not know gets the key that Trust Center gave
@@ -176,7 +176,8 @@ impl PersistentTrustCenterState {
     /// temporary on the stack).
     ///
     /// # Safety
-    /// `slot` must point to valid, properly aligned, uninitialized storage for `Self`.
+    /// `slot` must point to valid, properly aligned, uninitialized storage for
+    /// `Self`.
     pub unsafe fn write_into(slot: *mut Self, extended_pan_id: IeeeAddress) {
         // Every field is written below; a new field must be added there.
         let _exhaustive = |state: &Self| {
@@ -209,21 +210,15 @@ impl PersistentTrustCenterState {
 
     /// The EZSP hashed link-key root kept from a restore, if any.
     #[cfg(feature = "ncp-capacity")]
-    pub const fn ezsp_hashed_link_key_root(&self) -> Option<[u8; 16]> {
-        self.ezsp_hashed_link_key_root
-    }
+    pub const fn ezsp_hashed_link_key_root(&self) -> Option<[u8; 16]> { self.ezsp_hashed_link_key_root }
 
     /// Keep (or forget) the EZSP hashed link-key root.
     #[cfg(feature = "ncp-capacity")]
-    pub fn set_ezsp_hashed_link_key_root(&mut self, root: Option<[u8; 16]>) {
-        self.ezsp_hashed_link_key_root = root;
-    }
+    pub fn set_ezsp_hashed_link_key_root(&mut self, root: Option<[u8; 16]>) { self.ezsp_hashed_link_key_root = root; }
 
     /// Durable limit of the global outgoing APS counter (0 = none yet).
     #[cfg(feature = "global-aps-counter")]
-    pub const fn global_aps_limit(&self) -> u32 {
-        self.global_aps_limit
-    }
+    pub const fn global_aps_limit(&self) -> u32 { self.global_aps_limit }
 
     /// Record a new durable global APS limit; it never moves backwards.
     #[cfg(feature = "global-aps-counter")]
@@ -235,21 +230,13 @@ impl PersistentTrustCenterState {
         true
     }
 
-    pub const fn extended_pan_id(&self) -> IeeeAddress {
-        self.extended_pan_id
-    }
+    pub const fn extended_pan_id(&self) -> IeeeAddress { self.extended_pan_id }
 
-    pub fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool {
-        self.extended_pan_id == *extended_pan_id
-    }
+    pub fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool { self.extended_pan_id == *extended_pan_id }
 
-    pub fn devices(&self) -> &[PersistentTrustCenterDevice] {
-        self.devices.as_slice()
-    }
+    pub fn devices(&self) -> &[PersistentTrustCenterDevice] { self.devices.as_slice() }
 
-    pub fn pending_unknown_removals(&self) -> &[PendingUnknownRemoval] {
-        &self.pending_unknown_removals
-    }
+    pub fn pending_unknown_removals(&self) -> &[PendingUnknownRemoval] { &self.pending_unknown_removals }
 
     pub(crate) fn stage_unknown_removal(
         &mut self,
@@ -263,25 +250,18 @@ impl PersistentTrustCenterState {
         {
             return Err(TrustCenterStoreError::Corrupt);
         }
-        if let Some(existing) = self
-            .pending_unknown_removals
-            .iter_mut()
-            .find(|existing| existing.device_address == pending.device_address)
+        if let Some(existing) =
+            self.pending_unknown_removals.iter_mut().find(|existing| existing.device_address == pending.device_address)
         {
             *existing = pending;
         } else {
-            self.pending_unknown_removals
-                .push(pending)
-                .map_err(|_| TrustCenterStoreError::Full)?;
+            self.pending_unknown_removals.push(pending).map_err(|_| TrustCenterStoreError::Full)?;
         }
         Ok(())
     }
 
     pub(crate) fn remove_unknown_removal(&mut self, address: &IeeeAddress) -> bool {
-        if let Some(index) = self
-            .pending_unknown_removals
-            .iter()
-            .position(|pending| pending.device_address == *address)
+        if let Some(index) = self.pending_unknown_removals.iter().position(|pending| pending.device_address == *address)
         {
             self.pending_unknown_removals.swap_remove(index);
             true
@@ -290,17 +270,11 @@ impl PersistentTrustCenterState {
         }
     }
 
-    pub(crate) fn devices_mut(&mut self) -> &mut [PersistentTrustCenterDevice] {
-        self.devices.as_mut_slice()
-    }
+    pub(crate) fn devices_mut(&mut self) -> &mut [PersistentTrustCenterDevice] { self.devices.as_mut_slice() }
 
-    pub const fn pending_application_key(&self) -> Option<PendingApplicationLinkKey> {
-        self.pending_application_key
-    }
+    pub const fn pending_application_key(&self) -> Option<PendingApplicationLinkKey> { self.pending_application_key }
 
-    pub const fn rotation(&self) -> Option<NetworkKeyRotation> {
-        self.rotation
-    }
+    pub const fn rotation(&self) -> Option<NetworkKeyRotation> { self.rotation }
 
     pub fn set_rotation(&mut self, rotation: Option<NetworkKeyRotation>) {
         self.rotation = rotation;
@@ -311,13 +285,8 @@ impl PersistentTrustCenterState {
         }
     }
 
-    pub fn mark_network_key_delivered(
-        &mut self,
-        address: &IeeeAddress,
-    ) -> Result<(), TrustCenterStoreError> {
-        let stored = self
-            .device_mut(address)
-            .ok_or(TrustCenterStoreError::Corrupt)?;
+    pub fn mark_network_key_delivered(&mut self, address: &IeeeAddress) -> Result<(), TrustCenterStoreError> {
+        let stored = self.device_mut(address).ok_or(TrustCenterStoreError::Corrupt)?;
         stored.new_network_key_delivered = true;
         self.validate()
     }
@@ -331,10 +300,9 @@ impl PersistentTrustCenterState {
         initiator_address: &IeeeAddress,
         responder_address: &IeeeAddress,
     ) -> bool {
-        self.application_key_requests.iter().any(|entry| {
-            entry.initiator_address == *initiator_address
-                && entry.responder_address == *responder_address
-        })
+        self.application_key_requests
+            .iter()
+            .any(|entry| entry.initiator_address == *initiator_address && entry.responder_address == *responder_address)
     }
 
     pub fn allow_application_key_request(
@@ -342,14 +310,9 @@ impl PersistentTrustCenterState {
         initiator_address: IeeeAddress,
         responder_address: IeeeAddress,
     ) -> Result<(), TrustCenterStoreError> {
-        let entry = ApplicationKeyRequestEntry {
-            initiator_address,
-            responder_address,
-        };
+        let entry = ApplicationKeyRequestEntry { initiator_address, responder_address };
         if !self.application_key_requests.contains(&entry) {
-            self.application_key_requests
-                .push(entry)
-                .map_err(|_| TrustCenterStoreError::Full)?;
+            self.application_key_requests.push(entry).map_err(|_| TrustCenterStoreError::Full)?;
         }
         self.validate()
     }
@@ -360,8 +323,7 @@ impl PersistentTrustCenterState {
         responder_address: &IeeeAddress,
     ) -> bool {
         if let Some(index) = self.application_key_requests.iter().position(|entry| {
-            entry.initiator_address == *initiator_address
-                && entry.responder_address == *responder_address
+            entry.initiator_address == *initiator_address && entry.responder_address == *responder_address
         }) {
             self.application_key_requests.swap_remove(index);
             true
@@ -385,45 +347,27 @@ impl PersistentTrustCenterState {
         changed
     }
 
-    pub fn application_key_requests(&self) -> &[ApplicationKeyRequestEntry] {
-        self.application_key_requests.as_slice()
-    }
+    pub fn application_key_requests(&self) -> &[ApplicationKeyRequestEntry] { self.application_key_requests.as_slice() }
 
     pub fn device(&self, address: &IeeeAddress) -> Option<&PersistentTrustCenterDevice> {
-        self.devices
-            .iter()
-            .find(|device| device.device.ieee_address == *address)
+        self.devices.iter().find(|device| device.device.ieee_address == *address)
     }
 
-    pub fn device_mut(
-        &mut self,
-        address: &IeeeAddress,
-    ) -> Option<&mut PersistentTrustCenterDevice> {
-        self.devices
-            .iter_mut()
-            .find(|device| device.device.ieee_address == *address)
+    pub fn device_mut(&mut self, address: &IeeeAddress) -> Option<&mut PersistentTrustCenterDevice> {
+        self.devices.iter_mut().find(|device| device.device.ieee_address == *address)
     }
 
-    pub fn upsert(
-        &mut self,
-        device: PersistentTrustCenterDevice,
-    ) -> Result<(), TrustCenterStoreError> {
+    pub fn upsert(&mut self, device: PersistentTrustCenterDevice) -> Result<(), TrustCenterStoreError> {
         if let Some(existing) = self.device_mut(&device.device.ieee_address) {
             *existing = device;
         } else {
-            self.devices
-                .push(device)
-                .map_err(|_| TrustCenterStoreError::Full)?;
+            self.devices.push(device).map_err(|_| TrustCenterStoreError::Full)?;
         }
         self.validate()
     }
 
     pub fn remove(&mut self, address: &IeeeAddress) -> bool {
-        if let Some(index) = self
-            .devices
-            .iter()
-            .position(|device| device.device.ieee_address == *address)
-        {
+        if let Some(index) = self.devices.iter().position(|device| device.device.ieee_address == *address) {
             self.devices.swap_remove(index);
             true
         } else {
@@ -459,12 +403,7 @@ impl PersistentTrustCenterState {
         }) {
             return Err(TrustCenterStoreError::Corrupt);
         }
-        if self.rotation.is_none()
-            && self
-                .devices
-                .iter()
-                .any(|stored| stored.new_network_key_delivered)
-        {
+        if self.rotation.is_none() && self.devices.iter().any(|stored| stored.new_network_key_delivered) {
             return Err(TrustCenterStoreError::Corrupt);
         }
         for (index, entry) in self.application_key_requests.iter().enumerate() {
@@ -473,9 +412,7 @@ impl PersistentTrustCenterState {
                 || entry.responder_address == [0u8; 8]
                 || entry.responder_address == [0xFFu8; 8]
                 || entry.initiator_address == entry.responder_address
-                || self.application_key_requests[index + 1..]
-                    .iter()
-                    .any(|other| other == entry)
+                || self.application_key_requests[index + 1..].iter().any(|other| other == entry)
             {
                 return Err(TrustCenterStoreError::Corrupt);
             }
@@ -485,21 +422,16 @@ impl PersistentTrustCenterState {
             if !device.active
                 || device.ieee_address == [0u8; 8]
                 || device.ieee_address == [0xFFu8; 8]
-                || self.devices[index + 1..]
-                    .iter()
-                    .any(|other| other.device.ieee_address == device.ieee_address)
+                || self.devices[index + 1..].iter().any(|other| other.device.ieee_address == device.ieee_address)
                 || stored.outgoing_frame_counter >= stored.outgoing_frame_counter_limit
-                || stored.pending_link_key.is_some_and(|pending| {
-                    pending.outgoing_frame_counter >= pending.outgoing_frame_counter_limit
-                })
                 || stored
-                    .confirm_key_pending
-                    .is_some_and(|status| status != 0x00 && status != 0xAD)
+                    .pending_link_key
+                    .is_some_and(|pending| pending.outgoing_frame_counter >= pending.outgoing_frame_counter_limit)
+                || stored.confirm_key_pending.is_some_and(|status| status != 0x00 && status != 0xAD)
             {
                 return Err(TrustCenterStoreError::Corrupt);
             }
-            let provisioned =
-                device.parent_address == [0u8; 8] && device.short_address == ShortAddress(0xFFFF);
+            let provisioned = device.parent_address == [0u8; 8] && device.short_address == ShortAddress(0xFFFF);
             let joined = device.parent_address != [0u8; 8]
                 && device.parent_address != [0xFFu8; 8]
                 && device.short_address.0 <= 0xFFF7;
@@ -526,17 +458,12 @@ impl PersistentTrustCenterState {
     fn needs_hashed_root_layout(&self) -> bool {
         self.ezsp_hashed_link_key_root.is_some()
             || self.devices.iter().any(|stored| {
-                matches!(
-                    stored.device.key_origin,
-                    TrustCenterKeyOrigin::EzspHashed | TrustCenterKeyOrigin::Unknown
-                )
+                matches!(stored.device.key_origin, TrustCenterKeyOrigin::EzspHashed | TrustCenterKeyOrigin::Unknown)
             })
     }
 
     /// Encoded length of [`Self::encode`] for this state.
-    pub fn encoded_len(&self) -> usize {
-        self.encoded_len_as(RECORD_VERSION)
-    }
+    pub fn encoded_len(&self) -> usize { self.encoded_len_as(RECORD_VERSION) }
 
     /// Encoded length in the layout of `version` (the current one, or with
     /// `ncp-capacity` version 6).
@@ -566,10 +493,7 @@ impl PersistentTrustCenterState {
     }
 
     /// Stream the current record version's encoding into `sink`.
-    pub(crate) fn encode_into(
-        &self,
-        sink: &mut impl SnapshotSink,
-    ) -> Result<usize, TrustCenterStoreError> {
+    pub(crate) fn encode_into(&self, sink: &mut impl SnapshotSink) -> Result<usize, TrustCenterStoreError> {
         self.encode_as(sink, RECORD_VERSION)
     }
 
@@ -577,11 +501,7 @@ impl PersistentTrustCenterState {
     /// `ncp-capacity` version 6, [`Self::record_version`]) into `sink`; the
     /// journals write [`Self::record_version`] (the streamed multi-slot
     /// journal encodes without a full-size buffer).
-    pub(crate) fn encode_as(
-        &self,
-        sink: &mut impl SnapshotSink,
-        version: u8,
-    ) -> Result<usize, TrustCenterStoreError> {
+    pub(crate) fn encode_as(&self, sink: &mut impl SnapshotSink, version: u8) -> Result<usize, TrustCenterStoreError> {
         if version != RECORD_VERSION && version != self.record_version() {
             return Err(TrustCenterStoreError::Corrupt);
         }
@@ -594,8 +514,7 @@ impl PersistentTrustCenterState {
             header[10..18].copy_from_slice(&pending.initiator_address);
             header[18..26].copy_from_slice(&pending.responder_address);
             header[26..42].copy_from_slice(&pending.key);
-            header[42] = u8::from(pending.delivered_to_initiator)
-                | (u8::from(pending.delivered_to_responder) << 1);
+            header[42] = u8::from(pending.delivered_to_initiator) | (u8::from(pending.delivered_to_responder) << 1);
         }
         sink.put(&header)?;
         for stored in &self.devices {
@@ -610,11 +529,7 @@ impl PersistentTrustCenterState {
         }
         let mut rotation = [0u8; ROTATION_TRAILER_LEN];
         if let Some(active) = self.rotation {
-            rotation = [
-                active.phase as u8,
-                active.target_sequence,
-                active.method as u8,
-            ];
+            rotation = [active.phase as u8, active.target_sequence, active.method as u8];
         }
         sink.put(&rotation)?;
         sink.put(&[self.pending_unknown_removals.len() as u8])?;
@@ -686,19 +601,13 @@ impl PersistentTrustCenterState {
     /// Version 4: no global APS limit (migrated on the first global-mode
     /// start).
     #[cfg(all(test, feature = "global-aps-counter"))]
-    fn decode_v4(bytes: &[u8]) -> Result<Self, TrustCenterStoreError> {
-        Self::decode_layout(bytes, Layout::V4)
-    }
+    fn decode_v4(bytes: &[u8]) -> Result<Self, TrustCenterStoreError> { Self::decode_layout(bytes, Layout::V4) }
 
     #[cfg(test)]
-    fn decode_v3(bytes: &[u8]) -> Result<Self, TrustCenterStoreError> {
-        Self::decode_layout(bytes, Layout::V3)
-    }
+    fn decode_v3(bytes: &[u8]) -> Result<Self, TrustCenterStoreError> { Self::decode_layout(bytes, Layout::V3) }
 
     #[cfg(test)]
-    fn decode_v1(bytes: &[u8]) -> Result<Self, TrustCenterStoreError> {
-        Self::decode_layout(bytes, Layout::V1)
-    }
+    fn decode_v1(bytes: &[u8]) -> Result<Self, TrustCenterStoreError> { Self::decode_layout(bytes, Layout::V1) }
 
     /// Reset `self` in place to the empty state of `extended_pan_id`.
     pub fn reset(&mut self, extended_pan_id: IeeeAddress) {
@@ -725,13 +634,9 @@ impl PersistentTrustCenterState {
         self.pending_application_key = other.pending_application_key;
         self.rotation = other.rotation;
         // Same capacities: these cannot fail.
-        let _ = self
-            .application_key_requests
-            .extend_from_slice(&other.application_key_requests);
+        let _ = self.application_key_requests.extend_from_slice(&other.application_key_requests);
         let _ = self.devices.extend_from_slice(&other.devices);
-        let _ = self
-            .pending_unknown_removals
-            .extend_from_slice(&other.pending_unknown_removals);
+        let _ = self.pending_unknown_removals.extend_from_slice(&other.pending_unknown_removals);
         #[cfg(feature = "global-aps-counter")]
         {
             self.global_aps_limit = other.global_aps_limit;
@@ -753,14 +658,8 @@ impl PersistentTrustCenterState {
         let trailer_len = usize::from(layout.count_high)
             + if layout.global_limit { 4 } else { 0 }
             + if layout.hashed_root { 17 } else { 0 };
-        let body_len = total
-            .checked_sub(trailer_len)
-            .ok_or(TrustCenterStoreError::Corrupt)?;
-        let count_high = if layout.count_high {
-            source.byte_at(body_len)?
-        } else {
-            0
-        };
+        let body_len = total.checked_sub(trailer_len).ok_or(TrustCenterStoreError::Corrupt)?;
+        let count_high = if layout.count_high { source.byte_at(body_len)? } else { 0 };
         let mut header = [0u8; STATE_HEADER_LEN];
         if body_len < STATE_HEADER_LEN {
             return Err(TrustCenterStoreError::Corrupt);
@@ -781,7 +680,7 @@ impl PersistentTrustCenterState {
                     return Err(TrustCenterStoreError::Corrupt);
                 }
                 None
-            }
+            },
             1 => {
                 if header[42] & !0x03 != 0 {
                     return Err(TrustCenterStoreError::Corrupt);
@@ -799,16 +698,13 @@ impl PersistentTrustCenterState {
                     delivered_to_initiator: header[42] & 0x01 != 0,
                     delivered_to_responder: header[42] & 0x02 != 0,
                 })
-            }
+            },
             _ => return Err(TrustCenterStoreError::Corrupt),
         };
         let mut encoded = [0u8; DEVICE_ENCODED_LEN];
         for _ in 0..count {
             source.take(&mut encoded)?;
-            state
-                .devices
-                .push(decode_device(&encoded, layout)?)
-                .map_err(|_| TrustCenterStoreError::Full)?;
+            state.devices.push(decode_device(&encoded, layout)?).map_err(|_| TrustCenterStoreError::Full)?;
         }
         // Body bytes after the device records.
         let rest = body_len - device_bytes_len;
@@ -833,12 +729,11 @@ impl PersistentTrustCenterState {
                         return Err(TrustCenterStoreError::Corrupt);
                     }
                     None
-                }
+                },
                 phase => Some(NetworkKeyRotation {
                     target_sequence: rotation[1],
-                    phase: NetworkKeyRotationPhase::from_u8(phase)
-                        .ok_or(TrustCenterStoreError::Corrupt)?,
-                    method: NetworkKeyUpdateMethod::from_u8(rotation[2])
+                    phase:           NetworkKeyRotationPhase::from_u8(phase).ok_or(TrustCenterStoreError::Corrupt)?,
+                    method:          NetworkKeyUpdateMethod::from_u8(rotation[2])
                         .ok_or(TrustCenterStoreError::Corrupt)?,
                 }),
             };
@@ -848,10 +743,7 @@ impl PersistentTrustCenterState {
                 }
                 let removal_count = usize::from(source.byte()?);
                 if removal_count > MAX_PENDING_UNKNOWN_REMOVALS
-                    || rest
-                        != removal_offset
-                            + UNKNOWN_REMOVAL_HEADER_LEN
-                            + removal_count * UNKNOWN_REMOVAL_ENTRY_LEN
+                    || rest != removal_offset + UNKNOWN_REMOVAL_HEADER_LEN + removal_count * UNKNOWN_REMOVAL_ENTRY_LEN
                 {
                     return Err(TrustCenterStoreError::Corrupt);
                 }
@@ -864,17 +756,13 @@ impl PersistentTrustCenterState {
                     device_address.copy_from_slice(&entry[8..16]);
                     state
                         .pending_unknown_removals
-                        .push(PendingUnknownRemoval {
-                            parent_address,
-                            device_address,
-                        })
+                        .push(PendingUnknownRemoval { parent_address, device_address })
                         .map_err(|_| TrustCenterStoreError::Full)?;
                 }
             }
         } else if rest != 0 {
             let allow_count = usize::from(source.byte()?);
-            if allow_count > MAX_APPLICATION_KEY_REQUESTS
-                || rest != 1 + allow_count * APPLICATION_KEY_REQUEST_ENTRY_LEN
+            if allow_count > MAX_APPLICATION_KEY_REQUESTS || rest != 1 + allow_count * APPLICATION_KEY_REQUEST_ENTRY_LEN
             {
                 return Err(TrustCenterStoreError::Corrupt);
             }
@@ -928,10 +816,7 @@ impl PersistentTrustCenterState {
             let mut responder_address = [0u8; 8];
             responder_address.copy_from_slice(&entry[8..16]);
             self.application_key_requests
-                .push(ApplicationKeyRequestEntry {
-                    initiator_address,
-                    responder_address,
-                })
+                .push(ApplicationKeyRequestEntry { initiator_address, responder_address })
                 .map_err(|_| TrustCenterStoreError::Full)?;
         }
         Ok(())
@@ -957,10 +842,7 @@ pub trait TrustCenterDeviceStore {
     /// when nothing is committed. Unless `Ok(true)` is returned, `state`
     /// holds unspecified contents (a backend may use it as decode scratch)
     /// and the caller must reset or discard it.
-    fn load_into(
-        &mut self,
-        state: &mut PersistentTrustCenterState,
-    ) -> Result<bool, TrustCenterStoreError>;
+    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError>;
     fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError>;
     fn clear(&mut self) -> Result<(), TrustCenterStoreError>;
 
@@ -968,24 +850,18 @@ pub trait TrustCenterDeviceStore {
     /// of time (`journal-pre-erase`; see `TrustCenterStreamJournal`). Call it
     /// only when an erase may stall the caller. Returns whether it erased
     /// (call again later); stores without a spare sector do nothing.
-    fn pre_erase_step(&mut self) -> Result<bool, TrustCenterStoreError> {
-        Ok(false)
-    }
+    fn pre_erase_step(&mut self) -> Result<bool, TrustCenterStoreError> { Ok(false) }
 
     /// The current sector is half used and the spare one is fully
     /// pre-erased: re-storing the current state now (in a quiet window)
     /// rolls over without an erase and leaves a whole free sector plus a
     /// spare for the next burst of stores (a join stores about ten
     /// snapshots). Stores without a spare sector never ask.
-    fn wants_compaction(&self) -> bool {
-        false
-    }
+    fn wants_compaction(&self) -> bool { false }
 
     /// Store `state` into the spare sector even if the current one has room
     /// (see [`Self::wants_compaction`]); same durability as [`Self::store`].
-    fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
-        self.store(state)
-    }
+    fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> { self.store(state) }
 
     /// By-value [`Self::load_into`] for hosts and tests. Embedded stack
     /// paths must use [`Self::load_into`]: this returns the whole state on
@@ -1002,21 +878,16 @@ pub struct RamTrustCenterDeviceStore {
 }
 
 impl RamTrustCenterDeviceStore {
-    pub const fn new() -> Self {
-        Self { state: None }
-    }
+    pub const fn new() -> Self { Self { state: None } }
 }
 
 impl TrustCenterDeviceStore for RamTrustCenterDeviceStore {
-    fn load_into(
-        &mut self,
-        state: &mut PersistentTrustCenterState,
-    ) -> Result<bool, TrustCenterStoreError> {
+    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
         match &self.state {
             Some(stored) => {
                 state.copy_from(stored);
                 Ok(true)
-            }
+            },
             None => Ok(false),
         }
     }
@@ -1093,8 +964,8 @@ pub struct TrustCenterDeviceJournal<S> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LocatedRecord {
     generation: u32,
-    sector: usize,
-    slot: usize,
+    sector:     usize,
+    slot:       usize,
 }
 
 /// Read-back granularity of the write verification.
@@ -1103,21 +974,12 @@ const _: () = assert!(TRUST_CENTER_JOURNAL_SLOT_SIZE.is_multiple_of(RECORD_READB
 
 impl<S: NorFlash> TrustCenterDeviceJournal<S> {
     pub const fn new(storage: S, first_sector: u32, second_sector: u32) -> Self {
-        Self {
-            storage,
-            sectors: [first_sector, second_sector],
-            current: None,
-            scanned: false,
-        }
+        Self { storage, sectors: [first_sector, second_sector], current: None, scanned: false }
     }
 
-    pub fn storage(&self) -> &S {
-        &self.storage
-    }
+    pub fn storage(&self) -> &S { &self.storage }
 
-    pub fn into_storage(self) -> S {
-        self.storage
-    }
+    pub fn into_storage(self) -> S { self.storage }
 
     fn geometry_ok(&self) -> bool {
         self.sectors[0] != self.sectors[1]
@@ -1132,10 +994,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
             && RECORD_PREFIX_LEN.is_multiple_of(S::WRITE_SIZE)
             && RECORD_COMMIT_OFFSET.is_multiple_of(S::WRITE_SIZE)
             && RECORD_COMMIT.len().is_multiple_of(S::WRITE_SIZE)
-            && self
-                .sectors
-                .iter()
-                .all(|sector| (*sector as usize).is_multiple_of(S::ERASE_SIZE))
+            && self.sectors.iter().all(|sector| (*sector as usize).is_multiple_of(S::ERASE_SIZE))
             && self.sectors.iter().all(|sector| {
                 (*sector as usize)
                     .checked_add(TRUST_CENTER_JOURNAL_SECTOR_SIZE)
@@ -1154,9 +1013,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
         output: &mut [u8; TRUST_CENTER_JOURNAL_SLOT_SIZE],
     ) -> Result<(), TrustCenterStoreError> {
         let address = self.slot_address(sector, slot);
-        self.storage
-            .read(address, output)
-            .map_err(|_| TrustCenterStoreError::Hardware)
+        self.storage.read(address, output).map_err(|_| TrustCenterStoreError::Hardware)
     }
 
     /// Generation of a committed record whose framing (magic, known version,
@@ -1185,10 +1042,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
         #[cfg(not(feature = "global-aps-counter"))]
         let known_version = matches!(
             record[4],
-            LEGACY_RECORD_VERSION
-                | ROTATION_RECORD_VERSION
-                | UNKNOWN_REMOVAL_RECORD_VERSION
-                | RECORD_VERSION
+            LEGACY_RECORD_VERSION | ROTATION_RECORD_VERSION | UNKNOWN_REMOVAL_RECORD_VERSION | RECORD_VERSION
         );
         if record[0..4] != RECORD_MAGIC
             || !known_version
@@ -1197,8 +1051,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
             return None;
         }
         let encoded_len = u16::from_le_bytes([record[5], record[6]]) as usize;
-        if encoded_len > MAX_ENCODED_TRUST_CENTER_STATE_LEN || encoded_len > RECORD_ENCODED_CAPACITY
-        {
+        if encoded_len > MAX_ENCODED_TRUST_CENTER_STATE_LEN || encoded_len > RECORD_ENCODED_CAPACITY {
             return None;
         }
         let expected_crc = u32::from_le_bytes([
@@ -1210,9 +1063,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
         if crate::security_journal::crc32(&record[..RECORD_CRC_OFFSET]) != expected_crc {
             return None;
         }
-        Some(u32::from_le_bytes([
-            record[8], record[9], record[10], record[11],
-        ]))
+        Some(u32::from_le_bytes([record[8], record[9], record[10], record[11]]))
     }
 
     /// Validate and decode one record into `state` in place; its generation,
@@ -1231,10 +1082,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
 
     /// Newest committed record by framing and CRC only (no decode), with a
     /// generation below `below` when given.
-    fn newest_framed(
-        &mut self,
-        below: Option<u32>,
-    ) -> Result<Option<LocatedRecord>, TrustCenterStoreError> {
+    fn newest_framed(&mut self, below: Option<u32>) -> Result<Option<LocatedRecord>, TrustCenterStoreError> {
         let mut newest: Option<LocatedRecord> = None;
         let mut record = [0u8; TRUST_CENTER_JOURNAL_SLOT_SIZE];
         for sector in 0..2 {
@@ -1246,11 +1094,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
                 if below.is_none_or(|bound| generation < bound)
                     && newest.is_none_or(|current| generation > current.generation)
                 {
-                    newest = Some(LocatedRecord {
-                        generation,
-                        sector,
-                        slot,
-                    });
+                    newest = Some(LocatedRecord { generation, sector, slot });
                 }
             }
         }
@@ -1289,9 +1133,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
         'slots: for slot in 0..TRUST_CENTER_JOURNAL_SLOTS_PER_SECTOR {
             let base = self.slot_address(sector, slot);
             for offset in (0..TRUST_CENTER_JOURNAL_SLOT_SIZE).step_by(RECORD_READBACK) {
-                self.storage
-                    .read(base + offset as u32, &mut chunk)
-                    .map_err(|_| TrustCenterStoreError::Hardware)?;
+                self.storage.read(base + offset as u32, &mut chunk).map_err(|_| TrustCenterStoreError::Hardware)?;
                 if chunk.iter().any(|byte| *byte != 0xFF) {
                     continue 'slots;
                 }
@@ -1314,10 +1156,8 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
         let version = state.record_version();
         record[4] = version;
         // Encode in place: the bytes after the encoding stay erased.
-        let encoded_len = state.encode_as(
-            &mut SliceSink::new(&mut record[RECORD_ENCODED_OFFSET..RECORD_CRC_OFFSET]),
-            version,
-        )?;
+        let encoded_len =
+            state.encode_as(&mut SliceSink::new(&mut record[RECORD_ENCODED_OFFSET..RECORD_CRC_OFFSET]), version)?;
         record[5..7].copy_from_slice(&(encoded_len as u16).to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
@@ -1325,25 +1165,18 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot);
-        self.storage
-            .write(address, &record[..RECORD_PREFIX_LEN])
-            .map_err(|_| TrustCenterStoreError::Hardware)?;
+        self.storage.write(address, &record[..RECORD_PREFIX_LEN]).map_err(|_| TrustCenterStoreError::Hardware)?;
         // TLSR8258 can only program from SRAM; stage the marker on the stack.
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
-            .write(
-                address + RECORD_COMMIT_OFFSET as u32,
-                &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4],
-            )
+            .write(address + RECORD_COMMIT_OFFSET as u32, &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4])
             .map_err(|_| TrustCenterStoreError::Hardware)?;
 
         // Byte-compare the whole programmed slot with the record: identical
         // bytes decode to the identical state.
         let mut chunk = [0u8; RECORD_READBACK];
         for offset in (0..TRUST_CENTER_JOURNAL_SLOT_SIZE).step_by(RECORD_READBACK) {
-            self.storage
-                .read(address + offset as u32, &mut chunk)
-                .map_err(|_| TrustCenterStoreError::Hardware)?;
+            self.storage.read(address + offset as u32, &mut chunk).map_err(|_| TrustCenterStoreError::Hardware)?;
             if chunk[..] != record[offset..offset + RECORD_READBACK] {
                 return Err(TrustCenterStoreError::Hardware);
             }
@@ -1362,10 +1195,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
 }
 
 impl<S: NorFlash> TrustCenterDeviceStore for TrustCenterDeviceJournal<S> {
-    fn load_into(
-        &mut self,
-        state: &mut PersistentTrustCenterState,
-    ) -> Result<bool, TrustCenterStoreError> {
+    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
         if !self.geometry_ok() {
             return Err(TrustCenterStoreError::Hardware);
         }
@@ -1407,24 +1237,14 @@ impl<S: NorFlash> TrustCenterDeviceStore for TrustCenterDeviceJournal<S> {
         }
         let current = self.current()?;
         let generation = match &current {
-            Some(located) => located
-                .generation
-                .checked_add(1)
-                .ok_or(TrustCenterStoreError::GenerationExhausted)?,
+            Some(located) => located.generation.checked_add(1).ok_or(TrustCenterStoreError::GenerationExhausted)?,
             None => 0,
         };
 
         if let Some(located) = current {
             if let Some(slot) = self.first_erased_slot(located.sector)? {
                 let result = self.write_record(located.sector, slot, generation, state);
-                self.cache_result(
-                    &result,
-                    LocatedRecord {
-                        generation,
-                        sector: located.sector,
-                        slot,
-                    },
-                );
+                self.cache_result(&result, LocatedRecord { generation, sector: located.sector, slot });
                 return result;
             }
             let target = 1 - located.sector;
@@ -1434,14 +1254,7 @@ impl<S: NorFlash> TrustCenterDeviceStore for TrustCenterDeviceJournal<S> {
                 .erase(sector, sector + TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32)
                 .map_err(|_| TrustCenterStoreError::Hardware)
                 .and_then(|()| self.write_record(target, 0, generation, state));
-            self.cache_result(
-                &result,
-                LocatedRecord {
-                    generation,
-                    sector: target,
-                    slot: 0,
-                },
-            );
+            self.cache_result(&result, LocatedRecord { generation, sector: target, slot: 0 });
             return result;
         }
 
@@ -1451,14 +1264,7 @@ impl<S: NorFlash> TrustCenterDeviceStore for TrustCenterDeviceJournal<S> {
             .erase(sector, sector + TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32)
             .map_err(|_| TrustCenterStoreError::Hardware)
             .and_then(|()| self.write_record(0, 0, generation, state));
-        self.cache_result(
-            &result,
-            LocatedRecord {
-                generation,
-                sector: 0,
-                slot: 0,
-            },
-        );
+        self.cache_result(&result, LocatedRecord { generation, sector: 0, slot: 0 });
         result
     }
 
@@ -1518,61 +1324,43 @@ fn decode_attributes(value: u8) -> Result<TrustCenterKeyAttributes, TrustCenterS
 struct Layout {
     /// Version 2: application-key allowlist count is mandatory, followed by
     /// the network-key rotation trailer.
-    rotation: bool,
+    rotation:          bool,
     /// Version 3: parent-directed removal intents for unknown devices.
-    unknown_removals: bool,
+    unknown_removals:  bool,
     /// Version 4: router capability flag in each device record.
     router_capability: bool,
     /// Version 6: high byte of the device count before the APS limit.
-    count_high: bool,
+    count_high:        bool,
     /// Version 5: durable global outgoing APS limit.
-    global_limit: bool,
+    global_limit:      bool,
     /// Version 7: EZSP hashed link-key root after the global limit.
-    hashed_root: bool,
+    hashed_root:       bool,
 }
 
 impl Layout {
-    const V1: Self = Self {
-        rotation: false,
-        unknown_removals: false,
-        router_capability: false,
-        count_high: false,
-        global_limit: false,
-        hashed_root: false,
-    };
-    const V2: Self = Self {
-        rotation: true,
-        ..Self::V1
-    };
-    const V3: Self = Self {
-        unknown_removals: true,
-        ..Self::V2
-    };
-    const V4: Self = Self {
-        router_capability: true,
-        ..Self::V3
-    };
-    #[cfg(feature = "global-aps-counter")]
-    const V5: Self = Self {
-        global_limit: true,
-        ..Self::V4
-    };
-    #[cfg(feature = "ncp-capacity")]
-    const V6: Self = Self {
-        count_high: true,
-        ..Self::V5
-    };
-    #[cfg(feature = "ncp-capacity")]
-    const V7: Self = Self {
-        hashed_root: true,
-        ..Self::V6
-    };
     #[cfg(not(feature = "global-aps-counter"))]
     const CURRENT: Self = Self::V4;
     #[cfg(all(feature = "global-aps-counter", not(feature = "ncp-capacity")))]
     const CURRENT: Self = Self::V5;
     #[cfg(feature = "ncp-capacity")]
     const CURRENT: Self = Self::V7;
+    const V1: Self = Self {
+        rotation:          false,
+        unknown_removals:  false,
+        router_capability: false,
+        count_high:        false,
+        global_limit:      false,
+        hashed_root:       false,
+    };
+    const V2: Self = Self { rotation: true, ..Self::V1 };
+    const V3: Self = Self { unknown_removals: true, ..Self::V2 };
+    const V4: Self = Self { router_capability: true, ..Self::V3 };
+    #[cfg(feature = "global-aps-counter")]
+    const V5: Self = Self { global_limit: true, ..Self::V4 };
+    #[cfg(feature = "ncp-capacity")]
+    const V6: Self = Self { count_high: true, ..Self::V5 };
+    #[cfg(feature = "ncp-capacity")]
+    const V7: Self = Self { hashed_root: true, ..Self::V6 };
 }
 
 /// The layout of record `version`; `None` for one this build cannot read.
@@ -1619,13 +1407,11 @@ pub(crate) trait SnapshotSource {
 /// [`SnapshotSink`] over a bounded byte slice.
 pub(crate) struct SliceSink<'a> {
     output: &'a mut [u8],
-    len: usize,
+    len:    usize,
 }
 
 impl<'a> SliceSink<'a> {
-    pub(crate) fn new(output: &'a mut [u8]) -> Self {
-        Self { output, len: 0 }
-    }
+    pub(crate) fn new(output: &'a mut [u8]) -> Self { Self { output, len: 0 } }
 }
 
 impl SnapshotSink for SliceSink<'_> {
@@ -1647,15 +1433,11 @@ pub(crate) struct SliceSource<'a> {
 }
 
 impl<'a> SliceSource<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes }
-    }
+    pub(crate) fn new(bytes: &'a [u8]) -> Self { Self { bytes } }
 }
 
 impl SnapshotSource for SliceSource<'_> {
-    fn remaining(&self) -> usize {
-        self.bytes.len()
-    }
+    fn remaining(&self) -> usize { self.bytes.len() }
 
     fn take(&mut self, out: &mut [u8]) -> Result<(), TrustCenterStoreError> {
         if out.len() > self.bytes.len() {
@@ -1668,10 +1450,7 @@ impl SnapshotSource for SliceSource<'_> {
     }
 
     fn byte_at(&mut self, index: usize) -> Result<u8, TrustCenterStoreError> {
-        self.bytes
-            .get(index)
-            .copied()
-            .ok_or(TrustCenterStoreError::Corrupt)
+        self.bytes.get(index).copied().ok_or(TrustCenterStoreError::Corrupt)
     }
 }
 
@@ -1690,11 +1469,7 @@ fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LE
         | (u8::from(stored.network_key_pending) << 2)
         | (u8::from(stored.confirm_key_pending.is_some()) << 3)
         | (u8::from(stored.removal_pending) << 4)
-        | (u8::from(
-            stored
-                .pending_link_key
-                .is_some_and(|pending| pending.transported),
-        ) << 5)
+        | (u8::from(stored.pending_link_key.is_some_and(|pending| pending.transported)) << 5)
         | (u8::from(stored.new_network_key_delivered) << 6)
         | (u8::from(stored.is_router.is_some()) << 7);
     output[38..42].copy_from_slice(&stored.outgoing_frame_counter.to_le_bytes());
@@ -1705,8 +1480,7 @@ fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LE
         output[66..70].copy_from_slice(&pending.outgoing_frame_counter.to_le_bytes());
         output[70..74].copy_from_slice(&pending.outgoing_frame_counter_limit.to_le_bytes());
     }
-    output[74] =
-        stored.confirm_key_pending.unwrap_or(0) | (u8::from(stored.is_router == Some(true)) << 6);
+    output[74] = stored.confirm_key_pending.unwrap_or(0) | (u8::from(stored.is_router == Some(true)) << 6);
     output
 }
 
@@ -1733,12 +1507,7 @@ fn decode_device(
         return Err(TrustCenterStoreError::Corrupt);
     }
     let word = |offset: usize| {
-        u32::from_le_bytes([
-            encoded[offset],
-            encoded[offset + 1],
-            encoded[offset + 2],
-            encoded[offset + 3],
-        ])
+        u32::from_le_bytes([encoded[offset], encoded[offset + 1], encoded[offset + 2], encoded[offset + 3]])
     };
     let pending_link_key = if encoded[37] & 0x02 != 0 {
         let mut key = [0u8; 16];
@@ -1839,16 +1608,13 @@ mod tests {
     fn rich_state() -> PersistentTrustCenterState {
         let mut state = state();
         state.set_rotation(Some(NetworkKeyRotation {
-            phase: NetworkKeyRotationPhase::Distributing,
-            method: NetworkKeyUpdateMethod::Broadcast,
+            phase:           NetworkKeyRotationPhase::Distributing,
+            method:          NetworkKeyUpdateMethod::Broadcast,
             target_sequence: 3,
         }));
         state.allow_application_key_request(DEVICE, PARENT).unwrap();
         state
-            .stage_unknown_removal(PendingUnknownRemoval {
-                parent_address: PARENT,
-                device_address: [0x55; 8],
-            })
+            .stage_unknown_removal(PendingUnknownRemoval { parent_address: PARENT, device_address: [0x55; 8] })
             .unwrap();
         #[cfg(feature = "global-aps-counter")]
         assert!(state.set_global_aps_limit(0x8000));
@@ -1890,16 +1656,10 @@ mod tests {
         let state = state();
         let mut encoded = [0u8; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
         let len = state.encode(&mut encoded);
-        assert_eq!(
-            PersistentTrustCenterState::decode(&encoded[..len]).unwrap(),
-            state
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&encoded[..len]).unwrap(), state);
         assert_eq!(
             PersistentTrustCenterState::decode_v1(
-                &encoded[..len
-                    - GLOBAL_APS_TRAILER_LEN
-                    - ROTATION_TRAILER_LEN
-                    - UNKNOWN_REMOVAL_HEADER_LEN]
+                &encoded[..len - GLOBAL_APS_TRAILER_LEN - ROTATION_TRAILER_LEN - UNKNOWN_REMOVAL_HEADER_LEN]
             )
             .unwrap(),
             state,
@@ -1917,10 +1677,7 @@ mod tests {
                 device.confirm_key_pending = status;
                 let mut encoded = [0; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
                 let len = state.encode(&mut encoded);
-                assert_eq!(
-                    PersistentTrustCenterState::decode(&encoded[..len]),
-                    Ok(state)
-                );
+                assert_eq!(PersistentTrustCenterState::decode(&encoded[..len]), Ok(state));
             }
         }
     }
@@ -1930,9 +1687,7 @@ mod tests {
         let state = state();
         let mut encoded = [0; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
         let len = state.encode(&mut encoded);
-        let decoded =
-            PersistentTrustCenterState::decode_v3(&encoded[..len - GLOBAL_APS_TRAILER_LEN])
-                .unwrap();
+        let decoded = PersistentTrustCenterState::decode_v3(&encoded[..len - GLOBAL_APS_TRAILER_LEN]).unwrap();
         assert_eq!(decoded.device(&DEVICE).unwrap().is_router, None);
         encoded[STATE_HEADER_LEN + 37] |= 0x80;
         assert_eq!(
@@ -1944,9 +1699,7 @@ mod tests {
     #[test]
     fn snapshot_round_trip_preserves_directional_application_key_allowlist() {
         let mut state = state();
-        state
-            .allow_application_key_request(DEVICE, [0x55; 8])
-            .unwrap();
+        state.allow_application_key_request(DEVICE, [0x55; 8]).unwrap();
         let mut encoded = [0u8; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
         let len = state.encode(&mut encoded);
 
@@ -1959,25 +1712,19 @@ mod tests {
     fn snapshot_round_trip_preserves_unicast_rotation_progress() {
         let mut state = state();
         state.set_rotation(Some(NetworkKeyRotation {
-            phase: NetworkKeyRotationPhase::Distributing,
-            method: NetworkKeyUpdateMethod::Unicast,
+            phase:           NetworkKeyRotationPhase::Distributing,
+            method:          NetworkKeyUpdateMethod::Unicast,
             target_sequence: 0,
         }));
         state.mark_network_key_delivered(&DEVICE).unwrap();
         let mut encoded = [0u8; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
         let len = state.encode(&mut encoded);
 
-        assert_eq!(
-            PersistentTrustCenterState::decode(&encoded[..len]).unwrap(),
-            state
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&encoded[..len]).unwrap(), state);
         encoded[STATE_HEADER_LEN + 37] &= !0x40;
         assert!(
             !PersistentTrustCenterState::decode_v1(
-                &encoded[..len
-                    - GLOBAL_APS_TRAILER_LEN
-                    - ROTATION_TRAILER_LEN
-                    - UNKNOWN_REMOVAL_HEADER_LEN]
+                &encoded[..len - GLOBAL_APS_TRAILER_LEN - ROTATION_TRAILER_LEN - UNKNOWN_REMOVAL_HEADER_LEN]
             )
             .unwrap()
             .device(&DEVICE)
@@ -1993,10 +1740,7 @@ mod tests {
         let mut encoded = [0u8; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
         let len = state.encode(&mut encoded);
         encoded[STATE_HEADER_LEN + 37] |= 0x40;
-        assert_eq!(
-            PersistentTrustCenterState::decode(&encoded[..len]),
-            Err(TrustCenterStoreError::Corrupt)
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&encoded[..len]), Err(TrustCenterStoreError::Corrupt));
     }
 
     #[test]
@@ -2018,55 +1762,32 @@ mod tests {
     struct MockError;
 
     impl embedded_storage::nor_flash::NorFlashError for MockError {
-        fn kind(&self) -> NorFlashErrorKind {
-            NorFlashErrorKind::Other
-        }
+        fn kind(&self) -> NorFlashErrorKind { NorFlashErrorKind::Other }
     }
 
     #[derive(Clone)]
     struct MockFlash {
-        bytes: [u8; TRUST_CENTER_JOURNAL_SECTOR_SIZE * 2],
+        bytes:                   [u8; TRUST_CENTER_JOURNAL_SECTOR_SIZE * 2],
         programs_before_failure: Option<usize>,
     }
 
     impl MockFlash {
-        fn new() -> Self {
-            Self {
-                bytes: [0xFF; TRUST_CENTER_JOURNAL_SECTOR_SIZE * 2],
-                programs_before_failure: None,
-            }
-        }
+        fn new() -> Self { Self { bytes: [0xFF; TRUST_CENTER_JOURNAL_SECTOR_SIZE * 2], programs_before_failure: None } }
 
-        fn legacy_record(
-            state: &PersistentTrustCenterState,
-            version: u8,
-        ) -> [u8; TRUST_CENTER_JOURNAL_SLOT_SIZE] {
+        fn legacy_record(state: &PersistentTrustCenterState, version: u8) -> [u8; TRUST_CENTER_JOURNAL_SLOT_SIZE] {
             let mut record = [0xFFu8; TRUST_CENTER_JOURNAL_SLOT_SIZE];
             record[0..4].copy_from_slice(&RECORD_MAGIC);
             record[4] = version;
             let mut encoded = [0u8; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
             let current_len = state.encode(&mut encoded);
             let encoded_len = current_len
-                - if version < RECORD_VERSION {
-                    GLOBAL_APS_TRAILER_LEN
-                } else {
-                    0
-                }
-                - if version < UNKNOWN_REMOVAL_RECORD_VERSION {
-                    UNKNOWN_REMOVAL_HEADER_LEN
-                } else {
-                    0
-                }
-                - if version == LEGACY_RECORD_VERSION {
-                    ROTATION_TRAILER_LEN
-                } else {
-                    0
-                };
+                - if version < RECORD_VERSION { GLOBAL_APS_TRAILER_LEN } else { 0 }
+                - if version < UNKNOWN_REMOVAL_RECORD_VERSION { UNKNOWN_REMOVAL_HEADER_LEN } else { 0 }
+                - if version == LEGACY_RECORD_VERSION { ROTATION_TRAILER_LEN } else { 0 };
             record[5..7].copy_from_slice(&(encoded_len as u16).to_le_bytes());
             record[7] = 0;
             record[8..12].copy_from_slice(&1u32.to_le_bytes());
-            record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + encoded_len]
-                .copy_from_slice(&encoded[..encoded_len]);
+            record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + encoded_len].copy_from_slice(&encoded[..encoded_len]);
             // Version 5 is the version-4 body plus the APS limit, without the
             // version-6 device-count high byte.
             #[cfg(feature = "ncp-capacity")]
@@ -2101,20 +1822,15 @@ mod tests {
             Ok(())
         }
 
-        fn capacity(&self) -> usize {
-            self.bytes.len()
-        }
+        fn capacity(&self) -> usize { self.bytes.len() }
     }
 
     impl NorFlash for MockFlash {
-        const WRITE_SIZE: usize = 1;
         const ERASE_SIZE: usize = TRUST_CENTER_JOURNAL_SECTOR_SIZE;
+        const WRITE_SIZE: usize = 1;
 
         fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
-            let range = self
-                .bytes
-                .get_mut(from as usize..to as usize)
-                .ok_or(MockError)?;
+            let range = self.bytes.get_mut(from as usize..to as usize).ok_or(MockError)?;
             range.fill(0xFF);
             Ok(())
         }
@@ -2141,11 +1857,7 @@ mod tests {
 
     #[test]
     fn journal_rollover_restores_the_latest_committed_generation() {
-        let mut journal = TrustCenterDeviceJournal::new(
-            MockFlash::new(),
-            0,
-            TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut journal = TrustCenterDeviceJournal::new(MockFlash::new(), 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
         let mut expected = state();
         for counter in 0x1000..0x1005 {
             let device = expected.device_mut(&DEVICE).unwrap();
@@ -2155,8 +1867,7 @@ mod tests {
         }
 
         let flash = journal.into_storage();
-        let mut reopened =
-            TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
+        let mut reopened = TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(reopened.load(), Ok(Some(expected)));
     }
 
@@ -2175,52 +1886,35 @@ mod tests {
             let mut flash = MockFlash::new();
             flash.bytes[..TRUST_CENTER_JOURNAL_SLOT_SIZE]
                 .copy_from_slice(&MockFlash::legacy_record(&expected, version));
-            let mut journal =
-                TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
+            let mut journal = TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
             assert_eq!(journal.load(), Ok(Some(expected.clone())));
 
             let mut updated = expected;
             updated.device_mut(&DEVICE).unwrap().incoming_frame_counter = 0x345;
             journal.store(&updated).unwrap();
             let flash = journal.into_storage();
-            assert_eq!(
-                flash.bytes[TRUST_CENTER_JOURNAL_SECTOR_SIZE + 4],
-                updated.record_version()
-            );
+            assert_eq!(flash.bytes[TRUST_CENTER_JOURNAL_SECTOR_SIZE + 4], updated.record_version());
 
-            let mut reopened =
-                TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
+            let mut reopened = TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
             assert_eq!(reopened.load(), Ok(Some(updated)));
         }
     }
 
     #[test]
     fn interrupted_commit_preserves_the_previous_device_database() {
-        let mut journal = TrustCenterDeviceJournal::new(
-            MockFlash::new(),
-            0,
-            TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut journal = TrustCenterDeviceJournal::new(MockFlash::new(), 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
         let expected = state();
         journal.store(&expected).unwrap();
 
         let mut flash = journal.into_storage();
         flash.programs_before_failure = Some(1);
-        let mut interrupted =
-            TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
+        let mut interrupted = TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
         let mut replacement = expected.clone();
-        replacement
-            .device_mut(&DEVICE)
-            .unwrap()
-            .incoming_frame_counter = 0x333;
-        assert_eq!(
-            interrupted.store(&replacement),
-            Err(TrustCenterStoreError::Hardware)
-        );
+        replacement.device_mut(&DEVICE).unwrap().incoming_frame_counter = 0x333;
+        assert_eq!(interrupted.store(&replacement), Err(TrustCenterStoreError::Hardware));
 
         let flash = interrupted.into_storage();
-        let mut reopened =
-            TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
+        let mut reopened = TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(reopened.load(), Ok(Some(expected)));
     }
 
@@ -2231,46 +1925,23 @@ mod tests {
             let mut address = [0x99; 8];
             address[0] = index as u8;
             state
-                .stage_unknown_removal(PendingUnknownRemoval {
-                    parent_address: PARENT,
-                    device_address: address,
-                })
+                .stage_unknown_removal(PendingUnknownRemoval { parent_address: PARENT, device_address: address })
                 .unwrap();
         }
         let mut bytes = [0; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
         let len = state.encode(&mut bytes);
-        assert_eq!(
-            PersistentTrustCenterState::decode(&bytes[..len]),
-            Ok(state.clone())
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&bytes[..len]), Ok(state.clone()));
         assert_eq!(state.devices().len(), 1);
-        assert_eq!(
-            state.pending_unknown_removals().len(),
-            MAX_PENDING_UNKNOWN_REMOVALS
-        );
+        assert_eq!(state.pending_unknown_removals().len(), MAX_PENDING_UNKNOWN_REMOVALS);
         let before = state.clone();
         assert_eq!(
-            state.stage_unknown_removal(PendingUnknownRemoval {
-                parent_address: PARENT,
-                device_address: [0x88; 8],
-            }),
+            state.stage_unknown_removal(PendingUnknownRemoval { parent_address: PARENT, device_address: [0x88; 8] }),
             Err(TrustCenterStoreError::Full)
         );
-        assert_eq!(
-            state, before,
-            "capacity failure must not silently drop or replace an intent"
-        );
+        assert_eq!(state, before, "capacity failure must not silently drop or replace an intent");
         let pending = state.pending_unknown_removals()[0];
-        state
-            .stage_unknown_removal(PendingUnknownRemoval {
-                parent_address: [0x77; 8],
-                ..pending
-            })
-            .unwrap();
-        assert_eq!(
-            state.pending_unknown_removals().len(),
-            MAX_PENDING_UNKNOWN_REMOVALS
-        );
+        state.stage_unknown_removal(PendingUnknownRemoval { parent_address: [0x77; 8], ..pending }).unwrap();
+        assert_eq!(state.pending_unknown_removals().len(), MAX_PENDING_UNKNOWN_REMOVALS);
         assert!(state.device(&pending.device_address).is_none());
     }
 
@@ -2278,48 +1949,25 @@ mod tests {
     fn unknown_removal_decoder_rejects_truncation_duplicates_and_invalid_addresses() {
         let mut state = state();
         for device_address in [[0x55; 8], [0x66; 8]] {
-            state
-                .stage_unknown_removal(PendingUnknownRemoval {
-                    parent_address: PARENT,
-                    device_address,
-                })
-                .unwrap();
+            state.stage_unknown_removal(PendingUnknownRemoval { parent_address: PARENT, device_address }).unwrap();
         }
         let mut bytes = [0; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
         let len = state.encode(&mut bytes);
-        let count_offset = len
-            - GLOBAL_APS_TRAILER_LEN
-            - UNKNOWN_REMOVAL_HEADER_LEN
-            - 2 * UNKNOWN_REMOVAL_ENTRY_LEN;
+        let count_offset = len - GLOBAL_APS_TRAILER_LEN - UNKNOWN_REMOVAL_HEADER_LEN - 2 * UNKNOWN_REMOVAL_ENTRY_LEN;
         let first = count_offset + UNKNOWN_REMOVAL_HEADER_LEN;
-        assert_eq!(
-            PersistentTrustCenterState::decode(&bytes[..len - 1]),
-            Err(TrustCenterStoreError::Corrupt)
-        );
-        assert_eq!(
-            PersistentTrustCenterState::decode(&bytes[..len + 1]),
-            Err(TrustCenterStoreError::Corrupt)
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&bytes[..len - 1]), Err(TrustCenterStoreError::Corrupt));
+        assert_eq!(PersistentTrustCenterState::decode(&bytes[..len + 1]), Err(TrustCenterStoreError::Corrupt));
         let mut bad = bytes;
         bad[count_offset] = (MAX_PENDING_UNKNOWN_REMOVALS + 1) as u8;
-        assert_eq!(
-            PersistentTrustCenterState::decode(&bad[..len]),
-            Err(TrustCenterStoreError::Corrupt)
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&bad[..len]), Err(TrustCenterStoreError::Corrupt));
         for bad_address in [[0; 8], [0xFF; 8], DEVICE, [0x66; 8]] {
             let mut bad = bytes;
             bad[first + 8..first + 16].copy_from_slice(&bad_address);
-            assert_eq!(
-                PersistentTrustCenterState::decode(&bad[..len]),
-                Err(TrustCenterStoreError::Corrupt)
-            );
+            assert_eq!(PersistentTrustCenterState::decode(&bad[..len]), Err(TrustCenterStoreError::Corrupt));
         }
         let mut bad = bytes;
         bad[first..first + 8].fill(0);
-        assert_eq!(
-            PersistentTrustCenterState::decode(&bad[..len]),
-            Err(TrustCenterStoreError::Corrupt)
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&bad[..len]), Err(TrustCenterStoreError::Corrupt));
     }
 
     #[test]
@@ -2327,27 +1975,17 @@ mod tests {
         let empty = state();
         let mut pending = empty.clone();
         pending
-            .stage_unknown_removal(PendingUnknownRemoval {
-                parent_address: PARENT,
-                device_address: [0x99; 8],
-            })
+            .stage_unknown_removal(PendingUnknownRemoval { parent_address: PARENT, device_address: [0x99; 8] })
             .unwrap();
         for (before, after) in [(&empty, &pending), (&pending, &empty)] {
-            let mut initial = TrustCenterDeviceJournal::new(
-                MockFlash::new(),
-                0,
-                TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32,
-            );
+            let mut initial =
+                TrustCenterDeviceJournal::new(MockFlash::new(), 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
             initial.store(before).unwrap();
             let flash = initial.into_storage();
             for programs in 0..=2 {
                 let mut faulty = flash.clone();
                 faulty.programs_before_failure = Some(programs);
-                let mut journal = TrustCenterDeviceJournal::new(
-                    faulty,
-                    0,
-                    TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32,
-                );
+                let mut journal = TrustCenterDeviceJournal::new(faulty, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
                 let result = journal.store(after);
                 let expected = if programs < 2 {
                     assert_eq!(result, Err(TrustCenterStoreError::Hardware));
@@ -2356,11 +1994,8 @@ mod tests {
                     assert_eq!(result, Ok(()));
                     after
                 };
-                let mut rebooted = TrustCenterDeviceJournal::new(
-                    journal.into_storage(),
-                    0,
-                    TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32,
-                );
+                let mut rebooted =
+                    TrustCenterDeviceJournal::new(journal.into_storage(), 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
                 assert_eq!(rebooted.load(), Ok(Some(expected.clone())));
             }
         }
@@ -2368,43 +2003,25 @@ mod tests {
 
     #[test]
     fn journal_checks_crc_and_refuses_generation_wraparound() {
-        let mut journal = TrustCenterDeviceJournal::new(
-            MockFlash::new(),
-            0,
-            TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut journal = TrustCenterDeviceJournal::new(MockFlash::new(), 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(journal.load(), Ok(None), "erased journal");
         let expected = state();
         journal.store(&expected).unwrap();
         let flash = journal.into_storage();
         let mut bad_crc = flash.clone();
         bad_crc.bytes[RECORD_ENCODED_OFFSET] ^= 1;
-        let mut corrupt =
-            TrustCenterDeviceJournal::new(bad_crc, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
-        assert_eq!(
-            corrupt.load(),
-            Ok(None),
-            "an invalid CRC cannot restore keys or intents"
-        );
+        let mut corrupt = TrustCenterDeviceJournal::new(bad_crc, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
+        assert_eq!(corrupt.load(), Ok(None), "an invalid CRC cannot restore keys or intents");
 
         let mut exhausted = flash;
         exhausted.bytes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         let crc = crate::security_journal::crc32(&exhausted.bytes[..RECORD_CRC_OFFSET]);
-        exhausted.bytes[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4]
-            .copy_from_slice(&crc.to_le_bytes());
+        exhausted.bytes[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         let before = exhausted.bytes;
-        let mut journal =
-            TrustCenterDeviceJournal::new(exhausted, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = TrustCenterDeviceJournal::new(exhausted, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(journal.load(), Ok(Some(expected.clone())));
-        assert_eq!(
-            journal.store(&expected),
-            Err(TrustCenterStoreError::GenerationExhausted)
-        );
-        assert_eq!(
-            journal.storage().bytes,
-            before,
-            "exhaustion must not erase the last valid snapshot"
-        );
+        assert_eq!(journal.store(&expected), Err(TrustCenterStoreError::GenerationExhausted));
+        assert_eq!(journal.storage().bytes, before, "exhaustion must not erase the last valid snapshot");
     }
 
     #[test]
@@ -2428,10 +2045,7 @@ mod tests {
         let mut state = state();
         assert_eq!(state.global_aps_limit(), 0);
         assert!(state.set_global_aps_limit(0x0012_3400));
-        assert!(
-            !state.set_global_aps_limit(0x0012_3000),
-            "the limit never moves back"
-        );
+        assert!(!state.set_global_aps_limit(0x0012_3000), "the limit never moves back");
         let mut encoded = [0u8; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
         let len = state.encode(&mut encoded);
         // Version 7 (`ncp-capacity`) appends the hashed-root trailer.
@@ -2439,32 +2053,17 @@ mod tests {
         let limit_end = len - HASHED_ROOT_TRAILER_LEN;
         #[cfg(not(feature = "ncp-capacity"))]
         let limit_end = len;
-        assert_eq!(
-            &encoded[limit_end - 4..limit_end],
-            &0x0012_3400u32.to_le_bytes()
-        );
-        assert_eq!(
-            PersistentTrustCenterState::decode(&encoded[..len]),
-            Ok(state.clone())
-        );
-        let v4 = PersistentTrustCenterState::decode_v4(&encoded[..len - GLOBAL_APS_TRAILER_LEN])
-            .unwrap();
+        assert_eq!(&encoded[limit_end - 4..limit_end], &0x0012_3400u32.to_le_bytes());
+        assert_eq!(PersistentTrustCenterState::decode(&encoded[..len]), Ok(state.clone()));
+        let v4 = PersistentTrustCenterState::decode_v4(&encoded[..len - GLOBAL_APS_TRAILER_LEN]).unwrap();
         assert_eq!(v4.global_aps_limit(), 0);
 
-        let mut journal = TrustCenterDeviceJournal::new(
-            MockFlash::new(),
-            0,
-            TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut journal = TrustCenterDeviceJournal::new(MockFlash::new(), 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&state).unwrap();
         let flash = journal.into_storage();
         assert_eq!(flash.bytes[4], state.record_version());
-        let mut reopened =
-            TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
-        assert_eq!(
-            reopened.load().unwrap().unwrap().global_aps_limit(),
-            0x0012_3400
-        );
+        let mut reopened = TrustCenterDeviceJournal::new(flash, 0, TRUST_CENTER_JOURNAL_SECTOR_SIZE as u32);
+        assert_eq!(reopened.load().unwrap().unwrap().global_aps_limit(), 0x0012_3400);
     }
 
     #[cfg(feature = "ncp-capacity")]
@@ -2483,46 +2082,29 @@ mod tests {
         assert_eq!(decoded, state);
         // The same snapshot as version 6 (no trailer) reads without a root.
         let mut v6 = PersistentTrustCenterState::new([0; 8]);
-        v6.decode_record_version_into(
-            NCP_COUNT_HIGH_RECORD_VERSION,
-            &encoded[..len - HASHED_ROOT_TRAILER_LEN],
-        )
-        .unwrap()
-        .unwrap();
+        v6.decode_record_version_into(NCP_COUNT_HIGH_RECORD_VERSION, &encoded[..len - HASHED_ROOT_TRAILER_LEN])
+            .unwrap()
+            .unwrap();
         assert_eq!(v6.ezsp_hashed_link_key_root(), None);
         assert_eq!(v6.devices(), state.devices());
         // A malformed trailer is corrupt, not an absent root.
         let mut bad = encoded;
         bad[len - HASHED_ROOT_TRAILER_LEN] = 2;
-        assert_eq!(
-            PersistentTrustCenterState::decode(&bad[..len]),
-            Err(TrustCenterStoreError::Corrupt)
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&bad[..len]), Err(TrustCenterStoreError::Corrupt));
         let mut bad = encoded;
         bad[len - HASHED_ROOT_TRAILER_LEN] = 0;
-        assert_eq!(
-            PersistentTrustCenterState::decode(&bad[..len]),
-            Err(TrustCenterStoreError::Corrupt)
-        );
+        assert_eq!(PersistentTrustCenterState::decode(&bad[..len]), Err(TrustCenterStoreError::Corrupt));
     }
 
     #[test]
     fn hashed_and_unknown_key_origins_round_trip() {
-        for origin in [
-            TrustCenterKeyOrigin::EzspHashed,
-            TrustCenterKeyOrigin::Unknown,
-        ] {
+        for origin in [TrustCenterKeyOrigin::EzspHashed, TrustCenterKeyOrigin::Unknown] {
             let mut state = state();
             state.device_mut(&DEVICE).unwrap().device.key_origin = origin;
             let mut encoded = [0u8; MAX_ENCODED_TRUST_CENTER_STATE_LEN];
             let len = state.encode(&mut encoded);
             assert_eq!(
-                PersistentTrustCenterState::decode(&encoded[..len])
-                    .unwrap()
-                    .device(&DEVICE)
-                    .unwrap()
-                    .device
-                    .key_origin,
+                PersistentTrustCenterState::decode(&encoded[..len]).unwrap().device(&DEVICE).unwrap().device.key_origin,
                 origin
             );
         }

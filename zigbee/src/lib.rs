@@ -60,12 +60,11 @@ pub use zigbee_bdb as bdb;
 pub use zigbee_crypto as crypto;
 pub use zigbee_mac as mac;
 pub use zigbee_nwk as nwk;
-pub use zigbee_runtime as runtime;
-pub use zigbee_types as types;
-pub use zigbee_zcl as zcl;
-pub use zigbee_zdo as zdo;
-
 // Re-export commonly used types at top level
 pub use zigbee_nwk::routing::ConcentratorType;
+pub use zigbee_runtime as runtime;
 pub use zigbee_runtime::ZigbeeDevice;
+pub use zigbee_types as types;
 pub use zigbee_types::{Channel, ChannelMask, IeeeAddress, MacAddress, PanId, ShortAddress};
+pub use zigbee_zcl as zcl;
+pub use zigbee_zdo as zdo;

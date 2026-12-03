@@ -30,10 +30,10 @@
 //! `emberAfFillCommandGreenPowerClusterGpPairingConfigurationSmart`).
 //! [`ApplicationDescription::decode`] validates every descriptor, so the
 //! iterators never meet malformed data; a descriptor is at least
-//! [`MIN_REPORT_LEN`] octets (gecko_sdk `GREEN_POWER_SERVER_MIN_REPORT_LENGTH`).
+//! [`MIN_REPORT_LEN`] octets (gecko_sdk
+//! `GREEN_POWER_SERVER_MIN_REPORT_LENGTH`).
 
-use crate::codec::Reader;
-use crate::{Error, Result};
+use crate::{Error, Result, codec::Reader};
 
 /// Shortest report descriptor: report ID, options, remaining length and one
 /// data point with one attribute record without offset or value.
@@ -61,9 +61,9 @@ pub struct ApplicationDescription<'a> {
     /// Reports the GPD describes in total.
     pub total_reports: u8,
     /// Report descriptors in this frame.
-    pub report_count: u8,
+    pub report_count:  u8,
     /// The report descriptors, back to back.
-    pub reports: &'a [u8],
+    pub reports:       &'a [u8],
 }
 
 impl<'a> ApplicationDescription<'a> {
@@ -88,17 +88,11 @@ impl<'a> ApplicationDescription<'a> {
         if !rest.is_empty() {
             return Err(Error::TrailingBytes);
         }
-        Ok(Self {
-            total_reports,
-            report_count,
-            reports,
-        })
+        Ok(Self { total_reports, report_count, reports })
     }
 
     /// The report descriptors.
-    pub fn iter(&self) -> Reports<'a> {
-        Reports(self.reports)
-    }
+    pub fn iter(&self) -> Reports<'a> { Reports(self.reports) }
 }
 
 /// Iterator over validated report descriptors.
@@ -118,20 +112,18 @@ impl<'a> Iterator for Reports<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReportDescriptor<'a> {
     /// Report identifier (`0..total_reports`).
-    pub report_id: u8,
+    pub report_id:   u8,
     /// Timeout period, when present.
-    pub timeout: Option<u16>,
+    pub timeout:     Option<u16>,
     /// The whole descriptor as received.
-    pub raw: &'a [u8],
+    pub raw:         &'a [u8],
     /// The data point descriptors.
     pub data_points: &'a [u8],
 }
 
 impl<'a> ReportDescriptor<'a> {
     /// The data point descriptors.
-    pub fn iter(&self) -> DataPoints<'a> {
-        DataPoints(self.data_points)
-    }
+    pub fn iter(&self) -> DataPoints<'a> { DataPoints(self.data_points) }
 }
 
 /// Iterator over the data point descriptors of a report.
@@ -151,20 +143,18 @@ impl<'a> Iterator for DataPoints<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataPoint<'a> {
     /// Server (`true`) or client cluster.
-    pub server: bool,
+    pub server:          bool,
     /// Cluster identifier.
-    pub cluster_id: u16,
+    pub cluster_id:      u16,
     /// Manufacturer code, when present.
     pub manufacturer_id: Option<u16>,
     /// The attribute records.
-    pub records: &'a [u8],
+    pub records:         &'a [u8],
 }
 
 impl<'a> DataPoint<'a> {
     /// The attribute records.
-    pub fn iter(&self) -> AttributeRecords<'a> {
-        AttributeRecords(self.records)
-    }
+    pub fn iter(&self) -> AttributeRecords<'a> { AttributeRecords(self.records) }
 }
 
 /// Iterator over the attribute records of a data point.
@@ -186,28 +176,22 @@ pub struct AttributeRecord<'a> {
     /// Attribute identifier.
     pub attribute_id: u16,
     /// ZCL data type.
-    pub data_type: u8,
+    pub data_type:    u8,
     /// Offset of the value within the Compact Attribute Report payload
     /// (after the report ID), when the attribute is reported.
-    pub offset: Option<u8>,
+    pub offset:       Option<u8>,
     /// Fixed attribute value, when present.
-    pub value: Option<&'a [u8]>,
+    pub value:        Option<&'a [u8]>,
 }
 
 /// Split `buf` after its first `len` octets.
-fn split(buf: &[u8], len: usize) -> Result<(&[u8], &[u8])> {
-    buf.split_at_checked(len).ok_or(Error::Truncated)
-}
+fn split(buf: &[u8], len: usize) -> Result<(&[u8], &[u8])> { buf.split_at_checked(len).ok_or(Error::Truncated) }
 
 fn report(buf: &[u8]) -> Result<(ReportDescriptor<'_>, &[u8])> {
     let mut r = Reader::new(buf);
     let report_id = r.u8()?;
     let options = r.u8()?;
-    let timeout = if options & TIMEOUT_PRESENT != 0 {
-        Some(r.u16()?)
-    } else {
-        None
-    };
+    let timeout = if options & TIMEOUT_PRESENT != 0 { Some(r.u16()?) } else { None };
     let len = usize::from(r.u8()?);
     let data_points = r.bytes(len)?;
     let (raw, rest) = split(buf, buf.len() - r.remaining())?;
@@ -218,12 +202,7 @@ fn report(buf: &[u8]) -> Result<(ReportDescriptor<'_>, &[u8])> {
     while !dp.is_empty() {
         dp = data_point(dp)?.1;
     }
-    let report = ReportDescriptor {
-        report_id,
-        timeout,
-        raw,
-        data_points,
-    };
+    let report = ReportDescriptor { report_id, timeout, raw, data_points };
     Ok((report, rest))
 }
 
@@ -231,11 +210,7 @@ fn data_point(buf: &[u8]) -> Result<(DataPoint<'_>, &[u8])> {
     let mut r = Reader::new(buf);
     let options = r.u8()?;
     let cluster_id = r.u16()?;
-    let manufacturer_id = if options & MANUFACTURER_PRESENT != 0 {
-        Some(r.u16()?)
-    } else {
-        None
-    };
+    let manufacturer_id = if options & MANUFACTURER_PRESENT != 0 { Some(r.u16()?) } else { None };
     let header = buf.len() - r.remaining();
     let mut rest = r.rest();
     for _ in 0..=(options & RECORDS_MASK) {
@@ -243,12 +218,7 @@ fn data_point(buf: &[u8]) -> Result<(DataPoint<'_>, &[u8])> {
     }
     let (_, tail) = split(buf, header)?;
     let (records, _) = split(tail, tail.len() - rest.len())?;
-    let dp = DataPoint {
-        server: options & SERVER_CLUSTER != 0,
-        cluster_id,
-        manufacturer_id,
-        records,
-    };
+    let dp = DataPoint { server: options & SERVER_CLUSTER != 0, cluster_id, manufacturer_id, records };
     Ok((dp, rest))
 }
 
@@ -258,21 +228,12 @@ fn attribute(buf: &[u8]) -> Result<(AttributeRecord<'_>, &[u8])> {
     let data_type = r.u8()?;
     let options = r.u8()?;
     let mut tail = Reader::new(r.bytes(usize::from(options & REMAINING_MASK))?);
-    let offset = if options & REPORTED != 0 {
-        Some(tail.u8()?)
-    } else {
-        None
-    };
+    let offset = if options & REPORTED != 0 { Some(tail.u8()?) } else { None };
     let value = tail.rest();
     if (options & VALUE_PRESENT != 0) == value.is_empty() {
         return Err(Error::Unsupported);
     }
-    let record = AttributeRecord {
-        attribute_id,
-        data_type,
-        offset,
-        value: (!value.is_empty()).then_some(value),
-    };
+    let record = AttributeRecord { attribute_id, data_type, offset, value: (!value.is_empty()).then_some(value) };
     Ok((record, r.rest()))
 }
 

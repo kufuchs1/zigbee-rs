@@ -2,13 +2,13 @@
 
 #![no_std]
 
-use aes::Aes128;
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::{
+    Aes128,
+    cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
+};
 
 pub mod ctr_drbg;
-#[cfg(any(test, feature = "kat"))]
-pub mod kat;
+#[cfg(any(test, feature = "kat"))] pub mod kat;
 
 /// A 128-bit AES key.
 pub type AesKey = [u8; 16];
@@ -43,9 +43,7 @@ pub fn zeroize(buf: &mut [u8]) {
 
 /// [`zeroize`] for a single AES key.
 #[inline]
-pub fn zeroize_key(key: &mut AesKey) {
-    zeroize(key);
-}
+pub fn zeroize_key(key: &mut AesKey) { zeroize(key); }
 
 /// AES-CCM* nonce length used by Zigbee.
 pub const CCM_STAR_NONCE_LEN: usize = 13;
@@ -109,9 +107,7 @@ pub struct SoftwareAes128(Aes128);
 
 impl SoftwareAes128 {
     /// Expand `key` into round keys ready for [`Aes128Forward::encrypt_block`].
-    pub fn new(key: &AesKey) -> Self {
-        Self(Aes128::new(GenericArray::from_slice(key)))
-    }
+    pub fn new(key: &AesKey) -> Self { Self(Aes128::new(GenericArray::from_slice(key))) }
 }
 
 impl Aes128Forward for SoftwareAes128 {
@@ -134,11 +130,10 @@ impl Aes128Forward for SoftwareAes128 {
 /// Both users of AES in the Zigbee stack want a *fresh* keyed permutation
 /// under a caller-chosen key:
 ///
-/// * CCM* (`ccm_star_*`) keys the block cipher once per frame, then reuses
-///   that keyed permutation across every CBC-MAC / CTR block of the frame.
-/// * AES-MMO hashing (`zigbee-aps`'s key derivation) re-keys the block
-///   cipher **every block** — the running hash becomes the next block's
-///   key.
+/// * CCM* (`ccm_star_*`) keys the block cipher once per frame, then reuses that
+///   keyed permutation across every CBC-MAC / CTR block of the frame.
+/// * AES-MMO hashing (`zigbee-aps`'s key derivation) re-keys the block cipher
+///   **every block** — the running hash becomes the next block's key.
 ///
 /// A single keyed [`Aes128Forward`] value cannot express the MMO case, so
 /// the abstraction that both share is "give me a keyed cipher for *this*
@@ -163,9 +158,7 @@ impl Aes128Forward for SoftwareAes128 {
 /// which must surface it (never fall back to software).
 pub trait ForwardAesProvider {
     /// Produce a forward AES-128 permutation keyed with `key`.
-    fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ {
-        SoftwareAes128::new(key)
-    }
+    fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ { SoftwareAes128::new(key) }
 }
 
 /// Zero-sized [`ForwardAesProvider`] that always uses the software AES core.
@@ -182,9 +175,7 @@ pub struct SoftwareAesProvider;
 
 impl SoftwareAesProvider {
     /// Construct the (stateless) software provider.
-    pub const fn new() -> Self {
-        Self
-    }
+    pub const fn new() -> Self { Self }
 }
 
 impl ForwardAesProvider for SoftwareAesProvider {}
@@ -217,13 +208,9 @@ fn aes_mmo_compress<P: ForwardAesProvider>(
     let mut encrypted = *message;
     {
         let mut cipher = provider.forward_cipher(hash);
-        cipher
-            .encrypt_block(&mut encrypted)
-            .map_err(|_| AesMmoError::CipherFailure)?;
+        cipher.encrypt_block(&mut encrypted).map_err(|_| AesMmoError::CipherFailure)?;
     }
-    for (dst, (&ciphertext, &plaintext)) in
-        hash.iter_mut().zip(encrypted.iter().zip(message.iter()))
-    {
+    for (dst, (&ciphertext, &plaintext)) in hash.iter_mut().zip(encrypted.iter().zip(message.iter())) {
         *dst = ciphertext ^ plaintext;
     }
     Ok(())
@@ -238,15 +225,8 @@ pub fn aes_mmo_hash(data: &[u8]) -> Result<AesKey, AesMmoError> {
 ///
 /// The message is padded with `0x80`, zeroes, and a 16-bit big-endian bit
 /// length as defined by the Zigbee security specification.
-pub fn aes_mmo_hash_with<P: ForwardAesProvider>(
-    provider: &mut P,
-    data: &[u8],
-) -> Result<AesKey, AesMmoError> {
-    let bit_len = data
-        .len()
-        .checked_mul(8)
-        .and_then(|len| u16::try_from(len).ok())
-        .ok_or(AesMmoError::InputTooLong)?;
+pub fn aes_mmo_hash_with<P: ForwardAesProvider>(provider: &mut P, data: &[u8]) -> Result<AesKey, AesMmoError> {
+    let bit_len = data.len().checked_mul(8).and_then(|len| u16::try_from(len).ok()).ok_or(AesMmoError::InputTooLong)?;
     let mut hash = [0u8; 16];
     let mut chunks = data.chunks_exact(16);
 
@@ -278,11 +258,7 @@ pub fn install_code_crc(data: &[u8]) -> u16 {
     for &byte in data {
         crc ^= u16::from(byte);
         for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0x8408
-            } else {
-                crc >> 1
-            };
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0x8408 } else { crc >> 1 };
         }
     }
     !crc
@@ -416,10 +392,7 @@ pub fn ccm_star_decrypt_with<C: Aes128Forward>(
         expected_mic[i] = tag[i] ^ s0[i];
     }
 
-    if !constant_time_mic_eq(
-        &expected_mic,
-        &ciphertext_and_mic[ciphertext_len..ciphertext_len + CCM_STAR_MIC_LEN],
-    ) {
+    if !constant_time_mic_eq(&expected_mic, &ciphertext_and_mic[ciphertext_len..ciphertext_len + CCM_STAR_MIC_LEN]) {
         return Ok(None);
     }
 
@@ -441,11 +414,7 @@ fn build_ai(nonce: &[u8; CCM_STAR_NONCE_LEN], counter: u16) -> [u8; 16] {
 }
 
 #[inline(always)]
-fn mac_fold<C: Aes128Forward>(
-    cipher: &mut C,
-    tag: &mut [u8; 16],
-    block: &[u8; 16],
-) -> Result<(), C::Error> {
+fn mac_fold<C: Aes128Forward>(cipher: &mut C, tag: &mut [u8; 16], block: &[u8; 16]) -> Result<(), C::Error> {
     for i in 0..16 {
         tag[i] ^= block[i];
     }
@@ -459,11 +428,7 @@ fn ccm_mac<C: Aes128Forward>(
     payload: &[u8],
 ) -> Result<[u8; 16], C::Error> {
     let mut tag = [0u8; 16];
-    tag[0] = if aad.is_empty() {
-        CCM_B0_FLAGS_NO_ADATA
-    } else {
-        CCM_B0_FLAGS_ADATA
-    };
+    tag[0] = if aad.is_empty() { CCM_B0_FLAGS_NO_ADATA } else { CCM_B0_FLAGS_ADATA };
     tag[1..14].copy_from_slice(nonce);
     let payload_len = payload.len() as u16;
     tag[14] = (payload_len >> 8) as u8;
@@ -534,17 +499,14 @@ fn constant_time_mic_eq(expected: &[u8; CCM_STAR_MIC_LEN], actual: &[u8]) -> boo
 mod install_code_tests {
     use super::*;
 
-    const SILABS_INSTALL_CODE: [u8; 18] = [
-        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-        0x88, 0xD4, 0x90,
-    ];
+    const SILABS_INSTALL_CODE: [u8; 18] =
+        [0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0xD4, 0x90];
 
     #[test]
     fn install_code_crc_matches_silicon_labs_vectors() {
         assert_eq!(
             install_code_crc(&[
-                0x83, 0xFE, 0xD3, 0x40, 0x7A, 0x93, 0x97, 0x23, 0xA5, 0xC6, 0x39, 0xB2, 0x69, 0x16,
-                0xD5, 0x05,
+                0x83, 0xFE, 0xD3, 0x40, 0x7A, 0x93, 0x97, 0x23, 0xA5, 0xC6, 0x39, 0xB2, 0x69, 0x16, 0xD5, 0x05,
             ]),
             0xB5C3
         );
@@ -555,10 +517,7 @@ mod install_code_tests {
     fn install_code_derivation_matches_silicon_labs_link_key() {
         assert_eq!(
             derive_install_code_key(&SILABS_INSTALL_CODE),
-            Ok([
-                0xFA, 0x80, 0x81, 0xCA, 0xAA, 0x41, 0xD5, 0xAD, 0xE9, 0xB5, 0x65, 0x87, 0x99, 0x26,
-                0x8B, 0x88,
-            ])
+            Ok([0xFA, 0x80, 0x81, 0xCA, 0xAA, 0x41, 0xD5, 0xAD, 0xE9, 0xB5, 0x65, 0x87, 0x99, 0x26, 0x8B, 0x88,])
         );
     }
 
@@ -566,14 +525,8 @@ mod install_code_tests {
     fn install_code_validation_is_fail_closed() {
         let mut corrupted = SILABS_INSTALL_CODE;
         corrupted[0] ^= 1;
-        assert_eq!(
-            derive_install_code_key(&corrupted),
-            Err(InstallCodeError::InvalidCrc)
-        );
-        assert_eq!(
-            derive_install_code_key(&SILABS_INSTALL_CODE[..17]),
-            Err(InstallCodeError::InvalidLength)
-        );
+        assert_eq!(derive_install_code_key(&corrupted), Err(InstallCodeError::InvalidCrc));
+        assert_eq!(derive_install_code_key(&SILABS_INSTALL_CODE[..17]), Err(InstallCodeError::InvalidLength));
     }
 }
 
@@ -594,61 +547,39 @@ mod tests {
 
     #[test]
     fn nwk_golden_vector_matches_independent_ccm() {
-        let key = [
-            0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F, 0x00, 0x02, 0x04, 0x06, 0x08, 0x0A,
-            0x0C, 0x0D,
-        ];
-        let nonce = [
-            0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08, 0x01, 0x00, 0x00, 0x00, 0x2D,
-        ];
+        let key = [0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F, 0x00, 0x02, 0x04, 0x06, 0x08, 0x0A, 0x0C, 0x0D];
+        let nonce = [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08, 0x01, 0x00, 0x00, 0x00, 0x2D];
         let expected = [
-            0xAC, 0x17, 0x74, 0xEC, 0x17, 0x76, 0xC2, 0x7C, 0x41, 0xEE, 0x31, 0x0A, 0xE0, 0x0B,
-            0x5B, 0x5A, 0xA0, 0x05, 0xC9,
+            0xAC, 0x17, 0x74, 0xEC, 0x17, 0x76, 0xC2, 0x7C, 0x41, 0xEE, 0x31, 0x0A, 0xE0, 0x0B, 0x5B, 0x5A, 0xA0, 0x05,
+            0xC9,
         ];
 
-        let encrypted =
-            ccm_star_encrypt(&key, &nonce, b"NWK-HDR+AUX", b"hello-nwk-frame").expect("encrypt");
+        let encrypted = ccm_star_encrypt(&key, &nonce, b"NWK-HDR+AUX", b"hello-nwk-frame").expect("encrypt");
         assert_eq!(encrypted.as_slice(), expected);
         assert_eq!(
-            ccm_star_decrypt(&key, &nonce, b"NWK-HDR+AUX", &encrypted)
-                .expect("decrypt")
-                .as_slice(),
+            ccm_star_decrypt(&key, &nonce, b"NWK-HDR+AUX", &encrypted).expect("decrypt").as_slice(),
             b"hello-nwk-frame"
         );
     }
 
     #[test]
     fn captured_aps_vector_matches_independent_ccm() {
-        let key = [
-            0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47,
-            0x87, 0x82,
-        ];
-        let nonce = [
-            0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35,
-        ];
-        let aad = [
-            0x21, 0x95, 0x35, 0x53, 0x50, 0x0B, 0x00, 0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71,
-            0x84,
-        ];
+        let key = [0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47, 0x87, 0x82];
+        let nonce = [0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35];
+        let aad = [0x21, 0x95, 0x35, 0x53, 0x50, 0x0B, 0x00, 0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84];
         let plaintext = [
-            0x05, 0x01, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55,
-            0x66, 0x77, 0x88, 0x99, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
-            0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+            0x05, 0x01, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
         ];
         let expected = [
-            0xB6, 0x78, 0x43, 0xD6, 0x39, 0xC1, 0x70, 0xF2, 0x0B, 0x53, 0x6F, 0xDA, 0x11, 0xB4,
-            0x67, 0xCA, 0xAF, 0xEC, 0xD6, 0xC2, 0x4C, 0xD8, 0x2D, 0xFB, 0xD1, 0xD8, 0x33, 0x8A,
-            0x1D, 0xBD, 0x15, 0xEE, 0x18, 0x92, 0xAE, 0x51, 0xAB, 0x41, 0xEB,
+            0xB6, 0x78, 0x43, 0xD6, 0x39, 0xC1, 0x70, 0xF2, 0x0B, 0x53, 0x6F, 0xDA, 0x11, 0xB4, 0x67, 0xCA, 0xAF, 0xEC,
+            0xD6, 0xC2, 0x4C, 0xD8, 0x2D, 0xFB, 0xD1, 0xD8, 0x33, 0x8A, 0x1D, 0xBD, 0x15, 0xEE, 0x18, 0x92, 0xAE, 0x51,
+            0xAB, 0x41, 0xEB,
         ];
 
         let encrypted = ccm_star_encrypt(&key, &nonce, &aad, &plaintext).expect("encrypt");
         assert_eq!(encrypted.as_slice(), expected);
-        assert_eq!(
-            ccm_star_decrypt(&key, &nonce, &aad, &encrypted)
-                .expect("decrypt")
-                .as_slice(),
-            plaintext
-        );
+        assert_eq!(ccm_star_decrypt(&key, &nonce, &aad, &encrypted).expect("decrypt").as_slice(), plaintext);
     }
 
     #[test]
@@ -680,13 +611,9 @@ mod tests {
     fn invalid_lengths_are_rejected() {
         let key = [0u8; 16];
         let nonce = [0u8; CCM_STAR_NONCE_LEN];
-        assert!(
-            ccm_star_encrypt(&key, &nonce, &[], &[0u8; CCM_STAR_MAX_PLAINTEXT_LEN + 1]).is_none()
-        );
+        assert!(ccm_star_encrypt(&key, &nonce, &[], &[0u8; CCM_STAR_MAX_PLAINTEXT_LEN + 1]).is_none());
         assert!(ccm_star_decrypt(&key, &nonce, &[], &[0u8; 3]).is_none());
-        assert!(
-            ccm_star_decrypt(&key, &nonce, &[], &[0u8; CCM_STAR_BUFFER_CAPACITY + 1]).is_none()
-        );
+        assert!(ccm_star_decrypt(&key, &nonce, &[], &[0u8; CCM_STAR_BUFFER_CAPACITY + 1]).is_none());
     }
 
     /// [`ccm_star_encrypt`]/[`ccm_star_decrypt`] are documented as thin
@@ -699,21 +626,12 @@ mod tests {
     /// (e.g. hardware) backend would ever populate with an `Err`.
     #[test]
     fn generic_with_api_matches_default_wrapper_on_the_aps_golden_vector() {
-        let key = [
-            0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47,
-            0x87, 0x82,
-        ];
-        let nonce = [
-            0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35,
-        ];
-        let aad = [
-            0x21, 0x95, 0x35, 0x53, 0x50, 0x0B, 0x00, 0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71,
-            0x84,
-        ];
+        let key = [0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47, 0x87, 0x82];
+        let nonce = [0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35];
+        let aad = [0x21, 0x95, 0x35, 0x53, 0x50, 0x0B, 0x00, 0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84];
         let plaintext = [
-            0x05, 0x01, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55,
-            0x66, 0x77, 0x88, 0x99, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
-            0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+            0x05, 0x01, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
         ];
 
         let mut cipher = SoftwareAes128::new(&key);
@@ -739,27 +657,17 @@ mod tests {
         let nonce = [0x22; CCM_STAR_NONCE_LEN];
         let mut cipher = SoftwareAes128::new(&key);
         assert!(
-            ccm_star_encrypt_with(
-                &mut cipher,
-                &nonce,
-                &[],
-                &[0u8; CCM_STAR_MAX_PLAINTEXT_LEN + 1]
-            )
-            .expect("infallible")
-            .is_none()
-        );
-
-        let mut cipher = SoftwareAes128::new(&key);
-        let mut encrypted = ccm_star_encrypt_with(&mut cipher, &nonce, &[], b"tamper-me")
-            .expect("infallible")
-            .expect("valid lengths");
-        encrypted[0] ^= 1;
-        let mut cipher = SoftwareAes128::new(&key);
-        assert!(
-            ccm_star_decrypt_with(&mut cipher, &nonce, &[], &encrypted)
+            ccm_star_encrypt_with(&mut cipher, &nonce, &[], &[0u8; CCM_STAR_MAX_PLAINTEXT_LEN + 1])
                 .expect("infallible")
                 .is_none()
         );
+
+        let mut cipher = SoftwareAes128::new(&key);
+        let mut encrypted =
+            ccm_star_encrypt_with(&mut cipher, &nonce, &[], b"tamper-me").expect("infallible").expect("valid lengths");
+        encrypted[0] ^= 1;
+        let mut cipher = SoftwareAes128::new(&key);
+        assert!(ccm_star_decrypt_with(&mut cipher, &nonce, &[], &encrypted).expect("infallible").is_none());
     }
 
     /// The [`ForwardAesProvider`] default hands back a cipher that drives
@@ -770,13 +678,8 @@ mod tests {
     /// vector.
     #[test]
     fn software_provider_matches_plain_wrapper() {
-        let key = [
-            0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47,
-            0x87, 0x82,
-        ];
-        let nonce = [
-            0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35,
-        ];
+        let key = [0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47, 0x87, 0x82];
+        let nonce = [0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35];
         let aad = [0x21, 0x95, 0x35, 0x53, 0x50, 0x0B, 0x00];
         let plaintext = [0x05, 0x01, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
 
@@ -812,14 +715,15 @@ mod tests {
         /// Wraps [`SoftwareAes128`] but reports a non-[`Infallible`] error,
         /// optionally failing on the Nth block to model a hardware timeout.
         struct FlakyCipher {
-            inner: SoftwareAes128,
+            inner:   SoftwareAes128,
             fail_at: Option<u32>,
-            calls: u32,
+            calls:   u32,
         }
         #[derive(Debug, PartialEq)]
         struct FakeHwError;
         impl Aes128Forward for FlakyCipher {
             type Error = FakeHwError;
+
             fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), Self::Error> {
                 self.calls += 1;
                 if self.fail_at == Some(self.calls) {
@@ -834,11 +738,7 @@ mod tests {
         }
         impl ForwardAesProvider for FlakyProvider {
             fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ {
-                FlakyCipher {
-                    inner: SoftwareAes128::new(key),
-                    fail_at: self.fail_at,
-                    calls: 0,
-                }
+                FlakyCipher { inner: SoftwareAes128::new(key), fail_at: self.fail_at, calls: 0 }
             }
         }
 
@@ -863,14 +763,7 @@ mod tests {
         // A backend failure is surfaced as `Err`, never as a silent
         // success or a software fall-back. Drive the concrete cipher
         // directly so its `FakeHwError` is nameable here.
-        let mut failing = FlakyCipher {
-            inner: SoftwareAes128::new(&key),
-            fail_at: Some(1),
-            calls: 0,
-        };
-        assert_eq!(
-            ccm_star_encrypt_with(&mut failing, &nonce, &aad, plaintext),
-            Err(FakeHwError)
-        );
+        let mut failing = FlakyCipher { inner: SoftwareAes128::new(&key), fail_at: Some(1), calls: 0 };
+        assert_eq!(ccm_star_encrypt_with(&mut failing, &nonce, &aad, plaintext), Err(FakeHwError));
     }
 }

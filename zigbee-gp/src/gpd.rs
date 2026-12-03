@@ -7,13 +7,15 @@
 //! *before* use; [`CounterReservation`] implements a block-reservation
 //! scheme so that flash is written once per `block` frames.
 
+use crate::{
+    Error,
+    Result,
+    commissioning::{CommissioningPayload, CommissioningReply},
+    frame::{FrameType, GPD_MAC_HEADER_LEN, GpdfParams, MAX_GPD_PAYLOAD, parse, parse_mac},
+    security::{self, Direction, WrappedKey},
+    types::{GpdId, KeyType, SecurityLevel, cmd},
+};
 use zigbee_crypto::{AesKey, ForwardAesProvider};
-
-use crate::commissioning::{CommissioningPayload, CommissioningReply};
-use crate::frame::{FrameType, GPD_MAC_HEADER_LEN, GpdfParams, MAX_GPD_PAYLOAD, parse, parse_mac};
-use crate::security::{self, Direction, WrappedKey};
-use crate::types::{GpdId, KeyType, SecurityLevel, cmd};
-use crate::{Error, Result};
 
 /// Maximum MAC frame length (without FCS) produced by [`Gpd`].
 pub const MAX_GPD_FRAME: usize = 125;
@@ -22,18 +24,18 @@ pub const MAX_GPD_FRAME: usize = 125;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpdSecurity {
     /// Security level (0b00, 0b10 or 0b11).
-    pub level: SecurityLevel,
+    pub level:    SecurityLevel,
     /// Key type.
     pub key_type: KeyType,
     /// GPD key.
-    pub key: AesKey,
+    pub key:      AesKey,
 }
 
 /// Static GPD identity and options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpdConfig {
     /// GPD SrcID (must not be a reserved value).
-    pub src_id: u32,
+    pub src_id:   u32,
     /// Security configuration; `None` for an unprotected GPD.
     pub security: Option<GpdSecurity>,
 }
@@ -45,7 +47,7 @@ pub struct GpdConfig {
 /// can skip at most `block` values but never reuses one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CounterReservation {
-    next: u32,
+    next:  u32,
     limit: u32,
     block: u32,
 }
@@ -53,17 +55,11 @@ pub struct CounterReservation {
 impl CounterReservation {
     /// Resume from the persisted bound (0 for a fresh device).
     pub const fn resume(persisted_limit: u32, block: u32) -> Self {
-        Self {
-            next: persisted_limit,
-            limit: persisted_limit,
-            block: if block == 0 { 1 } else { block },
-        }
+        Self { next: persisted_limit, limit: persisted_limit, block: if block == 0 { 1 } else { block } }
     }
 
     /// Next counter value that would be used.
-    pub fn peek(&self) -> u32 {
-        self.next
-    }
+    pub fn peek(&self) -> u32 { self.next }
 
     /// Whether the next [`take`](Self::take) needs a new reservation
     /// persisted first, and the bound to persist.
@@ -71,10 +67,7 @@ impl CounterReservation {
         if self.next < self.limit {
             return Ok(None);
         }
-        self.next
-            .checked_add(self.block)
-            .map(Some)
-            .ok_or(Error::BufferFull)
+        self.next.checked_add(self.block).map(Some).ok_or(Error::BufferFull)
     }
 
     /// Record that `limit` was durably persisted.
@@ -98,7 +91,7 @@ impl CounterReservation {
 
 /// GPD frame builder.
 pub struct Gpd {
-    config: GpdConfig,
+    config:  GpdConfig,
     mac_seq: u8,
 }
 
@@ -106,7 +99,7 @@ pub struct Gpd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TxOptions {
     /// Request a reply window after this frame (bidirectional).
-    pub rx_after_tx: bool,
+    pub rx_after_tx:        bool,
     /// Set the Auto-Commissioning bit.
     pub auto_commissioning: bool,
 }
@@ -123,16 +116,11 @@ impl Gpd {
         {
             return Err(Error::Unsupported);
         }
-        Ok(Self {
-            config,
-            mac_seq: initial_mac_seq,
-        })
+        Ok(Self { config, mac_seq: initial_mac_seq })
     }
 
     /// GPD configuration.
-    pub fn config(&self) -> &GpdConfig {
-        &self.config
-    }
+    pub fn config(&self) -> &GpdConfig { &self.config }
 
     fn next_seq(&mut self, frame_counter: Option<u32>) -> u8 {
         match frame_counter {
@@ -141,7 +129,7 @@ impl Gpd {
             None => {
                 self.mac_seq = self.mac_seq.wrapping_add(1);
                 self.mac_seq
-            }
+            },
         }
     }
 
@@ -159,24 +147,16 @@ impl Gpd {
         }
         let seq = self.next_seq(security.map(|(_, fc)| fc));
         let params = GpdfParams {
-            frame_type: FrameType::Data,
+            frame_type:         FrameType::Data,
             auto_commissioning: opts.auto_commissioning,
-            src_id: Some(self.config.src_id),
-            security_level: security.map_or(SecurityLevel::None, |(s, _)| s.level),
-            individual_key: security.is_some_and(|(s, _)| s.key_type.is_individual()),
-            rx_after_tx: opts.rx_after_tx,
-            to_gpd: false,
-            frame_counter: security.map_or(0, |(_, fc)| fc),
+            src_id:             Some(self.config.src_id),
+            security_level:     security.map_or(SecurityLevel::None, |(s, _)| s.level),
+            individual_key:     security.is_some_and(|(s, _)| s.key_type.is_individual()),
+            rx_after_tx:        opts.rx_after_tx,
+            to_gpd:             false,
+            frame_counter:      security.map_or(0, |(_, fc)| fc),
         };
-        security::build_gpdf(
-            aes,
-            security.as_ref().map(|(s, _)| &s.key),
-            &params,
-            seq,
-            command_id,
-            payload,
-            out,
-        )
+        security::build_gpdf(aes, security.as_ref().map(|(s, _)| &s.key), &params, seq, command_id, payload, out)
     }
 
     /// Build a data GPDF carrying `command_id` + `payload`, protected with
@@ -230,26 +210,16 @@ impl Gpd {
                     &s.key,
                 )?;
                 Some(crate::commissioning::CommissioningSecurity {
-                    level: s.level,
-                    key_type: s.key_type,
-                    key: Some((w.key, Some(u32::from_le_bytes(w.mic)))),
+                    level:            s.level,
+                    key_type:         s.key_type,
+                    key:              Some((w.key, Some(u32::from_le_bytes(w.mic)))),
                     outgoing_counter: Some(counter.take()?),
                 })
-            }
+            },
         };
         let mut buf = [0u8; MAX_GPD_PAYLOAD];
         let n = payload.encode(&mut buf)?;
-        self.build(
-            aes,
-            None,
-            TxOptions {
-                rx_after_tx,
-                auto_commissioning: false,
-            },
-            cmd::COMMISSIONING,
-            &buf[..n],
-            out,
-        )
+        self.build(aes, None, TxOptions { rx_after_tx, auto_commissioning: false }, cmd::COMMISSIONING, &buf[..n], out)
     }
 
     /// Build a protected command without payload (e.g. Success 0xE2 or
@@ -269,9 +239,9 @@ impl Gpd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Downlink {
     /// GPD CommandID.
-    pub command_id: u8,
+    pub command_id:    u8,
     /// Clear payload.
-    pub payload: heapless::Vec<u8, MAX_GPD_PAYLOAD>,
+    pub payload:       heapless::Vec<u8, MAX_GPD_PAYLOAD>,
     /// Security frame counter of the downlink frame.
     pub frame_counter: u32,
 }
@@ -281,11 +251,7 @@ pub struct Downlink {
 /// Frames that are not GPDFs, not directed to a GPD, or carry another
 /// SrcID return `Err(NotGpdf)`. Maintenance frames (Channel
 /// Configuration) are accepted without SrcID.
-pub fn parse_downlink(
-    aes: &mut impl ForwardAesProvider,
-    config: &GpdConfig,
-    frame: &[u8],
-) -> Result<Downlink> {
+pub fn parse_downlink(aes: &mut impl ForwardAesProvider, config: &GpdConfig, frame: &[u8]) -> Result<Downlink> {
     let mac = parse_mac(frame)?;
     let msdu = &frame[mac.payload_offset..];
     let f = parse(msdu, mac.seq, mac.src_ieee)?;
@@ -293,8 +259,8 @@ pub fn parse_downlink(
         return Err(Error::NotGpdf);
     }
     match f.header.gpd_id {
-        Some(GpdId::SrcId(id)) if id == config.src_id => {}
-        None if f.header.frame_type == FrameType::Maintenance => {}
+        Some(GpdId::SrcId(id)) if id == config.src_id => {},
+        None if f.header.frame_type == FrameType::Maintenance => {},
         _ => return Err(Error::NotGpdf),
     }
     let clear = if f.header.security_level.is_protected() {
@@ -321,18 +287,13 @@ pub fn reply_key(
     match reply.key {
         None => Ok(None),
         Some((k, None)) => Ok(Some(k)),
-        Some((k, Some((mic, fc)))) => security::unwrap_key(
-            aes,
-            tc_link_key,
-            &GpdId::SrcId(src_id),
-            Direction::ToGpd,
-            fc,
-            &WrappedKey {
+        Some((k, Some((mic, fc)))) => {
+            security::unwrap_key(aes, tc_link_key, &GpdId::SrcId(src_id), Direction::ToGpd, fc, &WrappedKey {
                 key: k,
                 mic: mic.to_le_bytes(),
-            },
-        )
-        .map(Some),
+            })
+            .map(Some)
+        },
     }
 }
 
@@ -342,15 +303,11 @@ pub const MAC_HEADER_LEN: usize = GPD_MAC_HEADER_LEN;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commissioning::ApplicationInfo;
-    use crate::frame::parse;
-    use crate::security::DEFAULT_TC_LINK_KEY;
+    use crate::{commissioning::ApplicationInfo, frame::parse, security::DEFAULT_TC_LINK_KEY};
     use zigbee_crypto::SoftwareAesProvider;
 
-    const KEY_C0: AesKey = [
-        0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE,
-        0xCF,
-    ];
+    const KEY_C0: AesKey =
+        [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF];
 
     #[test]
     fn counter_reservation_never_reuses() {
@@ -376,11 +333,11 @@ mod tests {
         let mut aes = SoftwareAesProvider;
         let mut g = Gpd::new(
             GpdConfig {
-                src_id: 0x8765_4321,
+                src_id:   0x8765_4321,
                 security: Some(GpdSecurity {
-                    level: SecurityLevel::Encrypted,
+                    level:    SecurityLevel::Encrypted,
                     key_type: KeyType::GpdGroupKey,
-                    key: KEY_C0,
+                    key:      KEY_C0,
                 }),
             },
             0,
@@ -389,22 +346,10 @@ mod tests {
         let mut c = CounterReservation::resume(2, 16);
         c.reserved(c.pending_reservation().unwrap().unwrap());
         let mut out = [0u8; MAX_GPD_FRAME];
-        let n = g
-            .data_frame(
-                &mut aes,
-                &mut c,
-                TxOptions::default(),
-                cmd::OFF,
-                &[],
-                &mut out,
-            )
-            .unwrap();
+        let n = g.data_frame(&mut aes, &mut c, TxOptions::default(), cmd::OFF, &[], &mut out).unwrap();
         // MAC: data, PAN ID compression off, dst short, seq = FC LSB.
         assert_eq!(&out[..7], &[0x01, 0x08, 0x02, 0xFF, 0xFF, 0xFF, 0xFF]);
-        assert_eq!(
-            &out[7..17],
-            &[0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0, 0, 0]
-        );
+        assert_eq!(&out[7..17], &[0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0, 0, 0]);
         let f = parse(&out[7..n], 0x02, None).unwrap();
         let clear = security::open(&mut aes, &KEY_C0, &f, Direction::FromGpd).unwrap();
         assert_eq!(&clear[..], &[cmd::OFF]);
@@ -416,11 +361,11 @@ mod tests {
         let mut aes = SoftwareAesProvider;
         let mut g = Gpd::new(
             GpdConfig {
-                src_id: 0x1234_5678,
+                src_id:   0x1234_5678,
                 security: Some(GpdSecurity {
-                    level: SecurityLevel::Encrypted,
+                    level:    SecurityLevel::Encrypted,
                     key_type: KeyType::IndividualKey,
-                    key: KEY_C0,
+                    key:      KEY_C0,
                 }),
             },
             9,
@@ -429,14 +374,14 @@ mod tests {
         let mut c = CounterReservation::resume(100, 16);
         let mut out = [0u8; MAX_GPD_FRAME];
         let p = CommissioningPayload {
-            device_id: 0xFE,
+            device_id:              0xFE,
             mac_seq_num_capability: true,
-            rx_on_capability: false,
-            pan_id_request: false,
-            security_key_request: false,
-            fixed_location: true,
-            security: None,
-            app_info: Some(ApplicationInfo {
+            rx_on_capability:       false,
+            pan_id_request:         false,
+            security_key_request:   false,
+            fixed_location:         true,
+            security:               None,
+            app_info:               Some(ApplicationInfo {
                 manufacturer_id: Some(0x6D6B),
                 model_id: Some(0xF300),
                 ..ApplicationInfo::default()
@@ -444,20 +389,11 @@ mod tests {
         };
         // Not reserved yet: the advertised counter must be durable first.
         assert_eq!(
-            g.commissioning_frame(
-                &mut aes,
-                &mut c,
-                &DEFAULT_TC_LINK_KEY,
-                p.clone(),
-                false,
-                &mut out
-            ),
+            g.commissioning_frame(&mut aes, &mut c, &DEFAULT_TC_LINK_KEY, p.clone(), false, &mut out),
             Err(Error::Unsupported)
         );
         c.reserved(c.pending_reservation().unwrap().unwrap());
-        let n = g
-            .commissioning_frame(&mut aes, &mut c, &DEFAULT_TC_LINK_KEY, p, false, &mut out)
-            .unwrap();
+        let n = g.commissioning_frame(&mut aes, &mut c, &DEFAULT_TC_LINK_KEY, p, false, &mut out).unwrap();
         // The first data frame must carry a counter above the advertised one.
         assert_eq!(c.peek(), 101);
         assert_eq!(&out[..3], &[0x01, 0x08, 10]);

@@ -1,21 +1,37 @@
 //! Production Trust Center policy, key-table, and durable transaction executor.
 
-use crate::role::Router;
-use crate::security_store::{SecurityStateStore, SecurityStoreError};
-use crate::trust_center_store::{
-    NetworkKeyRotation, NetworkKeyRotationPhase, PendingApplicationLinkKey,
-    PendingTrustCenterLinkKey, PendingUnknownRemoval, PersistentTrustCenterDevice,
-    PersistentTrustCenterState, TrustCenterDeviceStore, TrustCenterStoreError,
+use crate::{
+    role::Router,
+    security_store::{SecurityStateStore, SecurityStoreError},
+    trust_center_store::{
+        NetworkKeyRotation,
+        NetworkKeyRotationPhase,
+        PendingApplicationLinkKey,
+        PendingTrustCenterLinkKey,
+        PendingUnknownRemoval,
+        PersistentTrustCenterDevice,
+        PersistentTrustCenterState,
+        TrustCenterDeviceStore,
+        TrustCenterStoreError,
+    },
 };
-use zigbee_aps::ApsStatus;
-use zigbee_aps::apsme::{
-    ApsFrameCounterReservation, ApsmeRequestKeyIndication, ApsmeSecurityIndication,
-    ApsmeUpdateDeviceIndication, ApsmeVerifyKeyIndication,
+use zigbee_aps::{
+    ApsStatus,
+    apsme::{
+        ApsFrameCounterReservation,
+        ApsmeRequestKeyIndication,
+        ApsmeSecurityIndication,
+        ApsmeUpdateDeviceIndication,
+        ApsmeVerifyKeyIndication,
+    },
+    security::{ApsKeyType, ApsLinkKeyEntry, DEFAULT_TC_LINK_KEY},
 };
-use zigbee_aps::security::{ApsKeyType, ApsLinkKeyEntry, DEFAULT_TC_LINK_KEY};
 pub use zigbee_bdb::attributes::NetworkKeyUpdateMethod;
 use zigbee_bdb::trust_center::{
-    MAX_TRUST_CENTER_DEVICES, TrustCenterAction, TrustCenterError, TrustCenterPolicy,
+    MAX_TRUST_CENTER_DEVICES,
+    TrustCenterAction,
+    TrustCenterError,
+    TrustCenterPolicy,
     TrustCenterTable,
 };
 use zigbee_mac::MacDriver;
@@ -39,7 +55,7 @@ enum TrustCenterDeliveryKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PendingTrustCenterDelivery {
-    kind: TrustCenterDeliveryKind,
+    kind:    TrustCenterDeliveryKind,
     address: IeeeAddress,
 }
 
@@ -71,21 +87,15 @@ pub enum TrustCenterRuntimeError {
 }
 
 impl From<TrustCenterStoreError> for TrustCenterRuntimeError {
-    fn from(error: TrustCenterStoreError) -> Self {
-        Self::Store(error)
-    }
+    fn from(error: TrustCenterStoreError) -> Self { Self::Store(error) }
 }
 
 impl From<TrustCenterError> for TrustCenterRuntimeError {
-    fn from(error: TrustCenterError) -> Self {
-        Self::Policy(error)
-    }
+    fn from(error: TrustCenterError) -> Self { Self::Policy(error) }
 }
 
 impl From<SecurityStoreError> for TrustCenterRuntimeError {
-    fn from(error: SecurityStoreError) -> Self {
-        Self::Persistence(error)
-    }
+    fn from(error: SecurityStoreError) -> Self { Self::Persistence(error) }
 }
 
 /// Owns the authoritative per-device Trust Center state for one Coordinator.
@@ -132,11 +142,11 @@ pub const GLOBAL_APS_LOW_WATER: u32 = APS_COUNTER_RESERVATION / 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlobalApsCheckpoint {
     /// Next value to use.
-    pub current: u32,
+    pub current:       u32,
     /// Durable, exclusive limit; no value at or above it was ever used.
     pub durable_limit: u32,
     /// Reservation commits since start (changes with every new limit).
-    pub commits: u32,
+    pub commits:       u32,
 }
 
 /// A Trust Center decision for a network co-processor host
@@ -148,31 +158,23 @@ pub enum TrustCenterHostEvent {
     /// coordinator for its own child) was decided.
     Joined {
         device_address: IeeeAddress,
-        short_address: ShortAddress,
+        short_address:  ShortAddress,
         /// The reporting parent; this coordinator's own IEEE for its child.
         parent_address: IeeeAddress,
         /// Unsecured join (association), secured rejoin, or Trust Center
         /// (unsecured) rejoin.
-        status: zigbee_aps::apsme::ApsUpdateDeviceStatus,
+        status:         zigbee_aps::apsme::ApsUpdateDeviceStatus,
         /// Admitted (network key sent, or rejoin accepted); `false` when
         /// rejected or removed by policy.
-        admitted: bool,
+        admitted:       bool,
     },
     /// A parent reported, with Update-Device "device left", that the device
     /// left the network (this coordinator's own IEEE for its own child).
-    Left {
-        device_address: IeeeAddress,
-        short_address: ShortAddress,
-        parent_address: IeeeAddress,
-    },
+    Left { device_address: IeeeAddress, short_address: ShortAddress, parent_address: IeeeAddress },
     /// The Trust Center removed an admitted device (Remove-Device or Leave
     /// request: a rejected rejoin, an expired join timeout, a failed key
     /// exchange).
-    Removed {
-        device_address: IeeeAddress,
-        short_address: ShortAddress,
-        parent_address: IeeeAddress,
-    },
+    Removed { device_address: IeeeAddress, short_address: ShortAddress, parent_address: IeeeAddress },
     /// Key establishment progressed: the device proved it holds the
     /// network key (its first authenticated Device_annce or Request-Key,
     /// whichever comes first; `result` 0), or answered the unique Trust
@@ -180,9 +182,9 @@ pub enum TrustCenterHostEvent {
     /// legacy device that never starts the link-key exchange only gets
     /// `result` 0.
     Authorized {
-        device_address: IeeeAddress,
-        short_address: ShortAddress,
-        result: u8,
+        device_address:  IeeeAddress,
+        short_address:   ShortAddress,
+        result:          u8,
         /// The device's key with the Trust Center is its own (`true`:
         /// unique, install-code or provisioned TCLK) or the global default
         /// TCLK.
@@ -196,18 +198,13 @@ pub const TRUST_CENTER_HOST_EVENTS: usize = 8;
 
 #[cfg(feature = "host-passthrough")]
 struct HostEvents {
-    queue: heapless::Deque<TrustCenterHostEvent, TRUST_CENTER_HOST_EVENTS>,
+    queue:   heapless::Deque<TrustCenterHostEvent, TRUST_CENTER_HOST_EVENTS>,
     dropped: u16,
 }
 
 #[cfg(feature = "host-passthrough")]
 impl HostEvents {
-    const fn new() -> Self {
-        Self {
-            queue: heapless::Deque::new(),
-            dropped: 0,
-        }
-    }
+    const fn new() -> Self { Self { queue: heapless::Deque::new(), dropped: 0 } }
 
     fn push(&mut self, event: TrustCenterHostEvent) {
         if self.queue.push_back(event).is_err() {
@@ -223,16 +220,16 @@ impl HostEvents {
             }
             TrustCenterHostEvent::Left {
                 device_address: indication.device_address,
-                short_address: indication.device_short_address,
+                short_address:  indication.device_short_address,
                 parent_address: indication.source_address,
             }
         } else {
             TrustCenterHostEvent::Joined {
                 device_address: indication.device_address,
-                short_address: indication.device_short_address,
+                short_address:  indication.device_short_address,
                 parent_address: indication.source_address,
-                status: indication.status,
-                admitted: accepted,
+                status:         indication.status,
+                admitted:       accepted,
             }
         };
         self.push(event);
@@ -242,14 +239,10 @@ impl HostEvents {
 #[cfg(feature = "host-passthrough")]
 impl<S> TrustCenterRuntime<S> {
     /// Oldest Trust Center decision for the host (`host-passthrough`).
-    pub fn take_host_event(&mut self) -> Option<TrustCenterHostEvent> {
-        self.host_events.queue.pop_front()
-    }
+    pub fn take_host_event(&mut self) -> Option<TrustCenterHostEvent> { self.host_events.queue.pop_front() }
 
     /// Host events lost because the queue was full, since the last call.
-    pub fn take_host_events_dropped(&mut self) -> u16 {
-        core::mem::take(&mut self.host_events.dropped)
-    }
+    pub fn take_host_events_dropped(&mut self) -> u16 { core::mem::take(&mut self.host_events.dropped) }
 }
 
 impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
@@ -283,7 +276,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// being built on the stack and moved.
     ///
     /// # Safety
-    /// `slot` must point to valid, properly aligned, uninitialized storage for `Self`.
+    /// `slot` must point to valid, properly aligned, uninitialized storage for
+    /// `Self`.
     pub unsafe fn write_into(slot: *mut Self, store: S) {
         // Every field is written below; a new field must be added there.
         let _exhaustive = |runtime: &Self| {
@@ -334,17 +328,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// The global outgoing APS counter, once a reservation is installed.
     #[cfg(feature = "global-aps-counter")]
-    pub fn global_aps_counter<M: MacDriver>(
-        &self,
-        device: &ZigbeeDevice<M>,
-    ) -> Option<GlobalApsCheckpoint> {
+    pub fn global_aps_counter<M: MacDriver>(&self, device: &ZigbeeDevice<M>) -> Option<GlobalApsCheckpoint> {
         let live = device.aps().security().global_outgoing_counter()?;
         let durable_limit = live_ref(&self.state, self.live)?.global_aps_limit();
-        Some(GlobalApsCheckpoint {
-            current: live.current,
-            durable_limit,
-            commits: self.global_aps_commits,
-        })
+        Some(GlobalApsCheckpoint { current: live.current, durable_limit, commits: self.global_aps_commits })
     }
 
     /// The highest global outgoing APS counter any key may have used: the
@@ -404,13 +391,11 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             None => {
                 let start = global_aps_start(state, device);
                 self.commit_global_aps(device, start, reserve_end(start)?)
-            }
-            Some(counter)
-                if counter.limit.saturating_sub(counter.current) <= GLOBAL_APS_LOW_WATER =>
-            {
+            },
+            Some(counter) if counter.limit.saturating_sub(counter.current) <= GLOBAL_APS_LOW_WATER => {
                 let limit = reserve_end(counter.current)?.max(counter.limit);
                 self.commit_global_aps(device, counter.current, limit)
-            }
+            },
             Some(_) => Ok(()),
         }
     }
@@ -430,24 +415,16 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
         self.commit()?;
         self.global_aps_commits = self.global_aps_commits.wrapping_add(1);
-        if !device
-            .aps_mut()
-            .security_mut()
-            .set_global_outgoing_counter(start, limit)
-        {
+        if !device.aps_mut().security_mut().set_global_outgoing_counter(start, limit) {
             return Err(TrustCenterRuntimeError::CounterExhausted);
         }
         Ok(())
     }
 
     #[cfg(test)]
-    fn live_state(&self) -> Option<&PersistentTrustCenterState> {
-        live_ref(&self.state, self.live)
-    }
+    fn live_state(&self) -> Option<&PersistentTrustCenterState> { live_ref(&self.state, self.live) }
 
-    pub const fn is_initialized(&self) -> bool {
-        self.live && !self.initialization_pending
-    }
+    pub const fn is_initialized(&self) -> bool { self.live && !self.initialization_pending }
 
     /// Durably commit the live state after an in-place mutation. A failed
     /// store re-synchronises the live state from the journal
@@ -469,17 +446,15 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return;
         }
         let extended_pan_id = self.state.extended_pan_id();
-        let reloaded = matches!(self.store.load_into(&mut self.state), Ok(true))
-            && self.state.matches_network(&extended_pan_id);
+        let reloaded =
+            matches!(self.store.load_into(&mut self.state), Ok(true)) && self.state.matches_network(&extended_pan_id);
         if !reloaded {
             log::error!("[TC] Trust Center state reload failed; re-initialization required");
             self.live = false;
         }
     }
 
-    pub fn store(&self) -> &S {
-        &self.store
-    }
+    pub fn store(&self) -> &S { &self.store }
 
     /// Re-store the live state when the journal asks for it
     /// ([`TrustCenterDeviceStore::wants_compaction`]): the live state is
@@ -498,13 +473,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(true)
     }
 
-    pub fn store_mut(&mut self) -> &mut S {
-        &mut self.store
-    }
+    pub fn store_mut(&mut self) -> &mut S { &mut self.store }
 
-    pub fn table(&self) -> &TrustCenterTable {
-        &self.table
-    }
+    pub fn table(&self) -> &TrustCenterTable { &self.table }
+
     /// Provision and durably install an install-code-derived key before join.
     pub fn provision_install_code<M: MacDriver>(
         &mut self,
@@ -513,9 +485,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         install_code: &[u8],
     ) -> Result<[u8; 16], TrustCenterRuntimeError> {
         self.require_initialized_network(device)?;
-        let key = self
-            .table
-            .provision_install_code(device.mac_mut(), address, install_code)?;
+        let key = self.table.provision_install_code(device.mac_mut(), address, install_code)?;
         self.upsert_table_device(device, &address, false)?;
         Ok(key)
     }
@@ -556,8 +526,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         } else {
             key
         };
-        self.table
-            .restore_link_key(address, key, origin, attributes, location)?;
+        self.table.restore_link_key(address, key, origin, attributes, location)?;
         self.upsert_table_device(device, &address, false)
     }
 
@@ -577,7 +546,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(true)
     }
 
-    /// Add one directional application-link-key request pair to the durable allowlist.
+    /// Add one directional application-link-key request pair to the durable
+    /// allowlist.
     pub fn allow_application_key_request<M: MacDriver>(
         &mut self,
         device: &ZigbeeDevice<M>,
@@ -587,9 +557,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.require_initialized_network(device)?;
         let state = live_mut(&mut self.state, self.live)?;
         // The entry is pushed before validation: drop it on a refusal.
-        if let Err(error) =
-            state.allow_application_key_request(initiator_address, responder_address)
-        {
+        if let Err(error) = state.allow_application_key_request(initiator_address, responder_address) {
             self.discard();
             return Err(error.into());
         }
@@ -626,43 +594,27 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         })
     }
 
-    pub const fn last_transport_error(&self) -> Option<TrustCenterRuntimeError> {
-        self.last_transport_error
-    }
+    pub const fn last_transport_error(&self) -> Option<TrustCenterRuntimeError> { self.last_transport_error }
 
     /// Return a TC removal that must be executed through the local parent's
     /// crash-safe child journal before the TC record is revoked.
-    pub fn pending_local_child_removal<M: MacDriver>(
-        &self,
-        device: &ZigbeeDevice<M>,
-    ) -> Option<IeeeAddress> {
+    pub fn pending_local_child_removal<M: MacDriver>(&self, device: &ZigbeeDevice<M>) -> Option<IeeeAddress> {
         let local_ieee = device.aps().nwk().nib().ieee_address;
         live_ref(&self.state, self.live)
             .and_then(|state| {
                 state.devices().iter().find_map(|stored| {
                     (stored.removal_pending
                         && stored.device.parent_address == local_ieee
-                        && device
-                            .aps()
-                            .nwk()
-                            .known_child_by_ieee(&stored.device.ieee_address)
-                            .is_some())
+                        && device.aps().nwk().known_child_by_ieee(&stored.device.ieee_address).is_some())
                     .then_some(stored.device.ieee_address)
                 })
             })
             .or_else(|| {
-                live_ref(&self.state, self.live)?
-                    .pending_unknown_removals()
-                    .iter()
-                    .find_map(|pending| {
-                        (pending.parent_address == local_ieee
-                            && device
-                                .aps()
-                                .nwk()
-                                .known_child_by_ieee(&pending.device_address)
-                                .is_some())
-                        .then_some(pending.device_address)
-                    })
+                live_ref(&self.state, self.live)?.pending_unknown_removals().iter().find_map(|pending| {
+                    (pending.parent_address == local_ieee
+                        && device.aps().nwk().known_child_by_ieee(&pending.device_address).is_some())
+                    .then_some(pending.device_address)
+                })
             })
     }
 
@@ -725,11 +677,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         #[cfg(feature = "global-aps-counter")]
         {
             self.global_aps_commits = self.global_aps_commits.wrapping_add(1);
-            if !device
-                .aps_mut()
-                .security_mut()
-                .set_global_outgoing_counter(global_start, state.global_aps_limit())
-            {
+            if !device.aps_mut().security_mut().set_global_outgoing_counter(global_start, state.global_aps_limit()) {
                 return Err(TrustCenterRuntimeError::CounterExhausted);
             }
         }
@@ -737,13 +685,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.last_poll_us = device.mac().monotonic_micros();
         self.residual_us = 0;
         self.network_key_update_elapsed_secs = 0;
-        self.network_key_cooldown_started = device
-            .aps()
-            .nwk()
-            .security()
-            .secondary_key()
-            .is_some()
-            .then_some(self.last_poll_us);
+        self.network_key_cooldown_started =
+            device.aps().nwk().security().secondary_key().is_some().then_some(self.last_poll_us);
         self.last_transport_error = None;
         Ok(())
     }
@@ -779,13 +722,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ) -> Result<(), TrustCenterRuntimeError> {
         self.restore_before_replay(device)?;
         device.restore_incoming_replay_state(replay_store)?;
-        if live_ref(&self.state, self.live)
-            .and_then(PersistentTrustCenterState::rotation)
-            .is_some_and(|rotation| {
-                rotation.method == NetworkKeyUpdateMethod::Broadcast
-                    && rotation.phase != NetworkKeyRotationPhase::Activating
-            })
-            && !device.begin_network_key_forwarding(replay_store)?
+        if live_ref(&self.state, self.live).and_then(PersistentTrustCenterState::rotation).is_some_and(|rotation| {
+            rotation.method == NetworkKeyUpdateMethod::Broadcast
+                && rotation.phase != NetworkKeyRotationPhase::Activating
+        }) && !device.begin_network_key_forwarding(replay_store)?
         {
             return Err(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared);
         }
@@ -795,27 +735,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     // Unit fixtures without an external replay log still use the very same
     // initialization path. There is no journal-bypassing production API.
     #[cfg(test)]
-    async fn initialize<M: MacDriver>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<(), TrustCenterRuntimeError> {
-        self.initialize_with_security_store(
-            device,
-            &mut crate::security_store::RamSecurityStateStore::new(),
-        )
-        .await
+    async fn initialize<M: MacDriver>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError> {
+        self.initialize_with_security_store(device, &mut crate::security_store::RamSecurityStateStore::new()).await
     }
 
-    pub fn clear<M: MacDriver>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<(), TrustCenterRuntimeError> {
+    pub fn clear<M: MacDriver>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError> {
         if let Some(state) = live_ref(&self.state, self.live) {
             for stored in state.devices() {
-                device
-                    .aps_mut()
-                    .security_mut()
-                    .remove_key(&stored.device.ieee_address, ApsKeyType::TrustCenterLinkKey);
+                device.aps_mut().security_mut().remove_key(&stored.device.ieee_address, ApsKeyType::TrustCenterLinkKey);
             }
         }
         self.table.clear();
@@ -852,33 +779,29 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         policy.allow_joins &= device.aps().nwk().nib().permit_joining;
         match indication {
             ApsmeSecurityIndication::UpdateDevice(indication) => {
-                self.handle_update_device(device, policy, indication)
-                    .await?;
-            }
+                self.handle_update_device(device, policy, indication).await?;
+            },
             ApsmeSecurityIndication::RequestKey(indication) => {
                 self.complete_initial_network_key(indication.source_address)?;
                 self.handle_request_key(device, policy, indication).await?;
-            }
+            },
             ApsmeSecurityIndication::VerifyKey(indication) => {
                 self.handle_verify_key(device, indication).await?;
-            }
+            },
             ApsmeSecurityIndication::RemoveDevice(indication) => {
                 log::warn!(
                     "[TC] Ignoring unauthorized Remove-Device from {:02X?} for {:02X?}",
                     indication.source_address,
                     indication.child_address
                 );
-            }
+            },
         }
         self.checkpoint_live_counters(device)?;
         Ok(())
     }
 
     /// Advance Trust Center deadlines and retry crash-safe transactions.
-    pub async fn poll<M: MacDriver>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<(), TrustCenterRuntimeError> {
+    pub async fn poll<M: MacDriver>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError> {
         self.require_initialized_network(device)?;
         #[cfg(feature = "global-aps-counter")]
         self.maintain_global_aps_reservation(device)?;
@@ -888,8 +811,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let delta = u64::from(now.wrapping_sub(self.last_poll_us));
         self.last_poll_us = now;
         if self.network_key_cooldown_started.is_some_and(|started| {
-            now.wrapping_sub(started)
-                >= u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000
+            now.wrapping_sub(started) >= u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000
         }) {
             self.network_key_cooldown_started = None;
         }
@@ -897,9 +819,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let elapsed_total_secs = self.residual_us / MICROS_PER_SECOND;
         self.residual_us %= MICROS_PER_SECOND;
         if live_ref(&self.state, self.live).is_some_and(|state| state.rotation().is_none()) {
-            self.network_key_update_elapsed_secs = self
-                .network_key_update_elapsed_secs
-                .saturating_add(elapsed_total_secs);
+            self.network_key_update_elapsed_secs =
+                self.network_key_update_elapsed_secs.saturating_add(elapsed_total_secs);
         }
         let elapsed_secs = elapsed_total_secs.min(u64::from(u8::MAX)) as u8;
         if elapsed_secs != 0 {
@@ -914,10 +835,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Whether the configured periodic key-update interval has elapsed.
     pub fn network_key_rotation_due<M: MacDriver>(&self, device: &ZigbeeDevice<M>) -> bool {
-        let period_minutes = device
-            .bdb()
-            .attributes()
-            .trust_center_network_key_update_period;
+        let period_minutes = device.bdb().attributes().trust_center_network_key_update_period;
         period_minutes != 0
             && live_ref(&self.state, self.live).is_some_and(|state| state.rotation().is_none())
             && self.network_key_update_elapsed_secs >= u64::from(period_minutes).saturating_mul(60)
@@ -925,10 +843,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Return a staged next-sequence key that was durably checkpointed before
     /// the Trust Center transaction record could be committed.
-    pub fn has_orphaned_network_key_preparation<M: MacDriver>(
-        &self,
-        device: &ZigbeeDevice<M>,
-    ) -> bool {
+    pub fn has_orphaned_network_key_preparation<M: MacDriver>(&self, device: &ZigbeeDevice<M>) -> bool {
         if live_ref(&self.state, self.live).is_none_or(|state| state.rotation().is_some()) {
             return false;
         }
@@ -936,9 +851,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let Some(active) = security.active_key() else {
             return false;
         };
-        security
-            .staged_key()
-            .is_some_and(|staged| staged.seq_number == active.seq_number.wrapping_add(1))
+        security.staged_key().is_some_and(|staged| staged.seq_number == active.seq_number.wrapping_add(1))
     }
 
     /// Stage the next sequential NWK key in RAM.
@@ -961,13 +874,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             .map(|entry| entry.seq_number)
             .ok_or(TrustCenterRuntimeError::MissingNetworkKey)?;
         let target_sequence = active_sequence.wrapping_add(1);
-        if device
-            .aps()
-            .nwk()
-            .security()
-            .staged_key()
-            .is_some_and(|entry| entry.seq_number == target_sequence)
-        {
+        if device.aps().nwk().security().staged_key().is_some_and(|entry| entry.seq_number == target_sequence) {
             return Ok(target_sequence);
         }
 
@@ -975,8 +882,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // before starting another update/switch pair. Restart this guard
         // after reboot, when the previous-key slot proves a prior switch.
         if let Some(started) = self.network_key_cooldown_started {
-            let cooldown_us =
-                u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000;
+            let cooldown_us = u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000;
             if device.mac().monotonic_micros().wrapping_sub(started) < cooldown_us {
                 return Err(TrustCenterRuntimeError::NetworkKeyRotationCooldown);
             }
@@ -984,16 +890,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
 
         let mut key = [0u8; 16];
-        device
-            .mac_mut()
-            .fill_random(&mut key)
-            .map_err(|_| TrustCenterRuntimeError::EntropyUnavailable)?;
-        if !device
-            .aps_mut()
-            .nwk_mut()
-            .security_mut()
-            .stage_network_key(key, target_sequence)
-        {
+        device.mac_mut().fill_random(&mut key).map_err(|_| TrustCenterRuntimeError::EntropyUnavailable)?;
+        if !device.aps_mut().nwk_mut().security_mut().stage_network_key(key, target_sequence) {
             return Err(TrustCenterRuntimeError::NetworkKeyActivationFailed);
         }
         Ok(target_sequence)
@@ -1023,14 +921,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Err(TrustCenterRuntimeError::RouterListIncomplete);
         }
         let security = device.aps().nwk().security();
-        let active_sequence = security
-            .active_key()
-            .map(|entry| entry.seq_number)
-            .ok_or(TrustCenterRuntimeError::MissingNetworkKey)?;
+        let active_sequence =
+            security.active_key().map(|entry| entry.seq_number).ok_or(TrustCenterRuntimeError::MissingNetworkKey)?;
         if target_sequence != active_sequence.wrapping_add(1)
-            || security
-                .staged_key()
-                .is_none_or(|entry| entry.seq_number != target_sequence)
+            || security.staged_key().is_none_or(|entry| entry.seq_number != target_sequence)
         {
             return Err(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared);
         }
@@ -1046,11 +940,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     pub const fn network_key_rotation(&self) -> Option<NetworkKeyRotation> {
-        if self.live {
-            self.state.rotation()
-        } else {
-            None
-        }
+        if self.live { self.state.rotation() } else { None }
     }
 
     pub fn handle_device_announce<M: MacDriver>(
@@ -1076,12 +966,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // device is admitted and can be interviewed). A legacy device that
         // never starts the link-key exchange gives no other signal.
         #[cfg(feature = "host-passthrough")]
-        let delivered = stored.network_key_pending.then(|| {
-            (
-                stored.device.short_address,
-                holds_unique_link_key(&stored.device),
-            )
-        });
+        let delivered =
+            stored.network_key_pending.then(|| (stored.device.short_address, holds_unique_link_key(&stored.device)));
         if stored.is_router != is_router || stored.network_key_pending {
             stored.is_router = is_router;
             stored.network_key_pending = false;
@@ -1096,8 +982,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 unique_link_key,
             });
         }
-        self.initial_key_attempts
-            .retain(|(peer, _)| *peer != address);
+        self.initial_key_attempts.retain(|(peer, _)| *peer != address);
         Ok(())
     }
 
@@ -1117,14 +1002,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
     ) -> Result<bool, TrustCenterRuntimeError> {
         self.require_initialized_network(device)?;
-        let target_sequence = self
-            .pending_network_key_activation()
-            .ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
+        let target_sequence =
+            self.pending_network_key_activation().ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
         let nwk = device.aps_mut().nwk_mut();
-        let already_active = nwk
-            .security()
-            .active_key()
-            .is_some_and(|entry| entry.seq_number == target_sequence)
+        let already_active = nwk.security().active_key().is_some_and(|entry| entry.seq_number == target_sequence)
             && nwk.nib().active_key_seq_number == target_sequence;
         if already_active {
             return Ok(false);
@@ -1143,14 +1024,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         replay_store: &mut R,
     ) -> Result<(), TrustCenterRuntimeError> {
         self.require_initialized_network(device)?;
-        let target_sequence = self
-            .pending_network_key_activation()
-            .ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
+        let target_sequence =
+            self.pending_network_key_activation().ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
         let nwk = device.aps().nwk();
-        if nwk
-            .security()
-            .active_key()
-            .is_none_or(|entry| entry.seq_number != target_sequence)
+        if nwk.security().active_key().is_none_or(|entry| entry.seq_number != target_sequence)
             || nwk.nib().active_key_seq_number != target_sequence
         {
             return Err(TrustCenterRuntimeError::NetworkKeyActivationFailed);
@@ -1171,8 +1048,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &ZigbeeDevice<M>,
     ) -> Result<(), TrustCenterRuntimeError> {
         let extended_pan_id = validate_coordinator(device)?;
-        if live_ref(&self.state, self.live)
-            .is_some_and(|state| state.matches_network(&extended_pan_id))
+        if live_ref(&self.state, self.live).is_some_and(|state| state.matches_network(&extended_pan_id))
             && !self.initialization_pending
         {
             Ok(())
@@ -1189,10 +1065,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ) -> Result<(), TrustCenterRuntimeError> {
         let mut policy = policy;
         if indication.source_address != device.aps().nwk().nib().ieee_address
-            && self
-                .table
-                .device(&indication.source_address)
-                .is_none_or(|parent| !parent.link_key_known())
+            && self.table.device(&indication.source_address).is_none_or(|parent| !parent.link_key_known())
         {
             // Possession of shared network/commissioning material does not
             // make an unregistered forwarder an authoritative parent, nor
@@ -1204,13 +1077,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // A secured rejoin may register the device with an unknown key: its
         // private key is drawn first, so a missing entropy source denies the
         // rejoin instead of leaving a device without one.
-        let private_key = if indication.status
-            == zigbee_aps::apsme::ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+        let private_key = if indication.status == zigbee_aps::apsme::ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
             && policy.admit_secured_rejoins
-            && self
-                .table
-                .device(&indication.device_address)
-                .is_none_or(needs_private_key)
+            && self.table.device(&indication.device_address).is_none_or(needs_private_key)
         {
             match private_unknown_key(device) {
                 Ok(key) => Some(key),
@@ -1218,20 +1087,17 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     log::warn!("[TC] No key for an unknown device: {error:?}");
                     policy.admit_secured_rejoins = false;
                     None
-                }
+                },
             }
         } else {
             None
         };
         if indication.status == zigbee_aps::apsme::ApsUpdateDeviceStatus::DeviceLeft
-            && self
-                .table
-                .device(&indication.device_address)
-                .is_some_and(|stored| {
-                    stored.parent_address != [0; 8]
-                        && (stored.parent_address != indication.source_address
-                            || stored.short_address != indication.device_short_address)
-                })
+            && self.table.device(&indication.device_address).is_some_and(|stored| {
+                stored.parent_address != [0; 8]
+                    && (stored.parent_address != indication.source_address
+                        || stored.short_address != indication.device_short_address)
+            })
         {
             log::warn!("[TC] Ignoring DeviceLeft for a superseded parent/address");
             return Ok(());
@@ -1248,26 +1114,18 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         {
             #[cfg(feature = "host-passthrough")]
             self.host_events.update_device(indication, false);
-            self.stage_unknown_removal(
-                device,
-                indication.source_address,
-                indication.device_address,
-            )?;
+            self.stage_unknown_removal(device, indication.source_address, indication.device_address)?;
             let result = self.resume_unknown_removal(device).await;
             return self.defer_transport_error(result);
         }
         let action = match self.table.handle_update_device(policy, indication) {
             Ok(action) => action,
             Err(error) => {
-                log::warn!(
-                    "[TC] Rejected Update-Device for {:02X?}: {:?}",
-                    indication.device_address,
-                    error
-                );
+                log::warn!("[TC] Rejected Update-Device for {:02X?}: {:?}", indication.device_address, error);
                 #[cfg(feature = "host-passthrough")]
                 self.host_events.update_device(indication, false);
                 return Ok(());
-            }
+            },
         };
         #[cfg(feature = "host-passthrough")]
         self.host_events.update_device(
@@ -1285,7 +1143,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 self.upsert_table_device(device, &device_address, true)?;
                 let result = self.resume_network_key(device, device_address).await;
                 self.defer_transport_error(result)?;
-            }
+            },
             TrustCenterAction::None => {
                 if let Some(entry) = self.table.device_mut(&indication.device_address) {
                     if let Some(key) = private_key
@@ -1297,7 +1155,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     self.derive_unknown_ezsp_key(device, &indication.device_address)?;
                     self.upsert_table_device(device, &indication.device_address, false)?;
                 }
-            }
+            },
             other => self.execute_action(device, other).await?,
         }
         self.checkpoint_table(device)
@@ -1312,19 +1170,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         address: &IeeeAddress,
     ) -> Result<(), TrustCenterRuntimeError> {
-        let Some(entry) = self
-            .table
-            .device(address)
-            .filter(|entry| !entry.link_key_known())
-            .copied()
-        else {
+        let Some(entry) = self.table.device(address).filter(|entry| !entry.link_key_known()).copied() else {
             return Ok(());
         };
         let Some(key) = self.derive_ezsp_link_key(device, address) else {
             return Ok(());
         };
-        let location =
-            (entry.parent_address != [0; 8]).then_some((entry.parent_address, entry.short_address));
+        let location = (entry.parent_address != [0; 8]).then_some((entry.parent_address, entry.short_address));
         self.table.restore_link_key(
             *address,
             key,
@@ -1390,14 +1242,11 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 .is_some_and(|stored| stored.pending_link_key.is_some())
         {
             self.stage_trust_center_link_key(device, indication.source_address)?;
-            let result = self
-                .resume_trust_center_link_key(device, indication.source_address)
-                .await;
+            let result = self.resume_trust_center_link_key(device, indication.source_address).await;
             return self.defer_transport_error(result);
         }
         if indication.key_type == zigbee_aps::apsme::ApsRequestKeyType::ApplicationLink
-            && policy.application_key_requests
-                == zigbee_bdb::attributes::ApplicationLinkKeyRequestPolicy::AllowListOnly
+            && policy.application_key_requests == zigbee_bdb::attributes::ApplicationLinkKeyRequestPolicy::AllowListOnly
         {
             let Some(responder_address) = indication.partner_address else {
                 log::warn!(
@@ -1407,8 +1256,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 return Ok(());
             };
             let allowed = live_ref(&self.state, self.live).is_some_and(|state| {
-                state
-                    .application_key_request_allowed(&indication.source_address, &responder_address)
+                state.application_key_request_allowed(&indication.source_address, &responder_address)
             });
             if !allowed {
                 log::warn!(
@@ -1418,44 +1266,32 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 );
                 return Ok(());
             }
-            policy.application_key_requests =
-                zigbee_bdb::attributes::ApplicationLinkKeyRequestPolicy::AnyPair;
+            policy.application_key_requests = zigbee_bdb::attributes::ApplicationLinkKeyRequestPolicy::AnyPair;
         }
         let local_ieee = device.aps().nwk().nib().ieee_address;
-        let action = match self
-            .table
-            .handle_request_key(policy, indication, local_ieee)
-        {
+        let action = match self.table.handle_request_key(policy, indication, local_ieee) {
             Ok(action) => action,
             Err(error) => {
-                log::warn!(
-                    "[TC] Rejected Request-Key from {:02X?}: {:?}",
-                    indication.source_address,
-                    error
-                );
+                log::warn!("[TC] Rejected Request-Key from {:02X?}: {:?}", indication.source_address, error);
                 return Ok(());
-            }
+            },
         };
         match action {
             TrustCenterAction::GenerateTrustCenterLinkKey { device_address } => {
                 self.stage_trust_center_link_key(device, device_address)?;
-                let result = self
-                    .resume_trust_center_link_key(device, device_address)
-                    .await;
+                let result = self.resume_trust_center_link_key(device, device_address).await;
                 self.defer_transport_error(result)?;
-            }
-            TrustCenterAction::GenerateApplicationLinkKey {
-                initiator_address,
-                responder_address,
-            } => {
+            },
+            TrustCenterAction::GenerateApplicationLinkKey { initiator_address, responder_address } => {
                 self.stage_application_link_key(device, initiator_address, responder_address)?;
                 let result = self.resume_application_link_key(device).await;
                 self.defer_transport_error(result)?;
-            }
+            },
             other => self.execute_action(device, other).await?,
         }
         Ok(())
     }
+
     async fn handle_verify_key<M: MacDriver>(
         &mut self,
         device: &mut ZigbeeDevice<M>,
@@ -1464,13 +1300,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let action = match self.table.handle_verify_key(device.mac_mut(), indication) {
             Ok(action) => action,
             Err(error) => {
-                log::warn!(
-                    "[TC] Rejected Verify-Key from {:02X?}: {:?}",
-                    indication.source_address,
-                    error
-                );
+                log::warn!("[TC] Rejected Verify-Key from {:02X?}: {:?}", indication.source_address, error);
                 return Ok(());
-            }
+            },
         };
         self.execute_action(device, action).await
     }
@@ -1481,47 +1313,30 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         action: TrustCenterAction,
     ) -> Result<(), TrustCenterRuntimeError> {
         match action {
-            TrustCenterAction::None => {}
+            TrustCenterAction::None => {},
             TrustCenterAction::TransportNetworkKey { device_address, .. } => {
                 self.upsert_table_device(device, &device_address, true)?;
                 let result = self.resume_network_key(device, device_address).await;
                 self.defer_transport_error(result)?;
-            }
+            },
             TrustCenterAction::GenerateTrustCenterLinkKey { device_address } => {
                 self.stage_trust_center_link_key(device, device_address)?;
-                let result = self
-                    .resume_trust_center_link_key(device, device_address)
-                    .await;
+                let result = self.resume_trust_center_link_key(device, device_address).await;
                 self.defer_transport_error(result)?;
-            }
-            TrustCenterAction::GenerateApplicationLinkKey {
-                initiator_address,
-                responder_address,
-            } => {
+            },
+            TrustCenterAction::GenerateApplicationLinkKey { initiator_address, responder_address } => {
                 self.stage_application_link_key(device, initiator_address, responder_address)?;
                 let result = self.resume_application_link_key(device).await;
                 self.defer_transport_error(result)?;
-            }
-            TrustCenterAction::ConfirmKey {
-                device_address,
-                status,
-            } => {
+            },
+            TrustCenterAction::ConfirmKey { device_address, status } => {
                 self.commit_and_stage_confirm_key(device, device_address, status)?;
-            }
-            TrustCenterAction::RemoveDevice {
-                parent_address,
-                device_address,
-                device_short_address,
-            } => {
-                let known = live_ref(&self.state, self.live)
-                    .is_some_and(|state| state.device(&device_address).is_some());
+            },
+            TrustCenterAction::RemoveDevice { parent_address, device_address, device_short_address } => {
+                let known =
+                    live_ref(&self.state, self.live).is_some_and(|state| state.device(&device_address).is_some());
                 let result = if known {
-                    self.stage_removal(
-                        device,
-                        device_address,
-                        parent_address,
-                        device_short_address,
-                    )?;
+                    self.stage_removal(device, device_address, parent_address, device_short_address)?;
                     #[cfg(feature = "host-passthrough")]
                     self.host_events.push(TrustCenterHostEvent::Removed {
                         device_address,
@@ -1534,11 +1349,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     self.resume_unknown_removal(device).await
                 };
                 self.defer_transport_error(result)?;
-            }
+            },
             TrustCenterAction::RevokeDevice { device_address } => {
-                if let Some(stored) = live_ref(&self.state, self.live)
-                    .and_then(|state| state.device(&device_address))
-                    .copied()
+                if let Some(stored) =
+                    live_ref(&self.state, self.live).and_then(|state| state.device(&device_address)).copied()
                 {
                     self.stage_removal(
                         device,
@@ -1548,8 +1362,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     )?;
                 }
                 self.pending_device_replay_tombstone = Some(device_address);
-            }
-            TrustCenterAction::RejectedWithoutCommand { .. } => {}
+            },
+            TrustCenterAction::RejectedWithoutCommand { .. } => {},
         }
         Ok(())
     }
@@ -1562,9 +1376,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ) -> Result<(), TrustCenterRuntimeError> {
         let local_ieee = device.aps().nwk().nib().ieee_address;
         if parent_address == local_ieee {
-            return Err(TrustCenterRuntimeError::Policy(
-                TrustCenterError::RequestNotPermitted,
-            ));
+            return Err(TrustCenterRuntimeError::Policy(TrustCenterError::RequestNotPermitted));
         }
         self.ensure_counter_available(device, &parent_address)?;
         let parent_short = self.device_short(&parent_address)?;
@@ -1581,17 +1393,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         address: IeeeAddress,
     ) -> Result<(), TrustCenterRuntimeError> {
         let state = live_mut(&mut self.state, self.live)?;
-        let stored = state
-            .device_mut(&address)
-            .ok_or(TrustCenterError::DeviceNotFound)?;
+        let stored = state.device_mut(&address).ok_or(TrustCenterError::DeviceNotFound)?;
         if let Some(pending) = stored.pending_link_key.as_mut() {
             pending.transported = false;
         } else {
             let mut key = [0u8; 16];
-            device
-                .mac_mut()
-                .fill_random(&mut key)
-                .map_err(|_| TrustCenterRuntimeError::EntropyUnavailable)?;
+            device.mac_mut().fill_random(&mut key).map_err(|_| TrustCenterRuntimeError::EntropyUnavailable)?;
             let start = stored.outgoing_frame_counter_limit;
             let end = reserve_end(start)?;
             stored.pending_link_key = Some(PendingTrustCenterLinkKey {
@@ -1613,20 +1420,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ) -> Result<(), TrustCenterRuntimeError> {
         let state = live_mut(&mut self.state, self.live)?;
         if let Some(pending) = state.pending_application_key() {
-            if pending.initiator_address != initiator_address
-                || pending.responder_address != responder_address
-            {
-                return Err(TrustCenterRuntimeError::Policy(
-                    TrustCenterError::RequestNotPermitted,
-                ));
+            if pending.initiator_address != initiator_address || pending.responder_address != responder_address {
+                return Err(TrustCenterRuntimeError::Policy(TrustCenterError::RequestNotPermitted));
             }
             return Ok(());
         }
         let mut key = [0u8; 16];
-        device
-            .mac_mut()
-            .fill_random(&mut key)
-            .map_err(|_| TrustCenterRuntimeError::EntropyUnavailable)?;
+        device.mac_mut().fill_random(&mut key).map_err(|_| TrustCenterRuntimeError::EntropyUnavailable)?;
         state.set_pending_application_key(Some(PendingApplicationLinkKey {
             initiator_address,
             responder_address,
@@ -1647,18 +1447,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &ZigbeeDevice<M>,
     ) -> Result<(), TrustCenterRuntimeError> {
-        if live_ref(&self.state, self.live)
-            .and_then(PersistentTrustCenterState::pending_application_key)
-            .is_none()
-        {
+        if live_ref(&self.state, self.live).and_then(PersistentTrustCenterState::pending_application_key).is_none() {
             self.application_key_since = None;
             return Ok(());
         }
         let now = device.mac().monotonic_micros();
         let since = *self.application_key_since.get_or_insert(now);
-        if u64::from(now.wrapping_sub(since))
-            < u64::from(APPLICATION_LINK_KEY_TIMEOUT_SECS) * MICROS_PER_SECOND
-        {
+        if u64::from(now.wrapping_sub(since)) < u64::from(APPLICATION_LINK_KEY_TIMEOUT_SECS) * MICROS_PER_SECOND {
             return Ok(());
         }
         log::warn!("[TC] Application link key not delivered in time: dropped");
@@ -1673,8 +1468,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         if self.pending_delivery.is_some_and(|pending| {
             matches!(
                 pending.kind,
-                TrustCenterDeliveryKind::ApplicationKeyInitiator
-                    | TrustCenterDeliveryKind::ApplicationKeyResponder
+                TrustCenterDeliveryKind::ApplicationKeyInitiator | TrustCenterDeliveryKind::ApplicationKeyResponder
             )
         }) {
             self.cancel_delivery();
@@ -1691,27 +1485,16 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // any transaction runs (they may reorder or remove table entries).
         // It lives across awaits, so it is part of the caller's future: one
         // address plus flags per device, not one array per kind.
-        let mut pending: heapless::Vec<(IeeeAddress, u8), MAX_TRUST_CENTER_DEVICES> =
-            heapless::Vec::new();
+        let mut pending: heapless::Vec<(IeeeAddress, u8), MAX_TRUST_CENTER_DEVICES> = heapless::Vec::new();
         self.last_transport_error = None;
         if let Some(state) = live_ref(&self.state, self.live) {
             for stored in state.devices() {
                 let flags = if stored.removal_pending {
                     PENDING_REMOVAL
                 } else {
-                    (if stored.network_key_pending {
-                        PENDING_NETWORK_KEY
-                    } else {
-                        0
-                    }) | (if stored.pending_link_key.is_some() {
-                        PENDING_LINK_KEY
-                    } else {
-                        0
-                    }) | (if stored.confirm_key_pending.is_some() {
-                        PENDING_CONFIRM_KEY
-                    } else {
-                        0
-                    })
+                    (if stored.network_key_pending { PENDING_NETWORK_KEY } else { 0 })
+                        | (if stored.pending_link_key.is_some() { PENDING_LINK_KEY } else { 0 })
+                        | (if stored.confirm_key_pending.is_some() { PENDING_CONFIRM_KEY } else { 0 })
                 };
                 if flags != 0 {
                     // Bounded by the device table: cannot fail.
@@ -1758,9 +1541,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
     ) -> Result<(), TrustCenterRuntimeError> {
         loop {
-            let Some(rotation) =
-                live_ref(&self.state, self.live).and_then(PersistentTrustCenterState::rotation)
-            else {
+            let Some(rotation) = live_ref(&self.state, self.live).and_then(PersistentTrustCenterState::rotation) else {
                 return Ok(());
             };
             match rotation.phase {
@@ -1786,21 +1567,19 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                             )
                             .await
                             .map_err(TrustCenterRuntimeError::Aps)?;
-                    } else if let Some(address) =
-                        live_ref(&self.state, self.live).and_then(|state| {
-                            state.devices().iter().find_map(|stored| {
-                                // An unknown-key router shares no key to
-                                // carry the new network key: it is skipped
-                                // (broadcast distribution reaches it).
-                                (stored.is_router == Some(true)
-                                    && !stored.new_network_key_delivered
-                                    && !stored.removal_pending
-                                    && stored.device.link_key_known()
-                                    && stored.device.short_address.0 < 0xFFF8)
-                                    .then_some(stored.device.ieee_address)
-                            })
+                    } else if let Some(address) = live_ref(&self.state, self.live).and_then(|state| {
+                        state.devices().iter().find_map(|stored| {
+                            // An unknown-key router shares no key to
+                            // carry the new network key: it is skipped
+                            // (broadcast distribution reaches it).
+                            (stored.is_router == Some(true)
+                                && !stored.new_network_key_delivered
+                                && !stored.removal_pending
+                                && stored.device.link_key_known()
+                                && stored.device.short_address.0 < 0xFFF8)
+                                .then_some(stored.device.ieee_address)
                         })
-                    {
+                    }) {
                         self.ensure_counter_available(device, &address)?;
                         let destination = self.device_short(&address)?;
                         device
@@ -1826,45 +1605,33 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                         self.commit()?;
                         return Ok(());
                     }
-                    self.set_network_key_rotation_phase(
-                        NetworkKeyRotationPhase::WaitingForPropagation,
-                    )?;
+                    self.set_network_key_rotation_phase(NetworkKeyRotationPhase::WaitingForPropagation)?;
                     self.network_key_propagation_started = Some(device.mac().monotonic_micros());
-                }
+                },
                 NetworkKeyRotationPhase::WaitingForPropagation => {
                     let now = device.mac().monotonic_micros();
                     let started = *self.network_key_propagation_started.get_or_insert(now);
-                    let has_peers = device
-                        .aps()
-                        .nwk()
-                        .neighbor_table()
-                        .children()
-                        .next()
-                        .is_some()
+                    let has_peers = device.aps().nwk().neighbor_table().children().next().is_some()
                         || live_ref(&self.state, self.live).is_some_and(|state| {
-                            state.devices().iter().any(|stored| {
-                                !stored.removal_pending && stored.device.short_address.0 < 0xFFF8
-                            })
+                            state
+                                .devices()
+                                .iter()
+                                .any(|stored| !stored.removal_pending && stored.device.short_address.0 < 0xFFF8)
                         });
-                    let grace_us = NETWORK_KEY_PROPAGATION_DELAY_US
-                        .max(device.network_key_forwarding_window_us());
+                    let grace_us = NETWORK_KEY_PROPAGATION_DELAY_US.max(device.network_key_forwarding_window_us());
                     if has_peers && now.wrapping_sub(started) < grace_us {
                         return Ok(());
                     }
                     self.set_network_key_rotation_phase(NetworkKeyRotationPhase::Switching)?;
-                }
+                },
                 NetworkKeyRotationPhase::Switching => {
                     device
                         .aps_mut()
-                        .send_switch_key(
-                            ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
-                            &[0xFF; 8],
-                            rotation.target_sequence,
-                        )
+                        .send_switch_key(ShortAddress::BROADCAST_RX_ON_WHEN_IDLE, &[0xFF; 8], rotation.target_sequence)
                         .await
                         .map_err(TrustCenterRuntimeError::Aps)?;
                     self.set_network_key_rotation_phase(NetworkKeyRotationPhase::Activating)?;
-                }
+                },
                 NetworkKeyRotationPhase::Activating => return Ok(()),
             }
         }
@@ -1875,9 +1642,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         phase: NetworkKeyRotationPhase,
     ) -> Result<(), TrustCenterRuntimeError> {
         let state = live_mut(&mut self.state, self.live)?;
-        let rotation = state
-            .rotation()
-            .ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
+        let rotation = state.rotation().ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
         state.set_rotation(Some(NetworkKeyRotation { phase, ..rotation }));
         self.commit()?;
         Ok(())
@@ -1898,19 +1663,16 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // Only a fresh authenticated announcement/security exchange closes
         // this intent; neither a cached neighbor nor a MAC poll proves receipt.
         let now = device.mac().monotonic_micros();
-        if self.initial_key_attempts.iter().any(|(peer, sent)| {
-            *peer == address && now.wrapping_sub(*sent) < INITIAL_NETWORK_KEY_RETRY_US
-        }) {
+        if self
+            .initial_key_attempts
+            .iter()
+            .any(|(peer, sent)| *peer == address && now.wrapping_sub(*sent) < INITIAL_NETWORK_KEY_RETRY_US)
+        {
             return Ok(());
         }
         self.ensure_counter_available(device, &address)?;
-        let network_key = device
-            .aps()
-            .nwk()
-            .security()
-            .active_key()
-            .cloned()
-            .ok_or(TrustCenterRuntimeError::MissingNetworkKey)?;
+        let network_key =
+            device.aps().nwk().security().active_key().cloned().ok_or(TrustCenterRuntimeError::MissingNetworkKey)?;
         let local_ieee = device.aps().nwk().nib().ieee_address;
         let parent_short = if stored.device.parent_address == local_ieee {
             ShortAddress::COORDINATOR
@@ -1920,11 +1682,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // Paced before the attempt: a failed send (the child expired, no
         // route) is retried after the same interval as an unanswered one,
         // not on every step.
-        if let Some((_, sent)) = self
-            .initial_key_attempts
-            .iter_mut()
-            .find(|(peer, _)| *peer == address)
-        {
+        if let Some((_, sent)) = self.initial_key_attempts.iter_mut().find(|(peer, _)| *peer == address) {
             *sent = now;
         } else {
             self.initial_key_attempts
@@ -1948,21 +1706,16 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// Queue acceptance (including a remote parent's Tunnel acceptance) is
-    /// not delivery. Only authenticated child traffic closes the durable intent.
-    fn complete_initial_network_key(
-        &mut self,
-        address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError> {
+    /// not delivery. Only authenticated child traffic closes the durable
+    /// intent.
+    fn complete_initial_network_key(&mut self, address: IeeeAddress) -> Result<(), TrustCenterRuntimeError> {
         let state = live_mut(&mut self.state, self.live)?;
         if let Some(stored) = state.device_mut(&address)
             && stored.network_key_pending
         {
             stored.network_key_pending = false;
             #[cfg(feature = "host-passthrough")]
-            let (short_address, unique_link_key) = (
-                stored.device.short_address,
-                holds_unique_link_key(&stored.device),
-            );
+            let (short_address, unique_link_key) = (stored.device.short_address, holds_unique_link_key(&stored.device));
             self.commit()?;
             #[cfg(feature = "host-passthrough")]
             self.host_events.push(TrustCenterHostEvent::Authorized {
@@ -1972,8 +1725,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 unique_link_key,
             });
         }
-        self.initial_key_attempts
-            .retain(|(peer, _)| *peer != address);
+        self.initial_key_attempts.retain(|(peer, _)| *peer != address);
         Ok(())
     }
 
@@ -1995,29 +1747,15 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let local_ieee = device.aps().nwk().nib().ieee_address;
         device
             .aps_mut()
-            .send_transport_key(
-                stored.device.short_address,
-                &address,
-                0x04,
-                &pending.key,
-                0,
-                &local_ieee,
-            )
+            .send_transport_key(stored.device.short_address, &address, 0x04, &pending.key, 0, &local_ieee)
             .await
             .map_err(TrustCenterRuntimeError::Aps)?;
 
         let join_timeout = device.bdb().attributes().trust_center_node_join_timeout;
-        self.table
-            .install_generated_trust_center_link_key(address, pending.key, join_timeout)?;
+        self.table.install_generated_trust_center_link_key(address, pending.key, join_timeout)?;
         let state = live_mut(&mut self.state, self.live)?;
-        let stored = state
-            .device_mut(&address)
-            .ok_or(TrustCenterError::DeviceNotFound)?;
-        stored
-            .pending_link_key
-            .as_mut()
-            .ok_or(TrustCenterError::DeviceNotFound)?
-            .transported = true;
+        let stored = state.device_mut(&address).ok_or(TrustCenterError::DeviceNotFound)?;
+        stored.pending_link_key.as_mut().ok_or(TrustCenterError::DeviceNotFound)?.transported = true;
         self.commit()?;
         Ok(())
     }
@@ -2026,27 +1764,22 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
     ) -> Result<(), TrustCenterRuntimeError> {
-        let Some(mut pending) = live_ref(&self.state, self.live)
-            .and_then(PersistentTrustCenterState::pending_application_key)
+        let Some(mut pending) =
+            live_ref(&self.state, self.live).and_then(PersistentTrustCenterState::pending_application_key)
         else {
             return Ok(());
         };
         // Both partners need a key shared with this Trust Center and an
         // address; otherwise the request can never complete.
         let reachable = |address: &IeeeAddress| {
-            self.table
-                .device(address)
-                .is_some_and(|entry| entry.link_key_known() && entry.short_address.0 <= 0xFFF7)
+            self.table.device(address).is_some_and(|entry| entry.link_key_known() && entry.short_address.0 <= 0xFFF7)
         };
         if !reachable(&pending.initiator_address) || !reachable(&pending.responder_address) {
             log::warn!("[TC] Application link key partner unreachable: dropped");
             return self.drop_application_link_key();
         }
         if !pending.delivered_to_initiator {
-            match self.delivery_progress(
-                TrustCenterDeliveryKind::ApplicationKeyInitiator,
-                pending.initiator_address,
-            ) {
+            match self.delivery_progress(TrustCenterDeliveryKind::ApplicationKeyInitiator, pending.initiator_address) {
                 DeliveryProgress::Busy => return Ok(()),
                 DeliveryProgress::Submitted => {
                     pending.delivered_to_initiator = true;
@@ -2054,7 +1787,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     state.set_pending_application_key(Some(pending));
                     self.commit()?;
                     self.cancel_delivery();
-                }
+                },
                 DeliveryProgress::Ready => {
                     self.ensure_counter_available(device, &pending.initiator_address)?;
                     let initiator_short = self.device_short(&pending.initiator_address)?;
@@ -2069,20 +1802,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                         )
                         .await
                         .map_err(TrustCenterRuntimeError::Aps)?;
-                    self.start_delivery(
-                        TrustCenterDeliveryKind::ApplicationKeyInitiator,
-                        pending.initiator_address,
-                    );
+                    self.start_delivery(TrustCenterDeliveryKind::ApplicationKeyInitiator, pending.initiator_address);
                     self.checkpoint_live_counters(device)?;
                     return Ok(());
-                }
+                },
             }
         }
         if !pending.delivered_to_responder {
-            match self.delivery_progress(
-                TrustCenterDeliveryKind::ApplicationKeyResponder,
-                pending.responder_address,
-            ) {
+            match self.delivery_progress(TrustCenterDeliveryKind::ApplicationKeyResponder, pending.responder_address) {
                 DeliveryProgress::Busy => return Ok(()),
                 DeliveryProgress::Submitted => {
                     pending.delivered_to_responder = true;
@@ -2090,7 +1817,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     state.set_pending_application_key(Some(pending));
                     self.commit()?;
                     self.cancel_delivery();
-                }
+                },
                 DeliveryProgress::Ready => {
                     self.ensure_counter_available(device, &pending.responder_address)?;
                     let responder_short = self.device_short(&pending.responder_address)?;
@@ -2105,13 +1832,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                         )
                         .await
                         .map_err(TrustCenterRuntimeError::Aps)?;
-                    self.start_delivery(
-                        TrustCenterDeliveryKind::ApplicationKeyResponder,
-                        pending.responder_address,
-                    );
+                    self.start_delivery(TrustCenterDeliveryKind::ApplicationKeyResponder, pending.responder_address);
                     self.checkpoint_live_counters(device)?;
                     return Ok(());
-                }
+                },
             }
         }
         let state = live_mut(&mut self.state, self.live)?;
@@ -2135,17 +1859,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     if let Some(entry) = self.table.device_mut(address) {
                         entry.link_key = key;
                     }
-                }
+                },
                 Err(error) => {
                     self.table.revoke(address);
                     return Err(error);
-                }
+                },
             }
         }
-        let table_device = *self
-            .table
-            .device(address)
-            .ok_or(TrustCenterError::DeviceNotFound)?;
+        let table_device = *self.table.device(address).ok_or(TrustCenterError::DeviceNotFound)?;
         let state = live_mut(&mut self.state, self.live)?;
         if let Some(stored) = state.device_mut(address) {
             if stored.device.link_key != table_device.link_key {
@@ -2190,8 +1911,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Err(error);
         }
         if network_key_pending {
-            self.initial_key_attempts
-                .retain(|(peer, _)| peer != address);
+            self.initial_key_attempts.retain(|(peer, _)| peer != address);
         }
         self.install_live_key(device, *address)
     }
@@ -2208,17 +1928,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         };
         let mut changed = false;
         for table_device in self.table.devices() {
-            if self
-                .table
-                .has_pending_link_key_for(&table_device.ieee_address)
-            {
+            if self.table.has_pending_link_key_for(&table_device.ieee_address) {
                 continue;
             }
             if let Some(stored) = state.device_mut(&table_device.ieee_address)
                 && stored.confirm_key_pending.is_none()
-                && stored.pending_link_key.is_some_and(|pending| {
-                    pending.transported && pending.key != table_device.link_key
-                })
+                && stored
+                    .pending_link_key
+                    .is_some_and(|pending| pending.transported && pending.key != table_device.link_key)
             {
                 stored.pending_link_key = None;
                 stored.device = *table_device;
@@ -2231,10 +1948,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(())
     }
 
-    fn checkpoint_table<M: MacDriver>(
-        &mut self,
-        device: &ZigbeeDevice<M>,
-    ) -> Result<(), TrustCenterRuntimeError> {
+    fn checkpoint_table<M: MacDriver>(&mut self, device: &ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError> {
         let state = live_mut(&mut self.state, self.live)?;
         let mut changed = false;
         for table_device in self.table.devices() {
@@ -2253,11 +1967,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                         stored.device.short_address = table_device.short_address;
                         changed = true;
                     }
-                    if stored.device.join_timeout_remaining_secs
-                        != table_device.join_timeout_remaining_secs
-                    {
-                        stored.device.join_timeout_remaining_secs =
-                            table_device.join_timeout_remaining_secs;
+                    if stored.device.join_timeout_remaining_secs != table_device.join_timeout_remaining_secs {
+                        stored.device.join_timeout_remaining_secs = table_device.join_timeout_remaining_secs;
                         changed = true;
                     }
                 }
@@ -2297,18 +2008,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         address: &IeeeAddress,
     ) -> Result<(), TrustCenterRuntimeError> {
-        let exhausted = device
-            .aps()
-            .security()
-            .find_key(address, ApsKeyType::TrustCenterLinkKey)
-            .is_none_or(|entry| {
+        let exhausted =
+            device.aps().security().find_key(address, ApsKeyType::TrustCenterLinkKey).is_none_or(|entry| {
                 entry.outgoing_frame_counter.saturating_add(1) >= entry.outgoing_frame_counter_limit
             });
         if exhausted {
             let state = live_mut(&mut self.state, self.live)?;
-            let stored = state
-                .device_mut(address)
-                .ok_or(TrustCenterError::DeviceNotFound)?;
+            let stored = state.device_mut(address).ok_or(TrustCenterError::DeviceNotFound)?;
             // Fallible part first: nothing is changed on an error.
             let start = stored.outgoing_frame_counter_limit;
             let limit = reserve_end(start)?;
@@ -2320,10 +2026,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(())
     }
 
-    fn restore_policy_device_from_state(
-        &mut self,
-        address: &IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError> {
+    fn restore_policy_device_from_state(&mut self, address: &IeeeAddress) -> Result<(), TrustCenterRuntimeError> {
         let state = live_ref(&self.state, self.live).ok_or(TrustCenterRuntimeError::NotJoined)?;
         if let Some(stored) = state.device(address) {
             self.table.restore_device(stored.device)?;
@@ -2359,9 +2062,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let mut cancel_application_delivery = false;
         if let Ok(state) = live_mut(&mut self.state, self.live) {
             let mut changed = false;
-            if state.pending_application_key().is_some_and(|pending| {
-                pending.initiator_address == *address || pending.responder_address == *address
-            }) {
+            if state
+                .pending_application_key()
+                .is_some_and(|pending| pending.initiator_address == *address || pending.responder_address == *address)
+            {
                 state.set_pending_application_key(None);
                 cancel_application_delivery = true;
                 changed = true;
@@ -2378,8 +2082,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 || (pending.kind == TrustCenterDeliveryKind::RemoveDevice
                     && live_ref(&self.state, self.live).is_some_and(|state| {
                         state.pending_unknown_removals().iter().any(|removal| {
-                            removal.parent_address == *address
-                                && removal.device_address == pending.address
+                            removal.parent_address == *address && removal.device_address == pending.address
                         })
                     }))
                 || (cancel_application_delivery
@@ -2392,18 +2095,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             self.cancel_delivery();
         }
         self.table.revoke(address);
-        self.initial_key_attempts
-            .retain(|(peer, _)| peer != address);
-        device
-            .aps_mut()
-            .security_mut()
-            .remove_key(address, ApsKeyType::TrustCenterLinkKey);
+        self.initial_key_attempts.retain(|(peer, _)| peer != address);
+        device.aps_mut().security_mut().remove_key(address, ApsKeyType::TrustCenterLinkKey);
         Ok(())
     }
 
-    pub const fn pending_device_replay_tombstone(&self) -> Option<IeeeAddress> {
-        self.pending_device_replay_tombstone
-    }
+    pub const fn pending_device_replay_tombstone(&self) -> Option<IeeeAddress> { self.pending_device_replay_tombstone }
 
     /// Finish a device revocation only after its replay domains were durably
     /// tombstoned by the caller.
@@ -2413,9 +2110,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         address: IeeeAddress,
     ) -> Result<(), TrustCenterRuntimeError> {
         if self.pending_device_replay_tombstone != Some(address) {
-            return Err(TrustCenterRuntimeError::Policy(
-                TrustCenterError::RequestNotPermitted,
-            ));
+            return Err(TrustCenterRuntimeError::Policy(TrustCenterError::RequestNotPermitted));
         }
         self.revoke(device, &address)?;
         self.pending_device_replay_tombstone = None;
@@ -2428,21 +2123,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         address: IeeeAddress,
         status: u8,
     ) -> Result<(), TrustCenterRuntimeError> {
-        let table_device = *self
-            .table
-            .device(&address)
-            .ok_or(TrustCenterError::DeviceNotFound)?;
+        let table_device = *self.table.device(&address).ok_or(TrustCenterError::DeviceNotFound)?;
         let state = live_mut(&mut self.state, self.live)?;
-        let stored = state
-            .device_mut(&address)
-            .ok_or(TrustCenterError::DeviceNotFound)?;
+        let stored = state.device_mut(&address).ok_or(TrustCenterError::DeviceNotFound)?;
         let previous_status = stored.confirm_key_pending;
         if status == 0 {
             if let Some(pending) = stored.pending_link_key {
                 if !pending.transported || table_device.link_key != pending.key {
-                    return Err(TrustCenterRuntimeError::Policy(
-                        TrustCenterError::RequestNotPermitted,
-                    ));
+                    return Err(TrustCenterRuntimeError::Policy(TrustCenterError::RequestNotPermitted));
                 }
                 stored.device = table_device;
                 stored.outgoing_frame_counter = pending.outgoing_frame_counter;
@@ -2451,12 +2139,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 stored.incoming_frame_counter_valid = false;
                 stored.pending_link_key = None;
             } else if stored.device.link_key != table_device.link_key
-                || table_device.key_attributes
-                    != zigbee_bdb::trust_center::TrustCenterKeyAttributes::Verified
+                || table_device.key_attributes != zigbee_bdb::trust_center::TrustCenterKeyAttributes::Verified
             {
-                return Err(TrustCenterRuntimeError::Policy(
-                    TrustCenterError::RequestNotPermitted,
-                ));
+                return Err(TrustCenterRuntimeError::Policy(TrustCenterError::RequestNotPermitted));
             } else {
                 stored.device = table_device;
             }
@@ -2482,14 +2167,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
         if status == 0 {
             self.install_live_key(device, address)?;
-            self.initial_key_attempts
-                .retain(|(peer, _)| *peer != address);
+            self.initial_key_attempts.retain(|(peer, _)| *peer != address);
         }
         #[cfg(feature = "host-passthrough")]
         self.host_events.push(TrustCenterHostEvent::Authorized {
-            device_address: address,
-            short_address: table_device.short_address,
-            result: if status == 0 { 1 } else { 2 },
+            device_address:  address,
+            short_address:   table_device.short_address,
+            result:          if status == 0 { 1 } else { 2 },
             unique_link_key: true,
         });
         Ok(())
@@ -2519,8 +2203,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 self.commit()?;
                 self.cancel_delivery();
                 return Ok(());
-            }
-            DeliveryProgress::Ready => {}
+            },
+            DeliveryProgress::Ready => {},
         }
         if status == 0 {
             self.ensure_counter_available(device, &address)?;
@@ -2546,9 +2230,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let state = live_mut(&mut self.state, self.live)?;
         let pending_application_key = state.pending_application_key();
         {
-            let stored = state
-                .device_mut(&address)
-                .ok_or(TrustCenterError::DeviceNotFound)?;
+            let stored = state.device_mut(&address).ok_or(TrustCenterError::DeviceNotFound)?;
             stored.device.parent_address = parent_address;
             stored.device.short_address = short_address;
             stored.network_key_pending = false;
@@ -2556,9 +2238,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             stored.confirm_key_pending = None;
             stored.removal_pending = true;
         }
-        if state.pending_application_key().is_some_and(|pending| {
-            pending.initiator_address == address || pending.responder_address == address
-        }) {
+        if state
+            .pending_application_key()
+            .is_some_and(|pending| pending.initiator_address == address || pending.responder_address == address)
+        {
             state.set_pending_application_key(None);
         }
         state.remove_application_key_requests_for(&address);
@@ -2567,8 +2250,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             pending.kind != TrustCenterDeliveryKind::RemoveDevice
                 && (pending.address == address
                     || pending_application_key.is_some_and(|application| {
-                        (application.initiator_address == address
-                            || application.responder_address == address)
+                        (application.initiator_address == address || application.responder_address == address)
                             && matches!(
                                 pending.kind,
                                 TrustCenterDeliveryKind::ApplicationKeyInitiator
@@ -2604,10 +2286,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             self.pending_device_replay_tombstone = Some(address);
             return Ok(());
         }
-        if live_ref(&self.state, self.live)
-            .and_then(|state| state.device(&stored.device.parent_address))
-            .is_none()
-        {
+        if live_ref(&self.state, self.live).and_then(|state| state.device(&stored.device.parent_address)).is_none() {
             // Its parent was revoked first (removed, or reported gone): no
             // Remove-Device can be addressed to it any more (no short
             // address, no key). Revoke the device locally, as after a
@@ -2626,14 +2305,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 // Revocation is local TC policy, not proof that the child left.
                 self.pending_device_replay_tombstone = Some(address);
                 Ok(())
-            }
+            },
             DeliveryProgress::Ready => {
-                self.send_remote_remove_device(device, stored.device.parent_address, address)
-                    .await?;
+                self.send_remote_remove_device(device, stored.device.parent_address, address).await?;
                 self.start_delivery(TrustCenterDeliveryKind::RemoveDevice, address);
                 self.checkpoint_live_counters(device)?;
                 Ok(())
-            }
+            },
         }
     }
 
@@ -2644,10 +2322,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device_address: IeeeAddress,
     ) -> Result<(), TrustCenterRuntimeError> {
         let state = live_mut(&mut self.state, self.live)?;
-        let pending = PendingUnknownRemoval {
-            parent_address,
-            device_address,
-        };
+        let pending = PendingUnknownRemoval { parent_address, device_address };
         if state.pending_unknown_removals().contains(&pending) {
             return Ok(());
         }
@@ -2657,8 +2332,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         state.stage_unknown_removal(pending)?;
         self.commit()?;
         if self.pending_delivery.is_some_and(|delivery| {
-            delivery.kind == TrustCenterDeliveryKind::RemoveDevice
-                && delivery.address == device_address
+            delivery.kind == TrustCenterDeliveryKind::RemoveDevice && delivery.address == device_address
         }) {
             // Submission to the old parent cannot complete the new send intent.
             self.cancel_delivery();
@@ -2670,9 +2344,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
     ) -> Result<(), TrustCenterRuntimeError> {
-        let Some(pending) = live_ref(&self.state, self.live)
-            .and_then(|state| state.pending_unknown_removals().first())
-            .copied()
+        let Some(pending) =
+            live_ref(&self.state, self.live).and_then(|state| state.pending_unknown_removals().first()).copied()
         else {
             return Ok(());
         };
@@ -2681,12 +2354,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
         let local_ieee = device.aps().nwk().nib().ieee_address;
         if pending.parent_address == local_ieee {
-            if device
-                .aps()
-                .nwk()
-                .known_child_by_ieee(&pending.device_address)
-                .is_some()
-            {
+            if device.aps().nwk().known_child_by_ieee(&pending.device_address).is_some() {
                 return Ok(());
             }
             self.pending_device_replay_tombstone = Some(pending.device_address);
@@ -2699,29 +2367,18 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             self.pending_device_replay_tombstone = Some(pending.device_address);
             return Ok(());
         }
-        match self.delivery_progress(
-            TrustCenterDeliveryKind::RemoveDevice,
-            pending.device_address,
-        ) {
+        match self.delivery_progress(TrustCenterDeliveryKind::RemoveDevice, pending.device_address) {
             DeliveryProgress::Busy => Ok(()),
             DeliveryProgress::Submitted => {
                 self.pending_device_replay_tombstone = Some(pending.device_address);
                 Ok(())
-            }
+            },
             DeliveryProgress::Ready => {
-                self.send_remote_remove_device(
-                    device,
-                    pending.parent_address,
-                    pending.device_address,
-                )
-                .await?;
-                self.start_delivery(
-                    TrustCenterDeliveryKind::RemoveDevice,
-                    pending.device_address,
-                );
+                self.send_remote_remove_device(device, pending.parent_address, pending.device_address).await?;
+                self.start_delivery(TrustCenterDeliveryKind::RemoveDevice, pending.device_address);
                 self.checkpoint_live_counters(device)?;
                 Ok(())
-            }
+            },
         }
     }
 
@@ -2735,16 +2392,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 log::warn!("Trust Center transaction deferred: {error:?}");
                 self.last_transport_error = Some(error);
                 Ok(())
-            }
+            },
             Err(error) => Err(error),
         }
     }
 
-    fn delivery_progress(
-        &self,
-        kind: TrustCenterDeliveryKind,
-        address: IeeeAddress,
-    ) -> DeliveryProgress {
+    fn delivery_progress(&self, kind: TrustCenterDeliveryKind, address: IeeeAddress) -> DeliveryProgress {
         let Some(pending) = self.pending_delivery else {
             return DeliveryProgress::Ready;
         };
@@ -2762,9 +2415,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.pending_delivery = Some(PendingTrustCenterDelivery { kind, address });
     }
 
-    fn cancel_delivery(&mut self) {
-        self.pending_delivery = None;
-    }
+    fn cancel_delivery(&mut self) { self.pending_delivery = None; }
 
     fn device_short(&self, address: &IeeeAddress) -> Result<ShortAddress, TrustCenterRuntimeError> {
         live_ref(&self.state, self.live)
@@ -2776,9 +2427,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Keep the NWK route to a device in step with its parent's
     /// Update-Device: an admitted join or rejoin is routed through the
     /// reporting parent, which is where the Trust Center already sends the
-    /// device its network key ([`zigbee_nwk::NwkLayer::note_device_joined_through`]);
-    /// "device left" drops a route through that parent. A device that joined
-    /// through this node is its child and needs neither.
+    /// device its network key
+    /// ([`zigbee_nwk::NwkLayer::note_device_joined_through`]); "device left"
+    /// drops a route through that parent. A device that joined through this
+    /// node is its child and needs neither.
     fn follow_parent_route<M: MacDriver>(
         &self,
         device: &mut ZigbeeDevice<M>,
@@ -2798,15 +2450,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let nwk = device.aps_mut().nwk_mut();
         if indication.status == zigbee_aps::apsme::ApsUpdateDeviceStatus::DeviceLeft {
             nwk.note_device_left_parent(indication.device_short_address, parent);
-        } else if matches!(
-            action,
-            TrustCenterAction::TransportNetworkKey { .. } | TrustCenterAction::None
-        ) {
-            nwk.note_device_joined_through(
-                indication.device_short_address,
-                indication.device_address,
-                parent,
-            );
+        } else if matches!(action, TrustCenterAction::TransportNetworkKey { .. } | TrustCenterAction::None) {
+            nwk.note_device_joined_through(indication.device_short_address, indication.device_address, parent);
         }
     }
 }
@@ -2834,29 +2479,18 @@ fn live_mut(
     state: &mut PersistentTrustCenterState,
     live: bool,
 ) -> Result<&mut PersistentTrustCenterState, TrustCenterRuntimeError> {
-    if live {
-        Ok(state)
-    } else {
-        Err(TrustCenterRuntimeError::NotJoined)
-    }
+    if live { Ok(state) } else { Err(TrustCenterRuntimeError::NotJoined) }
 }
 
-fn sync_live_counters<M: MacDriver>(
-    state: &mut PersistentTrustCenterState,
-    device: &ZigbeeDevice<M>,
-) -> bool {
+fn sync_live_counters<M: MacDriver>(state: &mut PersistentTrustCenterState, device: &ZigbeeDevice<M>) -> bool {
     let mut changed = false;
     for stored in state.devices_mut() {
-        let Some(entry) = device
-            .aps()
-            .security()
-            .find_key(&stored.device.ieee_address, ApsKeyType::TrustCenterLinkKey)
+        let Some(entry) = device.aps().security().find_key(&stored.device.ieee_address, ApsKeyType::TrustCenterLinkKey)
         else {
             continue;
         };
-        let outgoing_frame_counter = entry
-            .outgoing_frame_counter
-            .min(entry.outgoing_frame_counter_limit.saturating_sub(1));
+        let outgoing_frame_counter =
+            entry.outgoing_frame_counter.min(entry.outgoing_frame_counter_limit.saturating_sub(1));
         if stored.outgoing_frame_counter != outgoing_frame_counter {
             stored.outgoing_frame_counter = outgoing_frame_counter;
             changed = true;
@@ -2877,9 +2511,7 @@ fn sync_live_counters<M: MacDriver>(
     changed
 }
 
-fn validate_coordinator<M: MacDriver>(
-    device: &ZigbeeDevice<M>,
-) -> Result<IeeeAddress, TrustCenterRuntimeError> {
+fn validate_coordinator<M: MacDriver>(device: &ZigbeeDevice<M>) -> Result<IeeeAddress, TrustCenterRuntimeError> {
     if device.device_type() != DeviceType::Coordinator {
         return Err(TrustCenterRuntimeError::NotCoordinator);
     }
@@ -2893,9 +2525,7 @@ fn validate_coordinator<M: MacDriver>(
     Ok(extended_pan_id)
 }
 
-fn reserve_restored_ranges(
-    state: &mut PersistentTrustCenterState,
-) -> Result<(), TrustCenterRuntimeError> {
+fn reserve_restored_ranges(state: &mut PersistentTrustCenterState) -> Result<(), TrustCenterRuntimeError> {
     for stored in state.devices_mut() {
         let start = stored.outgoing_frame_counter_limit;
         stored.outgoing_frame_counter = start;
@@ -2915,10 +2545,7 @@ fn reserve_restored_ranges(
 /// counters before migration), the live global counter, and the NWK limit
 /// (the preconfigured global keys used the NWK counter before migration).
 #[cfg(feature = "global-aps-counter")]
-fn global_aps_start<M: MacDriver>(
-    state: &PersistentTrustCenterState,
-    device: &ZigbeeDevice<M>,
-) -> u32 {
+fn global_aps_start<M: MacDriver>(state: &PersistentTrustCenterState, device: &ZigbeeDevice<M>) -> u32 {
     let mut start = state.global_aps_limit();
     for stored in state.devices() {
         start = start.max(stored.outgoing_frame_counter_limit);
@@ -2936,9 +2563,7 @@ fn global_aps_start<M: MacDriver>(
 }
 
 fn reserve_end(start: u32) -> Result<u32, TrustCenterRuntimeError> {
-    start
-        .checked_add(APS_COUNTER_RESERVATION)
-        .ok_or(TrustCenterRuntimeError::CounterExhausted)
+    start.checked_add(APS_COUNTER_RESERVATION).ok_or(TrustCenterRuntimeError::CounterExhausted)
 }
 
 /// A device with an unknown key still gets an APS entry, under its private
@@ -2958,14 +2583,9 @@ fn holds_unique_link_key(entry: &zigbee_bdb::trust_center::TrustCenterDevice) ->
 
 /// A key for a device whose real key is unknown: random, held by nobody
 /// else, never exported or transported (`TrustCenterKeyOrigin::Unknown`).
-fn private_unknown_key<M: MacDriver>(
-    device: &mut ZigbeeDevice<M>,
-) -> Result<[u8; 16], TrustCenterRuntimeError> {
+fn private_unknown_key<M: MacDriver>(device: &mut ZigbeeDevice<M>) -> Result<[u8; 16], TrustCenterRuntimeError> {
     let mut key = [0u8; 16];
-    device
-        .mac_mut()
-        .fill_random(&mut key)
-        .map_err(|_| TrustCenterRuntimeError::EntropyUnavailable)?;
+    device.mac_mut().fill_random(&mut key).map_err(|_| TrustCenterRuntimeError::EntropyUnavailable)?;
     if key == [0; 16] || key == DEFAULT_TC_LINK_KEY {
         return Err(TrustCenterRuntimeError::EntropyUnavailable);
     }
@@ -2982,11 +2602,9 @@ fn install_key<M: MacDriver>(
         // runtime): a fresh one, for this boot only.
         key = private_unknown_key(device)?;
     }
-    let reservation = ApsFrameCounterReservation::new(
-        stored.outgoing_frame_counter,
-        stored.outgoing_frame_counter_limit,
-    )
-    .ok_or(TrustCenterRuntimeError::CounterExhausted)?;
+    let reservation =
+        ApsFrameCounterReservation::new(stored.outgoing_frame_counter, stored.outgoing_frame_counter_limit)
+            .ok_or(TrustCenterRuntimeError::CounterExhausted)?;
     let entry = ApsLinkKeyEntry {
         partner_address: stored.device.ieee_address,
         key,
@@ -2996,29 +2614,33 @@ fn install_key<M: MacDriver>(
         incoming_frame_counter: stored.incoming_frame_counter,
         incoming_frame_counter_valid: stored.incoming_frame_counter_valid,
     };
-    device
-        .aps_mut()
-        .security_mut()
-        .add_key(entry)
-        .map_err(|_| TrustCenterRuntimeError::KeyTableFull)
+    device.aps_mut().security_mut().add_key(entry).map_err(|_| TrustCenterRuntimeError::KeyTableFull)
 }
 
 #[cfg(test)]
 mod tests {
-    use core::future::Future;
-    use core::task::{Context, Poll, Waker};
-
     use super::*;
-    use crate::security_store::{RamSecurityStateStore, SecurityStateStore};
-    use crate::trust_center_store::{RamTrustCenterDeviceStore, TrustCenterDeviceStore};
-    use zigbee_aps::apsme::{
-        ApsRequestKeyType, ApsUpdateDeviceStatus, ApsmeRemoveDeviceIndication,
-        ApsmeRequestKeyIndication, ApsmeUpdateDeviceIndication, ApsmeVerifyKeyIndication,
+    use crate::{
+        security_store::{RamSecurityStateStore, SecurityStateStore},
+        trust_center_store::{RamTrustCenterDeviceStore, TrustCenterDeviceStore},
     };
-    use zigbee_aps::security::{ApsKeyType, DEFAULT_TC_LINK_KEY, derive_verify_key_hash};
+    use core::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    use zigbee_aps::{
+        apsme::{
+            ApsRequestKeyType,
+            ApsUpdateDeviceStatus,
+            ApsmeRemoveDeviceIndication,
+            ApsmeRequestKeyIndication,
+            ApsmeUpdateDeviceIndication,
+            ApsmeVerifyKeyIndication,
+        },
+        security::{ApsKeyType, DEFAULT_TC_LINK_KEY, derive_verify_key_hash},
+    };
     use zigbee_bdb::trust_center::{TrustCenterKeyAttributes, TrustCenterKeyOrigin};
-    use zigbee_mac::mock::MockMac;
-    use zigbee_mac::{CapabilityInfo, EdValue, PlatformServices};
+    use zigbee_mac::{CapabilityInfo, EdValue, PlatformServices, mock::MockMac};
     use zigbee_types::ChannelMask;
 
     const TC: IeeeAddress = [0x10; 8];
@@ -3027,43 +2649,32 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct CountingStore {
-        inner: RamTrustCenterDeviceStore,
+        inner:  RamTrustCenterDeviceStore,
         stores: usize,
     }
 
     impl TrustCenterDeviceStore for CountingStore {
-        fn load_into(
-            &mut self,
-            state: &mut PersistentTrustCenterState,
-        ) -> Result<bool, TrustCenterStoreError> {
+        fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
             self.inner.load_into(state)
         }
 
-        fn store(
-            &mut self,
-            state: &PersistentTrustCenterState,
-        ) -> Result<(), TrustCenterStoreError> {
+        fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
             self.stores += 1;
             self.inner.store(state)
         }
 
-        fn clear(&mut self) -> Result<(), TrustCenterStoreError> {
-            self.inner.clear()
-        }
+        fn clear(&mut self) -> Result<(), TrustCenterStoreError> { self.inner.clear() }
     }
 
     #[derive(Debug, Default)]
     struct FailingStore {
-        inner: RamTrustCenterDeviceStore,
+        inner:           RamTrustCenterDeviceStore,
         fail_next_store: bool,
-        fail_loads: bool,
+        fail_loads:      bool,
     }
 
     impl TrustCenterDeviceStore for FailingStore {
-        fn load_into(
-            &mut self,
-            state: &mut PersistentTrustCenterState,
-        ) -> Result<bool, TrustCenterStoreError> {
+        fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
             if self.fail_loads {
                 // A reload that fails half way leaves `state` garbled.
                 state.reset([0x5A; 8]);
@@ -3072,10 +2683,7 @@ mod tests {
             self.inner.load_into(state)
         }
 
-        fn store(
-            &mut self,
-            state: &PersistentTrustCenterState,
-        ) -> Result<(), TrustCenterStoreError> {
+        fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
             if self.fail_next_store {
                 self.fail_next_store = false;
                 return Err(TrustCenterStoreError::Hardware);
@@ -3083,9 +2691,7 @@ mod tests {
             self.inner.store(state)
         }
 
-        fn clear(&mut self) -> Result<(), TrustCenterStoreError> {
-            self.inner.clear()
-        }
+        fn clear(&mut self) -> Result<(), TrustCenterStoreError> { self.inner.clear() }
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -3101,29 +2707,19 @@ mod tests {
 
     fn coordinator_with_security_store() -> (ZigbeeDevice<MockMac>, RamSecurityStateStore) {
         let mut mac = MockMac::new(TC);
-        mac.add_energy(EdValue {
-            channel: 11,
-            energy: 80,
-        });
-        mac.add_energy(EdValue {
-            channel: 15,
-            energy: 10,
-        });
-        let mut device = crate::ZigbeeDevice::builder(mac)
-            .channels(ChannelMask((1u32 << 11) | (1u32 << 15)))
-            .build_coordinator();
+        mac.add_energy(EdValue { channel: 11, energy: 80 });
+        mac.add_energy(EdValue { channel: 15, energy: 10 });
+        let mut device =
+            crate::ZigbeeDevice::builder(mac).channels(ChannelMask((1u32 << 11) | (1u32 << 15))).build_coordinator();
         let mut security_store = RamSecurityStateStore::new();
-        block_on(device.start_or_resume_coordinator_with_security_store(&mut security_store))
-            .unwrap();
+        block_on(device.start_or_resume_coordinator_with_security_store(&mut security_store)).unwrap();
         device.bdb_mut().attributes_mut().trust_center_allow_joins = true;
         device.aps_mut().nwk_mut().nib_mut().permit_joining = true;
         device.mac_mut().clear_tx_history();
         (device, security_store)
     }
 
-    fn coordinator() -> ZigbeeDevice<MockMac> {
-        coordinator_with_security_store().0
-    }
+    fn coordinator() -> ZigbeeDevice<MockMac> { coordinator_with_security_store().0 }
 
     fn restored_coordinator(security_store: &mut RamSecurityStateStore) -> ZigbeeDevice<MockMac> {
         let mut device = crate::ZigbeeDevice::builder(MockMac::new(TC)).build_coordinator();
@@ -3142,9 +2738,7 @@ mod tests {
     ) -> u8 {
         let target = runtime.prepare_network_key_rotation(device).unwrap();
         assert!(device.refresh_security_state(security_store).unwrap());
-        runtime
-            .commit_network_key_rotation(device, target, method)
-            .unwrap();
+        runtime.commit_network_key_rotation(device, target, method).unwrap();
         target
     }
 
@@ -3155,9 +2749,9 @@ mod tests {
             .handle_child_association(
                 address,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: true,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  false,
+                    mains_powered:    true,
+                    rx_on_when_idle:  true,
                     security_capable: true,
                     allocate_address: true,
                 }
@@ -3169,11 +2763,7 @@ mod tests {
     /// Re-installs a child at the short address it held before a reboot,
     /// as a restored child table would. Child addresses are stochastic, so a
     /// fresh association after a reboot is not expected to reproduce them.
-    fn restore_child_at(
-        device: &mut ZigbeeDevice<MockMac>,
-        address: IeeeAddress,
-        short: ShortAddress,
-    ) {
+    fn restore_child_at(device: &mut ZigbeeDevice<MockMac>, address: IeeeAddress, short: ShortAddress) {
         assert!(device.aps_mut().nwk_mut().restore_child(
             address,
             short,
@@ -3193,10 +2783,10 @@ mod tests {
         block_on(runtime.handle_indication(
             device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: address,
+                source_address:       TC,
+                device_address:       address,
                 device_short_address: short,
-                status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
             }),
         ))
         .unwrap();
@@ -3210,17 +2800,15 @@ mod tests {
     ) {
         begin_join(runtime, device, address, short);
         assert!(device.aps_mut().nwk_mut().authorize_child(short));
-        runtime
-            .handle_device_announce(device, address, short, 0x8C)
-            .unwrap();
+        runtime.handle_device_announce(device, address, short, 0x8C).unwrap();
         block_on(runtime.poll(device)).unwrap();
     }
 
     fn sleepy_capability() -> u8 {
         CapabilityInfo {
-            device_type_ffd: false,
-            mains_powered: false,
-            rx_on_when_idle: false,
+            device_type_ffd:  false,
+            mains_powered:    false,
+            rx_on_when_idle:  false,
             security_capable: true,
             allocate_address: true,
         }
@@ -3228,30 +2816,21 @@ mod tests {
     }
 
     fn add_sleepy_child(device: &mut ZigbeeDevice<MockMac>, address: IeeeAddress) -> ShortAddress {
-        device
-            .aps_mut()
-            .nwk_mut()
-            .handle_child_association(address, sleepy_capability())
-            .unwrap()
+        device.aps_mut().nwk_mut().handle_child_association(address, sleepy_capability()).unwrap()
     }
 
     fn poll_child(device: &mut ZigbeeDevice<MockMac>, short: ShortAddress) {
         let pan = device.aps().nwk().nib().pan_id;
-        device
-            .mac_mut()
-            .enqueue_command_event(zigbee_mac::MacCommandEvent::DataRequest(
-                zigbee_mac::MlmeDataRequestIndication {
-                    source_address: zigbee_types::MacAddress::Short(pan, short),
-                    destination_address: zigbee_types::MacAddress::Short(
-                        pan,
-                        ShortAddress::COORDINATOR,
-                    ),
-                    lqi: 200,
-                    security_use: false,
-                    acked_without_frame_pending: false,
-                    ack_frame_pending: None,
-                },
-            ));
+        device.mac_mut().enqueue_command_event(zigbee_mac::MacCommandEvent::DataRequest(
+            zigbee_mac::MlmeDataRequestIndication {
+                source_address: zigbee_types::MacAddress::Short(pan, short),
+                destination_address: zigbee_types::MacAddress::Short(pan, ShortAddress::COORDINATOR),
+                lqi: 200,
+                security_use: false,
+                acked_without_frame_pending: false,
+                ack_frame_pending: None,
+            },
+        ));
         block_on(device.service_parent_commands());
     }
 
@@ -3263,16 +2842,7 @@ mod tests {
         block_on(runtime.initialize(&mut device)).unwrap();
         begin_join(&mut runtime, &mut device, CHILD_A, short);
         assert!(device.mac().tx_history().is_empty());
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending);
         block_on(runtime.poll(&mut device)).unwrap();
         let saved = runtime.store_mut().load().unwrap().unwrap();
         let mut reboot_store = RamTrustCenterDeviceStore::new();
@@ -3281,12 +2851,7 @@ mod tests {
         // The child never received the key, so it returns by an unsecured
         // rejoin that keeps its address (child addresses are stochastic).
         assert_eq!(
-            rebooted.aps_mut().nwk_mut().handle_child_rejoin(
-                short,
-                CHILD_A,
-                sleepy_capability(),
-                false
-            ),
+            rebooted.aps_mut().nwk_mut().handle_child_rejoin(short, CHILD_A, sleepy_capability(), false),
             Ok(short)
         );
         let mut runtime = TrustCenterRuntime::new(reboot_store);
@@ -3298,58 +2863,21 @@ mod tests {
         assert!(rebooted.mac().tx_history()[0].indirect);
         block_on(runtime.poll(&mut rebooted)).unwrap();
         assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending,
+            runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending,
             "even MAC delivery is not proof of key installation"
         );
         poll_child(&mut rebooted, short);
-        assert_eq!(
-            rebooted.mac().tx_history().len(),
-            1,
-            "ordinary polls do not multiply retries"
-        );
-        block_on(
-            rebooted
-                .mac_mut()
-                .delay_micros(INITIAL_NETWORK_KEY_RETRY_US),
-        );
+        assert_eq!(rebooted.mac().tx_history().len(), 1, "ordinary polls do not multiply retries");
+        block_on(rebooted.mac_mut().delay_micros(INITIAL_NETWORK_KEY_RETRY_US));
         block_on(runtime.poll(&mut rebooted)).unwrap();
         poll_child(&mut rebooted, short);
-        assert_eq!(
-            rebooted.mac().tx_history().len(),
-            2,
-            "lost delivery is retried after a bounded interval"
-        );
+        assert_eq!(rebooted.mac().tx_history().len(), 2, "lost delivery is retried after a bounded interval");
 
         assert!(rebooted.aps_mut().nwk_mut().authorize_child(short));
         block_on(runtime.poll(&mut rebooted)).unwrap();
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
-        runtime
-            .handle_device_announce(&rebooted, CHILD_A, short, 0x80)
-            .unwrap();
-        assert!(
-            !runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
+        assert!(runtime.live_state().unwrap().device(&CHILD_A).unwrap().network_key_pending);
+        runtime.handle_device_announce(&rebooted, CHILD_A, short, 0x80).unwrap();
+        assert!(!runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending);
     }
 
     #[test]
@@ -3363,15 +2891,13 @@ mod tests {
             block_on(runtime.handle_indication(
                 &mut device,
                 ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address: TC,
-                    device_address: CHILD_A,
+                    source_address:       TC,
+                    device_address:       CHILD_A,
                     device_short_address: short,
-                    status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                    status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
                 }),
             )),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         block_on(device.mac_mut().delay_micros(1_000_000));
         block_on(runtime.poll(&mut device)).unwrap();
@@ -3379,35 +2905,12 @@ mod tests {
         assert!(device.mac().tx_history().is_empty());
         assert!(runtime.table().device(&CHILD_A).is_none());
         assert!(runtime.live_state().unwrap().device(&CHILD_A).is_none());
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .is_none()
-        );
-        assert!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .is_none()
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).is_none());
+        assert!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).is_none());
         begin_join(&mut runtime, &mut device, CHILD_A, short);
         poll_child(&mut device, short);
         assert_eq!(device.mac().tx_history().len(), 1);
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending);
     }
 
     #[test]
@@ -3423,9 +2926,7 @@ mod tests {
         runtime.store_mut().fail_loads = true;
         assert_eq!(
             runtime.handle_device_announce(&device, CHILD_A, short, 0x80),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         // The mutated live state could not be re-synchronised: the runtime
         // refuses everything instead of running ahead of flash.
@@ -3438,20 +2939,12 @@ mod tests {
         // Re-initialization restores the durable (pre-failure) intent.
         runtime.store_mut().fail_loads = false;
         block_on(runtime.initialize_with_security_store(&mut device, &mut security_store)).unwrap();
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
+        assert!(runtime.live_state().unwrap().device(&CHILD_A).unwrap().network_key_pending);
     }
 
     #[test]
     fn write_into_constructs_the_new_runtime_in_place() {
-        let mut storage =
-            core::mem::MaybeUninit::<TrustCenterRuntime<RamTrustCenterDeviceStore>>::uninit();
+        let mut storage = core::mem::MaybeUninit::<TrustCenterRuntime<RamTrustCenterDeviceStore>>::uninit();
         // Poison: nothing may be read before it is written.
         unsafe {
             storage.as_mut_ptr().write_bytes(0xA5, 1);
@@ -3483,41 +2976,12 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             runtime.handle_device_announce(&device, CHILD_A, short, 0x80),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
-        runtime
-            .handle_device_announce(&device, CHILD_A, short, 0x80)
-            .unwrap();
-        assert!(
-            !runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
+        assert!(runtime.live_state().unwrap().device(&CHILD_A).unwrap().network_key_pending);
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending);
+        runtime.handle_device_announce(&device, CHILD_A, short, 0x80).unwrap();
+        assert!(!runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending);
     }
 
     #[test]
@@ -3529,49 +2993,17 @@ mod tests {
         join(&mut runtime, &mut device, CHILD_A, short);
         begin_join(&mut runtime, &mut device, CHILD_A, short);
         assert!(device.aps().nwk().child_is_authorized(&CHILD_A));
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
+        assert!(runtime.live_state().unwrap().device(&CHILD_A).unwrap().network_key_pending);
         let store = core::mem::take(runtime.store_mut());
 
         let mut rebooted = restored_coordinator(&mut security_store);
-        assert!(
-            rebooted
-                .aps_mut()
-                .nwk_mut()
-                .restore_child(CHILD_A, short, true, true, false, 8)
-        );
+        assert!(rebooted.aps_mut().nwk_mut().restore_child(CHILD_A, short, true, true, false, 8));
         let mut runtime = TrustCenterRuntime::new(store);
         block_on(runtime.initialize(&mut rebooted)).unwrap();
         block_on(runtime.poll(&mut rebooted)).unwrap();
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
-        runtime
-            .handle_device_announce(&rebooted, CHILD_A, short, 0x8C)
-            .unwrap();
-        assert!(
-            !runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending);
+        runtime.handle_device_announce(&rebooted, CHILD_A, short, 0x8C).unwrap();
+        assert!(!runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending);
     }
 
     #[test]
@@ -3582,16 +3014,12 @@ mod tests {
         block_on(runtime.initialize(&mut device)).unwrap();
         begin_join(&mut runtime, &mut device, CHILD_A, short);
         runtime.store_mut().fail_next_store = true;
-        runtime
-            .handle_device_announce(&device, CHILD_B, ShortAddress(0x1234), 0x8E)
-            .unwrap();
+        runtime.handle_device_announce(&device, CHILD_B, ShortAddress(0x1234), 0x8E).unwrap();
         assert!(runtime.store().fail_next_store);
         assert!(runtime.live_state().unwrap().device(&CHILD_B).is_none());
         assert_eq!(
             runtime.handle_device_announce(&device, CHILD_A, short, 0x8E),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         let live = runtime.live_state().unwrap().device(&CHILD_A).unwrap();
         assert!(live.network_key_pending);
@@ -3599,9 +3027,7 @@ mod tests {
         let durable = runtime.store_mut().load().unwrap().unwrap();
         assert!(durable.device(&CHILD_A).unwrap().network_key_pending);
         assert_eq!(durable.device(&CHILD_A).unwrap().is_router, None);
-        runtime
-            .handle_device_announce(&device, CHILD_A, short, 0x8E)
-            .unwrap();
+        runtime.handle_device_announce(&device, CHILD_A, short, 0x8E).unwrap();
         let durable = runtime.store_mut().load().unwrap().unwrap();
         assert!(!durable.device(&CHILD_A).unwrap().network_key_pending);
         assert_eq!(durable.device(&CHILD_A).unwrap().is_router, Some(true));
@@ -3619,10 +3045,10 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_A,
-                device_address: CHILD_B,
+                source_address:       CHILD_A,
+                device_address:       CHILD_B,
                 device_short_address: child,
-                status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
             }),
         ))
         .unwrap();
@@ -3636,35 +3062,11 @@ mod tests {
         restore_child_at(&mut rebooted, CHILD_A, parent);
         let mut runtime = TrustCenterRuntime::new(reboot_store);
         block_on(runtime.initialize(&mut rebooted)).unwrap();
-        assert_eq!(
-            rebooted.mac().tx_history().len(),
-            1,
-            "reboot resends the tunnel"
-        );
-        runtime
-            .handle_device_announce(&rebooted, CHILD_B, parent, 0x80)
-            .unwrap();
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .device(&CHILD_B)
-                .unwrap()
-                .network_key_pending
-        );
-        runtime
-            .handle_device_announce(&rebooted, CHILD_B, child, 0x80)
-            .unwrap();
-        assert!(
-            !runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_B)
-                .unwrap()
-                .network_key_pending
-        );
+        assert_eq!(rebooted.mac().tx_history().len(), 1, "reboot resends the tunnel");
+        runtime.handle_device_announce(&rebooted, CHILD_B, parent, 0x80).unwrap();
+        assert!(runtime.live_state().unwrap().device(&CHILD_B).unwrap().network_key_pending);
+        runtime.handle_device_announce(&rebooted, CHILD_B, child, 0x80).unwrap();
+        assert!(!runtime.store_mut().load().unwrap().unwrap().device(&CHILD_B).unwrap().network_key_pending);
     }
 
     fn complete_pending_submission<S: TrustCenterDeviceStore>(
@@ -3690,10 +3092,7 @@ mod tests {
     }
 
     fn lenient(device: &mut ZigbeeDevice<MockMac>) {
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_require_key_exchange = false;
+        device.bdb_mut().attributes_mut().trust_center_require_key_exchange = false;
     }
 
     /// `CHILD_B` joins through the router `CHILD_A` (Update-Device, then
@@ -3708,17 +3107,15 @@ mod tests {
         block_on(runtime.handle_indication(
             device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_A,
-                device_address: CHILD_B,
+                source_address:       CHILD_A,
+                device_address:       CHILD_B,
                 device_short_address: child,
-                status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
             }),
         ))
         .unwrap();
         assert_eq!(device.mac().tx_history().len(), 1, "the tunnelled key");
-        runtime
-            .handle_device_announce(device, CHILD_B, child, 0x80)
-            .unwrap();
+        runtime.handle_device_announce(device, CHILD_B, child, 0x80).unwrap();
         device.mac_mut().clear_tx_history();
         child
     }
@@ -3755,12 +3152,7 @@ mod tests {
         // APS secures what it sends to the device (a Transport-Key on a
         // Trust Center rejoin) with the global key the device holds.
         assert_eq!(
-            device
-                .aps()
-                .security()
-                .find_key(&address, ApsKeyType::TrustCenterLinkKey)
-                .unwrap()
-                .key,
+            device.aps().security().find_key(&address, ApsKeyType::TrustCenterLinkKey).unwrap().key,
             DEFAULT_TC_LINK_KEY
         );
         let persisted = runtime.store_mut().load().unwrap().unwrap();
@@ -3789,25 +3181,19 @@ mod tests {
         while runtime.take_host_event().is_some() {}
 
         run_seconds(&mut runtime, &mut device, 40);
-        assert!(
-            device.mac().tx_history().is_empty(),
-            "no Remove-Device to the parent"
-        );
+        assert!(device.mac().tx_history().is_empty(), "no Remove-Device to the parent");
         #[cfg(feature = "host-passthrough")]
         assert_eq!(runtime.take_host_event(), None, "not removed");
         assert_admitted_on_the_global_key(&mut runtime, &device, CHILD_B, (CHILD_A, child));
 
         // A coordinator reboot restores it as it was.
         let mut reboot_store = RamTrustCenterDeviceStore::new();
-        reboot_store
-            .store(&runtime.store_mut().load().unwrap().unwrap())
-            .unwrap();
+        reboot_store.store(&runtime.store_mut().load().unwrap().unwrap()).unwrap();
         let mut rebooted = restored_coordinator(&mut security_store);
         lenient(&mut rebooted);
         restore_child_at(&mut rebooted, CHILD_A, parent);
         let mut runtime = TrustCenterRuntime::new(reboot_store);
-        block_on(runtime.initialize_with_security_store(&mut rebooted, &mut security_store))
-            .unwrap();
+        block_on(runtime.initialize_with_security_store(&mut rebooted, &mut security_store)).unwrap();
         run_seconds(&mut runtime, &mut rebooted, 40);
         assert!(rebooted.mac().tx_history().is_empty());
         assert_admitted_on_the_global_key(&mut runtime, &rebooted, CHILD_B, (CHILD_A, child));
@@ -3817,17 +3203,15 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut rebooted,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_A,
-                device_address: CHILD_B,
+                source_address:       CHILD_A,
+                device_address:       CHILD_B,
                 device_short_address: child,
-                status: ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin,
             }),
         ))
         .unwrap();
         assert_eq!(rebooted.mac().tx_history().len(), 1, "the tunnelled key");
-        runtime
-            .handle_device_announce(&rebooted, CHILD_B, child, 0x80)
-            .unwrap();
+        runtime.handle_device_announce(&rebooted, CHILD_B, child, 0x80).unwrap();
         rebooted.mac_mut().clear_tx_history();
         run_seconds(&mut runtime, &mut rebooted, 20);
         assert!(rebooted.mac().tx_history().is_empty());
@@ -3850,9 +3234,9 @@ mod tests {
             .handle_child_association(
                 CHILD_A,
                 CapabilityInfo {
-                    device_type_ffd: true,
-                    mains_powered: true,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  true,
+                    mains_powered:    true,
+                    rx_on_when_idle:  true,
                     security_capable: true,
                     allocate_address: true,
                 }
@@ -3862,9 +3246,7 @@ mod tests {
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, parent);
-        let next_hop = |device: &ZigbeeDevice<MockMac>, short| {
-            device.aps().nwk().routing_table().next_hop(short)
-        };
+        let next_hop = |device: &ZigbeeDevice<MockMac>, short| device.aps().nwk().routing_table().next_hop(short);
 
         let child = join_through_router(&mut runtime, &mut device);
         assert_eq!(next_hop(&device, child), Some(parent));
@@ -3878,16 +3260,12 @@ mod tests {
                 status,
             })
         };
-        block_on(runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::DeviceLeft)))
-            .unwrap();
+        block_on(runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::DeviceLeft))).unwrap();
         assert_eq!(next_hop(&device, child), None, "gone: no route");
 
         // Its secured rejoin through the same parent routes it again.
-        block_on(runtime.handle_indication(
-            &mut device,
-            report(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin),
-        ))
-        .unwrap();
+        block_on(runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin)))
+            .unwrap();
         assert_eq!(next_hop(&device, child), Some(parent));
     }
 
@@ -3905,26 +3283,19 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: CHILD_A,
-                key_type: ApsRequestKeyType::TrustCenterLink,
+                source_address:  CHILD_A,
+                key_type:        ApsRequestKeyType::TrustCenterLink,
                 partner_address: None,
             }),
         ))
         .unwrap();
-        let key = runtime
-            .live_state()
-            .unwrap()
-            .device(&CHILD_A)
-            .unwrap()
-            .pending_link_key
-            .unwrap()
-            .key;
+        let key = runtime.live_state().unwrap().device(&CHILD_A).unwrap().pending_link_key.unwrap().key;
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
                 source_address: CHILD_A,
-                key_type: 0x04,
-                hash: derive_verify_key_hash(&key),
+                key_type:       0x04,
+                hash:           derive_verify_key_hash(&key),
             }),
         ))
         .unwrap();
@@ -3940,11 +3311,7 @@ mod tests {
         #[cfg(feature = "host-passthrough")]
         assert!(matches!(
             runtime.take_host_event(),
-            Some(TrustCenterHostEvent::Removed {
-                device_address: CHILD_B,
-                parent_address: CHILD_A,
-                ..
-            })
+            Some(TrustCenterHostEvent::Removed { device_address: CHILD_B, parent_address: CHILD_A, .. })
         ));
     }
 
@@ -3959,55 +3326,39 @@ mod tests {
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, short);
         #[cfg(feature = "host-passthrough")]
-        assert!(matches!(
-            runtime.take_host_event(),
-            Some(TrustCenterHostEvent::Joined { admitted: true, .. })
-        ));
+        assert!(matches!(runtime.take_host_event(), Some(TrustCenterHostEvent::Joined { admitted: true, .. })));
         // Its announcement proves it holds the network key.
         #[cfg(feature = "host-passthrough")]
         assert_eq!(
             runtime.take_host_event(),
             Some(TrustCenterHostEvent::Authorized {
-                device_address: CHILD_A,
-                short_address: short,
-                result: 0,
+                device_address:  CHILD_A,
+                short_address:   short,
+                result:          0,
                 unique_link_key: false,
             })
         );
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: CHILD_A,
-                key_type: ApsRequestKeyType::TrustCenterLink,
+                source_address:  CHILD_A,
+                key_type:        ApsRequestKeyType::TrustCenterLink,
                 partner_address: None,
             }),
         ))
         .unwrap();
-        let pending = runtime
-            .live_state()
-            .unwrap()
-            .device(&CHILD_A)
-            .unwrap()
-            .pending_link_key
-            .unwrap();
+        let pending = runtime.live_state().unwrap().device(&CHILD_A).unwrap().pending_link_key.unwrap();
         assert!(pending.transported);
         assert_ne!(pending.key, DEFAULT_TC_LINK_KEY);
         // The exchange has its deadline.
-        assert_eq!(
-            runtime
-                .table()
-                .device(&CHILD_A)
-                .unwrap()
-                .join_timeout_remaining_secs,
-            15
-        );
+        assert_eq!(runtime.table().device(&CHILD_A).unwrap().join_timeout_remaining_secs, 15);
         run_seconds(&mut runtime, &mut device, 5);
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
                 source_address: CHILD_A,
-                key_type: 0x04,
-                hash: derive_verify_key_hash(&pending.key),
+                key_type:       0x04,
+                hash:           derive_verify_key_hash(&pending.key),
             }),
         ))
         .unwrap();
@@ -4015,35 +3366,20 @@ mod tests {
         complete_pending_submission(&mut runtime, &mut device);
         let entry = *runtime.table().device(&CHILD_A).unwrap();
         assert_eq!(
-            (
-                entry.link_key,
-                entry.key_origin,
-                entry.key_attributes,
-                entry.join_timeout_remaining_secs
-            ),
-            (
-                pending.key,
-                TrustCenterKeyOrigin::GeneratedUnique,
-                TrustCenterKeyAttributes::Verified,
-                0
-            )
+            (entry.link_key, entry.key_origin, entry.key_attributes, entry.join_timeout_remaining_secs),
+            (pending.key, TrustCenterKeyOrigin::GeneratedUnique, TrustCenterKeyAttributes::Verified, 0)
         );
         assert_eq!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .unwrap()
-                .key,
+            device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).unwrap().key,
             pending.key
         );
         #[cfg(feature = "host-passthrough")]
         assert_eq!(
             runtime.take_host_event(),
             Some(TrustCenterHostEvent::Authorized {
-                device_address: CHILD_A,
-                short_address: short,
-                result: 1,
+                device_address:  CHILD_A,
+                short_address:   short,
+                result:          1,
                 unique_link_key: true,
             })
         );
@@ -4064,20 +3400,13 @@ mod tests {
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, short);
         let request_key = ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-            source_address: CHILD_A,
-            key_type: ApsRequestKeyType::TrustCenterLink,
+            source_address:  CHILD_A,
+            key_type:        ApsRequestKeyType::TrustCenterLink,
             partner_address: None,
         });
         block_on(runtime.handle_indication(&mut device, request_key)).unwrap();
-        let abandoned = runtime
-            .store_mut()
-            .load()
-            .unwrap()
-            .unwrap()
-            .device(&CHILD_A)
-            .unwrap()
-            .pending_link_key
-            .unwrap();
+        let abandoned =
+            runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().pending_link_key.unwrap();
         assert!(abandoned.transported);
         assert!(runtime.table().has_pending_link_key_for(&CHILD_A));
         #[cfg(feature = "host-passthrough")]
@@ -4094,8 +3423,8 @@ mod tests {
             &mut device,
             ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
                 source_address: CHILD_A,
-                key_type: 0x04,
-                hash: derive_verify_key_hash(&abandoned.key),
+                key_type:       0x04,
+                hash:           derive_verify_key_hash(&abandoned.key),
             }),
         ))
         .unwrap();
@@ -4103,13 +3432,7 @@ mod tests {
 
         // A later Request-Key gets a fresh key, not the abandoned one.
         block_on(runtime.handle_indication(&mut device, request_key)).unwrap();
-        let fresh = runtime
-            .live_state()
-            .unwrap()
-            .device(&CHILD_A)
-            .unwrap()
-            .pending_link_key
-            .unwrap();
+        let fresh = runtime.live_state().unwrap().device(&CHILD_A).unwrap().pending_link_key.unwrap();
         assert!(fresh.transported);
         assert_ne!(fresh.key, abandoned.key);
     }
@@ -4136,30 +3459,21 @@ mod tests {
         let mut rebooted = restored_coordinator(&mut security_store);
         lenient(&mut rebooted);
         let mut runtime = TrustCenterRuntime::new(reboot_store);
-        block_on(runtime.initialize_with_security_store(&mut rebooted, &mut security_store))
-            .unwrap();
+        block_on(runtime.initialize_with_security_store(&mut rebooted, &mut security_store)).unwrap();
         assert_eq!(runtime.pending_device_replay_tombstone(), Some(CHILD_B));
-        runtime
-            .complete_pending_device_revocation(&mut rebooted, CHILD_B)
-            .unwrap();
+        runtime.complete_pending_device_revocation(&mut rebooted, CHILD_B).unwrap();
         assert!(runtime.table().device(&CHILD_B).is_none());
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_B)
-                .is_none()
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_B).is_none());
         assert!(rebooted.mac().tx_history().is_empty());
         run_seconds(&mut runtime, &mut rebooted, 5);
     }
 
     fn assert_security_commands_do_not_request_ack(device: &ZigbeeDevice<MockMac>) {
         use zigbee_aps::frames::{ApsFrameType, ApsHeader};
-        use zigbee_nwk::frames::{NwkFrameType, NwkHeader};
-        use zigbee_nwk::security::{NwkSecurity, NwkSecurityHeader};
+        use zigbee_nwk::{
+            frames::{NwkFrameType, NwkHeader},
+            security::{NwkSecurity, NwkSecurityHeader},
+        };
 
         for record in device.mac().tx_history() {
             let bytes = record.payload.as_slice();
@@ -4169,20 +3483,12 @@ mod tests {
             }
             let plaintext;
             let payload = if nwk.frame_control.security {
-                let (security, security_len) =
-                    NwkSecurityHeader::parse(&bytes[header_len..]).unwrap();
+                let (security, security_len) = NwkSecurityHeader::parse(&bytes[header_len..]).unwrap();
                 let aad_len = header_len + security_len;
                 let mut aad = bytes[..aad_len].to_vec();
                 aad[header_len] = (aad[header_len] & !0x07) | 0x05;
-                let key = device
-                    .aps()
-                    .nwk()
-                    .security()
-                    .key_by_seq(security.key_seq_number)
-                    .unwrap();
-                plaintext = NwkSecurity::new()
-                    .decrypt(&aad, &bytes[aad_len..], &key.key, &security)
-                    .unwrap();
+                let key = device.aps().nwk().security().key_by_seq(security.key_seq_number).unwrap();
+                plaintext = NwkSecurity::new().decrypt(&aad, &bytes[aad_len..], &key.key, &security).unwrap();
                 plaintext.as_slice()
             } else {
                 &bytes[header_len..]
@@ -4206,30 +3512,17 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: CHILD_A,
-                key_type: ApsRequestKeyType::TrustCenterLink,
+                source_address:  CHILD_A,
+                key_type:        ApsRequestKeyType::TrustCenterLink,
                 partner_address: None,
             }),
         ))
         .unwrap();
-        let pending = runtime
-            .store_mut()
-            .load()
-            .unwrap()
-            .unwrap()
-            .device(&CHILD_A)
-            .unwrap()
-            .pending_link_key
-            .unwrap();
+        let pending = runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().pending_link_key.unwrap();
         assert!(pending.transported);
         assert_ne!(pending.key, DEFAULT_TC_LINK_KEY);
         assert_eq!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .unwrap()
-                .key,
+            device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).unwrap().key,
             DEFAULT_TC_LINK_KEY,
             "the old key remains usable until Verify-Key succeeds"
         );
@@ -4242,38 +3535,22 @@ mod tests {
         let mut runtime = TrustCenterRuntime::new(reboot_store);
         block_on(runtime.initialize(&mut device)).unwrap();
         assert!(device.mac().tx_history().is_empty());
+        assert_eq!(runtime.table().device(&CHILD_A).unwrap().link_key, DEFAULT_TC_LINK_KEY);
         assert_eq!(
-            runtime.table().device(&CHILD_A).unwrap().link_key,
-            DEFAULT_TC_LINK_KEY
-        );
-        assert_eq!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .unwrap()
-                .key,
+            device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).unwrap().key,
             DEFAULT_TC_LINK_KEY
         );
 
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: CHILD_A,
-                key_type: ApsRequestKeyType::TrustCenterLink,
+                source_address:  CHILD_A,
+                key_type:        ApsRequestKeyType::TrustCenterLink,
                 partner_address: None,
             }),
         ))
         .unwrap();
-        let resent = runtime
-            .store_mut()
-            .load()
-            .unwrap()
-            .unwrap()
-            .device(&CHILD_A)
-            .unwrap()
-            .pending_link_key
-            .unwrap();
+        let resent = runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().pending_link_key.unwrap();
         assert_eq!(resent.key, pending.key);
         assert!(resent.transported);
         device.mac_mut().clear_tx_history();
@@ -4282,83 +3559,40 @@ mod tests {
             &mut device,
             ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
                 source_address: CHILD_A,
-                key_type: 0x04,
-                hash: derive_verify_key_hash(&pending.key),
+                key_type:       0x04,
+                hash:           derive_verify_key_hash(&pending.key),
             }),
         ))
         .unwrap();
-        assert_eq!(
-            runtime
-                .live_state()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .confirm_key_pending,
-            Some(0)
-        );
+        assert_eq!(runtime.live_state().unwrap().device(&CHILD_A).unwrap().confirm_key_pending, Some(0));
         block_on(runtime.poll(&mut device)).unwrap();
         let committed = runtime.store_mut().load().unwrap().unwrap();
         let committed = committed.device(&CHILD_A).unwrap();
         assert!(committed.pending_link_key.is_none());
         assert_eq!(committed.confirm_key_pending, Some(0));
         assert_eq!(committed.device.link_key, pending.key);
+        assert_eq!(committed.device.key_origin, TrustCenterKeyOrigin::GeneratedUnique);
+        assert_eq!(committed.device.key_attributes, TrustCenterKeyAttributes::Verified);
         assert_eq!(
-            committed.device.key_origin,
-            TrustCenterKeyOrigin::GeneratedUnique
-        );
-        assert_eq!(
-            committed.device.key_attributes,
-            TrustCenterKeyAttributes::Verified
-        );
-        assert_eq!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .unwrap()
-                .key,
+            device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).unwrap().key,
             pending.key
         );
         complete_pending_submission(&mut runtime, &mut device);
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .confirm_key_pending
-                .is_none()
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().confirm_key_pending.is_none());
 
         device.mac_mut().clear_tx_history();
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
                 source_address: CHILD_A,
-                key_type: 0x04,
-                hash: derive_verify_key_hash(&pending.key),
+                key_type:       0x04,
+                hash:           derive_verify_key_hash(&pending.key),
             }),
         ))
         .unwrap();
         block_on(runtime.poll(&mut device)).unwrap();
-        assert_eq!(
-            device.mac().tx_history().len(),
-            1,
-            "a repeated Verify-Key restages and resends Confirm-Key"
-        );
-        assert_eq!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .confirm_key_pending,
-            Some(0)
-        );
+        assert_eq!(device.mac().tx_history().len(), 1, "a repeated Verify-Key restages and resends Confirm-Key");
+        assert_eq!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().confirm_key_pending, Some(0));
         complete_pending_submission(&mut runtime, &mut device);
         let repeated = runtime.store_mut().load().unwrap().unwrap();
         let repeated = repeated.device(&CHILD_A).unwrap();
@@ -4379,68 +3613,39 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: CHILD_A,
-                key_type: ApsRequestKeyType::TrustCenterLink,
+                source_address:  CHILD_A,
+                key_type:        ApsRequestKeyType::TrustCenterLink,
                 partner_address: None,
             }),
         ))
         .unwrap();
-        let key = runtime
-            .live_state()
-            .unwrap()
-            .device(&CHILD_A)
-            .unwrap()
-            .pending_link_key
-            .unwrap()
-            .key;
+        let key = runtime.live_state().unwrap().device(&CHILD_A).unwrap().pending_link_key.unwrap().key;
         device.mac_mut().clear_tx_history();
 
         let verification = ApsmeVerifyKeyIndication {
             source_address: CHILD_A,
-            key_type: 0x04,
-            hash: derive_verify_key_hash(&key),
+            key_type:       0x04,
+            hash:           derive_verify_key_hash(&key),
         };
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             block_on(runtime.handle_verify_key(&mut device, verification)),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
-        assert_eq!(
-            runtime.table().device(&CHILD_A).unwrap().link_key,
-            DEFAULT_TC_LINK_KEY
-        );
+        assert_eq!(runtime.table().device(&CHILD_A).unwrap().link_key, DEFAULT_TC_LINK_KEY);
         let unchanged = runtime.live_state().unwrap().device(&CHILD_A).unwrap();
         assert_eq!(unchanged.device.link_key, DEFAULT_TC_LINK_KEY);
         assert!(unchanged.pending_link_key.is_some());
         assert!(unchanged.confirm_key_pending.is_none());
         assert!(device.mac().tx_history().is_empty());
-        assert_eq!(
-            runtime.store_mut().load().unwrap().as_ref(),
-            runtime.live_state()
-        );
+        assert_eq!(runtime.store_mut().load().unwrap().as_ref(), runtime.live_state());
 
-        block_on(runtime.handle_indication(
-            &mut device,
-            ApsmeSecurityIndication::VerifyKey(verification),
-        ))
-        .unwrap();
-        assert_eq!(
-            runtime
-                .live_state()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .confirm_key_pending,
-            Some(0)
-        );
+        block_on(runtime.handle_indication(&mut device, ApsmeSecurityIndication::VerifyKey(verification))).unwrap();
+        assert_eq!(runtime.live_state().unwrap().device(&CHILD_A).unwrap().confirm_key_pending, Some(0));
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             block_on(runtime.resume_confirm_key(&mut device, CHILD_A)),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         assert!(runtime.pending_delivery.is_some());
         assert_eq!(
@@ -4450,42 +3655,24 @@ mod tests {
             runtime.last_transport_error(),
             runtime.pending_delivery
         );
-        let live = device
-            .aps_mut()
-            .security_mut()
-            .find_key_mut(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let live = device.aps_mut().security_mut().find_key_mut(&CHILD_A, ApsKeyType::TrustCenterLinkKey).unwrap();
         live.incoming_frame_counter = 23;
         live.incoming_frame_counter_valid = true;
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             block_on(runtime.resume_confirm_key(&mut device, CHILD_A)),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         assert!(runtime.pending_delivery.is_some());
         assert_eq!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .unwrap()
-                .incoming_frame_counter,
+            device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).unwrap().incoming_frame_counter,
             23,
             "bookkeeping retries must not repeat Confirm-Key's incoming-counter reset"
         );
-        assert_eq!(
-            device.mac().tx_history().len(),
-            1,
-            "failed send bookkeeping must not resend"
-        );
+        assert_eq!(device.mac().tx_history().len(), 1, "failed send bookkeeping must not resend");
         assert_security_commands_do_not_request_ack(&device);
         let durable = runtime.store_mut().load().unwrap().unwrap();
-        assert_eq!(
-            durable.device(&CHILD_A).unwrap().confirm_key_pending,
-            Some(0)
-        );
+        assert_eq!(durable.device(&CHILD_A).unwrap().confirm_key_pending, Some(0));
 
         let mut trust_center_store = RamTrustCenterDeviceStore::new();
         trust_center_store.store(&durable).unwrap();
@@ -4501,30 +3688,10 @@ mod tests {
             "restart resends the durable Confirm-Key obligation: {:?}",
             runtime.last_transport_error()
         );
-        assert_eq!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .confirm_key_pending,
-            Some(0)
-        );
+        assert_eq!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().confirm_key_pending, Some(0));
 
         complete_pending_submission(&mut runtime, &mut rebooted);
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .confirm_key_pending
-                .is_none()
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().confirm_key_pending.is_none());
     }
 
     #[test]
@@ -4538,18 +3705,16 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_A,
-                device_address: CHILD_B,
+                source_address:       CHILD_A,
+                device_address:       CHILD_B,
                 device_short_address: child_short,
-                status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
             }),
         ))
         .unwrap();
         device.mac_mut().clear_tx_history();
 
-        runtime
-            .stage_removal(&mut device, CHILD_B, CHILD_A, child_short)
-            .unwrap();
+        runtime.stage_removal(&mut device, CHILD_B, CHILD_A, child_short).unwrap();
         block_on(runtime.resume_removal(&mut device, CHILD_B)).unwrap();
         assert_eq!(device.mac().tx_history().len(), 1);
         let durable = runtime.store_mut().load().unwrap().unwrap();
@@ -4568,27 +3733,14 @@ mod tests {
             "restart resends the uncommitted Remove-Device send intent: {:?}",
             runtime.last_transport_error()
         );
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_B)
-                .unwrap()
-                .removal_pending
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_B).unwrap().removal_pending);
 
         complete_pending_submission(&mut runtime, &mut rebooted);
         let address = runtime.pending_device_replay_tombstone().unwrap();
         security_store
-            .tombstone_replay_counters(crate::security_store::ReplayCounterTombstone::Device(
-                address,
-            ))
+            .tombstone_replay_counters(crate::security_store::ReplayCounterTombstone::Device(address))
             .unwrap();
-        runtime
-            .complete_pending_device_revocation(&mut rebooted, address)
-            .unwrap();
+        runtime.complete_pending_device_revocation(&mut rebooted, address).unwrap();
         let completed = runtime.store_mut().load().unwrap().unwrap();
         assert!(completed.device(&CHILD_B).is_none());
         assert!(completed.device(&CHILD_A).is_some());
@@ -4608,8 +3760,8 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: CHILD_A,
-                key_type: ApsRequestKeyType::ApplicationLink,
+                source_address:  CHILD_A,
+                key_type:        ApsRequestKeyType::ApplicationLink,
                 partner_address: Some(CHILD_B),
             }),
         ))
@@ -4621,20 +3773,8 @@ mod tests {
         assert_eq!(device.mac().tx_history().len(), 2);
         complete_pending_submission(&mut runtime, &mut device);
         assert!(!runtime.has_pending_transactions());
-        assert!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::ApplicationLinkKey)
-                .is_none()
-        );
-        assert!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_B, ApsKeyType::ApplicationLinkKey)
-                .is_none()
-        );
+        assert!(device.aps().security().find_key(&CHILD_A, ApsKeyType::ApplicationLinkKey).is_none());
+        assert!(device.aps().security().find_key(&CHILD_B, ApsKeyType::ApplicationLinkKey).is_none());
     }
 
     #[test]
@@ -4650,27 +3790,20 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: CHILD_A,
-                key_type: ApsRequestKeyType::ApplicationLink,
+                source_address:  CHILD_A,
+                key_type:        ApsRequestKeyType::ApplicationLink,
                 partner_address: Some(CHILD_B),
             }),
         ))
         .unwrap();
-        let generation = runtime
-            .live_state()
-            .unwrap()
-            .pending_application_key()
-            .unwrap()
-            .key;
+        let generation = runtime.live_state().unwrap().pending_application_key().unwrap().key;
 
         for submitted in 1..=2 {
             assert_eq!(device.mac().tx_history().len(), submitted);
             runtime.store_mut().fail_next_store = true;
             assert_eq!(
                 block_on(runtime.resume_application_link_key(&mut device)),
-                Err(TrustCenterRuntimeError::Store(
-                    TrustCenterStoreError::Hardware
-                ))
+                Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
             );
             assert_eq!(device.mac().tx_history().len(), submitted);
             let durable = runtime.store_mut().load().unwrap().unwrap();
@@ -4679,13 +3812,7 @@ mod tests {
             assert!(runtime.pending_delivery.is_some());
             block_on(runtime.resume_application_link_key(&mut device)).unwrap();
         }
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .pending_application_key()
-                .is_none()
-        );
+        assert!(runtime.live_state().unwrap().pending_application_key().is_none());
         assert_eq!(device.mac().tx_history().len(), 2);
         assert_security_commands_do_not_request_ack(&device);
     }
@@ -4699,42 +3826,30 @@ mod tests {
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, child_a_short);
         join(&mut runtime, &mut device, CHILD_B, child_b_short);
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_application_key_request_policy =
+        device.bdb_mut().attributes_mut().trust_center_application_key_request_policy =
             zigbee_bdb::attributes::ApplicationLinkKeyRequestPolicy::AllowListOnly;
         device.mac_mut().clear_tx_history();
 
         let request = ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-            source_address: CHILD_A,
-            key_type: ApsRequestKeyType::ApplicationLink,
+            source_address:  CHILD_A,
+            key_type:        ApsRequestKeyType::ApplicationLink,
             partner_address: Some(CHILD_B),
         });
         block_on(runtime.handle_indication(&mut device, request)).unwrap();
         assert!(device.mac().tx_history().is_empty());
 
-        runtime
-            .allow_application_key_request(&device, CHILD_A, CHILD_B)
-            .unwrap();
+        runtime.allow_application_key_request(&device, CHILD_A, CHILD_B).unwrap();
         block_on(runtime.handle_indication(&mut device, request)).unwrap();
         assert_eq!(device.mac().tx_history().len(), 1);
         complete_pending_submission(&mut runtime, &mut device);
         assert_eq!(device.mac().tx_history().len(), 2);
         complete_pending_submission(&mut runtime, &mut device);
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .application_key_request_allowed(&CHILD_A, &CHILD_B)
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().application_key_request_allowed(&CHILD_A, &CHILD_B));
 
         device.mac_mut().clear_tx_history();
         let reverse = ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-            source_address: CHILD_B,
-            key_type: ApsRequestKeyType::ApplicationLink,
+            source_address:  CHILD_B,
+            key_type:        ApsRequestKeyType::ApplicationLink,
             partner_address: Some(CHILD_A),
         });
         block_on(runtime.handle_indication(&mut device, reverse)).unwrap();
@@ -4757,11 +3872,7 @@ mod tests {
     #[test]
     fn poll_clock_handles_u32_monotonic_wrap() {
         let mut device = coordinator();
-        block_on(
-            device
-                .mac_mut()
-                .delay_micros(u32::MAX.saturating_sub(500_000)),
-        );
+        block_on(device.mac_mut().delay_micros(u32::MAX.saturating_sub(500_000)));
         let mut runtime = TrustCenterRuntime::new(CountingStore::default());
         block_on(runtime.initialize(&mut device)).unwrap();
 
@@ -4769,30 +3880,16 @@ mod tests {
         block_on(runtime.poll(&mut device)).unwrap();
 
         assert_eq!(runtime.residual_us, 0);
-        assert_eq!(
-            runtime.last_poll_us,
-            u32::MAX.saturating_sub(500_000).wrapping_add(1_000_000)
-        );
+        assert_eq!(runtime.last_poll_us, u32::MAX.saturating_sub(500_000).wrapping_add(1_000_000));
     }
 
     #[test]
     fn broadcast_network_key_rotation_switches_only_after_distribution_is_durable() {
         let (mut device, mut security_store) = coordinator_with_security_store();
-        let old_sequence = device
-            .aps()
-            .nwk()
-            .security()
-            .active_key()
-            .unwrap()
-            .seq_number;
+        let old_sequence = device.aps().nwk().security().active_key().unwrap().seq_number;
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
-        let target = begin_rotation(
-            &mut runtime,
-            &mut device,
-            &mut security_store,
-            NetworkKeyUpdateMethod::Broadcast,
-        );
+        let target = begin_rotation(&mut runtime, &mut device, &mut security_store, NetworkKeyUpdateMethod::Broadcast);
         assert_eq!(
             runtime.prepare_network_key_rotation(&mut device),
             Err(TrustCenterRuntimeError::NetworkKeyRotationInProgress)
@@ -4805,27 +3902,16 @@ mod tests {
         let second = device.mac().tx_history()[1].payload.as_slice();
         assert_eq!(u16::from_le_bytes([first[2], first[3]]), 0xFFFF);
         assert_eq!(u16::from_le_bytes([second[2], second[3]]), 0xFFFD);
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::Activating);
         assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::Activating
-        );
-        assert_eq!(
-            device
-                .aps()
-                .nwk()
-                .security()
-                .active_key()
-                .unwrap()
-                .seq_number,
+            device.aps().nwk().security().active_key().unwrap().seq_number,
             old_sequence,
             "the coordinator remains on the old key until Switch-Key is sent"
         );
 
         assert!(runtime.activate_pending_network_key(&mut device).unwrap());
         assert!(device.refresh_security_state(&mut security_store).unwrap());
-        runtime
-            .complete_network_key_rotation(&mut device, &mut security_store)
-            .unwrap();
+        runtime.complete_network_key_rotation(&mut device, &mut security_store).unwrap();
         assert!(runtime.network_key_rotation().is_none());
         assert_eq!(device.aps().nwk().nib().active_key_seq_number, target);
         let persisted = security_store.load().unwrap().unwrap();
@@ -4838,75 +3924,37 @@ mod tests {
     #[test]
     fn populated_network_restarts_propagation_wait_after_reboot() {
         let (mut device, mut security_store) = coordinator_with_security_store();
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_require_key_exchange = false;
+        device.bdb_mut().attributes_mut().trust_center_require_key_exchange = false;
         let short = add_child(&mut device, CHILD_A);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, short);
-        begin_rotation(
-            &mut runtime,
-            &mut device,
-            &mut security_store,
-            NetworkKeyUpdateMethod::Broadcast,
-        );
+        begin_rotation(&mut runtime, &mut device, &mut security_store, NetworkKeyUpdateMethod::Broadcast);
         device.mac_mut().clear_tx_history();
         block_on(runtime.poll(&mut device)).unwrap();
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::WaitingForPropagation
-        );
-        assert_eq!(
-            device.mac().tx_history().len(),
-            1,
-            "no immediate Switch-Key"
-        );
-        block_on(
-            device
-                .mac_mut()
-                .delay_micros(NETWORK_KEY_PROPAGATION_DELAY_US - 1),
-        );
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::WaitingForPropagation);
+        assert_eq!(device.mac().tx_history().len(), 1, "no immediate Switch-Key");
+        block_on(device.mac_mut().delay_micros(NETWORK_KEY_PROPAGATION_DELAY_US - 1));
         block_on(runtime.poll(&mut device)).unwrap();
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::WaitingForPropagation
-        );
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::WaitingForPropagation);
 
         let mut reboot_store = RamTrustCenterDeviceStore::new();
-        reboot_store
-            .store(&runtime.store_mut().load().unwrap().unwrap())
-            .unwrap();
+        reboot_store.store(&runtime.store_mut().load().unwrap().unwrap()).unwrap();
         let mut rebooted = restored_coordinator(&mut security_store);
         let mut runtime = TrustCenterRuntime::new(reboot_store);
-        block_on(runtime.initialize_with_security_store(&mut rebooted, &mut security_store))
-            .unwrap();
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::WaitingForPropagation
-        );
+        block_on(runtime.initialize_with_security_store(&mut rebooted, &mut security_store)).unwrap();
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::WaitingForPropagation);
         assert!(rebooted.mac().tx_history().is_empty());
-        block_on(
-            rebooted
-                .mac_mut()
-                .delay_micros(NETWORK_KEY_PROPAGATION_DELAY_US),
-        );
+        block_on(rebooted.mac_mut().delay_micros(NETWORK_KEY_PROPAGATION_DELAY_US));
         block_on(runtime.poll(&mut rebooted)).unwrap();
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::Activating
-        );
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::Activating);
         assert_eq!(rebooted.mac().tx_history().len(), 1);
     }
 
     #[test]
     fn unicast_rotation_requires_known_roles_and_skips_end_devices() {
         let (mut device, mut security_store) = coordinator_with_security_store();
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_require_key_exchange = false;
+        device.bdb_mut().attributes_mut().trust_center_require_key_exchange = false;
         let short = add_child(&mut device, CHILD_A);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
@@ -4918,105 +3966,56 @@ mod tests {
             Err(TrustCenterRuntimeError::RouterListIncomplete)
         );
         assert!(runtime.network_key_rotation().is_none());
-        runtime
-            .handle_device_announce(&device, CHILD_A, short, 0x80)
-            .unwrap();
-        runtime
-            .commit_network_key_rotation(&device, target, NetworkKeyUpdateMethod::Unicast)
-            .unwrap();
+        runtime.handle_device_announce(&device, CHILD_A, short, 0x80).unwrap();
+        runtime.commit_network_key_rotation(&device, target, NetworkKeyUpdateMethod::Unicast).unwrap();
         device.mac_mut().clear_tx_history();
         block_on(runtime.poll(&mut device)).unwrap();
-        assert!(
-            device.mac().tx_history().is_empty(),
-            "R22 unicast policy targets routers only"
-        );
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::WaitingForPropagation
-        );
+        assert!(device.mac().tx_history().is_empty(), "R22 unicast policy targets routers only");
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::WaitingForPropagation);
     }
 
     #[test]
     fn switching_phase_reboots_before_local_activation_and_resends_switch_key() {
         let (mut device, mut security_store) = coordinator_with_security_store();
-        let old_sequence = device
-            .aps()
-            .nwk()
-            .security()
-            .active_key()
-            .unwrap()
-            .seq_number;
+        let old_sequence = device.aps().nwk().security().active_key().unwrap().seq_number;
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
-        let target = begin_rotation(
-            &mut runtime,
-            &mut device,
-            &mut security_store,
-            NetworkKeyUpdateMethod::Broadcast,
-        );
+        let target = begin_rotation(&mut runtime, &mut device, &mut security_store, NetworkKeyUpdateMethod::Broadcast);
         let mut switching = runtime.store_mut().load().unwrap().unwrap();
         switching.set_rotation(Some(NetworkKeyRotation {
             target_sequence: target,
-            phase: NetworkKeyRotationPhase::Switching,
-            method: NetworkKeyUpdateMethod::Broadcast,
+            phase:           NetworkKeyRotationPhase::Switching,
+            method:          NetworkKeyUpdateMethod::Broadcast,
         }));
         let mut trust_center_store = RamTrustCenterDeviceStore::new();
         trust_center_store.store(&switching).unwrap();
 
         let mut rebooted = restored_coordinator(&mut security_store);
         let mut runtime = TrustCenterRuntime::new(trust_center_store);
-        block_on(runtime.initialize_with_security_store(&mut rebooted, &mut security_store))
-            .unwrap();
+        block_on(runtime.initialize_with_security_store(&mut rebooted, &mut security_store)).unwrap();
         assert_eq!(rebooted.mac().tx_history().len(), 1);
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::Activating
-        );
-        assert_eq!(
-            rebooted
-                .aps()
-                .nwk()
-                .security()
-                .active_key()
-                .unwrap()
-                .seq_number,
-            old_sequence
-        );
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::Activating);
+        assert_eq!(rebooted.aps().nwk().security().active_key().unwrap().seq_number, old_sequence);
     }
 
     #[test]
     fn unicast_rotation_resumes_per_device_progress_after_transport_failure_and_reboot() {
         let (mut device, mut security_store) = coordinator_with_security_store();
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_require_key_exchange = false;
+        device.bdb_mut().attributes_mut().trust_center_require_key_exchange = false;
         let child_a_short = add_child(&mut device, CHILD_A);
         let child_b_short = add_child(&mut device, CHILD_B);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, child_a_short);
         join(&mut runtime, &mut device, CHILD_B, child_b_short);
-        runtime
-            .handle_device_announce(&device, CHILD_A, child_a_short, 0x8E)
-            .unwrap();
-        runtime
-            .handle_device_announce(&device, CHILD_B, child_b_short, 0x8E)
-            .unwrap();
-        let target = begin_rotation(
-            &mut runtime,
-            &mut device,
-            &mut security_store,
-            NetworkKeyUpdateMethod::Unicast,
-        );
+        runtime.handle_device_announce(&device, CHILD_A, child_a_short, 0x8E).unwrap();
+        runtime.handle_device_announce(&device, CHILD_B, child_b_short, 0x8E).unwrap();
+        let target = begin_rotation(&mut runtime, &mut device, &mut security_store, NetworkKeyUpdateMethod::Unicast);
 
         device.mac_mut().clear_tx_history();
         device.mac_mut().set_tx_failures(1);
         block_on(runtime.poll(&mut device)).unwrap();
-        assert!(matches!(
-            runtime.last_transport_error(),
-            Some(TrustCenterRuntimeError::Aps(_))
-        ));
+        assert!(matches!(runtime.last_transport_error(), Some(TrustCenterRuntimeError::Aps(_))));
         assert!(
             runtime
                 .store_mut()
@@ -5030,18 +4029,8 @@ mod tests {
 
         block_on(runtime.poll(&mut device)).unwrap();
         let after_first = runtime.store_mut().load().unwrap().unwrap();
-        assert!(
-            runtime.pending_delivery.is_none(),
-            "R22 Transport-Key does not request APS ACK"
-        );
-        assert_eq!(
-            after_first
-                .devices()
-                .iter()
-                .filter(|stored| stored.new_network_key_delivered)
-                .count(),
-            1
-        );
+        assert!(runtime.pending_delivery.is_none(), "R22 Transport-Key does not request APS ACK");
+        assert_eq!(after_first.devices().iter().filter(|stored| stored.new_network_key_delivered).count(), 1);
 
         let mut trust_center_store = RamTrustCenterDeviceStore::new();
         trust_center_store.store(&after_first).unwrap();
@@ -5063,47 +4052,17 @@ mod tests {
             2
         );
         let after_second = runtime.store_mut().load().unwrap().unwrap();
-        assert_eq!(
-            after_second
-                .devices()
-                .iter()
-                .filter(|stored| stored.new_network_key_delivered)
-                .count(),
-            2
-        );
+        assert_eq!(after_second.devices().iter().filter(|stored| stored.new_network_key_delivered).count(), 2);
 
         block_on(runtime.poll(&mut rebooted)).unwrap();
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::WaitingForPropagation
-        );
-        block_on(
-            rebooted
-                .mac_mut()
-                .delay_micros(NETWORK_KEY_PROPAGATION_DELAY_US),
-        );
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::WaitingForPropagation);
+        block_on(rebooted.mac_mut().delay_micros(NETWORK_KEY_PROPAGATION_DELAY_US));
         block_on(runtime.poll(&mut rebooted)).unwrap();
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::Activating
-        );
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::Activating);
         runtime.activate_pending_network_key(&mut rebooted).unwrap();
-        rebooted
-            .refresh_security_state(&mut security_store)
-            .unwrap();
-        runtime
-            .complete_network_key_rotation(&mut rebooted, &mut security_store)
-            .unwrap();
-        assert_eq!(
-            rebooted
-                .aps()
-                .nwk()
-                .security()
-                .active_key()
-                .unwrap()
-                .seq_number,
-            target
-        );
+        rebooted.refresh_security_state(&mut security_store).unwrap();
+        runtime.complete_network_key_rotation(&mut rebooted, &mut security_store).unwrap();
+        assert_eq!(rebooted.aps().nwk().security().active_key().unwrap().seq_number, target);
     }
 
     #[test]
@@ -5111,12 +4070,7 @@ mod tests {
         let (mut device, mut security_store) = coordinator_with_security_store();
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
-        let target = begin_rotation(
-            &mut runtime,
-            &mut device,
-            &mut security_store,
-            NetworkKeyUpdateMethod::Broadcast,
-        );
+        let target = begin_rotation(&mut runtime, &mut device, &mut security_store, NetworkKeyUpdateMethod::Broadcast);
         block_on(runtime.poll(&mut device)).unwrap();
         let activating = runtime.store_mut().load().unwrap().unwrap();
 
@@ -5126,35 +4080,16 @@ mod tests {
         let mut runtime = TrustCenterRuntime::new(trust_center_store);
         block_on(runtime.initialize(&mut rebooted)).unwrap();
         assert!(runtime.activate_pending_network_key(&mut rebooted).unwrap());
-        assert!(
-            rebooted
-                .refresh_security_state(&mut security_store)
-                .unwrap()
-        );
+        assert!(rebooted.refresh_security_state(&mut security_store).unwrap());
 
         let mut trust_center_store = RamTrustCenterDeviceStore::new();
         trust_center_store.store(&activating).unwrap();
         let mut checkpointed_reboot = restored_coordinator(&mut security_store);
         let mut runtime = TrustCenterRuntime::new(trust_center_store);
         block_on(runtime.initialize(&mut checkpointed_reboot)).unwrap();
-        assert!(
-            !runtime
-                .activate_pending_network_key(&mut checkpointed_reboot)
-                .unwrap()
-        );
-        runtime
-            .complete_network_key_rotation(&mut checkpointed_reboot, &mut security_store)
-            .unwrap();
-        assert_eq!(
-            checkpointed_reboot
-                .aps()
-                .nwk()
-                .security()
-                .active_key()
-                .unwrap()
-                .seq_number,
-            target
-        );
+        assert!(!runtime.activate_pending_network_key(&mut checkpointed_reboot).unwrap());
+        runtime.complete_network_key_rotation(&mut checkpointed_reboot, &mut security_store).unwrap();
+        assert_eq!(checkpointed_reboot.aps().nwk().security().active_key().unwrap().seq_number, target);
     }
 
     #[test]
@@ -5164,18 +4099,11 @@ mod tests {
         block_on(runtime.initialize(&mut device)).unwrap();
         let advance = u32::MAX - device.mac().monotonic_micros() - 4_000_000;
         block_on(device.mac_mut().delay_micros(advance));
-        begin_rotation(
-            &mut runtime,
-            &mut device,
-            &mut security_store,
-            NetworkKeyUpdateMethod::Broadcast,
-        );
+        begin_rotation(&mut runtime, &mut device, &mut security_store, NetworkKeyUpdateMethod::Broadcast);
         block_on(runtime.poll(&mut device)).unwrap();
         runtime.activate_pending_network_key(&mut device).unwrap();
         device.refresh_security_state(&mut security_store).unwrap();
-        runtime
-            .complete_network_key_rotation(&mut device, &mut security_store)
-            .unwrap();
+        runtime.complete_network_key_rotation(&mut device, &mut security_store).unwrap();
         runtime.residual_us = 999_999;
 
         let cooldown_us = u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000;
@@ -5202,10 +4130,7 @@ mod tests {
 
         let cooldown_us = u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000;
         block_on(device.mac_mut().delay_micros(cooldown_us));
-        assert_eq!(
-            runtime.prepare_network_key_rotation(&mut device).unwrap(),
-            0
-        );
+        assert_eq!(runtime.prepare_network_key_rotation(&mut device).unwrap(), 0);
     }
 
     #[test]
@@ -5218,9 +4143,7 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             runtime.commit_network_key_rotation(&device, target, NetworkKeyUpdateMethod::Broadcast),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         let durable = runtime.store_mut().inner.load().unwrap().unwrap();
         assert!(durable.rotation().is_none());
@@ -5231,19 +4154,13 @@ mod tests {
         let mut runtime = TrustCenterRuntime::new(store);
         block_on(runtime.initialize(&mut rebooted)).unwrap();
         assert!(runtime.has_orphaned_network_key_preparation(&rebooted));
-        assert_eq!(
-            runtime.prepare_network_key_rotation(&mut rebooted).unwrap(),
-            target
-        );
+        assert_eq!(runtime.prepare_network_key_rotation(&mut rebooted).unwrap(), target);
     }
 
     #[test]
     fn configured_period_marks_rotation_due_without_rewriting_the_store() {
         let mut device = coordinator();
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_network_key_update_period = 1;
+        device.bdb_mut().attributes_mut().trust_center_network_key_update_period = 1;
         let mut runtime = TrustCenterRuntime::new(CountingStore::default());
         block_on(runtime.initialize(&mut device)).unwrap();
         let stores = runtime.store().stores;
@@ -5264,8 +4181,8 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: unknown,
-                key_type: ApsRequestKeyType::TrustCenterLink,
+                source_address:  unknown,
+                key_type:        ApsRequestKeyType::TrustCenterLink,
                 partner_address: None,
             }),
         ))
@@ -5274,8 +4191,8 @@ mod tests {
             &mut device,
             ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
                 source_address: unknown,
-                key_type: 0x04,
-                hash: [0; 16],
+                key_type:       0x04,
+                hash:           [0; 16],
             }),
         ))
         .unwrap();
@@ -5283,7 +4200,7 @@ mod tests {
             &mut device,
             ApsmeSecurityIndication::RemoveDevice(ApsmeRemoveDeviceIndication {
                 source_address: unknown,
-                child_address: CHILD_A,
+                child_address:  CHILD_A,
             }),
         ))
         .unwrap();
@@ -5305,37 +4222,23 @@ mod tests {
 
         runtime.restore_before_replay(&mut device).unwrap();
         assert!(!runtime.is_initialized());
-        assert_eq!(
-            block_on(runtime.poll(&mut device)),
-            Err(TrustCenterRuntimeError::NotJoined)
-        );
+        assert_eq!(block_on(runtime.poll(&mut device)), Err(TrustCenterRuntimeError::NotJoined));
         assert_eq!(
             block_on(runtime.handle_indication(
                 &mut device,
                 ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address: TC,
-                    device_address: CHILD_A,
+                    source_address:       TC,
+                    device_address:       CHILD_A,
                     device_short_address: child_short,
-                    status: ApsUpdateDeviceStatus::DeviceLeft,
+                    status:               ApsUpdateDeviceStatus::DeviceLeft,
                 }),
             )),
             Err(TrustCenterRuntimeError::NotJoined)
         );
         assert!(device.mac().tx_history().is_empty());
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .unwrap()
-                .network_key_pending
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).unwrap().network_key_pending);
 
-        device
-            .restore_incoming_replay_state(&mut RamSecurityStateStore::new())
-            .unwrap();
+        device.restore_incoming_replay_state(&mut RamSecurityStateStore::new()).unwrap();
         block_on(runtime.resume_after_replay_restore(&mut device)).unwrap();
         assert!(runtime.is_initialized());
         assert!(!device.mac().tx_history().is_empty());
@@ -5350,19 +4253,11 @@ mod tests {
         device.mac_mut().clear_tx_history();
         assert_eq!(
             runtime.restore_before_replay(&mut device),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         assert!(!runtime.is_initialized());
-        assert_eq!(
-            block_on(runtime.poll(&mut device)),
-            Err(TrustCenterRuntimeError::NotJoined)
-        );
-        assert_eq!(
-            block_on(runtime.resume_after_replay_restore(&mut device)),
-            Err(TrustCenterRuntimeError::NotJoined)
-        );
+        assert_eq!(block_on(runtime.poll(&mut device)), Err(TrustCenterRuntimeError::NotJoined));
+        assert_eq!(block_on(runtime.resume_after_replay_restore(&mut device)), Err(TrustCenterRuntimeError::NotJoined));
         assert!(device.mac().tx_history().is_empty());
         runtime.restore_before_replay(&mut device).unwrap();
         block_on(runtime.resume_after_replay_restore(&mut device)).unwrap();
@@ -5380,17 +4275,15 @@ mod tests {
             block_on(runtime.handle_indication(
                 &mut device,
                 ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address: TC,
-                    device_address: unknown,
+                    source_address:       TC,
+                    device_address:       unknown,
                     device_short_address: ShortAddress(0x4455),
-                    status: ApsUpdateDeviceStatus::DeviceLeft,
+                    status:               ApsUpdateDeviceStatus::DeviceLeft,
                 }),
             ))
             .unwrap();
             assert_eq!(runtime.pending_device_replay_tombstone(), Some(unknown));
-            runtime
-                .complete_pending_device_revocation(&mut device, unknown)
-                .unwrap();
+            runtime.complete_pending_device_revocation(&mut device, unknown).unwrap();
         }
 
         assert!(!runtime.has_pending_transactions());
@@ -5409,56 +4302,38 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: CHILD_A,
+                source_address:       TC,
+                device_address:       CHILD_A,
                 device_short_address: short,
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
         #[cfg(feature = "host-passthrough")]
         assert!(matches!(
             runtime.take_host_event(),
-            Some(TrustCenterHostEvent::Joined {
-                device_address: CHILD_A,
-                admitted: true,
-                ..
-            })
+            Some(TrustCenterHostEvent::Joined { device_address: CHILD_A, admitted: true, .. })
         ));
         let entry = *runtime.table().device(&CHILD_A).unwrap();
         assert_eq!(entry.key_origin, TrustCenterKeyOrigin::Unknown);
         assert_eq!((entry.parent_address, entry.short_address), (TC, short));
         // Durable, without a removal or a key transport on the air.
         let stored = runtime.store_mut().load().unwrap().unwrap();
-        assert_eq!(
-            stored.device(&CHILD_A).unwrap().device.key_origin,
-            TrustCenterKeyOrigin::Unknown
-        );
+        assert_eq!(stored.device(&CHILD_A).unwrap().device.key_origin, TrustCenterKeyOrigin::Unknown);
         assert!(!runtime.has_pending_transactions());
         assert!(runtime.pending_delivery.is_none());
         assert!(device.mac().tx_history().is_empty());
         // No APS standing: a private key nobody else holds is installed, so
         // APS never falls back to the default global key for the device.
-        let private = device
-            .aps()
-            .security()
-            .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-            .expect("a private key")
-            .key;
+        let private =
+            device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).expect("a private key").key;
         assert_ne!(private, DEFAULT_TC_LINK_KEY);
         assert_ne!(private, [0; 16]);
         assert_eq!(private, entry.link_key);
         assert_eq!(stored.device(&CHILD_A).unwrap().device.link_key, private);
         // The child stays where it was, past any join deadline.
         block_on(runtime.poll(&mut device)).unwrap();
-        assert!(
-            device
-                .aps()
-                .nwk()
-                .neighbor_table()
-                .children()
-                .any(|child| child.ieee_address == CHILD_A)
-        );
+        assert!(device.aps().nwk().neighbor_table().children().any(|child| child.ieee_address == CHILD_A));
         assert!(runtime.table().device(&CHILD_A).is_some());
     }
 
@@ -5477,10 +4352,10 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: CHILD_A,
+                source_address:       TC,
+                device_address:       CHILD_A,
                 device_short_address: rogue_short,
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
@@ -5505,17 +4380,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(runtime.table().device(&CHILD_B), Some(&victim));
-        assert_eq!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_B)
-                .unwrap()
-                .device,
-            victim
-        );
+        assert_eq!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_B).unwrap().device, victim);
         #[cfg(feature = "host-passthrough")]
         assert_eq!(runtime.take_host_event(), None);
         assert!(device.mac().tx_history().is_empty());
@@ -5533,30 +4398,23 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: CHILD_A,
+                source_address:       TC,
+                device_address:       CHILD_A,
                 device_short_address: short,
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
         let target = runtime.prepare_network_key_rotation(&mut device).unwrap();
         device.refresh_security_state(&mut security_store).unwrap();
         // Its role is unknown, yet it does not hold up the router list.
-        runtime
-            .commit_network_key_rotation(&device, target, NetworkKeyUpdateMethod::Unicast)
-            .unwrap();
+        runtime.commit_network_key_rotation(&device, target, NetworkKeyUpdateMethod::Unicast).unwrap();
         // Even announced as a router, it is not a target.
-        runtime
-            .handle_device_announce(&device, CHILD_A, short, 0x8E)
-            .unwrap();
+        runtime.handle_device_announce(&device, CHILD_A, short, 0x8E).unwrap();
         device.mac_mut().clear_tx_history();
         block_on(runtime.poll(&mut device)).unwrap();
         assert!(device.mac().tx_history().is_empty());
-        assert_eq!(
-            runtime.network_key_rotation().unwrap().phase,
-            NetworkKeyRotationPhase::WaitingForPropagation
-        );
+        assert_eq!(runtime.network_key_rotation().unwrap().phase, NetworkKeyRotationPhase::WaitingForPropagation);
     }
 
     /// An application key with an unknown-key partner could never reach it:
@@ -5572,10 +4430,10 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: CHILD_A,
+                source_address:       TC,
+                device_address:       CHILD_A,
                 device_short_address: unknown,
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
@@ -5584,8 +4442,8 @@ mod tests {
             block_on(runtime.handle_indication(
                 &mut device,
                 ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                    source_address: source,
-                    key_type: ApsRequestKeyType::ApplicationLink,
+                    source_address:  source,
+                    key_type:        ApsRequestKeyType::ApplicationLink,
                     partner_address: Some(partner),
                 }),
             ))
@@ -5594,8 +4452,8 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: CHILD_A,
-                key_type: ApsRequestKeyType::TrustCenterLink,
+                source_address:  CHILD_A,
+                key_type:        ApsRequestKeyType::TrustCenterLink,
                 partner_address: None,
             }),
         ))
@@ -5613,10 +4471,7 @@ mod tests {
     fn an_undeliverable_application_key_expires_even_across_a_reboot() {
         let mut device = coordinator();
         // No initial key exchange: the partners stay for the whole wait.
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_require_key_exchange = false;
+        device.bdb_mut().attributes_mut().trust_center_require_key_exchange = false;
         let a = add_child(&mut device, CHILD_A);
         let b = add_child(&mut device, CHILD_B);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
@@ -5626,19 +4481,13 @@ mod tests {
         device.mac_mut().set_tx_failures(u32::MAX);
         let request = |source, partner| {
             ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address: source,
-                key_type: ApsRequestKeyType::ApplicationLink,
+                source_address:  source,
+                key_type:        ApsRequestKeyType::ApplicationLink,
                 partner_address: Some(partner),
             })
         };
         block_on(runtime.handle_indication(&mut device, request(CHILD_A, CHILD_B))).unwrap();
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .pending_application_key()
-                .is_some()
-        );
+        assert!(runtime.live_state().unwrap().pending_application_key().is_some());
         // Reboot: the pending key is durable, its age is not.
         let durable = runtime.store_mut().load().unwrap().unwrap();
         let mut store = RamTrustCenterDeviceStore::new();
@@ -5650,40 +4499,15 @@ mod tests {
             block_on(device.mac_mut().delay_micros(1_000_000));
             block_on(runtime.poll(&mut device)).unwrap();
         }
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .pending_application_key()
-                .is_some(),
-            "still within its timeout"
-        );
+        assert!(runtime.live_state().unwrap().pending_application_key().is_some(), "still within its timeout");
         block_on(device.mac_mut().delay_micros(2_000_000));
         block_on(runtime.poll(&mut device)).unwrap();
-        assert!(
-            runtime
-                .live_state()
-                .unwrap()
-                .pending_application_key()
-                .is_none()
-        );
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .pending_application_key()
-                .is_none()
-        );
+        assert!(runtime.live_state().unwrap().pending_application_key().is_none());
+        assert!(runtime.store_mut().load().unwrap().unwrap().pending_application_key().is_none());
         // Another pair is served again.
         block_on(runtime.handle_indication(&mut device, request(CHILD_B, CHILD_A))).unwrap();
         assert_eq!(
-            runtime
-                .live_state()
-                .unwrap()
-                .pending_application_key()
-                .map(|pending| pending.initiator_address),
+            runtime.live_state().unwrap().pending_application_key().map(|pending| pending.initiator_address),
             Some(CHILD_B)
         );
     }
@@ -5710,42 +4534,23 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: CHILD_A,
+                source_address:       TC,
+                device_address:       CHILD_A,
                 device_short_address: short,
-                status: ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin,
             }),
         ))
         .unwrap();
         #[cfg(feature = "host-passthrough")]
         assert!(matches!(
             runtime.take_host_event(),
-            Some(TrustCenterHostEvent::Joined {
-                device_address: CHILD_A,
-                admitted: false,
-                ..
-            })
+            Some(TrustCenterHostEvent::Joined { device_address: CHILD_A, admitted: false, .. })
         ));
         assert!(runtime.pending_delivery.is_none());
         assert!(device.mac().tx_history().is_empty());
         assert!(runtime.table().device(&CHILD_A).is_some());
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&CHILD_A)
-                .is_some()
-        );
-        assert!(
-            device
-                .aps()
-                .nwk()
-                .neighbor_table()
-                .children()
-                .any(|child| child.ieee_address == CHILD_A)
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&CHILD_A).is_some());
+        assert!(device.aps().nwk().neighbor_table().children().any(|child| child.ieee_address == CHILD_A));
     }
 
     /// With the root of a restored EmberZNet network, a device admitted by a
@@ -5759,16 +4564,14 @@ mod tests {
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
         let root = [0x3C; 16];
-        runtime
-            .set_ezsp_hashed_link_key_root(&device, Some(root))
-            .unwrap();
+        runtime.set_ezsp_hashed_link_key_root(&device, Some(root)).unwrap();
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: CHILD_A,
+                source_address:       TC,
+                device_address:       CHILD_A,
                 device_short_address: short,
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
@@ -5780,30 +4583,20 @@ mod tests {
         assert_eq!((entry.parent_address, entry.short_address), (TC, short));
         assert_eq!(entry.join_timeout_remaining_secs, 0);
         assert_eq!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .map(|key| key.key),
+            device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).map(|key| key.key),
             Some(expected)
         );
         let stored = runtime.store_mut().load().unwrap().unwrap();
         assert_eq!(stored.ezsp_hashed_link_key_root(), Some(root));
         assert_eq!(stored.device(&CHILD_A).unwrap().device.link_key, expected);
-        assert_eq!(
-            runtime.derive_ezsp_link_key(&mut device, &CHILD_A),
-            Some(expected)
-        );
+        assert_eq!(runtime.derive_ezsp_link_key(&mut device, &CHILD_A), Some(expected));
     }
 
     #[test]
     fn rejected_unknown_secured_rejoin_is_removed_without_a_device_record() {
         let mut device = coordinator();
         // The strict policy: no secured rejoin of a device not admitted.
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_admit_secured_rejoins = false;
+        device.bdb_mut().attributes_mut().trust_center_admit_secured_rejoins = false;
         let parent_short = add_child(&mut device, CHILD_A);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
@@ -5814,29 +4607,19 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_A,
-                device_address: unknown,
+                source_address:       CHILD_A,
+                device_address:       unknown,
                 device_short_address: ShortAddress(0x4455),
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
 
         assert!(runtime.table().device(&unknown).is_none());
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&unknown)
-                .is_none()
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().device(&unknown).is_none());
         complete_pending_submission(&mut runtime, &mut device);
         assert_eq!(runtime.pending_device_replay_tombstone(), Some(unknown));
-        runtime
-            .complete_pending_device_revocation(&mut device, unknown)
-            .unwrap();
+        runtime.complete_pending_device_revocation(&mut device, unknown).unwrap();
         assert!(!runtime.has_pending_transactions());
     }
 
@@ -5855,43 +4638,37 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_B,
-                device_address: CHILD_A,
+                source_address:       CHILD_B,
+                device_address:       CHILD_A,
                 device_short_address: new_short,
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
-        assert_eq!(
-            runtime.table().device(&CHILD_A).unwrap().parent_address,
-            CHILD_B
-        );
+        assert_eq!(runtime.table().device(&CHILD_A).unwrap().parent_address, CHILD_B);
         let stores = runtime.store().stores;
         for (parent, short) in [(TC, old_short), (CHILD_B, old_short)] {
             block_on(runtime.handle_indication(
                 &mut device,
                 ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address: parent,
-                    device_address: CHILD_A,
+                    source_address:       parent,
+                    device_address:       CHILD_A,
                     device_short_address: short,
-                    status: ApsUpdateDeviceStatus::DeviceLeft,
+                    status:               ApsUpdateDeviceStatus::DeviceLeft,
                 }),
             ))
             .unwrap();
             assert_eq!(runtime.pending_device_replay_tombstone(), None);
-            assert_eq!(
-                runtime.table().device(&CHILD_A).unwrap().short_address,
-                new_short
-            );
+            assert_eq!(runtime.table().device(&CHILD_A).unwrap().short_address, new_short);
         }
         assert_eq!(runtime.store().stores, stores);
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_B,
-                device_address: CHILD_A,
+                source_address:       CHILD_B,
+                device_address:       CHILD_A,
                 device_short_address: new_short,
-                status: ApsUpdateDeviceStatus::DeviceLeft,
+                status:               ApsUpdateDeviceStatus::DeviceLeft,
             }),
         ))
         .unwrap();
@@ -5906,72 +4683,49 @@ mod tests {
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, child_short);
         let left = ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-            source_address: TC,
-            device_address: CHILD_A,
+            source_address:       TC,
+            device_address:       CHILD_A,
             device_short_address: child_short,
-            status: ApsUpdateDeviceStatus::DeviceLeft,
+            status:               ApsUpdateDeviceStatus::DeviceLeft,
         });
         block_on(runtime.handle_indication(&mut device, left)).unwrap();
-        runtime
-            .complete_pending_device_revocation(&mut device, CHILD_A)
-            .unwrap();
+        runtime.complete_pending_device_revocation(&mut device, CHILD_A).unwrap();
         let stores = runtime.store().stores;
         for _ in 0..2 {
             block_on(runtime.handle_indication(&mut device, left)).unwrap();
-            runtime
-                .complete_pending_device_revocation(&mut device, CHILD_A)
-                .unwrap();
+            runtime.complete_pending_device_revocation(&mut device, CHILD_A).unwrap();
         }
         assert_eq!(runtime.store().stores, stores);
         assert!(runtime.table().device(&CHILD_A).is_none());
-        assert!(
-            device
-                .aps()
-                .security()
-                .find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .is_none()
-        );
+        assert!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).is_none());
     }
 
     #[test]
     fn rejected_unknown_rejoin_propagates_store_failure_before_transmit() {
         let mut device = coordinator();
         // The strict policy: no secured rejoin of a device not admitted.
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_admit_secured_rejoins = false;
+        device.bdb_mut().attributes_mut().trust_center_admit_secured_rejoins = false;
         let parent_short = add_child(&mut device, CHILD_A);
         let mut runtime = TrustCenterRuntime::new(FailingStore::default());
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, parent_short);
         let unknown = [0x99; 8];
         let indication = ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-            source_address: CHILD_A,
-            device_address: unknown,
+            source_address:       CHILD_A,
+            device_address:       unknown,
             device_short_address: ShortAddress(0x4455),
-            status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+            status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
         });
         runtime.store_mut().fail_next_store = true;
         device.mac_mut().clear_tx_history();
         assert_eq!(
             block_on(runtime.handle_indication(&mut device, indication)),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         block_on(runtime.poll(&mut device)).unwrap();
         assert!(device.mac().tx_history().is_empty());
         assert!(!runtime.has_pending_transactions());
-        assert!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .pending_unknown_removals()
-                .is_empty()
-        );
+        assert!(runtime.store_mut().load().unwrap().unwrap().pending_unknown_removals().is_empty());
 
         block_on(runtime.handle_indication(&mut device, indication)).unwrap();
         assert!(!device.mac().tx_history().is_empty());
@@ -5979,26 +4733,13 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             runtime.complete_pending_device_revocation(&mut device, unknown),
-            Err(TrustCenterRuntimeError::Store(
-                TrustCenterStoreError::Hardware
-            ))
+            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
         assert_eq!(runtime.pending_device_replay_tombstone(), Some(unknown));
-        assert_eq!(
-            runtime
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .pending_unknown_removals()
-                .len(),
-            1
-        );
+        assert_eq!(runtime.store_mut().load().unwrap().unwrap().pending_unknown_removals().len(), 1);
         // Retrying completion must retry the failed write, not silently clear
         // the in-memory transaction and claim success.
-        runtime
-            .complete_pending_device_revocation(&mut device, unknown)
-            .unwrap();
+        runtime.complete_pending_device_revocation(&mut device, unknown).unwrap();
         assert!(!runtime.has_pending_transactions());
     }
 
@@ -6006,10 +4747,7 @@ mod tests {
     fn unknown_rejection_finishes_if_its_parent_is_revoked_before_send_commit() {
         let mut device = coordinator();
         // The strict policy: no secured rejoin of a device not admitted.
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_admit_secured_rejoins = false;
+        device.bdb_mut().attributes_mut().trust_center_admit_secured_rejoins = false;
         let parent_short = add_child(&mut device, CHILD_A);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
@@ -6018,10 +4756,10 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_A,
-                device_address: unknown,
+                source_address:       CHILD_A,
+                device_address:       unknown,
                 device_short_address: ShortAddress(0x4455),
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
@@ -6030,25 +4768,18 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: CHILD_A,
+                source_address:       TC,
+                device_address:       CHILD_A,
                 device_short_address: parent_short,
-                status: ApsUpdateDeviceStatus::DeviceLeft,
+                status:               ApsUpdateDeviceStatus::DeviceLeft,
             }),
         ))
         .unwrap();
-        runtime
-            .complete_pending_device_revocation(&mut device, CHILD_A)
-            .unwrap();
-        assert!(
-            runtime.pending_delivery.is_none(),
-            "do not retransmit to a revoked parent"
-        );
+        runtime.complete_pending_device_revocation(&mut device, CHILD_A).unwrap();
+        assert!(runtime.pending_delivery.is_none(), "do not retransmit to a revoked parent");
         block_on(runtime.poll(&mut device)).unwrap();
         assert_eq!(runtime.pending_device_replay_tombstone(), Some(unknown));
-        runtime
-            .complete_pending_device_revocation(&mut device, unknown)
-            .unwrap();
+        runtime.complete_pending_device_revocation(&mut device, unknown).unwrap();
         assert!(!runtime.has_pending_transactions());
         assert!(device.mac().tx_history().is_empty());
     }
@@ -6061,10 +4792,7 @@ mod tests {
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, child_short);
         let before = runtime.store_mut().load().unwrap();
-        for status in [
-            ApsUpdateDeviceStatus::DeviceLeft,
-            ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-        ] {
+        for status in [ApsUpdateDeviceStatus::DeviceLeft, ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin] {
             block_on(runtime.handle_indication(
                 &mut device,
                 ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
@@ -6085,60 +4813,34 @@ mod tests {
     fn rejected_unknown_rejoin_survives_reboot_without_becoming_admitted() {
         let (mut device, mut security_store) = coordinator_with_security_store();
         // The strict policy: no secured rejoin of a device not admitted.
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_admit_secured_rejoins = false;
+        device.bdb_mut().attributes_mut().trust_center_admit_secured_rejoins = false;
         let parent_short = add_child(&mut device, CHILD_A);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
         join(&mut runtime, &mut device, CHILD_A, parent_short);
         let unknown = [0x99; 8];
         let update = ApsmeUpdateDeviceIndication {
-            source_address: CHILD_A,
-            device_address: unknown,
+            source_address:       CHILD_A,
+            device_address:       unknown,
             device_short_address: ShortAddress(0x4455),
-            status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+            status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
         };
-        block_on(
-            runtime.handle_indication(&mut device, ApsmeSecurityIndication::UpdateDevice(update)),
-        )
-        .unwrap();
+        block_on(runtime.handle_indication(&mut device, ApsmeSecurityIndication::UpdateDevice(update))).unwrap();
         assert!(runtime.pending_delivery.is_some());
         let store = core::mem::take(runtime.store_mut());
         drop(runtime);
         drop(device); // Lose the volatile local-submission state.
 
         let mut device = restored_coordinator(&mut security_store);
-        assert!(device.aps_mut().nwk_mut().restore_child(
-            CHILD_A,
-            parent_short,
-            true,
-            true,
-            true,
-            8
-        ));
+        assert!(device.aps_mut().nwk_mut().restore_child(CHILD_A, parent_short, true, true, true, 8));
         let mut rebooted = TrustCenterRuntime::new(store);
         rebooted.restore_before_replay(&mut device).unwrap();
-        device
-            .restore_incoming_replay_state(&mut security_store)
-            .unwrap();
+        device.restore_incoming_replay_state(&mut security_store).unwrap();
         assert!(device.mac().tx_history().is_empty());
         block_on(rebooted.resume_after_replay_restore(&mut device)).unwrap();
-        assert!(
-            rebooted.pending_delivery.is_some(),
-            "removal is resent after the restore barrier"
-        );
+        assert!(rebooted.pending_delivery.is_some(), "removal is resent after the restore barrier");
         assert!(rebooted.table().device(&unknown).is_none());
-        assert!(
-            rebooted
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .device(&unknown)
-                .is_none()
-        );
+        assert!(rebooted.store_mut().load().unwrap().unwrap().device(&unknown).is_none());
 
         // Even an otherwise-permitted new join cannot overtake removal at the
         // old parent and create an admitted entry while that command is live.
@@ -6152,18 +4854,8 @@ mod tests {
         .unwrap();
         assert!(rebooted.table().device(&unknown).is_none());
         complete_pending_submission(&mut rebooted, &mut device);
-        rebooted
-            .complete_pending_device_revocation(&mut device, unknown)
-            .unwrap();
-        assert!(
-            rebooted
-                .store_mut()
-                .load()
-                .unwrap()
-                .unwrap()
-                .pending_unknown_removals()
-                .is_empty()
-        );
+        rebooted.complete_pending_device_revocation(&mut device, unknown).unwrap();
+        assert!(rebooted.store_mut().load().unwrap().unwrap().pending_unknown_removals().is_empty());
     }
 
     #[cfg(feature = "global-aps-counter")]
@@ -6184,11 +4876,7 @@ mod tests {
         fn take(device: &mut ZigbeeDevice<MockMac>, count: u32) -> u32 {
             let mut last = 0;
             for _ in 0..count {
-                last = device
-                    .aps_mut()
-                    .security_mut()
-                    .next_global_frame_counter()
-                    .unwrap();
+                last = device.aps_mut().security_mut().next_global_frame_counter().unwrap();
             }
             last
         }
@@ -6202,19 +4890,8 @@ mod tests {
             let mut runtime = initialized(RamTrustCenterDeviceStore::new(), &mut device);
             let checkpoint = runtime.global_aps_counter(&device).unwrap();
             assert_eq!(checkpoint.current, nwk_limit);
-            assert_eq!(
-                checkpoint.durable_limit,
-                nwk_limit + APS_COUNTER_RESERVATION
-            );
-            assert_eq!(
-                runtime
-                    .store_mut()
-                    .load()
-                    .unwrap()
-                    .unwrap()
-                    .global_aps_limit(),
-                checkpoint.durable_limit
-            );
+            assert_eq!(checkpoint.durable_limit, nwk_limit + APS_COUNTER_RESERVATION);
+            assert_eq!(runtime.store_mut().load().unwrap().unwrap().global_aps_limit(), checkpoint.durable_limit);
         }
 
         #[test]
@@ -6232,10 +4909,7 @@ mod tests {
             let runtime = initialized(store, &mut rebooted);
             let checkpoint = runtime.global_aps_counter(&rebooted).unwrap();
             assert!(checkpoint.current >= limit && checkpoint.current > used);
-            assert_eq!(
-                checkpoint.durable_limit,
-                checkpoint.current + APS_COUNTER_RESERVATION
-            );
+            assert_eq!(checkpoint.durable_limit, checkpoint.current + APS_COUNTER_RESERVATION);
         }
 
         #[test]
@@ -6276,27 +4950,19 @@ mod tests {
             // The restore reserved a fresh per-key range above 0x70400; the
             // global counter starts above that too.
             assert!(checkpoint.current >= 0x7_0400 + APS_COUNTER_RESERVATION);
-            let next = device
-                .aps_mut()
-                .security_mut()
-                .next_frame_counter(&CHILD_A, ApsKeyType::TrustCenterLinkKey)
-                .unwrap();
+            let next =
+                device.aps_mut().security_mut().next_frame_counter(&CHILD_A, ApsKeyType::TrustCenterLinkKey).unwrap();
             assert_eq!(next, checkpoint.current);
         }
 
         #[test]
         fn a_failed_reservation_commit_leaves_aps_sends_refused() {
             let mut device = coordinator();
-            let mut runtime = TrustCenterRuntime::new(FailingStore {
-                fail_next_store: true,
-                ..FailingStore::default()
-            });
+            let mut runtime =
+                TrustCenterRuntime::new(FailingStore { fail_next_store: true, ..FailingStore::default() });
             assert!(block_on(runtime.initialize(&mut device)).is_err());
             assert_eq!(device.aps().security().global_outgoing_counter(), None);
-            assert_eq!(
-                device.aps_mut().security_mut().next_global_frame_counter(),
-                None
-            );
+            assert_eq!(device.aps_mut().security_mut().next_global_frame_counter(), None);
         }
 
         #[test]
@@ -6309,16 +4975,10 @@ mod tests {
             let second = runtime.global_aps_counter(&device).unwrap();
             assert!(second.durable_limit > first.durable_limit);
             assert_eq!(second.commits, first.commits + 1);
-            assert_eq!(
-                second.durable_limit,
-                second.current + APS_COUNTER_RESERVATION
-            );
+            assert_eq!(second.durable_limit, second.current + APS_COUNTER_RESERVATION);
             // A dropped reservation (leave/clear of the key table) is
             // re-installed from the durable limit, never below it.
-            device
-                .aps_mut()
-                .security_mut()
-                .clear_global_outgoing_counter();
+            device.aps_mut().security_mut().clear_global_outgoing_counter();
             block_on(runtime.poll(&mut device)).unwrap();
             let third = runtime.global_aps_counter(&device).unwrap();
             assert!(third.current >= second.durable_limit);
@@ -6331,9 +4991,7 @@ mod tests {
             let before = runtime.global_aps_counter(&device).unwrap();
             runtime.raise_global_aps_floor(&mut device, 5).unwrap();
             assert_eq!(runtime.global_aps_counter(&device).unwrap(), before);
-            runtime
-                .raise_global_aps_floor(&mut device, 0x0100_0000)
-                .unwrap();
+            runtime.raise_global_aps_floor(&mut device, 0x0100_0000).unwrap();
             let raised = runtime.global_aps_counter(&device).unwrap();
             assert_eq!(raised.current, 0x0100_0000);
             assert_eq!(raised.durable_limit, 0x0100_0000 + APS_COUNTER_RESERVATION);
@@ -6347,10 +5005,7 @@ mod tests {
     fn trust_center_decisions_are_reported_to_the_host() {
         let mut device = coordinator();
         // The strict policy: no secured rejoin of a device not admitted.
-        device
-            .bdb_mut()
-            .attributes_mut()
-            .trust_center_admit_secured_rejoins = false;
+        device.bdb_mut().attributes_mut().trust_center_admit_secured_rejoins = false;
         let short_a = add_child(&mut device, CHILD_A);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         block_on(runtime.initialize(&mut device)).unwrap();
@@ -6361,19 +5016,19 @@ mod tests {
             runtime.take_host_event(),
             Some(TrustCenterHostEvent::Joined {
                 device_address: CHILD_A,
-                short_address: short_a,
+                short_address:  short_a,
                 parent_address: TC,
-                status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-                admitted: true,
+                status:         ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                admitted:       true,
             })
         );
         // Its authenticated announcement: it holds the network key.
         assert_eq!(
             runtime.take_host_event(),
             Some(TrustCenterHostEvent::Authorized {
-                device_address: CHILD_A,
-                short_address: short_a,
-                result: 0,
+                device_address:  CHILD_A,
+                short_address:   short_a,
+                result:          0,
                 unique_link_key: false,
             })
         );
@@ -6382,61 +5037,49 @@ mod tests {
         // An unknown device's secured rejoin through CHILD_A is refused.
         let unknown = [0x99; 8];
         let rejoin = ApsmeUpdateDeviceIndication {
-            source_address: CHILD_A,
-            device_address: unknown,
+            source_address:       CHILD_A,
+            device_address:       unknown,
             device_short_address: ShortAddress(0x4455),
-            status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+            status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
         };
-        block_on(
-            runtime.handle_indication(&mut device, ApsmeSecurityIndication::UpdateDevice(rejoin)),
-        )
-        .unwrap();
+        block_on(runtime.handle_indication(&mut device, ApsmeSecurityIndication::UpdateDevice(rejoin))).unwrap();
         assert_eq!(
             runtime.take_host_event(),
             Some(TrustCenterHostEvent::Joined {
                 device_address: unknown,
-                short_address: ShortAddress(0x4455),
+                short_address:  ShortAddress(0x4455),
                 parent_address: CHILD_A,
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-                admitted: false,
+                status:         ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                admitted:       false,
             })
         );
         complete_pending_submission(&mut runtime, &mut device);
-        runtime
-            .complete_pending_device_revocation(&mut device, unknown)
-            .unwrap();
+        runtime.complete_pending_device_revocation(&mut device, unknown).unwrap();
 
         // A device that has not completed its admission and rejoins without
         // `allow_rejoins` is removed by the Trust Center.
         let short_b = ShortAddress(0x5566);
         begin_join(&mut runtime, &mut device, CHILD_B, short_b);
-        assert!(matches!(
-            runtime.take_host_event(),
-            Some(TrustCenterHostEvent::Joined { admitted: true, .. })
-        ));
+        assert!(matches!(runtime.take_host_event(), Some(TrustCenterHostEvent::Joined { admitted: true, .. })));
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_A,
-                device_address: CHILD_B,
+                source_address:       CHILD_A,
+                device_address:       CHILD_B,
                 device_short_address: short_b,
-                status: ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         ))
         .unwrap();
         assert!(matches!(
             runtime.take_host_event(),
-            Some(TrustCenterHostEvent::Joined {
-                device_address: CHILD_B,
-                admitted: false,
-                ..
-            })
+            Some(TrustCenterHostEvent::Joined { device_address: CHILD_B, admitted: false, .. })
         ));
         assert_eq!(
             runtime.take_host_event(),
             Some(TrustCenterHostEvent::Removed {
                 device_address: CHILD_B,
-                short_address: short_b,
+                short_address:  short_b,
                 parent_address: CHILD_A,
             })
         );
@@ -6445,20 +5088,16 @@ mod tests {
         block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: TC,
-                device_address: CHILD_A,
+                source_address:       TC,
+                device_address:       CHILD_A,
                 device_short_address: short_a,
-                status: ApsUpdateDeviceStatus::DeviceLeft,
+                status:               ApsUpdateDeviceStatus::DeviceLeft,
             }),
         ))
         .unwrap();
         assert_eq!(
             runtime.take_host_event(),
-            Some(TrustCenterHostEvent::Left {
-                device_address: CHILD_A,
-                short_address: short_a,
-                parent_address: TC,
-            })
+            Some(TrustCenterHostEvent::Left { device_address: CHILD_A, short_address: short_a, parent_address: TC })
         );
         assert_eq!(runtime.take_host_event(), None);
         assert_eq!(runtime.take_host_events_dropped(), 0);

@@ -1,22 +1,22 @@
 //! A router proxy without an entry for a GPD searches for its pairing; a
 //! sink answers with GP Pairing and the proxy tunnels the GPD from then on.
 
-use core::future::Future;
-use core::task::{Context, Poll, Waker};
-
-use zigbee_gp::cluster::{PairingSearch, client_cmd, server_cmd};
-use zigbee_gp::frame::{FrameType, GpdfParams};
-use zigbee_gp::security;
-use zigbee_gp::sink::SinkEntry;
-use zigbee_gp::types::{CommunicationMode, GpdId, KeyType, SecurityLevel};
-use zigbee_mac::mock::MockMac;
-use zigbee_mac::{MacDriver, MacFrame, McpsDataIndication, PlatformServices};
+use super::imp::{SEARCH_GAP_MS, SEARCH_REPEAT_MS};
+use crate::{ZigbeeDevice, role::Router};
+use core::{
+    future::Future,
+    task::{Context, Poll, Waker},
+};
+use zigbee_gp::{
+    cluster::{PairingSearch, client_cmd, server_cmd},
+    frame::{FrameType, GpdfParams},
+    security,
+    sink::SinkEntry,
+    types::{CommunicationMode, GpdId, KeyType, SecurityLevel},
+};
+use zigbee_mac::{MacDriver, MacFrame, McpsDataIndication, PlatformServices, mock::MockMac};
 use zigbee_nwk::DeviceType;
 use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
-
-use super::imp::{SEARCH_GAP_MS, SEARCH_REPEAT_MS};
-use crate::ZigbeeDevice;
-use crate::role::Router;
 
 const PAN: PanId = PanId(0x1234);
 const PROXY: ShortAddress = ShortAddress(0x0001);
@@ -57,17 +57,9 @@ fn network(device: &mut ZigbeeDevice<MockMac, Router>, nwk: ShortAddress, ieee: 
 }
 
 fn new_proxy() -> ZigbeeDevice<MockMac, Router> {
-    let mut device = ZigbeeDevice::builder(MockMac::new(PROXY_IEEE))
-        .device_type(DeviceType::Router)
-        .build_router();
+    let mut device = ZigbeeDevice::builder(MockMac::new(PROXY_IEEE)).device_type(DeviceType::Router).build_router();
     network(&mut device, PROXY, PROXY_IEEE);
-    device
-        .bdb_mut()
-        .zdo_mut()
-        .aps_mut()
-        .nwk_mut()
-        .nib_mut()
-        .parent_address = ShortAddress::COORDINATOR;
+    device.bdb_mut().zdo_mut().aps_mut().nwk_mut().nib_mut().parent_address = ShortAddress::COORDINATOR;
     device
 }
 
@@ -76,24 +68,13 @@ fn new_sink() -> ZigbeeDevice<MockMac, Router> {
     let mut device = ZigbeeDevice::builder(MockMac::new(SINK_IEEE)).build_coordinator();
     let mac = device.mac_mut();
     for (attribute, value) in [
-        (
-            zigbee_mac::PibAttribute::MacPanId,
-            zigbee_mac::PibValue::PanId(PAN),
-        ),
-        (
-            zigbee_mac::PibAttribute::MacShortAddress,
-            zigbee_mac::PibValue::ShortAddress(ShortAddress::COORDINATOR),
-        ),
+        (zigbee_mac::PibAttribute::MacPanId, zigbee_mac::PibValue::PanId(PAN)),
+        (zigbee_mac::PibAttribute::MacShortAddress, zigbee_mac::PibValue::ShortAddress(ShortAddress::COORDINATOR)),
     ] {
         block_on(mac.mlme_set(attribute, value)).unwrap();
     }
     network(&mut device, ShortAddress::COORDINATOR, SINK_IEEE);
-    device
-        .bdb_mut()
-        .zdo_mut()
-        .aps_mut()
-        .nwk_mut()
-        .update_neighbor_address(PROXY, PROXY_IEEE);
+    device.bdb_mut().zdo_mut().aps_mut().nwk_mut().update_neighbor_address(PROXY, PROXY_IEEE);
     let mut e = SinkEntry::new(GpdId::SrcId(SRC));
     e.communication_mode = CommunicationMode::DerivedGroupcast;
     e.device_id = 0x02;
@@ -111,14 +92,14 @@ fn gpdf(src: u32, counter: u32) -> McpsDataIndication {
         &mut MockMac::new([0; 8]),
         Some(&KEY),
         &GpdfParams {
-            frame_type: FrameType::Data,
+            frame_type:         FrameType::Data,
             auto_commissioning: false,
-            src_id: Some(src),
-            security_level: SecurityLevel::Encrypted,
-            individual_key: true,
-            rx_after_tx: false,
-            to_gpd: false,
-            frame_counter: counter,
+            src_id:             Some(src),
+            security_level:     SecurityLevel::Encrypted,
+            individual_key:     true,
+            rx_after_tx:        false,
+            to_gpd:             false,
+            frame_counter:      counter,
         },
         counter as u8,
         0x22,
@@ -127,28 +108,23 @@ fn gpdf(src: u32, counter: u32) -> McpsDataIndication {
     )
     .unwrap();
     McpsDataIndication {
-        src_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-        dst_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-        lqi: 180,
-        payload: MacFrame::from_slice(&raw[7..n])
-            .unwrap()
-            .with_mac_sequence(counter as u8),
+        src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+        dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+        lqi:          180,
+        payload:      MacFrame::from_slice(&raw[7..n]).unwrap().with_mac_sequence(counter as u8),
         security_use: false,
     }
 }
 
 /// The NWK frames `from` sent since the last call, as `to` receives them.
-fn deliver(
-    from: &mut ZigbeeDevice<MockMac, Router>,
-    src: ShortAddress,
-) -> heapless::Vec<McpsDataIndication, 4> {
+fn deliver(from: &mut ZigbeeDevice<MockMac, Router>, src: ShortAddress) -> heapless::Vec<McpsDataIndication, 4> {
     let mut out = heapless::Vec::new();
     for tx in from.mac().tx_history() {
         let _ = out.push(McpsDataIndication {
-            src_address: MacAddress::Short(PAN, src),
-            dst_address: MacAddress::Short(PAN, ShortAddress(0xFFFF)),
-            lqi: 200,
-            payload: MacFrame::from_slice(tx.payload.as_slice()).unwrap(),
+            src_address:  MacAddress::Short(PAN, src),
+            dst_address:  MacAddress::Short(PAN, ShortAddress(0xFFFF)),
+            lqi:          200,
+            payload:      MacFrame::from_slice(tx.payload.as_slice()).unwrap(),
             security_use: false,
         });
     }
@@ -164,14 +140,9 @@ fn gp_commands(
     let mut out = heapless::Vec::new();
     for f in frames {
         let nwk: heapless::Vec<u8, 128> = heapless::Vec::from_slice(f.payload.as_slice()).unwrap();
-        let Some(zigbee_nwk::nlde::NwkIndication::Owned(aps)) = block_on(
-            reader
-                .bdb
-                .zdo_mut()
-                .aps_mut()
-                .nwk_mut()
-                .process_incoming_nwk_frame(&nwk, 200),
-        ) else {
+        let Some(zigbee_nwk::nlde::NwkIndication::Owned(aps)) =
+            block_on(reader.bdb.zdo_mut().aps_mut().nwk_mut().process_incoming_nwk_frame(&nwk, 200))
+        else {
             continue;
         };
         let p = &aps.payload;
@@ -187,9 +158,7 @@ fn gp_commands(
     out
 }
 
-fn wait(device: &mut ZigbeeDevice<MockMac, Router>, ms: u32) {
-    block_on(device.mac_mut().delay_micros(ms * 1_000));
-}
+fn wait(device: &mut ZigbeeDevice<MockMac, Router>, ms: u32) { block_on(device.mac_mut().delay_micros(ms * 1_000)); }
 
 #[test]
 fn a_proxy_without_an_entry_finds_the_pairing() {
@@ -243,10 +212,7 @@ fn searches_are_rate_limited() {
     let searches = |proxy: &mut ZigbeeDevice<MockMac, Router>| {
         block_on(proxy.gp_poll());
         let sent = deliver(proxy, PROXY);
-        gp_commands(&mut new_sink(), &sent)
-            .iter()
-            .filter(|(_, c, _)| *c == server_cmd::PAIRING_SEARCH)
-            .count()
+        gp_commands(&mut new_sink(), &sent).iter().filter(|(_, c, _)| *c == server_cmd::PAIRING_SEARCH).count()
     };
     let _ = block_on(proxy.process_incoming(&gpdf(0x0055_0001, 1), &mut []));
     assert_eq!(searches(&mut proxy), 1);

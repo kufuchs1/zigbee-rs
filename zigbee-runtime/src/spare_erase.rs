@@ -33,18 +33,11 @@ pub(crate) struct SpareErase {
 }
 
 impl SpareErase {
-    pub(crate) const fn new() -> Self {
-        Self {
-            sector: None,
-            erased: 0,
-        }
-    }
+    pub(crate) const fn new() -> Self { Self { sector: None, erased: 0 } }
 
     /// Forget every pre-erase (the journal wrote the sector, or no longer
     /// knows which record is current).
-    pub(crate) fn forget(&mut self) {
-        *self = Self::new();
-    }
+    pub(crate) fn forget(&mut self) { *self = Self::new(); }
 
     /// Whether all `size` bytes of `sector` are erased since boot.
     pub(crate) fn is_complete(&self, sector: usize, size: u32) -> bool {
@@ -61,10 +54,7 @@ impl SpareErase {
         size: u32,
     ) -> Result<bool, S::Error> {
         if self.sector != Some(sector) {
-            *self = Self {
-                sector: Some(sector),
-                erased: 0,
-            };
+            *self = Self { sector: Some(sector), erased: 0 };
         }
         if self.erased >= size {
             return Ok(false);
@@ -85,11 +75,7 @@ impl SpareErase {
         start: u32,
         size: u32,
     ) -> Result<(), S::Error> {
-        let done = if self.sector == Some(sector) {
-            self.erased.min(size)
-        } else {
-            0
-        };
+        let done = if self.sector == Some(sector) { self.erased.min(size) } else { 0 };
         self.forget();
         if done < size {
             storage.erase(start + done, start + size)?;
@@ -105,7 +91,7 @@ mod tests {
 
     /// 2 × 8 KiB, 4 KiB erase units; counts erases per unit.
     struct Flash {
-        bytes: [u8; 16 * 1024],
+        bytes:  [u8; 16 * 1024],
         erases: [u32; 4],
     }
 
@@ -115,19 +101,20 @@ mod tests {
 
     impl ReadNorFlash for Flash {
         const READ_SIZE: usize = 1;
+
         fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
             let at = offset as usize;
             bytes.copy_from_slice(&self.bytes[at..at + bytes.len()]);
             Ok(())
         }
-        fn capacity(&self) -> usize {
-            self.bytes.len()
-        }
+
+        fn capacity(&self) -> usize { self.bytes.len() }
     }
 
     impl NorFlash for Flash {
-        const WRITE_SIZE: usize = 1;
         const ERASE_SIZE: usize = 4096;
+        const WRITE_SIZE: usize = 1;
+
         fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
             for unit in from / 4096..to / 4096 {
                 self.erases[unit as usize] += 1;
@@ -135,6 +122,7 @@ mod tests {
             }
             Ok(())
         }
+
         fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
             let at = offset as usize;
             self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
@@ -144,10 +132,7 @@ mod tests {
 
     #[test]
     fn a_pre_erased_sector_is_not_erased_again_at_rollover() {
-        let mut flash = Flash {
-            bytes: [0; 16 * 1024],
-            erases: [0; 4],
-        };
+        let mut flash = Flash { bytes: [0; 16 * 1024], erases: [0; 4] };
         let mut spare = SpareErase::new();
         assert_eq!(spare.step(&mut flash, 1, 8192, 8192), Ok(true));
         assert_eq!(spare.step(&mut flash, 1, 8192, 8192), Ok(true));
@@ -162,10 +147,7 @@ mod tests {
 
     #[test]
     fn a_partial_pre_erase_only_skips_its_prefix() {
-        let mut flash = Flash {
-            bytes: [0; 16 * 1024],
-            erases: [0; 4],
-        };
+        let mut flash = Flash { bytes: [0; 16 * 1024], erases: [0; 4] };
         let mut spare = SpareErase::new();
         spare.step(&mut flash, 0, 0, 8192).unwrap();
         spare.erase_for_rollover(&mut flash, 0, 0, 8192).unwrap();
@@ -175,10 +157,7 @@ mod tests {
 
     #[test]
     fn progress_on_the_other_sector_or_a_forgotten_one_is_not_trusted() {
-        let mut flash = Flash {
-            bytes: [0; 16 * 1024],
-            erases: [0; 4],
-        };
+        let mut flash = Flash { bytes: [0; 16 * 1024], erases: [0; 4] };
         let mut spare = SpareErase::new();
         spare.step(&mut flash, 1, 8192, 8192).unwrap();
         spare.erase_for_rollover(&mut flash, 0, 0, 8192).unwrap();

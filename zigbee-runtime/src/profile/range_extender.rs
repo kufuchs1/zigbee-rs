@@ -1,8 +1,7 @@
 //! Home Automation range-extender profile.
 
 use super::{ApplicationClusters, ExpectedReportClusters, ProfileComponent, ProfileError};
-use crate::ZigbeeDevice;
-use crate::builder::EndpointBuilder;
+use crate::{ZigbeeDevice, builder::EndpointBuilder};
 use zigbee_mac::MacDriver;
 use zigbee_zcl::ClusterId;
 
@@ -12,9 +11,7 @@ pub struct RangeExtender;
 
 impl ProfileComponent for RangeExtender {
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
-        endpoint
-            .cluster_server(ClusterId::BASIC)
-            .cluster_server(ClusterId::IDENTIFY)
+        endpoint.cluster_server(ClusterId::BASIC).cluster_server(ClusterId::IDENTIFY)
     }
 
     fn collect_clusters<'a>(
@@ -39,27 +36,21 @@ impl ProfileComponent for RangeExtender {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ZigbeeDevice;
-    use crate::profile::{ApplicationProfile, DeviceProfile};
+    use crate::{
+        ZigbeeDevice,
+        profile::{ApplicationProfile, DeviceProfile},
+    };
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
     use zigbee_mac::mock::MockMac;
     use zigbee_zcl::DeviceId;
 
     #[test]
     fn profile_declares_only_basic_and_identify() {
-        let profile = DeviceProfile::new(
-            1,
-            PROFILE_HOME_AUTOMATION,
-            DeviceId::RANGE_EXTENDER,
-            RangeExtender,
-        );
+        let profile = DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender);
         let device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
-            .endpoint(
-                profile.endpoint(),
-                profile.profile_id(),
-                profile.device_id(),
-                |endpoint| profile.configure_endpoint(endpoint),
-            )
+            .endpoint(profile.endpoint(), profile.profile_id(), profile.device_id(), |endpoint| {
+                profile.configure_endpoint(endpoint)
+            })
             .build();
         let descriptor = device.bdb().zdo().find_endpoint(1).unwrap();
 

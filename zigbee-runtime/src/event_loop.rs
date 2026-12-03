@@ -31,20 +31,15 @@
 //! }
 //! ```
 
+use crate::UserAction;
 use core::future::Future;
-
-use zigbee_aps::apsde::ApsdeDataRequest;
-use zigbee_aps::{ApsAddress, ApsAddressMode, ApsStatus, ApsTxOptions};
+use zigbee_aps::{ApsAddress, ApsAddressMode, ApsStatus, ApsTxOptions, apsde::ApsdeDataRequest};
 use zigbee_mac::MacDriver;
 use zigbee_types::ShortAddress;
 #[cfg(any(feature = "finding-binding", feature = "finding-binding-target"))]
 use zigbee_zcl::clusters::Cluster;
 
-use crate::UserAction;
-
-fn advance_millis(now_ms: u32, elapsed_secs: u16) -> u32 {
-    now_ms.wrapping_add((elapsed_secs as u32) * 1000)
-}
+fn advance_millis(now_ms: u32, elapsed_secs: u16) -> u32 { now_ms.wrapping_add((elapsed_secs as u32) * 1000) }
 
 pub(crate) fn automatic_poll_due(
     automatic_polling: bool,
@@ -77,46 +72,37 @@ pub(crate) fn sleep_decision_to_tick(decision: crate::power::SleepDecision) -> T
 #[derive(Debug)]
 pub enum StackEvent {
     /// Device joined the network successfully.
-    Joined {
-        short_address: u16,
-        channel: u8,
-        pan_id: u16,
-    },
+    Joined { short_address: u16, channel: u8, pan_id: u16 },
     /// Device left the network.
     Left,
     /// Attribute report received from another device.
-    AttributeReport {
-        src_addr: u16,
-        endpoint: u8,
-        cluster_id: u16,
-        attr_id: u16,
-    },
+    AttributeReport { src_addr: u16, endpoint: u8, cluster_id: u16, attr_id: u16 },
     /// Command received from another device.
     CommandReceived {
-        src_addr: u16,
+        src_addr:        u16,
         /// Remote APS endpoint that sent the command.
         source_endpoint: u8,
         /// Local endpoint that received the command.
-        endpoint: u8,
-        cluster_id: u16,
+        endpoint:        u8,
+        cluster_id:      u16,
         /// Whether this is a ZCL foundation or cluster-specific command.
-        frame_type: zigbee_zcl::frame::ZclFrameType,
-        command_id: u8,
+        frame_type:      zigbee_zcl::frame::ZclFrameType,
+        command_id:      u8,
         /// ZCL sequence number (needed for response frames).
-        seq_number: u8,
-        payload: heapless::Vec<u8, 64>,
+        seq_number:      u8,
+        payload:         heapless::Vec<u8, 64>,
     },
     /// BDB commissioning completed.
     CommissioningComplete { success: bool },
     /// Default Response received from a remote device.
     DefaultResponse {
-        src_addr: u16,
-        endpoint: u8,
+        src_addr:   u16,
+        endpoint:   u8,
         cluster_id: u16,
         /// The command ID that this is responding to.
         command_id: u8,
         /// Status code from the remote device.
-        status: u8,
+        status:     u8,
     },
     /// A remote ZCL client successfully configured attribute reporting.
     ///
@@ -135,12 +121,12 @@ pub enum StackEvent {
     /// actually means; it is unrelated to defaults the product configured for
     /// itself (see [`crate::remote_reporting`]).
     ReportingConfigured {
-        src_addr: u16,
+        src_addr:            u16,
         /// Remote APS endpoint that sent the command.
-        source_endpoint: u8,
+        source_endpoint:     u8,
         /// Local endpoint whose cluster was configured.
-        endpoint: u8,
-        cluster_id: u16,
+        endpoint:            u8,
+        cluster_id:          u16,
         /// Distinct clusters a remote client has now configured on
         /// `endpoint`, including this one and any unrelated server clusters.
         /// This generic count is diagnostic only; profile completion must
@@ -157,9 +143,9 @@ pub enum StackEvent {
     ApsSecurityIndication(zigbee_aps::apsme::ApsmeSecurityIndication),
     /// A validated, NWK-authenticated Device_annce from an operational peer.
     DeviceAnnounced {
-        address: zigbee_types::IeeeAddress,
+        address:       zigbee_types::IeeeAddress,
         short_address: zigbee_types::ShortAddress,
-        capabilities: u8,
+        capabilities:  u8,
     },
     /// Attribute report was sent successfully.
     ReportSent,
@@ -216,9 +202,7 @@ pub(crate) trait ActionStartup<R: crate::role::DeviceRole> {
     /// of the coordinator tick) is not linked into coordinator images.
     const REJOIN: bool = true;
 
-    fn start<M: MacDriver>(
-        device: &mut crate::ZigbeeDevice<M, R>,
-    ) -> impl Future<Output = Result<u16, StartError>>;
+    fn start<M: MacDriver>(device: &mut crate::ZigbeeDevice<M, R>) -> impl Future<Output = Result<u16, StartError>>;
 
     fn start_with_security_store<'a, M, S>(
         device: &'a mut crate::ZigbeeDevice<M, R>,
@@ -233,9 +217,7 @@ pub(crate) trait ActionStartup<R: crate::role::DeviceRole> {
     /// ([`Self::REJOIN`] false) never instantiates the rejoin future: a
     /// const-false branch would not remove it, the coroutine keeps every
     /// await point it was written with.
-    fn retry_rejoin<M: MacDriver>(
-        device: &mut crate::ZigbeeDevice<M, R>,
-    ) -> impl Future<Output = TickResult> {
+    fn retry_rejoin<M: MacDriver>(device: &mut crate::ZigbeeDevice<M, R>) -> impl Future<Output = TickResult> {
         device.retry_secure_rejoin()
     }
 
@@ -260,9 +242,7 @@ pub(crate) struct CoordinatorActionStartup;
 pub(crate) struct DistributedActionStartup;
 
 impl<R: crate::role::DeviceRole> ActionStartup<R> for DynamicActionStartup {
-    fn start<M: MacDriver>(
-        device: &mut crate::ZigbeeDevice<M, R>,
-    ) -> impl Future<Output = Result<u16, StartError>> {
+    fn start<M: MacDriver>(device: &mut crate::ZigbeeDevice<M, R>) -> impl Future<Output = Result<u16, StartError>> {
         device.start()
     }
 
@@ -279,9 +259,7 @@ impl<R: crate::role::DeviceRole> ActionStartup<R> for DynamicActionStartup {
 }
 
 impl<R: crate::role::DeviceRole> ActionStartup<R> for SteeringActionStartup {
-    fn start<M: MacDriver>(
-        device: &mut crate::ZigbeeDevice<M, R>,
-    ) -> impl Future<Output = Result<u16, StartError>> {
+    fn start<M: MacDriver>(device: &mut crate::ZigbeeDevice<M, R>) -> impl Future<Output = Result<u16, StartError>> {
         device.start_steering()
     }
 
@@ -303,9 +281,7 @@ impl<R: crate::role::ParentRole> ActionStartup<R> for CoordinatorActionStartup {
 
     /// Never awaited (the callers check [`ActionStartup::REJOIN`] first);
     /// a ready future, so no rejoin code is linked into coordinator images.
-    fn retry_rejoin<M: MacDriver>(
-        _device: &mut crate::ZigbeeDevice<M, R>,
-    ) -> impl Future<Output = TickResult> {
+    fn retry_rejoin<M: MacDriver>(_device: &mut crate::ZigbeeDevice<M, R>) -> impl Future<Output = TickResult> {
         core::future::ready(TickResult::Idle)
     }
 
@@ -320,9 +296,7 @@ impl<R: crate::role::ParentRole> ActionStartup<R> for CoordinatorActionStartup {
         core::future::ready(Ok(TickResult::Idle))
     }
 
-    fn start<M: MacDriver>(
-        device: &mut crate::ZigbeeDevice<M, R>,
-    ) -> impl Future<Output = Result<u16, StartError>> {
+    fn start<M: MacDriver>(device: &mut crate::ZigbeeDevice<M, R>) -> impl Future<Output = Result<u16, StartError>> {
         device.start_coordinator()
     }
 
@@ -340,9 +314,7 @@ impl<R: crate::role::ParentRole> ActionStartup<R> for CoordinatorActionStartup {
 
 #[cfg(any(feature = "router", test))]
 impl<R: crate::role::ParentRole> ActionStartup<R> for DistributedActionStartup {
-    fn start<M: MacDriver>(
-        device: &mut crate::ZigbeeDevice<M, R>,
-    ) -> impl Future<Output = Result<u16, StartError>> {
+    fn start<M: MacDriver>(device: &mut crate::ZigbeeDevice<M, R>) -> impl Future<Output = Result<u16, StartError>> {
         device.start_distributed_network()
     }
 
@@ -371,8 +343,8 @@ pub(crate) const MAX_REPORT_DESTINATIONS: usize = 4;
 /// One resolved Report Attributes destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReportDestination {
-    mode: ApsAddressMode,
-    address: ApsAddress,
+    mode:     ApsAddressMode,
+    address:  ApsAddress,
     endpoint: u8,
 }
 
@@ -391,11 +363,11 @@ impl ReportDestination {
 /// Result of sending a set of collected attribute reports.
 pub(crate) struct ReportSendOutcome {
     /// Report Attributes frames accepted by APS.
-    pub(crate) frames_sent: usize,
+    pub(crate) frames_sent:      usize,
     /// A record too large for any single frame was dropped.
     pub(crate) skipped_oversize: bool,
     /// First record not handed to APS and the error that stopped sending.
-    pub(crate) failure: Option<(usize, SendError)>,
+    pub(crate) failure:          Option<(usize, SendError)>,
 }
 
 /// Errors returned while sending application ZCL traffic.
@@ -437,11 +409,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
     /// Call this periodically. `elapsed_secs` is the time since the last tick.
     /// Pass registered cluster instances for automatic attribute reporting.
     #[inline(never)]
-    pub async fn tick(
-        &mut self,
-        elapsed_secs: u16,
-        clusters: &mut [crate::ClusterRef<'_>],
-    ) -> TickResult {
+    pub async fn tick(&mut self, elapsed_secs: u16, clusters: &mut [crate::ClusterRef<'_>]) -> TickResult {
         self.tick_identify_clusters(elapsed_secs);
         if let Some(action) = self.pending_action.take() {
             return self.handle_action(action).await;
@@ -491,11 +459,8 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
         let poll_event = R::ed_run_poll(self, now_ms, clusters).await;
         R::ed_service(self).await;
 
-        let result = if let Some(event) = poll_event {
-            TickResult::Event(event)
-        } else {
-            self.tick_power_state(now_ms)
-        };
+        let result =
+            if let Some(event) = poll_event { TickResult::Event(event) } else { self.tick_power_state(now_ms) };
         self.commissioning_tick_hint(result)
     }
 
@@ -512,18 +477,19 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
             zigbee_bdb::TclkProgress::Complete => {
                 self.state_dirty = true;
                 Some(StackEvent::CommissioningComplete { success: true })
-            }
+            },
             zigbee_bdb::TclkProgress::Failed(_) => {
                 self.mark_left();
                 Some(StackEvent::CommissioningComplete { success: false })
-            }
+            },
         }
     }
 
     /// Shorten a non-event tick result while commissioning security is running.
     ///
-    /// The handshake advances one bounded step per tick, so the application must
-    /// come back quickly; an application event is never replaced by the hint.
+    /// The handshake advances one bounded step per tick, so the application
+    /// must come back quickly; an application event is never replaced by the
+    /// hint.
     pub(crate) fn commissioning_tick_hint(&self, result: TickResult) -> TickResult {
         if !self.bdb.tclk_exchange_active() {
             return result;
@@ -540,8 +506,8 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
         match self.secure_rejoin().await {
             Ok(addr) => TickResult::Event(StackEvent::Joined {
                 short_address: addr,
-                channel: self.channel(),
-                pan_id: self.pan_id(),
+                channel:       self.channel(),
+                pan_id:        self.pan_id(),
             }),
             Err(_) => TickResult::Event(StackEvent::CommissioningComplete { success: false }),
         }
@@ -566,20 +532,10 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
                 resp.zcl_data.len(),
             );
             if let Err(_e) = self
-                .send_zcl_frame(
-                    resp.dst_addr,
-                    resp.dst_endpoint,
-                    resp.src_endpoint,
-                    resp.cluster_id,
-                    &resp.zcl_data,
-                )
+                .send_zcl_frame(resp.dst_addr, resp.dst_endpoint, resp.src_endpoint, resp.cluster_id, &resp.zcl_data)
                 .await
             {
-                rt_trace!(
-                    "[RT] zcl_tx_err dst=0x{:04X} cluster=0x{:04X}",
-                    resp.dst_addr.0,
-                    resp.cluster_id,
-                );
+                rt_trace!("[RT] zcl_tx_err dst=0x{:04X} cluster=0x{:04X}", resp.dst_addr.0, resp.cluster_id,);
                 log::warn!(
                     "[Runtime] ZCL response send failed: dst=0x{:04X} ep={} cluster=0x{:04X}",
                     resp.dst_addr.0,
@@ -587,11 +543,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
                     resp.cluster_id,
                 );
             } else {
-                rt_trace!(
-                    "[RT] zcl_tx_ok dst=0x{:04X} cluster=0x{:04X}",
-                    resp.dst_addr.0,
-                    resp.cluster_id,
-                );
+                rt_trace!("[RT] zcl_tx_ok dst=0x{:04X} cluster=0x{:04X}", resp.dst_addr.0, resp.cluster_id,);
             }
         }
     }
@@ -608,13 +560,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
             // for would still never arrive.
             let _ = aps
                 .nwk_mut()
-                .nlde_data_request(
-                    retransmission.dst_addr,
-                    radius,
-                    &retransmission.frame,
-                    true,
-                    true,
-                )
+                .nlde_data_request(retransmission.dst_addr, radius, &retransmission.frame, true, true)
                 .await;
         }
         aps.age_dup_table();
@@ -636,10 +582,10 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
     /// - a [`Router`](crate::role::Router) runs the full parent maintenance
     ///   sequence plus a due Parent Announce.
     ///
-    /// Because the split is by role type, a non-parent monomorphization's `tick`
-    /// future never contains the child-serving futures. The routing/parent
-    /// bodies are additionally gated on the `router` capability feature, so a
-    /// sensor build removes them from the image entirely.
+    /// Because the split is by role type, a non-parent monomorphization's
+    /// `tick` future never contains the child-serving futures. The
+    /// routing/parent bodies are additionally gated on the `router` capability
+    /// feature, so a sensor build removes them from the image entirely.
     #[inline(never)]
     pub(crate) async fn run_nwk_maintenance(&mut self, elapsed_secs: u16) {
         R::run_role_nwk_maintenance(self, elapsed_secs).await;
@@ -657,11 +603,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
     /// [`NwkLayer::tick_router_maintenance`]: zigbee_nwk::NwkLayer::tick_router_maintenance
     #[inline]
     pub(crate) fn run_end_device_nwk_maintenance(&mut self, elapsed_secs: u16) {
-        self.bdb
-            .zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .tick_end_device_maintenance(elapsed_secs);
+        self.bdb.zdo_mut().aps_mut().nwk_mut().tick_end_device_maintenance(elapsed_secs);
     }
 
     /// Forwarding-only (relay) NWK maintenance — the routing subset shared by a
@@ -715,29 +657,20 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
             self.forget_evicted_child(child);
         }
         let _ = await_out_of_line!(self.service_parent_commands_inner());
-        self.bdb
-            .zdo_mut()
-            .tick_parent_annce_transactions(elapsed_secs);
+        self.bdb.zdo_mut().tick_parent_annce_transactions(elapsed_secs);
     }
 
     #[cfg(any(feature = "finding-binding", feature = "finding-binding-target"))]
     #[inline(never)]
     pub(crate) fn apply_fb_target_request(&mut self) {
         if let Some((ep, time_secs)) = self.bdb.fb_target_request.take()
-            && let Some(entry) = self
-                .identify_clusters
-                .iter_mut()
-                .find(|entry| entry.endpoint == ep)
+            && let Some(entry) = self.identify_clusters.iter_mut().find(|entry| entry.endpoint == ep)
         {
-            let _ = entry.cluster.attributes_mut().set(
-                zigbee_zcl::AttributeId(0x0000),
-                zigbee_zcl::data_types::ZclValue::U16(time_secs),
-            );
-            log::info!(
-                "[Runtime] F&B target: set IdentifyTime={}s on ep {}",
-                time_secs,
-                ep,
-            );
+            let _ = entry
+                .cluster
+                .attributes_mut()
+                .set(zigbee_zcl::AttributeId(0x0000), zigbee_zcl::data_types::ZclValue::U16(time_secs));
+            log::info!("[Runtime] F&B target: set IdentifyTime={}s on ep {}", time_secs, ep,);
         }
     }
 
@@ -758,15 +691,11 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
         for cr in clusters.iter() {
             let ep = cr.endpoint;
             let cid = cr.cluster.cluster_id().0;
-            self.check_and_send_cluster_reports(ep, cid, cr.cluster.attributes())
-                .await;
+            self.check_and_send_cluster_reports(ep, cid, cr.cluster.attributes()).await;
         }
     }
 
-    pub(crate) fn update_pending_tx_flag(&mut self) {
-        self.power
-            .set_pending_tx(!self.pending_responses.is_empty());
-    }
+    pub(crate) fn update_pending_tx_flag(&mut self) { self.power.set_pending_tx(!self.pending_responses.is_empty()); }
 
     pub(crate) fn advance_power_clock(&mut self, elapsed_secs: u16) -> u32 {
         self.power_now_ms = advance_millis(self.power_now_ms, elapsed_secs);
@@ -803,9 +732,9 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
             let indication = self.poll().await;
             // Failure accounting and recovery now live in the single `poll()`
             // choke point (which also covers application-driven OTA fast polls
-            // that call `poll()` directly), so this path only needs to consume a
-            // delivered frame. `forced` still selects the keepalive poll cadence
-            // in the gate above.
+            // that call `poll()` directly), so this path only needs to consume
+            // a delivered frame. `forced` still selects the keepalive poll
+            // cadence in the gate above.
             if let Ok(Some(frame)) = indication {
                 return self.process_incoming(&frame, clusters).await;
             }
@@ -837,8 +766,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
     /// sequence in flash.
     #[inline(never)]
     pub(crate) async fn handle_action(&mut self, action: UserAction) -> TickResult {
-        self.handle_action_with::<DynamicActionStartup>(action)
-            .await
+        self.handle_action_with::<DynamicActionStartup>(action).await
     }
 
     /// Handle one action with a statically selected fresh-start path.
@@ -851,11 +779,11 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
             UserAction::Toggle if self.is_joined() => {
                 log::info!("[Runtime] User action: Toggle → Leave");
                 UserAction::Leave
-            }
+            },
             UserAction::Toggle => {
                 log::info!("[Runtime] User action: Toggle → Join");
                 UserAction::Join
-            }
+            },
             other => other,
         };
         match action {
@@ -875,39 +803,37 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
                         let pan = self.pan_id();
                         TickResult::Event(StackEvent::Joined {
                             short_address: addr,
-                            channel: ch,
-                            pan_id: pan,
+                            channel:       ch,
+                            pan_id:        pan,
                         })
-                    }
-                    Err(_) => {
-                        TickResult::Event(StackEvent::CommissioningComplete { success: false })
-                    }
+                    },
+                    Err(_) => TickResult::Event(StackEvent::CommissioningComplete { success: false }),
                 }
-            }
+            },
 
             UserAction::Rejoin if A::REJOIN => {
                 log::info!("[Runtime] User action: Rejoin");
                 A::retry_rejoin(self).await
-            }
+            },
             UserAction::Rejoin => {
                 log::warn!("[Runtime] User action: Rejoin refused (PAN coordinator)");
                 TickResult::Idle
-            }
+            },
             UserAction::Leave => {
                 log::info!("[Runtime] User action: Leave");
                 let _ = self.leave().await;
                 TickResult::Event(StackEvent::Left)
-            }
+            },
             UserAction::PermitJoin(duration) => {
                 log::info!("[Runtime] User action: PermitJoin({}s)", duration);
                 let _ = self.bdb.zdo_mut().nlme_permit_joining(duration).await;
                 TickResult::Event(StackEvent::PermitJoinChanged { open: duration > 0 })
-            }
+            },
             UserAction::FactoryReset => {
                 log::info!("[Runtime] User action: Factory Reset");
                 self.factory_reset(None).await;
                 TickResult::Event(StackEvent::Left)
-            }
+            },
         }
     }
 
@@ -924,9 +850,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
         cluster_id: u16,
         report: &zigbee_zcl::foundation::reporting::ReportAttributes,
     ) -> Result<(), SendError> {
-        let outcome = self
-            .send_report_records(endpoint, cluster_id, &report.reports)
-            .await;
+        let outcome = self.send_report_records(endpoint, cluster_id, &report.reports).await;
         match outcome.failure {
             Some((_, error)) => Err(error),
             None if outcome.skipped_oversize => Err(SendError::PayloadTooLong),
@@ -952,38 +876,29 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
         let local = aps.nwk().nib().ieee_address;
         let trust_center = aps.aib().aps_trust_center_address;
         let mut destinations = heapless::Vec::new();
-        for entry in aps
-            .binding_table()
-            .find_by_source(&local, endpoint, cluster_id)
-        {
+        for entry in aps.binding_table().find_by_source(&local, endpoint, cluster_id) {
             let destination = match entry.dst {
                 BindingDst::Group(group) => ReportDestination {
-                    mode: ApsAddressMode::Group,
-                    address: ApsAddress::Group(group),
+                    mode:     ApsAddressMode::Group,
+                    address:  ApsAddress::Group(group),
                     endpoint: 0xFF,
                 },
-                BindingDst::Unicast {
-                    dst_addr,
-                    dst_endpoint,
-                } => {
+                BindingDst::Unicast { dst_addr, dst_endpoint } => {
                     let short = if dst_addr == trust_center {
                         Some(ShortAddress::COORDINATOR)
                     } else {
                         aps.nwk().find_short_by_ieee(&dst_addr)
                     };
                     let Some(short) = short else {
-                        log::warn!(
-                            "[Runtime] Report binding to unknown IEEE skipped: cluster=0x{:04X}",
-                            cluster_id
-                        );
+                        log::warn!("[Runtime] Report binding to unknown IEEE skipped: cluster=0x{:04X}", cluster_id);
                         continue;
                     };
                     ReportDestination {
-                        mode: ApsAddressMode::Short,
-                        address: ApsAddress::Short(short),
+                        mode:     ApsAddressMode::Short,
+                        address:  ApsAddress::Short(short),
                         endpoint: dst_endpoint,
                     }
-                }
+                },
             };
             if destinations.contains(&destination) {
                 continue;
@@ -1043,10 +958,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
                 cluster_id,
                 src_endpoint: endpoint,
                 payload: &frame[..HEADER + payload.len()],
-                tx_options: ApsTxOptions {
-                    use_nwk_key: true,
-                    ..ApsTxOptions::default()
-                },
+                tx_options: ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
                 radius: 0,
                 alias_src_addr: None,
                 alias_seq: None,
@@ -1056,11 +968,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
                 Err(e) => last_error = e,
             }
         }
-        if accepted {
-            Ok(sequence)
-        } else {
-            Err(SendError::Aps(last_error))
-        }
+        if accepted { Ok(sequence) } else { Err(SendError::Aps(last_error)) }
     }
 
     /// Send `records` as one or more whole-record Report Attributes frames.
@@ -1074,11 +982,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
         cluster_id: u16,
         records: &[zigbee_zcl::foundation::reporting::AttributeReport],
     ) -> ReportSendOutcome {
-        let mut outcome = ReportSendOutcome {
-            frames_sent: 0,
-            skipped_oversize: false,
-            failure: None,
-        };
+        let mut outcome = ReportSendOutcome { frames_sent: 0, skipped_oversize: false, failure: None };
         if !self.is_joined() {
             outcome.failure = Some((0, SendError::NotJoined));
             return outcome;
@@ -1091,8 +995,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
         let mut next = 0usize;
         while next < records.len() {
             let chunk_start = next;
-            let (payload_len, after) =
-                crate::zcl_wire::pack_report_records(records, next, &mut zcl_buf[3..]);
+            let (payload_len, after) = crate::zcl_wire::pack_report_records(records, next, &mut zcl_buf[3..]);
             next = after;
             if payload_len == 0 {
                 log::warn!(
@@ -1136,7 +1039,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
                     Err(e) => {
                         log::warn!("[Runtime] Report send failed: {:?}", e);
                         last_error = Some(e);
-                    }
+                    },
                 }
             }
             if !accepted {
@@ -1145,11 +1048,7 @@ impl<M: MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M, R> {
                 return outcome;
             }
             outcome.frames_sent += 1;
-            log::debug!(
-                "[Runtime] Report sent: ep={} cluster=0x{:04X}",
-                endpoint,
-                cluster_id
-            );
+            log::debug!("[Runtime] Report sent: ep={} cluster=0x{:04X}", endpoint, cluster_id);
         }
         outcome
     }
@@ -1183,18 +1082,9 @@ mod tests {
         // Both joined-tick tails (the router's out-of-line `tick_power_state`
         // and the sleepy end device's inlined `CAN_ROUTE` tail) funnel through
         // this one mapping, so locking it keeps the two role paths identical.
-        assert!(matches!(
-            sleep_decision_to_tick(SleepDecision::StayAwake),
-            TickResult::Idle
-        ));
-        assert!(matches!(
-            sleep_decision_to_tick(SleepDecision::LightSleep(1_500)),
-            TickResult::RunAgain(1_500)
-        ));
-        assert!(matches!(
-            sleep_decision_to_tick(SleepDecision::DeepSleep(60_000)),
-            TickResult::RunAgain(60_000)
-        ));
+        assert!(matches!(sleep_decision_to_tick(SleepDecision::StayAwake), TickResult::Idle));
+        assert!(matches!(sleep_decision_to_tick(SleepDecision::LightSleep(1_500)), TickResult::RunAgain(1_500)));
+        assert!(matches!(sleep_decision_to_tick(SleepDecision::DeepSleep(60_000)), TickResult::RunAgain(60_000)));
     }
 }
 
@@ -1209,23 +1099,30 @@ mod commissioning_tick_tests {
     //! reported immediately, and an ordinary application event is never
     //! replaced by the commissioning poll hint.
 
-    use core::future::Future;
-    use core::task::{Context, Poll, Waker};
-
-    use zigbee_bdb::TclkStage;
-    use zigbee_mac::PlatformServices;
-    use zigbee_mac::mock::MockMac;
-    use zigbee_mac::primitives::ZigbeeBeaconPayload;
-    use zigbee_mac::primitives::{
-        AssociationStatus, MacFrame, MlmeAssociateConfirm, PanDescriptor, SuperframeSpec,
-    };
-    use zigbee_nwk::DeviceType;
-    use zigbee_nwk::frames::{NwkFrameControl, NwkFrameType, NwkHeader};
-    use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
-
     use super::{StackEvent, TickResult};
-    use crate::ZigbeeDevice;
-    use crate::role::EndDevice;
+    use crate::{ZigbeeDevice, role::EndDevice};
+    use core::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    use zigbee_bdb::TclkStage;
+    use zigbee_mac::{
+        PlatformServices,
+        mock::MockMac,
+        primitives::{
+            AssociationStatus,
+            MacFrame,
+            MlmeAssociateConfirm,
+            PanDescriptor,
+            SuperframeSpec,
+            ZigbeeBeaconPayload,
+        },
+    };
+    use zigbee_nwk::{
+        DeviceType,
+        frames::{NwkFrameControl, NwkFrameType, NwkHeader},
+    };
+    use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
 
     const LOCAL_IEEE: IeeeAddress = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
     const TC_IEEE: IeeeAddress = [0xAA; 8];
@@ -1249,25 +1146,25 @@ mod commissioning_tick_tests {
     /// "Transport-Key received" together with the pre-installed network key.
     fn parent_relayed_frame() -> heapless::Vec<u8, 32> {
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type: NwkFrameType::Data as u8,
-                protocol_version: 0x02,
-                discover_route: 0,
-                multicast: false,
-                security: false,
-                source_route: false,
-                dst_ieee_present: false,
-                src_ieee_present: false,
+            frame_control:     NwkFrameControl {
+                frame_type:           NwkFrameType::Data as u8,
+                protocol_version:     0x02,
+                discover_route:       0,
+                multicast:            false,
+                security:             false,
+                source_route:         false,
+                dst_ieee_present:     false,
+                src_ieee_present:     false,
                 end_device_initiator: false,
             },
-            dst_addr: ShortAddress(SHORT),
-            src_addr: ShortAddress::COORDINATOR,
-            radius: 30,
-            seq_number: 1,
-            dst_ieee: None,
-            src_ieee: None,
+            dst_addr:          ShortAddress(SHORT),
+            src_addr:          ShortAddress::COORDINATOR,
+            radius:            30,
+            seq_number:        1,
+            dst_ieee:          None,
+            src_ieee:          None,
             multicast_control: None,
-            source_route: None,
+            source_route:      None,
         };
         let mut buf = [0u8; 32];
         let header_len = header.serialize(&mut buf);
@@ -1283,39 +1180,37 @@ mod commissioning_tick_tests {
     /// BDB initialization resets the lower layers (and therefore the mock's
     /// scripted radio), so it runs *before* the coordinator is scripted.
     fn joinable_device() -> ZigbeeDevice<MockMac, EndDevice> {
-        let mut device = ZigbeeDevice::builder(MockMac::new(LOCAL_IEEE))
-            .device_type(DeviceType::EndDevice)
-            .build();
+        let mut device = ZigbeeDevice::builder(MockMac::new(LOCAL_IEEE)).device_type(DeviceType::EndDevice).build();
         device.bdb_mut().initialize().expect("BDB initialize");
         {
             let nwk = device.bdb_mut().zdo_mut().aps_mut().nwk_mut();
             nwk.set_rx_on_when_idle(false);
             let mac = nwk.mac_mut();
             mac.add_beacon(PanDescriptor {
-                channel: CHANNEL,
-                coord_address: MacAddress::Short(PanId(PAN), ShortAddress::COORDINATOR),
+                channel:         CHANNEL,
+                coord_address:   MacAddress::Short(PanId(PAN), ShortAddress::COORDINATOR),
                 superframe_spec: SuperframeSpec {
                     association_permit: true,
                     pan_coordinator: true,
                     ..Default::default()
                 },
-                lqi: 200,
-                security_use: false,
-                zigbee_beacon: ZigbeeBeaconPayload {
-                    protocol_id: 0,
-                    stack_profile: 2,
-                    protocol_version: 2,
-                    router_capacity: true,
-                    device_depth: 0,
+                lqi:             200,
+                security_use:    false,
+                zigbee_beacon:   ZigbeeBeaconPayload {
+                    protocol_id:         0,
+                    stack_profile:       2,
+                    protocol_version:    2,
+                    router_capacity:     true,
+                    device_depth:        0,
                     end_device_capacity: true,
-                    extended_pan_id: [0xBB; 8],
-                    tx_offset: [0xFF; 3],
-                    update_id: 0,
+                    extended_pan_id:     [0xBB; 8],
+                    tx_offset:           [0xFF; 3],
+                    update_id:           0,
                 },
             });
             mac.set_associate_response(MlmeAssociateConfirm {
                 short_address: ShortAddress(SHORT),
-                status: AssociationStatus::Success,
+                status:        AssociationStatus::Success,
             });
             let frame = parent_relayed_frame();
             mac.enqueue_poll_response(MacFrame::from_slice(&frame).unwrap());
@@ -1324,30 +1219,15 @@ mod commissioning_tick_tests {
         nwk.security_mut().set_network_key(NETWORK_KEY, 0);
         nwk.nib_mut().security_enabled = true;
         nwk.nib_mut().outgoing_frame_counter_limit = 0x400;
-        device
-            .bdb_mut()
-            .zdo_mut()
-            .aps_mut()
-            .aib_mut()
-            .aps_trust_center_address = TC_IEEE;
+        device.bdb_mut().zdo_mut().aps_mut().aib_mut().aps_trust_center_address = TC_IEEE;
         device
     }
 
     fn advance_time(device: &mut ZigbeeDevice<MockMac, EndDevice>, micros: u32) {
-        block_on(
-            device
-                .bdb_mut()
-                .zdo_mut()
-                .aps_mut()
-                .nwk_mut()
-                .mac_mut()
-                .delay_micros(micros),
-        );
+        block_on(device.bdb_mut().zdo_mut().aps_mut().nwk_mut().mac_mut().delay_micros(micros));
     }
 
-    fn tick(device: &mut ZigbeeDevice<MockMac, EndDevice>) -> TickResult {
-        block_on(device.tick(1, &mut []))
-    }
+    fn tick(device: &mut ZigbeeDevice<MockMac, EndDevice>) -> TickResult { block_on(device.tick(1, &mut [])) }
 
     /// Join and leave the device parked on the armed post-network handshake.
     ///
@@ -1358,14 +1238,8 @@ mod commissioning_tick_tests {
         let mut device = joinable_device();
         block_on(device.bdb_mut().network_steering()).expect("network steering");
         assert_eq!(block_on(device.finish_join()).ok(), Some(SHORT));
-        assert!(
-            device.bdb().tclk_exchange_active(),
-            "network-up must arm the unique-TCLK handshake"
-        );
-        assert_eq!(
-            device.bdb().tclk_exchange_stage(),
-            Some(TclkStage::StartDelay)
-        );
+        assert!(device.bdb().tclk_exchange_active(), "network-up must arm the unique-TCLK handshake");
+        assert_eq!(device.bdb().tclk_exchange_stage(), Some(TclkStage::StartDelay));
         assert!(
             device.ed_timeout().start_deferred,
             "the End Device Timeout Request waits for the unique-TCLK exchange"
@@ -1385,15 +1259,9 @@ mod commissioning_tick_tests {
             let _ = tick(&mut device);
             ticks += 1;
         }
-        assert!(
-            !device.ed_timeout().start_deferred,
-            "the initial request must go out within the bounded grace"
-        );
+        assert!(!device.ed_timeout().start_deferred, "the initial request must go out within the bounded grace");
         assert!(ticks <= 3, "sent after {ticks} one-second ticks");
-        assert!(
-            device.bdb().tclk_exchange_active(),
-            "sent by the grace bound, not by the exchange completing"
-        );
+        assert!(device.bdb().tclk_exchange_active(), "sent by the grace bound, not by the exchange completing");
         assert!(device.ed_timeout().response_remaining_secs.is_some());
     }
 
@@ -1413,19 +1281,9 @@ mod commissioning_tick_tests {
             .bdb_mut()
             .zdo_mut()
             .aps_mut()
-            .register_ack_pending(
-                0x31,
-                PEER,
-                &[0x40, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x31],
-            )
+            .register_ack_pending(0x31, PEER, &[0x40, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x31])
             .expect("a free ACK slot");
-        device
-            .bdb_mut()
-            .zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        device.bdb_mut().zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
 
         // Maintenance inside the acknowledgement window transmits nothing, no
         // matter how often the application runs it.
@@ -1442,17 +1300,10 @@ mod commissioning_tick_tests {
 
         let history = device.bdb().zdo().aps().nwk().mac().tx_history();
         assert_eq!(history.len(), 1, "exactly one retransmission");
-        let (_nwk, _len) = zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice())
-            .expect("a parsable NWK frame");
-        assert_eq!(
-            _nwk.dst_addr,
-            ShortAddress(PEER),
-            "the retry keeps the original unicast destination, never 0xFFFF"
-        );
-        assert!(
-            _nwk.radius > 0,
-            "a retransmission must carry a usable radius"
-        );
+        let (_nwk, _len) =
+            zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).expect("a parsable NWK frame");
+        assert_eq!(_nwk.dst_addr, ShortAddress(PEER), "the retry keeps the original unicast destination, never 0xFFFF");
+        assert!(_nwk.radius > 0, "a retransmission must carry a usable radius");
     }
 
     #[test]
@@ -1462,17 +1313,11 @@ mod commissioning_tick_tests {
         // The start delay is short, but it is still enforced by the monotonic
         // clock rather than by tick counting.
         assert!(matches!(tick(&mut device), TickResult::RunAgain(50)));
-        assert_eq!(
-            device.bdb().tclk_exchange_stage(),
-            Some(TclkStage::StartDelay)
-        );
+        assert_eq!(device.bdb().tclk_exchange_stage(), Some(TclkStage::StartDelay));
 
         advance_time(&mut device, 300_000);
         assert!(matches!(tick(&mut device), TickResult::RunAgain(50)));
-        assert_eq!(
-            device.bdb().tclk_exchange_stage(),
-            Some(TclkStage::SendNodeDesc)
-        );
+        assert_eq!(device.bdb().tclk_exchange_stage(), Some(TclkStage::SendNodeDesc));
 
         assert!(matches!(tick(&mut device), TickResult::RunAgain(50)));
         assert_eq!(
@@ -1493,44 +1338,35 @@ mod commissioning_tick_tests {
             TickResult::Event(StackEvent::LeaveRequested)
         ));
         // Idle and long sleeps are shortened to the commissioning cadence.
-        assert!(matches!(
-            device.commissioning_tick_hint(TickResult::Idle),
-            TickResult::RunAgain(50)
-        ));
-        assert!(matches!(
-            device.commissioning_tick_hint(TickResult::RunAgain(60_000)),
-            TickResult::RunAgain(50)
-        ));
+        assert!(matches!(device.commissioning_tick_hint(TickResult::Idle), TickResult::RunAgain(50)));
+        assert!(matches!(device.commissioning_tick_hint(TickResult::RunAgain(60_000)), TickResult::RunAgain(50)));
         // A shorter deadline than the hint is preserved.
-        assert!(matches!(
-            device.commissioning_tick_hint(TickResult::RunAgain(10)),
-            TickResult::RunAgain(10)
-        ));
+        assert!(matches!(device.commissioning_tick_hint(TickResult::RunAgain(10)), TickResult::RunAgain(10)));
     }
 
     fn secured_parent_frame(dst: u16, frame_counter: u32) -> zigbee_mac::MacFrame {
         use zigbee_nwk::security::{NwkSecurity, NwkSecurityHeader};
 
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type: NwkFrameType::Data as u8,
-                protocol_version: 0x02,
-                discover_route: 0,
-                multicast: false,
-                security: true,
-                source_route: false,
-                dst_ieee_present: false,
-                src_ieee_present: false,
+            frame_control:     NwkFrameControl {
+                frame_type:           NwkFrameType::Data as u8,
+                protocol_version:     0x02,
+                discover_route:       0,
+                multicast:            false,
+                security:             true,
+                source_route:         false,
+                dst_ieee_present:     false,
+                src_ieee_present:     false,
                 end_device_initiator: false,
             },
-            dst_addr: ShortAddress(dst),
-            src_addr: ShortAddress::COORDINATOR,
-            radius: 5,
-            seq_number: frame_counter as u8,
-            dst_ieee: None,
-            src_ieee: None,
+            dst_addr:          ShortAddress(dst),
+            src_addr:          ShortAddress::COORDINATOR,
+            radius:            5,
+            seq_number:        frame_counter as u8,
+            dst_ieee:          None,
+            src_ieee:          None,
             multicast_control: None,
-            source_route: None,
+            source_route:      None,
         };
         // APS data, unicast to endpoint 1 / cluster 0x0006 / HA profile.
         let aps = [0x00u8, 0x01, 0x06, 0x00, 0x04, 0x01, 0x01, 0x10];
@@ -1544,9 +1380,8 @@ mod commissioning_tick_tests {
         };
         let sec_len = sec_hdr.serialize(&mut buf[hdr_len..]);
         let aad_len = hdr_len + sec_len;
-        let ciphertext = NwkSecurity::new()
-            .encrypt(&buf[..aad_len], &aps, &NETWORK_KEY, &sec_hdr)
-            .expect("test frame encrypts");
+        let ciphertext =
+            NwkSecurity::new().encrypt(&buf[..aad_len], &aps, &NETWORK_KEY, &sec_hdr).expect("test frame encrypts");
         buf[aad_len..aad_len + ciphertext.len()].copy_from_slice(&ciphertext);
         buf[hdr_len] &= !0x07;
         zigbee_mac::MacFrame::from_slice(&buf[..aad_len + ciphertext.len()]).expect("frame fits")
@@ -1565,14 +1400,8 @@ mod commissioning_tick_tests {
         let mut device = joinable_device();
         let mut store = RamSecurityStateStore::new();
         {
-            let mut persistence =
-                crate::CommissioningSecurityPersistence::new(&mut store).expect("persistence");
-            block_on(
-                device
-                    .bdb_mut()
-                    .network_steering_with_persistence(&mut persistence),
-            )
-            .expect("network steering");
+            let mut persistence = crate::CommissioningSecurityPersistence::new(&mut store).expect("persistence");
+            block_on(device.bdb_mut().network_steering_with_persistence(&mut persistence)).expect("network steering");
             assert!(persistence.take_error().is_none());
         }
         assert_eq!(block_on(device.finish_join()).ok(), Some(SHORT));
@@ -1580,21 +1409,17 @@ mod commissioning_tick_tests {
         assert!(!store.load().unwrap().unwrap().commissioned);
 
         let indication = |frame, dst: u16| zigbee_mac::McpsDataIndication {
-            src_address: MacAddress::Short(PanId(PAN), ShortAddress::COORDINATOR),
-            dst_address: MacAddress::Short(PanId(PAN), ShortAddress(dst)),
-            lqi: 200,
-            payload: frame,
+            src_address:  MacAddress::Short(PanId(PAN), ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PanId(PAN), ShortAddress(dst)),
+            lqi:          200,
+            payload:      frame,
             security_use: false,
         };
         for (dst, counter) in [(0xFFFF, 0x40), (SHORT, 0x41)] {
             let frame = secured_parent_frame(dst, counter);
             let mac_dst = if dst == 0xFFFF { 0xFFFF } else { SHORT };
-            block_on(device.process_incoming_with_security_store(
-                &indication(frame, mac_dst),
-                &mut [],
-                &mut store,
-            ))
-            .expect("the commissioning window must not fail the durable receive path");
+            block_on(device.process_incoming_with_security_store(&indication(frame, mac_dst), &mut [], &mut store))
+                .expect("the commissioning window must not fail the durable receive path");
         }
         assert!(device.bdb().tclk_exchange_active());
         assert!(device.is_joined());
@@ -1610,14 +1435,8 @@ mod commissioning_tick_tests {
 
         let mut device = joinable_device();
         {
-            let mut persistence =
-                crate::CommissioningSecurityPersistence::new(&mut *store).expect("persistence");
-            block_on(
-                device
-                    .bdb_mut()
-                    .network_steering_with_persistence(&mut persistence),
-            )
-            .expect("network steering");
+            let mut persistence = crate::CommissioningSecurityPersistence::new(&mut *store).expect("persistence");
+            block_on(device.bdb_mut().network_steering_with_persistence(&mut persistence)).expect("network steering");
             assert!(persistence.take_error().is_none());
         }
         assert_eq!(block_on(device.finish_join()).ok(), Some(SHORT));
@@ -1634,8 +1453,10 @@ mod commissioning_tick_tests {
     /// start again.
     #[test]
     fn a_rejoin_retry_inside_the_tclk_window_abandons_the_join() {
-        use crate::UserAction;
-        use crate::security_store::{RamSecurityStateStore, SecurityStateStore};
+        use crate::{
+            UserAction,
+            security_store::{RamSecurityStateStore, SecurityStateStore},
+        };
 
         for keepalive in [false, true] {
             let mut store = RamSecurityStateStore::new();
@@ -1656,21 +1477,13 @@ mod commissioning_tick_tests {
             let result = block_on(device.tick_with_security_store(1, &mut [], &mut store))
                 .expect("an uncommitted join is abandoned, not a persistence failure");
             assert!(
-                matches!(
-                    result,
-                    TickResult::Event(StackEvent::CommissioningComplete { success: false })
-                ),
+                matches!(result, TickResult::Event(StackEvent::CommissioningComplete { success: false })),
                 "{result:?}"
             );
             assert!(!device.is_joined());
             assert!(!device.bdb().tclk_exchange_active());
             assert!(!device.secure_rejoin_pending());
-            assert!(
-                store
-                    .load()
-                    .unwrap()
-                    .is_none_or(|state| !state.commissioned)
-            );
+            assert!(store.load().unwrap().is_none_or(|state| !state.commissioned));
         }
     }
 
@@ -1679,9 +1492,9 @@ mod commissioning_tick_tests {
     /// fails closed with `Corrupt`.
     #[test]
     fn an_unrejoinable_commissioned_record_still_fails_closed() {
-        use crate::UserAction;
-        use crate::security_store::{
-            RamSecurityStateStore, SecurityStateStore, SecurityStoreError,
+        use crate::{
+            UserAction,
+            security_store::{RamSecurityStateStore, SecurityStateStore, SecurityStoreError},
         };
 
         let mut store = RamSecurityStateStore::new();
@@ -1709,47 +1522,23 @@ mod commissioning_tick_tests {
         let mut device = joinable_device();
         let mut store = RamSecurityStateStore::new();
         {
-            let mut persistence =
-                crate::CommissioningSecurityPersistence::new(&mut store).expect("persistence");
-            block_on(
-                device
-                    .bdb_mut()
-                    .network_steering_with_persistence(&mut persistence),
-            )
-            .expect("network steering");
+            let mut persistence = crate::CommissioningSecurityPersistence::new(&mut store).expect("persistence");
+            block_on(device.bdb_mut().network_steering_with_persistence(&mut persistence)).expect("network steering");
             assert!(persistence.take_error().is_none());
         }
         assert_eq!(block_on(device.finish_join()).ok(), Some(SHORT));
-        assert_eq!(
-            device.bdb().tclk_exchange_stage(),
-            Some(TclkStage::StartDelay)
-        );
+        assert_eq!(device.bdb().tclk_exchange_stage(), Some(TclkStage::StartDelay));
 
         let mut durable_tick = |device: &mut ZigbeeDevice<MockMac, EndDevice>| {
             block_on(device.tick_with_security_store(1, &mut [], &mut store)).expect("durable tick")
         };
 
-        assert!(matches!(
-            durable_tick(&mut device),
-            TickResult::RunAgain(50)
-        ));
+        assert!(matches!(durable_tick(&mut device), TickResult::RunAgain(50)));
         advance_time(&mut device, 300_000);
-        assert!(matches!(
-            durable_tick(&mut device),
-            TickResult::RunAgain(50)
-        ));
-        assert_eq!(
-            device.bdb().tclk_exchange_stage(),
-            Some(TclkStage::SendNodeDesc)
-        );
-        assert!(matches!(
-            durable_tick(&mut device),
-            TickResult::RunAgain(50)
-        ));
-        assert_eq!(
-            device.bdb().tclk_exchange_stage(),
-            Some(TclkStage::AwaitNodeDesc)
-        );
+        assert!(matches!(durable_tick(&mut device), TickResult::RunAgain(50)));
+        assert_eq!(device.bdb().tclk_exchange_stage(), Some(TclkStage::SendNodeDesc));
+        assert!(matches!(durable_tick(&mut device), TickResult::RunAgain(50)));
+        assert_eq!(device.bdb().tclk_exchange_stage(), Some(TclkStage::AwaitNodeDesc));
 
         // Nothing answers, so the handshake fails strictly and the durable path
         // reports it exactly like the plain tick.
@@ -1759,14 +1548,11 @@ mod commissioning_tick_tests {
                 TickResult::Event(event) => {
                     terminal = Some(event);
                     break;
-                }
+                },
                 _ => advance_time(&mut device, 500_000),
             }
         }
-        assert!(matches!(
-            terminal,
-            Some(StackEvent::CommissioningComplete { success: false })
-        ));
+        assert!(matches!(terminal, Some(StackEvent::CommissioningComplete { success: false })));
         assert!(!device.bdb().tclk_exchange_active());
         assert!(!device.is_joined());
     }
@@ -1783,22 +1569,16 @@ mod commissioning_tick_tests {
                 TickResult::Event(event) => {
                     terminal = Some(event);
                     break;
-                }
+                },
                 _ => advance_time(&mut device, 500_000),
             }
         }
 
         assert!(
-            matches!(
-                terminal,
-                Some(StackEvent::CommissioningComplete { success: false })
-            ),
+            matches!(terminal, Some(StackEvent::CommissioningComplete { success: false })),
             "a failed R21+ initial join must be reported, not silently retried"
         );
         assert!(!device.bdb().tclk_exchange_active());
-        assert!(
-            !device.is_joined(),
-            "a failed initial join must never stay commissioned"
-        );
+        assert!(!device.is_joined(), "a failed initial join must never stay commissioned");
     }
 }

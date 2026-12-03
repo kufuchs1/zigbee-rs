@@ -13,15 +13,14 @@
 //! - records are appended to the current sector; when it is full the other
 //!   sector is erased and written, so an interrupted erase or write always
 //!   leaves the previous record;
-//! - the newest valid generation wins; generation exhaustion is an error,
-//!   never a silent wraparound.
+//! - the newest valid generation wins; generation exhaustion is an error, never
+//!   a silent wraparound.
 //!
 //! [`SettingsStore`] abstracts the journal for host tests
 //! ([`RamSettingsStore`]).
 
-use embedded_storage::nor_flash::NorFlash;
-
 use crate::security_journal::crc32;
+use embedded_storage::nor_flash::NorFlash;
 
 /// Size of one journal slot.
 pub const SETTINGS_SLOT_SIZE: usize = 64;
@@ -51,15 +50,13 @@ pub enum SettingsError {
 /// One stored settings payload.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SettingsRecord {
-    len: u8,
+    len:   u8,
     bytes: [u8; MAX_SETTINGS_PAYLOAD],
 }
 
 impl core::fmt::Debug for SettingsRecord {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("SettingsRecord")
-            .field(&self.as_slice())
-            .finish()
+        f.debug_tuple("SettingsRecord").field(&self.as_slice()).finish()
     }
 }
 
@@ -71,15 +68,10 @@ impl SettingsRecord {
         }
         let mut bytes = [0u8; MAX_SETTINGS_PAYLOAD];
         bytes[..payload.len()].copy_from_slice(payload);
-        Ok(Self {
-            len: payload.len() as u8,
-            bytes,
-        })
+        Ok(Self { len: payload.len() as u8, bytes })
     }
 
-    pub fn as_slice(&self) -> &[u8] {
-        &self.bytes[..usize::from(self.len)]
-    }
+    pub fn as_slice(&self) -> &[u8] { &self.bytes[..usize::from(self.len)] }
 }
 
 /// Durable storage of one settings record.
@@ -98,23 +90,14 @@ pub struct RamSettingsStore {
 }
 
 impl RamSettingsStore {
-    pub const fn new() -> Self {
-        Self {
-            record: None,
-            writes: 0,
-        }
-    }
+    pub const fn new() -> Self { Self { record: None, writes: 0 } }
 
     /// Successful [`SettingsStore::store`] calls so far.
-    pub fn writes(&self) -> usize {
-        self.writes
-    }
+    pub fn writes(&self) -> usize { self.writes }
 }
 
 impl SettingsStore for RamSettingsStore {
-    fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError> {
-        Ok(self.record.clone())
-    }
+    fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError> { Ok(self.record.clone()) }
 
     fn store(&mut self, record: &SettingsRecord) -> Result<(), SettingsError> {
         self.record = Some(record.clone());
@@ -141,17 +124,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
     pub const fn new(storage: S, first_sector: u32, second_sector: u32) -> Self {
         assert!(SECTOR_SIZE >= SETTINGS_SLOT_SIZE);
         assert!(SECTOR_SIZE.is_multiple_of(SETTINGS_SLOT_SIZE));
-        Self {
-            storage,
-            sectors: [first_sector, second_sector],
-            current: None,
-            scanned: false,
-        }
+        Self { storage, sectors: [first_sector, second_sector], current: None, scanned: false }
     }
 
-    pub fn into_storage(self) -> S {
-        self.storage
-    }
+    pub fn into_storage(self) -> S { self.storage }
 
     fn geometry_ok(&self) -> bool {
         self.sectors[0].abs_diff(self.sectors[1]) >= SECTOR_SIZE as u32
@@ -164,9 +140,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
             && SECTOR_SIZE.is_multiple_of(S::ERASE_SIZE)
             && self.sectors.iter().all(|sector| {
                 (*sector as usize).is_multiple_of(S::ERASE_SIZE)
-                    && (*sector as usize)
-                        .checked_add(SECTOR_SIZE)
-                        .is_some_and(|end| end <= self.storage.capacity())
+                    && (*sector as usize).checked_add(SECTOR_SIZE).is_some_and(|end| end <= self.storage.capacity())
             })
     }
 
@@ -181,9 +155,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         record: &mut [u8; SETTINGS_SLOT_SIZE],
     ) -> Result<(), SettingsError> {
         let address = self.slot_address(sector, slot);
-        self.storage
-            .read(address, record)
-            .map_err(|_| SettingsError::Hardware)
+        self.storage.read(address, record).map_err(|_| SettingsError::Hardware)
     }
 
     /// Generation and payload of a committed, CRC-valid slot.
@@ -203,8 +175,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         if len > MAX_SETTINGS_PAYLOAD {
             return None;
         }
-        let record =
-            SettingsRecord::new(&slot[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + len]).ok()?;
+        let record = SettingsRecord::new(&slot[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + len]).ok()?;
         let mut generation = [0u8; 4];
         generation.copy_from_slice(&slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4]);
         Some((u32::from_le_bytes(generation), record))
@@ -223,17 +194,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
                 let Some((generation, record)) = Self::decode(&slot) else {
                     continue;
                 };
-                if best
-                    .as_ref()
-                    .is_none_or(|(newest, _, _)| generation > *newest)
-                {
+                if best.as_ref().is_none_or(|(newest, _, _)| generation > *newest) {
                     best = Some((generation, sector, record));
                 }
             }
         }
-        self.current = best
-            .as_ref()
-            .map(|(generation, sector, _)| (*generation, *sector));
+        self.current = best.as_ref().map(|(generation, sector, _)| (*generation, *sector));
         self.scanned = true;
         Ok(best.map(|(_, _, record)| record))
     }
@@ -262,23 +228,17 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         slot[4] = RECORD_VERSION;
         slot[5] = payload.len() as u8;
         slot[6..8].fill(0);
-        slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4]
-            .copy_from_slice(&generation.to_le_bytes());
+        slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4].copy_from_slice(&generation.to_le_bytes());
         slot[RECORD_PAYLOAD_OFFSET..RECORD_CRC_OFFSET].fill(0);
         slot[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + payload.len()].copy_from_slice(payload);
         let crc = crc32(&slot[..RECORD_CRC_OFFSET]);
         slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, index);
-        self.storage
-            .write(address, &slot[..RECORD_COMMIT_OFFSET])
-            .map_err(|_| SettingsError::Hardware)?;
+        self.storage.write(address, &slot[..RECORD_COMMIT_OFFSET]).map_err(|_| SettingsError::Hardware)?;
         slot[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
-            .write(
-                address + RECORD_COMMIT_OFFSET as u32,
-                &slot[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4],
-            )
+            .write(address + RECORD_COMMIT_OFFSET as u32, &slot[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4])
             .map_err(|_| SettingsError::Hardware)?;
 
         let mut readback = [0u8; SETTINGS_SLOT_SIZE];
@@ -291,9 +251,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
 
     fn erase_sector(&mut self, sector: usize) -> Result<(), SettingsError> {
         let start = self.sectors[sector];
-        self.storage
-            .erase(start, start + SECTOR_SIZE as u32)
-            .map_err(|_| SettingsError::Hardware)
+        self.storage.erase(start, start + SECTOR_SIZE as u32).map_err(|_| SettingsError::Hardware)
     }
 
     fn commit(&mut self, record: &SettingsRecord) -> Result<(), SettingsError> {
@@ -302,24 +260,22 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         }
         let (generation, sector, index) = match self.current {
             Some((generation, sector)) => {
-                let generation = generation
-                    .checked_add(1)
-                    .ok_or(SettingsError::GenerationExhausted)?;
+                let generation = generation.checked_add(1).ok_or(SettingsError::GenerationExhausted)?;
                 match self.first_erased_slot(sector)? {
                     Some(index) => (generation, sector, index),
                     None => {
                         let target = 1 - sector;
                         self.erase_sector(target)?;
                         (generation, target, 0)
-                    }
+                    },
                 }
-            }
+            },
             None => match self.first_erased_slot(0)? {
                 Some(index) => (0, 0, index),
                 None => {
                     self.erase_sector(0)?;
                     (0, 0, 0)
-                }
+                },
             },
         };
         self.write_slot(sector, index, generation, record)?;
@@ -329,9 +285,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
 }
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsStore for SettingsJournal<S, SECTOR_SIZE> {
-    fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError> {
-        self.scan()
-    }
+    fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError> { self.scan() }
 
     fn store(&mut self, record: &SettingsRecord) -> Result<(), SettingsError> {
         let result = self.commit(record);
@@ -356,26 +310,18 @@ mod tests {
     struct FlashError;
 
     impl embedded_storage::nor_flash::NorFlashError for FlashError {
-        fn kind(&self) -> NorFlashErrorKind {
-            NorFlashErrorKind::Other
-        }
+        fn kind(&self) -> NorFlashErrorKind { NorFlashErrorKind::Other }
     }
 
     struct MockFlash {
-        data: [u8; 2 * SECTOR],
+        data:          [u8; 2 * SECTOR],
         /// Successful program operations left before every write fails.
         programs_left: Option<usize>,
-        erases: usize,
+        erases:        usize,
     }
 
     impl MockFlash {
-        fn new() -> Self {
-            Self {
-                data: [0xFF; 2 * SECTOR],
-                programs_left: None,
-                erases: 0,
-            }
-        }
+        fn new() -> Self { Self { data: [0xFF; 2 * SECTOR], programs_left: None, erases: 0 } }
     }
 
     impl ErrorType for MockFlash {
@@ -387,29 +333,20 @@ mod tests {
 
         fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), FlashError> {
             let start = offset as usize;
-            bytes.copy_from_slice(
-                self.data
-                    .get(start..start + bytes.len())
-                    .ok_or(FlashError)?,
-            );
+            bytes.copy_from_slice(self.data.get(start..start + bytes.len()).ok_or(FlashError)?);
             Ok(())
         }
 
-        fn capacity(&self) -> usize {
-            self.data.len()
-        }
+        fn capacity(&self) -> usize { self.data.len() }
     }
 
     impl NorFlash for MockFlash {
-        const WRITE_SIZE: usize = 4;
         const ERASE_SIZE: usize = SECTOR;
+        const WRITE_SIZE: usize = 4;
 
         fn erase(&mut self, from: u32, to: u32) -> Result<(), FlashError> {
             self.erases += 1;
-            self.data
-                .get_mut(from as usize..to as usize)
-                .ok_or(FlashError)?
-                .fill(0xFF);
+            self.data.get_mut(from as usize..to as usize).ok_or(FlashError)?.fill(0xFF);
             Ok(())
         }
 
@@ -421,10 +358,7 @@ mod tests {
                 *left -= 1;
             }
             let start = offset as usize;
-            let target = self
-                .data
-                .get_mut(start..start + bytes.len())
-                .ok_or(FlashError)?;
+            let target = self.data.get_mut(start..start + bytes.len()).ok_or(FlashError)?;
             for (cell, byte) in target.iter_mut().zip(bytes) {
                 // NOR programming only clears bits.
                 *cell &= *byte;
@@ -435,13 +369,9 @@ mod tests {
 
     type Journal = SettingsJournal<MockFlash, SECTOR>;
 
-    fn journal(flash: MockFlash) -> Journal {
-        SettingsJournal::new(flash, 0, SECTOR as u32)
-    }
+    fn journal(flash: MockFlash) -> Journal { SettingsJournal::new(flash, 0, SECTOR as u32) }
 
-    fn record(byte: u8) -> SettingsRecord {
-        SettingsRecord::new(&[byte, byte ^ 0x5A, 3]).unwrap()
-    }
+    fn record(byte: u8) -> SettingsRecord { SettingsRecord::new(&[byte, byte ^ 0x5A, 3]).unwrap() }
 
     #[test]
     fn erased_flash_loads_nothing_and_a_record_round_trips() {
@@ -457,10 +387,7 @@ mod tests {
     #[test]
     fn payload_length_is_bounded() {
         assert_eq!(SettingsRecord::new(&[]), Err(SettingsError::InvalidLength));
-        assert_eq!(
-            SettingsRecord::new(&[0; MAX_SETTINGS_PAYLOAD + 1]),
-            Err(SettingsError::InvalidLength)
-        );
+        assert_eq!(SettingsRecord::new(&[0; MAX_SETTINGS_PAYLOAD + 1]), Err(SettingsError::InvalidLength));
         let full = SettingsRecord::new(&[0xA5; MAX_SETTINGS_PAYLOAD]).unwrap();
         let mut j = journal(MockFlash::new());
         j.store(&full).unwrap();
@@ -553,8 +480,7 @@ mod tests {
         // Rewrite the record with the last generation and a valid CRC.
         let mut slot = [0u8; SETTINGS_SLOT_SIZE];
         slot.copy_from_slice(&flash.data[..SETTINGS_SLOT_SIZE]);
-        slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4]
-            .copy_from_slice(&u32::MAX.to_le_bytes());
+        slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         let crc = crc32(&slot[..RECORD_CRC_OFFSET]);
         slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         flash.data[..SETTINGS_SLOT_SIZE].copy_from_slice(&slot);
@@ -566,8 +492,7 @@ mod tests {
 
     #[test]
     fn invalid_geometry_is_refused() {
-        let mut j: SettingsJournal<MockFlash, SECTOR> =
-            SettingsJournal::new(MockFlash::new(), 0, (SECTOR / 2) as u32);
+        let mut j: SettingsJournal<MockFlash, SECTOR> = SettingsJournal::new(MockFlash::new(), 0, (SECTOR / 2) as u32);
         assert_eq!(j.load(), Err(SettingsError::Hardware));
         assert_eq!(j.store(&record(1)), Err(SettingsError::Hardware));
     }

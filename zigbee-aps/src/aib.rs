@@ -73,20 +73,20 @@ impl Aib {
     /// Create an AIB with Zigbee PRO R22 default values.
     pub fn new() -> Self {
         Self {
-            aps_designated_coordinator: false,
-            aps_channel_mask: 0x07FF_F800, // All 2.4 GHz channels (11-26)
-            aps_use_extended_pan_id: [0u8; 8],
-            aps_use_insecure_join: true,
-            aps_interframe_delay: 10,
-            aps_last_channel_energy: 0,
-            aps_last_channel_failure_rate: 0,
-            aps_channel_timer: 0,
-            aps_max_window_size: 8,
-            aps_max_frame_retries: 3,
+            aps_designated_coordinator:      false,
+            aps_channel_mask:                0x07FF_F800, // All 2.4 GHz channels (11-26)
+            aps_use_extended_pan_id:         [0u8; 8],
+            aps_use_insecure_join:           true,
+            aps_interframe_delay:            10,
+            aps_last_channel_energy:         0,
+            aps_last_channel_failure_rate:   0,
+            aps_channel_timer:               0,
+            aps_max_window_size:             8,
+            aps_max_frame_retries:           3,
             aps_duplicate_rejection_timeout: 3000,
-            aps_trust_center_address: [0u8; 8],
-            aps_security_enabled: true,
-            aps_outgoing_frame_counter: 0,
+            aps_trust_center_address:        [0u8; 8],
+            aps_security_enabled:            true,
+            aps_outgoing_frame_counter:      0,
         }
     }
 
@@ -113,9 +113,7 @@ impl Aib {
 }
 
 impl Default for Aib {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 // ── AIB attribute identifiers (for APSME-GET / APSME-SET) ───────
@@ -125,17 +123,17 @@ impl Default for Aib {
 #[repr(u8)]
 pub enum AibAttribute {
     ApsDesignatedCoordinator = 0xC2,
-    ApsChannelMaskList = 0xC3,
-    ApsUseExtendedPanId = 0xC4,
-    ApsGroupTable = 0xC5,
-    ApsUseInsecureJoin = 0xC8,
-    ApsInterframeDelay = 0xC9,
+    ApsChannelMaskList   = 0xC3,
+    ApsUseExtendedPanId  = 0xC4,
+    ApsGroupTable        = 0xC5,
+    ApsUseInsecureJoin   = 0xC8,
+    ApsInterframeDelay   = 0xC9,
     ApsLastChannelEnergy = 0xCA,
     ApsLastChannelFailureRate = 0xCB,
-    ApsChannelTimer = 0xCC,
-    ApsMaxWindowSize = 0xCD,
+    ApsChannelTimer      = 0xCC,
+    ApsMaxWindowSize     = 0xCD,
     ApsTrustCenterAddress = 0xAB,
-    ApsSecurityEnabled = 0xCF,
+    ApsSecurityEnabled   = 0xCF,
 }
 
 impl AibAttribute {

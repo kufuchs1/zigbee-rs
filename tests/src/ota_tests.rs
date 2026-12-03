@@ -1,7 +1,6 @@
 //! OTA Upgrade tests — image header parsing, state machine, and mock download.
 
-use zigbee_zcl::clusters::ota::*;
-use zigbee_zcl::clusters::ota_image::*;
+use zigbee_zcl::clusters::{ota::*, ota_image::*};
 
 // ── Image header parsing tests ──────────────────────────────────
 
@@ -79,11 +78,11 @@ fn parse_sub_element() {
 #[test]
 fn query_request_serialize() {
     let req = QueryNextImageRequest {
-        field_control: 0x00,
-        manufacturer_code: 0x1234,
-        image_type: 0x0001,
+        field_control:        0x00,
+        manufacturer_code:    0x1234,
+        image_type:           0x0001,
         current_file_version: 0x00000001,
-        hardware_version: None,
+        hardware_version:     None,
     };
     let mut buf = [0u8; 16];
     let len = req.serialize(&mut buf);
@@ -91,10 +90,7 @@ fn query_request_serialize() {
     assert_eq!(buf[0], 0x00); // field_control
     assert_eq!(u16::from_le_bytes([buf[1], buf[2]]), 0x1234);
     assert_eq!(u16::from_le_bytes([buf[3], buf[4]]), 0x0001);
-    assert_eq!(
-        u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]),
-        0x00000001
-    );
+    assert_eq!(u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]), 0x00000001);
 }
 
 #[test]
@@ -125,12 +121,12 @@ fn query_response_parse_no_image() {
 #[test]
 fn block_request_serialize() {
     let req = ImageBlockRequest {
-        field_control: 0x00,
+        field_control:     0x00,
         manufacturer_code: 0x1234,
-        image_type: 0x0001,
-        file_version: 0x00000002,
-        file_offset: 256,
-        max_data_size: 48,
+        image_type:        0x0001,
+        file_version:      0x00000002,
+        file_offset:       256,
+        max_data_size:     48,
     };
     let mut buf = [0u8; 16];
     let len = req.serialize(&mut buf);
@@ -157,7 +153,7 @@ fn block_response_parse_success() {
             assert_eq!(block.data_size, 4);
             assert_eq!(block.data.len(), 4);
             assert_eq!(block.data[0], 0xAA);
-        }
+        },
         _ => panic!("Expected Success"),
     }
 }
@@ -176,7 +172,7 @@ fn block_response_parse_wait() {
             assert_eq!(wait.current_time, 1000);
             assert_eq!(wait.request_time, 1010);
             assert_eq!(wait.minimum_block_period, 5);
-        }
+        },
         _ => panic!("Expected WaitForData"),
     }
 }
@@ -184,10 +180,10 @@ fn block_response_parse_wait() {
 #[test]
 fn upgrade_end_request_serialize() {
     let req = UpgradeEndRequest {
-        status: 0x00,
+        status:            0x00,
         manufacturer_code: 0x1234,
-        image_type: 0x0001,
-        file_version: 0x00000002,
+        image_type:        0x0001,
+        file_version:      0x00000002,
     };
     let mut buf = [0u8; 12];
     let len = req.serialize(&mut buf);
@@ -229,17 +225,8 @@ fn ota_delayed_upgrade_activates_after_countdown() {
     response[8..12].copy_from_slice(&100u32.to_le_bytes());
     response[12..16].copy_from_slice(&105u32.to_le_bytes());
 
-    assert!(matches!(
-        cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response),
-        OtaAction::Wait(5)
-    ));
-    assert_eq!(
-        cluster.state(),
-        OtaState::WaitingUpgrade {
-            delay_secs: 5,
-            elapsed: 0
-        }
-    );
+    assert!(matches!(cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response), OtaAction::Wait(5)));
+    assert_eq!(cluster.state(), OtaState::WaitingUpgrade { delay_secs: 5, elapsed: 0 });
     assert!(matches!(cluster.tick(4), OtaAction::None));
     assert!(matches!(cluster.tick(1), OtaAction::ActivateImage));
     assert_eq!(cluster.state(), OtaState::Done);
@@ -265,10 +252,7 @@ fn ota_upgrade_end_wait_sentinel_is_not_treated_as_a_delay() {
     response[8..12].copy_from_slice(&100u32.to_le_bytes());
     response[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
 
-    assert!(matches!(
-        cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response),
-        OtaAction::None
-    ));
+    assert!(matches!(cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response), OtaAction::None));
     assert_eq!(cluster.state(), OtaState::WaitingUpgradeCommand);
 }
 
@@ -280,10 +264,7 @@ fn ota_upgrade_end_rejects_wrong_state_and_image() {
     response[2..4].copy_from_slice(&0x0001u16.to_le_bytes());
     response[4..8].copy_from_slice(&2u32.to_le_bytes());
 
-    assert!(matches!(
-        cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response),
-        OtaAction::None
-    ));
+    assert!(matches!(cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response), OtaAction::None));
     assert_eq!(cluster.state(), OtaState::Idle);
 
     cluster.start_query();
@@ -297,10 +278,7 @@ fn ota_upgrade_end_rejects_wrong_state_and_image() {
     let _ = cluster.mark_verified();
     response[4..8].copy_from_slice(&3u32.to_le_bytes());
 
-    assert!(matches!(
-        cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response),
-        OtaAction::None
-    ));
+    assert!(matches!(cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response), OtaAction::None));
     assert_eq!(cluster.state(), OtaState::WaitingActivate);
 }
 
@@ -323,7 +301,7 @@ fn ota_cluster_start_query() {
             assert_eq!(req.manufacturer_code, 0x1234);
             assert_eq!(req.image_type, 0x0001);
             assert_eq!(req.current_file_version, 0x00000001);
-        }
+        },
         _ => panic!("Expected SendQuery"),
     }
 }
@@ -357,14 +335,14 @@ fn ota_cluster_image_available_starts_download() {
         OtaState::Downloading { offset, total_size } => {
             assert_eq!(offset, 0);
             assert_eq!(total_size, 256);
-        }
+        },
         s => panic!("Expected Downloading, got {:?}", s),
     }
     match action {
         OtaAction::SendBlockRequest(req) => {
             assert_eq!(req.file_offset, 0);
             assert_eq!(req.max_data_size, DEFAULT_BLOCK_SIZE);
-        }
+        },
         a => panic!("Expected SendBlockRequest, got {:?}", a),
     }
 }
@@ -399,7 +377,7 @@ fn ota_cluster_block_write_action() {
             assert_eq!(offset, 0);
             assert_eq!(data.len(), 4);
             assert_eq!(data[0], 0x11);
-        }
+        },
         a => panic!("Expected WriteBlock, got {:?}", a),
     }
     // State should advance to offset=4
@@ -430,14 +408,11 @@ fn ota_cluster_ignores_stale_and_future_blocks() {
     block[13] = 4;
     block[14..18].copy_from_slice(&[1, 2, 3, 4]);
 
-    assert!(matches!(
-        cluster.process_server_command(CMD_IMAGE_BLOCK_RESPONSE.0, &block),
-        OtaAction::WriteBlock { offset: 0, .. }
-    ));
-    assert!(matches!(
-        cluster.state(),
-        OtaState::Downloading { offset: 4, .. }
-    ));
+    assert!(matches!(cluster.process_server_command(CMD_IMAGE_BLOCK_RESPONSE.0, &block), OtaAction::WriteBlock {
+        offset: 0,
+        ..
+    }));
+    assert!(matches!(cluster.state(), OtaState::Downloading { offset: 4, .. }));
 
     let stale = cluster.process_server_command_with_outcome(CMD_IMAGE_BLOCK_RESPONSE.0, &block);
     assert!(!stale.accepted);
@@ -447,10 +422,7 @@ fn ota_cluster_ignores_stale_and_future_blocks() {
     let future = cluster.process_server_command_with_outcome(CMD_IMAGE_BLOCK_RESPONSE.0, &block);
     assert!(!future.accepted);
     assert!(matches!(future.action, OtaAction::None));
-    assert!(matches!(
-        cluster.state(),
-        OtaState::Downloading { offset: 4, .. }
-    ));
+    assert!(matches!(cluster.state(), OtaState::Downloading { offset: 4, .. }));
 }
 
 #[test]
@@ -519,13 +491,9 @@ fn mock_firmware_writer_abort() {
 // ── OTA Manager tests ───────────────────────────────────────────
 
 /// Build a valid OTA file: [header(56B)] [sub-element(6B)] [firmware payload]
-fn build_ota_file(
-    mfg: u16,
-    img_type: u16,
-    version: u32,
-    firmware: &[u8],
-) -> heapless::Vec<u8, 512> {
-    let total_size = 56 + 6 + firmware.len() as u32; // header + sub-element header + payload
+fn build_ota_file(mfg: u16, img_type: u16, version: u32, firmware: &[u8]) -> heapless::Vec<u8, 512> {
+    let total_size = 56 + 6 + firmware.len() as u32; // header + sub-element
+                                                     // header + payload
     let mut file = heapless::Vec::<u8, 512>::new();
 
     // OTA header (56 bytes)
@@ -578,23 +546,26 @@ fn build_ota_file(
 
 #[test]
 fn ota_manager_full_download_flow() {
-    use zigbee_runtime::event_loop::StackEvent;
-    use zigbee_runtime::firmware_writer::MockFirmwareWriter;
-    use zigbee_runtime::ota::{OtaConfig, OtaManager};
+    use zigbee_runtime::{
+        event_loop::StackEvent,
+        firmware_writer::MockFirmwareWriter,
+        ota::{OtaConfig, OtaManager},
+    };
 
     let writer = MockFirmwareWriter::new(4096);
     let config = OtaConfig {
         manufacturer_code: 0x1234,
-        image_type: 0x0001,
-        current_version: 0x00000001,
-        endpoint: 1,
-        block_size: 48,
-        auto_accept: true,
-        hardware_version: None,
+        image_type:        0x0001,
+        current_version:   0x00000001,
+        endpoint:          1,
+        block_size:        48,
+        auto_accept:       true,
+        hardware_version:  None,
     };
     let mut mgr = OtaManager::new(writer, config);
 
-    // Build a real OTA file: 56B header + 6B sub-element + 64B firmware = 126B total
+    // Build a real OTA file: 56B header + 6B sub-element + 64B firmware = 126B
+    // total
     let firmware_payload: [u8; 64] = core::array::from_fn(|i| (i + 0x10) as u8);
     let ota_file = build_ota_file(0x1234, 0x0001, 0x00000002, &firmware_payload);
     let ota_total = ota_file.len() as u32; // 126
@@ -642,20 +613,14 @@ fn ota_manager_full_download_flow() {
 
         offset += chunk_len as u32;
         if offset < ota_total {
-            let next = mgr
-                .take_pending_frame()
-                .expect("next block request must be queued immediately");
+            let next = mgr.take_pending_frame().expect("next block request must be queued immediately");
             assert_eq!(pending_block_offset(&next), offset);
         }
     }
 
     // Download complete — verify + end request are queued by the final block.
-    assert!(mgr
-        .handle_incoming(0x05, &final_block[..final_block_len], None)
-        .is_none());
-    let end_request = mgr
-        .take_pending_frame()
-        .expect("duplicate final block must preserve Upgrade End Request");
+    assert!(mgr.handle_incoming(0x05, &final_block[..final_block_len], None).is_none());
+    let end_request = mgr.take_pending_frame().expect("duplicate final block must preserve Upgrade End Request");
     assert_eq!(end_request.zcl_data[2], CMD_UPGRADE_END_REQUEST.0);
     assert_eq!(mgr.state(), OtaState::WaitingActivate);
 
@@ -665,7 +630,8 @@ fn ota_manager_full_download_flow() {
     end_resp[2..4].copy_from_slice(&0x0001u16.to_le_bytes());
     end_resp[4..8].copy_from_slice(&0x00000002u32.to_le_bytes());
     end_resp[8..12].copy_from_slice(&1000u32.to_le_bytes()); // current_time
-    end_resp[12..16].copy_from_slice(&u32::MAX.to_le_bytes()); // wait for later command
+    end_resp[12..16].copy_from_slice(&u32::MAX.to_le_bytes()); // wait for later
+                                                               // command
 
     let event = mgr.handle_incoming(0x07, &end_resp, None);
     assert!(event.is_none());
@@ -681,19 +647,21 @@ fn ota_manager_full_download_flow() {
 
 #[test]
 fn ota_manager_rejects_wrong_manufacturer() {
-    use zigbee_runtime::event_loop::StackEvent;
-    use zigbee_runtime::firmware_writer::MockFirmwareWriter;
-    use zigbee_runtime::ota::{OtaConfig, OtaManager};
+    use zigbee_runtime::{
+        event_loop::StackEvent,
+        firmware_writer::MockFirmwareWriter,
+        ota::{OtaConfig, OtaManager},
+    };
 
     let writer = MockFirmwareWriter::new(4096);
     let config = OtaConfig {
         manufacturer_code: 0x1234,
-        image_type: 0x0001,
-        current_version: 0x00000001,
-        endpoint: 1,
-        block_size: 64,
-        auto_accept: true,
-        hardware_version: None,
+        image_type:        0x0001,
+        current_version:   0x00000001,
+        endpoint:          1,
+        block_size:        64,
+        auto_accept:       true,
+        hardware_version:  None,
     };
     let mut mgr = OtaManager::new(writer, config);
 
@@ -705,7 +673,8 @@ fn ota_manager_rejects_wrong_manufacturer() {
     mgr.start_query();
     mgr.take_pending_frame();
 
-    // Query response for this device, followed by an OTA header for another device.
+    // Query response for this device, followed by an OTA header for another
+    // device.
     let mut resp = [0u8; 13];
     resp[0] = 0x00;
     resp[1..3].copy_from_slice(&0x1234u16.to_le_bytes());
@@ -730,31 +699,28 @@ fn ota_manager_rejects_wrong_manufacturer() {
     let event = mgr.handle_incoming(0x05, &block[..14 + chunk_len], None);
     // Should get OtaFailed because manufacturer mismatch
     assert!(matches!(event, Some(StackEvent::OtaFailed)));
-    let failure_frame = mgr
-        .take_pending_frame()
-        .expect("failure Upgrade End Request must remain queued");
+    let failure_frame = mgr.take_pending_frame().expect("failure Upgrade End Request must remain queued");
     assert_eq!(failure_frame.zcl_data[2], CMD_UPGRADE_END_REQUEST.0);
     assert_eq!(failure_frame.zcl_data[3], 0x96);
 }
 
 #[test]
 fn ota_manager_times_out_a_stalled_server_response() {
-    use zigbee_runtime::event_loop::StackEvent;
-    use zigbee_runtime::firmware_writer::MockFirmwareWriter;
-    use zigbee_runtime::ota::{OtaConfig, OtaManager};
+    use zigbee_runtime::{
+        event_loop::StackEvent,
+        firmware_writer::MockFirmwareWriter,
+        ota::{OtaConfig, OtaManager},
+    };
 
-    let mut mgr = OtaManager::new(
-        MockFirmwareWriter::new(4096),
-        OtaConfig {
-            manufacturer_code: 0x1234,
-            image_type: 0x0001,
-            current_version: 1,
-            endpoint: 1,
-            block_size: 48,
-            auto_accept: true,
-            hardware_version: None,
-        },
-    );
+    let mut mgr = OtaManager::new(MockFirmwareWriter::new(4096), OtaConfig {
+        manufacturer_code: 0x1234,
+        image_type:        0x0001,
+        current_version:   1,
+        endpoint:          1,
+        block_size:        48,
+        auto_accept:       true,
+        hardware_version:  None,
+    });
     mgr.start_query();
     let _ = mgr.take_pending_frame();
 
@@ -766,22 +732,21 @@ fn ota_manager_times_out_a_stalled_server_response() {
 
 #[test]
 fn ota_manager_requeues_request_after_transport_failure() {
-    use zigbee_runtime::firmware_writer::MockFirmwareWriter;
-    use zigbee_runtime::ota::{OtaConfig, OtaManager};
+    use zigbee_runtime::{
+        firmware_writer::MockFirmwareWriter,
+        ota::{OtaConfig, OtaManager},
+    };
     use zigbee_zcl::clusters::ota::CMD_IMAGE_BLOCK_REQUEST;
 
-    let mut mgr = OtaManager::new(
-        MockFirmwareWriter::new(4096),
-        OtaConfig {
-            manufacturer_code: 0x1234,
-            image_type: 0x0001,
-            current_version: 1,
-            endpoint: 1,
-            block_size: 48,
-            auto_accept: true,
-            hardware_version: None,
-        },
-    );
+    let mut mgr = OtaManager::new(MockFirmwareWriter::new(4096), OtaConfig {
+        manufacturer_code: 0x1234,
+        image_type:        0x0001,
+        current_version:   1,
+        endpoint:          1,
+        block_size:        48,
+        auto_accept:       true,
+        hardware_version:  None,
+    });
     mgr.start_query();
 
     let frame = mgr.take_pending_frame().expect("query request queued");
@@ -795,38 +760,30 @@ fn ota_manager_requeues_request_after_transport_failure() {
     response[9..13].copy_from_slice(&1024u32.to_le_bytes());
     mgr.handle_incoming(0x02, &response, None);
 
-    let next = mgr
-        .take_pending_frame()
-        .expect("block request replaces answered query retry");
+    let next = mgr.take_pending_frame().expect("block request replaces answered query retry");
     assert_eq!(next.zcl_data[2], CMD_IMAGE_BLOCK_REQUEST.0);
 }
 
 fn pending_block_offset(frame: &zigbee_runtime::ota::PendingOtaFrame) -> u32 {
-    u32::from_le_bytes([
-        frame.zcl_data[12],
-        frame.zcl_data[13],
-        frame.zcl_data[14],
-        frame.zcl_data[15],
-    ])
+    u32::from_le_bytes([frame.zcl_data[12], frame.zcl_data[13], frame.zcl_data[14], frame.zcl_data[15]])
 }
 
 fn ota_manager_waiting_for_first_block(
 ) -> zigbee_runtime::ota::OtaManager<zigbee_runtime::firmware_writer::MockFirmwareWriter> {
-    use zigbee_runtime::firmware_writer::MockFirmwareWriter;
-    use zigbee_runtime::ota::{OtaConfig, OtaManager};
+    use zigbee_runtime::{
+        firmware_writer::MockFirmwareWriter,
+        ota::{OtaConfig, OtaManager},
+    };
 
-    let mut manager = OtaManager::new(
-        MockFirmwareWriter::new(4096),
-        OtaConfig {
-            manufacturer_code: 0x1234,
-            image_type: 0x0001,
-            current_version: 1,
-            endpoint: 1,
-            block_size: 48,
-            auto_accept: true,
-            hardware_version: None,
-        },
-    );
+    let mut manager = OtaManager::new(MockFirmwareWriter::new(4096), OtaConfig {
+        manufacturer_code: 0x1234,
+        image_type:        0x0001,
+        current_version:   1,
+        endpoint:          1,
+        block_size:        48,
+        auto_accept:       true,
+        hardware_version:  None,
+    });
     manager.start_query();
     let _ = manager.take_pending_frame();
 
@@ -843,18 +800,14 @@ fn ota_manager_waiting_for_first_block(
 #[test]
 fn ota_manager_retries_expected_block_after_deadline() {
     let mut manager = ota_manager_waiting_for_first_block();
-    let initial = manager
-        .take_pending_frame()
-        .expect("initial block request must be queued");
+    let initial = manager.take_pending_frame().expect("initial block request must be queued");
     assert_eq!(pending_block_offset(&initial), 0);
     let initial_seq = initial.zcl_data[1];
 
     assert!(manager.tick(1).is_none());
     assert!(manager.take_pending_frame().is_none());
     assert!(manager.tick(1).is_none());
-    let retry = manager
-        .take_pending_frame()
-        .expect("first logical retry must be queued");
+    let retry = manager.take_pending_frame().expect("first logical retry must be queued");
     assert_eq!(pending_block_offset(&retry), 0);
     assert_eq!(retry.zcl_data[1], initial_seq);
 }
@@ -868,9 +821,7 @@ fn ota_manager_block_retries_continue_until_the_response_timeout() {
     use zigbee_runtime::event_loop::StackEvent;
 
     let mut manager = ota_manager_waiting_for_first_block();
-    let initial = manager
-        .take_pending_frame()
-        .expect("initial block request must be queued");
+    let initial = manager.take_pending_frame().expect("initial block request must be queued");
     let initial_seq = initial.zcl_data[1];
 
     let mut retry_times = Vec::new();
@@ -907,12 +858,8 @@ fn ota_manager_queues_next_block_immediately_after_write() {
     block[13] = 4;
     block[14..18].copy_from_slice(&[1, 2, 3, 4]);
 
-    assert!(manager
-        .handle_incoming(CMD_IMAGE_BLOCK_RESPONSE.0, &block, None)
-        .is_some());
-    let next = manager
-        .take_pending_frame()
-        .expect("successful write must queue the next block without a tick");
+    assert!(manager.handle_incoming(CMD_IMAGE_BLOCK_RESPONSE.0, &block, None).is_some());
+    let next = manager.take_pending_frame().expect("successful write must queue the next block without a tick");
     assert_eq!(pending_block_offset(&next), 4);
 }
 
@@ -930,27 +877,19 @@ fn ota_manager_stale_block_does_not_cancel_requeued_request() {
     block[14..18].copy_from_slice(&[1, 2, 3, 4]);
     manager.handle_incoming(CMD_IMAGE_BLOCK_RESPONSE.0, &block, None);
 
-    let request = manager
-        .take_pending_frame()
-        .expect("next block request must be queued");
+    let request = manager.take_pending_frame().expect("next block request must be queued");
     assert_eq!(pending_block_offset(&request), 4);
     assert!(manager.requeue_pending_frame(request));
 
-    assert!(manager
-        .handle_incoming(CMD_IMAGE_BLOCK_RESPONSE.0, &block, None)
-        .is_none());
-    let preserved = manager
-        .take_pending_frame()
-        .expect("stale response must not clear the outstanding retry");
+    assert!(manager.handle_incoming(CMD_IMAGE_BLOCK_RESPONSE.0, &block, None).is_none());
+    let preserved = manager.take_pending_frame().expect("stale response must not clear the outstanding retry");
     assert_eq!(pending_block_offset(&preserved), 4);
 }
 
 #[test]
 fn ota_manager_rejects_stale_status_only_block_response() {
     let mut manager = ota_manager_waiting_for_first_block();
-    let initial = manager
-        .take_pending_frame()
-        .expect("initial block request must be queued");
+    let initial = manager.take_pending_frame().expect("initial block request must be queued");
     let initial_seq = initial.zcl_data[1];
 
     let mut block = [0u8; 18];
@@ -962,9 +901,7 @@ fn ota_manager_rejects_stale_status_only_block_response() {
     block[14..18].copy_from_slice(&[1, 2, 3, 4]);
     manager.handle_incoming(CMD_IMAGE_BLOCK_RESPONSE.0, &block, None);
 
-    let current = manager
-        .take_pending_frame()
-        .expect("next block request must be queued");
+    let current = manager.take_pending_frame().expect("next block request must be queued");
     let current_seq = current.zcl_data[1];
     assert_ne!(current_seq, initial_seq);
     assert!(manager.requeue_pending_frame(current));
@@ -977,13 +914,8 @@ fn ota_manager_rejects_stale_status_only_block_response() {
     assert!(manager
         .handle_incoming_with_sequence(CMD_IMAGE_BLOCK_RESPONSE.0, &wait, Some(initial_seq), None)
         .is_none());
-    assert!(matches!(
-        manager.state(),
-        OtaState::Downloading { offset: 4, .. }
-    ));
-    let preserved = manager
-        .take_pending_frame()
-        .expect("stale status response must not clear the current request");
+    assert!(matches!(manager.state(), OtaState::Downloading { offset: 4, .. }));
+    let preserved = manager.take_pending_frame().expect("stale status response must not clear the current request");
     assert_eq!(pending_block_offset(&preserved), 4);
     assert_eq!(preserved.zcl_data[1], current_seq);
 }
@@ -1006,9 +938,7 @@ fn ota_manager_stale_block_does_not_refresh_response_timeout() {
     let _ = manager.take_pending_frame();
 
     assert!(manager.tick(119).is_none());
-    assert!(manager
-        .handle_incoming(CMD_IMAGE_BLOCK_RESPONSE.0, &block, None)
-        .is_none());
+    assert!(manager.handle_incoming(CMD_IMAGE_BLOCK_RESPONSE.0, &block, None).is_none());
     assert!(matches!(manager.tick(1), Some(StackEvent::OtaFailed)));
 }
 
@@ -1041,30 +971,18 @@ fn ota_wait_for_data_resumes_download() {
     cluster.process_server_command(0x05, &block[..62]);
 
     // State should be Downloading at offset=48
-    assert!(matches!(
-        cluster.state(),
-        OtaState::Downloading {
-            offset: 48,
-            total_size: 1000
-        }
-    ));
+    assert!(matches!(cluster.state(), OtaState::Downloading { offset: 48, total_size: 1000 }));
 
     // Server sends WAIT_FOR_DATA
     let mut wait = [0u8; 11];
     wait[0] = 0x97; // WAIT_FOR_DATA status
     wait[1..5].copy_from_slice(&1000u32.to_le_bytes());
     wait[5..9].copy_from_slice(&1010u32.to_le_bytes());
-    wait[9..11].copy_from_slice(&500u16.to_le_bytes()); // 500 ms minimum block period
+    wait[9..11].copy_from_slice(&500u16.to_le_bytes()); // 500 ms minimum block
+                                                        // period
     let action = cluster.process_server_command(0x05, &wait);
     assert!(matches!(action, OtaAction::Wait(10)));
-    assert!(matches!(
-        cluster.state(),
-        OtaState::WaitForData {
-            download_offset: 48,
-            download_total: 1000,
-            ..
-        }
-    ));
+    assert!(matches!(cluster.state(), OtaState::WaitForData { download_offset: 48, download_total: 1000, .. }));
 
     // Tick 3 seconds — should still be waiting
     let action = cluster.tick(3);
@@ -1075,14 +993,11 @@ fn ota_wait_for_data_resumes_download() {
     match action {
         OtaAction::SendBlockRequest(req) => {
             assert_eq!(req.file_offset, 48);
-        }
+        },
         a => panic!("Expected SendBlockRequest, got {:?}", a),
     }
     // State should be back to Downloading
-    assert!(matches!(
-        cluster.state(),
-        OtaState::Downloading { offset: 48, .. }
-    ));
+    assert!(matches!(cluster.state(), OtaState::Downloading { offset: 48, .. }));
 }
 
 #[test]
@@ -1105,10 +1020,7 @@ fn ota_upgrade_time_in_the_past_activates_immediately() {
     response[8..12].copy_from_slice(&100u32.to_le_bytes());
     response[12..16].copy_from_slice(&99u32.to_le_bytes());
 
-    assert!(matches!(
-        cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response),
-        OtaAction::ActivateImage
-    ));
+    assert!(matches!(cluster.process_server_command(CMD_UPGRADE_END_RESPONSE.0, &response), OtaAction::ActivateImage));
     assert_eq!(cluster.state(), OtaState::Done);
 }
 
@@ -1195,25 +1107,24 @@ fn esp_ota_container_header_declares_the_hardware_version_range() {
 
 #[test]
 fn esp_ota_container_round_trip_preserves_the_application_image() {
-    use zigbee_runtime::firmware_writer::MockFirmwareWriter;
-    use zigbee_runtime::ota::{OtaConfig, OtaManager};
+    use zigbee_runtime::{
+        firmware_writer::MockFirmwareWriter,
+        ota::{OtaConfig, OtaManager},
+    };
 
     let image = esp_application_image(600);
     let container = build_esp_ota_container(0x1234, 0x0001, 2, &image);
     let total = container.len() as u32;
 
-    let mut mgr = OtaManager::new(
-        MockFirmwareWriter::new(0x001F_0000),
-        OtaConfig {
-            manufacturer_code: 0x1234,
-            image_type: 0x0001,
-            current_version: 1,
-            endpoint: 1,
-            block_size: 48,
-            auto_accept: true,
-            hardware_version: Some(1),
-        },
-    );
+    let mut mgr = OtaManager::new(MockFirmwareWriter::new(0x001F_0000), OtaConfig {
+        manufacturer_code: 0x1234,
+        image_type:        0x0001,
+        current_version:   1,
+        endpoint:          1,
+        block_size:        48,
+        auto_accept:       true,
+        hardware_version:  Some(1),
+    });
 
     mgr.start_query();
     assert!(mgr.take_pending_frame().is_some());
@@ -1266,10 +1177,7 @@ const RESUME_TYPE: u16 = 0x0001;
 fn resume_manager(
     auto_accept: bool,
 ) -> zigbee_runtime::ota::OtaManager<zigbee_runtime::firmware_writer::MockFirmwareWriter> {
-    resume_manager_with(
-        zigbee_runtime::firmware_writer::MockFirmwareWriter::new(4096),
-        auto_accept,
-    )
+    resume_manager_with(zigbee_runtime::firmware_writer::MockFirmwareWriter::new(4096), auto_accept)
 }
 
 fn resume_manager_with(
@@ -1278,18 +1186,15 @@ fn resume_manager_with(
 ) -> zigbee_runtime::ota::OtaManager<zigbee_runtime::firmware_writer::MockFirmwareWriter> {
     use zigbee_runtime::ota::{OtaConfig, OtaManager};
 
-    OtaManager::new(
-        writer,
-        OtaConfig {
-            manufacturer_code: RESUME_MFG,
-            image_type: RESUME_TYPE,
-            current_version: 1,
-            endpoint: 1,
-            block_size: 48,
-            auto_accept,
-            hardware_version: None,
-        },
-    )
+    OtaManager::new(writer, OtaConfig {
+        manufacturer_code: RESUME_MFG,
+        image_type: RESUME_TYPE,
+        current_version: 1,
+        endpoint: 1,
+        block_size: 48,
+        auto_accept,
+        hardware_version: None,
+    })
 }
 
 fn resume_query_response(version: u32, size: u32) -> [u8; 13] {
@@ -1323,11 +1228,7 @@ fn resume_start_session(
     mgr.start_query();
     let query = mgr.take_pending_frame().expect("query request queued");
     assert_eq!(query.zcl_data[2], CMD_QUERY_NEXT_IMAGE_REQUEST.0);
-    mgr.handle_incoming(
-        CMD_QUERY_NEXT_IMAGE_RESPONSE.0,
-        &resume_query_response(version, size),
-        None,
-    )
+    mgr.handle_incoming(CMD_QUERY_NEXT_IMAGE_RESPONSE.0, &resume_query_response(version, size), None)
 }
 
 /// Answer outstanding block requests until the next requested offset
@@ -1340,8 +1241,7 @@ fn resume_serve_blocks(
     stop_at: u32,
 ) {
     while let Some(frame) = mgr.take_pending_frame() {
-        if frame.zcl_data[2] != CMD_IMAGE_BLOCK_REQUEST.0 || pending_block_offset(&frame) >= stop_at
-        {
+        if frame.zcl_data[2] != CMD_IMAGE_BLOCK_REQUEST.0 || pending_block_offset(&frame) >= stop_at {
             assert!(mgr.requeue_pending_frame(frame));
             return;
         }
@@ -1362,22 +1262,14 @@ fn resume_server_abort(
 ) -> Option<zigbee_runtime::event_loop::StackEvent> {
     let frame = mgr.take_pending_frame().expect("block request outstanding");
     assert_eq!(frame.zcl_data[2], CMD_IMAGE_BLOCK_REQUEST.0);
-    mgr.handle_incoming_with_sequence(
-        CMD_IMAGE_BLOCK_RESPONSE.0,
-        &[0x95],
-        Some(frame.zcl_data[1]),
-        None,
-    )
+    mgr.handle_incoming_with_sequence(CMD_IMAGE_BLOCK_RESPONSE.0, &[0x95], Some(frame.zcl_data[1]), None)
 }
 
-fn resume_firmware(seed: u8) -> Vec<u8> {
-    (0..256u32).map(|i| (i as u8).wrapping_add(seed)).collect()
-}
+fn resume_firmware(seed: u8) -> Vec<u8> { (0..256u32).map(|i| (i as u8).wrapping_add(seed)).collect() }
 
 #[test]
 fn ota_manager_resumes_the_same_image_at_the_saved_offset_after_a_timeout() {
-    use zigbee_runtime::event_loop::StackEvent;
-    use zigbee_runtime::ota::OtaImageOffer;
+    use zigbee_runtime::{event_loop::StackEvent, ota::OtaImageOffer};
 
     let firmware = resume_firmware(0);
     let file = build_ota_file(RESUME_MFG, RESUME_TYPE, 2, &firmware);
@@ -1404,9 +1296,9 @@ fn ota_manager_resumes_the_same_image_at_the_saved_offset_after_a_timeout() {
     assert!(mgr.is_suspended());
     let offer = OtaImageOffer {
         manufacturer_code: RESUME_MFG,
-        image_type: RESUME_TYPE,
-        file_version: 2,
-        image_size: total,
+        image_type:        RESUME_TYPE,
+        file_version:      2,
+        image_size:        total,
     };
     assert_eq!(mgr.suspended_download(), Some((offer, 144)));
     // OtaSession ends the session like this after OtaFailed.
@@ -1418,13 +1310,7 @@ fn ota_manager_resumes_the_same_image_at_the_saved_offset_after_a_timeout() {
     // without erasing the slot.
     resume_start_session(&mut mgr, 2, total);
     assert!(!mgr.is_suspended());
-    assert_eq!(
-        mgr.state(),
-        OtaState::Downloading {
-            offset: 144,
-            total_size: total
-        }
-    );
+    assert_eq!(mgr.state(), OtaState::Downloading { offset: 144, total_size: total });
     let request = mgr.take_pending_frame().expect("resumed block request");
     assert_eq!(pending_block_offset(&request), 144);
     assert!(mgr.requeue_pending_frame(request));
@@ -1451,23 +1337,13 @@ fn ota_manager_server_abort_suspends_and_an_accepted_reoffer_resumes() {
     let total = file.len() as u32;
     let mut mgr = resume_manager(false);
 
-    assert!(matches!(
-        resume_start_session(&mut mgr, 2, total),
-        Some(StackEvent::OtaImageAvailable { .. })
-    ));
+    assert!(matches!(resume_start_session(&mut mgr, 2, total), Some(StackEvent::OtaImageAvailable { .. })));
     assert!(mgr.accept_ota().is_none());
     let _ = mgr.take_pending_frame();
-    mgr.handle_incoming(
-        CMD_QUERY_NEXT_IMAGE_RESPONSE.0,
-        &resume_query_response(2, total),
-        None,
-    );
+    mgr.handle_incoming(CMD_QUERY_NEXT_IMAGE_RESPONSE.0, &resume_query_response(2, total), None);
     resume_serve_blocks(&mut mgr, &file, 2, 240);
 
-    assert!(matches!(
-        resume_server_abort(&mut mgr),
-        Some(StackEvent::OtaFailed)
-    ));
+    assert!(matches!(resume_server_abort(&mut mgr), Some(StackEvent::OtaFailed)));
     assert!(mgr.take_pending_frame().is_none(), "no failure End Request");
     assert_eq!(mgr.state(), OtaState::Idle);
     assert!(mgr.is_suspended());
@@ -1475,22 +1351,13 @@ fn ota_manager_server_abort_suspends_and_an_accepted_reoffer_resumes() {
     mgr.end_session();
 
     // The re-offer is reported again; the staged data survives the wait.
-    assert!(matches!(
-        resume_start_session(&mut mgr, 2, total),
-        Some(StackEvent::OtaImageAvailable { .. })
-    ));
+    assert!(matches!(resume_start_session(&mut mgr, 2, total), Some(StackEvent::OtaImageAvailable { .. })));
     assert!(mgr.take_pending_frame().is_none());
     assert!(mgr.is_suspended());
     assert!(mgr.accept_ota().is_none());
     let _ = mgr.take_pending_frame();
     assert!(mgr.is_suspended(), "re-query keeps the staged download");
-    assert!(mgr
-        .handle_incoming(
-            CMD_QUERY_NEXT_IMAGE_RESPONSE.0,
-            &resume_query_response(2, total),
-            None,
-        )
-        .is_none());
+    assert!(mgr.handle_incoming(CMD_QUERY_NEXT_IMAGE_RESPONSE.0, &resume_query_response(2, total), None,).is_none());
     let request = mgr.take_pending_frame().expect("resumed block request");
     assert_eq!(pending_block_offset(&request), 240);
     assert!(mgr.requeue_pending_frame(request));
@@ -1608,12 +1475,7 @@ fn ota_manager_explicit_abort_discards_a_suspended_download() {
 /// A "reset" keeps two managers, each holding a 256 KiB mock slot; run the
 /// test on a thread with room for them.
 fn with_slot_stack(test: fn()) {
-    std::thread::Builder::new()
-        .stack_size(8 * 1024 * 1024)
-        .spawn(test)
-        .unwrap()
-        .join()
-        .unwrap();
+    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(test).unwrap().join().unwrap();
 }
 
 /// Progress is recorded only when the staged payload crosses a multiple of
@@ -1645,11 +1507,7 @@ fn ota_manager_checkpoints_at_the_interval_and_resumes_after_a_reset_body() {
     let writer = mgr.into_writer();
     let mut mgr = resume_manager_with(writer, true);
     assert!(mgr.is_suspended());
-    assert_eq!(
-        mgr.suspended_download()
-            .map(|(offer, offset)| (offer.file_version, offset)),
-        Some((2, 62 + 130))
-    );
+    assert_eq!(mgr.suspended_download().map(|(offer, offset)| (offer.file_version, offset)), Some((2, 62 + 130)));
 
     resume_start_session(&mut mgr, 2, total);
     let request = mgr.take_pending_frame().expect("resumed block request");

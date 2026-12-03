@@ -3,8 +3,7 @@
 //! The public frontends encode the role matrix at compile time:
 //!
 //! - [`AlwaysOnEndDeviceApp`] owns a non-routing
-//!   [`zigbee_runtime::role::EndDevice`] whose receiver remains on while
-//!   idle;
+//!   [`zigbee_runtime::role::EndDevice`] whose receiver remains on while idle;
 //! - the `router` feature additionally exposes `RelayRouterApp`,
 //!   `ParentRouterApp`, `DistributedRouterApp`, and `CoordinatorApp`, all
 //!   backed by a real [`zigbee_mac::ParentMacDriver`]-capable MAC.
@@ -78,13 +77,9 @@ pub use app::{AlwaysOnEndDeviceApp, NoApsTables, PersistentApsTables, StepEvents
 pub use app::{ApsRestore, ApsTableLifecycle};
 #[cfg(feature = "router")]
 pub use app::{CoordinatorApp, DistributedRouterApp, ParentRouterApp, RelayRouterApp};
-pub use capabilities::{
-    NoStatus, NoSupervisor, NodeArchetype, RouterStatus, StatusSink, Supervisor,
-};
+pub use capabilities::{NoStatus, NoSupervisor, NodeArchetype, RouterStatus, StatusSink, Supervisor};
 pub use children::{NoChildren, PersistentChildren};
-pub use diagnostics::{
-    DiagnosticEvent, Diagnostics, NoDiagnostics, StackEventSummary, summarize_stack_event,
-};
+pub use diagnostics::{DiagnosticEvent, Diagnostics, NoDiagnostics, StackEventSummary, summarize_stack_event};
 pub use error::RouterAppError;
 pub use indication::{Indication, IndicationStyle, Pattern, Rgb, StatusIndicator, StatusPalette};
 #[cfg(feature = "rejoin-request")]

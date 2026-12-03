@@ -75,18 +75,18 @@ pub const MAX_SOURCE_ROUTES: usize = 0;
 #[derive(Debug, Clone)]
 pub struct SourceRouteEntry {
     pub destination: ShortAddress,
-    pub relay_list: heapless::Vec<ShortAddress, MAX_SOURCE_ROUTE_RELAYS>,
-    pub age: u16,
-    pub active: bool,
+    pub relay_list:  heapless::Vec<ShortAddress, MAX_SOURCE_ROUTE_RELAYS>,
+    pub age:         u16,
+    pub active:      bool,
 }
 
 impl SourceRouteEntry {
     fn empty() -> Self {
         Self {
             destination: ShortAddress(0xFFFF),
-            relay_list: heapless::Vec::new(),
-            age: 0,
-            active: false,
+            relay_list:  heapless::Vec::new(),
+            age:         0,
+            active:      false,
         }
     }
 }
@@ -99,20 +99,12 @@ pub struct SourceRouteTable {
 }
 
 impl SourceRouteTable {
-    pub fn new() -> Self {
-        Self {
-            entries: core::array::from_fn(|_| SourceRouteEntry::empty()),
-        }
-    }
+    pub fn new() -> Self { Self { entries: core::array::from_fn(|_| SourceRouteEntry::empty()) } }
 
     /// Insert or update a source route for a destination.
     pub fn insert(&mut self, destination: ShortAddress, relay_list: &[ShortAddress]) {
         // Update existing entry
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.active && e.destination == destination)
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.active && e.destination == destination) {
             entry.relay_list.clear();
             for addr in relay_list.iter().take(MAX_SOURCE_ROUTE_RELAYS) {
                 let _ = entry.relay_list.push(*addr);
@@ -126,12 +118,7 @@ impl SourceRouteTable {
             slot
         } else {
             // Evict oldest entry
-            match self
-                .entries
-                .iter_mut()
-                .filter(|e| e.active)
-                .max_by_key(|e| e.age)
-            {
+            match self.entries.iter_mut().filter(|e| e.active).max_by_key(|e| e.age) {
                 Some(victim) => victim,
                 None => return,
             }
@@ -148,38 +135,24 @@ impl SourceRouteTable {
 
     /// Look up the source route (relay list) for a destination.
     pub fn lookup(&self, destination: ShortAddress) -> Option<&[ShortAddress]> {
-        self.entries
-            .iter()
-            .find(|e| e.active && e.destination == destination)
-            .map(|e| e.relay_list.as_slice())
+        self.entries.iter().find(|e| e.active && e.destination == destination).map(|e| e.relay_list.as_slice())
     }
 
     /// Current age of a stored source route, in seconds.
     pub fn entry_age(&self, destination: ShortAddress) -> Option<u16> {
-        self.entries
-            .iter()
-            .find(|entry| entry.active && entry.destination == destination)
-            .map(|entry| entry.age)
+        self.entries.iter().find(|entry| entry.active && entry.destination == destination).map(|entry| entry.age)
     }
 
     /// Remove a source route entry.
     pub fn remove(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.active && e.destination == destination)
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.active && e.destination == destination) {
             entry.active = false;
         }
     }
 
     /// Restart the idle age of a source route that just carried a frame.
     pub fn note_used(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.active && e.destination == destination)
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.active && e.destination == destination) {
             entry.age = 0;
         }
     }
@@ -190,11 +163,7 @@ impl SourceRouteTable {
             entry.age = entry.age.saturating_add(elapsed_secs);
             if entry.age > max_age {
                 entry.active = false;
-                log::debug!(
-                    "[NWK] Source route to 0x{:04X} expired (age={})",
-                    entry.destination.0,
-                    entry.age,
-                );
+                log::debug!("[NWK] Source route to 0x{:04X} expired (age={})", entry.destination.0, entry.age,);
             }
         }
     }
@@ -208,19 +177,13 @@ impl SourceRouteTable {
     }
 
     /// Number of active entries.
-    pub fn len(&self) -> usize {
-        self.entries.iter().filter(|e| e.active).count()
-    }
+    pub fn len(&self) -> usize { self.entries.iter().filter(|e| e.active).count() }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 }
 
 impl Default for SourceRouteTable {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 /// Maximum routing table entries
@@ -310,46 +273,46 @@ impl RouteEntry {
 /// discoveries for several devices.
 #[derive(Debug, Clone)]
 pub struct RouteDiscovery {
-    pub request_id: u8,
+    pub request_id:    u8,
     /// Network address of the device that initiated the route request.
-    pub originator: ShortAddress,
-    pub destination: ShortAddress,
+    pub originator:    ShortAddress,
+    pub destination:   ShortAddress,
     /// Neighbour that sent the lowest-cost copy of the route request: the
     /// next hop a Route Reply is forwarded to on its way to the originator.
-    pub sender: ShortAddress,
+    pub sender:        ShortAddress,
     /// Lowest accumulated cost from the originator to this device.
-    pub forward_cost: u8,
+    pub forward_cost:  u8,
     /// Lowest cost reported back from the destination to this device.
     pub residual_cost: u8,
-    pub timestamp: u32,
-    pub active: bool,
+    pub timestamp:     u32,
+    pub active:        bool,
 }
 
 impl RouteDiscovery {
     fn empty() -> Self {
         Self {
-            request_id: 0,
-            originator: ShortAddress(0xFFFF),
-            destination: ShortAddress(0xFFFF),
-            sender: ShortAddress(0xFFFF),
-            forward_cost: 0xFF,
+            request_id:    0,
+            originator:    ShortAddress(0xFFFF),
+            destination:   ShortAddress(0xFFFF),
+            sender:        ShortAddress(0xFFFF),
+            forward_cost:  0xFF,
             residual_cost: 0xFF,
-            timestamp: 0,
-            active: false,
+            timestamp:     0,
+            active:        false,
         }
     }
 }
 
 /// NWK routing table — supports both tree and AODV mesh routing.
 pub struct RoutingTable {
-    routes: [RouteEntry; MAX_ROUTES],
+    routes:      [RouteEntry; MAX_ROUTES],
     discoveries: [RouteDiscovery; MAX_ROUTE_DISCOVERIES],
 }
 
 impl RoutingTable {
     pub fn new() -> Self {
         Self {
-            routes: core::array::from_fn(|_| RouteEntry::empty()),
+            routes:      core::array::from_fn(|_| RouteEntry::empty()),
             discoveries: core::array::from_fn(|_| RouteDiscovery::empty()),
         }
     }
@@ -364,18 +327,9 @@ impl RoutingTable {
 
     /// Add or update a route entry.
     #[allow(clippy::result_unit_err)]
-    pub fn update_route(
-        &mut self,
-        destination: ShortAddress,
-        next_hop: ShortAddress,
-        cost: u8,
-    ) -> Result<(), ()> {
+    pub fn update_route(&mut self, destination: ShortAddress, next_hop: ShortAddress, cost: u8) -> Result<(), ()> {
         // Update existing
-        if let Some(entry) = self
-            .routes
-            .iter_mut()
-            .find(|r| r.active && r.destination == destination)
-        {
+        if let Some(entry) = self.routes.iter_mut().find(|r| r.active && r.destination == destination) {
             entry.next_hop = next_hop;
             entry.path_cost = cost;
             entry.status = RouteStatus::Active;
@@ -409,9 +363,9 @@ impl RoutingTable {
     /// 1. a free slot that does not hold a failed many-to-one tombstone;
     /// 2. the oldest entry whose status is not `Active` (failed or abandoned
     ///    discovery, validation);
-    /// 3. the least recently used `Active` normal route that has been idle
-    ///    for at least [`ROUTE_EVICTION_MIN_AGE_SECS`], so a route that a
-    ///    discovery in flight has just installed is never displaced;
+    /// 3. the least recently used `Active` normal route that has been idle for
+    ///    at least [`ROUTE_EVICTION_MIN_AGE_SECS`], so a route that a discovery
+    ///    in flight has just installed is never displaced;
     /// 4. a failed many-to-one tombstone, which only suppresses rediscovery
     ///    toward a concentrator that has not re-announced itself.
     ///
@@ -447,10 +401,7 @@ impl RoutingTable {
     /// the route is in use, so its idle age restarts.
     pub fn note_used(&mut self, destination: ShortAddress, next_hop: ShortAddress) {
         if let Some(entry) = self.routes.iter_mut().find(|r| {
-            r.active
-                && r.status == RouteStatus::Active
-                && r.destination == destination
-                && r.next_hop == next_hop
+            r.active && r.status == RouteStatus::Active && r.destination == destination && r.next_hop == next_hop
         }) {
             entry.age = 0;
         }
@@ -458,22 +409,14 @@ impl RoutingTable {
 
     /// Mark a route as discovery underway.
     pub fn mark_discovery(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self
-            .routes
-            .iter_mut()
-            .find(|r| r.active && r.destination == destination)
-        {
+        if let Some(entry) = self.routes.iter_mut().find(|r| r.active && r.destination == destination) {
             entry.status = RouteStatus::DiscoveryUnderway;
         }
     }
 
     /// Remove a route.
     pub fn remove(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self
-            .routes
-            .iter_mut()
-            .find(|r| r.active && r.destination == destination)
-        {
+        if let Some(entry) = self.routes.iter_mut().find(|r| r.active && r.destination == destination) {
             entry.active = false;
             entry.status = RouteStatus::Inactive;
         }
@@ -506,31 +449,17 @@ impl RoutingTable {
     }
 
     /// Active route discovery table entries.
-    pub fn discoveries(&self) -> impl Iterator<Item = &RouteDiscovery> {
-        self.discoveries.iter().filter(|d| d.active)
-    }
+    pub fn discoveries(&self) -> impl Iterator<Item = &RouteDiscovery> { self.discoveries.iter().filter(|d| d.active) }
 
     /// The route discovery identified by (`originator`, `request_id`).
-    pub fn find_discovery_for(
-        &self,
-        originator: ShortAddress,
-        request_id: u8,
-    ) -> Option<&RouteDiscovery> {
-        self.discoveries
-            .iter()
-            .find(|d| d.active && d.originator == originator && d.request_id == request_id)
+    pub fn find_discovery_for(&self, originator: ShortAddress, request_id: u8) -> Option<&RouteDiscovery> {
+        self.discoveries.iter().find(|d| d.active && d.originator == originator && d.request_id == request_id)
     }
 
     /// Mutable access to the route discovery identified by (`originator`,
     /// `request_id`).
-    pub fn find_discovery_for_mut(
-        &mut self,
-        originator: ShortAddress,
-        request_id: u8,
-    ) -> Option<&mut RouteDiscovery> {
-        self.discoveries
-            .iter_mut()
-            .find(|d| d.active && d.originator == originator && d.request_id == request_id)
+    pub fn find_discovery_for_mut(&mut self, originator: ShortAddress, request_id: u8) -> Option<&mut RouteDiscovery> {
+        self.discoveries.iter_mut().find(|d| d.active && d.originator == originator && d.request_id == request_id)
     }
 
     /// Complete the route discovery identified by (`originator`,
@@ -546,9 +475,7 @@ impl RoutingTable {
     /// Ambiguous on a router that relays discoveries for several
     /// originators; prefer [`Self::find_discovery_for`].
     pub fn find_discovery(&self, request_id: u8) -> Option<&RouteDiscovery> {
-        self.discoveries
-            .iter()
-            .find(|d| d.active && d.request_id == request_id)
+        self.discoveries.iter().find(|d| d.active && d.request_id == request_id)
     }
 
     /// Whether a route discovery for `destination` is still outstanding.
@@ -556,9 +483,7 @@ impl RoutingTable {
     /// Used to suppress repeated Route Requests while an earlier discovery
     /// for the same destination is still within its timeout window.
     pub fn has_active_discovery(&self, destination: ShortAddress) -> bool {
-        self.discoveries
-            .iter()
-            .any(|d| d.active && d.destination == destination)
+        self.discoveries.iter().any(|d| d.active && d.destination == destination)
     }
 
     /// Abandon a route discovery that never reached the air.
@@ -571,11 +496,7 @@ impl RoutingTable {
     /// either. The route entry is left in [`RouteStatus::DiscoveryFailed`],
     /// the same state [`RoutingTable::expire_discoveries`] leaves behind.
     pub fn fail_discovery(&mut self, request_id: u8) {
-        let Some(disc) = self
-            .discoveries
-            .iter_mut()
-            .find(|d| d.active && d.request_id == request_id)
-        else {
+        let Some(disc) = self.discoveries.iter_mut().find(|d| d.active && d.request_id == request_id) else {
             return;
         };
         Self::fail_discovery_entry(disc, &mut self.routes);
@@ -584,10 +505,8 @@ impl RoutingTable {
     /// Abandon the route discovery identified by (`originator`,
     /// `request_id`); see [`Self::fail_discovery`].
     pub fn fail_discovery_for(&mut self, originator: ShortAddress, request_id: u8) {
-        let Some(disc) = self
-            .discoveries
-            .iter_mut()
-            .find(|d| d.active && d.originator == originator && d.request_id == request_id)
+        let Some(disc) =
+            self.discoveries.iter_mut().find(|d| d.active && d.originator == originator && d.request_id == request_id)
         else {
             return;
         };
@@ -597,9 +516,8 @@ impl RoutingTable {
     fn fail_discovery_entry(disc: &mut RouteDiscovery, routes: &mut [RouteEntry]) {
         disc.active = false;
         let destination = disc.destination;
-        if let Some(route) = routes
-            .iter_mut()
-            .find(|r| r.destination == destination && r.status == RouteStatus::DiscoveryUnderway)
+        if let Some(route) =
+            routes.iter_mut().find(|r| r.destination == destination && r.status == RouteStatus::DiscoveryUnderway)
         {
             route.status = RouteStatus::DiscoveryFailed;
         }
@@ -610,11 +528,7 @@ impl RoutingTable {
     /// Ambiguous on a router that relays discoveries for several
     /// originators; prefer [`Self::complete_discovery_for`].
     pub fn complete_discovery(&mut self, request_id: u8) {
-        if let Some(d) = self
-            .discoveries
-            .iter_mut()
-            .find(|d| d.active && d.request_id == request_id)
-        {
+        if let Some(d) = self.discoveries.iter_mut().find(|d| d.active && d.request_id == request_id) {
             d.active = false;
         }
     }
@@ -665,19 +579,13 @@ impl RoutingTable {
     }
 
     /// Number of active routes.
-    pub fn len(&self) -> usize {
-        self.routes.iter().filter(|r| r.active).count()
-    }
+    pub fn len(&self) -> usize { self.routes.iter().filter(|r| r.active).count() }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     /// Look up a route entry for a destination (read-only).
     pub fn get_entry(&self, destination: ShortAddress) -> Option<&RouteEntry> {
-        self.routes
-            .iter()
-            .find(|r| r.active && r.destination == destination && r.status == RouteStatus::Active)
+        self.routes.iter().find(|r| r.active && r.destination == destination && r.status == RouteStatus::Active)
     }
 
     /// Whether a many-to-one route was retired after failure and has not yet
@@ -691,9 +599,7 @@ impl RoutingTable {
         if self.get_entry(destination).is_some() {
             return false;
         }
-        self.routes
-            .iter()
-            .any(|route| !route.active && route.destination == destination && route.many_to_one)
+        self.routes.iter().any(|route| !route.active && route.destination == destination && route.many_to_one)
     }
 
     /// Add or update a route to a many-to-one concentrator.
@@ -714,11 +620,7 @@ impl RoutingTable {
         // Update an existing or retired entry for this destination before
         // consuming an unrelated free slot. Reusing a failed MTOR tombstone
         // also makes the new discovery immediately authoritative.
-        if let Some(entry) = self
-            .routes
-            .iter_mut()
-            .find(|route| route.destination == destination)
-        {
+        if let Some(entry) = self.routes.iter_mut().find(|route| route.destination == destination) {
             let new_or_changed_path = !entry.active || entry.next_hop != next_hop;
             entry.next_hop = next_hop;
             entry.path_cost = cost;
@@ -759,10 +661,7 @@ impl RoutingTable {
     /// Low-RAM concentrators have no Route Record table and therefore require
     /// a fresh Route Record before every data frame.
     pub fn clear_route_record_required(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self
-            .routes
-            .iter_mut()
-            .find(|r| r.active && r.destination == destination)
+        if let Some(entry) = self.routes.iter_mut().find(|r| r.active && r.destination == destination)
             && !entry.route_record_every_frame
         {
             entry.route_record_required = false;
@@ -770,9 +669,7 @@ impl RoutingTable {
     }
 
     /// Iterate over active route entries.
-    pub fn iter(&self) -> impl Iterator<Item = &RouteEntry> {
-        self.routes.iter().filter(|r| r.active)
-    }
+    pub fn iter(&self) -> impl Iterator<Item = &RouteEntry> { self.routes.iter().filter(|r| r.active) }
 
     /// Retire normal routes that have been idle for longer than `max_age`
     /// seconds.
@@ -781,19 +678,13 @@ impl RoutingTable {
     /// periodic MTOR and must not be rediscovered on demand. A route whose
     /// discovery is underway is left to [`Self::expire_discoveries`].
     pub fn expire_stale(&mut self, max_age: u16) {
-        for route in self
-            .routes
-            .iter_mut()
-            .filter(|r| r.active && !r.many_to_one && r.status != RouteStatus::DiscoveryUnderway)
+        for route in
+            self.routes.iter_mut().filter(|r| r.active && !r.many_to_one && r.status != RouteStatus::DiscoveryUnderway)
         {
             if route.age > max_age {
                 route.status = RouteStatus::Inactive;
                 route.active = false;
-                log::debug!(
-                    "[NWK] Route to 0x{:04X} expired (age={})",
-                    route.destination.0,
-                    route.age,
-                );
+                log::debug!("[NWK] Route to 0x{:04X} expired (age={})", route.destination.0, route.age,);
             }
         }
     }
@@ -805,16 +696,14 @@ impl RoutingTable {
             if elapsed > max_age {
                 disc.active = false;
                 // Update the corresponding route entry to DiscoveryFailed
-                if let Some(route) = self.routes.iter_mut().find(|r| {
-                    r.destination == disc.destination && r.status == RouteStatus::DiscoveryUnderway
-                }) {
+                if let Some(route) = self
+                    .routes
+                    .iter_mut()
+                    .find(|r| r.destination == disc.destination && r.status == RouteStatus::DiscoveryUnderway)
+                {
                     route.status = RouteStatus::DiscoveryFailed;
                 }
-                log::debug!(
-                    "[NWK] Route discovery for 0x{:04X} timed out (elapsed={})",
-                    disc.destination.0,
-                    elapsed,
-                );
+                log::debug!("[NWK] Route discovery for 0x{:04X} timed out (elapsed={})", disc.destination.0, elapsed,);
             }
         }
     }
@@ -849,10 +738,7 @@ fn cskip_value(depth: u8, max_routers: u8, max_depth: u8) -> u16 {
     let Some(rm_pow) = rm.checked_pow(remaining) else {
         return 0;
     };
-    let Some(numerator) = cm
-        .checked_mul(rm_pow)
-        .and_then(|v| v.checked_add(rm))
-        .and_then(|v| v.checked_sub(cm + 1))
+    let Some(numerator) = cm.checked_mul(rm_pow).and_then(|v| v.checked_add(rm)).and_then(|v| v.checked_sub(cm + 1))
     else {
         return 0;
     };
@@ -861,9 +747,7 @@ fn cskip_value(depth: u8, max_routers: u8, max_depth: u8) -> u16 {
 }
 
 impl Default for RoutingTable {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 // ── Broadcast Transaction Record ──────────────────────────────
@@ -878,22 +762,16 @@ pub const MAX_BTR: usize = 0;
 /// Spec: Table 3-68.
 #[derive(Debug, Clone)]
 pub struct BtrEntry {
-    pub src_addr: ShortAddress,
+    pub src_addr:   ShortAddress,
     pub seq_number: u8,
-    /// Remaining lifetime in seconds (spec default: 9s = nwkNetworkBroadcastDeliveryTime)
-    pub expiry: u8,
-    pub active: bool,
+    /// Remaining lifetime in seconds (spec default: 9s =
+    /// nwkNetworkBroadcastDeliveryTime)
+    pub expiry:     u8,
+    pub active:     bool,
 }
 
 impl BtrEntry {
-    fn empty() -> Self {
-        Self {
-            src_addr: ShortAddress(0xFFFF),
-            seq_number: 0,
-            expiry: 0,
-            active: false,
-        }
-    }
+    fn empty() -> Self { Self { src_addr: ShortAddress(0xFFFF), seq_number: 0, expiry: 0, active: false } }
 }
 
 /// BTR table for broadcast relay deduplication.
@@ -902,23 +780,15 @@ pub struct BtrTable {
 }
 
 impl BtrTable {
-    pub fn new() -> Self {
-        Self {
-            entries: core::array::from_fn(|_| BtrEntry::empty()),
-        }
-    }
+    pub fn new() -> Self { Self { entries: core::array::from_fn(|_| BtrEntry::empty()) } }
 
     /// Check if this broadcast was already seen. Returns true if duplicate.
     pub fn is_duplicate(&self, src: ShortAddress, seq: u8) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.active && e.src_addr == src && e.seq_number == seq)
+        self.entries.iter().any(|e| e.active && e.src_addr == src && e.seq_number == seq)
     }
 
     /// Whether every entry is live, so a new broadcast cannot be recorded.
-    pub fn is_full(&self) -> bool {
-        self.entries.iter().all(|e| e.active)
-    }
+    pub fn is_full(&self) -> bool { self.entries.iter().all(|e| e.active) }
 
     /// Record a broadcast (must call after is_duplicate check).
     ///
@@ -931,12 +801,7 @@ impl BtrTable {
         let Some(slot) = self.entries.iter_mut().find(|e| !e.active) else {
             return false;
         };
-        *slot = BtrEntry {
-            src_addr: src,
-            seq_number: seq,
-            expiry: 9,
-            active: true,
-        };
+        *slot = BtrEntry { src_addr: src, seq_number: seq, expiry: 9, active: true };
         true
     }
 
@@ -954,9 +819,7 @@ impl BtrTable {
 }
 
 impl Default for BtrTable {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 // ── Broadcast transmission schedule (R22 §3.6.5, §3.6.3.5.2) ──
@@ -984,24 +847,24 @@ pub const MAX_PASSIVE_ACK_NEIGHBORS: usize = 8;
 /// keeps draining the radio while a broadcast waits.
 #[cfg(feature = "router")]
 pub(crate) struct PendingBroadcast {
-    pub src: ShortAddress,
-    pub seq: u8,
+    pub src:          ShortAddress,
+    pub seq:          u8,
     /// The exact NWK frame put on air. A retransmission repeats it verbatim:
     /// it is the same broadcast transaction, not a new one, so neighbours
     /// that already received it drop the copy as a duplicate/replay.
-    pub frame: heapless::Vec<u8, { crate::nlde::MAX_NWK_FRAME }>,
+    pub frame:        heapless::Vec<u8, { crate::nlde::MAX_NWK_FRAME }>,
     /// Transmissions still owed after the next one goes on air.
     pub retries_left: u8,
     /// When the next transmission is due.
-    pub deadline_us: u32,
+    pub deadline_us:  u32,
     /// Whether the frame has been put on air at least once.
-    pub sent: bool,
+    pub sent:         bool,
     /// A forwarded Route Request: fixed retries, passive acks ignored.
-    pub rreq: bool,
+    pub rreq:         bool,
     /// MAC handle reused for every copy of a Route Request.
-    pub handle: u8,
+    pub handle:       u8,
     /// Neighbours heard (re)transmitting this broadcast.
-    pub heard: heapless::Vec<ShortAddress, MAX_PASSIVE_ACK_NEIGHBORS>,
+    pub heard:        heapless::Vec<ShortAddress, MAX_PASSIVE_ACK_NEIGHBORS>,
 }
 
 /// Broadcasts waiting for their next transmission deadline.
@@ -1012,23 +875,15 @@ pub(crate) struct BroadcastTxTable {
 
 #[cfg(feature = "router")]
 impl BroadcastTxTable {
-    pub const fn new() -> Self {
-        Self {
-            entries: heapless::Vec::new(),
-        }
-    }
+    pub const fn new() -> Self { Self { entries: heapless::Vec::new() } }
 
     /// Whether a broadcast that has not been put on air yet would be
     /// accepted by [`Self::schedule`].
-    pub fn can_schedule(&self) -> bool {
-        !self.entries.is_full() || self.entries.iter().any(|e| e.sent)
-    }
+    pub fn can_schedule(&self) -> bool { !self.entries.is_full() || self.entries.iter().any(|e| e.sent) }
 
     /// Entries still waiting for their first transmission. Only these can
     /// make the schedule refuse a new broadcast.
-    fn unsent(&self) -> usize {
-        self.entries.iter().filter(|e| !e.sent).count()
-    }
+    fn unsent(&self) -> usize { self.entries.iter().filter(|e| !e.sent).count() }
 
     /// Whether a queued Route Request forward may take an entry now.
     ///
@@ -1037,14 +892,10 @@ impl BroadcastTxTable {
     /// whereas a relay that finds the schedule full is lost. One discovery
     /// flood heard over many neighbours therefore cannot crowd out a
     /// Device_annce or a ZDO request broadcast arriving at the same time.
-    pub fn can_schedule_route_request(&self) -> bool {
-        self.unsent() + 1 < MAX_PENDING_BROADCASTS
-    }
+    pub fn can_schedule_route_request(&self) -> bool { self.unsent() + 1 < MAX_PENDING_BROADCASTS }
 
     /// Unsent Route Request forwards, for the schedule-full diagnostic.
-    pub fn unsent_route_requests(&self) -> usize {
-        self.entries.iter().filter(|e| e.rreq && !e.sent).count()
-    }
+    pub fn unsent_route_requests(&self) -> usize { self.entries.iter().filter(|e| e.rreq && !e.sent).count() }
 
     /// Hold a broadcast for its next transmission.
     ///
@@ -1070,19 +921,14 @@ impl BroadcastTxTable {
 
     /// Note that `by` was heard transmitting broadcast (`src`, `seq`).
     pub fn note_relay(&mut self, src: ShortAddress, seq: u8, by: ShortAddress) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.src == src && e.seq == seq)
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.src == src && e.seq == seq)
             && !entry.heard.contains(&by)
         {
             let _ = entry.heard.push(by);
         }
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
+    pub fn clear(&mut self) { self.entries.clear(); }
 }
 
 // ── Route Request forwarding records ──────────────────────────
@@ -1116,29 +962,29 @@ const MAX_RREQ_SENDERS: usize = crate::neighbor::MAX_NEIGHBORS;
 #[cfg(feature = "router")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RreqRecord {
-    originator: ShortAddress,
+    originator:       ShortAddress,
     route_request_id: u8,
     /// Immediate neighbors whose copies were accepted at the current best
     /// cost. Retained so their interleaved MAC retries stay suppressed.
-    senders: [ShortAddress; MAX_RREQ_SENDERS],
-    sender_count: u8,
+    senders:          [ShortAddress; MAX_RREQ_SENDERS],
+    sender_count:     u8,
     /// Best (lowest) accumulated cost this request has arrived with.
-    forward_cost: u8,
-    expiry: u8,
-    active: bool,
+    forward_cost:     u8,
+    expiry:           u8,
+    active:           bool,
 }
 
 #[cfg(feature = "router")]
 impl RreqRecord {
     const fn empty() -> Self {
         Self {
-            originator: ShortAddress(0xFFFF),
+            originator:       ShortAddress(0xFFFF),
             route_request_id: 0,
-            senders: [ShortAddress(0xFFFF); MAX_RREQ_SENDERS],
-            sender_count: 0,
-            forward_cost: 0xFF,
-            expiry: 0,
-            active: false,
+            senders:          [ShortAddress(0xFFFF); MAX_RREQ_SENDERS],
+            sender_count:     0,
+            forward_cost:     0xFF,
+            expiry:           0,
+            active:           false,
         }
     }
 }
@@ -1155,11 +1001,7 @@ pub(crate) struct RreqRecordTable {
 
 #[cfg(feature = "router")]
 impl RreqRecordTable {
-    pub(crate) const fn new() -> Self {
-        Self {
-            entries: [RreqRecord::empty(); MAX_RREQ_RECORDS],
-        }
-    }
+    pub(crate) const fn new() -> Self { Self { entries: [RreqRecord::empty(); MAX_RREQ_RECORDS] } }
 
     /// Decide whether a route request may be acted upon, recording it.
     ///
@@ -1175,9 +1017,11 @@ impl RreqRecordTable {
         sender: ShortAddress,
         forward_cost: u8,
     ) -> bool {
-        if let Some(entry) = self.entries.iter_mut().find(|e| {
-            e.active && e.originator == originator && e.route_request_id == route_request_id
-        }) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.active && e.originator == originator && e.route_request_id == route_request_id)
+        {
             if forward_cost > entry.forward_cost {
                 return false;
             }
@@ -1226,11 +1070,11 @@ impl RreqRecordTable {
     /// state. A device without both table entries has no routing capacity and
     /// must not retain a half-created discovery.
     pub(crate) fn remove(&mut self, originator: ShortAddress, route_request_id: u8) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| {
-            entry.active
-                && entry.originator == originator
-                && entry.route_request_id == route_request_id
-        }) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.active && entry.originator == originator && entry.route_request_id == route_request_id)
+        {
             entry.active = false;
         }
     }
@@ -1246,23 +1090,15 @@ impl RreqRecordTable {
     }
 
     /// Best cost recorded for a route request, while the record is still live.
-    pub(crate) fn recorded_cost(
-        &self,
-        originator: ShortAddress,
-        route_request_id: u8,
-    ) -> Option<u8> {
+    pub(crate) fn recorded_cost(&self, originator: ShortAddress, route_request_id: u8) -> Option<u8> {
         self.entries
             .iter()
-            .find(|e| {
-                e.active && e.originator == originator && e.route_request_id == route_request_id
-            })
+            .find(|e| e.active && e.originator == originator && e.route_request_id == route_request_id)
             .map(|e| e.forward_cost)
     }
 }
 
 #[cfg(feature = "router")]
 impl Default for RreqRecordTable {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }

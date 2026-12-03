@@ -1,9 +1,14 @@
 //! Thermostat cluster (0x0201).
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs (temperature values in 0.01 deg C).
 pub const ATTR_LOCAL_TEMPERATURE: AttributeId = AttributeId(0x0000);
@@ -44,28 +49,26 @@ pub const CMD_GET_WEEKLY_SCHEDULE_RESPONSE: CommandId = CommandId(0x00);
 #[derive(Debug, Clone)]
 pub struct ScheduleTransition {
     pub transition_time: u16, // minutes since midnight
-    pub heat_setpoint: Option<i16>,
-    pub cool_setpoint: Option<i16>,
+    pub heat_setpoint:   Option<i16>,
+    pub cool_setpoint:   Option<i16>,
 }
 
 /// A weekly schedule entry for one or more days.
 #[derive(Debug, Clone)]
 pub struct WeeklyScheduleEntry {
     pub days_of_week: u8, // bitmask: bit0=Sunday .. bit6=Saturday
-    pub mode: u8,         // 0x01=heat, 0x02=cool, 0x03=both
-    pub transitions: heapless::Vec<ScheduleTransition, 10>,
+    pub mode:         u8, // 0x01=heat, 0x02=cool, 0x03=both
+    pub transitions:  heapless::Vec<ScheduleTransition, 10>,
 }
 
 /// Thermostat cluster implementation.
 pub struct ThermostatCluster {
-    store: AttributeStore<18>,
+    store:    AttributeStore<18>,
     schedule: heapless::Vec<WeeklyScheduleEntry, 16>,
 }
 
 impl Default for ThermostatCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl ThermostatCluster {
@@ -73,159 +76,154 @@ impl ThermostatCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LOCAL_TEMPERATURE,
+                id:        ATTR_LOCAL_TEMPERATURE,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::Reportable,
-                name: "LocalTemperature",
+                access:    AttributeAccess::Reportable,
+                name:      "LocalTemperature",
             },
             ZclValue::I16(2200), // 22.00 deg C
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_OUTDOOR_TEMPERATURE,
+                id:        ATTR_OUTDOOR_TEMPERATURE,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadOnly,
-                name: "OutdoorTemperature",
+                access:    AttributeAccess::ReadOnly,
+                name:      "OutdoorTemperature",
             },
             ZclValue::I16(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_OCCUPANCY,
+                id:        ATTR_OCCUPANCY,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "Occupancy",
+                access:    AttributeAccess::ReadOnly,
+                name:      "Occupancy",
             },
             ZclValue::U8(0x01), // Occupied
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ABS_MIN_HEAT_SETPOINT_LIMIT,
+                id:        ATTR_ABS_MIN_HEAT_SETPOINT_LIMIT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadOnly,
-                name: "AbsMinHeatSetpointLimit",
+                access:    AttributeAccess::ReadOnly,
+                name:      "AbsMinHeatSetpointLimit",
             },
             ZclValue::I16(700), // 7.00 deg C
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ABS_MAX_HEAT_SETPOINT_LIMIT,
+                id:        ATTR_ABS_MAX_HEAT_SETPOINT_LIMIT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadOnly,
-                name: "AbsMaxHeatSetpointLimit",
+                access:    AttributeAccess::ReadOnly,
+                name:      "AbsMaxHeatSetpointLimit",
             },
             ZclValue::I16(3000), // 30.00 deg C
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ABS_MIN_COOL_SETPOINT_LIMIT,
+                id:        ATTR_ABS_MIN_COOL_SETPOINT_LIMIT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadOnly,
-                name: "AbsMinCoolSetpointLimit",
+                access:    AttributeAccess::ReadOnly,
+                name:      "AbsMinCoolSetpointLimit",
             },
             ZclValue::I16(1600), // 16.00 deg C
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ABS_MAX_COOL_SETPOINT_LIMIT,
+                id:        ATTR_ABS_MAX_COOL_SETPOINT_LIMIT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadOnly,
-                name: "AbsMaxCoolSetpointLimit",
+                access:    AttributeAccess::ReadOnly,
+                name:      "AbsMaxCoolSetpointLimit",
             },
             ZclValue::I16(3200), // 32.00 deg C
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_OCCUPIED_COOLING_SETPOINT,
+                id:        ATTR_OCCUPIED_COOLING_SETPOINT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadWrite,
-                name: "OccupiedCoolingSetpoint",
+                access:    AttributeAccess::ReadWrite,
+                name:      "OccupiedCoolingSetpoint",
             },
             ZclValue::I16(2600), // 26.00 deg C
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_OCCUPIED_HEATING_SETPOINT,
+                id:        ATTR_OCCUPIED_HEATING_SETPOINT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadWrite,
-                name: "OccupiedHeatingSetpoint",
+                access:    AttributeAccess::ReadWrite,
+                name:      "OccupiedHeatingSetpoint",
             },
             ZclValue::I16(2000), // 20.00 deg C
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MIN_HEAT_SETPOINT_LIMIT,
+                id:        ATTR_MIN_HEAT_SETPOINT_LIMIT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadWrite,
-                name: "MinHeatSetpointLimit",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MinHeatSetpointLimit",
             },
             ZclValue::I16(700),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MAX_HEAT_SETPOINT_LIMIT,
+                id:        ATTR_MAX_HEAT_SETPOINT_LIMIT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadWrite,
-                name: "MaxHeatSetpointLimit",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MaxHeatSetpointLimit",
             },
             ZclValue::I16(3000),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MIN_COOL_SETPOINT_LIMIT,
+                id:        ATTR_MIN_COOL_SETPOINT_LIMIT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadWrite,
-                name: "MinCoolSetpointLimit",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MinCoolSetpointLimit",
             },
             ZclValue::I16(1600),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MAX_COOL_SETPOINT_LIMIT,
+                id:        ATTR_MAX_COOL_SETPOINT_LIMIT,
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::ReadWrite,
-                name: "MaxCoolSetpointLimit",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MaxCoolSetpointLimit",
             },
             ZclValue::I16(3200),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_CONTROL_SEQUENCE_OF_OPERATION,
+                id:        ATTR_CONTROL_SEQUENCE_OF_OPERATION,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadWrite,
-                name: "ControlSequenceOfOperation",
+                access:    AttributeAccess::ReadWrite,
+                name:      "ControlSequenceOfOperation",
             },
             ZclValue::Enum8(0x04), // Cooling and heating
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_SYSTEM_MODE,
+                id:        ATTR_SYSTEM_MODE,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadWrite,
-                name: "SystemMode",
+                access:    AttributeAccess::ReadWrite,
+                name:      "SystemMode",
             },
             ZclValue::Enum8(SYSTEM_MODE_AUTO),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_THERMOSTAT_RUNNING_MODE,
+                id:        ATTR_THERMOSTAT_RUNNING_MODE,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadOnly,
-                name: "ThermostatRunningMode",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ThermostatRunningMode",
             },
             ZclValue::Enum8(0x00), // Off
         );
-        Self {
-            store,
-            schedule: heapless::Vec::new(),
-        }
+        Self { store, schedule: heapless::Vec::new() }
     }
 
     /// Update the local temperature reading (in 0.01 deg C).
     pub fn set_local_temperature(&mut self, hundredths: i16) {
-        let _ = self
-            .store
-            .set_raw(ATTR_LOCAL_TEMPERATURE, ZclValue::I16(hundredths));
+        let _ = self.store.set_raw(ATTR_LOCAL_TEMPERATURE, ZclValue::I16(hundredths));
     }
 
     /// Advance schedule execution.
@@ -257,18 +255,15 @@ impl ThermostatCluster {
 
         if best_time.is_some() {
             if let Some(heat) = best_heat {
-                let _ = self
-                    .store
-                    .set(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(heat));
+                let _ = self.store.set(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(heat));
             }
             if let Some(cool) = best_cool {
-                let _ = self
-                    .store
-                    .set(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(cool));
+                let _ = self.store.set(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(cool));
             }
         }
 
-        // Update running mode based on system mode and current temperature vs setpoints
+        // Update running mode based on system mode and current temperature vs
+        // setpoints
         let system_mode = match self.store.get(ATTR_SYSTEM_MODE) {
             Some(ZclValue::Enum8(v)) => *v,
             _ => SYSTEM_MODE_OFF,
@@ -294,14 +289,14 @@ impl ThermostatCluster {
                 } else {
                     SYSTEM_MODE_OFF
                 }
-            }
+            },
             SYSTEM_MODE_COOL => {
                 if local_temp > cool_sp {
                     SYSTEM_MODE_COOL
                 } else {
                     SYSTEM_MODE_OFF
                 }
-            }
+            },
             SYSTEM_MODE_AUTO => {
                 if local_temp < heat_sp {
                     SYSTEM_MODE_HEAT
@@ -310,25 +305,17 @@ impl ThermostatCluster {
                 } else {
                     SYSTEM_MODE_OFF
                 }
-            }
+            },
             _ => SYSTEM_MODE_OFF,
         };
-        let _ = self
-            .store
-            .set_raw(ATTR_THERMOSTAT_RUNNING_MODE, ZclValue::Enum8(running_mode));
+        let _ = self.store.set_raw(ATTR_THERMOSTAT_RUNNING_MODE, ZclValue::Enum8(running_mode));
     }
 }
 
 impl Cluster for ThermostatCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::THERMOSTAT
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId::THERMOSTAT }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_SETPOINT_RAISE_LOWER => {
                 if payload.len() < 2 {
@@ -341,22 +328,19 @@ impl Cluster for ThermostatCluster {
                     && let Some(ZclValue::I16(cur)) = self.store.get(ATTR_OCCUPIED_HEATING_SETPOINT)
                 {
                     let new_val = cur.saturating_add(amount);
-                    let _ = self
-                        .store
-                        .set(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(new_val));
+                    let _ = self.store.set(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(new_val));
                 }
                 if (mode == 1 || mode == 2)
                     && let Some(ZclValue::I16(cur)) = self.store.get(ATTR_OCCUPIED_COOLING_SETPOINT)
                 {
                     let new_val = cur.saturating_add(amount);
-                    let _ = self
-                        .store
-                        .set(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(new_val));
+                    let _ = self.store.set(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(new_val));
                 }
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_SET_WEEKLY_SCHEDULE => {
-                // Payload: num_transitions(u8) + day_of_week(u8) + mode(u8) + transitions
+                // Payload: num_transitions(u8) + day_of_week(u8) + mode(u8) +
+                // transitions
                 if payload.len() < 3 {
                     return Err(ZclStatus::MalformedCommand);
                 }
@@ -369,8 +353,7 @@ impl Cluster for ThermostatCluster {
                     if offset + 2 > payload.len() {
                         return Err(ZclStatus::MalformedCommand);
                     }
-                    let transition_time =
-                        u16::from_le_bytes([payload[offset], payload[offset + 1]]);
+                    let transition_time = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
                     offset += 2;
                     let heat_setpoint = if mode & 0x01 != 0 {
                         if offset + 2 > payload.len() {
@@ -392,17 +375,9 @@ impl Cluster for ThermostatCluster {
                     } else {
                         None
                     };
-                    let _ = transitions.push(ScheduleTransition {
-                        transition_time,
-                        heat_setpoint,
-                        cool_setpoint,
-                    });
+                    let _ = transitions.push(ScheduleTransition { transition_time, heat_setpoint, cool_setpoint });
                 }
-                let entry = WeeklyScheduleEntry {
-                    days_of_week: day_of_week,
-                    mode,
-                    transitions,
-                };
+                let entry = WeeklyScheduleEntry { days_of_week: day_of_week, mode, transitions };
                 // Replace any existing entry for same days+mode, or append
                 let mut replaced = false;
                 for existing in self.schedule.iter_mut() {
@@ -416,7 +391,7 @@ impl Cluster for ThermostatCluster {
                     let _ = self.schedule.push(entry);
                 }
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_GET_WEEKLY_SCHEDULE => {
                 // Payload: days_to_return(u8) + mode_to_return(u8)
                 if payload.len() < 2 {
@@ -428,8 +403,7 @@ impl Cluster for ThermostatCluster {
                 let mut resp = heapless::Vec::new();
                 let mut found = false;
                 for entry in self.schedule.iter() {
-                    if entry.days_of_week & days_to_return != 0 && entry.mode & mode_to_return != 0
-                    {
+                    if entry.days_of_week & days_to_return != 0 && entry.mode & mode_to_return != 0 {
                         let _ = resp.push(entry.transitions.len() as u8);
                         let _ = resp.push(entry.days_of_week);
                         let _ = resp.push(entry.mode);
@@ -455,11 +429,11 @@ impl Cluster for ThermostatCluster {
                     let _ = resp.push(mode_to_return);
                 }
                 Ok(resp)
-            }
+            },
             CMD_CLEAR_WEEKLY_SCHEDULE => {
                 self.schedule.clear();
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
@@ -478,12 +452,9 @@ impl Cluster for ThermostatCluster {
         heapless::Vec::from_slice(&[CMD_GET_WEEKLY_SCHEDULE_RESPONSE.0]).unwrap_or_default()
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// `LocalTemperature`/`OutdoorTemperature`/`Occupancy` are live sensor
     /// readings fed by the driver and the absolute setpoint limits are
@@ -494,29 +465,13 @@ impl Cluster for ThermostatCluster {
     /// `tick` from the writable attributes reset below.
     fn reset_to_factory_defaults(&mut self) {
         self.schedule.clear();
-        let _ = self
-            .store
-            .set_raw(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(2600));
-        let _ = self
-            .store
-            .set_raw(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(2000));
-        let _ = self
-            .store
-            .set_raw(ATTR_MIN_HEAT_SETPOINT_LIMIT, ZclValue::I16(700));
-        let _ = self
-            .store
-            .set_raw(ATTR_MAX_HEAT_SETPOINT_LIMIT, ZclValue::I16(3000));
-        let _ = self
-            .store
-            .set_raw(ATTR_MIN_COOL_SETPOINT_LIMIT, ZclValue::I16(1600));
-        let _ = self
-            .store
-            .set_raw(ATTR_MAX_COOL_SETPOINT_LIMIT, ZclValue::I16(3200));
-        let _ = self
-            .store
-            .set_raw(ATTR_CONTROL_SEQUENCE_OF_OPERATION, ZclValue::Enum8(0x04));
-        let _ = self
-            .store
-            .set_raw(ATTR_SYSTEM_MODE, ZclValue::Enum8(SYSTEM_MODE_AUTO));
+        let _ = self.store.set_raw(ATTR_OCCUPIED_COOLING_SETPOINT, ZclValue::I16(2600));
+        let _ = self.store.set_raw(ATTR_OCCUPIED_HEATING_SETPOINT, ZclValue::I16(2000));
+        let _ = self.store.set_raw(ATTR_MIN_HEAT_SETPOINT_LIMIT, ZclValue::I16(700));
+        let _ = self.store.set_raw(ATTR_MAX_HEAT_SETPOINT_LIMIT, ZclValue::I16(3000));
+        let _ = self.store.set_raw(ATTR_MIN_COOL_SETPOINT_LIMIT, ZclValue::I16(1600));
+        let _ = self.store.set_raw(ATTR_MAX_COOL_SETPOINT_LIMIT, ZclValue::I16(3200));
+        let _ = self.store.set_raw(ATTR_CONTROL_SEQUENCE_OF_OPERATION, ZclValue::Enum8(0x04));
+        let _ = self.store.set_raw(ATTR_SYSTEM_MODE, ZclValue::Enum8(SYSTEM_MODE_AUTO));
     }
 }

@@ -10,8 +10,8 @@
 //! the record CRC covers the section. Firmware without the feature (and
 //! journals written before it) never set the flag, so:
 //!
-//! * a journal written without translations loads with an empty
-//!   Translation Table and default paired endpoints (migration);
+//! * a journal written without translations loads with an empty Translation
+//!   Table and default paired endpoints (migration);
 //! * older firmware reading a new journal ignores the section and still
 //!   restores the Sink Table and Proxy Table;
 //! * a section of an unknown version is ignored, with a warning, instead of
@@ -24,17 +24,23 @@
 //! endpoints. Entries with default paired endpoints are not stored. With no
 //! translation and only default paired endpoints there is no section.
 
-use zigbee_gp::sink::SINK_TRANSLATION_ENTRIES;
-use zigbee_gp::translation_table::{
-    MAX_PAIRED_ENDPOINTS, MAX_TT_ENTRY_ENCODED_LEN, PairedEndpoints, TranslationEntry,
-};
-
 use super::{
-    GP_PROXY_JOURNAL_SLOT_SIZE, GP_SINK_TABLE_ENTRIES, GpProxyJournal, GpStoreError,
-    MAX_ENCODED_GP_SINK_TABLE_LEN, NorFlash, PersistentGpProxyTable, RECORD_CRC_OFFSET,
-    RECORD_PAYLOAD_OFFSET, SINK_RECORD_HAS_TRANSLATIONS,
+    GP_PROXY_JOURNAL_SLOT_SIZE,
+    GP_SINK_TABLE_ENTRIES,
+    GpProxyJournal,
+    GpStoreError,
+    MAX_ENCODED_GP_SINK_TABLE_LEN,
+    NorFlash,
+    PersistentGpProxyTable,
+    RECORD_CRC_OFFSET,
+    RECORD_PAYLOAD_OFFSET,
+    SINK_RECORD_HAS_TRANSLATIONS,
 };
 use crate::green_power::GpSink;
+use zigbee_gp::{
+    sink::SINK_TRANSLATION_ENTRIES,
+    translation_table::{MAX_PAIRED_ENDPOINTS, MAX_TT_ENTRY_ENCODED_LEN, PairedEndpoints, TranslationEntry},
+};
 
 const TAIL_MAGIC: [u8; 2] = *b"TT";
 const TAIL_VERSION: u8 = 1;
@@ -142,35 +148,24 @@ impl PersistentGpProxyTable {
     /// after its Sink Table ([`with_sink`](Self::with_sink) first).
     pub fn set_translations(&mut self, sink: &GpSink) -> Result<(), GpStoreError> {
         let translations = sink.translations();
-        let paired = sink
-            .entries()
-            .iter()
-            .filter(|e| e.paired_endpoints != PairedEndpoints::Default)
-            .count();
+        let paired = sink.entries().iter().filter(|e| e.paired_endpoints != PairedEndpoints::Default).count();
         if translations.is_empty() && paired == 0 {
             self.set_translation_tail(&[]);
             return Ok(());
         }
         // Encoded in place behind the Sink Table payload (no stack copy).
         let base = self.sink_len;
-        let tail = self
-            .sink_payload
-            .get_mut(base..)
-            .ok_or(GpStoreError::Full)?;
+        let tail = self.sink_payload.get_mut(base..).ok_or(GpStoreError::Full)?;
         let mut at = TAIL_HEADER_LEN;
         let mut put = |at: &mut usize, bytes: &[u8]| -> Result<(), GpStoreError> {
-            tail.get_mut(*at..*at + bytes.len())
-                .ok_or(GpStoreError::Full)?
-                .copy_from_slice(bytes);
+            tail.get_mut(*at..*at + bytes.len()).ok_or(GpStoreError::Full)?.copy_from_slice(bytes);
             *at += bytes.len();
             Ok(())
         };
         put(&mut at, &[translations.len() as u8])?;
         for entry in translations {
             let mut encoded = [0u8; 1 + MAX_TT_ENTRY_ENCODED_LEN];
-            let n = entry
-                .encode(&mut encoded)
-                .map_err(|_| GpStoreError::Corrupt)?;
+            let n = entry.encode(&mut encoded).map_err(|_| GpStoreError::Corrupt)?;
             put(&mut at, &[n as u8])?;
             put(&mut at, &encoded[..n])?;
         }
@@ -186,10 +181,7 @@ impl PersistentGpProxyTable {
         }
         let body = ((at - TAIL_HEADER_LEN) as u16).to_le_bytes();
         let mut header = 0;
-        put(
-            &mut header,
-            &[TAIL_MAGIC[0], TAIL_MAGIC[1], TAIL_VERSION, body[0], body[1]],
-        )?;
+        put(&mut header, &[TAIL_MAGIC[0], TAIL_MAGIC[1], TAIL_VERSION, body[0], body[1]])?;
         Ok(())
     }
 
@@ -204,9 +196,7 @@ impl PersistentGpProxyTable {
         let mut unknown_index = false;
         walk(&tail[TAIL_HEADER_LEN..], |item| match item {
             Item::Translation(entry) => full |= sink.restore_translation(entry).is_err(),
-            Item::Paired(index, endpoints) => {
-                unknown_index |= !sink.restore_paired_endpoints(index, endpoints)
-            }
+            Item::Paired(index, endpoints) => unknown_index |= !sink.restore_paired_endpoints(index, endpoints),
         })
         .ok_or(GpStoreError::Corrupt)?;
         if unknown_index {
@@ -230,9 +220,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     ) -> Result<bool, GpStoreError> {
         let expected = snapshot.translation_tail();
         let mut flags = [0u8; 1];
-        self.storage
-            .read(address + 7, &mut flags)
-            .map_err(|_| GpStoreError::Hardware)?;
+        self.storage.read(address + 7, &mut flags).map_err(|_| GpStoreError::Hardware)?;
         if flags[0] & SINK_RECORD_HAS_TRANSLATIONS == 0 {
             return Ok(expected.is_empty());
         }
@@ -240,17 +228,13 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             return Ok(false);
         }
         let start = RECORD_PAYLOAD_OFFSET + usize::from(stored_len);
-        if usize::from(stored_len) > MAX_ENCODED_GP_SINK_TABLE_LEN
-            || start + expected.len() > RECORD_CRC_OFFSET
-        {
+        if usize::from(stored_len) > MAX_ENCODED_GP_SINK_TABLE_LEN || start + expected.len() > RECORD_CRC_OFFSET {
             return Ok(false);
         }
         let mut chunk = [0u8; 64];
         for (index, part) in expected.chunks(chunk.len()).enumerate() {
             let window = &mut chunk[..part.len()];
-            self.storage
-                .read(address + (start + index * 64) as u32, window)
-                .map_err(|_| GpStoreError::Hardware)?;
+            self.storage.read(address + (start + index * 64) as u32, window).map_err(|_| GpStoreError::Hardware)?;
             if window != part {
                 return Ok(false);
             }
@@ -264,13 +248,20 @@ mod tests {
     use super::*;
     use crate::gp_store::{GP_PROXY_JOURNAL_SECTOR_SIZE, GpProxyStore};
     use embedded_storage::nor_flash::{ErrorType, NorFlashErrorKind, ReadNorFlash};
-    use zigbee_gp::cluster::server_cmd;
-    use zigbee_gp::config::{
-        PairingConfiguration, PairingSecurity, TranslationRecord, TranslationTableUpdate,
-        TtPayload, pairing_action, tt_action,
+    use zigbee_gp::{
+        cluster::server_cmd,
+        config::{
+            PairingConfiguration,
+            PairingSecurity,
+            TranslationRecord,
+            TranslationTableUpdate,
+            TtPayload,
+            pairing_action,
+            tt_action,
+        },
+        sink::{ServerCommand, SinkConfig},
+        types::{CommunicationMode, GpdId, KeyType, SecurityLevel},
     };
-    use zigbee_gp::sink::{ServerCommand, SinkConfig};
-    use zigbee_gp::types::{CommunicationMode, GpdId, KeyType, SecurityLevel};
     use zigbee_mac::mock::MockMac;
 
     const SECTOR: usize = GP_PROXY_JOURNAL_SECTOR_SIZE;
@@ -280,13 +271,11 @@ mod tests {
     struct FlashError;
 
     impl embedded_storage::nor_flash::NorFlashError for FlashError {
-        fn kind(&self) -> NorFlashErrorKind {
-            NorFlashErrorKind::Other
-        }
+        fn kind(&self) -> NorFlashErrorKind { NorFlashErrorKind::Other }
     }
 
     struct Flash {
-        data: [u8; 2 * SECTOR],
+        data:          [u8; 2 * SECTOR],
         programs_left: Option<usize>,
     }
 
@@ -296,23 +285,25 @@ mod tests {
 
     impl ReadNorFlash for Flash {
         const READ_SIZE: usize = 1;
+
         fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), FlashError> {
             let at = offset as usize;
             bytes.copy_from_slice(self.data.get(at..at + bytes.len()).ok_or(FlashError)?);
             Ok(())
         }
-        fn capacity(&self) -> usize {
-            self.data.len()
-        }
+
+        fn capacity(&self) -> usize { self.data.len() }
     }
 
     impl NorFlash for Flash {
-        const WRITE_SIZE: usize = 4;
         const ERASE_SIZE: usize = SECTOR;
+        const WRITE_SIZE: usize = 4;
+
         fn erase(&mut self, from: u32, to: u32) -> Result<(), FlashError> {
             self.data[from as usize..to as usize].fill(0xFF);
             Ok(())
         }
+
         fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), FlashError> {
             if let Some(left) = self.programs_left.as_mut() {
                 if *left == 0 {
@@ -328,61 +319,43 @@ mod tests {
         }
     }
 
-    fn journal(flash: Flash) -> GpProxyJournal<Flash> {
-        GpProxyJournal::new(flash, 0, SECTOR as u32)
-    }
+    fn journal(flash: Flash) -> GpProxyJournal<Flash> { GpProxyJournal::new(flash, 0, SECTOR as u32) }
 
-    fn empty_flash() -> Flash {
-        Flash {
-            data: [0xFF; 2 * SECTOR],
-            programs_left: None,
-        }
-    }
+    fn empty_flash() -> Flash { Flash { data: [0xFF; 2 * SECTOR], programs_left: None } }
 
     fn sink() -> GpSink {
-        let mut sink = GpSink::new(SinkConfig {
-            endpoint: Some(1),
-            ..SinkConfig::default()
-        });
+        let mut sink = GpSink::new(SinkConfig { endpoint: Some(1), ..SinkConfig::default() });
         sink.set_own_address(0x6A1D, [1; 8], 0x1A62);
         sink
     }
 
     fn command(sink: &mut GpSink, command_id: u8, payload: &[u8]) -> u8 {
-        let command = ServerCommand {
-            src_nwk: 0x0000,
-            unicast: true,
-            tsn: 1,
-            command_id,
-            payload,
-        };
-        sink.on_server_command(&mut MockMac::new([0; 8]), &command, 0)
-            .unwrap()
-            .0
+        let command = ServerCommand { src_nwk: 0x0000, unicast: true, tsn: 1, command_id, payload };
+        sink.on_server_command(&mut MockMac::new([0; 8]), &command, 0).unwrap().0
     }
 
     /// Pair SrcID `src` (level 3) with `endpoints` paired endpoints.
     fn pair(sink: &mut GpSink, src: u32, endpoints: (u8, &[u8])) {
         let pc = PairingConfiguration {
-            actions: pairing_action::REPLACE,
-            gpd_id: GpdId::SrcId(src),
-            communication_mode: CommunicationMode::DerivedGroupcast,
-            mac_seq_cap: true,
-            rx_on_cap: false,
-            fixed_location: true,
-            device_id: 0x02,
-            groups: &[],
-            assigned_alias: None,
-            groupcast_radius: 0,
-            security: Some(PairingSecurity {
-                level: SecurityLevel::Encrypted,
+            actions:                    pairing_action::REPLACE,
+            gpd_id:                     GpdId::SrcId(src),
+            communication_mode:         CommunicationMode::DerivedGroupcast,
+            mac_seq_cap:                true,
+            rx_on_cap:                  false,
+            fixed_location:             true,
+            device_id:                  0x02,
+            groups:                     &[],
+            assigned_alias:             None,
+            groupcast_radius:           0,
+            security:                   Some(PairingSecurity {
+                level:    SecurityLevel::Encrypted,
                 key_type: KeyType::IndividualKey,
-                key: [0x5A; 16],
+                key:      [0x5A; 16],
             }),
-            frame_counter: Some(10),
+            frame_counter:              Some(10),
             number_of_paired_endpoints: endpoints.0,
-            paired_endpoints: endpoints.1,
-            application_information: None,
+            paired_endpoints:           endpoints.1,
+            application_information:    None,
         };
         let mut b = [0u8; 64];
         let n = pc.encode(&mut b).unwrap();
@@ -401,24 +374,12 @@ mod tests {
             additional_info: None,
         };
         let mut b = [0u8; 64];
-        let n = TranslationTableUpdate::encode(
-            &GpdId::SrcId(src),
-            tt_action::REPLACE,
-            &[record],
-            &mut b,
-        )
-        .unwrap();
-        assert_eq!(
-            command(sink, server_cmd::TRANSLATION_TABLE_UPDATE, &b[..n]),
-            0
-        );
+        let n = TranslationTableUpdate::encode(&GpdId::SrcId(src), tt_action::REPLACE, &[record], &mut b).unwrap();
+        assert_eq!(command(sink, server_cmd::TRANSLATION_TABLE_UPDATE, &b[..n]), 0);
     }
 
     fn snapshot(sink: &GpSink) -> PersistentGpProxyTable {
-        let mut snapshot = PersistentGpProxyTable::capture(EPID, &[])
-            .unwrap()
-            .with_sink(sink.entries())
-            .unwrap();
+        let mut snapshot = PersistentGpProxyTable::capture(EPID, &[]).unwrap().with_sink(sink.entries()).unwrap();
         snapshot.set_translations(sink).unwrap();
         snapshot
     }
@@ -459,21 +420,14 @@ mod tests {
         let (flash, record) = record(store);
         let len = usize::from(u16::from_le_bytes([record[5], record[6]]));
         assert_eq!(record[7], 0);
-        assert!(
-            record[RECORD_PAYLOAD_OFFSET + len..RECORD_CRC_OFFSET]
-                .iter()
-                .all(|b| *b == 0xFF)
-        );
+        assert!(record[RECORD_PAYLOAD_OFFSET + len..RECORD_CRC_OFFSET].iter().all(|b| *b == 0xFF));
         let mut journal = journal(flash);
         let loaded = load(&mut journal);
         assert!(loaded.translation_tail().is_empty());
         let rebooted = restored(&loaded);
         assert_eq!(rebooted.entries().len(), 1);
         assert!(rebooted.translations().is_empty());
-        assert_eq!(
-            rebooted.entries()[0].paired_endpoints,
-            PairedEndpoints::Default
-        );
+        assert_eq!(rebooted.entries()[0].paired_endpoints, PairedEndpoints::Default);
     }
 
     /// Translations and paired endpoints survive a reboot; a reader without
@@ -492,27 +446,19 @@ mod tests {
         let (flash, record) = record(store);
         assert_eq!(record[7], SINK_RECORD_HAS_TRANSLATIONS);
         let len = usize::from(u16::from_le_bytes([record[5], record[6]]));
-        PersistentGpProxyTable::validate_sink_payload(
-            &record[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + len],
-        )
-        .unwrap();
+        PersistentGpProxyTable::validate_sink_payload(&record[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + len])
+            .unwrap();
         assert_eq!(&record[RECORD_PAYLOAD_OFFSET + len..][..3], b"TT\x01");
         let mut journal = journal(flash);
         let rebooted = restored(&load(&mut journal));
         assert_eq!(rebooted.translations(), live.translations());
-        let paired: heapless::Vec<PairedEndpoints, 4> = rebooted
-            .entries()
-            .iter()
-            .map(|e| e.paired_endpoints.clone())
-            .collect();
-        assert_eq!(
-            paired.as_slice(),
-            &[
-                PairedEndpoints::Default,
-                PairedEndpoints::List(heapless::Vec::from_slice(&[2, 3]).unwrap()),
-                PairedEndpoints::None
-            ]
-        );
+        let paired: heapless::Vec<PairedEndpoints, 4> =
+            rebooted.entries().iter().map(|e| e.paired_endpoints.clone()).collect();
+        assert_eq!(paired.as_slice(), &[
+            PairedEndpoints::Default,
+            PairedEndpoints::List(heapless::Vec::from_slice(&[2, 3]).unwrap()),
+            PairedEndpoints::None
+        ]);
     }
 
     /// A counter-only change stays a compact counter record; a translation

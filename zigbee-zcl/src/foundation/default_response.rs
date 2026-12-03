@@ -11,7 +11,7 @@ pub struct DefaultResponse {
     /// The command ID that this is a response to.
     pub command_id: u8,
     /// Status result for the command.
-    pub status: ZclStatus,
+    pub status:     ZclStatus,
 }
 
 impl DefaultResponse {
@@ -20,10 +20,7 @@ impl DefaultResponse {
         if data.len() < 2 {
             return None;
         }
-        Some(Self {
-            command_id: data[0],
-            status: ZclStatus::from_u8(data[1]),
-        })
+        Some(Self { command_id: data[0], status: ZclStatus::from_u8(data[1]) })
     }
 
     /// Serialize to ZCL payload bytes. Returns bytes written (always 2).

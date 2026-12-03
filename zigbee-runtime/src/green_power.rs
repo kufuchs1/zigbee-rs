@@ -13,8 +13,8 @@
 //!   tunnelling;
 //! * `Device_annce` feeds sink address updates and alias conflict detection;
 //! * [`ZigbeeDevice::gp_poll`] transmits due GP Notifications / Commissioning
-//!   Notifications / replies through APS, with the NWK alias the proxy
-//!   selected (GP 1.1 A.3.6.3.3).
+//!   Notifications / replies through APS, with the NWK alias the proxy selected
+//!   (GP 1.1 A.3.6.3.3).
 //!
 //! The application owns the event loop: it calls [`ZigbeeDevice::gp_poll`]
 //! every pass and bounds its receive timeout with
@@ -35,21 +35,35 @@
 //! locally originated, non-unicast commands; the Sink Table shares the GP
 //! journal of [`crate::gp_store`].
 
-use zigbee_aps::ApsTxOptions;
-use zigbee_aps::apsde::{ApsdeDataIndication, ApsdeDataRequest};
-use zigbee_aps::{ApsAddress, ApsAddressMode};
-use zigbee_gp::cluster::GppGpdLink;
-use zigbee_gp::proxy::{
-    CommandEffects, CommissioningEvent, CommissioningExit, DestAddr, GpTx, GpdfOutcome,
-    GroupChange, MAX_TX_PAYLOAD, Proxy, ProxyConfig, TxFrame,
+use crate::{ZigbeeDevice, role::DeviceRole};
+use zigbee_aps::{
+    ApsAddress,
+    ApsAddressMode,
+    ApsTxOptions,
+    apsde::{ApsdeDataIndication, ApsdeDataRequest},
 };
-use zigbee_gp::{GP_CLUSTER_ID, GP_ENDPOINT, GP_PROFILE_ID};
+use zigbee_gp::{
+    GP_CLUSTER_ID,
+    GP_ENDPOINT,
+    GP_PROFILE_ID,
+    cluster::GppGpdLink,
+    proxy::{
+        CommandEffects,
+        CommissioningEvent,
+        CommissioningExit,
+        DestAddr,
+        GpTx,
+        GpdfOutcome,
+        GroupChange,
+        MAX_TX_PAYLOAD,
+        Proxy,
+        ProxyConfig,
+        TxFrame,
+    },
+};
 use zigbee_mac::{MacDriver, McpsDataIndication};
 use zigbee_nwk::DeviceType;
 use zigbee_types::{MacAddress, ShortAddress};
-
-use crate::ZigbeeDevice;
-use crate::role::DeviceRole;
 
 /// Proxy Table capacity of a router built with `green-power`.
 pub const GP_PROXY_TABLE_ENTRIES: usize = 8;
@@ -59,7 +73,8 @@ pub const GP_TX_QUEUE_DEPTH: usize = 4;
 /// The router's Green Power proxy.
 pub type GpProxy = Proxy<GP_PROXY_TABLE_ENTRIES, GP_TX_QUEUE_DEPTH>;
 
-/// Sink Table capacity of a combo (`green-power-sink`): 8, or 16 with `ncp-capacity`.
+/// Sink Table capacity of a combo (`green-power-sink`): 8, or 16 with
+/// `ncp-capacity`.
 #[cfg(feature = "green-power-sink")]
 pub const GP_SINK_TABLE_ENTRIES: usize = crate::ncp_capacity(8, 16);
 /// Queued sink transmissions (GP Pairing, Proxy Commissioning Mode, GP
@@ -80,10 +95,10 @@ const GP_DOWNLINK_FRAME_LEN: usize = 7 + 10 + 1 + zigbee_gp::proxy::MAX_DOWNLINK
 /// A GPDF from the gpTxQueue, due in a GPD's receive window.
 #[cfg(feature = "green-power-bidirectional")]
 pub(crate) struct GpDownlink {
-    frame: [u8; GP_DOWNLINK_FRAME_LEN],
-    len: u8,
+    frame:    [u8; GP_DOWNLINK_FRAME_LEN],
+    len:      u8,
     /// Start instant ([`zigbee_mac::PlatformServices::monotonic_micros`]).
-    at_us: u32,
+    at_us:    u32,
     /// When the reply was built (`green-power-sink`: logged after the TX
     /// with the instant, to show the latency budget).
     #[cfg(feature = "green-power-sink")]
@@ -100,9 +115,9 @@ pub(crate) struct GpRadioReply {
     /// The MAC cannot arm replies: only the task path is used.
     unsupported: bool,
     /// Bytes of the armed frame (MAC sequence number 0), 0 = none armed.
-    len: u8,
-    src_id: u32,
-    frame: [u8; GP_DOWNLINK_FRAME_LEN],
+    len:         u8,
+    src_id:      u32,
+    frame:       [u8; GP_DOWNLINK_FRAME_LEN],
     /// [`zigbee_mac::PlatformServices::monotonic_micros`] when armed: only
     /// GPDFs that ended later can have triggered it.
     armed_at_us: u32,
@@ -133,19 +148,13 @@ const DEVICE_ANNCE: u16 = 0x0013;
 /// Must be sampled at least once per 71-minute microsecond wrap.
 #[derive(Debug, Clone, Copy)]
 struct GpClock {
-    last_us: u32,
+    last_us:      u32,
     remainder_us: u32,
-    now_ms: u32,
+    now_ms:       u32,
 }
 
 impl GpClock {
-    const fn new() -> Self {
-        Self {
-            last_us: 0,
-            remainder_us: 0,
-            now_ms: 0,
-        }
-    }
+    const fn new() -> Self { Self { last_us: 0, remainder_us: 0, now_ms: 0 } }
 
     fn advance(&mut self, now_us: u32) -> u32 {
         let elapsed = u64::from(now_us.wrapping_sub(self.last_us)) + u64::from(self.remainder_us);
@@ -158,30 +167,32 @@ impl GpClock {
 
 /// One frame waiting for [`ZigbeeDevice::gp_poll`].
 struct OutFrame {
-    tx: GpTx,
+    tx:                GpTx,
     zcl_frame_control: u8,
-    tsn: Option<u8>,
+    tsn:               Option<u8>,
 }
 
 /// Green Power runtime state of a router (`green-power` feature).
 pub struct GreenPowerState {
-    proxy: GpProxy,
-    clock: GpClock,
-    /// A reply (Proxy Table / Read Attributes Response) for the next [`ZigbeeDevice::gp_poll`].
-    reply: Option<OutFrame>,
-    tsn: u8,
+    proxy:       GpProxy,
+    clock:       GpClock,
+    /// A reply (Proxy Table / Read Attributes Response) for the next
+    /// [`ZigbeeDevice::gp_poll`].
+    reply:       Option<OutFrame>,
+    tsn:         u8,
     #[cfg(feature = "green-power-pairing-search")]
-    search: pairing_search::SearchState,
-    /// Channel tuned to for a Channel Configuration delivery (`None`: operational).
+    search:      pairing_search::SearchState,
+    /// Channel tuned to for a Channel Configuration delivery (`None`:
+    /// operational).
     #[cfg(feature = "green-power-full-proxy")]
     off_channel: Option<u8>,
     #[cfg(feature = "green-power-bidirectional")]
     radio_reply: GpRadioReply,
     #[cfg(feature = "green-power-sink")]
-    sink: GpSink,
+    sink:        GpSink,
     /// The GP frame being handled was APS-unicast to this node.
     #[cfg(feature = "green-power-sink")]
-    rx_unicast: bool,
+    rx_unicast:  bool,
 }
 
 impl GreenPowerState {
@@ -198,9 +209,9 @@ impl GreenPowerState {
             #[cfg(feature = "green-power-bidirectional")]
             radio_reply: GpRadioReply {
                 unsupported: false,
-                len: 0,
-                src_id: 0,
-                frame: [0; GP_DOWNLINK_FRAME_LEN],
+                len:         0,
+                src_id:      0,
+                frame:       [0; GP_DOWNLINK_FRAME_LEN],
                 armed_at_us: 0,
             },
             #[cfg(feature = "green-power-sink")]
@@ -212,9 +223,10 @@ impl GreenPowerState {
 
     /// Initialize `*dst` in place.
     ///
-    /// Out of line on purpose: the device builder writes `ZigbeeDevice` in place, and
-    /// constructing this value inside the builder kept a temporary in the builder's frame,
-    /// on the deepest boot stack chain (`compose -> assemble_into -> NwkLayer::write_into`).
+    /// Out of line on purpose: the device builder writes `ZigbeeDevice` in
+    /// place, and constructing this value inside the builder kept a temporary
+    /// in the builder's frame, on the deepest boot stack chain (`compose ->
+    /// assemble_into -> NwkLayer::write_into`).
     ///
     /// # Safety
     ///
@@ -243,9 +255,7 @@ impl GreenPowerState {
     /// node (GP Notification Response, Sink Table Response, Default
     /// Response only answer unicast requests).
     #[cfg(feature = "green-power-sink")]
-    pub(crate) fn set_rx_unicast(&mut self, unicast: bool) {
-        self.rx_unicast = unicast;
-    }
+    pub(crate) fn set_rx_unicast(&mut self, unicast: bool) { self.rx_unicast = unicast; }
 
     fn next_tsn(&mut self) -> u8 {
         self.tsn = self.tsn.wrapping_add(1);
@@ -253,44 +263,30 @@ impl GreenPowerState {
     }
 }
 
-/// Approximate the received RSSI from the 802.15.4 LQI for the GPP-GPD link byte (the
-/// MAC indication carries no RSSI). It inverts the stack-wide RSSI-derived LQI policy
-/// (`zigbee_mac::lqi::from_rssi_dbm`, linear over −100..−20 dBm), and the Link quality
-/// follows the RSSI bands of [`GppGpdLink::from_rssi`].
-fn link_from_lqi(lqi: u8) -> GppGpdLink {
-    GppGpdLink::from_rssi(-100 + (i16::from(lqi) * 80 / 255))
-}
+/// Approximate the received RSSI from the 802.15.4 LQI for the GPP-GPD link
+/// byte (the MAC indication carries no RSSI). It inverts the stack-wide
+/// RSSI-derived LQI policy (`zigbee_mac::lqi::from_rssi_dbm`, linear over
+/// −100..−20 dBm), and the Link quality follows the RSSI bands of
+/// [`GppGpdLink::from_rssi`].
+fn link_from_lqi(lqi: u8) -> GppGpdLink { GppGpdLink::from_rssi(-100 + (i16::from(lqi) * 80 / 255)) }
 
 /// Split a ZCL frame into (frame control, TSN, command, payload).
 fn parse_zcl(frame: &[u8]) -> Option<(u8, u8, u8, &[u8])> {
     let fc = *frame.first()?;
-    let header_len = if fc & ZCL_MANUFACTURER_SPECIFIC != 0 {
-        5
-    } else {
-        3
-    };
+    let header_len = if fc & ZCL_MANUFACTURER_SPECIFIC != 0 { 5 } else { 3 };
     if frame.len() < header_len {
         return None;
     }
-    Some((
-        fc,
-        frame[header_len - 2],
-        frame[header_len - 1],
-        &frame[header_len..],
-    ))
+    Some((fc, frame[header_len - 2], frame[header_len - 1], &frame[header_len..]))
 }
 
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// The Green Power proxy (Proxy Table inspection and persistence).
-    pub fn gp_proxy(&self) -> &GpProxy {
-        &self.green_power.proxy
-    }
+    pub fn gp_proxy(&self) -> &GpProxy { &self.green_power.proxy }
 
     /// Mutable access to the Green Power proxy, e.g. to restore the Proxy
     /// Table from [`crate::gp_store`] after boot.
-    pub fn gp_proxy_mut(&mut self) -> &mut GpProxy {
-        &mut self.green_power.proxy
-    }
+    pub fn gp_proxy_mut(&mut self) -> &mut GpProxy { &mut self.green_power.proxy }
 
     /// Whether the Proxy Table (or, with `green-power-sink`, the Sink Table)
     /// changed since the last call (persist it).
@@ -304,9 +300,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     }
 
     /// Request the Proxy Table be persisted again (a failed write).
-    pub(crate) fn gp_mark_dirty(&mut self) {
-        self.green_power.proxy.mark_dirty();
-    }
+    pub(crate) fn gp_mark_dirty(&mut self) { self.green_power.proxy.mark_dirty(); }
 
     /// Re-add the GP endpoint to every group the restored Proxy Table needs,
     /// in case the APS group table snapshot is older than the Proxy Table.
@@ -315,14 +309,14 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         for group in self.green_power.proxy.required_groups() {
             let _ = aps.apsme_add_group(&zigbee_aps::apsme::ApsmeAddGroupRequest {
                 group_address: group,
-                endpoint: GP_ENDPOINT,
+                endpoint:      GP_ENDPOINT,
             });
         }
         #[cfg(feature = "green-power-sink")]
         for group in self.green_power.sink.required_groups() {
             let _ = aps.apsme_add_group(&zigbee_aps::apsme::ApsmeAddGroupRequest {
                 group_address: group,
-                endpoint: GP_ENDPOINT,
+                endpoint:      GP_ENDPOINT,
             });
         }
     }
@@ -361,10 +355,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// the GPD's counter, as without the sink.
     #[cfg(all(feature = "green-power-bidirectional", feature = "green-power-sink"))]
     #[inline(never)]
-    pub(crate) fn gp_downlink_first(
-        &mut self,
-        indication: &McpsDataIndication,
-    ) -> Option<GpDownlink> {
+    pub(crate) fn gp_downlink_first(&mut self, indication: &McpsDataIndication) -> Option<GpDownlink> {
         if !self.gp_active() {
             return None;
         }
@@ -377,15 +368,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// GPDF it triggers (GP 1.1 A.3.9.1) is returned, already built and
     /// scheduled [`ProxyConfig::tx_offset_us`] after the end of
     /// `indication`, for [`Self::gp_send_downlink`].
-    #[cfg(all(
-        feature = "green-power-bidirectional",
-        not(feature = "green-power-sink")
-    ))]
+    #[cfg(all(feature = "green-power-bidirectional", not(feature = "green-power-sink")))]
     #[inline(never)]
-    pub(crate) fn gp_receive_gpdf_bidirectional(
-        &mut self,
-        indication: &McpsDataIndication,
-    ) -> Option<GpDownlink> {
+    pub(crate) fn gp_receive_gpdf_bidirectional(&mut self, indication: &McpsDataIndication) -> Option<GpDownlink> {
         if !self.gp_active() {
             return None;
         }
@@ -411,12 +396,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             MacAddress::Extended(_, ieee) => Some(ieee),
             _ => None,
         };
-        let frame = zigbee_gp::frame::parse(
-            indication.payload.as_slice(),
-            indication.payload.mac_sequence(),
-            mac_src_ieee,
-        )
-        .ok()?;
+        let frame =
+            zigbee_gp::frame::parse(indication.payload.as_slice(), indication.payload.mac_sequence(), mac_src_ieee)
+                .ok()?;
         // A trigger of the reply armed in the radio (the criteria of
         // `zigbee_mac::gp_reply::gpdf_triggers_reply`) is the radio's to
         // answer, and already answered when the task is late: no second,
@@ -442,10 +424,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         };
         let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
         // The MAC sequence number is set from macDSN when sending.
-        let len =
-            self.green_power
-                .proxy
-                .take_downlink(mac, &frame, now_ms, 0, &mut downlink.frame)?;
+        let len = self.green_power.proxy.take_downlink(mac, &frame, now_ms, 0, &mut downlink.frame)?;
         downlink.len = len as u8;
         #[cfg(feature = "green-power-sink")]
         {
@@ -463,9 +442,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
         if let Ok(PibValue::U8(dsn)) = mac.mlme_get(PibAttribute::MacDsn).await {
             downlink.frame[2] = dsn;
-            let _ = mac
-                .mlme_set(PibAttribute::MacDsn, PibValue::U8(dsn.wrapping_add(1)))
-                .await;
+            let _ = mac.mlme_set(PibAttribute::MacDsn, PibValue::U8(dsn.wrapping_add(1))).await;
         }
         let frame = &downlink.frame[..usize::from(downlink.len)];
         let result = mac.transmit_raw_at(frame, downlink.at_us).await;
@@ -480,13 +457,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         {
             let tx_offset = self.green_power.proxy.config().tx_offset_us;
             let rx_end = downlink.at_us.wrapping_sub(tx_offset);
-            let done = self
-                .bdb
-                .zdo()
-                .nwk()
-                .mac()
-                .monotonic_micros()
-                .wrapping_sub(rx_end);
+            let done = self.bdb.zdo().nwk().mac().monotonic_micros().wrapping_sub(rx_end);
             let built = downlink.built_us.wrapping_sub(rx_end) as i32;
             match result {
                 Ok(()) => log::info!(
@@ -522,24 +493,18 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         }
         let channel = wanted.unwrap_or(self.bdb.zdo().nwk().nib().logical_channel);
         let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        match mac
-            .mlme_set(
-                zigbee_mac::PibAttribute::PhyCurrentChannel,
-                zigbee_mac::PibValue::U8(channel),
-            )
-            .await
-        {
+        match mac.mlme_set(zigbee_mac::PibAttribute::PhyCurrentChannel, zigbee_mac::PibValue::U8(channel)).await {
             Ok(()) => {
                 log::info!("[GP] radio on channel {}", channel);
                 self.green_power.off_channel = wanted;
-            }
+            },
             Err(error) => {
                 log::warn!("[GP] channel {} switch failed: {:?}", channel, error);
                 if wanted.is_some() {
                     // Give up the delivery rather than retrying every pass.
                     self.green_power.proxy.abandon_transmit_channel();
                 }
-            }
+            },
         }
     }
 
@@ -564,7 +529,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             Err(error) => {
                 log::debug!("[GP] GPDF rejected: {:?}", error);
                 return;
-            }
+            },
         };
         let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
         self.green_power.proxy.set_own_nwk(own_nwk);
@@ -574,7 +539,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         match outcome {
             GpdfOutcome::Dropped(reason) => {
                 log::debug!("[GP] GPDF {:?} dropped: {:?}", frame.header.gpd_id, reason)
-            }
+            },
             _ => log::info!("[GP] GPDF {:?}: {:?}", frame.header.gpd_id, outcome),
         }
         // Combo: the sink processes the GPDF itself (never tunnelled to us).
@@ -603,12 +568,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             return false;
         }
         let addressed = match (indication.dst_addr_mode, indication.dst_address) {
-            (ApsAddressMode::Group, ApsAddress::Group(group)) => self
-                .bdb
-                .zdo()
-                .aps()
-                .group_member_endpoints(group)
-                .contains(&GP_ENDPOINT),
+            (ApsAddressMode::Group, ApsAddress::Group(group)) => {
+                self.bdb.zdo().aps().group_member_endpoints(group).contains(&GP_ENDPOINT)
+            },
             _ => matches!(indication.dst_endpoint, GP_ENDPOINT | 0xFF),
         };
         if !addressed {
@@ -637,10 +599,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         if fc & 0x03 == ZCL_CLUSTER_SPECIFIC {
             if to_client {
                 let mut reply = None;
-                let result = self
-                    .green_power
-                    .proxy
-                    .on_client_command(src_addr, command, payload, now_ms, &mut reply);
+                let result = self.green_power.proxy.on_client_command(src_addr, command, payload, now_ms, &mut reply);
                 // A window that elapsed before this command is reported
                 // ahead of what the command did.
                 self.gp_log_commissioning_timeout();
@@ -658,11 +617,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             } else {
                 // Another proxy's GP Notification: lets us drop a duplicate
                 // of the same GPDF still waiting out its tunnelling delay.
-                if let Some(cancelled) = self
-                    .green_power
-                    .proxy
-                    .on_server_command(src_addr, command, payload)
-                {
+                if let Some(cancelled) = self.green_power.proxy.on_server_command(src_addr, command, payload) {
                     log::debug!(
                         "[GP] forward {:?} fc {} cancelled: 0x{:04X} tunnelled it first",
                         cancelled.gpd_id,
@@ -677,7 +632,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             match command {
                 ZCL_READ_ATTRIBUTES => self.gp_read_attributes(src_addr, tsn, payload),
                 ZCL_WRITE_ATTRIBUTES => self.gp_write_attributes(src_addr, tsn, payload),
-                _ => {}
+                _ => {},
             }
         }
         // GP server attributes (sink, 0x0000-0x0007).
@@ -686,7 +641,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             match command {
                 ZCL_READ_ATTRIBUTES => self.gp_sink_read_attributes(src_addr, tsn, payload),
                 ZCL_WRITE_ATTRIBUTES => self.gp_sink_write_attributes(src_addr, tsn, payload),
-                _ => {}
+                _ => {},
             }
         }
         true
@@ -699,9 +654,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 GroupChange::Join(group) => {
                     let _ = aps.apsme_add_group(&zigbee_aps::apsme::ApsmeAddGroupRequest {
                         group_address: group,
-                        endpoint: GP_ENDPOINT,
+                        endpoint:      GP_ENDPOINT,
                     });
-                }
+                },
                 GroupChange::Leave(group) => {
                     // The combo's sink may still need the group.
                     #[cfg(feature = "green-power-sink")]
@@ -710,37 +665,28 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                     }
                     let _ = aps.apsme_remove_group(&zigbee_aps::apsme::ApsmeRemoveGroupRequest {
                         group_address: group,
-                        endpoint: GP_ENDPOINT,
+                        endpoint:      GP_ENDPOINT,
                     });
-                }
+                },
             }
         }
         match effects.commissioning {
-            Some(CommissioningEvent::Entered {
-                originator,
-                window_s,
-            }) => log::info!(
-                "[GP] proxy commissioning mode entered by 0x{:04X}, window {:?} s",
-                originator,
-                window_s
-            ),
-            Some(CommissioningEvent::Replaced { window_s }) => log::info!(
-                "[GP] proxy commissioning window replaced, window {:?} s",
-                window_s
-            ),
+            Some(CommissioningEvent::Entered { originator, window_s }) => {
+                log::info!("[GP] proxy commissioning mode entered by 0x{:04X}, window {:?} s", originator, window_s)
+            },
+            Some(CommissioningEvent::Replaced { window_s }) => {
+                log::info!("[GP] proxy commissioning window replaced, window {:?} s", window_s)
+            },
             Some(CommissioningEvent::Left(reason)) => {
                 log::info!("[GP] proxy commissioning mode left: {:?}", reason)
-            }
-            None => {}
+            },
+            None => {},
         }
     }
 
     fn gp_log_commissioning_timeout(&mut self) {
         if self.green_power.proxy.take_commissioning_timeout() {
-            log::info!(
-                "[GP] proxy commissioning mode left: {:?}",
-                CommissioningExit::Timeout
-            );
+            log::info!("[GP] proxy commissioning mode left: {:?}", CommissioningExit::Timeout);
         }
     }
 
@@ -751,25 +697,17 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         for id in request.chunks_exact(2) {
             let id_bytes = [id[0], id[1]];
             let record_start = payload.len();
-            let ok = match self
-                .green_power
-                .proxy
-                .read_attribute(u16::from_le_bytes(id_bytes), &mut value)
-            {
+            let ok = match self.green_power.proxy.read_attribute(u16::from_le_bytes(id_bytes), &mut value) {
                 Ok(Some((data_type, len))) => {
                     payload.extend_from_slice(&id_bytes).is_ok()
                         && payload.push(0x00).is_ok()
                         && payload.push(data_type).is_ok()
                         && payload.extend_from_slice(&value[..len]).is_ok()
-                }
+                },
                 Ok(None) => {
-                    payload.extend_from_slice(&id_bytes).is_ok()
-                        && payload.push(ZCL_UNSUPPORTED_ATTRIBUTE).is_ok()
-                }
-                Err(_) => {
-                    payload.extend_from_slice(&id_bytes).is_ok()
-                        && payload.push(ZCL_INSUFFICIENT_SPACE).is_ok()
-                }
+                    payload.extend_from_slice(&id_bytes).is_ok() && payload.push(ZCL_UNSUPPORTED_ATTRIBUTE).is_ok()
+                },
+                Err(_) => payload.extend_from_slice(&id_bytes).is_ok() && payload.push(ZCL_INSUFFICIENT_SPACE).is_ok(),
             };
             if !ok || payload.len() > MAX_TX_PAYLOAD {
                 // ZCL 2.5.2.3: stop at the last record that fits.
@@ -778,43 +716,30 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             }
         }
         self.green_power.reply = Some(OutFrame {
-            tx: GpTx {
-                dest: DestAddr::Unicast {
-                    nwk: src_addr,
-                    ieee: None,
-                },
-                alias: None,
+            tx:                GpTx {
+                dest:   DestAddr::Unicast { nwk: src_addr, ieee: None },
+                alias:  None,
                 radius: 0,
-                frame: TxFrame::GpCommand {
-                    command_id: ZCL_READ_ATTRIBUTES_RESPONSE,
-                    payload,
-                },
+                frame:  TxFrame::GpCommand { command_id: ZCL_READ_ATTRIBUTES_RESPONSE, payload },
             },
             zcl_frame_control: ZCL_SERVER_TO_CLIENT | ZCL_DISABLE_DEFAULT_RESPONSE,
-            tsn: Some(tsn),
+            tsn:               Some(tsn),
         });
     }
 
     /// Apply Write Attributes to the Full Proxy retry controls and answer
     /// unsupported/read-only attributes with their ZCL status.
     fn gp_write_attributes(&mut self, src_addr: u16, tsn: u8, request: &[u8]) {
-        let (command_id, payload) =
-            gp_write_attributes_response(&mut self.green_power.proxy, request);
+        let (command_id, payload) = gp_write_attributes_response(&mut self.green_power.proxy, request);
         self.green_power.reply = Some(OutFrame {
-            tx: GpTx {
-                dest: DestAddr::Unicast {
-                    nwk: src_addr,
-                    ieee: None,
-                },
-                alias: None,
+            tx:                GpTx {
+                dest:   DestAddr::Unicast { nwk: src_addr, ieee: None },
+                alias:  None,
                 radius: 0,
-                frame: TxFrame::GpCommand {
-                    command_id,
-                    payload,
-                },
+                frame:  TxFrame::GpCommand { command_id, payload },
             },
             zcl_frame_control: ZCL_SERVER_TO_CLIENT | ZCL_DISABLE_DEFAULT_RESPONSE,
-            tsn: Some(tsn),
+            tsn:               Some(tsn),
         });
     }
 
@@ -838,14 +763,11 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         // so no platform entropy harvester or DRBG (software AES on
         // TLSR8258) is linked into router images for it.
         let now_us = self.bdb.zdo().nwk().mac().monotonic_micros();
-        let ieee_mix = ieee.iter().fold(u32::from(nwk), |acc, &b| {
-            acc.rotate_left(5) ^ u32::from(b).wrapping_mul(0x9E37_79B9)
-        });
+        let ieee_mix =
+            ieee.iter().fold(u32::from(nwk), |acc, &b| acc.rotate_left(5) ^ u32::from(b).wrapping_mul(0x9E37_79B9));
         let random = zigbee_nwk::routing::routing_random_sample(now_us ^ ieee_mix);
         let now_ms = self.gp_now_ms();
-        self.green_power
-            .proxy
-            .on_device_annce(nwk, ieee, now_ms, random);
+        self.green_power.proxy.on_device_annce(nwk, ieee, now_ms, random);
     }
 
     /// Microseconds until [`gp_poll`](Self::gp_poll) has work, `None` when
@@ -868,26 +790,19 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         #[cfg(not(feature = "green-power-sink"))]
         let deadline = self.green_power.proxy.next_deadline()?;
         #[cfg(feature = "green-power-sink")]
-        let deadline = match (
-            self.green_power.proxy.next_deadline(),
-            self.green_power.sink.next_deadline(),
-        ) {
+        let deadline = match (self.green_power.proxy.next_deadline(), self.green_power.sink.next_deadline()) {
             (Some(a), Some(b)) => {
                 if b.wrapping_sub(a) < 0x8000_0000 {
                     a
                 } else {
                     b
                 }
-            }
+            },
             (a, b) => a.or(b)?,
         };
         let now_ms = self.gp_now_ms();
         let remaining_ms = deadline.wrapping_sub(now_ms);
-        Some(if remaining_ms >= 0x8000_0000 {
-            0
-        } else {
-            remaining_ms.saturating_mul(1_000)
-        })
+        Some(if remaining_ms >= 0x8000_0000 { 0 } else { remaining_ms.saturating_mul(1_000) })
     }
 
     /// Transmit due Green Power frames (tunnelled GP Notifications and
@@ -925,12 +840,8 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                     let Some(tx) = tx else {
                         break;
                     };
-                    OutFrame {
-                        tx,
-                        zcl_frame_control: ZCL_CLUSTER_SPECIFIC | ZCL_DISABLE_DEFAULT_RESPONSE,
-                        tsn: None,
-                    }
-                }
+                    OutFrame { tx, zcl_frame_control: ZCL_CLUSTER_SPECIFIC | ZCL_DISABLE_DEFAULT_RESPONSE, tsn: None }
+                },
             };
             self.gp_transmit(frame).await;
         }
@@ -952,13 +863,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let now_ms = self.gp_now_ms();
         let mut frame = [0u8; GP_DOWNLINK_FRAME_LEN];
         let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        let candidate = self
-            .green_power
-            .proxy
-            .radio_downlink(mac, now_ms, 0, &mut frame);
+        let candidate = self.green_power.proxy.radio_downlink(mac, now_ms, 0, &mut frame);
         let armed = &self.green_power.radio_reply;
-        let current =
-            (armed.len != 0).then(|| (armed.src_id, &armed.frame[..usize::from(armed.len)]));
+        let current = (armed.len != 0).then(|| (armed.src_id, &armed.frame[..usize::from(armed.len)]));
         if candidate.map(|(src_id, len)| (src_id, &frame[..len])) == current {
             return;
         }
@@ -969,9 +876,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let mut on_air = frame;
         if let Ok(PibValue::U8(dsn)) = mac.mlme_get(PibAttribute::MacDsn).await {
             on_air[2] = dsn;
-            let _ = mac
-                .mlme_set(PibAttribute::MacDsn, PibValue::U8(dsn.wrapping_add(1)))
-                .await;
+            let _ = mac.mlme_set(PibAttribute::MacDsn, PibValue::U8(dsn.wrapping_add(1))).await;
         }
         let offset_us = self.green_power.proxy.config().tx_offset_us;
         let armed_at_us = mac.monotonic_micros();
@@ -982,11 +887,11 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 reply.src_id = src_id;
                 reply.frame = frame;
                 reply.armed_at_us = armed_at_us;
-            }
+            },
             Err(zigbee_mac::MacError::Unsupported) => {
                 reply.unsupported = true;
                 reply.len = 0;
-            }
+            },
             // E.g. a reply counting down: retried on the next poll.
             Err(_) => reply.len = 0,
         }
@@ -996,12 +901,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     fn gp_disarm_radio_reply(&mut self) {
         if self.green_power.radio_reply.len != 0 {
             self.green_power.radio_reply.len = 0;
-            self.bdb
-                .zdo_mut()
-                .aps_mut()
-                .nwk_mut()
-                .mac_mut()
-                .disarm_gp_reply();
+            self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().disarm_gp_reply();
         }
     }
 
@@ -1024,7 +924,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                     len,
                     outcome.after_us
                 );
-            }
+            },
             Err(error) => log::warn!(
                 "[GP] TempMaster GPDF not sent by the radio: {:?} at +{} us after the GPDF",
                 error,
@@ -1038,19 +938,13 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             DestAddr::Group(group) => (ApsAddressMode::Group, ApsAddress::Group(group)),
             DestAddr::Broadcast(addr) | DestAddr::Unicast { nwk: addr, .. } => {
                 (ApsAddressMode::Short, ApsAddress::Short(ShortAddress(addr)))
-            }
+            },
         };
         let mut buffer = [0u8; 3 + MAX_TX_PAYLOAD];
         let (len, endpoint, profile_id, cluster_id) = match &frame.tx.frame {
-            TxFrame::GpCommand {
-                command_id,
-                payload,
-            } => {
+            TxFrame::GpCommand { command_id, payload } => {
                 if payload.len() > MAX_TX_PAYLOAD {
-                    log::warn!(
-                        "[GP] {}-byte GP command does not fit a frame",
-                        payload.len()
-                    );
+                    log::warn!("[GP] {}-byte GP command does not fit a frame", payload.len());
                     return;
                 }
                 let tsn = match frame.tsn {
@@ -1062,7 +956,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 buffer[2] = *command_id;
                 buffer[3..3 + payload.len()].copy_from_slice(payload);
                 (3 + payload.len(), GP_ENDPOINT, GP_PROFILE_ID, GP_CLUSTER_ID)
-            }
+            },
             TxFrame::DeviceAnnce { alias } => {
                 // A.3.6.3.4.2: ZDO TSN 0, alias, IEEE all-ones, capability
                 // all zero (security capability inherited: not set).
@@ -1071,7 +965,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 buffer[3..11].copy_from_slice(&[0xFF; 8]);
                 buffer[11] = 0;
                 (12, 0, 0x0000, DEVICE_ANNCE)
-            }
+            },
         };
         let request = ApsdeDataRequest {
             dst_addr_mode,
@@ -1081,35 +975,23 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             cluster_id,
             src_endpoint: endpoint,
             payload: &buffer[..len],
-            tx_options: ApsTxOptions {
-                use_nwk_key: true,
-                ..ApsTxOptions::default()
-            },
+            tx_options: ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
             radius: frame.tx.radius,
             alias_src_addr: frame.tx.alias.map(|(addr, _)| ShortAddress(addr)),
             alias_seq: frame.tx.alias.map(|(_, seq)| seq),
         };
-        if let Err(status) = self
-            .bdb
-            .zdo_mut()
-            .aps_mut()
-            .apsde_data_request(&request)
-            .await
-        {
+        if let Err(status) = self.bdb.zdo_mut().aps_mut().apsde_data_request(&request).await {
             log::warn!("[GP] TX to {:?} failed: {:?}", frame.tx.dest, status);
         }
     }
 }
 
 #[cfg(feature = "green-power-sink")]
-fn gp_log_sink_outcome(
-    gpd: Option<zigbee_gp::types::GpdId>,
-    outcome: zigbee_gp::sink::SinkOutcome,
-) {
+fn gp_log_sink_outcome(gpd: Option<zigbee_gp::types::GpdId>, outcome: zigbee_gp::sink::SinkOutcome) {
     match outcome {
         zigbee_gp::sink::SinkOutcome::Dropped(reason) => {
             log::debug!("[GP] sink {:?} dropped: {:?}", gpd, reason)
-        }
+        },
         _ => log::info!("[GP] sink {:?}: {:?}", gpd, outcome),
     }
 }
@@ -1118,19 +1000,9 @@ fn gp_log_sink_outcome(
 fn gp_log_sink_command(src: u16, command: u8, outcome: zigbee_gp::sink::SinkOutcome) {
     match outcome {
         zigbee_gp::sink::SinkOutcome::Dropped(reason) => {
-            log::debug!(
-                "[GP] sink cmd 0x{:02X} from 0x{:04X} dropped: {:?}",
-                command,
-                src,
-                reason
-            )
-        }
-        _ => log::info!(
-            "[GP] sink cmd 0x{:02X} from 0x{:04X}: {:?}",
-            command,
-            src,
-            outcome
-        ),
+            log::debug!("[GP] sink cmd 0x{:02X} from 0x{:04X} dropped: {:?}", command, src, reason)
+        },
+        _ => log::info!("[GP] sink cmd 0x{:02X} from 0x{:04X}: {:?}", command, src, outcome),
     }
 }
 
@@ -1152,15 +1024,9 @@ fn gp_read_attributes_payload(
                     && payload.push(0x00).is_ok()
                     && payload.push(data_type).is_ok()
                     && payload.extend_from_slice(&value[..len]).is_ok()
-            }
-            Ok(None) => {
-                payload.extend_from_slice(&id_bytes).is_ok()
-                    && payload.push(ZCL_UNSUPPORTED_ATTRIBUTE).is_ok()
-            }
-            Err(_) => {
-                payload.extend_from_slice(&id_bytes).is_ok()
-                    && payload.push(ZCL_INSUFFICIENT_SPACE).is_ok()
-            }
+            },
+            Ok(None) => payload.extend_from_slice(&id_bytes).is_ok() && payload.push(ZCL_UNSUPPORTED_ATTRIBUTE).is_ok(),
+            Err(_) => payload.extend_from_slice(&id_bytes).is_ok() && payload.push(ZCL_INSUFFICIENT_SPACE).is_ok(),
         };
         if !ok || payload.len() > MAX_TX_PAYLOAD {
             payload.truncate(record_start);
@@ -1176,42 +1042,34 @@ fn gp_read_attributes_payload(
 fn gp_sink_write_attributes_response(
     sink: &mut GpSink,
     request: &[u8],
-) -> (
-    u8,
-    heapless::Vec<u8, { zigbee_gp::proxy::MAX_GP_COMMAND_LEN }>,
-) {
-    use zigbee_zcl::ZclStatus;
-    use zigbee_zcl::data_types::ZclValue;
-    use zigbee_zcl::foundation::write_attributes::{
-        WriteAttributeStatusRecord, WriteAttributesRequest, WriteAttributesResponse,
+) -> (u8, heapless::Vec<u8, { zigbee_gp::proxy::MAX_GP_COMMAND_LEN }>) {
+    use zigbee_zcl::{
+        ZclStatus,
+        data_types::ZclValue,
+        foundation::write_attributes::{WriteAttributeStatusRecord, WriteAttributesRequest, WriteAttributesResponse},
     };
     let mut payload = heapless::Vec::new();
     let Ok(parsed) = WriteAttributesRequest::parse_checked(request) else {
-        let _ =
-            payload.extend_from_slice(&[ZCL_WRITE_ATTRIBUTES, ZclStatus::MalformedCommand as u8]);
+        let _ = payload.extend_from_slice(&[ZCL_WRITE_ATTRIBUTES, ZclStatus::MalformedCommand as u8]);
         return (ZCL_DEFAULT_RESPONSE, payload);
     };
-    let mut applied = WriteAttributesResponse {
-        records: heapless::Vec::new(),
-    };
+    let mut applied = WriteAttributesResponse { records: heapless::Vec::new() };
     for record in &parsed.request.records {
         let mut raw = [0u8; 2];
         let value: &[u8] = match record.value {
             ZclValue::Bitmap8(v) | ZclValue::U8(v) => {
                 raw[0] = v;
                 &raw[..1]
-            }
+            },
             ZclValue::U16(v) => {
                 raw = v.to_le_bytes();
                 &raw[..2]
-            }
+            },
             _ => &[],
         };
         let status = sink.write_attribute(record.id.0, record.data_type as u8, value);
-        let _ = applied.records.push(WriteAttributeStatusRecord {
-            status: ZclStatus::from_u8(status),
-            id: record.id,
-        });
+        let _ =
+            applied.records.push(WriteAttributeStatusRecord { status: ZclStatus::from_u8(status), id: record.id });
     }
     let response = parsed.merge_in_request_order(&applied);
     let mut encoded = [0u8; zigbee_gp::proxy::MAX_GP_COMMAND_LEN];
@@ -1223,49 +1081,33 @@ fn gp_sink_write_attributes_response(
 #[cfg(feature = "green-power-sink")]
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// The combo's Green Power sink (Sink Table inspection).
-    pub fn gp_sink(&self) -> &GpSink {
-        &self.green_power.sink
-    }
+    pub fn gp_sink(&self) -> &GpSink { &self.green_power.sink }
 
     /// Mutable access to the sink, e.g. to apply the product's
     /// [`zigbee_gp::sink::SinkConfig`] at boot.
-    pub fn gp_sink_mut(&mut self) -> &mut GpSink {
-        &mut self.green_power.sink
-    }
+    pub fn gp_sink_mut(&mut self) -> &mut GpSink { &mut self.green_power.sink }
 
     /// Choose the local application endpoint that receives translated GPD
     /// commands (`None`: GPD commands are only reported as events).
-    pub fn gp_sink_set_endpoint(&mut self, endpoint: Option<u8>) {
-        self.green_power.sink.set_endpoint(endpoint);
-    }
+    pub fn gp_sink_set_endpoint(&mut self, endpoint: Option<u8>) { self.green_power.sink.set_endpoint(endpoint); }
 
     /// Enter sink commissioning mode (e.g. on a button press), optionally
     /// putting the network's proxies into commissioning mode too. Fails with
     /// [`zigbee_gp::Error::Unsupported`] while this node is not a joined
     /// router or when gpsSecurityLevel asks to involve the Trust Center.
-    pub fn gp_sink_enter_commissioning(
-        &mut self,
-        involve_proxies: bool,
-    ) -> Result<(), zigbee_gp::Error> {
+    pub fn gp_sink_enter_commissioning(&mut self, involve_proxies: bool) -> Result<(), zigbee_gp::Error> {
         if !self.gp_active() {
             return Err(zigbee_gp::Error::Unsupported);
         }
         self.gp_sink_sync();
         let now_ms = self.gp_now_ms();
-        self.green_power
-            .sink
-            .enter_commissioning(now_ms, involve_proxies)?;
-        log::info!(
-            "[GP] sink commissioning mode entered (proxies {})",
-            involve_proxies
-        );
+        self.green_power.sink.enter_commissioning(now_ms, involve_proxies)?;
+        log::info!("[GP] sink commissioning mode entered (proxies {})", involve_proxies);
         Ok(())
     }
 
     /// Leave sink commissioning mode.
-    pub fn gp_sink_exit_commissioning(&mut self) {
-        self.green_power.sink.exit_commissioning();
-    }
+    pub fn gp_sink_exit_commissioning(&mut self) { self.green_power.sink.exit_commissioning(); }
 
     /// Remove a GPD from the Sink Table (GP Pairing with RemoveGPD is
     /// broadcast by the next [`gp_poll`](Self::gp_poll)).
@@ -1277,19 +1119,12 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 
     /// Next sink event (commissioning, decommissioning, untranslated GPD
     /// commands such as attribute reports).
-    pub fn gp_sink_take_event(&mut self) -> Option<zigbee_gp::sink::SinkEvent> {
-        self.green_power.sink.take_event()
-    }
+    pub fn gp_sink_take_event(&mut self) -> Option<zigbee_gp::sink::SinkEvent> { self.green_power.sink.take_event() }
 
     /// Give the sink this node's current addresses and channel.
     pub(crate) fn gp_sink_sync(&mut self) {
         let nib = self.bdb.zdo().nwk().nib();
-        let (nwk, ieee, pan_id, channel) = (
-            nib.network_address.0,
-            nib.ieee_address,
-            nib.pan_id.0,
-            nib.logical_channel,
-        );
+        let (nwk, ieee, pan_id, channel) = (nib.network_address.0, nib.ieee_address, nib.pan_id.0, nib.logical_channel);
         let bidirectional = self.green_power.proxy.bidirectional();
         let sink = &mut self.green_power.sink;
         crate::gp_sink_keys::sync(sink, &self.bdb, nwk, ieee, pan_id);
@@ -1306,18 +1141,18 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 GroupChange::Join(group) => {
                     let _ = aps.apsme_add_group(&zigbee_aps::apsme::ApsmeAddGroupRequest {
                         group_address: group,
-                        endpoint: GP_ENDPOINT,
+                        endpoint:      GP_ENDPOINT,
                     });
-                }
+                },
                 GroupChange::Leave(group) => {
                     if self.green_power.proxy.required_groups().any(|g| g == group) {
                         continue;
                     }
                     let _ = aps.apsme_remove_group(&zigbee_aps::apsme::ApsmeRemoveGroupRequest {
                         group_address: group,
-                        endpoint: GP_ENDPOINT,
+                        endpoint:      GP_ENDPOINT,
                     });
-                }
+                },
             }
         }
     }
@@ -1325,66 +1160,43 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// A GP server command (client → server) for the sink. Unicast requests
     /// get a ZCL Default Response on error or when it was not disabled
     /// (ZCL 2.5.12).
-    fn gp_sink_server_command(
-        &mut self,
-        src_addr: u16,
-        fc: u8,
-        tsn: u8,
-        command: u8,
-        payload: &[u8],
-        now_ms: u32,
-    ) {
+    fn gp_sink_server_command(&mut self, src_addr: u16, fc: u8, tsn: u8, command: u8, payload: &[u8], now_ms: u32) {
         const ZCL_MALFORMED_COMMAND: u8 = 0x80;
         const ZCL_UNSUP_CLUSTER_COMMAND: u8 = 0x81;
         self.gp_sink_sync();
         let unicast = self.green_power.rx_unicast;
-        let command_frame = zigbee_gp::sink::ServerCommand {
-            src_nwk: src_addr,
-            unicast,
-            tsn,
-            command_id: command,
-            payload,
-        };
+        let command_frame =
+            zigbee_gp::sink::ServerCommand { src_nwk: src_addr, unicast, tsn, command_id: command, payload };
         let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        let status = match self
-            .green_power
-            .sink
-            .on_server_command(mac, &command_frame, now_ms)
-        {
+        let status = match self.green_power.sink.on_server_command(mac, &command_frame, now_ms) {
             Ok((status, outcome)) => {
                 if let Some(outcome) = outcome {
                     self.gp_sink_command_outcome(src_addr, command, payload, outcome);
                 }
                 status
-            }
+            },
             Err(zigbee_gp::Error::Unsupported) => {
                 log::debug!("[GP] sink cmd 0x{:02X} not supported", command);
                 ZCL_UNSUP_CLUSTER_COMMAND
-            }
+            },
             Err(error) => {
                 log::debug!("[GP] sink cmd 0x{:02X}: {:?}", command, error);
                 ZCL_MALFORMED_COMMAND
-            }
+            },
         };
         self.gp_sink_apply_groups();
         if unicast && (status != 0 || fc & ZCL_DISABLE_DEFAULT_RESPONSE == 0) {
             let mut response = heapless::Vec::new();
             let _ = response.extend_from_slice(&[command, status]);
             self.green_power.reply = Some(OutFrame {
-                tx: GpTx {
-                    dest: DestAddr::Unicast {
-                        nwk: src_addr,
-                        ieee: None,
-                    },
-                    alias: None,
+                tx:                GpTx {
+                    dest:   DestAddr::Unicast { nwk: src_addr, ieee: None },
+                    alias:  None,
                     radius: 0,
-                    frame: TxFrame::GpCommand {
-                        command_id: ZCL_DEFAULT_RESPONSE,
-                        payload: response,
-                    },
+                    frame:  TxFrame::GpCommand { command_id: ZCL_DEFAULT_RESPONSE, payload: response },
                 },
                 zcl_frame_control: ZCL_SERVER_TO_CLIENT | ZCL_DISABLE_DEFAULT_RESPONSE,
-                tsn: Some(tsn),
+                tsn:               Some(tsn),
             });
         }
     }
@@ -1398,8 +1210,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 
     /// Apply Write Attributes to the writable GP server attributes.
     fn gp_sink_write_attributes(&mut self, src_addr: u16, tsn: u8, request: &[u8]) {
-        let (command_id, payload) =
-            gp_sink_write_attributes_response(&mut self.green_power.sink, request);
+        let (command_id, payload) = gp_sink_write_attributes_response(&mut self.green_power.sink, request);
         self.gp_sink_reply(src_addr, tsn, command_id, payload);
     }
 
@@ -1411,20 +1222,14 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         payload: heapless::Vec<u8, { zigbee_gp::proxy::MAX_GP_COMMAND_LEN }>,
     ) {
         self.green_power.reply = Some(OutFrame {
-            tx: GpTx {
-                dest: DestAddr::Unicast {
-                    nwk: src_addr,
-                    ieee: None,
-                },
-                alias: None,
+            tx:                GpTx {
+                dest:   DestAddr::Unicast { nwk: src_addr, ieee: None },
+                alias:  None,
                 radius: 0,
-                frame: TxFrame::GpCommand {
-                    command_id,
-                    payload,
-                },
+                frame:  TxFrame::GpCommand { command_id, payload },
             },
             zcl_frame_control: ZCL_SERVER_TO_CLIENT | ZCL_DISABLE_DEFAULT_RESPONSE,
-            tsn: Some(tsn),
+            tsn:               Some(tsn),
         });
     }
 
@@ -1470,13 +1275,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             .with_unicast(false);
             #[cfg(any(feature = "groups", test))]
             let ctx = ctx.with_group_table(self.bdb.zdo().aps().group_table());
-            let outcome = ctx.dispatch(
-                command.endpoint,
-                GP_ENDPOINT,
-                translation.cluster_id,
-                own_nwk,
-                &zcl[..len],
-            );
+            let outcome = ctx.dispatch(command.endpoint, GP_ENDPOINT, translation.cluster_id, own_nwk, &zcl[..len]);
             if event.is_none() {
                 event = outcome.event;
             }
@@ -1492,32 +1291,22 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let now_ms = self.gp_now_ms();
         let out = self.green_power.sink.poll(now_ms)?;
         #[cfg(feature = "green-power-bidirectional")]
-        if let TxFrame::GpCommand {
-            command_id: zigbee_gp::cluster::client_cmd::RESPONSE,
-            payload,
-        } = &out.tx.frame
-        {
+        if let TxFrame::GpCommand { command_id: zigbee_gp::cluster::client_cmd::RESPONSE, payload } = &out.tx.frame {
             self.gp_sync_bidirectional();
             let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
             let proxy = &mut self.green_power.proxy;
             proxy.set_own_nwk(own_nwk);
             let mut reply = None;
-            if let Err(error) = proxy.on_client_command(
-                own_nwk,
-                zigbee_gp::cluster::client_cmd::RESPONSE,
-                payload,
-                now_ms,
-                &mut reply,
-            ) {
+            if let Err(error) =
+                proxy.on_client_command(own_nwk, zigbee_gp::cluster::client_cmd::RESPONSE, payload, now_ms, &mut reply)
+            {
                 log::warn!("[GP] own proxy refused the sink's GP Response: {:?}", error);
             }
         }
         Some(OutFrame {
-            tx: out.tx,
-            zcl_frame_control: ZCL_CLUSTER_SPECIFIC
-                | ZCL_SERVER_TO_CLIENT
-                | ZCL_DISABLE_DEFAULT_RESPONSE,
-            tsn: out.tsn,
+            tx:                out.tx,
+            zcl_frame_control: ZCL_CLUSTER_SPECIFIC | ZCL_SERVER_TO_CLIENT | ZCL_DISABLE_DEFAULT_RESPONSE,
+            tsn:               out.tsn,
         })
     }
 }
@@ -1528,21 +1317,17 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 fn gp_write_attributes_response(
     proxy: &mut GpProxy,
     request: &[u8],
-) -> (
-    u8,
-    heapless::Vec<u8, { zigbee_gp::proxy::MAX_GP_COMMAND_LEN }>,
-) {
-    use zigbee_zcl::ZclStatus;
+) -> (u8, heapless::Vec<u8, { zigbee_gp::proxy::MAX_GP_COMMAND_LEN }>) {
     #[cfg(feature = "green-power-full-proxy")]
     use zigbee_zcl::data_types::ZclValue;
-    use zigbee_zcl::foundation::write_attributes::{
-        WriteAttributeStatusRecord, WriteAttributesRequest, WriteAttributesResponse,
+    use zigbee_zcl::{
+        ZclStatus,
+        foundation::write_attributes::{WriteAttributeStatusRecord, WriteAttributesRequest, WriteAttributesResponse},
     };
 
     let Ok(parsed) = WriteAttributesRequest::parse_checked(request) else {
         let mut payload = heapless::Vec::new();
-        let _ =
-            payload.extend_from_slice(&[ZCL_WRITE_ATTRIBUTES, ZclStatus::MalformedCommand as u8]);
+        let _ = payload.extend_from_slice(&[ZCL_WRITE_ATTRIBUTES, ZclStatus::MalformedCommand as u8]);
         return (ZCL_DEFAULT_RESPONSE, payload);
     };
 
@@ -1550,18 +1335,13 @@ fn gp_write_attributes_response(
     let mut config = *proxy.config();
     #[cfg(feature = "green-power-full-proxy")]
     let mut config_changed = false;
-    let mut response = WriteAttributesResponse {
-        records: heapless::Vec::new(),
-    };
+    let mut response = WriteAttributesResponse { records: heapless::Vec::new() };
     let mut valid_records = parsed.request.records.iter();
     let mut invalid_records = parsed.invalid_data_types.iter().peekable();
     let record_count = parsed.request.records.len() + parsed.invalid_data_types.len();
 
     for ordinal in 0..record_count {
-        let record_status = if invalid_records
-            .peek()
-            .is_some_and(|failure| usize::from(failure.ordinal) == ordinal)
-        {
+        let record_status = if invalid_records.peek().is_some_and(|failure| usize::from(failure.ordinal) == ordinal) {
             invalid_records.next().map(|failure| failure.record)
         } else {
             valid_records.next().map(|record| {
@@ -1574,21 +1354,19 @@ fn gp_write_attributes_response(
                                 config.notification_retry_number = *value;
                                 config_changed = true;
                                 ZclStatus::Success
-                            }
+                            },
                             _ => ZclStatus::InvalidDataType,
                         }
-                    }
+                    },
                     #[cfg(feature = "green-power-full-proxy")]
-                    zigbee_gp::cluster::attr::GPP_NOTIFICATION_RETRY_TIMER => {
-                        match (record.data_type, &record.value) {
-                            (zigbee_zcl::data_types::ZclDataType::U8, ZclValue::U8(value)) => {
-                                config.notification_retry_timer_ms = *value;
-                                config_changed = true;
-                                ZclStatus::Success
-                            }
-                            _ => ZclStatus::InvalidDataType,
-                        }
-                    }
+                    zigbee_gp::cluster::attr::GPP_NOTIFICATION_RETRY_TIMER => match (record.data_type, &record.value) {
+                        (zigbee_zcl::data_types::ZclDataType::U8, ZclValue::U8(value)) => {
+                            config.notification_retry_timer_ms = *value;
+                            config_changed = true;
+                            ZclStatus::Success
+                        },
+                        _ => ZclStatus::InvalidDataType,
+                    },
                     _ => {
                         let mut value = [0u8; zigbee_gp::proxy::MAX_GP_COMMAND_LEN];
                         match proxy.read_attribute(id, &mut value) {
@@ -1597,14 +1375,11 @@ fn gp_write_attributes_response(
                             Err(error) => {
                                 log::warn!("[GP] attribute 0x{:04X} read failed: {:?}", id, error);
                                 ZclStatus::Failure
-                            }
+                            },
                         }
-                    }
+                    },
                 };
-                WriteAttributeStatusRecord {
-                    status,
-                    id: record.id,
-                }
+                WriteAttributeStatusRecord { status, id: record.id }
             })
         };
         if let Some(status) = record_status {
@@ -1624,26 +1399,22 @@ fn gp_write_attributes_response(
 }
 
 // Network co-processor seams, declared after all other non-test code so
-// that every line above keeps its number. Without `green-power-ncp` each one is the plain
-// behaviour it replaced; `ncp` provides them for the ZRHP NCP (sink mode
-// switch, sink frame reports, local proxy output for a host sink).
+// that every line above keeps its number. Without `green-power-ncp` each one is
+// the plain behaviour it replaced; `ncp` provides them for the ZRHP NCP (sink
+// mode switch, sink frame reports, local proxy output for a host sink).
 
 #[cfg(not(feature = "green-power-ncp"))]
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// The proxy's next due frame.
     #[inline(always)]
-    fn gp_proxy_poll(&mut self, now_ms: u32) -> Option<GpTx> {
-        pairing_search::poll(&mut self.green_power, now_ms)
-    }
+    fn gp_proxy_poll(&mut self, now_ms: u32) -> Option<GpTx> { pairing_search::poll(&mut self.green_power, now_ms) }
 }
 
 #[cfg(all(feature = "green-power-sink", not(feature = "green-power-ncp")))]
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Whether the combo's sink processes GP traffic (always).
     #[inline(always)]
-    fn gp_sink_enabled(&self) -> bool {
-        true
-    }
+    fn gp_sink_enabled(&self) -> bool { true }
 
     /// What the sink made of a GPDF heard directly (logged only).
     #[inline(always)]
@@ -1668,8 +1439,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     }
 }
 
-#[cfg(feature = "green-power-ncp")]
-pub mod ncp;
+#[cfg(feature = "green-power-ncp")] pub mod ncp;
 
 #[cfg(test)]
 mod tests {
@@ -1690,14 +1460,8 @@ mod tests {
 
     #[test]
     fn zcl_header_split() {
-        assert_eq!(
-            parse_zcl(&[0x19, 0x07, 0x02, 0xAA]),
-            Some((0x19, 0x07, 0x02, &[0xAA][..]))
-        );
-        assert_eq!(
-            parse_zcl(&[0x1D, 0x34, 0x12, 0x07, 0x02]),
-            Some((0x1D, 0x07, 0x02, &[][..]))
-        );
+        assert_eq!(parse_zcl(&[0x19, 0x07, 0x02, 0xAA]), Some((0x19, 0x07, 0x02, &[0xAA][..])));
+        assert_eq!(parse_zcl(&[0x1D, 0x34, 0x12, 0x07, 0x02]), Some((0x1D, 0x07, 0x02, &[][..])));
         assert_eq!(parse_zcl(&[0x19, 0x07]), None);
     }
 
@@ -1705,13 +1469,10 @@ mod tests {
     #[test]
     fn write_attributes_updates_full_proxy_retry_controls() {
         let mut proxy = GpProxy::new(ProxyConfig::default());
-        let (command, response) = gp_write_attributes_response(
-            &mut proxy,
-            &[
-                0x12, 0x00, 0x20, 0x03, // retry count
-                0x13, 0x00, 0x20, 0x32, // retry timer, 50 ms
-            ],
-        );
+        let (command, response) = gp_write_attributes_response(&mut proxy, &[
+            0x12, 0x00, 0x20, 0x03, // retry count
+            0x13, 0x00, 0x20, 0x32, // retry timer, 50 ms
+        ]);
         assert_eq!(command, ZCL_WRITE_ATTRIBUTES_RESPONSE);
         assert_eq!(response.as_slice(), &[0]);
         assert_eq!(proxy.config().notification_retry_number, 3);
@@ -1724,50 +1485,32 @@ mod tests {
         let mut proxy = GpProxy::new(ProxyConfig::default());
         let (command, response) = gp_write_attributes_response(&mut proxy, &[0x12, 0x00, 0x20]);
         assert_eq!(command, ZCL_DEFAULT_RESPONSE);
-        assert_eq!(
-            response.as_slice(),
-            &[
-                ZCL_WRITE_ATTRIBUTES,
-                zigbee_zcl::ZclStatus::MalformedCommand as u8
-            ]
-        );
-        assert_eq!(
-            proxy.config().notification_retry_number,
-            zigbee_gp::proxy::DEFAULT_NOTIFICATION_RETRY_NUMBER
-        );
+        assert_eq!(response.as_slice(), &[ZCL_WRITE_ATTRIBUTES, zigbee_zcl::ZclStatus::MalformedCommand as u8]);
+        assert_eq!(proxy.config().notification_retry_number, zigbee_gp::proxy::DEFAULT_NOTIFICATION_RETRY_NUMBER);
     }
 
     #[cfg(feature = "green-power-full-proxy")]
     #[test]
     fn write_attributes_reports_type_read_only_and_unknown_errors() {
         let mut proxy = GpProxy::new(ProxyConfig::default());
-        let (command, response) = gp_write_attributes_response(
-            &mut proxy,
-            &[
-                0x12, 0x00, 0x21, 0x03, 0x00, // retry count with wrong type
-                0x10, 0x00, 0x20, 0x03, // read-only max proxy table entries
-                0x34, 0x12, 0x20, 0x03, // unknown attribute
-            ],
-        );
+        let (command, response) = gp_write_attributes_response(&mut proxy, &[
+            0x12, 0x00, 0x21, 0x03, 0x00, // retry count with wrong type
+            0x10, 0x00, 0x20, 0x03, // read-only max proxy table entries
+            0x34, 0x12, 0x20, 0x03, // unknown attribute
+        ]);
         assert_eq!(command, ZCL_WRITE_ATTRIBUTES_RESPONSE);
-        assert_eq!(
-            response.as_slice(),
-            &[
-                zigbee_zcl::ZclStatus::InvalidDataType as u8,
-                0x12,
-                0x00,
-                zigbee_zcl::ZclStatus::ReadOnly as u8,
-                0x10,
-                0x00,
-                ZCL_UNSUPPORTED_ATTRIBUTE,
-                0x34,
-                0x12,
-            ]
-        );
-        assert_eq!(
-            proxy.config().notification_retry_number,
-            zigbee_gp::proxy::DEFAULT_NOTIFICATION_RETRY_NUMBER
-        );
+        assert_eq!(response.as_slice(), &[
+            zigbee_zcl::ZclStatus::InvalidDataType as u8,
+            0x12,
+            0x00,
+            zigbee_zcl::ZclStatus::ReadOnly as u8,
+            0x10,
+            0x00,
+            ZCL_UNSUPPORTED_ATTRIBUTE,
+            0x34,
+            0x12,
+        ]);
+        assert_eq!(proxy.config().notification_retry_number, zigbee_gp::proxy::DEFAULT_NOTIFICATION_RETRY_NUMBER);
     }
 
     #[test]

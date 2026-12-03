@@ -1,16 +1,19 @@
 //! APSME — APS Management Entity.
 //!
 //! Provides management services for the APS layer (Zigbee spec 2.2.6):
-//! - Key management: TRANSPORT-KEY, UPDATE-DEVICE, REMOVE-DEVICE,
-//!   REQUEST-KEY, SWITCH-KEY, VERIFY-KEY, CONFIRM-KEY
+//! - Key management: TRANSPORT-KEY, UPDATE-DEVICE, REMOVE-DEVICE, REQUEST-KEY,
+//!   SWITCH-KEY, VERIFY-KEY, CONFIRM-KEY
 //! - Binding: BIND / UNBIND
 //! - Group management: ADD-GROUP / REMOVE-GROUP / REMOVE-ALL-GROUPS
 //! - Attribute access: GET / SET
 
-use crate::aib::AibAttribute;
-use crate::binding::{BindingDst, BindingDstMode, BindingEntry};
-use crate::security::{ApsKeyType, ApsLinkKeyEntry};
-use crate::{ApsLayer, ApsStatus};
+use crate::{
+    ApsLayer,
+    ApsStatus,
+    aib::AibAttribute,
+    binding::{BindingDst, BindingDstMode, BindingEntry},
+    security::{ApsKeyType, ApsLinkKeyEntry},
+};
 use zigbee_mac::MacDriver;
 use zigbee_types::{IeeeAddress, ShortAddress};
 
@@ -24,26 +27,18 @@ const BROADCAST_IEEE: IeeeAddress = [0xFF; 8];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApsFrameCounterReservation {
     current: u32,
-    limit: u32,
+    limit:   u32,
 }
 
 impl ApsFrameCounterReservation {
     /// Create a non-empty `[current, limit)` reservation.
     pub const fn new(current: u32, limit: u32) -> Option<Self> {
-        if current < limit {
-            Some(Self { current, limit })
-        } else {
-            None
-        }
+        if current < limit { Some(Self { current, limit }) } else { None }
     }
 
-    pub const fn current(self) -> u32 {
-        self.current
-    }
+    pub const fn current(self) -> u32 { self.current }
 
-    pub const fn limit(self) -> u32 {
-        self.limit
-    }
+    pub const fn limit(self) -> u32 { self.limit }
 }
 
 /// APSME-TRANSPORT-KEY.request — distribute a key to a device.
@@ -67,9 +62,9 @@ pub struct ApsmeTransportKeyRequest {
 #[derive(Debug)]
 pub struct ApsmeRequestKeyRequest {
     /// Trust Center address
-    pub dst_address: IeeeAddress,
+    pub dst_address:     IeeeAddress,
     /// Key type being requested
-    pub key_type: ApsKeyType,
+    pub key_type:        ApsKeyType,
     /// Partner address (for application link key requests)
     pub partner_address: Option<IeeeAddress>,
 }
@@ -78,7 +73,7 @@ pub struct ApsmeRequestKeyRequest {
 #[derive(Debug)]
 pub struct ApsmeSwitchKeyRequest {
     /// Destination address (broadcast or unicast)
-    pub dst_address: IeeeAddress,
+    pub dst_address:    IeeeAddress,
     /// Key sequence number of the new key to switch to
     pub key_seq_number: u8,
 }
@@ -89,7 +84,7 @@ pub struct ApsmeVerifyKeyRequest {
     /// Trust Center address
     pub dst_address: IeeeAddress,
     /// Key type to verify
-    pub key_type: ApsKeyType,
+    pub key_type:    ApsKeyType,
 }
 
 /// Status carried by an APS Update-Device command.
@@ -134,30 +129,30 @@ impl ApsRequestKeyType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApsmeUpdateDeviceIndication {
-    pub source_address: IeeeAddress,
-    pub device_address: IeeeAddress,
+    pub source_address:       IeeeAddress,
+    pub device_address:       IeeeAddress,
     pub device_short_address: ShortAddress,
-    pub status: ApsUpdateDeviceStatus,
+    pub status:               ApsUpdateDeviceStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApsmeRemoveDeviceIndication {
     pub source_address: IeeeAddress,
-    pub child_address: IeeeAddress,
+    pub child_address:  IeeeAddress,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApsmeRequestKeyIndication {
-    pub source_address: IeeeAddress,
-    pub key_type: ApsRequestKeyType,
+    pub source_address:  IeeeAddress,
+    pub key_type:        ApsRequestKeyType,
     pub partner_address: Option<IeeeAddress>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApsmeVerifyKeyIndication {
     pub source_address: IeeeAddress,
-    pub key_type: u8,
-    pub hash: [u8; 16],
+    pub key_type:       u8,
+    pub hash:           [u8; 16],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,17 +171,17 @@ pub enum ApsmeSecurityIndication {
 #[derive(Debug)]
 pub struct ApsmeBindRequest {
     /// Source IEEE address
-    pub src_addr: IeeeAddress,
+    pub src_addr:      IeeeAddress,
     /// Source endpoint (1-240)
-    pub src_endpoint: u8,
+    pub src_endpoint:  u8,
     /// Cluster identifier
-    pub cluster_id: u16,
+    pub cluster_id:    u16,
     /// Destination address mode
     pub dst_addr_mode: BindingDstMode,
     /// Destination address (IEEE or group)
-    pub dst_addr: IeeeAddress,
+    pub dst_addr:      IeeeAddress,
     /// Destination endpoint (for unicast; ignored for group)
-    pub dst_endpoint: u8,
+    pub dst_endpoint:  u8,
     /// Group address (for group binding)
     pub group_address: u16,
 }
@@ -194,10 +189,10 @@ pub struct ApsmeBindRequest {
 /// APSME-BIND.confirm / APSME-UNBIND.confirm
 #[derive(Debug)]
 pub struct ApsmeBindConfirm {
-    pub status: ApsStatus,
-    pub src_addr: IeeeAddress,
+    pub status:       ApsStatus,
+    pub src_addr:     IeeeAddress,
     pub src_endpoint: u8,
-    pub cluster_id: u16,
+    pub cluster_id:   u16,
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -210,30 +205,30 @@ pub struct ApsmeAddGroupRequest {
     /// Group address to add
     pub group_address: u16,
     /// Endpoint to add to the group
-    pub endpoint: u8,
+    pub endpoint:      u8,
 }
 
 /// APSME-ADD-GROUP.confirm
 #[derive(Debug)]
 pub struct ApsmeAddGroupConfirm {
-    pub status: ApsStatus,
+    pub status:        ApsStatus,
     pub group_address: u16,
-    pub endpoint: u8,
+    pub endpoint:      u8,
 }
 
 /// APSME-REMOVE-GROUP.request
 #[derive(Debug)]
 pub struct ApsmeRemoveGroupRequest {
     pub group_address: u16,
-    pub endpoint: u8,
+    pub endpoint:      u8,
 }
 
 /// APSME-REMOVE-GROUP.confirm
 #[derive(Debug)]
 pub struct ApsmeRemoveGroupConfirm {
-    pub status: ApsStatus,
+    pub status:        ApsStatus,
     pub group_address: u16,
-    pub endpoint: u8,
+    pub endpoint:      u8,
 }
 
 /// APSME-REMOVE-ALL-GROUPS.request
@@ -245,7 +240,7 @@ pub struct ApsmeRemoveAllGroupsRequest {
 /// APSME-REMOVE-ALL-GROUPS.confirm
 #[derive(Debug)]
 pub struct ApsmeRemoveAllGroupsConfirm {
-    pub status: ApsStatus,
+    pub status:   ApsStatus,
     pub endpoint: u8,
 }
 
@@ -259,19 +254,12 @@ impl<M: MacDriver> ApsLayer<M> {
     /// APSME-BIND.request — add a binding table entry.
     pub fn apsme_bind(&mut self, req: &ApsmeBindRequest) -> ApsmeBindConfirm {
         let entry = match req.dst_addr_mode {
-            BindingDstMode::Group => BindingEntry::group(
-                req.src_addr,
-                req.src_endpoint,
-                req.cluster_id,
-                req.group_address,
-            ),
-            BindingDstMode::Extended => BindingEntry::unicast(
-                req.src_addr,
-                req.src_endpoint,
-                req.cluster_id,
-                req.dst_addr,
-                req.dst_endpoint,
-            ),
+            BindingDstMode::Group => {
+                BindingEntry::group(req.src_addr, req.src_endpoint, req.cluster_id, req.group_address)
+            },
+            BindingDstMode::Extended => {
+                BindingEntry::unicast(req.src_addr, req.src_endpoint, req.cluster_id, req.dst_addr, req.dst_endpoint)
+            },
         };
 
         let status = match self.binding_table.add(entry) {
@@ -282,40 +270,28 @@ impl<M: MacDriver> ApsLayer<M> {
                 } else {
                     ApsStatus::IllegalRequest
                 }
-            }
+            },
         };
 
-        ApsmeBindConfirm {
-            status,
-            src_addr: req.src_addr,
-            src_endpoint: req.src_endpoint,
-            cluster_id: req.cluster_id,
-        }
+        ApsmeBindConfirm { status, src_addr: req.src_addr, src_endpoint: req.src_endpoint, cluster_id: req.cluster_id }
     }
 
     /// APSME-UNBIND.request — remove a binding table entry.
     pub fn apsme_unbind(&mut self, req: &ApsmeBindRequest) -> ApsmeBindConfirm {
         let dst = match req.dst_addr_mode {
             BindingDstMode::Group => BindingDst::Group(req.group_address),
-            BindingDstMode::Extended => BindingDst::Unicast {
-                dst_addr: req.dst_addr,
-                dst_endpoint: req.dst_endpoint,
+            BindingDstMode::Extended => {
+                BindingDst::Unicast { dst_addr: req.dst_addr, dst_endpoint: req.dst_endpoint }
             },
         };
 
-        let removed =
-            self.binding_table
-                .remove(&req.src_addr, req.src_endpoint, req.cluster_id, &dst);
+        let removed = self.binding_table.remove(&req.src_addr, req.src_endpoint, req.cluster_id, &dst);
 
         ApsmeBindConfirm {
-            status: if removed {
-                ApsStatus::Success
-            } else {
-                ApsStatus::InvalidBinding
-            },
-            src_addr: req.src_addr,
+            status:       if removed { ApsStatus::Success } else { ApsStatus::InvalidBinding },
+            src_addr:     req.src_addr,
             src_endpoint: req.src_endpoint,
-            cluster_id: req.cluster_id,
+            cluster_id:   req.cluster_id,
         }
     }
 
@@ -325,42 +301,26 @@ impl<M: MacDriver> ApsLayer<M> {
     pub fn apsme_add_group(&mut self, req: &ApsmeAddGroupRequest) -> ApsmeAddGroupConfirm {
         let ok = self.group_table.add_group(req.group_address, req.endpoint);
         ApsmeAddGroupConfirm {
-            status: if ok {
-                ApsStatus::Success
-            } else {
-                ApsStatus::TableFull
-            },
+            status:        if ok { ApsStatus::Success } else { ApsStatus::TableFull },
             group_address: req.group_address,
-            endpoint: req.endpoint,
+            endpoint:      req.endpoint,
         }
     }
 
     /// APSME-REMOVE-GROUP.request — remove an endpoint from a group.
     pub fn apsme_remove_group(&mut self, req: &ApsmeRemoveGroupRequest) -> ApsmeRemoveGroupConfirm {
-        let removed = self
-            .group_table
-            .remove_group(req.group_address, req.endpoint);
+        let removed = self.group_table.remove_group(req.group_address, req.endpoint);
         ApsmeRemoveGroupConfirm {
-            status: if removed {
-                ApsStatus::Success
-            } else {
-                ApsStatus::InvalidParameter
-            },
+            status:        if removed { ApsStatus::Success } else { ApsStatus::InvalidParameter },
             group_address: req.group_address,
-            endpoint: req.endpoint,
+            endpoint:      req.endpoint,
         }
     }
 
     /// APSME-REMOVE-ALL-GROUPS.request — remove an endpoint from all groups.
-    pub fn apsme_remove_all_groups(
-        &mut self,
-        req: &ApsmeRemoveAllGroupsRequest,
-    ) -> ApsmeRemoveAllGroupsConfirm {
+    pub fn apsme_remove_all_groups(&mut self, req: &ApsmeRemoveAllGroupsRequest) -> ApsmeRemoveAllGroupsConfirm {
         self.group_table.remove_all_groups(req.endpoint);
-        ApsmeRemoveAllGroupsConfirm {
-            status: ApsStatus::Success,
-            endpoint: req.endpoint,
-        }
+        ApsmeRemoveAllGroupsConfirm { status: ApsStatus::Success, endpoint: req.endpoint }
     }
 
     // ── Key management ──────────────────────────────────────
@@ -387,7 +347,7 @@ impl<M: MacDriver> ApsLayer<M> {
                     incoming_frame_counter: 0,
                     incoming_frame_counter_valid: false,
                 })
-            }
+            },
             ApsKeyType::NetworkKey => None,
             _ => None,
         };
@@ -397,12 +357,9 @@ impl<M: MacDriver> ApsLayer<M> {
             _ => match self.nwk.find_short_by_ieee(&req.dst_address) {
                 Some(addr) => addr,
                 None => {
-                    log::warn!(
-                        "APSME-TRANSPORT-KEY: no short address for {:02X?}",
-                        req.dst_address
-                    );
+                    log::warn!("APSME-TRANSPORT-KEY: no short address for {:02X?}", req.dst_address);
                     return ApsStatus::NoShortAddress;
-                }
+                },
             },
         };
         let local_ieee = self.nwk.nib().ieee_address;
@@ -413,21 +370,14 @@ impl<M: MacDriver> ApsLayer<M> {
             _ => return ApsStatus::IllegalRequest,
         };
         let send_status = match self
-            .send_transport_key(
-                dst_short,
-                &req.dst_address,
-                key_type_byte,
-                &req.key,
-                req.key_seq_number,
-                &local_ieee,
-            )
+            .send_transport_key(dst_short, &req.dst_address, key_type_byte, &req.key, req.key_seq_number, &local_ieee)
             .await
         {
             Ok(()) => ApsStatus::Success,
             Err(e) => {
                 log::warn!("APSME-TRANSPORT-KEY: send failed: {e:?}");
                 return e;
-            }
+            },
         };
         if let Some(entry) = pending_entry
             && self.security.add_key(entry).is_err()
@@ -442,19 +392,16 @@ impl<M: MacDriver> ApsLayer<M> {
         let dst_short = match self.nwk.find_short_by_ieee(&req.dst_address) {
             Some(addr) => addr,
             None => {
-                log::warn!(
-                    "APSME-REQUEST-KEY: no short address for {:02X?}",
-                    req.dst_address
-                );
+                log::warn!("APSME-REQUEST-KEY: no short address for {:02X?}", req.dst_address);
                 return ApsStatus::IllegalRequest;
-            }
+            },
         };
         match self.send_request_key(dst_short).await {
             Ok(()) => ApsStatus::Success,
             Err(e) => {
                 log::warn!("APSME-REQUEST-KEY: send failed: {e:?}");
                 ApsStatus::IllegalRequest
-            }
+            },
         }
     }
 
@@ -465,23 +412,17 @@ impl<M: MacDriver> ApsLayer<M> {
             _ => match self.nwk.find_short_by_ieee(&req.dst_address) {
                 Some(addr) => addr,
                 None => {
-                    log::warn!(
-                        "APSME-SWITCH-KEY: no short address for {:02X?}",
-                        req.dst_address
-                    );
+                    log::warn!("APSME-SWITCH-KEY: no short address for {:02X?}", req.dst_address);
                     return ApsStatus::IllegalRequest;
-                }
+                },
             },
         };
-        match self
-            .send_switch_key(dst_short, &req.dst_address, req.key_seq_number)
-            .await
-        {
+        match self.send_switch_key(dst_short, &req.dst_address, req.key_seq_number).await {
             Ok(()) => ApsStatus::Success,
             Err(e) => {
                 log::warn!("APSME-SWITCH-KEY: send failed: {e:?}");
                 ApsStatus::IllegalRequest
-            }
+            },
         }
     }
 
@@ -490,12 +431,9 @@ impl<M: MacDriver> ApsLayer<M> {
         let dst_short = match self.nwk.find_short_by_ieee(&req.dst_address) {
             Some(addr) => addr,
             None => {
-                log::warn!(
-                    "APSME-VERIFY-KEY: no short address for {:02X?}",
-                    req.dst_address
-                );
+                log::warn!("APSME-VERIFY-KEY: no short address for {:02X?}", req.dst_address);
                 return ApsStatus::IllegalRequest;
-            }
+            },
         };
         // APSME-VERIFY-KEY uses the B.1.4 keyed hash with input 0x03.
         let key = match req.key_type {
@@ -507,7 +445,7 @@ impl<M: MacDriver> ApsLayer<M> {
             _ => {
                 log::warn!("APSME-VERIFY-KEY: unsupported key type {:?}", req.key_type);
                 return ApsStatus::IllegalRequest;
-            }
+            },
         };
         let local_ieee = self.nwk.nib().ieee_address;
         let hash = match crate::security::derive_verify_key_hash_with(self.nwk.mac_mut(), &key) {
@@ -515,18 +453,15 @@ impl<M: MacDriver> ApsLayer<M> {
             None => {
                 log::warn!("APSME-VERIFY-KEY: hardware AES failed deriving verify-key hash");
                 return ApsStatus::SecurityFail;
-            }
+            },
         };
         let key_type_byte = 0x04;
-        match self
-            .send_verify_key(dst_short, &local_ieee, key_type_byte, &hash)
-            .await
-        {
+        match self.send_verify_key(dst_short, &local_ieee, key_type_byte, &hash).await {
             Ok(()) => ApsStatus::Success,
             Err(e) => {
                 log::warn!("APSME-VERIFY-KEY: send failed: {e:?}");
                 ApsStatus::IllegalRequest
-            }
+            },
         }
     }
 
@@ -568,15 +503,15 @@ impl<M: MacDriver> ApsLayer<M> {
             AibAttribute::ApsDesignatedCoordinator => {
                 self.aib.aps_designated_coordinator = value;
                 ApsStatus::Success
-            }
+            },
             AibAttribute::ApsUseInsecureJoin => {
                 self.aib.aps_use_insecure_join = value;
                 ApsStatus::Success
-            }
+            },
             AibAttribute::ApsSecurityEnabled => {
                 self.aib.aps_security_enabled = value;
                 ApsStatus::Success
-            }
+            },
             _ => ApsStatus::UnsupportedAttribute,
         }
     }
@@ -587,19 +522,19 @@ impl<M: MacDriver> ApsLayer<M> {
             AibAttribute::ApsInterframeDelay => {
                 self.aib.aps_interframe_delay = value;
                 ApsStatus::Success
-            }
+            },
             AibAttribute::ApsLastChannelEnergy => {
                 self.aib.aps_last_channel_energy = value;
                 ApsStatus::Success
-            }
+            },
             AibAttribute::ApsLastChannelFailureRate => {
                 self.aib.aps_last_channel_failure_rate = value;
                 ApsStatus::Success
-            }
+            },
             AibAttribute::ApsMaxWindowSize => {
                 self.aib.aps_max_window_size = value;
                 ApsStatus::Success
-            }
+            },
             _ => ApsStatus::UnsupportedAttribute,
         }
     }
@@ -610,11 +545,11 @@ impl<M: MacDriver> ApsLayer<M> {
             AibAttribute::ApsChannelMaskList => {
                 self.aib.aps_channel_mask = value;
                 ApsStatus::Success
-            }
+            },
             AibAttribute::ApsChannelTimer => {
                 self.aib.aps_channel_timer = value;
                 ApsStatus::Success
-            }
+            },
             _ => ApsStatus::UnsupportedAttribute,
         }
     }

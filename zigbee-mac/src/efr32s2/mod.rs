@@ -17,36 +17,46 @@
 //!   - end devices: the HAL acknowledges matching frames while
 //!     [`RadioPhy::receive`] polls it (RX→TX turnaround ≈ 85 µs on xG22),
 //!     always with Frame Pending clear;
-//!   - parents ([`Efr32s2RouterMac`], HAL feature `isr-ack`): the `FRC`
-//!     RX-done interrupt acknowledges every frame addressed to us within
-//!     the turnaround window, also while the stack is busy elsewhere, and
-//!     sets Frame Pending in the ACK to a Data Request whose source is in
-//!     the HAL source-match table that `SoftMacCore` arms through
+//!   - parents ([`Efr32s2RouterMac`], HAL feature `isr-ack`): the `FRC` RX-done
+//!     interrupt acknowledges every frame addressed to us within the turnaround
+//!     window, also while the stack is busy elsewhere, and sets Frame Pending
+//!     in the ACK to a Data Request whose source is in the HAL source-match
+//!     table that `SoftMacCore` arms through
 //!     [`RadioPhy::set_ack_frame_pending`] (single Frame Pending owner:
 //!     [`Efr32s2RouterRole`] has no software pending table). A poll it
 //!     acknowledged with FP = 0 reaches the MAC marked as such
-//!     ([`PhyRxFrame::acked_without_frame_pending`]), so a frame queued
-//!     after that ACK waits for the child's next poll.
-//! - **RX** — polled from the executor (`yield_now`) inside the receive
-//!   window. With `isr-ack` the interrupt also drops ACKs, frames for
-//!   other nodes and frames it could not acknowledge in time, which keeps
-//!   the (2 KiB) RX buffer drained between receive windows.
-//! - **AES** — software AES (`zigbee-crypto`) until a Secure Engine
-//!   backend is hardware-proven.
+//!     ([`PhyRxFrame::acked_without_frame_pending`]), so a frame queued after
+//!     that ACK waits for the child's next poll.
+//! - **RX** — polled from the executor (`yield_now`) inside the receive window.
+//!   With `isr-ack` the interrupt also drops ACKs, frames for other nodes and
+//!   frames it could not acknowledge in time, which keeps the (2 KiB) RX buffer
+//!   drained between receive windows.
+//! - **AES** — software AES (`zigbee-crypto`) until a Secure Engine backend is
+//!   hardware-proven.
 //!
 //! The board/product selects the default `phyTransmitPower` with the const
 //! parameter of [`Efr32s2RadioPhy`] (e.g. a 20 dBm-capable module that is
 //! certified for less).
 
+use crate::{
+    AckResult,
+    AckWaitTx,
+    MAX_PHY_FRAME_LEN,
+    MacError,
+    MacRole,
+    Parent,
+    PhyAddressFilter,
+    PhyCapabilities,
+    PhyError,
+    PhyRxFrame,
+    PlatformServices,
+    RadioPhy,
+    SoftMacCore,
+    pib::{MacPib, PibAttribute, PibValue},
+};
 use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio, RadioError, RadioToken};
 use embassy_futures::yield_now;
 use embassy_time::{Duration, Instant, Timer};
-
-use crate::pib::{MacPib, PibAttribute, PibValue};
-use crate::{
-    AckResult, AckWaitTx, MAX_PHY_FRAME_LEN, MacError, MacRole, Parent, PhyAddressFilter,
-    PhyCapabilities, PhyError, PhyRxFrame, PlatformServices, RadioPhy, SoftMacCore,
-};
 use zigbee_types::{IeeeAddress, MacAddress};
 
 const _: () = assert!(radio::MAX_FRAME == MAX_PHY_FRAME_LEN);
@@ -57,19 +67,18 @@ const _: () = assert!(radio::MAX_FRAME == MAX_PHY_FRAME_LEN);
 /// and after every MLME-RESET; it must lie in
 /// [`radio::TX_POWER_RANGE_DBM`] (checked at compile time).
 pub struct Efr32s2RadioPhy<const DEFAULT_TX_DBM: i8 = 0> {
-    radio: Radio,
-    ieee: IeeeAddress,
+    radio:           Radio,
+    ieee:            IeeeAddress,
     rx_on_when_idle: bool,
     /// Set by [`RadioPhy::sleep`]; [`RadioPhy::wake`] then re-initializes
     /// the radio, which EM2 requires.
-    asleep: bool,
+    asleep:          bool,
     /// Most recent HAL error other than `NoAck`/`ChannelBusy` (diagnostics).
-    last_error: Option<RadioError>,
+    last_error:      Option<RadioError>,
 }
 
 /// The EFR32 Series 2 MAC: the shared software MAC over [`Efr32s2RadioPhy`].
-pub type Efr32s2SoftMac<const DEFAULT_TX_DBM: i8 = 0> =
-    SoftMacCore<Efr32s2RadioPhy<DEFAULT_TX_DBM>>;
+pub type Efr32s2SoftMac<const DEFAULT_TX_DBM: i8 = 0> = SoftMacCore<Efr32s2RadioPhy<DEFAULT_TX_DBM>>;
 
 /// Parent role of an EFR32 Series 2 router: eight queued MAC command events
 /// and eight concurrent Association Response transactions. No software
@@ -93,9 +102,7 @@ pub type Efr32s2RouterMac<const DEFAULT_TX_DBM: i8 = 0> =
 /// moved from its stock EmberZNet NCP keeps the coordinator IEEE its
 /// devices know as the Trust Center.
 #[cfg(feature = "efr32mg24")]
-pub fn factory_ieee() -> IeeeAddress {
-    efr32s2_hal::devinfo::ieee_address().0
-}
+pub fn factory_ieee() -> IeeeAddress { efr32s2_hal::devinfo::ieee_address().0 }
 
 impl<const D: i8> Efr32s2RadioPhy<D> {
     /// Program the 802.15.4 PHY. The HFXO must already be running.
@@ -103,56 +110,33 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
     /// Returns [`PhyError::Hardware`] if the radio does not come up.
     pub fn new(token: RadioToken) -> Result<Self, PhyError> {
         let radio = token.init().map_err(map_radio_error)?;
-        Ok(Self {
-            radio,
-            ieee: factory_ieee(),
-            rx_on_when_idle: false,
-            asleep: false,
-            last_error: None,
-        })
+        Ok(Self { radio, ieee: factory_ieee(), rx_on_when_idle: false, asleep: false, last_error: None })
     }
 
     /// The node's factory IEEE address ([`factory_ieee`]), over-the-air
     /// byte order.
-    pub fn extended_address(&self) -> IeeeAddress {
-        self.ieee
-    }
+    pub fn extended_address(&self) -> IeeeAddress { self.ieee }
 
     /// Counters of the interrupt Imm-Ack path (all zero without `isr-ack`).
-    pub fn ack_stats(&self) -> radio::AckStats {
-        self.radio.ack_stats()
-    }
+    pub fn ack_stats(&self) -> radio::AckStats { self.radio.ack_stats() }
 
     /// Radio debug counters.
-    pub fn radio_stats(&self) -> radio::RadioStats {
-        self.radio.stats()
-    }
+    pub fn radio_stats(&self) -> radio::RadioStats { self.radio.stats() }
 
     /// Most recent hardware-level radio error (not `NoAck`/`ChannelBusy`)
     /// and the current radio state machine state, for diagnostics.
-    pub fn last_error(&self) -> (Option<RadioError>, radio::RacState) {
-        (self.last_error, self.radio.rac_state())
-    }
+    pub fn last_error(&self) -> (Option<RadioError>, radio::RacState) { (self.last_error, self.radio.rac_state()) }
 
     fn fail(&mut self, error: RadioError) -> PhyError {
         if !matches!(error, RadioError::NoAck | RadioError::ChannelBusy) {
             self.last_error = Some(error);
-            log::warn!(
-                "efr32s2: {:?} (rac {:?}, synth {:?})",
-                error,
-                self.radio.rac_state(),
-                radio::synth_diag()
-            );
+            log::warn!("efr32s2: {:?} (rac {:?}, synth {:?})", error, self.radio.rac_state(), radio::synth_diag());
         }
         map_radio_error(error)
     }
 
     fn ensure_rx(&mut self) -> Result<(), PhyError> {
-        if self.radio.is_rx_on() {
-            Ok(())
-        } else {
-            self.radio.rx_on().map_err(|e| self.fail(e))
-        }
+        if self.radio.is_rx_on() { Ok(()) } else { self.radio.rx_on().map_err(|e| self.fail(e)) }
     }
 
     /// Drop out of RX after an operation unless `macRxOnWhenIdle` is set.
@@ -175,8 +159,7 @@ macro_rules! initial_pib {
             )
         };
         let mut pib = MacPib::new($phy.ieee, 0, 0);
-        pib.set(PibAttribute::PhyTransmitPower, PibValue::I8($d))
-            .map_err(|_| MacError::InvalidParameter)?;
+        pib.set(PibAttribute::PhyTransmitPower, PibValue::I8($d)).map_err(|_| MacError::InvalidParameter)?;
         pib
     }};
 }
@@ -196,15 +179,8 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
     /// feature (checked at compile time): a parent's Imm-Acks must carry
     /// Frame Pending and go out while the stack is busy.
     #[inline(never)]
-    pub fn into_parent_mac<R: MacRole, const RX: usize>(
-        self,
-    ) -> Result<SoftMacCore<Self, R, RX>, MacError> {
-        const {
-            assert!(
-                radio::ISR_ACK,
-                "an EFR32 Series 2 parent MAC needs efr32s2-hal/isr-ack"
-            )
-        };
+    pub fn into_parent_mac<R: MacRole, const RX: usize>(self) -> Result<SoftMacCore<Self, R, RX>, MacError> {
+        const { assert!(radio::ISR_ACK, "an EFR32 Series 2 parent MAC needs efr32s2-hal/isr-ack") };
         let pib = initial_pib!(self, D);
         SoftMacCore::new_custom(self, pib)
     }
@@ -216,28 +192,23 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
     /// Board-selected `phyTransmitPower` after construction and every
     /// MLME-RESET (the HAL itself powers up at 0 dBm).
     const DEFAULT_TX_POWER_DBM: i8 = D;
-
-    /// EmberZNet parents may hold the indirect frame behind other traffic;
-    /// same value as the hardware-proven nRF and PHY62x2 backends.
-    const POLL_RESPONSE_WAIT_US: u32 = 1_500_000;
-    /// EmberZNet parents queue Rejoin Response / Transport-Key by EUI-64.
-    const POLL_EXTENDED_FALLBACK: bool = true;
-
     /// The `isr-ack` interrupt queues every Data Request it acknowledged
     /// with its ACK's Frame Pending bit (a frame it could not acknowledge in
     /// time is dropped, never delivered). Parents require `isr-ack`.
-    const POLL_ACK_REPORT: crate::PollAckReport = if radio::ISR_ACK {
-        crate::PollAckReport::Exact
-    } else {
-        crate::PollAckReport::Unknown
-    };
+    const POLL_ACK_REPORT: crate::PollAckReport =
+        if radio::ISR_ACK { crate::PollAckReport::Exact } else { crate::PollAckReport::Unknown };
+    /// EmberZNet parents queue Rejoin Response / Transport-Key by EUI-64.
+    const POLL_EXTENDED_FALLBACK: bool = true;
+    /// EmberZNet parents may hold the indirect frame behind other traffic;
+    /// same value as the hardware-proven nRF and PHY62x2 backends.
+    const POLL_RESPONSE_WAIT_US: u32 = 1_500_000;
 
     fn capabilities(&self) -> PhyCapabilities {
         PhyCapabilities {
-            hardware_auto_ack: true,
+            hardware_auto_ack:       true,
             hardware_address_filter: false,
-            tx_power_min: radio::TX_POWER_RANGE_DBM.0,
-            tx_power_max: radio::TX_POWER_RANGE_DBM.1,
+            tx_power_min:            radio::TX_POWER_RANGE_DBM.0,
+            tx_power_max:            radio::TX_POWER_RANGE_DBM.1,
         }
     }
 
@@ -249,35 +220,25 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
         result.map_err(|e| self.fail(e))
     }
 
-    async fn try_transmit_acknowledged(
-        &mut self,
-        frame: &[u8],
-    ) -> Result<Option<AckResult>, PhyError> {
+    async fn try_transmit_acknowledged(&mut self, frame: &[u8]) -> Result<Option<AckResult>, PhyError> {
         match self.radio.transmit_cca(frame) {
             Ok(outcome) => {
-                let ack = outcome
-                    .ack_frame_pending
-                    .map(|frame_pending| AckResult { frame_pending });
+                let ack = outcome.ack_frame_pending.map(|frame_pending| AckResult { frame_pending });
                 // A Frame Pending ACK is followed by a receive window: keep
                 // the receiver on so the indirect frame is not missed.
-                if !matches!(
-                    ack,
-                    Some(AckResult {
-                        frame_pending: true
-                    })
-                ) {
+                if !matches!(ack, Some(AckResult { frame_pending: true })) {
                     self.settle();
                 }
                 Ok(ack)
-            }
+            },
             Err(RadioError::NoAck) => {
                 self.settle();
                 Ok(None)
-            }
+            },
             Err(error) => {
                 self.settle();
                 Err(self.fail(error))
-            }
+            },
         }
     }
 
@@ -319,10 +280,7 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
     }
 
     async fn energy_detect(&mut self, duration_us: u32) -> Result<u8, PhyError> {
-        let rssi = self
-            .radio
-            .energy_detect(duration_us)
-            .map_err(|e| self.fail(e))?;
+        let rssi = self.radio.energy_detect(duration_us).map_err(|e| self.fail(e))?;
         self.settle();
         Ok(rssi.map_or(0, crate::lqi::from_rssi_dbm))
     }
@@ -335,26 +293,18 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
     /// Arm/clear the HAL source-match table the `isr-ack` interrupt reads.
     /// A full table is [`PhyError::Hardware`] (the core reports
     /// `TransactionOverflow`); without `isr-ack` the PHY has no table.
-    fn set_ack_frame_pending(
-        &mut self,
-        source: &MacAddress,
-        pending: bool,
-    ) -> Result<(), PhyError> {
+    fn set_ack_frame_pending(&mut self, source: &MacAddress, pending: bool) -> Result<(), PhyError> {
         let address = match *source {
             MacAddress::Short(_, short) => FpAddress::Short(short.0),
             MacAddress::Extended(_, ieee) => FpAddress::Extended(u64::from_le_bytes(ieee)),
         };
-        self.radio
-            .set_frame_pending(address, pending)
-            .map_err(|error| match error {
-                FpError::TableFull => PhyError::Hardware,
-                FpError::InvalidAddress | FpError::Unsupported => PhyError::Unsupported,
-            })
+        self.radio.set_frame_pending(address, pending).map_err(|error| match error {
+            FpError::TableFull => PhyError::Hardware,
+            FpError::InvalidAddress | FpError::Unsupported => PhyError::Unsupported,
+        })
     }
 
-    fn clear_ack_frame_pending(&mut self) {
-        self.radio.clear_frame_pending();
-    }
+    fn clear_ack_frame_pending(&mut self) { self.radio.clear_frame_pending(); }
 
     fn set_rx_on_when_idle(&mut self, enabled: bool) {
         self.rx_on_when_idle = enabled;
@@ -394,27 +344,21 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
 impl<const D: i8> zigbee_crypto::ForwardAesProvider for Efr32s2RadioPhy<D> {}
 
 impl<const D: i8> PlatformServices for Efr32s2RadioPhy<D> {
-    fn monotonic_micros(&self) -> u32 {
-        Instant::now().as_micros() as u32
-    }
+    fn monotonic_micros(&self) -> u32 { Instant::now().as_micros() as u32 }
 
-    async fn delay_micros(&mut self, duration_us: u32) {
-        Timer::after_micros(u64::from(duration_us)).await;
-    }
+    async fn delay_micros(&mut self, duration_us: u32) { Timer::after_micros(u64::from(duration_us)).await; }
 
     /// The Secure Engine TRNG (never the HAL's xorshift).
-    fn fill_random(&mut self, output: &mut [u8]) -> Result<(), MacError> {
-        fill_random(output)
-    }
+    fn fill_random(&mut self, output: &mut [u8]) -> Result<(), MacError> { fill_random(output) }
 }
 
 fn ack_filter(filter: Option<PhyAddressFilter>) -> AckFilter {
     match filter {
         None => AckFilter::default(),
         Some(f) => AckFilter {
-            pan_id: Some(f.pan_id.0),
+            pan_id:           Some(f.pan_id.0),
             // 0xFFFE: no short address yet; 0xFFFF: broadcast, never ACKed.
-            short_address: (f.short_address.0 < 0xFFFE).then_some(f.short_address.0),
+            short_address:    (f.short_address.0 < 0xFFFE).then_some(f.short_address.0),
             extended_address: Some(u64::from_le_bytes(f.extended_address)),
         },
     }
@@ -426,10 +370,7 @@ fn map_radio_error(error: RadioError) -> PhyError {
         RadioError::InvalidChannel => PhyError::InvalidChannel,
         RadioError::FrameTooLong => PhyError::FrameTooLong,
         RadioError::ChannelBusy => PhyError::ChannelBusy,
-        RadioError::Shutdown
-        | RadioError::SynthLock
-        | RadioError::TxTimeout
-        | RadioError::NoAck => PhyError::Hardware,
+        RadioError::Shutdown | RadioError::SynthLock | RadioError::TxTimeout | RadioError::NoAck => PhyError::Hardware,
     }
 }
 
@@ -441,8 +382,8 @@ mod tests {
 
     fn filter(short: u16) -> AckFilter {
         ack_filter(Some(PhyAddressFilter {
-            pan_id: PanId(0x5A3C),
-            short_address: ShortAddress(short),
+            pan_id:           PanId(0x5A3C),
+            short_address:    ShortAddress(short),
             extended_address: [0x0F, 0x0E, 0x0D, 0xFE, 0xFF, 0x81, 0x8E, 0x58],
         }))
     }
@@ -460,9 +401,7 @@ mod tests {
         assert!(!needs_ack(&to_short, &filter(0x4321)));
 
         // Association response style: extended destination, intra-PAN.
-        let to_ext = [
-            0x63, 0xCC, 0x11, 0x3C, 0x5A, 0x0F, 0x0E, 0x0D, 0xFE, 0xFF, 0x81, 0x8E, 0x58,
-        ];
+        let to_ext = [0x63, 0xCC, 0x11, 0x3C, 0x5A, 0x0F, 0x0E, 0x0D, 0xFE, 0xFF, 0x81, 0x8E, 0x58];
         assert!(needs_ack(&to_ext, &filter(0xFFFE)));
     }
 
@@ -480,14 +419,8 @@ mod tests {
 
     #[test]
     fn radio_errors_map_to_phy_errors() {
-        assert_eq!(
-            map_radio_error(RadioError::ChannelBusy),
-            PhyError::ChannelBusy
-        );
-        assert_eq!(
-            map_radio_error(RadioError::Unsupported),
-            PhyError::Unsupported
-        );
+        assert_eq!(map_radio_error(RadioError::ChannelBusy), PhyError::ChannelBusy);
+        assert_eq!(map_radio_error(RadioError::Unsupported), PhyError::Unsupported);
         assert_eq!(map_radio_error(RadioError::SynthLock), PhyError::Hardware);
     }
 }
@@ -497,17 +430,16 @@ mod tests {
 /// xG24: the Secure Engine TRNG over the SE mailbox (not yet run on
 /// hardware); a mailbox error is reported, never replaced.
 #[cfg(feature = "efr32mg24")]
-fn fill_random(output: &mut [u8]) -> Result<(), MacError> {
-    efr32s2_hal::se::fill_random(output).map_err(map_se_error)
-}
+fn fill_random(output: &mut [u8]) -> Result<(), MacError> { efr32s2_hal::se::fill_random(output).map_err(map_se_error) }
 
 /// Secure Engine TRNG failures as MAC errors. `Unsupported` stays reserved
 /// for a build without an SE (the platform contract for "no entropy
 /// source"). An SE that does not answer, refuses the mailbox or has a
-/// poisoned mailbox is a hardware fault (`RadioError`); a non-OK SE result (refused command, failed health
-/// test) is a failed security service; a mailbox held by another caller
-/// is transient (`Other`). Whether a poisoned mailbox ends in a reset is
-/// the product's policy (`efr32s2_hal::se::is_poisoned`).
+/// poisoned mailbox is a hardware fault (`RadioError`); a non-OK SE result
+/// (refused command, failed health test) is a failed security service; a
+/// mailbox held by another caller is transient (`Other`). Whether a poisoned
+/// mailbox ends in a reset is the product's policy
+/// (`efr32s2_hal::se::is_poisoned`).
 #[cfg(feature = "efr32mg24")]
 fn map_se_error(error: efr32s2_hal::se::SeError) -> MacError {
     use efr32s2_hal::se::SeError;

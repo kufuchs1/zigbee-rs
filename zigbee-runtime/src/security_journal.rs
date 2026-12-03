@@ -82,14 +82,22 @@
 //! reservations would replay NWK/APS frame counters. Recommission the device
 //! instead of downgrading.
 
-use embedded_storage::nor_flash::NorFlash;
-
 use crate::security_store::{
-    ENCODED_SECURITY_STATE_LEN, LEGACY_ENCODED_SECURITY_STATE_LEN, MAX_PERSISTENT_REPLAY_COUNTERS,
-    PersistentReplayCounter, PersistentSecurityState, ReplayCounterTombstone, SecurityStateStore,
-    SecurityStoreError, StateFormat, V2_ENCODED_SECURITY_STATE_LEN, V4_ENCODED_SECURITY_STATE_LEN,
-    V5_ENCODED_SECURITY_STATE_LEN, V6_ENCODED_SECURITY_STATE_LEN,
+    ENCODED_SECURITY_STATE_LEN,
+    LEGACY_ENCODED_SECURITY_STATE_LEN,
+    MAX_PERSISTENT_REPLAY_COUNTERS,
+    PersistentReplayCounter,
+    PersistentSecurityState,
+    ReplayCounterTombstone,
+    SecurityStateStore,
+    SecurityStoreError,
+    StateFormat,
+    V2_ENCODED_SECURITY_STATE_LEN,
+    V4_ENCODED_SECURITY_STATE_LEN,
+    V5_ENCODED_SECURITY_STATE_LEN,
+    V6_ENCODED_SECURITY_STATE_LEN,
 };
+use embedded_storage::nor_flash::NorFlash;
 
 pub const SECURITY_JOURNAL_SECTOR_SIZE: usize = 4096;
 /// Product tag of a record written without a product selection.
@@ -98,8 +106,7 @@ pub const SECURITY_JOURNAL_SLOT_SIZE: usize = 128;
 /// Security-record format epoch that production boot policy must not roll
 /// behind after this firmware has committed a record.
 pub const SECURITY_JOURNAL_FORMAT_VERSION: u8 = 8;
-pub const SECURITY_JOURNAL_SLOTS_PER_SECTOR: usize =
-    SECURITY_JOURNAL_SECTOR_SIZE / SECURITY_JOURNAL_SLOT_SIZE;
+pub const SECURITY_JOURNAL_SLOTS_PER_SECTOR: usize = SECURITY_JOURNAL_SECTOR_SIZE / SECURITY_JOURNAL_SLOT_SIZE;
 
 const RECORD_MAGIC: [u8; 4] = *b"ZBSS";
 const RECORD_TAG_OFFSET: usize = 6;
@@ -132,10 +139,8 @@ pub const SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS: usize =
 pub const SECURITY_JOURNAL_MIN_SECTOR_SIZE: usize =
     (SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS + 1) * SECURITY_JOURNAL_SLOT_SIZE;
 const _: () = assert!(SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT == 4);
-const _: () = assert!(
-    NCP_CAPACITY_NEEDS_LARGER_SECTORS
-        || MAX_PERSISTENT_REPLAY_COUNTERS <= DEFAULT_SECTOR_REPLAY_CAPACITY
-);
+const _: () =
+    assert!(NCP_CAPACITY_NEEDS_LARGER_SECTORS || MAX_PERSISTENT_REPLAY_COUNTERS <= DEFAULT_SECTOR_REPLAY_CAPACITY);
 
 // The encoded state starts at byte 12 and must stay clear of the CRC field.
 const _: () = assert!(12 + ENCODED_SECURITY_STATE_LEN <= RECORD_CRC_OFFSET);
@@ -155,35 +160,35 @@ const _: () = assert!(12 + LEGACY_ENCODED_SECURITY_STATE_LEN <= LEGACY_RECORD_CR
 /// `PartitionFlash` remains responsible for translating the relative journal
 /// offsets to its protected physical partition.
 pub struct SecurityStateJournal<S, const SECTOR_SIZE: usize = SECURITY_JOURNAL_SECTOR_SIZE> {
-    storage: S,
-    sectors: [u32; 2],
-    cached: Option<LocatedState>,
-    cached_replay: heapless::Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
+    storage:           S,
+    sectors:           [u32; 2],
+    cached:            Option<LocatedState>,
+    cached_replay:     heapless::Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
     replay_generation: Option<u32>,
-    scanned: bool,
-    product_tag: Option<u16>,
+    scanned:           bool,
+    product_tag:       Option<u16>,
 }
 
 #[derive(Clone, Copy)]
 struct LocatedState {
     generation: u32,
-    sector: usize,
-    state: PersistentSecurityState,
-    tag: u16,
+    sector:     usize,
+    state:      PersistentSecurityState,
+    tag:        u16,
 }
 
 impl<S, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE> {
-    /// Bytes in one configured logical journal sector.
-    pub const SECTOR_SIZE: usize = SECTOR_SIZE;
-    /// Fixed record size independent of the selected physical erase size.
-    pub const SLOT_SIZE: usize = SECURITY_JOURNAL_SLOT_SIZE;
-    /// Number of committed-record slots in one configured journal sector.
-    pub const SLOTS_PER_SECTOR: usize = SECTOR_SIZE / SECURITY_JOURNAL_SLOT_SIZE;
     /// Replay entries available after a rollover containing every supported
     /// active replay domain and one security-state record.
     pub const FULL_TABLE_APPEND_CAPACITY: usize = Self::SLOTS_PER_SECTOR
         .saturating_sub(SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS + 1)
         * SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT;
+    /// Bytes in one configured logical journal sector.
+    pub const SECTOR_SIZE: usize = SECTOR_SIZE;
+    /// Number of committed-record slots in one configured journal sector.
+    pub const SLOTS_PER_SECTOR: usize = SECTOR_SIZE / SECURITY_JOURNAL_SLOT_SIZE;
+    /// Fixed record size independent of the selected physical erase size.
+    pub const SLOT_SIZE: usize = SECURITY_JOURNAL_SLOT_SIZE;
 }
 
 impl<S: NorFlash> SecurityStateJournal<S> {
@@ -221,9 +226,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     ///
     /// Nothing is written here; the tag becomes durable together with the
     /// next stored security state (see the module documentation).
-    pub fn set_product_tag(&mut self, tag: u16) {
-        self.product_tag = Some(tag);
-    }
+    pub fn set_product_tag(&mut self, tag: u16) { self.product_tag = Some(tag); }
 
     /// Product tag of the newest committed record, or `None` without one.
     pub fn product_tag(&mut self) -> Result<Option<u16>, SecurityStoreError> {
@@ -265,27 +268,21 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
 
     /// Tag for a new record: the selection, else the superseded record's.
     fn tag_for_commit(&self) -> u16 {
-        self.product_tag
-            .or(self.cached.map(|located| located.tag))
-            .unwrap_or(SECURITY_JOURNAL_UNTAGGED)
+        self.product_tag.or(self.cached.map(|located| located.tag)).unwrap_or(SECURITY_JOURNAL_UNTAGGED)
     }
 
     fn record_tag(record: &[u8; SECURITY_JOURNAL_SLOT_SIZE]) -> u16 {
         u16::from_le_bytes([record[RECORD_TAG_OFFSET], record[RECORD_TAG_OFFSET + 1]])
     }
 
-    pub fn storage(&self) -> &S {
-        &self.storage
-    }
+    pub fn storage(&self) -> &S { &self.storage }
 
     pub fn storage_mut(&mut self) -> &mut S {
         self.invalidate();
         &mut self.storage
     }
 
-    pub fn into_storage(self) -> S {
-        self.storage
-    }
+    pub fn into_storage(self) -> S { self.storage }
 
     fn read_slot(
         &mut self,
@@ -294,46 +291,27 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         output: &mut [u8; SECURITY_JOURNAL_SLOT_SIZE],
     ) -> Result<(), SecurityStoreError> {
         self.storage
-            .read(
-                self.sectors[sector] + (slot * SECURITY_JOURNAL_SLOT_SIZE) as u32,
-                output,
-            )
+            .read(self.sectors[sector] + (slot * SECURITY_JOURNAL_SLOT_SIZE) as u32, output)
             .map_err(|_| SecurityStoreError::Hardware)
     }
 
-    fn decode_record(
-        record: &[u8; SECURITY_JOURNAL_SLOT_SIZE],
-    ) -> Option<(u32, PersistentSecurityState)> {
-        if record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4] != RECORD_COMMIT
-            || record[0..4] != RECORD_MAGIC
-        {
+    fn decode_record(record: &[u8; SECURITY_JOURNAL_SLOT_SIZE]) -> Option<(u32, PersistentSecurityState)> {
+        if record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4] != RECORD_COMMIT || record[0..4] != RECORD_MAGIC {
             return None;
         }
 
         let (crc_offset, format) = match (record[4], record[5] as usize) {
             (RECORD_VERSION, ENCODED_SECURITY_STATE_LEN) => (RECORD_CRC_OFFSET, StateFormat::V8),
             (V7_RECORD_VERSION, ENCODED_SECURITY_STATE_LEN) => (RECORD_CRC_OFFSET, StateFormat::V7),
-            (V6_RECORD_VERSION, V6_ENCODED_SECURITY_STATE_LEN) => {
-                (V6_RECORD_CRC_OFFSET, StateFormat::V6)
-            }
-            (V5_RECORD_VERSION, V5_ENCODED_SECURITY_STATE_LEN) => {
-                (V6_RECORD_CRC_OFFSET, StateFormat::V5)
-            }
-            (V4_RECORD_VERSION, V4_ENCODED_SECURITY_STATE_LEN) => {
-                (V6_RECORD_CRC_OFFSET, StateFormat::V4)
-            }
+            (V6_RECORD_VERSION, V6_ENCODED_SECURITY_STATE_LEN) => (V6_RECORD_CRC_OFFSET, StateFormat::V6),
+            (V5_RECORD_VERSION, V5_ENCODED_SECURITY_STATE_LEN) => (V6_RECORD_CRC_OFFSET, StateFormat::V5),
+            (V4_RECORD_VERSION, V4_ENCODED_SECURITY_STATE_LEN) => (V6_RECORD_CRC_OFFSET, StateFormat::V4),
             // Same length as the current format, so the version byte is the
             // only thing that distinguishes them: a v3 record must not be
             // allowed to carry the v4 validity bit.
-            (V3_RECORD_VERSION, V4_ENCODED_SECURITY_STATE_LEN) => {
-                (V6_RECORD_CRC_OFFSET, StateFormat::V3)
-            }
-            (V2_RECORD_VERSION, V2_ENCODED_SECURITY_STATE_LEN) => {
-                (V6_RECORD_CRC_OFFSET, StateFormat::V2)
-            }
-            (LEGACY_RECORD_VERSION, LEGACY_ENCODED_SECURITY_STATE_LEN) => {
-                (LEGACY_RECORD_CRC_OFFSET, StateFormat::V1)
-            }
+            (V3_RECORD_VERSION, V4_ENCODED_SECURITY_STATE_LEN) => (V6_RECORD_CRC_OFFSET, StateFormat::V3),
+            (V2_RECORD_VERSION, V2_ENCODED_SECURITY_STATE_LEN) => (V6_RECORD_CRC_OFFSET, StateFormat::V2),
+            (LEGACY_RECORD_VERSION, LEGACY_ENCODED_SECURITY_STATE_LEN) => (LEGACY_RECORD_CRC_OFFSET, StateFormat::V1),
             _ => return None,
         };
         let expected_crc = u32::from_le_bytes([
@@ -355,42 +333,42 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
                 let mut encoded_state = [0u8; ENCODED_SECURITY_STATE_LEN];
                 encoded_state.copy_from_slice(&record[12..12 + ENCODED_SECURITY_STATE_LEN]);
                 PersistentSecurityState::decode(&encoded_state).ok()?
-            }
+            },
             StateFormat::V7 => {
                 let mut encoded_state = [0u8; ENCODED_SECURITY_STATE_LEN];
                 encoded_state.copy_from_slice(&record[12..12 + ENCODED_SECURITY_STATE_LEN]);
                 PersistentSecurityState::decode_v7(&encoded_state).ok()?
-            }
+            },
             StateFormat::V6 => {
                 let mut encoded_state = [0u8; V6_ENCODED_SECURITY_STATE_LEN];
                 encoded_state.copy_from_slice(&record[12..12 + V6_ENCODED_SECURITY_STATE_LEN]);
                 PersistentSecurityState::decode_v6(&encoded_state).ok()?
-            }
+            },
             StateFormat::V5 => {
                 let mut encoded_state = [0u8; V5_ENCODED_SECURITY_STATE_LEN];
                 encoded_state.copy_from_slice(&record[12..12 + V5_ENCODED_SECURITY_STATE_LEN]);
                 PersistentSecurityState::decode_v5(&encoded_state).ok()?
-            }
+            },
             StateFormat::V4 => {
                 let mut encoded_state = [0u8; V4_ENCODED_SECURITY_STATE_LEN];
                 encoded_state.copy_from_slice(&record[12..12 + V4_ENCODED_SECURITY_STATE_LEN]);
                 PersistentSecurityState::decode_v4(&encoded_state).ok()?
-            }
+            },
             StateFormat::V3 => {
                 let mut encoded_state = [0u8; V4_ENCODED_SECURITY_STATE_LEN];
                 encoded_state.copy_from_slice(&record[12..12 + V4_ENCODED_SECURITY_STATE_LEN]);
                 PersistentSecurityState::decode_v3(&encoded_state).ok()?
-            }
+            },
             StateFormat::V2 => {
                 let mut encoded_state = [0u8; V2_ENCODED_SECURITY_STATE_LEN];
                 encoded_state.copy_from_slice(&record[12..12 + V2_ENCODED_SECURITY_STATE_LEN]);
                 PersistentSecurityState::decode_v2(&encoded_state).ok()?
-            }
+            },
             StateFormat::V1 => {
                 let mut encoded_state = [0u8; LEGACY_ENCODED_SECURITY_STATE_LEN];
                 encoded_state.copy_from_slice(&record[12..12 + LEGACY_ENCODED_SECURITY_STATE_LEN]);
                 PersistentSecurityState::decode_legacy(&encoded_state).ok()?
-            }
+            },
         };
         Some((generation, state))
     }
@@ -404,19 +382,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
                 let Some((generation, state)) = Self::decode_record(&record) else {
                     continue;
                 };
-                let candidate = LocatedState {
-                    generation,
-                    sector,
-                    state,
-                    tag: Self::record_tag(&record),
-                };
+                let candidate = LocatedState { generation, sector, state, tag: Self::record_tag(&record) };
                 match &mut newest {
                     None => newest = Some(candidate),
                     Some(current) if generation > current.generation => *current = candidate,
                     Some(current) if generation == current.generation => {
                         Self::resolve_duplicate_generation(current, &candidate)
-                    }
-                    Some(_) => {}
+                    },
+                    Some(_) => {},
                 }
             }
         }
@@ -434,9 +407,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     ///   `(global_counter_limit, tclk_counter_limit)` reservation wins, then
     ///   the later physical position (sector, then slot), and
     /// * the outgoing-counter reservations never move backwards: the chosen
-    ///   copy's global (and, for the same TCLK, TCLK) limits are raised to
-    ///   the larger of the two, because either reservation may have been
-    ///   used for transmission.
+    ///   copy's global (and, for the same TCLK, TCLK) limits are raised to the
+    ///   larger of the two, because either reservation may have been used for
+    ///   transmission.
     ///
     /// Reporting `Corrupt` instead would also block `store()`, so a factory
     /// reset could no longer write a fresh record and the device would need
@@ -448,25 +421,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         if first.state == second.state {
             return;
         }
-        let rank = |located: &LocatedState| {
-            (
-                located.state.global_counter_limit,
-                located.state.tclk_counter_limit,
-            )
-        };
+        let rank = |located: &LocatedState| (located.state.global_counter_limit, located.state.tclk_counter_limit);
         // Both merges are symmetric, so compute them before choosing.
-        let global_counter_limit = first
-            .state
-            .global_counter_limit
-            .max(second.state.global_counter_limit);
+        let global_counter_limit = first.state.global_counter_limit.max(second.state.global_counter_limit);
         let same_tclk = first.state.tclk_present
             && second.state.tclk_present
             && first.state.trust_center_address == second.state.trust_center_address
             && first.state.trust_center_link_key == second.state.trust_center_link_key;
-        let tclk_counter_limit = first
-            .state
-            .tclk_counter_limit
-            .max(second.state.tclk_counter_limit);
+        let tclk_counter_limit = first.state.tclk_counter_limit.max(second.state.tclk_counter_limit);
         // The scan visits sector 0 before sector 1 and lower slots first, so
         // `second` is always the later physical position.
         if rank(first) <= rank(second) {
@@ -500,9 +462,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             || !(self.sectors[0] as usize).is_multiple_of(S::ERASE_SIZE)
             || !(self.sectors[1] as usize).is_multiple_of(S::ERASE_SIZE)
             || self.sectors.iter().any(|sector| {
-                (*sector as usize)
-                    .checked_add(SECTOR_SIZE)
-                    .is_none_or(|end| end > self.storage.capacity())
+                (*sector as usize).checked_add(SECTOR_SIZE).is_none_or(|end| end > self.storage.capacity())
             })
         {
             return Err(SecurityStoreError::Hardware);
@@ -527,9 +487,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         if crc32(&record[..12]) != expected_crc {
             return None;
         }
-        Some(u32::from_le_bytes([
-            record[8], record[9], record[10], record[11],
-        ]))
+        Some(u32::from_le_bytes([record[8], record[9], record[10], record[11]]))
     }
 
     fn replay_entry_range(index: usize) -> core::ops::Range<usize> {
@@ -537,14 +495,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         start..start + REPLAY_ENTRY_LEN
     }
 
-    fn replay_entry_is_erased(entry: &[u8]) -> bool {
-        entry.iter().all(|byte| *byte == 0xFF)
-    }
+    fn replay_entry_is_erased(entry: &[u8]) -> bool { entry.iter().all(|byte| *byte == 0xFF) }
 
     fn decode_replay_entry(entry: &[u8]) -> Option<PersistentReplayCounter> {
-        if entry.len() != REPLAY_ENTRY_LEN
-            || entry[REPLAY_ENTRY_COMMIT_OFFSET..] != REPLAY_ENTRY_COMMIT
-        {
+        if entry.len() != REPLAY_ENTRY_LEN || entry[REPLAY_ENTRY_COMMIT_OFFSET..] != REPLAY_ENTRY_COMMIT {
             return None;
         }
         let expected_crc = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
@@ -575,28 +529,21 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
                     return None;
                 }
                 PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
-                    origin: zigbee_aps::security::ApsReplayOrigin::KeyPair {
-                        partner: source,
-                        key_type,
-                    },
+                    origin: zigbee_aps::security::ApsReplayOrigin::KeyPair { partner: source, key_type },
                     key_fingerprint,
                     counter,
                 })
-            }
-            2 if entry[17] == 0 => {
-                PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
-                    origin: zigbee_aps::security::ApsReplayOrigin::PreconfiguredGlobal { source },
-                    key_fingerprint,
-                    counter,
-                })
-            }
-            3 if entry[17] == 0 => {
-                PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
-                    origin: zigbee_aps::security::ApsReplayOrigin::DistributedGlobal { source },
-                    key_fingerprint,
-                    counter,
-                })
-            }
+            },
+            2 if entry[17] == 0 => PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
+                origin: zigbee_aps::security::ApsReplayOrigin::PreconfiguredGlobal { source },
+                key_fingerprint,
+                counter,
+            }),
+            3 if entry[17] == 0 => PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
+                origin: zigbee_aps::security::ApsReplayOrigin::DistributedGlobal { source },
+                key_fingerprint,
+                counter,
+            }),
             _ => return None,
         };
         Some(replay)
@@ -605,27 +552,19 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     fn encode_replay_entry(replay: PersistentReplayCounter) -> [u8; REPLAY_ENTRY_LEN] {
         let mut entry = [0xFFu8; REPLAY_ENTRY_LEN];
         let (source, counter, key_fingerprint, kind, selector) = match replay {
-            PersistentReplayCounter::Nwk(replay) => (
-                replay.source,
-                replay.counter,
-                replay.key_fingerprint,
-                0,
-                replay.key_sequence,
-            ),
+            PersistentReplayCounter::Nwk(replay) => {
+                (replay.source, replay.counter, replay.key_fingerprint, 0, replay.key_sequence)
+            },
             PersistentReplayCounter::Aps(replay) => match replay.origin {
-                zigbee_aps::security::ApsReplayOrigin::KeyPair { partner, key_type } => (
-                    partner,
-                    replay.counter,
-                    replay.key_fingerprint,
-                    1,
-                    key_type as u8,
-                ),
+                zigbee_aps::security::ApsReplayOrigin::KeyPair { partner, key_type } => {
+                    (partner, replay.counter, replay.key_fingerprint, 1, key_type as u8)
+                },
                 zigbee_aps::security::ApsReplayOrigin::PreconfiguredGlobal { source } => {
                     (source, replay.counter, replay.key_fingerprint, 2, 0)
-                }
+                },
                 zigbee_aps::security::ApsReplayOrigin::DistributedGlobal { source } => {
                     (source, replay.counter, replay.key_fingerprint, 3, 0)
-                }
+                },
             },
         };
         entry[..8].copy_from_slice(&source);
@@ -654,11 +593,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
 
     /// Rebuild `cached_replay` for `generation` directly in place (HW-04: no
     /// by-value replay vector is returned through the stack).
-    fn scan_replay_into_cache(
-        &mut self,
-        sector: usize,
-        generation: u32,
-    ) -> Result<(), SecurityStoreError> {
+    fn scan_replay_into_cache(&mut self, sector: usize, generation: u32) -> Result<(), SecurityStoreError> {
         self.cached_replay.clear();
         let mut record = [0u8; SECURITY_JOURNAL_SLOT_SIZE];
         for slot in 0..Self::SLOTS_PER_SECTOR {
@@ -714,11 +649,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         Ok(record.iter().all(|byte| *byte == 0xFF))
     }
 
-    fn find_erased_run(
-        &mut self,
-        sector: usize,
-        needed: usize,
-    ) -> Result<Option<usize>, SecurityStoreError> {
+    fn find_erased_run(&mut self, sector: usize, needed: usize) -> Result<Option<usize>, SecurityStoreError> {
         if needed == 0 || needed > Self::SLOTS_PER_SECTOR {
             return Ok(None);
         }
@@ -737,12 +668,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         Ok(None)
     }
 
-    fn write_replay_header(
-        &mut self,
-        sector: usize,
-        slot: usize,
-        generation: u32,
-    ) -> Result<(), SecurityStoreError> {
+    fn write_replay_header(&mut self, sector: usize, slot: usize, generation: u32) -> Result<(), SecurityStoreError> {
         let mut header = [0xFFu8; REPLAY_HEADER_LEN];
         header[..4].copy_from_slice(&REPLAY_RECORD_MAGIC);
         header[4] = REPLAY_RECORD_VERSION;
@@ -753,9 +679,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         let crc = crc32(&header[..12]);
         header[12..16].copy_from_slice(&crc.to_le_bytes());
         let address = self.sectors[sector] + (slot * SECURITY_JOURNAL_SLOT_SIZE) as u32;
-        self.storage
-            .write(address, &header)
-            .map_err(|_| SecurityStoreError::Hardware)?;
+        self.storage.write(address, &header).map_err(|_| SecurityStoreError::Hardware)?;
         let mut verify = [0u8; SECURITY_JOURNAL_SLOT_SIZE];
         self.read_slot(sector, slot, &mut verify)?;
         if Self::replay_header_generation(&verify) == Some(generation) {
@@ -775,16 +699,11 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         let mut entry = Self::encode_replay_entry(replay);
         let offset = REPLAY_HEADER_LEN + index * REPLAY_ENTRY_LEN;
         let address = self.sectors[sector] + (slot * SECURITY_JOURNAL_SLOT_SIZE + offset) as u32;
-        self.storage
-            .write(address, &entry[..REPLAY_ENTRY_PREFIX_LEN])
-            .map_err(|_| SecurityStoreError::Hardware)?;
+        self.storage.write(address, &entry[..REPLAY_ENTRY_PREFIX_LEN]).map_err(|_| SecurityStoreError::Hardware)?;
         // TLSR8258 can only program from SRAM; stage the marker on the stack.
         entry[REPLAY_ENTRY_COMMIT_OFFSET..].copy_from_slice(&REPLAY_ENTRY_COMMIT);
         self.storage
-            .write(
-                address + REPLAY_ENTRY_COMMIT_OFFSET as u32,
-                &entry[REPLAY_ENTRY_COMMIT_OFFSET..],
-            )
+            .write(address + REPLAY_ENTRY_COMMIT_OFFSET as u32, &entry[REPLAY_ENTRY_COMMIT_OFFSET..])
             .map_err(|_| SecurityStoreError::Hardware)?;
         let mut verify = [0u8; SECURITY_JOURNAL_SLOT_SIZE];
         self.read_slot(sector, slot, &mut verify)?;
@@ -795,9 +714,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         }
     }
 
-    fn replay_snapshot_slots(replay_count: usize) -> usize {
-        replay_count.div_ceil(REPLAY_ENTRIES_PER_SLOT)
-    }
+    fn replay_snapshot_slots(replay_count: usize) -> usize { replay_count.div_ceil(REPLAY_ENTRIES_PER_SLOT) }
 
     /// Write the staged `cached_replay` snapshot, in order, from
     /// `first_slot`.
@@ -852,19 +769,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         let tag = self.tag_for_commit();
         match self.write_generation(current_sector, rollover, generation, state, tag) {
             Ok(target) => {
-                self.cached = Some(LocatedState {
-                    generation,
-                    sector: target,
-                    state: *state,
-                    tag,
-                });
+                self.cached = Some(LocatedState { generation, sector: target, state: *state, tag });
                 self.replay_generation = Some(generation);
                 Ok(())
-            }
+            },
             Err(error) => {
                 self.invalidate();
                 Err(error)
-            }
+            },
         }
     }
 
@@ -881,11 +793,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             return Err(SecurityStoreError::Full);
         }
         let (target, state_slot, erase) = match current_sector {
-            Some(sector) => match if rollover {
-                None
-            } else {
-                self.find_erased_run(sector, needed)?
-            } {
+            Some(sector) => match if rollover { None } else { self.find_erased_run(sector, needed)? } {
                 Some(slot) => (sector, slot, false),
                 None => (1 - sector, 0, true),
             },
@@ -893,9 +801,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         };
         let sector = self.sectors[target];
         if erase {
-            self.storage
-                .erase(sector, sector + SECTOR_SIZE as u32)
-                .map_err(|_| SecurityStoreError::Hardware)?;
+            self.storage.erase(sector, sector + SECTOR_SIZE as u32).map_err(|_| SecurityStoreError::Hardware)?;
         }
         self.activate_generation(target, state_slot, generation, state, tag)?;
         Ok(target)
@@ -951,24 +857,18 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.sectors[sector] + (slot * SECURITY_JOURNAL_SLOT_SIZE) as u32;
-        self.storage
-            .write(address, &record[..RECORD_PREFIX_LEN])
-            .map_err(|_| SecurityStoreError::Hardware)?;
+        self.storage.write(address, &record[..RECORD_PREFIX_LEN]).map_err(|_| SecurityStoreError::Hardware)?;
         let commit = RECORD_COMMIT;
-        self.storage
-            .write(address + RECORD_COMMIT_OFFSET as u32, &commit)
-            .map_err(|_| SecurityStoreError::Hardware)?;
+        self.storage.write(address + RECORD_COMMIT_OFFSET as u32, &commit).map_err(|_| SecurityStoreError::Hardware)?;
 
         let mut verify = [0u8; SECURITY_JOURNAL_SLOT_SIZE];
         self.read_slot(sector, slot, &mut verify)?;
         match Self::decode_record(&verify) {
             Some((stored_generation, stored_state))
-                if stored_generation == generation
-                    && stored_state == *state
-                    && Self::record_tag(&verify) == tag =>
+                if stored_generation == generation && stored_state == *state && Self::record_tag(&verify) == tag =>
             {
                 Ok(())
-            }
+            },
             _ => Err(SecurityStoreError::Hardware),
         }
     }
@@ -980,10 +880,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     /// Kept out of line so the RAM-only NWK early return does not change the
     /// append path's code generation or stack frame.
     #[inline(never)]
-    fn append_durable_replay_counter(
-        &mut self,
-        replay: PersistentReplayCounter,
-    ) -> Result<(), SecurityStoreError> {
+    fn append_durable_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
         let Some(located) = self.current()? else {
             return Err(SecurityStoreError::NotFound);
         };
@@ -1000,9 +897,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             return Ok(());
         }
 
-        if let Some((slot, index, initialize)) =
-            self.find_replay_append_position(located.sector, located.generation)?
-        {
+        if let Some((slot, index, initialize)) = self.find_replay_append_position(located.sector, located.generation)? {
             let result = (|| {
                 if initialize {
                     self.write_replay_header(located.sector, slot, located.generation)?;
@@ -1018,19 +913,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             return result;
         }
 
-        let generation = located
-            .generation
-            .checked_add(1)
-            .ok_or(SecurityStoreError::GenerationExhausted)?;
+        let generation = located.generation.checked_add(1).ok_or(SecurityStoreError::GenerationExhausted)?;
         // `merge_replay` leaves the cache untouched when it fails.
         Self::merge_replay(&mut self.cached_replay, replay)?;
         self.commit_generation(Some(located.sector), true, generation, &located.state)
     }
 }
 
-impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore
-    for SecurityStateJournal<S, SECTOR_SIZE>
-{
+impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityStateJournal<S, SECTOR_SIZE> {
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> {
         Ok(self.current()?.map(|located| located.state))
     }
@@ -1038,10 +928,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore
     fn store(&mut self, state: &PersistentSecurityState) -> Result<(), SecurityStoreError> {
         let current = self.current()?;
         let generation = match current {
-            Some(located) => located
-                .generation
-                .checked_add(1)
-                .ok_or(SecurityStoreError::GenerationExhausted)?,
+            Some(located) => located.generation.checked_add(1).ok_or(SecurityStoreError::GenerationExhausted)?,
             None => 0,
         };
 
@@ -1058,12 +945,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore
             self.cached_replay.clear();
             self.replay_generation = None;
         }
-        self.commit_generation(
-            current.map(|located| located.sector),
-            false,
-            generation,
-            state,
-        )
+        self.commit_generation(current.map(|located| located.sector), false, generation, state)
     }
 
     fn visit_replay_counters(
@@ -1080,10 +962,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore
         Ok(())
     }
 
-    fn commit_replay_counter(
-        &mut self,
-        replay: PersistentReplayCounter,
-    ) -> Result<(), SecurityStoreError> {
+    fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
         // Incoming NWK floors are RAM-only (the live NWK replay table is
         // their authority); persisting them wore out the journal.
         if matches!(replay, PersistentReplayCounter::Nwk(_)) {
@@ -1092,10 +971,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore
         self.append_durable_replay_counter(replay)
     }
 
-    fn tombstone_replay_counters(
-        &mut self,
-        tombstone: ReplayCounterTombstone,
-    ) -> Result<(), SecurityStoreError> {
+    fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), SecurityStoreError> {
         let Some(located) = self.current()? else {
             return Ok(());
         };
@@ -1103,8 +979,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore
         // Compacted in place: the cache is only staged here and is
         // invalidated by every non-committing exit below.
         let previous_len = self.cached_replay.len();
-        self.cached_replay
-            .retain(|replay| !replay.matches_tombstone(tombstone));
+        self.cached_replay.retain(|replay| !replay.matches_tombstone(tombstone));
         if self.cached_replay.len() == previous_len {
             return Ok(());
         }
@@ -1135,8 +1010,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore
             self.invalidate();
             return Err(SecurityStoreError::GenerationExhausted);
         };
-        self.commit_generation(Some(located.sector), false, generation, &located.state)
-            .map(|()| removed)
+        self.commit_generation(Some(located.sector), false, generation, &located.state).map(|()| removed)
     }
 }
 
@@ -1176,31 +1050,27 @@ mod tests {
     use embedded_storage::nor_flash::{ErrorType, NorFlashErrorKind, ReadNorFlash};
 
     struct MockFlash {
-        data: [u8; SECURITY_JOURNAL_SECTOR_SIZE * 2],
+        data:                    [u8; SECURITY_JOURNAL_SECTOR_SIZE * 2],
         programs_before_failure: Option<usize>,
         /// Successful program operations (wear/latency instrumentation).
-        programs: usize,
+        programs:                usize,
         /// Successful erase operations (wear instrumentation).
-        erases: usize,
+        erases:                  usize,
     }
 
     impl MockFlash {
         fn new() -> Self {
             Self {
-                data: [0xFF; SECURITY_JOURNAL_SECTOR_SIZE * 2],
+                data:                    [0xFF; SECURITY_JOURNAL_SECTOR_SIZE * 2],
                 programs_before_failure: None,
-                programs: 0,
-                erases: 0,
+                programs:                0,
+                erases:                  0,
             }
         }
 
         fn offset(address: u32) -> Result<usize, NorFlashErrorKind> {
             let offset = address as usize;
-            if offset < SECURITY_JOURNAL_SECTOR_SIZE * 2 {
-                Ok(offset)
-            } else {
-                Err(NorFlashErrorKind::OutOfBounds)
-            }
+            if offset < SECURITY_JOURNAL_SECTOR_SIZE * 2 { Ok(offset) } else { Err(NorFlashErrorKind::OutOfBounds) }
         }
     }
 
@@ -1221,14 +1091,12 @@ mod tests {
             Ok(())
         }
 
-        fn capacity(&self) -> usize {
-            self.data.len()
-        }
+        fn capacity(&self) -> usize { self.data.len() }
     }
 
     impl NorFlash for MockFlash {
-        const WRITE_SIZE: usize = 1;
         const ERASE_SIZE: usize = SECURITY_JOURNAL_SECTOR_SIZE;
+        const WRITE_SIZE: usize = 1;
 
         fn write(&mut self, address: u32, data: &[u8]) -> Result<(), Self::Error> {
             if let Some(remaining) = self.programs_before_failure.as_mut() {
@@ -1309,11 +1177,7 @@ mod tests {
         durable_replay_for([0x33; 8], key_fingerprint(&[3; 16]), counter)
     }
 
-    fn durable_replay_for(
-        partner: [u8; 8],
-        key_fingerprint: u32,
-        counter: u32,
-    ) -> PersistentReplayCounter {
+    fn durable_replay_for(partner: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {
         PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
             origin: zigbee_aps::security::ApsReplayOrigin::KeyPair {
                 partner,
@@ -1326,11 +1190,7 @@ mod tests {
 
     /// An incoming NWK replay domain. The current firmware never journals
     /// these; older firmware did (entry kind 0).
-    fn nwk_replay_for(
-        source: [u8; 8],
-        key_fingerprint: u32,
-        counter: u32,
-    ) -> PersistentReplayCounter {
+    fn nwk_replay_for(source: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {
         PersistentReplayCounter::Nwk(zigbee_nwk::security::NwkReplayCounter {
             source,
             key_sequence: 0,
@@ -1339,11 +1199,7 @@ mod tests {
         })
     }
 
-    fn aps_key_pair_replay(
-        partner: [u8; 8],
-        key_fingerprint: u32,
-        counter: u32,
-    ) -> PersistentReplayCounter {
+    fn aps_key_pair_replay(partner: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {
         PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
             origin: zigbee_aps::security::ApsReplayOrigin::KeyPair {
                 partner,
@@ -1354,11 +1210,7 @@ mod tests {
         })
     }
 
-    fn aps_global_replay(
-        source: [u8; 8],
-        key_fingerprint: u32,
-        counter: u32,
-    ) -> PersistentReplayCounter {
+    fn aps_global_replay(source: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {
         PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
             origin: zigbee_aps::security::ApsReplayOrigin::PreconfiguredGlobal { source },
             key_fingerprint,
@@ -1406,8 +1258,7 @@ mod tests {
 
     #[test]
     fn committed_records_round_trip() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(journal.load(), Ok(None));
         journal.store(&state(0x400)).unwrap();
         assert_eq!(journal.load().unwrap().unwrap().global_counter_limit, 0x400);
@@ -1420,8 +1271,7 @@ mod tests {
         expected.staged_network_key = [0xC7; 16];
         expected.staged_key_sequence = expected.key_sequence.wrapping_add(1);
         expected.network_key_forwarding_pending = true;
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&expected).unwrap();
         journal.storage_mut();
         assert_eq!(journal.load(), Ok(Some(expected)));
@@ -1433,13 +1283,7 @@ mod tests {
         // acquire fanout intent merely by being decoded by newer firmware.
         expected.network_key_forwarding_pending = false;
         let mut flash = MockFlash::new();
-        write_migrated_record(
-            &mut flash,
-            V7_RECORD_VERSION,
-            ENCODED_SECURITY_STATE_LEN,
-            RECORD_CRC_OFFSET,
-            &expected,
-        );
+        write_migrated_record(&mut flash, V7_RECORD_VERSION, ENCODED_SECURITY_STATE_LEN, RECORD_CRC_OFFSET, &expected);
         let mut migrated = SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(migrated.load(), Ok(Some(expected)));
         expected.network_key_forwarding_pending = true;
@@ -1449,15 +1293,9 @@ mod tests {
 
         let mut encoded = [0; ENCODED_SECURITY_STATE_LEN];
         expected.encode(&mut encoded);
-        assert_eq!(
-            PersistentSecurityState::decode_v7(&encoded),
-            Err(SecurityStoreError::Corrupt)
-        );
+        assert_eq!(PersistentSecurityState::decode_v7(&encoded), Err(SecurityStoreError::Corrupt));
         encoded[100] |= 0x80;
-        assert_eq!(
-            PersistentSecurityState::decode(&encoded),
-            Err(SecurityStoreError::Corrupt)
-        );
+        assert_eq!(PersistentSecurityState::decode(&encoded), Err(SecurityStoreError::Corrupt));
         expected.staged_network_key_present = false;
         expected.staged_network_key = [0; 16];
         expected.staged_key_sequence = 0;
@@ -1467,8 +1305,7 @@ mod tests {
     #[test]
     fn fanout_key_and_intent_commit_together_across_interrupted_rollover() {
         for programs in 0..=2 {
-            let mut journal =
-                SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+            let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
             let mut old = commissioned_state();
             for _ in 0..SECURITY_JOURNAL_SLOTS_PER_SECTOR {
                 old.global_counter_limit += 0x400;
@@ -1483,10 +1320,7 @@ mod tests {
             let result = journal.store(&next);
             assert_eq!(result.is_ok(), programs == 2);
             journal.storage_mut().programs_before_failure = None;
-            assert_eq!(
-                journal.load(),
-                Ok(Some(if programs == 2 { next } else { old }))
-            );
+            assert_eq!(journal.load(), Ok(Some(if programs == 2 { next } else { old })));
         }
     }
 
@@ -1496,20 +1330,15 @@ mod tests {
         expected.parent_information = 0x02;
         expected.parent_information_valid = true;
         expected.end_device_timeout = 14;
-        expected.node_join_link_key_type =
-            zigbee_bdb::NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey;
+        expected.node_join_link_key_type = zigbee_bdb::NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey;
 
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&expected).unwrap();
         // Force a rescan so the value comes back off the flash, not the cache.
         journal.storage_mut();
         assert_eq!(journal.load(), Ok(Some(expected)));
         assert_eq!(journal.storage().data[4], RECORD_VERSION);
-        assert_eq!(
-            journal.storage().data[5] as usize,
-            ENCODED_SECURITY_STATE_LEN
-        );
+        assert_eq!(journal.storage().data[5] as usize, ENCODED_SECURITY_STATE_LEN);
         assert_eq!(journal.storage().data[12 + 98], 0x02);
     }
 
@@ -1523,8 +1352,7 @@ mod tests {
             expected.update_id = update_id;
             expected.update_id_valid = valid;
 
-            let mut journal =
-                SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+            let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
             journal.store(&expected).unwrap();
             // Force a rescan so the value comes back off the flash.
             journal.storage_mut();
@@ -1532,10 +1360,7 @@ mod tests {
             assert_eq!(journal.storage().data[4], RECORD_VERSION);
             // No byte was added: the validity lives in flags bit 7 of the
             // unchanged 98-byte state.
-            assert_eq!(
-                journal.storage().data[5] as usize,
-                ENCODED_SECURITY_STATE_LEN
-            );
+            assert_eq!(journal.storage().data[5] as usize, ENCODED_SECURITY_STATE_LEN);
             assert_eq!(journal.storage().data[12] & (1 << 7) != 0, valid);
             assert_eq!(journal.storage().data[12 + 3], update_id);
         }
@@ -1564,8 +1389,7 @@ mod tests {
             );
             assert_eq!(flash.data[12] & (1 << 7), 0, "v3 never wrote bit 7");
 
-            let mut journal =
-                SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+            let mut journal = SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
             let migrated = journal.load().unwrap().unwrap();
             assert_eq!(migrated, stored, "update_id {update_id}");
             assert!(migrated.update_id_valid);
@@ -1587,26 +1411,14 @@ mod tests {
             stored.update_id_valid = true;
 
             let mut flash = MockFlash::new();
-            write_migrated_record(
-                &mut flash,
-                version,
-                V4_ENCODED_SECURITY_STATE_LEN,
-                V6_RECORD_CRC_OFFSET,
-                &stored,
-            );
+            write_migrated_record(&mut flash, version, V4_ENCODED_SECURITY_STATE_LEN, V6_RECORD_CRC_OFFSET, &stored);
             // Set bit 7 regardless of the version the record claims.
             flash.data[12] |= 1 << 7;
             let crc = crc32(&flash.data[..V6_RECORD_CRC_OFFSET]);
-            flash.data[V6_RECORD_CRC_OFFSET..V6_RECORD_CRC_OFFSET + 4]
-                .copy_from_slice(&crc.to_le_bytes());
+            flash.data[V6_RECORD_CRC_OFFSET..V6_RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
-            let mut journal =
-                SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
-            assert_eq!(
-                journal.load().unwrap().map(|state| state.update_id),
-                expected,
-                "version {version}"
-            );
+            let mut journal = SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+            assert_eq!(journal.load().unwrap().map(|state| state.update_id), expected, "version {version}");
         }
     }
 
@@ -1619,23 +1431,14 @@ mod tests {
         stored.update_id_valid = true;
 
         for (version, encoded_len, crc_offset) in [
-            (
-                LEGACY_RECORD_VERSION,
-                LEGACY_ENCODED_SECURITY_STATE_LEN,
-                LEGACY_RECORD_CRC_OFFSET,
-            ),
-            (
-                V2_RECORD_VERSION,
-                V2_ENCODED_SECURITY_STATE_LEN,
-                V6_RECORD_CRC_OFFSET,
-            ),
+            (LEGACY_RECORD_VERSION, LEGACY_ENCODED_SECURITY_STATE_LEN, LEGACY_RECORD_CRC_OFFSET),
+            (V2_RECORD_VERSION, V2_ENCODED_SECURITY_STATE_LEN, V6_RECORD_CRC_OFFSET),
         ] {
             let mut flash = MockFlash::new();
             write_migrated_record(&mut flash, version, encoded_len, crc_offset, &stored);
             assert_eq!(flash.data[12] & (1 << 7), 0, "v{version} never wrote bit 7");
 
-            let mut journal =
-                SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+            let mut journal = SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
             let migrated = journal.load().unwrap().unwrap();
             assert_eq!(migrated.update_id, 0x2A, "v{version}");
             assert!(migrated.update_id_valid, "v{version}");
@@ -1671,21 +1474,12 @@ mod tests {
         stored.end_device_timeout = 14;
 
         for (version, encoded_len, crc_offset) in [
-            (
-                LEGACY_RECORD_VERSION,
-                LEGACY_ENCODED_SECURITY_STATE_LEN,
-                LEGACY_RECORD_CRC_OFFSET,
-            ),
-            (
-                V2_RECORD_VERSION,
-                V2_ENCODED_SECURITY_STATE_LEN,
-                V6_RECORD_CRC_OFFSET,
-            ),
+            (LEGACY_RECORD_VERSION, LEGACY_ENCODED_SECURITY_STATE_LEN, LEGACY_RECORD_CRC_OFFSET),
+            (V2_RECORD_VERSION, V2_ENCODED_SECURITY_STATE_LEN, V6_RECORD_CRC_OFFSET),
         ] {
             let mut flash = MockFlash::new();
             write_migrated_record(&mut flash, version, encoded_len, crc_offset, &stored);
-            let mut journal =
-                SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+            let mut journal = SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
             let migrated = journal.load().unwrap().unwrap();
             assert_eq!(migrated.global_counter_limit, 0x400, "v{version}");
             assert_eq!(migrated.parent_information, 0, "v{version}");
@@ -1764,8 +1558,7 @@ mod tests {
         );
         flash.data[12] |= 1 << 6;
         let crc = crc32(&flash.data[..V6_RECORD_CRC_OFFSET]);
-        flash.data[V6_RECORD_CRC_OFFSET..V6_RECORD_CRC_OFFSET + 4]
-            .copy_from_slice(&crc.to_le_bytes());
+        flash.data[V6_RECORD_CRC_OFFSET..V6_RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let mut journal = SecurityStateJournal::new(flash, 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(journal.load(), Ok(None));
@@ -1779,8 +1572,7 @@ mod tests {
             // byte 11 of the encoded state: reserved parent-information bit.
             (12 + 11, 0x04),
         ] {
-            let mut journal =
-                SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+            let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
             let mut stored = state(0x400);
             stored.parent_information = 0x01;
             stored.parent_information_valid = true;
@@ -1789,8 +1581,7 @@ mod tests {
             let flash = journal.storage_mut();
             flash.data[offset] = value;
             let crc = crc32(&flash.data[..RECORD_CRC_OFFSET]);
-            flash.data[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4]
-                .copy_from_slice(&crc.to_le_bytes());
+            flash.data[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
             assert_eq!(journal.load(), Ok(None), "offset {offset} value {value}");
         }
@@ -1798,8 +1589,7 @@ mod tests {
 
     #[test]
     fn parent_information_without_validity_is_rejected() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         let mut stored = state(0x400);
         stored.parent_information = 0x01;
         stored.parent_information_valid = true;
@@ -1816,8 +1606,7 @@ mod tests {
 
     #[test]
     fn newest_committed_record_wins() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&state(0x400)).unwrap();
         journal.store(&state(0x800)).unwrap();
         assert_eq!(journal.load().unwrap().unwrap().global_counter_limit, 0x800);
@@ -1829,12 +1618,9 @@ mod tests {
         sector0: &PersistentSecurityState,
         sector1: &PersistentSecurityState,
     ) -> SecurityStateJournal<MockFlash> {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(sector0).unwrap();
-        journal
-            .write_record(1, 0, 0, sector1, SECURITY_JOURNAL_UNTAGGED)
-            .unwrap();
+        journal.write_record(1, 0, 0, sector1, SECURITY_JOURNAL_UNTAGGED).unwrap();
         journal.storage_mut();
         journal
     }
@@ -1870,7 +1656,8 @@ mod tests {
         expected.tclk_counter_limit = 0x100;
         assert_eq!(journal.load(), Ok(Some(expected)));
 
-        // Equal reservations: the later physical copy wins, independent of content.
+        // Equal reservations: the later physical copy wins, independent of
+        // content.
         let mut later = high_global;
         later.parent_address = 0x3333;
         let mut journal = duplicate_generation_journal(&high_global, &later);
@@ -1897,25 +1684,20 @@ mod tests {
 
     #[test]
     fn compact_replay_entries_round_trip_and_merge_by_domain() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         journal.commit_replay_counter(durable_replay(7)).unwrap();
         journal.commit_replay_counter(durable_replay(9)).unwrap();
         let aps = PersistentReplayCounter::Aps(zigbee_aps::security::ApsReplayCounter {
-            origin: zigbee_aps::security::ApsReplayOrigin::PreconfiguredGlobal {
-                source: [0x44; 8],
-            },
+            origin:          zigbee_aps::security::ApsReplayOrigin::PreconfiguredGlobal { source: [0x44; 8] },
             key_fingerprint: key_fingerprint(&zigbee_aps::security::DEFAULT_TC_LINK_KEY),
-            counter: 3,
+            counter:         3,
         });
         journal.commit_replay_counter(aps).unwrap();
 
         journal.storage_mut();
         let mut restored = heapless::Vec::<PersistentReplayCounter, 4>::new();
-        journal
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        journal.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.len(), 2);
         assert!(restored.contains(&durable_replay(9)));
         assert!(restored.contains(&aps));
@@ -1933,25 +1715,16 @@ mod tests {
         let removed_aps = aps_key_pair_replay(removed, application_fingerprint, 3);
         let retained_global = aps_global_replay(removed, global_fingerprint, 4);
 
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         for replay in [removed_tclk, retained_tclk, removed_aps, retained_global] {
             journal.commit_replay_counter(replay).unwrap();
         }
-        journal
-            .tombstone_replay_counters(ReplayCounterTombstone::Device(removed))
-            .unwrap();
+        journal.tombstone_replay_counters(ReplayCounterTombstone::Device(removed)).unwrap();
 
-        let mut rebooted = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut rebooted = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         let mut restored = heapless::Vec::<PersistentReplayCounter, 4>::new();
-        rebooted
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        rebooted.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.len(), 2);
         assert!(restored.contains(&retained_tclk));
         assert!(restored.contains(&retained_global));
@@ -1968,25 +1741,16 @@ mod tests {
         let retained_tclk = durable_replay_for([0x43; 8], retained_fingerprint, 8);
         let retained_aps = aps_key_pair_replay([0x44; 8], retained_fingerprint, 4);
 
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         for replay in [removed_tclk, removed_aps, retained_tclk, retained_aps] {
             journal.commit_replay_counter(replay).unwrap();
         }
-        journal
-            .tombstone_replay_counters(ReplayCounterTombstone::KeyFingerprint(retired_fingerprint))
-            .unwrap();
+        journal.tombstone_replay_counters(ReplayCounterTombstone::KeyFingerprint(retired_fingerprint)).unwrap();
 
-        let mut rebooted = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut rebooted = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         let mut restored = heapless::Vec::<PersistentReplayCounter, 4>::new();
-        rebooted
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        rebooted.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.len(), 2);
         assert!(restored.contains(&retained_tclk));
         assert!(restored.contains(&retained_aps));
@@ -2001,25 +1765,16 @@ mod tests {
         let retained_pair = aps_key_pair_replay([0x46; 8], shared_fingerprint, 4);
         let retained_global = aps_global_replay([0x45; 8], shared_fingerprint, 5);
 
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         for replay in [removed, retained_pair, retained_global] {
             journal.commit_replay_counter(replay).unwrap();
         }
-        journal
-            .tombstone_replay_counters(ReplayCounterTombstone::ReplayDomain(removed))
-            .unwrap();
+        journal.tombstone_replay_counters(ReplayCounterTombstone::ReplayDomain(removed)).unwrap();
 
-        let mut rebooted = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut rebooted = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         let mut restored = heapless::Vec::<PersistentReplayCounter, 4>::new();
-        rebooted
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        rebooted.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.len(), 2);
         assert!(!restored.contains(&removed));
         assert!(restored.contains(&retained_pair));
@@ -2033,28 +1788,16 @@ mod tests {
         let retained_pair = aps_key_pair_replay([0x46; 8], shared_fingerprint, 4);
         let removed_tclk = durable_replay_for([0x47; 8], key_fingerprint(&[3; 16]), 7);
 
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         for replay in [removed_pair, retained_pair, removed_tclk] {
             journal.commit_replay_counter(replay).unwrap();
         }
-        assert_eq!(
-            journal
-                .retain_replay_counters(&|replay| replay == retained_pair)
-                .unwrap(),
-            2
-        );
+        assert_eq!(journal.retain_replay_counters(&|replay| replay == retained_pair).unwrap(), 2);
 
-        let mut rebooted = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut rebooted = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         let mut restored = heapless::Vec::<PersistentReplayCounter, 3>::new();
-        rebooted
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        rebooted.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.as_slice(), &[retained_pair]);
     }
 
@@ -2062,28 +1805,18 @@ mod tests {
     fn torn_replay_retention_keeps_the_previous_generation() {
         let removed = durable_replay_for([0x51; 8], key_fingerprint(&[3; 16]), 7);
         let retained = aps_key_pair_replay([0x52; 8], key_fingerprint(&[6; 16]), 3);
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         journal.commit_replay_counter(removed).unwrap();
         journal.commit_replay_counter(retained).unwrap();
 
         journal.storage_mut().programs_before_failure = Some(4);
-        assert_eq!(
-            journal.retain_replay_counters(&|replay| replay == retained),
-            Err(SecurityStoreError::Hardware)
-        );
+        assert_eq!(journal.retain_replay_counters(&|replay| replay == retained), Err(SecurityStoreError::Hardware));
         journal.storage_mut().programs_before_failure = None;
 
-        let mut rebooted = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut rebooted = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         let mut restored = heapless::Vec::<PersistentReplayCounter, 2>::new();
-        rebooted
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        rebooted.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.len(), 2);
         assert!(restored.contains(&removed));
         assert!(restored.contains(&retained));
@@ -2094,8 +1827,7 @@ mod tests {
         let removed = [0x51; 8];
         let removed_replay = durable_replay_for(removed, key_fingerprint(&[3; 16]), 7);
         let retained_replay = aps_key_pair_replay([0x52; 8], key_fingerprint(&[6; 16]), 3);
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         journal.commit_replay_counter(removed_replay).unwrap();
         journal.commit_replay_counter(retained_replay).unwrap();
@@ -2107,15 +1839,9 @@ mod tests {
         );
         journal.storage_mut().programs_before_failure = None;
 
-        let mut rebooted = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut rebooted = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         let mut restored = heapless::Vec::<PersistentReplayCounter, 4>::new();
-        rebooted
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        rebooted.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.len(), 2);
         assert!(restored.contains(&removed_replay));
         assert!(restored.contains(&retained_replay));
@@ -2123,34 +1849,25 @@ mod tests {
 
     #[test]
     fn torn_replay_entry_is_never_activated() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         journal.commit_replay_counter(durable_replay(7)).unwrap();
 
         journal.storage_mut().programs_before_failure = Some(1);
-        assert_eq!(
-            journal.commit_replay_counter(durable_replay(8)),
-            Err(SecurityStoreError::Hardware)
-        );
+        assert_eq!(journal.commit_replay_counter(durable_replay(8)), Err(SecurityStoreError::Hardware));
         journal.storage_mut().programs_before_failure = None;
         let mut restored = heapless::Vec::<PersistentReplayCounter, 2>::new();
-        journal
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        journal.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.as_slice(), &[durable_replay(7)]);
     }
 
     #[test]
     fn replay_rollover_keeps_the_old_generation_until_state_commit() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         let capacity = (SECURITY_JOURNAL_SLOTS_PER_SECTOR - 1) * REPLAY_ENTRIES_PER_SLOT;
         for counter in 1..=capacity as u32 {
-            journal
-                .commit_replay_counter(durable_replay(counter))
-                .unwrap();
+            journal.commit_replay_counter(durable_replay(counter)).unwrap();
         }
 
         journal.storage_mut().programs_before_failure = Some(3);
@@ -2160,49 +1877,39 @@ mod tests {
         );
         journal.storage_mut().programs_before_failure = None;
         let mut restored = heapless::Vec::<PersistentReplayCounter, 2>::new();
-        journal
-            .visit_replay_counters(&mut |entry| restored.push(entry).unwrap())
-            .unwrap();
+        journal.visit_replay_counters(&mut |entry| restored.push(entry).unwrap()).unwrap();
         assert_eq!(restored.as_slice(), &[durable_replay(capacity as u32)]);
     }
 
     #[test]
     fn factory_new_state_discards_replay_entries() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         journal.commit_replay_counter(durable_replay(7)).unwrap();
         journal.store(&PersistentSecurityState::empty()).unwrap();
 
         journal.storage_mut();
         let mut count = 0usize;
-        journal
-            .visit_replay_counters(&mut |_| count = count.saturating_add(1))
-            .unwrap();
+        journal.visit_replay_counters(&mut |_| count = count.saturating_add(1)).unwrap();
         assert_eq!(count, 0);
     }
 
     #[test]
     fn rollover_keeps_previous_sector_until_new_commit() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         for counter in 1..=SECURITY_JOURNAL_SLOTS_PER_SECTOR {
             journal.store(&state(counter as u32 * 0x400)).unwrap();
         }
         let previous = journal.load().unwrap().unwrap();
 
         journal.storage_mut().programs_before_failure = Some(1);
-        assert_eq!(
-            journal.store(&state(previous.global_counter_limit + 0x400)),
-            Err(SecurityStoreError::Hardware)
-        );
+        assert_eq!(journal.store(&state(previous.global_counter_limit + 0x400)), Err(SecurityStoreError::Hardware));
         assert_eq!(journal.load(), Ok(Some(previous)));
     }
 
     #[test]
     fn rollover_selects_new_sector_after_commit() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         for counter in 1..=SECURITY_JOURNAL_SLOTS_PER_SECTOR + 1 {
             journal.store(&state(counter as u32 * 0x400)).unwrap();
         }
@@ -2214,8 +1921,7 @@ mod tests {
 
     #[test]
     fn selecting_a_different_role_clears_state_but_keeps_counter_limits() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         // Empty journal: nothing to clear, tag is applied to the next commit.
         assert_eq!(journal.select_role_tag(0x0001), Ok(false));
         let mut joined = commissioned_state();
@@ -2225,20 +1931,12 @@ mod tests {
         assert_eq!(journal.product_tag(), Ok(Some(0x0001)));
 
         // Same role after a reboot: state is resumed untouched.
-        let mut journal = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut journal = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(journal.select_role_tag(0x0001), Ok(false));
         assert_eq!(journal.load().unwrap(), Some(joined));
 
         // A different role image: commissioned state is cleared, counters kept.
-        let mut journal = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut journal = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(journal.select_role_tag(0x0002), Ok(true));
         let cleared = journal.load().unwrap().unwrap();
         assert!(!cleared.commissioned);
@@ -2248,8 +1946,7 @@ mod tests {
         assert_eq!(journal.product_tag(), Ok(Some(0x0002)));
 
         // Legacy untagged records count as a foreign role.
-        let mut legacy =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut legacy = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         legacy.store(&commissioned_state()).unwrap();
         assert_eq!(legacy.select_role_tag(0x0003), Ok(true));
         assert!(!legacy.load().unwrap().unwrap().commissioned);
@@ -2257,8 +1954,7 @@ mod tests {
 
     #[test]
     fn untagged_records_keep_the_historical_ff_bytes() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&state(0x400)).unwrap();
         assert_eq!(journal.storage().data[6..8], [0xFF, 0xFF]);
         assert_eq!(journal.product_tag(), Ok(Some(SECURITY_JOURNAL_UNTAGGED)));
@@ -2266,8 +1962,7 @@ mod tests {
 
     #[test]
     fn product_tag_round_trips_and_is_carried_by_later_commits() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(journal.product_tag(), Ok(None));
         journal.set_product_tag(0x0005);
         // Selecting a tag writes nothing by itself.
@@ -2276,11 +1971,7 @@ mod tests {
 
         // A fresh journal instance (reboot) that never selects a tag reads
         // it back and re-writes it with every later commit.
-        let mut journal = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut journal = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         assert_eq!(journal.product_tag(), Ok(Some(0x0005)));
         let mut next = commissioned_state();
         next.global_counter_limit = 0x800;
@@ -2291,21 +1982,14 @@ mod tests {
 
     #[test]
     fn product_tag_survives_state_and_replay_rollover() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.set_product_tag(0x0102);
         journal.store(&commissioned_state()).unwrap();
-        let mut journal = SecurityStateJournal::new(
-            journal.into_storage(),
-            0,
-            SECURITY_JOURNAL_SECTOR_SIZE as u32,
-        );
+        let mut journal = SecurityStateJournal::new(journal.into_storage(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         // Enough replay entries to force at least two rollovers.
         let capacity = (SECURITY_JOURNAL_SLOTS_PER_SECTOR - 1) * REPLAY_ENTRIES_PER_SLOT;
         for counter in 1..=(capacity as u32 * 3) {
-            journal
-                .commit_replay_counter(durable_replay(counter))
-                .unwrap();
+            journal.commit_replay_counter(durable_replay(counter)).unwrap();
         }
         for counter in 2..=(SECURITY_JOURNAL_SLOTS_PER_SECTOR as u32 + 2) {
             let mut next = commissioned_state();
@@ -2318,18 +2002,14 @@ mod tests {
 
     #[test]
     fn interrupted_commit_keeps_the_previous_tag() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.set_product_tag(0x0001);
         journal.store(&state(0x400)).unwrap();
         // A state record is two programs: prefix, then commit marker.
         for attempt in 0..2 {
             journal.set_product_tag(0x0002);
             journal.storage_mut().programs_before_failure = Some(attempt);
-            assert_eq!(
-                journal.store(&state(0x800)),
-                Err(SecurityStoreError::Hardware)
-            );
+            assert_eq!(journal.store(&state(0x800)), Err(SecurityStoreError::Hardware));
             journal.storage_mut().programs_before_failure = None;
             journal.storage_mut();
             assert_eq!(journal.product_tag(), Ok(Some(0x0001)));
@@ -2342,8 +2022,7 @@ mod tests {
 
     #[test]
     fn corrupt_tag_bytes_invalidate_the_record() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.set_product_tag(0x0001);
         journal.store(&state(0x400)).unwrap();
         journal.set_product_tag(0x0003);
@@ -2355,8 +2034,7 @@ mod tests {
 
     #[test]
     fn corrupt_newest_record_falls_back_to_previous_commit() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&state(0x400)).unwrap();
         journal.store(&state(0x800)).unwrap();
         journal.storage_mut().data[SECURITY_JOURNAL_SLOT_SIZE + 12] ^= 1;
@@ -2382,9 +2060,7 @@ mod tests {
         journal: &mut SecurityStateJournal<MockFlash, SECURITY_JOURNAL_SECTOR_SIZE>,
     ) -> heapless::Vec<PersistentReplayCounter, 4> {
         let mut entries = heapless::Vec::new();
-        journal
-            .visit_replay_counters(&mut |entry| entries.push(entry).unwrap())
-            .unwrap();
+        journal.visit_replay_counters(&mut |entry| entries.push(entry).unwrap()).unwrap();
         entries
     }
 
@@ -2397,8 +2073,7 @@ mod tests {
         let removed_replay = durable_replay_for(removed, key_fingerprint(&[3; 16]), 7);
         let retained_replay = aps_key_pair_replay([0x52; 8], key_fingerprint(&[6; 16]), 3);
         let seeded = || {
-            let mut journal =
-                SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+            let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
             journal.store(&commissioned_state()).unwrap();
             journal.commit_replay_counter(removed_replay).unwrap();
             journal.commit_replay_counter(retained_replay).unwrap();
@@ -2453,27 +2128,18 @@ mod tests {
     /// the merged entry from the live cache as well as from flash.
     #[test]
     fn hw04_failed_rollover_merge_is_not_visible_in_the_same_instance() {
-        let mut journal =
-            SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = SecurityStateJournal::new(MockFlash::new(), 0, SECURITY_JOURNAL_SECTOR_SIZE as u32);
         journal.store(&commissioned_state()).unwrap();
         let capacity = (SECURITY_JOURNAL_SLOTS_PER_SECTOR - 1) * REPLAY_ENTRIES_PER_SLOT;
         for counter in 1..=capacity as u32 {
-            journal
-                .commit_replay_counter(durable_replay(counter))
-                .unwrap();
+            journal.commit_replay_counter(durable_replay(counter)).unwrap();
         }
         let other = aps_key_pair_replay([0x52; 8], key_fingerprint(&[6; 16]), 3);
         for failure_after in 0..6 {
             journal.storage_mut().programs_before_failure = Some(failure_after);
-            assert_eq!(
-                journal.commit_replay_counter(other),
-                Err(SecurityStoreError::Hardware)
-            );
+            assert_eq!(journal.commit_replay_counter(other), Err(SecurityStoreError::Hardware));
             journal.storage_mut().programs_before_failure = None;
-            assert_eq!(
-                replay_entries(&mut journal).as_slice(),
-                &[durable_replay(capacity as u32)]
-            );
+            assert_eq!(replay_entries(&mut journal).as_slice(), &[durable_replay(capacity as u32)]);
         }
         assert_eq!(journal.commit_replay_counter(other), Ok(()));
         let entries = replay_entries(&mut journal);
@@ -2493,20 +2159,15 @@ mod tests {
     fn legacy_commit_nwk(journal: &mut TestJournal, replay: PersistentReplayCounter) -> bool {
         assert!(matches!(replay, PersistentReplayCounter::Nwk(_)));
         let located = journal.current().unwrap().unwrap();
-        let Some((slot, index, initialize)) = journal
-            .find_replay_append_position(located.sector, located.generation)
-            .unwrap()
+        let Some((slot, index, initialize)) =
+            journal.find_replay_append_position(located.sector, located.generation).unwrap()
         else {
             return false;
         };
         if initialize {
-            journal
-                .write_replay_header(located.sector, slot, located.generation)
-                .unwrap();
+            journal.write_replay_header(located.sector, slot, located.generation).unwrap();
         }
-        journal
-            .write_replay_entry(located.sector, slot, index, replay)
-            .unwrap();
+        journal.write_replay_entry(located.sector, slot, index, replay).unwrap();
         true
     }
 
@@ -2519,16 +2180,12 @@ mod tests {
         let mut entries = heapless::Vec::new();
         let mut record = [0u8; SECURITY_JOURNAL_SLOT_SIZE];
         for slot in 0..TestJournal::SLOTS_PER_SECTOR {
-            journal
-                .read_slot(located.sector, slot, &mut record)
-                .unwrap();
+            journal.read_slot(located.sector, slot, &mut record).unwrap();
             if TestJournal::replay_header_generation(&record) != Some(located.generation) {
                 continue;
             }
             for index in 0..REPLAY_ENTRIES_PER_SLOT {
-                match TestJournal::decode_replay_entry(
-                    &record[TestJournal::replay_entry_range(index)],
-                ) {
+                match TestJournal::decode_replay_entry(&record[TestJournal::replay_entry_range(index)]) {
                     Some(entry) => entries.push(entry).unwrap(),
                     None => break,
                 }
@@ -2537,9 +2194,7 @@ mod tests {
         entries
     }
 
-    fn generation(journal: &mut TestJournal) -> u32 {
-        journal.current().unwrap().unwrap().generation
-    }
+    fn generation(journal: &mut TestJournal) -> u32 { journal.current().unwrap().unwrap().generation }
 
     /// The hardware wear bug: every accepted NWK frame used to append a
     /// journal entry. NWK floors are RAM-only now; committing one must not
@@ -2556,9 +2211,7 @@ mod tests {
         let fingerprint = key_fingerprint(&[3; 16]);
         for counter in 1..=(4 * SECURITY_JOURNAL_SLOTS_PER_SECTOR as u32) {
             let source = [0x10 + (counter % 40) as u8; 8];
-            journal
-                .commit_replay_counter(nwk_replay_for(source, fingerprint, counter))
-                .unwrap();
+            journal.commit_replay_counter(nwk_replay_for(source, fingerprint, counter)).unwrap();
         }
 
         assert_eq!(journal.storage_mut().programs, programs);
@@ -2602,15 +2255,9 @@ mod tests {
         // Old image: commissioned state, one APS floor, many NWK appends.
         let mut old = test_journal(MockFlash::new());
         old.store(&state).unwrap();
-        assert!(legacy_commit_nwk(
-            &mut old,
-            nwk_replay_for([0x21; 8], fingerprint, 100)
-        ));
+        assert!(legacy_commit_nwk(&mut old, nwk_replay_for([0x21; 8], fingerprint, 100)));
         old.commit_replay_counter(tclk).unwrap();
-        assert!(legacy_commit_nwk(
-            &mut old,
-            nwk_replay_for([0x22; 8], fingerprint, 200)
-        ));
+        assert!(legacy_commit_nwk(&mut old, nwk_replay_for([0x22; 8], fingerprint, 200)));
         let old_generation = generation(&mut old);
 
         // New image boots on the same flash.
@@ -2619,12 +2266,7 @@ mod tests {
         assert_eq!(generation(&mut new), old_generation);
         assert_eq!(replay_entries(&mut new).as_slice(), &[tclk]);
         let raw = raw_replay_entries(&mut new);
-        assert_eq!(
-            raw.iter()
-                .filter(|entry| matches!(entry, PersistentReplayCounter::Nwk(_)))
-                .count(),
-            2
-        );
+        assert_eq!(raw.iter().filter(|entry| matches!(entry, PersistentReplayCounter::Nwk(_))).count(), 2);
 
         // An APS append in the legacy generation lands after the old entries.
         let tclk = durable_replay(6);
@@ -2636,10 +2278,7 @@ mod tests {
         // the next APS commit to roll over.
         let mut counter = 300;
         let mut old_again = test_journal(new.into_storage());
-        while legacy_commit_nwk(
-            &mut old_again,
-            nwk_replay_for([0x23; 8], fingerprint, counter),
-        ) {
+        while legacy_commit_nwk(&mut old_again, nwk_replay_for([0x23; 8], fingerprint, counter)) {
             counter += 1;
         }
         let mut new = test_journal(old_again.into_storage());
@@ -2664,10 +2303,7 @@ mod tests {
         let mut old = test_journal(MockFlash::new());
         old.store(&state).unwrap();
         for counter in 1..=6 {
-            assert!(legacy_commit_nwk(
-                &mut old,
-                nwk_replay_for([0x30 + counter as u8; 8], fingerprint, counter)
-            ));
+            assert!(legacy_commit_nwk(&mut old, nwk_replay_for([0x30 + counter as u8; 8], fingerprint, counter)));
         }
 
         let mut new = test_journal(old.into_storage());
@@ -2675,12 +2311,8 @@ mod tests {
         assert!(replay_entries(&mut new).is_empty());
         let programs = new.storage_mut().programs;
         let erases = new.storage_mut().erases;
-        new.commit_replay_counter(nwk_replay_for([0x31; 8], fingerprint, 99))
-            .unwrap();
-        assert_eq!(
-            new.tombstone_replay_counters(ReplayCounterTombstone::KeyFingerprint(fingerprint)),
-            Ok(())
-        );
+        new.commit_replay_counter(nwk_replay_for([0x31; 8], fingerprint, 99)).unwrap();
+        assert_eq!(new.tombstone_replay_counters(ReplayCounterTombstone::KeyFingerprint(fingerprint)), Ok(()));
         assert_eq!(new.retain_replay_counters(&|_| false), Ok(0));
         assert_eq!(new.storage_mut().programs, programs);
         assert_eq!(new.storage_mut().erases, erases);

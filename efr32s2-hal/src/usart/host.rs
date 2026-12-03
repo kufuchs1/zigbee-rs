@@ -29,16 +29,35 @@
 //! and host-test it (no image uses it there). The register sequence follows
 //! GSDK 4.5.0 `em_usart.c` / `em_ldma.c`.
 
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-
-use super::{CLKDIV, CMD, CTRL, EN, FRAME, FRAME_8N1, Instance, STATUS, TXDATA};
-use super::{ROUTEEN_TXPEN, TXROUTE_FROM_ROUTEEN, Usart, clkdiv, read, route_value, write};
-use crate::gpio::{Input, Pin, PushPull};
+use super::{
+    CLKDIV,
+    CMD,
+    CTRL,
+    EN,
+    FRAME,
+    FRAME_8N1,
+    Instance,
+    ROUTEEN_TXPEN,
+    STATUS,
+    TXDATA,
+    TXROUTE_FROM_ROUTEEN,
+    Usart,
+    clkdiv,
+    read,
+    route_value,
+    write,
+};
 pub use crate::ldma::HOST_RX_CHANNEL;
-use crate::ldma::{self, Ldma};
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use crate::vectors::Interrupt;
+use crate::{
+    gpio::{Input, Pin, PushPull},
+    ldma::{self, Ldma},
+};
+use core::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
+};
 
 /// Receive ring size (power of two, four LDMA transfers).
 pub const RX_RING: usize = 8192;
@@ -78,7 +97,7 @@ pub const MAX_BAUD: u32 = 1_000_000;
 
 /// Single-producer/single-consumer byte ring with free-running indices.
 pub struct Ring<const N: usize> {
-    buf: UnsafeCell<[u8; N]>,
+    buf:  UnsafeCell<[u8; N]>,
     head: AtomicUsize,
     tail: AtomicUsize,
 }
@@ -90,22 +109,12 @@ unsafe impl<const N: usize> Sync for Ring<N> {}
 
 impl<const N: usize> Ring<N> {
     pub const fn new() -> Self {
-        Self {
-            buf: UnsafeCell::new([0; N]),
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
-        }
+        Self { buf: UnsafeCell::new([0; N]), head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
     }
 
-    pub fn len(&self) -> usize {
-        self.head
-            .load(Ordering::Acquire)
-            .wrapping_sub(self.tail.load(Ordering::Acquire))
-    }
+    pub fn len(&self) -> usize { self.head.load(Ordering::Acquire).wrapping_sub(self.tail.load(Ordering::Acquire)) }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     /// Producer side: append one byte; `false` when full.
     pub fn push(&self, byte: u8) -> bool {
@@ -157,16 +166,11 @@ impl<const N: usize> Ring<N> {
     }
 
     /// Drop everything (only while the producer is stopped).
-    fn clear(&self) {
-        self.tail
-            .store(self.head.load(Ordering::Acquire), Ordering::Release);
-    }
+    fn clear(&self) { self.tail.store(self.head.load(Ordering::Acquire), Ordering::Release); }
 }
 
 impl<const N: usize> Default for Ring<N> {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 static TX: Ring<TX_RING> = Ring::new();
@@ -221,27 +225,18 @@ struct RxReader {
     /// Quarter being read.
     quarter: usize,
     /// Bytes read from it.
-    offset: usize,
+    offset:  usize,
 }
 
 impl RxReader {
-    const fn new() -> Self {
-        Self {
-            quarter: 0,
-            offset: 0,
-        }
-    }
+    const fn new() -> Self { Self { quarter: 0, offset: 0 } }
 
     /// Ring offset of the next unread byte.
-    fn position(&self) -> usize {
-        self.quarter * QUARTER + self.offset
-    }
+    fn position(&self) -> usize { self.quarter * QUARTER + self.offset }
 
     /// Unread bytes with the DMA at ring offset `head` (the lead is at most
     /// [`RX_LEAD`] < [`RX_RING`], so the difference is unambiguous).
-    fn available(&self, head: usize) -> usize {
-        (head + RX_RING - self.position()) % RX_RING
-    }
+    fn available(&self, head: usize) -> usize { (head + RX_RING - self.position()) % RX_RING }
 
     /// Account `n` bytes read; the `SYNCTRIG` bits to set: finishing quarter
     /// `q` reopens quarter `q - 1`, whose gate the DMA closed when it
@@ -270,10 +265,10 @@ pub enum HostUartError {
 /// The opened USART0 host link. Owns the USART, both pins and the LDMA.
 pub struct HostUart {
     _usart: Usart,
-    _ldma: Ldma,
-    _tx: Pin<PushPull>,
-    _rx: Pin<Input>,
-    baud: u32,
+    _ldma:  Ldma,
+    _tx:    Pin<PushPull>,
+    _rx:    Pin<Input>,
+    baud:   u32,
     reader: RxReader,
 }
 
@@ -286,13 +281,7 @@ impl HostUart {
     /// Open USART0 as an 8N1 UART on `tx`/`rx` (no flow control): the
     /// receiver through the LDMA (see the module documentation), the
     /// transmitter interrupt unmasked.
-    pub fn open(
-        usart: Usart,
-        ldma: Ldma,
-        tx: Pin<PushPull>,
-        rx: Pin<Input>,
-        baud: u32,
-    ) -> Result<Self, HostUartError> {
+    pub fn open(usart: Usart, ldma: Ldma, tx: Pin<PushPull>, rx: Pin<Input>, baud: u32) -> Result<Self, HostUartError> {
         if usart.instance() != Instance::Usart0 {
             // Only USART0 has handlers here (it is the only USART on xG24).
             return Err(HostUartError::Baud);
@@ -326,20 +315,11 @@ impl HostUart {
             cortex_m::peripheral::NVIC::unpend(Interrupt::USART0_TX);
             cortex_m::peripheral::NVIC::unmask(Interrupt::USART0_TX);
         }
-        Ok(Self {
-            _usart: usart,
-            _ldma: ldma,
-            _tx: tx,
-            _rx: rx,
-            baud,
-            reader: RxReader::new(),
-        })
+        Ok(Self { _usart: usart, _ldma: ldma, _tx: tx, _rx: rx, baud, reader: RxReader::new() })
     }
 
     /// Current line rate.
-    pub fn baud(&self) -> u32 {
-        self.baud
-    }
+    pub fn baud(&self) -> u32 { self.baud }
 
     /// Received bytes into `buf`; 0 when none. Never blocks. Also counts
     /// the USART's overrun and framing/parity flags.
@@ -382,24 +362,16 @@ impl HostUart {
 
     /// Bytes waiting in the transmit ring (not counting the USART's
     /// two-byte buffer).
-    pub fn tx_pending(&self) -> usize {
-        TX.len()
-    }
+    pub fn tx_pending(&self) -> usize { TX.len() }
 
     /// Nothing queued and the shift register empty.
-    pub fn tx_idle(&self) -> bool {
-        TX.is_empty() && unsafe { read(base() + STATUS) } & STATUS_TXC != 0
-    }
+    pub fn tx_idle(&self) -> bool { TX.is_empty() && unsafe { read(base() + STATUS) } & STATUS_TXC != 0 }
 
     /// Hardware overruns since boot (wrapping).
-    pub fn rx_overruns(&self) -> u32 {
-        RX_OVERRUNS.load(Ordering::Relaxed)
-    }
+    pub fn rx_overruns(&self) -> u32 { RX_OVERRUNS.load(Ordering::Relaxed) }
 
     /// Reads that found a framing or parity error flagged (wrapping).
-    pub fn rx_line_errors(&self) -> u32 {
-        RX_LINE_ERRORS.load(Ordering::Relaxed)
-    }
+    pub fn rx_line_errors(&self) -> u32 { RX_LINE_ERRORS.load(Ordering::Relaxed) }
 
     /// Change the line rate once the transmitter has drained (bounded
     /// wait); bytes in flight towards us at the switch may be lost.
@@ -419,9 +391,7 @@ impl HostUart {
     }
 }
 
-const fn base() -> u32 {
-    crate::chip::base::USART0
-}
+const fn base() -> u32 { crate::chip::base::USART0 }
 
 /// Count and clear the USART's overrun and framing/parity flags.
 fn poll_line_flags() {
@@ -447,12 +417,7 @@ fn dma_head() -> Option<usize> {
         let (chain, ring) = (RX_CHAIN.0.get() as u32, RX_BUFFER.0.get() as u32);
         let ch = ldma::ch(HOST_RX_CHANNEL);
         for _ in 0..4 {
-            let (dst, link) = unsafe {
-                (
-                    ldma::read(ch + ldma::CH_DST),
-                    ldma::read(ch + ldma::CH_LINK),
-                )
-            };
+            let (dst, link) = unsafe { (ldma::read(ch + ldma::CH_DST), ldma::read(ch + ldma::CH_LINK)) };
             if let Some(head) = rx_head(dst, link, chain, ring) {
                 return Some(head);
             }
@@ -507,10 +472,7 @@ fn start_rx_dma(rxdata: u32) -> Result<(), HostUartError> {
 }
 
 /// TX handler body: refill the transmitter, stop when the ring is empty.
-#[cfg_attr(
-    not(all(feature = "rt", target_arch = "arm", target_os = "none")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(all(feature = "rt", target_arch = "arm", target_os = "none")), allow(dead_code))]
 fn service_tx() {
     let base = base();
     unsafe {
@@ -520,7 +482,7 @@ fn service_tx() {
                 None => {
                     write(base + IEN + CLR, IEN_TXBL);
                     break;
-                }
+                },
             }
         }
     }
@@ -528,9 +490,7 @@ fn service_tx() {
 
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
-extern "C" fn USART0_TX() {
-    service_tx();
-}
+extern "C" fn USART0_TX() { service_tx(); }
 
 #[cfg(test)]
 mod tests {
@@ -588,10 +548,7 @@ mod tests {
             let closes = 1u8 << ((k + 3) % 4);
             assert_eq!(s, ldma::sync(0, closes, gate, gate, CHAIN + 32 * k + 16));
             let next = CHAIN + (32 * (k + 1)) % 128;
-            assert_eq!(
-                t,
-                ldma::p2m_bytes(RXDATA_ADDR, RING + k * QUARTER as u32, QUARTER, next)
-            );
+            assert_eq!(t, ldma::p2m_bytes(RXDATA_ADDR, RING + k * QUARTER as u32, QUARTER, next));
         }
         // T3 links back to S0.
         assert_eq!(chain[7][3], CHAIN | 2);
@@ -605,10 +562,7 @@ mod tests {
         // On a gate: DST carries no ring address; LINK names T_k.
         for k in 0..4u32 {
             let link = (CHAIN + 32 * k + 16) | 2;
-            assert_eq!(
-                rx_head(0x0101, link, CHAIN, RING),
-                Some(k as usize * QUARTER)
-            );
+            assert_eq!(rx_head(0x0101, link, CHAIN, RING), Some(k as usize * QUARTER));
         }
         // LINK at a gate (inside a transfer) or outside the chain: unknown.
         assert_eq!(rx_head(0x0101, CHAIN | 2, CHAIN, RING), None);
@@ -618,23 +572,17 @@ mod tests {
     /// The gated DMA as the reference manual describes it: a SYNC
     /// descriptor sets/clears its bits when loaded, then waits for the match.
     struct GatedDma {
-        gates: u32,
+        gates:   u32,
         /// `Ok(k)`: at gate `S_k`; `Err((k, n))`: `n` bytes into `T_k`.
-        at: Result<usize, (usize, usize)>,
-        ring: [u8; RX_RING],
+        at:      Result<usize, (usize, usize)>,
+        ring:    [u8; RX_RING],
         written: usize,
-        stalls: usize,
+        stalls:  usize,
     }
 
     impl GatedDma {
         fn new() -> Self {
-            let mut dma = Self {
-                gates: GATES_OPEN,
-                at: Ok(0),
-                ring: [0; RX_RING],
-                written: 0,
-                stalls: 0,
-            };
+            let mut dma = Self { gates: GATES_OPEN, at: Ok(0), ring: [0; RX_RING], written: 0, stalls: 0 };
             dma.enter_gate(0);
             dma
         }

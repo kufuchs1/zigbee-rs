@@ -5,15 +5,14 @@
 //! accepting a counter twice. Two persistence modes trade flash wear against
 //! frames rejected after a reboot:
 //!
-//! - **batched** (the original behaviour): the counter is written only after
-//!   it advanced by `stride` since the last write, and a restore skips it
-//!   ahead by `stride - 1`, the most that can have been accepted unwritten.
-//!   Up to `stride - 1` genuinely new frames are rejected after a reboot;
-//!   right for frequent reporters (a sensor every 60 s writes once per
-//!   ~64 min).
-//! - **exact**: every accepted frame is written and a restore uses the
-//!   written counter itself, so no new frame is lost after a reboot; right
-//!   for rare, user-visible commands (a switch press).
+//! - **batched** (the original behaviour): the counter is written only after it
+//!   advanced by `stride` since the last write, and a restore skips it ahead by
+//!   `stride - 1`, the most that can have been accepted unwritten. Up to
+//!   `stride - 1` genuinely new frames are rejected after a reboot; right for
+//!   frequent reporters (a sensor every 60 s writes once per ~64 min).
+//! - **exact**: every accepted frame is written and a restore uses the written
+//!   counter itself, so no new frame is lost after a reboot; right for rare,
+//!   user-visible commands (a switch press).
 //!
 //! The mode is chosen per accepted frame: a GPD *event* command
 //! ([`is_event_command`]: anything below the attribute-reporting range
@@ -24,8 +23,8 @@
 //! the counter, so the stored mode always describes the stored counter:
 //!
 //! - entering exact writes the current counter (nothing is unwritten);
-//! - leaving exact writes the current counter as batched, so the restore
-//!   floor `counter + stride - 1` covers the frames that follow unwritten.
+//! - leaving exact writes the current counter as batched, so the restore floor
+//!   `counter + stride - 1` covers the frames that follow unwritten.
 //!
 //! The persistence layer stores the mode next to each counter; journals
 //! without it restore as batched, which is always safe.
@@ -44,17 +43,15 @@ pub const DEFAULT_EXACT_COUNTER_REFILL_MS: u32 = 60_000;
 /// Whether a GPD command is an *event* (switch, level, scene, door lock,
 /// generic switch, ... below 0xA0) rather than a report, request or
 /// manufacturer-specific command (0xA0..=0xBF) or commissioning (0xE0..).
-pub const fn is_event_command(command_id: u8) -> bool {
-    command_id < 0xA0
-}
+pub const fn is_event_command(command_id: u8) -> bool { command_id < 0xA0 }
 
 /// Counter persistence policy of a table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CounterPolicy {
     /// Batched stride (see the module docs); 1 writes every frame.
-    pub stride: u32,
+    pub stride:          u32,
     /// Exact writes allowed in a burst; 0 disables exact persistence.
-    pub exact_burst: u8,
+    pub exact_burst:     u8,
     /// One exact write is refilled per this many milliseconds.
     pub exact_refill_ms: u32,
 }
@@ -64,37 +61,25 @@ impl CounterPolicy {
     /// counter itself when it was written exactly, otherwise skipped ahead
     /// by `stride - 1`.
     pub const fn restore_floor(&self, stored: u32, exact: bool) -> u32 {
-        if exact {
-            stored
-        } else {
-            stored.saturating_add(if self.stride == 0 { 0 } else { self.stride - 1 })
-        }
+        if exact { stored } else { stored.saturating_add(if self.stride == 0 { 0 } else { self.stride - 1 }) }
     }
 }
 
 /// Token bucket bounding exact writes of one table (flash wear).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExactBudget {
-    tokens: u8,
+    tokens:      u8,
     refilled_ms: u32,
-    started: bool,
+    started:     bool,
 }
 
 impl Default for ExactBudget {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl ExactBudget {
     /// A budget that starts full on its first use.
-    pub const fn new() -> Self {
-        Self {
-            tokens: 0,
-            refilled_ms: 0,
-            started: false,
-        }
-    }
+    pub const fn new() -> Self { Self { tokens: 0, refilled_ms: 0, started: false } }
 
     /// Take one exact write at `now_ms`, if the budget allows it.
     pub fn take(&mut self, now_ms: u32, policy: &CounterPolicy) -> bool {
@@ -106,16 +91,11 @@ impl ExactBudget {
             self.started = true;
             self.tokens = burst;
             self.refilled_ms = now_ms;
-        } else if let Some(gained) = now_ms
-            .wrapping_sub(self.refilled_ms)
-            .checked_div(policy.exact_refill_ms)
-        {
+        } else if let Some(gained) = now_ms.wrapping_sub(self.refilled_ms).checked_div(policy.exact_refill_ms) {
             if gained != 0 {
                 let room = u32::from(burst.saturating_sub(self.tokens));
                 self.tokens = burst.min(self.tokens.saturating_add(gained.min(room) as u8));
-                self.refilled_ms = self
-                    .refilled_ms
-                    .wrapping_add(gained.wrapping_mul(policy.exact_refill_ms));
+                self.refilled_ms = self.refilled_ms.wrapping_add(gained.wrapping_mul(policy.exact_refill_ms));
             }
             if self.tokens == burst {
                 self.refilled_ms = now_ms;
@@ -158,29 +138,20 @@ pub fn on_accepted(
 mod tests {
     use super::*;
 
-    const POLICY: CounterPolicy = CounterPolicy {
-        stride: 64,
-        exact_burst: 4,
-        exact_refill_ms: 1_000,
-    };
+    const POLICY: CounterPolicy = CounterPolicy { stride: 64, exact_burst: 4, exact_refill_ms: 1_000 };
 
     /// A table entry backed by a simulated journal: `stored` is what flash
     /// holds (counter, exact).
     struct Entry {
-        live: u32,
+        live:      u32,
         persisted: u32,
-        exact: bool,
-        stored: (u32, bool),
+        exact:     bool,
+        stored:    (u32, bool),
     }
 
     impl Entry {
         fn new(counter: u32, exact: bool) -> Self {
-            Self {
-                live: counter,
-                persisted: counter,
-                exact,
-                stored: (counter, exact),
-            }
+            Self { live: counter, persisted: counter, exact, stored: (counter, exact) }
         }
 
         /// Accept `counter` if fresh; write it when the policy says so.
@@ -189,15 +160,7 @@ mod tests {
                 return false;
             }
             self.live = counter;
-            if on_accepted(
-                &mut self.persisted,
-                &mut self.exact,
-                counter,
-                event,
-                budget,
-                &POLICY,
-                now,
-            ) {
+            if on_accepted(&mut self.persisted, &mut self.exact, counter, event, budget, &POLICY, now) {
                 self.stored = (self.live, self.exact);
             }
             true
@@ -205,12 +168,7 @@ mod tests {
 
         fn reboot(&self) -> Self {
             let floor = POLICY.restore_floor(self.stored.0, self.stored.1);
-            Self {
-                live: floor,
-                persisted: self.stored.0,
-                exact: self.stored.1,
-                stored: self.stored,
-            }
+            Self { live: floor, persisted: self.stored.0, exact: self.stored.1, stored: self.stored }
         }
     }
 
@@ -239,10 +197,7 @@ mod tests {
         }
         assert!(!b.take(1_000_000, &POLICY));
         // Disabled.
-        let off = CounterPolicy {
-            exact_burst: 0,
-            ..POLICY
-        };
+        let off = CounterPolicy { exact_burst: 0, ..POLICY };
         assert!(!ExactBudget::new().take(0, &off));
     }
 
@@ -335,10 +290,7 @@ mod tests {
             seen.push(c).unwrap();
             let mut r = e.reboot();
             for &old in seen.iter() {
-                assert!(
-                    !r.rx(old, event, &mut ExactBudget::new(), now),
-                    "frame {i}: replayed {old}"
-                );
+                assert!(!r.rx(old, event, &mut ExactBudget::new(), now), "frame {i}: replayed {old}");
             }
         }
     }

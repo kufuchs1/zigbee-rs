@@ -7,11 +7,11 @@
 
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
-use zigbee_aps::binding::{
-    BindingDst, BindingDstMode, BindingEntry, BindingTable, MAX_BINDING_ENTRIES,
+use zigbee_aps::{
+    binding::{BindingDst, BindingDstMode, BindingEntry, BindingTable, MAX_BINDING_ENTRIES},
+    group::{GroupTable, MAX_ENDPOINTS_PER_GROUP, MAX_GROUPS},
+    security::{ApsKeyType, ApsLinkKeyEntry, ApsSecurity, MAX_KEY_TABLE_ENTRIES},
 };
-use zigbee_aps::group::{GroupTable, MAX_ENDPOINTS_PER_GROUP, MAX_GROUPS};
-use zigbee_aps::security::{ApsKeyType, ApsLinkKeyEntry, ApsSecurity, MAX_KEY_TABLE_ENTRIES};
 use zigbee_types::IeeeAddress;
 
 const BINDING_ENTRY_LEN: usize = 21;
@@ -48,19 +48,9 @@ pub fn aps_table_fingerprint(
         hash
     }
 
-    let application_key_count = security
-        .key_table()
-        .iter()
-        .filter(|entry| entry.key_type == ApsKeyType::ApplicationLinkKey)
-        .count();
-    let mut hash = update(
-        0x811C_9DC5,
-        &[
-            bindings.len() as u8,
-            groups.len() as u8,
-            application_key_count as u8,
-        ],
-    );
+    let application_key_count =
+        security.key_table().iter().filter(|entry| entry.key_type == ApsKeyType::ApplicationLinkKey).count();
+    let mut hash = update(0x811C_9DC5, &[bindings.len() as u8, groups.len() as u8, application_key_count as u8]);
     if bindings.is_empty() && groups.is_empty() && application_key_count == 0 {
         return hash;
     }
@@ -73,15 +63,12 @@ pub fn aps_table_fingerprint(
             BindingDst::Group(group) => {
                 hash = update(hash, &[BindingDstMode::Group as u8]);
                 hash = update(hash, &group.to_le_bytes());
-            }
-            BindingDst::Unicast {
-                dst_addr,
-                dst_endpoint,
-            } => {
+            },
+            BindingDst::Unicast { dst_addr, dst_endpoint } => {
                 hash = update(hash, &[BindingDstMode::Extended as u8]);
                 hash = update(hash, &dst_addr);
                 hash = update(hash, &[dst_endpoint]);
-            }
+            },
         }
     }
     for group in groups.groups() {
@@ -89,11 +76,7 @@ pub fn aps_table_fingerprint(
         hash = update(hash, &[group.endpoint_list.len() as u8]);
         hash = update(hash, group.endpoint_list.as_slice());
     }
-    for entry in security
-        .key_table()
-        .iter()
-        .filter(|entry| entry.key_type == ApsKeyType::ApplicationLinkKey)
-    {
+    for entry in security.key_table().iter().filter(|entry| entry.key_type == ApsKeyType::ApplicationLinkKey) {
         hash = update(hash, &entry.partner_address);
         hash = update(hash, &entry.key);
         hash = update(hash, &entry.outgoing_frame_counter_limit.to_le_bytes());
@@ -125,18 +108,18 @@ pub enum ApsTableStoreError {
 /// Network-bound APS binding and group table snapshot.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PersistentApsTables {
-    extended_pan_id: IeeeAddress,
-    bindings: BindingTable,
-    groups: GroupTable,
+    extended_pan_id:  IeeeAddress,
+    bindings:         BindingTable,
+    groups:           GroupTable,
     application_keys: Vec<PersistentApplicationLinkKey, MAX_PERSISTED_APPLICATION_KEYS>,
 }
 
 impl Clone for PersistentApsTables {
     fn clone(&self) -> Self {
         Self {
-            extended_pan_id: self.extended_pan_id,
-            bindings: self.bindings.clone(),
-            groups: self.groups.clone(),
+            extended_pan_id:  self.extended_pan_id,
+            bindings:         self.bindings.clone(),
+            groups:           self.groups.clone(),
             application_keys: self.application_keys.clone(),
         }
     }
@@ -154,12 +137,7 @@ impl Clone for PersistentApsTables {
 impl PersistentApsTables {
     /// Empty snapshot bound to `extended_pan_id`.
     pub fn new(extended_pan_id: IeeeAddress) -> Self {
-        Self {
-            extended_pan_id,
-            bindings: BindingTable::new(),
-            groups: GroupTable::new(),
-            application_keys: Vec::new(),
-        }
+        Self { extended_pan_id, bindings: BindingTable::new(), groups: GroupTable::new(), application_keys: Vec::new() }
     }
 
     /// Capture the live APS tables.
@@ -168,12 +146,8 @@ impl PersistentApsTables {
         bindings: &BindingTable,
         groups: &GroupTable,
     ) -> Result<Self, ApsTableStoreError> {
-        let snapshot = Self {
-            extended_pan_id,
-            bindings: bindings.clone(),
-            groups: groups.clone(),
-            application_keys: Vec::new(),
-        };
+        let snapshot =
+            Self { extended_pan_id, bindings: bindings.clone(), groups: groups.clone(), application_keys: Vec::new() };
         // GPEP memberships are owned and restored by the GP Proxy Table.
         #[cfg(feature = "green-power")]
         let snapshot = {
@@ -216,23 +190,12 @@ impl PersistentApsTables {
         self.application_keys.clear();
         self.validate()?;
         let snapshot = self;
-        for entry in security
-            .key_table()
-            .iter()
-            .filter(|entry| entry.key_type == ApsKeyType::ApplicationLinkKey)
-        {
-            let low = entry
-                .outgoing_frame_counter_limit
-                .saturating_sub(entry.outgoing_frame_counter)
+        for entry in security.key_table().iter().filter(|entry| entry.key_type == ApsKeyType::ApplicationLinkKey) {
+            let low = entry.outgoing_frame_counter_limit.saturating_sub(entry.outgoing_frame_counter)
                 <= APPLICATION_KEY_LOW_WATER;
-            let limit = if entry.outgoing_frame_counter >= entry.outgoing_frame_counter_limit || low
-            {
-                let current = entry
-                    .outgoing_frame_counter
-                    .max(entry.outgoing_frame_counter_limit);
-                current
-                    .checked_add(APPLICATION_KEY_RESERVATION)
-                    .ok_or(ApsTableStoreError::CounterExhausted)?
+            let limit = if entry.outgoing_frame_counter >= entry.outgoing_frame_counter_limit || low {
+                let current = entry.outgoing_frame_counter.max(entry.outgoing_frame_counter_limit);
+                current.checked_add(APPLICATION_KEY_RESERVATION).ok_or(ApsTableStoreError::CounterExhausted)?
             } else {
                 entry.outgoing_frame_counter_limit
             };
@@ -250,25 +213,15 @@ impl PersistentApsTables {
         snapshot.validate()
     }
 
-    pub const fn extended_pan_id(&self) -> IeeeAddress {
-        self.extended_pan_id
-    }
+    pub const fn extended_pan_id(&self) -> IeeeAddress { self.extended_pan_id }
 
-    pub fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool {
-        self.extended_pan_id == *extended_pan_id
-    }
+    pub fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool { self.extended_pan_id == *extended_pan_id }
 
-    pub const fn bindings(&self) -> &BindingTable {
-        &self.bindings
-    }
+    pub const fn bindings(&self) -> &BindingTable { &self.bindings }
 
-    pub const fn groups(&self) -> &GroupTable {
-        &self.groups
-    }
+    pub const fn groups(&self) -> &GroupTable { &self.groups }
 
-    pub fn application_keys(&self) -> &[PersistentApplicationLinkKey] {
-        self.application_keys.as_slice()
-    }
+    pub fn application_keys(&self) -> &[PersistentApplicationLinkKey] { self.application_keys.as_slice() }
 
     /// Mutable table access for moving a consumed snapshot into the live APS
     /// layer without materializing a clone (HW-04).
@@ -297,18 +250,11 @@ impl PersistentApsTables {
                 incoming_frame_counter_valid: stored.incoming_frame_counter_valid,
             });
         }
-        aps_table_fingerprint(
-            self.extended_pan_id,
-            &self.bindings,
-            &self.groups,
-            &security,
-        )
+        aps_table_fingerprint(self.extended_pan_id, &self.bindings, &self.groups, &security)
     }
 
     pub fn validate(&self) -> Result<(), ApsTableStoreError> {
-        if !self.is_empty()
-            && (self.extended_pan_id == [0u8; 8] || self.extended_pan_id == [0xFFu8; 8])
-        {
+        if !self.is_empty() && (self.extended_pan_id == [0u8; 8] || self.extended_pan_id == [0xFFu8; 8]) {
             return Err(ApsTableStoreError::Corrupt);
         }
 
@@ -317,16 +263,9 @@ impl PersistentApsTables {
                 return Err(ApsTableStoreError::Corrupt);
             }
             match (&entry.dst_addr_mode, &entry.dst) {
-                (BindingDstMode::Group, BindingDst::Group(_)) => {}
-                (
-                    BindingDstMode::Extended,
-                    BindingDst::Unicast {
-                        dst_addr,
-                        dst_endpoint,
-                    },
-                ) if *dst_addr != [0u8; 8]
-                    && *dst_addr != [0xFFu8; 8]
-                    && (1..=240).contains(dst_endpoint) => {}
+                (BindingDstMode::Group, BindingDst::Group(_)) => {},
+                (BindingDstMode::Extended, BindingDst::Unicast { dst_addr, dst_endpoint })
+                    if *dst_addr != [0u8; 8] && *dst_addr != [0xFFu8; 8] && (1..=240).contains(dst_endpoint) => {},
                 _ => return Err(ApsTableStoreError::Corrupt),
             }
         }
@@ -336,9 +275,7 @@ impl PersistentApsTables {
                 return Err(ApsTableStoreError::Corrupt);
             }
             for (index, endpoint) in group.endpoint_list.iter().enumerate() {
-                if !(1..=240).contains(endpoint)
-                    || group.endpoint_list[index + 1..].contains(endpoint)
-                {
+                if !(1..=240).contains(endpoint) || group.endpoint_list[index + 1..].contains(endpoint) {
                     return Err(ApsTableStoreError::Corrupt);
                 }
             }
@@ -347,9 +284,7 @@ impl PersistentApsTables {
             if key.partner_address == [0u8; 8]
                 || key.partner_address == [0xFFu8; 8]
                 || key.outgoing_frame_counter_limit == 0
-                || self.application_keys[index + 1..]
-                    .iter()
-                    .any(|other| other.partner_address == key.partner_address)
+                || self.application_keys[index + 1..].iter().any(|other| other.partner_address == key.partner_address)
             {
                 return Err(ApsTableStoreError::Corrupt);
             }
@@ -372,14 +307,11 @@ impl PersistentApsTables {
             match entry.dst {
                 BindingDst::Group(group) => {
                     out[offset + 12..offset + 14].copy_from_slice(&group.to_le_bytes());
-                }
-                BindingDst::Unicast {
-                    dst_addr,
-                    dst_endpoint,
-                } => {
+                },
+                BindingDst::Unicast { dst_addr, dst_endpoint } => {
                     out[offset + 12..offset + 20].copy_from_slice(&dst_addr);
                     out[offset + 20] = dst_endpoint;
-                }
+                },
             }
             offset += BINDING_ENTRY_LEN;
         }
@@ -398,10 +330,8 @@ impl PersistentApsTables {
         for key in &self.application_keys {
             out[offset..offset + 8].copy_from_slice(&key.partner_address);
             out[offset + 8..offset + 24].copy_from_slice(&key.key);
-            out[offset + 24..offset + 28]
-                .copy_from_slice(&key.outgoing_frame_counter_limit.to_le_bytes());
-            out[offset + 28..offset + 32]
-                .copy_from_slice(&key.incoming_frame_counter.to_le_bytes());
+            out[offset + 24..offset + 28].copy_from_slice(&key.outgoing_frame_counter_limit.to_le_bytes());
+            out[offset + 28..offset + 32].copy_from_slice(&key.incoming_frame_counter.to_le_bytes());
             out[offset + 32] = u8::from(key.incoming_frame_counter_valid);
             offset += APPLICATION_KEY_ENTRY_LEN;
         }
@@ -432,9 +362,7 @@ impl PersistentApsTables {
         snapshot.application_keys.clear();
         let mut offset = 9;
         for _ in 0..binding_count {
-            let entry = bytes
-                .get(offset..offset + BINDING_ENTRY_LEN)
-                .ok_or(ApsTableStoreError::Corrupt)?;
+            let entry = bytes.get(offset..offset + BINDING_ENTRY_LEN).ok_or(ApsTableStoreError::Corrupt)?;
             let mut src_addr = [0u8; 8];
             src_addr.copy_from_slice(&entry[0..8]);
             let src_endpoint = entry[8];
@@ -444,24 +372,16 @@ impl PersistentApsTables {
                     if entry[14..21].iter().any(|byte| *byte != 0) {
                         return Err(ApsTableStoreError::Corrupt);
                     }
-                    BindingEntry::group(
-                        src_addr,
-                        src_endpoint,
-                        cluster_id,
-                        u16::from_le_bytes([entry[12], entry[13]]),
-                    )
-                }
+                    BindingEntry::group(src_addr, src_endpoint, cluster_id, u16::from_le_bytes([entry[12], entry[13]]))
+                },
                 mode if mode == BindingDstMode::Extended as u8 => {
                     let mut dst_addr = [0u8; 8];
                     dst_addr.copy_from_slice(&entry[12..20]);
                     BindingEntry::unicast(src_addr, src_endpoint, cluster_id, dst_addr, entry[20])
-                }
+                },
                 _ => return Err(ApsTableStoreError::Corrupt),
             };
-            snapshot
-                .bindings
-                .add(binding)
-                .map_err(|_| ApsTableStoreError::Corrupt)?;
+            snapshot.bindings.add(binding).map_err(|_| ApsTableStoreError::Corrupt)?;
             offset += BINDING_ENTRY_LEN;
         }
 
@@ -471,9 +391,7 @@ impl PersistentApsTables {
             return Err(ApsTableStoreError::Corrupt);
         }
         for _ in 0..group_count {
-            let header = bytes
-                .get(offset..offset + 3)
-                .ok_or(ApsTableStoreError::Corrupt)?;
+            let header = bytes.get(offset..offset + 3).ok_or(ApsTableStoreError::Corrupt)?;
             let group_address = u16::from_le_bytes([header[0], header[1]]);
             let endpoint_count = usize::from(header[2]);
             offset += 3;
@@ -483,13 +401,9 @@ impl PersistentApsTables {
             {
                 return Err(ApsTableStoreError::Corrupt);
             }
-            let endpoints = bytes
-                .get(offset..offset + endpoint_count)
-                .ok_or(ApsTableStoreError::Corrupt)?;
+            let endpoints = bytes.get(offset..offset + endpoint_count).ok_or(ApsTableStoreError::Corrupt)?;
             for (index, endpoint) in endpoints.iter().enumerate() {
-                if endpoints[index + 1..].contains(endpoint)
-                    || !snapshot.groups.add_group(group_address, *endpoint)
-                {
+                if endpoints[index + 1..].contains(endpoint) || !snapshot.groups.add_group(group_address, *endpoint) {
                     return Err(ApsTableStoreError::Corrupt);
                 }
             }
@@ -500,16 +414,13 @@ impl PersistentApsTables {
         if offset == bytes.len() {
             return snapshot.validate();
         }
-        let application_key_count =
-            usize::from(*bytes.get(offset).ok_or(ApsTableStoreError::Corrupt)?);
+        let application_key_count = usize::from(*bytes.get(offset).ok_or(ApsTableStoreError::Corrupt)?);
         offset += 1;
         if application_key_count > MAX_PERSISTED_APPLICATION_KEYS {
             return Err(ApsTableStoreError::Corrupt);
         }
         for _ in 0..application_key_count {
-            let encoded = bytes
-                .get(offset..offset + APPLICATION_KEY_ENTRY_LEN)
-                .ok_or(ApsTableStoreError::Corrupt)?;
+            let encoded = bytes.get(offset..offset + APPLICATION_KEY_ENTRY_LEN).ok_or(ApsTableStoreError::Corrupt)?;
             if encoded[32] > 1 {
                 return Err(ApsTableStoreError::Corrupt);
             }
@@ -528,12 +439,7 @@ impl PersistentApsTables {
                         encoded[26],
                         encoded[27],
                     ]),
-                    incoming_frame_counter: u32::from_le_bytes([
-                        encoded[28],
-                        encoded[29],
-                        encoded[30],
-                        encoded[31],
-                    ]),
+                    incoming_frame_counter: u32::from_le_bytes([encoded[28], encoded[29], encoded[30], encoded[31]]),
                     incoming_frame_counter_valid: encoded[32] != 0,
                 })
                 .map_err(|_| ApsTableStoreError::Full)?;
@@ -547,9 +453,7 @@ impl PersistentApsTables {
 }
 
 impl Default for PersistentApsTables {
-    fn default() -> Self {
-        Self::new([0u8; 8])
-    }
+    fn default() -> Self { Self::new([0u8; 8]) }
 }
 
 /// Durable APS-table storage.
@@ -564,7 +468,7 @@ pub trait ApsTableStore {
             Some(loaded) => {
                 *tables = loaded;
                 Ok(true)
-            }
+            },
             None => Ok(false),
         }
     }
@@ -583,15 +487,11 @@ pub struct RamApsTableStore {
 }
 
 impl RamApsTableStore {
-    pub const fn new() -> Self {
-        Self { tables: None }
-    }
+    pub const fn new() -> Self { Self { tables: None } }
 }
 
 impl ApsTableStore for RamApsTableStore {
-    fn load(&mut self) -> Result<Option<PersistentApsTables>, ApsTableStoreError> {
-        Ok(self.tables.clone())
-    }
+    fn load(&mut self) -> Result<Option<PersistentApsTables>, ApsTableStoreError> { Ok(self.tables.clone()) }
 
     fn store(&mut self, tables: &PersistentApsTables) -> Result<(), ApsTableStoreError> {
         tables.validate()?;
@@ -604,8 +504,7 @@ impl ApsTableStore for RamApsTableStore {
 pub const APS_TABLE_JOURNAL_SECTOR_SIZE: usize = 4096;
 /// Size of one APS-table journal slot.
 pub const APS_TABLE_JOURNAL_SLOT_SIZE: usize = 2048;
-pub const APS_TABLE_JOURNAL_SLOTS_PER_SECTOR: usize =
-    APS_TABLE_JOURNAL_SECTOR_SIZE / APS_TABLE_JOURNAL_SLOT_SIZE;
+pub const APS_TABLE_JOURNAL_SLOTS_PER_SECTOR: usize = APS_TABLE_JOURNAL_SECTOR_SIZE / APS_TABLE_JOURNAL_SLOT_SIZE;
 
 const RECORD_MAGIC: [u8; 4] = *b"ZBAT";
 const RECORD_VERSION: u8 = 2;
@@ -633,24 +532,24 @@ const _: () = assert!(APS_TABLE_JOURNAL_SLOT_SIZE.is_multiple_of(READBACK_CHUNK)
 pub struct ApsTableJournal<S, const SECTOR_SIZE: usize = APS_TABLE_JOURNAL_SECTOR_SIZE> {
     storage: S,
     sectors: [u32; 2],
-    cached: Option<LocatedTables>,
+    cached:  Option<LocatedTables>,
     scanned: bool,
 }
 
 struct LocatedTables {
     generation: u32,
-    sector: usize,
-    tables: PersistentApsTables,
+    sector:     usize,
+    tables:     PersistentApsTables,
 }
 
 impl<S, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
+    const LEGACY_SLOTS_PER_SECTOR: usize = SECTOR_SIZE / LEGACY_SLOT_SIZE;
+    /// v2 slots plus v1 legacy slots across both sectors.
+    const SCAN_CANDIDATES: usize = 2 * (Self::SLOTS_PER_SECTOR + Self::LEGACY_SLOTS_PER_SECTOR);
     /// Bytes in one configured logical journal sector.
     pub const SECTOR_SIZE: usize = SECTOR_SIZE;
     /// Committed-record slots in one configured journal sector.
     pub const SLOTS_PER_SECTOR: usize = SECTOR_SIZE / APS_TABLE_JOURNAL_SLOT_SIZE;
-    const LEGACY_SLOTS_PER_SECTOR: usize = SECTOR_SIZE / LEGACY_SLOT_SIZE;
-    /// v2 slots plus v1 legacy slots across both sectors.
-    const SCAN_CANDIDATES: usize = 2 * (Self::SLOTS_PER_SECTOR + Self::LEGACY_SLOTS_PER_SECTOR);
 }
 
 impl<S: NorFlash> ApsTableJournal<S> {
@@ -665,21 +564,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
     pub const fn new_with_sector_size(storage: S, first_sector: u32, second_sector: u32) -> Self {
         assert!(SECTOR_SIZE >= APS_TABLE_JOURNAL_SLOT_SIZE);
         assert!(SECTOR_SIZE.is_multiple_of(APS_TABLE_JOURNAL_SLOT_SIZE));
-        Self {
-            storage,
-            sectors: [first_sector, second_sector],
-            cached: None,
-            scanned: false,
-        }
+        Self { storage, sectors: [first_sector, second_sector], cached: None, scanned: false }
     }
 
-    pub fn storage(&self) -> &S {
-        &self.storage
-    }
+    pub fn storage(&self) -> &S { &self.storage }
 
-    pub fn into_storage(self) -> S {
-        self.storage
-    }
+    pub fn into_storage(self) -> S { self.storage }
 
     fn geometry_ok(&self) -> bool {
         self.sectors[0] != self.sectors[1]
@@ -694,14 +584,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
             && RECORD_PREFIX_LEN.is_multiple_of(S::WRITE_SIZE)
             && RECORD_COMMIT_OFFSET.is_multiple_of(S::WRITE_SIZE)
             && RECORD_COMMIT.len().is_multiple_of(S::WRITE_SIZE)
-            && self
-                .sectors
-                .iter()
-                .all(|sector| (*sector as usize).is_multiple_of(S::ERASE_SIZE))
+            && self.sectors.iter().all(|sector| (*sector as usize).is_multiple_of(S::ERASE_SIZE))
             && self.sectors.iter().all(|sector| {
-                (*sector as usize)
-                    .checked_add(SECTOR_SIZE)
-                    .is_some_and(|end| end <= self.storage.capacity())
+                (*sector as usize).checked_add(SECTOR_SIZE).is_some_and(|end| end <= self.storage.capacity())
             })
     }
 
@@ -712,10 +597,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
         output: &mut [u8; APS_TABLE_JOURNAL_SLOT_SIZE],
     ) -> Result<(), ApsTableStoreError> {
         self.storage
-            .read(
-                self.sectors[sector] + (slot * APS_TABLE_JOURNAL_SLOT_SIZE) as u32,
-                output,
-            )
+            .read(self.sectors[sector] + (slot * APS_TABLE_JOURNAL_SLOT_SIZE) as u32, output)
             .map_err(|_| ApsTableStoreError::Hardware)
     }
 
@@ -730,9 +612,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
             return None;
         }
         let encoded_len = u16::from_le_bytes([record[5], record[6]]) as usize;
-        if encoded_len > MAX_ENCODED_APS_TABLES_LEN
-            || RECORD_ENCODED_OFFSET + encoded_len > RECORD_CRC_OFFSET
-        {
+        if encoded_len > MAX_ENCODED_APS_TABLES_LEN || RECORD_ENCODED_OFFSET + encoded_len > RECORD_CRC_OFFSET {
             return None;
         }
         let expected_crc = u32::from_le_bytes([
@@ -795,10 +675,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
         let sector = index / Self::LEGACY_SLOTS_PER_SECTOR;
         let slot = index % Self::LEGACY_SLOTS_PER_SECTOR;
         self.storage
-            .read(
-                self.sectors[sector] + (slot * LEGACY_SLOT_SIZE) as u32,
-                &mut record[..LEGACY_SLOT_SIZE],
-            )
+            .read(self.sectors[sector] + (slot * LEGACY_SLOT_SIZE) as u32, &mut record[..LEGACY_SLOT_SIZE])
             .map_err(|_| ApsTableStoreError::Hardware)?;
         Ok(Self::legacy_record_header(record))
     }
@@ -833,8 +710,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
                     continue;
                 };
                 if tried.is_some_and(|(tried_generation, tried_index)| {
-                    generation > tried_generation
-                        || (generation == tried_generation && index <= tried_index)
+                    generation > tried_generation || (generation == tried_generation && index <= tried_index)
                 }) {
                     continue;
                 }
@@ -846,8 +722,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
                 break;
             };
             tried = best;
-            let Some((read_generation, encoded_len)) = self.read_candidate(index, &mut record)?
-            else {
+            let Some((read_generation, encoded_len)) = self.read_candidate(index, &mut record)? else {
                 continue;
             };
             if read_generation != generation {
@@ -855,8 +730,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
             }
             let located = self.cached.get_or_insert_with(|| LocatedTables {
                 generation: 0,
-                sector: 0,
-                tables: PersistentApsTables::default(),
+                sector:     0,
+                tables:     PersistentApsTables::default(),
             });
             located.generation = read_generation;
             located.sector = Self::candidate_sector(index);
@@ -892,10 +767,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
     /// copying the tables.
     fn current_location(&mut self) -> Result<Option<(u32, usize)>, ApsTableStoreError> {
         self.ensure_scanned()?;
-        Ok(self
-            .cached
-            .as_ref()
-            .map(|located| (located.generation, located.sector)))
+        Ok(self.cached.as_ref().map(|located| (located.generation, located.sector)))
     }
 
     fn first_erased_slot(&mut self, sector: usize) -> Result<Option<usize>, ApsTableStoreError> {
@@ -903,9 +775,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
         'slots: for slot in 0..Self::SLOTS_PER_SECTOR {
             let base = self.sectors[sector] + (slot * APS_TABLE_JOURNAL_SLOT_SIZE) as u32;
             for offset in (0..APS_TABLE_JOURNAL_SLOT_SIZE).step_by(READBACK_CHUNK) {
-                self.storage
-                    .read(base + offset as u32, &mut chunk)
-                    .map_err(|_| ApsTableStoreError::Hardware)?;
+                self.storage.read(base + offset as u32, &mut chunk).map_err(|_| ApsTableStoreError::Hardware)?;
                 if chunk.iter().any(|byte| *byte != 0xFF) {
                     continue 'slots;
                 }
@@ -926,17 +796,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
         let mut record = [0xFFu8; APS_TABLE_JOURNAL_SLOT_SIZE];
         record[0..4].copy_from_slice(&RECORD_MAGIC);
         record[4] = RECORD_VERSION;
-        let payload =
-            &mut record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + MAX_ENCODED_APS_TABLES_LEN];
+        let payload = &mut record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + MAX_ENCODED_APS_TABLES_LEN];
         let encoded_len = match <&mut [u8; MAX_ENCODED_APS_TABLES_LEN]>::try_from(payload) {
             Ok(payload) => tables.encode(payload),
             Err(_) => return Err(ApsTableStoreError::Corrupt),
         };
         // `encode` zero-fills its whole buffer; unused payload bytes stay
         // erased exactly as in the original separately-encoded record.
-        record[RECORD_ENCODED_OFFSET + encoded_len
-            ..RECORD_ENCODED_OFFSET + MAX_ENCODED_APS_TABLES_LEN]
-            .fill(0xFF);
+        record[RECORD_ENCODED_OFFSET + encoded_len..RECORD_ENCODED_OFFSET + MAX_ENCODED_APS_TABLES_LEN].fill(0xFF);
         record[5..7].copy_from_slice(&(encoded_len as u16).to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
@@ -944,16 +811,11 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.sectors[sector] + (slot * APS_TABLE_JOURNAL_SLOT_SIZE) as u32;
-        self.storage
-            .write(address, &record[..RECORD_PREFIX_LEN])
-            .map_err(|_| ApsTableStoreError::Hardware)?;
+        self.storage.write(address, &record[..RECORD_PREFIX_LEN]).map_err(|_| ApsTableStoreError::Hardware)?;
         // TLSR8258 can only program from SRAM; stage the marker on the stack.
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
-            .write(
-                address + RECORD_COMMIT_OFFSET as u32,
-                &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4],
-            )
+            .write(address + RECORD_COMMIT_OFFSET as u32, &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4])
             .map_err(|_| ApsTableStoreError::Hardware)?;
 
         // Byte-exact read-back of the whole committed slot against the staged
@@ -980,8 +842,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
         if result.is_ok() {
             let located = self.cached.get_or_insert_with(|| LocatedTables {
                 generation: 0,
-                sector: 0,
-                tables: PersistentApsTables::default(),
+                sector:     0,
+                tables:     PersistentApsTables::default(),
             });
             located.generation = generation;
             located.sector = sector;
@@ -1005,25 +867,20 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableStore for ApsTableJournal<S,
             Some(located) => {
                 tables.clone_from(&located.tables);
                 Ok(true)
-            }
+            },
             None => Ok(false),
         }
     }
 
     fn stored_is_nonempty(&mut self) -> Result<bool, ApsTableStoreError> {
         self.ensure_scanned()?;
-        Ok(self
-            .cached
-            .as_ref()
-            .is_some_and(|located| !located.tables.is_empty()))
+        Ok(self.cached.as_ref().is_some_and(|located| !located.tables.is_empty()))
     }
 
     fn store(&mut self, tables: &PersistentApsTables) -> Result<(), ApsTableStoreError> {
         let current = self.current_location()?;
         let generation = match current {
-            Some((generation, _)) => generation
-                .checked_add(1)
-                .ok_or(ApsTableStoreError::GenerationExhausted)?,
+            Some((generation, _)) => generation.checked_add(1).ok_or(ApsTableStoreError::GenerationExhausted)?,
             None => 0,
         };
 
@@ -1075,14 +932,8 @@ mod tests {
 
     fn snapshot() -> PersistentApsTables {
         let mut tables = PersistentApsTables::new(EPID);
-        tables
-            .bindings
-            .add(BindingEntry::unicast(LOCAL, 1, 0x0402, REMOTE, 2))
-            .unwrap();
-        tables
-            .bindings
-            .add(BindingEntry::group(LOCAL, 1, 0x0006, 0x1234))
-            .unwrap();
+        tables.bindings.add(BindingEntry::unicast(LOCAL, 1, 0x0402, REMOTE, 2)).unwrap();
+        tables.bindings.add(BindingEntry::group(LOCAL, 1, 0x0006, 0x1234)).unwrap();
         assert!(tables.groups.add_group(0x1234, 1));
         assert!(tables.groups.add_group(0x1234, 2));
         tables
@@ -1100,13 +951,8 @@ mod tests {
         let plain = PersistentApsTables::capture(EPID, &bindings, &groups).unwrap();
         assert!(plain.groups().is_member(0x1234, 1));
         assert!(!plain.groups().is_member(0x0B84, zigbee_gp::GP_ENDPOINT));
-        let secured = PersistentApsTables::capture_with_security(
-            EPID,
-            &bindings,
-            &groups,
-            &ApsSecurity::new(),
-        )
-        .unwrap();
+        let secured =
+            PersistentApsTables::capture_with_security(EPID, &bindings, &groups, &ApsSecurity::new()).unwrap();
         assert!(secured.groups().is_member(0x1234, 1));
         assert!(!secured.groups().is_member(0x0B84, zigbee_gp::GP_ENDPOINT));
     }
@@ -1128,38 +974,33 @@ mod tests {
         let mut encoded = [0u8; MAX_ENCODED_APS_TABLES_LEN];
         let len = snapshot().encode(&mut encoded);
         encoded[9 + 11] = 0xFF;
-        assert_eq!(
-            PersistentApsTables::decode(&encoded[..len]),
-            Err(ApsTableStoreError::Corrupt)
-        );
+        assert_eq!(PersistentApsTables::decode(&encoded[..len]), Err(ApsTableStoreError::Corrupt));
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct MockError;
 
     impl embedded_storage::nor_flash::NorFlashError for MockError {
-        fn kind(&self) -> NorFlashErrorKind {
-            NorFlashErrorKind::Other
-        }
+        fn kind(&self) -> NorFlashErrorKind { NorFlashErrorKind::Other }
     }
 
     #[derive(Clone)]
     struct MockFlash {
-        bytes: [u8; APS_TABLE_JOURNAL_SECTOR_SIZE * 2],
+        bytes:                   [u8; APS_TABLE_JOURNAL_SECTOR_SIZE * 2],
         programs_before_failure: Option<usize>,
-        fail_reads: bool,
+        fail_reads:              bool,
         /// Absolute offset whose programming is silently skipped (a write
         /// that reports success but does not stick).
-        drop_program_at: Option<usize>,
+        drop_program_at:         Option<usize>,
     }
 
     impl MockFlash {
         fn new() -> Self {
             Self {
-                bytes: [0xFF; APS_TABLE_JOURNAL_SECTOR_SIZE * 2],
+                bytes:                   [0xFF; APS_TABLE_JOURNAL_SECTOR_SIZE * 2],
                 programs_before_failure: None,
-                fail_reads: false,
-                drop_program_at: None,
+                fail_reads:              false,
+                drop_program_at:         None,
             }
         }
     }
@@ -1182,20 +1023,15 @@ mod tests {
             Ok(())
         }
 
-        fn capacity(&self) -> usize {
-            self.bytes.len()
-        }
+        fn capacity(&self) -> usize { self.bytes.len() }
     }
 
     impl NorFlash for MockFlash {
-        const WRITE_SIZE: usize = 1;
         const ERASE_SIZE: usize = APS_TABLE_JOURNAL_SECTOR_SIZE;
+        const WRITE_SIZE: usize = 1;
 
         fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
-            let range = self
-                .bytes
-                .get_mut(from as usize..to as usize)
-                .ok_or(MockError)?;
+            let range = self.bytes.get_mut(from as usize..to as usize).ok_or(MockError)?;
             range.fill(0xFF);
             Ok(())
         }
@@ -1224,8 +1060,9 @@ mod tests {
     }
 
     /// HW-04 HIL fixture: a valid APS journal owned by a foreign network, so a
-    /// router restore takes `ForeignNetwork` -> clear -> `ApsTableStore::store`.
-    /// Run with `HW04_FOREIGN_APS_IMAGE=<path> cargo test -- --ignored`.
+    /// router restore takes `ForeignNetwork` -> clear ->
+    /// `ApsTableStore::store`. Run with `HW04_FOREIGN_APS_IMAGE=<path> cargo
+    /// test -- --ignored`.
     #[test]
     #[ignore = "writes the HW-04 HIL foreign-APS NV image"]
     fn hw04_dump_foreign_aps_image() {
@@ -1240,22 +1077,15 @@ mod tests {
             bytes
         };
         let epid = std::env::var("HW04_APS_EPID").map_or([0x5A; 8], parse);
-        let mut journal =
-            ApsTableJournal::new(MockFlash::new(), 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = ApsTableJournal::new(MockFlash::new(), 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
         let mut tables = PersistentApsTables::new(epid);
         assert!(tables.groups.add_group(0x4242, 1));
         // HW04_APS_SRC_IEEE / HW04_APS_DST_IEEE (on-air order) add a group
         // and a unicast Identify binding owned by the device under test.
         if let Ok(src) = std::env::var("HW04_APS_SRC_IEEE").map(parse) {
-            tables
-                .bindings
-                .add(BindingEntry::group(src, 1, 0x0003, 0x4242))
-                .unwrap();
+            tables.bindings.add(BindingEntry::group(src, 1, 0x0003, 0x4242)).unwrap();
             if let Ok(dst) = std::env::var("HW04_APS_DST_IEEE").map(parse) {
-                tables
-                    .bindings
-                    .add(BindingEntry::unicast(src, 1, 0x0003, dst, 1))
-                    .unwrap();
+                tables.bindings.add(BindingEntry::unicast(src, 1, 0x0003, dst, 1)).unwrap();
             }
         }
         journal.store(&tables).unwrap();
@@ -1265,8 +1095,7 @@ mod tests {
 
     #[test]
     fn journal_round_trip_and_generation_rollover() {
-        let mut journal =
-            ApsTableJournal::new(MockFlash::new(), 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = ApsTableJournal::new(MockFlash::new(), 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
         let mut expected = snapshot();
         for endpoint in 3..=7 {
             assert!(expected.groups.add_group(0x1234, endpoint));
@@ -1289,8 +1118,7 @@ mod tests {
         record[4] = 1;
         record[5..7].copy_from_slice(&(legacy_len as u16).to_le_bytes());
         record[8..12].copy_from_slice(&7u32.to_le_bytes());
-        record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + legacy_len]
-            .copy_from_slice(&encoded[..legacy_len]);
+        record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + legacy_len].copy_from_slice(&encoded[..legacy_len]);
         let crc = crate::security_journal::crc32(&record[..LEGACY_CRC_OFFSET]);
         record[LEGACY_CRC_OFFSET..LEGACY_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         record[LEGACY_COMMIT_OFFSET..LEGACY_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
@@ -1310,8 +1138,7 @@ mod tests {
 
     #[test]
     fn interrupted_commit_preserves_the_previous_generation() {
-        let mut journal =
-            ApsTableJournal::new(MockFlash::new(), 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = ApsTableJournal::new(MockFlash::new(), 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
         let expected = snapshot();
         journal.store(&expected).unwrap();
 
@@ -1320,10 +1147,7 @@ mod tests {
         let mut interrupted = ApsTableJournal::new(flash, 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
         let mut replacement = expected.clone();
         assert!(replacement.groups.add_group(0x4567, 1));
-        assert_eq!(
-            interrupted.store(&replacement),
-            Err(ApsTableStoreError::Hardware)
-        );
+        assert_eq!(interrupted.store(&replacement), Err(ApsTableStoreError::Hardware));
 
         let flash = interrupted.into_storage();
         let mut reopened = ApsTableJournal::new(flash, 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
@@ -1332,8 +1156,7 @@ mod tests {
 
     #[test]
     fn interrupted_sector_rollover_preserves_the_full_previous_sector() {
-        let mut journal =
-            ApsTableJournal::new(MockFlash::new(), 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
+        let mut journal = ApsTableJournal::new(MockFlash::new(), 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
         let mut expected = snapshot();
         for endpoint in 3..=6 {
             assert!(expected.groups.add_group(0x1234, endpoint));
@@ -1345,10 +1168,7 @@ mod tests {
         let mut interrupted = ApsTableJournal::new(flash, 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
         let mut replacement = expected.clone();
         assert!(replacement.groups.add_group(0x1234, 7));
-        assert_eq!(
-            interrupted.store(&replacement),
-            Err(ApsTableStoreError::Hardware)
-        );
+        assert_eq!(interrupted.store(&replacement), Err(ApsTableStoreError::Hardware));
 
         let flash = interrupted.into_storage();
         let mut reopened = ApsTableJournal::new(flash, 0, APS_TABLE_JOURNAL_SECTOR_SIZE as u32);
@@ -1366,17 +1186,12 @@ mod tests {
     const PAGE_8K: usize = 8 * 1024;
 
     struct PageFlash8K {
-        bytes: std::vec::Vec<u8>,
+        bytes:                   std::vec::Vec<u8>,
         programs_before_failure: Option<usize>,
     }
 
     impl PageFlash8K {
-        fn new() -> Self {
-            Self {
-                bytes: std::vec![0xFF; PAGE_8K * 2],
-                programs_before_failure: None,
-            }
-        }
+        fn new() -> Self { Self { bytes: std::vec![0xFF; PAGE_8K * 2], programs_before_failure: None } }
     }
 
     impl ErrorType for PageFlash8K {
@@ -1388,31 +1203,23 @@ mod tests {
 
         fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
             let start = offset as usize;
-            let source = self
-                .bytes
-                .get(start..start + bytes.len())
-                .ok_or(MockError)?;
+            let source = self.bytes.get(start..start + bytes.len()).ok_or(MockError)?;
             bytes.copy_from_slice(source);
             Ok(())
         }
 
-        fn capacity(&self) -> usize {
-            self.bytes.len()
-        }
+        fn capacity(&self) -> usize { self.bytes.len() }
     }
 
     impl NorFlash for PageFlash8K {
-        const WRITE_SIZE: usize = 4;
         const ERASE_SIZE: usize = PAGE_8K;
+        const WRITE_SIZE: usize = 4;
 
         fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
             if !(from as usize).is_multiple_of(PAGE_8K) || !(to as usize).is_multiple_of(PAGE_8K) {
                 return Err(MockError);
             }
-            self.bytes
-                .get_mut(from as usize..to as usize)
-                .ok_or(MockError)?
-                .fill(0xFF);
+            self.bytes.get_mut(from as usize..to as usize).ok_or(MockError)?.fill(0xFF);
             Ok(())
         }
 
@@ -1427,10 +1234,7 @@ mod tests {
             if !start.is_multiple_of(4) || !bytes.len().is_multiple_of(4) {
                 return Err(MockError);
             }
-            let destination = self
-                .bytes
-                .get_mut(start..start + bytes.len())
-                .ok_or(MockError)?;
+            let destination = self.bytes.get_mut(start..start + bytes.len()).ok_or(MockError)?;
             for (dst, src) in destination.iter_mut().zip(bytes) {
                 *dst &= *src;
             }
@@ -1440,9 +1244,7 @@ mod tests {
 
     type Journal8K = ApsTableJournal<PageFlash8K, PAGE_8K>;
 
-    fn journal_8k(flash: PageFlash8K) -> Journal8K {
-        Journal8K::new_with_sector_size(flash, 0, PAGE_8K as u32)
-    }
+    fn journal_8k(flash: PageFlash8K) -> Journal8K { Journal8K::new_with_sector_size(flash, 0, PAGE_8K as u32) }
 
     #[test]
     fn default_journal_rejects_8k_erase_pages() {
@@ -1467,10 +1269,7 @@ mod tests {
         let mut interrupted = journal_8k(flash);
         let mut replacement = expected.clone();
         assert!(replacement.groups.add_group(0x1234, 20));
-        assert_eq!(
-            interrupted.store(&replacement),
-            Err(ApsTableStoreError::Hardware)
-        );
+        assert_eq!(interrupted.store(&replacement), Err(ApsTableStoreError::Hardware));
         let mut flash = interrupted.into_storage();
         flash.programs_before_failure = None;
         let mut reopened = journal_8k(flash);
@@ -1510,11 +1309,7 @@ mod tests {
         }
         for group in 0..MAX_GROUPS {
             for endpoint in 1..=MAX_ENDPOINTS_PER_GROUP {
-                assert!(
-                    tables
-                        .groups
-                        .add_group(0x2000 + group as u16, endpoint as u8)
-                );
+                assert!(tables.groups.add_group(0x2000 + group as u16, endpoint as u8));
             }
         }
         for index in 0..MAX_PERSISTED_APPLICATION_KEYS {
@@ -1546,8 +1341,7 @@ mod tests {
         record[5..7].copy_from_slice(&(encoded_len as u16).to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
-        record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + encoded_len]
-            .copy_from_slice(&encoded[..encoded_len]);
+        record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + encoded_len].copy_from_slice(&encoded[..encoded_len]);
         let crc = crate::security_journal::crc32(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
@@ -1562,8 +1356,7 @@ mod tests {
         record[5..7].copy_from_slice(&(payload.len() as u16).to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
-        record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + payload.len()]
-            .copy_from_slice(payload);
+        record[RECORD_ENCODED_OFFSET..RECORD_ENCODED_OFFSET + payload.len()].copy_from_slice(payload);
         let crc = crate::security_journal::crc32(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
@@ -1578,11 +1371,7 @@ mod tests {
 
     #[test]
     fn hw04_in_place_encoding_keeps_exact_on_flash_bytes() {
-        for tables in [
-            PersistentApsTables::new(EPID),
-            snapshot(),
-            maximal_snapshot(),
-        ] {
+        for tables in [PersistentApsTables::new(EPID), snapshot(), maximal_snapshot()] {
             let mut journal = open_journal(MockFlash::new());
             journal.store(&tables).unwrap();
             journal.store(&tables).unwrap();
@@ -1641,10 +1430,7 @@ mod tests {
         assert!(replacement.groups.add_group(0x4567, 1));
         // A payload byte in slot 1 silently fails to program.
         journal.storage.drop_program_at = Some(2048 + RECORD_ENCODED_OFFSET);
-        assert_eq!(
-            journal.store(&replacement),
-            Err(ApsTableStoreError::Hardware)
-        );
+        assert_eq!(journal.store(&replacement), Err(ApsTableStoreError::Hardware));
         assert!(journal.cached.is_none() && !journal.scanned);
         journal.storage.drop_program_at = None;
         // The CRC no longer matches, so the rescan returns the old generation.
@@ -1723,15 +1509,9 @@ mod tests {
 
         reopened.storage.fail_reads = true;
         let mut failing = open_journal(reopened.into_storage());
-        assert_eq!(
-            failing.stored_is_nonempty(),
-            Err(ApsTableStoreError::Hardware)
-        );
+        assert_eq!(failing.stored_is_nonempty(), Err(ApsTableStoreError::Hardware));
         let mut untouched = snapshot();
-        assert_eq!(
-            failing.load_into(&mut untouched),
-            Err(ApsTableStoreError::Hardware)
-        );
+        assert_eq!(failing.load_into(&mut untouched), Err(ApsTableStoreError::Hardware));
         assert_eq!(untouched, snapshot());
     }
 }

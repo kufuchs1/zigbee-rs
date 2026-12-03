@@ -1,12 +1,20 @@
 //! Tests for the BDB (Base Device Behavior) commissioning crate.
 
 use zigbee_aps::ApsLayer;
-use zigbee_bdb::attributes::{
-    BdbAttributes, BdbCommissioningStatus, NodeJoinLinkKeyType, TcLinkKeyExchangeMethod,
-    BDB_MIN_COMMISSIONING_TIME, BDB_PRIMARY_CHANNEL_SET, BDB_SECONDARY_CHANNEL_SET,
+use zigbee_bdb::{
+    attributes::{
+        BdbAttributes,
+        BdbCommissioningStatus,
+        NodeJoinLinkKeyType,
+        TcLinkKeyExchangeMethod,
+        BDB_MIN_COMMISSIONING_TIME,
+        BDB_PRIMARY_CHANNEL_SET,
+        BDB_SECONDARY_CHANNEL_SET,
+    },
+    state_machine::{BdbState, CommissioningMode},
+    BdbLayer,
+    BdbStatus,
 };
-use zigbee_bdb::state_machine::{BdbState, CommissioningMode};
-use zigbee_bdb::{BdbLayer, BdbStatus};
 use zigbee_mac::mock::MockMac;
 use zigbee_nwk::{DeviceType, NwkLayer};
 use zigbee_types::ChannelMask;
@@ -86,18 +94,12 @@ fn bdb_attributes_defaults() {
     assert_eq!(attrs.commissioning_mode, CommissioningMode::STEERING);
     assert_eq!(attrs.commissioning_status, BdbCommissioningStatus::Success);
     assert!(!attrs.node_is_on_a_network);
-    assert_eq!(
-        attrs.node_join_link_key_type,
-        NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey
-    );
+    assert_eq!(attrs.node_join_link_key_type, NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey);
     assert!(!attrs.join_uses_install_code_key);
     assert_eq!(attrs.scan_duration, 3);
     assert_eq!(attrs.tc_link_key_exchange_attempts, 0);
     assert_eq!(attrs.tc_link_key_exchange_attempts_max, 3);
-    assert_eq!(
-        attrs.tc_link_key_exchange_method,
-        TcLinkKeyExchangeMethod::ApsRequestKey
-    );
+    assert_eq!(attrs.tc_link_key_exchange_method, TcLinkKeyExchangeMethod::ApsRequestKey);
     assert_eq!(attrs.trust_center_node_join_timeout, 15);
     assert!(attrs.trust_center_require_key_exchange);
     assert_eq!(attrs.steering_attempts_remaining, 5);
@@ -105,22 +107,10 @@ fn bdb_attributes_defaults() {
 
 #[test]
 fn node_join_link_key_types_match_bdb_table_6() {
-    assert_eq!(
-        NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey as u8,
-        0x00
-    );
-    assert_eq!(
-        NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey as u8,
-        0x01
-    );
-    assert_eq!(
-        NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey as u8,
-        0x02
-    );
-    assert_eq!(
-        NodeJoinLinkKeyType::TouchlinkPreconfiguredLinkKey as u8,
-        0x03
-    );
+    assert_eq!(NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey as u8, 0x00);
+    assert_eq!(NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey as u8, 0x01);
+    assert_eq!(NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey as u8, 0x02);
+    assert_eq!(NodeJoinLinkKeyType::TouchlinkPreconfiguredLinkKey as u8, 0x03);
 }
 
 #[test]
@@ -144,10 +134,7 @@ fn commissioning_status_contains_every_bdb_table_4_value() {
 fn initialization_advertises_only_implemented_default_capabilities() {
     let mut end_device = make_bdb(DeviceType::EndDevice);
     end_device.initialize().unwrap();
-    assert_eq!(
-        end_device.attributes().node_commissioning_capability,
-        CommissioningMode::STEERING
-    );
+    assert_eq!(end_device.attributes().node_commissioning_capability, CommissioningMode::STEERING);
 
     let mut coordinator = make_bdb(DeviceType::Coordinator);
     coordinator.initialize().unwrap();
@@ -181,10 +168,7 @@ fn bdb_primary_channel_set_correct() {
 #[test]
 fn bdb_secondary_channel_set_excludes_primary() {
     // Secondary = all 2.4 GHz minus primary
-    assert_eq!(
-        BDB_SECONDARY_CHANNEL_SET.0,
-        ChannelMask::ALL_2_4GHZ.0 & !BDB_PRIMARY_CHANNEL_SET.0
-    );
+    assert_eq!(BDB_SECONDARY_CHANNEL_SET.0, ChannelMask::ALL_2_4GHZ.0 & !BDB_PRIMARY_CHANNEL_SET.0);
     // No overlap between primary and secondary
     assert_eq!(BDB_PRIMARY_CHANNEL_SET.0 & BDB_SECONDARY_CHANNEL_SET.0, 0);
 }
@@ -240,16 +224,13 @@ fn rejoin_beacon_with_capacity(
 ) -> zigbee_mac::primitives::PanDescriptor {
     zigbee_mac::primitives::PanDescriptor {
         channel: 15,
-        coord_address: zigbee_types::MacAddress::Short(
-            REJOIN_PAN,
-            zigbee_types::ShortAddress(router),
-        ),
+        coord_address: zigbee_types::MacAddress::Short(REJOIN_PAN, zigbee_types::ShortAddress(router)),
         superframe_spec: zigbee_mac::primitives::SuperframeSpec {
-            beacon_order: 15,
-            superframe_order: 15,
-            final_cap_slot: 15,
-            battery_life_ext: false,
-            pan_coordinator: router == 0x0000,
+            beacon_order:       15,
+            superframe_order:   15,
+            final_cap_slot:     15,
+            battery_life_ext:   false,
+            pan_coordinator:    router == 0x0000,
             association_permit: false,
         },
         lqi,
@@ -270,11 +251,7 @@ fn rejoin_beacon_with_capacity(
 
 /// BDB layer restored onto `REJOIN_EPID` at network update state `update_id`,
 /// with `previous_parent` as the last known parent.
-fn commissioned_bdb(
-    device_type: DeviceType,
-    update_id: u8,
-    previous_parent: u16,
-) -> BdbLayer<MockMac> {
+fn commissioned_bdb(device_type: DeviceType, update_id: u8, previous_parent: u16) -> BdbLayer<MockMac> {
     let mut bdb = make_bdb(device_type);
     bdb.attributes_mut().node_is_on_a_network = true;
     let nwk = bdb.zdo_mut().nwk_mut();
@@ -290,7 +267,8 @@ fn commissioned_bdb(
         nib.active_key_seq_number = 0;
         nib.outgoing_frame_counter_limit = 0x400;
         // A commissioned device holds a *known-good* update state; setting the
-        // raw field alone would leave it unknown and disable the staleness gate.
+        // raw field alone would leave it unknown and disable the staleness
+        // gate.
         nib.set_nwk_update_id(update_id);
         nib.parent_address = zigbee_types::ShortAddress(previous_parent);
     }
@@ -332,10 +310,7 @@ async fn bdb_rejoin_attempts_only_the_most_recent_update_id_by_depth() {
 
     // No parent answers the Rejoin Request in the mock, so every suitable
     // candidate is tried in order and the procedure ultimately fails.
-    assert_eq!(
-        bdb.rejoin_previous_network().await,
-        Err(BdbStatus::SteeringFailure)
-    );
+    assert_eq!(bdb.rejoin_previous_network().await, Err(BdbStatus::SteeringFailure));
     // Minimum depth first: 0x0005 (depth 2) before 0x0004 (depth 4), even
     // though 0x0004 has the better link.
     assert_eq!(rejoin_targets(&bdb), std::vec![0x0005, 0x0004]);
@@ -347,30 +322,11 @@ async fn bdb_rejoin_skips_parents_without_capacity_for_our_device_type() {
     {
         let mac = bdb.zdo_mut().nwk_mut().mac_mut();
         // Shallowest, best link, but no end-device capacity.
-        mac.add_beacon(rejoin_beacon_with_capacity(
-            0x0001,
-            250,
-            4,
-            0,
-            REJOIN_EPID,
-            true,
-            false,
-        ));
-        mac.add_beacon(rejoin_beacon_with_capacity(
-            0x0002,
-            160,
-            4,
-            3,
-            REJOIN_EPID,
-            false,
-            true,
-        ));
+        mac.add_beacon(rejoin_beacon_with_capacity(0x0001, 250, 4, 0, REJOIN_EPID, true, false));
+        mac.add_beacon(rejoin_beacon_with_capacity(0x0002, 160, 4, 3, REJOIN_EPID, false, true));
     }
 
-    assert_eq!(
-        bdb.rejoin_previous_network().await,
-        Err(BdbStatus::SteeringFailure)
-    );
+    assert_eq!(bdb.rejoin_previous_network().await, Err(BdbStatus::SteeringFailure));
     assert_eq!(rejoin_targets(&bdb), std::vec![0x0002]);
 }
 
@@ -384,10 +340,7 @@ async fn bdb_rejoin_breaks_equal_depth_ties_deterministically() {
         mac.add_beacon(rejoin_beacon(0x0003, 210, 4, 1, REJOIN_EPID));
     }
 
-    assert_eq!(
-        bdb.rejoin_previous_network().await,
-        Err(BdbStatus::SteeringFailure)
-    );
+    assert_eq!(bdb.rejoin_previous_network().await, Err(BdbStatus::SteeringFailure));
     // All three tie on update id, depth and link cost, so the implementation
     // tie-breaks apply: previous parent first, then discovery order.
     assert_eq!(rejoin_targets(&bdb), std::vec![0x0002, 0x0001, 0x0003]);
@@ -403,10 +356,7 @@ async fn bdb_rejoin_orders_equal_depth_candidates_by_link_cost() {
         mac.add_beacon(rejoin_beacon(0x0003, 160, 4, 1, REJOIN_EPID)); // cost 2
     }
 
-    assert_eq!(
-        bdb.rejoin_previous_network().await,
-        Err(BdbStatus::SteeringFailure)
-    );
+    assert_eq!(bdb.rejoin_previous_network().await, Err(BdbStatus::SteeringFailure));
     assert_eq!(rejoin_targets(&bdb), std::vec![0x0002, 0x0003, 0x0001]);
 }
 
@@ -419,15 +369,8 @@ async fn bdb_rejoin_works_on_a_closed_network() {
         mac.add_beacon(rejoin_beacon(0x0001, 250, 4, 1, REJOIN_EPID));
     }
 
-    assert_eq!(
-        bdb.rejoin_previous_network().await,
-        Err(BdbStatus::SteeringFailure)
-    );
-    assert_eq!(
-        rejoin_targets(&bdb),
-        std::vec![0x0001],
-        "a closed network must still be rejoined"
-    );
+    assert_eq!(bdb.rejoin_previous_network().await, Err(BdbStatus::SteeringFailure));
+    assert_eq!(rejoin_targets(&bdb), std::vec![0x0001], "a closed network must still be rejoined");
 }
 
 #[tokio::test]
@@ -439,24 +382,10 @@ async fn bdb_rejoin_reports_failure_when_no_candidate_is_suitable() {
         mac.add_beacon(rejoin_beacon(0x0001, 250, 0x0F, 0, REJOIN_EPID));
         mac.add_beacon(rejoin_beacon(0x0002, 250, 0x10, 0, FOREIGN_EPID));
         mac.add_beacon(rejoin_beacon(0x0003, 30, 0x10, 0, REJOIN_EPID));
-        mac.add_beacon(rejoin_beacon_with_capacity(
-            0x0004,
-            250,
-            0x10,
-            0,
-            REJOIN_EPID,
-            true,
-            false,
-        ));
+        mac.add_beacon(rejoin_beacon_with_capacity(0x0004, 250, 0x10, 0, REJOIN_EPID, true, false));
     }
 
-    assert_eq!(
-        bdb.rejoin_previous_network().await,
-        Err(BdbStatus::SteeringFailure)
-    );
-    assert!(
-        rejoin_targets(&bdb).is_empty(),
-        "no rejoin request may be sent when every candidate is rejected"
-    );
+    assert_eq!(bdb.rejoin_previous_network().await, Err(BdbStatus::SteeringFailure));
+    assert!(rejoin_targets(&bdb).is_empty(), "no rejoin request may be sent when every candidate is rejected");
     assert_eq!(*bdb.state(), BdbState::Idle);
 }

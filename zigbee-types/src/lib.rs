@@ -102,10 +102,10 @@ pub struct ShortAddress(pub u16);
 
 impl ShortAddress {
     pub const BROADCAST: Self = Self(0xFFFF);
-    pub const BROADCAST_RX_ON_WHEN_IDLE: Self = Self(0xFFFD);
     pub const BROADCAST_ROUTERS_AND_COORDINATOR: Self = Self(0xFFFC);
-    pub const UNASSIGNED: Self = Self(0xFFFE);
+    pub const BROADCAST_RX_ON_WHEN_IDLE: Self = Self(0xFFFD);
     pub const COORDINATOR: Self = Self(0x0000);
+    pub const UNASSIGNED: Self = Self(0xFFFE);
 }
 
 /// PAN identifier (16-bit)
@@ -178,9 +178,7 @@ impl Channel {
         }
     }
 
-    pub fn number(self) -> u8 {
-        self as u8
-    }
+    pub fn number(self) -> u8 { self as u8 }
 }
 
 /// Bitmask of channels (bits 11..26 for 2.4 GHz)
@@ -190,30 +188,22 @@ pub struct ChannelMask(pub u32);
 impl ChannelMask {
     /// All 2.4 GHz Zigbee channels (11-26)
     pub const ALL_2_4GHZ: Self = Self(0x07FFF800);
-
     /// Zigbee preferred channels: 11, 14, 15, 19, 20, 24, 25
-    pub const PREFERRED: Self =
-        Self((1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25));
+    pub const PREFERRED: Self = Self((1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25));
 
-    pub fn contains(self, channel: Channel) -> bool {
-        self.0 & (1 << channel.number()) != 0
-    }
+    pub fn contains(self, channel: Channel) -> bool { self.0 & (1 << channel.number()) != 0 }
 
-    pub fn iter(self) -> ChannelMaskIter {
-        ChannelMaskIter {
-            mask: self,
-            current: 11,
-        }
-    }
+    pub fn iter(self) -> ChannelMaskIter { ChannelMaskIter { mask: self, current: 11 } }
 }
 
 pub struct ChannelMaskIter {
-    mask: ChannelMask,
+    mask:    ChannelMask,
     current: u8,
 }
 
 impl Iterator for ChannelMaskIter {
     type Item = Channel;
+
     fn next(&mut self) -> Option<Self::Item> {
         while self.current <= 26 {
             let ch = self.current;

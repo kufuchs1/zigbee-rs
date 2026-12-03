@@ -8,9 +8,7 @@
 //! MAC-level security is NOT used for normal Zigbee 3.0 data frames.
 
 pub use zigbee_crypto::AesKey;
-use zigbee_crypto::{
-    ForwardAesProvider, SoftwareAesProvider, ccm_star_decrypt_with, ccm_star_encrypt_with,
-};
+use zigbee_crypto::{ForwardAesProvider, SoftwareAesProvider, ccm_star_decrypt_with, ccm_star_encrypt_with};
 use zigbee_types::IeeeAddress;
 
 /// Maximum number of network keys we can store (current + previous)
@@ -39,44 +37,35 @@ pub enum ReplayAdmission {
 
 /// Serialized length of the NWK security auxiliary header.
 ///
-/// security control (1) + frame counter (4) + source IEEE (8) + key sequence (1).
+/// security control (1) + frame counter (4) + source IEEE (8) + key sequence
+/// (1).
 pub const NWK_AUX_HEADER_LEN: usize = 14;
 
 /// NWK security material for one key
 #[derive(Debug, Clone)]
 pub struct NetworkKeyEntry {
     /// The 128-bit network key
-    pub key: AesKey,
+    pub key:        AesKey,
     /// Key sequence number (0-255)
     pub seq_number: u8,
     /// Whether this key is active
-    pub active: bool,
+    pub active:     bool,
 }
 
 /// Durable identity and floor of one NWK incoming replay domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NwkReplayCounter {
-    pub source: IeeeAddress,
-    pub key_sequence: u8,
+    pub source:          IeeeAddress,
+    pub key_sequence:    u8,
     pub key_fingerprint: u32,
-    pub counter: u32,
+    pub counter:         u32,
 }
 
 impl NwkReplayCounter {
     /// Capture the durable identity and floor of a successfully verified
     /// incoming NWK frame.
-    pub fn from_verified(
-        source: IeeeAddress,
-        key_sequence: u8,
-        key: &AesKey,
-        counter: u32,
-    ) -> Self {
-        Self {
-            source,
-            key_sequence,
-            key_fingerprint: zigbee_crypto::key_fingerprint(key),
-            counter,
-        }
+    pub fn from_verified(source: IeeeAddress, key_sequence: u8, key: &AesKey, counter: u32) -> Self {
+        Self { source, key_sequence, key_fingerprint: zigbee_crypto::key_fingerprint(key), counter }
     }
 }
 
@@ -86,11 +75,11 @@ pub struct NwkSecurityHeader {
     /// Security control field
     pub security_control: u8,
     /// Frame counter (32-bit, for replay protection)
-    pub frame_counter: u32,
+    pub frame_counter:    u32,
     /// Source IEEE address (64-bit — identifies key origin)
-    pub source_address: IeeeAddress,
+    pub source_address:   IeeeAddress,
     /// Key sequence number
-    pub key_seq_number: u8,
+    pub key_seq_number:   u8,
 }
 
 impl NwkSecurityHeader {
@@ -98,7 +87,9 @@ impl NwkSecurityHeader {
     /// Security Level = 5 (ENC-MIC-32), Key Identifier = 1 (Network Key),
     /// Extended Nonce = 1 (source address present in aux header)
     /// Per Zigbee PRO R22 §4.5.1.1: extended nonce SHALL be set to 1.
-    pub const ZIGBEE_DEFAULT: u8 = 0x05 | (0x01 << 3) | (1 << 5); // 0x2D
+    pub const ZIGBEE_DEFAULT: u8 = 0x05 | (0x01 << 3) | (1 << 5);
+
+    // 0x2D
 
     /// `true` when the over-the-air security control names the network key
     /// (key identifier 1) with the extended nonce, i.e. the only NWK-layer
@@ -118,15 +109,7 @@ impl NwkSecurityHeader {
         source_address.copy_from_slice(&data[5..13]);
         let key_seq_number = data[13];
 
-        Some((
-            Self {
-                security_control,
-                frame_counter,
-                source_address,
-                key_seq_number,
-            },
-            NWK_AUX_HEADER_LEN,
-        ))
+        Some((Self { security_control, frame_counter, source_address, key_seq_number }, NWK_AUX_HEADER_LEN))
     }
 
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
@@ -170,13 +153,13 @@ pub struct NwkSecurity {
 
 #[derive(Debug, Clone)]
 struct FrameCounterEntry {
-    source: IeeeAddress,
+    source:       IeeeAddress,
     key_sequence: u8,
-    counter: u32,
+    counter:      u32,
     /// Seconds since this floor last advanced (saturating). Fits the
     /// structure's padding, so routers pay no RAM for it.
     #[cfg(feature = "router")]
-    silent_secs: u16,
+    silent_secs:  u16,
 }
 
 impl NwkSecurity {
@@ -207,15 +190,11 @@ impl NwkSecurity {
     /// admit a new source. Floors of the parent and children are never
     /// evicted. `u16::MAX` (about 18 h) is the longest supported silence.
     #[cfg(feature = "router")]
-    pub fn set_replay_stale_timeout_secs(&mut self, secs: u16) {
-        self.replay_stale_secs = secs;
-    }
+    pub fn set_replay_stale_timeout_secs(&mut self, secs: u16) { self.replay_stale_secs = secs; }
 
     /// Current stale-floor eviction threshold in seconds.
     #[cfg(feature = "router")]
-    pub fn replay_stale_timeout_secs(&self) -> u16 {
-        self.replay_stale_secs
-    }
+    pub fn replay_stale_timeout_secs(&self) -> u16 { self.replay_stale_secs }
 
     /// Advance the silence of every recorded floor by `elapsed_secs`.
     ///
@@ -252,10 +231,7 @@ impl NwkSecurity {
             }
             return;
         }
-        if self.keys[1]
-            .as_ref()
-            .is_some_and(|entry| entry.seq_number == seq_number && entry.key == key)
-        {
+        if self.keys[1].as_ref().is_some_and(|entry| entry.seq_number == seq_number && entry.key == key) {
             self.keys.swap(0, 1);
             if let Some(active) = self.keys[0].as_mut() {
                 active.active = true;
@@ -273,11 +249,7 @@ impl NwkSecurity {
             entry.active = false;
             entry
         });
-        self.keys[0] = Some(NetworkKeyEntry {
-            key,
-            seq_number,
-            active: true,
-        });
+        self.keys[0] = Some(NetworkKeyEntry { key, seq_number, active: true });
         self.keys[1] = previous.filter(|entry| entry.seq_number != seq_number);
         self.staged_key_sequence = None;
         self.retain_frame_counters_for_installed_keys();
@@ -297,10 +269,7 @@ impl NwkSecurity {
             return active.key == key;
         }
         let newer = Self::key_sequence_is_newer(seq_number, active.seq_number);
-        if self.keys[1]
-            .as_ref()
-            .is_some_and(|entry| entry.seq_number == seq_number && entry.key == key)
-        {
+        if self.keys[1].as_ref().is_some_and(|entry| entry.seq_number == seq_number && entry.key == key) {
             if newer {
                 self.staged_key_sequence = Some(seq_number);
             }
@@ -311,17 +280,14 @@ impl NwkSecurity {
         }
 
         self.clear_frame_counters_for_key(seq_number);
-        self.keys[1] = Some(NetworkKeyEntry {
-            key,
-            seq_number,
-            active: false,
-        });
+        self.keys[1] = Some(NetworkKeyEntry { key, seq_number, active: false });
         self.staged_key_sequence = Some(seq_number);
         self.retain_frame_counters_for_installed_keys();
         true
     }
 
-    /// Return the key waiting for Switch-Key or authenticated newer-key traffic.
+    /// Return the key waiting for Switch-Key or authenticated newer-key
+    /// traffic.
     pub fn staged_key(&self) -> Option<&NetworkKeyEntry> {
         let sequence = self.staged_key_sequence?;
         self.key_by_seq(sequence)
@@ -329,23 +295,17 @@ impl NwkSecurity {
 
     /// Return the inactive network-key slot, whether it is a future staged
     /// key or the previous key retained after a switch.
-    pub fn secondary_key(&self) -> Option<&NetworkKeyEntry> {
-        self.keys[1].as_ref()
-    }
+    pub fn secondary_key(&self) -> Option<&NetworkKeyEntry> { self.keys[1].as_ref() }
 
     /// Whether any currently installed NWK key uses `key_fingerprint`.
     pub fn key_fingerprint_is_live(&self, key_fingerprint: u32) -> bool {
-        self.keys
-            .iter()
-            .flatten()
-            .any(|entry| zigbee_crypto::key_fingerprint(&entry.key) == key_fingerprint)
+        self.keys.iter().flatten().any(|entry| zigbee_crypto::key_fingerprint(&entry.key) == key_fingerprint)
     }
 
     /// Whether `replay` still names the same installed NWK key.
     pub fn replay_counter_key_is_live(&self, replay: &NwkReplayCounter) -> bool {
-        self.key_by_seq(replay.key_sequence).is_some_and(|entry| {
-            zigbee_crypto::key_fingerprint(&entry.key) == replay.key_fingerprint
-        })
+        self.key_by_seq(replay.key_sequence)
+            .is_some_and(|entry| zigbee_crypto::key_fingerprint(&entry.key) == replay.key_fingerprint)
     }
 
     /// Restore the previous inactive network key without making it a future
@@ -358,11 +318,7 @@ impl NwkSecurity {
             return active.key == key;
         }
         self.clear_frame_counters_for_key(seq_number);
-        self.keys[1] = Some(NetworkKeyEntry {
-            key,
-            seq_number,
-            active: false,
-        });
+        self.keys[1] = Some(NetworkKeyEntry { key, seq_number, active: false });
         self.staged_key_sequence = None;
         self.retain_frame_counters_for_installed_keys();
         true
@@ -374,10 +330,7 @@ impl NwkSecurity {
     /// previous key is never a Switch-Key target, including after a duplicate
     /// Transport-Key delivery; sequence recency includes 255 -> 0 wrap.
     pub fn activate_network_key(&mut self, seq_number: u8) -> bool {
-        if self.keys[0]
-            .as_ref()
-            .is_some_and(|entry| entry.seq_number == seq_number)
-        {
+        if self.keys[0].as_ref().is_some_and(|entry| entry.seq_number == seq_number) {
             if let Some(active) = self.keys[0].as_mut() {
                 active.active = true;
             }
@@ -387,16 +340,11 @@ impl NwkSecurity {
             return true;
         }
         if self.staged_key_sequence != Some(seq_number)
-            || !self
-                .active_key()
-                .is_some_and(|active| Self::key_sequence_is_newer(seq_number, active.seq_number))
+            || !self.active_key().is_some_and(|active| Self::key_sequence_is_newer(seq_number, active.seq_number))
         {
             return false;
         }
-        if self.keys[1]
-            .as_ref()
-            .is_some_and(|entry| entry.seq_number == seq_number)
-        {
+        if self.keys[1].as_ref().is_some_and(|entry| entry.seq_number == seq_number) {
             self.keys.swap(0, 1);
             if let Some(active) = self.keys[0].as_mut() {
                 active.active = true;
@@ -443,9 +391,7 @@ impl NwkSecurity {
     }
 
     /// Get the active network key.
-    pub fn active_key(&self) -> Option<&NetworkKeyEntry> {
-        self.keys[0].as_ref().filter(|k| k.active)
-    }
+    pub fn active_key(&self) -> Option<&NetworkKeyEntry> { self.keys[0].as_ref().filter(|k| k.active) }
 
     /// Find key by sequence number.
     pub fn key_by_seq(&self, seq: u8) -> Option<&NetworkKeyEntry> {
@@ -453,8 +399,7 @@ impl NwkSecurity {
     }
 
     fn clear_frame_counters_for_key(&mut self, key_sequence: u8) {
-        self.frame_counter_table
-            .retain(|entry| entry.key_sequence != key_sequence);
+        self.frame_counter_table.retain(|entry| entry.key_sequence != key_sequence);
     }
 
     fn retain_frame_counters_for_installed_keys(&mut self) {
@@ -462,15 +407,13 @@ impl NwkSecurity {
         let active_sequence = self.keys[0].as_ref().map(|entry| entry.seq_number);
         let alternate_sequence = self.keys[1].as_ref().map(|entry| entry.seq_number);
         self.frame_counter_table.retain(|entry| {
-            Some(entry.key_sequence) == active_sequence
-                || Some(entry.key_sequence) == alternate_sequence
+            Some(entry.key_sequence) == active_sequence || Some(entry.key_sequence) == alternate_sequence
         });
     }
 
     /// Clear all incoming replay state for one device identity.
     pub fn clear_frame_counters_for_source(&mut self, source: &IeeeAddress) {
-        self.frame_counter_table
-            .retain(|entry| entry.source != *source);
+        self.frame_counter_table.retain(|entry| entry.source != *source);
     }
 
     /// Check incoming frame counter (replay protection) WITHOUT committing.
@@ -485,15 +428,9 @@ impl NwkSecurity {
     ///
     /// Conservative form of the admission check: no slots are reserved and
     /// no floor counts as evictable, so a full table refuses a new domain.
-    pub fn check_frame_counter_for_key(
-        &self,
-        source: &IeeeAddress,
-        key_sequence: u8,
-        counter: u32,
-    ) -> bool {
+    pub fn check_frame_counter_for_key(&self, source: &IeeeAddress, key_sequence: u8, counter: u32) -> bool {
         #[cfg(feature = "router")]
-        let admission =
-            self.check_frame_counter_reserving(source, key_sequence, counter, || 0, |_| true);
+        let admission = self.check_frame_counter_reserving(source, key_sequence, counter, || 0, |_| true);
         #[cfg(not(feature = "router"))]
         let admission = self.replay_admission(source, key_sequence, counter, None);
         admission == ReplayAdmission::Fresh
@@ -521,16 +458,10 @@ impl NwkSecurity {
         counter: u32,
         parent: Option<&IeeeAddress>,
     ) -> ReplayAdmission {
-        match self
-            .frame_counter_table
-            .iter()
-            .find(|e| e.source == *source && e.key_sequence == key_sequence)
-        {
+        match self.frame_counter_table.iter().find(|e| e.source == *source && e.key_sequence == key_sequence) {
             Some(entry) if counter > entry.counter => ReplayAdmission::Fresh,
             Some(_) => ReplayAdmission::Replay,
-            None if self.leaf_admits_new_domain(source, key_sequence, parent) => {
-                ReplayAdmission::Fresh
-            }
+            None if self.leaf_admits_new_domain(source, key_sequence, parent) => ReplayAdmission::Fresh,
             None => ReplayAdmission::TableFull,
         }
     }
@@ -538,21 +469,16 @@ impl NwkSecurity {
     /// Whether a new `(source, key_sequence)` domain fits the end-device
     /// table under the parent-slot rule of [`Self::replay_admission`].
     #[cfg(not(feature = "router"))]
-    fn leaf_admits_new_domain(
-        &self,
-        source: &IeeeAddress,
-        key_sequence: u8,
-        parent: Option<&IeeeAddress>,
-    ) -> bool {
+    fn leaf_admits_new_domain(&self, source: &IeeeAddress, key_sequence: u8, parent: Option<&IeeeAddress>) -> bool {
         let free = MAX_FRAME_COUNTER_ENTRIES - self.frame_counter_table.len();
         match parent {
             Some(parent) if parent == source => {
                 free > 0 || self.frame_counter_table.iter().any(|e| e.source != *parent)
-            }
+            },
             Some(parent) => {
                 let reserved = usize::from(!self.has_frame_counter_for_key(parent, key_sequence));
                 free > reserved
-            }
+            },
             None => free > 0,
         }
     }
@@ -579,26 +505,16 @@ impl NwkSecurity {
         reserved: impl FnOnce() -> usize,
         protect: impl Fn(&IeeeAddress) -> bool,
     ) -> ReplayAdmission {
-        if let Some(entry) = self
-            .frame_counter_table
-            .iter()
-            .find(|e| e.source == *source && e.key_sequence == key_sequence)
+        if let Some(entry) =
+            self.frame_counter_table.iter().find(|e| e.source == *source && e.key_sequence == key_sequence)
         {
-            return if counter > entry.counter {
-                ReplayAdmission::Fresh
-            } else {
-                ReplayAdmission::Replay
-            };
+            return if counter > entry.counter { ReplayAdmission::Fresh } else { ReplayAdmission::Replay };
         }
         let Some(reclaim_from) = self.reclaimable_key_sequence(key_sequence) else {
             return ReplayAdmission::TableFull;
         };
-        let reclaimable = reclaim_from.map_or(0, |previous| {
-            self.frame_counter_table
-                .iter()
-                .filter(|e| e.key_sequence == previous)
-                .count()
-        });
+        let reclaimable = reclaim_from
+            .map_or(0, |previous| self.frame_counter_table.iter().filter(|e| e.key_sequence == previous).count());
         let available = MAX_FRAME_COUNTER_ENTRIES - self.frame_counter_table.len() + reclaimable;
         let reserved = reserved();
         if available > reserved {
@@ -610,17 +526,11 @@ impl NwkSecurity {
             .frame_counter_table
             .iter()
             .filter(|e| {
-                Some(e.key_sequence) != reclaim_from
-                    && e.silent_secs >= self.replay_stale_secs
-                    && !protect(&e.source)
+                Some(e.key_sequence) != reclaim_from && e.silent_secs >= self.replay_stale_secs && !protect(&e.source)
             })
             .take(reserved + 1 - available)
             .count();
-        if available + stale > reserved {
-            ReplayAdmission::Fresh
-        } else {
-            ReplayAdmission::TableFull
-        }
+        if available + stale > reserved { ReplayAdmission::Fresh } else { ReplayAdmission::TableFull }
     }
 
     /// Commit frame counter after successful MIC verification.
@@ -635,12 +545,7 @@ impl NwkSecurity {
     /// Returns `false`, recording nothing, when a new domain does not fit.
     /// No floor is evicted by this form; see
     /// [`Self::commit_frame_counter_for_key_protecting`] on routers.
-    pub fn commit_frame_counter_for_key(
-        &mut self,
-        source: &IeeeAddress,
-        key_sequence: u8,
-        counter: u32,
-    ) -> bool {
+    pub fn commit_frame_counter_for_key(&mut self, source: &IeeeAddress, key_sequence: u8, counter: u32) -> bool {
         #[cfg(feature = "router")]
         {
             self.commit_frame_counter_for_key_protecting(source, key_sequence, counter, |_| true)
@@ -671,10 +576,8 @@ impl NwkSecurity {
         counter: u32,
         parent: Option<&IeeeAddress>,
     ) -> bool {
-        if let Some(entry) = self
-            .frame_counter_table
-            .iter_mut()
-            .find(|e| e.source == *source && e.key_sequence == key_sequence)
+        if let Some(entry) =
+            self.frame_counter_table.iter_mut().find(|e| e.source == *source && e.key_sequence == key_sequence)
         {
             entry.counter = entry.counter.max(counter);
             return true;
@@ -687,22 +590,12 @@ impl NwkSecurity {
             // Only the parent is admitted to a full table, and only when a
             // floor of another source exists; insertion order makes the
             // first such floor the earliest admitted.
-            if let Some(index) = self
-                .frame_counter_table
-                .iter()
-                .position(|e| e.source != *source)
-            {
+            if let Some(index) = self.frame_counter_table.iter().position(|e| e.source != *source) {
                 log::warn!("[NWK] Replay table full — parent replaces the oldest other floor");
                 self.frame_counter_table.remove(index);
             }
         }
-        self.frame_counter_table
-            .push(FrameCounterEntry {
-                source: *source,
-                key_sequence,
-                counter,
-            })
-            .is_ok()
+        self.frame_counter_table.push(FrameCounterEntry { source: *source, key_sequence, counter }).is_ok()
     }
 
     /// Commit a verified counter, making room for a new domain if needed
@@ -710,12 +603,12 @@ impl NwkSecurity {
     ///
     /// Returns `false`, recording nothing, when a new domain does not fit.
     /// A full table makes room, in order, by:
-    /// 1. giving up a floor of the retained previous key (never the active or
-    ///    a staged key), then sealing that key against new sources so the
+    /// 1. giving up a floor of the retained previous key (never the active or a
+    ///    staged key), then sealing that key against new sources so the
     ///    reclaimed source cannot be re-admitted under it;
-    /// 2. evicting the longest-silent floor whose source has been silent for
-    ///    at least the stale timeout and that `protect` does not claim (the
-    ///    NWK layer protects its parent and children).
+    /// 2. evicting the longest-silent floor whose source has been silent for at
+    ///    least the stale timeout and that `protect` does not claim (the NWK
+    ///    layer protects its parent and children).
     ///
     /// An evicted source re-enters at whatever counter it next presents, so
     /// frames it sent before falling silent could be replayed once. The
@@ -728,10 +621,8 @@ impl NwkSecurity {
         counter: u32,
         protect: impl Fn(&IeeeAddress) -> bool,
     ) -> bool {
-        if let Some(entry) = self
-            .frame_counter_table
-            .iter_mut()
-            .find(|e| e.source == *source && e.key_sequence == key_sequence)
+        if let Some(entry) =
+            self.frame_counter_table.iter_mut().find(|e| e.source == *source && e.key_sequence == key_sequence)
         {
             entry.counter = entry.counter.max(counter);
             entry.silent_secs = 0;
@@ -741,20 +632,13 @@ impl NwkSecurity {
             log::warn!("[NWK] Replay table: previous key sealed — refusing a new source");
             return false;
         };
-        let entry = FrameCounterEntry {
-            source: *source,
-            key_sequence,
-            counter,
-            silent_secs: 0,
-        };
+        let entry = FrameCounterEntry { source: *source, key_sequence, counter, silent_secs: 0 };
         if self.frame_counter_table.push(entry.clone()).is_ok() {
             return true;
         }
-        if let Some(slot) = reclaim_from.and_then(|previous| {
-            self.frame_counter_table
-                .iter_mut()
-                .find(|e| e.key_sequence == previous)
-        }) {
+        if let Some(slot) =
+            reclaim_from.and_then(|previous| self.frame_counter_table.iter_mut().find(|e| e.key_sequence == previous))
+        {
             log::warn!("[NWK] Replay table full — retiring a previous-key floor");
             *slot = entry;
             self.previous_key_replay_sealed = true;
@@ -770,10 +654,7 @@ impl NwkSecurity {
             log::warn!("[NWK] Replay table full — refusing a new source");
             return false;
         };
-        log::warn!(
-            "[NWK] Replay table full — evicting a floor silent for {}s",
-            slot.silent_secs
-        );
+        log::warn!("[NWK] Replay table full — evicting a floor silent for {}s", slot.silent_secs);
         *slot = entry;
         true
     }
@@ -791,18 +672,14 @@ impl NwkSecurity {
             .map(|entry| entry.seq_number)
             .filter(|sequence| self.staged_key_sequence != Some(*sequence));
         match previous {
-            Some(previous) if previous == key_sequence => {
-                (!self.previous_key_replay_sealed).then_some(None)
-            }
+            Some(previous) if previous == key_sequence => (!self.previous_key_replay_sealed).then_some(None),
             previous => Some(previous),
         }
     }
 
     /// Whether `(source, key_sequence)` already has a recorded floor.
     pub fn has_frame_counter_for_key(&self, source: &IeeeAddress, key_sequence: u8) -> bool {
-        self.frame_counter_table
-            .iter()
-            .any(|e| e.source == *source && e.key_sequence == key_sequence)
+        self.frame_counter_table.iter().any(|e| e.source == *source && e.key_sequence == key_sequence)
     }
 
     /// Restore a durable replay floor only when the installed key still
@@ -838,13 +715,7 @@ impl NwkSecurity {
         key: &AesKey,
         security_header: &NwkSecurityHeader,
     ) -> Option<heapless::Vec<u8, 128>> {
-        self.encrypt_with(
-            &mut SoftwareAesProvider::new(),
-            nwk_header,
-            payload,
-            key,
-            security_header,
-        )
+        self.encrypt_with(&mut SoftwareAesProvider::new(), nwk_header, payload, key, security_header)
     }
 
     /// Encrypt a NWK frame payload using CCM* keyed by `provider`.
@@ -874,7 +745,7 @@ impl NwkSecurity {
             Err(_hardware_error) => {
                 log::error!("[NWK] Hardware AES encrypt failed; dropping frame");
                 None
-            }
+            },
         }
     }
 
@@ -887,13 +758,7 @@ impl NwkSecurity {
         key: &AesKey,
         security_header: &NwkSecurityHeader,
     ) -> Option<heapless::Vec<u8, 128>> {
-        self.decrypt_with(
-            &mut SoftwareAesProvider::new(),
-            nwk_header,
-            ciphertext,
-            key,
-            security_header,
-        )
+        self.decrypt_with(&mut SoftwareAesProvider::new(), nwk_header, ciphertext, key, security_header)
     }
 
     /// Decrypt and verify a NWK frame payload using CCM* keyed by `provider`.
@@ -917,7 +782,7 @@ impl NwkSecurity {
             Err(_hardware_error) => {
                 log::error!("[NWK] Hardware AES decrypt failed; dropping frame");
                 None
-            }
+            },
         }
     }
 
@@ -938,9 +803,7 @@ impl NwkSecurity {
 }
 
 impl Default for NwkSecurity {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 #[cfg(test)]
@@ -952,37 +815,30 @@ mod tests {
         let security = NwkSecurity::new();
         let header = NwkSecurityHeader {
             security_control: 0x28,
-            frame_counter: 1,
-            source_address: [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08],
-            key_seq_number: 0,
+            frame_counter:    1,
+            source_address:   [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08],
+            key_seq_number:   0,
         };
-        let expected_nonce = [
-            0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08, 0x01, 0x00, 0x00, 0x00, 0x2D,
-        ];
+        let expected_nonce = [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08, 0x01, 0x00, 0x00, 0x00, 0x2D];
 
         assert_eq!(security.build_nonce(&header), expected_nonce);
     }
 
     #[test]
     fn nwk_security_matches_the_shared_ccm_golden_vector() {
-        let key = [
-            0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F, 0x00, 0x02, 0x04, 0x06, 0x08, 0x0A,
-            0x0C, 0x0D,
-        ];
+        let key = [0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F, 0x00, 0x02, 0x04, 0x06, 0x08, 0x0A, 0x0C, 0x0D];
         let header = NwkSecurityHeader {
             security_control: 0x28,
-            frame_counter: 1,
-            source_address: [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08],
-            key_seq_number: 0,
+            frame_counter:    1,
+            source_address:   [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08],
+            key_seq_number:   0,
         };
         let expected = [
-            0xAC, 0x17, 0x74, 0xEC, 0x17, 0x76, 0xC2, 0x7C, 0x41, 0xEE, 0x31, 0x0A, 0xE0, 0x0B,
-            0x5B, 0x5A, 0xA0, 0x05, 0xC9,
+            0xAC, 0x17, 0x74, 0xEC, 0x17, 0x76, 0xC2, 0x7C, 0x41, 0xEE, 0x31, 0x0A, 0xE0, 0x0B, 0x5B, 0x5A, 0xA0, 0x05,
+            0xC9,
         ];
 
-        let encrypted = NwkSecurity::new()
-            .encrypt(b"NWK-HDR+AUX", b"hello-nwk-frame", &key, &header)
-            .expect("encrypt");
+        let encrypted = NwkSecurity::new().encrypt(b"NWK-HDR+AUX", b"hello-nwk-frame", &key, &header).expect("encrypt");
         assert_eq!(encrypted.as_slice(), expected);
     }
 
@@ -997,10 +853,11 @@ mod tests {
 
         struct FlakyCipher {
             inner: SoftwareAes128,
-            fail: bool,
+            fail:  bool,
         }
         impl Aes128Forward for FlakyCipher {
             type Error = ();
+
             fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), ()> {
                 if self.fail {
                     return Err(());
@@ -1014,44 +871,27 @@ mod tests {
         }
         impl ForwardAesProvider for FlakyProvider {
             fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ {
-                FlakyCipher {
-                    inner: SoftwareAes128::new(key),
-                    fail: self.fail,
-                }
+                FlakyCipher { inner: SoftwareAes128::new(key), fail: self.fail }
             }
         }
 
         let key = [0x24; 16];
         let header = NwkSecurityHeader {
             security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-            frame_counter: 7,
-            source_address: [0xAA; 8],
-            key_seq_number: 0,
+            frame_counter:    7,
+            source_address:   [0xAA; 8],
+            key_seq_number:   0,
         };
         let security = NwkSecurity::new();
 
         // Equivalence: hardware-shaped provider == software wrapper.
-        let via_sw = security
-            .encrypt(b"aad", b"secret-payload", &key, &header)
-            .expect("sw encrypt");
+        let via_sw = security.encrypt(b"aad", b"secret-payload", &key, &header).expect("sw encrypt");
         let via_hw = security
-            .encrypt_with(
-                &mut FlakyProvider { fail: false },
-                b"aad",
-                b"secret-payload",
-                &key,
-                &header,
-            )
+            .encrypt_with(&mut FlakyProvider { fail: false }, b"aad", b"secret-payload", &key, &header)
             .expect("hw encrypt");
         assert_eq!(via_sw, via_hw);
         let round_trip = security
-            .decrypt_with(
-                &mut FlakyProvider { fail: false },
-                b"aad",
-                &via_hw,
-                &key,
-                &header,
-            )
+            .decrypt_with(&mut FlakyProvider { fail: false }, b"aad", &via_hw, &key, &header)
             .expect("hw decrypt");
         assert_eq!(round_trip.as_slice(), b"secret-payload");
 
@@ -1059,26 +899,10 @@ mod tests {
         // succeeding or falling back to software.
         assert!(
             security
-                .encrypt_with(
-                    &mut FlakyProvider { fail: true },
-                    b"aad",
-                    b"secret-payload",
-                    &key,
-                    &header
-                )
+                .encrypt_with(&mut FlakyProvider { fail: true }, b"aad", b"secret-payload", &key, &header)
                 .is_none()
         );
-        assert!(
-            security
-                .decrypt_with(
-                    &mut FlakyProvider { fail: true },
-                    b"aad",
-                    &via_hw,
-                    &key,
-                    &header
-                )
-                .is_none()
-        );
+        assert!(security.decrypt_with(&mut FlakyProvider { fail: true }, b"aad", &via_hw, &key, &header).is_none());
     }
 
     #[test]
@@ -1118,20 +942,14 @@ mod tests {
             // the sequence by itself would compare newer.
             assert!(security.restore_previous_network_key([0x11; 16], candidate));
             assert!(!security.activate_received_key(candidate));
-            assert_eq!(
-                security.activate_network_key(candidate),
-                candidate == active
-            );
+            assert_eq!(security.activate_network_key(candidate), candidate == active);
             assert_eq!(security.active_key().unwrap().seq_number, active);
 
             if candidate != active {
                 assert!(security.stage_network_key([0x11; 16], candidate));
             }
             assert_eq!(security.activate_received_key(candidate), newer);
-            assert_eq!(
-                security.active_key().unwrap().seq_number,
-                if newer { candidate } else { active },
-            );
+            assert_eq!(security.active_key().unwrap().seq_number, if newer { candidate } else { active },);
         }
     }
 
@@ -1209,10 +1027,7 @@ mod tests {
             ReplayAdmission::TableFull
         );
         // The protected source itself reserves nothing for itself.
-        assert_eq!(
-            security.check_frame_counter_reserving(&stranger, 1, 5, || 0, |_| false),
-            ReplayAdmission::Fresh
-        );
+        assert_eq!(security.check_frame_counter_reserving(&stranger, 1, 5, || 0, |_| false), ReplayAdmission::Fresh);
     }
 
     #[test]
@@ -1228,21 +1043,11 @@ mod tests {
             security.check_frame_counter_reserving(source, 1, counter, || 0, |_| false)
         };
         #[cfg(not(feature = "router"))]
-        let admission = |security: &NwkSecurity, source: &IeeeAddress, counter| {
-            security.replay_admission(source, 1, counter, None)
-        };
-        assert_eq!(
-            admission(&security, &source(0), 100),
-            ReplayAdmission::Replay
-        );
-        assert_eq!(
-            admission(&security, &source(0), 101),
-            ReplayAdmission::Fresh
-        );
-        assert_eq!(
-            admission(&security, &[0xF0; 8], 1),
-            ReplayAdmission::TableFull
-        );
+        let admission =
+            |security: &NwkSecurity, source: &IeeeAddress, counter| security.replay_admission(source, 1, counter, None);
+        assert_eq!(admission(&security, &source(0), 100), ReplayAdmission::Replay);
+        assert_eq!(admission(&security, &source(0), 101), ReplayAdmission::Fresh);
+        assert_eq!(admission(&security, &[0xF0; 8], 1), ReplayAdmission::TableFull);
     }
 
     #[test]
@@ -1252,42 +1057,25 @@ mod tests {
         let mut security = NwkSecurity::new();
         security.set_network_key([0x11; 16], 1);
         for i in 0..MAX_FRAME_COUNTER_ENTRIES - 1 {
-            assert!(security.commit_frame_counter_for_key_with_parent(
-                &[i as u8 + 1; 8],
-                1,
-                100,
-                Some(&PARENT),
-            ));
+            assert!(security.commit_frame_counter_for_key_with_parent(&[i as u8 + 1; 8], 1, 100, Some(&PARENT),));
         }
         // Only the reserved slot is left: another sender is refused as
         // table-full and is not recorded by a commit either.
         let stranger = [0xF0; 8];
-        assert_eq!(
-            security.replay_admission(&stranger, 1, 1, Some(&PARENT)),
-            ReplayAdmission::TableFull
-        );
+        assert_eq!(security.replay_admission(&stranger, 1, 1, Some(&PARENT)), ReplayAdmission::TableFull);
         assert!(!security.commit_frame_counter_for_key_with_parent(&stranger, 1, 1, Some(&PARENT)));
         assert!(!security.has_frame_counter_for_key(&stranger, 1));
 
         // The parent takes the reserved slot without displacing anyone.
-        assert_eq!(
-            security.replay_admission(&PARENT, 1, 1, Some(&PARENT)),
-            ReplayAdmission::Fresh
-        );
+        assert_eq!(security.replay_admission(&PARENT, 1, 1, Some(&PARENT)), ReplayAdmission::Fresh);
         assert!(security.commit_frame_counter_for_key_with_parent(&PARENT, 1, 1, Some(&PARENT)));
         for i in 0..MAX_FRAME_COUNTER_ENTRIES - 1 {
             assert!(security.has_frame_counter_for_key(&[i as u8 + 1; 8], 1));
         }
         // A full table still refuses other senders and still reports a
         // replay of a known one as a replay.
-        assert_eq!(
-            security.replay_admission(&stranger, 1, 1, Some(&PARENT)),
-            ReplayAdmission::TableFull
-        );
-        assert_eq!(
-            security.replay_admission(&PARENT, 1, 1, Some(&PARENT)),
-            ReplayAdmission::Replay
-        );
+        assert_eq!(security.replay_admission(&stranger, 1, 1, Some(&PARENT)), ReplayAdmission::TableFull);
+        assert_eq!(security.replay_admission(&PARENT, 1, 1, Some(&PARENT)), ReplayAdmission::Replay);
     }
 
     #[test]
@@ -1298,12 +1086,7 @@ mod tests {
         security.set_network_key([0x11; 16], 1);
         assert!(security.commit_frame_counter_for_key_with_parent(&PARENT, 1, 5, Some(&PARENT)));
         for i in 0..MAX_FRAME_COUNTER_ENTRIES - 1 {
-            assert!(security.commit_frame_counter_for_key_with_parent(
-                &[i as u8 + 1; 8],
-                1,
-                100,
-                Some(&PARENT),
-            ));
+            assert!(security.commit_frame_counter_for_key_with_parent(&[i as u8 + 1; 8], 1, 100, Some(&PARENT),));
         }
         assert!(security.frame_counter_table.is_full());
     }
@@ -1323,10 +1106,7 @@ mod tests {
 
         // A new domain of the parent (here: under a new key sequence) is
         // admitted and replaces the earliest-admitted *other* floor.
-        assert_eq!(
-            security.replay_admission(&PARENT, 2, 1, Some(&PARENT)),
-            ReplayAdmission::Fresh
-        );
+        assert_eq!(security.replay_admission(&PARENT, 2, 1, Some(&PARENT)), ReplayAdmission::Fresh);
         assert!(security.commit_frame_counter_for_key_with_parent(&PARENT, 2, 1, Some(&PARENT)));
         assert!(security.has_frame_counter_for_key(&PARENT, 1));
         assert!(security.has_frame_counter_for_key(&PARENT, 2));
@@ -1353,24 +1133,11 @@ mod tests {
         const PARENT: IeeeAddress = [0xEE; 8];
         let mut security = NwkSecurity::new();
         for sequence in 0..MAX_FRAME_COUNTER_ENTRIES as u8 {
-            assert!(security.commit_frame_counter_for_key_with_parent(
-                &PARENT,
-                sequence,
-                1,
-                Some(&PARENT)
-            ));
+            assert!(security.commit_frame_counter_for_key_with_parent(&PARENT, sequence, 1, Some(&PARENT)));
         }
         let next = MAX_FRAME_COUNTER_ENTRIES as u8;
-        assert_eq!(
-            security.replay_admission(&PARENT, next, 1, Some(&PARENT)),
-            ReplayAdmission::TableFull
-        );
-        assert!(!security.commit_frame_counter_for_key_with_parent(
-            &PARENT,
-            next,
-            1,
-            Some(&PARENT)
-        ));
+        assert_eq!(security.replay_admission(&PARENT, next, 1, Some(&PARENT)), ReplayAdmission::TableFull);
+        assert!(!security.commit_frame_counter_for_key_with_parent(&PARENT, next, 1, Some(&PARENT)));
     }
 
     /// Fill the table with key-1 floors for sources `1..=MAX`, then let
@@ -1395,10 +1162,7 @@ mod tests {
         let newcomer = [0xF0; 8];
         let unprotected = |_: &IeeeAddress| false;
 
-        assert_eq!(
-            security.check_frame_counter_reserving(&newcomer, 1, 5, || 0, unprotected),
-            ReplayAdmission::Fresh
-        );
+        assert_eq!(security.check_frame_counter_reserving(&newcomer, 1, 5, || 0, unprotected), ReplayAdmission::Fresh);
         assert!(security.commit_frame_counter_for_key_protecting(&newcomer, 1, 5, unprotected));
         assert!(security.has_frame_counter_for_key(&newcomer, 1));
         assert!(!security.check_frame_counter_for_key(&newcomer, 1, 5));
@@ -1449,10 +1213,7 @@ mod tests {
         let mut security = full_router_table(u16::MAX);
         let newcomer = [0xF0; 8];
         // Every source is the parent or a child.
-        assert_eq!(
-            security.check_frame_counter_reserving(&newcomer, 1, 5, || 0, |_| true),
-            ReplayAdmission::TableFull
-        );
+        assert_eq!(security.check_frame_counter_reserving(&newcomer, 1, 5, || 0, |_| true), ReplayAdmission::TableFull);
         assert!(!security.commit_frame_counter_for_key_protecting(&newcomer, 1, 5, |_| true));
         // The conservative form never evicts at all.
         assert!(!security.check_frame_counter_for_key(&newcomer, 1, 5));
@@ -1471,10 +1232,7 @@ mod tests {
     #[cfg(feature = "router")]
     fn the_stale_timeout_is_configurable() {
         let mut security = full_router_table(0);
-        assert_eq!(
-            security.replay_stale_timeout_secs(),
-            DEFAULT_REPLAY_STALE_SECS
-        );
+        assert_eq!(security.replay_stale_timeout_secs(), DEFAULT_REPLAY_STALE_SECS);
         security.set_replay_stale_timeout_secs(60);
         security.age_replay_floors(59);
         assert!(!security.commit_frame_counter_for_key_protecting(&[0xF0; 8], 1, 5, |_| false));

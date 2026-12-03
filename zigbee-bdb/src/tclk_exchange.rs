@@ -78,10 +78,8 @@ pub(crate) const TCLK_VERIFY_KEY_TIMEOUT_US: u32 = BDBC_TC_LINK_KEY_EXCHANGE_TIM
 /// acknowledgement into key-verification success. The deadline includes every
 /// BDB-permitted response window, every retry backoff, and one second of
 /// scheduler margin.
-pub(crate) const TCLK_EXCHANGE_DEADLINE_US: u32 = TCLK_EXCHANGE_START_DELAY_US
-    + TCLK_MAX_RESPONSE_WINDOW_BUDGET_US
-    + TCLK_MAX_RETRY_BACKOFF_BUDGET_US
-    + 1_000_000;
+pub(crate) const TCLK_EXCHANGE_DEADLINE_US: u32 =
+    TCLK_EXCHANGE_START_DELAY_US + TCLK_MAX_RESPONSE_WINDOW_BUDGET_US + TCLK_MAX_RETRY_BACKOFF_BUDGET_US + 1_000_000;
 
 /// Worst-case duration of the *first* pass through every stage.
 ///
@@ -89,15 +87,12 @@ pub(crate) const TCLK_EXCHANGE_DEADLINE_US: u32 = TCLK_EXCHANGE_START_DELAY_US
 /// stay strictly below [`TCLK_EXCHANGE_DEADLINE_US`] so a Trust Center that
 /// answers slowly — but answers — is never cut off mid-handshake by the
 /// overall deadline.
-pub(crate) const TCLK_FIRST_PASS_BUDGET_US: u32 = TCLK_EXCHANGE_START_DELAY_US
-    + TCLK_NODE_DESC_TIMEOUT_US
-    + TCLK_REQUEST_KEY_TIMEOUT_US
-    + TCLK_VERIFY_KEY_TIMEOUT_US;
+pub(crate) const TCLK_FIRST_PASS_BUDGET_US: u32 =
+    TCLK_EXCHANGE_START_DELAY_US + TCLK_NODE_DESC_TIMEOUT_US + TCLK_REQUEST_KEY_TIMEOUT_US + TCLK_VERIFY_KEY_TIMEOUT_US;
 
 /// Maximum inter-attempt delay when each message type needs all three
 /// transmissions before one full response window succeeds.
-pub(crate) const TCLK_MAX_RETRY_BACKOFF_BUDGET_US: u32 =
-    (TCLK_MESSAGE_ATTEMPTS as u32 - 1) * 3 * TCLK_RETRY_BACKOFF_US;
+pub(crate) const TCLK_MAX_RETRY_BACKOFF_BUDGET_US: u32 = (TCLK_MESSAGE_ATTEMPTS as u32 - 1) * 3 * TCLK_RETRY_BACKOFF_US;
 
 /// Maximum time spent waiting for responses if every message type consumes
 /// its complete BDB attempt budget.
@@ -106,9 +101,7 @@ pub(crate) const TCLK_MAX_RESPONSE_WINDOW_BUDGET_US: u32 =
 
 const _: () = assert!(TCLK_FIRST_PASS_BUDGET_US < TCLK_EXCHANGE_DEADLINE_US);
 const _: () = assert!(
-    TCLK_EXCHANGE_START_DELAY_US
-        + TCLK_MAX_RESPONSE_WINDOW_BUDGET_US
-        + TCLK_MAX_RETRY_BACKOFF_BUDGET_US
+    TCLK_EXCHANGE_START_DELAY_US + TCLK_MAX_RESPONSE_WINDOW_BUDGET_US + TCLK_MAX_RETRY_BACKOFF_BUDGET_US
         < TCLK_EXCHANGE_DEADLINE_US
 );
 
@@ -153,9 +146,7 @@ impl TclkStage {
     pub(crate) const fn window_us(self) -> u32 {
         match self {
             Self::StartDelay => TCLK_EXCHANGE_START_DELAY_US,
-            Self::RetryNodeDesc | Self::RetryRequestKey | Self::RetryVerifyKey => {
-                TCLK_RETRY_BACKOFF_US
-            }
+            Self::RetryNodeDesc | Self::RetryRequestKey | Self::RetryVerifyKey => TCLK_RETRY_BACKOFF_US,
             Self::SendNodeDesc | Self::AwaitNodeDesc => TCLK_NODE_DESC_TIMEOUT_US,
             Self::SendRequestKey | Self::AwaitTclk => TCLK_REQUEST_KEY_TIMEOUT_US,
             Self::SendVerifyKey | Self::AwaitConfirmKey => TCLK_VERIFY_KEY_TIMEOUT_US,
@@ -164,9 +155,7 @@ impl TclkStage {
     }
 
     /// Whether this stage is terminal.
-    pub(crate) const fn is_terminal(self) -> bool {
-        matches!(self, Self::Complete | Self::Failed)
-    }
+    pub(crate) const fn is_terminal(self) -> bool { matches!(self, Self::Complete | Self::Failed) }
 }
 
 /// Result of advancing the exchange by one bounded step.
@@ -259,9 +248,7 @@ impl TclkExchange {
     /// Key-establishment attempts made so far (`bdbTCLinkKeyExchangeAttempts`,
     /// BDB v3.0.1 §10.2.5): the APS Request-Key transmissions for a new
     /// Trust Center link key.
-    pub(crate) fn current_attempts(&self) -> u8 {
-        self.attempts_max.saturating_sub(self.request_key_budget)
-    }
+    pub(crate) fn current_attempts(&self) -> u8 { self.attempts_max.saturating_sub(self.request_key_budget) }
 
     /// Capture the APS security-handshake counters this exchange is measured
     /// against.
@@ -269,10 +256,7 @@ impl TclkExchange {
     /// Those counters are layer-wide and survive a previous exchange, so every
     /// "did something new happen?" test in this state machine is a comparison
     /// against the value observed when *this* exchange was armed.
-    pub(crate) fn baseline_handshake_counters(
-        &mut self,
-        stats: &zigbee_aps::ApsSecurityHandshakeStats,
-    ) {
+    pub(crate) fn baseline_handshake_counters(&mut self, stats: &zigbee_aps::ApsSecurityHandshakeStats) {
         self.confirm_success_baseline = stats.confirm_key_successes;
         self.confirm_reject_baseline = stats.confirm_key_rejections;
     }
@@ -300,44 +284,28 @@ impl TclkExchange {
     }
 
     /// Consume one Node_Desc_req transmission. `false` when exhausted.
-    pub(crate) fn take_node_desc_attempt(&mut self) -> bool {
-        Self::take(&mut self.node_desc_budget)
-    }
+    pub(crate) fn take_node_desc_attempt(&mut self) -> bool { Self::take(&mut self.node_desc_budget) }
 
     /// Whether another Node_Desc_req transmission is still allowed.
-    pub(crate) fn has_node_desc_attempt(&self) -> bool {
-        self.node_desc_budget > 0
-    }
+    pub(crate) fn has_node_desc_attempt(&self) -> bool { self.node_desc_budget > 0 }
 
     /// Consume one APS Request-Key transmission. `false` when exhausted.
-    pub(crate) fn take_request_key_attempt(&mut self) -> bool {
-        Self::take(&mut self.request_key_budget)
-    }
+    pub(crate) fn take_request_key_attempt(&mut self) -> bool { Self::take(&mut self.request_key_budget) }
 
     /// Consume one APS Verify-Key transmission. `false` when exhausted.
-    pub(crate) fn take_verify_key_attempt(&mut self) -> bool {
-        Self::take(&mut self.verify_key_budget)
-    }
+    pub(crate) fn take_verify_key_attempt(&mut self) -> bool { Self::take(&mut self.verify_key_budget) }
 
     /// Whether another Verify-Key transmission is still allowed.
-    pub(crate) fn has_verify_key_attempt(&self) -> bool {
-        self.verify_key_budget > 0
-    }
+    pub(crate) fn has_verify_key_attempt(&self) -> bool { self.verify_key_budget > 0 }
 
     /// Whether at least one Verify-Key transmission succeeded for this key.
-    pub(crate) fn verify_key_was_sent(&self) -> bool {
-        self.verify_key_was_sent
-    }
+    pub(crate) fn verify_key_was_sent(&self) -> bool { self.verify_key_was_sent }
 
     /// Record a successful Verify-Key transmission.
-    pub(crate) fn mark_verify_key_sent(&mut self) {
-        self.verify_key_was_sent = true;
-    }
+    pub(crate) fn mark_verify_key_sent(&mut self) { self.verify_key_was_sent = true; }
 
     /// Whether another Request-Key transmission is still allowed.
-    pub(crate) fn has_request_key_attempt(&self) -> bool {
-        self.request_key_budget > 0
-    }
+    pub(crate) fn has_request_key_attempt(&self) -> bool { self.request_key_budget > 0 }
 
     /// Restore the Verify-Key budget when a *new* key establishment starts.
     ///
@@ -365,9 +333,7 @@ mod tests {
     const TC_ADDR: ShortAddress = ShortAddress(0x0000);
     const TC_IEEE: IeeeAddress = [1, 2, 3, 4, 5, 6, 7, 8];
 
-    fn armed(now: u32) -> TclkExchange {
-        TclkExchange::new(TC_ADDR, TC_IEEE, now)
-    }
+    fn armed(now: u32) -> TclkExchange { TclkExchange::new(TC_ADDR, TC_IEEE, now) }
 
     #[test]
     fn new_arms_in_start_delay_with_a_full_budget_per_message_type() {
@@ -402,18 +368,9 @@ mod tests {
         assert!(!ex.stage_timed_out(10_000 + TCLK_VERIFY_KEY_TIMEOUT_US - 1));
         assert!(ex.stage_timed_out(10_000 + TCLK_VERIFY_KEY_TIMEOUT_US));
 
-        assert_eq!(
-            TCLK_NODE_DESC_TIMEOUT_US,
-            BDBC_TC_LINK_KEY_EXCHANGE_TIMEOUT_US
-        );
-        assert_eq!(
-            TCLK_REQUEST_KEY_TIMEOUT_US,
-            BDBC_TC_LINK_KEY_EXCHANGE_TIMEOUT_US
-        );
-        assert_eq!(
-            TCLK_VERIFY_KEY_TIMEOUT_US,
-            BDBC_TC_LINK_KEY_EXCHANGE_TIMEOUT_US
-        );
+        assert_eq!(TCLK_NODE_DESC_TIMEOUT_US, BDBC_TC_LINK_KEY_EXCHANGE_TIMEOUT_US);
+        assert_eq!(TCLK_REQUEST_KEY_TIMEOUT_US, BDBC_TC_LINK_KEY_EXCHANGE_TIMEOUT_US);
+        assert_eq!(TCLK_VERIFY_KEY_TIMEOUT_US, BDBC_TC_LINK_KEY_EXCHANGE_TIMEOUT_US);
     }
 
     #[test]
@@ -462,21 +419,11 @@ mod tests {
     #[test]
     fn configured_attempts_max_bounds_every_message_budget() {
         let ex = armed(0).with_attempts_max(1);
-        assert_eq!(
-            (
-                ex.node_desc_budget,
-                ex.request_key_budget,
-                ex.verify_key_budget
-            ),
-            (1, 1, 1)
-        );
+        assert_eq!((ex.node_desc_budget, ex.request_key_budget, ex.verify_key_budget), (1, 1, 1));
         // Zero would make the exchange impossible; larger values would not fit
         // the strict overall deadline.
         assert_eq!(armed(0).with_attempts_max(0).attempts_max, 1);
-        assert_eq!(
-            armed(0).with_attempts_max(u8::MAX).attempts_max,
-            TCLK_MESSAGE_ATTEMPTS
-        );
+        assert_eq!(armed(0).with_attempts_max(u8::MAX).attempts_max, TCLK_MESSAGE_ATTEMPTS);
 
         let mut ex = armed(0).with_attempts_max(2);
         assert_eq!(ex.current_attempts(), 0);
@@ -501,9 +448,7 @@ mod tests {
         const { assert!(TCLK_FIRST_PASS_BUDGET_US < TCLK_EXCHANGE_DEADLINE_US) };
         const {
             assert!(
-                TCLK_EXCHANGE_START_DELAY_US
-                    + TCLK_MAX_RESPONSE_WINDOW_BUDGET_US
-                    + TCLK_MAX_RETRY_BACKOFF_BUDGET_US
+                TCLK_EXCHANGE_START_DELAY_US + TCLK_MAX_RESPONSE_WINDOW_BUDGET_US + TCLK_MAX_RETRY_BACKOFF_BUDGET_US
                     < TCLK_EXCHANGE_DEADLINE_US
             )
         };

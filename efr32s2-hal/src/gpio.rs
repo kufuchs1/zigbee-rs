@@ -81,9 +81,7 @@ pub struct Gpio {
 }
 
 impl Gpio {
-    pub(crate) const fn new() -> Self {
-        Self { _private: () }
-    }
+    pub(crate) const fn new() -> Self { Self { _private: () } }
 
     /// Claim one physical pin.
     ///
@@ -98,38 +96,27 @@ impl Gpio {
 
 /// Uniquely owned GPIO pin in a type-level mode.
 pub struct Pin<MODE> {
-    port: Port,
+    port:   Port,
     number: u8,
-    _mode: PhantomData<MODE>,
+    _mode:  PhantomData<MODE>,
 }
 
 impl<MODE> Pin<MODE> {
-    pub const fn port(&self) -> Port {
-        self.port
-    }
+    pub const fn port(&self) -> Port { self.port }
 
-    pub const fn number(&self) -> u8 {
-        self.number
-    }
+    pub const fn number(&self) -> u8 { self.number }
 
-    const fn port_base(&self) -> u32 {
-        GPIO_BASE + PORT_OFFSET + (self.port as u32) * PORT_STRIDE
-    }
+    const fn port_base(&self) -> u32 { GPIO_BASE + PORT_OFFSET + (self.port as u32) * PORT_STRIDE }
 
     const fn mode_register(&self) -> (u32, u32) {
         if self.number < 8 {
             (self.port_base() + MODEL_OFFSET, (self.number as u32) * 4)
         } else {
-            (
-                self.port_base() + MODEH_OFFSET,
-                ((self.number - 8) as u32) * 4,
-            )
+            (self.port_base() + MODEH_OFFSET, ((self.number - 8) as u32) * 4)
         }
     }
 
-    const fn interrupt_mask(&self) -> u32 {
-        1 << self.number
-    }
+    const fn interrupt_mask(&self) -> u32 { 1 << self.number }
 
     fn set_latch(&self, level: Level) {
         let alias = match level {
@@ -161,21 +148,13 @@ impl Pin<Disabled> {
         if number >= 16 {
             return Err(GpioError::InvalidPin);
         }
-        Ok(Self {
-            port,
-            number,
-            _mode: PhantomData,
-        })
+        Ok(Self { port, number, _mode: PhantomData })
     }
 
     pub fn into_push_pull(self, initial: Level) -> Pin<PushPull> {
         self.set_latch(initial);
         self.configure_mode(MODE_PUSH_PULL);
-        Pin {
-            port: self.port,
-            number: self.number,
-            _mode: PhantomData,
-        }
+        Pin { port: self.port, number: self.number, _mode: PhantomData }
     }
 
     pub fn into_input(self, pull: Pull) -> Pin<Input> {
@@ -186,11 +165,7 @@ impl Pin<Disabled> {
         };
         self.set_latch(latch);
         self.configure_mode(mode);
-        Pin {
-            port: self.port,
-            number: self.number,
-            _mode: PhantomData,
-        }
+        Pin { port: self.port, number: self.number, _mode: PhantomData }
     }
 }
 
@@ -200,11 +175,7 @@ impl Pin<Disabled> {
     pub fn into_open_drain(self) -> Pin<OpenDrain> {
         self.set_latch(Level::High);
         self.configure_mode(MODE_WIRED_AND_PULLUP_FILTER);
-        Pin {
-            port: self.port,
-            number: self.number,
-            _mode: PhantomData,
-        }
+        Pin { port: self.port, number: self.number, _mode: PhantomData }
     }
 }
 
@@ -213,43 +184,29 @@ impl<MODE> Pin<MODE> {
     pub fn into_disabled(self) -> Pin<Disabled> {
         self.configure_mode(0);
         self.set_latch(Level::Low);
-        Pin {
-            port: self.port,
-            number: self.number,
-            _mode: PhantomData,
-        }
+        Pin { port: self.port, number: self.number, _mode: PhantomData }
     }
 
     /// Input level (valid in every enabled input/open-drain mode).
     #[inline]
-    pub fn read_input(&self) -> bool {
-        unsafe { read(self.port_base() + DIN_OFFSET) & (1 << self.number) != 0 }
-    }
+    pub fn read_input(&self) -> bool { unsafe { read(self.port_base() + DIN_OFFSET) & (1 << self.number) != 0 } }
 }
 
 impl Pin<OpenDrain> {
     /// Release the line (pulled high) or drive it low.
     #[inline]
-    pub fn set_released(&mut self, released: bool) {
-        self.set_latch(if released { Level::High } else { Level::Low });
-    }
+    pub fn set_released(&mut self, released: bool) { self.set_latch(if released { Level::High } else { Level::Low }); }
 }
 
 impl Pin<PushPull> {
     #[inline]
-    pub fn set_high(&mut self) {
-        self.set_latch(Level::High);
-    }
+    pub fn set_high(&mut self) { self.set_latch(Level::High); }
 
     #[inline]
-    pub fn set_low(&mut self) {
-        self.set_latch(Level::Low);
-    }
+    pub fn set_low(&mut self) { self.set_latch(Level::Low); }
 
     #[inline]
-    pub fn is_set_high(&self) -> bool {
-        unsafe { read(self.port_base() + DOUT_OFFSET) & (1 << self.number) != 0 }
-    }
+    pub fn is_set_high(&self) -> bool { unsafe { read(self.port_base() + DOUT_OFFSET) & (1 << self.number) != 0 } }
 
     #[inline]
     pub fn toggle(&mut self) {
@@ -263,9 +220,7 @@ impl Pin<PushPull> {
 
 impl Pin<Input> {
     #[inline]
-    pub fn is_high(&self) -> bool {
-        unsafe { read(self.port_base() + DIN_OFFSET) & (1 << self.number) != 0 }
-    }
+    pub fn is_high(&self) -> bool { unsafe { read(self.port_base() + DIN_OFFSET) & (1 << self.number) != 0 } }
 
     /// Route this pin to its same-numbered Series-2 EXTI channel.
     ///
@@ -283,33 +238,17 @@ impl Pin<Input> {
         unsafe {
             write(GPIO_BASE + LOCK_OFFSET, GPIO_LOCK_UNLOCK);
             write(GPIO_BASE + CLEAR_ALIAS_OFFSET + IEN_OFFSET, mask);
-            modify(
-                GPIO_BASE + EXTIPSELL_OFFSET,
-                0x3 << shift,
-                (self.port as u32) << shift,
-            );
-            modify(
-                GPIO_BASE + EXTIPINSELL_OFFSET,
-                0x3 << shift,
-                ((self.number % 4) as u32) << shift,
-            );
+            modify(GPIO_BASE + EXTIPSELL_OFFSET, 0x3 << shift, (self.port as u32) << shift);
+            modify(GPIO_BASE + EXTIPINSELL_OFFSET, 0x3 << shift, ((self.number % 4) as u32) << shift);
             modify(
                 GPIO_BASE + EXTIRISE_OFFSET,
                 mask,
-                if matches!(edge, InterruptEdge::Rising | InterruptEdge::Both) {
-                    mask
-                } else {
-                    0
-                },
+                if matches!(edge, InterruptEdge::Rising | InterruptEdge::Both) { mask } else { 0 },
             );
             modify(
                 GPIO_BASE + EXTIFALL_OFFSET,
                 mask,
-                if matches!(edge, InterruptEdge::Falling | InterruptEdge::Both) {
-                    mask
-                } else {
-                    0
-                },
+                if matches!(edge, InterruptEdge::Falling | InterruptEdge::Both) { mask } else { 0 },
             );
             clear_interrupt_line(line);
             write(GPIO_BASE + SET_ALIAS_OFFSET + IEN_OFFSET, mask);
@@ -318,14 +257,10 @@ impl Pin<Input> {
     }
 
     #[inline]
-    pub fn interrupt_pending(&self) -> bool {
-        interrupt_line_pending(self.number)
-    }
+    pub fn interrupt_pending(&self) -> bool { interrupt_line_pending(self.number) }
 
     #[inline]
-    pub fn clear_interrupt(&mut self) {
-        unsafe { clear_interrupt_line(self.number) }
-    }
+    pub fn clear_interrupt(&mut self) { unsafe { clear_interrupt_line(self.number) } }
 
     pub fn disable_interrupt(&mut self) {
         let mask = self.interrupt_mask();
@@ -357,14 +292,10 @@ pub unsafe fn clear_interrupt_line(line: u8) {
 }
 
 #[inline]
-unsafe fn read(address: u32) -> u32 {
-    unsafe { core::ptr::read_volatile(address as *const u32) }
-}
+unsafe fn read(address: u32) -> u32 { unsafe { core::ptr::read_volatile(address as *const u32) } }
 
 #[inline]
-unsafe fn write(address: u32, value: u32) {
-    unsafe { core::ptr::write_volatile(address as *mut u32, value) }
-}
+unsafe fn write(address: u32, value: u32) { unsafe { core::ptr::write_volatile(address as *mut u32, value) } }
 
 #[inline]
 unsafe fn modify(address: u32, mask: u32, value: u32) {
@@ -380,18 +311,10 @@ mod tests {
     #[cfg(feature = "efr32mg24")]
     fn xg24_port_registers_start_at_0x30() {
         // efr32mg24_gpio.h: P[0].MODEL 0x34, P[1].MODEL 0x64, P[0].DOUT 0x40.
-        let usart_tx = Pin::<Disabled> {
-            port: Port::A,
-            number: 5,
-            _mode: PhantomData,
-        };
+        let usart_tx = Pin::<Disabled> { port: Port::A, number: 5, _mode: PhantomData };
         assert_eq!(usart_tx.mode_register(), (0x4003_C034, 20));
         assert_eq!(usart_tx.port_base() + DOUT_OFFSET, 0x4003_C040);
-        let pb0 = Pin::<Disabled> {
-            port: Port::B,
-            number: 0,
-            _mode: PhantomData,
-        };
+        let pb0 = Pin::<Disabled> { port: Port::B, number: 0, _mode: PhantomData };
         assert_eq!(pb0.mode_register(), (0x4003_C064, 0));
     }
 

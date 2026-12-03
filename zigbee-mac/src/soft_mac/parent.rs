@@ -15,33 +15,59 @@
 //!   Data Request that retrieves it triggers the acknowledged Association
 //!   Response, reported as [`MacCommandEvent::AssociationResponseDelivery`];
 //! * Frame Pending in the ACK to a Data Request comes from
-//!   [`MacDriver::set_indirect_data_pending`] and the association queue —
-//!   in the PHY's hardware/ISR table when `hardware_auto_ack` is set
+//!   [`MacDriver::set_indirect_data_pending`] and the association queue — in
+//!   the PHY's hardware/ISR table when `hardware_auto_ack` is set
 //!   ([`RadioPhy::set_ack_frame_pending`]), otherwise as the `frame_pending`
 //!   argument of the software [`RadioPhy::send_ack`] fallback.
 
-use zigbee_types::{IeeeAddress, MacAddress, PanId};
-
 use super::{
-    DATA_INDICATION_WAIT_US, MAX_RX_FRAMES, MacRole, RoleOf, SoftMacCore, Want, phy_error,
-    role_sealed, soft_mac_driver_common,
+    DATA_INDICATION_WAIT_US,
+    MAX_RX_FRAMES,
+    MacRole,
+    RoleOf,
+    SoftMacCore,
+    Want,
+    phy_error,
+    role_sealed,
+    soft_mac_driver_common,
 };
-use crate::frames::{
-    FrameBuildError, build_association_response, build_coordinator_realignment_orphan_response,
-    build_nonbeacon_beacon, parse_parent_command,
-};
-use crate::pib::BASE_SUPERFRAME_DURATION_US;
 use crate::{
-    MacCapabilities, MacCommandEvent, MacDriver, MacError, MacFrame, McpsDataConfirm,
-    McpsDataIndication, McpsDataRequest, MlmeAssociateConfirm, MlmeAssociateRequest,
-    MlmeAssociateResponse, MlmeAssociateResponseDelivery, MlmeBeaconResponse,
-    MlmeDisassociateRequest, MlmeOrphanResponse, MlmeScanConfirm, MlmeScanRequest,
-    MlmeStartRequest, PhyError, PibAttribute, PibValue, PlatformServices, RadioPhy,
+    MacCapabilities,
+    MacCommandEvent,
+    MacDriver,
+    MacError,
+    MacFrame,
+    McpsDataConfirm,
+    McpsDataIndication,
+    McpsDataRequest,
+    MlmeAssociateConfirm,
+    MlmeAssociateRequest,
+    MlmeAssociateResponse,
+    MlmeAssociateResponseDelivery,
+    MlmeBeaconResponse,
+    MlmeDisassociateRequest,
+    MlmeOrphanResponse,
+    MlmeScanConfirm,
+    MlmeScanRequest,
+    MlmeStartRequest,
+    PhyError,
+    PibAttribute,
+    PibValue,
+    PlatformServices,
+    RadioPhy,
+    frames::{
+        FrameBuildError,
+        build_association_response,
+        build_coordinator_realignment_orphan_response,
+        build_nonbeacon_beacon,
+        parse_parent_command,
+    },
+    pib::BASE_SUPERFRAME_DURATION_US,
 };
-use zigbee_types::TxPower;
+use zigbee_types::{IeeeAddress, MacAddress, PanId, TxPower};
 
 struct PendingAssociation {
-    response: MlmeAssociateResponse,
+    response:      MlmeAssociateResponse,
     expires_at_us: u32,
 }
 
@@ -52,11 +78,11 @@ struct PendingAssociation {
 /// * `PENDING` — software Frame Pending table (children with queued indirect
 ///   NWK data). Unused by hardware auto-ACK PHYs, which keep their own table.
 pub struct Parent<const EVENTS: usize = 8, const ASSOC: usize = 8, const PENDING: usize = 8> {
-    events: heapless::Deque<MacCommandEvent, EVENTS>,
-    associations: heapless::Vec<PendingAssociation, ASSOC>,
-    pending: heapless::Vec<MacAddress, PENDING>,
-    service_request: bool,
-    dropped_events: u16,
+    events:                     heapless::Deque<MacCommandEvent, EVENTS>,
+    associations:               heapless::Vec<PendingAssociation, ASSOC>,
+    pending:                    heapless::Vec<MacAddress, PENDING>,
+    service_request:            bool,
+    dropped_events:             u16,
     #[cfg(feature = "rx-retransmission-filter")]
     pub(super) retransmissions: super::RxRetransmissions,
 }
@@ -66,9 +92,7 @@ impl<const EVENTS: usize, const ASSOC: usize, const PENDING: usize> role_sealed:
 {
 }
 
-impl<const EVENTS: usize, const ASSOC: usize, const PENDING: usize> MacRole
-    for Parent<EVENTS, ASSOC, PENDING>
-{
+impl<const EVENTS: usize, const ASSOC: usize, const PENDING: usize> MacRole for Parent<EVENTS, ASSOC, PENDING> {
     const PARENT: bool = true;
 
     fn new_role() -> Self {
@@ -111,9 +135,7 @@ impl<const EVENTS: usize, const ASSOC: usize, const PENDING: usize> MacRole
         self.service_request |= data_request;
     }
 
-    fn take_service_request(&mut self) -> bool {
-        core::mem::take(&mut self.service_request)
-    }
+    fn take_service_request(&mut self) -> bool { core::mem::take(&mut self.service_request) }
 
     fn clear_role(&mut self) {
         self.events.clear();
@@ -130,14 +152,10 @@ impl<const EVENTS: usize, const ASSOC: usize, const PENDING: usize> MacRole
     }
 
     #[cfg(feature = "rx-retransmission-filter")]
-    fn retransmissions_rejected(&self) -> Option<u32> {
-        Some(self.retransmissions.rejected)
-    }
+    fn retransmissions_rejected(&self) -> Option<u32> { Some(self.retransmissions.rejected) }
 }
 
-fn deadline_reached(now_us: u32, deadline_us: u32) -> bool {
-    (now_us.wrapping_sub(deadline_us) as i32) >= 0
-}
+fn deadline_reached(now_us: u32, deadline_us: u32) -> bool { (now_us.wrapping_sub(deadline_us) as i32) >= 0 }
 
 fn map_build_error(error: FrameBuildError) -> MacError {
     match error {
@@ -162,18 +180,11 @@ fn delivery(response: MlmeAssociateResponse, result: Result<(), MacError>) -> Ma
     })
 }
 
-impl<
-    P: RadioPhy + PlatformServices,
-    const EVENTS: usize,
-    const ASSOC: usize,
-    const PENDING: usize,
-    const RX: usize,
-> SoftMacCore<P, Parent<EVENTS, ASSOC, PENDING>, RX>
+impl<P: RadioPhy + PlatformServices, const EVENTS: usize, const ASSOC: usize, const PENDING: usize, const RX: usize>
+    SoftMacCore<P, Parent<EVENTS, ASSOC, PENDING>, RX>
 {
     /// Command events dropped because the event queue was full.
-    pub fn dropped_command_events(&self) -> u16 {
-        self.role.dropped_events
-    }
+    pub fn dropped_command_events(&self) -> u16 { self.role.dropped_events }
 
     /// MLME-START for a Zigbee non-beacon router.
     pub fn start(&mut self, req: MlmeStartRequest) -> Result<(), MacError> {
@@ -197,27 +208,20 @@ impl<
             .map_err(map_build_error)?;
 
         let child = rsp.device_address;
-        let expires_at_us = self.monotonic_micros().wrapping_add(
-            u32::from(self.pib.transaction_persistence_time()) * BASE_SUPERFRAME_DURATION_US,
-        );
-        let existing = self
-            .role
-            .associations
-            .iter()
-            .position(|entry| entry.response.device_address == child);
+        let expires_at_us = self
+            .monotonic_micros()
+            .wrapping_add(u32::from(self.pib.transaction_persistence_time()) * BASE_SUPERFRAME_DURATION_US);
+        let existing = self.role.associations.iter().position(|entry| entry.response.device_address == child);
         if existing.is_none() && self.role.associations.is_full() {
             return Err(MacError::TransactionOverflow);
         }
         self.set_hardware_frame_pending(&MacAddress::Extended(pan_id, child), true)?;
-        let entry = PendingAssociation {
-            response: rsp,
-            expires_at_us,
-        };
+        let entry = PendingAssociation { response: rsp, expires_at_us };
         match existing {
             Some(index) => self.role.associations[index] = entry,
             None => {
                 let _ = self.role.associations.push(entry);
-            }
+            },
         }
         Ok(())
     }
@@ -238,7 +242,7 @@ impl<
             (Some(index), false) => {
                 table.swap_remove(index);
                 Ok(())
-            }
+            },
             _ => Ok(()),
         }
     }
@@ -323,11 +327,8 @@ impl<
 
     async fn next_command_event(&mut self) -> Option<MacCommandEvent> {
         let now_us = self.monotonic_micros();
-        if let Some(index) = self
-            .role
-            .associations
-            .iter()
-            .position(|entry| deadline_reached(now_us, entry.expires_at_us))
+        if let Some(index) =
+            self.role.associations.iter().position(|entry| deadline_reached(now_us, entry.expires_at_us))
         {
             let entry = self.role.associations.swap_remove(index);
             self.clear_association_frame_pending(&entry.response.device_address);
@@ -362,10 +363,10 @@ impl<
                     Ok(()) => Some(self.finish_association_delivery(&child, Ok(()))),
                     Err(error @ (MacError::FrameTooLong | MacError::InvalidParameter)) => {
                         Some(self.finish_association_delivery(&child, Err(error)))
-                    }
+                    },
                     Err(_) => Some(event),
                 }
-            }
+            },
             MacAddress::Short(_, short_address) => {
                 // The child already uses its new address, so the response
                 // reached it even if its ACK was lost: confirm the delivery
@@ -385,40 +386,25 @@ impl<
                 let _ = self.role.events.push_front(event);
                 self.role.service_request = true;
                 Some(self.finish_association_delivery(&child, Ok(())))
-            }
+            },
         }
     }
 
-    async fn transmit_association_response(
-        &mut self,
-        response: &MlmeAssociateResponse,
-    ) -> Result<(), MacError> {
-        let frame = build_association_response(
-            self.pib.next_dsn(),
-            self.pib.pan_id(),
-            &self.pib.extended_address(),
-            response,
-        )
-        .map_err(map_build_error)?;
+    async fn transmit_association_response(&mut self, response: &MlmeAssociateResponse) -> Result<(), MacError> {
+        let frame =
+            build_association_response(self.pib.next_dsn(), self.pib.pan_id(), &self.pib.extended_address(), response)
+                .map_err(map_build_error)?;
         self.transmit(&frame, true).await.map(|_| ())
     }
 
-    fn finish_association_delivery(
-        &mut self,
-        child: &IeeeAddress,
-        result: Result<(), MacError>,
-    ) -> MacCommandEvent {
-        let index = self
-            .role
-            .associations
-            .iter()
-            .position(|entry| entry.response.device_address == *child);
+    fn finish_association_delivery(&mut self, child: &IeeeAddress, result: Result<(), MacError>) -> MacCommandEvent {
+        let index = self.role.associations.iter().position(|entry| entry.response.device_address == *child);
         let response = match index {
             Some(index) => self.role.associations.swap_remove(index).response,
             None => MlmeAssociateResponse {
                 device_address: *child,
-                short_address: zigbee_types::ShortAddress(0xFFFF),
-                status: crate::AssociationStatus::PanAccessDenied,
+                short_address:  zigbee_types::ShortAddress(0xFFFF),
+                status:         crate::AssociationStatus::PanAccessDenied,
             },
         };
         self.clear_association_frame_pending(child);
@@ -430,51 +416,31 @@ impl<
         let _ = self.set_hardware_frame_pending(&address, false);
     }
 
-    fn set_hardware_frame_pending(
-        &mut self,
-        address: &MacAddress,
-        pending: bool,
-    ) -> Result<(), MacError> {
+    fn set_hardware_frame_pending(&mut self, address: &MacAddress, pending: bool) -> Result<(), MacError> {
         if !self.phy.capabilities().hardware_auto_ack {
             return Ok(());
         }
-        self.phy
-            .set_ack_frame_pending(address, pending)
-            .map_err(|error| match error {
-                PhyError::Hardware => MacError::TransactionOverflow,
-                other => phy_error(other),
-            })
+        self.phy.set_ack_frame_pending(address, pending).map_err(|error| match error {
+            PhyError::Hardware => MacError::TransactionOverflow,
+            other => phy_error(other),
+        })
     }
 }
 
-impl<
-    P: RadioPhy + PlatformServices,
-    const EVENTS: usize,
-    const ASSOC: usize,
-    const PENDING: usize,
-    const RX: usize,
-> MacDriver for SoftMacCore<P, Parent<EVENTS, ASSOC, PENDING>, RX>
+impl<P: RadioPhy + PlatformServices, const EVENTS: usize, const ASSOC: usize, const PENDING: usize, const RX: usize>
+    MacDriver for SoftMacCore<P, Parent<EVENTS, ASSOC, PENDING>, RX>
 {
     soft_mac_driver_common!();
 
-    fn mlme_associate_response(
-        &mut self,
-        rsp: MlmeAssociateResponse,
-    ) -> impl Future<Output = Result<(), MacError>> {
+    fn mlme_associate_response(&mut self, rsp: MlmeAssociateResponse) -> impl Future<Output = Result<(), MacError>> {
         core::future::ready(self.associate_response(rsp))
     }
 
-    fn mlme_beacon_response(
-        &mut self,
-        rsp: MlmeBeaconResponse,
-    ) -> impl Future<Output = Result<(), MacError>> {
+    fn mlme_beacon_response(&mut self, rsp: MlmeBeaconResponse) -> impl Future<Output = Result<(), MacError>> {
         self.beacon_response(rsp)
     }
 
-    fn mlme_orphan_response(
-        &mut self,
-        rsp: MlmeOrphanResponse,
-    ) -> impl Future<Output = Result<(), MacError>> {
+    fn mlme_orphan_response(&mut self, rsp: MlmeOrphanResponse) -> impl Future<Output = Result<(), MacError>> {
         self.orphan_response(rsp)
     }
 
@@ -482,11 +448,7 @@ impl<
         core::future::ready(self.start(req))
     }
 
-    fn set_indirect_data_pending(
-        &mut self,
-        child: MacAddress,
-        pending: bool,
-    ) -> Result<(), MacError> {
+    fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {
         self.set_frame_pending(child, pending)
     }
 
@@ -509,22 +471,12 @@ impl<
     }
 }
 
-impl<
-    P: RadioPhy + PlatformServices,
-    const EVENTS: usize,
-    const ASSOC: usize,
-    const PENDING: usize,
-    const RX: usize,
-> crate::sealed::SealedParent for SoftMacCore<P, Parent<EVENTS, ASSOC, PENDING>, RX>
+impl<P: RadioPhy + PlatformServices, const EVENTS: usize, const ASSOC: usize, const PENDING: usize, const RX: usize>
+    crate::sealed::SealedParent for SoftMacCore<P, Parent<EVENTS, ASSOC, PENDING>, RX>
 {
 }
 
-impl<
-    P: RadioPhy + PlatformServices,
-    const EVENTS: usize,
-    const ASSOC: usize,
-    const PENDING: usize,
-    const RX: usize,
-> crate::ParentMacDriver for SoftMacCore<P, Parent<EVENTS, ASSOC, PENDING>, RX>
+impl<P: RadioPhy + PlatformServices, const EVENTS: usize, const ASSOC: usize, const PENDING: usize, const RX: usize>
+    crate::ParentMacDriver for SoftMacCore<P, Parent<EVENTS, ASSOC, PENDING>, RX>
 {
 }

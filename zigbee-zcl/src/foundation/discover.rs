@@ -1,8 +1,7 @@
 //! Discover Attributes (0x0C/0x0D) and Discover Commands Received/Generated
 //! (0x11/0x12/0x13/0x14).
 
-use crate::AttributeId;
-use crate::data_types::ZclDataType;
+use crate::{AttributeId, data_types::ZclDataType};
 
 /// Maximum attributes returned in a single discover response.
 pub const MAX_DISCOVER: usize = 16;
@@ -11,7 +10,7 @@ pub const MAX_DISCOVER: usize = 16;
 #[derive(Debug, Clone)]
 pub struct DiscoverAttributesRequest {
     /// Start attribute identifier.
-    pub start_id: AttributeId,
+    pub start_id:    AttributeId,
     /// Maximum number of attribute IDs to return.
     pub max_results: u8,
 }
@@ -19,7 +18,7 @@ pub struct DiscoverAttributesRequest {
 /// A single entry in the Discover Attributes Response.
 #[derive(Debug, Clone)]
 pub struct DiscoverAttributeInfo {
-    pub id: AttributeId,
+    pub id:        AttributeId,
     pub data_type: ZclDataType,
 }
 
@@ -27,7 +26,7 @@ pub struct DiscoverAttributeInfo {
 #[derive(Debug, Clone)]
 pub struct DiscoverAttributesResponse {
     /// `true` when the entire attribute list has been returned.
-    pub complete: bool,
+    pub complete:   bool,
     pub attributes: heapless::Vec<DiscoverAttributeInfo, MAX_DISCOVER>,
 }
 
@@ -37,10 +36,7 @@ impl DiscoverAttributesRequest {
         if data.len() < 3 {
             return None;
         }
-        Some(Self {
-            start_id: AttributeId(u16::from_le_bytes([data[0], data[1]])),
-            max_results: data[2],
-        })
+        Some(Self { start_id: AttributeId(u16::from_le_bytes([data[0], data[1]])), max_results: data[2] })
     }
 
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
@@ -87,15 +83,8 @@ pub fn process_discover_dyn(
     // Same selection as the extended variant, without the access flags.
     let ext = process_discover_extended_dyn(store, request);
     DiscoverAttributesResponse {
-        complete: ext.complete,
-        attributes: ext
-            .attributes
-            .iter()
-            .map(|a| DiscoverAttributeInfo {
-                id: a.id,
-                data_type: a.data_type,
-            })
-            .collect(),
+        complete:   ext.complete,
+        attributes: ext.attributes.iter().map(|a| DiscoverAttributeInfo { id: a.id, data_type: a.data_type }).collect(),
     }
 }
 
@@ -104,20 +93,22 @@ pub fn process_discover_dyn(
 /// Maximum command IDs returned in a single discover-commands response.
 pub const MAX_DISCOVER_COMMANDS: usize = 32;
 
-/// Discover Commands Received/Generated request (0x11 / 0x13) — same wire format.
+/// Discover Commands Received/Generated request (0x11 / 0x13) — same wire
+/// format.
 #[derive(Debug, Clone)]
 pub struct DiscoverCommandsRequest {
     /// First command identifier to return.
     pub start_command_id: u8,
     /// Maximum number of command IDs to return.
-    pub max_results: u8,
+    pub max_results:      u8,
 }
 
-/// Discover Commands Received/Generated response (0x12 / 0x14) — same wire format.
+/// Discover Commands Received/Generated response (0x12 / 0x14) — same wire
+/// format.
 #[derive(Debug, Clone)]
 pub struct DiscoverCommandsResponse {
     /// `true` when the entire command list has been returned.
-    pub complete: bool,
+    pub complete:    bool,
     /// The matching command identifiers.
     pub command_ids: heapless::Vec<u8, MAX_DISCOVER_COMMANDS>,
 }
@@ -128,10 +119,7 @@ impl DiscoverCommandsRequest {
         if data.len() < 2 {
             return None;
         }
-        Some(Self {
-            start_command_id: data[0],
-            max_results: data[1],
-        })
+        Some(Self { start_command_id: data[0], max_results: data[1] })
     }
 
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
@@ -159,11 +147,7 @@ impl DiscoverCommandsResponse {
 
 /// Return the command IDs of `all_commands` that are `>= start_id`, in
 /// ascending order, up to `max_results` (ZCL r8 §2.5.19/§2.5.21).
-pub fn process_discover_commands(
-    all_commands: &[u8],
-    start_id: u8,
-    max_results: u8,
-) -> DiscoverCommandsResponse {
+pub fn process_discover_commands(all_commands: &[u8], start_id: u8, max_results: u8) -> DiscoverCommandsResponse {
     let mut command_ids: heapless::Vec<u8, MAX_DISCOVER_COMMANDS> = heapless::Vec::new();
     let mut floor = start_id as u16;
     let complete = loop {
@@ -183,10 +167,7 @@ pub fn process_discover_commands(
         floor = id as u16 + 1;
     };
 
-    DiscoverCommandsResponse {
-        complete,
-        command_ids,
-    }
+    DiscoverCommandsResponse { complete, command_ids }
 }
 
 // ── Discover Attributes Extended (0x15/0x16) ──
@@ -195,8 +176,8 @@ pub fn process_discover_commands(
 /// Includes access control flags per ZCL spec §2.5.14.
 #[derive(Debug, Clone)]
 pub struct DiscoverAttributeExtendedInfo {
-    pub id: AttributeId,
-    pub data_type: ZclDataType,
+    pub id:             AttributeId,
+    pub data_type:      ZclDataType,
     /// Bit 0: readable, Bit 1: writable, Bit 2: reportable
     pub access_control: u8,
 }
@@ -204,12 +185,13 @@ pub struct DiscoverAttributeExtendedInfo {
 /// Discover Attributes Extended Response.
 #[derive(Debug, Clone)]
 pub struct DiscoverAttributesExtendedResponse {
-    pub complete: bool,
+    pub complete:   bool,
     pub attributes: heapless::Vec<DiscoverAttributeExtendedInfo, MAX_DISCOVER>,
 }
 
 impl DiscoverAttributesExtendedResponse {
-    /// Serialize: 1 byte complete + N*(2 id + 1 type + 1 access) = 4 bytes per entry.
+    /// Serialize: 1 byte complete + N*(2 id + 1 type + 1 access) = 4 bytes per
+    /// entry.
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
         if buf.is_empty() {
             return 0;
@@ -263,11 +245,7 @@ pub fn process_discover_extended_dyn(
             // (indexed by `AttributeAccess` declaration order).
             const AC: [u8; 4] = [0b101, 0b010, 0b111, 0b101];
             let access_control = AC[def.access as usize];
-            let info = DiscoverAttributeExtendedInfo {
-                id: def.id,
-                data_type: def.data_type,
-                access_control,
-            };
+            let info = DiscoverAttributeExtendedInfo { id: def.id, data_type: def.data_type, access_control };
             if attributes.push(info).is_err() {
                 break false;
             }
@@ -275,27 +253,26 @@ pub fn process_discover_extended_dyn(
         floor = id as u32 + 1;
     };
 
-    DiscoverAttributesExtendedResponse {
-        complete,
-        attributes,
-    }
+    DiscoverAttributesExtendedResponse { complete, attributes }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-    use crate::data_types::ZclValue;
+    use crate::{
+        attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+        data_types::ZclValue,
+    };
 
     fn store(ids: &[u16]) -> AttributeStore<24> {
         let mut s = AttributeStore::new();
         for &id in ids {
             s.register(
                 AttributeDefinition {
-                    id: AttributeId(id),
+                    id:        AttributeId(id),
                     data_type: ZclDataType::U8,
-                    access: AttributeAccess::ReadOnly,
-                    name: "a",
+                    access:    AttributeAccess::ReadOnly,
+                    name:      "a",
                 },
                 ZclValue::U8(0),
             )
@@ -311,13 +288,7 @@ mod tests {
     #[test]
     fn attributes_are_returned_ascending_from_start_id() {
         let s = store(&[0x0010, 0x0002, 0xFFFD, 0x0000, 0x0005]);
-        let r = process_discover_dyn(
-            &s,
-            &DiscoverAttributesRequest {
-                start_id: AttributeId(1),
-                max_results: 10,
-            },
-        );
+        let r = process_discover_dyn(&s, &DiscoverAttributesRequest { start_id: AttributeId(1), max_results: 10 });
         assert_eq!(&ids(&r)[..], &[0x0002, 0x0005, 0x0010, 0xFFFD]);
         assert!(r.complete);
     }
@@ -325,10 +296,7 @@ mod tests {
     #[test]
     fn truncation_clears_the_complete_flag() {
         let s = store(&[3, 1, 2]);
-        let req = |start, max| DiscoverAttributesRequest {
-            start_id: AttributeId(start),
-            max_results: max,
-        };
+        let req = |start, max| DiscoverAttributesRequest { start_id: AttributeId(start), max_results: max };
         let r = process_discover_dyn(&s, &req(0, 2));
         assert_eq!(&ids(&r)[..], &[1, 2]);
         assert!(!r.complete);
@@ -379,30 +347,18 @@ mod tests {
             let mut s: AttributeStore<2> = AttributeStore::new();
             for id in [0xFFFF, 0] {
                 s.register(
-                    AttributeDefinition {
-                        id: AttributeId(id),
-                        data_type: ZclDataType::U8,
-                        access,
-                        name: "a",
-                    },
+                    AttributeDefinition { id: AttributeId(id), data_type: ZclDataType::U8, access, name: "a" },
                     ZclValue::U8(0),
                 )
                 .unwrap();
             }
-            let all = DiscoverAttributesRequest {
-                start_id: AttributeId(0),
-                max_results: 10,
-            };
+            let all = DiscoverAttributesRequest { start_id: AttributeId(0), max_results: 10 };
             let r = process_discover_extended_dyn(&s, &all);
             assert!(r.complete);
             assert_eq!(r.attributes.len(), 2);
-            assert_eq!(
-                (r.attributes[0].id, r.attributes[1].id),
-                (AttributeId(0), AttributeId(0xFFFF))
-            );
-            let want = access.is_readable() as u8
-                | (access.is_writable() as u8) << 1
-                | (access.is_reportable() as u8) << 2;
+            assert_eq!((r.attributes[0].id, r.attributes[1].id), (AttributeId(0), AttributeId(0xFFFF)));
+            let want =
+                access.is_readable() as u8 | (access.is_writable() as u8) << 1 | (access.is_reportable() as u8) << 2;
             assert_eq!(r.attributes[0].access_control, want);
         }
         let r = process_discover_commands(&[0xFF, 0], 0xFF, 10);

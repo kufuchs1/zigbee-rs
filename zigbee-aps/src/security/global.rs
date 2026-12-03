@@ -19,7 +19,7 @@ use zigbee_types::IeeeAddress;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlobalApsCounter {
     pub current: u32,
-    pub limit: u32,
+    pub limit:   u32,
 }
 
 impl ApsSecurity {
@@ -42,15 +42,11 @@ impl ApsSecurity {
     }
 
     /// The installed global outgoing counter, if any.
-    pub const fn global_outgoing_counter(&self) -> Option<GlobalApsCounter> {
-        self.global_outgoing
-    }
+    pub const fn global_outgoing_counter(&self) -> Option<GlobalApsCounter> { self.global_outgoing }
 
     /// Drop the reservation: APS-secured sends are refused until a new one
     /// is installed (network left, Trust Center state cleared).
-    pub fn clear_global_outgoing_counter(&mut self) {
-        self.global_outgoing = None;
-    }
+    pub fn clear_global_outgoing_counter(&mut self) { self.global_outgoing = None; }
 
     /// Next value of the global outgoing counter; `None` (send refused) when
     /// none is installed or the reservation is exhausted.
@@ -70,11 +66,7 @@ impl ApsSecurity {
 
     /// Outgoing counter for a key-pair entry: the entry must exist; the value
     /// comes from the global counter.
-    pub fn next_frame_counter(
-        &mut self,
-        partner: &IeeeAddress,
-        key_type: ApsKeyType,
-    ) -> Option<u32> {
+    pub fn next_frame_counter(&mut self, partner: &IeeeAddress, key_type: ApsKeyType) -> Option<u32> {
         self.find_key(partner, key_type)?;
         self.next_global_frame_counter()
     }

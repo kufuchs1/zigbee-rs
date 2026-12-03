@@ -7,19 +7,19 @@
 //! * **Shared key attributes.** gpSharedSecurityKeyType (0x0020) and
 //!   gpSharedSecurityKey (0x0021) select the key the sink hands to a GPD that
 //!   asks for one (GP Security Key Request in a bidirectional Commissioning
-//!   GPDF): the network key (type 1), the NWK-key derived group key
-//!   (type 3, HMAC-AES-MMO of the network key over "ZGP", A.1.5.7.1), the
-//!   GPD group key itself (type 2) or a derived individual key (type 7,
-//!   HMAC-AES-MMO of the group key over the SrcID or the GPD IEEE address,
-//!   A.1.5.7.2 / A.1.5.12.1). The key goes in the Commissioning Reply and
-//!   becomes the Sink Table entry's key; it is protected with gpLinkKey
-//!   (0x0022, default ZigBeeAlliance09, A.1.5.8.3) when the GPD signalled
-//!   key encryption in its Commissioning GPDF.
-//! * **Out-of-band keys.** A GPD whose individual key is known out of band
-//!   (a label, a QR code) may commission without sending it: the product
-//!   or host provisions the key ([`Sink::provision_oob_key`]) before the
-//!   GPD commissions. A GPD re-commissioning without a key also keeps its
-//!   Sink Table entry's key.
+//!   GPDF): the network key (type 1), the NWK-key derived group key (type 3,
+//!   HMAC-AES-MMO of the network key over "ZGP", A.1.5.7.1), the GPD group key
+//!   itself (type 2) or a derived individual key (type 7, HMAC-AES-MMO of the
+//!   group key over the SrcID or the GPD IEEE address, A.1.5.7.2 / A.1.5.12.1).
+//!   The key goes in the Commissioning Reply and becomes the Sink Table entry's
+//!   key; it is protected with gpLinkKey (0x0022, default ZigBeeAlliance09,
+//!   A.1.5.8.3) when the GPD signalled key encryption in its Commissioning
+//!   GPDF.
+//! * **Out-of-band keys.** A GPD whose individual key is known out of band (a
+//!   label, a QR code) may commission without sending it: the product or host
+//!   provisions the key ([`Sink::provision_oob_key`]) before the GPD
+//!   commissions. A GPD re-commissioning without a key also keeps its Sink
+//!   Table entry's key.
 //!
 //! Differences from gecko_sdk: the network key (type 1) is always sent
 //! TC-LK protected, also to a GPD that did not signal key encryption
@@ -30,14 +30,16 @@
 //! the out-of-band store is an addition (gecko_sdk drops a protected
 //! GPD that sends no key unidirectionally).
 
-use zigbee_crypto::{AesKey, ForwardAesProvider};
-
 use super::{Sink, zcl_status};
-use crate::cluster::attr;
-use crate::codec::Writer;
-use crate::security::{self, DEFAULT_TC_LINK_KEY, Direction};
-use crate::types::{GpdId, KeyType};
-use crate::{Error, Result};
+use crate::{
+    Error,
+    Result,
+    cluster::attr,
+    codec::Writer,
+    security::{self, DEFAULT_TC_LINK_KEY, Direction},
+    types::{GpdId, KeyType},
+};
+use zigbee_crypto::{AesKey, ForwardAesProvider};
 
 /// Out-of-band GPD keys held until the GPD commissions.
 pub const MAX_OOB_KEYS: usize = 4;
@@ -53,33 +55,29 @@ pub(super) struct KeyStore {
     /// gpSharedSecurityKeyType.
     shared_key_type: KeyType,
     /// gpSharedSecurityKey.
-    shared_key: AesKey,
+    shared_key:      AesKey,
     /// gpLinkKey.
-    link_key: AesKey,
+    link_key:        AesKey,
     /// The network's active key (types 1 and 3), from the runtime.
-    network_key: Option<AesKey>,
-    oob: heapless::Vec<(GpdId, AesKey), MAX_OOB_KEYS>,
+    network_key:     Option<AesKey>,
+    oob:             heapless::Vec<(GpdId, AesKey), MAX_OOB_KEYS>,
 }
 
 impl KeyStore {
     pub(super) const fn new() -> Self {
         Self {
             shared_key_type: KeyType::NoKey,
-            shared_key: [0; 16],
-            link_key: DEFAULT_TC_LINK_KEY,
-            network_key: None,
-            oob: heapless::Vec::new(),
+            shared_key:      [0; 16],
+            link_key:        DEFAULT_TC_LINK_KEY,
+            network_key:     None,
+            oob:             heapless::Vec::new(),
         }
     }
 }
 
 /// HMAC-AES-MMO (Zigbee B.1.4) keyed with `key` over `message` (at most 16
 /// bytes here).
-fn hmac_mmo<P: ForwardAesProvider>(
-    provider: &mut P,
-    key: &AesKey,
-    message: &[u8],
-) -> Result<AesKey> {
+fn hmac_mmo<P: ForwardAesProvider>(provider: &mut P, key: &AesKey, message: &[u8]) -> Result<AesKey> {
     const IPAD: u8 = 0x36;
     const OPAD: u8 = 0x5C;
     let mut inner = [0u8; 32];
@@ -88,8 +86,7 @@ fn hmac_mmo<P: ForwardAesProvider>(
     }
     let n = message.len().min(16);
     inner[16..16 + n].copy_from_slice(&message[..n]);
-    let inner_hash = zigbee_crypto::aes_mmo_hash_with(provider, &inner[..16 + n])
-        .map_err(|_| Error::Unsupported)?;
+    let inner_hash = zigbee_crypto::aes_mmo_hash_with(provider, &inner[..16 + n]).map_err(|_| Error::Unsupported)?;
     let mut outer = [0u8; 32];
     for (o, k) in outer[..16].iter_mut().zip(key) {
         *o = k ^ OPAD;
@@ -122,7 +119,7 @@ pub fn derive_shared_key<P: ForwardAesProvider>(
 /// The key a sink sends in a Commissioning Reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProvidedKey {
-    pub key: AesKey,
+    pub key:      AesKey,
     pub key_type: KeyType,
 }
 
@@ -135,20 +132,14 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// gpSharedSecurityKeyType.
-    pub fn shared_key_type(&self) -> KeyType {
-        self.keys.shared_key_type
-    }
+    pub fn shared_key_type(&self) -> KeyType { self.keys.shared_key_type }
 
     /// Set gpLinkKey, the key that protects GPD keys at commissioning.
-    pub fn set_gp_link_key(&mut self, key: AesKey) {
-        self.keys.link_key = key;
-    }
+    pub fn set_gp_link_key(&mut self, key: AesKey) { self.keys.link_key = key; }
 
     /// The network's active key, for the shared key types 1 and 3 (the
     /// runtime keeps it current).
-    pub fn set_network_key(&mut self, key: Option<AesKey>) {
-        self.keys.network_key = key;
-    }
+    pub fn set_network_key(&mut self, key: Option<AesKey>) { self.keys.network_key = key; }
 
     /// Hold the out-of-band key of `gpd` until it commissions (replaces an
     /// earlier one). Fails with [`Error::BufferFull`] when
@@ -161,10 +152,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             slot.1 = key;
             return Ok(());
         }
-        self.keys
-            .oob
-            .push((gpd, key))
-            .map_err(|_| Error::BufferFull)
+        self.keys.oob.push((gpd, key)).map_err(|_| Error::BufferFull)
     }
 
     /// Forget the out-of-band key of `gpd`; returns whether one was held.
@@ -175,9 +163,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// The link key protecting GPD keys (gpLinkKey).
-    pub(super) fn gp_link_key(&self) -> &AesKey {
-        &self.keys.link_key
-    }
+    pub(super) fn gp_link_key(&self) -> &AesKey { &self.keys.link_key }
 
     /// A key for a protected GPD that sent none: its out-of-band key (used
     /// once), else its Sink Table entry's key of the same kind.
@@ -185,10 +171,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         if let Some(i) = self.keys.oob.iter().position(|(g, _)| g.matches(gpd)) {
             return Some(self.keys.oob.swap_remove(i).1);
         }
-        self.table
-            .iter()
-            .find(|e| e.gpd_id.matches(gpd) && e.key_type == key_type)
-            .and_then(|e| e.key)
+        self.table.iter().find(|e| e.gpd_id.matches(gpd) && e.key_type == key_type).and_then(|e| e.key)
     }
 
     /// The key gecko_sdk `sendCommissioningReply` hands to a GPD that
@@ -205,17 +188,8 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         if !requested || k.shared_key_type == KeyType::NoKey || k.shared_key_type == gpd_key_type {
             return None;
         }
-        let key = derive_shared_key(
-            aes,
-            k.shared_key_type,
-            &k.shared_key,
-            k.network_key.as_ref(),
-            gpd,
-        )?;
-        Some(ProvidedKey {
-            key,
-            key_type: k.shared_key_type,
-        })
+        let key = derive_shared_key(aes, k.shared_key_type, &k.shared_key, k.network_key.as_ref(), gpd)?;
+        Some(ProvidedKey { key, key_type: k.shared_key_type })
     }
 
     /// The Commissioning Reply's key field: TC-LK protected with gpLinkKey
@@ -232,8 +206,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             return Some((*key, None));
         }
         let fc = gpd_counter.wrapping_add(1);
-        let w =
-            security::wrap_key(aes, &self.keys.link_key, gpd, Direction::ToGpd, fc, key).ok()?;
+        let w = security::wrap_key(aes, &self.keys.link_key, gpd, Direction::ToGpd, fc, key).ok()?;
         Some((w.key, Some((u32::from_le_bytes(w.mic), fc))))
     }
 
@@ -243,32 +216,25 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             attr::GP_SHARED_SECURITY_KEY_TYPE => {
                 w.u8(self.keys.shared_key_type as u8)?;
                 Ok(Some(BITMAP8))
-            }
+            },
             _ => Ok(None),
         }
     }
 
     /// Write one of the key attributes; `None` for another attribute.
-    pub(super) fn write_key_attribute(
-        &mut self,
-        id: u16,
-        data_type: u8,
-        value: &[u8],
-    ) -> Option<u8> {
+    pub(super) fn write_key_attribute(&mut self, id: u16, data_type: u8, value: &[u8]) -> Option<u8> {
         match id {
-            attr::GP_SHARED_SECURITY_KEY_TYPE => {
-                Some(if data_type != BITMAP8 || value.len() != 1 {
-                    zcl_status::INVALID_DATA_TYPE
-                } else {
-                    match KeyType::from_bits(value[0]) {
-                        Ok(t) if value[0] & !0x07 == 0 => {
-                            self.keys.shared_key_type = t;
-                            zcl_status::SUCCESS
-                        }
-                        _ => zcl_status::INVALID_VALUE,
-                    }
-                })
-            }
+            attr::GP_SHARED_SECURITY_KEY_TYPE => Some(if data_type != BITMAP8 || value.len() != 1 {
+                zcl_status::INVALID_DATA_TYPE
+            } else {
+                match KeyType::from_bits(value[0]) {
+                    Ok(t) if value[0] & !0x07 == 0 => {
+                        self.keys.shared_key_type = t;
+                        zcl_status::SUCCESS
+                    },
+                    _ => zcl_status::INVALID_VALUE,
+                }
+            }),
             attr::GP_SHARED_SECURITY_KEY | attr::GP_LINK_KEY => {
                 Some(if data_type != SECURITY_KEY || value.len() != 16 {
                     zcl_status::INVALID_DATA_TYPE
@@ -282,7 +248,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                     }
                     zcl_status::SUCCESS
                 })
-            }
+            },
             _ => None,
         }
     }
@@ -298,5 +264,4 @@ pub(super) fn gpd_key_encryption(payload: &[u8]) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;

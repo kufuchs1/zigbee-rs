@@ -1,9 +1,14 @@
 //! Window Covering cluster (0x0102).
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs
 pub const ATTR_WINDOW_COVERING_TYPE: AttributeId = AttributeId(0x0000);
@@ -47,89 +52,90 @@ impl WindowCoveringCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_WINDOW_COVERING_TYPE,
+                id:        ATTR_WINDOW_COVERING_TYPE,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadOnly,
-                name: "WindowCoveringType",
+                access:    AttributeAccess::ReadOnly,
+                name:      "WindowCoveringType",
             },
             ZclValue::Enum8(covering_type),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_CONFIG_STATUS,
+                id:        ATTR_CONFIG_STATUS,
                 data_type: ZclDataType::Bitmap8,
-                access: AttributeAccess::ReadOnly,
-                name: "ConfigStatus",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ConfigStatus",
             },
             ZclValue::Bitmap8(0x03),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_CURRENT_POSITION_LIFT_PERCENTAGE,
+                id:        ATTR_CURRENT_POSITION_LIFT_PERCENTAGE,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::Reportable,
-                name: "CurrentPositionLiftPercentage",
+                access:    AttributeAccess::Reportable,
+                name:      "CurrentPositionLiftPercentage",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_CURRENT_POSITION_TILT_PERCENTAGE,
+                id:        ATTR_CURRENT_POSITION_TILT_PERCENTAGE,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::Reportable,
-                name: "CurrentPositionTiltPercentage",
+                access:    AttributeAccess::Reportable,
+                name:      "CurrentPositionTiltPercentage",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_INSTALLED_OPEN_LIMIT_LIFT,
+                id:        ATTR_INSTALLED_OPEN_LIMIT_LIFT,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "InstalledOpenLimitLift",
+                access:    AttributeAccess::ReadOnly,
+                name:      "InstalledOpenLimitLift",
             },
             ZclValue::U16(0x0000),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_INSTALLED_CLOSED_LIMIT_LIFT,
+                id:        ATTR_INSTALLED_CLOSED_LIMIT_LIFT,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "InstalledClosedLimitLift",
+                access:    AttributeAccess::ReadOnly,
+                name:      "InstalledClosedLimitLift",
             },
             ZclValue::U16(0xFFFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_INSTALLED_OPEN_LIMIT_TILT,
+                id:        ATTR_INSTALLED_OPEN_LIMIT_TILT,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "InstalledOpenLimitTilt",
+                access:    AttributeAccess::ReadOnly,
+                name:      "InstalledOpenLimitTilt",
             },
             ZclValue::U16(0x0000),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_INSTALLED_CLOSED_LIMIT_TILT,
+                id:        ATTR_INSTALLED_CLOSED_LIMIT_TILT,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "InstalledClosedLimitTilt",
+                access:    AttributeAccess::ReadOnly,
+                name:      "InstalledClosedLimitTilt",
             },
             ZclValue::U16(0xFFFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MODE,
+                id:        ATTR_MODE,
                 data_type: ZclDataType::Bitmap8,
-                access: AttributeAccess::ReadWrite,
-                name: "Mode",
+                access:    AttributeAccess::ReadWrite,
+                name:      "Mode",
             },
             ZclValue::Bitmap8(0x00),
         );
         Self { store }
     }
 
-    /// Get current lift position percentage (0 = fully open, 100 = fully closed).
+    /// Get current lift position percentage (0 = fully open, 100 = fully
+    /// closed).
     pub fn lift_percentage(&self) -> u8 {
         match self.store.get(ATTR_CURRENT_POSITION_LIFT_PERCENTAGE) {
             Some(ZclValue::U8(v)) => *v,
@@ -146,49 +152,40 @@ impl WindowCoveringCluster {
     }
 
     fn set_lift_percentage(&mut self, pct: u8) {
-        let _ = self
-            .store
-            .set_raw(ATTR_CURRENT_POSITION_LIFT_PERCENTAGE, ZclValue::U8(pct));
+        let _ = self.store.set_raw(ATTR_CURRENT_POSITION_LIFT_PERCENTAGE, ZclValue::U8(pct));
     }
 
     fn set_tilt_percentage(&mut self, pct: u8) {
-        let _ = self
-            .store
-            .set_raw(ATTR_CURRENT_POSITION_TILT_PERCENTAGE, ZclValue::U8(pct));
+        let _ = self.store.set_raw(ATTR_CURRENT_POSITION_TILT_PERCENTAGE, ZclValue::U8(pct));
     }
 }
 
 impl Cluster for WindowCoveringCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::WINDOW_COVERING
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId::WINDOW_COVERING }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_UP_OPEN => {
                 self.set_lift_percentage(0);
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_DOWN_CLOSE => {
                 self.set_lift_percentage(100);
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_STOP => {
                 // No-op: covering stops at current position.
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_GO_TO_LIFT_VALUE => {
                 if payload.len() < 2 {
                     return Err(ZclStatus::MalformedCommand);
                 }
                 let _lift_value = u16::from_le_bytes([payload[0], payload[1]]);
-                // Application layer should translate absolute value to percentage.
+                // Application layer should translate absolute value to
+                // percentage.
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_GO_TO_LIFT_PERCENTAGE => {
                 if payload.is_empty() {
                     return Err(ZclStatus::MalformedCommand);
@@ -199,14 +196,14 @@ impl Cluster for WindowCoveringCluster {
                 }
                 self.set_lift_percentage(pct);
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_GO_TO_TILT_VALUE => {
                 if payload.len() < 2 {
                     return Err(ZclStatus::MalformedCommand);
                 }
                 let _tilt_value = u16::from_le_bytes([payload[0], payload[1]]);
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_GO_TO_TILT_PERCENTAGE => {
                 if payload.is_empty() {
                     return Err(ZclStatus::MalformedCommand);
@@ -217,7 +214,7 @@ impl Cluster for WindowCoveringCluster {
                 }
                 self.set_tilt_percentage(pct);
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
@@ -235,12 +232,9 @@ impl Cluster for WindowCoveringCluster {
         .unwrap_or_default()
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// `CurrentPositionLiftPercentage`/`...TiltPercentage` are driven
     /// exclusively by this cluster's own Up/Down/GoTo commands (no

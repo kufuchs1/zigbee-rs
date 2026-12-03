@@ -9,14 +9,13 @@
 //! The application must select `embassy-time-driver/tick-hz-32_768` and
 //! call [`init`] with the started [`Rtcc`] before using Embassy time.
 
-use core::cell::RefCell;
-use core::task::Waker;
-
+use crate::{
+    rtcc::{self, Channel, Rtcc},
+    vectors::Interrupt,
+};
+use core::{cell::RefCell, task::Waker};
 use cortex_m::interrupt::Mutex;
 use embassy_time_queue_utils::Queue;
-
-use crate::rtcc::{self, Channel, Rtcc};
-use crate::vectors::Interrupt;
 
 const _: () = assert!(
     embassy_time_driver::TICK_HZ == rtcc::RTCC_HZ as u64,
@@ -39,7 +38,7 @@ impl RtccDriver {
             Some(ticks) => {
                 rtcc::arm(Channel::Cc0, ticks);
                 true
-            }
+            },
         }
     }
 
@@ -55,14 +54,10 @@ impl RtccDriver {
 }
 
 impl embassy_time_driver::Driver for RtccDriver {
-    fn now(&self) -> u64 {
-        rtcc::now64()
-    }
+    fn now(&self) -> u64 { rtcc::now64() }
 
     fn schedule_wake(&self, at: u64, waker: &Waker) {
-        let changed = cortex_m::interrupt::free(|cs| {
-            self.queue.borrow(cs).borrow_mut().schedule_wake(at, waker)
-        });
+        let changed = cortex_m::interrupt::free(|cs| self.queue.borrow(cs).borrow_mut().schedule_wake(at, waker));
         if changed {
             self.rearm();
         }
@@ -107,6 +102,4 @@ const TIME_IRQ: Interrupt = Interrupt::SYSRTC_APP;
 /// `RTCC` function above is then an ordinary (unexported) function.
 #[cfg(feature = "efr32mg24")]
 #[unsafe(no_mangle)]
-extern "C" fn SYSRTC_APP() {
-    RTCC();
-}
+extern "C" fn SYSRTC_APP() { RTCC(); }

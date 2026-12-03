@@ -30,8 +30,7 @@
 //! profile must construct a working firmware writer before they build their
 //! endpoint descriptor.
 
-#[cfg(feature = "float32")]
-pub mod air_quality;
+#[cfg(feature = "float32")] pub mod air_quality;
 pub mod dimmable_light;
 pub mod occupancy_light;
 pub mod on_off_light;
@@ -40,32 +39,32 @@ pub mod range_extender;
 pub mod smart_plug;
 pub mod thermostat;
 
+use crate::{ClusterRef, MAX_CLUSTERS_PER_ENDPOINT, ZigbeeDevice, builder::EndpointBuilder};
 #[cfg(feature = "float32")]
 pub use air_quality::{AirQuality, AirQualityMeasurement, AirQualityReporting};
 pub use dimmable_light::{DimmableLight, DimmableLightReporting};
+use heapless::Vec;
 pub use occupancy_light::{OccupancyLight, OccupancyLightMeasurement, OccupancyLightReporting};
 pub use on_off_light::OnOffLight;
 pub use plant_sensor::{PlantSensor, PlantSensorMeasurement, PlantSensorReporting};
 pub use range_extender::RangeExtender;
 pub use smart_plug::{ElectricalReading, SmartPlug, SmartPlugReporting};
 pub use thermostat::{Thermostat, ThermostatReporting};
-
-use crate::builder::EndpointBuilder;
-use crate::{ClusterRef, MAX_CLUSTERS_PER_ENDPOINT, ZigbeeDevice};
-use heapless::Vec;
 use zigbee_mac::MacDriver;
-use zigbee_zcl::clusters::Cluster;
-use zigbee_zcl::clusters::humidity::{
-    ATTR_MEASURED_VALUE as HUMIDITY_MEASURED_VALUE, HumidityCluster,
+use zigbee_zcl::{
+    ClusterId,
+    DeviceId,
+    ZclStatus,
+    clusters::{
+        Cluster,
+        humidity::{ATTR_MEASURED_VALUE as HUMIDITY_MEASURED_VALUE, HumidityCluster},
+        power_config::{ATTR_BATTERY_PERCENTAGE_REMAINING, PowerConfigCluster},
+        pressure::PressureCluster,
+        temperature::{ATTR_MEASURED_VALUE as TEMPERATURE_MEASURED_VALUE, TemperatureCluster},
+    },
+    data_types::{ZclDataType, ZclValue},
+    foundation::reporting::{ReportDirection, ReportingConfig},
 };
-use zigbee_zcl::clusters::power_config::{ATTR_BATTERY_PERCENTAGE_REMAINING, PowerConfigCluster};
-use zigbee_zcl::clusters::pressure::PressureCluster;
-use zigbee_zcl::clusters::temperature::{
-    ATTR_MEASURED_VALUE as TEMPERATURE_MEASURED_VALUE, TemperatureCluster,
-};
-use zigbee_zcl::data_types::{ZclDataType, ZclValue};
-use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
-use zigbee_zcl::{ClusterId, DeviceId, ZclStatus};
 
 pub const MAX_APPLICATION_CLUSTERS: usize = MAX_CLUSTERS_PER_ENDPOINT;
 
@@ -91,10 +90,7 @@ pub type ExpectedReportClusters = Vec<u16, MAX_EXPECTED_REPORT_CLUSTERS>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileError {
     TooManyClusters,
-    EndpointMismatch {
-        profile_endpoint: u8,
-        component_endpoint: u8,
-    },
+    EndpointMismatch { profile_endpoint: u8, component_endpoint: u8 },
     Reporting(ZclStatus),
 }
 
@@ -139,10 +135,7 @@ pub trait ApplicationProfile {
     fn device_id(&self) -> DeviceId;
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder;
 
-    fn collect_clusters<'a>(
-        &'a mut self,
-        clusters: &mut ApplicationClusters<'a>,
-    ) -> Result<(), ProfileError>;
+    fn collect_clusters<'a>(&'a mut self, clusters: &mut ApplicationClusters<'a>) -> Result<(), ProfileError>;
 
     /// Exact server cluster IDs this profile expects a remote client to
     /// configure Send-direction reporting for on its endpoint. Interview
@@ -167,52 +160,34 @@ pub trait ApplicationProfile {
 
 /// Endpoint identity plus a typed cluster component.
 pub struct DeviceProfile<C> {
-    endpoint: u8,
+    endpoint:   u8,
     profile_id: u16,
-    device_id: DeviceId,
-    component: C,
+    device_id:  DeviceId,
+    component:  C,
 }
 
 impl<C> DeviceProfile<C> {
     pub const fn new(endpoint: u8, profile_id: u16, device_id: DeviceId, component: C) -> Self {
-        Self {
-            endpoint,
-            profile_id,
-            device_id,
-            component,
-        }
+        Self { endpoint, profile_id, device_id, component }
     }
 
-    pub const fn component(&self) -> &C {
-        &self.component
-    }
+    pub const fn component(&self) -> &C { &self.component }
 
-    pub fn component_mut(&mut self) -> &mut C {
-        &mut self.component
-    }
+    pub fn component_mut(&mut self) -> &mut C { &mut self.component }
 }
 
 impl<C: ProfileComponent> ApplicationProfile for DeviceProfile<C> {
-    fn endpoint(&self) -> u8 {
-        self.endpoint
-    }
+    fn endpoint(&self) -> u8 { self.endpoint }
 
-    fn profile_id(&self) -> u16 {
-        self.profile_id
-    }
+    fn profile_id(&self) -> u16 { self.profile_id }
 
-    fn device_id(&self) -> DeviceId {
-        self.device_id
-    }
+    fn device_id(&self) -> DeviceId { self.device_id }
 
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
         self.component.configure_endpoint(endpoint)
     }
 
-    fn collect_clusters<'a>(
-        &'a mut self,
-        clusters: &mut ApplicationClusters<'a>,
-    ) -> Result<(), ProfileError> {
+    fn collect_clusters<'a>(&'a mut self, clusters: &mut ApplicationClusters<'a>) -> Result<(), ProfileError> {
         self.component.collect_clusters(self.endpoint, clusters)
     }
 
@@ -224,8 +199,7 @@ impl<C: ProfileComponent> ApplicationProfile for DeviceProfile<C> {
         &self,
         device: &mut ZigbeeDevice<M, R>,
     ) -> Result<(), ProfileError> {
-        self.component
-            .configure_default_reporting(self.endpoint, device)
+        self.component.configure_default_reporting(self.endpoint, device)
     }
 }
 
@@ -237,48 +211,48 @@ pub struct TemperatureRange {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatteryDescriptor {
-    pub size: u8,
-    pub quantity: u8,
+    pub size:                u8,
+    pub quantity:            u8,
     pub rated_voltage_100mv: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemperatureHumidityMeasurement {
     pub temperature_centi_celsius: i16,
-    pub humidity_centi_percent: u16,
+    pub humidity_centi_percent:    u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatteryMeasurement {
-    pub voltage_100mv: u8,
+    pub voltage_100mv:        u8,
     pub percentage_remaining: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvironmentalReporting {
-    pub temperature_min_secs: u16,
-    pub temperature_max_secs: u16,
+    pub temperature_min_secs:             u16,
+    pub temperature_max_secs:             u16,
     pub temperature_change_centi_celsius: i16,
-    pub humidity_min_secs: u16,
-    pub humidity_max_secs: u16,
-    pub humidity_change_centi_percent: u16,
-    pub battery_min_secs: u16,
-    pub battery_max_secs: u16,
-    pub battery_change_half_percent: u8,
+    pub humidity_min_secs:                u16,
+    pub humidity_max_secs:                u16,
+    pub humidity_change_centi_percent:    u16,
+    pub battery_min_secs:                 u16,
+    pub battery_max_secs:                 u16,
+    pub battery_change_half_percent:      u8,
 }
 
 impl Default for EnvironmentalReporting {
     fn default() -> Self {
         Self {
-            temperature_min_secs: 60,
-            temperature_max_secs: 300,
+            temperature_min_secs:             60,
+            temperature_max_secs:             300,
             temperature_change_centi_celsius: 50,
-            humidity_min_secs: 60,
-            humidity_max_secs: 300,
-            humidity_change_centi_percent: 100,
-            battery_min_secs: 300,
-            battery_max_secs: 3_600,
-            battery_change_half_percent: 4,
+            humidity_min_secs:                60,
+            humidity_max_secs:                300,
+            humidity_change_centi_percent:    100,
+            battery_min_secs:                 300,
+            battery_max_secs:                 3_600,
+            battery_change_half_percent:      4,
         }
     }
 }
@@ -304,9 +278,9 @@ pub struct PressureRange {
 /// actually composes it (the nRF52840 BME280 variant) pays for it.
 pub struct TemperatureHumidityBattery {
     temperature: TemperatureCluster,
-    humidity: HumidityCluster,
-    power: PowerConfigCluster,
-    reporting: EnvironmentalReporting,
+    humidity:    HumidityCluster,
+    power:       PowerConfigCluster,
+    reporting:   EnvironmentalReporting,
 }
 
 impl TemperatureHumidityBattery {
@@ -316,11 +290,8 @@ impl TemperatureHumidityBattery {
     /// Direct-composition platform examples use this same contract for
     /// interview completion, so they cannot drift from the profile-backed
     /// products or reintroduce local masks/counts.
-    pub const EXPECTED_REPORT_CLUSTER_IDS: [u16; 3] = [
-        ClusterId::TEMPERATURE.0,
-        ClusterId::HUMIDITY.0,
-        ClusterId::POWER_CONFIG.0,
-    ];
+    pub const EXPECTED_REPORT_CLUSTER_IDS: [u16; 3] =
+        [ClusterId::TEMPERATURE.0, ClusterId::HUMIDITY.0, ClusterId::POWER_CONFIG.0];
 
     pub fn new(
         temperature_range: TemperatureRange,
@@ -359,22 +330,19 @@ impl TemperatureHumidityBattery {
     /// archetype was extracted from.
     pub fn with_pressure(self, range: PressureRange) -> TemperatureHumidityPressureBattery {
         TemperatureHumidityPressureBattery {
-            inner: self,
+            inner:    self,
             pressure: PressureCluster::new(range.min_tenth_kpa, range.max_tenth_kpa),
         }
     }
 
     pub fn update_environment(&mut self, measurement: TemperatureHumidityMeasurement) {
-        self.temperature
-            .set_temperature(measurement.temperature_centi_celsius);
-        self.humidity
-            .set_humidity(measurement.humidity_centi_percent);
+        self.temperature.set_temperature(measurement.temperature_centi_celsius);
+        self.humidity.set_humidity(measurement.humidity_centi_percent);
     }
 
     pub fn update_battery(&mut self, measurement: BatteryMeasurement) {
         self.power.set_battery_voltage(measurement.voltage_100mv);
-        self.power
-            .set_battery_percentage(measurement.percentage_remaining);
+        self.power.set_battery_percentage(measurement.percentage_remaining);
     }
 
     pub fn set_battery_unknown(&mut self) {
@@ -399,23 +367,12 @@ impl ProfileComponent for TemperatureHumidityBattery {
         clusters: &mut ApplicationClusters<'a>,
     ) -> Result<(), ProfileError> {
         clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.temperature,
-            })
+            .push(ClusterRef { endpoint, cluster: &mut self.temperature })
             .map_err(|_| ProfileError::TooManyClusters)?;
         clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.humidity,
-            })
+            .push(ClusterRef { endpoint, cluster: &mut self.humidity })
             .map_err(|_| ProfileError::TooManyClusters)?;
-        clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.power,
-            })
-            .map_err(|_| ProfileError::TooManyClusters)?;
+        clusters.push(ClusterRef { endpoint, cluster: &mut self.power }).map_err(|_| ProfileError::TooManyClusters)?;
         Ok(())
     }
 
@@ -433,52 +390,34 @@ impl ProfileComponent for TemperatureHumidityBattery {
     ) -> Result<(), ProfileError> {
         let reporting = device.reporting_mut();
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::TEMPERATURE.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: TEMPERATURE_MEASURED_VALUE,
-                    data_type: ZclDataType::I16,
-                    min_interval: self.reporting.temperature_min_secs,
-                    max_interval: self.reporting.temperature_max_secs,
-                    reportable_change: Some(ZclValue::I16(
-                        self.reporting.temperature_change_centi_celsius,
-                    )),
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::TEMPERATURE.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      TEMPERATURE_MEASURED_VALUE,
+                data_type:         ZclDataType::I16,
+                min_interval:      self.reporting.temperature_min_secs,
+                max_interval:      self.reporting.temperature_max_secs,
+                reportable_change: Some(ZclValue::I16(self.reporting.temperature_change_centi_celsius)),
+            })
             .map_err(ProfileError::Reporting)?;
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::HUMIDITY.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: HUMIDITY_MEASURED_VALUE,
-                    data_type: ZclDataType::U16,
-                    min_interval: self.reporting.humidity_min_secs,
-                    max_interval: self.reporting.humidity_max_secs,
-                    reportable_change: Some(ZclValue::U16(
-                        self.reporting.humidity_change_centi_percent,
-                    )),
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::HUMIDITY.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      HUMIDITY_MEASURED_VALUE,
+                data_type:         ZclDataType::U16,
+                min_interval:      self.reporting.humidity_min_secs,
+                max_interval:      self.reporting.humidity_max_secs,
+                reportable_change: Some(ZclValue::U16(self.reporting.humidity_change_centi_percent)),
+            })
             .map_err(ProfileError::Reporting)?;
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::POWER_CONFIG.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: ATTR_BATTERY_PERCENTAGE_REMAINING,
-                    data_type: ZclDataType::U8,
-                    min_interval: self.reporting.battery_min_secs,
-                    max_interval: self.reporting.battery_max_secs,
-                    reportable_change: Some(ZclValue::U8(
-                        self.reporting.battery_change_half_percent,
-                    )),
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::POWER_CONFIG.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      ATTR_BATTERY_PERCENTAGE_REMAINING,
+                data_type:         ZclDataType::U8,
+                min_interval:      self.reporting.battery_min_secs,
+                max_interval:      self.reporting.battery_max_secs,
+                reportable_change: Some(ZclValue::U8(self.reporting.battery_change_half_percent)),
+            })
             .map_err(ProfileError::Reporting)
     }
 }
@@ -493,42 +432,30 @@ impl ProfileComponent for TemperatureHumidityBattery {
 /// monomorphize or link [`PressureCluster`]'s `Cluster` vtable and
 /// attribute storage at all.
 pub struct TemperatureHumidityPressureBattery {
-    inner: TemperatureHumidityBattery,
+    inner:    TemperatureHumidityBattery,
     pressure: PressureCluster,
 }
 
 impl TemperatureHumidityPressureBattery {
     /// Update the pressure reading, in tenths of a kPa.
-    pub fn update_pressure(&mut self, tenth_kpa: i16) {
-        self.pressure.set_pressure(tenth_kpa);
-    }
+    pub fn update_pressure(&mut self, tenth_kpa: i16) { self.pressure.set_pressure(tenth_kpa); }
 
     pub fn update_environment(&mut self, measurement: TemperatureHumidityMeasurement) {
         self.inner.update_environment(measurement);
     }
 
-    pub fn update_battery(&mut self, measurement: BatteryMeasurement) {
-        self.inner.update_battery(measurement);
-    }
+    pub fn update_battery(&mut self, measurement: BatteryMeasurement) { self.inner.update_battery(measurement); }
 
-    pub fn set_battery_unknown(&mut self) {
-        self.inner.set_battery_unknown();
-    }
+    pub fn set_battery_unknown(&mut self) { self.inner.set_battery_unknown(); }
 
-    pub const fn inner(&self) -> &TemperatureHumidityBattery {
-        &self.inner
-    }
+    pub const fn inner(&self) -> &TemperatureHumidityBattery { &self.inner }
 
-    pub fn inner_mut(&mut self) -> &mut TemperatureHumidityBattery {
-        &mut self.inner
-    }
+    pub fn inner_mut(&mut self) -> &mut TemperatureHumidityBattery { &mut self.inner }
 }
 
 impl ProfileComponent for TemperatureHumidityPressureBattery {
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
-        self.inner
-            .configure_endpoint(endpoint)
-            .cluster_server(self.pressure.cluster_id())
+        self.inner.configure_endpoint(endpoint).cluster_server(self.pressure.cluster_id())
     }
 
     fn collect_clusters<'a>(
@@ -537,12 +464,7 @@ impl ProfileComponent for TemperatureHumidityPressureBattery {
         clusters: &mut ApplicationClusters<'a>,
     ) -> Result<(), ProfileError> {
         self.inner.collect_clusters(endpoint, clusters)?;
-        clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.pressure,
-            })
-            .map_err(|_| ProfileError::TooManyClusters)
+        clusters.push(ClusterRef { endpoint, cluster: &mut self.pressure }).map_err(|_| ProfileError::TooManyClusters)
     }
 
     fn expected_report_cluster_ids(&self, out: &mut ExpectedReportClusters) {
@@ -566,7 +488,7 @@ impl ProfileComponent for TemperatureHumidityPressureBattery {
 #[cfg(feature = "ota")]
 pub struct WithOta<P, F: crate::firmware_writer::FirmwareWriter> {
     inner: P,
-    ota: crate::ota::OtaManager<F>,
+    ota:   crate::ota::OtaManager<F>,
 }
 
 #[cfg(feature = "ota")]
@@ -600,65 +522,39 @@ impl<P: ApplicationProfile, F: crate::firmware_writer::FirmwareWriter> WithOta<P
     fn check(inner: &P, ota: &crate::ota::OtaManager<F>) -> Result<(), ProfileError> {
         if inner.endpoint() != ota.endpoint() {
             return Err(ProfileError::EndpointMismatch {
-                profile_endpoint: inner.endpoint(),
+                profile_endpoint:   inner.endpoint(),
                 component_endpoint: ota.endpoint(),
             });
         }
         Ok(())
     }
 
-    pub const fn inner(&self) -> &P {
-        &self.inner
-    }
+    pub const fn inner(&self) -> &P { &self.inner }
 
-    pub fn inner_mut(&mut self) -> &mut P {
-        &mut self.inner
-    }
+    pub fn inner_mut(&mut self) -> &mut P { &mut self.inner }
 
-    pub const fn ota(&self) -> &crate::ota::OtaManager<F> {
-        &self.ota
-    }
+    pub const fn ota(&self) -> &crate::ota::OtaManager<F> { &self.ota }
 
-    pub fn ota_mut(&mut self) -> &mut crate::ota::OtaManager<F> {
-        &mut self.ota
-    }
+    pub fn ota_mut(&mut self) -> &mut crate::ota::OtaManager<F> { &mut self.ota }
 }
 
 #[cfg(feature = "ota")]
-impl<P: ApplicationProfile, F: crate::firmware_writer::FirmwareWriter> ApplicationProfile
-    for WithOta<P, F>
-{
-    fn endpoint(&self) -> u8 {
-        self.inner.endpoint()
-    }
+impl<P: ApplicationProfile, F: crate::firmware_writer::FirmwareWriter> ApplicationProfile for WithOta<P, F> {
+    fn endpoint(&self) -> u8 { self.inner.endpoint() }
 
-    fn profile_id(&self) -> u16 {
-        self.inner.profile_id()
-    }
+    fn profile_id(&self) -> u16 { self.inner.profile_id() }
 
-    fn device_id(&self) -> DeviceId {
-        self.inner.device_id()
-    }
+    fn device_id(&self) -> DeviceId { self.inner.device_id() }
 
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
-        self.inner
-            .configure_endpoint(endpoint)
-            .cluster_client(ClusterId::OTA_UPGRADE)
+        self.inner.configure_endpoint(endpoint).cluster_client(ClusterId::OTA_UPGRADE)
     }
 
-    fn collect_clusters<'a>(
-        &'a mut self,
-        clusters: &mut ApplicationClusters<'a>,
-    ) -> Result<(), ProfileError> {
+    fn collect_clusters<'a>(&'a mut self, clusters: &mut ApplicationClusters<'a>) -> Result<(), ProfileError> {
         let Self { inner, ota } = self;
         let endpoint = inner.endpoint();
         inner.collect_clusters(clusters)?;
-        clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: ota.cluster_mut(),
-            })
-            .map_err(|_| ProfileError::TooManyClusters)
+        clusters.push(ClusterRef { endpoint, cluster: ota.cluster_mut() }).map_err(|_| ProfileError::TooManyClusters)
     }
 
     fn expected_report_cluster_ids(&self, out: &mut ExpectedReportClusters) {
@@ -684,15 +580,8 @@ mod tests {
             PROFILE_HOME_AUTOMATION,
             DeviceId::TEMPERATURE_SENSOR,
             TemperatureHumidityBattery::new(
-                TemperatureRange {
-                    min_centi_celsius: -4_000,
-                    max_centi_celsius: 12_500,
-                },
-                BatteryDescriptor {
-                    size: 4,
-                    quantity: 2,
-                    rated_voltage_100mv: 15,
-                },
+                TemperatureRange { min_centi_celsius: -4_000, max_centi_celsius: 12_500 },
+                BatteryDescriptor { size: 4, quantity: 2, rated_voltage_100mv: 15 },
                 EnvironmentalReporting::default(),
             ),
         )
@@ -706,14 +595,7 @@ mod tests {
         let profile = profile();
         let mut expected = ExpectedReportClusters::new();
         profile.expected_report_cluster_ids(&mut expected);
-        assert_eq!(
-            expected.as_slice(),
-            &[
-                ClusterId::TEMPERATURE.0,
-                ClusterId::HUMIDITY.0,
-                ClusterId::POWER_CONFIG.0,
-            ]
-        );
+        assert_eq!(expected.as_slice(), &[ClusterId::TEMPERATURE.0, ClusterId::HUMIDITY.0, ClusterId::POWER_CONFIG.0,]);
         // The derived count must match the exact-ID set exactly.
         assert_eq!(profile.expected_report_clusters(), expected.len());
 
@@ -731,23 +613,15 @@ mod tests {
         device.remote_reporting.record(ep, ClusterId::TEMPERATURE.0);
         device.remote_reporting.record(ep, ClusterId::HUMIDITY.0);
         assert_eq!(device.remote_reporting_cluster_count(ep), 3);
-        assert_eq!(
-            device.remote_reporting_cluster_count(ep),
-            profile.expected_report_clusters()
-        );
+        assert_eq!(device.remote_reporting_cluster_count(ep), profile.expected_report_clusters());
         assert_eq!(device.remote_reporting_coverage(ep, &expected), 2);
         // … but exact membership still fails: POWER_CONFIG was never
         // configured and the unrelated BASIC cluster cannot substitute for it.
         assert!(!device.remote_reporting_covers(ep, &expected));
 
         // Configuring the actually-missing cluster completes the interview.
-        device
-            .remote_reporting
-            .record(ep, ClusterId::POWER_CONFIG.0);
-        assert_eq!(
-            device.remote_reporting_coverage(ep, &expected),
-            expected.len()
-        );
+        device.remote_reporting.record(ep, ClusterId::POWER_CONFIG.0);
+        assert_eq!(device.remote_reporting_coverage(ep, &expected), expected.len());
         assert!(device.remote_reporting_covers(ep, &expected));
     }
 
@@ -755,82 +629,45 @@ mod tests {
     fn endpoint_and_cluster_refs_come_from_the_same_profile() {
         let mut profile = profile();
         let endpoint = EndpointBuilder {
-            endpoint: 1,
-            profile_id: PROFILE_HOME_AUTOMATION,
-            device_id: DeviceId::TEMPERATURE_SENSOR,
-            device_version: 1,
+            endpoint:        1,
+            profile_id:      PROFILE_HOME_AUTOMATION,
+            device_id:       DeviceId::TEMPERATURE_SENSOR,
+            device_version:  1,
             server_clusters: Vec::new(),
             client_clusters: Vec::new(),
         };
         let endpoint = profile.configure_endpoint(endpoint);
-        assert_eq!(
-            endpoint.server_clusters.as_slice(),
-            &[
-                ClusterId::BASIC,
-                ClusterId::IDENTIFY,
-                ClusterId::POWER_CONFIG,
-                ClusterId::TEMPERATURE,
-                ClusterId::HUMIDITY,
-            ]
-        );
+        assert_eq!(endpoint.server_clusters.as_slice(), &[
+            ClusterId::BASIC,
+            ClusterId::IDENTIFY,
+            ClusterId::POWER_CONFIG,
+            ClusterId::TEMPERATURE,
+            ClusterId::HUMIDITY,
+        ]);
 
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters).unwrap();
-        let ids: heapless::Vec<ClusterId, MAX_APPLICATION_CLUSTERS> = clusters
-            .iter()
-            .map(|cluster| cluster.cluster.cluster_id())
-            .collect();
-        assert_eq!(
-            ids.as_slice(),
-            &[
-                ClusterId::TEMPERATURE,
-                ClusterId::HUMIDITY,
-                ClusterId::POWER_CONFIG,
-            ]
-        );
+        let ids: heapless::Vec<ClusterId, MAX_APPLICATION_CLUSTERS> =
+            clusters.iter().map(|cluster| cluster.cluster.cluster_id()).collect();
+        assert_eq!(ids.as_slice(), &[ClusterId::TEMPERATURE, ClusterId::HUMIDITY, ClusterId::POWER_CONFIG,]);
     }
 
     #[test]
     fn measurements_update_owned_clusters() {
         let mut component = TemperatureHumidityBattery::new(
-            TemperatureRange {
-                min_centi_celsius: -4_000,
-                max_centi_celsius: 12_500,
-            },
-            BatteryDescriptor {
-                size: 4,
-                quantity: 2,
-                rated_voltage_100mv: 15,
-            },
+            TemperatureRange { min_centi_celsius: -4_000, max_centi_celsius: 12_500 },
+            BatteryDescriptor { size: 4, quantity: 2, rated_voltage_100mv: 15 },
             EnvironmentalReporting::default(),
         );
         component.update_environment(TemperatureHumidityMeasurement {
             temperature_centi_celsius: 2_345,
-            humidity_centi_percent: 5_678,
+            humidity_centi_percent:    5_678,
         });
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 29,
-            percentage_remaining: 150,
-        });
+        component.update_battery(BatteryMeasurement { voltage_100mv: 29, percentage_remaining: 150 });
 
-        assert_eq!(
-            component
-                .temperature
-                .attributes()
-                .get(TEMPERATURE_MEASURED_VALUE),
-            Some(&ZclValue::I16(2_345))
-        );
-        assert_eq!(
-            component.humidity.attributes().get(HUMIDITY_MEASURED_VALUE),
-            Some(&ZclValue::U16(5_678))
-        );
-        assert_eq!(
-            component
-                .power
-                .attributes()
-                .get(ATTR_BATTERY_PERCENTAGE_REMAINING),
-            Some(&ZclValue::U8(150))
-        );
+        assert_eq!(component.temperature.attributes().get(TEMPERATURE_MEASURED_VALUE), Some(&ZclValue::I16(2_345)));
+        assert_eq!(component.humidity.attributes().get(HUMIDITY_MEASURED_VALUE), Some(&ZclValue::U16(5_678)));
+        assert_eq!(component.power.attributes().get(ATTR_BATTERY_PERCENTAGE_REMAINING), Some(&ZclValue::U8(150)));
     }
 
     #[test]
@@ -841,15 +678,8 @@ mod tests {
         // assert `false` on): `TemperatureHumidityBattery` simply has no
         // pressure field or cluster reference at all.
         let bare = TemperatureHumidityBattery::new(
-            TemperatureRange {
-                min_centi_celsius: -4_000,
-                max_centi_celsius: 12_500,
-            },
-            BatteryDescriptor {
-                size: 4,
-                quantity: 2,
-                rated_voltage_100mv: 15,
-            },
+            TemperatureRange { min_centi_celsius: -4_000, max_centi_celsius: 12_500 },
+            BatteryDescriptor { size: 4, quantity: 2, rated_voltage_100mv: 15 },
             EnvironmentalReporting::default(),
         );
         assert_eq!(bare.expected_report_clusters(), 3);
@@ -860,149 +690,102 @@ mod tests {
         use zigbee_zcl::clusters::pressure::ATTR_MEASURED_VALUE as PRESSURE_MEASURED_VALUE;
 
         let mut with_pressure = TemperatureHumidityBattery::new(
-            TemperatureRange {
-                min_centi_celsius: -4_000,
-                max_centi_celsius: 12_500,
-            },
-            BatteryDescriptor {
-                size: 4,
-                quantity: 2,
-                rated_voltage_100mv: 15,
-            },
+            TemperatureRange { min_centi_celsius: -4_000, max_centi_celsius: 12_500 },
+            BatteryDescriptor { size: 4, quantity: 2, rated_voltage_100mv: 15 },
             EnvironmentalReporting::default(),
         )
-        .with_pressure(PressureRange {
-            min_tenth_kpa: 3_000,
-            max_tenth_kpa: 11_000,
-        });
+        .with_pressure(PressureRange { min_tenth_kpa: 3_000, max_tenth_kpa: 11_000 });
         assert_eq!(with_pressure.expected_report_clusters(), 4);
 
         let endpoint = EndpointBuilder {
-            endpoint: 1,
-            profile_id: PROFILE_HOME_AUTOMATION,
-            device_id: DeviceId::TEMPERATURE_SENSOR,
-            device_version: 1,
+            endpoint:        1,
+            profile_id:      PROFILE_HOME_AUTOMATION,
+            device_id:       DeviceId::TEMPERATURE_SENSOR,
+            device_version:  1,
             server_clusters: Vec::new(),
             client_clusters: Vec::new(),
         };
         let endpoint = with_pressure.configure_endpoint(endpoint);
-        assert_eq!(
-            endpoint.server_clusters.as_slice(),
-            &[
-                ClusterId::BASIC,
-                ClusterId::IDENTIFY,
-                ClusterId::POWER_CONFIG,
-                ClusterId::TEMPERATURE,
-                ClusterId::HUMIDITY,
-                ClusterId::PRESSURE,
-            ]
-        );
+        assert_eq!(endpoint.server_clusters.as_slice(), &[
+            ClusterId::BASIC,
+            ClusterId::IDENTIFY,
+            ClusterId::POWER_CONFIG,
+            ClusterId::TEMPERATURE,
+            ClusterId::HUMIDITY,
+            ClusterId::PRESSURE,
+        ]);
 
         with_pressure.update_pressure(9_812);
         let mut clusters = ApplicationClusters::new();
         with_pressure.collect_clusters(1, &mut clusters).unwrap();
         assert_eq!(clusters.len(), 4);
-        assert_eq!(
-            clusters[3]
-                .cluster
-                .attributes()
-                .get(PRESSURE_MEASURED_VALUE),
-            Some(&ZclValue::I16(9_812))
-        );
+        assert_eq!(clusters[3].cluster.attributes().get(PRESSURE_MEASURED_VALUE), Some(&ZclValue::I16(9_812)));
     }
 
     #[cfg(feature = "ota")]
     #[test]
     fn ota_decorator_adds_client_and_runtime_cluster() {
-        use crate::firmware_writer::MockFirmwareWriter;
-        use crate::ota::{OtaConfig, OtaManager};
+        use crate::{
+            firmware_writer::MockFirmwareWriter,
+            ota::{OtaConfig, OtaManager},
+        };
 
-        let ota = OtaManager::new(
-            MockFirmwareWriter::new(1024),
-            OtaConfig {
-                endpoint: 1,
-                ..OtaConfig::default()
-            },
-        );
+        let ota = OtaManager::new(MockFirmwareWriter::new(1024), OtaConfig { endpoint: 1, ..OtaConfig::default() });
         let mut profile = WithOta::new(profile(), ota).unwrap();
         let endpoint = EndpointBuilder {
-            endpoint: 1,
-            profile_id: PROFILE_HOME_AUTOMATION,
-            device_id: DeviceId::TEMPERATURE_SENSOR,
-            device_version: 1,
+            endpoint:        1,
+            profile_id:      PROFILE_HOME_AUTOMATION,
+            device_id:       DeviceId::TEMPERATURE_SENSOR,
+            device_version:  1,
             server_clusters: Vec::new(),
             client_clusters: Vec::new(),
         };
         let endpoint = profile.configure_endpoint(endpoint);
-        assert_eq!(
-            endpoint.client_clusters.as_slice(),
-            &[ClusterId::OTA_UPGRADE]
-        );
+        assert_eq!(endpoint.client_clusters.as_slice(), &[ClusterId::OTA_UPGRADE]);
 
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters).unwrap();
         assert_eq!(clusters.len(), 4);
-        assert_eq!(
-            clusters.last().map(|cluster| cluster.cluster.cluster_id()),
-            Some(ClusterId::OTA_UPGRADE)
-        );
+        assert_eq!(clusters.last().map(|cluster| cluster.cluster.cluster_id()), Some(ClusterId::OTA_UPGRADE));
     }
 
     #[cfg(feature = "ota")]
     #[test]
     fn ota_decorator_rejects_endpoint_mismatch() {
-        use crate::firmware_writer::MockFirmwareWriter;
-        use crate::ota::{OtaConfig, OtaManager};
+        use crate::{
+            firmware_writer::MockFirmwareWriter,
+            ota::{OtaConfig, OtaManager},
+        };
 
-        let ota = OtaManager::new(
-            MockFirmwareWriter::new(1024),
-            OtaConfig {
-                endpoint: 2,
-                ..OtaConfig::default()
-            },
-        );
+        let ota = OtaManager::new(MockFirmwareWriter::new(1024), OtaConfig { endpoint: 2, ..OtaConfig::default() });
         assert!(matches!(
             WithOta::new(profile(), ota),
-            Err(ProfileError::EndpointMismatch {
-                profile_endpoint: 1,
-                component_endpoint: 2,
-            })
+            Err(ProfileError::EndpointMismatch { profile_endpoint: 1, component_endpoint: 2 })
         ));
     }
 
     #[cfg(feature = "ota")]
     #[test]
     fn ota_decorator_init_composes_in_place_and_validates() {
-        use crate::firmware_writer::MockFirmwareWriter;
-        use crate::ota::{OtaConfig, OtaManager};
+        use crate::{
+            firmware_writer::MockFirmwareWriter,
+            ota::{OtaConfig, OtaManager},
+        };
         use core::mem::MaybeUninit;
 
-        let ota = |endpoint| {
-            OtaManager::new(
-                MockFirmwareWriter::new(1024),
-                OtaConfig {
-                    endpoint,
-                    ..OtaConfig::default()
-                },
-            )
-        };
+        let ota =
+            |endpoint| OtaManager::new(MockFirmwareWriter::new(1024), OtaConfig { endpoint, ..OtaConfig::default() });
 
         let mut slot = MaybeUninit::uninit();
         assert!(matches!(
             WithOta::init(&mut slot, profile(), ota(2)),
-            Err(ProfileError::EndpointMismatch {
-                profile_endpoint: 1,
-                component_endpoint: 2,
-            })
+            Err(ProfileError::EndpointMismatch { profile_endpoint: 1, component_endpoint: 2 })
         ));
 
         let profile = WithOta::init(&mut slot, profile(), ota(1)).unwrap();
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters).unwrap();
         assert_eq!(clusters.len(), 4);
-        assert_eq!(
-            clusters.last().map(|cluster| cluster.cluster.cluster_id()),
-            Some(ClusterId::OTA_UPGRADE)
-        );
+        assert_eq!(clusters.last().map(|cluster| cluster.cluster.cluster_id()), Some(ClusterId::OTA_UPGRADE));
     }
 }

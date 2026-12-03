@@ -1,13 +1,17 @@
 //! Durable Zigbee network and security-counter state.
 
 use core::cmp::max;
-
 use zigbee_aps::security::ApsKeyType;
 #[cfg(any(feature = "router", test))]
 use zigbee_bdb::formation::FormationPersistence;
 use zigbee_bdb::{
-    CounterReservation, FRAME_COUNTER_RESERVATION_SIZE, NetworkSecurityState, NodeJoinLinkKeyType,
-    SecurityPersistence, SecurityPersistenceError, TrustCenterLinkKeyState,
+    CounterReservation,
+    FRAME_COUNTER_RESERVATION_SIZE,
+    NetworkSecurityState,
+    NodeJoinLinkKeyType,
+    SecurityPersistence,
+    SecurityPersistenceError,
+    TrustCenterLinkKeyState,
 };
 use zigbee_nwk::frames::{ED_TIMEOUT_ENUM_DEFAULT, ED_TIMEOUT_ENUM_MAX, PARENT_INFO_MASK};
 use zigbee_types::IeeeAddress;
@@ -106,23 +110,15 @@ impl StateFormat {
             Self::V2 => common | FLAG_STAGED_NETWORK_KEY,
             Self::V3 => common | FLAG_STAGED_NETWORK_KEY | FLAG_PARENT_INFORMATION_VALID,
             Self::V4 | Self::V5 | Self::V6 | Self::V7 | Self::V8 => {
-                common
-                    | FLAG_STAGED_NETWORK_KEY
-                    | FLAG_PARENT_INFORMATION_VALID
-                    | FLAG_UPDATE_ID_VALID
-            }
+                common | FLAG_STAGED_NETWORK_KEY | FLAG_PARENT_INFORMATION_VALID | FLAG_UPDATE_ID_VALID
+            },
         }
     }
 
-    const fn has_staged_key(self) -> bool {
-        !matches!(self, Self::V1)
-    }
+    const fn has_staged_key(self) -> bool { !matches!(self, Self::V1) }
 
     const fn has_end_device_timeout(self) -> bool {
-        matches!(
-            self,
-            Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 | Self::V8
-        )
+        matches!(self, Self::V3 | Self::V4 | Self::V5 | Self::V6 | Self::V7 | Self::V8)
     }
 
     /// Whether the format encodes `nwkUpdateId` validity explicitly.
@@ -131,21 +127,13 @@ impl StateFormat {
     /// firmware whose NIB had no unknown state at all and whose restore path
     /// installed the byte unconditionally, so it stays authoritative on
     /// migration — anything else would silently drop live update state.
-    const fn has_update_id_valid(self) -> bool {
-        matches!(self, Self::V4 | Self::V5 | Self::V6 | Self::V7 | Self::V8)
-    }
+    const fn has_update_id_valid(self) -> bool { matches!(self, Self::V4 | Self::V5 | Self::V6 | Self::V7 | Self::V8) }
 
-    const fn has_node_join_link_key_type(self) -> bool {
-        matches!(self, Self::V5 | Self::V6 | Self::V7 | Self::V8)
-    }
+    const fn has_node_join_link_key_type(self) -> bool { matches!(self, Self::V5 | Self::V6 | Self::V7 | Self::V8) }
 
-    const fn has_secondary_key_role(self) -> bool {
-        matches!(self, Self::V6 | Self::V7 | Self::V8)
-    }
+    const fn has_secondary_key_role(self) -> bool { matches!(self, Self::V6 | Self::V7 | Self::V8) }
 
-    const fn has_nwk_lifecycle(self) -> bool {
-        matches!(self, Self::V7 | Self::V8)
-    }
+    const fn has_nwk_lifecycle(self) -> bool { matches!(self, Self::V7 | Self::V8) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,10 +165,10 @@ impl PersistentReplayCounter {
                 left.source == right.source
                     && left.key_sequence == right.key_sequence
                     && left.key_fingerprint == right.key_fingerprint
-            }
+            },
             (Self::Aps(left), Self::Aps(right)) => {
                 left.origin == right.origin && left.key_fingerprint == right.key_fingerprint
-            }
+            },
             _ => false,
         }
     }
@@ -197,9 +185,7 @@ impl PersistentReplayCounter {
             ReplayCounterTombstone::Device(address) => match self {
                 Self::Nwk(replay) => replay.source == address,
                 Self::Aps(replay) => match replay.origin {
-                    zigbee_aps::security::ApsReplayOrigin::KeyPair { partner, .. } => {
-                        partner == address
-                    }
+                    zigbee_aps::security::ApsReplayOrigin::KeyPair { partner, .. } => partner == address,
                     zigbee_aps::security::ApsReplayOrigin::PreconfiguredGlobal { .. }
                     | zigbee_aps::security::ApsReplayOrigin::DistributedGlobal { .. } => false,
                 },
@@ -413,39 +399,14 @@ impl PersistentSecurityState {
     #[inline(never)]
     pub fn encode(&self, output: &mut [u8; ENCODED_SECURITY_STATE_LEN]) {
         output.fill(0);
-        output[0] = (if self.commissioned {
-            FLAG_COMMISSIONED
-        } else {
-            0
-        }) | (if self.tclk_present {
-            FLAG_TCLK_PRESENT
-        } else {
-            0
-        }) | (if self.tclk_incoming_counter_valid {
-            FLAG_TCLK_INCOMING_VALID
-        } else {
-            0
-        }) | (if self.rejoin_pending {
-            FLAG_REJOIN_PENDING
-        } else {
-            0
-        }) | (if self.legacy_default_tclk {
-            FLAG_LEGACY_DEFAULT_TCLK
-        } else {
-            0
-        }) | (if self.staged_network_key_present {
-            FLAG_STAGED_NETWORK_KEY
-        } else {
-            0
-        }) | (if self.parent_information_valid {
-            FLAG_PARENT_INFORMATION_VALID
-        } else {
-            0
-        }) | (if self.update_id_valid {
-            FLAG_UPDATE_ID_VALID
-        } else {
-            0
-        });
+        output[0] = (if self.commissioned { FLAG_COMMISSIONED } else { 0 })
+            | (if self.tclk_present { FLAG_TCLK_PRESENT } else { 0 })
+            | (if self.tclk_incoming_counter_valid { FLAG_TCLK_INCOMING_VALID } else { 0 })
+            | (if self.rejoin_pending { FLAG_REJOIN_PENDING } else { 0 })
+            | (if self.legacy_default_tclk { FLAG_LEGACY_DEFAULT_TCLK } else { 0 })
+            | (if self.staged_network_key_present { FLAG_STAGED_NETWORK_KEY } else { 0 })
+            | (if self.parent_information_valid { FLAG_PARENT_INFORMATION_VALID } else { 0 })
+            | (if self.update_id_valid { FLAG_UPDATE_ID_VALID } else { 0 });
         output[1] = self.channel;
         output[2] = self.depth;
         output[3] = self.update_id;
@@ -467,27 +428,11 @@ impl PersistentSecurityState {
         output[97] = self.end_device_timeout;
         output[98] = self.node_join_link_key_type as u8;
         output[99] = u8::from(self.secondary_network_key_is_previous);
-        output[100] = (if self.pending_pan_id.is_some() {
-            LIFECYCLE_PENDING_PAN_ID
-        } else {
-            0
-        }) | (if self.pending_pan_id_broadcast {
-            LIFECYCLE_PENDING_PAN_ID_BROADCAST
-        } else {
-            0
-        }) | (if self.device_announce_pending {
-            LIFECYCLE_DEVICE_ANNOUNCE_PENDING
-        } else {
-            0
-        }) | (if self.parent_link_provisional {
-            LIFECYCLE_PARENT_LINK_PROVISIONAL
-        } else {
-            0
-        }) | (if self.network_key_forwarding_pending {
-            LIFECYCLE_NETWORK_KEY_FORWARDING
-        } else {
-            0
-        });
+        output[100] = (if self.pending_pan_id.is_some() { LIFECYCLE_PENDING_PAN_ID } else { 0 })
+            | (if self.pending_pan_id_broadcast { LIFECYCLE_PENDING_PAN_ID_BROADCAST } else { 0 })
+            | (if self.device_announce_pending { LIFECYCLE_DEVICE_ANNOUNCE_PENDING } else { 0 })
+            | (if self.parent_link_provisional { LIFECYCLE_PARENT_LINK_PROVISIONAL } else { 0 })
+            | (if self.network_key_forwarding_pending { LIFECYCLE_NETWORK_KEY_FORWARDING } else { 0 });
         output[101..103].copy_from_slice(&self.pending_pan_id.unwrap_or(0).to_le_bytes());
     }
 
@@ -495,49 +440,35 @@ impl PersistentSecurityState {
         Self::decode_bytes(input, StateFormat::V8)
     }
 
-    pub(crate) fn decode_v7(
-        input: &[u8; ENCODED_SECURITY_STATE_LEN],
-    ) -> Result<Self, SecurityStoreError> {
+    pub(crate) fn decode_v7(input: &[u8; ENCODED_SECURITY_STATE_LEN]) -> Result<Self, SecurityStoreError> {
         Self::decode_bytes(input, StateFormat::V7)
     }
 
-    pub(crate) fn decode_v6(
-        input: &[u8; V6_ENCODED_SECURITY_STATE_LEN],
-    ) -> Result<Self, SecurityStoreError> {
+    pub(crate) fn decode_v6(input: &[u8; V6_ENCODED_SECURITY_STATE_LEN]) -> Result<Self, SecurityStoreError> {
         Self::decode_bytes(input, StateFormat::V6)
     }
 
-    pub(crate) fn decode_v5(
-        input: &[u8; V5_ENCODED_SECURITY_STATE_LEN],
-    ) -> Result<Self, SecurityStoreError> {
+    pub(crate) fn decode_v5(input: &[u8; V5_ENCODED_SECURITY_STATE_LEN]) -> Result<Self, SecurityStoreError> {
         Self::decode_bytes(input, StateFormat::V5)
     }
 
     /// Decode a version 4 record with explicit `nwkUpdateId` validity but no
     /// persisted BDB join-link-key type.
-    pub(crate) fn decode_v4(
-        input: &[u8; V4_ENCODED_SECURITY_STATE_LEN],
-    ) -> Result<Self, SecurityStoreError> {
+    pub(crate) fn decode_v4(input: &[u8; V4_ENCODED_SECURITY_STATE_LEN]) -> Result<Self, SecurityStoreError> {
         Self::decode_bytes(input, StateFormat::V4)
     }
 
     /// Decode a version 3 record: same length as the current format, but
     /// without the `update_id_valid` bit.
-    pub(crate) fn decode_v3(
-        input: &[u8; V4_ENCODED_SECURITY_STATE_LEN],
-    ) -> Result<Self, SecurityStoreError> {
+    pub(crate) fn decode_v3(input: &[u8; V4_ENCODED_SECURITY_STATE_LEN]) -> Result<Self, SecurityStoreError> {
         Self::decode_bytes(input, StateFormat::V3)
     }
 
-    pub(crate) fn decode_v2(
-        input: &[u8; V2_ENCODED_SECURITY_STATE_LEN],
-    ) -> Result<Self, SecurityStoreError> {
+    pub(crate) fn decode_v2(input: &[u8; V2_ENCODED_SECURITY_STATE_LEN]) -> Result<Self, SecurityStoreError> {
         Self::decode_bytes(input, StateFormat::V2)
     }
 
-    pub(crate) fn decode_legacy(
-        input: &[u8; LEGACY_ENCODED_SECURITY_STATE_LEN],
-    ) -> Result<Self, SecurityStoreError> {
+    pub(crate) fn decode_legacy(input: &[u8; LEGACY_ENCODED_SECURITY_STATE_LEN]) -> Result<Self, SecurityStoreError> {
         Self::decode_bytes(input, StateFormat::V1)
     }
 
@@ -561,25 +492,19 @@ impl PersistentSecurityState {
         // Versions 1..=3 have no validity bit: the byte they stored was
         // authoritative in the firmware that wrote it, so it stays
         // authoritative here. Only version 4 can express "unknown".
-        state.update_id_valid = if format.has_update_id_valid() {
-            flags & FLAG_UPDATE_ID_VALID != 0
-        } else {
-            true
-        };
+        state.update_id_valid = if format.has_update_id_valid() { flags & FLAG_UPDATE_ID_VALID != 0 } else { true };
         state.pan_id = u16::from_le_bytes([input[4], input[5]]);
         state.short_address = u16::from_le_bytes([input[6], input[7]]);
         state.parent_address = u16::from_le_bytes([input[8], input[9]]);
         state.key_sequence = input[10];
-        state.global_counter_limit =
-            u32::from_le_bytes([input[12], input[13], input[14], input[15]]);
+        state.global_counter_limit = u32::from_le_bytes([input[12], input[13], input[14], input[15]]);
         state.extended_pan_id.copy_from_slice(&input[16..24]);
         state.ieee_address.copy_from_slice(&input[24..32]);
         state.network_key.copy_from_slice(&input[32..48]);
         state.trust_center_address.copy_from_slice(&input[48..56]);
         state.trust_center_link_key.copy_from_slice(&input[56..72]);
         state.tclk_counter_limit = u32::from_le_bytes([input[72], input[73], input[74], input[75]]);
-        state.tclk_incoming_counter =
-            u32::from_le_bytes([input[76], input[77], input[78], input[79]]);
+        state.tclk_incoming_counter = u32::from_le_bytes([input[76], input[77], input[78], input[79]]);
         if format.has_staged_key() {
             state.staged_network_key_present = flags & FLAG_STAGED_NETWORK_KEY != 0;
             state.staged_key_sequence = input[80];
@@ -608,12 +533,8 @@ impl PersistentSecurityState {
         };
         if format.has_nwk_lifecycle() {
             let lifecycle = input[100];
-            let allowed = LIFECYCLE_ALLOWED_FLAGS
-                | if format == StateFormat::V8 {
-                    LIFECYCLE_NETWORK_KEY_FORWARDING
-                } else {
-                    0
-                };
+            let allowed =
+                LIFECYCLE_ALLOWED_FLAGS | if format == StateFormat::V8 { LIFECYCLE_NETWORK_KEY_FORWARDING } else { 0 };
             if lifecycle & !allowed != 0 {
                 return Err(SecurityStoreError::Corrupt);
             }
@@ -625,8 +546,7 @@ impl PersistentSecurityState {
             state.pending_pan_id_broadcast = lifecycle & LIFECYCLE_PENDING_PAN_ID_BROADCAST != 0;
             state.device_announce_pending = lifecycle & LIFECYCLE_DEVICE_ANNOUNCE_PENDING != 0;
             state.parent_link_provisional = lifecycle & LIFECYCLE_PARENT_LINK_PROVISIONAL != 0;
-            state.network_key_forwarding_pending =
-                lifecycle & LIFECYCLE_NETWORK_KEY_FORWARDING != 0;
+            state.network_key_forwarding_pending = lifecycle & LIFECYCLE_NETWORK_KEY_FORWARDING != 0;
         }
 
         state.validate()?;
@@ -642,10 +562,7 @@ impl PersistentSecurityState {
                 || self.short_address == 0xFFFF
                 || self.ieee_address == [0; 8]
                 || self.global_counter_limit == 0
-                || !(formed_network
-                    || distributed
-                    || self.tclk_present
-                    || self.legacy_default_tclk))
+                || !(formed_network || distributed || self.tclk_present || self.legacy_default_tclk))
         {
             return Err(SecurityStoreError::Corrupt);
         }
@@ -714,9 +631,7 @@ impl PersistentSecurityState {
         {
             return Err(SecurityStoreError::Corrupt);
         }
-        if self.tclk_present
-            && (self.trust_center_address == [0; 8] || self.tclk_counter_limit == 0)
-        {
+        if self.tclk_present && (self.trust_center_address == [0; 8] || self.tclk_counter_limit == 0) {
             return Err(SecurityStoreError::Corrupt);
         }
         if self.rejoin_pending && !self.commissioned {
@@ -763,9 +678,7 @@ impl PersistentSecurityState {
 }
 
 impl Default for PersistentSecurityState {
-    fn default() -> Self {
-        Self::empty()
-    }
+    fn default() -> Self { Self::empty() }
 }
 
 /// Atomic storage for complete security-state snapshots.
@@ -786,18 +699,12 @@ pub trait SecurityStateStore {
     /// restore. The flash journal accepts a [`PersistentReplayCounter::Nwk`]
     /// as a no-op; the RAM test store records it so tests can prove the
     /// runtime never commits one.
-    fn commit_replay_counter(
-        &mut self,
-        _replay: PersistentReplayCounter,
-    ) -> Result<(), SecurityStoreError> {
+    fn commit_replay_counter(&mut self, _replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
         // A legacy snapshot-only backend cannot safely acknowledge or act on
         // an authenticated frame whose replay floor is still volatile.
         Err(SecurityStoreError::Hardware)
     }
-    fn tombstone_replay_counters(
-        &mut self,
-        _tombstone: ReplayCounterTombstone,
-    ) -> Result<(), SecurityStoreError> {
+    fn tombstone_replay_counters(&mut self, _tombstone: ReplayCounterTombstone) -> Result<(), SecurityStoreError> {
         // Replay cleanup is part of key/device revocation. A backend that
         // cannot make it durable must fail closed rather than retain an
         // unbounded stale replay domain.
@@ -825,32 +732,22 @@ pub trait SecurityStateStore {
 }
 
 pub(crate) struct CommissioningSecurityPersistence<'a, S: SecurityStateStore> {
-    store: &'a mut S,
-    state: PersistentSecurityState,
+    store:      &'a mut S,
+    state:      PersistentSecurityState,
     last_error: Option<SecurityStoreError>,
 }
 
 impl<'a, S: SecurityStateStore> CommissioningSecurityPersistence<'a, S> {
     pub(crate) fn new(store: &'a mut S) -> Result<Self, SecurityStoreError> {
         let state = store.load()?.unwrap_or_default();
-        Ok(Self {
-            store,
-            state,
-            last_error: None,
-        })
+        Ok(Self { store, state, last_error: None })
     }
 
-    pub(crate) fn take_error(&mut self) -> Option<SecurityStoreError> {
-        self.last_error.take()
-    }
+    pub(crate) fn take_error(&mut self) -> Option<SecurityStoreError> { self.last_error.take() }
 
-    fn reserve_from(
-        &mut self,
-        current: u32,
-    ) -> Result<CounterReservation, SecurityPersistenceError> {
-        let limit = current
-            .checked_add(FRAME_COUNTER_RESERVATION_SIZE)
-            .ok_or(SecurityPersistenceError::CounterExhausted)?;
+    fn reserve_from(&mut self, current: u32) -> Result<CounterReservation, SecurityPersistenceError> {
+        let limit =
+            current.checked_add(FRAME_COUNTER_RESERVATION_SIZE).ok_or(SecurityPersistenceError::CounterExhausted)?;
         Ok(CounterReservation { current, limit })
     }
 
@@ -873,17 +770,12 @@ impl<S: SecurityStateStore> FormationPersistence for CommissioningSecurityPersis
         if state.node_join_link_key_type.is_distributed() {
             <Self as SecurityPersistence>::commit_distributed_network(self)?;
         } else {
-            if !self.state.is_coordinator_network()
-                || self.state.tclk_present
-                || self.state.legacy_default_tclk
-            {
+            if !self.state.is_coordinator_network() || self.state.tclk_present || self.state.legacy_default_tclk {
                 return Err(SecurityPersistenceError::InvalidState);
             }
             self.state.commissioned = true;
             self.state.rejoin_pending = false;
-            self.state
-                .validate()
-                .map_err(|_| SecurityPersistenceError::InvalidState)?;
+            self.state.validate().map_err(|_| SecurityPersistenceError::InvalidState)?;
             self.persist()?;
         }
 
@@ -896,10 +788,7 @@ impl<S: SecurityStateStore> SecurityPersistence for CommissioningSecurityPersist
         &mut self,
         state: &NetworkSecurityState,
     ) -> Result<CounterReservation, SecurityPersistenceError> {
-        let current = max(
-            state.outgoing_frame_counter,
-            self.state.global_counter_limit,
-        );
+        let current = max(state.outgoing_frame_counter, self.state.global_counter_limit);
         let reservation = self.reserve_from(current)?;
 
         self.state.commissioned = false;
@@ -922,14 +811,12 @@ impl<S: SecurityStateStore> SecurityPersistence for CommissioningSecurityPersist
         self.state.network_key_forwarding_pending = false;
         self.state.global_counter_limit = reservation.limit;
         self.state.node_join_link_key_type = state.node_join_link_key_type;
-        let formed_network =
-            state.short_address == 0x0000 && state.depth == 0 && state.parent_address == 0xFFFF;
-        self.state.trust_center_address =
-            if formed_network && !state.node_join_link_key_type.is_distributed() {
-                [0; 8]
-            } else {
-                state.trust_center_address
-            };
+        let formed_network = state.short_address == 0x0000 && state.depth == 0 && state.parent_address == 0xFFFF;
+        self.state.trust_center_address = if formed_network && !state.node_join_link_key_type.is_distributed() {
+            [0; 8]
+        } else {
+            state.trust_center_address
+        };
         self.state.tclk_present = false;
         self.state.legacy_default_tclk = false;
         self.state.trust_center_link_key = [0; 16];
@@ -1004,38 +891,27 @@ impl<S: SecurityStateStore> SecurityPersistence for CommissioningSecurityPersist
         }
         self.state.commissioned = true;
         self.state.rejoin_pending = false;
-        self.state
-            .validate()
-            .map_err(|_| SecurityPersistenceError::InvalidState)?;
+        self.state.validate().map_err(|_| SecurityPersistenceError::InvalidState)?;
         self.persist()
     }
 }
 
 /// In-memory store for tests.
 pub struct RamSecurityStateStore {
-    state: Option<PersistentSecurityState>,
+    state:  Option<PersistentSecurityState>,
     replay: heapless::Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
 }
 
 impl RamSecurityStateStore {
-    pub const fn new() -> Self {
-        Self {
-            state: None,
-            replay: heapless::Vec::new(),
-        }
-    }
+    pub const fn new() -> Self { Self { state: None, replay: heapless::Vec::new() } }
 }
 
 impl Default for RamSecurityStateStore {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl SecurityStateStore for RamSecurityStateStore {
-    fn load(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> {
-        Ok(self.state)
-    }
+    fn load(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> { Ok(self.state) }
 
     fn store(&mut self, state: &PersistentSecurityState) -> Result<(), SecurityStoreError> {
         let preserve_replay = self.state.is_some_and(|current| {
@@ -1061,34 +937,21 @@ impl SecurityStateStore for RamSecurityStateStore {
         Ok(())
     }
 
-    fn commit_replay_counter(
-        &mut self,
-        replay: PersistentReplayCounter,
-    ) -> Result<(), SecurityStoreError> {
+    fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
         if !self.state.is_some_and(|state| state.commissioned) {
             return Err(SecurityStoreError::Corrupt);
         }
-        if let Some(stored) = self
-            .replay
-            .iter_mut()
-            .find(|stored| stored.same_domain(&replay))
-        {
+        if let Some(stored) = self.replay.iter_mut().find(|stored| stored.same_domain(&replay)) {
             if replay.counter() > stored.counter() {
                 *stored = replay;
             }
             return Ok(());
         }
-        self.replay
-            .push(replay)
-            .map_err(|_| SecurityStoreError::Full)
+        self.replay.push(replay).map_err(|_| SecurityStoreError::Full)
     }
 
-    fn tombstone_replay_counters(
-        &mut self,
-        tombstone: ReplayCounterTombstone,
-    ) -> Result<(), SecurityStoreError> {
-        self.replay
-            .retain(|replay| !replay.matches_tombstone(tombstone));
+    fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), SecurityStoreError> {
+        self.replay.retain(|replay| !replay.matches_tombstone(tombstone));
         Ok(())
     }
 
@@ -1109,19 +972,19 @@ mod tests {
 
     fn network_state(counter: u32) -> NetworkSecurityState {
         NetworkSecurityState {
-            extended_pan_id: [1; 8],
-            pan_id: 0x1234,
-            short_address: 0x5678,
-            ieee_address: [2; 8],
-            channel: 15,
-            depth: 1,
-            parent_address: 0,
-            update_id: 3,
-            update_id_valid: true,
-            network_key: [4; 16],
-            key_sequence: 5,
-            outgoing_frame_counter: counter,
-            trust_center_address: [6; 8],
+            extended_pan_id:         [1; 8],
+            pan_id:                  0x1234,
+            short_address:           0x5678,
+            ieee_address:            [2; 8],
+            channel:                 15,
+            depth:                   1,
+            parent_address:          0,
+            update_id:               3,
+            update_id_valid:         true,
+            network_key:             [4; 16],
+            key_sequence:            5,
+            outgoing_frame_counter:  counter,
+            trust_center_address:    [6; 8],
             node_join_link_key_type: NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey,
         }
     }
@@ -1195,10 +1058,7 @@ mod tests {
         assert_eq!(PersistentSecurityState::decode(&encoded), Ok(state));
 
         encoded[99] = 2;
-        assert_eq!(
-            PersistentSecurityState::decode(&encoded),
-            Err(SecurityStoreError::Corrupt)
-        );
+        assert_eq!(PersistentSecurityState::decode(&encoded), Err(SecurityStoreError::Corrupt));
     }
 
     #[test]
@@ -1209,21 +1069,13 @@ mod tests {
         network.trust_center_address = [0xFF; 8];
         network.node_join_link_key_type = NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey;
 
-        assert!(
-            persistence
-                .reserve_network_security(&network)
-                .unwrap()
-                .is_valid()
-        );
+        assert!(persistence.reserve_network_security(&network).unwrap().is_valid());
         assert_eq!(persistence.commit_distributed_network(), Ok(()));
 
         let saved = store.load().unwrap().unwrap();
         assert!(saved.commissioned);
         assert_eq!(saved.trust_center_address, [0xFF; 8]);
-        assert_eq!(
-            saved.node_join_link_key_type,
-            NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey
-        );
+        assert_eq!(saved.node_join_link_key_type, NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey);
         assert!(!saved.tclk_present);
         assert_eq!(saved.tclk_counter_limit, 0);
         assert_eq!(saved.validate(), Ok(()));
@@ -1238,11 +1090,7 @@ mod tests {
 
         let mut encoded = [0u8; ENCODED_SECURITY_STATE_LEN];
         state.encode(&mut encoded);
-        assert_eq!(
-            encoded[0] & (1 << 6),
-            1 << 6,
-            "flags bit 6 carries validity"
-        );
+        assert_eq!(encoded[0] & (1 << 6), 1 << 6, "flags bit 6 carries validity");
         assert_eq!(encoded[11], 0x02, "byte 11 carries parent information");
         assert_eq!(encoded[97], 14, "byte 97 carries the timeout enumeration");
         assert_eq!(PersistentSecurityState::decode(&encoded), Ok(state));
@@ -1287,11 +1135,7 @@ mod tests {
         known.update_id_valid = true;
         let mut encoded = [0u8; ENCODED_SECURITY_STATE_LEN];
         known.encode(&mut encoded);
-        assert_eq!(
-            encoded[0] & (1 << 7),
-            1 << 7,
-            "flags bit 7 carries validity"
-        );
+        assert_eq!(encoded[0] & (1 << 7), 1 << 7, "flags bit 7 carries validity");
         assert_eq!(encoded[3], 0x2A, "byte 3 still carries the update ID");
         assert_eq!(PersistentSecurityState::decode(&encoded), Ok(known));
 
@@ -1302,10 +1146,7 @@ mod tests {
         let mut encoded_zero = [0u8; ENCODED_SECURITY_STATE_LEN];
         known_zero.encode(&mut encoded_zero);
         assert_eq!(encoded_zero[0] & (1 << 7), 1 << 7);
-        assert_eq!(
-            PersistentSecurityState::decode(&encoded_zero),
-            Ok(known_zero)
-        );
+        assert_eq!(PersistentSecurityState::decode(&encoded_zero), Ok(known_zero));
 
         let unknown = PersistentSecurityState::empty();
         let mut encoded_unknown = [0u8; ENCODED_SECURITY_STATE_LEN];
@@ -1361,11 +1202,7 @@ mod tests {
     fn an_unknown_update_id_may_not_carry_a_value() {
         let mut state = PersistentSecurityState::empty();
         state.update_id = 7;
-        assert_eq!(
-            state.validate(),
-            Err(SecurityStoreError::Corrupt),
-            "an update ID without validity is impossible"
-        );
+        assert_eq!(state.validate(), Err(SecurityStoreError::Corrupt), "an update ID without validity is impossible");
     }
 
     /// Version 3 and version 4 share the old 98-byte layout.
@@ -1400,10 +1237,7 @@ mod tests {
 
         // The version 4 flag bit does not exist in the v3 layout.
         encoded[0] |= 1 << 7;
-        assert_eq!(
-            PersistentSecurityState::decode_v3(&encoded),
-            Err(SecurityStoreError::Corrupt)
-        );
+        assert_eq!(PersistentSecurityState::decode_v3(&encoded), Err(SecurityStoreError::Corrupt));
         // The very same bytes are a valid version 4 record.
         assert_eq!(PersistentSecurityState::decode_v4(&encoded), Ok(state));
     }
@@ -1429,10 +1263,7 @@ mod tests {
 
         // The version 3 flag bit does not exist in the v2 layout.
         v2[0] |= 1 << 6;
-        assert_eq!(
-            PersistentSecurityState::decode_v2(&v2),
-            Err(SecurityStoreError::Corrupt)
-        );
+        assert_eq!(PersistentSecurityState::decode_v2(&v2), Err(SecurityStoreError::Corrupt));
     }
 
     #[test]
@@ -1475,10 +1306,7 @@ mod tests {
         assert_eq!(neither.validate(), Err(SecurityStoreError::Corrupt));
         let mut invented_trust_center = state;
         invented_trust_center.trust_center_address = [5; 8];
-        assert_eq!(
-            invented_trust_center.validate(),
-            Err(SecurityStoreError::Corrupt)
-        );
+        assert_eq!(invented_trust_center.validate(), Err(SecurityStoreError::Corrupt));
         let mut no_tclk_floor = state;
         no_tclk_floor.tclk_counter_limit = 0;
         assert_eq!(no_tclk_floor.validate(), Err(SecurityStoreError::Corrupt));
@@ -1505,10 +1333,7 @@ mod tests {
             // A unique key delivered later continues above the migrated floor …
             assert_eq!(
                 persistence.reserve_trust_center_link_key(&tclk_state(0, 0)),
-                Ok(CounterReservation {
-                    current: 0x800,
-                    limit: 0xC00
-                })
+                Ok(CounterReservation { current: 0x800, limit: 0xC00 })
             );
             persistence.commit_network(&tclk_state(1, 9)).unwrap();
         }
@@ -1529,17 +1354,11 @@ mod tests {
             let mut persistence = CommissioningSecurityPersistence::new(&mut store).unwrap();
             assert_eq!(
                 persistence.reserve_network_security(&network_state(2)),
-                Ok(CounterReservation {
-                    current: 2,
-                    limit: 0x402
-                })
+                Ok(CounterReservation { current: 2, limit: 0x402 })
             );
             assert_eq!(
                 persistence.reserve_trust_center_link_key(&tclk_state(0, 0)),
-                Ok(CounterReservation {
-                    current: 0,
-                    limit: 0x400
-                })
+                Ok(CounterReservation { current: 0, limit: 0x400 })
             );
             persistence.commit_network(&tclk_state(1, 9)).unwrap();
         }
@@ -1562,9 +1381,7 @@ mod tests {
 
         {
             let mut persistence = CommissioningSecurityPersistence::new(&mut store).unwrap();
-            persistence
-                .reserve_network_security(&network_state(0))
-                .unwrap();
+            persistence.reserve_network_security(&network_state(0)).unwrap();
         }
 
         let saved = store.load().unwrap().unwrap();
@@ -1582,10 +1399,7 @@ mod tests {
         let mut persistence = CommissioningSecurityPersistence::new(&mut store).unwrap();
         assert_eq!(
             persistence.reserve_network_security(&network_state(0)),
-            Ok(CounterReservation {
-                current: 0x800,
-                limit: 0xC00
-            })
+            Ok(CounterReservation { current: 0x800, limit: 0xC00 })
         );
     }
 
@@ -1598,9 +1412,7 @@ mod tests {
 
         {
             let mut persistence = CommissioningSecurityPersistence::new(&mut store).unwrap();
-            persistence
-                .reserve_network_security(&network_state(0))
-                .unwrap();
+            persistence.reserve_network_security(&network_state(0)).unwrap();
         }
 
         let interrupted = store.load().unwrap().unwrap();
@@ -1608,17 +1420,12 @@ mod tests {
         assert_eq!(interrupted.tclk_counter_limit, 0x800);
 
         let mut persistence = CommissioningSecurityPersistence::new(&mut store).unwrap();
-        persistence
-            .reserve_network_security(&network_state(0))
-            .unwrap();
+        persistence.reserve_network_security(&network_state(0)).unwrap();
         let mut replacement_tclk = tclk_state(0, 0);
         replacement_tclk.key = [9; 16];
         assert_eq!(
             persistence.reserve_trust_center_link_key(&replacement_tclk),
-            Ok(CounterReservation {
-                current: 0x800,
-                limit: 0xC00
-            })
+            Ok(CounterReservation { current: 0x800, limit: 0xC00 })
         );
     }
 }

@@ -14,24 +14,47 @@
 //! changes for the GP endpoint and persistence are reported back to the
 //! caller; this module never touches the radio, flash or a clock.
 
-use zigbee_crypto::{AesKey, ForwardAesProvider};
-
-use crate::cluster::{
-    self, CommissioningNotification, GP_CLUSTER_REVISION, GppGpdLink, Notification,
-    NotificationResponse, Pairing, PairingSink, ProxyCommissioningMode, ProxyInfo,
-    ProxyTableRequest, Response, attr, client_cmd, exit_mode, functionality, server_cmd,
-};
-use crate::codec::{Reader, Writer};
-use crate::dup::DuplicateFilter;
 #[cfg(feature = "proxy-bidirectional")]
 use crate::frame::GpdfParams;
-use crate::frame::{FrameType, Gpdf};
-use crate::security::{self, Direction};
-use crate::types::{
-    ApplicationId, CommunicationMode, GpdId, IeeeAddress, KeyType, SecurityLevel, alias_seq, cmd,
-    derive_alias,
+use crate::{
+    Error,
+    Result,
+    cluster::{
+        self,
+        CommissioningNotification,
+        GP_CLUSTER_REVISION,
+        GppGpdLink,
+        Notification,
+        NotificationResponse,
+        Pairing,
+        PairingSink,
+        ProxyCommissioningMode,
+        ProxyInfo,
+        ProxyTableRequest,
+        Response,
+        attr,
+        client_cmd,
+        exit_mode,
+        functionality,
+        server_cmd,
+    },
+    codec::{Reader, Writer},
+    dup::DuplicateFilter,
+    frame::{FrameType, Gpdf},
+    security::{self, Direction},
+    types::{
+        ApplicationId,
+        CommunicationMode,
+        GpdId,
+        IeeeAddress,
+        KeyType,
+        SecurityLevel,
+        alias_seq,
+        cmd,
+        derive_alias,
+    },
 };
-use crate::{Error, Result};
+use zigbee_crypto::{AesKey, ForwardAesProvider};
 
 /// Maximum unicast sinks per Proxy Table entry.
 pub const MAX_UNICAST_SINKS: usize = 2;
@@ -137,32 +160,30 @@ pub struct ProxyConfig {
     /// This batched mode applies to reports; event commands (switches) are
     /// written exactly while [`exact_counter_burst`](Self::exact_counter_burst)
     /// allows it (see [`crate::counter`]).
-    pub counter_persist_stride: u32,
+    pub counter_persist_stride:         u32,
     /// Exact counter writes allowed in a burst ([`crate::counter`]); 0 keeps
     /// every entry batched.
-    pub exact_counter_burst: u8,
+    pub exact_counter_burst:            u8,
     /// One exact counter write is refilled per this many milliseconds.
-    pub exact_counter_refill_ms: u32,
+    pub exact_counter_refill_ms:        u32,
     /// gpTxQueueEntryLifetime of a GPDF queued by a GP Response, ms
     /// (bidirectional proxies only).
-    pub tx_queue_lifetime_ms: u32,
+    pub tx_queue_lifetime_ms:           u32,
     /// Number of GP Notification retries after the initial full-unicast
     /// transmission.
     #[cfg(feature = "proxy-full")]
-    pub notification_retry_number: u8,
+    pub notification_retry_number:      u8,
     /// Delay between full-unicast GP Notification transmissions, ms.
     #[cfg(feature = "proxy-full")]
-    pub notification_retry_timer_ms: u8,
+    pub notification_retry_timer_ms:    u8,
     /// Start of a GPDF sent from the gpTxQueue, in µs after the end of the
     /// GPDF that opened the GPD's receive window ([`GP_TX_OFFSET_US`]).
     #[cfg(feature = "proxy-bidirectional")]
-    pub tx_offset_us: u32,
+    pub tx_offset_us:                   u32,
 }
 
 impl Default for ProxyConfig {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
+    fn default() -> Self { Self::DEFAULT }
 }
 
 impl ProxyConfig {
@@ -188,7 +209,7 @@ pub struct UnicastSink {
     /// Sink IEEE address.
     pub ieee: IeeeAddress,
     /// Sink NWK address.
-    pub nwk: u16,
+    pub nwk:  u16,
     /// Full unicast (with GP Notification Response) instead of lightweight.
     pub full: bool,
 }
@@ -206,44 +227,44 @@ pub struct SinkGroup {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyEntry {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:                 GpdId,
     /// EntryActive.
-    pub active: bool,
+    pub active:                 bool,
     /// EntryValid.
-    pub valid: bool,
+    pub valid:                  bool,
     /// GPD MAC sequence number is incremental.
-    pub mac_seq_cap: bool,
+    pub mac_seq_cap:            bool,
     /// Derived groupcast sink present.
-    pub derived_group: bool,
+    pub derived_group:          bool,
     /// FirstToForward.
-    pub first_to_forward: bool,
+    pub first_to_forward:       bool,
     /// InRange.
-    pub in_range: bool,
+    pub in_range:               bool,
     /// GPDfixed.
-    pub gpd_fixed: bool,
+    pub gpd_fixed:              bool,
     /// HasAllUnicastRoutes.
     pub has_all_unicast_routes: bool,
     /// Assigned alias.
-    pub assigned_alias: Option<u16>,
+    pub assigned_alias:         Option<u16>,
     /// Security level.
-    pub security_level: SecurityLevel,
+    pub security_level:         SecurityLevel,
     /// Key type.
-    pub key_type: KeyType,
+    pub key_type:               KeyType,
     /// GPD key (`None` for key types the proxy has no key material for).
-    pub key: Option<AesKey>,
+    pub key:                    Option<AesKey>,
     /// Last accepted security frame counter (or MAC sequence number).
-    pub frame_counter: u32,
+    pub frame_counter:          u32,
     /// Unicast sinks.
-    pub unicast_sinks: heapless::Vec<UnicastSink, MAX_UNICAST_SINKS>,
+    pub unicast_sinks:          heapless::Vec<UnicastSink, MAX_UNICAST_SINKS>,
     /// Commissioned groups.
-    pub groups: heapless::Vec<SinkGroup, MAX_SINK_GROUPS>,
+    pub groups:                 heapless::Vec<SinkGroup, MAX_SINK_GROUPS>,
     /// Groupcast radius (0 = stack default).
-    pub groupcast_radius: u8,
+    pub groupcast_radius:       u8,
     /// Search counter (inactive / invalid entries).
-    pub search_counter: u8,
-    persisted_counter: u32,
+    pub search_counter:         u8,
+    persisted_counter:          u32,
     /// The last write stored the counter exactly ([`crate::counter`]).
-    counter_exact: bool,
+    counter_exact:              bool,
 }
 
 impl ProxyEntry {
@@ -276,9 +297,7 @@ impl ProxyEntry {
     /// Whether the frame counter is stored exactly (written on every
     /// accepted frame) rather than batched; persistence stores this with
     /// the counter ([`crate::counter`]).
-    pub fn counter_exact(&self) -> bool {
-        self.counter_exact
-    }
+    pub fn counter_exact(&self) -> bool { self.counter_exact }
 
     /// The entry as restored from storage that recorded the counter mode
     /// `exact` (storage without the mode restores batched: `false`).
@@ -289,37 +308,23 @@ impl ProxyEntry {
 
     /// Whether `self` and `other` differ at most in the frame counter.
     fn same_except_counter(&mut self, other: &Self) -> bool {
-        let counters = (
-            self.frame_counter,
-            self.persisted_counter,
-            self.counter_exact,
-        );
+        let counters = (self.frame_counter, self.persisted_counter, self.counter_exact);
         self.frame_counter = other.frame_counter;
         self.persisted_counter = other.persisted_counter;
         self.counter_exact = other.counter_exact;
         let same = *self == *other;
-        (
-            self.frame_counter,
-            self.persisted_counter,
-            self.counter_exact,
-        ) = counters;
+        (self.frame_counter, self.persisted_counter, self.counter_exact) = counters;
         same
     }
 
     /// Whether any sink communication mode remains.
-    pub fn has_sinks(&self) -> bool {
-        self.derived_group || !self.unicast_sinks.is_empty() || !self.groups.is_empty()
-    }
+    pub fn has_sinks(&self) -> bool { self.derived_group || !self.unicast_sinks.is_empty() || !self.groups.is_empty() }
 
     /// The alias used for groupcast forwarding of this GPD.
-    pub fn alias(&self) -> u16 {
-        self.assigned_alias
-            .unwrap_or_else(|| derive_alias(&self.gpd_id))
-    }
+    pub fn alias(&self) -> u16 { self.assigned_alias.unwrap_or_else(|| derive_alias(&self.gpd_id)) }
 
     fn uses_group(&self, group: u16) -> bool {
-        (self.derived_group && derive_alias(&self.gpd_id) == group)
-            || self.groups.iter().any(|g| g.group == group)
+        (self.derived_group && derive_alias(&self.gpd_id) == group) || self.groups.iter().any(|g| g.group == group)
     }
 
     /// Encode in the Proxy Table attribute format (GP 1.1 Table 39).
@@ -348,7 +353,7 @@ impl ProxyEntry {
             GpdId::Ieee { ieee, endpoint } => {
                 w.bytes(&ieee)?;
                 w.u8(endpoint)?;
-            }
+            },
         }
         if let Some(a) = self.assigned_alias {
             w.u16(a)?;
@@ -361,11 +366,7 @@ impl ProxyEntry {
             w.u32(self.frame_counter)?;
         }
         let write_sinks = |w: &mut Writer<'_>, want_full: bool| -> Result<()> {
-            let n = self
-                .unicast_sinks
-                .iter()
-                .filter(|s| s.full == want_full)
-                .count();
+            let n = self.unicast_sinks.iter().filter(|s| s.full == want_full).count();
             w.u8(n as u8)?;
             for s in self.unicast_sinks.iter().filter(|s| s.full == want_full) {
                 w.bytes(&s.ieee)?;
@@ -404,11 +405,8 @@ impl ProxyEntry {
             ApplicationId::SrcId => GpdId::SrcId(r.u32()?),
             ApplicationId::Ieee => {
                 let ieee = r.array::<8>()?;
-                GpdId::Ieee {
-                    ieee,
-                    endpoint: r.u8()?,
-                }
-            }
+                GpdId::Ieee { ieee, endpoint: r.u8()? }
+            },
             ApplicationId::Lped => return Err(Error::Unsupported),
         };
         let mut e = Self::new(gpd_id);
@@ -442,9 +440,7 @@ impl ProxyEntry {
             for _ in 0..n {
                 let ieee = r.array::<8>()?;
                 let nwk = r.u16()?;
-                e.unicast_sinks
-                    .push(UnicastSink { ieee, nwk, full })
-                    .map_err(|_| Error::BufferFull)?;
+                e.unicast_sinks.push(UnicastSink { ieee, nwk, full }).map_err(|_| Error::BufferFull)?;
             }
             Ok(())
         };
@@ -457,10 +453,7 @@ impl ProxyEntry {
                 let group = r.u16()?;
                 let alias = r.u16()?;
                 e.groups
-                    .push(SinkGroup {
-                        group,
-                        alias: (alias != 0xFFFF).then_some(alias),
-                    })
+                    .push(SinkGroup { group, alias: (alias != 0xFFFF).then_some(alias) })
                     .map_err(|_| Error::BufferFull)?;
             }
         }
@@ -509,7 +502,7 @@ pub enum DestAddr {
     /// APS unicast.
     Unicast {
         /// Sink NWK address.
-        nwk: u16,
+        nwk:  u16,
         /// Sink IEEE address, when known.
         ieee: Option<IeeeAddress>,
     },
@@ -524,7 +517,7 @@ pub enum TxFrame {
         /// ZCL command identifier ([`server_cmd`]).
         command_id: u8,
         /// ZCL payload.
-        payload: heapless::Vec<u8, MAX_GP_COMMAND_LEN>,
+        payload:    heapless::Vec<u8, MAX_GP_COMMAND_LEN>,
     },
     /// ZDO `Device_annce` for an alias (A.3.6.3.4.2): NWK address = alias,
     /// IEEE 0xFFFFFFFFFFFFFFFF, ZDO TSN 0.
@@ -538,20 +531,20 @@ pub enum TxFrame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpTx {
     /// Destination.
-    pub dest: DestAddr,
+    pub dest:   DestAddr,
     /// NWK alias source address and sequence number, if aliasing is used.
-    pub alias: Option<(u16, u8)>,
+    pub alias:  Option<(u16, u8)>,
     /// NWK radius (0 = stack default).
     pub radius: u8,
     /// Frame to send.
-    pub frame: TxFrame,
+    pub frame:  TxFrame,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Dest {
-    addr: DestAddr,
-    alias: Option<(u16, u8)>,
-    radius: u8,
+    addr:         DestAddr,
+    alias:        Option<(u16, u8)>,
+    radius:       u8,
     #[cfg(feature = "proxy-full")]
     full_unicast: bool,
 }
@@ -559,26 +552,26 @@ struct Dest {
 #[cfg(feature = "proxy-full")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NotificationRetry {
-    due_ms: u32,
-    gpd_id: GpdId,
+    due_ms:        u32,
+    gpd_id:        GpdId,
     frame_counter: u32,
-    sink_nwk: u16,
-    sink_ieee: IeeeAddress,
-    tx: GpTx,
-    retries_left: u8,
+    sink_nwk:      u16,
+    sink_ieee:     IeeeAddress,
+    tx:            GpTx,
+    retries_left:  u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pending {
-    due_ms: u32,
+    due_ms:      u32,
     /// GPDF identity (GPD, counter) for cancellation by other proxies.
-    origin: Option<(GpdId, u32)>,
+    origin:      Option<(GpdId, u32)>,
     rx_after_tx: bool,
-    link: GppGpdLink,
-    frame: TxFrame,
-    dests: heapless::Vec<Dest, MAX_DESTINATIONS>,
+    link:        GppGpdLink,
+    frame:       TxFrame,
+    dests:       heapless::Vec<Dest, MAX_DESTINATIONS>,
     /// At least one destination was handed out by `poll`.
-    started: bool,
+    started:     bool,
 }
 
 /// One gpTxQueue entry: a GPDF waiting for the GPD's next `rxAfterTx`
@@ -588,23 +581,23 @@ struct Pending {
 struct TxQueueEntry {
     /// GPD the frame is for; SrcID 0 for a Maintenance frame (Channel
     /// Configuration).
-    gpd_id: GpdId,
+    gpd_id:     GpdId,
     command_id: u8,
-    payload: heapless::Vec<u8, MAX_DOWNLINK_PAYLOAD>,
+    payload:    heapless::Vec<u8, MAX_DOWNLINK_PAYLOAD>,
     expires_ms: u32,
     /// Queued by this node's own sink (a combo commissioning a GPD it hears
     /// directly): kept when another sink's Response appoints another
     /// TempMaster, and not replaced by another sink's Response.
     #[cfg(feature = "sink")]
-    local: bool,
+    local:      bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CommissioningState {
-    originator: u16,
-    deadline_ms: Option<u32>,
+    originator:            u16,
+    deadline_ms:           Option<u32>,
     exit_on_first_pairing: bool,
-    unicast: bool,
+    unicast:               bool,
 }
 
 /// Why a GPDF did not produce a transmission.
@@ -672,10 +665,7 @@ pub enum CommissioningExit {
 pub enum CommissioningEvent {
     /// Commissioning mode entered. `window_s` is `None` when the window
     /// ends only on an explicit exit or the first pairing.
-    Entered {
-        originator: u16,
-        window_s: Option<u16>,
-    },
+    Entered { originator: u16, window_s: Option<u16> },
     /// The originator sent a new enter command while the proxy was in
     /// commissioning mode; the previous window ends and this one starts.
     Replaced { window_s: Option<u16> },
@@ -687,7 +677,7 @@ pub enum CommissioningEvent {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandEffects {
     /// GPEP group membership changes.
-    pub groups: heapless::Vec<GroupChange, 4>,
+    pub groups:        heapless::Vec<GroupChange, 4>,
     /// Commissioning mode transition, if any.
     pub commissioning: Option<CommissioningEvent>,
 }
@@ -697,10 +687,10 @@ pub struct CommandEffects {
 pub struct ForwardStats {
     /// GPDF forwards (GP Notification / Commissioning Notification) whose
     /// first transmission [`Proxy::poll`] handed out.
-    pub sent: u32,
+    pub sent:             u32,
     /// GPDF forwards cancelled before any transmission because another
     /// proxy tunnelled the same GPDF first (A.3.5.2.1).
-    pub cancelled: u32,
+    pub cancelled:        u32,
     /// Full-unicast forwards whose retry state could not be queued.
     #[cfg(feature = "proxy-full")]
     pub retry_queue_full: u32,
@@ -711,7 +701,7 @@ pub struct ForwardStats {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CancelledForward {
     /// GPD of the cancelled forward.
-    pub gpd_id: GpdId,
+    pub gpd_id:        GpdId,
     /// Security frame counter / sequence number of the GPDF.
     pub frame_counter: u32,
 }
@@ -719,54 +709,52 @@ pub struct CancelledForward {
 /// The Green Power proxy state machine with `N` Proxy Table entries and a
 /// transmission queue of `Q` scheduled GPDF forwards.
 pub struct Proxy<const N: usize, const Q: usize> {
-    config: ProxyConfig,
-    own_nwk: u16,
-    table: heapless::Vec<ProxyEntry, N>,
-    dup: DuplicateFilter<8>,
-    commissioning: Option<CommissioningState>,
-    pending: heapless::Vec<Pending, Q>,
+    config:                  ProxyConfig,
+    own_nwk:                 u16,
+    table:                   heapless::Vec<ProxyEntry, N>,
+    dup:                     DuplicateFilter<8>,
+    commissioning:           Option<CommissioningState>,
+    pending:                 heapless::Vec<Pending, Q>,
     #[cfg(feature = "proxy-full")]
-    notification_retries: heapless::Vec<NotificationRetry, NOTIFICATION_RETRY_QUEUE_LEN>,
-    dirty: bool,
+    notification_retries:    heapless::Vec<NotificationRetry, NOTIFICATION_RETRY_QUEUE_LEN>,
+    dirty:                   bool,
     /// Bounds exact frame-counter writes ([`crate::counter`]).
-    exact_budget: crate::counter::ExactBudget,
+    exact_budget:            crate::counter::ExactBudget,
     /// The GP Response being handled came from this node's own sink.
     #[cfg(feature = "sink")]
-    response_from_own_sink: bool,
+    response_from_own_sink:  bool,
     /// The commissioning window elapsed and the owner was not told yet.
     commissioning_timed_out: bool,
-    stats: ForwardStats,
+    stats:                   ForwardStats,
     #[cfg(feature = "proxy-bidirectional")]
-    bidi: Bidirectional,
+    bidi:                    Bidirectional,
 }
 
 /// TempMaster state of a bidirectional proxy.
 #[cfg(feature = "proxy-bidirectional")]
 struct Bidirectional {
     /// The platform transmits a GPDF at gpTxOffset after a received GPDF.
-    capable: bool,
+    capable:             bool,
     /// IEEE 802.15.4 channel of the network (0 = unknown).
     operational_channel: u8,
-    tx_queue: heapless::Vec<TxQueueEntry, GP_TX_QUEUE_LEN>,
+    tx_queue:            heapless::Vec<TxQueueEntry, GP_TX_QUEUE_LEN>,
     /// GPD this proxy was last appointed TempMaster for; it uses the
     /// shortest tunnelling delay for that GPD (A.3.9.1 step 12).
-    temp_master_for: Option<GpdId>,
+    temp_master_for:     Option<GpdId>,
     /// Temporary transmit channel for a Channel Configuration delivery
     /// (A.3.9.1 step 8), and when the proxy gives up waiting there.
     #[cfg(feature = "proxy-full")]
-    transmit_channel: Option<TransmitChannel>,
+    transmit_channel:    Option<TransmitChannel>,
 }
 
 #[cfg(feature = "proxy-full")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TransmitChannel {
-    channel: u8,
+    channel:  u8,
     until_ms: u32,
 }
 
-fn due(now: u32, deadline: u32) -> bool {
-    now.wrapping_sub(deadline) < 0x8000_0000
-}
+fn due(now: u32, deadline: u32) -> bool { now.wrapping_sub(deadline) < 0x8000_0000 }
 
 /// gppTunnelingDelay (GP 1.1.1 A.3.6.3.1) for a GPDF received with `link`.
 ///
@@ -775,12 +763,7 @@ fn due(now: u32, deadline: u32) -> bool {
 /// the TempMaster) gives `Dmin`; `no_route` gives `Dmin + Dmax`; otherwise
 /// `Dmin` plus [`QUALITY_STEP_MS`] per Link quality step below Excellent
 /// (0, 32, 64 or 96 ms).
-pub fn tunneling_delay_ms(
-    rx_after_tx: bool,
-    shortest: bool,
-    no_route: bool,
-    link: GppGpdLink,
-) -> u32 {
+pub fn tunneling_delay_ms(rx_after_tx: bool, shortest: bool, no_route: bool, link: GppGpdLink) -> u32 {
     let d_min = if rx_after_tx { D_MIN_B_MS } else { D_MIN_U_MS };
     if no_route {
         return d_min + D_MAX_MS;
@@ -828,21 +811,17 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
 
     fn counter_policy(&self) -> crate::counter::CounterPolicy {
         crate::counter::CounterPolicy {
-            stride: self.config.counter_persist_stride.max(1),
-            exact_burst: self.config.exact_counter_burst,
+            stride:          self.config.counter_persist_stride.max(1),
+            exact_burst:     self.config.exact_counter_burst,
             exact_refill_ms: self.config.exact_counter_refill_ms,
         }
     }
 
     /// Active configuration.
-    pub fn config(&self) -> &ProxyConfig {
-        &self.config
-    }
+    pub fn config(&self) -> &ProxyConfig { &self.config }
 
     /// Replace the configuration (product policy).
-    pub fn set_config(&mut self, config: ProxyConfig) {
-        self.config = config;
-    }
+    pub fn set_config(&mut self, config: ProxyConfig) { self.config = config; }
 
     /// Drop the Proxy Table and all volatile state (leave / factory reset).
     /// The emptied table is reported by [`take_dirty`](Self::take_dirty) so
@@ -919,21 +898,14 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// network transmissions.
     #[cfg(feature = "proxy-full")]
     pub fn transmit_channel(&self, now_ms: u32) -> Option<u8> {
-        self.bidi
-            .transmit_channel
-            .filter(|t| !due(now_ms, t.until_ms))
-            .map(|t| t.channel)
+        self.bidi.transmit_channel.filter(|t| !due(now_ms, t.until_ms)).map(|t| t.channel)
     }
 
     /// Leave the transmit channel once its delivery is done or timed out,
     /// dropping an undelivered Channel Configuration.
     #[cfg(feature = "proxy-full")]
     fn expire_transmit_channel(&mut self, now_ms: u32) {
-        if self
-            .bidi
-            .transmit_channel
-            .is_some_and(|t| due(now_ms, t.until_ms))
-        {
+        if self.bidi.transmit_channel.is_some_and(|t| due(now_ms, t.until_ms)) {
             self.end_transmit_channel();
         }
     }
@@ -948,14 +920,10 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// Drop a pending Channel Configuration delivery, e.g. when the radio
     /// cannot tune to its transmit channel.
     #[cfg(feature = "proxy-full")]
-    pub fn abandon_transmit_channel(&mut self) {
-        self.end_transmit_channel();
-    }
+    pub fn abandon_transmit_channel(&mut self) { self.end_transmit_channel(); }
 
     #[cfg(feature = "proxy-full")]
-    fn on_transmit_channel(&self, now_ms: u32) -> bool {
-        self.transmit_channel(now_ms).is_some()
-    }
+    fn on_transmit_channel(&self, now_ms: u32) -> bool { self.transmit_channel(now_ms).is_some() }
 
     /// Whether this proxy has no gpTxQueue room for `gpd` (Notification
     /// option gppTxQueueFull, A.3.5.2.1). A proxy that cannot act as
@@ -987,26 +955,18 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     }
 
     /// Update this node's NWK address (after join / rejoin / conflict).
-    pub fn set_own_nwk(&mut self, nwk: u16) {
-        self.own_nwk = nwk;
-    }
+    pub fn set_own_nwk(&mut self, nwk: u16) { self.own_nwk = nwk; }
 
     /// Whether the proxy is in commissioning mode.
-    pub fn in_commissioning_mode(&self) -> bool {
-        self.commissioning.is_some()
-    }
+    pub fn in_commissioning_mode(&self) -> bool { self.commissioning.is_some() }
 
     /// Returns and clears the "commissioning window elapsed" event. The
     /// window is closed by [`poll`](Self::poll) or by the next Green Power
     /// cluster command once its deadline passed; check this after both.
-    pub fn take_commissioning_timeout(&mut self) -> bool {
-        core::mem::take(&mut self.commissioning_timed_out)
-    }
+    pub fn take_commissioning_timeout(&mut self) -> bool { core::mem::take(&mut self.commissioning_timed_out) }
 
     /// GPDF forwarding counters since start-up.
-    pub fn forward_stats(&self) -> ForwardStats {
-        self.stats
-    }
+    pub fn forward_stats(&self) -> ForwardStats { self.stats }
 
     fn expire_commissioning(&mut self, now_ms: u32) {
         if let Some(c) = self.commissioning
@@ -1018,9 +978,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     }
 
     /// Proxy Table entries.
-    pub fn entries(&self) -> &[ProxyEntry] {
-        &self.table
-    }
+    pub fn entries(&self) -> &[ProxyEntry] { &self.table }
 
     /// Restore an entry from persistent storage.
     ///
@@ -1031,9 +989,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// persisted value stays the stored one.
     pub fn restore(&mut self, mut entry: ProxyEntry) -> Result<()> {
         if entry.security_level.is_protected() {
-            entry.frame_counter = self
-                .counter_policy()
-                .restore_floor(entry.persisted_counter, entry.counter_exact);
+            entry.frame_counter = self.counter_policy().restore_floor(entry.persisted_counter, entry.counter_exact);
         }
         if let Some(i) = self.find(&entry.gpd_id) {
             self.table[i] = entry;
@@ -1068,17 +1024,17 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             attr::GPP_MAX_PROXY_TABLE_ENTRIES => {
                 w.u8(N.min(u8::MAX as usize) as u8)?;
                 UINT8
-            }
+            },
             #[cfg(feature = "proxy-full")]
             attr::GPP_NOTIFICATION_RETRY_NUMBER => {
                 w.u8(self.config.notification_retry_number)?;
                 UINT8
-            }
+            },
             #[cfg(feature = "proxy-full")]
             attr::GPP_NOTIFICATION_RETRY_TIMER => {
                 w.u8(self.config.notification_retry_timer_ms)?;
                 UINT8
-            }
+            },
             attr::PROXY_TABLE => {
                 let mut total = 0usize;
                 let mut tmp = [0u8; MAX_ENTRY_ENCODED_LEN];
@@ -1091,13 +1047,9 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
                     w.bytes(&tmp[..n])?;
                 }
                 LONG_OCTET_STRING
-            }
+            },
             attr::GPP_FUNCTIONALITY => {
-                let bidirectional = if self.bidirectional() {
-                    functionality::BIDIRECTIONAL
-                } else {
-                    0
-                };
+                let bidirectional = if self.bidirectional() { functionality::BIDIRECTIONAL } else { 0 };
                 let full_proxy = if cfg!(feature = "proxy-full") {
                     functionality::FULL_UNICAST | functionality::IEEE_ADDRESS
                 } else {
@@ -1105,35 +1057,29 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
                 };
                 w.u24(functionality::BASIC_PROXY | bidirectional | full_proxy)?;
                 BITMAP24
-            }
+            },
             attr::GPP_ACTIVE_FUNCTIONALITY => {
                 // A.3.4.2.8: GP feature set, remaining sub-fields reserved 1.
                 w.u24(0x00FF_FFFF)?;
                 BITMAP24
-            }
+            },
             attr::CLUSTER_REVISION => {
                 w.u16(GP_CLUSTER_REVISION)?;
                 UINT16
-            }
+            },
             _ => return Ok(None),
         };
         Ok(Some((data_type, w.len())))
     }
 
     /// Returns and clears the "table changed, persist it" flag.
-    pub fn take_dirty(&mut self) -> bool {
-        core::mem::take(&mut self.dirty)
-    }
+    pub fn take_dirty(&mut self) -> bool { core::mem::take(&mut self.dirty) }
 
     /// Set the "table changed, persist it" flag again, e.g. after the owner
     /// failed to persist a snapshot.
-    pub fn mark_dirty(&mut self) {
-        self.dirty = true;
-    }
+    pub fn mark_dirty(&mut self) { self.dirty = true; }
 
-    fn find(&self, gpd: &GpdId) -> Option<usize> {
-        self.table.iter().position(|e| e.gpd_id.matches(gpd))
-    }
+    fn find(&self, gpd: &GpdId) -> Option<usize> { self.table.iter().position(|e| e.gpd_id.matches(gpd)) }
 
     /// Next time `poll` has work, if any.
     pub fn next_deadline(&self) -> Option<u32> {
@@ -1172,30 +1118,18 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             }
         }
         #[cfg(feature = "proxy-full")]
-        if let Some(i) = self
-            .notification_retries
-            .iter()
-            .position(|r| due(now_ms, r.due_ms))
-        {
+        if let Some(i) = self.notification_retries.iter().position(|r| due(now_ms, r.due_ms)) {
             let mut retry = self.notification_retries.remove(i);
             let sink = self.find(&retry.gpd_id).and_then(|i| {
-                self.table[i]
-                    .unicast_sinks
-                    .iter()
-                    .find(|sink| sink.ieee == retry.sink_ieee && sink.full)
-                    .copied()
+                self.table[i].unicast_sinks.iter().find(|sink| sink.ieee == retry.sink_ieee && sink.full).copied()
             });
             if let Some(sink) = sink {
                 retry.sink_nwk = sink.nwk;
-                retry.tx.dest = DestAddr::Unicast {
-                    nwk: sink.nwk,
-                    ieee: Some(sink.ieee),
-                };
+                retry.tx.dest = DestAddr::Unicast { nwk: sink.nwk, ieee: Some(sink.ieee) };
                 let tx = retry.tx.clone();
                 if retry.retries_left > 1 {
                     retry.retries_left -= 1;
-                    retry.due_ms =
-                        now_ms.wrapping_add(u32::from(self.config.notification_retry_timer_ms));
+                    retry.due_ms = now_ms.wrapping_add(u32::from(self.config.notification_retry_timer_ms));
                     let _ = self.notification_retries.push(retry);
                 }
                 return Some(tx);
@@ -1208,23 +1142,14 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         }
         p.started = true;
         let d = p.dests.remove(0);
-        let tx = GpTx {
-            dest: d.addr,
-            alias: d.alias,
-            radius: d.radius,
-            frame: p.frame.clone(),
-        };
+        let tx = GpTx { dest: d.addr, alias: d.alias, radius: d.radius, frame: p.frame.clone() };
         let forwarded_group = matches!(d.addr, DestAddr::Group(_));
         let origin = p.origin;
         #[cfg(feature = "proxy-full")]
         let retry = (d.full_unicast && self.config.notification_retry_number > 0)
             .then(|| {
                 let (gpd_id, frame_counter) = origin?;
-                let DestAddr::Unicast {
-                    nwk: sink_nwk,
-                    ieee: Some(sink_ieee),
-                } = d.addr
-                else {
+                let DestAddr::Unicast { nwk: sink_nwk, ieee: Some(sink_ieee) } = d.addr else {
                     return None;
                 };
                 Some(NotificationRetry {
@@ -1256,9 +1181,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         Some(tx)
     }
 
-    fn schedule(&mut self, p: Pending) -> Result<()> {
-        self.pending.push(p).map_err(|_| Error::BufferFull)
-    }
+    fn schedule(&mut self, p: Pending) -> Result<()> { self.pending.push(p).map_err(|_| Error::BufferFull) }
 
     /// Drop pending forwards of GPDF (`gpd`, `counter`) for which `drop`
     /// holds; counts those not yet transmitted as cancelled.
@@ -1271,18 +1194,13 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         let mut cancelled = None;
         let stats = &mut self.stats;
         self.pending.retain(|p| {
-            let same = p
-                .origin
-                .is_some_and(|(g, c)| g.matches(gpd) && c == counter);
+            let same = p.origin.is_some_and(|(g, c)| g.matches(gpd) && c == counter);
             if !same || !drop(p) {
                 return true;
             }
             if !p.started {
                 stats.cancelled = stats.cancelled.wrapping_add(1);
-                cancelled = Some(CancelledForward {
-                    gpd_id: *gpd,
-                    frame_counter: counter,
-                });
+                cancelled = Some(CancelledForward { gpd_id: *gpd, frame_counter: counter });
             }
             false
         });
@@ -1319,26 +1237,21 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         let gpd = h.gpd_id.unwrap_or(GpdId::SrcId(0));
         let entry_idx = self.find(&gpd);
         let protected = h.security_level.is_protected();
-        let counter = if protected {
-            h.frame_counter
-        } else {
-            frame.mac_seq as u32
-        };
+        let counter = if protected { h.frame_counter } else { frame.mac_seq as u32 };
 
         // Security processing (GP-SEC, A.3.7.3).
         let mut clear = security::GpdPayload::new();
         let sec_ok = if protected {
             match entry_idx.and_then(|i| {
                 let e = &self.table[i];
-                let key_ok = e.security_level == h.security_level
-                    && e.key_type.is_individual() == h.individual_key;
+                let key_ok = e.security_level == h.security_level && e.key_type.is_individual() == h.individual_key;
                 key_ok.then_some(e.key).flatten()
             }) {
                 Some(key) => match security::open(aes, &key, frame, Direction::FromGpd) {
                     Ok(pt) => {
                         clear = pt;
                         true
-                    }
+                    },
                     Err(_) => false,
                 },
                 None => false,
@@ -1349,8 +1262,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         };
 
         let command_id = if sec_ok { clear.first().copied() } else { None };
-        let commissioning_cmd =
-            command_id.is_some_and(cmd::is_commissioning) || h.frame_type == FrameType::Maintenance;
+        let commissioning_cmd = command_id.is_some_and(cmd::is_commissioning) || h.frame_type == FrameType::Maintenance;
 
         if self.commissioning.is_some() && (!sec_ok || commissioning_cmd || h.auto_commissioning) {
             if gpd.is_reserved() && command_id != Some(cmd::CHANNEL_REQUEST) {
@@ -1376,9 +1288,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             if !e.active || !e.valid {
                 return GpdfOutcome::Dropped(NoEntry);
             }
-            if e.security_level != h.security_level
-                || (protected && e.key_type.is_individual() != h.individual_key)
-            {
+            if e.security_level != h.security_level || (protected && e.key_type.is_individual() != h.individual_key) {
                 return GpdfOutcome::Dropped(SecurityMismatch);
             }
         }
@@ -1435,62 +1345,43 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         }
     }
 
-    fn notification(
-        &mut self,
-        i: usize,
-        frame: &Gpdf<'_>,
-        clear: &[u8],
-        link: GppGpdLink,
-        now_ms: u32,
-    ) -> Result<()> {
+    fn notification(&mut self, i: usize, frame: &Gpdf<'_>, clear: &[u8], link: GppGpdLink, now_ms: u32) -> Result<()> {
         let h = &frame.header;
         let e = &self.table[i];
         let light_unicast = e.unicast_sinks.iter().any(|s| !s.full);
         let full_unicast = e.unicast_sinks.iter().any(|s| s.full);
         let n = Notification {
-            gpd_id: e.gpd_id,
-            also_unicast: light_unicast || full_unicast,
-            also_derived_group: e.derived_group,
+            gpd_id:                  e.gpd_id,
+            also_unicast:            light_unicast || full_unicast,
+            also_derived_group:      e.derived_group,
             also_commissioned_group: !e.groups.is_empty(),
-            security_level: h.security_level,
-            key_type: if h.security_level.is_protected() {
-                e.key_type
-            } else {
-                KeyType::NoKey
-            },
-            rx_after_tx: h.rx_after_tx,
-            tx_queue_full: h.rx_after_tx && self.tx_queue_full_for(&e.gpd_id, now_ms),
-            bidirectional_cap: self.bidirectional(),
-            frame_counter: if h.security_level.is_protected() {
+            security_level:          h.security_level,
+            key_type:                if h.security_level.is_protected() { e.key_type } else { KeyType::NoKey },
+            rx_after_tx:             h.rx_after_tx,
+            tx_queue_full:           h.rx_after_tx && self.tx_queue_full_for(&e.gpd_id, now_ms),
+            bidirectional_cap:       self.bidirectional(),
+            frame_counter:           if h.security_level.is_protected() {
                 h.frame_counter
             } else {
                 frame.mac_seq as u32
             },
-            command_id: clear[0],
-            payload: Some(&clear[1..]),
-            proxy_info: if h.rx_after_tx {
-                ProxyInfo::Link {
-                    gpp_short: self.own_nwk,
-                    link,
-                }
+            command_id:              clear[0],
+            payload:                 Some(&clear[1..]),
+            proxy_info:              if h.rx_after_tx {
+                ProxyInfo::Link { gpp_short: self.own_nwk, link }
             } else {
                 ProxyInfo::None
             },
         };
         let mut payload = heapless::Vec::<u8, MAX_GP_COMMAND_LEN>::new();
-        payload
-            .resize_default(MAX_GP_COMMAND_LEN)
-            .map_err(|_| Error::BufferFull)?;
+        payload.resize_default(MAX_GP_COMMAND_LEN).map_err(|_| Error::BufferFull)?;
         let len = n.encode(&mut payload)?;
         payload.truncate(len);
 
         let mut dests = heapless::Vec::<Dest, MAX_DESTINATIONS>::new();
         for s in &e.unicast_sinks {
             let _ = dests.push(Dest {
-                addr: DestAddr::Unicast {
-                    nwk: s.nwk,
-                    ieee: Some(s.ieee),
-                },
+                addr: DestAddr::Unicast { nwk: s.nwk, ieee: Some(s.ieee) },
                 alias: None,
                 radius: 0,
                 #[cfg(feature = "proxy-full")]
@@ -1500,10 +1391,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         if e.derived_group {
             let _ = dests.push(Dest {
                 addr: DestAddr::Group(derive_alias(&e.gpd_id)),
-                alias: Some((
-                    e.alias(),
-                    alias_seq::derive(frame.mac_seq, alias_seq::DERIVED_GROUPCAST),
-                )),
+                alias: Some((e.alias(), alias_seq::derive(frame.mac_seq, alias_seq::DERIVED_GROUPCAST))),
                 radius: e.groupcast_radius,
                 #[cfg(feature = "proxy-full")]
                 full_unicast: false,
@@ -1527,8 +1415,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         // FirstToForward only counts for full unicast (A.3.6.3.1); a
         // TempMaster always uses the shortest delay (A.3.9.1 step 12).
         let delay = if full_unicast || h.rx_after_tx {
-            let shortest =
-                (full_unicast && e.first_to_forward) || self.is_temp_master_for(&e.gpd_id);
+            let shortest = (full_unicast && e.first_to_forward) || self.is_temp_master_for(&e.gpd_id);
             tunneling_delay_ms(h.rx_after_tx, shortest, false, link)
         } else {
             D_MIN_U_MS
@@ -1539,10 +1426,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             origin,
             rx_after_tx: h.rx_after_tx,
             link,
-            frame: TxFrame::GpCommand {
-                command_id: server_cmd::NOTIFICATION,
-                payload,
-            },
+            frame: TxFrame::GpCommand { command_id: server_cmd::NOTIFICATION, payload },
             dests,
             started: false,
         })
@@ -1587,17 +1471,10 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             key_type,
             security_failed,
             bidirectional_cap: self.bidirectional(),
-            frame_counter: if protected {
-                h.frame_counter
-            } else {
-                frame.mac_seq as u32
-            },
+            frame_counter: if protected { h.frame_counter } else { frame.mac_seq as u32 },
             command_id,
             payload: Some(payload),
-            proxy_info: ProxyInfo::Link {
-                gpp_short: self.own_nwk,
-                link,
-            },
+            proxy_info: ProxyInfo::Link { gpp_short: self.own_nwk, link },
         };
         let mut buf = heapless::Vec::<u8, MAX_GP_COMMAND_LEN>::new();
         let _ = buf.resize_default(MAX_GP_COMMAND_LEN);
@@ -1608,26 +1485,14 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
 
         let mut dests = heapless::Vec::<Dest, MAX_DESTINATIONS>::new();
         let (dest_addr, alias) = if c.unicast {
-            (
-                DestAddr::Unicast {
-                    nwk: c.originator,
-                    ieee: None,
-                },
-                None,
-            )
+            (DestAddr::Unicast { nwk: c.originator, ieee: None }, None)
         } else if h.rx_after_tx {
             (DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE), None)
         } else {
-            let alias = self
-                .find(gpd)
-                .map(|i| self.table[i].alias())
-                .unwrap_or_else(|| derive_alias(gpd));
+            let alias = self.find(gpd).map(|i| self.table[i].alias()).unwrap_or_else(|| derive_alias(gpd));
             (
                 DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE),
-                Some((
-                    alias,
-                    alias_seq::derive(frame.mac_seq, alias_seq::COMMISSIONING_NOTIFICATION),
-                )),
+                Some((alias, alias_seq::derive(frame.mac_seq, alias_seq::COMMISSIONING_NOTIFICATION))),
             )
         };
         let _ = dests.push(Dest {
@@ -1647,10 +1512,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             origin: Some((*gpd, n.frame_counter)),
             rx_after_tx: h.rx_after_tx,
             link,
-            frame: TxFrame::GpCommand {
-                command_id: server_cmd::COMMISSIONING_NOTIFICATION,
-                payload: buf,
-            },
+            frame: TxFrame::GpCommand { command_id: server_cmd::COMMISSIONING_NOTIFICATION, payload: buf },
             dests,
             started: false,
         }) {
@@ -1677,11 +1539,11 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             client_cmd::PROXY_COMMISSIONING_MODE => {
                 let m = ProxyCommissioningMode::decode(payload)?;
                 self.on_proxy_commissioning_mode(src_nwk, &m, now_ms, &mut fx);
-            }
+            },
             client_cmd::PAIRING => {
                 let p = Pairing::decode(payload)?;
                 self.on_pairing(&p, now_ms, &mut fx)?;
-            }
+            },
             client_cmd::RESPONSE => {
                 let r = Response::decode(payload)?;
                 #[cfg(feature = "sink")]
@@ -1689,7 +1551,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
                     self.response_from_own_sink = src_nwk == self.own_nwk;
                 }
                 self.on_response(&r, now_ms)?;
-            }
+            },
             client_cmd::NOTIFICATION_RESPONSE => {
                 let r = NotificationResponse::decode(payload)?;
                 #[cfg(feature = "proxy-full")]
@@ -1702,30 +1564,20 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
                         self.dirty = true;
                     }
                 }
-            }
+            },
             client_cmd::PROXY_TABLE_REQUEST => {
                 let req = ProxyTableRequest::decode(payload)?;
                 *reply = Some(self.proxy_table_response(src_nwk, &req)?);
-            }
+            },
             _ => return Err(Error::Unsupported),
         }
         Ok(fx)
     }
 
     #[cfg(feature = "proxy-full")]
-    fn acknowledge_notification(
-        &mut self,
-        src_nwk: u16,
-        gpd_id: &GpdId,
-        frame_counter: u32,
-        no_pairing: bool,
-    ) {
+    fn acknowledge_notification(&mut self, src_nwk: u16, gpd_id: &GpdId, frame_counter: u32, no_pairing: bool) {
         let current_sink = self.find(gpd_id).and_then(|i| {
-            self.table[i]
-                .unicast_sinks
-                .iter()
-                .find(|sink| sink.nwk == src_nwk && sink.full)
-                .map(|sink| sink.ieee)
+            self.table[i].unicast_sinks.iter().find(|sink| sink.nwk == src_nwk && sink.full).map(|sink| sink.ieee)
         });
         self.notification_retries.retain(|retry| {
             let same_delivery = retry.gpd_id.matches(gpd_id)
@@ -1763,19 +1615,16 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         let replaced = self
             .commissioning
             .replace(CommissioningState {
-                originator: src_nwk,
-                deadline_ms: window.map(|w| now_ms.wrapping_add(w as u32 * 1000)),
+                originator:            src_nwk,
+                deadline_ms:           window.map(|w| now_ms.wrapping_add(w as u32 * 1000)),
                 exit_on_first_pairing: m.exit_mode & exit_mode::ON_FIRST_PAIRING != 0,
-                unicast: m.unicast,
+                unicast:               m.unicast,
             })
             .is_some();
         fx.commissioning = Some(if replaced {
             CommissioningEvent::Replaced { window_s: window }
         } else {
-            CommissioningEvent::Entered {
-                originator: src_nwk,
-                window_s: window,
-            }
+            CommissioningEvent::Entered { originator: src_nwk, window_s: window }
         });
     }
 
@@ -1827,15 +1676,15 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
                 (CommunicationMode::DerivedGroupcast, _) => {
                     e.derived_group = false;
                     released = Some(derive_alias(&e.gpd_id));
-                }
+                },
                 (CommunicationMode::CommissionedGroupcast, PairingSink::Group(g)) => {
                     e.groups.retain(|x| x.group != g);
                     released = Some(g);
-                }
+                },
                 (_, PairingSink::Unicast { ieee, .. }) => {
                     e.unicast_sinks.retain(|s| s.ieee != ieee);
-                }
-                _ => {}
+                },
+                _ => {},
             }
             if !e.has_sinks() {
                 let e = self.table.swap_remove(i);
@@ -1854,11 +1703,9 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         let i = match idx {
             Some(i) => i,
             None => {
-                self.table
-                    .push(ProxyEntry::new(p.gpd_id))
-                    .map_err(|_| Error::BufferFull)?;
+                self.table.push(ProxyEntry::new(p.gpd_id)).map_err(|_| Error::BufferFull)?;
                 self.table.len() - 1
-            }
+            },
         };
         let stride = self.config.counter_persist_stride.max(1);
         let e = &mut self.table[i];
@@ -1868,11 +1715,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         e.gpd_fixed = p.gpd_fixed;
         e.mac_seq_cap = p.mac_seq_cap;
         e.security_level = p.security_level;
-        e.key_type = if p.security_level.is_protected() {
-            p.key_type
-        } else {
-            KeyType::NoKey
-        };
+        e.key_type = if p.security_level.is_protected() { p.key_type } else { KeyType::NoKey };
         if let Some(k) = p.key {
             e.key = Some(k);
         }
@@ -1894,29 +1737,22 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
                     e.derived_group = true;
                     let _ = fx.groups.push(GroupChange::Join(derive_alias(&e.gpd_id)));
                 }
-            }
+            },
             (CommunicationMode::CommissionedGroupcast, PairingSink::Group(g)) => {
                 if !e.groups.iter().any(|x| x.group == g) {
-                    e.groups
-                        .push(SinkGroup {
-                            group: g,
-                            alias: None,
-                        })
-                        .map_err(|_| Error::BufferFull)?;
+                    e.groups.push(SinkGroup { group: g, alias: None }).map_err(|_| Error::BufferFull)?;
                     let _ = fx.groups.push(GroupChange::Join(g));
                 }
-            }
+            },
             (mode, PairingSink::Unicast { ieee, nwk }) => {
                 let full = mode == CommunicationMode::FullUnicast;
                 if let Some(s) = e.unicast_sinks.iter_mut().find(|s| s.ieee == ieee) {
                     s.nwk = nwk;
                     s.full = full;
                 } else {
-                    e.unicast_sinks
-                        .push(UnicastSink { ieee, nwk, full })
-                        .map_err(|_| Error::BufferFull)?;
+                    e.unicast_sinks.push(UnicastSink { ieee, nwk, full }).map_err(|_| Error::BufferFull)?;
                 }
-            }
+            },
             _ => return Err(Error::Unsupported),
         }
         let new_entry = before.is_none();
@@ -1964,12 +1800,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         #[cfg(feature = "proxy-bidirectional")]
         {
             #[cfg(feature = "sink")]
-            if self
-                .bidi
-                .tx_queue
-                .iter()
-                .any(|e| e.local && e.gpd_id.matches(&r.gpd_id))
-            {
+            if self.bidi.tx_queue.iter().any(|e| e.local && e.gpd_id.matches(&r.gpd_id)) {
                 return Ok(());
             }
             self.bidi.tx_queue.retain(|e| !e.gpd_id.matches(&r.gpd_id));
@@ -2002,16 +1833,11 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         #[cfg(feature = "proxy-full")]
         {
             self.expire_transmit_channel(now_ms);
-            let other_channel = self
-                .bidi
-                .transmit_channel
-                .is_some_and(|t| t.channel != r.tx_channel());
+            let other_channel = self.bidi.transmit_channel.is_some_and(|t| t.channel != r.tx_channel());
             // A.3.9.1 step 8: only a Maintenance Channel Configuration is
             // delivered off the operational channel, one channel at a time.
             if off_channel
-                && (r.gpd_id != GpdId::SrcId(0)
-                    || r.command_id != cmd::CHANNEL_CONFIGURATION
-                    || other_channel)
+                && (r.gpd_id != GpdId::SrcId(0) || r.command_id != cmd::CHANNEL_CONFIGURATION || other_channel)
             {
                 return Err(Error::Unsupported);
             }
@@ -2049,7 +1875,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         #[cfg(feature = "proxy-full")]
         if off_channel {
             self.bidi.transmit_channel = Some(TransmitChannel {
-                channel: r.tx_channel(),
+                channel:  r.tx_channel(),
                 until_ms: now_ms.wrapping_add(CHANNEL_DELIVERY_TIMEOUT_MS),
             });
         }
@@ -2103,11 +1929,10 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         self.bidi.tx_queue.retain(|e| !due(now_ms, e.expires_ms));
         let gpd = h.gpd_id.unwrap_or(GpdId::SrcId(0));
         let q = &self.bidi.tx_queue;
-        let idx = q.iter().position(|e| e.gpd_id.matches(&gpd)).or_else(|| {
-            channel_request
-                .then(|| q.iter().position(|e| e.gpd_id == GpdId::SrcId(0)))
-                .flatten()
-        })?;
+        let idx = q
+            .iter()
+            .position(|e| e.gpd_id.matches(&gpd))
+            .or_else(|| channel_request.then(|| q.iter().position(|e| e.gpd_id == GpdId::SrcId(0))).flatten())?;
         let maintenance = q[idx].gpd_id == GpdId::SrcId(0);
         let GpdId::SrcId(src_id) = gpd else {
             // ApplicationID 0b010 GPDs are not served by the TempMaster.
@@ -2134,42 +1959,29 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             // A.1.4.1.2: the Extended NWK FC may be omitted towards the GPD;
             // with it, a SrcID would have to follow.
             GpdfParams {
-                frame_type: FrameType::Maintenance,
+                frame_type:         FrameType::Maintenance,
                 auto_commissioning: false,
-                src_id: None,
-                security_level: SecurityLevel::None,
-                individual_key: false,
-                rx_after_tx: false,
-                to_gpd: false,
-                frame_counter: 0,
+                src_id:             None,
+                security_level:     SecurityLevel::None,
+                individual_key:     false,
+                rx_after_tx:        false,
+                to_gpd:             false,
+                frame_counter:      0,
             }
         } else {
             GpdfParams {
-                frame_type: FrameType::Data,
+                frame_type:         FrameType::Data,
                 auto_commissioning: false,
-                src_id: Some(src_id),
-                security_level: if key.is_some() {
-                    h.security_level
-                } else {
-                    SecurityLevel::None
-                },
-                individual_key: key.is_some() && h.individual_key,
-                rx_after_tx: false,
-                to_gpd: true,
-                frame_counter: if key.is_some() { h.frame_counter } else { 0 },
+                src_id:             Some(src_id),
+                security_level:     if key.is_some() { h.security_level } else { SecurityLevel::None },
+                individual_key:     key.is_some() && h.individual_key,
+                rx_after_tx:        false,
+                to_gpd:             true,
+                frame_counter:      if key.is_some() { h.frame_counter } else { 0 },
             }
         };
         let e = &self.bidi.tx_queue[idx];
-        let n = security::build_gpdf(
-            aes,
-            key.as_ref(),
-            &params,
-            mac_seq,
-            e.command_id,
-            &e.payload,
-            out,
-        )
-        .ok()?;
+        let n = security::build_gpdf(aes, key.as_ref(), &params, mac_seq, e.command_id, &e.payload, out).ok()?;
         self.bidi.tx_queue.swap_remove(idx);
         // A.3.9.1 step 8: back to the operational channel. The Channel
         // Request is not tunnelled, or the sink would answer it with yet
@@ -2219,26 +2031,21 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             }
         }
         self.bidi.tx_queue.retain(|e| !due(now_ms, e.expires_ms));
-        let e = self
-            .bidi
-            .tx_queue
-            .iter()
-            .find(|e| matches!(e.gpd_id, GpdId::SrcId(src_id) if src_id != 0))?;
+        let e = self.bidi.tx_queue.iter().find(|e| matches!(e.gpd_id, GpdId::SrcId(src_id) if src_id != 0))?;
         let GpdId::SrcId(src_id) = e.gpd_id else {
             return None;
         };
         let params = GpdfParams {
-            frame_type: FrameType::Data,
+            frame_type:         FrameType::Data,
             auto_commissioning: false,
-            src_id: Some(src_id),
-            security_level: SecurityLevel::None,
-            individual_key: false,
-            rx_after_tx: false,
-            to_gpd: true,
-            frame_counter: 0,
+            src_id:             Some(src_id),
+            security_level:     SecurityLevel::None,
+            individual_key:     false,
+            rx_after_tx:        false,
+            to_gpd:             true,
+            frame_counter:      0,
         };
-        let n = security::build_gpdf(aes, None, &params, mac_seq, e.command_id, &e.payload, out)
-            .ok()?;
+        let n = security::build_gpdf(aes, None, &params, mac_seq, e.command_id, &e.payload, out).ok()?;
         Some((src_id, n))
     }
 
@@ -2254,7 +2061,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             Some(i) => {
                 q.swap_remove(i);
                 true
-            }
+            },
             None => false,
         }
     }
@@ -2271,7 +2078,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             },
             ProxyTableRequest::ByIndex(i) if (i as usize) < self.table.len() => {
                 (cluster::status::SUCCESS, i, &self.table[i as usize..])
-            }
+            },
             ProxyTableRequest::ByIndex(i) => (cluster::status::NOT_FOUND, i, &[]),
         };
         w.u8(status)?;
@@ -2297,16 +2104,10 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         let len = w.len();
         payload.truncate(len);
         Ok(GpTx {
-            dest: DestAddr::Unicast {
-                nwk: dst,
-                ieee: None,
-            },
-            alias: None,
+            dest:   DestAddr::Unicast { nwk: dst, ieee: None },
+            alias:  None,
             radius: 0,
-            frame: TxFrame::GpCommand {
-                command_id: server_cmd::PROXY_TABLE_RESPONSE,
-                payload,
-            },
+            frame:  TxFrame::GpCommand { command_id: server_cmd::PROXY_TABLE_RESPONSE, payload },
         })
     }
 
@@ -2315,38 +2116,21 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// proxy, cancelling our own pending forward of the same GPDF
     /// (A.3.5.2.1). Returns the cancelled forward, if one had not been
     /// transmitted yet.
-    pub fn on_server_command(
-        &mut self,
-        src_nwk: u16,
-        command_id: u8,
-        payload: &[u8],
-    ) -> Option<CancelledForward> {
+    pub fn on_server_command(&mut self, src_nwk: u16, command_id: u8, payload: &[u8]) -> Option<CancelledForward> {
         if src_nwk == self.own_nwk {
             return None;
         }
         let (gpd, counter, rx_after_tx, other_usable, other) = match command_id {
             server_cmd::NOTIFICATION => match Notification::decode(payload) {
-                Ok(n) => (
-                    n.gpd_id,
-                    n.frame_counter,
-                    n.rx_after_tx,
-                    n.bidirectional_cap & !n.tx_queue_full,
-                    n.proxy_info,
-                ),
+                Ok(n) => {
+                    (n.gpd_id, n.frame_counter, n.rx_after_tx, n.bidirectional_cap & !n.tx_queue_full, n.proxy_info)
+                },
                 Err(_) => return None,
             },
-            server_cmd::COMMISSIONING_NOTIFICATION => {
-                match CommissioningNotification::decode(payload) {
-                    Ok(n) => (
-                        n.gpd_id,
-                        n.frame_counter,
-                        n.rx_after_tx,
-                        n.bidirectional_cap,
-                        n.proxy_info,
-                    ),
-                    Err(_) => return None,
-                }
-            }
+            server_cmd::COMMISSIONING_NOTIFICATION => match CommissioningNotification::decode(payload) {
+                Ok(n) => (n.gpd_id, n.frame_counter, n.rx_after_tx, n.bidirectional_cap, n.proxy_info),
+                Err(_) => return None,
+            },
             _ => return None,
         };
         if !rx_after_tx {
@@ -2363,10 +2147,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             }
             let (other_short, other_link) = match other {
                 ProxyInfo::Link { gpp_short, link } => (gpp_short, link),
-                ProxyInfo::Distance {
-                    gpp_short,
-                    distance,
-                } => (gpp_short, GppGpdLink(distance)),
+                ProxyInfo::Distance { gpp_short, distance } => (gpp_short, GppGpdLink(distance)),
                 ProxyInfo::None => return false,
             };
             let ours = (p.link.link_quality(), p.link.0 & 0x3F);
@@ -2401,10 +2182,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         if changed {
             self.dirty = true;
         }
-        let already = self
-            .pending
-            .iter()
-            .any(|p| p.frame == TxFrame::DeviceAnnce { alias: nwk });
+        let already = self.pending.iter().any(|p| p.frame == TxFrame::DeviceAnnce { alias: nwk });
         if conflict && !already {
             let mut dests = heapless::Vec::new();
             let _ = dests.push(Dest {
@@ -2429,8 +2207,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
 
     /// An identical alias `Device_annce` was overheard: drop our pending one.
     pub fn on_alias_device_annce(&mut self, alias: u16) {
-        self.pending
-            .retain(|p| p.frame != TxFrame::DeviceAnnce { alias });
+        self.pending.retain(|p| p.frame != TxFrame::DeviceAnnce { alias });
     }
 }
 
@@ -2440,15 +2217,12 @@ mod tests {
     use crate::frame::parse;
     use zigbee_crypto::SoftwareAesProvider;
 
-    const KEY_C0: AesKey = [
-        0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE,
-        0xCF,
-    ];
+    const KEY_C0: AesKey =
+        [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF];
     const SRC: u32 = 0x8765_4321;
     // A.1.5.5.4 L3 shared-key frame, FC 2, OFF.
-    const L3_SHARED: [u8; 15] = [
-        0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x83, 0xCA, 0x43, 0x24, 0xDD,
-    ];
+    const L3_SHARED: [u8; 15] =
+        [0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x83, 0xCA, 0x43, 0x24, 0xDD];
 
     type P = Proxy<4, 4>;
 
@@ -2468,47 +2242,38 @@ mod tests {
 
     fn zha_pairing(fc: u32) -> heapless::Vec<u8, 64> {
         let p = Pairing {
-            gpd_id: GpdId::SrcId(SRC),
-            add_sink: true,
-            remove_gpd: false,
+            gpd_id:             GpdId::SrcId(SRC),
+            add_sink:           true,
+            remove_gpd:         false,
             communication_mode: CommunicationMode::CommissionedGroupcast,
-            gpd_fixed: false,
-            mac_seq_cap: true,
-            security_level: SecurityLevel::Encrypted,
-            key_type: KeyType::GpdGroupKey,
-            sink: PairingSink::Group(0x0B84),
-            device_id: Some(0x02),
-            frame_counter: Some(fc),
-            key: Some(KEY_C0),
-            assigned_alias: None,
-            groupcast_radius: None,
+            gpd_fixed:          false,
+            mac_seq_cap:        true,
+            security_level:     SecurityLevel::Encrypted,
+            key_type:           KeyType::GpdGroupKey,
+            sink:               PairingSink::Group(0x0B84),
+            device_id:          Some(0x02),
+            frame_counter:      Some(fc),
+            key:                Some(KEY_C0),
+            assigned_alias:     None,
+            groupcast_radius:   None,
         };
         let mut b = [0u8; 64];
         let n = p.encode(&mut b).unwrap();
         heapless::Vec::from_slice(&b[..n]).unwrap()
     }
 
-    fn paired_proxy(fc: u32) -> P {
-        paired_proxy_with(ProxyConfig::default(), fc)
-    }
+    fn paired_proxy(fc: u32) -> P { paired_proxy_with(ProxyConfig::default(), fc) }
 
     /// Batched counter persistence only (the original behaviour).
-    const BATCHED: ProxyConfig = ProxyConfig {
-        exact_counter_burst: 0,
-        ..ProxyConfig::DEFAULT
-    };
+    const BATCHED: ProxyConfig = ProxyConfig { exact_counter_burst: 0, ..ProxyConfig::DEFAULT };
 
-    fn batched_proxy(fc: u32) -> P {
-        paired_proxy_with(BATCHED, fc)
-    }
+    fn batched_proxy(fc: u32) -> P { paired_proxy_with(BATCHED, fc) }
 
     fn paired_proxy_with(config: ProxyConfig, fc: u32) -> P {
         let mut p = P::new(config);
         p.set_own_nwk(0x1234);
         let mut reply = None;
-        let fx = p
-            .on_client_command(0x0000, client_cmd::PAIRING, &zha_pairing(fc), 0, &mut reply)
-            .unwrap();
+        let fx = p.on_client_command(0x0000, client_cmd::PAIRING, &zha_pairing(fc), 0, &mut reply).unwrap();
         assert_eq!(&fx.groups[..], &[GroupChange::Join(0x0B84)]);
         assert!(p.take_dirty());
         p
@@ -2518,15 +2283,9 @@ mod tests {
     fn serves_mandatory_client_attributes() {
         let p = paired_proxy(1);
         let mut out = [0u8; 128];
-        assert_eq!(
-            p.read_attribute(attr::GPP_MAX_PROXY_TABLE_ENTRIES, &mut out),
-            Ok(Some((0x20, 1)))
-        );
+        assert_eq!(p.read_attribute(attr::GPP_MAX_PROXY_TABLE_ENTRIES, &mut out), Ok(Some((0x20, 1))));
         assert_eq!(out[0], 4);
-        assert_eq!(
-            p.read_attribute(attr::GPP_FUNCTIONALITY, &mut out),
-            Ok(Some((0x1A, 3)))
-        );
+        assert_eq!(p.read_attribute(attr::GPP_FUNCTIONALITY, &mut out), Ok(Some((0x1A, 3))));
         assert_eq!(
             u32::from_le_bytes([out[0], out[1], out[2], 0]),
             functionality::BASIC_PROXY
@@ -2538,25 +2297,14 @@ mod tests {
         );
         #[cfg(feature = "proxy-full")]
         {
-            assert_eq!(
-                p.read_attribute(attr::GPP_NOTIFICATION_RETRY_NUMBER, &mut out),
-                Ok(Some((0x20, 1)))
-            );
+            assert_eq!(p.read_attribute(attr::GPP_NOTIFICATION_RETRY_NUMBER, &mut out), Ok(Some((0x20, 1))));
             assert_eq!(out[0], DEFAULT_NOTIFICATION_RETRY_NUMBER);
-            assert_eq!(
-                p.read_attribute(attr::GPP_NOTIFICATION_RETRY_TIMER, &mut out),
-                Ok(Some((0x20, 1)))
-            );
+            assert_eq!(p.read_attribute(attr::GPP_NOTIFICATION_RETRY_TIMER, &mut out), Ok(Some((0x20, 1))));
             assert_eq!(out[0], DEFAULT_NOTIFICATION_RETRY_TIMER_MS);
         }
-        assert_eq!(
-            p.read_attribute(attr::GPP_ACTIVE_FUNCTIONALITY, &mut out),
-            Ok(Some((0x1A, 3)))
-        );
+        assert_eq!(p.read_attribute(attr::GPP_ACTIVE_FUNCTIONALITY, &mut out), Ok(Some((0x1A, 3))));
         assert_eq!(&out[..3], &[0xFF, 0xFF, 0xFF]);
-        let Ok(Some((0x43, n))) = p.read_attribute(attr::PROXY_TABLE, &mut out) else {
-            panic!()
-        };
+        let Ok(Some((0x43, n))) = p.read_attribute(attr::PROXY_TABLE, &mut out) else { panic!() };
         let body = u16::from_le_bytes([out[0], out[1]]) as usize;
         assert_eq!(n, body + 2);
         let (entry, used) = ProxyEntry::decode(&out[2..n]).unwrap();
@@ -2564,10 +2312,7 @@ mod tests {
         assert_eq!(entry.gpd_id, GpdId::SrcId(SRC));
         assert_eq!(p.read_attribute(attr::GP_LINK_KEY, &mut out), Ok(None));
         let mut tiny = [0u8; 4];
-        assert_eq!(
-            p.read_attribute(attr::PROXY_TABLE, &mut tiny),
-            Err(Error::BufferFull)
-        );
+        assert_eq!(p.read_attribute(attr::PROXY_TABLE, &mut tiny), Err(Error::BufferFull));
     }
 
     #[test]
@@ -2578,26 +2323,12 @@ mod tests {
             e.security_level = SecurityLevel::Encrypted;
             e.key_type = KeyType::IndividualKey;
             e.key = Some(KEY_C0);
-            e.groups
-                .push(SinkGroup {
-                    group: 0x0B84,
-                    alias: None,
-                })
-                .unwrap();
+            e.groups.push(SinkGroup { group: 0x0B84, alias: None }).unwrap();
             p.restore(e).unwrap();
         }
         let mut reply = None;
-        p.on_client_command(
-            0x0000,
-            client_cmd::PROXY_TABLE_REQUEST,
-            &[0x08, 0x00],
-            0,
-            &mut reply,
-        )
-        .unwrap();
-        let TxFrame::GpCommand { payload, .. } = reply.unwrap().frame else {
-            panic!()
-        };
+        p.on_client_command(0x0000, client_cmd::PROXY_TABLE_REQUEST, &[0x08, 0x00], 0, &mut reply).unwrap();
+        let TxFrame::GpCommand { payload, .. } = reply.unwrap().frame else { panic!() };
         assert!(payload.len() <= MAX_TX_PAYLOAD);
         // Status, total entries, start index, then at least one entry.
         assert_eq!(&payload[..3], &[0x00, 4, 0]);
@@ -2615,13 +2346,7 @@ mod tests {
         let tx = p.poll(1000 + D_MIN_U_MS).unwrap();
         assert_eq!(tx.dest, DestAddr::Group(0x0B84));
         assert_eq!(tx.alias, Some((0x4321, 0x20u8.wrapping_sub(9))));
-        let TxFrame::GpCommand {
-            command_id,
-            payload,
-        } = tx.frame
-        else {
-            panic!()
-        };
+        let TxFrame::GpCommand { command_id, payload } = tx.frame else { panic!() };
         assert_eq!(command_id, server_cmd::NOTIFICATION);
         let n = Notification::decode(&payload).unwrap();
         assert_eq!(n.command_id, cmd::OFF);
@@ -2632,10 +2357,7 @@ mod tests {
         assert!(p.poll(5000).is_none());
 
         // Replay is rejected (stale), even after the duplicate timeout.
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0), 10_000),
-            GpdfOutcome::Dropped(DropReason::Stale)
-        );
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0), 10_000), GpdfOutcome::Dropped(DropReason::Stale));
     }
 
     #[test]
@@ -2643,10 +2365,7 @@ mod tests {
         let mut p = paired_proxy(2);
         let mut aes = SoftwareAesProvider;
         let f = parse(&L3_SHARED, 0x20, None).unwrap();
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0),
-            GpdfOutcome::Dropped(DropReason::Stale)
-        );
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0), GpdfOutcome::Dropped(DropReason::Stale));
     }
 
     #[test]
@@ -2654,98 +2373,46 @@ mod tests {
         let mut aes = SoftwareAesProvider;
         let f = parse(&L3_SHARED, 0x20, None).unwrap();
         let mut p = P::new(ProxyConfig::default());
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0),
-            GpdfOutcome::Dropped(DropReason::NoEntry)
-        );
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0), GpdfOutcome::Dropped(DropReason::NoEntry));
         let mut p = paired_proxy(0);
         p.table[0].key = Some([0; 16]);
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0),
-            GpdfOutcome::Dropped(DropReason::AuthFailed)
-        );
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0), GpdfOutcome::Dropped(DropReason::AuthFailed));
         let mut p = paired_proxy(0);
         p.table[0].key_type = KeyType::IndividualKey;
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0),
-            GpdfOutcome::Dropped(DropReason::SecurityMismatch)
-        );
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0), GpdfOutcome::Dropped(DropReason::SecurityMismatch));
     }
 
     #[test]
     fn commissioning_gpdf_needs_commissioning_mode() {
         let mut aes = SoftwareAesProvider;
-        // Unprotected Commissioning GPDF: FC 0x0C, SrcID, 0xE0, dev 0x02, opts 0x00.
+        // Unprotected Commissioning GPDF: FC 0x0C, SrcID, 0xE0, dev 0x02, opts
+        // 0x00.
         let msdu = [0x0C, 0x78, 0x56, 0x34, 0x12, 0xE0, 0x02, 0x00];
         let f = parse(&msdu, 7, None).unwrap();
         let mut p = P::new(ProxyConfig::default());
         p.set_own_nwk(0x1234);
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0),
-            GpdfOutcome::Dropped(DropReason::NotCommissioning)
-        );
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0), GpdfOutcome::Dropped(DropReason::NotCommissioning));
         let mut reply = None;
-        let fx = p
-            .on_client_command(
-                0,
-                client_cmd::PROXY_COMMISSIONING_MODE,
-                &zha_pcm(true),
-                0,
-                &mut reply,
-            )
-            .unwrap();
-        assert_eq!(
-            fx.commissioning,
-            Some(CommissioningEvent::Entered {
-                originator: 0,
-                window_s: Some(180)
-            })
-        );
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0xC0 | 30), 10),
-            GpdfOutcome::CommissioningNotification
-        );
+        let fx = p.on_client_command(0, client_cmd::PROXY_COMMISSIONING_MODE, &zha_pcm(true), 0, &mut reply).unwrap();
+        assert_eq!(fx.commissioning, Some(CommissioningEvent::Entered { originator: 0, window_s: Some(180) }));
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0xC0 | 30), 10), GpdfOutcome::CommissioningNotification);
         let tx = p.poll(10 + D_MIN_U_MS).unwrap();
         assert_eq!(tx.dest, DestAddr::Broadcast(0xFFFD));
         assert_eq!(tx.alias, Some((0x5678, 7u8.wrapping_sub(12))));
-        let TxFrame::GpCommand { payload, .. } = tx.frame else {
-            panic!()
-        };
+        let TxFrame::GpCommand { payload, .. } = tx.frame else { panic!() };
         let n = CommissioningNotification::decode(&payload).unwrap();
         assert_eq!(n.gpd_id, GpdId::SrcId(0x1234_5678));
         assert_eq!(n.command_id, cmd::COMMISSIONING);
         assert_eq!(n.payload, Some(&[0x02, 0x00][..]));
         assert_eq!(n.frame_counter, 7);
         // Duplicate suppressed.
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0), 20),
-            GpdfOutcome::Dropped(DropReason::Duplicate)
-        );
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0), 20), GpdfOutcome::Dropped(DropReason::Duplicate));
         // Another sink cannot close the window; the originator can.
-        let fx = p
-            .on_client_command(
-                9,
-                client_cmd::PROXY_COMMISSIONING_MODE,
-                &zha_pcm(false),
-                30,
-                &mut reply,
-            )
-            .unwrap();
+        let fx = p.on_client_command(9, client_cmd::PROXY_COMMISSIONING_MODE, &zha_pcm(false), 30, &mut reply).unwrap();
         assert_eq!(fx.commissioning, None);
         assert!(p.in_commissioning_mode());
-        let fx = p
-            .on_client_command(
-                0,
-                client_cmd::PROXY_COMMISSIONING_MODE,
-                &zha_pcm(false),
-                30,
-                &mut reply,
-            )
-            .unwrap();
-        assert_eq!(
-            fx.commissioning,
-            Some(CommissioningEvent::Left(CommissioningExit::Explicit))
-        );
+        let fx = p.on_client_command(0, client_cmd::PROXY_COMMISSIONING_MODE, &zha_pcm(false), 30, &mut reply).unwrap();
+        assert_eq!(fx.commissioning, Some(CommissioningEvent::Left(CommissioningExit::Explicit)));
         assert!(!p.take_commissioning_timeout());
     }
 
@@ -2753,14 +2420,7 @@ mod tests {
     fn commissioning_window_expires() {
         let mut p = P::new(ProxyConfig::default());
         let mut reply = None;
-        p.on_client_command(
-            0,
-            client_cmd::PROXY_COMMISSIONING_MODE,
-            &zha_pcm(true),
-            100,
-            &mut reply,
-        )
-        .unwrap();
+        p.on_client_command(0, client_cmd::PROXY_COMMISSIONING_MODE, &zha_pcm(true), 100, &mut reply).unwrap();
         assert_eq!(p.next_deadline(), Some(100 + 180_000));
         p.poll(100 + 179_999);
         assert!(p.in_commissioning_mode());
@@ -2775,15 +2435,9 @@ mod tests {
 
     fn pcm(enter: bool, exit: u8, window_s: Option<u16>) -> heapless::Vec<u8, 8> {
         let mut b = [0u8; 8];
-        let n = ProxyCommissioningMode {
-            enter,
-            exit_mode: exit,
-            window_s,
-            channel: None,
-            unicast: false,
-        }
-        .encode(&mut b)
-        .unwrap();
+        let n = ProxyCommissioningMode { enter, exit_mode: exit, window_s, channel: None, unicast: false }
+            .encode(&mut b)
+            .unwrap();
         heapless::Vec::from_slice(&b[..n]).unwrap()
     }
 
@@ -2793,45 +2447,22 @@ mod tests {
         p.set_own_nwk(0x1234);
         let mut reply = None;
         let pcm_cmd = client_cmd::PROXY_COMMISSIONING_MODE;
-        let fx = p
-            .on_client_command(0, pcm_cmd, &zha_pcm(true), 0, &mut reply)
-            .unwrap();
-        assert!(matches!(
-            fx.commissioning,
-            Some(CommissioningEvent::Entered { .. })
-        ));
+        let fx = p.on_client_command(0, pcm_cmd, &zha_pcm(true), 0, &mut reply).unwrap();
+        assert!(matches!(fx.commissioning, Some(CommissioningEvent::Entered { .. })));
         // ZHA re-opening permit-join replaces the running window.
         let first_pairing = exit_mode::ON_FIRST_PAIRING;
-        let fx = p
-            .on_client_command(
-                0,
-                pcm_cmd,
-                &pcm(true, first_pairing, None),
-                1_000,
-                &mut reply,
-            )
-            .unwrap();
-        assert_eq!(
-            fx.commissioning,
-            Some(CommissioningEvent::Replaced { window_s: None })
-        );
+        let fx = p.on_client_command(0, pcm_cmd, &pcm(true, first_pairing, None), 1_000, &mut reply).unwrap();
+        assert_eq!(fx.commissioning, Some(CommissioningEvent::Replaced { window_s: None }));
         // The replacement has no deadline: the old 180 s one is gone.
         assert_eq!(p.next_deadline(), None);
         p.poll(1_000 + 180_000);
         assert!(p.in_commissioning_mode());
         assert!(!p.take_commissioning_timeout());
-        let fx = p
-            .on_client_command(0, client_cmd::PAIRING, &zha_pairing(1), 2_000, &mut reply)
-            .unwrap();
-        assert_eq!(
-            fx.commissioning,
-            Some(CommissioningEvent::Left(CommissioningExit::FirstPairing))
-        );
+        let fx = p.on_client_command(0, client_cmd::PAIRING, &zha_pairing(1), 2_000, &mut reply).unwrap();
+        assert_eq!(fx.commissioning, Some(CommissioningEvent::Left(CommissioningExit::FirstPairing)));
         assert!(!p.in_commissioning_mode());
         // Leaving twice reports nothing.
-        let fx = p
-            .on_client_command(0, pcm_cmd, &zha_pcm(false), 3_000, &mut reply)
-            .unwrap();
+        let fx = p.on_client_command(0, pcm_cmd, &zha_pcm(false), 3_000, &mut reply).unwrap();
         assert_eq!(fx.commissioning, None);
     }
 
@@ -2840,32 +2471,19 @@ mod tests {
         let mut p = P::new(ProxyConfig::default());
         let mut reply = None;
         let pcm_cmd = client_cmd::PROXY_COMMISSIONING_MODE;
-        p.on_client_command(0, pcm_cmd, &pcm(true, 0, Some(10)), 0, &mut reply)
-            .unwrap();
+        p.on_client_command(0, pcm_cmd, &pcm(true, 0, Some(10)), 0, &mut reply).unwrap();
         // No poll ran since the deadline; the next enter starts a new window.
-        let fx = p
-            .on_client_command(0, pcm_cmd, &zha_pcm(true), 10_000, &mut reply)
-            .unwrap();
+        let fx = p.on_client_command(0, pcm_cmd, &zha_pcm(true), 10_000, &mut reply).unwrap();
         assert!(p.take_commissioning_timeout());
-        assert_eq!(
-            fx.commissioning,
-            Some(CommissioningEvent::Entered {
-                originator: 0,
-                window_s: Some(180)
-            })
-        );
+        assert_eq!(fx.commissioning, Some(CommissioningEvent::Entered { originator: 0, window_s: Some(180) }));
         // An explicit exit after expiry is not reported twice.
-        p.on_client_command(0, pcm_cmd, &pcm(true, 0, Some(10)), 20_000, &mut reply)
-            .unwrap();
+        p.on_client_command(0, pcm_cmd, &pcm(true, 0, Some(10)), 20_000, &mut reply).unwrap();
         assert!(!p.take_commissioning_timeout());
-        let fx = p
-            .on_client_command(0, pcm_cmd, &zha_pcm(false), 30_000, &mut reply)
-            .unwrap();
+        let fx = p.on_client_command(0, pcm_cmd, &zha_pcm(false), 30_000, &mut reply).unwrap();
         assert!(p.take_commissioning_timeout());
         assert_eq!(fx.commissioning, None);
         // Leave / factory reset drops a pending report.
-        p.on_client_command(0, pcm_cmd, &pcm(true, 0, Some(1)), 40_000, &mut reply)
-            .unwrap();
+        p.on_client_command(0, pcm_cmd, &pcm(true, 0, Some(1)), 40_000, &mut reply).unwrap();
         p.poll(41_000);
         p.clear();
         assert!(!p.take_commissioning_timeout());
@@ -2878,19 +2496,19 @@ mod tests {
         let f = parse(&L3_SHARED, 0x20, None).unwrap();
         p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0);
         let n = Notification {
-            gpd_id: GpdId::SrcId(SRC),
-            also_unicast: false,
-            also_derived_group: false,
+            gpd_id:                  GpdId::SrcId(SRC),
+            also_unicast:            false,
+            also_derived_group:      false,
             also_commissioned_group: true,
-            security_level: SecurityLevel::Encrypted,
-            key_type: KeyType::GpdGroupKey,
-            rx_after_tx: false,
-            tx_queue_full: false,
-            bidirectional_cap: false,
-            frame_counter: 2,
-            command_id: cmd::OFF,
-            payload: Some(&[]),
-            proxy_info: ProxyInfo::None,
+            security_level:          SecurityLevel::Encrypted,
+            key_type:                KeyType::GpdGroupKey,
+            rx_after_tx:             false,
+            tx_queue_full:           false,
+            bidirectional_cap:       false,
+            frame_counter:           2,
+            command_id:              cmd::OFF,
+            payload:                 Some(&[]),
+            proxy_info:              ProxyInfo::None,
         };
         let mut b = [0u8; 32];
         let len = n.encode(&mut b).unwrap();
@@ -2903,12 +2521,7 @@ mod tests {
         secure_command(fc, rx_after_tx, cmd::OFF, &[])
     }
 
-    fn secure_command(
-        fc: u32,
-        rx_after_tx: bool,
-        command: u8,
-        payload: &[u8],
-    ) -> heapless::Vec<u8, 64> {
+    fn secure_command(fc: u32, rx_after_tx: bool, command: u8, payload: &[u8]) -> heapless::Vec<u8, 64> {
         let params = crate::frame::GpdfParams {
             frame_type: FrameType::Data,
             auto_commissioning: false,
@@ -2976,10 +2589,7 @@ mod tests {
         // fc 2: we tunnel first.
         let raw = secure_off(2, false);
         let f = parse(&raw, 2, None).unwrap();
-        assert_eq!(
-            p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0),
-            GpdfOutcome::Notification
-        );
+        assert_eq!(p.on_gpdf(&mut aes, &f, GppGpdLink(0), 0), GpdfOutcome::Notification);
         assert!(p.poll(1_000).is_some());
         assert!(p.poll(1_000).is_none());
         // A late duplicate from another proxy cancels nothing.
@@ -2998,21 +2608,15 @@ mod tests {
         assert_eq!(p.on_server_command(0x4321, notify, &other_fc), None);
         assert_eq!(
             p.on_server_command(0x4321, notify, &own),
-            Some(CancelledForward {
-                gpd_id: GpdId::SrcId(SRC),
-                frame_counter: 3
-            })
+            Some(CancelledForward { gpd_id: GpdId::SrcId(SRC), frame_counter: 3 })
         );
         assert!(p.poll(3_000).is_none());
-        assert_eq!(
-            p.forward_stats(),
-            ForwardStats {
-                sent: 1,
-                cancelled: 1,
-                #[cfg(feature = "proxy-full")]
-                retry_queue_full: 0,
-            }
-        );
+        assert_eq!(p.forward_stats(), ForwardStats {
+            sent: 1,
+            cancelled: 1,
+            #[cfg(feature = "proxy-full")]
+            retry_queue_full: 0,
+        });
     }
 
     #[test]
@@ -3025,56 +2629,24 @@ mod tests {
         let f = parse(&raw, 2, None).unwrap();
         assert_eq!(p.on_gpdf(&mut aes, &f, link, 0), GpdfOutcome::Notification);
         // A worse proxy does not cancel ours.
-        let worse = ProxyInfo::Link {
-            gpp_short: 0x0001,
-            link: GppGpdLink(0x80 | 10),
-        };
-        assert_eq!(
-            p.on_server_command(0x0001, notify, &others_notification(2, true, worse)),
-            None
-        );
+        let worse = ProxyInfo::Link { gpp_short: 0x0001, link: GppGpdLink(0x80 | 10) };
+        assert_eq!(p.on_server_command(0x0001, notify, &others_notification(2, true, worse)), None);
         // Nor does a better one that cannot act as TempMaster (GP 1.1.1
         // A.3.5.2.1).
-        let better = ProxyInfo::Link {
-            gpp_short: 0x4321,
-            link: GppGpdLink(0xC0 | 40),
-        };
-        assert_eq!(
-            p.on_server_command(
-                0x4321,
-                notify,
-                &others_notification_bidi(2, true, false, false, better)
-            ),
-            None
-        );
+        let better = ProxyInfo::Link { gpp_short: 0x4321, link: GppGpdLink(0xC0 | 40) };
+        assert_eq!(p.on_server_command(0x4321, notify, &others_notification_bidi(2, true, false, false, better)), None);
         // A proxy with a full queue cannot accept the sink's response.
-        assert_eq!(
-            p.on_server_command(
-                0x4321,
-                notify,
-                &others_notification_bidi(2, true, true, true, better)
-            ),
-            None
-        );
+        assert_eq!(p.on_server_command(0x4321, notify, &others_notification_bidi(2, true, true, true, better)), None);
         // A better bidirectional one does.
-        let better = ProxyInfo::Link {
-            gpp_short: 0x4321,
-            link: GppGpdLink(0xC0 | 40),
-        };
-        assert!(
-            p.on_server_command(0x4321, notify, &others_notification(2, true, better))
-                .is_some()
-        );
+        let better = ProxyInfo::Link { gpp_short: 0x4321, link: GppGpdLink(0xC0 | 40) };
+        assert!(p.on_server_command(0x4321, notify, &others_notification(2, true, better)).is_some());
         assert!(p.poll(1_000).is_none());
-        assert_eq!(
-            p.forward_stats(),
-            ForwardStats {
-                sent: 0,
-                cancelled: 1,
-                #[cfg(feature = "proxy-full")]
-                retry_queue_full: 0,
-            }
-        );
+        assert_eq!(p.forward_stats(), ForwardStats {
+            sent: 0,
+            cancelled: 1,
+            #[cfg(feature = "proxy-full")]
+            retry_queue_full: 0,
+        });
     }
 
     #[test]
@@ -3085,17 +2657,10 @@ mod tests {
             let frame = parse(&raw, 2, None).unwrap();
             let link = GppGpdLink(0x80 | 30);
             p.on_gpdf(&mut SoftwareAesProvider, &frame, link, 0);
-            let info = ProxyInfo::Link {
-                gpp_short: other_short,
-                link,
-            };
+            let info = ProxyInfo::Link { gpp_short: other_short, link };
             assert_eq!(
-                p.on_server_command(
-                    other_short,
-                    server_cmd::NOTIFICATION,
-                    &others_notification(2, true, info)
-                )
-                .is_some(),
+                p.on_server_command(other_short, server_cmd::NOTIFICATION, &others_notification(2, true, info))
+                    .is_some(),
                 cancelled
             );
         }
@@ -3103,8 +2668,7 @@ mod tests {
 
     fn pair(p: &mut P, pairing: &[u8]) -> CommandEffects {
         let mut reply = None;
-        p.on_client_command(0, client_cmd::PAIRING, pairing, 0, &mut reply)
-            .unwrap()
+        p.on_client_command(0, client_cmd::PAIRING, pairing, 0, &mut reply).unwrap()
     }
 
     #[test]
@@ -3147,10 +2711,7 @@ mod tests {
             .iter()
             .map(|e| {
                 let n = e.encode(&mut out).unwrap();
-                (
-                    heapless::Vec::from_slice(&out[..n]).unwrap(),
-                    e.counter_exact(),
-                )
+                (heapless::Vec::from_slice(&out[..n]).unwrap(), e.counter_exact())
             })
             .collect()
     }
@@ -3192,11 +2753,7 @@ mod tests {
         // Replays of everything accepted before the reboot are stale.
         for fc in [1000, 1001, 1000 + S / 2, floor] {
             now += 1_000;
-            assert_eq!(
-                gpdf(&mut p, fc, now),
-                GpdfOutcome::Dropped(DropReason::Stale),
-                "replayed fc {fc}"
-            );
+            assert_eq!(gpdf(&mut p, fc, now), GpdfOutcome::Dropped(DropReason::Stale), "replayed fc {fc}");
         }
         assert!(!p.take_dirty());
         // The first frame above the floor is forwarded and persisted.
@@ -3219,27 +2776,18 @@ mod tests {
         assert_eq!(gpdf(&mut p, 1000 + S, 1_000), GpdfOutcome::Notification);
         assert!(p.take_dirty(), "written at 1000+stride");
         let flash = journal(&p);
-        assert_eq!(
-            gpdf(&mut p, 1000 + 2 * S - 1, 2_000),
-            GpdfOutcome::Notification
-        );
+        assert_eq!(gpdf(&mut p, 1000 + 2 * S - 1, 2_000), GpdfOutcome::Notification);
         assert!(!p.take_dirty());
         let mut p = reboot(p.config, &flash);
         // The snapshot written at 1000+stride bounds every accepted counter.
         assert_eq!(p.entries()[0].frame_counter, 1000 + 2 * S - 1);
-        assert_eq!(
-            gpdf(&mut p, 1000 + 2 * S - 1, 3_000),
-            GpdfOutcome::Dropped(DropReason::Stale)
-        );
+        assert_eq!(gpdf(&mut p, 1000 + 2 * S - 1, 3_000), GpdfOutcome::Dropped(DropReason::Stale));
         assert_eq!(gpdf(&mut p, 1000 + 2 * S, 4_000), GpdfOutcome::Notification);
     }
 
     #[test]
     fn stride_one_restores_the_exact_counter() {
-        let mut p = P::new(ProxyConfig {
-            counter_persist_stride: 1,
-            ..ProxyConfig::default()
-        });
+        let mut p = P::new(ProxyConfig { counter_persist_stride: 1, ..ProxyConfig::default() });
         p.set_own_nwk(0x1234);
         pair(&mut p, &zha_pairing(1000));
         assert!(p.take_dirty());
@@ -3247,17 +2795,12 @@ mod tests {
         assert!(p.take_dirty(), "stride 1 writes every frame");
         let mut p = reboot(p.config, &journal(&p));
         assert_eq!(p.entries()[0].frame_counter, 1001);
-        assert_eq!(
-            gpdf(&mut p, 1001, 2_000),
-            GpdfOutcome::Dropped(DropReason::Stale)
-        );
+        assert_eq!(gpdf(&mut p, 1001, 2_000), GpdfOutcome::Dropped(DropReason::Stale));
         assert_eq!(gpdf(&mut p, 1002, 3_000), GpdfOutcome::Notification);
     }
 
     /// Send every due notification (keeps the forward queue empty).
-    fn drain(p: &mut P, now_ms: u32) {
-        while p.poll(now_ms.wrapping_add(1_000)).is_some() {}
-    }
+    fn drain(p: &mut P, now_ms: u32) { while p.poll(now_ms.wrapping_add(1_000)).is_some() {} }
 
     /// An attribute report (0xA0, batched persistence) with counter `fc`.
     fn report(p: &mut P, fc: u32, now_ms: u32) -> GpdfOutcome {
@@ -3280,11 +2823,7 @@ mod tests {
                 for fc in 1001..=1000 + n {
                     // A press or report a minute apart (inside the budget).
                     now += 60_000;
-                    let outcome = if switch {
-                        gpdf(&mut p, fc, now)
-                    } else {
-                        report(&mut p, fc, now)
-                    };
+                    let outcome = if switch { gpdf(&mut p, fc, now) } else { report(&mut p, fc, now) };
                     assert_eq!(outcome, GpdfOutcome::Notification, "n {n} fc {fc}");
                     drain(&mut p, now);
                     if p.take_dirty() {
@@ -3294,11 +2833,7 @@ mod tests {
                 let mut r = reboot(p.config, &flash);
                 for fc in 1000..=1000 + n {
                     now += 1_000;
-                    let outcome = if switch {
-                        gpdf(&mut r, fc, now)
-                    } else {
-                        report(&mut r, fc, now)
-                    };
+                    let outcome = if switch { gpdf(&mut r, fc, now) } else { report(&mut r, fc, now) };
                     assert_eq!(
                         outcome,
                         GpdfOutcome::Dropped(DropReason::Stale),
@@ -3342,11 +2877,7 @@ mod tests {
         assert!(!p.entries()[0].counter_exact());
         let mut r = reboot(p.config, &flash);
         for fc in 1..=40 {
-            assert_eq!(
-                gpdf(&mut r, fc, 1_000),
-                GpdfOutcome::Dropped(DropReason::Stale),
-                "replayed {fc}"
-            );
+            assert_eq!(gpdf(&mut r, fc, 1_000), GpdfOutcome::Dropped(DropReason::Stale), "replayed {fc}");
         }
         // A minute later the budget allows exact writes again.
         assert_eq!(gpdf(&mut p, 41, 70_000), GpdfOutcome::Notification);
@@ -3407,20 +2938,20 @@ mod tests {
         assert!(p.take_dirty(), "activation");
         // Removal is always written.
         let rm = Pairing {
-            gpd_id: GpdId::SrcId(SRC),
-            add_sink: false,
-            remove_gpd: true,
+            gpd_id:             GpdId::SrcId(SRC),
+            add_sink:           false,
+            remove_gpd:         true,
             communication_mode: CommunicationMode::CommissionedGroupcast,
-            gpd_fixed: false,
-            mac_seq_cap: false,
-            security_level: SecurityLevel::None,
-            key_type: KeyType::NoKey,
-            sink: PairingSink::None,
-            device_id: None,
-            frame_counter: None,
-            key: None,
-            assigned_alias: None,
-            groupcast_radius: None,
+            gpd_fixed:          false,
+            mac_seq_cap:        false,
+            security_level:     SecurityLevel::None,
+            key_type:           KeyType::NoKey,
+            sink:               PairingSink::None,
+            device_id:          None,
+            frame_counter:      None,
+            key:                None,
+            assigned_alias:     None,
+            groupcast_radius:   None,
         };
         let n = rm.encode(&mut b).unwrap();
         pair(&mut p, &b[..n]);
@@ -3431,10 +2962,7 @@ mod tests {
     #[test]
     fn encoded_layout_locates_id_and_counter() {
         let mut buf = [0u8; MAX_ENTRY_ENCODED_LEN];
-        let mut e = ProxyEntry::new(GpdId::Ieee {
-            ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-            endpoint: 9,
-        });
+        let mut e = ProxyEntry::new(GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 9 });
         e.assigned_alias = Some(0x1234);
         e.security_level = SecurityLevel::Encrypted;
         e.key_type = KeyType::IndividualKey;
@@ -3446,10 +2974,7 @@ mod tests {
         assert_eq!(&buf[id], &[1, 2, 3, 4, 5, 6, 7, 8, 9]);
         let c = counter.unwrap();
         assert_eq!(buf[c..c + 4], 0xDEAD_BEEFu32.to_le_bytes());
-        assert_eq!(
-            ProxyEntry::encoded_layout(&buf[..c + 3]),
-            Err(Error::Truncated)
-        );
+        assert_eq!(ProxyEntry::encoded_layout(&buf[..c + 3]), Err(Error::Truncated));
 
         // Unsecured, no MAC sequence capability: no counter.
         let mut plain = ProxyEntry::new(GpdId::SrcId(0x0102_0304));
@@ -3479,27 +3004,25 @@ mod tests {
         assert_eq!(e.with_counter_exact(true), p.entries()[0]);
 
         let rm = Pairing {
-            gpd_id: GpdId::SrcId(SRC),
-            add_sink: false,
-            remove_gpd: true,
+            gpd_id:             GpdId::SrcId(SRC),
+            add_sink:           false,
+            remove_gpd:         true,
             communication_mode: CommunicationMode::CommissionedGroupcast,
-            gpd_fixed: false,
-            mac_seq_cap: false,
-            security_level: SecurityLevel::None,
-            key_type: KeyType::NoKey,
-            sink: PairingSink::None,
-            device_id: None,
-            frame_counter: None,
-            key: None,
-            assigned_alias: None,
-            groupcast_radius: None,
+            gpd_fixed:          false,
+            mac_seq_cap:        false,
+            security_level:     SecurityLevel::None,
+            key_type:           KeyType::NoKey,
+            sink:               PairingSink::None,
+            device_id:          None,
+            frame_counter:      None,
+            key:                None,
+            assigned_alias:     None,
+            groupcast_radius:   None,
         };
         let mut b = [0u8; 16];
         let len = rm.encode(&mut b).unwrap();
         let mut reply = None;
-        let fx = p
-            .on_client_command(0, client_cmd::PAIRING, &b[..len], 0, &mut reply)
-            .unwrap();
+        let fx = p.on_client_command(0, client_cmd::PAIRING, &b[..len], 0, &mut reply).unwrap();
         assert_eq!(&fx.groups[..], &[GroupChange::Leave(0x0B84)]);
         assert!(p.entries().is_empty());
     }
@@ -3519,22 +3042,9 @@ mod tests {
     fn proxy_table_request_by_index() {
         let mut p = paired_proxy(0);
         let mut reply = None;
-        p.on_client_command(
-            0x0000,
-            client_cmd::PROXY_TABLE_REQUEST,
-            &[0x08, 0x00],
-            0,
-            &mut reply,
-        )
-        .unwrap();
+        p.on_client_command(0x0000, client_cmd::PROXY_TABLE_REQUEST, &[0x08, 0x00], 0, &mut reply).unwrap();
         let tx = reply.unwrap();
-        let TxFrame::GpCommand {
-            command_id,
-            payload,
-        } = tx.frame
-        else {
-            panic!()
-        };
+        let TxFrame::GpCommand { command_id, payload } = tx.frame else { panic!() };
         assert_eq!(command_id, server_cmd::PROXY_TABLE_RESPONSE);
         assert_eq!(&payload[..4], &[0x00, 1, 0, 1]);
         let (e, _) = ProxyEntry::decode(&payload[4..]).unwrap();
@@ -3546,43 +3056,16 @@ mod tests {
         // A.3.6.3.1: Dmin_u / Dmin_b by RxAfterTx, 32 ms per Link quality
         // step below Excellent; RSSI does not enter the delay.
         for rssi in [0u8, 40, 59] {
-            assert_eq!(
-                tunneling_delay_ms(false, false, false, GppGpdLink(0xC0 | rssi)),
-                5
-            );
-            assert_eq!(
-                tunneling_delay_ms(false, false, false, GppGpdLink(0x80 | rssi)),
-                37
-            );
-            assert_eq!(
-                tunneling_delay_ms(false, false, false, GppGpdLink(0x40 | rssi)),
-                69
-            );
-            assert_eq!(
-                tunneling_delay_ms(false, false, false, GppGpdLink(rssi)),
-                101
-            );
-            assert_eq!(
-                tunneling_delay_ms(true, false, false, GppGpdLink(0xC0 | rssi)),
-                32
-            );
-            assert_eq!(
-                tunneling_delay_ms(true, false, false, GppGpdLink(rssi)),
-                128
-            );
+            assert_eq!(tunneling_delay_ms(false, false, false, GppGpdLink(0xC0 | rssi)), 5);
+            assert_eq!(tunneling_delay_ms(false, false, false, GppGpdLink(0x80 | rssi)), 37);
+            assert_eq!(tunneling_delay_ms(false, false, false, GppGpdLink(0x40 | rssi)), 69);
+            assert_eq!(tunneling_delay_ms(false, false, false, GppGpdLink(rssi)), 101);
+            assert_eq!(tunneling_delay_ms(true, false, false, GppGpdLink(0xC0 | rssi)), 32);
+            assert_eq!(tunneling_delay_ms(true, false, false, GppGpdLink(rssi)), 128);
         }
-        assert_eq!(
-            tunneling_delay_ms(false, true, false, GppGpdLink(0)),
-            D_MIN_U_MS
-        );
-        assert_eq!(
-            tunneling_delay_ms(true, true, false, GppGpdLink(0)),
-            D_MIN_B_MS
-        );
-        assert_eq!(
-            tunneling_delay_ms(true, false, true, GppGpdLink(0xC0)),
-            D_MIN_B_MS + D_MAX_MS
-        );
+        assert_eq!(tunneling_delay_ms(false, true, false, GppGpdLink(0)), D_MIN_U_MS);
+        assert_eq!(tunneling_delay_ms(true, true, false, GppGpdLink(0)), D_MIN_B_MS);
+        assert_eq!(tunneling_delay_ms(true, false, true, GppGpdLink(0xC0)), D_MIN_B_MS + D_MAX_MS);
         // Every rxAfterTx forward starts after the GPD's receive window
         // opens at gpTxOffset.
         const { assert!(D_MIN_B_MS > GP_TX_OFFSET_US / 1000) };
@@ -3593,46 +3076,22 @@ mod tests {
     fn full_unicast_notification_retries_and_stops_on_matching_response() {
         let gpd_id = GpdId::SrcId(SRC);
         let sink_nwk = 0x4567;
-        let mut proxy = P::new(ProxyConfig {
-            counter_persist_stride: 1,
-            ..ProxyConfig::default()
-        });
+        let mut proxy = P::new(ProxyConfig { counter_persist_stride: 1, ..ProxyConfig::default() });
         let mut entry = ProxyEntry::new(gpd_id);
-        entry
-            .unicast_sinks
-            .push(UnicastSink {
-                ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-                nwk: sink_nwk,
-                full: true,
-            })
-            .unwrap();
+        entry.unicast_sinks.push(UnicastSink { ieee: [1, 2, 3, 4, 5, 6, 7, 8], nwk: sink_nwk, full: true }).unwrap();
         proxy.restore(entry).unwrap();
         let frame = parse(&[0x0C, 0x21, 0x43, 0x65, 0x87, cmd::TOGGLE], 9, None).unwrap();
-        assert_eq!(
-            proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0xC0), 0),
-            GpdfOutcome::Notification
-        );
+        assert_eq!(proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0xC0), 0), GpdfOutcome::Notification);
 
         let first = proxy.poll(D_MIN_U_MS).unwrap();
-        assert_eq!(
-            first.dest,
-            DestAddr::Unicast {
-                nwk: sink_nwk,
-                ieee: Some([1, 2, 3, 4, 5, 6, 7, 8]),
-            }
-        );
+        assert_eq!(first.dest, DestAddr::Unicast { nwk: sink_nwk, ieee: Some([1, 2, 3, 4, 5, 6, 7, 8]) });
         assert_eq!(proxy.next_deadline(), Some(D_MIN_U_MS + 100));
         assert!(proxy.poll(D_MIN_U_MS + 99).is_none());
         let retry = proxy.poll(D_MIN_U_MS + 100).unwrap();
         assert_eq!(retry, first);
         assert_eq!(proxy.next_deadline(), Some(D_MIN_U_MS + 200));
 
-        let response = NotificationResponse {
-            gpd_id,
-            first_to_forward: true,
-            no_pairing: false,
-            frame_counter: 9,
-        };
+        let response = NotificationResponse { gpd_id, first_to_forward: true, no_pairing: false, frame_counter: 9 };
         let mut payload = [0u8; 16];
         let len = response.encode(&mut payload).unwrap();
         let mut reply = None;
@@ -3647,10 +3106,7 @@ mod tests {
             .unwrap();
         assert_eq!(proxy.next_deadline(), Some(D_MIN_U_MS + 200));
 
-        let stale_response = NotificationResponse {
-            frame_counter: 8,
-            ..response
-        };
+        let stale_response = NotificationResponse { frame_counter: 8, ..response };
         let stale_len = stale_response.encode(&mut payload).unwrap();
         proxy
             .on_client_command(
@@ -3681,19 +3137,9 @@ mod tests {
     #[test]
     fn full_unicast_retry_count_is_bounded() {
         let gpd_id = GpdId::SrcId(SRC);
-        let mut proxy = P::new(ProxyConfig {
-            notification_retry_number: 1,
-            ..ProxyConfig::default()
-        });
+        let mut proxy = P::new(ProxyConfig { notification_retry_number: 1, ..ProxyConfig::default() });
         let mut entry = ProxyEntry::new(gpd_id);
-        entry
-            .unicast_sinks
-            .push(UnicastSink {
-                ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-                nwk: 0x4567,
-                full: true,
-            })
-            .unwrap();
+        entry.unicast_sinks.push(UnicastSink { ieee: [1, 2, 3, 4, 5, 6, 7, 8], nwk: 0x4567, full: true }).unwrap();
         proxy.restore(entry).unwrap();
         let frame = parse(&[0x0C, 0x21, 0x43, 0x65, 0x87, cmd::TOGGLE], 9, None).unwrap();
         proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0xC0), 0);
@@ -3710,36 +3156,18 @@ mod tests {
         let gpd_id = GpdId::SrcId(SRC);
         let mut proxy = P::new(ProxyConfig::default());
         let mut entry = ProxyEntry::new(gpd_id);
-        entry
-            .unicast_sinks
-            .push(UnicastSink {
-                ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-                nwk: 0x4567,
-                full: true,
-            })
-            .unwrap();
+        entry.unicast_sinks.push(UnicastSink { ieee: [1, 2, 3, 4, 5, 6, 7, 8], nwk: 0x4567, full: true }).unwrap();
         proxy.restore(entry).unwrap();
         let frame = parse(&[0x0C, 0x21, 0x43, 0x65, 0x87, cmd::TOGGLE], 9, None).unwrap();
         proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0xC0), 0);
         assert!(proxy.poll(D_MIN_U_MS).is_some());
 
-        let response = NotificationResponse {
-            gpd_id,
-            first_to_forward: false,
-            no_pairing: true,
-            frame_counter: 2,
-        };
+        let response = NotificationResponse { gpd_id, first_to_forward: false, no_pairing: true, frame_counter: 2 };
         let mut payload = [0u8; 16];
         let len = response.encode(&mut payload).unwrap();
         let mut reply = None;
         proxy
-            .on_client_command(
-                0x4567,
-                client_cmd::NOTIFICATION_RESPONSE,
-                &payload[..len],
-                D_MIN_U_MS,
-                &mut reply,
-            )
+            .on_client_command(0x4567, client_cmd::NOTIFICATION_RESPONSE, &payload[..len], D_MIN_U_MS, &mut reply)
             .unwrap();
 
         assert_eq!(proxy.next_deadline(), None);
@@ -3753,14 +3181,7 @@ mod tests {
         let ieee = [1, 2, 3, 4, 5, 6, 7, 8];
         let mut proxy = P::new(ProxyConfig::default());
         let mut entry = ProxyEntry::new(gpd_id);
-        entry
-            .unicast_sinks
-            .push(UnicastSink {
-                ieee,
-                nwk: 0x4567,
-                full: true,
-            })
-            .unwrap();
+        entry.unicast_sinks.push(UnicastSink { ieee, nwk: 0x4567, full: true }).unwrap();
         proxy.restore(entry).unwrap();
         let frame = parse(&[0x0C, 0x21, 0x43, 0x65, 0x87, cmd::TOGGLE], 9, None).unwrap();
         proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0xC0), 0);
@@ -3768,13 +3189,7 @@ mod tests {
 
         proxy.on_device_annce(0x6789, ieee, D_MIN_U_MS, 0);
         let retry = proxy.poll(D_MIN_U_MS + 100).unwrap();
-        assert_eq!(
-            retry.dest,
-            DestAddr::Unicast {
-                nwk: 0x6789,
-                ieee: Some(ieee),
-            }
-        );
+        assert_eq!(retry.dest, DestAddr::Unicast { nwk: 0x6789, ieee: Some(ieee) });
     }
 
     #[cfg(not(feature = "proxy-full"))]
@@ -3793,10 +3208,7 @@ mod tests {
     #[test]
     fn full_proxy_authenticates_and_forwards_protected_ieee_gpdfs() {
         let ieee = [0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE];
-        let gpd = GpdId::Ieee {
-            ieee,
-            endpoint: 0x0B,
-        };
+        let gpd = GpdId::Ieee { ieee, endpoint: 0x0B };
         let mut proxy = P::new(ProxyConfig::default());
         let mut entry = ProxyEntry::new(gpd);
         entry.security_level = SecurityLevel::Encrypted;
@@ -3846,22 +3258,19 @@ mod tests {
 
         let frame = parse(&msdu, 7, Some(ieee)).unwrap();
 
-        assert_eq!(
-            proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0xC0), 0),
-            GpdfOutcome::Notification
-        );
+        assert_eq!(proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0xC0), 0), GpdfOutcome::Notification);
         let tx = proxy.poll(D_MIN_U_MS).unwrap();
-        let TxFrame::GpCommand { payload, .. } = tx.frame else {
-            panic!()
-        };
+        let TxFrame::GpCommand { payload, .. } = tx.frame else { panic!() };
         assert_eq!(Notification::decode(&payload).unwrap().gpd_id, gpd);
     }
 
     #[cfg(feature = "proxy-bidirectional")]
     mod bidirectional {
         use super::*;
-        use crate::frame::{FrameType, GpdfParams, parse_mac};
-        use crate::security::{self, Direction};
+        use crate::{
+            frame::{FrameType, GpdfParams, parse_mac},
+            security::{self, Direction},
+        };
 
         const CHANNEL: u8 = 25;
 
@@ -3892,8 +3301,7 @@ mod tests {
             let mut b = [0u8; 64];
             let n = r.encode(&mut b).unwrap();
             let mut reply = None;
-            p.on_client_command(0x0000, client_cmd::RESPONSE, &b[..n], now_ms, &mut reply)
-                .map(|_| ())
+            p.on_client_command(0x0000, client_cmd::RESPONSE, &b[..n], now_ms, &mut reply).map(|_| ())
         }
 
         /// GPD → GPP frame (MAC header included, no FCS).
@@ -3906,34 +3314,19 @@ mod tests {
             payload: &[u8],
         ) -> heapless::Vec<u8, 64> {
             let params = GpdfParams {
-                frame_type: if src.is_some() {
-                    FrameType::Data
-                } else {
-                    FrameType::Maintenance
-                },
+                frame_type: if src.is_some() { FrameType::Data } else { FrameType::Maintenance },
                 auto_commissioning: false,
                 src_id: src,
-                security_level: if key.is_some() {
-                    SecurityLevel::Encrypted
-                } else {
-                    SecurityLevel::None
-                },
+                security_level: if key.is_some() { SecurityLevel::Encrypted } else { SecurityLevel::None },
                 individual_key: false,
                 rx_after_tx,
                 to_gpd: false,
                 frame_counter: fc,
             };
             let mut out = [0u8; 64];
-            let n = security::build_gpdf(
-                &mut SoftwareAesProvider,
-                key,
-                &params,
-                fc as u8,
-                command_id,
-                payload,
-                &mut out,
-            )
-            .unwrap();
+            let n =
+                security::build_gpdf(&mut SoftwareAesProvider, key, &params, fc as u8, command_id, payload, &mut out)
+                    .unwrap();
             heapless::Vec::from_slice(&out[..n]).unwrap()
         }
 
@@ -3944,8 +3337,7 @@ mod tests {
 
         fn take(p: &mut P, raw: &[u8], now_ms: u32) -> Option<heapless::Vec<u8, 64>> {
             let mut out = [0u8; 64];
-            let n =
-                p.take_downlink(&mut SoftwareAesProvider, &gpdf(raw), now_ms, 0x42, &mut out)?;
+            let n = p.take_downlink(&mut SoftwareAesProvider, &gpdf(raw), now_ms, 0x42, &mut out)?;
             Some(heapless::Vec::from_slice(&out[..n]).unwrap())
         }
 
@@ -3959,9 +3351,7 @@ mod tests {
             let raw = uplink(Some(SRC), Some(&KEY_C0), 2, true, cmd::TOGGLE, &[]);
             p.on_gpdf(&mut SoftwareAesProvider, &gpdf(&raw), GppGpdLink(0), 0);
             let tx = (0..1000).find_map(|t| p.poll(t)).unwrap();
-            let TxFrame::GpCommand { payload, .. } = &tx.frame else {
-                panic!()
-            };
+            let TxFrame::GpCommand { payload, .. } = &tx.frame else { panic!() };
             let n = Notification::decode(payload).unwrap();
             assert!(n.rx_after_tx && n.tx_queue_full && !n.bidirectional_cap);
 
@@ -3971,9 +3361,7 @@ mod tests {
             let raw = uplink(Some(SRC), Some(&KEY_C0), 3, true, cmd::TOGGLE, &[]);
             p.on_gpdf(&mut SoftwareAesProvider, &gpdf(&raw), GppGpdLink(0), 2000);
             let tx = (2000..3000).find_map(|t| p.poll(t)).unwrap();
-            let TxFrame::GpCommand { payload, .. } = &tx.frame else {
-                panic!()
-            };
+            let TxFrame::GpCommand { payload, .. } = &tx.frame else { panic!() };
             let n = Notification::decode(payload).unwrap();
             assert!(n.rx_after_tx && !n.tx_queue_full && n.bidirectional_cap);
         }
@@ -3982,26 +3370,14 @@ mod tests {
         fn unsupported_temp_master_appointments_fail_explicitly() {
             let gpd = GpdId::SrcId(SRC);
             let mut p = paired_proxy(1);
-            assert_eq!(
-                response(&mut p, gpd, 0x1234, CHANNEL, 0xF0, &[0x98], 0),
-                Err(Error::Unsupported)
-            );
+            assert_eq!(response(&mut p, gpd, 0x1234, CHANNEL, 0xF0, &[0x98], 0), Err(Error::Unsupported));
             p.set_bidirectional_capable(true);
             // No operational channel known yet.
-            assert_eq!(
-                response(&mut p, gpd, 0x1234, CHANNEL, 0xF0, &[0x98], 0),
-                Err(Error::Unsupported)
-            );
+            assert_eq!(response(&mut p, gpd, 0x1234, CHANNEL, 0xF0, &[0x98], 0), Err(Error::Unsupported));
             p.set_operational_channel(CHANNEL);
             // Delivery on another channel needs a channel switch (proxy-full).
-            assert_eq!(
-                response(&mut p, gpd, 0x1234, 15, 0xF0, &[0x98], 0),
-                Err(Error::Unsupported)
-            );
-            assert_eq!(
-                response(&mut p, gpd, 0x1234, CHANNEL, 0xF0, &[0x98], 0),
-                Ok(())
-            );
+            assert_eq!(response(&mut p, gpd, 0x1234, 15, 0xF0, &[0x98], 0), Err(Error::Unsupported));
+            assert_eq!(response(&mut p, gpd, 0x1234, CHANNEL, 0xF0, &[0x98], 0), Ok(()));
         }
 
         #[test]
@@ -4032,8 +3408,7 @@ mod tests {
             assert_eq!(f.header.gpd_id, Some(gpd));
             assert_eq!(f.header.security_level, SecurityLevel::Encrypted);
             assert_eq!(f.header.frame_counter, 7);
-            let clear =
-                security::open(&mut SoftwareAesProvider, &KEY_C0, &f, Direction::ToGpd).unwrap();
+            let clear = security::open(&mut SoftwareAesProvider, &KEY_C0, &f, Direction::ToGpd).unwrap();
             assert_eq!(&clear[..], &[0xF0, 0x98]);
             // Sent once; the trigger is still forwarded to the sinks.
             assert!(take(&mut p, &trigger, 20).is_none());
@@ -4086,14 +3461,7 @@ mod tests {
             let mut p = bidi_proxy(1);
             let gpd = GpdId::SrcId(0x6D6B_F300);
             response(&mut p, gpd, 0x1234, CHANNEL, 0xF0, &[0x98], 0).unwrap();
-            let trigger = uplink(
-                Some(0x6D6B_F300),
-                None,
-                0,
-                true,
-                cmd::COMMISSIONING,
-                &[0x02],
-            );
+            let trigger = uplink(Some(0x6D6B_F300), None, 0, true, cmd::COMMISSIONING, &[0x02]);
             let down = take(&mut p, &trigger, 5).unwrap();
             let f = gpdf(&down);
             assert!(f.header.to_gpd);
@@ -4117,23 +3485,11 @@ mod tests {
         fn queue_replaces_fills_and_expires() {
             let mut p = bidi_proxy(1);
             for i in 0..GP_TX_QUEUE_LEN as u32 {
-                response(
-                    &mut p,
-                    GpdId::SrcId(0x100 + i),
-                    0x1234,
-                    CHANNEL,
-                    0xF0,
-                    &[0],
-                    0,
-                )
-                .unwrap();
+                response(&mut p, GpdId::SrcId(0x100 + i), 0x1234, CHANNEL, 0xF0, &[0], 0).unwrap();
             }
             // ENTRY_REPLACED for a GPD already queued.
             response(&mut p, GpdId::SrcId(0x100), 0x1234, CHANNEL, 0xF0, &[1], 0).unwrap();
-            assert_eq!(
-                response(&mut p, GpdId::SrcId(0x200), 0x1234, CHANNEL, 0xF0, &[0], 0),
-                Err(Error::BufferFull)
-            );
+            assert_eq!(response(&mut p, GpdId::SrcId(0x200), 0x1234, CHANNEL, 0xF0, &[0], 0), Err(Error::BufferFull));
             let t = uplink(Some(0x100), None, 0, true, cmd::COMMISSIONING, &[0x02]);
             let down = take(&mut p, &t, 1).unwrap();
             assert_eq!(gpdf(&down).payload, &[0xF0, 1]);
@@ -4141,29 +3497,13 @@ mod tests {
             let late = DEFAULT_TX_QUEUE_LIFETIME_MS;
             let t = uplink(Some(0x101), None, 0, true, cmd::COMMISSIONING, &[0x02]);
             assert!(take(&mut p, &t, late).is_none());
-            response(
-                &mut p,
-                GpdId::SrcId(0x200),
-                0x1234,
-                CHANNEL,
-                0xF0,
-                &[0],
-                late,
-            )
-            .unwrap();
+            response(&mut p, GpdId::SrcId(0x200), 0x1234, CHANNEL, 0xF0, &[0], late).unwrap();
         }
 
         #[cfg(feature = "proxy-full")]
         fn commissioning(p: &mut P, now_ms: u32) {
             let mut reply = None;
-            p.on_client_command(
-                0,
-                client_cmd::PROXY_COMMISSIONING_MODE,
-                &zha_pcm(true),
-                now_ms,
-                &mut reply,
-            )
-            .unwrap();
+            p.on_client_command(0, client_cmd::PROXY_COMMISSIONING_MODE, &zha_pcm(true), now_ms, &mut reply).unwrap();
         }
 
         #[cfg(feature = "proxy-full")]
@@ -4174,34 +3514,14 @@ mod tests {
             commissioning(&mut p, 0);
             // Only a Maintenance Channel Configuration may move the radio.
             assert_eq!(
-                response(
-                    &mut p,
-                    GpdId::SrcId(SRC),
-                    0x1234,
-                    TX_CHANNEL,
-                    0xF3,
-                    &[0x1E],
-                    0
-                ),
+                response(&mut p, GpdId::SrcId(SRC), 0x1234, TX_CHANNEL, 0xF3, &[0x1E], 0),
                 Err(Error::Unsupported)
             );
             assert_eq!(p.transmit_channel(0), None);
-            response(
-                &mut p,
-                GpdId::SrcId(0),
-                0x1234,
-                TX_CHANNEL,
-                0xF3,
-                &[0x1E],
-                0,
-            )
-            .unwrap();
+            response(&mut p, GpdId::SrcId(0), 0x1234, TX_CHANNEL, 0xF3, &[0x1E], 0).unwrap();
             assert_eq!(p.transmit_channel(0), Some(TX_CHANNEL));
             // One channel at a time.
-            assert_eq!(
-                response(&mut p, GpdId::SrcId(0), 0x1234, 20, 0xF3, &[0x1E], 1),
-                Err(Error::Unsupported)
-            );
+            assert_eq!(response(&mut p, GpdId::SrcId(0), 0x1234, 20, 0xF3, &[0x1E], 1), Err(Error::Unsupported));
             assert_eq!(p.next_deadline(), Some(CHANNEL_DELIVERY_TIMEOUT_MS));
 
             // Off channel: other GPDFs are neither answered nor tunnelled,
@@ -4242,12 +3562,7 @@ mod tests {
             // Normal tunnelling resumes.
             let data = uplink(Some(SRC), Some(&KEY_C0), 2, false, cmd::TOGGLE, &[]);
             assert_eq!(
-                p.on_gpdf(
-                    &mut SoftwareAesProvider,
-                    &gpdf(&data),
-                    GppGpdLink(0),
-                    end + 1
-                ),
+                p.on_gpdf(&mut SoftwareAesProvider, &gpdf(&data), GppGpdLink(0), end + 1),
                 GpdfOutcome::Notification
             );
         }

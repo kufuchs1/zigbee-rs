@@ -20,18 +20,18 @@
 //! changing any state so a malformed tail can no longer leave a partially
 //! applied command behind.
 
-use zigbee_zcl::ZclStatus;
-use zigbee_zcl::data_types::{self, ZclDataType, ZclValue};
-use zigbee_zcl::foundation::read_attributes::ReadAttributesResponse;
-use zigbee_zcl::foundation::reporting::{
-    AttributeReport, ReadReportingConfigResponse, ReportDirection, ReportingConfig,
+use zigbee_zcl::{
+    ZclStatus,
+    data_types::{self, ZclDataType, ZclValue},
+    foundation::{
+        read_attributes::ReadAttributesResponse,
+        reporting::{AttributeReport, ReadReportingConfigResponse, ReportDirection, ReportingConfig},
+    },
 };
 
 /// Exact ZCL wire length of `value` (as written by [`ZclValue::serialize`]).
 #[inline]
-pub(crate) fn zcl_value_wire_len(value: &ZclValue) -> usize {
-    value.wire_len()
-}
+pub(crate) fn zcl_value_wire_len(value: &ZclValue) -> usize { value.wire_len() }
 
 /// Write `value` into `buf[pos..]` only when it fits; returns the new position.
 fn put_value(buf: &mut [u8], pos: usize, value: &ZclValue) -> Option<usize> {
@@ -48,18 +48,11 @@ fn put_value(buf: &mut [u8], pos: usize, value: &ZclValue) -> Option<usize> {
 /// Serialize a Read Attributes Response, keeping only whole records that fit.
 ///
 /// Returns `(bytes_written, records_written)`.
-pub(crate) fn serialize_read_attributes_response(
-    response: &ReadAttributesResponse,
-    buf: &mut [u8],
-) -> (usize, usize) {
+pub(crate) fn serialize_read_attributes_response(response: &ReadAttributesResponse, buf: &mut [u8]) -> (usize, usize) {
     let mut pos = 0usize;
     let mut written = 0usize;
     for rec in &response.records {
-        let value = if rec.status == ZclStatus::Success {
-            rec.value.as_ref()
-        } else {
-            None
-        };
+        let value = if rec.status == ZclStatus::Success { rec.value.as_ref() } else { None };
         let needed = 3 + value.map_or(0, |v| 1 + zcl_value_wire_len(v));
         if pos + needed > buf.len() {
             break;
@@ -100,10 +93,9 @@ pub(crate) fn serialize_read_reporting_response(
             (true, ReportDirection::Receive) => rec.timeout,
             _ => None,
         };
-        let needed =
-            4 + send_config.map_or(0, |cfg| {
-                5 + cfg.reportable_change.as_ref().map_or(0, zcl_value_wire_len)
-            }) + timeout.map_or(0, |_| 2);
+        let needed = 4
+            + send_config.map_or(0, |cfg| 5 + cfg.reportable_change.as_ref().map_or(0, zcl_value_wire_len))
+            + timeout.map_or(0, |_| 2);
         if pos + needed > buf.len() {
             break;
         }
@@ -143,10 +135,7 @@ pub(crate) fn serialize_read_reporting_response(
 /// types are still *framed* correctly — their fixed-size reportable change
 /// is skipped — so the record is reported as `INVALID_DATA_TYPE` by the
 /// caller rather than turning the whole command into a malformed one.
-pub(crate) fn parse_configure_reporting_record(
-    payload: &[u8],
-    cursor: &mut usize,
-) -> Option<ReportingConfig> {
+pub(crate) fn parse_configure_reporting_record(payload: &[u8], cursor: &mut usize) -> Option<ReportingConfig> {
     let mut i = *cursor;
     let direction = match *payload.get(i)? {
         0x00 => ReportDirection::Send,
@@ -154,8 +143,7 @@ pub(crate) fn parse_configure_reporting_record(
         _ => return None,
     };
     i += 1;
-    let attribute_id =
-        zigbee_zcl::AttributeId(u16::from_le_bytes([*payload.get(i)?, *payload.get(i + 1)?]));
+    let attribute_id = zigbee_zcl::AttributeId(u16::from_le_bytes([*payload.get(i)?, *payload.get(i + 1)?]));
     i += 2;
     let cfg = if direction == ReportDirection::Send {
         let data_type = ZclDataType::from_u8(*payload.get(i)?)?;
@@ -178,14 +166,7 @@ pub(crate) fn parse_configure_reporting_record(
         } else {
             None
         };
-        ReportingConfig {
-            direction,
-            attribute_id,
-            data_type,
-            min_interval,
-            max_interval,
-            reportable_change,
-        }
+        ReportingConfig { direction, attribute_id, data_type, min_interval, max_interval, reportable_change }
     } else {
         let timeout = u16::from_le_bytes([*payload.get(i)?, *payload.get(i + 1)?]);
         i += 2;
@@ -226,17 +207,11 @@ pub(crate) fn count_configure_reporting_records(payload: &[u8]) -> Option<usize>
 /// stops before the first record that does not fit. When `records[start]`
 /// alone cannot fit an empty `buf` it is unsendable in a single frame; the
 /// result is then `(0, start + 1)` so the caller can skip it explicitly.
-pub(crate) fn pack_report_records(
-    records: &[AttributeReport],
-    start: usize,
-    buf: &mut [u8],
-) -> (usize, usize) {
+pub(crate) fn pack_report_records(records: &[AttributeReport], start: usize, buf: &mut [u8]) -> (usize, usize) {
     let mut pos = 0usize;
     let mut next = start;
     while let Some(record) = records.get(next) {
-        let end = pos
-            .checked_add(3)
-            .and_then(|p| p.checked_add(zcl_value_wire_len(&record.value)));
+        let end = pos.checked_add(3).and_then(|p| p.checked_add(zcl_value_wire_len(&record.value)));
         let Some(end) = end.filter(|&end| end <= buf.len()) else {
             if pos == 0 {
                 return (0, next + 1);
@@ -260,8 +235,7 @@ pub(crate) fn pack_report_records(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zigbee_zcl::AttributeId;
-    use zigbee_zcl::foundation::read_attributes::ReadAttributeRecord;
+    use zigbee_zcl::{AttributeId, foundation::read_attributes::ReadAttributeRecord};
 
     fn string(len: usize) -> ZclValue {
         let mut v = heapless::Vec::new();
@@ -272,22 +246,13 @@ mod tests {
     }
 
     fn report(id: u16, value: ZclValue) -> AttributeReport {
-        AttributeReport {
-            id: AttributeId(id),
-            data_type: ZclDataType::CharString,
-            value,
-        }
+        AttributeReport { id: AttributeId(id), data_type: ZclDataType::CharString, value }
     }
 
     #[test]
     fn report_packing_keeps_whole_records_and_skips_unsendable_ones() {
         // 3 + 11 = 14 bytes, 3 + 31 = 34 bytes (never fits 30), 14 bytes.
-        let records = [
-            report(1, string(10)),
-            report(2, string(30)),
-            report(3, string(10)),
-            report(4, string(10)),
-        ];
+        let records = [report(1, string(10)), report(2, string(30)), report(3, string(10)), report(4, string(10))];
         let mut buf = [0u8; 30];
         assert_eq!(pack_report_records(&records, 0, &mut buf), (14, 1));
         assert_eq!(&buf[..3], &[0x01, 0x00, ZclDataType::CharString as u8]);
@@ -335,18 +300,16 @@ mod tests {
 
     #[test]
     fn read_attributes_response_keeps_only_whole_records_and_never_panics() {
-        let mut response = ReadAttributesResponse {
-            records: heapless::Vec::new(),
-        };
+        let mut response = ReadAttributesResponse { records: heapless::Vec::new() };
         while response.records.len() < response.records.capacity() {
             let n = response.records.len() as u16;
             response
                 .records
                 .push(ReadAttributeRecord {
-                    id: AttributeId(n),
-                    status: ZclStatus::Success,
+                    id:        AttributeId(n),
+                    status:    ZclStatus::Success,
                     data_type: ZclDataType::CharString,
-                    value: Some(string(data_types::MAX_STRING_LEN)),
+                    value:     Some(string(data_types::MAX_STRING_LEN)),
                 })
                 .unwrap();
         }
@@ -363,34 +326,29 @@ mod tests {
 
     #[test]
     fn read_attributes_response_mixes_error_and_value_records() {
-        let mut response = ReadAttributesResponse {
-            records: heapless::Vec::new(),
-        };
+        let mut response = ReadAttributesResponse { records: heapless::Vec::new() };
         response
             .records
             .push(ReadAttributeRecord {
-                id: AttributeId(0x0001),
-                status: ZclStatus::UnsupportedAttribute,
+                id:        AttributeId(0x0001),
+                status:    ZclStatus::UnsupportedAttribute,
                 data_type: ZclDataType::NoData,
-                value: None,
+                value:     None,
             })
             .unwrap();
         response
             .records
             .push(ReadAttributeRecord {
-                id: AttributeId(0x0002),
-                status: ZclStatus::Success,
+                id:        AttributeId(0x0002),
+                status:    ZclStatus::Success,
                 data_type: ZclDataType::U16,
-                value: Some(ZclValue::U16(0x1234)),
+                value:     Some(ZclValue::U16(0x1234)),
             })
             .unwrap();
         let mut buf = [0u8; 16];
         let (len, records) = serialize_read_attributes_response(&response, &mut buf);
         assert_eq!(records, 2);
-        assert_eq!(
-            &buf[..len],
-            &[0x01, 0x00, 0x86, 0x02, 0x00, 0x00, 0x21, 0x34, 0x12]
-        );
+        assert_eq!(&buf[..len], &[0x01, 0x00, 0x86, 0x02, 0x00, 0x00, 0x21, 0x34, 0x12]);
     }
 
     #[test]
@@ -410,14 +368,8 @@ mod tests {
         }
         // Bad direction / unknown type.
         assert_eq!(count_configure_reporting_records(&[0x02, 0, 0]), None);
-        assert_eq!(
-            count_configure_reporting_records(&[0x00, 0, 0, 0xFE, 0, 0, 0, 0]),
-            None
-        );
+        assert_eq!(count_configure_reporting_records(&[0x00, 0, 0, 0xFE, 0, 0, 0, 0]), None);
         // Receive record: dir + attr + timeout.
-        assert_eq!(
-            count_configure_reporting_records(&[0x01, 0x00, 0x00, 0x10, 0x00]),
-            Some(1)
-        );
+        assert_eq!(count_configure_reporting_records(&[0x01, 0x00, 0x00, 0x10, 0x00]), Some(1));
     }
 }

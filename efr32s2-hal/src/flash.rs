@@ -13,9 +13,7 @@
 //! security journal of `examples/efr32mg22-sensor`.
 
 use crate::chip::FLASH_BASE;
-use embedded_storage::nor_flash::{
-    ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
-};
+use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
 
 /// EFR32MG24: the smallest part (F768), [`crate::chip::FLASH_SIZE`].
 #[cfg(feature = "efr32mg24")]
@@ -78,10 +76,7 @@ pub fn device_flash_capacity() -> usize {
         // SAFETY: DEVINFO is a read-only, always-mapped information page.
         let msize = unsafe { core::ptr::read_volatile(DEVINFO_MSIZE as *const u32) };
         let bytes = (msize & 0xFFFF) as usize * 1024;
-        if bytes >= FLASH_CAPACITY
-            && bytes <= MAX_FLASH_CAPACITY
-            && bytes.is_multiple_of(FLASH_PAGE_SIZE)
-        {
+        if bytes >= FLASH_CAPACITY && bytes <= MAX_FLASH_CAPACITY && bytes.is_multiple_of(FLASH_PAGE_SIZE) {
             return bytes;
         }
     }
@@ -93,9 +88,7 @@ pub struct Efr32s2Flash {
 }
 
 impl Efr32s2Flash {
-    pub(crate) const fn new() -> Self {
-        Self { _private: () }
-    }
+    pub(crate) const fn new() -> Self { Self { _private: () } }
 
     fn validate_range(offset: u32, length: usize) -> Result<(), FlashError> {
         (offset as usize)
@@ -116,29 +109,23 @@ impl ReadNorFlash for Efr32s2Flash {
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
         Self::validate_range(offset, bytes.len())?;
         for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = unsafe {
-                core::ptr::read_volatile((FLASH_BASE + offset + index as u32) as *const u8)
-            };
+            *byte = unsafe { core::ptr::read_volatile((FLASH_BASE + offset + index as u32) as *const u8) };
         }
         Ok(())
     }
 
-    fn capacity(&self) -> usize {
-        device_flash_capacity()
-    }
+    fn capacity(&self) -> usize { device_flash_capacity() }
 }
 
 impl NorFlash for Efr32s2Flash {
-    const WRITE_SIZE: usize = 4;
     const ERASE_SIZE: usize = FLASH_PAGE_SIZE;
+    const WRITE_SIZE: usize = 4;
 
     fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         if from >= to {
             return Err(FlashError::OutOfBounds);
         }
-        if !(from as usize).is_multiple_of(FLASH_PAGE_SIZE)
-            || !(to as usize).is_multiple_of(FLASH_PAGE_SIZE)
-        {
+        if !(from as usize).is_multiple_of(FLASH_PAGE_SIZE) || !(to as usize).is_multiple_of(FLASH_PAGE_SIZE) {
             return Err(FlashError::NotAligned);
         }
         Self::validate_range(from, (to - from) as usize)?;
@@ -152,9 +139,7 @@ impl NorFlash for Efr32s2Flash {
     }
 
     fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
-        if !(offset as usize).is_multiple_of(Self::WRITE_SIZE)
-            || !bytes.len().is_multiple_of(Self::WRITE_SIZE)
-        {
+        if !(offset as usize).is_multiple_of(Self::WRITE_SIZE) || !bytes.len().is_multiple_of(Self::WRITE_SIZE) {
             return Err(FlashError::NotAligned);
         }
         Self::validate_range(offset, bytes.len())?;
@@ -199,16 +184,11 @@ impl<const START: u32, const SIZE: usize> FlashPartition<START, SIZE> {
     /// partitions minted from one [`Efr32s2Flash`] are pairwise disjoint.
     pub const unsafe fn new_unchecked() -> Self {
         let () = Self::VALID;
-        Self {
-            flash: Efr32s2Flash::new(),
-        }
+        Self { flash: Efr32s2Flash::new() }
     }
 
     fn physical_offset(offset: u32, length: usize) -> Result<u32, FlashError> {
-        (offset as usize)
-            .checked_add(length)
-            .filter(|end| *end <= SIZE)
-            .ok_or(FlashError::OutOfBounds)?;
+        (offset as usize).checked_add(length).filter(|end| *end <= SIZE).ok_or(FlashError::OutOfBounds)?;
         START.checked_add(offset).ok_or(FlashError::OutOfBounds)
     }
 }
@@ -221,18 +201,15 @@ impl<const START: u32, const SIZE: usize> ReadNorFlash for FlashPartition<START,
     const READ_SIZE: usize = Efr32s2Flash::READ_SIZE;
 
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
-        self.flash
-            .read(Self::physical_offset(offset, bytes.len())?, bytes)
+        self.flash.read(Self::physical_offset(offset, bytes.len())?, bytes)
     }
 
-    fn capacity(&self) -> usize {
-        SIZE
-    }
+    fn capacity(&self) -> usize { SIZE }
 }
 
 impl<const START: u32, const SIZE: usize> NorFlash for FlashPartition<START, SIZE> {
-    const WRITE_SIZE: usize = Efr32s2Flash::WRITE_SIZE;
     const ERASE_SIZE: usize = Efr32s2Flash::ERASE_SIZE;
+    const WRITE_SIZE: usize = Efr32s2Flash::WRITE_SIZE;
 
     fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
         if from >= to {
@@ -243,8 +220,7 @@ impl<const START: u32, const SIZE: usize> NorFlash for FlashPartition<START, SIZ
     }
 
     fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
-        self.flash
-            .write(Self::physical_offset(offset, bytes.len())?, bytes)
+        self.flash.write(Self::physical_offset(offset, bytes.len())?, bytes)
     }
 }
 
@@ -252,8 +228,7 @@ impl<const START: u32, const SIZE: usize> NorFlash for FlashPartition<START, SIZ
 fn verify(offset: u32, bytes: &[u8]) -> Result<(), FlashError> {
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     for (index, expected) in bytes.iter().enumerate() {
-        let actual =
-            unsafe { core::ptr::read_volatile((FLASH_BASE + offset + index as u32) as *const u8) };
+        let actual = unsafe { core::ptr::read_volatile((FLASH_BASE + offset + index as u32) as *const u8) };
         if actual != *expected {
             return Err(FlashError::Controller);
         }
@@ -267,20 +242,18 @@ fn verify(offset: u32, bytes: &[u8]) -> Result<(), FlashError> {
 #[cfg_attr(target_arch = "arm", unsafe(link_section = ".data.ram_code"))]
 fn erase_page_ram(offset: u32) -> Result<(), FlashError> {
     unsafe {
-        let was_locked =
-            core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_REGLOCK != 0;
+        let was_locked = core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_REGLOCK != 0;
         core::ptr::write_volatile(MSC_LOCK as *mut u32, MSC_LOCK_LOCKKEY_UNLOCK);
         let writectrl = core::ptr::read_volatile(MSC_WRITECTRL as *const u32);
         core::ptr::write_volatile(MSC_WRITECTRL as *mut u32, writectrl | MSC_WRITECTRL_WREN);
         core::ptr::write_volatile(MSC_ADDRB as *mut u32, FLASH_BASE + offset);
 
-        let mut result =
-            if core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_INVADDR != 0 {
-                Err(FlashError::Controller)
-            } else {
-                core::ptr::write_volatile(MSC_WRITECMD as *mut u32, MSC_WRITECMD_ERASEPAGE);
-                wait_series2_ready_ram()
-            };
+        let mut result = if core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_INVADDR != 0 {
+            Err(FlashError::Controller)
+        } else {
+            core::ptr::write_volatile(MSC_WRITECMD as *mut u32, MSC_WRITECMD_ERASEPAGE);
+            wait_series2_ready_ram()
+        };
         if result.is_ok() {
             result = wait_series2_ready_ram();
         }
@@ -298,28 +271,24 @@ fn erase_page_ram(offset: u32) -> Result<(), FlashError> {
 #[cfg_attr(target_arch = "arm", unsafe(link_section = ".data.ram_code"))]
 fn program_burst_ram(offset: u32, bytes: &[u8]) -> Result<(), FlashError> {
     unsafe {
-        let was_locked =
-            core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_REGLOCK != 0;
+        let was_locked = core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_REGLOCK != 0;
         core::ptr::write_volatile(MSC_LOCK as *mut u32, MSC_LOCK_LOCKKEY_UNLOCK);
         let writectrl = core::ptr::read_volatile(MSC_WRITECTRL as *const u32);
         core::ptr::write_volatile(MSC_WRITECTRL as *mut u32, writectrl | MSC_WRITECTRL_WREN);
         core::ptr::write_volatile(MSC_ADDRB as *mut u32, FLASH_BASE + offset);
 
-        let mut result =
-            if core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_INVADDR != 0 {
-                Err(FlashError::Controller)
-            } else {
-                Ok(())
-            };
+        let mut result = if core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_INVADDR != 0 {
+            Err(FlashError::Controller)
+        } else {
+            Ok(())
+        };
 
         for chunk in bytes.chunks_exact(4) {
             if result.is_err() {
                 break;
             }
             let mut timeout = PROGRAM_TIMEOUT;
-            while core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_WDATAREADY == 0
-                && timeout != 0
-            {
+            while core::ptr::read_volatile(MSC_STATUS as *const u32) & MSC_STATUS_WDATAREADY == 0 && timeout != 0 {
                 timeout -= 1;
             }
             if timeout == 0 {
@@ -373,14 +342,8 @@ mod tests {
     fn partition_offsets_stay_inside_their_window() {
         assert_eq!(Window::physical_offset(0, 4), Ok(0x000F_4000));
         assert_eq!(Window::physical_offset(0x3FFC, 4), Ok(0x000F_7FFC));
-        assert_eq!(
-            Window::physical_offset(0x3FFD, 4),
-            Err(FlashError::OutOfBounds)
-        );
-        assert_eq!(
-            Window::physical_offset(u32::MAX, 1),
-            Err(FlashError::OutOfBounds)
-        );
+        assert_eq!(Window::physical_offset(0x3FFD, 4), Err(FlashError::OutOfBounds));
+        assert_eq!(Window::physical_offset(u32::MAX, 1), Err(FlashError::OutOfBounds));
         // SAFETY: host test; no MSC access is issued.
         let window = unsafe { Window::new_unchecked() };
         assert_eq!(window.capacity(), 0x4000);

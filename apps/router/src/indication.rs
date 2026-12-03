@@ -16,8 +16,8 @@
 //! 4. [`Indication::PermitJoin`] — the node accepts joins (online only);
 //! 5. [`Indication::Joined`] — online, then [`Indication::Off`] after
 //!    [`StatusPalette::joined_hold_ms`];
-//! 6. [`Indication::Searching`] — commissioning, recommissioning or a
-//!    secured rejoin;
+//! 6. [`Indication::Searching`] — commissioning, recommissioning or a secured
+//!    rejoin;
 //! 7. [`Indication::Booting`] — before the first status and while the node
 //!    starts or resets to factory-new.
 
@@ -34,13 +34,9 @@ pub struct Rgb {
 impl Rgb {
     pub const OFF: Self = Self::new(0, 0, 0);
 
-    pub const fn new(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b }
-    }
+    pub const fn new(r: u8, g: u8, b: u8) -> Self { Self { r, g, b } }
 
-    pub const fn is_off(self) -> bool {
-        self.r == 0 && self.g == 0 && self.b == 0
-    }
+    pub const fn is_off(self) -> bool { self.r == 0 && self.g == 0 && self.b == 0 }
 }
 
 /// What the indicator currently shows.
@@ -64,7 +60,7 @@ pub enum Pattern {
     /// Lit for `on_ms` at the start of every `period_ms`, starting lit when
     /// the indication begins. Requires `0 < on_ms < period_ms`.
     Blink {
-        on_ms: u16,
+        on_ms:     u16,
         period_ms: u16,
     },
 }
@@ -72,23 +68,15 @@ pub enum Pattern {
 /// Colour and pattern of one indication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndicationStyle {
-    pub color: Rgb,
+    pub color:   Rgb,
     pub pattern: Pattern,
 }
 
 impl IndicationStyle {
-    pub const fn solid(color: Rgb) -> Self {
-        Self {
-            color,
-            pattern: Pattern::Solid,
-        }
-    }
+    pub const fn solid(color: Rgb) -> Self { Self { color, pattern: Pattern::Solid } }
 
     pub const fn blink(color: Rgb, on_ms: u16, period_ms: u16) -> Self {
-        Self {
-            color,
-            pattern: Pattern::Blink { on_ms, period_ms },
-        }
+        Self { color, pattern: Pattern::Blink { on_ms, period_ms } }
     }
 
     /// Colour `elapsed_ms` after this indication began.
@@ -101,7 +89,7 @@ impl IndicationStyle {
                 } else {
                     self.color
                 }
-            }
+            },
         }
     }
 
@@ -117,13 +105,13 @@ impl IndicationStyle {
 /// so brightness is chosen here (keep them low for an indoor indicator).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatusPalette {
-    pub booting: IndicationStyle,
-    pub searching: IndicationStyle,
-    pub joined: IndicationStyle,
-    pub permit_join: IndicationStyle,
-    pub identify: IndicationStyle,
-    pub ota: IndicationStyle,
-    pub error: IndicationStyle,
+    pub booting:        IndicationStyle,
+    pub searching:      IndicationStyle,
+    pub joined:         IndicationStyle,
+    pub permit_join:    IndicationStyle,
+    pub identify:       IndicationStyle,
+    pub ota:            IndicationStyle,
+    pub error:          IndicationStyle,
     /// How long [`Indication::Joined`] stays lit after the node comes
     /// online; `None` keeps it lit.
     pub joined_hold_ms: Option<u32>,
@@ -170,15 +158,15 @@ enum Lifecycle {
 /// hundred milliseconds while a blink pattern or the joined hold runs.
 #[derive(Debug, Clone)]
 pub struct StatusIndicator<'p> {
-    palette: &'p StatusPalette,
-    lifecycle: Lifecycle,
-    permit_join: bool,
-    ota: bool,
+    palette:         &'p StatusPalette,
+    lifecycle:       Lifecycle,
+    permit_join:     bool,
+    ota:             bool,
     online_since_ms: u32,
     /// Latched once the joined hold expired, so a wrapping clock can never
     /// relight the indicator.
-    joined_expired: bool,
-    active: Indication,
+    joined_expired:  bool,
+    active:          Indication,
     active_since_ms: u32,
 }
 
@@ -223,25 +211,19 @@ impl<'p> StatusIndicator<'p> {
     /// Whether the node currently permits joining (read from the NWK NIB;
     /// the stack reports only openings as events, not the timed close).
     /// Ignored unless online.
-    pub fn set_permit_join(&mut self, open: bool) {
-        self.permit_join = open;
-    }
+    pub fn set_permit_join(&mut self, open: bool) { self.permit_join = open; }
 
     /// Whether an OTA download is in progress. Ignored unless online.
-    pub fn set_ota_active(&mut self, active: bool) {
-        self.ota = active;
-    }
+    pub fn set_ota_active(&mut self, active: bool) { self.ota = active; }
 
     /// Track OTA progress from stack events; every other event is ignored.
     pub fn observe(&mut self, event: &StackEventSummary) {
         match event {
-            StackEventSummary::OtaImageAvailable { .. } | StackEventSummary::OtaProgress { .. } => {
-                self.ota = true
-            }
+            StackEventSummary::OtaImageAvailable { .. } | StackEventSummary::OtaProgress { .. } => self.ota = true,
             StackEventSummary::OtaComplete
             | StackEventSummary::OtaFailed
             | StackEventSummary::OtaDelayedActivation { .. } => self.ota = false,
-            _ => {}
+            _ => {},
         }
     }
 
@@ -260,16 +242,13 @@ impl<'p> StatusIndicator<'p> {
                 } else {
                     Indication::Joined
                 }
-            }
+            },
         }
     }
 
     fn joined_hold_expired(&self, now_ms: u32) -> bool {
         self.joined_expired
-            || self
-                .palette
-                .joined_hold_ms
-                .is_some_and(|hold| now_ms.wrapping_sub(self.online_since_ms) >= hold)
+            || self.palette.joined_hold_ms.is_some_and(|hold| now_ms.wrapping_sub(self.online_since_ms) >= hold)
     }
 
     /// Advance to `now_ms` and return the colour to show. A newly selected
@@ -305,23 +284,19 @@ mod tests {
     const RED: Rgb = Rgb::new(16, 0, 0);
 
     static PALETTE: StatusPalette = StatusPalette {
-        booting: IndicationStyle::solid(WHITE),
-        searching: IndicationStyle::blink(AMBER, 500, 1_000),
-        joined: IndicationStyle::solid(GREEN),
-        permit_join: IndicationStyle::blink(BLUE, 1_000, 2_000),
-        identify: IndicationStyle::blink(MAGENTA, 250, 500),
-        ota: IndicationStyle::blink(CYAN, 100, 1_000),
-        error: IndicationStyle::solid(RED),
+        booting:        IndicationStyle::solid(WHITE),
+        searching:      IndicationStyle::blink(AMBER, 500, 1_000),
+        joined:         IndicationStyle::solid(GREEN),
+        permit_join:    IndicationStyle::blink(BLUE, 1_000, 2_000),
+        identify:       IndicationStyle::blink(MAGENTA, 250, 500),
+        ota:            IndicationStyle::blink(CYAN, 100, 1_000),
+        error:          IndicationStyle::solid(RED),
         joined_hold_ms: Some(30_000),
     };
     const _: () = assert!(PALETTE.is_valid());
 
     fn online(identifying: bool) -> RouterStatus {
-        RouterStatus::Online {
-            archetype: A,
-            short_address: 0x1234,
-            identifying,
-        }
+        RouterStatus::Online { archetype: A, short_address: 0x1234, identifying }
     }
 
     #[test]
@@ -337,57 +312,25 @@ mod tests {
         let mut ind = StatusIndicator::new(&PALETTE, 0);
         let cases = [
             (RouterStatus::Starting { archetype: A }, Indication::Booting),
-            (
-                RouterStatus::Commissioning {
-                    archetype: A,
-                    attempt: 3,
-                },
-                Indication::Searching,
-            ),
-            (
-                RouterStatus::Recommissioning {
-                    archetype: A,
-                    attempt: 1,
-                    retry_in_ms: 5_000,
-                },
-                Indication::Searching,
-            ),
-            (
-                RouterStatus::Rejoining {
-                    archetype: A,
-                    failures: 2,
-                },
-                Indication::Searching,
-            ),
+            (RouterStatus::Commissioning { archetype: A, attempt: 3 }, Indication::Searching),
+            (RouterStatus::Recommissioning { archetype: A, attempt: 1, retry_in_ms: 5_000 }, Indication::Searching),
+            (RouterStatus::Rejoining { archetype: A, failures: 2 }, Indication::Searching),
             (online(false), Indication::Joined),
             (online(true), Indication::Identify),
-            (
-                RouterStatus::Resetting { archetype: A },
-                Indication::Booting,
-            ),
+            (RouterStatus::Resetting { archetype: A }, Indication::Booting),
             (RouterStatus::Fault { archetype: A }, Indication::Error),
         ];
         for (status, expected) in cases {
             ind.set_status(status, 0);
             assert_eq!(ind.indication(0), expected, "{status:?}");
-            assert_eq!(
-                ind.update(0),
-                PALETTE.style(expected).unwrap().color,
-                "{status:?}"
-            );
+            assert_eq!(ind.update(0), PALETTE.style(expected).unwrap().color, "{status:?}");
         }
     }
 
     #[test]
     fn blink_restarts_lit_on_each_new_indication() {
         let mut ind = StatusIndicator::new(&PALETTE, 0);
-        ind.set_status(
-            RouterStatus::Commissioning {
-                archetype: A,
-                attempt: 1,
-            },
-            1_234,
-        );
+        ind.set_status(RouterStatus::Commissioning { archetype: A, attempt: 1 }, 1_234);
         assert_eq!(ind.update(1_234), AMBER);
         assert_eq!(ind.update(1_733), AMBER);
         assert_eq!(ind.update(1_734), Rgb::OFF);
@@ -416,13 +359,7 @@ mod tests {
         let mut ind = StatusIndicator::new(&PALETTE, 0);
         ind.set_status(online(false), 0);
         assert_eq!(ind.update(40_000), Rgb::OFF);
-        ind.set_status(
-            RouterStatus::Rejoining {
-                archetype: A,
-                failures: 0,
-            },
-            40_000,
-        );
+        ind.set_status(RouterStatus::Rejoining { archetype: A, failures: 0 }, 40_000);
         assert_eq!(ind.update(40_000), AMBER);
         ind.set_status(online(false), 41_000);
         assert_eq!(ind.update(41_000), GREEN);
@@ -431,10 +368,7 @@ mod tests {
 
     #[test]
     fn no_hold_keeps_joined_lit() {
-        let palette = StatusPalette {
-            joined_hold_ms: None,
-            ..PALETTE
-        };
+        let palette = StatusPalette { joined_hold_ms: None, ..PALETTE };
         let mut ind = StatusIndicator::new(&palette, 0);
         ind.set_status(online(false), 0);
         assert_eq!(ind.update(u32::MAX), GREEN);
@@ -497,10 +431,7 @@ mod tests {
         ind.observe(&StackEventSummary::PermitJoinChanged { open: true });
         ind.observe(&StackEventSummary::ReportSent);
         assert_eq!(ind.indication(0), Indication::Joined);
-        ind.observe(&StackEventSummary::OtaImageAvailable {
-            version: 2,
-            size: 1,
-        });
+        ind.observe(&StackEventSummary::OtaImageAvailable { version: 2, size: 1 });
         assert_eq!(ind.indication(0), Indication::Ota);
         ind.observe(&StackEventSummary::OtaComplete);
         assert_eq!(ind.indication(0), Indication::Joined);
@@ -509,16 +440,9 @@ mod tests {
     #[test]
     fn palette_validation_rejects_degenerate_blinks() {
         for (on_ms, period_ms) in [(0, 1_000), (1_000, 1_000), (1_001, 1_000), (0, 0)] {
-            let palette = StatusPalette {
-                searching: IndicationStyle::blink(AMBER, on_ms, period_ms),
-                ..PALETTE
-            };
+            let palette = StatusPalette { searching: IndicationStyle::blink(AMBER, on_ms, period_ms), ..PALETTE };
             assert!(!palette.is_valid(), "{on_ms}/{period_ms}");
         }
-        assert_eq!(
-            IndicationStyle::blink(AMBER, 1, 0).color_at(5),
-            Rgb::OFF,
-            "a zero period never divides by zero"
-        );
+        assert_eq!(IndicationStyle::blink(AMBER, 1, 0).color_at(5), Rgb::OFF, "a zero period never divides by zero");
     }
 }

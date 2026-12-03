@@ -18,33 +18,13 @@ pub enum NodeArchetype {
 /// Product-independent router lifecycle status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouterStatus {
-    Starting {
-        archetype: NodeArchetype,
-    },
-    Commissioning {
-        archetype: NodeArchetype,
-        attempt: u32,
-    },
-    Online {
-        archetype: NodeArchetype,
-        short_address: u16,
-        identifying: bool,
-    },
-    Rejoining {
-        archetype: NodeArchetype,
-        failures: u8,
-    },
-    Recommissioning {
-        archetype: NodeArchetype,
-        attempt: u32,
-        retry_in_ms: u32,
-    },
-    Resetting {
-        archetype: NodeArchetype,
-    },
-    Fault {
-        archetype: NodeArchetype,
-    },
+    Starting { archetype: NodeArchetype },
+    Commissioning { archetype: NodeArchetype, attempt: u32 },
+    Online { archetype: NodeArchetype, short_address: u16, identifying: bool },
+    Rejoining { archetype: NodeArchetype, failures: u8 },
+    Recommissioning { archetype: NodeArchetype, attempt: u32, retry_in_ms: u32 },
+    Resetting { archetype: NodeArchetype },
+    Fault { archetype: NodeArchetype },
 }
 
 /// Maps semantic lifecycle state to fitted product indicators.
@@ -86,9 +66,7 @@ pub struct NoSupervisor;
 impl Supervisor for NoSupervisor {
     fn heartbeat(&mut self) {}
 
-    fn max_wait_ms(&self) -> Option<u32> {
-        None
-    }
+    fn max_wait_ms(&self) -> Option<u32> { None }
 
     fn reset(&mut self) -> ! {
         loop {

@@ -15,17 +15,17 @@ pub struct OtaHeaderFieldControl {
     /// Security credential version present.
     pub security_credential: bool,
     /// Device-specific file (8-byte Upgrade File Destination present).
-    pub device_specific: bool,
+    pub device_specific:     bool,
     /// Hardware version range present.
-    pub hardware_versions: bool,
+    pub hardware_versions:   bool,
 }
 
 impl OtaHeaderFieldControl {
     pub fn from_u16(val: u16) -> Self {
         Self {
             security_credential: (val & 0x01) != 0,
-            device_specific: (val & 0x02) != 0,
-            hardware_versions: (val & 0x04) != 0,
+            device_specific:     (val & 0x02) != 0,
+            hardware_versions:   (val & 0x04) != 0,
         }
     }
 
@@ -83,17 +83,17 @@ pub struct OtaImageHeader {
 #[repr(u16)]
 pub enum OtaTagId {
     /// Upgrade image (the actual firmware binary).
-    UpgradeImage = 0x0000,
+    UpgradeImage   = 0x0000,
     /// ECDSA signing certificate.
-    EcdsaCert = 0x0001,
+    EcdsaCert      = 0x0001,
     /// ECDSA signature.
     EcdsaSignature = 0x0002,
     /// Image integrity code (hash).
     ImageIntegrity = 0x0003,
     /// Picture data.
-    PictureData = 0x0004,
+    PictureData    = 0x0004,
     /// Unknown/vendor-specific tag.
-    Unknown = 0xFFFF,
+    Unknown        = 0xFFFF,
 }
 
 impl OtaTagId {
@@ -113,7 +113,7 @@ impl OtaTagId {
 #[derive(Debug, Clone, Copy)]
 pub struct OtaSubElement {
     /// Tag identifying the sub-element type.
-    pub tag: OtaTagId,
+    pub tag:    OtaTagId,
     /// Length of the sub-element data.
     pub length: u32,
 }
@@ -180,9 +180,7 @@ impl OtaImageHeader {
         // Table 11-2: the optional fields follow in field-control bit order —
         // credential version (bit 0), destination (bit 1), HW versions (bit 2).
         let upgrade_file_destination = if field_control.device_specific {
-            let b = data
-                .get(offset..offset + 8)
-                .ok_or(OtaImageError::TooShort)?;
+            let b = data.get(offset..offset + 8).ok_or(OtaImageError::TooShort)?;
             offset += 8;
             let mut ieee = [0u8; 8];
             ieee.copy_from_slice(b);
@@ -229,18 +227,11 @@ impl OtaImageHeader {
     }
 
     /// The size of the payload data (total - header).
-    pub fn payload_size(&self) -> u32 {
-        self.total_image_size
-            .saturating_sub(self.header_length as u32)
-    }
+    pub fn payload_size(&self) -> u32 { self.total_image_size.saturating_sub(self.header_length as u32) }
 
     /// Get the header string as a UTF-8 str (trimmed of null bytes).
     pub fn header_string_str(&self) -> &str {
-        let end = self
-            .header_string
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(32);
+        let end = self.header_string.iter().position(|&b| b == 0).unwrap_or(32);
         core::str::from_utf8(&self.header_string[..end]).unwrap_or("")
     }
 }
@@ -248,7 +239,8 @@ impl OtaImageHeader {
 impl OtaSubElement {
     /// Parse a sub-element header from raw bytes.
     ///
-    /// Returns the parsed sub-element and bytes consumed (6 = tag(2) + length(4)).
+    /// Returns the parsed sub-element and bytes consumed (6 = tag(2) +
+    /// length(4)).
     pub fn parse(data: &[u8]) -> Result<(Self, usize), OtaImageError> {
         if data.len() < 6 {
             return Err(OtaImageError::TooShort);

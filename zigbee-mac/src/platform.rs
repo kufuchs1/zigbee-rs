@@ -1,10 +1,8 @@
 //! Mandatory platform services used by protocol layers.
 
-use core::cell::Cell;
-
-pub use zigbee_crypto::ForwardAesProvider;
-
 use crate::MacError;
+use core::cell::Cell;
+pub use zigbee_crypto::ForwardAesProvider;
 
 /// Clock, delay, and entropy services required by the portable stack.
 ///
@@ -37,16 +35,11 @@ pub trait PlatformServices: ForwardAesProvider {
 /// does not need to survive reset; protocol timeouts only use differences.
 pub struct WrappingTickExtender {
     last_ticks: Cell<u32>,
-    wraps: Cell<u32>,
+    wraps:      Cell<u32>,
 }
 
 impl WrappingTickExtender {
-    pub const fn new(initial_ticks: u32) -> Self {
-        Self {
-            last_ticks: Cell::new(initial_ticks),
-            wraps: Cell::new(0),
-        }
-    }
+    pub const fn new(initial_ticks: u32) -> Self { Self { last_ticks: Cell::new(initial_ticks), wraps: Cell::new(0) } }
 
     pub fn extend(&self, ticks: u32) -> u64 {
         let previous = self.last_ticks.replace(ticks);

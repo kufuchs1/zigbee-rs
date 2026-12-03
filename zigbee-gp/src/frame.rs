@@ -6,9 +6,12 @@
 //! and, for ApplicationID 0b010, the MAC source IEEE address come from the
 //! MAC layer.
 
-use crate::codec::{Reader, Writer};
-use crate::types::{ApplicationId, GpdId, IeeeAddress, SecurityLevel};
-use crate::{Error, Result};
+use crate::{
+    Error,
+    Result,
+    codec::{Reader, Writer},
+    types::{ApplicationId, GpdId, IeeeAddress, SecurityLevel},
+};
 
 /// NWK protocol version carried by every GPDF.
 pub const GP_PROTOCOL_VERSION: u8 = 3;
@@ -44,50 +47,46 @@ pub fn is_gpdf(msdu: &[u8]) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpdfHeader {
     /// Frame type.
-    pub frame_type: FrameType,
+    pub frame_type:         FrameType,
     /// Auto-Commissioning sub-field (1 = GPD does not implement Commissioning).
     pub auto_commissioning: bool,
     /// Whether the Extended NWK Frame Control field is present.
-    pub ext_present: bool,
+    pub ext_present:        bool,
     /// ApplicationID.
-    pub app_id: ApplicationId,
+    pub app_id:             ApplicationId,
     /// Security level.
-    pub security_level: SecurityLevel,
+    pub security_level:     SecurityLevel,
     /// SecurityKey sub-field (1 = individual key).
-    pub individual_key: bool,
+    pub individual_key:     bool,
     /// RxAfterTx sub-field.
-    pub rx_after_tx: bool,
+    pub rx_after_tx:        bool,
     /// Direction sub-field (true = GPP → GPD).
-    pub to_gpd: bool,
+    pub to_gpd:             bool,
     /// GPD identity, if carried by the frame.
-    pub gpd_id: Option<GpdId>,
+    pub gpd_id:             Option<GpdId>,
     /// Security frame counter (0 when not present).
-    pub frame_counter: u32,
+    pub frame_counter:      u32,
 }
 
 /// A parsed GPDF borrowing from the receive buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gpdf<'a> {
     /// Header fields.
-    pub header: GpdfHeader,
+    pub header:     GpdfHeader,
     /// MAC sequence number of the frame.
-    pub mac_seq: u8,
+    pub mac_seq:    u8,
     /// NWK FC .. frame counter, as received (the CCM* header for levels 2/3).
     pub raw_header: &'a [u8],
     /// GPD CommandID and payload (ciphertext for security level 0b11).
-    pub payload: &'a [u8],
+    pub payload:    &'a [u8],
     /// MIC, for protected frames.
-    pub mic: Option<[u8; MIC_LEN]>,
+    pub mic:        Option<[u8; MIC_LEN]>,
 }
 
 impl Gpdf<'_> {
     /// GPD CommandID if the payload is in the clear (level < 0b11).
     pub fn clear_command_id(&self) -> Option<u8> {
-        if self.header.security_level == SecurityLevel::Encrypted {
-            None
-        } else {
-            self.payload.first().copied()
-        }
+        if self.header.security_level == SecurityLevel::Encrypted { None } else { self.payload.first().copied() }
     }
 }
 
@@ -145,12 +144,12 @@ pub fn parse(msdu: &[u8], mac_seq: u8, mac_src_ieee: Option<IeeeAddress>) -> Res
             if frame_type == FrameType::Data || ext_present {
                 header.gpd_id = Some(GpdId::SrcId(r.u32()?));
             }
-        }
+        },
         ApplicationId::Ieee => {
             let endpoint = r.u8()?;
             let ieee = mac_src_ieee.ok_or(Error::Unsupported)?;
             header.gpd_id = Some(GpdId::Ieee { ieee, endpoint });
-        }
+        },
         ApplicationId::Lped => unreachable!(),
     }
 
@@ -174,35 +173,29 @@ pub fn parse(msdu: &[u8], mac_seq: u8, mac_src_ieee: Option<IeeeAddress>) -> Res
     if payload.is_empty() {
         return Err(Error::Truncated);
     }
-    Ok(Gpdf {
-        header,
-        mac_seq,
-        raw_header: &msdu[..header_len],
-        payload,
-        mic,
-    })
+    Ok(Gpdf { header, mac_seq, raw_header: &msdu[..header_len], payload, mic })
 }
 
 /// Parameters for building an outgoing GPDF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpdfParams {
     /// Frame type.
-    pub frame_type: FrameType,
+    pub frame_type:         FrameType,
     /// Auto-Commissioning sub-field.
     pub auto_commissioning: bool,
     /// GPD SrcID (ApplicationID 0b000 only; IEEE GPDs are not built here).
     /// `None` omits the SrcID (maintenance frames).
-    pub src_id: Option<u32>,
+    pub src_id:             Option<u32>,
     /// Security level (0b00, 0b10 or 0b11).
-    pub security_level: SecurityLevel,
+    pub security_level:     SecurityLevel,
     /// SecurityKey sub-field.
-    pub individual_key: bool,
+    pub individual_key:     bool,
     /// RxAfterTx sub-field.
-    pub rx_after_tx: bool,
+    pub rx_after_tx:        bool,
     /// Direction (true = GPP → GPD).
-    pub to_gpd: bool,
+    pub to_gpd:             bool,
     /// Security frame counter (protected levels only).
-    pub frame_counter: u32,
+    pub frame_counter:      u32,
 }
 
 impl GpdfParams {
@@ -273,9 +266,9 @@ pub fn write_mac_header(out: &mut [u8], seq: u8) -> Result<usize> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MacFrameInfo {
     /// MAC sequence number.
-    pub seq: u8,
+    pub seq:            u8,
     /// MAC source extended address, when present.
-    pub src_ieee: Option<IeeeAddress>,
+    pub src_ieee:       Option<IeeeAddress>,
     /// Offset of the MAC payload within the frame.
     pub payload_offset: usize,
 }
@@ -295,13 +288,13 @@ pub fn parse_mac(frame: &[u8]) -> Result<MacFrameInfo> {
     let src_mode = (fc >> 14) & 0x03;
     let seq = r.u8()?;
     match dst_mode {
-        0 => {}
+        0 => {},
         2 => {
             r.bytes(4)?;
-        }
+        },
         3 => {
             r.bytes(10)?;
-        }
+        },
         _ => return Err(Error::Unsupported),
     }
     if src_mode != 0 && !(pan_compress && dst_mode != 0) {
@@ -312,15 +305,11 @@ pub fn parse_mac(frame: &[u8]) -> Result<MacFrameInfo> {
         2 => {
             r.bytes(2)?;
             None
-        }
+        },
         3 => Some(r.array::<8>()?),
         _ => return Err(Error::Unsupported),
     };
-    Ok(MacFrameInfo {
-        seq,
-        src_ieee,
-        payload_offset: frame.len() - r.remaining(),
-    })
+    Ok(MacFrameInfo { seq, src_ieee, payload_offset: frame.len() - r.remaining() })
 }
 
 #[cfg(test)]
@@ -332,8 +321,8 @@ mod tests {
     // spec's packet uses the reserved frame type 0x8E; ciphertext/MIC here
     // were computed with an independent CCM* implementation.
     const L3_SHARED: [u8; 22] = [
-        0x01, 0x08, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00,
-        0x00, 0x00, 0x83, 0xCA, 0x43, 0x24, 0xDD,
+        0x01, 0x08, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x83,
+        0xCA, 0x43, 0x24, 0xDD,
     ];
 
     #[test]
@@ -386,13 +375,7 @@ mod tests {
         ];
         let f = parse(&msdu, 7, Some(ieee)).unwrap();
         assert_eq!(f.header.app_id, ApplicationId::Ieee);
-        assert_eq!(
-            f.header.gpd_id,
-            Some(GpdId::Ieee {
-                ieee,
-                endpoint: 0x0B
-            })
-        );
+        assert_eq!(f.header.gpd_id, Some(GpdId::Ieee { ieee, endpoint: 0x0B }));
         assert_eq!(f.header.frame_counter, 2);
         assert_eq!(f.raw_header, &msdu[..7]);
         assert_eq!(f.payload, &[0xAA]);
@@ -402,14 +385,14 @@ mod tests {
     #[test]
     fn header_builder_round_trips() {
         let p = GpdfParams {
-            frame_type: FrameType::Data,
+            frame_type:         FrameType::Data,
             auto_commissioning: false,
-            src_id: Some(0x8765_4321),
-            security_level: SecurityLevel::Encrypted,
-            individual_key: false,
-            rx_after_tx: false,
-            to_gpd: false,
-            frame_counter: 2,
+            src_id:             Some(0x8765_4321),
+            security_level:     SecurityLevel::Encrypted,
+            individual_key:     false,
+            rx_after_tx:        false,
+            to_gpd:             false,
+            frame_counter:      2,
         };
         let mut buf = [0u8; 16];
         let n = write_header(&mut buf, &p).unwrap();

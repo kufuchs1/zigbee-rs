@@ -1,42 +1,46 @@
 //! Shared router/coordinator lifecycle and compile-time public frontends.
 
-use core::future::Future;
-use core::marker::PhantomData;
-
+#[cfg(feature = "router")]
+use crate::children::PersistentChildren;
+#[cfg(feature = "rejoin-request")]
+use crate::observer::RejoinRequest;
+use crate::{
+    capabilities::{NodeArchetype, RouterStatus, StatusSink, Supervisor},
+    children::NoChildren,
+    diagnostics::{DiagnosticEvent, Diagnostics, summarize_stack_event},
+    error::RouterAppError,
+    observer::{NoObserver, RouterObserver},
+    parts::RouterParts,
+    policy::RouterPolicy,
+};
+use core::{future::Future, marker::PhantomData};
 #[cfg(feature = "router")]
 use zigbee_mac::ParentMacDriver;
 use zigbee_mac::{MacDriver, MacError};
 use zigbee_nwk::DeviceType;
-use zigbee_runtime::aps_table_store::{ApsTableStore, ApsTableStoreError};
 #[cfg(feature = "router")]
 use zigbee_runtime::child_store::ChildTableStore;
-use zigbee_runtime::child_store::{
-    ChildDepartureOutcome, ChildLeaveCascadeOutcome, ChildReassignmentOutcome, ChildRemovalOutcome,
-    ChildStoreError,
-};
-use zigbee_runtime::event_loop::{StackEvent, StartError, TickResult};
-use zigbee_runtime::node::ZigbeeNode;
-use zigbee_runtime::profile::ApplicationProfile;
-use zigbee_runtime::role::{DeviceRole, EndDevice};
 #[cfg(feature = "router")]
 use zigbee_runtime::role::{RelayRouter, Router};
-use zigbee_runtime::security_store::{ReplayCounterTombstone, SecurityStateStore};
 #[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_runtime::TrustCenterRuntime;
 #[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_store::TrustCenterDeviceStore;
-
-use crate::capabilities::{NodeArchetype, RouterStatus, StatusSink, Supervisor};
-use crate::children::NoChildren;
-#[cfg(feature = "router")]
-use crate::children::PersistentChildren;
-use crate::diagnostics::{DiagnosticEvent, Diagnostics, summarize_stack_event};
-use crate::error::RouterAppError;
-#[cfg(feature = "rejoin-request")]
-use crate::observer::RejoinRequest;
-use crate::observer::{NoObserver, RouterObserver};
-use crate::parts::RouterParts;
-use crate::policy::RouterPolicy;
+use zigbee_runtime::{
+    aps_table_store::{ApsTableStore, ApsTableStoreError},
+    child_store::{
+        ChildDepartureOutcome,
+        ChildLeaveCascadeOutcome,
+        ChildReassignmentOutcome,
+        ChildRemovalOutcome,
+        ChildStoreError,
+    },
+    event_loop::{StackEvent, StartError, TickResult},
+    node::ZigbeeNode,
+    profile::ApplicationProfile,
+    role::{DeviceRole, EndDevice},
+    security_store::{ReplayCounterTombstone, SecurityStateStore},
+};
 
 type RouterNode<'a, M, S, P, R> = ZigbeeNode<'a, M, S, P, R>;
 
@@ -50,21 +54,13 @@ pub struct PersistentApsTables<A> {
 }
 
 impl<A> PersistentApsTables<A> {
-    pub const fn new(store: A) -> Self {
-        Self { store }
-    }
+    pub const fn new(store: A) -> Self { Self { store } }
 
-    pub const fn store(&self) -> &A {
-        &self.store
-    }
+    pub const fn store(&self) -> &A { &self.store }
 
-    pub fn store_mut(&mut self) -> &mut A {
-        &mut self.store
-    }
+    pub fn store_mut(&mut self) -> &mut A { &mut self.store }
 
-    pub fn into_inner(self) -> A {
-        self.store
-    }
+    pub fn into_inner(self) -> A { self.store }
 }
 
 /// Application events produced during one finite application step.
@@ -76,17 +72,13 @@ impl<A> PersistentApsTables<A> {
 #[derive(Debug, Default)]
 pub struct StepEvents {
     pub incoming: Option<StackEvent>,
-    pub tick: Option<StackEvent>,
+    pub tick:     Option<StackEvent>,
 }
 
 impl StepEvents {
-    pub const fn is_empty(&self) -> bool {
-        self.incoming.is_none() && self.tick.is_none()
-    }
+    pub const fn is_empty(&self) -> bool { self.incoming.is_none() && self.tick.is_none() }
 
-    pub fn iter(&self) -> impl Iterator<Item = &StackEvent> {
-        self.incoming.iter().chain(self.tick.iter())
-    }
+    pub fn iter(&self) -> impl Iterator<Item = &StackEvent> { self.incoming.iter().chain(self.tick.iter()) }
 }
 
 trait Archetype<R: DeviceRole> {
@@ -133,32 +125,32 @@ struct DistributedArchetype;
 struct CoordinatorArchetype;
 
 impl Archetype<EndDevice> for AlwaysOnEndDeviceArchetype {
-    const ID: NodeArchetype = NodeArchetype::AlwaysOnEndDevice;
     const DEVICE_TYPE: DeviceType = DeviceType::EndDevice;
+    const ID: NodeArchetype = NodeArchetype::AlwaysOnEndDevice;
 }
 
 #[cfg(feature = "router")]
 impl Archetype<RelayRouter> for RelayArchetype {
-    const ID: NodeArchetype = NodeArchetype::RelayRouter;
     const DEVICE_TYPE: DeviceType = DeviceType::Router;
+    const ID: NodeArchetype = NodeArchetype::RelayRouter;
 }
 
 #[cfg(feature = "router")]
 impl Archetype<Router> for ParentArchetype {
-    const ID: NodeArchetype = NodeArchetype::ParentRouter;
     const DEVICE_TYPE: DeviceType = DeviceType::Router;
+    const ID: NodeArchetype = NodeArchetype::ParentRouter;
 }
 
 #[cfg(feature = "router")]
 impl Archetype<Router> for DistributedArchetype {
-    const ID: NodeArchetype = NodeArchetype::DistributedRouter;
     const DEVICE_TYPE: DeviceType = DeviceType::Router;
+    const ID: NodeArchetype = NodeArchetype::DistributedRouter;
 }
 
 #[cfg(feature = "router")]
 impl Archetype<Router> for CoordinatorArchetype {
-    const ID: NodeArchetype = NodeArchetype::Coordinator;
     const DEVICE_TYPE: DeviceType = DeviceType::Coordinator;
+    const ID: NodeArchetype = NodeArchetype::Coordinator;
 }
 
 impl StartupPath<EndDevice> for AlwaysOnEndDeviceArchetype {
@@ -329,22 +321,13 @@ where
 {
     const DURABLE_APPLICATION_KEYS: bool;
 
-    fn restore(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<ApsRestore, ApsTableStoreError>;
+    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, ApsTableStoreError>;
 
-    fn persist_if_dirty(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ApsTableStoreError>;
+    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError>;
 
     fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError>;
 
-    fn clear_stale_before_fresh(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ApsTableStoreError>;
+    fn clear_stale_before_fresh(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError>;
 }
 
 impl<M, S, P, R> ApsTableLifecycle<M, S, P, R> for NoApsTables
@@ -356,31 +339,17 @@ where
 {
     const DURABLE_APPLICATION_KEYS: bool = false;
 
-    fn restore(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<ApsRestore, ApsTableStoreError> {
+    fn restore(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, ApsTableStoreError> {
         Ok(ApsRestore::NotApplicable)
     }
 
-    fn persist_if_dirty(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ApsTableStoreError> {
+    fn persist_if_dirty(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
         Ok(false)
     }
 
-    fn clear(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ApsTableStoreError> {
-        Ok(false)
-    }
+    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> { Ok(false) }
 
-    fn clear_stale_before_fresh(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ApsTableStoreError> {
+    fn clear_stale_before_fresh(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
         Ok(false)
     }
 }
@@ -395,38 +364,27 @@ where
 {
     const DURABLE_APPLICATION_KEYS: bool = true;
 
-    fn restore(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<ApsRestore, ApsTableStoreError> {
+    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, ApsTableStoreError> {
         match node.device_mut().restore_aps_tables(&mut self.store) {
             Ok(count) => Ok(ApsRestore::Restored(count)),
             Err(error @ (ApsTableStoreError::Corrupt | ApsTableStoreError::ForeignNetwork)) => {
-                node.device_mut()
-                    .clear_persisted_aps_tables(&mut self.store)?;
+                node.device_mut().clear_persisted_aps_tables(&mut self.store)?;
                 Ok(ApsRestore::Discarded(error))
-            }
+            },
             Err(error) => Err(error),
         }
     }
 
-    fn persist_if_dirty(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ApsTableStoreError> {
+    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
         node.device_mut().save_aps_tables_if_dirty(&mut self.store)
     }
 
     fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
-        node.device_mut()
-            .clear_persisted_aps_tables(&mut self.store)?;
+        node.device_mut().clear_persisted_aps_tables(&mut self.store)?;
         Ok(true)
     }
 
-    fn clear_stale_before_fresh(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ApsTableStoreError> {
+    fn clear_stale_before_fresh(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
         let should_clear = match self.store.stored_is_nonempty() {
             Ok(nonempty) => nonempty,
             Err(ApsTableStoreError::Corrupt | ApsTableStoreError::ForeignNetwork) => true,
@@ -435,8 +393,7 @@ where
         if !should_clear {
             return Ok(false);
         }
-        node.device_mut()
-            .clear_persisted_aps_tables(&mut self.store)?;
+        node.device_mut().clear_persisted_aps_tables(&mut self.store)?;
         Ok(true)
     }
 }
@@ -448,22 +405,13 @@ where
     P: ApplicationProfile,
     R: DeviceRole,
 {
-    fn restore(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<ChildRestore, ChildStoreError>;
+    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ChildRestore, ChildStoreError>;
 
-    fn persist_if_dirty(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ChildStoreError>;
+    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
 
     fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
 
-    fn clear_stale_before_fresh(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ChildStoreError>;
+    fn clear_stale_before_fresh(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
 
     fn stage_removal(
         &mut self,
@@ -476,20 +424,14 @@ where
         node: &RouterNode<'_, M, S, P, R>,
     ) -> Result<[Option<[u8; 8]>; 2], ChildStoreError>;
 
-    fn stage_reassignment(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ChildStoreError>;
+    fn stage_reassignment(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
 
     async fn service_pending_reassignment(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, R>,
     ) -> Result<ChildReassignmentOutcome, ChildStoreError>;
 
-    fn stage_departure(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ChildStoreError>;
+    fn stage_departure(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
 
     async fn service_pending_departure(
         &mut self,
@@ -503,10 +445,7 @@ where
         child_address: &[u8; 8],
     ) -> Result<bool, ChildStoreError>;
 
-    fn stage_leave_cascade(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> Result<bool, ChildStoreError>;
+    fn stage_leave_cascade(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
 
     async fn service_pending_leave_cascade(
         &mut self,
@@ -526,26 +465,15 @@ where
     S: SecurityStateStore,
     P: ApplicationProfile,
 {
-    fn restore(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> Result<ChildRestore, ChildStoreError> {
+    fn restore(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<ChildRestore, ChildStoreError> {
         Ok(ChildRestore::NotApplicable)
     }
 
-    fn persist_if_dirty(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> Result<bool, ChildStoreError> {
+    fn persist_if_dirty(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<bool, ChildStoreError> {
         Ok(false)
     }
 
-    fn clear(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> Result<bool, ChildStoreError> {
-        Ok(false)
-    }
+    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<bool, ChildStoreError> { Ok(false) }
 
     fn clear_stale_before_fresh(
         &mut self,
@@ -583,10 +511,7 @@ where
         Ok(ChildReassignmentOutcome::None)
     }
 
-    fn stage_departure(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> Result<bool, ChildStoreError> {
+    fn stage_departure(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<bool, ChildStoreError> {
         Ok(false)
     }
 
@@ -634,26 +559,15 @@ where
     S: SecurityStateStore,
     P: ApplicationProfile,
 {
-    fn restore(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> Result<ChildRestore, ChildStoreError> {
+    fn restore(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<ChildRestore, ChildStoreError> {
         Ok(ChildRestore::NotApplicable)
     }
 
-    fn persist_if_dirty(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> Result<bool, ChildStoreError> {
+    fn persist_if_dirty(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> {
         Ok(false)
     }
 
-    fn clear(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> Result<bool, ChildStoreError> {
-        Ok(false)
-    }
+    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> { Ok(false) }
 
     fn clear_stale_before_fresh(
         &mut self,
@@ -677,10 +591,7 @@ where
         Ok([None, None])
     }
 
-    fn stage_reassignment(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> Result<bool, ChildStoreError> {
+    fn stage_reassignment(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> {
         Ok(false)
     }
 
@@ -691,10 +602,7 @@ where
         Ok(ChildReassignmentOutcome::None)
     }
 
-    fn stage_departure(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> Result<bool, ChildStoreError> {
+    fn stage_departure(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> {
         Ok(false)
     }
 
@@ -714,10 +622,7 @@ where
         Ok(false)
     }
 
-    fn stage_leave_cascade(
-        &mut self,
-        _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> Result<bool, ChildStoreError> {
+    fn stage_leave_cascade(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> {
         Ok(false)
     }
 
@@ -744,38 +649,26 @@ where
     P: ApplicationProfile,
     C: ChildTableStore,
 {
-    fn restore(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<ChildRestore, ChildStoreError> {
+    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<ChildRestore, ChildStoreError> {
         match node.device_mut().restore_child_table(self.store_mut()) {
             Ok(count) => Ok(ChildRestore::Restored(count)),
             Err(error @ (ChildStoreError::Corrupt | ChildStoreError::ForeignNetwork)) => {
                 // A corrupt or foreign snapshot must not remain available for a
                 // later restart. Clearing through the runtime also drops any
                 // live child state and pending Parent Announce work.
-                node.device_mut()
-                    .clear_persisted_child_table(self.store_mut())?;
+                node.device_mut().clear_persisted_child_table(self.store_mut())?;
                 Ok(ChildRestore::Discarded(error))
-            }
+            },
             Err(error) => Err(error),
         }
     }
 
-    fn persist_if_dirty(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<bool, ChildStoreError> {
-        node.device_mut()
-            .save_child_table_if_dirty(self.store_mut())
+    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+        node.device_mut().save_child_table_if_dirty(self.store_mut())
     }
 
-    fn clear(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<bool, ChildStoreError> {
-        node.device_mut()
-            .clear_persisted_child_table(self.store_mut())?;
+    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+        node.device_mut().clear_persisted_child_table(self.store_mut())?;
         Ok(true)
     }
 
@@ -794,8 +687,7 @@ where
         if !should_clear {
             return Ok(false);
         }
-        node.device_mut()
-            .clear_persisted_child_table(self.store_mut())?;
+        node.device_mut().clear_persisted_child_table(self.store_mut())?;
         Ok(true)
     }
 
@@ -804,8 +696,7 @@ where
         node: &mut RouterNode<'_, M, S, P, Router>,
         child_address: &[u8; 8],
     ) -> Result<bool, ChildStoreError> {
-        node.device_mut()
-            .stage_child_removal(self.store_mut(), child_address)
+        node.device_mut().stage_child_removal(self.store_mut(), child_address)
     }
 
     fn pending_replay_tombstones(
@@ -827,38 +718,26 @@ where
         ])
     }
 
-    fn stage_reassignment(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<bool, ChildStoreError> {
-        node.device_mut()
-            .stage_pending_child_reassignment(self.store_mut())
+    fn stage_reassignment(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+        node.device_mut().stage_pending_child_reassignment(self.store_mut())
     }
 
     async fn service_pending_reassignment(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
     ) -> Result<ChildReassignmentOutcome, ChildStoreError> {
-        node.device_mut()
-            .service_pending_child_reassignment(self.store_mut())
-            .await
+        node.device_mut().service_pending_child_reassignment(self.store_mut()).await
     }
 
-    fn stage_departure(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<bool, ChildStoreError> {
-        node.device_mut()
-            .stage_pending_child_departure(self.store_mut())
+    fn stage_departure(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+        node.device_mut().stage_pending_child_departure(self.store_mut())
     }
 
     async fn service_pending_departure(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
     ) -> Result<ChildDepartureOutcome, ChildStoreError> {
-        node.device_mut()
-            .service_pending_child_departure(self.store_mut())
-            .await
+        node.device_mut().service_pending_child_departure(self.store_mut()).await
     }
 
     #[cfg(feature = "trust-center")]
@@ -867,34 +746,25 @@ where
         node: &mut RouterNode<'_, M, S, P, Router>,
         child_address: &[u8; 8],
     ) -> Result<bool, ChildStoreError> {
-        node.device_mut()
-            .complete_local_child_departure(self.store_mut(), child_address)
+        node.device_mut().complete_local_child_departure(self.store_mut(), child_address)
     }
 
-    fn stage_leave_cascade(
-        &mut self,
-        node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<bool, ChildStoreError> {
-        node.device_mut()
-            .stage_pending_child_leave_cascade(self.store_mut())
+    fn stage_leave_cascade(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+        node.device_mut().stage_pending_child_leave_cascade(self.store_mut())
     }
 
     async fn service_pending_leave_cascade(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
     ) -> Result<ChildLeaveCascadeOutcome, ChildStoreError> {
-        node.device_mut()
-            .service_pending_child_leave_cascade(self.store_mut())
-            .await
+        node.device_mut().service_pending_child_leave_cascade(self.store_mut()).await
     }
 
     async fn service_pending_removal(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
     ) -> Result<ChildRemovalOutcome, ChildStoreError> {
-        node.device_mut()
-            .service_pending_child_removal(self.store_mut())
-            .await
+        node.device_mut().service_pending_child_removal(self.store_mut()).await
     }
 }
 
@@ -1019,6 +889,11 @@ where
     D: Diagnostics,
     O: RouterObserver<M, R>,
 {
+    /// Only router and coordinator frontends run the GP proxy; an always-on
+    /// end device never needs a Proxy Table store.
+    #[cfg(feature = "green-power")]
+    const GP_ROLE: bool = !matches!(K::DEVICE_TYPE, DeviceType::EndDevice);
+
     fn new(
         node: RouterNode<'a, M, S, P, R>,
         children: C,
@@ -1034,22 +909,17 @@ where
         }
         let actual = node.device().device_type();
         if actual != K::DEVICE_TYPE {
-            return Err(RouterAppError::WrongDeviceType {
-                expected: K::DEVICE_TYPE,
-                actual,
-            });
+            return Err(RouterAppError::WrongDeviceType { expected: K::DEVICE_TYPE, actual });
         }
         let mut node = node;
         let now = node.device().mac().monotonic_micros();
         #[cfg(feature = "application-link-key-installation")]
-        node.device_mut()
-            .set_application_link_key_installation_enabled(A::DURABLE_APPLICATION_KEYS);
+        node.device_mut().set_application_link_key_installation_enabled(A::DURABLE_APPLICATION_KEYS);
         #[cfg(not(feature = "application-link-key-installation"))]
         if A::DURABLE_APPLICATION_KEYS {
             return Err(RouterAppError::ApplicationLinkKeyInstallationUnavailable);
         }
-        node.device_mut()
-            .set_binding_persistence_enabled(A::DURABLE_APPLICATION_KEYS);
+        node.device_mut().set_binding_persistence_enabled(A::DURABLE_APPLICATION_KEYS);
         Ok(Self {
             node,
             children,
@@ -1076,20 +946,12 @@ where
         })
     }
 
-    fn now_us(&self) -> u32 {
-        self.node.device().mac().monotonic_micros()
-    }
+    fn now_us(&self) -> u32 { self.node.device().mac().monotonic_micros() }
 
-    fn deadline_due(now: u32, deadline: u32) -> bool {
-        now.wrapping_sub(deadline) < 0x8000_0000
-    }
+    fn deadline_due(now: u32, deadline: u32) -> bool { now.wrapping_sub(deadline) < 0x8000_0000 }
 
     fn remaining_us(now: u32, deadline: u32) -> u32 {
-        if Self::deadline_due(now, deadline) {
-            0
-        } else {
-            deadline.wrapping_sub(now)
-        }
+        if Self::deadline_due(now, deadline) { 0 } else { deadline.wrapping_sub(now) }
     }
 
     fn max_wait_us(&self) -> u32 {
@@ -1113,8 +975,8 @@ where
                 RetrySchedule::Due => wait_us = 0,
                 RetrySchedule::At(deadline) => {
                     wait_us = wait_us.min(Self::remaining_us(now, deadline));
-                }
-                RetrySchedule::AwaitingRequest => {}
+                },
+                RetrySchedule::AwaitingRequest => {},
             }
         }
         wait_us
@@ -1132,7 +994,7 @@ where
                     self.retry = RetrySchedule::Due;
                 }
                 due
-            }
+            },
             RetrySchedule::AwaitingRequest => false,
         }
     }
@@ -1141,9 +1003,7 @@ where
         let now = self.now_us();
         let elapsed_secs = now.wrapping_sub(self.last_tick_us) / 1_000_000;
         let elapsed_secs = elapsed_secs.min(u32::from(u16::MAX)) as u16;
-        self.last_tick_us = self
-            .last_tick_us
-            .wrapping_add(u32::from(elapsed_secs) * 1_000_000);
+        self.last_tick_us = self.last_tick_us.wrapping_add(u32::from(elapsed_secs) * 1_000_000);
         elapsed_secs
     }
 
@@ -1155,43 +1015,32 @@ where
 
     fn checkpoint_security(&mut self) -> Result<(), RouterAppError> {
         let changed = self.node.checkpoint_security()?;
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::SecurityCheckpoint { changed });
+        self.parts.diagnostics.record(DiagnosticEvent::SecurityCheckpoint { changed });
         Ok(())
     }
 
     fn restore_children(&mut self) -> Result<(), RouterAppError> {
         match self.children.restore(&mut self.node)? {
-            ChildRestore::NotApplicable => {}
+            ChildRestore::NotApplicable => {},
             #[cfg(feature = "router")]
-            ChildRestore::Restored(count) => self
-                .parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildrenRestored { count }),
+            ChildRestore::Restored(count) => self.parts.diagnostics.record(DiagnosticEvent::ChildrenRestored { count }),
             #[cfg(feature = "router")]
-            ChildRestore::Discarded(error) => self
-                .parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildTableDiscarded { error }),
+            ChildRestore::Discarded(error) => {
+                self.parts.diagnostics.record(DiagnosticEvent::ChildTableDiscarded { error })
+            },
         }
         Ok(())
     }
 
     fn restore_aps_tables(&mut self) -> Result<(), RouterAppError> {
         match self.aps_tables.restore(&mut self.node)? {
-            ApsRestore::NotApplicable => {}
-            ApsRestore::Restored(count) => self
-                .parts
-                .diagnostics
-                .record(DiagnosticEvent::ApsTablesRestored { count }),
-            ApsRestore::Discarded(error) => self
-                .parts
-                .diagnostics
-                .record(DiagnosticEvent::ApsTablesDiscarded { error }),
+            ApsRestore::NotApplicable => {},
+            ApsRestore::Restored(count) => self.parts.diagnostics.record(DiagnosticEvent::ApsTablesRestored { count }),
+            ApsRestore::Discarded(error) => {
+                self.parts.diagnostics.record(DiagnosticEvent::ApsTablesDiscarded { error })
+            },
         }
-        self.node
-            .tombstone_retired_application_link_key_replay_counters()?;
+        self.node.tombstone_retired_application_link_key_replay_counters()?;
         // Application link keys are installed by the APS-table restore, after
         // startup restored NWK/TCLK state. Re-apply the durable replay log now
         // so those key-pair domains are protected before receive begins.
@@ -1201,46 +1050,35 @@ where
 
     fn tombstone_retired_core_key_replay_counters(&mut self) -> Result<(), RouterAppError> {
         self.node.tombstone_retired_network_key_replay_counters()?;
-        self.node
-            .tombstone_retired_global_aps_key_replay_counters()?;
+        self.node.tombstone_retired_global_aps_key_replay_counters()?;
         if K::DEVICE_TYPE != DeviceType::Coordinator {
-            self.node
-                .tombstone_retired_trust_center_link_key_replay_counters()?;
+            self.node.tombstone_retired_trust_center_link_key_replay_counters()?;
         }
         Ok(())
     }
 
     fn persist_children_if_dirty(&mut self) -> Result<(), RouterAppError> {
         if self.children.persist_if_dirty(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildTableSaved);
+            self.parts.diagnostics.record(DiagnosticEvent::ChildTableSaved);
         }
         Ok(())
     }
 
     fn stage_pending_child_reassignment(&mut self) -> Result<(), RouterAppError> {
         if self.children.stage_reassignment(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildTableSaved);
+            self.parts.diagnostics.record(DiagnosticEvent::ChildTableSaved);
         }
         Ok(())
     }
 
     async fn service_pending_child_reassignment(&mut self) -> Result<(), RouterAppError> {
-        let _ = self
-            .children
-            .service_pending_reassignment(&mut self.node)
-            .await?;
+        let _ = self.children.service_pending_reassignment(&mut self.node).await?;
         Ok(())
     }
 
     fn stage_pending_child_departure(&mut self) -> Result<(), RouterAppError> {
         if self.children.stage_departure(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildTableSaved);
+            self.parts.diagnostics.record(DiagnosticEvent::ChildTableSaved);
         }
         Ok(())
     }
@@ -1248,109 +1086,64 @@ where
     fn tombstone_pending_child_replay_domains(&mut self) -> Result<(), RouterAppError> {
         let addresses = self.children.pending_replay_tombstones(&self.node)?;
         for address in addresses.into_iter().flatten() {
-            self.node
-                .tombstone_replay_counters(ReplayCounterTombstone::Device(address))?;
+            self.node.tombstone_replay_counters(ReplayCounterTombstone::Device(address))?;
         }
         Ok(())
     }
 
     async fn service_pending_child_departure(&mut self) -> Result<(), RouterAppError> {
         self.tombstone_pending_child_replay_domains()?;
-        let _ = self
-            .children
-            .service_pending_departure(&mut self.node)
-            .await?;
+        let _ = self.children.service_pending_departure(&mut self.node).await?;
         Ok(())
     }
 
     fn stage_pending_child_leave_cascade(&mut self) -> Result<(), RouterAppError> {
         if self.children.stage_leave_cascade(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildTableSaved);
+            self.parts.diagnostics.record(DiagnosticEvent::ChildTableSaved);
         }
         Ok(())
     }
 
-    async fn service_pending_child_leave_cascade(
-        &mut self,
-    ) -> Result<LeaveCascadeControl, RouterAppError> {
+    async fn service_pending_child_leave_cascade(&mut self) -> Result<LeaveCascadeControl, RouterAppError> {
         self.tombstone_pending_child_replay_domains()?;
-        match self
-            .children
-            .service_pending_leave_cascade(&mut self.node)
-            .await?
-        {
+        match self.children.service_pending_leave_cascade(&mut self.node).await? {
             ChildLeaveCascadeOutcome::None => Ok(LeaveCascadeControl::Inactive),
             ChildLeaveCascadeOutcome::Progress => Ok(LeaveCascadeControl::Progress),
-            ChildLeaveCascadeOutcome::Completed { rejoin } => {
-                Ok(LeaveCascadeControl::Completed { rejoin })
-            }
+            ChildLeaveCascadeOutcome::Completed { rejoin } => Ok(LeaveCascadeControl::Completed { rejoin }),
         }
     }
 
     async fn service_pending_child_removal(&mut self) -> Result<(), RouterAppError> {
         self.tombstone_pending_child_replay_domains()?;
-        match self
-            .children
-            .service_pending_removal(&mut self.node)
-            .await?
-        {
-            ChildRemovalOutcome::None => {}
-            ChildRemovalOutcome::Pending { .. } => {}
-            ChildRemovalOutcome::Retry {
-                child_address,
-                short_address,
-                attempts,
-                error,
-            } => self
+        match self.children.service_pending_removal(&mut self.node).await? {
+            ChildRemovalOutcome::None => {},
+            ChildRemovalOutcome::Pending { .. } => {},
+            ChildRemovalOutcome::Retry { child_address, short_address, attempts, error } => self
                 .parts
                 .diagnostics
-                .record(DiagnosticEvent::ChildRemovalRetry {
-                    child_address,
-                    short_address,
-                    attempts,
-                    error,
-                }),
-            ChildRemovalOutcome::Completed {
-                child_address,
-                short_address,
-                attempts,
-                delivered,
-            } => self
+                .record(DiagnosticEvent::ChildRemovalRetry { child_address, short_address, attempts, error }),
+            ChildRemovalOutcome::Completed { child_address, short_address, attempts, delivered } => self
                 .parts
                 .diagnostics
-                .record(DiagnosticEvent::ChildRemovalCompleted {
-                    child_address,
-                    short_address,
-                    attempts,
-                    delivered,
-                }),
+                .record(DiagnosticEvent::ChildRemovalCompleted { child_address, short_address, attempts, delivered }),
         }
         Ok(())
     }
 
     async fn persist_aps_tables_if_dirty(&mut self) -> Result<(), RouterAppError> {
         if self.aps_tables.persist_if_dirty(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ApsTablesSaved);
+            self.parts.diagnostics.record(DiagnosticEvent::ApsTablesSaved);
         }
-        self.node
-            .tombstone_retired_application_link_key_replay_counters()?;
+        self.node.tombstone_retired_application_link_key_replay_counters()?;
         if self.node.device().application_key_persistence_pending() {
             if !A::DURABLE_APPLICATION_KEYS {
-                return Err(RouterAppError::ApsTables(
-                    ApsTableStoreError::PersistenceRequired,
-                ));
+                return Err(RouterAppError::ApsTables(ApsTableStoreError::PersistenceRequired));
             }
             self.node.complete_application_key_persistence().await?;
         }
         if self.node.device().binding_persistence_pending() {
             if !A::DURABLE_APPLICATION_KEYS {
-                return Err(RouterAppError::ApsTables(
-                    ApsTableStoreError::PersistenceRequired,
-                ));
+                return Err(RouterAppError::ApsTables(ApsTableStoreError::PersistenceRequired));
             }
             self.node.complete_binding_persistence().await?;
         }
@@ -1358,11 +1151,6 @@ where
         self.persist_gp_proxy_table_if_dirty()?;
         Ok(())
     }
-
-    /// Only router and coordinator frontends run the GP proxy; an always-on
-    /// end device never needs a Proxy Table store.
-    #[cfg(feature = "green-power")]
-    const GP_ROLE: bool = !matches!(K::DEVICE_TYPE, DeviceType::EndDevice);
 
     /// Attach the product-owned durable Proxy Table store.
     #[cfg(feature = "green-power")]
@@ -1384,14 +1172,10 @@ where
         };
         let event = match self.node.device_mut().restore_gp_proxy_table(store) {
             Ok(count) => DiagnosticEvent::GpProxyTableRestored { count },
-            Err(
-                error @ (GpStoreError::Corrupt | GpStoreError::ForeignNetwork | GpStoreError::Full),
-            ) => {
-                self.node
-                    .device_mut()
-                    .clear_persisted_gp_proxy_table(store)?;
+            Err(error @ (GpStoreError::Corrupt | GpStoreError::ForeignNetwork | GpStoreError::Full)) => {
+                self.node.device_mut().clear_persisted_gp_proxy_table(store)?;
                 DiagnosticEvent::GpProxyTableDiscarded { error }
-            }
+            },
             Err(error) => return Err(error.into()),
         };
         self.parts.diagnostics.record(event);
@@ -1411,9 +1195,7 @@ where
             return Err(RouterAppError::GreenPowerStoreMissing);
         };
         if self.node.device_mut().save_gp_proxy_table_if_dirty(store)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::GpProxyTableSaved);
+            self.parts.diagnostics.record(DiagnosticEvent::GpProxyTableSaved);
         }
         Ok(())
     }
@@ -1432,12 +1214,8 @@ where
         if live_empty && !stored_gp_proxy_table_needs_clear(store)? {
             return Ok(());
         }
-        self.node
-            .device_mut()
-            .clear_persisted_gp_proxy_table(store)?;
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::GpProxyTableCleared);
+        self.node.device_mut().clear_persisted_gp_proxy_table(store)?;
+        self.parts.diagnostics.record(DiagnosticEvent::GpProxyTableCleared);
         Ok(())
     }
 
@@ -1459,18 +1237,14 @@ where
 
     fn clear_children(&mut self) -> Result<(), RouterAppError> {
         if self.children.clear(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildTableCleared);
+            self.parts.diagnostics.record(DiagnosticEvent::ChildTableCleared);
         }
         Ok(())
     }
 
     fn clear_aps_tables(&mut self) -> Result<(), RouterAppError> {
         if self.aps_tables.clear(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ApsTablesCleared);
+            self.parts.diagnostics.record(DiagnosticEvent::ApsTablesCleared);
         }
         #[cfg(feature = "green-power")]
         self.clear_gp_proxy_table()?;
@@ -1479,18 +1253,14 @@ where
 
     fn clear_stale_children_before_fresh(&mut self) -> Result<(), RouterAppError> {
         if self.children.clear_stale_before_fresh(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildTableCleared);
+            self.parts.diagnostics.record(DiagnosticEvent::ChildTableCleared);
         }
         Ok(())
     }
 
     fn clear_stale_aps_tables_before_fresh(&mut self) -> Result<(), RouterAppError> {
         if self.aps_tables.clear_stale_before_fresh(&mut self.node)? {
-            self.parts
-                .diagnostics
-                .record(DiagnosticEvent::ApsTablesCleared);
+            self.parts.diagnostics.record(DiagnosticEvent::ApsTablesCleared);
         }
         #[cfg(feature = "green-power")]
         self.clear_stale_gp_proxy_table_before_fresh()?;
@@ -1501,10 +1271,7 @@ where
         if !St::PRESENT || !self.node.device().is_joined() {
             return;
         }
-        let identifying = self
-            .node
-            .device()
-            .is_identifying(self.node.profile().endpoint());
+        let identifying = self.node.device().is_identifying(self.node.profile().endpoint());
         if self.last_identifying != Some(identifying) {
             self.last_identifying = Some(identifying);
             self.parts.status.set(RouterStatus::Online {
@@ -1534,14 +1301,12 @@ where
         self.run_again_deadline_us = None;
         self.last_tick_us = self.now_us();
         self.last_identifying = None;
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::NetworkReady {
-                archetype: K::ID,
-                short_address,
-                channel: self.node.device().channel(),
-                pan_id: self.node.device().pan_id(),
-            });
+        self.parts.diagnostics.record(DiagnosticEvent::NetworkReady {
+            archetype: K::ID,
+            short_address,
+            channel: self.node.device().channel(),
+            pan_id: self.node.device().pan_id(),
+        });
         self.refresh_online_status();
         O::on_network_ready(self.node.device());
         self.network_activation_pending = false;
@@ -1553,19 +1318,13 @@ where
         self.retry = RetrySchedule::At(self.now_us().wrapping_add(delay_ms.saturating_mul(1_000)));
         self.parts
             .diagnostics
-            .record(DiagnosticEvent::RetryScheduled {
-                attempt: self.commissioning_attempts.wrapping_add(1),
-                delay_ms,
-            });
+            .record(DiagnosticEvent::RetryScheduled { attempt: self.commissioning_attempts.wrapping_add(1), delay_ms });
         self.set_status(RouterStatus::Recommissioning {
-            archetype: K::ID,
-            attempt: self.commissioning_attempts.wrapping_add(1),
+            archetype:   K::ID,
+            attempt:     self.commissioning_attempts.wrapping_add(1),
             retry_in_ms: delay_ms,
         });
-        self.retry_delay_ms = self
-            .retry_delay_ms
-            .saturating_mul(2)
-            .min(self.policy.join_retry_max_ms);
+        self.retry_delay_ms = self.retry_delay_ms.saturating_mul(2).min(self.policy.join_retry_max_ms);
     }
 
     /// Hold the next runtime secured-rejoin retry back by the current
@@ -1578,10 +1337,7 @@ where
     fn schedule_secure_rejoin_backoff(&mut self) {
         let delay_ms = self.retry_delay_ms;
         self.retry = RetrySchedule::At(self.now_us().wrapping_add(delay_ms.saturating_mul(1_000)));
-        self.retry_delay_ms = self
-            .retry_delay_ms
-            .saturating_mul(2)
-            .min(self.policy.join_retry_max_ms);
+        self.retry_delay_ms = self.retry_delay_ms.saturating_mul(2).min(self.policy.join_retry_max_ms);
     }
 
     fn schedule_immediate_recommission(&mut self) {
@@ -1589,15 +1345,13 @@ where
         self.retry = RetrySchedule::Due;
         self.run_again_deadline_us = None;
         self.last_identifying = None;
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::RetryScheduled {
-                attempt: self.commissioning_attempts.wrapping_add(1),
-                delay_ms: 0,
-            });
+        self.parts.diagnostics.record(DiagnosticEvent::RetryScheduled {
+            attempt:  self.commissioning_attempts.wrapping_add(1),
+            delay_ms: 0,
+        });
         self.set_status(RouterStatus::Recommissioning {
-            archetype: K::ID,
-            attempt: self.commissioning_attempts.wrapping_add(1),
+            archetype:   K::ID,
+            attempt:     self.commissioning_attempts.wrapping_add(1),
             retry_in_ms: 0,
         });
     }
@@ -1628,9 +1382,7 @@ where
         self.retry = RetrySchedule::AwaitingRequest;
         self.run_again_deadline_us = None;
         self.last_identifying = None;
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::AwaitingCommissioningRequest);
+        self.parts.diagnostics.record(DiagnosticEvent::AwaitingCommissioningRequest);
         self.set_status(RouterStatus::Starting { archetype: K::ID });
     }
 
@@ -1643,16 +1395,12 @@ where
         if self.pending_factory_reset.is_some() || self.node.device().is_joined() {
             return false;
         }
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::CommissioningRequested);
+        self.parts.diagnostics.record(DiagnosticEvent::CommissioningRequested);
         self.schedule_immediate_recommission();
         true
     }
 
-    const fn awaiting_commissioning_request(&self) -> bool {
-        matches!(self.retry, RetrySchedule::AwaitingRequest)
-    }
+    const fn awaiting_commissioning_request(&self) -> bool { matches!(self.retry, RetrySchedule::AwaitingRequest) }
 
     /// Follow-up for a Leave without rejoin.
     ///
@@ -1666,30 +1414,16 @@ where
     /// [`Self::request_commissioning`]. A forming PAN coordinator is never
     /// removed by a parent, so it re-forms immediately.
     const fn after_leave() -> AfterReset {
-        if matches!(K::ID, NodeArchetype::Coordinator) {
-            AfterReset::Recommission
-        } else {
-            AfterReset::AwaitRequest
-        }
+        if matches!(K::ID, NodeArchetype::Coordinator) { AfterReset::Recommission } else { AfterReset::AwaitRequest }
     }
 
-    fn request_factory_reset(&mut self, after: AfterReset) {
-        self.request_reset(after, false);
-    }
+    fn request_factory_reset(&mut self, after: AfterReset) { self.request_reset(after, false); }
 
     /// `locally`: transmit no NWK Leave. A pending reset that announces its
     /// Leave keeps announcing it.
     fn request_reset(&mut self, after: AfterReset, locally: bool) {
-        let leave = if locally {
-            ResetLeave::Local
-        } else {
-            ResetLeave::Announce
-        };
-        self.after_reset = if self.pending_factory_reset.is_some() {
-            self.after_reset.max(after)
-        } else {
-            after
-        };
+        let leave = if locally { ResetLeave::Local } else { ResetLeave::Announce };
+        self.after_reset = if self.pending_factory_reset.is_some() { self.after_reset.max(after) } else { after };
         self.pending_factory_reset = Some(match self.pending_factory_reset {
             Some(ResetLeave::Announce) => ResetLeave::Announce,
             _ => leave,
@@ -1699,13 +1433,9 @@ where
         self.set_status(RouterStatus::Resetting { archetype: K::ID });
     }
 
-    const fn factory_reset_pending(&self) -> bool {
-        self.pending_factory_reset.is_some()
-    }
+    const fn factory_reset_pending(&self) -> bool { self.pending_factory_reset.is_some() }
 
-    async fn complete_pending_factory_reset_and_recommission(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
+    async fn complete_pending_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
         if self.pending_factory_reset.is_none() {
             return Ok(());
         }
@@ -1746,10 +1476,7 @@ where
         self.complete_pending_factory_reset_and_recommission().await
     }
 
-    async fn note_secure_rejoin_failure(
-        &mut self,
-        error: Option<StartError>,
-    ) -> Result<(), RouterAppError> {
+    async fn note_secure_rejoin_failure(&mut self, error: Option<StartError>) -> Result<(), RouterAppError> {
         if let Some(error @ StartError::PersistenceFailed(_)) = error {
             return Err(RouterAppError::Start(error));
         }
@@ -1758,39 +1485,24 @@ where
             Some(error) => self
                 .parts
                 .diagnostics
-                .record(DiagnosticEvent::SecureRejoinFailed {
-                    error,
-                    failures: self.secure_rejoin_failures,
-                }),
+                .record(DiagnosticEvent::SecureRejoinFailed { error, failures: self.secure_rejoin_failures }),
             None => self
                 .parts
                 .diagnostics
-                .record(DiagnosticEvent::SecureRejoinRetryFailed {
-                    failures: self.secure_rejoin_failures,
-                }),
+                .record(DiagnosticEvent::SecureRejoinRetryFailed { failures: self.secure_rejoin_failures }),
         }
-        if !self
-            .policy
-            .secure_rejoin_limit_reached(self.secure_rejoin_failures)
-        {
+        if !self.policy.secure_rejoin_limit_reached(self.secure_rejoin_failures) {
             self.parts
                 .diagnostics
-                .record(DiagnosticEvent::SecureRejoinPending {
-                    failures: self.secure_rejoin_failures,
-                });
-            self.set_status(RouterStatus::Rejoining {
-                archetype: K::ID,
-                failures: self.secure_rejoin_failures,
-            });
+                .record(DiagnosticEvent::SecureRejoinPending { failures: self.secure_rejoin_failures });
+            self.set_status(RouterStatus::Rejoining { archetype: K::ID, failures: self.secure_rejoin_failures });
             self.schedule_secure_rejoin_backoff();
             return Ok(());
         }
 
         self.parts
             .diagnostics
-            .record(DiagnosticEvent::SecureRejoinLimitReached {
-                failures: self.secure_rejoin_failures,
-            });
+            .record(DiagnosticEvent::SecureRejoinLimitReached { failures: self.secure_rejoin_failures });
         self.secure_rejoin_failures = 0;
         self.request_factory_reset(AfterReset::Recommission);
         Ok(())
@@ -1798,16 +1510,10 @@ where
 
     async fn attempt_start(&mut self) -> Result<(), RouterAppError> {
         self.commissioning_attempts = self.commissioning_attempts.wrapping_add(1);
-        self.set_status(RouterStatus::Commissioning {
-            archetype: K::ID,
-            attempt: self.commissioning_attempts,
-        });
+        self.set_status(RouterStatus::Commissioning { archetype: K::ID, attempt: self.commissioning_attempts });
         self.parts
             .diagnostics
-            .record(DiagnosticEvent::CommissioningAttempt {
-                archetype: K::ID,
-                attempt: self.commissioning_attempts,
-            });
+            .record(DiagnosticEvent::CommissioningAttempt { archetype: K::ID, attempt: self.commissioning_attempts });
         let started_us = self.now_us();
         O::on_commissioning_attempt(self.node.device(), self.commissioning_attempts, started_us);
         let pending_before = self.node.device().secure_rejoin_pending();
@@ -1817,24 +1523,15 @@ where
         match result {
             Ok(short_address) => self.activate_network(short_address),
             Err(error @ StartError::PersistenceFailed(_)) => {
-                self.parts
-                    .diagnostics
-                    .record(DiagnosticEvent::StartFailed { error });
+                self.parts.diagnostics.record(DiagnosticEvent::StartFailed { error });
                 Err(RouterAppError::Start(error))
-            }
+            },
             Err(error) => {
-                self.parts
-                    .diagnostics
-                    .record(DiagnosticEvent::StartFailed { error });
+                self.parts.diagnostics.record(DiagnosticEvent::StartFailed { error });
                 if pending_before || self.node.device().secure_rejoin_pending() {
                     self.note_secure_rejoin_failure(Some(error)).await
                 } else {
-                    if self
-                        .node
-                        .device()
-                        .steering_diagnostics()
-                        .device_annce_exhausted()
-                    {
+                    if self.node.device().steering_diagnostics().device_annce_exhausted() {
                         // The association, network key and counter
                         // reservation survive a failed announce and must be
                         // discarded before steering again, but the retry
@@ -1845,26 +1542,21 @@ where
                     self.schedule_failed_attempt();
                     Ok(())
                 }
-            }
+            },
         }
     }
 
     async fn perform_secure_rejoin(&mut self) -> Result<(), RouterAppError> {
-        self.set_status(RouterStatus::Rejoining {
-            archetype: K::ID,
-            failures: self.secure_rejoin_failures,
-        });
+        self.set_status(RouterStatus::Rejoining { archetype: K::ID, failures: self.secure_rejoin_failures });
         let started_us = self.now_us();
         O::on_secure_rejoin_attempt(self.node.device(), started_us);
         let result = await_in_place!(self.node.secure_rejoin());
         O::on_secure_rejoin_result(self.node.device(), result);
         match result {
             Ok(short_address) => {
-                self.parts
-                    .diagnostics
-                    .record(DiagnosticEvent::SecureRejoinSucceeded { short_address });
+                self.parts.diagnostics.record(DiagnosticEvent::SecureRejoinSucceeded { short_address });
                 self.activate_network(short_address)?;
-            }
+            },
             Err(error) => self.note_secure_rejoin_failure(Some(error)).await?,
         }
         Ok(())
@@ -1878,28 +1570,20 @@ where
     /// are handled exactly like a secured rejoin's, so a failed attempt
     /// enters the same bounded secured-rejoin backoff.
     #[cfg(feature = "rejoin-request")]
-    async fn perform_requested_rejoin(
-        &mut self,
-        request: RejoinRequest,
-    ) -> Result<(), RouterAppError> {
+    async fn perform_requested_rejoin(&mut self, request: RejoinRequest) -> Result<(), RouterAppError> {
         if request == RejoinRequest::Secured {
             return await_out_of_line!(self.perform_secure_rejoin());
         }
-        self.set_status(RouterStatus::Rejoining {
-            archetype: K::ID,
-            failures: self.secure_rejoin_failures,
-        });
+        self.set_status(RouterStatus::Rejoining { archetype: K::ID, failures: self.secure_rejoin_failures });
         let started_us = self.now_us();
         O::on_secure_rejoin_attempt(self.node.device(), started_us);
         let result = await_out_of_line!(self.node.trust_center_rejoin());
         O::on_secure_rejoin_result(self.node.device(), result);
         match result {
             Ok(short_address) => {
-                self.parts
-                    .diagnostics
-                    .record(DiagnosticEvent::SecureRejoinSucceeded { short_address });
+                self.parts.diagnostics.record(DiagnosticEvent::SecureRejoinSucceeded { short_address });
                 self.activate_network(short_address)?;
-            }
+            },
             Err(error) => self.note_secure_rejoin_failure(Some(error)).await?,
         }
         Ok(())
@@ -1909,39 +1593,31 @@ where
         if delay_ms > RouterPolicy::max_relative_delay_us() / 1_000 {
             return Err(RouterAppError::InvalidRunAgainDelay { delay_ms });
         }
-        self.run_again_deadline_us =
-            Some(self.now_us().wrapping_add(delay_ms.saturating_mul(1_000)));
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::RunAgain { delay_ms });
+        self.run_again_deadline_us = Some(self.now_us().wrapping_add(delay_ms.saturating_mul(1_000)));
+        self.parts.diagnostics.record(DiagnosticEvent::RunAgain { delay_ms });
         Ok(())
     }
 
-    async fn handle_stack_event(
-        &mut self,
-        event: &StackEvent,
-    ) -> Result<EventControl, RouterAppError> {
+    async fn handle_stack_event(&mut self, event: &StackEvent) -> Result<EventControl, RouterAppError> {
         O::on_stack_event(self.node.device(), event);
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::StackEvent(summarize_stack_event(event)));
+        self.parts.diagnostics.record(DiagnosticEvent::StackEvent(summarize_stack_event(event)));
 
         match event {
             StackEvent::Joined { short_address, .. } => {
                 self.activate_network(*short_address)?;
                 Ok(EventControl::Continue)
-            }
+            },
             StackEvent::Left => {
                 self.request_factory_reset(Self::after_leave());
                 Ok(EventControl::Stop)
-            }
+            },
             StackEvent::AttributeReport { .. } => Ok(EventControl::Continue),
             StackEvent::CommandReceived { .. } => Ok(EventControl::Continue),
             StackEvent::CommissioningComplete { success: true } => {
                 self.secure_rejoin_failures = 0;
                 self.checkpoint_security()?;
                 Ok(EventControl::Continue)
-            }
+            },
             StackEvent::CommissioningComplete { success: false } => {
                 self.checkpoint_security()?;
                 if self.node.device().secure_rejoin_pending() {
@@ -1953,32 +1629,22 @@ where
                     self.schedule_immediate_recommission();
                 }
                 Ok(EventControl::Stop)
-            }
+            },
             StackEvent::DefaultResponse { .. } => Ok(EventControl::Continue),
             StackEvent::ReportingConfigured { .. } => Ok(EventControl::Continue),
             StackEvent::PermitJoinChanged { .. } => Ok(EventControl::Continue),
             StackEvent::DeviceAnnounced { .. } => Ok(EventControl::Continue),
             StackEvent::ApsSecurityIndication(indication) => {
-                if let zigbee_aps::apsme::ApsmeSecurityIndication::RemoveDevice(removal) =
-                    indication
-                {
-                    if self
-                        .children
-                        .stage_removal(&mut self.node, &removal.child_address)?
-                    {
+                if let zigbee_aps::apsme::ApsmeSecurityIndication::RemoveDevice(removal) = indication {
+                    if self.children.stage_removal(&mut self.node, &removal.child_address)? {
                         self.parts
                             .diagnostics
-                            .record(DiagnosticEvent::ChildRemovalStaged {
-                                child_address: removal.child_address,
-                            });
+                            .record(DiagnosticEvent::ChildRemovalStaged { child_address: removal.child_address });
                     }
-                    self.node
-                        .tombstone_replay_counters(ReplayCounterTombstone::Device(
-                            removal.child_address,
-                        ))?;
+                    self.node.tombstone_replay_counters(ReplayCounterTombstone::Device(removal.child_address))?;
                 }
                 Ok(EventControl::Continue)
-            }
+            },
             StackEvent::ReportSent => Ok(EventControl::Continue),
             StackEvent::OtaImageAvailable { .. } => Ok(EventControl::Continue),
             StackEvent::OtaProgress { .. } => Ok(EventControl::Continue),
@@ -1995,13 +1661,13 @@ where
             StackEvent::LeaveRequested => {
                 self.request_factory_reset(Self::after_leave());
                 Ok(EventControl::Stop)
-            }
+            },
             StackEvent::RejoinRequested => {
                 self.perform_secure_rejoin().await?;
                 // The network relationship changed underneath this service
                 // iteration. Never continue into a second tick against it.
                 Ok(EventControl::Stop)
-            }
+            },
         }
     }
 
@@ -2016,23 +1682,21 @@ where
             TickResult::Idle => {
                 self.run_again_deadline_us = None;
                 Ok(EventControl::Continue)
-            }
+            },
             TickResult::RunAgain(delay_ms) => {
                 self.set_run_again(delay_ms)?;
                 Ok(EventControl::Continue)
-            }
+            },
             TickResult::Event(event) => {
                 self.run_again_deadline_us = None;
                 let control = self.handle_stack_event(&event).await?;
                 events.tick = Some(event);
                 Ok(control)
-            }
+            },
         }
     }
 
-    async fn complete_pending_receive_durability<const DEFER_SECURITY: bool>(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
+    async fn complete_pending_receive_durability<const DEFER_SECURITY: bool>(&mut self) -> Result<(), RouterAppError> {
         if self.pending_security_indication_commit && !DEFER_SECURITY {
             self.node.complete_security_indication_persistence().await?;
             self.pending_security_indication_commit = false;
@@ -2044,9 +1708,7 @@ where
         Ok(())
     }
 
-    async fn step_joined<const DEFER_SECURITY: bool>(
-        &mut self,
-    ) -> Result<StepEvents, RouterAppError> {
+    async fn step_joined<const DEFER_SECURITY: bool>(&mut self) -> Result<StepEvents, RouterAppError> {
         let mut events = StepEvents::default();
         self.parts.supervisor.heartbeat();
         await_out_of_line!(self.complete_pending_receive_durability::<DEFER_SECURITY>())?;
@@ -2061,17 +1723,17 @@ where
             LeaveCascadeControl::Completed { rejoin: true } => {
                 await_out_of_line!(self.perform_secure_rejoin())?;
                 return Ok(events);
-            }
+            },
             LeaveCascadeControl::Completed { rejoin: false } => {
                 self.request_factory_reset(Self::after_leave());
                 return Ok(events);
-            }
-            LeaveCascadeControl::Progress => {}
+            },
+            LeaveCascadeControl::Progress => {},
             LeaveCascadeControl::Inactive => {
                 await_out_of_line!(self.service_pending_child_reassignment())?;
                 await_out_of_line!(self.service_pending_child_departure())?;
                 await_out_of_line!(self.service_pending_child_removal())?;
-            }
+            },
         }
 
         // Tunnel due GP Notifications before blocking on receive, and wake
@@ -2090,17 +1752,13 @@ where
             match await_out_of_line!(self.node.device_mut().receive_timeout(timeout_us)) {
                 Ok(indication) => {
                     let receive_elapsed_us = self.now_us().wrapping_sub(started_us);
-                    self.parts
-                        .diagnostics
-                        .record(DiagnosticEvent::FrameReceived);
+                    self.parts.diagnostics.record(DiagnosticEvent::FrameReceived);
                     O::on_frame_received(self.node.device(), receive_elapsed_us);
-                    let event =
-                        await_out_of_line!(self.node.process_incoming_deferred_reset(&indication))?;
+                    let event = await_out_of_line!(self.node.process_incoming_deferred_reset(&indication))?;
                     let elapsed_us = self.now_us().wrapping_sub(started_us);
                     O::on_frame_processed(self.node.device(), event.as_ref(), elapsed_us);
                     if let Some(event) = event {
-                        let security_indication =
-                            matches!(&event, StackEvent::ApsSecurityIndication(_));
+                        let security_indication = matches!(&event, StackEvent::ApsSecurityIndication(_));
                         let control = await_out_of_line!(self.handle_stack_event(&event))?;
                         events.incoming = Some(event);
                         if security_indication && !DEFER_SECURITY {
@@ -2111,9 +1769,7 @@ where
                             await_out_of_line!(self.persist_aps_tables_if_dirty())?;
                         }
                         if security_indication && !DEFER_SECURITY {
-                            await_out_of_line!(
-                                self.node.complete_security_indication_persistence()
-                            )?;
+                            await_out_of_line!(self.node.complete_security_indication_persistence())?;
                             self.pending_security_indication_commit = false;
                         }
                         if matches!(control, EventControl::Stop) {
@@ -2121,8 +1777,8 @@ where
                             return Ok(events);
                         }
                     }
-                }
-                Err(MacError::NoData) => {}
+                },
+                Err(MacError::NoData) => {},
                 Err(error) => return Err(RouterAppError::Mac(error)),
             }
         }
@@ -2140,40 +1796,31 @@ where
             LeaveCascadeControl::Completed { rejoin: true } => {
                 await_out_of_line!(self.perform_secure_rejoin())?;
                 return Ok(events);
-            }
+            },
             LeaveCascadeControl::Completed { rejoin: false } => {
                 self.request_factory_reset(Self::after_leave());
                 return Ok(events);
-            }
-            LeaveCascadeControl::Progress => {}
+            },
+            LeaveCascadeControl::Progress => {},
             LeaveCascadeControl::Inactive => {
                 await_out_of_line!(self.service_pending_child_reassignment())?;
                 await_out_of_line!(self.service_pending_child_departure())?;
-            }
+            },
         }
         await_out_of_line!(self.persist_aps_tables_if_dirty())?;
 
         let elapsed_secs = self.elapsed_tick_secs();
         self.run_again_deadline_us = None;
         let result = await_out_of_line!(K::tick(&mut self.node, elapsed_secs))?;
-        let control =
-            await_out_of_line!(self.handle_tick_result(elapsed_secs, result, &mut events))?;
-        if matches!(
-            events.tick.as_ref(),
-            Some(StackEvent::ApsSecurityIndication(_))
-        ) && !DEFER_SECURITY
-        {
+        let control = await_out_of_line!(self.handle_tick_result(elapsed_secs, result, &mut events))?;
+        if matches!(events.tick.as_ref(), Some(StackEvent::ApsSecurityIndication(_))) && !DEFER_SECURITY {
             self.pending_security_indication_commit = true;
         }
         if self.pending_factory_reset.is_none() {
             self.persist_children_if_dirty()?;
             await_out_of_line!(self.persist_aps_tables_if_dirty())?;
         }
-        if matches!(
-            events.tick.as_ref(),
-            Some(StackEvent::ApsSecurityIndication(_))
-        ) && !DEFER_SECURITY
-        {
+        if matches!(events.tick.as_ref(), Some(StackEvent::ApsSecurityIndication(_))) && !DEFER_SECURITY {
             await_out_of_line!(self.node.complete_security_indication_persistence())?;
             self.pending_security_indication_commit = false;
         }
@@ -2213,11 +1860,7 @@ where
             backoff_elapsed = true;
         }
 
-        let wait_us = if backoff_elapsed {
-            0
-        } else {
-            self.next_wait_us(!rejoin_pending)
-        };
+        let wait_us = if backoff_elapsed { 0 } else { self.next_wait_us(!rejoin_pending) };
         if wait_us != 0 {
             await_out_of_line!(self.node.device_mut().mac_mut().delay_micros(wait_us));
         }
@@ -2240,13 +1883,8 @@ where
             return Err(RouterAppError::AlreadyInitialized);
         }
         self.set_status(RouterStatus::Starting { archetype: K::ID });
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::InitializationStarted { archetype: K::ID });
-        let commissioned = self
-            .node
-            .load_security_state()?
-            .is_some_and(|state| state.commissioned);
+        self.parts.diagnostics.record(DiagnosticEvent::InitializationStarted { archetype: K::ID });
+        let commissioned = self.node.load_security_state()?.is_some_and(|state| state.commissioned);
         if !commissioned {
             // Without a commissioned security record there is no current
             // parent membership to which a stored child table can belong.
@@ -2255,12 +1893,8 @@ where
             self.clear_stale_children_before_fresh()?;
             self.clear_stale_aps_tables_before_fresh()?;
         }
-        self.node
-            .configure_default_reporting()
-            .map_err(|error| RouterAppError::Node(error.into()))?;
-        self.parts
-            .diagnostics
-            .record(DiagnosticEvent::DefaultReportingConfigured);
+        self.node.configure_default_reporting().map_err(|error| RouterAppError::Node(error.into()))?;
+        self.parts.diagnostics.record(DiagnosticEvent::DefaultReportingConfigured);
         self.attempt_start().await?;
         self.initialized = true;
         Ok(())
@@ -2295,8 +1929,7 @@ where
 
     async fn step(&mut self) -> Result<StepEvents, RouterAppError> {
         let events = self.step_deferred_factory_reset().await?;
-        self.complete_pending_factory_reset_and_recommission()
-            .await?;
+        self.complete_pending_factory_reset_and_recommission().await?;
         Ok(events)
     }
 
@@ -2327,20 +1960,8 @@ where
 type RelayCore<'a, M, S, P, St, Sv, D, O> =
     RouterCore<'a, M, S, P, RelayRouter, NoChildren, NoApsTables, RelayArchetype, St, Sv, D, O>;
 
-type AlwaysOnEndDeviceCore<'a, M, S, P, St, Sv, D, O> = RouterCore<
-    'a,
-    M,
-    S,
-    P,
-    EndDevice,
-    NoChildren,
-    NoApsTables,
-    AlwaysOnEndDeviceArchetype,
-    St,
-    Sv,
-    D,
-    O,
->;
+type AlwaysOnEndDeviceCore<'a, M, S, P, St, Sv, D, O> =
+    RouterCore<'a, M, S, P, EndDevice, NoChildren, NoApsTables, AlwaysOnEndDeviceArchetype, St, Sv, D, O>;
 
 /// Mains-powered, non-routing Zigbee end-device application.
 ///
@@ -2379,30 +2000,18 @@ where
         policy: &'static RouterPolicy,
         parts: RouterParts<St, Sv, D>,
     ) -> Result<Self, RouterAppError> {
-        Ok(Self {
-            core: RouterCore::new(node, NoChildren, NoApsTables, policy, parts)?,
-        })
+        Ok(Self { core: RouterCore::new(node, NoChildren, NoApsTables, policy, parts)? })
     }
 
-    pub const fn node(&self) -> &RouterNode<'a, M, S, P, EndDevice> {
-        &self.core.node
-    }
+    pub const fn node(&self) -> &RouterNode<'a, M, S, P, EndDevice> { &self.core.node }
 
-    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, EndDevice> {
-        &mut self.core.node
-    }
+    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, EndDevice> { &mut self.core.node }
 
-    pub fn parts(&self) -> &RouterParts<St, Sv, D> {
-        &self.core.parts
-    }
+    pub fn parts(&self) -> &RouterParts<St, Sv, D> { &self.core.parts }
 
-    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> {
-        &mut self.core.parts
-    }
+    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> { &mut self.core.parts }
 
-    pub async fn initialize(&mut self) -> Result<(), RouterAppError> {
-        self.core.initialize().await
-    }
+    pub async fn initialize(&mut self) -> Result<(), RouterAppError> { self.core.initialize().await }
 
     /// Initialize without committing an automatically requested network
     /// reset. Safety-critical composition roots can make fitted outputs and
@@ -2412,16 +2021,10 @@ where
         self.core.initialize_deferred_factory_reset().await
     }
 
-    pub const fn factory_reset_pending(&self) -> bool {
-        self.core.factory_reset_pending()
-    }
+    pub const fn factory_reset_pending(&self) -> bool { self.core.factory_reset_pending() }
 
-    pub async fn complete_pending_factory_reset_and_recommission(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
-        self.core
-            .complete_pending_factory_reset_and_recommission()
-            .await
+    pub async fn complete_pending_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
+        self.core.complete_pending_factory_reset_and_recommission().await
     }
 
     /// Urgently factory-reset durable network state and schedule fresh
@@ -2437,19 +2040,13 @@ where
     /// is called. It also clears a running retry backoff so the next
     /// [`Self::step`] attempts immediately. Returns `false` while joined or
     /// while a factory reset is still pending.
-    pub fn request_commissioning(&mut self) -> bool {
-        self.core.request_commissioning()
-    }
+    pub fn request_commissioning(&mut self) -> bool { self.core.request_commissioning() }
 
     /// Whether the node is factory-new after a Leave and waits for
     /// [`Self::request_commissioning`].
-    pub const fn awaiting_commissioning_request(&self) -> bool {
-        self.core.awaiting_commissioning_request()
-    }
+    pub const fn awaiting_commissioning_request(&self) -> bool { self.core.awaiting_commissioning_request() }
 
-    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> {
-        self.core.step().await
-    }
+    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> { self.core.step().await }
 
     /// Run one finite step while deferring any network reset requested by the
     /// stack until the composition root has completed its safety transaction.
@@ -2457,9 +2054,7 @@ where
         self.core.step_deferred_factory_reset().await
     }
 
-    pub async fn run(&mut self) -> ! {
-        self.core.run().await
-    }
+    pub async fn run(&mut self) -> ! { self.core.run().await }
 }
 
 impl<'a, M, S, P, St, Sv, D> AlwaysOnEndDeviceApp<'a, M, S, P, St, Sv, D, NoObserver>
@@ -2513,59 +2108,36 @@ where
         policy: &'static RouterPolicy,
         parts: RouterParts<St, Sv, D>,
     ) -> Result<Self, RouterAppError> {
-        Ok(Self {
-            core: RouterCore::new(node, children, NoApsTables, policy, parts)?,
-        })
+        Ok(Self { core: RouterCore::new(node, children, NoApsTables, policy, parts)? })
     }
 
-    pub const fn node(&self) -> &RouterNode<'a, M, S, P, RelayRouter> {
-        &self.core.node
-    }
+    pub const fn node(&self) -> &RouterNode<'a, M, S, P, RelayRouter> { &self.core.node }
 
-    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, RelayRouter> {
-        &mut self.core.node
-    }
+    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, RelayRouter> { &mut self.core.node }
 
     /// Attach the product-owned durable Green Power Proxy Table store.
     /// Required before [`Self::run`]/`step` when `green-power` is enabled.
     #[cfg(feature = "green-power")]
-    pub fn set_green_power_store(
-        &mut self,
-        store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore,
-    ) {
+    pub fn set_green_power_store(&mut self, store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore) {
         self.core.set_gp_store(store);
     }
 
-    pub const fn children(&self) -> &NoChildren {
-        &self.core.children
-    }
+    pub const fn children(&self) -> &NoChildren { &self.core.children }
 
-    pub fn parts(&self) -> &RouterParts<St, Sv, D> {
-        &self.core.parts
-    }
+    pub fn parts(&self) -> &RouterParts<St, Sv, D> { &self.core.parts }
 
-    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> {
-        &mut self.core.parts
-    }
+    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> { &mut self.core.parts }
 
-    pub async fn initialize(&mut self) -> Result<(), RouterAppError> {
-        self.core.initialize().await
-    }
+    pub async fn initialize(&mut self) -> Result<(), RouterAppError> { self.core.initialize().await }
 
     pub async fn initialize_deferred_factory_reset(&mut self) -> Result<(), RouterAppError> {
         self.core.initialize_deferred_factory_reset().await
     }
 
-    pub const fn factory_reset_pending(&self) -> bool {
-        self.core.factory_reset_pending()
-    }
+    pub const fn factory_reset_pending(&self) -> bool { self.core.factory_reset_pending() }
 
-    pub async fn complete_pending_factory_reset_and_recommission(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
-        self.core
-            .complete_pending_factory_reset_and_recommission()
-            .await
+    pub async fn complete_pending_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
+        self.core.complete_pending_factory_reset_and_recommission().await
     }
 
     /// Urgently factory-reset durable network state and schedule fresh
@@ -2586,27 +2158,19 @@ where
     /// is called. It also clears a running retry backoff so the next
     /// [`Self::step`] attempts immediately. Returns `false` while joined or
     /// while a factory reset is still pending.
-    pub fn request_commissioning(&mut self) -> bool {
-        self.core.request_commissioning()
-    }
+    pub fn request_commissioning(&mut self) -> bool { self.core.request_commissioning() }
 
     /// Whether the node is factory-new after a Leave and waits for
     /// [`Self::request_commissioning`].
-    pub const fn awaiting_commissioning_request(&self) -> bool {
-        self.core.awaiting_commissioning_request()
-    }
+    pub const fn awaiting_commissioning_request(&self) -> bool { self.core.awaiting_commissioning_request() }
 
-    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> {
-        self.core.step().await
-    }
+    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> { self.core.step().await }
 
     pub async fn step_deferred_factory_reset(&mut self) -> Result<StepEvents, RouterAppError> {
         self.core.step_deferred_factory_reset().await
     }
 
-    pub async fn run(&mut self) -> ! {
-        self.core.run().await
-    }
+    pub async fn run(&mut self) -> ! { self.core.run().await }
 }
 
 #[cfg(feature = "router")]
@@ -2670,71 +2234,42 @@ where
         policy: &'static RouterPolicy,
         parts: RouterParts<St, Sv, D>,
     ) -> Result<Self, RouterAppError> {
-        Ok(Self {
-            core: RouterCore::new(node, children, aps_tables, policy, parts)?,
-        })
+        Ok(Self { core: RouterCore::new(node, children, aps_tables, policy, parts)? })
     }
 
-    pub const fn node(&self) -> &RouterNode<'a, M, S, P, Router> {
-        &self.core.node
-    }
+    pub const fn node(&self) -> &RouterNode<'a, M, S, P, Router> { &self.core.node }
 
-    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, Router> {
-        &mut self.core.node
-    }
+    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, Router> { &mut self.core.node }
 
     /// Attach the product-owned durable Green Power Proxy Table store.
     /// Required before [`Self::run`]/`step` when `green-power` is enabled.
     #[cfg(feature = "green-power")]
-    pub fn set_green_power_store(
-        &mut self,
-        store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore,
-    ) {
+    pub fn set_green_power_store(&mut self, store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore) {
         self.core.set_gp_store(store);
     }
 
-    pub const fn children(&self) -> &PersistentChildren<C> {
-        &self.core.children
-    }
+    pub const fn children(&self) -> &PersistentChildren<C> { &self.core.children }
 
-    pub fn children_mut(&mut self) -> &mut PersistentChildren<C> {
-        &mut self.core.children
-    }
+    pub fn children_mut(&mut self) -> &mut PersistentChildren<C> { &mut self.core.children }
 
-    pub const fn aps_tables(&self) -> &A {
-        &self.core.aps_tables
-    }
+    pub const fn aps_tables(&self) -> &A { &self.core.aps_tables }
 
-    pub fn aps_tables_mut(&mut self) -> &mut A {
-        &mut self.core.aps_tables
-    }
+    pub fn aps_tables_mut(&mut self) -> &mut A { &mut self.core.aps_tables }
 
-    pub fn parts(&self) -> &RouterParts<St, Sv, D> {
-        &self.core.parts
-    }
+    pub fn parts(&self) -> &RouterParts<St, Sv, D> { &self.core.parts }
 
-    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> {
-        &mut self.core.parts
-    }
+    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> { &mut self.core.parts }
 
-    pub async fn initialize(&mut self) -> Result<(), RouterAppError> {
-        self.core.initialize().await
-    }
+    pub async fn initialize(&mut self) -> Result<(), RouterAppError> { self.core.initialize().await }
 
     pub async fn initialize_deferred_factory_reset(&mut self) -> Result<(), RouterAppError> {
         self.core.initialize_deferred_factory_reset().await
     }
 
-    pub const fn factory_reset_pending(&self) -> bool {
-        self.core.factory_reset_pending()
-    }
+    pub const fn factory_reset_pending(&self) -> bool { self.core.factory_reset_pending() }
 
-    pub async fn complete_pending_factory_reset_and_recommission(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
-        self.core
-            .complete_pending_factory_reset_and_recommission()
-            .await
+    pub async fn complete_pending_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
+        self.core.complete_pending_factory_reset_and_recommission().await
     }
 
     /// Urgently factory-reset durable network and child state, then schedule
@@ -2754,27 +2289,19 @@ where
     /// is called. It also clears a running retry backoff so the next
     /// [`Self::step`] attempts immediately. Returns `false` while joined or
     /// while a factory reset is still pending.
-    pub fn request_commissioning(&mut self) -> bool {
-        self.core.request_commissioning()
-    }
+    pub fn request_commissioning(&mut self) -> bool { self.core.request_commissioning() }
 
     /// Whether the node is factory-new after a Leave and waits for
     /// [`Self::request_commissioning`].
-    pub const fn awaiting_commissioning_request(&self) -> bool {
-        self.core.awaiting_commissioning_request()
-    }
+    pub const fn awaiting_commissioning_request(&self) -> bool { self.core.awaiting_commissioning_request() }
 
-    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> {
-        self.core.step().await
-    }
+    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> { self.core.step().await }
 
     pub async fn step_deferred_factory_reset(&mut self) -> Result<StepEvents, RouterAppError> {
         self.core.step_deferred_factory_reset().await
     }
 
-    pub async fn run(&mut self) -> ! {
-        self.core.run().await
-    }
+    pub async fn run(&mut self) -> ! { self.core.run().await }
 }
 
 #[cfg(feature = "router")]
@@ -2863,8 +2390,7 @@ where
 }
 
 #[cfg(feature = "trust-center")]
-impl<'a, M, S, P, C, T, St, Sv, D, O, A>
-    TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, O, A>
+impl<'a, M, S, P, C, T, St, Sv, D, O, A> TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, O, A>
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
@@ -2886,9 +2412,7 @@ where
         parts: RouterParts<St, Sv, D>,
     ) -> Result<Self, RouterAppError> {
         Ok(Self {
-            coordinator: CoordinatorApp::new_observed_with_aps_tables(
-                node, children, aps_tables, policy, parts,
-            )?,
+            coordinator: CoordinatorApp::new_observed_with_aps_tables(node, children, aps_tables, policy, parts)?,
             trust_center: TrustCenterRuntime::new(trust_center_store),
             pending_local_child_departure_completion: None,
         })
@@ -2910,60 +2434,36 @@ where
     ) -> Result<&'s mut Self, RouterAppError> {
         // Every field is written below; a new field must be added there.
         let _exhaustive = |app: &Self| {
-            let Self {
-                coordinator: _,
-                trust_center: _,
-                pending_local_child_departure_completion: _,
-            } = app;
+            let Self { coordinator: _, trust_center: _, pending_local_child_departure_completion: _ } = app;
         };
-        let coordinator = CoordinatorApp::new_observed_with_aps_tables(
-            node, children, aps_tables, policy, parts,
-        )?;
+        let coordinator = CoordinatorApp::new_observed_with_aps_tables(node, children, aps_tables, policy, parts)?;
         let slot = dst.as_mut_ptr();
         // SAFETY: `slot` is valid, aligned, uninitialized storage for `Self`
         // and every field is written exactly once before the reference is
         // created.
         unsafe {
             core::ptr::addr_of_mut!((*slot).coordinator).write(coordinator);
-            TrustCenterRuntime::write_into(
-                core::ptr::addr_of_mut!((*slot).trust_center),
-                trust_center_store,
-            );
+            TrustCenterRuntime::write_into(core::ptr::addr_of_mut!((*slot).trust_center), trust_center_store);
             core::ptr::addr_of_mut!((*slot).pending_local_child_departure_completion).write(None);
             Ok(&mut *slot)
         }
     }
 
-    pub const fn coordinator(&self) -> &CoordinatorApp<'a, M, S, P, C, St, Sv, D, O, A> {
-        &self.coordinator
-    }
+    pub const fn coordinator(&self) -> &CoordinatorApp<'a, M, S, P, C, St, Sv, D, O, A> { &self.coordinator }
 
-    pub fn coordinator_mut(&mut self) -> &mut CoordinatorApp<'a, M, S, P, C, St, Sv, D, O, A> {
-        &mut self.coordinator
-    }
+    pub fn coordinator_mut(&mut self) -> &mut CoordinatorApp<'a, M, S, P, C, St, Sv, D, O, A> { &mut self.coordinator }
 
-    pub const fn trust_center(&self) -> &TrustCenterRuntime<T> {
-        &self.trust_center
-    }
+    pub const fn trust_center(&self) -> &TrustCenterRuntime<T> { &self.trust_center }
 
-    pub fn trust_center_mut(&mut self) -> &mut TrustCenterRuntime<T> {
-        &mut self.trust_center
-    }
+    pub fn trust_center_mut(&mut self) -> &mut TrustCenterRuntime<T> { &mut self.trust_center }
 
-    pub const fn node(&self) -> &RouterNode<'a, M, S, P, Router> {
-        self.coordinator.node()
-    }
+    pub const fn node(&self) -> &RouterNode<'a, M, S, P, Router> { self.coordinator.node() }
 
-    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, Router> {
-        self.coordinator.node_mut()
-    }
+    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, Router> { self.coordinator.node_mut() }
 
     /// Attach the product-owned durable Green Power Proxy Table store.
     #[cfg(feature = "green-power")]
-    pub fn set_green_power_store(
-        &mut self,
-        store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore,
-    ) {
+    pub fn set_green_power_store(&mut self, store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore) {
         self.coordinator.set_green_power_store(store);
     }
 
@@ -2977,40 +2477,23 @@ where
             address,
             install_code,
         )?;
-        self.coordinator
-            .node_mut()
-            .tombstone_retired_trust_center_link_key_replay_counters()?;
+        self.coordinator.node_mut().tombstone_retired_trust_center_link_key_replay_counters()?;
         Ok(key)
     }
 
-    pub fn provision_trust_center_link_key(
-        &mut self,
-        address: [u8; 8],
-        key: [u8; 16],
-    ) -> Result<(), RouterAppError> {
-        self.trust_center.provision_link_key(
-            self.coordinator.node_mut().device_mut(),
-            address,
-            key,
-        )?;
-        self.coordinator
-            .node_mut()
-            .tombstone_retired_trust_center_link_key_replay_counters()?;
+    pub fn provision_trust_center_link_key(&mut self, address: [u8; 8], key: [u8; 16]) -> Result<(), RouterAppError> {
+        self.trust_center.provision_link_key(self.coordinator.node_mut().device_mut(), address, key)?;
+        self.coordinator.node_mut().tombstone_retired_trust_center_link_key_replay_counters()?;
         Ok(())
     }
 
     pub async fn initialize(&mut self) -> Result<(), RouterAppError> {
-        let commissioned = self
-            .coordinator
-            .node_mut()
-            .load_security_state()?
-            .is_some_and(|state| state.commissioned);
+        let commissioned = self.coordinator.node_mut().load_security_state()?.is_some_and(|state| state.commissioned);
         if !commissioned {
             // The factory-new security record is the cross-journal reset
             // tombstone. Clear a possibly stale same-EPID Trust Center table
             // before formation can make it look current again.
-            self.trust_center
-                .clear(self.coordinator.node_mut().device_mut())?;
+            self.trust_center.clear(self.coordinator.node_mut().device_mut())?;
         }
         self.coordinator.initialize().await?;
         self.ensure_trust_center_initialized().await?;
@@ -3018,27 +2501,18 @@ where
     }
 
     pub async fn initialize_deferred_factory_reset(&mut self) -> Result<(), RouterAppError> {
-        let commissioned = self
-            .coordinator
-            .node_mut()
-            .load_security_state()?
-            .is_some_and(|state| state.commissioned);
+        let commissioned = self.coordinator.node_mut().load_security_state()?.is_some_and(|state| state.commissioned);
         if !commissioned {
-            self.trust_center
-                .clear(self.coordinator.node_mut().device_mut())?;
+            self.trust_center.clear(self.coordinator.node_mut().device_mut())?;
         }
         self.coordinator.initialize_deferred_factory_reset().await?;
         self.ensure_trust_center_initialized().await?;
         Ok(())
     }
 
-    pub const fn factory_reset_pending(&self) -> bool {
-        self.coordinator.factory_reset_pending()
-    }
+    pub const fn factory_reset_pending(&self) -> bool { self.coordinator.factory_reset_pending() }
 
-    pub async fn complete_pending_factory_reset_and_recommission(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
+    pub async fn complete_pending_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
         if !self.coordinator.factory_reset_pending() {
             return Ok(());
         }
@@ -3046,43 +2520,30 @@ where
         // that commit, every auxiliary journal is still intact and the old
         // network can resume. Once it commits, startup clears stale
         // Trust-Center/child/APS state before any fresh formation.
-        self.coordinator
-            .complete_pending_factory_reset_and_recommission()
-            .await?;
-        self.trust_center
-            .clear(self.coordinator.node_mut().device_mut())?;
+        self.coordinator.complete_pending_factory_reset_and_recommission().await?;
+        self.trust_center.clear(self.coordinator.node_mut().device_mut())?;
         Ok(())
     }
 
     pub async fn urgent_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
-        self.coordinator
-            .urgent_factory_reset_and_recommission()
-            .await?;
-        self.trust_center
-            .clear(self.coordinator.node_mut().device_mut())?;
+        self.coordinator.urgent_factory_reset_and_recommission().await?;
+        self.trust_center.clear(self.coordinator.node_mut().device_mut())?;
         Ok(())
     }
 
     /// [`Self::urgent_factory_reset_and_recommission`] without transmitting
     /// the NWK Leave (a host-driven wipe before a restore or a new network).
     pub async fn urgent_local_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
-        self.coordinator
-            .urgent_local_reset_and_recommission()
-            .await?;
-        self.trust_center
-            .clear(self.coordinator.node_mut().device_mut())?;
+        self.coordinator.urgent_local_reset_and_recommission().await?;
+        self.trust_center.clear(self.coordinator.node_mut().device_mut())?;
         Ok(())
     }
 
     /// See [`CoordinatorApp::request_commissioning`].
-    pub fn request_commissioning(&mut self) -> bool {
-        self.coordinator.request_commissioning()
-    }
+    pub fn request_commissioning(&mut self) -> bool { self.coordinator.request_commissioning() }
 
     /// See [`CoordinatorApp::awaiting_commissioning_request`].
-    pub const fn awaiting_commissioning_request(&self) -> bool {
-        self.coordinator.awaiting_commissioning_request()
-    }
+    pub const fn awaiting_commissioning_request(&self) -> bool { self.coordinator.awaiting_commissioning_request() }
 
     pub async fn step_deferred_factory_reset(&mut self) -> Result<StepEvents, RouterAppError> {
         // A failed TC/replay restore can leave the NWK coordinator running.
@@ -3092,20 +2553,13 @@ where
         // Finish a failed revocation before another indication can replace
         // its pending replay tombstone.
         self.service_trust_center_replay_retirements()?;
-        self.complete_pending_security_indication_durability()
-            .await?;
-        let events = self
-            .coordinator
-            .core
-            .step_deferred_factory_reset_mode::<true>()
-            .await?;
+        self.complete_pending_security_indication_durability().await?;
+        let events = self.coordinator.core.step_deferred_factory_reset_mode::<true>().await?;
         if !self.coordinator.factory_reset_pending() {
             self.ensure_trust_center_initialized().await?;
             self.handle_security_events(&events).await?;
             self.service_trust_center_replay_retirements()?;
-            self.trust_center
-                .poll(self.coordinator.node_mut().device_mut())
-                .await?;
+            self.trust_center.poll(self.coordinator.node_mut().device_mut()).await?;
             self.service_trust_center_replay_retirements()?;
             self.service_network_key_rotation(false)?;
             self.stage_pending_trust_center_child_removal()?;
@@ -3121,9 +2575,7 @@ where
             return Ok(());
         }
         let (device, replay_store) = self.coordinator.node_mut().device_and_security_store_mut();
-        self.trust_center
-            .initialize_with_security_store(device, replay_store)
-            .await?;
+        self.trust_center.initialize_with_security_store(device, replay_store).await?;
         self.service_trust_center_replay_retirements()?;
         self.service_network_key_rotation(false)?;
         self.stage_pending_trust_center_child_removal()
@@ -3131,19 +2583,13 @@ where
 
     pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> {
         let events = self.step_deferred_factory_reset().await?;
-        self.complete_pending_factory_reset_and_recommission()
-            .await?;
+        self.complete_pending_factory_reset_and_recommission().await?;
         Ok(events)
     }
 
     async fn handle_security_events(&mut self, events: &StepEvents) -> Result<(), RouterAppError> {
         for event in events.iter() {
-            if let StackEvent::DeviceAnnounced {
-                address,
-                short_address,
-                capabilities,
-            } = event
-            {
+            if let StackEvent::DeviceAnnounced { address, short_address, capabilities } = event {
                 self.trust_center.handle_device_announce(
                     self.coordinator.node().device(),
                     *address,
@@ -3155,27 +2601,16 @@ where
                 self.coordinator.core.pending_security_indication_commit = true;
                 let local_child_departure = match indication {
                     zigbee_aps::apsme::ApsmeSecurityIndication::UpdateDevice(indication)
-                        if indication.status
-                            == zigbee_aps::apsme::ApsUpdateDeviceStatus::DeviceLeft
+                        if indication.status == zigbee_aps::apsme::ApsUpdateDeviceStatus::DeviceLeft
                             && indication.source_address
-                                == self
-                                    .coordinator
-                                    .node()
-                                    .device()
-                                    .bdb()
-                                    .zdo()
-                                    .nwk()
-                                    .nib()
-                                    .ieee_address =>
+                                == self.coordinator.node().device().bdb().zdo().nwk().nib().ieee_address =>
                     {
                         Some(indication.device_address)
-                    }
+                    },
                     _ => None,
                 };
-                if let Err(error) = self
-                    .trust_center
-                    .handle_indication(self.coordinator.node_mut().device_mut(), *indication)
-                    .await
+                if let Err(error) =
+                    self.trust_center.handle_indication(self.coordinator.node_mut().device_mut(), *indication).await
                 {
                     self.coordinator.core.pending_security_indication_commit = false;
                     return Err(error.into());
@@ -3189,28 +2624,21 @@ where
                     return Err(error);
                 }
                 self.pending_local_child_departure_completion = local_child_departure;
-                self.complete_pending_security_indication_durability()
-                    .await?;
+                self.complete_pending_security_indication_durability().await?;
             }
         }
         Ok(())
     }
 
-    async fn complete_pending_security_indication_durability(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
+    async fn complete_pending_security_indication_durability(&mut self) -> Result<(), RouterAppError> {
         if self.coordinator.core.pending_security_indication_commit {
             self.service_trust_center_replay_retirements()?;
-            self.coordinator
-                .node_mut()
-                .complete_security_indication_persistence()
-                .await?;
+            self.coordinator.node_mut().complete_security_indication_persistence().await?;
             self.coordinator.core.pending_security_indication_commit = false;
         }
         if let Some(child_address) = self.pending_local_child_departure_completion {
             let core = &mut self.coordinator.core;
-            core.children
-                .complete_local_departure(&mut core.node, &child_address)?;
+            core.children.complete_local_departure(&mut core.node, &child_address)?;
             self.pending_local_child_departure_completion = None;
         }
         Ok(())
@@ -3218,17 +2646,10 @@ where
 
     fn service_trust_center_replay_retirements(&mut self) -> Result<(), RouterAppError> {
         while let Some(address) = self.trust_center.pending_device_replay_tombstone() {
-            self.coordinator
-                .node_mut()
-                .tombstone_replay_counters(ReplayCounterTombstone::Device(address))?;
-            self.trust_center.complete_pending_device_revocation(
-                self.coordinator.node_mut().device_mut(),
-                address,
-            )?;
+            self.coordinator.node_mut().tombstone_replay_counters(ReplayCounterTombstone::Device(address))?;
+            self.trust_center.complete_pending_device_revocation(self.coordinator.node_mut().device_mut(), address)?;
         }
-        self.coordinator
-            .node_mut()
-            .tombstone_retired_trust_center_link_key_replay_counters()?;
+        self.coordinator.node_mut().tombstone_retired_trust_center_link_key_replay_counters()?;
         Ok(())
     }
 
@@ -3245,74 +2666,48 @@ where
 
     fn service_network_key_rotation(&mut self, force_start: bool) -> Result<(), RouterAppError> {
         if self.trust_center.pending_network_key_activation().is_some() {
-            let activated = self
-                .trust_center
-                .activate_pending_network_key(self.coordinator.node_mut().device_mut())?;
+            let activated = self.trust_center.activate_pending_network_key(self.coordinator.node_mut().device_mut())?;
             if activated {
                 self.coordinator.core.checkpoint_security()?;
             }
-            let (device, replay_store) =
-                self.coordinator.node_mut().device_and_security_store_mut();
-            self.trust_center
-                .complete_network_key_rotation(device, replay_store)?;
+            let (device, replay_store) = self.coordinator.node_mut().device_and_security_store_mut();
+            self.trust_center.complete_network_key_rotation(device, replay_store)?;
             return Ok(());
         }
         if self.trust_center.network_key_rotation().is_some() {
             return Ok(());
         }
 
-        let due = self
-            .trust_center
-            .network_key_rotation_due(self.coordinator.node().device());
-        let orphaned = self
-            .trust_center
-            .has_orphaned_network_key_preparation(self.coordinator.node().device());
+        let due = self.trust_center.network_key_rotation_due(self.coordinator.node().device());
+        let orphaned = self.trust_center.has_orphaned_network_key_preparation(self.coordinator.node().device());
         if !force_start && !due && !orphaned {
             return Ok(());
         }
-        let method = self
-            .coordinator
-            .node()
-            .device()
-            .bdb()
-            .attributes()
-            .trust_center_network_key_update_method;
-        let target_sequence = self
-            .trust_center
-            .prepare_network_key_rotation(self.coordinator.node_mut().device_mut())?;
+        let method = self.coordinator.node().device().bdb().attributes().trust_center_network_key_update_method;
+        let target_sequence =
+            self.trust_center.prepare_network_key_rotation(self.coordinator.node_mut().device_mut())?;
         self.coordinator.core.checkpoint_security()?;
-        self.coordinator
-            .node_mut()
-            .tombstone_retired_network_key_replay_counters()?;
+        self.coordinator.node_mut().tombstone_retired_network_key_replay_counters()?;
         if method == zigbee_runtime::trust_center_runtime::NetworkKeyUpdateMethod::Broadcast {
             let (device, store) = self.coordinator.node_mut().device_and_security_store_mut();
             if !device.begin_network_key_forwarding(store)? {
-                return Err(zigbee_runtime::trust_center_runtime::TrustCenterRuntimeError::NetworkKeyRotationNotPrepared.into());
+                return Err(
+                    zigbee_runtime::trust_center_runtime::TrustCenterRuntimeError::NetworkKeyRotationNotPrepared.into(),
+                );
             }
         }
-        self.trust_center.commit_network_key_rotation(
-            self.coordinator.node().device(),
-            target_sequence,
-            method,
-        )?;
+        self.trust_center.commit_network_key_rotation(self.coordinator.node().device(), target_sequence, method)?;
         Ok(())
     }
 
     fn stage_pending_trust_center_child_removal(&mut self) -> Result<(), RouterAppError> {
-        let Some(child_address) = self
-            .trust_center
-            .pending_local_child_removal(self.coordinator.node().device())
+        let Some(child_address) = self.trust_center.pending_local_child_removal(self.coordinator.node().device())
         else {
             return Ok(());
         };
         let core = &mut self.coordinator.core;
-        if core
-            .children
-            .stage_removal(&mut core.node, &child_address)?
-        {
-            core.parts
-                .diagnostics
-                .record(DiagnosticEvent::ChildRemovalStaged { child_address });
+        if core.children.stage_removal(&mut core.node, &child_address)? {
+            core.parts.diagnostics.record(DiagnosticEvent::ChildRemovalStaged { child_address });
         }
         Ok(())
     }
@@ -3333,8 +2728,7 @@ where
 }
 
 #[cfg(feature = "trust-center")]
-impl<'a, M, S, P, C, T, St, Sv, D, O>
-    TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, O, NoApsTables>
+impl<'a, M, S, P, C, T, St, Sv, D, O> TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, O, NoApsTables>
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
@@ -3353,20 +2747,12 @@ where
         policy: &'static RouterPolicy,
         parts: RouterParts<St, Sv, D>,
     ) -> Result<Self, RouterAppError> {
-        Self::new_observed_with_aps_tables(
-            node,
-            children,
-            NoApsTables,
-            trust_center_store,
-            policy,
-            parts,
-        )
+        Self::new_observed_with_aps_tables(node, children, NoApsTables, trust_center_store, policy, parts)
     }
 }
 
 #[cfg(feature = "trust-center")]
-impl<'a, M, S, P, C, T, St, Sv, D>
-    TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, NoObserver, NoApsTables>
+impl<'a, M, S, P, C, T, St, Sv, D> TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, NoObserver, NoApsTables>
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
@@ -3389,8 +2775,7 @@ where
 }
 
 #[cfg(feature = "trust-center")]
-impl<'a, M, S, P, C, T, St, Sv, D, A>
-    TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, NoObserver, A>
+impl<'a, M, S, P, C, T, St, Sv, D, A> TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, NoObserver, A>
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
@@ -3410,14 +2795,7 @@ where
         policy: &'static RouterPolicy,
         parts: RouterParts<St, Sv, D>,
     ) -> Result<Self, RouterAppError> {
-        Self::new_observed_with_aps_tables(
-            node,
-            children,
-            aps_tables,
-            trust_center_store,
-            policy,
-            parts,
-        )
+        Self::new_observed_with_aps_tables(node, children, aps_tables, trust_center_store, policy, parts)
     }
 
     /// [`Self::new_with_aps_tables`] directly into caller-provided storage
@@ -3431,15 +2809,7 @@ where
         policy: &'static RouterPolicy,
         parts: RouterParts<St, Sv, D>,
     ) -> Result<&'s mut Self, RouterAppError> {
-        Self::new_observed_with_aps_tables_into(
-            dst,
-            node,
-            children,
-            aps_tables,
-            trust_center_store,
-            policy,
-            parts,
-        )
+        Self::new_observed_with_aps_tables_into(dst, node, children, aps_tables, trust_center_store, policy, parts)
     }
 }
 
@@ -3488,71 +2858,42 @@ where
         policy: &'static RouterPolicy,
         parts: RouterParts<St, Sv, D>,
     ) -> Result<Self, RouterAppError> {
-        Ok(Self {
-            core: RouterCore::new(node, children, aps_tables, policy, parts)?,
-        })
+        Ok(Self { core: RouterCore::new(node, children, aps_tables, policy, parts)? })
     }
 
-    pub const fn node(&self) -> &RouterNode<'a, M, S, P, Router> {
-        &self.core.node
-    }
+    pub const fn node(&self) -> &RouterNode<'a, M, S, P, Router> { &self.core.node }
 
-    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, Router> {
-        &mut self.core.node
-    }
+    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, Router> { &mut self.core.node }
 
     /// Attach the product-owned durable Green Power Proxy Table store.
     /// Required before [`Self::run`]/`step` when `green-power` is enabled.
     #[cfg(feature = "green-power")]
-    pub fn set_green_power_store(
-        &mut self,
-        store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore,
-    ) {
+    pub fn set_green_power_store(&mut self, store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore) {
         self.core.set_gp_store(store);
     }
 
-    pub const fn children(&self) -> &PersistentChildren<C> {
-        &self.core.children
-    }
+    pub const fn children(&self) -> &PersistentChildren<C> { &self.core.children }
 
-    pub fn children_mut(&mut self) -> &mut PersistentChildren<C> {
-        &mut self.core.children
-    }
+    pub fn children_mut(&mut self) -> &mut PersistentChildren<C> { &mut self.core.children }
 
-    pub const fn aps_tables(&self) -> &A {
-        &self.core.aps_tables
-    }
+    pub const fn aps_tables(&self) -> &A { &self.core.aps_tables }
 
-    pub fn aps_tables_mut(&mut self) -> &mut A {
-        &mut self.core.aps_tables
-    }
+    pub fn aps_tables_mut(&mut self) -> &mut A { &mut self.core.aps_tables }
 
-    pub fn parts(&self) -> &RouterParts<St, Sv, D> {
-        &self.core.parts
-    }
+    pub fn parts(&self) -> &RouterParts<St, Sv, D> { &self.core.parts }
 
-    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> {
-        &mut self.core.parts
-    }
+    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> { &mut self.core.parts }
 
-    pub async fn initialize(&mut self) -> Result<(), RouterAppError> {
-        self.core.initialize().await
-    }
+    pub async fn initialize(&mut self) -> Result<(), RouterAppError> { self.core.initialize().await }
 
     pub async fn initialize_deferred_factory_reset(&mut self) -> Result<(), RouterAppError> {
         self.core.initialize_deferred_factory_reset().await
     }
 
-    pub const fn factory_reset_pending(&self) -> bool {
-        self.core.factory_reset_pending()
-    }
+    pub const fn factory_reset_pending(&self) -> bool { self.core.factory_reset_pending() }
 
-    pub async fn complete_pending_factory_reset_and_recommission(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
-        self.core
-            .complete_pending_factory_reset_and_recommission()
-            .await
+    pub async fn complete_pending_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
+        self.core.complete_pending_factory_reset_and_recommission().await
     }
 
     /// Urgently clear durable network, child, and APS state, then schedule
@@ -3568,27 +2909,19 @@ where
     /// is called. It also clears a running retry backoff so the next
     /// [`Self::step`] attempts immediately. Returns `false` while joined or
     /// while a factory reset is still pending.
-    pub fn request_commissioning(&mut self) -> bool {
-        self.core.request_commissioning()
-    }
+    pub fn request_commissioning(&mut self) -> bool { self.core.request_commissioning() }
 
     /// Whether the node is factory-new after a Leave and waits for
     /// [`Self::request_commissioning`].
-    pub const fn awaiting_commissioning_request(&self) -> bool {
-        self.core.awaiting_commissioning_request()
-    }
+    pub const fn awaiting_commissioning_request(&self) -> bool { self.core.awaiting_commissioning_request() }
 
-    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> {
-        self.core.step().await
-    }
+    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> { self.core.step().await }
 
     pub async fn step_deferred_factory_reset(&mut self) -> Result<StepEvents, RouterAppError> {
         self.core.step_deferred_factory_reset().await
     }
 
-    pub async fn run(&mut self) -> ! {
-        self.core.run().await
-    }
+    pub async fn run(&mut self) -> ! { self.core.run().await }
 }
 
 #[cfg(feature = "router")]
@@ -3614,8 +2947,7 @@ where
 }
 
 #[cfg(feature = "router")]
-impl<'a, M, S, P, C, St, Sv, D>
-    DistributedRouterApp<'a, M, S, P, C, St, Sv, D, NoObserver, NoApsTables>
+impl<'a, M, S, P, C, St, Sv, D> DistributedRouterApp<'a, M, S, P, C, St, Sv, D, NoObserver, NoApsTables>
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
@@ -3699,71 +3031,42 @@ where
         policy: &'static RouterPolicy,
         parts: RouterParts<St, Sv, D>,
     ) -> Result<Self, RouterAppError> {
-        Ok(Self {
-            core: RouterCore::new(node, children, aps_tables, policy, parts)?,
-        })
+        Ok(Self { core: RouterCore::new(node, children, aps_tables, policy, parts)? })
     }
 
-    pub const fn node(&self) -> &RouterNode<'a, M, S, P, Router> {
-        &self.core.node
-    }
+    pub const fn node(&self) -> &RouterNode<'a, M, S, P, Router> { &self.core.node }
 
-    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, Router> {
-        &mut self.core.node
-    }
+    pub fn node_mut(&mut self) -> &mut RouterNode<'a, M, S, P, Router> { &mut self.core.node }
 
     /// Attach the product-owned durable Green Power Proxy Table store.
     /// Required before [`Self::run`]/`step` when `green-power` is enabled.
     #[cfg(feature = "green-power")]
-    pub fn set_green_power_store(
-        &mut self,
-        store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore,
-    ) {
+    pub fn set_green_power_store(&mut self, store: &'a mut dyn zigbee_runtime::gp_store::GpProxyStore) {
         self.core.set_gp_store(store);
     }
 
-    pub const fn children(&self) -> &PersistentChildren<C> {
-        &self.core.children
-    }
+    pub const fn children(&self) -> &PersistentChildren<C> { &self.core.children }
 
-    pub fn children_mut(&mut self) -> &mut PersistentChildren<C> {
-        &mut self.core.children
-    }
+    pub fn children_mut(&mut self) -> &mut PersistentChildren<C> { &mut self.core.children }
 
-    pub const fn aps_tables(&self) -> &A {
-        &self.core.aps_tables
-    }
+    pub const fn aps_tables(&self) -> &A { &self.core.aps_tables }
 
-    pub fn aps_tables_mut(&mut self) -> &mut A {
-        &mut self.core.aps_tables
-    }
+    pub fn aps_tables_mut(&mut self) -> &mut A { &mut self.core.aps_tables }
 
-    pub fn parts(&self) -> &RouterParts<St, Sv, D> {
-        &self.core.parts
-    }
+    pub fn parts(&self) -> &RouterParts<St, Sv, D> { &self.core.parts }
 
-    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> {
-        &mut self.core.parts
-    }
+    pub fn parts_mut(&mut self) -> &mut RouterParts<St, Sv, D> { &mut self.core.parts }
 
-    pub async fn initialize(&mut self) -> Result<(), RouterAppError> {
-        self.core.initialize().await
-    }
+    pub async fn initialize(&mut self) -> Result<(), RouterAppError> { self.core.initialize().await }
 
     pub async fn initialize_deferred_factory_reset(&mut self) -> Result<(), RouterAppError> {
         self.core.initialize_deferred_factory_reset().await
     }
 
-    pub const fn factory_reset_pending(&self) -> bool {
-        self.core.factory_reset_pending()
-    }
+    pub const fn factory_reset_pending(&self) -> bool { self.core.factory_reset_pending() }
 
-    pub async fn complete_pending_factory_reset_and_recommission(
-        &mut self,
-    ) -> Result<(), RouterAppError> {
-        self.core
-            .complete_pending_factory_reset_and_recommission()
-            .await
+    pub async fn complete_pending_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
+        self.core.complete_pending_factory_reset_and_recommission().await
     }
 
     pub async fn urgent_factory_reset_and_recommission(&mut self) -> Result<(), RouterAppError> {
@@ -3784,27 +3087,19 @@ where
     /// is called. It also clears a running retry backoff so the next
     /// [`Self::step`] attempts immediately. Returns `false` while joined or
     /// while a factory reset is still pending.
-    pub fn request_commissioning(&mut self) -> bool {
-        self.core.request_commissioning()
-    }
+    pub fn request_commissioning(&mut self) -> bool { self.core.request_commissioning() }
 
     /// Whether the node is factory-new after a Leave and waits for
     /// [`Self::request_commissioning`].
-    pub const fn awaiting_commissioning_request(&self) -> bool {
-        self.core.awaiting_commissioning_request()
-    }
+    pub const fn awaiting_commissioning_request(&self) -> bool { self.core.awaiting_commissioning_request() }
 
-    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> {
-        self.core.step().await
-    }
+    pub async fn step(&mut self) -> Result<StepEvents, RouterAppError> { self.core.step().await }
 
     pub async fn step_deferred_factory_reset(&mut self) -> Result<StepEvents, RouterAppError> {
         self.core.step_deferred_factory_reset().await
     }
 
-    pub async fn run(&mut self) -> ! {
-        self.core.run().await
-    }
+    pub async fn run(&mut self) -> ! { self.core.run().await }
 }
 
 #[cfg(feature = "router")]
@@ -3876,8 +3171,7 @@ where
 // Declared last: inserting code above shifts the panic-location line numbers
 // of every image built from this crate.
 #[cfg(feature = "trust-center")]
-impl<'a, M, S, P, C, T, St, Sv, D, O, A>
-    TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, O, A>
+impl<'a, M, S, P, C, T, St, Sv, D, O, A> TrustCenterCoordinatorApp<'a, M, S, P, C, T, St, Sv, D, O, A>
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
@@ -3894,14 +3188,8 @@ where
     /// runtime calls that take the device, such as counter floors).
     pub fn trust_center_and_device_mut(
         &mut self,
-    ) -> (
-        &mut TrustCenterRuntime<T>,
-        &mut zigbee_runtime::ZigbeeDevice<M, Router>,
-    ) {
-        (
-            &mut self.trust_center,
-            self.coordinator.node_mut().device_mut(),
-        )
+    ) -> (&mut TrustCenterRuntime<T>, &mut zigbee_runtime::ZigbeeDevice<M, Router>) {
+        (&mut self.trust_center, self.coordinator.node_mut().device_mut())
     }
 
     /// Allow [`Self::initialize`] again after a completed wipe

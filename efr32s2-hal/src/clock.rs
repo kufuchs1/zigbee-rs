@@ -5,13 +5,13 @@
 //! HCLK/PCLK, and the GSDK `CMU_HFXOINIT_DEFAULT` values. The HFXO bus clock
 //! is gated in `CMU_CLKEN0`, which must be opened first.
 //!
-//! xG24 (config 4) differs from Series 2 configs 1 and 2 (GSDK 4.5.0 `efr32mg24_hfxo.h`, `em_cmu.c`
-//! `CMU_HFXOInit`, `sl_device_init_hfxo_s2.c`): the block moved to
-//! `0x4A00_4000`, `CTRL.FORCEEN`/`DISONDEMAND` are bits 16/24, there is no
-//! `FSMLOCK`/`MANUALOVERRIDE` but a `STATUS.SYNCBUSY` to wait for, the XO
-//! tuning capacitance is the XI value plus 40 (internal load imbalance),
-//! and 20 dBm-PA parts use the fixed capacitor on XO only ([PM-5131]).
-//! The xG24 sequence is built from those sources and is not yet
+//! xG24 (config 4) differs from Series 2 configs 1 and 2 (GSDK 4.5.0
+//! `efr32mg24_hfxo.h`, `em_cmu.c` `CMU_HFXOInit`, `sl_device_init_hfxo_s2.c`):
+//! the block moved to `0x4A00_4000`, `CTRL.FORCEEN`/`DISONDEMAND` are bits
+//! 16/24, there is no `FSMLOCK`/`MANUALOVERRIDE` but a `STATUS.SYNCBUSY` to
+//! wait for, the XO tuning capacitance is the XI value plus 40 (internal load
+//! imbalance), and 20 dBm-PA parts use the fixed capacitor on XO only
+//! ([PM-5131]). The xG24 sequence is built from those sources and is not yet
 //! hardware-proven.
 
 use crate::chip::BusClock;
@@ -81,7 +81,7 @@ const STARTUP_TIMEOUT_ITERATIONS: u32 = 2_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HfxoConfig {
     pub frequency_hz: u32,
-    pub ctune: u16,
+    pub ctune:        u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,9 +102,7 @@ pub struct SystemClocks {
 }
 
 impl SystemClocks {
-    pub const fn hclk_hz(self) -> u32 {
-        self.hclk_hz
-    }
+    pub const fn hclk_hz(self) -> u32 { self.hclk_hz }
 }
 
 /// Exclusive clock-control token.
@@ -113,9 +111,7 @@ pub struct ClockControl {
 }
 
 impl ClockControl {
-    pub(crate) const fn new() -> Self {
-        Self { _private: () }
-    }
+    pub(crate) const fn new() -> Self { Self { _private: () } }
 
     /// Configure and select the crystal ([`HFXO_HZ`]) as HCLK and PCLK.
     pub fn configure_hfxo(&mut self, config: HfxoConfig) -> Result<SystemClocks, ClockError> {
@@ -134,19 +130,12 @@ impl ClockControl {
             // there before touching HFXO analog settings, including when a
             // resident bootloader entered with HFXO selected.
             select_system_clock(CMU_SYSCLKCTRL_CLKSEL_FSRCO);
-            wait_value(
-                CMU_SYSCLKCTRL,
-                CMU_SYSCLKCTRL_CLKSEL_MASK,
-                CMU_SYSCLKCTRL_CLKSEL_FSRCO,
-            )
-            .ok_or(ClockError::FsrcoSelectTimeout)?;
+            wait_value(CMU_SYSCLKCTRL, CMU_SYSCLKCTRL_CLKSEL_MASK, CMU_SYSCLKCTRL_CLKSEL_FSRCO)
+                .ok_or(ClockError::FsrcoSelectTimeout)?;
 
             write(HFXO_LOCK, HFXO_LOCK_UNLOCK);
             #[cfg(feature = "efr32mg24")]
-            write(
-                HFXO_CTRL + SET_ALIAS_OFFSET,
-                HFXO_CTRL_DISONDEMAND | HFXO_CTRL_DISONDEMANDBUFOUT,
-            );
+            write(HFXO_CTRL + SET_ALIAS_OFFSET, HFXO_CTRL_DISONDEMAND | HFXO_CTRL_DISONDEMANDBUFOUT);
             write(HFXO_CTRL + CLEAR_ALIAS_OFFSET, HFXO_CTRL_FORCEEN);
             wait_clear(HFXO_STATUS, HFXO_STATUS_ENS).ok_or(ClockError::HfxoStopTimeout)?;
             #[cfg(feature = "efr32mg24")]
@@ -156,11 +145,7 @@ impl ClockControl {
             // 416 us CBLSP timeout, 833 us first-lock timeout, startup bias
             // 32/32, no startup CTUNE offset.
             write(HFXO_XTALCFG, initial_xtalcfg());
-            modify(
-                HFXO_XTALCTRL,
-                HFXO_XTALCTRL_CONFIG_MASK,
-                steady_xtalctrl(config.ctune as u8),
-            );
+            modify(HFXO_XTALCTRL, HFXO_XTALCTRL_CONFIG_MASK, steady_xtalctrl(config.ctune as u8));
             modify(HFXO_CFG, HFXO_CFG_CONFIG_MASK, 0); // crystal mode
             #[cfg(feature = "efr32mg24")]
             modify(
@@ -181,10 +166,7 @@ impl ClockControl {
             // timeout and retain the optimized core-bias value.
             write(HFXO_CTRL + SET_ALIAS_OFFSET, HFXO_CTRL_DISONDEMAND);
             modify(HFXO_XTALCFG, HFXO_XTALCFG_TIMEOUTSTEADY_MASK, 2 << 20);
-            write(
-                HFXO_XTALCTRL + SET_ALIAS_OFFSET,
-                HFXO_XTALCTRL_SKIPCOREBIASOPT,
-            );
+            write(HFXO_XTALCTRL + SET_ALIAS_OFFSET, HFXO_XTALCTRL_SKIPCOREBIASOPT);
             write(HFXO_CTRL + CLEAR_ALIAS_OFFSET, HFXO_CTRL_DISONDEMAND);
 
             // 38.4 MHz is below the config-1 40 MHz zero-wait-state limit for
@@ -192,27 +174,17 @@ impl ClockControl {
             // read wait states are left at their reset value on every die
             // (xG24 resets to `READCTRL.MODE` = WS1, valid up to 80 MHz).
             select_system_clock(CMU_SYSCLKCTRL_CLKSEL_HFXO);
-            wait_value(
-                CMU_SYSCLKCTRL,
-                CMU_SYSCLKCTRL_CLKSEL_MASK,
-                CMU_SYSCLKCTRL_CLKSEL_HFXO,
-            )
-            .ok_or(ClockError::HfxoSelectTimeout)?;
+            wait_value(CMU_SYSCLKCTRL, CMU_SYSCLKCTRL_CLKSEL_MASK, CMU_SYSCLKCTRL_CLKSEL_HFXO)
+                .ok_or(ClockError::HfxoSelectTimeout)?;
 
             // SYSCLK now supplies the hardware request, so software no longer
             // needs to force the oscillator.
             write(HFXO_CTRL + CLEAR_ALIAS_OFFSET, HFXO_CTRL_FORCEEN);
-            wait_value(
-                HFXO_STATUS,
-                HFXO_STATUS_RDY | HFXO_STATUS_ENS,
-                HFXO_STATUS_RDY | HFXO_STATUS_ENS,
-            )
-            .ok_or(ClockError::HfxoSelectTimeout)?;
+            wait_value(HFXO_STATUS, HFXO_STATUS_RDY | HFXO_STATUS_ENS, HFXO_STATUS_RDY | HFXO_STATUS_ENS)
+                .ok_or(ClockError::HfxoSelectTimeout)?;
         }
 
-        Ok(SystemClocks {
-            hclk_hz: config.frequency_hz,
-        })
+        Ok(SystemClocks { hclk_hz: config.frequency_hz })
     }
 }
 
@@ -221,11 +193,7 @@ impl ClockControl {
 pub fn enable_bus_clock(clock: BusClock) {
     #[cfg(all(feature = "efr32mg24", target_arch = "arm", target_os = "none"))]
     unsafe {
-        let register = if clock.register == 0 {
-            CMU_CLKEN0
-        } else {
-            CMU_CLKEN1
-        };
+        let register = if clock.register == 0 { CMU_CLKEN0 } else { CMU_CLKEN1 };
         write(CMU_LOCK, CMU_LOCK_UNLOCK);
         write(register + SET_ALIAS_OFFSET, 1 << clock.bit);
     }
@@ -244,10 +212,7 @@ pub fn enable_radio_clocks() {
     unsafe {
         write(CMU_LOCK, CMU_LOCK_UNLOCK);
         #[cfg(feature = "efr32mg24")]
-        write(
-            CMU_CLKEN1 + SET_ALIAS_OFFSET,
-            crate::chip::CLKEN1_RADIO_MASK,
-        );
+        write(CMU_CLKEN1 + SET_ALIAS_OFFSET, crate::chip::CLKEN1_RADIO_MASK);
         write(CMU_RADIOCLKCTRL + SET_ALIAS_OFFSET, 1);
     }
 }
@@ -281,23 +246,17 @@ unsafe fn select_system_clock(source: u32) {
     unsafe {
         modify(
             CMU_SYSCLKCTRL,
-            CMU_SYSCLKCTRL_CLKSEL_MASK
-                | CMU_SYSCLKCTRL_PCLKPRESC_MASK
-                | CMU_SYSCLKCTRL_HCLKPRESC_MASK,
+            CMU_SYSCLKCTRL_CLKSEL_MASK | CMU_SYSCLKCTRL_PCLKPRESC_MASK | CMU_SYSCLKCTRL_HCLKPRESC_MASK,
             source,
         );
     }
 }
 
 #[inline]
-unsafe fn read(address: u32) -> u32 {
-    unsafe { core::ptr::read_volatile(address as *const u32) }
-}
+unsafe fn read(address: u32) -> u32 { unsafe { core::ptr::read_volatile(address as *const u32) } }
 
 #[inline]
-unsafe fn write(address: u32, value: u32) {
-    unsafe { core::ptr::write_volatile(address as *mut u32, value) }
-}
+unsafe fn write(address: u32, value: u32) { unsafe { core::ptr::write_volatile(address as *mut u32, value) } }
 
 #[inline]
 unsafe fn modify(address: u32, mask: u32, value: u32) {
@@ -305,9 +264,7 @@ unsafe fn modify(address: u32, mask: u32, value: u32) {
     unsafe { write(address, (current & !mask) | (value & mask)) };
 }
 
-unsafe fn wait_clear(address: u32, mask: u32) -> Option<()> {
-    unsafe { wait_value(address, mask, 0) }
-}
+unsafe fn wait_clear(address: u32, mask: u32) -> Option<()> { unsafe { wait_value(address, mask, 0) } }
 
 unsafe fn wait_value(address: u32, mask: u32, expected: u32) -> Option<()> {
     for _ in 0..STARTUP_TIMEOUT_ITERATIONS {
@@ -336,29 +293,19 @@ mod tests {
         // XO saturates at 255.
         assert_eq!((steady_xtalctrl(250) >> 16) & 0xFF, 0xFF);
         assert_eq!(HFXO_BASE, 0x4A00_4000);
-        assert_eq!(
-            (HFXO_CTRL_FORCEEN, HFXO_CTRL_DISONDEMAND),
-            (0x1_0000, 0x100_0000)
-        );
+        assert_eq!((HFXO_CTRL_FORCEEN, HFXO_CTRL_DISONDEMAND), (0x1_0000, 0x100_0000));
     }
 
     #[test]
     fn board_clock_contract_is_narrow() {
         let mut clocks = ClockControl::new();
         assert_eq!(
-            clocks.configure_hfxo(HfxoConfig {
-                frequency_hz: 80_000_000,
-                ctune: 133,
-            }),
+            clocks.configure_hfxo(HfxoConfig { frequency_hz: 80_000_000, ctune: 133 }),
             Err(ClockError::UnsupportedFrequency)
         );
         assert_eq!(
-            clocks.configure_hfxo(HfxoConfig {
-                frequency_hz: HFXO_HZ,
-                ctune: 256,
-            }),
+            clocks.configure_hfxo(HfxoConfig { frequency_hz: HFXO_HZ, ctune: 256 }),
             Err(ClockError::CtuneOutOfRange)
         );
     }
-
 }

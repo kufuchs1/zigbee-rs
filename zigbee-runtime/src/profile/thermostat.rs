@@ -24,20 +24,25 @@
 //! be decorative.
 
 use super::{
-    ApplicationClusters, BatteryDescriptor, BatteryMeasurement, ExpectedReportClusters,
-    ProfileComponent, ProfileError,
+    ApplicationClusters,
+    BatteryDescriptor,
+    BatteryMeasurement,
+    ExpectedReportClusters,
+    ProfileComponent,
+    ProfileError,
 };
-use crate::builder::EndpointBuilder;
-use crate::{ClusterRef, ZigbeeDevice};
+use crate::{ClusterRef, ZigbeeDevice, builder::EndpointBuilder};
 use zigbee_mac::MacDriver;
-use zigbee_zcl::ClusterId;
-use zigbee_zcl::clusters::humidity::{
-    ATTR_MEASURED_VALUE as HUMIDITY_MEASURED_VALUE, HumidityCluster,
+use zigbee_zcl::{
+    ClusterId,
+    clusters::{
+        humidity::{ATTR_MEASURED_VALUE as HUMIDITY_MEASURED_VALUE, HumidityCluster},
+        power_config::{ATTR_BATTERY_PERCENTAGE_REMAINING, PowerConfigCluster},
+        thermostat::{ATTR_LOCAL_TEMPERATURE, ThermostatCluster},
+    },
+    data_types::{ZclDataType, ZclValue},
+    foundation::reporting::{ReportDirection, ReportingConfig},
 };
-use zigbee_zcl::clusters::power_config::{ATTR_BATTERY_PERCENTAGE_REMAINING, PowerConfigCluster};
-use zigbee_zcl::clusters::thermostat::{ATTR_LOCAL_TEMPERATURE, ThermostatCluster};
-use zigbee_zcl::data_types::{ZclDataType, ZclValue};
-use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
 
 /// Reporting cadence and thresholds for the thermostat archetype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,19 +77,14 @@ impl Default for ThermostatReporting {
 /// Thermostat cluster with optional humidity and battery clusters.
 pub struct Thermostat {
     thermostat: ThermostatCluster,
-    humidity: Option<HumidityCluster>,
-    battery: Option<PowerConfigCluster>,
-    reporting: ThermostatReporting,
+    humidity:   Option<HumidityCluster>,
+    battery:    Option<PowerConfigCluster>,
+    reporting:  ThermostatReporting,
 }
 
 impl Thermostat {
     pub fn new(reporting: ThermostatReporting) -> Self {
-        Self {
-            thermostat: ThermostatCluster::new(),
-            humidity: None,
-            battery: None,
-            reporting,
-        }
+        Self { thermostat: ThermostatCluster::new(), humidity: None, battery: None, reporting }
     }
 
     /// Add a Relative Humidity Measurement cluster (0–100.00% RH range).
@@ -105,18 +105,12 @@ impl Thermostat {
         self
     }
 
-    pub fn has_humidity(&self) -> bool {
-        self.humidity.is_some()
-    }
+    pub fn has_humidity(&self) -> bool { self.humidity.is_some() }
 
-    pub fn has_battery(&self) -> bool {
-        self.battery.is_some()
-    }
+    pub fn has_battery(&self) -> bool { self.battery.is_some() }
 
     /// Update the local temperature reading (in 0.01°C units).
-    pub fn update_local_temperature(&mut self, hundredths: i16) {
-        self.thermostat.set_local_temperature(hundredths);
-    }
+    pub fn update_local_temperature(&mut self, hundredths: i16) { self.thermostat.set_local_temperature(hundredths); }
 
     /// Update the humidity reading. No-op if humidity was not configured via
     /// [`with_humidity`](Self::with_humidity).
@@ -148,31 +142,17 @@ impl Thermostat {
         self.thermostat.tick(day_of_week, minutes_since_midnight);
     }
 
-    pub const fn thermostat(&self) -> &ThermostatCluster {
-        &self.thermostat
-    }
+    pub const fn thermostat(&self) -> &ThermostatCluster { &self.thermostat }
 
-    pub fn thermostat_mut(&mut self) -> &mut ThermostatCluster {
-        &mut self.thermostat
-    }
+    pub fn thermostat_mut(&mut self) -> &mut ThermostatCluster { &mut self.thermostat }
 }
 
 impl ProfileComponent for Thermostat {
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
-        let endpoint = endpoint
-            .cluster_server(ClusterId::BASIC)
-            .cluster_server(ClusterId::IDENTIFY);
-        let endpoint = if self.battery.is_some() {
-            endpoint.cluster_server(ClusterId::POWER_CONFIG)
-        } else {
-            endpoint
-        };
+        let endpoint = endpoint.cluster_server(ClusterId::BASIC).cluster_server(ClusterId::IDENTIFY);
+        let endpoint = if self.battery.is_some() { endpoint.cluster_server(ClusterId::POWER_CONFIG) } else { endpoint };
         let endpoint = endpoint.cluster_server(ClusterId::THERMOSTAT);
-        if self.humidity.is_some() {
-            endpoint.cluster_server(ClusterId::HUMIDITY)
-        } else {
-            endpoint
-        }
+        if self.humidity.is_some() { endpoint.cluster_server(ClusterId::HUMIDITY) } else { endpoint }
     }
 
     fn collect_clusters<'a>(
@@ -181,26 +161,13 @@ impl ProfileComponent for Thermostat {
         clusters: &mut ApplicationClusters<'a>,
     ) -> Result<(), ProfileError> {
         clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.thermostat,
-            })
+            .push(ClusterRef { endpoint, cluster: &mut self.thermostat })
             .map_err(|_| ProfileError::TooManyClusters)?;
         if let Some(humidity) = &mut self.humidity {
-            clusters
-                .push(ClusterRef {
-                    endpoint,
-                    cluster: humidity,
-                })
-                .map_err(|_| ProfileError::TooManyClusters)?;
+            clusters.push(ClusterRef { endpoint, cluster: humidity }).map_err(|_| ProfileError::TooManyClusters)?;
         }
         if let Some(power) = &mut self.battery {
-            clusters
-                .push(ClusterRef {
-                    endpoint,
-                    cluster: power,
-                })
-                .map_err(|_| ProfileError::TooManyClusters)?;
+            clusters.push(ClusterRef { endpoint, cluster: power }).map_err(|_| ProfileError::TooManyClusters)?;
         }
         Ok(())
     }
@@ -222,55 +189,37 @@ impl ProfileComponent for Thermostat {
     ) -> Result<(), ProfileError> {
         let reporting = device.reporting_mut();
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::THERMOSTAT.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: ATTR_LOCAL_TEMPERATURE,
-                    data_type: ZclDataType::I16,
-                    min_interval: self.reporting.local_temperature_min_secs,
-                    max_interval: self.reporting.local_temperature_max_secs,
-                    reportable_change: Some(ZclValue::I16(
-                        self.reporting.local_temperature_change_centi_celsius,
-                    )),
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::THERMOSTAT.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      ATTR_LOCAL_TEMPERATURE,
+                data_type:         ZclDataType::I16,
+                min_interval:      self.reporting.local_temperature_min_secs,
+                max_interval:      self.reporting.local_temperature_max_secs,
+                reportable_change: Some(ZclValue::I16(self.reporting.local_temperature_change_centi_celsius)),
+            })
             .map_err(ProfileError::Reporting)?;
         if self.humidity.is_some() {
             reporting
-                .configure_for_cluster(
-                    endpoint,
-                    ClusterId::HUMIDITY.0,
-                    ReportingConfig {
-                        direction: ReportDirection::Send,
-                        attribute_id: HUMIDITY_MEASURED_VALUE,
-                        data_type: ZclDataType::U16,
-                        min_interval: self.reporting.humidity_min_secs,
-                        max_interval: self.reporting.humidity_max_secs,
-                        reportable_change: Some(ZclValue::U16(
-                            self.reporting.humidity_change_centi_percent,
-                        )),
-                    },
-                )
+                .configure_for_cluster(endpoint, ClusterId::HUMIDITY.0, ReportingConfig {
+                    direction:         ReportDirection::Send,
+                    attribute_id:      HUMIDITY_MEASURED_VALUE,
+                    data_type:         ZclDataType::U16,
+                    min_interval:      self.reporting.humidity_min_secs,
+                    max_interval:      self.reporting.humidity_max_secs,
+                    reportable_change: Some(ZclValue::U16(self.reporting.humidity_change_centi_percent)),
+                })
                 .map_err(ProfileError::Reporting)?;
         }
         if self.battery.is_some() {
             reporting
-                .configure_for_cluster(
-                    endpoint,
-                    ClusterId::POWER_CONFIG.0,
-                    ReportingConfig {
-                        direction: ReportDirection::Send,
-                        attribute_id: ATTR_BATTERY_PERCENTAGE_REMAINING,
-                        data_type: ZclDataType::U8,
-                        min_interval: self.reporting.battery_min_secs,
-                        max_interval: self.reporting.battery_max_secs,
-                        reportable_change: Some(ZclValue::U8(
-                            self.reporting.battery_change_half_percent,
-                        )),
-                    },
-                )
+                .configure_for_cluster(endpoint, ClusterId::POWER_CONFIG.0, ReportingConfig {
+                    direction:         ReportDirection::Send,
+                    attribute_id:      ATTR_BATTERY_PERCENTAGE_REMAINING,
+                    data_type:         ZclDataType::U8,
+                    min_interval:      self.reporting.battery_min_secs,
+                    max_interval:      self.reporting.battery_max_secs,
+                    reportable_change: Some(ZclValue::U8(self.reporting.battery_change_half_percent)),
+                })
                 .map_err(ProfileError::Reporting)?;
         }
         Ok(())
@@ -283,28 +232,31 @@ mod tests {
     use crate::ZigbeeDevice;
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
     use zigbee_mac::mock::MockMac;
-    use zigbee_zcl::DeviceId;
-    use zigbee_zcl::clusters::Cluster;
-    use zigbee_zcl::clusters::thermostat::{
-        ATTR_OCCUPIED_COOLING_SETPOINT, ATTR_OCCUPIED_HEATING_SETPOINT, CMD_SETPOINT_RAISE_LOWER,
+    use zigbee_zcl::{
+        CommandId,
+        DeviceId,
+        ZclStatus,
+        clusters::{
+            Cluster,
+            thermostat::{ATTR_OCCUPIED_COOLING_SETPOINT, ATTR_OCCUPIED_HEATING_SETPOINT, CMD_SETPOINT_RAISE_LOWER},
+        },
+        foundation::reporting::ReportDirection,
     };
-    use zigbee_zcl::foundation::reporting::ReportDirection;
-    use zigbee_zcl::{CommandId, ZclStatus};
 
     fn battery() -> BatteryDescriptor {
         BatteryDescriptor {
-            size: 10, // AAA
-            quantity: 2,
+            size:                10, // AAA
+            quantity:            2,
             rated_voltage_100mv: 15,
         }
     }
 
     fn endpoint_builder() -> EndpointBuilder {
         EndpointBuilder {
-            endpoint: 1,
-            profile_id: PROFILE_HOME_AUTOMATION,
-            device_id: DeviceId::THERMOSTAT,
-            device_version: 1,
+            endpoint:        1,
+            profile_id:      PROFILE_HOME_AUTOMATION,
+            device_id:       DeviceId::THERMOSTAT,
+            device_version:  1,
             server_clusters: heapless::Vec::new(),
             client_clusters: heapless::Vec::new(),
         }
@@ -314,28 +266,24 @@ mod tests {
     fn minimal_endpoint_has_only_thermostat() {
         let component = Thermostat::new(ThermostatReporting::default());
         let endpoint = component.configure_endpoint(endpoint_builder());
-        assert_eq!(
-            endpoint.server_clusters.as_slice(),
-            &[ClusterId::BASIC, ClusterId::IDENTIFY, ClusterId::THERMOSTAT]
-        );
+        assert_eq!(endpoint.server_clusters.as_slice(), &[
+            ClusterId::BASIC,
+            ClusterId::IDENTIFY,
+            ClusterId::THERMOSTAT
+        ]);
     }
 
     #[test]
     fn full_endpoint_adds_battery_then_humidity() {
-        let component = Thermostat::new(ThermostatReporting::default())
-            .with_battery(battery())
-            .with_humidity();
+        let component = Thermostat::new(ThermostatReporting::default()).with_battery(battery()).with_humidity();
         let endpoint = component.configure_endpoint(endpoint_builder());
-        assert_eq!(
-            endpoint.server_clusters.as_slice(),
-            &[
-                ClusterId::BASIC,
-                ClusterId::IDENTIFY,
-                ClusterId::POWER_CONFIG,
-                ClusterId::THERMOSTAT,
-                ClusterId::HUMIDITY,
-            ]
-        );
+        assert_eq!(endpoint.server_clusters.as_slice(), &[
+            ClusterId::BASIC,
+            ClusterId::IDENTIFY,
+            ClusterId::POWER_CONFIG,
+            ClusterId::THERMOSTAT,
+            ClusterId::HUMIDITY,
+        ]);
     }
 
     #[test]
@@ -346,9 +294,7 @@ mod tests {
         minimal.collect_clusters(1, &mut clusters).unwrap();
         assert_eq!(clusters.len(), 1);
 
-        let mut full = Thermostat::new(ThermostatReporting::default())
-            .with_humidity()
-            .with_battery(battery());
+        let mut full = Thermostat::new(ThermostatReporting::default()).with_humidity().with_battery(battery());
         assert_eq!(full.expected_report_clusters(), 3);
         let mut clusters = ApplicationClusters::new();
         full.collect_clusters(1, &mut clusters).unwrap();
@@ -357,23 +303,12 @@ mod tests {
 
     #[test]
     fn update_local_temperature_and_optional_sensors() {
-        let mut component = Thermostat::new(ThermostatReporting::default())
-            .with_humidity()
-            .with_battery(battery());
+        let mut component = Thermostat::new(ThermostatReporting::default()).with_humidity().with_battery(battery());
         component.update_local_temperature(2_150);
         component.update_humidity(4_800);
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 29,
-            percentage_remaining: 190,
-        });
+        component.update_battery(BatteryMeasurement { voltage_100mv: 29, percentage_remaining: 190 });
 
-        assert_eq!(
-            component
-                .thermostat()
-                .attributes()
-                .get(ATTR_LOCAL_TEMPERATURE),
-            Some(&ZclValue::I16(2_150))
-        );
+        assert_eq!(component.thermostat().attributes().get(ATTR_LOCAL_TEMPERATURE), Some(&ZclValue::I16(2_150)));
     }
 
     #[test]
@@ -381,10 +316,7 @@ mod tests {
         let mut component = Thermostat::new(ThermostatReporting::default());
         // Must not panic: no humidity or battery cluster was configured.
         component.update_humidity(5_000);
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 30,
-            percentage_remaining: 200,
-        });
+        component.update_battery(BatteryMeasurement { voltage_100mv: 30, percentage_remaining: 200 });
         component.set_battery_unknown();
         assert!(!component.has_humidity());
         assert!(!component.has_battery());
@@ -395,37 +327,23 @@ mod tests {
         // Demonstrates real "thermostat controls", not just attribute storage:
         // the underlying ThermostatCluster parses and applies the command.
         let mut component = Thermostat::new(ThermostatReporting::default());
-        let heat_before = component
-            .thermostat()
-            .attributes()
-            .get(ATTR_OCCUPIED_HEATING_SETPOINT)
-            .cloned();
+        let heat_before = component.thermostat().attributes().get(ATTR_OCCUPIED_HEATING_SETPOINT).cloned();
         assert_eq!(heat_before, Some(ZclValue::I16(2_000)));
 
         // mode=0 (heat), amount=+5 (raise by 0.5 degC = 50 in 0.01degC units)
-        let result = component
-            .thermostat_mut()
-            .handle_command(CMD_SETPOINT_RAISE_LOWER, &[0x00, 0x05]);
+        let result = component.thermostat_mut().handle_command(CMD_SETPOINT_RAISE_LOWER, &[0x00, 0x05]);
         assert!(result.is_ok());
         assert_eq!(
-            component
-                .thermostat()
-                .attributes()
-                .get(ATTR_OCCUPIED_HEATING_SETPOINT),
+            component.thermostat().attributes().get(ATTR_OCCUPIED_HEATING_SETPOINT),
             Some(&ZclValue::I16(2_050))
         );
         // Cooling setpoint must be untouched (mode == heat only).
         assert_eq!(
-            component
-                .thermostat()
-                .attributes()
-                .get(ATTR_OCCUPIED_COOLING_SETPOINT),
+            component.thermostat().attributes().get(ATTR_OCCUPIED_COOLING_SETPOINT),
             Some(&ZclValue::I16(2_600))
         );
 
-        let unsupported = component
-            .thermostat_mut()
-            .handle_command(CommandId(0xFE), &[]);
+        let unsupported = component.thermostat_mut().handle_command(CommandId(0xFE), &[]);
         assert_eq!(unsupported, Err(ZclStatus::UnsupClusterCommand));
     }
 
@@ -440,23 +358,14 @@ mod tests {
                     .cluster_server(ClusterId::HUMIDITY)
             })
             .build();
-        let component = Thermostat::new(ThermostatReporting::default())
-            .with_humidity()
-            .with_battery(battery());
-        component
-            .configure_default_reporting(1, &mut device)
-            .unwrap();
+        let component = Thermostat::new(ThermostatReporting::default()).with_humidity().with_battery(battery());
+        component.configure_default_reporting(1, &mut device).unwrap();
 
         assert_eq!(device.configured_cluster_count(1), 3);
 
         let local_temp_config = device
             .reporting()
-            .get_config(
-                1,
-                ClusterId::THERMOSTAT.0,
-                ReportDirection::Send,
-                ATTR_LOCAL_TEMPERATURE,
-            )
+            .get_config(1, ClusterId::THERMOSTAT.0, ReportDirection::Send, ATTR_LOCAL_TEMPERATURE)
             .unwrap();
         assert_eq!(local_temp_config.min_interval, 60);
         assert_eq!(local_temp_config.max_interval, 300);

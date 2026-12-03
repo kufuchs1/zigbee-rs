@@ -18,12 +18,13 @@
 //! Without the feature the hooks return the proxy's own results and compile
 //! to the previous code.
 
-use zigbee_gp::cluster::GppGpdLink;
-use zigbee_gp::frame::Gpdf;
-use zigbee_gp::proxy::{GpTx, GpdfOutcome};
-use zigbee_mac::ForwardAesProvider;
-
 use super::GreenPowerState;
+use zigbee_gp::{
+    cluster::GppGpdLink,
+    frame::Gpdf,
+    proxy::{GpTx, GpdfOutcome},
+};
+use zigbee_mac::ForwardAesProvider;
 
 #[cfg(not(feature = "green-power-pairing-search"))]
 #[inline(always)]
@@ -39,24 +40,21 @@ pub(super) fn on_gpdf<P: ForwardAesProvider>(
 
 #[cfg(not(feature = "green-power-pairing-search"))]
 #[inline(always)]
-pub(super) fn poll(gp: &mut GreenPowerState, now_ms: u32) -> Option<GpTx> {
-    gp.proxy.poll(now_ms)
-}
+pub(super) fn poll(gp: &mut GreenPowerState, now_ms: u32) -> Option<GpTx> { gp.proxy.poll(now_ms) }
 
 #[cfg(feature = "green-power-pairing-search")]
 pub(super) use imp::{SearchState, on_gpdf, poll};
 
 #[cfg(feature = "green-power-pairing-search")]
 mod imp {
-    use heapless::Deque;
-    use zigbee_gp::cluster::{PairingSearch, server_cmd};
-    use zigbee_gp::frame::FrameType;
-    use zigbee_gp::proxy::{
-        BROADCAST_RX_ON_WHEN_IDLE, DestAddr, DropReason, MAX_GP_COMMAND_LEN, TxFrame,
-    };
-    use zigbee_gp::types::GpdId;
-
     use super::*;
+    use heapless::Deque;
+    use zigbee_gp::{
+        cluster::{PairingSearch, server_cmd},
+        frame::FrameType,
+        proxy::{BROADCAST_RX_ON_WHEN_IDLE, DestAddr, DropReason, MAX_GP_COMMAND_LEN, TxFrame},
+        types::GpdId,
+    };
 
     /// Shortest interval between two searches from this node.
     pub const SEARCH_GAP_MS: u32 = 60_000;
@@ -69,22 +67,16 @@ mod imp {
     pub(in crate::green_power) struct SearchState {
         pending: Option<GpdId>,
         last_ms: Option<u32>,
-        recent: Deque<(GpdId, u32), RECENT>,
+        recent:  Deque<(GpdId, u32), RECENT>,
     }
 
     impl SearchState {
         pub(in crate::green_power) const fn new() -> Self {
-            Self {
-                pending: None,
-                last_ms: None,
-                recent: Deque::new(),
-            }
+            Self { pending: None, last_ms: None, recent: Deque::new() }
         }
     }
 
-    fn within(now: u32, since: u32, interval: u32) -> bool {
-        now.wrapping_sub(since) < interval
-    }
+    fn within(now: u32, since: u32, interval: u32) -> bool { now.wrapping_sub(since) < interval }
 
     /// The proxy's GPDF processing; a frame dropped for want of a Proxy
     /// Table entry queues a search.
@@ -107,9 +99,7 @@ mod imp {
             || gpd.is_reserved()
             || s.pending.is_some()
             || s.last_ms.is_some_and(|t| within(now_ms, t, SEARCH_GAP_MS))
-            || s.recent
-                .iter()
-                .any(|(g, t)| g.matches(&gpd) && within(now_ms, *t, SEARCH_REPEAT_MS))
+            || s.recent.iter().any(|(g, t)| g.matches(&gpd) && within(now_ms, *t, SEARCH_REPEAT_MS))
         {
             return outcome;
         }
@@ -142,13 +132,10 @@ mod imp {
         payload.truncate(len);
         log::info!("[GP] Pairing Search for {:?}", gpd_id);
         Some(GpTx {
-            dest: DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE),
-            alias: None,
+            dest:   DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE),
+            alias:  None,
             radius: 0,
-            frame: TxFrame::GpCommand {
-                command_id: server_cmd::PAIRING_SEARCH,
-                payload,
-            },
+            frame:  TxFrame::GpCommand { command_id: server_cmd::PAIRING_SEARCH, payload },
         })
     }
 }

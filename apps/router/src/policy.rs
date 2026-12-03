@@ -5,11 +5,11 @@ const MAX_RELATIVE_DELAY_US: u32 = 0x7FFF_FFFF;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouterPolicy {
     /// Longest single MAC receive window.
-    pub max_receive_slice_us: u32,
+    pub max_receive_slice_us:        u32,
     /// Delay after the first failed fresh commissioning attempt.
-    pub join_retry_initial_ms: u32,
+    pub join_retry_initial_ms:       u32,
     /// Maximum exponential commissioning retry delay.
-    pub join_retry_max_ms: u32,
+    pub join_retry_max_ms:           u32,
     /// Consecutive secured-rejoin failures before the router discards its
     /// network state and commissions afresh.
     ///
@@ -23,9 +23,9 @@ pub struct RouterPolicy {
 
 impl RouterPolicy {
     pub const DEFAULT: Self = Self {
-        max_receive_slice_us: 20_000,
-        join_retry_initial_ms: 5_000,
-        join_retry_max_ms: 60_000,
+        max_receive_slice_us:        20_000,
+        join_retry_initial_ms:       5_000,
+        join_retry_max_ms:           60_000,
         secure_rejoin_failure_limit: 0,
     };
 
@@ -43,7 +43,5 @@ impl RouterPolicy {
         self.secure_rejoin_failure_limit != 0 && failures >= self.secure_rejoin_failure_limit
     }
 
-    pub(crate) const fn max_relative_delay_us() -> u32 {
-        MAX_RELATIVE_DELAY_US
-    }
+    pub(crate) const fn max_relative_delay_us() -> u32 { MAX_RELATIVE_DELAY_US }
 }

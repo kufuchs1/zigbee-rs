@@ -12,9 +12,8 @@
 //! end-device image pays no RAM for it, and fragmented frames are dropped
 //! with the R22 `DEFRAG_UNSUPPORTED` semantics.
 
-use zigbee_types::IeeeAddress;
-
 use crate::frames::{FRAG_FIRST, FRAG_SUBSEQUENT};
+use zigbee_types::IeeeAddress;
 
 /// Largest ASDU this stack transmits or reassembles with fragmentation.
 ///
@@ -54,8 +53,7 @@ pub const fn clamp_window_size(window_size: u8) -> u8 {
 ///
 /// R22 §2.2.8.4.5.2: a transaction whose receive window does not move forward
 /// within `apscAckWaitDuration * (1 + apscMaxFrameRetries)` has failed.
-pub const APS_FRAGMENT_RX_TIMEOUT_US: u32 =
-    crate::APS_ACK_WAIT_DURATION_US * (1 + APSC_MAX_FRAME_RETRIES as u32);
+pub const APS_FRAGMENT_RX_TIMEOUT_US: u32 = crate::APS_ACK_WAIT_DURATION_US * (1 + APSC_MAX_FRAME_RETRIES as u32);
 
 /// `apscMaxFrameRetries` (R22 Table 2-23).
 pub const APSC_MAX_FRAME_RETRIES: u8 = 3;
@@ -67,10 +65,10 @@ pub struct FragmentAck {
     /// Fragmentation sub-field echoed from the acknowledged frame.
     pub fragmentation: u8,
     /// Lowest block number of the acknowledged receive window.
-    pub window_start: u8,
+    pub window_start:  u8,
     /// Bit *n* = block `window_start + n` received. Bits beyond
     /// `apsMaxWindowSize` (and beyond the last block) are set to 1.
-    pub bitfield: u8,
+    pub bitfield:      u8,
 }
 
 /// Result of offering one fragment to [`FragmentReassembly::insert_block`].
@@ -79,10 +77,7 @@ pub enum FragmentOutcome {
     /// Block accepted (or recognised as a retransmission); more blocks are
     /// needed. `ack` is the windowed acknowledgement R22 requires now, if any.
     /// `stored` is true when this call recorded a new block.
-    Pending {
-        ack: Option<FragmentAck>,
-        stored: bool,
-    },
+    Pending { ack: Option<FragmentAck>, stored: bool },
     /// Every block is present; read the ASDU with
     /// [`FragmentReassembly::take_reassembled`].
     Complete { ack: FragmentAck },
@@ -104,28 +99,28 @@ const MAX_BLOCKS: usize = APS_MAX_FRAGMENT_BLOCKS as usize;
 
 /// A single fragment reassembly slot.
 struct ReassemblyEntry {
-    active: bool,
+    active:           bool,
     /// Handed to the caller; kept only until the frame's durable commit so an
     /// abort can roll the final block back.
-    delivered: bool,
-    src_addr: u16,
+    delivered:        bool,
+    src_addr:         u16,
     /// Originator IEEE address when known; a different device that reuses the
     /// short address never joins this session.
-    src_ieee: Option<IeeeAddress>,
-    aps_counter: u8,
+    src_ieee:         Option<IeeeAddress>,
+    aps_counter:      u8,
     /// Total block count from the first block, 0 until block 0 arrives.
-    total_blocks: u8,
+    total_blocks:     u8,
     /// Bit *n* = block *n* stored.
-    received: u16,
+    received:         u16,
     /// Lowest block number of the current receive window.
-    window_start: u8,
+    window_start:     u8,
     /// Storage offset and length of each block in `data`.
-    block_offset: [u16; MAX_BLOCKS],
-    block_len: [u8; MAX_BLOCKS],
+    block_offset:     [u16; MAX_BLOCKS],
+    block_len:        [u8; MAX_BLOCKS],
     /// Blocks are appended in arrival order and reordered by block number
     /// only when the ASDU is read out.
-    data: [u8; APS_MAX_FRAGMENTED_ASDU],
-    data_len: u16,
+    data:             [u8; APS_MAX_FRAGMENTED_ASDU],
+    data_len:         u16,
     /// Monotonic timestamp of the last receive-window progress.
     last_progress_us: u32,
 }
@@ -134,18 +129,18 @@ impl ReassemblyEntry {
     #[allow(dead_code)]
     const fn empty() -> Self {
         Self {
-            active: false,
-            delivered: false,
-            src_addr: 0,
-            src_ieee: None,
-            aps_counter: 0,
-            total_blocks: 0,
-            received: 0,
-            window_start: 0,
-            block_offset: [0; MAX_BLOCKS],
-            block_len: [0; MAX_BLOCKS],
-            data: [0; APS_MAX_FRAGMENTED_ASDU],
-            data_len: 0,
+            active:           false,
+            delivered:        false,
+            src_addr:         0,
+            src_ieee:         None,
+            aps_counter:      0,
+            total_blocks:     0,
+            received:         0,
+            window_start:     0,
+            block_offset:     [0; MAX_BLOCKS],
+            block_len:        [0; MAX_BLOCKS],
+            data:             [0; APS_MAX_FRAGMENTED_ASDU],
+            data_len:         0,
             last_progress_us: 0,
         }
     }
@@ -160,29 +155,20 @@ impl ReassemblyEntry {
             }
     }
 
-    fn has(&self, block: u8) -> bool {
-        usize::from(block) < MAX_BLOCKS && self.received & (1u16 << block) != 0
-    }
+    fn has(&self, block: u8) -> bool { usize::from(block) < MAX_BLOCKS && self.received & (1u16 << block) != 0 }
 
     /// End (exclusive) of the current receive window.
     fn window_end(&self, window_size: u8) -> u8 {
         let end = self.window_start.saturating_add(window_size);
-        if self.total_blocks != 0 {
-            end.min(self.total_blocks)
-        } else {
-            end.min(APS_MAX_FRAGMENT_BLOCKS)
-        }
+        if self.total_blocks != 0 { end.min(self.total_blocks) } else { end.min(APS_MAX_FRAGMENT_BLOCKS) }
     }
 
     fn window_complete(&self, window_size: u8) -> bool {
         // Without block 0 the total is unknown and window 0 cannot be full.
-        self.total_blocks != 0
-            && (self.window_start..self.window_end(window_size)).all(|block| self.has(block))
+        self.total_blocks != 0 && (self.window_start..self.window_end(window_size)).all(|block| self.has(block))
     }
 
-    fn is_complete(&self) -> bool {
-        self.total_blocks != 0 && (0..self.total_blocks).all(|block| self.has(block))
-    }
+    fn is_complete(&self) -> bool { self.total_blocks != 0 && (0..self.total_blocks).all(|block| self.has(block)) }
 
     fn ack(&self, fragmentation: u8, window_size: u8) -> FragmentAck {
         let mut bitfield = 0u8;
@@ -195,11 +181,7 @@ impl ReassemblyEntry {
                 bitfield |= 1 << bit;
             }
         }
-        FragmentAck {
-            fragmentation,
-            window_start: self.window_start,
-            bitfield,
-        }
+        FragmentAck { fragmentation, window_start: self.window_start, bitfield }
     }
 
     fn reset(&mut self) {
@@ -221,32 +203,22 @@ pub struct FragmentReassembly {
 }
 
 impl Default for FragmentReassembly {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl FragmentReassembly {
-    pub const fn new() -> Self {
-        Self {
-            entries: [const { ReassemblyEntry::empty() }; MAX_ENTRIES],
-        }
-    }
+    pub const fn new() -> Self { Self { entries: [const { ReassemblyEntry::empty() }; MAX_ENTRIES] } }
 
     /// Whether this build can reassemble fragmented transmissions.
-    pub const fn supported() -> bool {
-        MAX_ENTRIES != 0
-    }
+    pub const fn supported() -> bool { MAX_ENTRIES != 0 }
 
     /// Number of active (incomplete or undelivered) sessions.
-    pub fn active_sessions(&self) -> usize {
-        self.entries.iter().filter(|entry| entry.active).count()
-    }
+    pub fn active_sessions(&self) -> usize { self.entries.iter().filter(|entry| entry.active).count() }
 
     /// Offer one received fragment.
     ///
-    /// * `fragmentation` / `block_field` — the extended-header sub-fields:
-    ///   for [`FRAG_FIRST`] the block field is the *total block count* and the
+    /// * `fragmentation` / `block_field` — the extended-header sub-fields: for
+    ///   [`FRAG_FIRST`] the block field is the *total block count* and the
     ///   block is block 0; for [`FRAG_SUBSEQUENT`] it is the block number.
     /// * `window_size` — `apsMaxWindowSize` (clamped to 1..=8).
     /// * `now_us` — platform monotonic time.
@@ -320,11 +292,7 @@ impl FragmentReassembly {
             return FragmentOutcome::Rejected;
         }
 
-        let idx = match self
-            .entries
-            .iter()
-            .position(|entry| entry.matches(src_addr, src_ieee.as_ref(), aps_counter))
-        {
+        let idx = match self.entries.iter().position(|entry| entry.matches(src_addr, src_ieee.as_ref(), aps_counter)) {
             Some(idx) => idx,
             None => {
                 let Some(idx) = self.entries.iter().position(|entry| !entry.active) else {
@@ -340,15 +308,12 @@ impl FragmentReassembly {
                 entry.aps_counter = aps_counter;
                 entry.last_progress_us = now_us;
                 idx
-            }
+            },
         };
         let entry = &mut self.entries[idx];
         if entry.delivered {
             // Already handed up; the caller's duplicate table answers repeats.
-            return FragmentOutcome::Pending {
-                ack: None,
-                stored: false,
-            };
+            return FragmentOutcome::Pending { ack: None, stored: false };
         }
         if entry.src_ieee.is_none() {
             entry.src_ieee = src_ieee;
@@ -373,25 +338,16 @@ impl FragmentReassembly {
         // Receive-window handling (R22 §2.2.8.4.5.2).
         if block < entry.window_start {
             // Belongs to a window that was already acknowledged and passed.
-            return FragmentOutcome::Pending {
-                ack: None,
-                stored: false,
-            };
+            return FragmentOutcome::Pending { ack: None, stored: false };
         }
         if u16::from(block) >= u16::from(entry.window_start) + u16::from(window_size) {
             if !entry.window_complete(window_size) {
                 // Outside the current window: no acknowledgement.
-                return FragmentOutcome::Pending {
-                    ack: None,
-                    stored: false,
-                };
+                return FragmentOutcome::Pending { ack: None, stored: false };
             }
             let next_start = entry.window_start.saturating_add(window_size);
             if u16::from(block) >= u16::from(next_start) + u16::from(window_size) {
-                return FragmentOutcome::Pending {
-                    ack: None,
-                    stored: false,
-                };
+                return FragmentOutcome::Pending { ack: None, stored: false };
             }
             entry.window_start = next_start;
             entry.last_progress_us = now_us;
@@ -443,9 +399,10 @@ impl FragmentReassembly {
         aps_counter: u8,
         out: &mut [u8],
     ) -> Option<usize> {
-        let entry = self.entries.iter_mut().find(|entry| {
-            entry.matches(src_addr, src_ieee.as_ref(), aps_counter) && !entry.delivered
-        })?;
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.matches(src_addr, src_ieee.as_ref(), aps_counter) && !entry.delivered)?;
         if !entry.is_complete() || usize::from(entry.data_len) > out.len() {
             return None;
         }
@@ -475,9 +432,11 @@ impl FragmentReassembly {
         if usize::from(block) >= MAX_BLOCKS {
             return;
         }
-        if let Some(entry) = self.entries.iter_mut().find(|entry| {
-            entry.active && entry.src_addr == src_addr && entry.aps_counter == aps_counter
-        }) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.active && entry.src_addr == src_addr && entry.aps_counter == aps_counter)
+        {
             entry.delivered = false;
             if entry.has(block) {
                 entry.received &= !(1u16 << block);
@@ -497,9 +456,11 @@ impl FragmentReassembly {
 
     /// Mark a completed entry as inactive so the slot can be reused.
     pub fn complete_entry(&mut self, src_addr: u16, aps_counter: u8) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| {
-            entry.active && entry.src_addr == src_addr && entry.aps_counter == aps_counter
-        }) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.active && entry.src_addr == src_addr && entry.aps_counter == aps_counter)
+        {
             entry.reset();
         }
     }
@@ -555,17 +516,14 @@ mod tests {
     fn blocks_are_placed_by_number_not_arrival_order() {
         let mut rx = FragmentReassembly::new();
         // Block 2 (last), then block 1, then block 0.
-        assert_eq!(
-            insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 2, b"CC"),
-            FragmentOutcome::Pending {
-                ack: None,
-                stored: true
-            }
-        );
-        assert!(matches!(
-            insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 1, b"BBB"),
-            FragmentOutcome::Pending { stored: true, .. }
-        ));
+        assert_eq!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 2, b"CC"), FragmentOutcome::Pending {
+            ack:    None,
+            stored: true,
+        });
+        assert!(matches!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 1, b"BBB"), FragmentOutcome::Pending {
+            stored: true,
+            ..
+        }));
         let FragmentOutcome::Complete { ack } = insert(&mut rx, 0, 8, FRAG_FIRST, 3, b"A") else {
             panic!("block 0 completes the transaction");
         };
@@ -582,18 +540,9 @@ mod tests {
         insert(&mut rx, 0, 8, FRAG_FIRST, 3, b"A");
         insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 1, b"B");
         // A retransmitted block 0 (lost ACK) and a conflicting total.
-        assert!(matches!(
-            insert(&mut rx, 0, 8, FRAG_FIRST, 3, b"A"),
-            FragmentOutcome::Pending { stored: false, .. }
-        ));
-        assert_eq!(
-            insert(&mut rx, 0, 8, FRAG_FIRST, 4, b"A"),
-            FragmentOutcome::Rejected
-        );
-        assert!(matches!(
-            insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 2, b"C"),
-            FragmentOutcome::Complete { .. }
-        ));
+        assert!(matches!(insert(&mut rx, 0, 8, FRAG_FIRST, 3, b"A"), FragmentOutcome::Pending { stored: false, .. }));
+        assert_eq!(insert(&mut rx, 0, 8, FRAG_FIRST, 4, b"A"), FragmentOutcome::Rejected);
+        assert!(matches!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 2, b"C"), FragmentOutcome::Complete { .. }));
         let mut out = [0u8; 8];
         let len = rx.take_reassembled(SRC, Some(IEEE), 7, &mut out).unwrap();
         assert_eq!(&out[..len], b"ABC");
@@ -604,32 +553,17 @@ mod tests {
         let mut rx = FragmentReassembly::new();
         for field in [APS_MAX_FRAGMENT_BLOCKS, 200, 255] {
             // Block numbers are 1..total-1 and bit indices of a u16 mask.
-            assert_eq!(
-                insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, field, b"x"),
-                FragmentOutcome::Rejected
-            );
+            assert_eq!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, field, b"x"), FragmentOutcome::Rejected);
         }
         for field in [APS_MAX_FRAGMENT_BLOCKS + 1, 200, 255] {
-            assert_eq!(
-                insert(&mut rx, 0, 8, FRAG_FIRST, field, b"x"),
-                FragmentOutcome::Rejected
-            );
+            assert_eq!(insert(&mut rx, 0, 8, FRAG_FIRST, field, b"x"), FragmentOutcome::Rejected);
         }
         assert_eq!(rx.active_sessions(), 0, "a rejected block opens no session");
-        assert_eq!(
-            insert(&mut rx, 0, 8, FRAG_FIRST, 0, b"x"),
-            FragmentOutcome::Rejected
-        );
-        assert_eq!(
-            insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 0, b"x"),
-            FragmentOutcome::Rejected
-        );
+        assert_eq!(insert(&mut rx, 0, 8, FRAG_FIRST, 0, b"x"), FragmentOutcome::Rejected);
+        assert_eq!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 0, b"x"), FragmentOutcome::Rejected);
         // A block at or beyond the announced total is rejected.
         insert(&mut rx, 0, 8, FRAG_FIRST, 2, b"x");
-        assert_eq!(
-            insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 2, b"x"),
-            FragmentOutcome::Rejected
-        );
+        assert_eq!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 2, b"x"), FragmentOutcome::Rejected);
         assert_eq!(rx.active_sessions(), 1);
     }
 
@@ -639,10 +573,7 @@ mod tests {
         let block = [0x55u8; 100];
         insert(&mut rx, 0, 8, FRAG_FIRST, 3, &block);
         insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 1, &block);
-        assert_eq!(
-            insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 2, &block),
-            FragmentOutcome::Rejected
-        );
+        assert_eq!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 2, &block), FragmentOutcome::Rejected);
         assert_eq!(rx.active_sessions(), 0, "the session is abandoned");
     }
 
@@ -659,45 +590,30 @@ mod tests {
     fn window_acks_follow_r22_with_window_size_two() {
         let mut rx = FragmentReassembly::new();
         // 5 blocks, window 2: [0,1] [2,3] [4]
-        assert_eq!(
-            insert(&mut rx, 0, 2, FRAG_FIRST, 5, b"0"),
-            FragmentOutcome::Pending {
-                ack: None,
-                stored: true
-            }
-        );
-        let FragmentOutcome::Pending { ack: Some(ack), .. } =
-            insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 1, b"1")
-        else {
+        assert_eq!(insert(&mut rx, 0, 2, FRAG_FIRST, 5, b"0"), FragmentOutcome::Pending { ack: None, stored: true });
+        let FragmentOutcome::Pending { ack: Some(ack), .. } = insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 1, b"1") else {
             panic!("last block of the window is acknowledged");
         };
         assert_eq!(ack.window_start, 0);
         assert_eq!(ack.bitfield, 0xFF, "unused bits beyond the window are 1");
-        // Block 3 before 2: outside nothing, inside window [2,3] → ACK with gap.
-        let FragmentOutcome::Pending { ack: Some(ack), .. } =
-            insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 3, b"3")
-        else {
+        // Block 3 before 2: outside nothing, inside window [2,3] → ACK with
+        // gap.
+        let FragmentOutcome::Pending { ack: Some(ack), .. } = insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 3, b"3") else {
             panic!("last block of window 2 is acknowledged");
         };
         assert_eq!(ack.window_start, 2);
         assert_eq!(ack.bitfield, 0b1111_1110, "block 2 is missing");
         // Block 4 is outside the incomplete window: no ACK, not stored.
-        assert_eq!(
-            insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 4, b"4"),
-            FragmentOutcome::Pending {
-                ack: None,
-                stored: false
-            }
-        );
+        assert_eq!(insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 4, b"4"), FragmentOutcome::Pending {
+            ack:    None,
+            stored: false,
+        });
         // Retransmitted block 2 fills the gap → ACK.
-        let FragmentOutcome::Pending { ack: Some(ack), .. } =
-            insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 2, b"2")
-        else {
+        let FragmentOutcome::Pending { ack: Some(ack), .. } = insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 2, b"2") else {
             panic!("gap fill is acknowledged");
         };
         assert_eq!(ack.bitfield, 0xFF);
-        let FragmentOutcome::Complete { ack } = insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 4, b"4")
-        else {
+        let FragmentOutcome::Complete { ack } = insert(&mut rx, 0, 2, FRAG_SUBSEQUENT, 4, b"4") else {
             panic!("final block completes");
         };
         assert_eq!(ack.window_start, 4);
@@ -716,15 +632,9 @@ mod tests {
         if MAX_ENTRIES == 1 {
             assert_eq!(other, FragmentOutcome::Rejected);
         } else {
-            assert!(matches!(
-                other,
-                FragmentOutcome::Pending { stored: true, .. }
-            ));
+            assert!(matches!(other, FragmentOutcome::Pending { stored: true, .. }));
         }
-        assert!(matches!(
-            insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 1, b"B"),
-            FragmentOutcome::Complete { .. }
-        ));
+        assert!(matches!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 1, b"B"), FragmentOutcome::Complete { .. }));
     }
 
     #[test]
@@ -750,10 +660,7 @@ mod tests {
         let mut out = [0u8; 4];
         assert!(rx.take_reassembled(SRC, Some(IEEE), 7, &mut out).is_some());
         rx.rollback_block(SRC, 7, 1);
-        assert!(matches!(
-            insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 1, b"B"),
-            FragmentOutcome::Complete { .. }
-        ));
+        assert!(matches!(insert(&mut rx, 0, 8, FRAG_SUBSEQUENT, 1, b"B"), FragmentOutcome::Complete { .. }));
         assert!(rx.take_reassembled(SRC, Some(IEEE), 7, &mut out).is_some());
         rx.finalize_delivered();
         assert_eq!(rx.active_sessions(), 0);

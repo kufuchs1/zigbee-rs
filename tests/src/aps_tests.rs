@@ -10,37 +10,27 @@
 //! - APS security header parse/serialize round-trip
 //! - Security key table: add, find, remove, frame counter
 
-use zigbee_aps::binding::*;
-use zigbee_aps::frames::*;
-use zigbee_aps::group::*;
-use zigbee_aps::security::*;
-use zigbee_aps::*;
+use zigbee_aps::{binding::*, frames::*, group::*, security::*, *};
 
 // ── Helpers ──────────────────────────────────────────────────────
 
 /// Build a unicast data frame header with given endpoints/cluster/profile.
-fn make_unicast_data_header(
-    dst_ep: u8,
-    src_ep: u8,
-    cluster: u16,
-    profile: u16,
-    counter: u8,
-) -> ApsHeader {
+fn make_unicast_data_header(dst_ep: u8, src_ep: u8, cluster: u16, profile: u16, counter: u8) -> ApsHeader {
     ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: ApsFrameType::Data as u8,
-            delivery_mode: ApsDeliveryMode::Unicast as u8,
-            ack_format: false,
-            security: false,
-            ack_request: false,
+        frame_control:   ApsFrameControl {
+            frame_type:      ApsFrameType::Data as u8,
+            delivery_mode:   ApsDeliveryMode::Unicast as u8,
+            ack_format:      false,
+            security:        false,
+            ack_request:     false,
             extended_header: false,
         },
-        dst_endpoint: Some(dst_ep),
-        group_address: None,
-        cluster_id: Some(cluster),
-        profile_id: Some(profile),
-        src_endpoint: Some(src_ep),
-        aps_counter: counter,
+        dst_endpoint:    Some(dst_ep),
+        group_address:   None,
+        cluster_id:      Some(cluster),
+        profile_id:      Some(profile),
+        src_endpoint:    Some(src_ep),
+        aps_counter:     counter,
         extended_header: None,
     }
 }
@@ -54,10 +44,7 @@ fn test_unicast_data_frame_construction() {
     let hdr = make_unicast_data_header(0x01, 0x0A, 0x0006, PROFILE_HOME_AUTOMATION, 42);
 
     assert_eq!(hdr.frame_control.frame_type, ApsFrameType::Data as u8);
-    assert_eq!(
-        hdr.frame_control.delivery_mode,
-        ApsDeliveryMode::Unicast as u8
-    );
+    assert_eq!(hdr.frame_control.delivery_mode, ApsDeliveryMode::Unicast as u8);
     assert_eq!(hdr.dst_endpoint, Some(0x01));
     assert_eq!(hdr.src_endpoint, Some(0x0A));
     assert_eq!(hdr.cluster_id, Some(0x0006));
@@ -68,20 +55,20 @@ fn test_unicast_data_frame_construction() {
 #[test]
 fn test_ack_frame_construction() {
     let hdr = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: ApsFrameType::Ack as u8,
-            delivery_mode: ApsDeliveryMode::Unicast as u8,
-            ack_format: false,
-            security: false,
-            ack_request: false,
+        frame_control:   ApsFrameControl {
+            frame_type:      ApsFrameType::Ack as u8,
+            delivery_mode:   ApsDeliveryMode::Unicast as u8,
+            ack_format:      false,
+            security:        false,
+            ack_request:     false,
             extended_header: false,
         },
-        dst_endpoint: Some(0x01),
-        group_address: None,
-        cluster_id: Some(0x0006),
-        profile_id: Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint: Some(0x0A),
-        aps_counter: 7,
+        dst_endpoint:    Some(0x01),
+        group_address:   None,
+        cluster_id:      Some(0x0006),
+        profile_id:      Some(PROFILE_HOME_AUTOMATION),
+        src_endpoint:    Some(0x0A),
+        aps_counter:     7,
         extended_header: None,
     };
 
@@ -93,20 +80,20 @@ fn test_ack_frame_construction() {
 #[test]
 fn test_group_data_frame_construction() {
     let hdr = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: ApsFrameType::Data as u8,
-            delivery_mode: ApsDeliveryMode::Group as u8,
-            ack_format: false,
-            security: false,
-            ack_request: false,
+        frame_control:   ApsFrameControl {
+            frame_type:      ApsFrameType::Data as u8,
+            delivery_mode:   ApsDeliveryMode::Group as u8,
+            ack_format:      false,
+            security:        false,
+            ack_request:     false,
             extended_header: false,
         },
-        dst_endpoint: None,
-        group_address: Some(0x1234),
-        cluster_id: Some(0x0006),
-        profile_id: Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint: Some(0x01),
-        aps_counter: 10,
+        dst_endpoint:    None,
+        group_address:   Some(0x1234),
+        cluster_id:      Some(0x0006),
+        profile_id:      Some(PROFILE_HOME_AUTOMATION),
+        src_endpoint:    Some(0x01),
+        aps_counter:     10,
         extended_header: None,
     };
 
@@ -129,10 +116,7 @@ fn test_unicast_data_frame_round_trip() {
     let (parsed, consumed) = ApsHeader::parse(&buf[..len]).expect("parse failed");
     assert_eq!(consumed, len);
     assert_eq!(parsed.frame_control.frame_type, ApsFrameType::Data as u8);
-    assert_eq!(
-        parsed.frame_control.delivery_mode,
-        ApsDeliveryMode::Unicast as u8
-    );
+    assert_eq!(parsed.frame_control.delivery_mode, ApsDeliveryMode::Unicast as u8);
     assert_eq!(parsed.dst_endpoint, Some(0x01));
     assert_eq!(parsed.src_endpoint, Some(0x0A));
     assert_eq!(parsed.cluster_id, Some(0x0006));
@@ -143,20 +127,20 @@ fn test_unicast_data_frame_round_trip() {
 #[test]
 fn test_group_data_frame_round_trip() {
     let original = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: ApsFrameType::Data as u8,
-            delivery_mode: ApsDeliveryMode::Group as u8,
-            ack_format: false,
-            security: false,
-            ack_request: false,
+        frame_control:   ApsFrameControl {
+            frame_type:      ApsFrameType::Data as u8,
+            delivery_mode:   ApsDeliveryMode::Group as u8,
+            ack_format:      false,
+            security:        false,
+            ack_request:     false,
             extended_header: false,
         },
-        dst_endpoint: None,
-        group_address: Some(0xABCD),
-        cluster_id: Some(0x0300),
-        profile_id: Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint: Some(0x05),
-        aps_counter: 99,
+        dst_endpoint:    None,
+        group_address:   Some(0xABCD),
+        cluster_id:      Some(0x0300),
+        profile_id:      Some(PROFILE_HOME_AUTOMATION),
+        src_endpoint:    Some(0x05),
+        aps_counter:     99,
         extended_header: None,
     };
 
@@ -175,20 +159,20 @@ fn test_group_data_frame_round_trip() {
 #[test]
 fn test_ack_frame_round_trip() {
     let original = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: ApsFrameType::Ack as u8,
-            delivery_mode: ApsDeliveryMode::Unicast as u8,
-            ack_format: false,
-            security: false,
-            ack_request: false,
+        frame_control:   ApsFrameControl {
+            frame_type:      ApsFrameType::Ack as u8,
+            delivery_mode:   ApsDeliveryMode::Unicast as u8,
+            ack_format:      false,
+            security:        false,
+            ack_request:     false,
             extended_header: false,
         },
-        dst_endpoint: Some(0x01),
-        group_address: None,
-        cluster_id: Some(0x0006),
-        profile_id: Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint: Some(0x0A),
-        aps_counter: 7,
+        dst_endpoint:    Some(0x01),
+        group_address:   None,
+        cluster_id:      Some(0x0006),
+        profile_id:      Some(PROFILE_HOME_AUTOMATION),
+        src_endpoint:    Some(0x0A),
+        aps_counter:     7,
         extended_header: None,
     };
 
@@ -205,20 +189,20 @@ fn test_ack_frame_round_trip() {
 #[test]
 fn test_command_frame_round_trip() {
     let original = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: ApsFrameType::Command as u8,
-            delivery_mode: ApsDeliveryMode::Unicast as u8,
-            ack_format: false,
-            security: true,
-            ack_request: false,
+        frame_control:   ApsFrameControl {
+            frame_type:      ApsFrameType::Command as u8,
+            delivery_mode:   ApsDeliveryMode::Unicast as u8,
+            ack_format:      false,
+            security:        true,
+            ack_request:     false,
             extended_header: false,
         },
-        dst_endpoint: None,
-        group_address: None,
-        cluster_id: None,
-        profile_id: None,
-        src_endpoint: None, // Command frames don't have endpoints per Zigbee spec §2.2.5.1
-        aps_counter: 200,
+        dst_endpoint:    None,
+        group_address:   None,
+        cluster_id:      None,
+        profile_id:      None,
+        src_endpoint:    None, // Command frames don't have endpoints per Zigbee spec §2.2.5.1
+        aps_counter:     200,
         extended_header: None,
     };
 
@@ -242,11 +226,11 @@ fn test_command_frame_round_trip() {
 #[test]
 fn test_frame_control_serialize_parse_round_trip() {
     let fc = ApsFrameControl {
-        frame_type: ApsFrameType::Data as u8,
-        delivery_mode: ApsDeliveryMode::Unicast as u8,
-        ack_format: false,
-        security: true,
-        ack_request: true,
+        frame_type:      ApsFrameType::Data as u8,
+        delivery_mode:   ApsDeliveryMode::Unicast as u8,
+        ack_format:      false,
+        security:        true,
+        ack_request:     true,
         extended_header: false,
     };
     let raw = fc.serialize();
@@ -263,11 +247,11 @@ fn test_frame_control_serialize_parse_round_trip() {
 #[test]
 fn test_frame_control_all_bits_set() {
     let fc = ApsFrameControl {
-        frame_type: ApsFrameType::InterPan as u8,
-        delivery_mode: ApsDeliveryMode::Group as u8,
-        ack_format: true,
-        security: true,
-        ack_request: true,
+        frame_type:      ApsFrameType::InterPan as u8,
+        delivery_mode:   ApsDeliveryMode::Group as u8,
+        ack_format:      true,
+        security:        true,
+        ack_request:     true,
         extended_header: true,
     };
     let raw = fc.serialize();
@@ -299,13 +283,7 @@ fn test_binding_table_add_and_lookup() {
     let results: Vec<_> = bt.find_by_source(&src, 1, 0x0006).collect();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].cluster_id, 0x0006);
-    assert_eq!(
-        results[0].dst,
-        BindingDst::Unicast {
-            dst_addr: dst,
-            dst_endpoint: 1,
-        }
-    );
+    assert_eq!(results[0].dst, BindingDst::Unicast { dst_addr: dst, dst_endpoint: 1 });
 }
 
 #[test]
@@ -331,15 +309,7 @@ fn test_binding_table_remove() {
     bt.add(entry).unwrap();
     assert_eq!(bt.len(), 1);
 
-    let removed = bt.remove(
-        &src,
-        1,
-        0x0006,
-        &BindingDst::Unicast {
-            dst_addr: dst,
-            dst_endpoint: 1,
-        },
-    );
+    let removed = bt.remove(&src, 1, 0x0006, &BindingDst::Unicast { dst_addr: dst, dst_endpoint: 1 });
     assert!(removed);
     assert!(bt.is_empty());
 }
@@ -362,12 +332,9 @@ fn test_binding_table_find_by_cluster() {
     let src = [0x01; 8];
     let dst = [0x02; 8];
 
-    bt.add(BindingEntry::unicast(src, 1, 0x0006, dst, 1))
-        .unwrap();
-    bt.add(BindingEntry::unicast(src, 2, 0x0300, dst, 2))
-        .unwrap();
-    bt.add(BindingEntry::unicast(src, 3, 0x0006, dst, 3))
-        .unwrap();
+    bt.add(BindingEntry::unicast(src, 1, 0x0006, dst, 1)).unwrap();
+    bt.add(BindingEntry::unicast(src, 2, 0x0300, dst, 2)).unwrap();
+    bt.add(BindingEntry::unicast(src, 3, 0x0006, dst, 3)).unwrap();
 
     let cluster_6: Vec<_> = bt.find_by_cluster(0x0006).collect();
     assert_eq!(cluster_6.len(), 2);
@@ -446,8 +413,7 @@ fn test_zdo_endpoint_frame() {
 
 #[test]
 fn test_broadcast_endpoint_frame() {
-    let hdr =
-        make_unicast_data_header(BROADCAST_ENDPOINT, 0x01, 0x0006, PROFILE_HOME_AUTOMATION, 5);
+    let hdr = make_unicast_data_header(BROADCAST_ENDPOINT, 0x01, 0x0006, PROFILE_HOME_AUTOMATION, 5);
 
     let mut buf = [0u8; 64];
     let len = hdr.serialize(&mut buf);
@@ -465,9 +431,9 @@ fn test_broadcast_endpoint_frame() {
 fn test_security_header_round_trip_no_ext_nonce() {
     let sec_hdr = ApsSecurityHeader {
         security_control: ApsSecurityHeader::APS_DEFAULT,
-        frame_counter: 0x0000_1234,
-        source_address: None,
-        key_seq_number: None,
+        frame_counter:    0x0000_1234,
+        source_address:   None,
+        key_seq_number:   None,
     };
 
     let mut buf = [0u8; 32];
@@ -486,9 +452,9 @@ fn test_security_header_round_trip_with_ext_nonce() {
     let addr = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
     let sec_hdr = ApsSecurityHeader {
         security_control: ApsSecurityHeader::APS_DEFAULT_EXT_NONCE,
-        frame_counter: 0xDEAD_BEEF,
-        source_address: Some(addr),
-        key_seq_number: None,
+        frame_counter:    0xDEAD_BEEF,
+        source_address:   Some(addr),
+        key_seq_number:   None,
     };
 
     let mut buf = [0u8; 32];
@@ -523,9 +489,7 @@ fn test_security_add_find_remove_key() {
     assert!(sec.add_key(entry).is_ok());
     assert_eq!(sec.key_count(), 1);
 
-    let found = sec
-        .find_key(&partner, ApsKeyType::TrustCenterLinkKey)
-        .unwrap();
+    let found = sec.find_key(&partner, ApsKeyType::TrustCenterLinkKey).unwrap();
     assert_eq!(found.key, key);
 
     assert!(sec.remove_key(&partner, ApsKeyType::TrustCenterLinkKey));
@@ -582,18 +546,9 @@ fn test_security_outgoing_frame_counter() {
     };
     sec.add_key(entry).unwrap();
 
-    assert_eq!(
-        sec.next_frame_counter(&partner, ApsKeyType::TrustCenterLinkKey),
-        Some(0)
-    );
-    assert_eq!(
-        sec.next_frame_counter(&partner, ApsKeyType::TrustCenterLinkKey),
-        Some(1)
-    );
-    assert_eq!(
-        sec.next_frame_counter(&partner, ApsKeyType::TrustCenterLinkKey),
-        None
-    );
+    assert_eq!(sec.next_frame_counter(&partner, ApsKeyType::TrustCenterLinkKey), Some(0));
+    assert_eq!(sec.next_frame_counter(&partner, ApsKeyType::TrustCenterLinkKey), Some(1));
+    assert_eq!(sec.next_frame_counter(&partner, ApsKeyType::TrustCenterLinkKey), None);
 }
 
 #[test]

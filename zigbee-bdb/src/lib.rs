@@ -43,22 +43,24 @@ pub mod state_machine;
 pub mod steering;
 #[cfg(feature = "centralized-tclk")]
 pub mod tclk_exchange;
-#[cfg(feature = "touchlink")]
-pub mod touchlink;
+#[cfg(feature = "touchlink")] pub mod touchlink;
 #[cfg(feature = "trust-center")]
 pub mod trust_center;
 
-use zigbee_mac::MacDriver;
-use zigbee_zdo::ZdoLayer;
-
 pub use attributes::{BdbAttributes, NodeJoinLinkKeyType};
 pub use security_persistence::{
-    CounterReservation, FRAME_COUNTER_RESERVATION_SIZE, NetworkSecurityState, SecurityPersistence,
-    SecurityPersistenceError, TrustCenterLinkKeyState,
+    CounterReservation,
+    FRAME_COUNTER_RESERVATION_SIZE,
+    NetworkSecurityState,
+    SecurityPersistence,
+    SecurityPersistenceError,
+    TrustCenterLinkKeyState,
 };
 pub use state_machine::{BdbState, CommissioningMode};
 #[cfg(feature = "centralized-tclk")]
 pub use tclk_exchange::{TclkExchange, TclkProgress, TclkStage};
+use zigbee_mac::MacDriver;
+use zigbee_zdo::ZdoLayer;
 
 // ── BDB status codes ────────────────────────────────────────
 
@@ -67,29 +69,29 @@ pub use tclk_exchange::{TclkExchange, TclkProgress, TclkStage};
 #[repr(u8)]
 pub enum BdbStatus {
     /// Commissioning completed successfully
-    Success = 0x00,
+    Success            = 0x00,
     /// Commissioning is currently in progress
-    InProgress = 0x01,
+    InProgress         = 0x01,
     /// The node is not on a network (for operations that require it)
-    NotOnNetwork = 0x02,
+    NotOnNetwork       = 0x02,
     /// The operation is not supported by this device type
-    NotPermitted = 0x03,
+    NotPermitted       = 0x03,
     /// No scan response — no beacons received during steering
-    NoScanResponse = 0x04,
+    NoScanResponse     = 0x04,
     /// Network formation failed
-    FormationFailure = 0x05,
+    FormationFailure   = 0x05,
     /// Network steering failed after all retries
-    SteeringFailure = 0x06,
+    SteeringFailure    = 0x06,
     /// No Identify Query response during Finding & Binding
     NoIdentifyResponse = 0x07,
     /// Binding table full or cluster matching failed
-    BindingTableFull = 0x08,
+    BindingTableFull   = 0x08,
     /// Touchlink commissioning failed or not supported
-    TouchlinkFailure = 0x09,
+    TouchlinkFailure   = 0x09,
     /// Target device is not in identifying mode
-    TargetFailure = 0x0A,
+    TargetFailure      = 0x0A,
     /// Operation timed out
-    Timeout = 0x0B,
+    Timeout            = 0x0B,
     /// Trust Center link-key exchange failed
     TrustCenterLinkKeyExchangeFailure = 0x0C,
     /// Security state could not be durably persisted.
@@ -101,39 +103,39 @@ pub enum BdbStatus {
 #[repr(u8)]
 pub enum SteeringStage {
     #[default]
-    Idle = 0,
-    Scanning = 1,
-    Joining = 2,
+    Idle                 = 0,
+    Scanning             = 1,
+    Joining              = 2,
     WaitingForTransportKey = 3,
     TransportKeyReceived = 4,
-    Announcing = 5,
-    VerifyingLinkKey = 6,
-    Complete = 7,
-    NoNetworks = 8,
-    NoJoinCandidate = 9,
-    JoinFailed = 10,
-    TransportKeyMissing = 11,
+    Announcing           = 5,
+    VerifyingLinkKey     = 6,
+    Complete             = 7,
+    NoNetworks           = 8,
+    NoJoinCandidate      = 9,
+    JoinFailed           = 10,
+    TransportKeyMissing  = 11,
     RequestingTrustCenterLinkKey = 12,
     WaitingForTrustCenterLinkKey = 13,
     WaitingForConfirmKey = 14,
     TrustCenterLinkKeyExchangeFailed = 15,
     QueryingTrustCenterNodeDescriptor = 16,
-    PersistenceFailed = 17,
-    PermitJoiningFailed = 18,
+    PersistenceFailed    = 17,
+    PermitJoiningFailed  = 18,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum KeyFrameResult {
     #[default]
-    None = 0,
-    NwkParseFailed = 1,
+    None               = 0,
+    NwkParseFailed     = 1,
     SecuredNoActiveKey = 2,
     SecurityHeaderParseFailed = 3,
     ActiveKeyDecryptFailed = 4,
-    UnsecuredAps = 5,
-    ApsProcessedNoKey = 6,
-    KeyInstalled = 7,
+    UnsecuredAps       = 5,
+    ApsProcessedNoKey  = 6,
+    KeyInstalled       = 7,
 }
 
 /// Compact steering telemetry that remains valid after a failed join attempt.
@@ -305,15 +307,15 @@ impl<M: MacDriver> BdbLayer<M> {
     /// Construct a BDB layer directly into caller-provided storage.
     ///
     /// # Safety
-    /// `slot` must point to valid, properly aligned, uninitialized storage for `Self`.
+    /// `slot` must point to valid, properly aligned, uninitialized storage for
+    /// `Self`.
     #[inline(never)]
     pub unsafe fn write_into(slot: *mut Self, mac: M, device_type: zigbee_nwk::DeviceType) {
         unsafe {
             ZdoLayer::write_into(core::ptr::addr_of_mut!((*slot).zdo), mac, device_type);
             core::ptr::addr_of_mut!((*slot).attributes).write(BdbAttributes::default());
             core::ptr::addr_of_mut!((*slot).state).write(BdbState::Idle);
-            core::ptr::addr_of_mut!((*slot).steering_diagnostics)
-                .write(SteeringDiagnostics::default());
+            core::ptr::addr_of_mut!((*slot).steering_diagnostics).write(SteeringDiagnostics::default());
             #[cfg(any(feature = "finding-binding", feature = "finding-binding-target", test))]
             {
                 core::ptr::addr_of_mut!((*slot).fb_target_request).write(None);
@@ -337,34 +339,20 @@ impl<M: MacDriver> BdbLayer<M> {
 
     // ── Layer access ────────────────────────────────────────
 
-    pub fn zdo(&self) -> &ZdoLayer<M> {
-        &self.zdo
-    }
+    pub fn zdo(&self) -> &ZdoLayer<M> { &self.zdo }
 
-    pub fn zdo_mut(&mut self) -> &mut ZdoLayer<M> {
-        &mut self.zdo
-    }
+    pub fn zdo_mut(&mut self) -> &mut ZdoLayer<M> { &mut self.zdo }
 
-    pub fn attributes(&self) -> &BdbAttributes {
-        &self.attributes
-    }
+    pub fn attributes(&self) -> &BdbAttributes { &self.attributes }
 
-    pub fn attributes_mut(&mut self) -> &mut BdbAttributes {
-        &mut self.attributes
-    }
+    pub fn attributes_mut(&mut self) -> &mut BdbAttributes { &mut self.attributes }
 
-    pub fn state(&self) -> &BdbState {
-        &self.state
-    }
+    pub fn state(&self) -> &BdbState { &self.state }
 
-    pub fn steering_diagnostics(&self) -> SteeringDiagnostics {
-        self.steering_diagnostics
-    }
+    pub fn steering_diagnostics(&self) -> SteeringDiagnostics { self.steering_diagnostics }
 
     /// Whether the device is currently on a Zigbee network.
-    pub fn is_on_network(&self) -> bool {
-        self.attributes.node_is_on_a_network
-    }
+    pub fn is_on_network(&self) -> bool { self.attributes.node_is_on_a_network }
 
     /// Reset BDB attributes to factory defaults.
     ///
@@ -379,8 +367,8 @@ impl<M: MacDriver> BdbLayer<M> {
                 finding_binding::FbStage::AwaitIeee { slot, .. }
                 | finding_binding::FbStage::AwaitSimpleDesc { slot, .. } => {
                     self.zdo.cancel_pending(slot);
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
         self.attributes = BdbAttributes::default();
@@ -423,10 +411,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// engine where one is installed), never on a separate software path.
     #[cfg(feature = "install-code")]
     pub fn set_install_code(&mut self, code: &[u8]) -> Result<(), zigbee_crypto::InstallCodeError> {
-        let key = zigbee_crypto::derive_install_code_key_with(
-            self.zdo.aps_mut().nwk_mut().mac_mut(),
-            code,
-        )?;
+        let key = zigbee_crypto::derive_install_code_key_with(self.zdo.aps_mut().nwk_mut().mac_mut(), code)?;
         self.set_preconfigured_tc_link_key(key);
         Ok(())
     }
@@ -435,10 +420,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// (an install-code-derived key or a product-specific key).
     #[cfg(feature = "centralized-tclk")]
     pub fn set_preconfigured_tc_link_key(&mut self, key: zigbee_aps::security::AesKey) {
-        self.zdo
-            .aps_mut()
-            .security_mut()
-            .set_default_tc_link_key(key);
+        self.zdo.aps_mut().security_mut().set_default_tc_link_key(key);
     }
 
     /// Restore the well-known ZigBeeAlliance09 preconfigured link key.
@@ -452,11 +434,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// cannot leak across steering attempts or resets.
     #[cfg(feature = "centralized-tclk")]
     pub(crate) fn discard_tclk_exchange(&mut self) {
-        if let Some(slot) = self
-            .tclk_exchange
-            .as_mut()
-            .and_then(|exchange| exchange.node_desc_slot.take())
-        {
+        if let Some(slot) = self.tclk_exchange.as_mut().and_then(|exchange| exchange.node_desc_slot.take()) {
             self.zdo.cancel_pending(slot);
         }
         self.tclk_exchange = None;
@@ -468,25 +446,19 @@ impl<M: MacDriver> BdbLayer<M> {
     ///
     /// Each rejoin attempt still flips the selection afterwards; a caller
     /// that drives an explicit staged schedule sets it before every stage.
-    pub fn set_rejoin_scan_widened(&mut self, widened: bool) {
-        self.rejoin_scan_widened = widened;
-    }
+    pub fn set_rejoin_scan_widened(&mut self, widened: bool) { self.rejoin_scan_widened = widened; }
 
     /// Whether an event-driven unique Trust Center link-key exchange is still
     /// running. The runtime uses this to decide when to advance commissioning
     /// security from its tick/poll loop.
     #[cfg(feature = "centralized-tclk")]
-    pub fn tclk_exchange_active(&self) -> bool {
-        self.tclk_exchange.is_some()
-    }
+    pub fn tclk_exchange_active(&self) -> bool { self.tclk_exchange.is_some() }
 
     /// Whether a centralized unique-TCLK exchange is in progress.
     ///
     /// A distributed-security-only build never arms this optional procedure.
     #[cfg(not(feature = "centralized-tclk"))]
-    pub const fn tclk_exchange_active(&self) -> bool {
-        false
-    }
+    pub const fn tclk_exchange_active(&self) -> bool { false }
 
     /// The current stage of the in-flight unique-TCLK exchange, if any.
     #[cfg(feature = "centralized-tclk")]

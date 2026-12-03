@@ -15,25 +15,30 @@
 //! would misrepresent the device as security equipment when it is not.
 
 use super::{
-    ApplicationClusters, BatteryDescriptor, BatteryMeasurement, ExpectedReportClusters,
-    ProfileComponent, ProfileError,
+    ApplicationClusters,
+    BatteryDescriptor,
+    BatteryMeasurement,
+    ExpectedReportClusters,
+    ProfileComponent,
+    ProfileError,
 };
-use crate::builder::EndpointBuilder;
-use crate::{ClusterRef, ZigbeeDevice};
+use crate::{ClusterRef, ZigbeeDevice, builder::EndpointBuilder};
 use zigbee_mac::MacDriver;
-use zigbee_zcl::ClusterId;
-use zigbee_zcl::clusters::illuminance::{
-    ATTR_MEASURED_VALUE as ILLUMINANCE_MEASURED_VALUE, IlluminanceCluster,
+use zigbee_zcl::{
+    ClusterId,
+    clusters::{
+        illuminance::{ATTR_MEASURED_VALUE as ILLUMINANCE_MEASURED_VALUE, IlluminanceCluster},
+        occupancy::{ATTR_OCCUPANCY, OccupancyCluster},
+        power_config::{ATTR_BATTERY_PERCENTAGE_REMAINING, PowerConfigCluster},
+    },
+    data_types::{ZclDataType, ZclValue},
+    foundation::reporting::{ReportDirection, ReportingConfig},
 };
-use zigbee_zcl::clusters::occupancy::{ATTR_OCCUPANCY, OccupancyCluster};
-use zigbee_zcl::clusters::power_config::{ATTR_BATTERY_PERCENTAGE_REMAINING, PowerConfigCluster};
-use zigbee_zcl::data_types::{ZclDataType, ZclValue};
-use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
 
 /// A single occupancy + illuminance reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OccupancyLightMeasurement {
-    pub occupied: bool,
+    pub occupied:                   bool,
     /// Pre-encoded per ZCL §4.2.2.2.1: `MeasuredValue = 10000 x log10(lux) + 1`
     /// (0 = too low to measure, 0xFFFF = invalid/unknown). Encode a lux
     /// reading with
@@ -44,22 +49,22 @@ pub struct OccupancyLightMeasurement {
 /// Reporting cadence and thresholds for the occupancy/light archetype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OccupancyLightReporting {
-    pub illuminance_min_secs: u16,
-    pub illuminance_max_secs: u16,
-    pub illuminance_change: u16,
-    pub battery_min_secs: u16,
-    pub battery_max_secs: u16,
+    pub illuminance_min_secs:        u16,
+    pub illuminance_max_secs:        u16,
+    pub illuminance_change:          u16,
+    pub battery_min_secs:            u16,
+    pub battery_max_secs:            u16,
     pub battery_change_half_percent: u8,
 }
 
 impl Default for OccupancyLightReporting {
     fn default() -> Self {
         Self {
-            illuminance_min_secs: 60,
-            illuminance_max_secs: 300,
-            illuminance_change: 10,
-            battery_min_secs: 300,
-            battery_max_secs: 3_600,
+            illuminance_min_secs:        60,
+            illuminance_max_secs:        300,
+            illuminance_change:          10,
+            battery_min_secs:            300,
+            battery_max_secs:            3_600,
             battery_change_half_percent: 4,
         }
     }
@@ -67,17 +72,18 @@ impl Default for OccupancyLightReporting {
 
 /// Occupancy Sensing + Illuminance Measurement clusters, optional battery.
 pub struct OccupancyLight {
-    occupancy: OccupancyCluster,
+    occupancy:   OccupancyCluster,
     illuminance: IlluminanceCluster,
-    battery: Option<PowerConfigCluster>,
-    reporting: OccupancyLightReporting,
+    battery:     Option<PowerConfigCluster>,
+    reporting:   OccupancyLightReporting,
 }
 
 impl OccupancyLight {
     /// `sensor_type` is one of the `SENSOR_TYPE_*` constants in
     /// `zigbee_zcl::clusters::occupancy` (PIR, ultrasonic, both, or physical
     /// contact). `illuminance_max` is the sensor's maximum encoded
-    /// `MeasuredValue` (see [`OccupancyLightMeasurement::illuminance_measured_value`]).
+    /// `MeasuredValue` (see
+    /// [`OccupancyLightMeasurement::illuminance_measured_value`]).
     pub fn new(sensor_type: u8, illuminance_max: u16, reporting: OccupancyLightReporting) -> Self {
         Self {
             occupancy: OccupancyCluster::new(sensor_type),
@@ -99,15 +105,12 @@ impl OccupancyLight {
         self
     }
 
-    pub fn has_battery(&self) -> bool {
-        self.battery.is_some()
-    }
+    pub fn has_battery(&self) -> bool { self.battery.is_some() }
 
     /// Update occupancy and illuminance from one measurement cycle.
     pub fn update_measurement(&mut self, measurement: OccupancyLightMeasurement) {
         self.occupancy.set_occupied(measurement.occupied);
-        self.illuminance
-            .set_illuminance(measurement.illuminance_measured_value);
+        self.illuminance.set_illuminance(measurement.illuminance_measured_value);
     }
 
     /// Update the battery reading. No-op if no battery was configured.
@@ -126,28 +129,16 @@ impl OccupancyLight {
         }
     }
 
-    pub const fn occupancy(&self) -> &OccupancyCluster {
-        &self.occupancy
-    }
+    pub const fn occupancy(&self) -> &OccupancyCluster { &self.occupancy }
 
-    pub const fn illuminance(&self) -> &IlluminanceCluster {
-        &self.illuminance
-    }
+    pub const fn illuminance(&self) -> &IlluminanceCluster { &self.illuminance }
 }
 
 impl ProfileComponent for OccupancyLight {
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
-        let endpoint = endpoint
-            .cluster_server(ClusterId::BASIC)
-            .cluster_server(ClusterId::IDENTIFY);
-        let endpoint = if self.battery.is_some() {
-            endpoint.cluster_server(ClusterId::POWER_CONFIG)
-        } else {
-            endpoint
-        };
-        endpoint
-            .cluster_server(ClusterId::OCCUPANCY)
-            .cluster_server(ClusterId::ILLUMINANCE)
+        let endpoint = endpoint.cluster_server(ClusterId::BASIC).cluster_server(ClusterId::IDENTIFY);
+        let endpoint = if self.battery.is_some() { endpoint.cluster_server(ClusterId::POWER_CONFIG) } else { endpoint };
+        endpoint.cluster_server(ClusterId::OCCUPANCY).cluster_server(ClusterId::ILLUMINANCE)
     }
 
     fn collect_clusters<'a>(
@@ -156,24 +147,13 @@ impl ProfileComponent for OccupancyLight {
         clusters: &mut ApplicationClusters<'a>,
     ) -> Result<(), ProfileError> {
         clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.occupancy,
-            })
+            .push(ClusterRef { endpoint, cluster: &mut self.occupancy })
             .map_err(|_| ProfileError::TooManyClusters)?;
         clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.illuminance,
-            })
+            .push(ClusterRef { endpoint, cluster: &mut self.illuminance })
             .map_err(|_| ProfileError::TooManyClusters)?;
         if let Some(power) = &mut self.battery {
-            clusters
-                .push(ClusterRef {
-                    endpoint,
-                    cluster: power,
-                })
-                .map_err(|_| ProfileError::TooManyClusters)?;
+            clusters.push(ClusterRef { endpoint, cluster: power }).map_err(|_| ProfileError::TooManyClusters)?;
         }
         Ok(())
     }
@@ -195,49 +175,35 @@ impl ProfileComponent for OccupancyLight {
         // Bitmap8 is a discrete type: no reportable-change threshold, any
         // change is reported (see `zigbee_zcl::data_types::is_analog_type`).
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::OCCUPANCY.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: ATTR_OCCUPANCY,
-                    data_type: ZclDataType::Bitmap8,
-                    min_interval: 0,
-                    max_interval: 3_600,
-                    reportable_change: None,
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::OCCUPANCY.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      ATTR_OCCUPANCY,
+                data_type:         ZclDataType::Bitmap8,
+                min_interval:      0,
+                max_interval:      3_600,
+                reportable_change: None,
+            })
             .map_err(ProfileError::Reporting)?;
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::ILLUMINANCE.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: ILLUMINANCE_MEASURED_VALUE,
-                    data_type: ZclDataType::U16,
-                    min_interval: self.reporting.illuminance_min_secs,
-                    max_interval: self.reporting.illuminance_max_secs,
-                    reportable_change: Some(ZclValue::U16(self.reporting.illuminance_change)),
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::ILLUMINANCE.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      ILLUMINANCE_MEASURED_VALUE,
+                data_type:         ZclDataType::U16,
+                min_interval:      self.reporting.illuminance_min_secs,
+                max_interval:      self.reporting.illuminance_max_secs,
+                reportable_change: Some(ZclValue::U16(self.reporting.illuminance_change)),
+            })
             .map_err(ProfileError::Reporting)?;
         if self.battery.is_some() {
             reporting
-                .configure_for_cluster(
-                    endpoint,
-                    ClusterId::POWER_CONFIG.0,
-                    ReportingConfig {
-                        direction: ReportDirection::Send,
-                        attribute_id: ATTR_BATTERY_PERCENTAGE_REMAINING,
-                        data_type: ZclDataType::U8,
-                        min_interval: self.reporting.battery_min_secs,
-                        max_interval: self.reporting.battery_max_secs,
-                        reportable_change: Some(ZclValue::U8(
-                            self.reporting.battery_change_half_percent,
-                        )),
-                    },
-                )
+                .configure_for_cluster(endpoint, ClusterId::POWER_CONFIG.0, ReportingConfig {
+                    direction:         ReportDirection::Send,
+                    attribute_id:      ATTR_BATTERY_PERCENTAGE_REMAINING,
+                    data_type:         ZclDataType::U8,
+                    min_interval:      self.reporting.battery_min_secs,
+                    max_interval:      self.reporting.battery_max_secs,
+                    reportable_change: Some(ZclValue::U8(self.reporting.battery_change_half_percent)),
+                })
                 .map_err(ProfileError::Reporting)?;
         }
         Ok(())
@@ -250,25 +216,20 @@ mod tests {
     use crate::ZigbeeDevice;
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
     use zigbee_mac::mock::MockMac;
-    use zigbee_zcl::DeviceId;
-    use zigbee_zcl::clusters::Cluster;
-    use zigbee_zcl::clusters::occupancy::SENSOR_TYPE_PIR;
-    use zigbee_zcl::foundation::reporting::ReportDirection;
+    use zigbee_zcl::{
+        DeviceId,
+        clusters::{Cluster, occupancy::SENSOR_TYPE_PIR},
+        foundation::reporting::ReportDirection,
+    };
 
-    fn battery() -> BatteryDescriptor {
-        BatteryDescriptor {
-            size: 4,
-            quantity: 2,
-            rated_voltage_100mv: 15,
-        }
-    }
+    fn battery() -> BatteryDescriptor { BatteryDescriptor { size: 4, quantity: 2, rated_voltage_100mv: 15 } }
 
     fn endpoint_builder() -> EndpointBuilder {
         EndpointBuilder {
-            endpoint: 1,
-            profile_id: PROFILE_HOME_AUTOMATION,
-            device_id: DeviceId::OCCUPANCY_SENSOR,
-            device_version: 1,
+            endpoint:        1,
+            profile_id:      PROFILE_HOME_AUTOMATION,
+            device_id:       DeviceId::OCCUPANCY_SENSOR,
+            device_version:  1,
             server_clusters: heapless::Vec::new(),
             client_clusters: heapless::Vec::new(),
         }
@@ -276,50 +237,40 @@ mod tests {
 
     #[test]
     fn endpoint_without_battery() {
-        let component =
-            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default());
+        let component = OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default());
         let endpoint = component.configure_endpoint(endpoint_builder());
-        assert_eq!(
-            endpoint.server_clusters.as_slice(),
-            &[
-                ClusterId::BASIC,
-                ClusterId::IDENTIFY,
-                ClusterId::OCCUPANCY,
-                ClusterId::ILLUMINANCE,
-            ]
-        );
+        assert_eq!(endpoint.server_clusters.as_slice(), &[
+            ClusterId::BASIC,
+            ClusterId::IDENTIFY,
+            ClusterId::OCCUPANCY,
+            ClusterId::ILLUMINANCE,
+        ]);
     }
 
     #[test]
     fn endpoint_with_battery() {
         let component =
-            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default())
-                .with_battery(battery());
+            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default()).with_battery(battery());
         let endpoint = component.configure_endpoint(endpoint_builder());
-        assert_eq!(
-            endpoint.server_clusters.as_slice(),
-            &[
-                ClusterId::BASIC,
-                ClusterId::IDENTIFY,
-                ClusterId::POWER_CONFIG,
-                ClusterId::OCCUPANCY,
-                ClusterId::ILLUMINANCE,
-            ]
-        );
+        assert_eq!(endpoint.server_clusters.as_slice(), &[
+            ClusterId::BASIC,
+            ClusterId::IDENTIFY,
+            ClusterId::POWER_CONFIG,
+            ClusterId::OCCUPANCY,
+            ClusterId::ILLUMINANCE,
+        ]);
     }
 
     #[test]
     fn collect_clusters_and_expected_report_count_track_battery() {
-        let mut without_battery =
-            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default());
+        let mut without_battery = OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default());
         assert_eq!(without_battery.expected_report_clusters(), 2);
         let mut clusters = ApplicationClusters::new();
         without_battery.collect_clusters(1, &mut clusters).unwrap();
         assert_eq!(clusters.len(), 2);
 
         let mut with_battery =
-            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default())
-                .with_battery(battery());
+            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default()).with_battery(battery());
         assert_eq!(with_battery.expected_report_clusters(), 3);
         let mut clusters = ApplicationClusters::new();
         with_battery.collect_clusters(1, &mut clusters).unwrap();
@@ -328,20 +279,13 @@ mod tests {
 
     #[test]
     fn illuminance_limits_come_from_constructor_bounds() {
-        let component =
-            OccupancyLight::new(SENSOR_TYPE_PIR, 15_000, OccupancyLightReporting::default());
+        let component = OccupancyLight::new(SENSOR_TYPE_PIR, 15_000, OccupancyLightReporting::default());
         assert_eq!(
-            component
-                .illuminance()
-                .attributes()
-                .get(zigbee_zcl::clusters::illuminance::ATTR_MAX_MEASURED_VALUE),
+            component.illuminance().attributes().get(zigbee_zcl::clusters::illuminance::ATTR_MAX_MEASURED_VALUE),
             Some(&ZclValue::U16(15_000))
         );
         assert_eq!(
-            component
-                .illuminance()
-                .attributes()
-                .get(zigbee_zcl::clusters::illuminance::ATTR_MIN_MEASURED_VALUE),
+            component.illuminance().attributes().get(zigbee_zcl::clusters::illuminance::ATTR_MIN_MEASURED_VALUE),
             Some(&ZclValue::U16(0))
         );
     }
@@ -349,47 +293,27 @@ mod tests {
     #[test]
     fn update_measurement_and_battery_writes_owned_clusters() {
         let mut component =
-            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default())
-                .with_battery(battery());
+            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default()).with_battery(battery());
         component.update_measurement(OccupancyLightMeasurement {
-            occupied: true,
+            occupied:                   true,
             illuminance_measured_value: 12_345,
         });
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 29,
-            percentage_remaining: 170,
-        });
+        component.update_battery(BatteryMeasurement { voltage_100mv: 29, percentage_remaining: 170 });
 
-        assert_eq!(
-            component.occupancy().attributes().get(ATTR_OCCUPANCY),
-            Some(&ZclValue::Bitmap8(1))
-        );
-        assert_eq!(
-            component
-                .illuminance()
-                .attributes()
-                .get(ILLUMINANCE_MEASURED_VALUE),
-            Some(&ZclValue::U16(12_345))
-        );
+        assert_eq!(component.occupancy().attributes().get(ATTR_OCCUPANCY), Some(&ZclValue::Bitmap8(1)));
+        assert_eq!(component.illuminance().attributes().get(ILLUMINANCE_MEASURED_VALUE), Some(&ZclValue::U16(12_345)));
 
         component.update_measurement(OccupancyLightMeasurement {
-            occupied: false,
+            occupied:                   false,
             illuminance_measured_value: 0,
         });
-        assert_eq!(
-            component.occupancy().attributes().get(ATTR_OCCUPANCY),
-            Some(&ZclValue::Bitmap8(0))
-        );
+        assert_eq!(component.occupancy().attributes().get(ATTR_OCCUPANCY), Some(&ZclValue::Bitmap8(0)));
     }
 
     #[test]
     fn update_battery_is_a_no_op_without_a_configured_battery() {
-        let mut component =
-            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default());
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 30,
-            percentage_remaining: 200,
-        });
+        let mut component = OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default());
+        component.update_battery(BatteryMeasurement { voltage_100mv: 30, percentage_remaining: 200 });
         component.set_battery_unknown();
         assert!(!component.has_battery());
     }
@@ -397,45 +321,25 @@ mod tests {
     #[test]
     fn default_reporting_configures_occupancy_and_illuminance() {
         let mut device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
-            .endpoint(
-                1,
-                PROFILE_HOME_AUTOMATION,
-                DeviceId::OCCUPANCY_SENSOR,
-                |ep| {
-                    ep.cluster_server(ClusterId::BASIC)
-                        .cluster_server(ClusterId::IDENTIFY)
-                        .cluster_server(ClusterId::OCCUPANCY)
-                        .cluster_server(ClusterId::ILLUMINANCE)
-                },
-            )
+            .endpoint(1, PROFILE_HOME_AUTOMATION, DeviceId::OCCUPANCY_SENSOR, |ep| {
+                ep.cluster_server(ClusterId::BASIC)
+                    .cluster_server(ClusterId::IDENTIFY)
+                    .cluster_server(ClusterId::OCCUPANCY)
+                    .cluster_server(ClusterId::ILLUMINANCE)
+            })
             .build();
-        let component =
-            OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default());
-        component
-            .configure_default_reporting(1, &mut device)
-            .unwrap();
+        let component = OccupancyLight::new(SENSOR_TYPE_PIR, 0xFFFE, OccupancyLightReporting::default());
+        component.configure_default_reporting(1, &mut device).unwrap();
 
         assert_eq!(device.configured_cluster_count(1), 2);
 
-        let occupancy_config = device
-            .reporting()
-            .get_config(
-                1,
-                ClusterId::OCCUPANCY.0,
-                ReportDirection::Send,
-                ATTR_OCCUPANCY,
-            )
-            .unwrap();
+        let occupancy_config =
+            device.reporting().get_config(1, ClusterId::OCCUPANCY.0, ReportDirection::Send, ATTR_OCCUPANCY).unwrap();
         assert_eq!(occupancy_config.reportable_change, None);
 
         let illuminance_config = device
             .reporting()
-            .get_config(
-                1,
-                ClusterId::ILLUMINANCE.0,
-                ReportDirection::Send,
-                ILLUMINANCE_MEASURED_VALUE,
-            )
+            .get_config(1, ClusterId::ILLUMINANCE.0, ReportDirection::Send, ILLUMINANCE_MEASURED_VALUE)
             .unwrap();
         assert_eq!(illuminance_config.min_interval, 60);
         assert_eq!(illuminance_config.max_interval, 300);

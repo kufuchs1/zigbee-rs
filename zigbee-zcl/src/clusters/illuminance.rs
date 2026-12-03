@@ -1,9 +1,14 @@
 //! Illuminance Measurement cluster (0x0400).
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs — MeasuredValue = 10000 × log10(lux) + 1.
 pub const ATTR_MEASURED_VALUE: AttributeId = AttributeId(0x0000);
@@ -68,46 +73,46 @@ impl IlluminanceCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MEASURED_VALUE,
+                id:        ATTR_MEASURED_VALUE,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::Reportable,
-                name: "MeasuredValue",
+                access:    AttributeAccess::Reportable,
+                name:      "MeasuredValue",
             },
             ZclValue::U16(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MIN_MEASURED_VALUE,
+                id:        ATTR_MIN_MEASURED_VALUE,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "MinMeasuredValue",
+                access:    AttributeAccess::ReadOnly,
+                name:      "MinMeasuredValue",
             },
             ZclValue::U16(min),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MAX_MEASURED_VALUE,
+                id:        ATTR_MAX_MEASURED_VALUE,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "MaxMeasuredValue",
+                access:    AttributeAccess::ReadOnly,
+                name:      "MaxMeasuredValue",
             },
             ZclValue::U16(max),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_TOLERANCE,
+                id:        ATTR_TOLERANCE,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "Tolerance",
+                access:    AttributeAccess::ReadOnly,
+                name:      "Tolerance",
             },
             ZclValue::U16(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LIGHT_SENSOR_TYPE,
+                id:        ATTR_LIGHT_SENSOR_TYPE,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadOnly,
-                name: "LightSensorType",
+                access:    AttributeAccess::ReadOnly,
+                name:      "LightSensorType",
             },
             ZclValue::Enum8(0xFF), // Unknown
         );
@@ -117,29 +122,20 @@ impl IlluminanceCluster {
     /// Update the measured illuminance (in 10000 × log10(lux) + 1 units).
     /// See [`measured_value_from_centi_lux`] for the encoding.
     pub fn set_illuminance(&mut self, value: u16) {
-        let _ = self
-            .store
-            .set_raw(ATTR_MEASURED_VALUE, ZclValue::U16(value));
+        let _ = self.store.set_raw(ATTR_MEASURED_VALUE, ZclValue::U16(value));
     }
 }
 
 impl Cluster for IlluminanceCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::ILLUMINANCE
-    }
-    fn handle_command(
-        &mut self,
-        _cmd_id: CommandId,
-        _payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn cluster_id(&self) -> ClusterId { ClusterId::ILLUMINANCE }
+
+    fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// No writable attributes: `MeasuredValue` is a live sensor reading fed
     /// by the driver, and the remaining attributes are fixed physical-range
@@ -171,10 +167,7 @@ mod tests {
         ];
         for &(centi_lux, expected) in CASES {
             let encoded = measured_value_from_centi_lux(centi_lux);
-            assert!(
-                encoded.abs_diff(expected) <= 1,
-                "{centi_lux} cLx encoded as {encoded}, expected {expected}"
-            );
+            assert!(encoded.abs_diff(expected) <= 1, "{centi_lux} cLx encoded as {encoded}, expected {expected}");
         }
     }
 

@@ -8,13 +8,9 @@ pub(crate) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
+    pub(crate) fn new(buf: &'a [u8]) -> Self { Self { buf, pos: 0 } }
 
-    pub(crate) fn remaining(&self) -> usize {
-        self.buf.len() - self.pos
-    }
+    pub(crate) fn remaining(&self) -> usize { self.buf.len() - self.pos }
 
     pub(crate) fn rest(&mut self) -> &'a [u8] {
         let r = &self.buf[self.pos..];
@@ -37,30 +33,18 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    pub(crate) fn u8(&mut self) -> Result<u8> {
-        Ok(self.bytes(1)?[0])
-    }
+    pub(crate) fn u8(&mut self) -> Result<u8> { Ok(self.bytes(1)?[0]) }
 
-    pub(crate) fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.array()?))
-    }
+    pub(crate) fn u16(&mut self) -> Result<u16> { Ok(u16::from_le_bytes(self.array()?)) }
 
     pub(crate) fn u24(&mut self) -> Result<u32> {
         let b: [u8; 3] = self.array()?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], 0]))
     }
 
-    pub(crate) fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.array()?))
-    }
+    pub(crate) fn u32(&mut self) -> Result<u32> { Ok(u32::from_le_bytes(self.array()?)) }
 
-    pub(crate) fn finish(&self) -> Result<()> {
-        if self.remaining() == 0 {
-            Ok(())
-        } else {
-            Err(Error::TrailingBytes)
-        }
-    }
+    pub(crate) fn finish(&self) -> Result<()> { if self.remaining() == 0 { Ok(()) } else { Err(Error::TrailingBytes) } }
 }
 
 pub(crate) struct Writer<'a> {
@@ -69,13 +53,9 @@ pub(crate) struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    pub(crate) fn new(buf: &'a mut [u8]) -> Self {
-        Self { buf, pos: 0 }
-    }
+    pub(crate) fn new(buf: &'a mut [u8]) -> Self { Self { buf, pos: 0 } }
 
-    pub(crate) fn len(&self) -> usize {
-        self.pos
-    }
+    pub(crate) fn len(&self) -> usize { self.pos }
 
     pub(crate) fn bytes(&mut self, data: &[u8]) -> Result<()> {
         let end = self.pos.checked_add(data.len()).ok_or(Error::BufferFull)?;
@@ -87,19 +67,11 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    pub(crate) fn u8(&mut self, v: u8) -> Result<()> {
-        self.bytes(&[v])
-    }
+    pub(crate) fn u8(&mut self, v: u8) -> Result<()> { self.bytes(&[v]) }
 
-    pub(crate) fn u16(&mut self, v: u16) -> Result<()> {
-        self.bytes(&v.to_le_bytes())
-    }
+    pub(crate) fn u16(&mut self, v: u16) -> Result<()> { self.bytes(&v.to_le_bytes()) }
 
-    pub(crate) fn u24(&mut self, v: u32) -> Result<()> {
-        self.bytes(&v.to_le_bytes()[..3])
-    }
+    pub(crate) fn u24(&mut self, v: u32) -> Result<()> { self.bytes(&v.to_le_bytes()[..3]) }
 
-    pub(crate) fn u32(&mut self, v: u32) -> Result<()> {
-        self.bytes(&v.to_le_bytes())
-    }
+    pub(crate) fn u32(&mut self, v: u32) -> Result<()> { self.bytes(&v.to_le_bytes()) }
 }

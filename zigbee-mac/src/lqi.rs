@@ -111,10 +111,7 @@ mod tests {
         let mut previous = 0u8;
         for raw in i8::MIN..=i8::MAX {
             let normalized = from_rssi_dbm(raw);
-            assert!(
-                normalized >= previous,
-                "rssi {raw} dBm produced {normalized}, below the previous {previous}"
-            );
+            assert!(normalized >= previous, "rssi {raw} dBm produced {normalized}, below the previous {previous}");
             previous = normalized;
         }
         assert_eq!(previous, 255);
@@ -125,10 +122,7 @@ mod tests {
         let mut previous = from_rssi_dbm(RSSI_FLOOR_DBM);
         for raw in (RSSI_FLOOR_DBM + 1)..=RSSI_CEILING_DBM {
             let normalized = from_rssi_dbm(raw);
-            assert!(
-                normalized > previous,
-                "rssi {raw} dBm did not improve on {previous}"
-            );
+            assert!(normalized > previous, "rssi {raw} dBm did not improve on {previous}");
             previous = normalized;
         }
     }

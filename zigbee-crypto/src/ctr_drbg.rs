@@ -47,9 +47,9 @@ pub enum DrbgError {
 ///
 /// Dropping it wipes `Key` and `V`.
 pub struct CtrDrbg {
-    key: AesKey,
-    v: [u8; BLOCK_LEN],
-    reseed_counter: u64,
+    key:             AesKey,
+    v:               [u8; BLOCK_LEN],
+    reseed_counter:  u64,
     reseed_interval: u64,
 }
 
@@ -67,12 +67,7 @@ impl CtrDrbg {
         if reseed_interval == 0 || reseed_interval > MAX_RESEED_INTERVAL {
             return Err(DrbgError::InvalidReseedInterval);
         }
-        let mut drbg = Self {
-            key: [0; 16],
-            v: [0; BLOCK_LEN],
-            reseed_counter: 1,
-            reseed_interval,
-        };
+        let mut drbg = Self { key: [0; 16], v: [0; BLOCK_LEN], reseed_counter: 1, reseed_interval };
         // From `Key = 0, V = 0` the instantiate steps are exactly the reseed
         // steps, with the personalization string as `additional_input`.
         drbg.reseed(aes, entropy_input, personalization)?;
@@ -102,14 +97,10 @@ impl CtrDrbg {
     }
 
     /// Whether the next [`Self::generate`] call needs a reseed first.
-    pub const fn reseed_required(&self) -> bool {
-        self.reseed_counter > self.reseed_interval
-    }
+    pub const fn reseed_required(&self) -> bool { self.reseed_counter > self.reseed_interval }
 
     /// Generate requests served since the last (re)seed.
-    pub const fn requests_since_seed(&self) -> u64 {
-        self.reseed_counter - 1
-    }
+    pub const fn requests_since_seed(&self) -> u64 { self.reseed_counter - 1 }
 
     /// `CTR_DRBG_Generate_algorithm` (10.2.1.5.1) for `output.len()` bytes.
     ///
@@ -174,11 +165,7 @@ impl CtrDrbg {
     /// output block is `Encrypt(Key, V)`, until `output` is full (the last
     /// block truncated). A cipher error zeroises `output`, wipes the state
     /// and returns [`DrbgError::Cipher`].
-    fn ctr_blocks<P: ForwardAesProvider>(
-        &mut self,
-        aes: &mut P,
-        output: &mut [u8],
-    ) -> Result<(), DrbgError> {
+    fn ctr_blocks<P: ForwardAesProvider>(&mut self, aes: &mut P, output: &mut [u8]) -> Result<(), DrbgError> {
         let mut block = [0u8; BLOCK_LEN];
         let mut failed = false;
         {
@@ -212,9 +199,7 @@ impl CtrDrbg {
 }
 
 impl Drop for CtrDrbg {
-    fn drop(&mut self) {
-        self.wipe();
-    }
+    fn drop(&mut self) { self.wipe(); }
 }
 
 fn xor_into(target: &mut [u8; SEED_LEN], source: &[u8; SEED_LEN]) {
@@ -244,17 +229,15 @@ pub mod self_test {
 
     /// `EntropyInput`.
     pub const ENTROPY_INPUT: [u8; SEED_LEN] = [
-        0xce, 0x50, 0xf3, 0x3d, 0xa5, 0xd4, 0xc1, 0xd3, 0xd4, 0x00, 0x4e, 0xb3, 0x52, 0x44, 0xb7,
-        0xf2, 0xcd, 0x7f, 0x2e, 0x50, 0x76, 0xfb, 0xf6, 0x78, 0x0a, 0x7f, 0xf6, 0x34, 0xb2, 0x49,
-        0xa5, 0xfc,
+        0xCE, 0x50, 0xF3, 0x3D, 0xA5, 0xD4, 0xC1, 0xD3, 0xD4, 0x00, 0x4E, 0xB3, 0x52, 0x44, 0xB7, 0xF2, 0xCD, 0x7F,
+        0x2E, 0x50, 0x76, 0xFB, 0xF6, 0x78, 0x0A, 0x7F, 0xF6, 0x34, 0xB2, 0x49, 0xA5, 0xFC,
     ];
     /// `ReturnedBits` (the second 512-bit generate).
     pub const RETURNED_BITS: [u8; 64] = [
-        0x65, 0x45, 0xc0, 0x52, 0x9d, 0x37, 0x24, 0x43, 0xb3, 0x92, 0xce, 0xb3, 0xae, 0x3a, 0x99,
-        0xa3, 0x0f, 0x96, 0x3e, 0xaf, 0x31, 0x32, 0x80, 0xf1, 0xd1, 0xa1, 0xe8, 0x7f, 0x9d, 0xb3,
-        0x73, 0xd3, 0x61, 0xe7, 0x5d, 0x18, 0x01, 0x82, 0x66, 0x49, 0x9c, 0xcc, 0xd6, 0x4d, 0x9b,
-        0xbb, 0x8d, 0xe0, 0x18, 0x5f, 0x21, 0x33, 0x83, 0x08, 0x0f, 0xad, 0xde, 0xc4, 0x6b, 0xae,
-        0x1f, 0x78, 0x4e, 0x5a,
+        0x65, 0x45, 0xC0, 0x52, 0x9D, 0x37, 0x24, 0x43, 0xB3, 0x92, 0xCE, 0xB3, 0xAE, 0x3A, 0x99, 0xA3, 0x0F, 0x96,
+        0x3E, 0xAF, 0x31, 0x32, 0x80, 0xF1, 0xD1, 0xA1, 0xE8, 0x7F, 0x9D, 0xB3, 0x73, 0xD3, 0x61, 0xE7, 0x5D, 0x18,
+        0x01, 0x82, 0x66, 0x49, 0x9C, 0xCC, 0xD6, 0x4D, 0x9B, 0xBB, 0x8D, 0xE0, 0x18, 0x5F, 0x21, 0x33, 0x83, 0x08,
+        0x0F, 0xAD, 0xDE, 0xC4, 0x6B, 0xAE, 0x1F, 0x78, 0x4E, 0x5A,
     ];
 
     /// Failure of [`run`].
@@ -267,20 +250,13 @@ pub mod self_test {
     /// Run the vector through `aes`. Nothing from the test leaks into a
     /// live DRBG: the test instance is wiped on drop.
     pub fn run<P: ForwardAesProvider>(aes: &mut P) -> Result<(), SelfTestError> {
-        let mut drbg =
-            CtrDrbg::instantiate(aes, &ENTROPY_INPUT, None, 2).map_err(SelfTestError::Drbg)?;
+        let mut drbg = CtrDrbg::instantiate(aes, &ENTROPY_INPUT, None, 2).map_err(SelfTestError::Drbg)?;
         let mut output = [0u8; 64];
-        drbg.generate(aes, &mut output, None)
-            .map_err(SelfTestError::Drbg)?;
-        drbg.generate(aes, &mut output, None)
-            .map_err(SelfTestError::Drbg)?;
+        drbg.generate(aes, &mut output, None).map_err(SelfTestError::Drbg)?;
+        drbg.generate(aes, &mut output, None).map_err(SelfTestError::Drbg)?;
         let matches = output == RETURNED_BITS;
         zeroize(&mut output);
-        if matches {
-            Ok(())
-        } else {
-            Err(SelfTestError::Mismatch)
-        }
+        if matches { Ok(()) } else { Err(SelfTestError::Mismatch) }
     }
 }
 
@@ -291,8 +267,8 @@ mod tests {
     //! `[PredictionResistance = False]` `[EntropyInputLen = 256]`
     //! `[NonceLen = 0]` `[ReturnedBitsLen = 512]`:
     //!
-    //! * `drbgvectors_no_reseed`: Instantiate, Generate, Generate (the
-    //!   second output is `ReturnedBits`);
+    //! * `drbgvectors_no_reseed`: Instantiate, Generate, Generate (the second
+    //!   output is `ReturnedBits`);
     //! * `drbgvectors_pr_false`: Instantiate, Reseed(`EntropyInputReseed`,
     //!   `AdditionalInputReseed`), Generate, Generate.
     //!
@@ -309,36 +285,26 @@ mod tests {
         out
     }
 
-    fn opt(text: &str) -> Option<[u8; SEED_LEN]> {
-        (!text.is_empty()).then(|| hex(text))
-    }
+    fn opt(text: &str) -> Option<[u8; SEED_LEN]> { (!text.is_empty()).then(|| hex(text)) }
 
     struct Vector {
-        entropy: &'static str,
+        entropy:         &'static str,
         personalization: &'static str,
-        reseed: Option<(&'static str, &'static str)>,
-        additional: [&'static str; 2],
-        returned: &'static str,
+        reseed:          Option<(&'static str, &'static str)>,
+        additional:      [&'static str; 2],
+        returned:        &'static str,
     }
 
     fn check(vector: &Vector) {
         let mut aes = SoftwareAesProvider::new();
         let personalization = opt(vector.personalization);
-        let mut drbg = CtrDrbg::instantiate(
-            &mut aes,
-            &hex(vector.entropy),
-            personalization.as_ref(),
-            1 << 20,
-        )
-        .unwrap();
+        let mut drbg = CtrDrbg::instantiate(&mut aes, &hex(vector.entropy), personalization.as_ref(), 1 << 20).unwrap();
         if let Some((entropy, additional)) = vector.reseed {
-            drbg.reseed(&mut aes, &hex(entropy), opt(additional).as_ref())
-                .unwrap();
+            drbg.reseed(&mut aes, &hex(entropy), opt(additional).as_ref()).unwrap();
         }
         let mut output = [0u8; 64];
         for additional in vector.additional {
-            drbg.generate(&mut aes, &mut output, opt(additional).as_ref())
-                .unwrap();
+            drbg.generate(&mut aes, &mut output, opt(additional).as_ref()).unwrap();
         }
         assert_eq!(output, hex::<64>(vector.returned));
     }
@@ -347,53 +313,53 @@ mod tests {
     fn cavp_no_reseed_vectors() {
         // [PersonalizationStringLen = 0] [AdditionalInputLen = 0] COUNT = 0
         check(&Vector {
-            entropy: "ce50f33da5d4c1d3d4004eb35244b7f2cd7f2e5076fbf6780a7ff634b249a5fc",
+            entropy:         "ce50f33da5d4c1d3d4004eb35244b7f2cd7f2e5076fbf6780a7ff634b249a5fc",
             personalization: "",
-            reseed: None,
-            additional: ["", ""],
-            returned: "6545c0529d372443b392ceb3ae3a99a30f963eaf313280f1d1a1e87f9db373d3\
+            reseed:          None,
+            additional:      ["", ""],
+            returned:        "6545c0529d372443b392ceb3ae3a99a30f963eaf313280f1d1a1e87f9db373d3\
                        61e75d18018266499cccd64d9bbb8de0185f213383080faddec46bae1f784e5a",
         });
         // COUNT = 1
         check(&Vector {
-            entropy: "a385f70a4d450321dfd18d8379ef8e7736fee5fbf0a0aea53b76696094e8aa93",
+            entropy:         "a385f70a4d450321dfd18d8379ef8e7736fee5fbf0a0aea53b76696094e8aa93",
             personalization: "",
-            reseed: None,
-            additional: ["", ""],
-            returned: "1a062553ab60457ed1f1c52f5aca5a3be564a27545358c112ed92c6eae2cb759\
+            reseed:          None,
+            additional:      ["", ""],
+            returned:        "1a062553ab60457ed1f1c52f5aca5a3be564a27545358c112ed92c6eae2cb759\
                        7cfcc2e0a5dd81c5bfecc941da5e8152a9010d4845170734676c8c1b6b3073a5",
         });
         // [PersonalizationStringLen = 0] [AdditionalInputLen = 256] COUNT = 0
         check(&Vector {
-            entropy: "6bd4f2ae649fc99350951ff0c5d460c1a9214154e7384975ee54b34b7cae0704",
+            entropy:         "6bd4f2ae649fc99350951ff0c5d460c1a9214154e7384975ee54b34b7cae0704",
             personalization: "",
-            reseed: None,
-            additional: [
+            reseed:          None,
+            additional:      [
                 "ecd4893b979ac92db1894ae3724518a2f78cf2dbe2f6bbc6fda596df87c7a4ae",
                 "b23e9188687c88768b26738862c4791fa52f92502e1f94bf66af017c4228a0dc",
             ],
-            returned: "5b2bf7a5c60d8ab6591110cbd61cd387b02de19784f496d1a109123d8b3562a5\
+            returned:        "5b2bf7a5c60d8ab6591110cbd61cd387b02de19784f496d1a109123d8b3562a5\
                        de2dd6d5d1aef957a6c4f371cecd93c15799d82e34d6a0dba7e915a27d8e65f3",
         });
         // [PersonalizationStringLen = 256] [AdditionalInputLen = 0] COUNT = 0
         check(&Vector {
-            entropy: "cee23de86a69c7ef57f6e1e12bd16e35e51624226fa19597bf93ec476a44b0f2",
+            entropy:         "cee23de86a69c7ef57f6e1e12bd16e35e51624226fa19597bf93ec476a44b0f2",
             personalization: "a2ef16f226ea324f23abd59d5e3c660561c25e73638fe21c87566e86a9e04c3e",
-            reseed: None,
-            additional: ["", ""],
-            returned: "2a76d71b329f449c98dc08fff1d205a2fbd9e4ade120c7611c225c984eac8531\
+            reseed:          None,
+            additional:      ["", ""],
+            returned:        "2a76d71b329f449c98dc08fff1d205a2fbd9e4ade120c7611c225c984eac8531\
                        288dd3049f3dc3bb3671501ab8fbf9ad49c86cce307653bd8caf29cb0cf07764",
         });
         // [PersonalizationStringLen = 256] [AdditionalInputLen = 256] COUNT = 0
         check(&Vector {
-            entropy: "50b96542a1f2b8b05074051fe8fb0e45adbbd5560e3594e12d485fe1bfcb741f",
+            entropy:         "50b96542a1f2b8b05074051fe8fb0e45adbbd5560e3594e12d485fe1bfcb741f",
             personalization: "820c3030f97b3ead81a93b88b871937278fd3d711d2085d9280cba394673b17e",
-            reseed: None,
-            additional: [
+            reseed:          None,
+            additional:      [
                 "1f1632058806d6d8e231288f3b15a3c324e90ccef4891bd595f09c3e80e27469",
                 "5cadc8bfd86d2a5d44f921f64c7d153001b9bdd7caa6618639b948ebfad5cb8a",
             ],
-            returned: "02b76a66f103e98d450e25e09c35337747d987471d2b3d81e03be24c7e985417\
+            returned:        "02b76a66f103e98d450e25e09c35337747d987471d2b3d81e03be24c7e985417\
                        a32acd72bc0a6eddd9871410dacb921c659249b4e2b368c4ac8580fb5db559bc",
         });
     }
@@ -402,56 +368,50 @@ mod tests {
     fn cavp_reseed_vectors() {
         // [PersonalizationStringLen = 0] [AdditionalInputLen = 0] COUNT = 0
         check(&Vector {
-            entropy: "ed1e7f21ef66ea5d8e2a85b9337245445b71d6393a4eecb0e63c193d0f72f9a9",
+            entropy:         "ed1e7f21ef66ea5d8e2a85b9337245445b71d6393a4eecb0e63c193d0f72f9a9",
             personalization: "",
-            reseed: Some((
-                "303fb519f0a4e17d6df0b6426aa0ecb2a36079bd48be47ad2a8dbfe48da3efad",
-                "",
-            )),
-            additional: ["", ""],
-            returned: "f80111d08e874672f32f42997133a5210f7a9375e22cea70587f9cfafebe0f6a\
+            reseed:          Some(("303fb519f0a4e17d6df0b6426aa0ecb2a36079bd48be47ad2a8dbfe48da3efad", "")),
+            additional:      ["", ""],
+            returned:        "f80111d08e874672f32f42997133a5210f7a9375e22cea70587f9cfafebe0f6a\
                        6aa2eb68e7dd9164536d53fa020fcab20f54caddfab7d6d91e5ffec1dfd8deaa",
         });
         // [PersonalizationStringLen = 0] [AdditionalInputLen = 256] COUNT = 0
         check(&Vector {
-            entropy: "6bc709aa4c975b0eccb922ce2110fa9b572403f9013dfd10f06a88d54d380002",
+            entropy:         "6bc709aa4c975b0eccb922ce2110fa9b572403f9013dfd10f06a88d54d380002",
             personalization: "",
-            reseed: Some((
+            reseed:          Some((
                 "cf1af84eddd5bef666ea42bea6067a23e52742e24661f944ba2514fe052abf31",
                 "a46988bad49b78c613c94e06a53b080bf6d20b7385bf4c782ad7cd145ddc9053",
             )),
-            additional: [
+            additional:      [
                 "139d6f72bf1d0ec5bfdd245e013f5cdac85e3eca716196018b92133c00a07436",
                 "240f1a5af7fc2e4d32ace635acba5947f3564ecbfd7516c479c0adda20747f26",
             ],
-            returned: "e727268a546c0c891cf53a70a92820ee9bbf728ad52f30625b2e28f0f6c906f6\
+            returned:        "e727268a546c0c891cf53a70a92820ee9bbf728ad52f30625b2e28f0f6c906f6\
                        0ffd02f7d81623295950c04b63a48634eb41a5b4d649bdabff335ac3200690b0",
         });
         // [PersonalizationStringLen = 256] [AdditionalInputLen = 0] COUNT = 0
         check(&Vector {
-            entropy: "34cbc2b217f3d907fa2ad6a0d7a813b0fda1e17fbeed94b0e0a0abfbec947146",
+            entropy:         "34cbc2b217f3d907fa2ad6a0d7a813b0fda1e17fbeed94b0e0a0abfbec947146",
             personalization: "e8fa4c5de825791e68180f2ba107e829c48299cb01be939cd0be76da120a91f2",
-            reseed: Some((
-                "8326f8e9cfbd02eb076bbb9819d96a02386f80bf913c8e4a80361d82cafad52e",
-                "",
-            )),
-            additional: ["", ""],
-            returned: "52f5e718bf48d99e498775c00378e545799bb2059aef0b74be573d8283f02b52\
+            reseed:          Some(("8326f8e9cfbd02eb076bbb9819d96a02386f80bf913c8e4a80361d82cafad52e", "")),
+            additional:      ["", ""],
+            returned:        "52f5e718bf48d99e498775c00378e545799bb2059aef0b74be573d8283f02b52\
                        93917913bc8f26fc23760a1c86c3f5c844857419868eafeb17c9248227d026b8",
         });
         // [PersonalizationStringLen = 256] [AdditionalInputLen = 256] COUNT = 0
         check(&Vector {
-            entropy: "289e5c8283cbd7dbe707255cb3cf2907d8a5ce5b347314966f9b2bebb1a1e200",
+            entropy:         "289e5c8283cbd7dbe707255cb3cf2907d8a5ce5b347314966f9b2bebb1a1e200",
             personalization: "7f7b59f23510b976fe155d047525c94e2dacb30d77ac8b09281544dd815d5293",
-            reseed: Some((
+            reseed:          Some((
                 "98c522028f36fc6b85a8f3c003efd4b130dd90180ec81cf7c67d4c53d10f0022",
                 "f7a0378328d939f0f8521e39409d7175d87319c7597a9050414f7adc392a328d",
             )),
-            additional: [
+            additional:      [
                 "19c286f5b36194d1cc62c0188140bc9d61d2a9c5d88bb5aebc224bfb04dfca83",
                 "820650c3201d347f5b20d3d25d1c8c7bef4d9f66a5a04c7dd9d669e95182a0c4",
             ],
-            returned: "79a79d44edada58e3fc12a4e36ae900eeace290265f01262f40f2958a70dcbd4\
+            returned:        "79a79d44edada58e3fc12a4e36ae900eeace290265f01262f40f2958a70dcbd4\
                        d4185f708c088ede7ff8c8375f44f4012f2512d38328a5df171a17029d90f185",
         });
     }
@@ -483,10 +443,7 @@ mod tests {
         drbg.generate(&mut aes, &mut out, None).unwrap();
         assert!(drbg.reseed_required());
         out = [0xA5; 16];
-        assert_eq!(
-            drbg.generate(&mut aes, &mut out, None),
-            Err(DrbgError::ReseedRequired)
-        );
+        assert_eq!(drbg.generate(&mut aes, &mut out, None), Err(DrbgError::ReseedRequired));
         assert_eq!(out, [0; 16], "a refused request must not leave stale bytes");
         drbg.reseed(&mut aes, &[2; SEED_LEN], None).unwrap();
         assert_eq!(drbg.requests_since_seed(), 0);
@@ -512,12 +469,13 @@ mod tests {
     }
 
     struct FailingCipher<'a> {
-        inner: crate::SoftwareAes128,
+        inner:  crate::SoftwareAes128,
         budget: &'a mut usize,
     }
 
     impl Aes128Forward for FailingCipher<'_> {
         type Error = ();
+
         fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), ()> {
             if *self.budget == 0 {
                 return Err(());
@@ -530,10 +488,7 @@ mod tests {
 
     impl ForwardAesProvider for FailingProvider {
         fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ {
-            FailingCipher {
-                inner: crate::SoftwareAes128::new(key),
-                budget: &mut self.budget,
-            }
+            FailingCipher { inner: crate::SoftwareAes128::new(key), budget: &mut self.budget }
         }
     }
 
@@ -543,30 +498,21 @@ mod tests {
         let mut aes = FailingProvider { budget: 3 };
         let mut drbg = CtrDrbg::instantiate(&mut aes, &[3; SEED_LEN], None, 16).unwrap();
         let mut out = [0xA5u8; 48];
-        assert_eq!(
-            drbg.generate(&mut aes, &mut out, None),
-            Err(DrbgError::Cipher)
-        );
+        assert_eq!(drbg.generate(&mut aes, &mut out, None), Err(DrbgError::Cipher));
         assert_eq!(out, [0; 48]);
         assert_eq!(drbg.key, [0; 16]);
         assert_eq!(drbg.v, [0; 16]);
         // The wiped DRBG refuses to generate even with a working cipher.
         let mut aes = SoftwareAesProvider::new();
         out = [0xA5; 48];
-        assert_eq!(
-            drbg.generate(&mut aes, &mut out, None),
-            Err(DrbgError::ReseedRequired)
-        );
+        assert_eq!(drbg.generate(&mut aes, &mut out, None), Err(DrbgError::ReseedRequired));
         assert_eq!(out, [0; 48]);
     }
 
     #[test]
     fn cipher_failure_during_instantiate_is_reported() {
         let mut aes = FailingProvider { budget: 1 };
-        assert!(matches!(
-            CtrDrbg::instantiate(&mut aes, &[3; SEED_LEN], None, 16),
-            Err(DrbgError::Cipher)
-        ));
+        assert!(matches!(CtrDrbg::instantiate(&mut aes, &[3; SEED_LEN], None, 16), Err(DrbgError::Cipher)));
     }
 
     #[test]

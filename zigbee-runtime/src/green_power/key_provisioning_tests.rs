@@ -4,20 +4,20 @@
 //! runtime keeps current, and the combo's own proxy delivers the
 //! Commissioning Reply in the GPD's window.
 
-use core::future::Future;
-use core::task::{Context, Poll, Waker};
-
-use zigbee_gp::commissioning::{CommissioningPayload, CommissioningReply, CommissioningSecurity};
-use zigbee_gp::frame::{FrameType, GpdfParams};
-use zigbee_gp::security;
-use zigbee_gp::types::{KeyType, SecurityLevel, cmd};
-use zigbee_mac::mock::MockMac;
-use zigbee_mac::{MacFrame, McpsDataIndication};
+use crate::{ZigbeeDevice, role::Router};
+use core::{
+    future::Future,
+    task::{Context, Poll, Waker},
+};
+use zigbee_gp::{
+    commissioning::{CommissioningPayload, CommissioningReply, CommissioningSecurity},
+    frame::{FrameType, GpdfParams},
+    security,
+    types::{KeyType, SecurityLevel, cmd},
+};
+use zigbee_mac::{MacFrame, McpsDataIndication, mock::MockMac};
 use zigbee_nwk::DeviceType;
 use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
-
-use crate::ZigbeeDevice;
-use crate::role::Router;
 
 const ROUTER_IEEE: IeeeAddress = [1, 2, 3, 4, 5, 6, 7, 8];
 const NETWORK_KEY: [u8; 16] = [0x55; 16];
@@ -56,29 +56,26 @@ fn combo() -> ZigbeeDevice<MockMac, Router> {
     nib.logical_channel = 15;
     device
         .gp_sink_mut()
-        .set_config(zigbee_gp::sink::SinkConfig {
-            endpoint: Some(1),
-            ..zigbee_gp::sink::SinkConfig::default()
-        });
+        .set_config(zigbee_gp::sink::SinkConfig { endpoint: Some(1), ..zigbee_gp::sink::SinkConfig::default() });
     device
 }
 
 /// A level 3 GPD without a key asking for one, rxAfterTx.
 fn commissioning(mac_seq: u8) -> McpsDataIndication {
     let p = CommissioningPayload {
-        device_id: 0x02,
+        device_id:              0x02,
         mac_seq_num_capability: true,
-        rx_on_capability: true,
-        pan_id_request: false,
-        security_key_request: true,
-        fixed_location: true,
-        security: Some(CommissioningSecurity {
-            level: SecurityLevel::Encrypted,
-            key_type: KeyType::IndividualKey,
-            key: None,
+        rx_on_capability:       true,
+        pan_id_request:         false,
+        security_key_request:   true,
+        fixed_location:         true,
+        security:               Some(CommissioningSecurity {
+            level:            SecurityLevel::Encrypted,
+            key_type:         KeyType::IndividualKey,
+            key:              None,
             outgoing_counter: Some(40),
         }),
-        app_info: None,
+        app_info:               None,
     };
     let mut b = [0u8; 64];
     let n = p.encode(&mut b).unwrap();
@@ -87,14 +84,14 @@ fn commissioning(mac_seq: u8) -> McpsDataIndication {
         &mut MockMac::new([0; 8]),
         None,
         &GpdfParams {
-            frame_type: FrameType::Data,
+            frame_type:         FrameType::Data,
             auto_commissioning: false,
-            src_id: Some(SRC),
-            security_level: SecurityLevel::None,
-            individual_key: false,
-            rx_after_tx: true,
-            to_gpd: false,
-            frame_counter: 0,
+            src_id:             Some(SRC),
+            security_level:     SecurityLevel::None,
+            individual_key:     false,
+            rx_after_tx:        true,
+            to_gpd:             false,
+            frame_counter:      0,
         },
         mac_seq,
         cmd::COMMISSIONING,
@@ -103,13 +100,10 @@ fn commissioning(mac_seq: u8) -> McpsDataIndication {
     )
     .unwrap();
     McpsDataIndication {
-        src_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-        dst_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-        lqi: 180,
-        payload: MacFrame::from_slice(&raw[7..len])
-            .unwrap()
-            .with_mac_sequence(mac_seq)
-            .with_rx_end_us(RX_END_US),
+        src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+        dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+        lqi:          180,
+        payload:      MacFrame::from_slice(&raw[7..len]).unwrap().with_mac_sequence(mac_seq).with_rx_end_us(RX_END_US),
         security_use: false,
     }
 }
@@ -118,9 +112,7 @@ fn commissioning(mac_seq: u8) -> McpsDataIndication {
 fn a_combo_hands_the_network_key_to_a_gpd_that_asks_for_one() {
     let mut router = combo();
     router.mac_mut().set_timed_tx(true);
-    router
-        .gp_sink_mut()
-        .set_shared_key(KeyType::NwkKey, [0; 16]);
+    router.gp_sink_mut().set_shared_key(KeyType::NwkKey, [0; 16]);
     router.gp_sink_enter_commissioning(false).unwrap();
     block_on(router.gp_poll());
 
@@ -147,10 +139,7 @@ fn a_combo_hands_the_network_key_to_a_gpd_that_asks_for_one() {
         &zigbee_gp::types::GpdId::SrcId(SRC),
         security::Direction::ToGpd,
         fc,
-        &security::WrappedKey {
-            key,
-            mic: mic.to_le_bytes(),
-        },
+        &security::WrappedKey { key, mic: mic.to_le_bytes() },
     )
     .unwrap();
     assert_eq!(clear, NETWORK_KEY);

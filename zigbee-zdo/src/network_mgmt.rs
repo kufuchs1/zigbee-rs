@@ -3,10 +3,9 @@
 //! Includes neighbor-table (LQI), routing-table, binding-table queries,
 //! leave, permit-joining, and NWK update requests/responses.
 
+use crate::ZdoError;
 use heapless::Vec;
 use zigbee_types::{IeeeAddress, ShortAddress};
-
-use crate::ZdoError;
 
 // ── Mgmt_Lqi (0x0031 / 0x8031) ─────────────────────────────────
 
@@ -29,9 +28,7 @@ impl MgmtLqiReq {
         if data.is_empty() {
             return Err(ZdoError::InvalidLength);
         }
-        Ok(Self {
-            start_index: data[0],
-        })
+        Ok(Self { start_index: data[0] })
     }
 }
 
@@ -46,18 +43,18 @@ impl MgmtLqiReq {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NeighborTableRecord {
     pub extended_pan_id: [u8; 8],
-    pub extended_addr: IeeeAddress,
-    pub network_addr: ShortAddress,
+    pub extended_addr:   IeeeAddress,
+    pub network_addr:    ShortAddress,
     /// 2-bit device type (0=Coord, 1=Router, 2=EndDevice, 3=Unknown).
-    pub device_type: u8,
+    pub device_type:     u8,
     /// 2-bit rx-on-when-idle (0=off, 1=on, 2=unknown).
     pub rx_on_when_idle: u8,
     /// 3-bit relationship (0=parent, 1=child, 2=sibling, 3=none, 4=prev_child).
-    pub relationship: u8,
+    pub relationship:    u8,
     /// 2-bit permit-joining status (0=not accepting, 1=accepting, 2=unknown).
-    pub permit_joining: u8,
-    pub depth: u8,
-    pub lqi: u8,
+    pub permit_joining:  u8,
+    pub depth:           u8,
+    pub lqi:             u8,
 }
 
 impl NeighborTableRecord {
@@ -70,9 +67,7 @@ impl NeighborTableRecord {
         buf[0..8].copy_from_slice(&self.extended_pan_id);
         buf[8..16].copy_from_slice(&self.extended_addr);
         buf[16..18].copy_from_slice(&self.network_addr.0.to_le_bytes());
-        buf[18] = (self.device_type & 0x03)
-            | ((self.rx_on_when_idle & 0x03) << 2)
-            | ((self.relationship & 0x07) << 4);
+        buf[18] = (self.device_type & 0x03) | ((self.rx_on_when_idle & 0x03) << 2) | ((self.relationship & 0x07) << 4);
         buf[19] = self.permit_joining & 0x03;
         buf[20] = self.depth;
         buf[21] = self.lqi;
@@ -109,10 +104,10 @@ impl NeighborTableRecord {
 /// ```
 #[derive(Debug, Clone)]
 pub struct MgmtLqiRsp {
-    pub status: crate::ZdpStatus,
+    pub status:                 crate::ZdpStatus,
     pub neighbor_table_entries: u8,
-    pub start_index: u8,
-    pub neighbor_table_list: Vec<NeighborTableRecord, 16>,
+    pub start_index:            u8,
+    pub neighbor_table_list:    Vec<NeighborTableRecord, 16>,
 }
 
 impl MgmtLqiRsp {
@@ -151,12 +146,7 @@ impl MgmtLqiRsp {
             let _ = neighbor_table_list.push(rec);
             off += NeighborTableRecord::WIRE_SIZE;
         }
-        Ok(Self {
-            status,
-            neighbor_table_entries,
-            start_index,
-            neighbor_table_list,
-        })
+        Ok(Self { status, neighbor_table_entries, start_index, neighbor_table_list })
     }
 }
 
@@ -173,13 +163,13 @@ pub type MgmtRtgReq = MgmtLqiReq;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoutingTableRecord {
-    pub dst_addr: ShortAddress,
+    pub dst_addr:              ShortAddress,
     /// 3-bit route status.
-    pub status: u8,
-    pub memory_constrained: bool,
-    pub many_to_one: bool,
+    pub status:                u8,
+    pub memory_constrained:    bool,
+    pub many_to_one:           bool,
     pub route_record_required: bool,
-    pub next_hop: ShortAddress,
+    pub next_hop:              ShortAddress,
 }
 
 impl RoutingTableRecord {
@@ -203,12 +193,12 @@ impl RoutingTableRecord {
             return Err(ZdoError::InvalidLength);
         }
         Ok(Self {
-            dst_addr: ShortAddress(u16::from_le_bytes([data[0], data[1]])),
-            status: data[2] & 0x07,
-            memory_constrained: data[2] & 0x08 != 0,
-            many_to_one: data[2] & 0x10 != 0,
+            dst_addr:              ShortAddress(u16::from_le_bytes([data[0], data[1]])),
+            status:                data[2] & 0x07,
+            memory_constrained:    data[2] & 0x08 != 0,
+            many_to_one:           data[2] & 0x10 != 0,
             route_record_required: data[2] & 0x20 != 0,
-            next_hop: ShortAddress(u16::from_le_bytes([data[3], data[4]])),
+            next_hop:              ShortAddress(u16::from_le_bytes([data[3], data[4]])),
         })
     }
 }
@@ -216,10 +206,10 @@ impl RoutingTableRecord {
 /// Mgmt_Rtg_rsp.
 #[derive(Debug, Clone)]
 pub struct MgmtRtgRsp {
-    pub status: crate::ZdpStatus,
+    pub status:                crate::ZdpStatus,
     pub routing_table_entries: u8,
-    pub start_index: u8,
-    pub routing_table_list: Vec<RoutingTableRecord, 16>,
+    pub start_index:           u8,
+    pub routing_table_list:    Vec<RoutingTableRecord, 16>,
 }
 
 impl MgmtRtgRsp {
@@ -258,12 +248,7 @@ impl MgmtRtgRsp {
             let _ = routing_table_list.push(rec);
             off += RoutingTableRecord::WIRE_SIZE;
         }
-        Ok(Self {
-            status,
-            routing_table_entries,
-            start_index,
-            routing_table_list,
-        })
+        Ok(Self { status, routing_table_entries, start_index, routing_table_list })
     }
 }
 
@@ -277,11 +262,11 @@ pub type MgmtBindReq = MgmtLqiReq;
 /// Same layout as a Bind_req payload (see [`crate::binding_mgmt::BindReq`]).
 #[derive(Debug, Clone)]
 pub struct BindingTableRecord {
-    pub src_addr: IeeeAddress,
-    pub src_endpoint: u8,
-    pub cluster_id: u16,
+    pub src_addr:      IeeeAddress,
+    pub src_endpoint:  u8,
+    pub cluster_id:    u16,
     pub dst_addr_mode: u8,
-    pub dst: crate::binding_mgmt::BindTarget,
+    pub dst:           crate::binding_mgmt::BindTarget,
 }
 
 impl BindingTableRecord {
@@ -305,16 +290,13 @@ impl BindingTableRecord {
                 buf[11] = 0x01;
                 buf[12..14].copy_from_slice(&group.to_le_bytes());
                 Ok(14)
-            }
-            crate::binding_mgmt::BindTarget::Unicast {
-                dst_addr,
-                dst_endpoint,
-            } => {
+            },
+            crate::binding_mgmt::BindTarget::Unicast { dst_addr, dst_endpoint } => {
                 buf[11] = 0x03;
                 buf[12..20].copy_from_slice(&dst_addr);
                 buf[20] = dst_endpoint;
                 Ok(21)
-            }
+            },
         }
     }
 
@@ -334,43 +316,28 @@ impl BindingTableRecord {
                 }
                 let g = u16::from_le_bytes([data[12], data[13]]);
                 (crate::binding_mgmt::BindTarget::Group(g), 14)
-            }
+            },
             0x03 => {
                 if data.len() < 21 {
                     return Err(ZdoError::InvalidLength);
                 }
                 let mut dst_addr = [0u8; 8];
                 dst_addr.copy_from_slice(&data[12..20]);
-                (
-                    crate::binding_mgmt::BindTarget::Unicast {
-                        dst_addr,
-                        dst_endpoint: data[20],
-                    },
-                    21,
-                )
-            }
+                (crate::binding_mgmt::BindTarget::Unicast { dst_addr, dst_endpoint: data[20] }, 21)
+            },
             _ => return Err(ZdoError::InvalidData),
         };
-        Ok((
-            Self {
-                src_addr,
-                src_endpoint,
-                cluster_id,
-                dst_addr_mode,
-                dst,
-            },
-            consumed,
-        ))
+        Ok((Self { src_addr, src_endpoint, cluster_id, dst_addr_mode, dst }, consumed))
     }
 }
 
 /// Mgmt_Bind_rsp.
 #[derive(Debug, Clone)]
 pub struct MgmtBindRsp {
-    pub status: crate::ZdpStatus,
+    pub status:                crate::ZdpStatus,
     pub binding_table_entries: u8,
-    pub start_index: u8,
-    pub binding_table_list: Vec<BindingTableRecord, 16>,
+    pub start_index:           u8,
+    pub binding_table_list:    Vec<BindingTableRecord, 16>,
 }
 
 impl MgmtBindRsp {
@@ -408,12 +375,7 @@ impl MgmtBindRsp {
             let _ = binding_table_list.push(rec);
             off += consumed;
         }
-        Ok(Self {
-            status,
-            binding_table_entries,
-            start_index,
-            binding_table_list,
-        })
+        Ok(Self { status, binding_table_entries, start_index, binding_table_list })
     }
 }
 
@@ -424,9 +386,9 @@ impl MgmtBindRsp {
 /// Options byte: bit 6 = Remove Children, bit 7 = Rejoin.
 #[derive(Debug, Clone, Copy)]
 pub struct MgmtLeaveReq {
-    pub device_address: IeeeAddress,
+    pub device_address:  IeeeAddress,
     pub remove_children: bool,
-    pub rejoin: bool,
+    pub rejoin:          bool,
 }
 
 impl MgmtLeaveReq {
@@ -447,11 +409,7 @@ impl MgmtLeaveReq {
         }
         let mut device_address = [0u8; 8];
         device_address.copy_from_slice(&data[0..8]);
-        Ok(Self {
-            device_address,
-            remove_children: data[8] & 0x40 != 0,
-            rejoin: data[8] & 0x80 != 0,
-        })
+        Ok(Self { device_address, remove_children: data[8] & 0x40 != 0, rejoin: data[8] & 0x80 != 0 })
     }
 }
 
@@ -474,9 +432,7 @@ impl MgmtLeaveRsp {
         if data.is_empty() {
             return Err(ZdoError::InvalidLength);
         }
-        Ok(Self {
-            status: crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?,
-        })
+        Ok(Self { status: crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)? })
     }
 }
 
@@ -507,10 +463,7 @@ impl MgmtPermitJoiningReq {
         if data.len() < Self::SIZE {
             return Err(ZdoError::InvalidLength);
         }
-        Ok(Self {
-            permit_duration: data[0],
-            tc_significance: data[1],
-        })
+        Ok(Self { permit_duration: data[0], tc_significance: data[1] })
     }
 }
 
@@ -524,36 +477,22 @@ pub type MgmtPermitJoiningRsp = MgmtLeaveRsp;
 /// The format depends on the `scan_duration` field:
 /// * 0x00..=0x05 — energy detection scan, `scan_count` follows.
 /// * 0xFE — channel change, `nwk_update_id` follows.
-/// * 0xFF — NWK manager address change, `nwk_update_id` + `nwk_manager_addr` follow.
+/// * 0xFF — NWK manager address change, `nwk_update_id` + `nwk_manager_addr`
+///   follow.
 #[derive(Debug, Clone)]
 pub enum MgmtNwkUpdateReq {
     /// Energy-detection scan request.
-    EdScan {
-        scan_channels: u32,
-        scan_duration: u8,
-        scan_count: u8,
-    },
+    EdScan { scan_channels: u32, scan_duration: u8, scan_count: u8 },
     /// Channel change request.
-    ChannelChange {
-        scan_channels: u32,
-        nwk_update_id: u8,
-    },
+    ChannelChange { scan_channels: u32, nwk_update_id: u8 },
     /// NWK manager address change.
-    ManagerChange {
-        scan_channels: u32,
-        nwk_update_id: u8,
-        nwk_manager_addr: ShortAddress,
-    },
+    ManagerChange { scan_channels: u32, nwk_update_id: u8, nwk_manager_addr: ShortAddress },
 }
 
 impl MgmtNwkUpdateReq {
     pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         match self {
-            Self::EdScan {
-                scan_channels,
-                scan_duration,
-                scan_count,
-            } => {
+            Self::EdScan { scan_channels, scan_duration, scan_count } => {
                 if buf.len() < 6 {
                     return Err(ZdoError::BufferTooSmall);
                 }
@@ -561,11 +500,8 @@ impl MgmtNwkUpdateReq {
                 buf[4] = *scan_duration;
                 buf[5] = *scan_count;
                 Ok(6)
-            }
-            Self::ChannelChange {
-                scan_channels,
-                nwk_update_id,
-            } => {
+            },
+            Self::ChannelChange { scan_channels, nwk_update_id } => {
                 if buf.len() < 6 {
                     return Err(ZdoError::BufferTooSmall);
                 }
@@ -573,12 +509,8 @@ impl MgmtNwkUpdateReq {
                 buf[4] = 0xFE;
                 buf[5] = *nwk_update_id;
                 Ok(6)
-            }
-            Self::ManagerChange {
-                scan_channels,
-                nwk_update_id,
-                nwk_manager_addr,
-            } => {
+            },
+            Self::ManagerChange { scan_channels, nwk_update_id, nwk_manager_addr } => {
                 if buf.len() < 8 {
                     return Err(ZdoError::BufferTooSmall);
                 }
@@ -587,7 +519,7 @@ impl MgmtNwkUpdateReq {
                 buf[5] = *nwk_update_id;
                 buf[6..8].copy_from_slice(&nwk_manager_addr.0.to_le_bytes());
                 Ok(8)
-            }
+            },
         }
     }
 
@@ -602,21 +534,14 @@ impl MgmtNwkUpdateReq {
                 if data.len() < 6 {
                     return Err(ZdoError::InvalidLength);
                 }
-                Ok(Self::EdScan {
-                    scan_channels,
-                    scan_duration,
-                    scan_count: data[5],
-                })
-            }
+                Ok(Self::EdScan { scan_channels, scan_duration, scan_count: data[5] })
+            },
             0xFE => {
                 if data.len() < 6 {
                     return Err(ZdoError::InvalidLength);
                 }
-                Ok(Self::ChannelChange {
-                    scan_channels,
-                    nwk_update_id: data[5],
-                })
-            }
+                Ok(Self::ChannelChange { scan_channels, nwk_update_id: data[5] })
+            },
             0xFF => {
                 if data.len() < 8 {
                     return Err(ZdoError::InvalidLength);
@@ -626,7 +551,7 @@ impl MgmtNwkUpdateReq {
                     nwk_update_id: data[5],
                     nwk_manager_addr: ShortAddress(u16::from_le_bytes([data[6], data[7]])),
                 })
-            }
+            },
             _ => Err(ZdoError::InvalidData),
         }
     }
@@ -640,11 +565,11 @@ impl MgmtNwkUpdateReq {
 /// ```
 #[derive(Debug, Clone)]
 pub struct MgmtNwkUpdateRsp {
-    pub status: crate::ZdpStatus,
-    pub scanned_channels: u32,
-    pub total_transmissions: u16,
+    pub status:                crate::ZdpStatus,
+    pub scanned_channels:      u32,
+    pub total_transmissions:   u16,
     pub transmission_failures: u16,
-    pub energy_values: Vec<u8, 16>,
+    pub energy_values:         Vec<u8, 16>,
 }
 
 impl MgmtNwkUpdateRsp {
@@ -678,12 +603,6 @@ impl MgmtNwkUpdateRsp {
             }
             let _ = energy_values.push(data[10 + i]);
         }
-        Ok(Self {
-            status,
-            scanned_channels,
-            total_transmissions,
-            transmission_failures,
-            energy_values,
-        })
+        Ok(Self { status, scanned_channels, total_transmissions, transmission_failures, energy_values })
     }
 }

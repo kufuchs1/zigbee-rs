@@ -19,11 +19,13 @@
 //! `green-power-translation-table.c` (`copyTranslationTableEntryToBuffer`,
 //! `emberAfGreenPowerClusterGpTranslationTableUpdateCallback`).
 
+use crate::{
+    Error,
+    Result,
+    codec::{Reader, Writer},
+    types::{ApplicationId, CommunicationMode, GpdId, KeyType, SecurityLevel},
+};
 use zigbee_crypto::AesKey;
-
-use crate::codec::{Reader, Writer};
-use crate::types::{ApplicationId, CommunicationMode, GpdId, KeyType, SecurityLevel};
-use crate::{Error, Result};
 
 /// GP Pairing Configuration `Actions` field.
 pub mod pairing_action {
@@ -105,11 +107,8 @@ fn read_gpd_id(r: &mut Reader<'_>, app: ApplicationId) -> Result<GpdId> {
         ApplicationId::SrcId => Ok(GpdId::SrcId(r.u32()?)),
         ApplicationId::Ieee => {
             let ieee = r.array::<8>()?;
-            Ok(GpdId::Ieee {
-                ieee,
-                endpoint: r.u8()?,
-            })
-        }
+            Ok(GpdId::Ieee { ieee, endpoint: r.u8()? })
+        },
         ApplicationId::Lped => Err(Error::Unsupported),
     }
 }
@@ -120,7 +119,7 @@ fn write_gpd_id(w: &mut Writer<'_>, id: &GpdId) -> Result<()> {
         GpdId::Ieee { ieee, endpoint } => {
             w.bytes(&ieee)?;
             w.u8(endpoint)
-        }
+        },
     }
 }
 
@@ -128,32 +127,32 @@ fn write_gpd_id(w: &mut Writer<'_>, id: &GpdId) -> Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PairingSecurity {
     /// Security level (the reserved level is rejected by the sink).
-    pub level: SecurityLevel,
+    pub level:    SecurityLevel,
     /// Key type.
     pub key_type: KeyType,
     /// GPD key.
-    pub key: AesKey,
+    pub key:      AesKey,
 }
 
 /// GP Pairing Configuration application information.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ApplicationInformation<'a> {
     /// [`app_info`] bits.
-    pub bits: u8,
+    pub bits:                    u8,
     /// Manufacturer ID ([`app_info::MANUFACTURER_ID`]).
-    pub manufacturer_id: Option<u16>,
+    pub manufacturer_id:         Option<u16>,
     /// Model ID ([`app_info::MODEL_ID`]).
-    pub model_id: Option<u16>,
+    pub model_id:                Option<u16>,
     /// GPD command list ([`app_info::GPD_COMMANDS`]).
-    pub gpd_commands: &'a [u8],
+    pub gpd_commands:            &'a [u8],
     /// Server cluster IDs, little-endian `u16` each
     /// ([`app_info::CLUSTER_LIST`]).
-    pub server_clusters: &'a [u8],
+    pub server_clusters:         &'a [u8],
     /// Client cluster IDs, little-endian `u16` each.
-    pub client_clusters: &'a [u8],
+    pub client_clusters:         &'a [u8],
     /// Switch information after its length byte
     /// ([`app_info::SWITCH_INFORMATION`]): configuration, current contacts.
-    pub switch_information: &'a [u8],
+    pub switch_information:      &'a [u8],
     /// Total number of reports, number of reports and the report
     /// descriptors ([`app_info::APPLICATION_DESCRIPTION`]); the descriptors
     /// run to the end of the frame.
@@ -164,58 +163,49 @@ pub struct ApplicationInformation<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PairingConfiguration<'a> {
     /// `Actions` ([`pairing_action`]).
-    pub actions: u8,
+    pub actions:                    u8,
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:                     GpdId,
     /// Communication mode.
-    pub communication_mode: CommunicationMode,
+    pub communication_mode:         CommunicationMode,
     /// GPD MAC sequence number capability.
-    pub mac_seq_cap: bool,
+    pub mac_seq_cap:                bool,
     /// GPD RxOnCapability.
-    pub rx_on_cap: bool,
+    pub rx_on_cap:                  bool,
     /// GPD fixed location.
-    pub fixed_location: bool,
+    pub fixed_location:             bool,
     /// GPD DeviceID.
-    pub device_id: u8,
+    pub device_id:                  u8,
     /// Group list of [`CommunicationMode::CommissionedGroupcast`]: (group,
     /// alias) pairs, 4 bytes each, little-endian.
-    pub groups: &'a [u8],
+    pub groups:                     &'a [u8],
     /// Assigned alias.
-    pub assigned_alias: Option<u16>,
+    pub assigned_alias:             Option<u16>,
     /// Groupcast radius.
-    pub groupcast_radius: u8,
+    pub groupcast_radius:           u8,
     /// `SecurityUse` fields.
-    pub security: Option<PairingSecurity>,
+    pub security:                   Option<PairingSecurity>,
     /// GPD security frame counter (present with security or the sequence
     /// number capability).
-    pub frame_counter: Option<u32>,
+    pub frame_counter:              Option<u32>,
     /// `NumberOfPairedEndpoints` ([`paired_endpoints`] or a count).
     pub number_of_paired_endpoints: u8,
     /// Paired endpoints (when the count is 1..=0xFC).
-    pub paired_endpoints: &'a [u8],
+    pub paired_endpoints:           &'a [u8],
     /// Application information.
-    pub application_information: Option<ApplicationInformation<'a>>,
+    pub application_information:    Option<ApplicationInformation<'a>>,
 }
 
 impl<'a> PairingConfiguration<'a> {
     /// The action sub-field.
-    pub fn action(&self) -> u8 {
-        self.actions & pairing_action::ACTION_MASK
-    }
+    pub fn action(&self) -> u8 { self.actions & pairing_action::ACTION_MASK }
 
     /// Whether the sink must send GP Pairing.
-    pub fn send_gp_pairing(&self) -> bool {
-        self.actions & pairing_action::SEND_GP_PAIRING != 0
-    }
+    pub fn send_gp_pairing(&self) -> bool { self.actions & pairing_action::SEND_GP_PAIRING != 0 }
 
     /// The commissioned (group, alias) pairs; alias `0xFFFF` means derived.
     pub fn group_list(&self) -> impl Iterator<Item = (u16, u16)> + 'a {
-        self.groups.chunks_exact(4).map(|c| {
-            (
-                u16::from_le_bytes([c[0], c[1]]),
-                u16::from_le_bytes([c[2], c[3]]),
-            )
-        })
+        self.groups.chunks_exact(4).map(|c| (u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]])))
     }
 
     /// The 16-bit options field.
@@ -289,43 +279,26 @@ impl<'a> PairingConfiguration<'a> {
         } else {
             &[]
         };
-        let assigned_alias = if o & (1 << 8) != 0 {
-            Some(r.u16()?)
-        } else {
-            None
-        };
+        let assigned_alias = if o & (1 << 8) != 0 { Some(r.u16()?) } else { None };
         let groupcast_radius = r.u8()?;
-        let security_options = if o & (1 << 9) != 0 {
-            Some(r.u8()?)
-        } else {
-            None
-        };
+        let security_options = if o & (1 << 9) != 0 { Some(r.u8()?) } else { None };
         let mac_seq_cap = o & (1 << 5) != 0;
-        let frame_counter = if security_options.is_some() || mac_seq_cap {
-            Some(r.u32()?)
-        } else {
-            None
-        };
+        let frame_counter = if security_options.is_some() || mac_seq_cap { Some(r.u32()?) } else { None };
         let security = match security_options {
             Some(so) => Some(PairingSecurity {
-                level: SecurityLevel::from_bits(so),
+                level:    SecurityLevel::from_bits(so),
                 key_type: KeyType::from_bits(so >> 2)?,
-                key: r.array::<16>()?,
+                key:      r.array::<16>()?,
             }),
             None => None,
         };
         let number_of_paired_endpoints = r.u8()?;
-        let paired_endpoints =
-            if (1..paired_endpoints::RESERVED).contains(&number_of_paired_endpoints) {
-                r.bytes(number_of_paired_endpoints as usize)?
-            } else {
-                &[]
-            };
-        let application_information = if o & (1 << 10) != 0 {
-            Some(decode_app_info(&mut r)?)
+        let paired_endpoints = if (1..paired_endpoints::RESERVED).contains(&number_of_paired_endpoints) {
+            r.bytes(number_of_paired_endpoints as usize)?
         } else {
-            None
+            &[]
         };
+        let application_information = if o & (1 << 10) != 0 { Some(decode_app_info(&mut r)?) } else { None };
         r.finish()?;
         Ok(Self {
             actions,
@@ -349,10 +322,7 @@ impl<'a> PairingConfiguration<'a> {
 
 fn decode_app_info<'a>(r: &mut Reader<'a>) -> Result<ApplicationInformation<'a>> {
     let bits = r.u8()?;
-    let mut info = ApplicationInformation {
-        bits,
-        ..ApplicationInformation::default()
-    };
+    let mut info = ApplicationInformation { bits, ..ApplicationInformation::default() };
     if bits & app_info::MANUFACTURER_ID != 0 {
         info.manufacturer_id = Some(r.u16()?);
     }
@@ -385,13 +355,9 @@ fn encode_app_info(w: &mut Writer<'_>, info: &ApplicationInformation<'_>) -> Res
     let present = |bit: u8, has: bool| (info.bits & bit != 0) == has;
     if !present(MANUFACTURER_ID, info.manufacturer_id.is_some())
         || !present(MODEL_ID, info.model_id.is_some())
-        || !present(
-            APPLICATION_DESCRIPTION,
-            info.application_description.is_some(),
-        )
+        || !present(APPLICATION_DESCRIPTION, info.application_description.is_some())
         || (info.bits & GPD_COMMANDS == 0 && !info.gpd_commands.is_empty())
-        || (info.bits & CLUSTER_LIST == 0
-            && !(info.server_clusters.is_empty() && info.client_clusters.is_empty()))
+        || (info.bits & CLUSTER_LIST == 0 && !(info.server_clusters.is_empty() && info.client_clusters.is_empty()))
         || (info.bits & SWITCH_INFORMATION == 0 && !info.switch_information.is_empty())
         || !info.server_clusters.len().is_multiple_of(2)
         || !info.client_clusters.len().is_multiple_of(2)
@@ -414,9 +380,7 @@ fn encode_app_info(w: &mut Writer<'_>, info: &ApplicationInformation<'_>) -> Res
         w.bytes(info.gpd_commands)?;
     }
     if info.bits & CLUSTER_LIST != 0 {
-        w.u8(
-            (info.server_clusters.len() / 2) as u8 | ((info.client_clusters.len() / 2) as u8) << 4
-        )?;
+        w.u8((info.server_clusters.len() / 2) as u8 | ((info.client_clusters.len() / 2) as u8) << 4)?;
         w.bytes(info.server_clusters)?;
         w.bytes(info.client_clusters)?;
     }
@@ -449,19 +413,19 @@ pub enum TtPayload<'a> {
 pub struct TranslationRecord<'a> {
     /// Translation Table index (Update only; GP 1.1 sends 0xFF and the sink
     /// ignores it).
-    pub index: u8,
+    pub index:           u8,
     /// GPD CommandID.
-    pub gpd_command: u8,
+    pub gpd_command:     u8,
     /// Target endpoint on the sink ([`PASS_TO_APPLICATION`]: untranslated).
-    pub endpoint: u8,
+    pub endpoint:        u8,
     /// Zigbee profile.
-    pub profile: u16,
+    pub profile:         u16,
     /// Zigbee cluster.
-    pub cluster: u16,
+    pub cluster:         u16,
     /// Zigbee (ZCL cluster-specific) command.
-    pub zcl_command: u8,
+    pub zcl_command:     u8,
     /// Zigbee payload.
-    pub payload: TtPayload<'a>,
+    pub payload:         TtPayload<'a>,
     /// Additional information block contents (after its length byte).
     pub additional_info: Option<&'a [u8]>,
 }
@@ -485,16 +449,7 @@ impl<'a> TranslationRecord<'a> {
         } else {
             None
         };
-        Ok(Self {
-            index,
-            gpd_command,
-            endpoint,
-            profile,
-            cluster,
-            zcl_command,
-            payload,
-            additional_info,
-        })
+        Ok(Self { index, gpd_command, endpoint, profile, cluster, zcl_command, payload, additional_info })
     }
 
     /// Write the record (`index`: the Update layout with the index byte).
@@ -516,7 +471,7 @@ impl<'a> TranslationRecord<'a> {
                 }
                 w.u8(p.len() as u8)?;
                 w.bytes(p)?;
-            }
+            },
         }
         if let Some(info) = self.additional_info {
             if info.len() > u8::MAX as usize {
@@ -530,16 +485,14 @@ impl<'a> TranslationRecord<'a> {
 
     /// The (GPD command, endpoint, profile, cluster) part of the quintuple
     /// that identifies translations for Replace and Remove.
-    pub fn key(&self) -> (u8, u8, u16, u16) {
-        (self.gpd_command, self.endpoint, self.profile, self.cluster)
-    }
+    pub fn key(&self) -> (u8, u8, u16, u16) { (self.gpd_command, self.endpoint, self.profile, self.cluster) }
 }
 
 /// Iterator over translations validated by a decoder.
 pub struct Translations<'a> {
-    reader: Reader<'a>,
-    left: u8,
-    index: bool,
+    reader:     Reader<'a>,
+    left:       u8,
+    index:      bool,
     additional: bool,
 }
 
@@ -559,32 +512,28 @@ impl<'a> Iterator for Translations<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TranslationTableUpdate<'a> {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:          GpdId,
     /// [`tt_action`].
-    pub action: u8,
+    pub action:          u8,
     /// The translations carry an additional information block.
     pub additional_info: bool,
-    count: u8,
-    translations: &'a [u8],
+    count:               u8,
+    translations:        &'a [u8],
 }
 
 impl<'a> TranslationTableUpdate<'a> {
     /// Number of translations.
-    pub fn len(&self) -> usize {
-        self.count as usize
-    }
+    pub fn len(&self) -> usize { self.count as usize }
 
     /// Whether the update carries no translation.
-    pub fn is_empty(&self) -> bool {
-        self.count == 0
-    }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
 
     /// The translations.
     pub fn translations(&self) -> Translations<'a> {
         Translations {
-            reader: Reader::new(self.translations),
-            left: self.count,
-            index: true,
+            reader:     Reader::new(self.translations),
+            left:       self.count,
+            index:      true,
             additional: self.additional_info,
         }
     }
@@ -606,30 +555,17 @@ impl<'a> TranslationTableUpdate<'a> {
             TranslationRecord::read(&mut check, true, additional_info)?;
         }
         check.finish()?;
-        Ok(Self {
-            gpd_id,
-            action,
-            additional_info,
-            count,
-            translations,
-        })
+        Ok(Self { gpd_id, action, additional_info, count, translations })
     }
 
     /// Encode an update of `records` (at most
     /// [`MAX_TRANSLATIONS_PER_UPDATE`]; all with or all without an
     /// additional information block) into `out`.
-    pub fn encode(
-        gpd_id: &GpdId,
-        action: u8,
-        records: &[TranslationRecord<'_>],
-        out: &mut [u8],
-    ) -> Result<usize> {
+    pub fn encode(gpd_id: &GpdId, action: u8, records: &[TranslationRecord<'_>], out: &mut [u8]) -> Result<usize> {
         let additional = records.first().is_some_and(|t| t.additional_info.is_some());
         if records.len() > MAX_TRANSLATIONS_PER_UPDATE
             || action > tt_action::REMOVE
-            || records
-                .iter()
-                .any(|t| t.additional_info.is_some() != additional)
+            || records.iter().any(|t| t.additional_info.is_some() != additional)
         {
             return Err(Error::Unsupported);
         }
@@ -679,29 +615,25 @@ impl TranslationTableRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TranslationTableResponse<'a> {
     /// ZCL status (SUCCESS, NOT_FOUND, INSUFFICIENT_SPACE).
-    pub status: u8,
+    pub status:          u8,
     /// ApplicationID of every entry.
-    pub application_id: ApplicationId,
+    pub application_id:  ApplicationId,
     /// The entries carry an additional information block.
     pub additional_info: bool,
     /// Entries in the sink's table.
-    pub total: u8,
+    pub total:           u8,
     /// Index of the first entry.
-    pub start_index: u8,
-    count: u8,
-    entries: &'a [u8],
+    pub start_index:     u8,
+    count:               u8,
+    entries:             &'a [u8],
 }
 
 impl<'a> TranslationTableResponse<'a> {
     /// Number of entries in this response.
-    pub fn len(&self) -> usize {
-        self.count as usize
-    }
+    pub fn len(&self) -> usize { self.count as usize }
 
     /// Whether the response carries no entry.
-    pub fn is_empty(&self) -> bool {
-        self.count == 0
-    }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
 
     /// The entries.
     pub fn entries(&self) -> impl Iterator<Item = (GpdId, TranslationRecord<'a>)> + 'a {
@@ -734,15 +666,7 @@ impl<'a> TranslationTableResponse<'a> {
             TranslationRecord::read(&mut check, false, additional_info)?;
         }
         check.finish()?;
-        Ok(Self {
-            status,
-            application_id,
-            additional_info,
-            total,
-            start_index,
-            count,
-            entries,
-        })
+        Ok(Self { status, application_id, additional_info, total, start_index, count, entries })
     }
 
     /// Encode the fixed header; entries are appended with
@@ -762,11 +686,7 @@ impl<'a> TranslationTableResponse<'a> {
     }
 
     /// Encode one entry (GPD ID and the translation) into `out`.
-    pub fn encode_entry(
-        gpd_id: &GpdId,
-        record: &TranslationRecord<'_>,
-        out: &mut [u8],
-    ) -> Result<usize> {
+    pub fn encode_entry(gpd_id: &GpdId, record: &TranslationRecord<'_>, out: &mut [u8]) -> Result<usize> {
         let mut w = Writer::new(out);
         write_gpd_id(&mut w, gpd_id)?;
         record.write(&mut w, false)?;
@@ -779,15 +699,15 @@ impl<'a> TranslationTableResponse<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SinkTableResponse<'a> {
     /// ZCL status (SUCCESS, NOT_FOUND).
-    pub status: u8,
+    pub status:      u8,
     /// Non-empty Sink Table entries of the sink.
-    pub total: u8,
+    pub total:       u8,
     /// Index of the first entry (0xFF for a request by GPD ID).
     pub start_index: u8,
     /// Entries in this response.
-    pub count: u8,
+    pub count:       u8,
     /// The encoded entries.
-    pub entries: &'a [u8],
+    pub entries:     &'a [u8],
 }
 
 impl<'a> SinkTableResponse<'a> {
@@ -795,11 +715,11 @@ impl<'a> SinkTableResponse<'a> {
     pub fn decode(buf: &'a [u8]) -> Result<Self> {
         let mut r = Reader::new(buf);
         Ok(Self {
-            status: r.u8()?,
-            total: r.u8()?,
+            status:      r.u8()?,
+            total:       r.u8()?,
             start_index: r.u8()?,
-            count: r.u8()?,
-            entries: r.rest(),
+            count:       r.u8()?,
+            entries:     r.rest(),
         })
     }
 
@@ -817,11 +737,11 @@ impl<'a> SinkTableResponse<'a> {
                 Ok((entry, used)) => {
                     rest = &rest[used..];
                     Some(Ok(entry))
-                }
+                },
                 Err(e) => {
                     left = 0;
                     Some(Err(e))
-                }
+                },
             }
         })
     }
@@ -832,15 +752,15 @@ impl<'a> SinkTableResponse<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProxyTableResponse<'a> {
     /// ZCL status (SUCCESS, NOT_FOUND).
-    pub status: u8,
+    pub status:      u8,
     /// Non-empty Proxy Table entries of the proxy.
-    pub total: u8,
+    pub total:       u8,
     /// Index of the first entry (0xFF for a request by GPD ID).
     pub start_index: u8,
     /// Entries in this response.
-    pub count: u8,
+    pub count:       u8,
     /// The encoded entries.
-    pub entries: &'a [u8],
+    pub entries:     &'a [u8],
 }
 
 impl<'a> ProxyTableResponse<'a> {
@@ -848,19 +768,17 @@ impl<'a> ProxyTableResponse<'a> {
     pub fn decode(buf: &'a [u8]) -> Result<Self> {
         let mut r = Reader::new(buf);
         Ok(Self {
-            status: r.u8()?,
-            total: r.u8()?,
+            status:      r.u8()?,
+            total:       r.u8()?,
             start_index: r.u8()?,
-            count: r.u8()?,
-            entries: r.rest(),
+            count:       r.u8()?,
+            entries:     r.rest(),
         })
     }
 
     /// The encoded bytes of each entry with the decoded entry; an entry
     /// that does not decode ends the iteration with an error.
-    pub fn entries(
-        &self,
-    ) -> impl Iterator<Item = Result<(&'a [u8], crate::proxy::ProxyEntry)>> + 'a {
+    pub fn entries(&self) -> impl Iterator<Item = Result<(&'a [u8], crate::proxy::ProxyEntry)>> + 'a {
         let mut rest = self.entries;
         let mut left = self.count;
         core::iter::from_fn(move || {
@@ -873,11 +791,11 @@ impl<'a> ProxyTableResponse<'a> {
                     let bytes = &rest[..used];
                     rest = &rest[used..];
                     Some(Ok((bytes, entry)))
-                }
+                },
                 Err(e) => {
                     left = 0;
                     Some(Err(e))
-                }
+                },
             }
         })
     }
@@ -900,8 +818,7 @@ mod tests {
         0x00, // groupcast radius
         0x13, // security options: level 3, key type individual (0b100)
         0x10, 0x00, 0x00, 0x00, // frame counter
-        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
-        0xFF, // key
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, // key
         0x01, 0x01, // 1 paired endpoint: 1
         0x07, // app info: manufacturer, model, GPD commands
         0x6B, 0x12, // manufacturer
@@ -915,26 +832,14 @@ mod tests {
         assert_eq!(pc.action(), pairing_action::REPLACE);
         assert!(pc.send_gp_pairing());
         assert_eq!(pc.gpd_id, GpdId::SrcId(0x7C1D_3E41));
-        assert_eq!(
-            pc.communication_mode,
-            CommunicationMode::CommissionedGroupcast
-        );
-        assert_eq!(
-            pc.group_list().collect::<heapless::Vec<_, 2>>(),
-            [(0x0B84, 0xFFFF)]
-        );
+        assert_eq!(pc.communication_mode, CommunicationMode::CommissionedGroupcast);
+        assert_eq!(pc.group_list().collect::<heapless::Vec<_, 2>>(), [(0x0B84, 0xFFFF)]);
         let s = pc.security.unwrap();
-        assert_eq!(
-            (s.level, s.key_type),
-            (SecurityLevel::Encrypted, KeyType::IndividualKey)
-        );
+        assert_eq!((s.level, s.key_type), (SecurityLevel::Encrypted, KeyType::IndividualKey));
         assert_eq!(pc.frame_counter, Some(0x10));
         assert_eq!(pc.paired_endpoints, &[0x01]);
         let info = pc.application_information.unwrap();
-        assert_eq!(
-            (info.manufacturer_id, info.model_id),
-            (Some(0x126B), Some(0x0034))
-        );
+        assert_eq!((info.manufacturer_id, info.model_id), (Some(0x126B), Some(0x0034)));
         assert_eq!(info.gpd_commands, &[0x20, 0x21, 0x22]);
         let mut out = [0u8; 64];
         let n = pc.encode(&mut out).unwrap();
@@ -949,36 +854,19 @@ mod tests {
         assert_eq!(pc.action(), pairing_action::REMOVE_GPD);
         assert!(!pc.send_gp_pairing());
         assert_eq!(pc.communication_mode, CommunicationMode::DerivedGroupcast);
-        assert_eq!(
-            pc.number_of_paired_endpoints,
-            paired_endpoints::SINK_DERIVES
-        );
+        assert_eq!(pc.number_of_paired_endpoints, paired_endpoints::SINK_DERIVES);
         assert!(pc.paired_endpoints.is_empty());
         let mut out = [0u8; 16];
         let n = pc.encode(&mut out).unwrap();
         assert_eq!(&out[..n], &raw);
         // Truncated, trailing, IEEE application id.
-        assert_eq!(
-            PairingConfiguration::decode(&raw[..9]),
-            Err(Error::Truncated)
-        );
+        assert_eq!(PairingConfiguration::decode(&raw[..9]), Err(Error::Truncated));
         let mut long = [0u8; 11];
         long[..10].copy_from_slice(&raw);
-        assert_eq!(
-            PairingConfiguration::decode(&long),
-            Err(Error::TrailingBytes)
-        );
-        let ieee = [
-            0x01, 0x02, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 0x01, 0x02, 0x00, 0x00,
-        ];
+        assert_eq!(PairingConfiguration::decode(&long), Err(Error::TrailingBytes));
+        let ieee = [0x01, 0x02, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 0x01, 0x02, 0x00, 0x00];
         let pc = PairingConfiguration::decode(&ieee).unwrap();
-        assert_eq!(
-            pc.gpd_id,
-            GpdId::Ieee {
-                ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-                endpoint: 1
-            }
-        );
+        assert_eq!(pc.gpd_id, GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 1 });
         assert_eq!(pc.communication_mode, CommunicationMode::FullUnicast);
     }
 
@@ -988,8 +876,8 @@ mod tests {
         // app info: cluster list (1 server 0x0402, 1 client 0x0006), switch
         // information (2 bytes), application description (1 of 1 report).
         let raw = [
-            0x01, 0x28, 0x04, 0x11, 0x22, 0x33, 0x44, 0x30, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00,
-            0x38, 0x11, 0x02, 0x04, 0x06, 0x00, 0x02, 0x41, 0x0F, 0x01, 0x01, 0xAA, 0xBB,
+            0x01, 0x28, 0x04, 0x11, 0x22, 0x33, 0x44, 0x30, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00, 0x38, 0x11, 0x02, 0x04,
+            0x06, 0x00, 0x02, 0x41, 0x0F, 0x01, 0x01, 0xAA, 0xBB,
         ];
         let pc = PairingConfiguration::decode(&raw).unwrap();
         assert_eq!(pc.frame_counter, Some(5));
@@ -998,10 +886,7 @@ mod tests {
         assert_eq!(info.server_clusters, &[0x02, 0x04]);
         assert_eq!(info.client_clusters, &[0x06, 0x00]);
         assert_eq!(info.switch_information, &[0x41, 0x0F]);
-        assert_eq!(
-            info.application_description,
-            Some((1, 1, &[0xAA, 0xBB][..]))
-        );
+        assert_eq!(info.application_description, Some((1, 1, &[0xAA, 0xBB][..])));
         let mut out = [0u8; 64];
         let n = pc.encode(&mut out).unwrap();
         assert_eq!(&out[..n], &raw);
@@ -1023,10 +908,7 @@ mod tests {
         let raw = &TT_UPDATE[..27];
         let u = TranslationTableUpdate::decode(raw).unwrap();
         assert_eq!(u.gpd_id, GpdId::SrcId(0x7C1D_3E41));
-        assert_eq!(
-            (u.action, u.len(), u.additional_info),
-            (tt_action::ADD, 2, false)
-        );
+        assert_eq!((u.action, u.len(), u.additional_info), (tt_action::ADD, 2, false));
         let t: heapless::Vec<_, 2> = u.translations().collect();
         assert_eq!(t[0].index, 0xFF);
         assert_eq!(t[0].key(), (0x22, 0x02, 0x0104, 0x0008));
@@ -1037,29 +919,19 @@ mod tests {
         let n = TranslationTableUpdate::encode(&u.gpd_id, u.action, &t, &mut out).unwrap();
         assert_eq!(&out[..n], raw);
         // Count larger than the records, trailing bytes, reserved bits.
-        assert_eq!(
-            TranslationTableUpdate::decode(&raw[..26]),
-            Err(Error::Truncated)
-        );
-        assert_eq!(
-            TranslationTableUpdate::decode(&TT_UPDATE[..28]),
-            Err(Error::TrailingBytes)
-        );
+        assert_eq!(TranslationTableUpdate::decode(&raw[..26]), Err(Error::Truncated));
+        assert_eq!(TranslationTableUpdate::decode(&TT_UPDATE[..28]), Err(Error::TrailingBytes));
         let mut reserved = [0u8; 27];
         reserved.copy_from_slice(raw);
         reserved[1] = 0x02;
-        assert_eq!(
-            TranslationTableUpdate::decode(&reserved),
-            Err(Error::Unsupported)
-        );
+        assert_eq!(TranslationTableUpdate::decode(&reserved), Err(Error::Unsupported));
     }
 
     #[test]
     fn translation_table_update_with_additional_information_block() {
         let raw = [
             0x28, 0x01, // SrcID, Replace, 1 translation, additional info
-            0x01, 0x00, 0x00, 0x00, 0xFF, 0x69, 0x01, 0x04, 0x01, 0x06, 0x00, 0x02, 0x00, 0x03,
-            0x01, 0x01, 0x01,
+            0x01, 0x00, 0x00, 0x00, 0xFF, 0x69, 0x01, 0x04, 0x01, 0x06, 0x00, 0x02, 0x00, 0x03, 0x01, 0x01, 0x01,
         ];
         let u = TranslationTableUpdate::decode(&raw).unwrap();
         assert!(u.additional_info);
@@ -1072,27 +944,21 @@ mod tests {
     fn translation_table_response_round_trips() {
         let mut out = [0u8; 64];
         let rec = TranslationRecord {
-            index: 0xFF,
-            gpd_command: 0x22,
-            endpoint: 0x02,
-            profile: 0x0104,
-            cluster: 0x0006,
-            zcl_command: 0x02,
-            payload: TtPayload::CopyGpd,
+            index:           0xFF,
+            gpd_command:     0x22,
+            endpoint:        0x02,
+            profile:         0x0104,
+            cluster:         0x0006,
+            zcl_command:     0x02,
+            payload:         TtPayload::CopyGpd,
             additional_info: None,
         };
         let id = GpdId::SrcId(0x0102_0304);
-        let mut n =
-            TranslationTableResponse::encode_header(&mut out, 0, ApplicationId::SrcId, 3, 1, 1)
-                .unwrap();
+        let mut n = TranslationTableResponse::encode_header(&mut out, 0, ApplicationId::SrcId, 3, 1, 1).unwrap();
         n += TranslationTableResponse::encode_entry(&id, &rec, &mut out[n..]).unwrap();
-        assert_eq!(
-            &out[..n],
-            &[
-                0x00, 0x00, 0x03, 0x01, 0x01, 0x04, 0x03, 0x02, 0x01, 0x22, 0x02, 0x04, 0x01, 0x06,
-                0x00, 0x02, 0xFF
-            ]
-        );
+        assert_eq!(&out[..n], &[
+            0x00, 0x00, 0x03, 0x01, 0x01, 0x04, 0x03, 0x02, 0x01, 0x22, 0x02, 0x04, 0x01, 0x06, 0x00, 0x02, 0xFF
+        ]);
         let r = TranslationTableResponse::decode(&out[..n]).unwrap();
         assert_eq!((r.status, r.total, r.start_index, r.len()), (0, 3, 1, 1));
         let (gpd, t) = r.entries().next().unwrap();

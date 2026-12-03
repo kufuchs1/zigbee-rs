@@ -15,13 +15,8 @@
 
 #[cfg(not(feature = "efr32mg24"))]
 compile_error!("efr32s2-hal: enable one chip feature (`efr32mg24`)");
-#[cfg(all(
-    feature = "efr32mg24",
-    not(any(feature = "efr32mg24-pa10", feature = "efr32mg24-pa20"))
-))]
-compile_error!(
-    "efr32s2-hal: EFR32MG24 needs its PA variant (`efr32mg24-pa10` or `efr32mg24-pa20`)"
-);
+#[cfg(all(feature = "efr32mg24", not(any(feature = "efr32mg24-pa10", feature = "efr32mg24-pa20"))))]
+compile_error!("efr32s2-hal: EFR32MG24 needs its PA variant (`efr32mg24-pa10` or `efr32mg24-pa20`)");
 #[cfg(all(feature = "efr32mg24-pa10", feature = "efr32mg24-pa20"))]
 compile_error!("efr32s2-hal: enable only one of `efr32mg24-pa10` / `efr32mg24-pa20`");
 #[cfg(all(feature = "hfxo-39mhz", not(feature = "efr32mg24")))]
@@ -47,8 +42,7 @@ pub mod power;
 pub mod radio;
 pub mod reset;
 pub mod rtcc;
-#[cfg(feature = "efr32mg24")]
-pub mod se;
+#[cfg(feature = "efr32mg24")] pub mod se;
 #[cfg(feature = "time-driver")]
 pub mod time_driver;
 pub mod usart;

@@ -1,32 +1,29 @@
 //! ZCL attribute reporting — configuration, engine, and wire formats.
 
-use crate::attribute::AttributeStore;
-use crate::clusters::AttributeStoreAccess;
-use crate::data_types::{self, ZclDataType, ZclValue};
-use crate::{AttributeId, ZclStatus};
+use crate::{
+    AttributeId,
+    ZclStatus,
+    attribute::AttributeStore,
+    clusters::AttributeStoreAccess,
+    data_types::{self, ZclDataType, ZclValue},
+};
 
 /// Compact reporting capacity for a product with one application endpoint
 /// and a small, fixed report set.
 #[cfg(feature = "compact-single-endpoint")]
 pub const MAX_REPORT_CONFIGS: usize = 4;
 /// Reduced reporting capacity for devices with tightly constrained SRAM.
-#[cfg(all(
-    not(feature = "compact-single-endpoint"),
-    feature = "constrained-memory"
-))]
+#[cfg(all(not(feature = "compact-single-endpoint"), feature = "constrained-memory"))]
 pub const MAX_REPORT_CONFIGS: usize = 8;
 /// Default reporting capacity for general-purpose products.
-#[cfg(all(
-    not(feature = "compact-single-endpoint"),
-    not(feature = "constrained-memory")
-))]
+#[cfg(all(not(feature = "compact-single-endpoint"), not(feature = "constrained-memory")))]
 pub const MAX_REPORT_CONFIGS: usize = 16;
 
 /// Direction field in a reporting configuration record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportDirection {
     /// Send reports (direction = 0x00).
-    Send = 0x00,
+    Send    = 0x00,
     /// Receive reports (direction = 0x01).
     Receive = 0x01,
 }
@@ -34,13 +31,14 @@ pub enum ReportDirection {
 /// Reporting configuration for a single attribute.
 #[derive(Debug, Clone)]
 pub struct ReportingConfig {
-    pub direction: ReportDirection,
-    pub attribute_id: AttributeId,
-    pub data_type: ZclDataType,
+    pub direction:         ReportDirection,
+    pub attribute_id:      AttributeId,
+    pub data_type:         ZclDataType,
     /// Minimum reporting interval in seconds.
-    pub min_interval: u16,
-    /// Maximum interval: 0 disables periodic reports; 0xFFFF disables automatic reports.
-    pub max_interval: u16,
+    pub min_interval:      u16,
+    /// Maximum interval: 0 disables periodic reports; 0xFFFF disables automatic
+    /// reports.
+    pub max_interval:      u16,
     /// Minimum change to trigger a report (for analog types).
     pub reportable_change: Option<ZclValue>,
 }
@@ -54,8 +52,8 @@ pub struct ConfigureReportingRequest {
 /// A single status record in the Configure Reporting Response.
 #[derive(Debug, Clone)]
 pub struct ConfigureReportingStatusRecord {
-    pub status: ZclStatus,
-    pub direction: ReportDirection,
+    pub status:       ZclStatus,
+    pub direction:    ReportDirection,
     pub attribute_id: AttributeId,
 }
 
@@ -102,9 +100,9 @@ impl ConfigureReportingResponse {
 /// An attribute report record (used in Report Attributes command 0x0A).
 #[derive(Debug, Clone)]
 pub struct AttributeReport {
-    pub id: AttributeId,
+    pub id:        AttributeId,
     pub data_type: ZclDataType,
-    pub value: ZclValue,
+    pub value:     ZclValue,
 }
 
 /// Report Attributes payload (command 0x0A).
@@ -244,8 +242,7 @@ impl ReportingConfig {
         head[0] = self.direction as u8;
         head[1..3].copy_from_slice(&self.attribute_id.0.to_le_bytes());
         if self.direction == ReportDirection::Receive {
-            buf.get_mut(3..5)?
-                .copy_from_slice(&self.max_interval.to_le_bytes());
+            buf.get_mut(3..5)?.copy_from_slice(&self.max_interval.to_le_bytes());
             return Some(5);
         }
         let body = buf.get_mut(3..8)?;
@@ -264,14 +261,14 @@ impl ReportingConfig {
 /// Internal state for a single configured report.
 #[derive(Debug, Clone)]
 struct ReportState {
-    endpoint: u8,
+    endpoint:   u8,
     cluster_id: u16,
-    config: ReportingConfig,
+    config:     ReportingConfig,
     /// Seconds elapsed since the last report was sent.
-    elapsed: u16,
+    elapsed:    u16,
     /// Last reported value (for change detection).
     last_value: Option<ZclValue>,
-    forced: bool,
+    forced:     bool,
 }
 
 impl ReportState {
@@ -309,17 +306,11 @@ pub struct ReportingEngine {
 }
 
 impl Default for ReportingEngine {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl ReportingEngine {
-    pub const fn new() -> Self {
-        Self {
-            states: heapless::Vec::new(),
-        }
-    }
+    pub const fn new() -> Self { Self { states: heapless::Vec::new() } }
 
     /// Add or replace a reporting configuration (legacy, no cluster tracking).
     pub fn configure(&mut self, config: ReportingConfig) -> Result<(), ZclStatus> {
@@ -348,14 +339,7 @@ impl ReportingEngine {
             }
         }
         self.states
-            .push(ReportState {
-                endpoint,
-                cluster_id,
-                config,
-                elapsed: 0,
-                last_value: None,
-                forced: false,
-            })
+            .push(ReportState { endpoint, cluster_id, config, elapsed: 0, last_value: None, forced: false })
             .map_err(|_| ZclStatus::InsufficientSpace)
     }
 
@@ -382,10 +366,7 @@ impl ReportingEngine {
 
     /// Check all configured reports and generate a `ReportAttributes` payload
     /// if any reports are due.
-    pub fn check_and_report<const N: usize>(
-        &mut self,
-        store: &AttributeStore<N>,
-    ) -> Option<ReportAttributes> {
+    pub fn check_and_report<const N: usize>(&mut self, store: &AttributeStore<N>) -> Option<ReportAttributes> {
         self.check_and_report_filtered(None, None, store)
     }
 
@@ -435,19 +416,15 @@ impl ReportingEngine {
                 state.reported(current);
                 if let Some(def) = store.find(state.config.attribute_id) {
                     let _ = reports.push(AttributeReport {
-                        id: state.config.attribute_id,
+                        id:        state.config.attribute_id,
                         data_type: def.data_type,
-                        value: current.clone(),
+                        value:     current.clone(),
                     });
                 }
             }
         }
 
-        if reports.is_empty() {
-            None
-        } else {
-            Some(ReportAttributes { reports })
-        }
+        if reports.is_empty() { None } else { Some(ReportAttributes { reports }) }
     }
 
     /// Check if any reporting has been configured for a specific cluster.
@@ -456,12 +433,11 @@ impl ReportingEngine {
     /// a reporting configuration. Useful for detecting when ZHA has completed
     /// its Configure Reporting step for a given cluster (interview detection).
     pub fn has_cluster_configured(&self, endpoint: u8, cluster_id: u16) -> bool {
-        self.states
-            .iter()
-            .any(|s| s.endpoint == endpoint && s.cluster_id == cluster_id)
+        self.states.iter().any(|s| s.endpoint == endpoint && s.cluster_id == cluster_id)
     }
 
-    /// Count how many distinct clusters have reporting configured on an endpoint.
+    /// Count how many distinct clusters have reporting configured on an
+    /// endpoint.
     pub fn configured_cluster_count(&self, endpoint: u8) -> usize {
         let mut count = 0u16;
         let mut seen: heapless::Vec<u16, MAX_REPORT_CONFIGS> = heapless::Vec::new();
@@ -496,12 +472,11 @@ impl ReportingEngine {
     /// Every stored configuration as `(endpoint, cluster_id, config)`, in
     /// insertion order. Used to snapshot the engine for persistence.
     pub fn configs(&self) -> impl Iterator<Item = (u8, u16, &ReportingConfig)> {
-        self.states
-            .iter()
-            .map(|s| (s.endpoint, s.cluster_id, &s.config))
+        self.states.iter().map(|s| (s.endpoint, s.cluster_id, &s.config))
     }
 
-    /// Check reports for a cluster using a type-erased attribute store (trait object).
+    /// Check reports for a cluster using a type-erased attribute store (trait
+    /// object).
     ///
     /// Appends due reports to the provided `out` vec. Used by the runtime to
     /// work with `dyn AttributeStoreAccess` without knowing the concrete `N`.
@@ -529,9 +504,9 @@ impl ReportingEngine {
                 state.reported(current);
                 if let Some(def) = store.find(state.config.attribute_id) {
                     let _ = out.push(AttributeReport {
-                        id: state.config.attribute_id,
+                        id:        state.config.attribute_id,
                         data_type: def.data_type,
-                        value: current.clone(),
+                        value:     current.clone(),
                     });
                 }
             }
@@ -540,9 +515,7 @@ impl ReportingEngine {
 }
 
 /// Whether a data type is "analog" (supports reportable change).
-fn is_analog_type(dt: ZclDataType) -> bool {
-    data_types::is_analog_type(dt)
-}
+fn is_analog_type(dt: ZclDataType) -> bool { data_types::is_analog_type(dt) }
 
 /// Read Reporting Configuration request (command 0x08).
 #[derive(Debug, Clone)]
@@ -553,7 +526,7 @@ pub struct ReadReportingConfigRequest {
 /// A single record in the Read Reporting Configuration request.
 #[derive(Debug, Clone)]
 pub struct ReadReportingConfigRecord {
-    pub direction: ReportDirection,
+    pub direction:    ReportDirection,
     pub attribute_id: AttributeId,
 }
 
@@ -574,12 +547,7 @@ impl ReadReportingConfigRequest {
             i += 1;
             let attr_id = AttributeId(u16::from_le_bytes([data[i], data[i + 1]]));
             i += 2;
-            records
-                .push(ReadReportingConfigRecord {
-                    direction,
-                    attribute_id: attr_id,
-                })
-                .ok()?;
+            records.push(ReadReportingConfigRecord { direction, attribute_id: attr_id }).ok()?;
         }
         Some(Self { records })
     }
@@ -594,13 +562,13 @@ pub struct ReadReportingConfigResponse {
 /// A single record in the Read Reporting Configuration Response.
 #[derive(Debug, Clone)]
 pub struct ReadReportingConfigResponseRecord {
-    pub status: ZclStatus,
-    pub direction: ReportDirection,
+    pub status:       ZclStatus,
+    pub direction:    ReportDirection,
     pub attribute_id: AttributeId,
     /// Present only when status == Success and direction == Send.
-    pub config: Option<ReportingConfig>,
+    pub config:       Option<ReportingConfig>,
     /// Timeout period, present when status == Success and direction == Receive.
-    pub timeout: Option<u16>,
+    pub timeout:      Option<u16>,
 }
 
 impl ReadReportingConfigResponse {
@@ -647,14 +615,14 @@ impl ReadReportingConfigResponseRecord {
                             None => {
                                 status = ZclStatus::Failure;
                                 pos = 4;
-                            }
+                            },
                         }
                     }
-                }
+                },
                 (ReportDirection::Receive, _, Some(timeout)) => {
                     buf.get_mut(4..6)?.copy_from_slice(&timeout.to_le_bytes());
                     pos = 6;
-                }
+                },
                 // A success record without its body cannot be encoded.
                 _ => status = ZclStatus::Failure,
             }
@@ -671,31 +639,22 @@ mod tests {
 
     fn config(attribute_id: u16) -> ReportingConfig {
         ReportingConfig {
-            direction: ReportDirection::Send,
-            attribute_id: AttributeId(attribute_id),
-            data_type: ZclDataType::U16,
-            min_interval: 1,
-            max_interval: 60,
+            direction:         ReportDirection::Send,
+            attribute_id:      AttributeId(attribute_id),
+            data_type:         ZclDataType::U16,
+            min_interval:      1,
+            max_interval:      60,
             reportable_change: Some(ZclValue::U16(1)),
         }
     }
 
     #[test]
     fn configure_reporting_rejects_every_incomplete_record_prefix() {
-        for complete in [
-            &[0, 0, 0, 0x21, 30, 0, 60, 0, 1, 0][..],
-            &[1, 0, 0, 30, 0][..],
-        ] {
+        for complete in [&[0, 0, 0, 0x21, 30, 0, 60, 0, 1, 0][..], &[1, 0, 0, 30, 0][..]] {
             for len in 0..complete.len() {
                 assert!(ConfigureReportingRequest::parse(&complete[..len]).is_none());
             }
-            assert_eq!(
-                ConfigureReportingRequest::parse(complete)
-                    .unwrap()
-                    .configs
-                    .len(),
-                1
-            );
+            assert_eq!(ConfigureReportingRequest::parse(complete).unwrap().configs.len(), 1);
         }
     }
 
@@ -705,13 +664,7 @@ mod tests {
         for len in 11..payload.len() {
             assert!(ConfigureReportingRequest::parse(&payload[..len]).is_none());
         }
-        assert_eq!(
-            ConfigureReportingRequest::parse(&payload)
-                .unwrap()
-                .configs
-                .len(),
-            2
-        );
+        assert_eq!(ConfigureReportingRequest::parse(&payload).unwrap().configs.len(), 2);
     }
 
     #[test]
@@ -720,13 +673,7 @@ mod tests {
         for len in [0, 1, 2, 4, 5] {
             assert!(ReadReportingConfigRequest::parse(&payload[..len]).is_none());
         }
-        assert_eq!(
-            ReadReportingConfigRequest::parse(&payload)
-                .unwrap()
-                .records
-                .len(),
-            2
-        );
+        assert_eq!(ReadReportingConfigRequest::parse(&payload).unwrap().records.len(), 2);
     }
 
     fn fixture(min: u16, max: u16) -> (ReportingEngine, AttributeStore<1>) {
@@ -739,10 +686,10 @@ mod tests {
         store
             .register(
                 AttributeDefinition {
-                    id: AttributeId(0),
+                    id:        AttributeId(0),
                     data_type: ZclDataType::U16,
-                    access: AttributeAccess::Reportable,
-                    name: "measured",
+                    access:    AttributeAccess::Reportable,
+                    name:      "measured",
                 },
                 ZclValue::U16(100),
             )
@@ -848,17 +795,10 @@ mod tests {
     fn reporting_overflow_is_explicit() {
         let mut engine = ReportingEngine::new();
         for index in 0..MAX_REPORT_CONFIGS {
-            assert_eq!(
-                engine.configure_for_cluster(1, index as u16, config(index as u16)),
-                Ok(())
-            );
+            assert_eq!(engine.configure_for_cluster(1, index as u16, config(index as u16)), Ok(()));
         }
         assert_eq!(
-            engine.configure_for_cluster(
-                1,
-                MAX_REPORT_CONFIGS as u16,
-                config(MAX_REPORT_CONFIGS as u16),
-            ),
+            engine.configure_for_cluster(1, MAX_REPORT_CONFIGS as u16, config(MAX_REPORT_CONFIGS as u16),),
             Err(ZclStatus::InsufficientSpace)
         );
     }
@@ -870,9 +810,9 @@ mod tests {
         for id in 0..3u16 {
             reports
                 .push(AttributeReport {
-                    id: AttributeId(id),
+                    id:        AttributeId(id),
                     data_type: ZclDataType::CharString,
-                    value: s.clone(),
+                    value:     s.clone(),
                 })
                 .unwrap();
         }
@@ -920,12 +860,7 @@ mod tests {
         for cap in 0..48 {
             let mut buf = [0u8; 48];
             let n = resp.serialize(&mut buf[..cap]);
-            let expected = ends
-                .iter()
-                .copied()
-                .filter(|&e| e <= cap)
-                .max()
-                .unwrap_or(0);
+            let expected = ends.iter().copied().filter(|&e| e <= cap).max().unwrap_or(0);
             assert_eq!(n, expected, "cap {cap}");
         }
     }
@@ -935,22 +870,22 @@ mod tests {
         let mut records = heapless::Vec::new();
         records
             .push(ReadReportingConfigResponseRecord {
-                status: ZclStatus::Success,
-                direction: ReportDirection::Send,
+                status:       ZclStatus::Success,
+                direction:    ReportDirection::Send,
                 attribute_id: AttributeId(7),
-                config: None,
-                timeout: None,
+                config:       None,
+                timeout:      None,
             })
             .unwrap();
         let mut digital = config(8);
         digital.data_type = ZclDataType::Bool;
         records
             .push(ReadReportingConfigResponseRecord {
-                status: ZclStatus::Success,
-                direction: ReportDirection::Send,
+                status:       ZclStatus::Success,
+                direction:    ReportDirection::Send,
                 attribute_id: AttributeId(8),
-                config: Some(digital),
-                timeout: None,
+                config:       Some(digital),
+                timeout:      None,
             })
             .unwrap();
         // Analog type with no stored reportable change: cannot be encoded.
@@ -958,60 +893,53 @@ mod tests {
         analog.reportable_change = None;
         records
             .push(ReadReportingConfigResponseRecord {
-                status: ZclStatus::Success,
-                direction: ReportDirection::Send,
+                status:       ZclStatus::Success,
+                direction:    ReportDirection::Send,
                 attribute_id: AttributeId(9),
-                config: Some(analog),
-                timeout: None,
+                config:       Some(analog),
+                timeout:      None,
             })
             .unwrap();
         let mut buf = [0u8; 32];
         let n = ReadReportingConfigResponse { records }.serialize(&mut buf);
-        assert_eq!(
-            &buf[..n],
-            &[
-                ZclStatus::Failure as u8,
-                0,
-                7,
-                0,
-                ZclStatus::Success as u8,
-                0,
-                8,
-                0,
-                ZclDataType::Bool as u8,
-                1,
-                0,
-                60,
-                0,
-                ZclStatus::Failure as u8,
-                0,
-                9,
-                0
-            ]
-        );
+        assert_eq!(&buf[..n], &[
+            ZclStatus::Failure as u8,
+            0,
+            7,
+            0,
+            ZclStatus::Success as u8,
+            0,
+            8,
+            0,
+            ZclDataType::Bool as u8,
+            1,
+            0,
+            60,
+            0,
+            ZclStatus::Failure as u8,
+            0,
+            9,
+            0
+        ]);
     }
 
     #[test]
     fn reporting_record_encode_is_the_inverse_of_parse() {
         let send = ReportingConfig {
-            direction: ReportDirection::Send,
-            attribute_id: AttributeId(0),
-            data_type: ZclDataType::I16,
-            min_interval: 30,
-            max_interval: 900,
+            direction:         ReportDirection::Send,
+            attribute_id:      AttributeId(0),
+            data_type:         ZclDataType::I16,
+            min_interval:      30,
+            max_interval:      900,
             reportable_change: Some(ZclValue::I16(50)),
         };
-        let digital = ReportingConfig {
-            data_type: ZclDataType::Bool,
-            reportable_change: None,
-            ..send.clone()
-        };
+        let digital = ReportingConfig { data_type: ZclDataType::Bool, reportable_change: None, ..send.clone() };
         let receive = ReportingConfig {
-            direction: ReportDirection::Receive,
-            attribute_id: AttributeId(7),
-            data_type: ZclDataType::NoData,
-            min_interval: 0,
-            max_interval: 120,
+            direction:         ReportDirection::Receive,
+            attribute_id:      AttributeId(7),
+            data_type:         ZclDataType::NoData,
+            min_interval:      0,
+            max_interval:      120,
             reportable_change: None,
         };
         for (config, expected_len) in [(send, 10), (digital, 8), (receive, 5)] {
@@ -1046,16 +974,9 @@ mod tests {
         engine.configure_for_cluster(2, 0x0405, config(1)).unwrap();
         let mut replacement = config(0);
         replacement.max_interval = 300;
-        engine
-            .configure_for_cluster(1, 0x0402, replacement)
-            .unwrap();
-        let listed: heapless::Vec<_, 4> = engine
-            .configs()
-            .map(|(ep, cluster, cfg)| (ep, cluster, cfg.attribute_id.0, cfg.max_interval))
-            .collect();
-        assert_eq!(
-            listed.as_slice(),
-            &[(1, 0x0402, 0, 300), (2, 0x0405, 1, 60)]
-        );
+        engine.configure_for_cluster(1, 0x0402, replacement).unwrap();
+        let listed: heapless::Vec<_, 4> =
+            engine.configs().map(|(ep, cluster, cfg)| (ep, cluster, cfg.attribute_id.0, cfg.max_interval)).collect();
+        assert_eq!(listed.as_slice(), &[(1, 0x0402, 0, 300), (2, 0x0405, 1, 60)]);
     }
 }

@@ -74,9 +74,7 @@ pub fn take_reset_cause() -> (ResetCause, u32) {
 
 /// Software reset (`SYSRESETREQ`).
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-pub fn system_reset() -> ! {
-    cortex_m::peripheral::SCB::sys_reset()
-}
+pub fn system_reset() -> ! { cortex_m::peripheral::SCB::sys_reset() }
 
 #[cfg(test)]
 mod tests {

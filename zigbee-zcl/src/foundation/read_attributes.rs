@@ -1,7 +1,10 @@
 //! Read Attributes command (0x00) and Read Attributes Response (0x01).
 
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ZclStatus};
+use crate::{
+    AttributeId,
+    ZclStatus,
+    data_types::{ZclDataType, ZclValue},
+};
 
 /// Maximum number of attributes in a single read request / response.
 pub const MAX_READ_ATTRS: usize = 16;
@@ -15,11 +18,11 @@ pub struct ReadAttributesRequest {
 /// A single record in the Read Attributes Response.
 #[derive(Debug, Clone)]
 pub struct ReadAttributeRecord {
-    pub id: AttributeId,
-    pub status: ZclStatus,
+    pub id:        AttributeId,
+    pub status:    ZclStatus,
     /// Present only when `status == Success`.
     pub data_type: ZclDataType,
-    pub value: Option<ZclValue>,
+    pub value:     Option<ZclValue>,
 }
 
 /// Read Attributes Response.
@@ -38,11 +41,8 @@ impl ReadAttributesRequest {
         // Requests naming more attributes than we can track are answered for
         // the first MAX_READ_ATTRS IDs instead of being dropped entirely; the
         // response could not carry more records in one frame anyway.
-        let attributes = data
-            .chunks_exact(2)
-            .take(MAX_READ_ATTRS)
-            .map(|c| AttributeId(u16::from_le_bytes([c[0], c[1]])))
-            .collect();
+        let attributes =
+            data.chunks_exact(2).take(MAX_READ_ATTRS).map(|c| AttributeId(u16::from_le_bytes([c[0], c[1]]))).collect();
         Some(Self { attributes })
     }
 
@@ -122,14 +122,7 @@ impl ReadAttributesResponse {
             } else {
                 (ZclDataType::NoData, None)
             };
-            records
-                .push(ReadAttributeRecord {
-                    id,
-                    status,
-                    data_type,
-                    value,
-                })
-                .ok()?;
+            records.push(ReadAttributeRecord { id, status, data_type, value }).ok()?;
         }
         Some(Self { records })
     }
@@ -146,32 +139,32 @@ pub fn process_read_dyn(
             Some(def) => {
                 if !def.access.is_readable() {
                     ReadAttributeRecord {
-                        id: attr_id,
-                        status: ZclStatus::WriteOnly,
+                        id:        attr_id,
+                        status:    ZclStatus::WriteOnly,
                         data_type: ZclDataType::NoData,
-                        value: None,
+                        value:     None,
                     }
                 } else if let Some(val) = store.get(attr_id) {
                     ReadAttributeRecord {
-                        id: attr_id,
-                        status: ZclStatus::Success,
+                        id:        attr_id,
+                        status:    ZclStatus::Success,
                         data_type: def.data_type,
-                        value: Some(val.clone()),
+                        value:     Some(val.clone()),
                     }
                 } else {
                     ReadAttributeRecord {
-                        id: attr_id,
-                        status: ZclStatus::Failure,
+                        id:        attr_id,
+                        status:    ZclStatus::Failure,
                         data_type: ZclDataType::NoData,
-                        value: None,
+                        value:     None,
                     }
                 }
-            }
+            },
             None => ReadAttributeRecord {
-                id: attr_id,
-                status: ZclStatus::UnsupportedAttribute,
+                id:        attr_id,
+                status:    ZclStatus::UnsupportedAttribute,
                 data_type: ZclDataType::NoData,
-                value: None,
+                value:     None,
             },
         };
         let _ = records.push(rec);
@@ -189,19 +182,19 @@ mod tests {
         for i in 0..4u16 {
             records
                 .push(ReadAttributeRecord {
-                    id: AttributeId(i),
-                    status: ZclStatus::Success,
+                    id:        AttributeId(i),
+                    status:    ZclStatus::Success,
                     data_type: ZclDataType::CharString,
-                    value: Some(s.clone()),
+                    value:     Some(s.clone()),
                 })
                 .unwrap();
         }
         records
             .push(ReadAttributeRecord {
-                id: AttributeId(9),
-                status: ZclStatus::UnsupportedAttribute,
+                id:        AttributeId(9),
+                status:    ZclStatus::UnsupportedAttribute,
                 data_type: ZclDataType::NoData,
-                value: None,
+                value:     None,
             })
             .unwrap();
         ReadAttributesResponse { records }
@@ -232,10 +225,10 @@ mod tests {
         let mut records = heapless::Vec::new();
         records
             .push(ReadAttributeRecord {
-                id: AttributeId(1),
-                status: ZclStatus::Success,
+                id:        AttributeId(1),
+                status:    ZclStatus::Success,
                 data_type: ZclDataType::U8,
-                value: None,
+                value:     None,
             })
             .unwrap();
         let mut buf = [0u8; 8];

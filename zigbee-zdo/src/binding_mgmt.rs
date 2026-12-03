@@ -3,9 +3,8 @@
 //! The bind request carries a full binding-table entry definition; the
 //! response is a single status byte.
 
-use zigbee_types::IeeeAddress;
-
 use crate::ZdoError;
+use zigbee_types::IeeeAddress;
 
 // ── Bind target ─────────────────────────────────────────────────
 
@@ -14,7 +13,7 @@ use crate::ZdoError;
 #[repr(u8)]
 pub enum BindDstMode {
     /// 16-bit group address (no endpoint).
-    Group = 0x01,
+    Group    = 0x01,
     /// 64-bit IEEE address + endpoint.
     Extended = 0x03,
 }
@@ -23,10 +22,7 @@ pub enum BindDstMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindTarget {
     Group(u16),
-    Unicast {
-        dst_addr: IeeeAddress,
-        dst_endpoint: u8,
-    },
+    Unicast { dst_addr: IeeeAddress, dst_endpoint: u8 },
 }
 
 // ── Bind_req / Unbind_req (0x0021, 0x0022) ─────────────────────
@@ -39,10 +35,10 @@ pub enum BindTarget {
 /// ```
 #[derive(Debug, Clone)]
 pub struct BindReq {
-    pub src_addr: IeeeAddress,
+    pub src_addr:     IeeeAddress,
     pub src_endpoint: u8,
-    pub cluster_id: u16,
-    pub dst: BindTarget,
+    pub cluster_id:   u16,
+    pub dst:          BindTarget,
 }
 
 impl BindReq {
@@ -65,16 +61,13 @@ impl BindReq {
                 buf[11] = BindDstMode::Group as u8;
                 buf[12..14].copy_from_slice(&group.to_le_bytes());
                 Ok(14)
-            }
-            BindTarget::Unicast {
-                dst_addr,
-                dst_endpoint,
-            } => {
+            },
+            BindTarget::Unicast { dst_addr, dst_endpoint } => {
                 buf[11] = BindDstMode::Extended as u8;
                 buf[12..20].copy_from_slice(&dst_addr);
                 buf[20] = dst_endpoint;
                 Ok(21)
-            }
+            },
         }
     }
 
@@ -94,7 +87,7 @@ impl BindReq {
                     return Err(ZdoError::InvalidLength);
                 }
                 BindTarget::Group(u16::from_le_bytes([data[12], data[13]]))
-            }
+            },
             0x03 => {
                 // Extended (IEEE + endpoint)
                 if data.len() < 21 {
@@ -102,19 +95,11 @@ impl BindReq {
                 }
                 let mut dst_addr = [0u8; 8];
                 dst_addr.copy_from_slice(&data[12..20]);
-                BindTarget::Unicast {
-                    dst_addr,
-                    dst_endpoint: data[20],
-                }
-            }
+                BindTarget::Unicast { dst_addr, dst_endpoint: data[20] }
+            },
             _ => return Err(ZdoError::InvalidData),
         };
-        Ok(Self {
-            src_addr,
-            src_endpoint,
-            cluster_id,
-            dst,
-        })
+        Ok(Self { src_addr, src_endpoint, cluster_id, dst })
     }
 }
 

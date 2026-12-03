@@ -7,13 +7,15 @@
 //! the bounded window with fresh reserved NWK counters. A retained previous
 //! key is never selected for transmission.
 
+use crate::{
+    TrustCenterMode,
+    ZigbeeDevice,
+    role::ParentRole,
+    security_store::{PersistentSecurityState, SecurityStateStore, SecurityStoreError},
+};
 use zigbee_mac::MacDriver;
 use zigbee_nwk::IndirectFrameKind;
 use zigbee_types::ShortAddress;
-
-use crate::role::ParentRole;
-use crate::security_store::{PersistentSecurityState, SecurityStateStore, SecurityStoreError};
-use crate::{TrustCenterMode, ZigbeeDevice};
 
 const _: () = assert!(zigbee_nwk::neighbor::MAX_NEIGHBORS <= DeliveredMask::BITS as usize);
 
@@ -25,35 +27,36 @@ pub const DEFAULT_NETWORK_KEY_MAX_POLL_INTERVAL_US: u32 = 8_000_000;
 
 /// Default-policy fanout window (twice the default maximum poll interval).
 ///
-/// Not a mandatory Trust Center pre-switch delay. A TC may choose an independent
-/// propagation grace; first-switch grace is a strategy, not this R22 obligation.
-/// Use [`ZigbeeDevice::network_key_forwarding_window_us`] for configured policy.
+/// Not a mandatory Trust Center pre-switch delay. A TC may choose an
+/// independent propagation grace; first-switch grace is a strategy, not this
+/// R22 obligation. Use [`ZigbeeDevice::network_key_forwarding_window_us`] for
+/// configured policy.
 pub const NETWORK_KEY_DISTRIBUTION_WINDOW_US: u32 = 2 * DEFAULT_NETWORK_KEY_MAX_POLL_INTERVAL_US;
 
 pub(crate) struct ParentNetworkKeyForwarding {
-    key: [u8; 16],
-    started_at: u32,
-    window_us: u32,
+    key:               [u8; 16],
+    started_at:        u32,
+    window_us:         u32,
     child_fingerprint: u32,
-    delivered: DeliveredMask,
-    sequence: u8,
-    cursor: u8,
-    armed: bool,
-    expired: bool,
+    delivered:         DeliveredMask,
+    sequence:          u8,
+    cursor:            u8,
+    armed:             bool,
+    expired:           bool,
 }
 
 impl ParentNetworkKeyForwarding {
     pub(crate) const fn new() -> Self {
         Self {
-            key: [0; 16],
-            started_at: 0,
-            window_us: NETWORK_KEY_DISTRIBUTION_WINDOW_US,
+            key:               [0; 16],
+            started_at:        0,
+            window_us:         NETWORK_KEY_DISTRIBUTION_WINDOW_US,
             child_fingerprint: 0,
-            delivered: 0,
-            sequence: 0,
-            cursor: 0,
-            armed: false,
-            expired: false,
+            delivered:         0,
+            sequence:          0,
+            cursor:            0,
+            armed:             false,
+            expired:           false,
         }
     }
 }
@@ -78,9 +81,7 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
 
     /// Twice this parent's configured profile maximum polling interval.
     pub fn network_key_forwarding_window_us(&self) -> u32 {
-        R::parent_state(&self.role_state)
-            .network_key_forwarding
-            .window_us
+        R::parent_state(&self.role_state).network_key_forwarding.window_us
     }
 
     /// Checkpoint the staged update and initiate this parent's Rx-off fanout.
@@ -102,14 +103,7 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
         if self.trust_center_mode() != TrustCenterMode::Centralized {
             return Err(SecurityStoreError::Corrupt);
         }
-        let Some(sequence) = self
-            .bdb
-            .zdo()
-            .nwk()
-            .security()
-            .staged_key()
-            .map(|key| key.seq_number)
-        else {
+        let Some(sequence) = self.bdb.zdo().nwk().security().staged_key().map(|key| key.seq_number) else {
             return Ok(false);
         };
         let state = store.load()?.ok_or(SecurityStoreError::NotFound)?;
@@ -122,9 +116,7 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
             .request_network_key_forwarding(sequence)
             .map_err(|_| SecurityStoreError::Corrupt)?;
         self.refresh_security_state(store)?;
-        Ok(R::parent_state(&self.role_state)
-            .network_key_forwarding
-            .armed)
+        Ok(R::parent_state(&self.role_state).network_key_forwarding.armed)
     }
 
     /// Whether the full distribution window for this committed key elapsed.
@@ -137,20 +129,10 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
         state.armed
             && state.sequence == sequence
             && (state.expired
-                || self
-                    .bdb
-                    .zdo()
-                    .nwk()
-                    .mac()
-                    .monotonic_micros()
-                    .wrapping_sub(state.started_at)
-                    >= state.window_us)
+                || self.bdb.zdo().nwk().mac().monotonic_micros().wrapping_sub(state.started_at) >= state.window_us)
     }
 
-    pub(crate) fn record_parent_network_key_snapshot(
-        &mut self,
-        snapshot: &PersistentSecurityState,
-    ) {
+    pub(crate) fn record_parent_network_key_snapshot(&mut self, snapshot: &PersistentSecurityState) {
         let target = if snapshot.commissioned
             && snapshot.staged_network_key_present
             && snapshot.network_key_forwarding_pending
@@ -165,9 +147,7 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
             None
         };
         let current = &R::parent_state(&self.role_state).network_key_forwarding;
-        if target.is_some_and(|(key, sequence)| {
-            current.armed && current.key == key && current.sequence == sequence
-        }) {
+        if target.is_some_and(|(key, sequence)| current.armed && current.key == key && current.sequence == sequence) {
             return;
         }
         self.cancel_network_key_forwarding();
@@ -201,32 +181,16 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
                 .pending_children()
                 .find(|child| self.bdb.zdo().nwk().has_pending_indirect_kind(*child, kind));
             let Some(child) = child else { break };
-            if self
-                .bdb
-                .zdo_mut()
-                .nwk_mut()
-                .cancel_pending_indirect_kind(child, kind)
-                .is_err()
-            {
+            if self.bdb.zdo_mut().nwk_mut().cancel_pending_indirect_kind(child, kind).is_err() {
                 // NWK removes the frame before clearing Frame Pending.
                 log::warn!("[Runtime] Network-Key pending-bit clear failed");
             }
         }
     }
 
-    pub(crate) fn complete_child_network_key_forwarding(
-        &mut self,
-        child: ShortAddress,
-        sequence: u8,
-    ) {
+    pub(crate) fn complete_child_network_key_forwarding(&mut self, child: ShortAddress, sequence: u8) {
         self.refresh_forwarding_child_order();
-        let index = self
-            .bdb
-            .zdo()
-            .nwk()
-            .neighbor_table()
-            .children()
-            .position(|entry| entry.network_address == child);
+        let index = self.bdb.zdo().nwk().neighbor_table().children().position(|entry| entry.network_address == child);
         let state = &mut R::parent_state_mut(&mut self.role_state).network_key_forwarding;
         if state.armed
             && state.sequence == sequence
@@ -248,27 +212,21 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
         let expired = self.network_key_distribution_window_complete(sequence);
         if !current.is_some_and(|entry| entry.seq_number == sequence && entry.key == state.key)
             || expired
-            || self
-                .bdb
-                .zdo()
-                .aps()
-                .network_key_forwarding_intent()
-                .is_some()
+            || self.bdb.zdo().aps().network_key_forwarding_intent().is_some()
         {
             // In particular, an uncommitted superseding key cannot cause
             // further transmission of a previously queued update.
             self.cancel_network_key_forwarding();
-            R::parent_state_mut(&mut self.role_state)
-                .network_key_forwarding
-                .expired |= expired;
+            R::parent_state_mut(&mut self.role_state).network_key_forwarding.expired |= expired;
             return false;
         }
         true
     }
 
     fn refresh_forwarding_child_order(&mut self) {
-        // Delivery bits index child iteration order, unlike the order-independent
-        // durable child-table fingerprint. A changed order must clear the bits.
+        // Delivery bits index child iteration order, unlike the
+        // order-independent durable child-table fingerprint. A changed order
+        // must clear the bits.
         let mut fingerprint = 0x811C_9DC5u32;
         for child in self.bdb.zdo().nwk().neighbor_table().children() {
             for byte in child
@@ -310,25 +268,13 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
             .filter(|(index, entry)| {
                 !entry.rx_on_when_idle
                     && delivered & (1 << index) == 0
-                    && !self
-                        .bdb
-                        .zdo()
-                        .nwk()
-                        .has_pending_indirect_kind(entry.network_address, kind)
+                    && !self.bdb.zdo().nwk().has_pending_indirect_kind(entry.network_address, kind)
             })
             .min_by_key(|(index, _)| (index + MASK_BITS - cursor) % MASK_BITS)
             .map(|(index, entry)| (index, entry.network_address, entry.ieee_address));
         if let Some((index, short, ieee)) = child {
-            R::parent_state_mut(&mut self.role_state)
-                .network_key_forwarding
-                .cursor = ((index + 1) % MASK_BITS) as u8;
-            if let Err(error) = self
-                .bdb
-                .zdo_mut()
-                .aps_mut()
-                .forward_network_key_update(short, &ieee, sequence)
-                .await
-            {
+            R::parent_state_mut(&mut self.role_state).network_key_forwarding.cursor = ((index + 1) % MASK_BITS) as u8;
+            if let Err(error) = self.bdb.zdo_mut().aps_mut().forward_network_key_update(short, &ieee, sequence).await {
                 log::warn!("[Runtime] Network-Key forwarding to {short:?} deferred: {error:?}");
             }
         }

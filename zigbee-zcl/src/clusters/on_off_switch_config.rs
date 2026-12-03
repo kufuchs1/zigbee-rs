@@ -2,10 +2,15 @@
 //!
 //! Configures the behaviour of an on/off switch device.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs
 pub const ATTR_SWITCH_TYPE: AttributeId = AttributeId(0x0000);
@@ -31,19 +36,19 @@ impl OnOffSwitchConfigCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_SWITCH_TYPE,
+                id:        ATTR_SWITCH_TYPE,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadOnly,
-                name: "SwitchType",
+                access:    AttributeAccess::ReadOnly,
+                name:      "SwitchType",
             },
             ZclValue::Enum8(switch_type),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_SWITCH_ACTIONS,
+                id:        ATTR_SWITCH_ACTIONS,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadWrite,
-                name: "SwitchActions",
+                access:    AttributeAccess::ReadWrite,
+                name:      "SwitchActions",
             },
             ZclValue::Enum8(SWITCH_ACTION_ON_OFF),
         );
@@ -52,32 +57,20 @@ impl OnOffSwitchConfigCluster {
 }
 
 impl Cluster for OnOffSwitchConfigCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId(0x0007)
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId(0x0007) }
 
-    fn handle_command(
-        &mut self,
-        _cmd_id: CommandId,
-        _payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         // No cluster-specific commands defined for On/Off Switch Configuration.
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     fn reset_to_factory_defaults(&mut self) {
         // SwitchType is a physical-capability constructor parameter and is
         // preserved; SwitchActions is the only writable attribute.
-        let _ = self
-            .store
-            .set_raw(ATTR_SWITCH_ACTIONS, ZclValue::Enum8(SWITCH_ACTION_ON_OFF));
+        let _ = self.store.set_raw(ATTR_SWITCH_ACTIONS, ZclValue::Enum8(SWITCH_ACTION_ON_OFF));
     }
 }

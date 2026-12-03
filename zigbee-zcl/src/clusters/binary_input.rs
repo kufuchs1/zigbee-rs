@@ -3,10 +3,15 @@
 //! Commonly used for contact sensors, motion detectors, and other boolean
 //! state devices.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 pub const ATTR_ACTIVE_TEXT: AttributeId = AttributeId(0x0004);
 pub const ATTR_DESCRIPTION: AttributeId = AttributeId(0x001C);
@@ -24,9 +29,7 @@ pub struct BinaryInputCluster {
 }
 
 impl Default for BinaryInputCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl BinaryInputCluster {
@@ -34,55 +37,55 @@ impl BinaryInputCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_OUT_OF_SERVICE,
+                id:        ATTR_OUT_OF_SERVICE,
                 data_type: ZclDataType::Bool,
-                access: AttributeAccess::ReadWrite,
-                name: "OutOfService",
+                access:    AttributeAccess::ReadWrite,
+                name:      "OutOfService",
             },
             ZclValue::Bool(false),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_PRESENT_VALUE,
+                id:        ATTR_PRESENT_VALUE,
                 data_type: ZclDataType::Bool,
-                access: AttributeAccess::Reportable,
-                name: "PresentValue",
+                access:    AttributeAccess::Reportable,
+                name:      "PresentValue",
             },
             ZclValue::Bool(false),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_STATUS_FLAGS,
+                id:        ATTR_STATUS_FLAGS,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "StatusFlags",
+                access:    AttributeAccess::ReadOnly,
+                name:      "StatusFlags",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_POLARITY,
+                id:        ATTR_POLARITY,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "Polarity",
+                access:    AttributeAccess::ReadOnly,
+                name:      "Polarity",
             },
             ZclValue::U8(0), // NORMAL
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_RELIABILITY,
+                id:        ATTR_RELIABILITY,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "Reliability",
+                access:    AttributeAccess::ReadWrite,
+                name:      "Reliability",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_APPLICATION_TYPE,
+                id:        ATTR_APPLICATION_TYPE,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadOnly,
-                name: "ApplicationType",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ApplicationType",
             },
             ZclValue::U32(0),
         );
@@ -91,34 +94,23 @@ impl BinaryInputCluster {
 
     /// Set the binary state.
     pub fn set_present_value(&mut self, active: bool) {
-        let _ = self
-            .store
-            .set_raw(ATTR_PRESENT_VALUE, ZclValue::Bool(active));
+        let _ = self.store.set_raw(ATTR_PRESENT_VALUE, ZclValue::Bool(active));
     }
 }
 
 impl Cluster for BinaryInputCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::BINARY_INPUT
-    }
-    fn handle_command(
-        &mut self,
-        _cmd_id: CommandId,
-        _payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn cluster_id(&self) -> ClusterId { ClusterId::BINARY_INPUT }
+
+    fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self
-            .store
-            .set_raw(ATTR_OUT_OF_SERVICE, ZclValue::Bool(false));
+        let _ = self.store.set_raw(ATTR_OUT_OF_SERVICE, ZclValue::Bool(false));
         let _ = self.store.set_raw(ATTR_RELIABILITY, ZclValue::U8(0));
         // PresentValue is a live sensor reading fed by the driver via
         // `set_present_value`, not a client-writable attribute — preserved.

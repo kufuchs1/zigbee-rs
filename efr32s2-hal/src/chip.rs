@@ -74,58 +74,54 @@ pub mod route {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BusClock {
     pub(crate) register: u8,
-    pub(crate) bit: u8,
+    pub(crate) bit:      u8,
 }
 
 impl BusClock {
-    const fn clken0(bit: u8) -> Self {
-        Self { register: 0, bit }
-    }
-    const fn clken1(bit: u8) -> Self {
-        Self { register: 1, bit }
-    }
-
+    #[cfg(feature = "efr32mg24")]
+    pub const DCDC: Self = Self::clken0(31);
+    #[cfg(feature = "efr32mg24")]
+    pub const EUSART0: Self = Self::clken1(22);
+    #[cfg(feature = "efr32mg24")]
+    pub const EUSART1: Self = Self::clken1(23);
+    #[cfg(feature = "efr32mg24")]
+    pub const GPIO: Self = Self::clken0(26);
+    #[cfg(feature = "efr32mg24")]
+    pub const HFXO0: Self = Self::clken0(20);
+    #[cfg(feature = "efr32mg24")]
+    pub const I2C0: Self = Self::clken0(14);
+    #[cfg(feature = "efr32mg24")]
+    pub const IADC0: Self = Self::clken0(10);
     /// LDMA and LDMAXBAR (`_CMU_CLKEN0_LDMA/LDMAXBAR_SHIFT`, xG22 and xG24).
     pub const LDMA: Self = Self::clken0(0);
     pub const LDMAXBAR: Self = Self::clken0(1);
-
+    #[cfg(feature = "efr32mg24")]
+    pub const LFRCO: Self = Self::clken0(22);
+    #[cfg(feature = "efr32mg24")]
+    pub const LFXO: Self = Self::clken0(23);
+    #[cfg(feature = "efr32mg24")]
+    pub const MSC: Self = Self::clken1(16);
+    /// SYSRTC0, the xG24 replacement of the RTCC (named `RTCC` here so the
+    /// time base keeps one name across dies).
+    #[cfg(feature = "efr32mg24")]
+    pub const RTCC: Self = Self::clken0(30);
+    #[cfg(feature = "efr32mg24")]
+    pub const SEMAILBOXHOST: Self = Self::clken1(10);
+    #[cfg(feature = "efr32mg24")]
+    pub const SMU: Self = Self::clken1(14);
+    #[cfg(feature = "efr32mg24")]
+    pub const SYSCFG: Self = Self::clken0(16);
     // xG24 (`efr32mg24_cmu.h`, `_CMU_CLKEN0/1_*_SHIFT`).
     #[cfg(feature = "efr32mg24")]
     pub const TIMER0: Self = Self::clken0(4);
     #[cfg(feature = "efr32mg24")]
     pub const USART0: Self = Self::clken0(9);
     #[cfg(feature = "efr32mg24")]
-    pub const IADC0: Self = Self::clken0(10);
-    #[cfg(feature = "efr32mg24")]
     pub const WDOG0: Self = Self::clken0(13);
-    #[cfg(feature = "efr32mg24")]
-    pub const I2C0: Self = Self::clken0(14);
-    #[cfg(feature = "efr32mg24")]
-    pub const SYSCFG: Self = Self::clken0(16);
-    #[cfg(feature = "efr32mg24")]
-    pub const HFXO0: Self = Self::clken0(20);
-    #[cfg(feature = "efr32mg24")]
-    pub const LFRCO: Self = Self::clken0(22);
-    #[cfg(feature = "efr32mg24")]
-    pub const LFXO: Self = Self::clken0(23);
-    #[cfg(feature = "efr32mg24")]
-    pub const GPIO: Self = Self::clken0(26);
-    /// SYSRTC0, the xG24 replacement of the RTCC (named `RTCC` here so the
-    /// time base keeps one name across dies).
-    #[cfg(feature = "efr32mg24")]
-    pub const RTCC: Self = Self::clken0(30);
-    #[cfg(feature = "efr32mg24")]
-    pub const DCDC: Self = Self::clken0(31);
-    #[cfg(feature = "efr32mg24")]
-    pub const SEMAILBOXHOST: Self = Self::clken1(10);
-    #[cfg(feature = "efr32mg24")]
-    pub const SMU: Self = Self::clken1(14);
-    #[cfg(feature = "efr32mg24")]
-    pub const MSC: Self = Self::clken1(16);
-    #[cfg(feature = "efr32mg24")]
-    pub const EUSART0: Self = Self::clken1(22);
-    #[cfg(feature = "efr32mg24")]
-    pub const EUSART1: Self = Self::clken1(23);
+
+    const fn clken0(bit: u8) -> Self { Self { register: 0, bit } }
+
+    const fn clken1(bit: u8) -> Self { Self { register: 1, bit } }
 }
 
 /// xG24 `CMU_CLKEN1` radio bits: AGC, MODEM, RFCRC, FRC, PROTIMER, RAC,
@@ -136,12 +132,7 @@ impl BusClock {
 pub const CLKEN1_RADIO_MASK: u32 = 0xFF | (1 << 9) | (1 << 11) | (1 << 25) | (1 << 26) | (1 << 28);
 
 /// Bus clocks the HAL enables at [`crate::peripherals::Peripherals::take`].
-pub const BASE_BUS_CLOCKS: [BusClock; 4] = [
-    BusClock::GPIO,
-    BusClock::HFXO0,
-    BusClock::SYSCFG,
-    BusClock::MSC,
-];
+pub const BASE_BUS_CLOCKS: [BusClock; 4] = [BusClock::GPIO, BusClock::HFXO0, BusClock::SYSCFG, BusClock::MSC];
 
 #[cfg(all(test, feature = "efr32mg24"))]
 mod mg24_tests {
@@ -157,10 +148,7 @@ mod mg24_tests {
         assert_eq!(base::HFXO0, 0x4A00_4000);
         assert_eq!(base::SYSRTC0, 0x400A_8000);
         assert_eq!(route::USART0_ROUTEEN, 0x720);
-        let clken0: u32 = [BusClock::GPIO, BusClock::HFXO0, BusClock::SYSCFG]
-            .iter()
-            .map(|c| 1u32 << c.bit)
-            .sum();
+        let clken0: u32 = [BusClock::GPIO, BusClock::HFXO0, BusClock::SYSCFG].iter().map(|c| 1u32 << c.bit).sum();
         assert_eq!(clken0, (1 << 26) | (1 << 20) | (1 << 16));
         assert_eq!((BusClock::USART0.register, BusClock::USART0.bit), (0, 9));
         assert_eq!((BusClock::MSC.register, BusClock::MSC.bit), (1, 16));

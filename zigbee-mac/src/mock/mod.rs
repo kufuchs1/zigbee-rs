@@ -3,12 +3,16 @@
 //! Implements `MacDriver` with configurable responses — no hardware required.
 //! Use this to test NWK, APS, ZCL, and BDB logic without a radio.
 
-use crate::pib::{PibAttribute, PibPayload, PibValue};
-use crate::primitives::*;
-use crate::{MacCapabilities, MacDriver, MacError, PlatformServices};
-use zigbee_types::*;
-
+use crate::{
+    MacCapabilities,
+    MacDriver,
+    MacError,
+    PlatformServices,
+    pib::{PibAttribute, PibPayload, PibValue},
+    primitives::*,
+};
 use heapless::Vec;
+use zigbee_types::*;
 
 /// Configurable mock MAC for stack testing.
 ///
@@ -48,48 +52,48 @@ pub struct MockMac {
     rx_retransmissions_rejected: Option<u32>,
 
     // Pre-configured responses
-    scan_beacons: Vec<PanDescriptor, MAX_PAN_DESCRIPTORS>,
-    scan_energy: Vec<EdValue, MAX_ED_VALUES>,
+    scan_beacons:       Vec<PanDescriptor, MAX_PAN_DESCRIPTORS>,
+    scan_energy:        Vec<EdValue, MAX_ED_VALUES>,
     associate_response: Option<MlmeAssociateConfirm>,
-    poll_queue: Vec<MacFrame, 8>,
+    poll_queue:         Vec<MacFrame, 8>,
 
     // Recorded calls for assertions
-    tx_history: Vec<TxRecord, 16>,
+    tx_history:               Vec<TxRecord, 16>,
     /// Frames MLME-RESETs took out of `tx_history` since the last
     /// `clear_tx_history`.
-    tx_history_before_reset: Vec<TxRecord, 16>,
-    beacon_responses: Vec<MlmeBeaconResponse, 8>,
-    association_responses: Vec<MlmeAssociateResponse, 8>,
-    orphan_responses: Vec<MlmeOrphanResponse, 8>,
+    tx_history_before_reset:  Vec<TxRecord, 16>,
+    beacon_responses:         Vec<MlmeBeaconResponse, 8>,
+    association_responses:    Vec<MlmeAssociateResponse, 8>,
+    orphan_responses:         Vec<MlmeOrphanResponse, 8>,
     indirect_pending_history: Vec<(MacAddress, bool), 16>,
-    joined_polls: u32,
-    rx_queue: Vec<McpsDataIndication, 8>,
-    command_queue: Vec<MacCommandEvent, 8>,
-    poll_count: u32,
-    poll_delay_us: u32,
-    time_micros: u32,
-    rx_delay_us: u32,
-    random_state: u32,
-    tx_failures: u32,
-    poll_failures: u32,
+    joined_polls:             u32,
+    rx_queue:                 Vec<McpsDataIndication, 8>,
+    command_queue:            Vec<MacCommandEvent, 8>,
+    poll_count:               u32,
+    poll_delay_us:            u32,
+    time_micros:              u32,
+    rx_delay_us:              u32,
+    random_state:             u32,
+    tx_failures:              u32,
+    poll_failures:            u32,
     #[cfg(feature = "timed-tx")]
-    timed_tx: Option<bool>,
+    timed_tx:                 Option<bool>,
     #[cfg(feature = "timed-tx")]
-    timed_tx_history: Vec<TimedTxRecord, 8>,
+    timed_tx_history:         Vec<TimedTxRecord, 8>,
     /// Armed GP reply support and state (`timed-tx`).
     #[cfg(feature = "timed-tx")]
-    gp_reply: MockGpReply,
+    gp_reply:                 MockGpReply,
     /// AES keyings through [`zigbee_crypto::ForwardAesProvider`].
-    aes_keyings: u32,
+    aes_keyings:              u32,
 }
 
 #[cfg(feature = "timed-tx")]
 #[derive(Debug, Default)]
 struct MockGpReply {
     supported: bool,
-    armed: Option<(u32, Vec<u8, 127>, u32)>,
-    outcome: Option<crate::gp_reply::GpReplyOutcome>,
-    history: Vec<TimedTxRecord, 8>,
+    armed:     Option<(u32, Vec<u8, 127>, u32)>,
+    outcome:   Option<crate::gp_reply::GpReplyOutcome>,
+    history:   Vec<TimedTxRecord, 8>,
 }
 
 /// A frame sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
@@ -97,11 +101,11 @@ struct MockGpReply {
 #[derive(Debug, Clone)]
 pub struct TimedTxRecord {
     /// Complete MAC frame without FCS.
-    pub frame: Vec<u8, 127>,
+    pub frame:              Vec<u8, 127>,
     /// Requested start instant.
-    pub at_us: u32,
+    pub at_us:              u32,
     /// Mock clock when the call was made.
-    pub called_us: u32,
+    pub called_us:          u32,
     /// AES keyings (see [`MockMac::aes_keyings`]) before the call: lets a
     /// test check that a timed reply went out before the stack decrypted
     /// anything else.
@@ -111,29 +115,21 @@ pub struct TimedTxRecord {
 /// Record of a transmitted frame (for test assertions)
 #[derive(Debug)]
 pub struct TxRecord {
-    pub dst: MacAddress,
-    pub payload_len: usize,
-    pub payload: MacFrame,
-    pub handle: u8,
+    pub dst:           MacAddress,
+    pub payload_len:   usize,
+    pub payload:       MacFrame,
+    pub handle:        u8,
     pub ack_requested: bool,
     pub frame_pending: bool,
-    pub indirect: bool,
+    pub indirect:      bool,
 }
 
 impl MockMac {
     /// Create a new mock MAC with the given IEEE address.
     pub fn new(ieee_address: IeeeAddress) -> Self {
-        let random_state = u32::from_le_bytes([
-            ieee_address[0],
-            ieee_address[1],
-            ieee_address[2],
-            ieee_address[3],
-        ]) ^ u32::from_le_bytes([
-            ieee_address[4],
-            ieee_address[5],
-            ieee_address[6],
-            ieee_address[7],
-        ]) ^ 0xA536_6B4D;
+        let random_state = u32::from_le_bytes([ieee_address[0], ieee_address[1], ieee_address[2], ieee_address[3]])
+            ^ u32::from_le_bytes([ieee_address[4], ieee_address[5], ieee_address[6], ieee_address[7]])
+            ^ 0xA536_6B4D;
         Self {
             ieee_address,
             short_address: ShortAddress(0xFFFF),
@@ -181,23 +177,17 @@ impl MockMac {
 
     /// Number of AES keys set up through this MAC's
     /// [`zigbee_crypto::ForwardAesProvider`] (one per CCM* operation).
-    pub fn aes_keyings(&self) -> u32 {
-        self.aes_keyings
-    }
+    pub fn aes_keyings(&self) -> u32 { self.aes_keyings }
 
     /// Enable timed transmission (`timed-tx`). `meets_instants` is `true`
     /// for a radio that meets every instant; `false` makes every
     /// [`MacDriver::transmit_raw_at`] report a missed instant.
     #[cfg(feature = "timed-tx")]
-    pub fn set_timed_tx(&mut self, meets_instants: bool) {
-        self.timed_tx = Some(meets_instants);
-    }
+    pub fn set_timed_tx(&mut self, meets_instants: bool) { self.timed_tx = Some(meets_instants); }
 
     /// Frames sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
     #[cfg(feature = "timed-tx")]
-    pub fn timed_tx_history(&self) -> &[TimedTxRecord] {
-        &self.timed_tx_history
-    }
+    pub fn timed_tx_history(&self) -> &[TimedTxRecord] { &self.timed_tx_history }
 
     /// Let [`MacDriver::arm_gp_reply`] succeed (`timed-tx`), as on a radio
     /// that starts the reply from its own interrupts.
@@ -212,10 +202,7 @@ impl MockMac {
     /// The armed GP reply: SrcID, MAC frame without FCS, offset in µs.
     #[cfg(feature = "timed-tx")]
     pub fn armed_gp_reply(&self) -> Option<(u32, &[u8], u32)> {
-        self.gp_reply
-            .armed
-            .as_ref()
-            .map(|(src, frame, offset)| (*src, frame.as_slice(), *offset))
+        self.gp_reply.armed.as_ref().map(|(src, frame, offset)| (*src, frame.as_slice(), *offset))
     }
 
     /// Simulate the radio's receive interrupt for `mac_frame` (MAC header
@@ -237,51 +224,33 @@ impl MockMac {
             called_us: rx_end_us,
             aes_keyings_before: self.aes_keyings,
         });
-        self.gp_reply.outcome = Some(crate::gp_reply::GpReplyOutcome {
-            src_id,
-            result: Ok(()),
-            after_us: offset_us,
-        });
+        self.gp_reply.outcome = Some(crate::gp_reply::GpReplyOutcome { src_id, result: Ok(()), after_us: offset_us });
         true
     }
 
     /// GP replies the simulated radio sent by itself (`timed-tx`).
     #[cfg(feature = "timed-tx")]
-    pub fn gp_reply_history(&self) -> &[TimedTxRecord] {
-        &self.gp_reply.history
-    }
+    pub fn gp_reply_history(&self) -> &[TimedTxRecord] { &self.gp_reply.history }
 
     /// Set the mock clock.
-    pub fn set_time_micros(&mut self, now_us: u32) {
-        self.time_micros = now_us;
-    }
+    pub fn set_time_micros(&mut self, now_us: u32) { self.time_micros = now_us; }
 
     // ── Test setup methods ──────────────────────────────────
 
     /// Add a beacon that will be returned during active/passive scan.
-    pub fn add_beacon(&mut self, pd: PanDescriptor) {
-        let _ = self.scan_beacons.push(pd);
-    }
+    pub fn add_beacon(&mut self, pd: PanDescriptor) { let _ = self.scan_beacons.push(pd); }
 
     /// Add an energy measurement for ED scan.
-    pub fn add_energy(&mut self, ed: EdValue) {
-        let _ = self.scan_energy.push(ed);
-    }
+    pub fn add_energy(&mut self, ed: EdValue) { let _ = self.scan_energy.push(ed); }
 
     /// Set the response that will be returned for MLME-ASSOCIATE.
-    pub fn set_associate_response(&mut self, rsp: MlmeAssociateConfirm) {
-        self.associate_response = Some(rsp);
-    }
+    pub fn set_associate_response(&mut self, rsp: MlmeAssociateConfirm) { self.associate_response = Some(rsp); }
 
     /// Enqueue a frame that will be delivered via mcps_data_indication.
-    pub fn enqueue_rx(&mut self, ind: McpsDataIndication) {
-        let _ = self.rx_queue.push(ind);
-    }
+    pub fn enqueue_rx(&mut self, ind: McpsDataIndication) { let _ = self.rx_queue.push(ind); }
 
     /// Enqueue a management/command event for `mac_command_event`.
-    pub fn enqueue_command_event(&mut self, event: MacCommandEvent) {
-        let _ = self.command_queue.push(event);
-    }
+    pub fn enqueue_command_event(&mut self, event: MacCommandEvent) { let _ = self.command_queue.push(event); }
 
     /// What `MacDriver::rx_retransmissions_rejected` reports (`None`: a MAC
     /// that does not detect retransmissions, the default).
@@ -290,51 +259,35 @@ impl MockMac {
     }
 
     /// Set the simulated delay before the next direct data indication.
-    pub fn set_rx_delay_us(&mut self, delay_us: u32) {
-        self.rx_delay_us = delay_us;
-    }
+    pub fn set_rx_delay_us(&mut self, delay_us: u32) { self.rx_delay_us = delay_us; }
 
     /// Enqueue a frame that will be returned by the next MLME-POLL.
-    pub fn enqueue_poll_response(&mut self, frame: MacFrame) {
-        let _ = self.poll_queue.push(frame);
-    }
+    pub fn enqueue_poll_response(&mut self, frame: MacFrame) { let _ = self.poll_queue.push(frame); }
 
     /// Frames still queued for later MLME-POLLs (see
     /// [`Self::enqueue_poll_response`]).
-    pub fn queued_poll_responses(&self) -> usize {
-        self.poll_queue.len()
-    }
+    pub fn queued_poll_responses(&self) -> usize { self.poll_queue.len() }
 
     /// Set the simulated delay before the next poll result.
-    pub fn set_poll_delay_us(&mut self, delay_us: u32) {
-        self.poll_delay_us = delay_us;
-    }
+    pub fn set_poll_delay_us(&mut self, delay_us: u32) { self.poll_delay_us = delay_us; }
 
     /// Fail the next `count` MCPS-DATA transmissions with `MacError::NoAck`.
     ///
     /// Models a parent that has gone out of range, so callers can exercise
     /// their bounded transmit-failure recovery without hardware.
-    pub fn set_tx_failures(&mut self, count: u32) {
-        self.tx_failures = count;
-    }
+    pub fn set_tx_failures(&mut self, count: u32) { self.tx_failures = count; }
 
     /// Polls issued through [`MacDriver::mlme_poll_joined`] (also counted
     /// by `poll_count`).
-    pub fn joined_poll_count(&self) -> u32 {
-        self.joined_polls
-    }
+    pub fn joined_poll_count(&self) -> u32 { self.joined_polls }
 
     /// Fail the next `count` MLME-POLL requests with `MacError::NoAck`.
-    pub fn set_poll_failures(&mut self, count: u32) {
-        self.poll_failures = count;
-    }
+    pub fn set_poll_failures(&mut self, count: u32) { self.poll_failures = count; }
 
     // ── Test assertion methods ──────────────────────────────
 
     /// Get all transmitted frames for verification.
-    pub fn tx_history(&self) -> &[TxRecord] {
-        &self.tx_history
-    }
+    pub fn tx_history(&self) -> &[TxRecord] { &self.tx_history }
 
     /// Clear TX history (also [`Self::tx_history_before_reset`]).
     pub fn clear_tx_history(&mut self) {
@@ -346,51 +299,32 @@ impl MockMac {
     /// of the history since the last [`Self::clear_tx_history`], oldest
     /// first: e.g. a NWK Leave a factory reset sent just before resetting
     /// the MAC.
-    pub fn tx_history_before_reset(&self) -> &[TxRecord] {
-        &self.tx_history_before_reset
-    }
+    pub fn tx_history_before_reset(&self) -> &[TxRecord] { &self.tx_history_before_reset }
 
     /// Number of MLME-POLL requests issued.
-    pub fn poll_count(&self) -> u32 {
-        self.poll_count
-    }
+    pub fn poll_count(&self) -> u32 { self.poll_count }
 
-    pub fn beacon_responses(&self) -> &[MlmeBeaconResponse] {
-        &self.beacon_responses
-    }
+    pub fn beacon_responses(&self) -> &[MlmeBeaconResponse] { &self.beacon_responses }
 
-    pub fn association_responses(&self) -> &[MlmeAssociateResponse] {
-        &self.association_responses
-    }
+    pub fn association_responses(&self) -> &[MlmeAssociateResponse] { &self.association_responses }
 
     /// Every MLME-ORPHAN.response this MAC was asked to emit, including the
     /// "not my child" decisions that transmit nothing.
-    pub fn orphan_responses(&self) -> &[MlmeOrphanResponse] {
-        &self.orphan_responses
-    }
+    pub fn orphan_responses(&self) -> &[MlmeOrphanResponse] { &self.orphan_responses }
 
-    pub fn indirect_pending_history(&self) -> &[(MacAddress, bool)] {
-        &self.indirect_pending_history
-    }
+    pub fn indirect_pending_history(&self) -> &[(MacAddress, bool)] { &self.indirect_pending_history }
 
-    pub fn association_permit(&self) -> bool {
-        self.association_permit
-    }
+    pub fn association_permit(&self) -> bool { self.association_permit }
 }
 
 impl zigbee_crypto::ForwardAesProvider for MockMac {
-    fn forward_cipher(
-        &mut self,
-        key: &zigbee_crypto::AesKey,
-    ) -> impl zigbee_crypto::Aes128Forward + '_ {
+    fn forward_cipher(&mut self, key: &zigbee_crypto::AesKey) -> impl zigbee_crypto::Aes128Forward + '_ {
         self.aes_keyings = self.aes_keyings.wrapping_add(1);
         zigbee_crypto::SoftwareAes128::new(key)
     }
 }
 impl PlatformServices for MockMac {
-    fn monotonic_micros(&self) -> u32 {
-        self.time_micros
-    }
+    fn monotonic_micros(&self) -> u32 { self.time_micros }
 
     async fn delay_micros(&mut self, duration_us: u32) {
         self.time_micros = self.time_micros.wrapping_add(duration_us);
@@ -413,18 +347,15 @@ impl MacDriver for MockMac {
     async fn mlme_scan(&mut self, req: MlmeScanRequest) -> Result<MlmeScanConfirm, MacError> {
         match req.scan_type {
             ScanType::Ed => Ok(MlmeScanConfirm {
-                scan_type: ScanType::Ed,
+                scan_type:       ScanType::Ed,
                 pan_descriptors: Vec::new(),
-                energy_list: self.scan_energy.clone(),
+                energy_list:     self.scan_energy.clone(),
             }),
             ScanType::Active | ScanType::Passive => {
                 // Filter beacons by channel mask
                 let mut pds = Vec::new();
                 for pd in &self.scan_beacons {
-                    if req
-                        .channel_mask
-                        .contains(Channel::from_number(pd.channel).unwrap_or(Channel::Ch11))
-                    {
+                    if req.channel_mask.contains(Channel::from_number(pd.channel).unwrap_or(Channel::Ch11)) {
                         let _ = pds.push(pd.clone());
                     }
                 }
@@ -432,11 +363,11 @@ impl MacDriver for MockMac {
                     return Err(MacError::NoBeacon);
                 }
                 Ok(MlmeScanConfirm {
-                    scan_type: req.scan_type,
+                    scan_type:       req.scan_type,
                     pan_descriptors: pds,
-                    energy_list: Vec::new(),
+                    energy_list:     Vec::new(),
                 })
-            }
+            },
             ScanType::Orphan => {
                 // Orphan scan: return first beacon if any, else error
                 if self.scan_beacons.is_empty() {
@@ -445,19 +376,16 @@ impl MacDriver for MockMac {
                     let mut pds = Vec::new();
                     let _ = pds.push(self.scan_beacons[0].clone());
                     Ok(MlmeScanConfirm {
-                        scan_type: ScanType::Orphan,
+                        scan_type:       ScanType::Orphan,
                         pan_descriptors: pds,
-                        energy_list: Vec::new(),
+                        energy_list:     Vec::new(),
                     })
                 }
-            }
+            },
         }
     }
 
-    async fn mlme_associate(
-        &mut self,
-        req: MlmeAssociateRequest,
-    ) -> Result<MlmeAssociateConfirm, MacError> {
+    async fn mlme_associate(&mut self, req: MlmeAssociateRequest) -> Result<MlmeAssociateConfirm, MacError> {
         self.channel = req.channel;
         self.pan_id = req.coord_address.pan_id();
         if let MacAddress::Short(_, coordinator) = req.coord_address {
@@ -472,30 +400,23 @@ impl MacDriver for MockMac {
                     self.associated_pan_coord = true;
                 }
                 Ok(confirm)
-            }
+            },
             None => Err(MacError::NoAck),
         }
     }
 
-    async fn mlme_associate_response(
-        &mut self,
-        rsp: MlmeAssociateResponse,
-    ) -> Result<(), MacError> {
+    async fn mlme_associate_response(&mut self, rsp: MlmeAssociateResponse) -> Result<(), MacError> {
         if self.association_responses.is_full() || self.command_queue.is_full() {
             return Err(MacError::TransactionOverflow);
         }
-        self.association_responses
-            .push(rsp.clone())
-            .map_err(|_| MacError::TransactionOverflow)?;
+        self.association_responses.push(rsp.clone()).map_err(|_| MacError::TransactionOverflow)?;
         self.command_queue
-            .push(MacCommandEvent::AssociationResponseDelivery(
-                MlmeAssociateResponseDelivery {
-                    device_address: rsp.device_address,
-                    short_address: rsp.short_address,
-                    status: rsp.status,
-                    result: Ok(()),
-                },
-            ))
+            .push(MacCommandEvent::AssociationResponseDelivery(MlmeAssociateResponseDelivery {
+                device_address: rsp.device_address,
+                short_address:  rsp.short_address,
+                status:         rsp.status,
+                result:         Ok(()),
+            }))
             .map_err(|_| MacError::TransactionOverflow)?;
         Ok(())
     }
@@ -506,9 +427,7 @@ impl MacDriver for MockMac {
         let associated_member = rsp.associated_member;
         let orphan_address = rsp.orphan_address;
         let short_address = rsp.short_address;
-        self.orphan_responses
-            .push(rsp)
-            .map_err(|_| MacError::TransactionOverflow)?;
+        self.orphan_responses.push(rsp).map_err(|_| MacError::TransactionOverflow)?;
         if !associated_member {
             return Ok(());
         }
@@ -524,23 +443,19 @@ impl MacDriver for MockMac {
         .map_err(|_| MacError::InvalidParameter)?;
         self.dsn = self.dsn.wrapping_add(1);
         let record = TxRecord {
-            dst: MacAddress::Extended(PanId::BROADCAST, orphan_address),
-            payload_len: frame.len(),
-            payload: MacFrame::from_slice(&frame).ok_or(MacError::FrameTooLong)?,
-            handle: 0,
+            dst:           MacAddress::Extended(PanId::BROADCAST, orphan_address),
+            payload_len:   frame.len(),
+            payload:       MacFrame::from_slice(&frame).ok_or(MacError::FrameTooLong)?,
+            handle:        0,
             ack_requested: true,
             frame_pending: false,
-            indirect: false,
+            indirect:      false,
         };
-        self.tx_history
-            .push(record)
-            .map_err(|_| MacError::TransactionOverflow)
+        self.tx_history.push(record).map_err(|_| MacError::TransactionOverflow)
     }
 
     async fn mlme_beacon_response(&mut self, rsp: MlmeBeaconResponse) -> Result<(), MacError> {
-        self.beacon_responses
-            .push(rsp)
-            .map_err(|_| MacError::TransactionOverflow)?;
+        self.beacon_responses.push(rsp).map_err(|_| MacError::TransactionOverflow)?;
         Ok(())
     }
 
@@ -586,9 +501,7 @@ impl MacDriver for MockMac {
             PibAttribute::MacShortAddress => Ok(PibValue::ShortAddress(self.short_address)),
             PibAttribute::MacPanId => Ok(PibValue::PanId(self.pan_id)),
             PibAttribute::MacExtendedAddress => Ok(PibValue::ExtendedAddress(self.ieee_address)),
-            PibAttribute::MacCoordShortAddress => {
-                Ok(PibValue::ShortAddress(self.coord_short_address))
-            }
+            PibAttribute::MacCoordShortAddress => Ok(PibValue::ShortAddress(self.coord_short_address)),
             PibAttribute::MacAssociatedPanCoord => Ok(PibValue::Bool(self.associated_pan_coord)),
             PibAttribute::MacRxOnWhenIdle => Ok(PibValue::Bool(self.rx_on_when_idle)),
             PibAttribute::MacAssociationPermit => Ok(PibValue::Bool(self.association_permit)),
@@ -607,49 +520,48 @@ impl MacDriver for MockMac {
         match attr {
             PibAttribute::MacShortAddress => {
                 self.short_address = value.as_short_address().ok_or(MacError::InvalidParameter)?;
-            }
+            },
             PibAttribute::MacPanId => {
                 self.pan_id = value.as_pan_id().ok_or(MacError::InvalidParameter)?;
-            }
+            },
             PibAttribute::MacExtendedAddress => {
                 let PibValue::ExtendedAddress(address) = value else {
                     return Err(MacError::InvalidParameter);
                 };
                 self.ieee_address = address;
-            }
+            },
             PibAttribute::MacCoordShortAddress => {
-                self.coord_short_address =
-                    value.as_short_address().ok_or(MacError::InvalidParameter)?;
-            }
+                self.coord_short_address = value.as_short_address().ok_or(MacError::InvalidParameter)?;
+            },
             PibAttribute::MacAssociatedPanCoord => {
                 self.associated_pan_coord = value.as_bool().ok_or(MacError::InvalidParameter)?;
-            }
+            },
             PibAttribute::MacRxOnWhenIdle => {
                 self.rx_on_when_idle = value.as_bool().ok_or(MacError::InvalidParameter)?;
-            }
+            },
             PibAttribute::MacAssociationPermit => {
                 self.association_permit = value.as_bool().ok_or(MacError::InvalidParameter)?;
-            }
+            },
             PibAttribute::MacAutoRequest => {
                 self.auto_request = value.as_bool().ok_or(MacError::InvalidParameter)?;
-            }
+            },
             PibAttribute::PhyCurrentChannel => {
                 self.channel = value.as_u8().ok_or(MacError::InvalidParameter)?;
-            }
+            },
             PibAttribute::PhyTransmitPower => {
                 if let PibValue::I8(p) = value {
                     self.tx_power = p;
                 }
-            }
+            },
             PibAttribute::MacPromiscuousMode => {
                 self.promiscuous = value.as_bool().ok_or(MacError::InvalidParameter)?;
-            }
+            },
             PibAttribute::MacBeaconPayload => {
                 if let PibValue::Payload(p) = value {
                     self.beacon_payload = p;
                 }
-            }
-            _ => {} // Silently accept other attributes
+            },
+            _ => {}, // Silently accept other attributes
         }
         Ok(())
     }
@@ -660,11 +572,7 @@ impl MacDriver for MockMac {
             self.poll_failures -= 1;
             return Err(MacError::NoAck);
         }
-        if self.poll_queue.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(self.poll_queue.remove(0)))
-        }
+        if self.poll_queue.is_empty() { Ok(None) } else { Ok(Some(self.poll_queue.remove(0))) }
     }
 
     async fn mlme_poll_joined(&mut self) -> Result<Option<MacFrame>, MacError> {
@@ -702,10 +610,7 @@ impl MacDriver for MockMac {
 
         self.dsn = self.dsn.wrapping_add(1);
 
-        Ok(McpsDataConfirm {
-            msdu_handle: req.msdu_handle,
-            timestamp: None,
-        })
+        Ok(McpsDataConfirm { msdu_handle: req.msdu_handle, timestamp: None })
     }
 
     async fn mcps_data_indication(&mut self) -> Result<McpsDataIndication, MacError> {
@@ -717,10 +622,7 @@ impl MacDriver for MockMac {
         Ok(self.rx_queue.swap_remove(0))
     }
 
-    async fn mcps_data_indication_timeout(
-        &mut self,
-        timeout_us: u32,
-    ) -> Result<McpsDataIndication, MacError> {
+    async fn mcps_data_indication_timeout(&mut self, timeout_us: u32) -> Result<McpsDataIndication, MacError> {
         if self.rx_delay_us >= timeout_us {
             self.time_micros = self.time_micros.wrapping_add(timeout_us);
             return Err(MacError::NoData);
@@ -731,27 +633,14 @@ impl MacDriver for MockMac {
     }
 
     async fn mac_command_event(&mut self) -> Result<MacCommandEvent, MacError> {
-        if self.command_queue.is_empty() {
-            Err(MacError::NoData)
-        } else {
-            Ok(self.command_queue.remove(0))
-        }
+        if self.command_queue.is_empty() { Err(MacError::NoData) } else { Ok(self.command_queue.remove(0)) }
     }
 
-    fn set_indirect_data_pending(
-        &mut self,
-        child: MacAddress,
-        pending: bool,
-    ) -> Result<(), MacError> {
-        self.indirect_pending_history
-            .push((child, pending))
-            .map_err(|_| MacError::TransactionOverflow)
+    fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {
+        self.indirect_pending_history.push((child, pending)).map_err(|_| MacError::TransactionOverflow)
     }
 
-    async fn mcps_indirect_data(
-        &mut self,
-        req: McpsDataRequest<'_>,
-    ) -> Result<McpsDataConfirm, MacError> {
+    async fn mcps_indirect_data(&mut self, req: McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
         if !req.tx_options.indirect {
             return Err(MacError::InvalidParameter);
         }
@@ -759,9 +648,7 @@ impl MacDriver for MockMac {
     }
 
     #[cfg(feature = "timed-tx")]
-    fn timed_tx_supported(&self) -> bool {
-        self.timed_tx.is_some()
-    }
+    fn timed_tx_supported(&self) -> bool { self.timed_tx.is_some() }
 
     #[cfg(feature = "timed-tx")]
     async fn transmit_raw_at(&mut self, frame: &[u8], at_us: u32) -> Result<(), MacError> {
@@ -777,9 +664,7 @@ impl MacDriver for MockMac {
             called_us: self.time_micros,
             aes_keyings_before: self.aes_keyings,
         };
-        self.timed_tx_history
-            .push(record)
-            .map_err(|_| MacError::TransactionOverflow)?;
+        self.timed_tx_history.push(record).map_err(|_| MacError::TransactionOverflow)?;
         if (at_us.wrapping_sub(self.time_micros) as i32) > 0 {
             self.time_micros = at_us;
         }
@@ -797,27 +682,21 @@ impl MacDriver for MockMac {
     }
 
     #[cfg(feature = "timed-tx")]
-    fn disarm_gp_reply(&mut self) {
-        self.gp_reply.armed = None;
-    }
+    fn disarm_gp_reply(&mut self) { self.gp_reply.armed = None; }
 
     #[cfg(feature = "timed-tx")]
-    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::GpReplyOutcome> {
-        self.gp_reply.outcome.take()
-    }
+    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::GpReplyOutcome> { self.gp_reply.outcome.take() }
 
-    fn rx_retransmissions_rejected(&self) -> Option<u32> {
-        self.rx_retransmissions_rejected
-    }
+    fn rx_retransmissions_rejected(&self) -> Option<u32> { self.rx_retransmissions_rejected }
 
     fn capabilities(&self) -> MacCapabilities {
         MacCapabilities {
-            coordinator: true,
-            router: true,
+            coordinator:       true,
+            router:            true,
             hardware_security: false,
-            max_payload: 102,
-            tx_power_min: TxPower(-20),
-            tx_power_max: TxPower(20),
+            max_payload:       102,
+            tx_power_min:      TxPower(-20),
+            tx_power_max:      TxPower(20),
         }
     }
 }

@@ -1,22 +1,28 @@
 //! Comprehensive tests for the zigbee-zcl crate.
 
-use zigbee_zcl::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use zigbee_zcl::clusters::basic::{self, BasicCluster};
-use zigbee_zcl::clusters::on_off::{self, OnOffCluster};
-use zigbee_zcl::clusters::temperature::{self, TemperatureCluster};
-use zigbee_zcl::clusters::Cluster;
-use zigbee_zcl::data_types::{self, ZclDataType, ZclValue};
-use zigbee_zcl::foundation::discover::{self, DiscoverAttributesRequest};
-use zigbee_zcl::foundation::read_attributes::{self, ReadAttributesRequest};
-use zigbee_zcl::foundation::reporting::{
-    ConfigureReportingRequest, ReportAttributes, ReportDirection, ReportingConfig, ReportingEngine,
+use zigbee_zcl::{
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{
+        basic::{self, BasicCluster},
+        on_off::{self, OnOffCluster},
+        temperature::{self, TemperatureCluster},
+        Cluster,
+    },
+    data_types::{self, ZclDataType, ZclValue},
+    foundation::{
+        discover::{self, DiscoverAttributesRequest},
+        read_attributes::{self, ReadAttributesRequest},
+        reporting::{ConfigureReportingRequest, ReportAttributes, ReportDirection, ReportingConfig, ReportingEngine},
+        write_attributes::{self, WriteAttributeRecord, WriteAttributesRequest},
+        FoundationCommandId,
+    },
+    frame::{ZclFrame, ZclFrameError, ZclFrameType},
+    AttributeId,
+    ClusterDirection,
+    ClusterId,
+    CommandId,
+    ZclStatus,
 };
-use zigbee_zcl::foundation::write_attributes::{
-    self, WriteAttributeRecord, WriteAttributesRequest,
-};
-use zigbee_zcl::foundation::FoundationCommandId;
-use zigbee_zcl::frame::{ZclFrame, ZclFrameError, ZclFrameType};
-use zigbee_zcl::{AttributeId, ClusterDirection, ClusterId, CommandId, ZclStatus};
 
 // ---------------------------------------------------------------------------
 // 1. ZclFrame / ZclHeader
@@ -76,12 +82,7 @@ fn frame_cluster_specific_roundtrip() {
 
 #[test]
 fn frame_server_to_client_direction() {
-    let frame = ZclFrame::new_global(
-        0x10,
-        CommandId(0x01),
-        ClusterDirection::ServerToClient,
-        false,
-    );
+    let frame = ZclFrame::new_global(0x10, CommandId(0x01), ClusterDirection::ServerToClient, false);
     assert_eq!(frame.header.direction(), ClusterDirection::ServerToClient);
 
     let mut buf = [0u8; 64];
@@ -92,10 +93,7 @@ fn frame_server_to_client_direction() {
 
 #[test]
 fn frame_parse_too_short() {
-    assert!(matches!(
-        ZclFrame::parse(&[0x00, 0x01]),
-        Err(ZclFrameError::TooShort)
-    ));
+    assert!(matches!(ZclFrame::parse(&[0x00, 0x01]), Err(ZclFrameError::TooShort)));
     assert!(matches!(ZclFrame::parse(&[]), Err(ZclFrameError::TooShort)));
 }
 
@@ -109,11 +107,11 @@ fn frame_manufacturer_specific() {
         false,
     );
     let frame = ZclFrame {
-        header: zigbee_zcl::frame::ZclFrameHeader {
-            frame_control: fc,
+        header:  zigbee_zcl::frame::ZclFrameHeader {
+            frame_control:     fc,
             manufacturer_code: Some(0x1234),
-            seq_number: 0x05,
-            command_id: CommandId(0x00),
+            seq_number:        0x05,
+            command_id:        CommandId(0x00),
         },
         payload: heapless::Vec::new(),
     };
@@ -145,10 +143,10 @@ fn attribute_store_register_and_get() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "TestAttr",
+                access:    AttributeAccess::ReadOnly,
+                name:      "TestAttr",
             },
             ZclValue::U8(42),
         )
@@ -171,10 +169,10 @@ fn attribute_store_write_readwrite() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0010),
+                id:        AttributeId(0x0010),
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadWrite,
-                name: "RWAttr",
+                access:    AttributeAccess::ReadWrite,
+                name:      "RWAttr",
             },
             ZclValue::U16(100),
         )
@@ -190,10 +188,10 @@ fn attribute_store_write_readonly_rejected() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "ROAttr",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ROAttr",
             },
             ZclValue::U8(1),
         )
@@ -211,10 +209,10 @@ fn attribute_store_write_wrong_type_rejected() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0010),
+                id:        AttributeId(0x0010),
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadWrite,
-                name: "U16Attr",
+                access:    AttributeAccess::ReadWrite,
+                name:      "U16Attr",
             },
             ZclValue::U16(0),
         )
@@ -230,19 +228,17 @@ fn attribute_store_set_raw_bypasses_access() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::Reportable,
-                name: "Sensor",
+                access:    AttributeAccess::Reportable,
+                name:      "Sensor",
             },
             ZclValue::I16(0),
         )
         .unwrap();
 
     // Reportable is not writable, but set_raw should work
-    store
-        .set_raw(AttributeId(0x0000), ZclValue::I16(2500))
-        .unwrap();
+    store.set_raw(AttributeId(0x0000), ZclValue::I16(2500)).unwrap();
     assert_eq!(store.get(AttributeId(0x0000)), Some(&ZclValue::I16(2500)));
 }
 
@@ -252,10 +248,10 @@ fn attribute_store_find_definition() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0001),
+                id:        AttributeId(0x0001),
                 data_type: ZclDataType::Bool,
-                access: AttributeAccess::ReadWrite,
-                name: "TestBool",
+                access:    AttributeAccess::ReadWrite,
+                name:      "TestBool",
             },
             ZclValue::Bool(false),
         )
@@ -287,10 +283,7 @@ fn data_type_size_fixed() {
     assert_eq!(data_types::data_type_size(ZclDataType::U16), Some(2));
     assert_eq!(data_types::data_type_size(ZclDataType::I32), Some(4));
     assert_eq!(data_types::data_type_size(ZclDataType::U64), Some(8));
-    assert_eq!(
-        data_types::data_type_size(ZclDataType::SecurityKey128),
-        Some(16)
-    );
+    assert_eq!(data_types::data_type_size(ZclDataType::SecurityKey128), Some(16));
     // Variable-length
     assert_eq!(data_types::data_type_size(ZclDataType::CharString), None);
     assert_eq!(data_types::data_type_size(ZclDataType::OctetString), None);
@@ -303,10 +296,7 @@ fn zcl_value_data_type_tag() {
     assert_eq!(ZclValue::U16(0).data_type(), ZclDataType::U16);
     assert_eq!(ZclValue::I16(0).data_type(), ZclDataType::I16);
     assert_eq!(ZclValue::Enum8(0).data_type(), ZclDataType::Enum8);
-    assert_eq!(
-        ZclValue::CharString(heapless::Vec::new()).data_type(),
-        ZclDataType::CharString
-    );
+    assert_eq!(ZclValue::CharString(heapless::Vec::new()).data_type(), ZclDataType::CharString);
 }
 
 #[test]
@@ -322,10 +312,7 @@ fn zcl_value_serialize_deserialize_roundtrip() {
         (ZclDataType::Enum8, ZclValue::Enum8(0x03)),
         (ZclDataType::Float32, ZclValue::Float32(3.14)),
         (ZclDataType::UtcTime, ZclValue::UtcTime(1_700_000_000)),
-        (
-            ZclDataType::IeeeAddr,
-            ZclValue::IeeeAddr(0x00124B001CAFBABE),
-        ),
+        (ZclDataType::IeeeAddr, ZclValue::IeeeAddr(0x00124B001CAFBABE)),
     ];
 
     for (dt, val) in &test_cases {
@@ -346,8 +333,7 @@ fn zcl_value_char_string_roundtrip() {
     assert_eq!(written, 7);
     assert_eq!(buf[0], 6); // length byte
 
-    let (parsed, consumed) =
-        ZclValue::deserialize(ZclDataType::CharString, &buf[..written]).unwrap();
+    let (parsed, consumed) = ZclValue::deserialize(ZclDataType::CharString, &buf[..written]).unwrap();
     assert_eq!(consumed, 7);
     if let ZclValue::CharString(v) = &parsed {
         assert_eq!(v.as_slice(), b"Zigbee");
@@ -373,13 +359,7 @@ fn analog_vs_discrete_types() {
 
 #[test]
 fn basic_cluster_id_and_defaults() {
-    let cluster = BasicCluster::new(
-        "TestMfr",
-        "Model1",
-        "20240101",
-        "1.0.0",
-        basic::PowerSource::MainsSinglePhase,
-    );
+    let cluster = BasicCluster::new("TestMfr", "Model1", "20240101", "1.0.0", basic::PowerSource::MainsSinglePhase);
     assert_eq!(cluster.cluster_id(), ClusterId::BASIC);
 
     let attrs = cluster.attributes();
@@ -398,10 +378,7 @@ fn basic_cluster_id_and_defaults() {
         panic!("expected CharString for ModelIdentifier");
     }
     // Power source
-    assert_eq!(
-        attrs.get(basic::ATTR_POWER_SOURCE),
-        Some(&ZclValue::Enum8(0x01))
-    );
+    assert_eq!(attrs.get(basic::ATTR_POWER_SOURCE), Some(&ZclValue::Enum8(0x01)));
 }
 
 #[test]
@@ -438,24 +415,12 @@ fn temperature_cluster_id_and_update() {
     assert_eq!(cluster.cluster_id(), ClusterId::TEMPERATURE);
 
     let attrs = cluster.attributes();
-    assert_eq!(
-        attrs.get(temperature::ATTR_MEASURED_VALUE),
-        Some(&ZclValue::I16(0))
-    );
-    assert_eq!(
-        attrs.get(temperature::ATTR_MIN_MEASURED_VALUE),
-        Some(&ZclValue::I16(-4000))
-    );
-    assert_eq!(
-        attrs.get(temperature::ATTR_MAX_MEASURED_VALUE),
-        Some(&ZclValue::I16(8500))
-    );
+    assert_eq!(attrs.get(temperature::ATTR_MEASURED_VALUE), Some(&ZclValue::I16(0)));
+    assert_eq!(attrs.get(temperature::ATTR_MIN_MEASURED_VALUE), Some(&ZclValue::I16(-4000)));
+    assert_eq!(attrs.get(temperature::ATTR_MAX_MEASURED_VALUE), Some(&ZclValue::I16(8500)));
 
     cluster.set_temperature(2350);
-    assert_eq!(
-        cluster.attributes().get(temperature::ATTR_MEASURED_VALUE),
-        Some(&ZclValue::I16(2350))
-    );
+    assert_eq!(cluster.attributes().get(temperature::ATTR_MEASURED_VALUE), Some(&ZclValue::I16(2350)));
 }
 
 // ---------------------------------------------------------------------------
@@ -464,9 +429,7 @@ fn temperature_cluster_id_and_update() {
 
 #[test]
 fn read_attributes_request_roundtrip() {
-    let mut req = ReadAttributesRequest {
-        attributes: heapless::Vec::new(),
-    };
+    let mut req = ReadAttributesRequest { attributes: heapless::Vec::new() };
     req.attributes.push(AttributeId(0x0000)).unwrap();
     req.attributes.push(AttributeId(0x0005)).unwrap();
 
@@ -486,18 +449,16 @@ fn process_read_existing_attribute() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "ZCLVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ZCLVersion",
             },
             ZclValue::U8(8),
         )
         .unwrap();
 
-    let mut req = ReadAttributesRequest {
-        attributes: heapless::Vec::new(),
-    };
+    let mut req = ReadAttributesRequest { attributes: heapless::Vec::new() };
     req.attributes.push(AttributeId(0x0000)).unwrap();
 
     let resp = read_attributes::process_read_dyn(&store, &req);
@@ -509,9 +470,7 @@ fn process_read_existing_attribute() {
 #[test]
 fn process_read_unsupported_attribute() {
     let store: AttributeStore<4> = AttributeStore::new();
-    let mut req = ReadAttributesRequest {
-        attributes: heapless::Vec::new(),
-    };
+    let mut req = ReadAttributesRequest { attributes: heapless::Vec::new() };
     req.attributes.push(AttributeId(0xFFFF)).unwrap();
 
     let resp = read_attributes::process_read_dyn(&store, &req);
@@ -526,26 +485,22 @@ fn read_attributes_response_serialize_parse_roundtrip() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "ZCLVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ZCLVersion",
             },
             ZclValue::U8(8),
         )
         .unwrap();
 
-    let mut req = ReadAttributesRequest {
-        attributes: heapless::Vec::new(),
-    };
+    let mut req = ReadAttributesRequest { attributes: heapless::Vec::new() };
     req.attributes.push(AttributeId(0x0000)).unwrap();
     let resp = read_attributes::process_read_dyn(&store, &req);
 
     let mut buf = [0u8; 128];
     let len = resp.serialize(&mut buf);
-    let parsed =
-        zigbee_zcl::foundation::read_attributes::ReadAttributesResponse::parse(&buf[..len])
-            .unwrap();
+    let parsed = zigbee_zcl::foundation::read_attributes::ReadAttributesResponse::parse(&buf[..len]).unwrap();
     assert_eq!(parsed.records.len(), 1);
     assert_eq!(parsed.records[0].status, ZclStatus::Success);
     assert_eq!(parsed.records[0].value, Some(ZclValue::U8(8)));
@@ -553,14 +508,12 @@ fn read_attributes_response_serialize_parse_roundtrip() {
 
 #[test]
 fn write_attributes_request_roundtrip() {
-    let mut req = WriteAttributesRequest {
-        records: heapless::Vec::new(),
-    };
+    let mut req = WriteAttributesRequest { records: heapless::Vec::new() };
     req.records
         .push(WriteAttributeRecord {
-            id: AttributeId(0x0010),
+            id:        AttributeId(0x0010),
             data_type: ZclDataType::U16,
-            value: ZclValue::U16(300),
+            value:     ZclValue::U16(300),
         })
         .unwrap();
 
@@ -581,23 +534,21 @@ fn process_write_success() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0010),
+                id:        AttributeId(0x0010),
                 data_type: ZclDataType::CharString,
-                access: AttributeAccess::ReadWrite,
-                name: "Location",
+                access:    AttributeAccess::ReadWrite,
+                name:      "Location",
             },
             ZclValue::CharString(heapless::Vec::new()),
         )
         .unwrap();
 
-    let mut req = WriteAttributesRequest {
-        records: heapless::Vec::new(),
-    };
+    let mut req = WriteAttributesRequest { records: heapless::Vec::new() };
     req.records
         .push(WriteAttributeRecord {
-            id: AttributeId(0x0010),
+            id:        AttributeId(0x0010),
             data_type: ZclDataType::CharString,
-            value: ZclValue::CharString(heapless::Vec::from_slice(b"Office").unwrap()),
+            value:     ZclValue::CharString(heapless::Vec::from_slice(b"Office").unwrap()),
         })
         .unwrap();
 
@@ -618,23 +569,21 @@ fn process_write_readonly_fails() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "ReadOnly",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ReadOnly",
             },
             ZclValue::U8(1),
         )
         .unwrap();
 
-    let mut req = WriteAttributesRequest {
-        records: heapless::Vec::new(),
-    };
+    let mut req = WriteAttributesRequest { records: heapless::Vec::new() };
     req.records
         .push(WriteAttributeRecord {
-            id: AttributeId(0x0000),
+            id:        AttributeId(0x0000),
             data_type: ZclDataType::U8,
-            value: ZclValue::U8(99),
+            value:     ZclValue::U8(99),
         })
         .unwrap();
 
@@ -654,10 +603,10 @@ fn discover_attributes_all() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "A",
+                access:    AttributeAccess::ReadOnly,
+                name:      "A",
             },
             ZclValue::U8(0),
         )
@@ -665,19 +614,16 @@ fn discover_attributes_all() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0001),
+                id:        AttributeId(0x0001),
                 data_type: ZclDataType::Bool,
-                access: AttributeAccess::ReadOnly,
-                name: "B",
+                access:    AttributeAccess::ReadOnly,
+                name:      "B",
             },
             ZclValue::Bool(false),
         )
         .unwrap();
 
-    let req = DiscoverAttributesRequest {
-        start_id: AttributeId(0x0000),
-        max_results: 10,
-    };
+    let req = DiscoverAttributesRequest { start_id: AttributeId(0x0000), max_results: 10 };
     let resp = discover::process_discover_dyn(&store, &req);
     assert!(resp.complete);
     assert_eq!(resp.attributes.len(), 2);
@@ -693,20 +639,17 @@ fn discover_attributes_partial() {
         store
             .register(
                 AttributeDefinition {
-                    id: AttributeId(i),
+                    id:        AttributeId(i),
                     data_type: ZclDataType::U8,
-                    access: AttributeAccess::ReadOnly,
-                    name: "X",
+                    access:    AttributeAccess::ReadOnly,
+                    name:      "X",
                 },
                 ZclValue::U8(i as u8),
             )
             .unwrap();
     }
 
-    let req = DiscoverAttributesRequest {
-        start_id: AttributeId(0x0000),
-        max_results: 3,
-    };
+    let req = DiscoverAttributesRequest { start_id: AttributeId(0x0000), max_results: 3 };
     let resp = discover::process_discover_dyn(&store, &req);
     assert!(!resp.complete); // more attributes remain
     assert_eq!(resp.attributes.len(), 3);
@@ -722,10 +665,10 @@ fn reporting_engine_max_interval() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::Reportable,
-                name: "Temp",
+                access:    AttributeAccess::Reportable,
+                name:      "Temp",
             },
             ZclValue::I16(2200),
         )
@@ -734,11 +677,11 @@ fn reporting_engine_max_interval() {
     let mut engine = ReportingEngine::new();
     engine
         .configure(ReportingConfig {
-            direction: ReportDirection::Send,
-            attribute_id: AttributeId(0x0000),
-            data_type: ZclDataType::I16,
-            min_interval: 0,
-            max_interval: 60,
+            direction:         ReportDirection::Send,
+            attribute_id:      AttributeId(0x0000),
+            data_type:         ZclDataType::I16,
+            min_interval:      0,
+            max_interval:      60,
             reportable_change: None,
         })
         .unwrap();
@@ -766,10 +709,10 @@ fn reporting_engine_force_all_due_bypasses_intervals_and_change_thresholds() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::Reportable,
-                name: "Temp",
+                access:    AttributeAccess::Reportable,
+                name:      "Temp",
             },
             ZclValue::I16(2200),
         )
@@ -778,11 +721,11 @@ fn reporting_engine_force_all_due_bypasses_intervals_and_change_thresholds() {
     let mut engine = ReportingEngine::new();
     engine
         .configure(ReportingConfig {
-            direction: ReportDirection::Send,
-            attribute_id: AttributeId(0x0000),
-            data_type: ZclDataType::I16,
-            min_interval: 300,
-            max_interval: 0,
+            direction:         ReportDirection::Send,
+            attribute_id:      AttributeId(0x0000),
+            data_type:         ZclDataType::I16,
+            min_interval:      300,
+            max_interval:      0,
             reportable_change: Some(ZclValue::I16(100)),
         })
         .unwrap();
@@ -803,10 +746,10 @@ fn reporting_engine_value_change() {
     store
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::Bool,
-                access: AttributeAccess::Reportable,
-                name: "OnOff",
+                access:    AttributeAccess::Reportable,
+                name:      "OnOff",
             },
             ZclValue::Bool(false),
         )
@@ -815,11 +758,11 @@ fn reporting_engine_value_change() {
     let mut engine = ReportingEngine::new();
     engine
         .configure(ReportingConfig {
-            direction: ReportDirection::Send,
-            attribute_id: AttributeId(0x0000),
-            data_type: ZclDataType::Bool,
-            min_interval: 0,
-            max_interval: 300,
+            direction:         ReportDirection::Send,
+            attribute_id:      AttributeId(0x0000),
+            data_type:         ZclDataType::Bool,
+            min_interval:      0,
+            max_interval:      300,
             reportable_change: None,
         })
         .unwrap();
@@ -829,9 +772,7 @@ fn reporting_engine_value_change() {
     assert!(report.is_some());
 
     // Change value — should report immediately since min_interval=0
-    store
-        .set_raw(AttributeId(0x0000), ZclValue::Bool(true))
-        .unwrap();
+    store.set_raw(AttributeId(0x0000), ZclValue::Bool(true)).unwrap();
 
     let report = engine.check_and_report(&store);
     assert!(report.is_some());
@@ -848,8 +789,8 @@ fn configure_reporting_parse() {
         0x00, 0x00, // attribute_id: 0x0000
         0x10, // data_type: Bool
         0x01, 0x00, // min_interval: 1
-        0x2C, 0x01, // max_interval: 300
-              // no reportable_change for discrete
+        0x2C, 0x01, /* max_interval: 300
+               * no reportable_change for discrete */
     ];
 
     let parsed = ConfigureReportingRequest::parse(payload).unwrap();
@@ -866,15 +807,13 @@ fn report_attributes_serialize() {
     let mut reports_vec = heapless::Vec::new();
     reports_vec
         .push(zigbee_zcl::foundation::reporting::AttributeReport {
-            id: AttributeId(0x0000),
+            id:        AttributeId(0x0000),
             data_type: ZclDataType::Bool,
-            value: ZclValue::Bool(true),
+            value:     ZclValue::Bool(true),
         })
         .unwrap();
 
-    let report = ReportAttributes {
-        reports: reports_vec,
-    };
+    let report = ReportAttributes { reports: reports_vec };
 
     let mut buf = [0u8; 64];
     let len = report.serialize(&mut buf);
@@ -888,15 +827,16 @@ fn report_attributes_serialize() {
 
 #[test]
 fn reporting_engine_cluster_aware() {
-    // Two clusters on different endpoints, each with a MeasuredValue (attr 0x0000)
+    // Two clusters on different endpoints, each with a MeasuredValue (attr
+    // 0x0000)
     let mut store_temp: AttributeStore<4> = AttributeStore::new();
     store_temp
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::I16,
-                access: AttributeAccess::Reportable,
-                name: "TempValue",
+                access:    AttributeAccess::Reportable,
+                name:      "TempValue",
             },
             ZclValue::I16(2200),
         )
@@ -906,10 +846,10 @@ fn reporting_engine_cluster_aware() {
     store_hum
         .register(
             AttributeDefinition {
-                id: AttributeId(0x0000),
+                id:        AttributeId(0x0000),
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::Reportable,
-                name: "HumValue",
+                access:    AttributeAccess::Reportable,
+                name:      "HumValue",
             },
             ZclValue::U16(5000),
         )
@@ -919,33 +859,25 @@ fn reporting_engine_cluster_aware() {
 
     // Configure temp (ep=1, cluster=0x0402) and humidity (ep=1, cluster=0x0405)
     engine
-        .configure_for_cluster(
-            1,
-            0x0402,
-            ReportingConfig {
-                direction: ReportDirection::Send,
-                attribute_id: AttributeId(0x0000),
-                data_type: ZclDataType::I16,
-                min_interval: 0,
-                max_interval: 60,
-                reportable_change: None,
-            },
-        )
+        .configure_for_cluster(1, 0x0402, ReportingConfig {
+            direction:         ReportDirection::Send,
+            attribute_id:      AttributeId(0x0000),
+            data_type:         ZclDataType::I16,
+            min_interval:      0,
+            max_interval:      60,
+            reportable_change: None,
+        })
         .unwrap();
 
     engine
-        .configure_for_cluster(
-            1,
-            0x0405,
-            ReportingConfig {
-                direction: ReportDirection::Send,
-                attribute_id: AttributeId(0x0000),
-                data_type: ZclDataType::U16,
-                min_interval: 0,
-                max_interval: 60,
-                reportable_change: None,
-            },
-        )
+        .configure_for_cluster(1, 0x0405, ReportingConfig {
+            direction:         ReportDirection::Send,
+            attribute_id:      AttributeId(0x0000),
+            data_type:         ZclDataType::U16,
+            min_interval:      0,
+            max_interval:      60,
+            reportable_change: None,
+        })
         .unwrap();
 
     // Check temp cluster only — should get temp report
@@ -967,18 +899,14 @@ fn reporting_engine_cluster_aware() {
 fn reporting_engine_get_config() {
     let mut engine = ReportingEngine::new();
     engine
-        .configure_for_cluster(
-            1,
-            0x0402,
-            ReportingConfig {
-                direction: ReportDirection::Send,
-                attribute_id: AttributeId(0x0000),
-                data_type: ZclDataType::I16,
-                min_interval: 10,
-                max_interval: 300,
-                reportable_change: None,
-            },
-        )
+        .configure_for_cluster(1, 0x0402, ReportingConfig {
+            direction:         ReportDirection::Send,
+            attribute_id:      AttributeId(0x0000),
+            data_type:         ZclDataType::I16,
+            min_interval:      10,
+            max_interval:      300,
+            reportable_change: None,
+        })
         .unwrap();
 
     // Should find it
@@ -998,17 +926,15 @@ fn reporting_engine_get_config() {
 
 #[test]
 fn configure_reporting_response_serialize() {
-    use zigbee_zcl::foundation::reporting::{
-        ConfigureReportingResponse, ConfigureReportingStatusRecord,
-    };
+    use zigbee_zcl::foundation::reporting::{ConfigureReportingResponse, ConfigureReportingStatusRecord};
 
     // All success → single byte
     let response = ConfigureReportingResponse {
         records: {
             let mut v = heapless::Vec::new();
             let _ = v.push(ConfigureReportingStatusRecord {
-                status: ZclStatus::Success,
-                direction: ReportDirection::Send,
+                status:       ZclStatus::Success,
+                direction:    ReportDirection::Send,
                 attribute_id: AttributeId(0x0000),
             });
             v
@@ -1024,13 +950,13 @@ fn configure_reporting_response_serialize() {
         records: {
             let mut v = heapless::Vec::new();
             let _ = v.push(ConfigureReportingStatusRecord {
-                status: ZclStatus::Success,
-                direction: ReportDirection::Send,
+                status:       ZclStatus::Success,
+                direction:    ReportDirection::Send,
                 attribute_id: AttributeId(0x0000),
             });
             let _ = v.push(ConfigureReportingStatusRecord {
-                status: ZclStatus::UnsupportedAttribute,
-                direction: ReportDirection::Send,
+                status:       ZclStatus::UnsupportedAttribute,
+                direction:    ReportDirection::Send,
                 attribute_id: AttributeId(0x0001),
             });
             v
@@ -1042,26 +968,11 @@ fn configure_reporting_response_serialize() {
 
 #[test]
 fn foundation_command_id_from_u8() {
-    assert_eq!(
-        FoundationCommandId::from_u8(0x00),
-        Some(FoundationCommandId::ReadAttributes)
-    );
-    assert_eq!(
-        FoundationCommandId::from_u8(0x02),
-        Some(FoundationCommandId::WriteAttributes)
-    );
-    assert_eq!(
-        FoundationCommandId::from_u8(0x06),
-        Some(FoundationCommandId::ConfigureReporting)
-    );
-    assert_eq!(
-        FoundationCommandId::from_u8(0x0A),
-        Some(FoundationCommandId::ReportAttributes)
-    );
-    assert_eq!(
-        FoundationCommandId::from_u8(0x0C),
-        Some(FoundationCommandId::DiscoverAttributes)
-    );
+    assert_eq!(FoundationCommandId::from_u8(0x00), Some(FoundationCommandId::ReadAttributes));
+    assert_eq!(FoundationCommandId::from_u8(0x02), Some(FoundationCommandId::WriteAttributes));
+    assert_eq!(FoundationCommandId::from_u8(0x06), Some(FoundationCommandId::ConfigureReporting));
+    assert_eq!(FoundationCommandId::from_u8(0x0A), Some(FoundationCommandId::ReportAttributes));
+    assert_eq!(FoundationCommandId::from_u8(0x0C), Some(FoundationCommandId::DiscoverAttributes));
     assert_eq!(FoundationCommandId::from_u8(0xFF), None);
 }
 
@@ -1106,8 +1017,7 @@ fn security_key_roundtrip() {
     let written = val.serialize(&mut buf);
     assert_eq!(written, 16);
 
-    let (parsed, consumed) =
-        ZclValue::deserialize(ZclDataType::SecurityKey128, &buf[..16]).unwrap();
+    let (parsed, consumed) = ZclValue::deserialize(ZclDataType::SecurityKey128, &buf[..16]).unwrap();
     assert_eq!(consumed, 16);
     assert_eq!(parsed, ZclValue::SecurityKey128(key));
 }

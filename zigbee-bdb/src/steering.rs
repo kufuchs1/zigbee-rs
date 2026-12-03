@@ -15,6 +15,20 @@
 //! 1. Open local permit joining for `bdbcMinCommissioningTime`
 //! 2. Broadcast `Mgmt_Permit_Joining_req` to the network
 
+#[cfg(feature = "centralized-tclk")]
+use crate::TrustCenterLinkKeyState;
+#[cfg(feature = "centralized-tclk")]
+use crate::tclk_exchange::{TclkExchange, TclkProgress, TclkStage};
+use crate::{
+    BdbLayer,
+    BdbStatus,
+    KeyFrameResult,
+    NetworkSecurityState,
+    SecurityPersistence,
+    SteeringDiagnostics,
+    SteeringStage,
+    attributes::BDB_MIN_COMMISSIONING_TIME,
+};
 use zigbee_aps::security::ApsKeyType;
 #[cfg(feature = "centralized-tclk")]
 use zigbee_aps::security::ApsLinkKeyEntry;
@@ -22,20 +36,9 @@ use zigbee_mac::MacDriver;
 #[cfg(any(feature = "router", test))]
 use zigbee_nwk::DeviceType;
 use zigbee_types::{ChannelMask, IeeeAddress, ShortAddress};
-use zigbee_zdo::ZdoLayer;
-use zigbee_zdo::ZdpStatus;
 #[cfg(feature = "centralized-tclk")]
 use zigbee_zdo::discovery::NodeDescRsp;
-
-#[cfg(feature = "centralized-tclk")]
-use crate::TrustCenterLinkKeyState;
-use crate::attributes::BDB_MIN_COMMISSIONING_TIME;
-#[cfg(feature = "centralized-tclk")]
-use crate::tclk_exchange::{TclkExchange, TclkProgress, TclkStage};
-use crate::{
-    BdbLayer, BdbStatus, KeyFrameResult, NetworkSecurityState, SecurityPersistence,
-    SteeringDiagnostics, SteeringStage,
-};
+use zigbee_zdo::{ZdoLayer, ZdpStatus};
 
 #[cfg(feature = "trace")]
 macro_rules! bdb_diag {
@@ -85,8 +88,7 @@ const DEVICE_ANNCE_RETRY_SLICE_US: u32 = 500_000;
 /// The fixed budget guarantees termination even if a backend's bounded receive
 /// primitive returns immediately. The monotonic clock plus the asynchronous
 /// delay still enforce the full retry interval in that case.
-const DEVICE_ANNCE_RETRY_SLICES: u16 =
-    (DEVICE_ANNCE_RETRY_INTERVAL_US / DEVICE_ANNCE_RETRY_SLICE_US) as u16;
+const DEVICE_ANNCE_RETRY_SLICES: u16 = (DEVICE_ANNCE_RETRY_INTERVAL_US / DEVICE_ANNCE_RETRY_SLICE_US) as u16;
 
 /// A single `Device_annce` transmission attempt.
 ///
@@ -134,14 +136,11 @@ mod feature_tests {
         let primary = ChannelMask((1 << 11) | (1 << 15) | (1 << 20));
         let secondary = ChannelMask((1 << 12) | (1 << 20) | (1 << 25));
 
-        assert_eq!(
-            ordered_steering_channel_sets(primary, secondary),
-            [
-                ChannelMask(1 << 15),
-                ChannelMask((1 << 11) | (1 << 20)),
-                ChannelMask((1 << 12) | (1 << 25)),
-            ]
-        );
+        assert_eq!(ordered_steering_channel_sets(primary, secondary), [
+            ChannelMask(1 << 15),
+            ChannelMask((1 << 11) | (1 << 20)),
+            ChannelMask((1 << 12) | (1 << 25)),
+        ]);
     }
 
     #[test]
@@ -149,10 +148,7 @@ mod feature_tests {
         let primary = ChannelMask((1 << 20) | (1 << 25));
         let secondary = ChannelMask((1 << 15) | (1 << 26));
 
-        assert_eq!(
-            ordered_steering_channel_sets(primary, secondary),
-            [ChannelMask(0), primary, secondary]
-        );
+        assert_eq!(ordered_steering_channel_sets(primary, secondary), [ChannelMask(0), primary, secondary]);
     }
 
     fn block_on_role_test<F: core::future::Future>(future: F) -> F::Output {
@@ -198,19 +194,12 @@ mod feature_tests {
     fn distributed_end_device_broadcasts_permit_joining_without_admitting_children() {
         let mut bdb = joined_distributed_end_device();
 
-        assert_eq!(
-            block_on_role_test(bdb.activate_permit_joining_after_steering()),
-            Ok(())
-        );
+        assert_eq!(block_on_role_test(bdb.activate_permit_joining_after_steering()), Ok(()));
 
         let history = bdb.zdo().nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
-        let (header, _) =
-            zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
-        assert_eq!(
-            header.dst_addr,
-            ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR
-        );
+        let (header, _) = zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
+        assert_eq!(header.dst_addr, ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR);
         assert!(
             !bdb.zdo().nwk().nib().permit_joining,
             "a sleepy end device requests the network-wide window but cannot admit children"
@@ -224,24 +213,20 @@ mod feature_tests {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
-
     use core::future::Future;
-    use zigbee_aps::ApsLayer;
-    use zigbee_aps::apsde::{ApsFrameBuffer, IncomingNwkSecurity};
-    use zigbee_aps::frames::{
-        ApsCommandId, ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader,
+    use zigbee_aps::{
+        ApsLayer,
+        apsde::{ApsFrameBuffer, IncomingNwkSecurity},
+        frames::{ApsCommandId, ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader},
     };
-    use zigbee_mac::PlatformServices;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::{PlatformServices, mock::MockMac};
     use zigbee_nwk::{DeviceType, NwkLayer};
     use zigbee_zdo::ZdoLayer;
 
     fn block_on<F: Future>(future: F) -> F::Output {
         use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(core::ptr::null(), &VTABLE)
-        }
+        fn clone(_: *const ()) -> RawWaker { RawWaker::new(core::ptr::null(), &VTABLE) }
         static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
         let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
         let mut context = Context::from_waker(&waker);
@@ -262,13 +247,7 @@ mod tests {
     }
 
     fn advance_time(bdb: &mut BdbLayer<MockMac>, micros: u32) {
-        block_on(
-            bdb.zdo_mut()
-                .aps_mut()
-                .nwk_mut()
-                .mac_mut()
-                .delay_micros(micros),
-        );
+        block_on(bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().delay_micros(micros));
     }
 
     #[test]
@@ -291,15 +270,13 @@ mod tests {
     #[test]
     fn receiver_on_transport_key_wait_reads_a_frame_heard_after_an_empty_poll() {
         let mut bdb = test_bdb();
-        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(
-            zigbee_mac::primitives::McpsDataIndication {
-                src_address: MacAddress::Short(PanId(0x1A62), ShortAddress(0x1C2D)),
-                dst_address: MacAddress::Short(PanId(0x1A62), ShortAddress(0x6A30)),
-                lqi: 200,
-                payload: zigbee_mac::MacFrame::from_slice(&[0x08, 0x00]).unwrap(),
-                security_use: false,
-            },
-        );
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(zigbee_mac::primitives::McpsDataIndication {
+            src_address:  MacAddress::Short(PanId(0x1A62), ShortAddress(0x1C2D)),
+            dst_address:  MacAddress::Short(PanId(0x1A62), ShortAddress(0x6A30)),
+            lqi:          200,
+            payload:      zigbee_mac::MacFrame::from_slice(&[0x08, 0x00]).unwrap(),
+            security_use: false,
+        });
 
         assert!(!block_on(bdb.wait_for_transport_key()));
         assert_eq!(bdb.steering_diagnostics.passive_rx_frames, 1);
@@ -310,15 +287,13 @@ mod tests {
     fn sleepy_transport_key_wait_only_polls() {
         let mut bdb = test_bdb();
         bdb.zdo_mut().aps_mut().nwk_mut().set_rx_on_when_idle(false);
-        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(
-            zigbee_mac::primitives::McpsDataIndication {
-                src_address: MacAddress::Short(PanId(0x1A62), ShortAddress(0x1C2D)),
-                dst_address: MacAddress::Short(PanId(0x1A62), ShortAddress::BROADCAST),
-                lqi: 200,
-                payload: zigbee_mac::MacFrame::from_slice(&[0x08, 0x00]).unwrap(),
-                security_use: false,
-            },
-        );
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(zigbee_mac::primitives::McpsDataIndication {
+            src_address:  MacAddress::Short(PanId(0x1A62), ShortAddress(0x1C2D)),
+            dst_address:  MacAddress::Short(PanId(0x1A62), ShortAddress::BROADCAST),
+            lqi:          200,
+            payload:      zigbee_mac::MacFrame::from_slice(&[0x08, 0x00]).unwrap(),
+            security_use: false,
+        });
 
         assert!(!block_on(bdb.wait_for_transport_key()));
         assert_eq!(bdb.steering_diagnostics.passive_rx_frames, 0);
@@ -343,33 +318,29 @@ mod tests {
                 terminal => {
                     result = Some(terminal);
                     break;
-                }
+                },
             }
         }
 
         assert_eq!(
             result,
-            Some(TclkProgress::Failed(
-                BdbStatus::TrustCenterLinkKeyExchangeFailure
-            )),
+            Some(TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure)),
             "exhausting the attempt budget must fail the exchange"
         );
-        assert!(
-            !bdb.tclk_exchange_active(),
-            "a terminal exchange must be cleared"
-        );
-        assert!(
-            !bdb.is_on_network(),
-            "failure must reset the on-network flag consistently"
-        );
+        assert!(!bdb.tclk_exchange_active(), "a terminal exchange must be cleared");
+        assert!(!bdb.is_on_network(), "failure must reset the on-network flag consistently");
         assert!(bdb.steering_diagnostics().node_desc_requests >= 1);
     }
 
     // ── Per-message TCLK retry budgets (GSDK update-tc-link-key) ──
 
     use crate::tclk_exchange::{
-        TCLK_EXCHANGE_DEADLINE_US, TCLK_EXCHANGE_START_DELAY_US, TCLK_MESSAGE_ATTEMPTS,
-        TCLK_NODE_DESC_TIMEOUT_US, TCLK_REQUEST_KEY_TIMEOUT_US, TCLK_RETRY_BACKOFF_US,
+        TCLK_EXCHANGE_DEADLINE_US,
+        TCLK_EXCHANGE_START_DELAY_US,
+        TCLK_MESSAGE_ATTEMPTS,
+        TCLK_NODE_DESC_TIMEOUT_US,
+        TCLK_REQUEST_KEY_TIMEOUT_US,
+        TCLK_RETRY_BACKOFF_US,
         TCLK_VERIFY_KEY_TIMEOUT_US,
     };
 
@@ -377,21 +348,13 @@ mod tests {
     /// ZigBeeAlliance09 default so `has_replacement_tc_link_key` recognises it.
     const TEST_UNIQUE_TCLK: [u8; 16] = [0x5C; 16];
 
-    fn step(bdb: &mut BdbLayer<MockMac>) -> TclkProgress {
-        block_on(bdb.advance_tclk_exchange(None))
-    }
+    fn step(bdb: &mut BdbLayer<MockMac>) -> TclkProgress { block_on(bdb.advance_tclk_exchange(None)) }
 
-    fn stage(bdb: &BdbLayer<MockMac>) -> TclkStage {
-        bdb.tclk_exchange_stage().expect("exchange must be armed")
-    }
+    fn stage(bdb: &BdbLayer<MockMac>) -> TclkStage { bdb.tclk_exchange_stage().expect("exchange must be armed") }
 
     fn budgets(bdb: &BdbLayer<MockMac>) -> (u8, u8, u8) {
         let ex = bdb.tclk_exchange.as_ref().expect("exchange must be armed");
-        (
-            ex.node_desc_budget,
-            ex.request_key_budget,
-            ex.verify_key_budget,
-        )
+        (ex.node_desc_budget, ex.request_key_budget, ex.verify_key_budget)
     }
 
     fn attempts(bdb: &BdbLayer<MockMac>, send_stage: TclkStage) -> u16 {
@@ -406,10 +369,7 @@ mod tests {
 
     fn set_stage(bdb: &mut BdbLayer<MockMac>, next: TclkStage) {
         let now = bdb.zdo().aps().nwk().mac().monotonic_micros();
-        bdb.tclk_exchange
-            .as_mut()
-            .expect("exchange must be armed")
-            .enter(next, now);
+        bdb.tclk_exchange.as_mut().expect("exchange must be armed").enter(next, now);
     }
 
     fn install_unique_tclk(bdb: &mut BdbLayer<MockMac>) {
@@ -431,11 +391,7 @@ mod tests {
     }
 
     fn unique_tclk_installed(bdb: &BdbLayer<MockMac>) -> bool {
-        bdb.zdo()
-            .aps()
-            .security()
-            .find_key(&TEST_TC_IEEE, ApsKeyType::TrustCenterLinkKey)
-            .map(|entry| entry.key)
+        bdb.zdo().aps().security().find_key(&TEST_TC_IEEE, ApsKeyType::TrustCenterLinkKey).map(|entry| entry.key)
             == Some(TEST_UNIQUE_TCLK)
     }
 
@@ -445,31 +401,25 @@ mod tests {
     /// Only such a frame may reach the exchange's success/rejection counters.
     /// `frame_counter` must increase across calls because the APS replay check
     /// commits it per key entry.
-    fn inject_authenticated_confirm_key(
-        bdb: &mut BdbLayer<MockMac>,
-        status: u8,
-        frame_counter: u32,
-    ) {
-        use zigbee_aps::security::{
-            ApsSecurity, ApsSecurityHeader, KEY_ID_DATA_KEY, SEC_LEVEL_ENC_MIC_32,
-        };
+    fn inject_authenticated_confirm_key(bdb: &mut BdbLayer<MockMac>, status: u8, frame_counter: u32) {
+        use zigbee_aps::security::{ApsSecurity, ApsSecurityHeader, KEY_ID_DATA_KEY, SEC_LEVEL_ENC_MIC_32};
 
         let local_ieee = bdb.zdo().aps().nwk().nib().ieee_address;
         let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Command as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: true,
-                ack_request: false,
+            frame_control:   ApsFrameControl {
+                frame_type:      ApsFrameType::Command as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        true,
+                ack_request:     false,
                 extended_header: false,
             },
-            dst_endpoint: None,
-            group_address: None,
-            cluster_id: None,
-            profile_id: None,
-            src_endpoint: None,
-            aps_counter: 0x51,
+            dst_endpoint:    None,
+            group_address:   None,
+            cluster_id:      None,
+            profile_id:      None,
+            src_endpoint:    None,
+            aps_counter:     0x51,
             extended_header: None,
         };
         let mut command = [0u8; 11];
@@ -495,12 +445,7 @@ mod tests {
         authenticated[..aad_len].copy_from_slice(&frame[..aad_len]);
         authenticated[header_len] |= SEC_LEVEL_ENC_MIC_32;
         let encrypted = ApsSecurity::new()
-            .encrypt(
-                &authenticated[..aad_len],
-                &command,
-                &TEST_UNIQUE_TCLK,
-                &wire_security,
-            )
+            .encrypt(&authenticated[..aad_len], &command, &TEST_UNIQUE_TCLK, &wire_security)
             .expect("CCM* over the Confirm-Key payload");
         frame[aad_len..aad_len + encrypted.len()].copy_from_slice(&encrypted);
         let len = aad_len + encrypted.len();
@@ -550,16 +495,9 @@ mod tests {
         let mut bdb = steerable_bdb();
         let mut announce = ScriptedAnnce::failing(0);
         let mut persistence = TestPersistence::default();
-        assert_eq!(
-            block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce)),
-            Ok(())
-        );
+        assert_eq!(block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce)), Ok(()));
         assert_eq!(stage(&bdb), TclkStage::StartDelay);
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
         bdb
     }
 
@@ -589,14 +527,7 @@ mod tests {
 
     fn transmitted_nwk_destination(bdb: &BdbLayer<MockMac>, index: usize) -> ShortAddress {
         NwkHeader::parse(
-            bdb.zdo()
-                .nwk()
-                .mac()
-                .tx_history()
-                .get(index)
-                .expect("expected transmitted frame")
-                .payload
-                .as_slice(),
+            bdb.zdo().nwk().mac().tx_history().get(index).expect("expected transmitted frame").payload.as_slice(),
         )
         .map(|(header, _)| header.dst_addr)
         .expect("transmitted frame must contain a NWK header")
@@ -605,26 +536,16 @@ mod tests {
     #[test]
     fn on_network_end_device_broadcasts_permit_joining_to_all_routers() {
         let mut bdb = steered_bdb();
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
 
         assert_eq!(block_on(bdb.steer_on_network()), Ok(()));
         assert_eq!(bdb.zdo().nwk().mac().tx_history().len(), 1);
-        assert_eq!(
-            transmitted_nwk_destination(&bdb, 0),
-            ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR,
-        );
+        assert_eq!(transmitted_nwk_destination(&bdb, 0), ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR,);
         assert!(
             !bdb.zdo().nwk().nib().permit_joining,
             "an end device broadcasts the request but cannot admit children locally"
         );
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::Success,
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::Success,);
     }
 
     #[test]
@@ -633,10 +554,7 @@ mod tests {
 
         assert_eq!(block_on(bdb.steer_on_network()), Ok(()));
         assert_eq!(bdb.zdo().nwk().mac().tx_history().len(), 1);
-        assert_eq!(
-            transmitted_nwk_destination(&bdb, 0),
-            ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR,
-        );
+        assert_eq!(transmitted_nwk_destination(&bdb, 0), ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR,);
         assert!(bdb.zdo().nwk().nib().permit_joining);
         assert_eq!(
             bdb.zdo().nwk().nib().permit_joining_duration,
@@ -661,22 +579,14 @@ mod tests {
         }
     }
 
-    fn assert_transient_send_errors_are_paced(
-        send_stage: TclkStage,
-        retry_stage: TclkStage,
-        await_stage: TclkStage,
-    ) {
+    fn assert_transient_send_errors_are_paced(send_stage: TclkStage, retry_stage: TclkStage, await_stage: TclkStage) {
         const TICK_US: u32 = 50_000;
         let mut bdb = steered_bdb();
         if send_stage == TclkStage::SendVerifyKey {
             install_unique_tclk(&mut bdb);
         }
         set_stage(&mut bdb, send_stage);
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .set_tx_failures(2);
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().set_tx_failures(2);
 
         let started = bdb.zdo().aps().nwk().mac().monotonic_micros();
         assert_eq!(step(&mut bdb), TclkProgress::InProgress);
@@ -695,15 +605,7 @@ mod tests {
             assert!(bdb.tclk_exchange_active());
             assert!(bdb.is_on_network());
         }
-        assert_eq!(
-            bdb.zdo()
-                .aps()
-                .nwk()
-                .mac()
-                .monotonic_micros()
-                .wrapping_sub(started),
-            200_000
-        );
+        assert_eq!(bdb.zdo().aps().nwk().mac().monotonic_micros().wrapping_sub(started), 200_000);
 
         // The retry is enabled only after the explicit 250 ms backoff. The
         // backoff transition is itself bounded; the following 50 ms runtime
@@ -773,11 +675,7 @@ mod tests {
             );
             assert_eq!(
                 budgets(&bdb),
-                (
-                    TCLK_MESSAGE_ATTEMPTS - sent,
-                    TCLK_MESSAGE_ATTEMPTS,
-                    TCLK_MESSAGE_ATTEMPTS
-                ),
+                (TCLK_MESSAGE_ATTEMPTS - sent, TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS),
                 "only the Node_Desc budget may be spent by a Node_Desc probe"
             );
 
@@ -789,20 +687,11 @@ mod tests {
         }
 
         // The fourth step finds the Node_Desc budget spent and fails strictly.
-        assert_eq!(
-            step(&mut bdb),
-            TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure)
-        );
+        assert_eq!(step(&mut bdb), TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure));
         let diagnostics = bdb.steering_diagnostics();
         assert_eq!(diagnostics.node_desc_requests, TCLK_MESSAGE_ATTEMPTS as u16);
-        assert_eq!(
-            diagnostics.request_key_attempts, 0,
-            "a Node_Desc failure must never emit a Request-Key"
-        );
-        assert_eq!(
-            diagnostics.verify_key_attempts, 0,
-            "a Node_Desc failure must never emit a Verify-Key"
-        );
+        assert_eq!(diagnostics.request_key_attempts, 0, "a Node_Desc failure must never emit a Request-Key");
+        assert_eq!(diagnostics.verify_key_attempts, 0, "a Node_Desc failure must never emit a Verify-Key");
     }
 
     #[test]
@@ -850,14 +739,7 @@ mod tests {
     fn the_overall_deadline_fails_even_with_message_budget_left() {
         let mut bdb = steered_bdb();
         set_stage(&mut bdb, TclkStage::AwaitTclk);
-        assert_eq!(
-            budgets(&bdb),
-            (
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS
-            )
-        );
+        assert_eq!(budgets(&bdb), (TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS));
 
         advance_time(&mut bdb, TCLK_EXCHANGE_DEADLINE_US);
         assert_eq!(
@@ -878,22 +760,11 @@ mod tests {
         arrive_at_send_node_desc(&mut bdb);
 
         assert_eq!(step(&mut bdb), TclkProgress::InProgress);
-        assert_eq!(
-            stage(&bdb),
-            TclkStage::SendVerifyKey,
-            "an installed unique key must be proven, not thrown away"
-        );
-        assert!(
-            unique_tclk_installed(&bdb),
-            "the pushed unique key must survive the Node_Desc stage"
-        );
+        assert_eq!(stage(&bdb), TclkStage::SendVerifyKey, "an installed unique key must be proven, not thrown away");
+        assert!(unique_tclk_installed(&bdb), "the pushed unique key must survive the Node_Desc stage");
         assert_eq!(
             budgets(&bdb),
-            (
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS
-            ),
+            (TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS),
             "skipping the probe must not spend any transmission budget"
         );
         assert_eq!(bdb.steering_diagnostics().node_desc_requests, 0);
@@ -907,14 +778,7 @@ mod tests {
 
         assert_eq!(step(&mut bdb), TclkProgress::InProgress);
         assert_eq!(stage(&bdb), TclkStage::AwaitConfirmKey);
-        assert_eq!(
-            budgets(&bdb),
-            (
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS - 1
-            )
-        );
+        assert_eq!(budgets(&bdb), (TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS - 1));
 
         // The Confirm-Key never arrives.
         advance_time(&mut bdb, TCLK_VERIFY_KEY_TIMEOUT_US);
@@ -924,17 +788,10 @@ mod tests {
             TclkStage::SendVerifyKey,
             "a lost Confirm-Key retries Verify-Key, never the Node Descriptor"
         );
-        assert!(
-            unique_tclk_installed(&bdb),
-            "the unique key must survive a Verify-Key retransmission"
-        );
+        assert!(unique_tclk_installed(&bdb), "the unique key must survive a Verify-Key retransmission");
         assert_eq!(
             budgets(&bdb),
-            (
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS - 1
-            ),
+            (TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS - 1),
             "retrying Verify-Key must not touch the other message budgets"
         );
         assert_eq!(bdb.steering_diagnostics().node_desc_requests, 0);
@@ -998,33 +855,16 @@ mod tests {
     #[test]
     fn successful_off_network_steering_broadcasts_permit_joining_before_completion() {
         let mut bdb = waiting_for_confirm_key_bdb();
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
 
         inject_successful_confirm_key(&mut bdb, 0x0000_0300);
         assert_eq!(step(&mut bdb), TclkProgress::Complete);
 
         let history = bdb.zdo().nwk().mac().tx_history();
-        assert_eq!(
-            history.len(),
-            2,
-            "completion broadcasts Permit Joining, then the authenticated Device_annce"
-        );
-        assert_eq!(
-            transmitted_nwk_destination(&bdb, 0),
-            ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR,
-        );
-        assert_eq!(
-            transmitted_nwk_destination(&bdb, 1),
-            ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
-        );
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::Success,
-        );
+        assert_eq!(history.len(), 2, "completion broadcasts Permit Joining, then the authenticated Device_annce");
+        assert_eq!(transmitted_nwk_destination(&bdb, 0), ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR,);
+        assert_eq!(transmitted_nwk_destination(&bdb, 1), ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,);
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::Success,);
     }
 
     #[test]
@@ -1040,10 +880,7 @@ mod tests {
         inject_successful_confirm_key(&mut bdb, 0x0000_0300);
         assert_eq!(step(&mut bdb), TclkProgress::Complete);
         assert!(bdb.is_on_network());
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::Success,
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::Success,);
         assert_eq!(
             transmitted_nwk_destination(&bdb, 0),
             ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
@@ -1053,33 +890,21 @@ mod tests {
         // On-network steering (§8.1 step 5) has no failure branch for the
         // broadcast either: the router still opens its own association flag.
         let mut on_network = joined_router_bdb();
-        on_network
-            .zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .set_tx_failures(1);
+        on_network.zdo_mut().aps_mut().nwk_mut().mac_mut().set_tx_failures(1);
         assert_eq!(block_on(on_network.steer_on_network()), Ok(()));
         assert!(on_network.zdo().nwk().nib().permit_joining);
-        assert_eq!(
-            on_network.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::Success,
-        );
+        assert_eq!(on_network.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::Success,);
     }
 
     fn inject_verify_key_ack(bdb: &mut BdbLayer<MockMac>) {
-        let aps_counter = bdb
-            .zdo()
-            .aps()
-            .security_handshake_stats()
-            .last_verify_key_aps_counter;
+        let aps_counter = bdb.zdo().aps().security_handshake_stats().last_verify_key_aps_counter;
         let header = ApsHeader {
             frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Ack as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: true,
-                security: false,
-                ack_request: false,
+                frame_type:      ApsFrameType::Ack as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      true,
+                security:        false,
+                ack_request:     false,
                 extended_header: false,
             },
             dst_endpoint: None,
@@ -1113,10 +938,7 @@ mod tests {
         let mut bdb = waiting_for_confirm_key_bdb();
         inject_verify_key_ack(&mut bdb);
 
-        assert_eq!(
-            run_tclk_to_terminal(&mut bdb),
-            TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure)
-        );
+        assert_eq!(run_tclk_to_terminal(&mut bdb), TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure));
         assert!(!bdb.is_on_network());
         assert_eq!(bdb.steering_diagnostics().confirm_key_successes, 0);
     }
@@ -1127,20 +949,20 @@ mod tests {
     fn inject_forged_confirm_key(bdb: &mut BdbLayer<MockMac>) {
         let local_ieee = bdb.zdo().aps().nwk().nib().ieee_address;
         let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Command as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: false,
-                ack_request: false,
+            frame_control:   ApsFrameControl {
+                frame_type:      ApsFrameType::Command as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        false,
+                ack_request:     false,
                 extended_header: false,
             },
-            dst_endpoint: None,
-            group_address: None,
-            cluster_id: None,
-            profile_id: None,
-            src_endpoint: None,
-            aps_counter: 0x52,
+            dst_endpoint:    None,
+            group_address:   None,
+            cluster_id:      None,
+            profile_id:      None,
+            src_endpoint:    None,
+            aps_counter:     0x52,
             extended_header: None,
         };
         let mut frame = [0u8; 32];
@@ -1165,10 +987,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            bdb.zdo()
-                .aps()
-                .security_handshake_stats()
-                .confirm_key_ignored,
+            bdb.zdo().aps().security_handshake_stats().confirm_key_ignored,
             1,
             "the forged frame must be visible as ignored, not as an exchange event"
         );
@@ -1185,10 +1004,7 @@ mod tests {
 
         assert_eq!(step(&mut bdb), TclkProgress::InProgress);
         assert_eq!(stage(&bdb), TclkStage::AwaitConfirmKey);
-        assert!(
-            bdb.is_on_network(),
-            "the forged refusal must never cause a leave"
-        );
+        assert!(bdb.is_on_network(), "the forged refusal must never cause a leave");
         assert!(unique_tclk_installed(&bdb));
         assert_eq!(
             bdb.steering_diagnostics().confirm_key_rejections,
@@ -1200,10 +1016,7 @@ mod tests {
     #[test]
     fn a_missing_confirm_key_fails_strictly() {
         let mut bdb = waiting_for_confirm_key_bdb();
-        assert_eq!(
-            run_tclk_to_terminal(&mut bdb),
-            TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure)
-        );
+        assert_eq!(run_tclk_to_terminal(&mut bdb), TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure));
         assert!(!bdb.is_on_network());
     }
 
@@ -1217,14 +1030,7 @@ mod tests {
         assert_eq!(step(&mut bdb), TclkProgress::InProgress);
         assert_eq!(stage(&bdb), TclkStage::AwaitConfirmKey);
         assert_eq!(bdb.steering_diagnostics().verify_key_attempts, 1);
-        assert_eq!(
-            budgets(&bdb),
-            (
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS - 1
-            )
-        );
+        assert_eq!(budgets(&bdb), (TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS - 1));
 
         inject_rejected_confirm_key(&mut bdb, 0x0000_0400);
         assert_eq!(step(&mut bdb), TclkProgress::InProgress);
@@ -1237,14 +1043,7 @@ mod tests {
             assert_eq!(step(&mut bdb), TclkProgress::InProgress);
             assert_eq!(stage(&bdb), TclkStage::RetryVerifyKey);
             assert_eq!(bdb.steering_diagnostics().verify_key_attempts, 1);
-            assert_eq!(
-                budgets(&bdb),
-                (
-                    TCLK_MESSAGE_ATTEMPTS,
-                    TCLK_MESSAGE_ATTEMPTS,
-                    TCLK_MESSAGE_ATTEMPTS - 1
-                )
-            );
+            assert_eq!(budgets(&bdb), (TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS - 1));
             assert!(unique_tclk_installed(&bdb));
             assert!(bdb.is_on_network());
         }
@@ -1270,22 +1069,14 @@ mod tests {
         bdb.tclk_exchange.as_mut().unwrap().verify_key_budget = 0;
 
         assert_eq!(step(&mut bdb), TclkProgress::InProgress);
-        assert_eq!(
-            stage(&bdb),
-            TclkStage::SendRequestKey,
-            "an unconfirmed key is replaced by a fresh Request-Key"
-        );
+        assert_eq!(stage(&bdb), TclkStage::SendRequestKey, "an unconfirmed key is replaced by a fresh Request-Key");
         assert!(
             !unique_tclk_installed(&bdb),
             "the stale unconfirmed key is cleared only when a replacement is requested"
         );
         assert_eq!(
             budgets(&bdb),
-            (
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS,
-                TCLK_MESSAGE_ATTEMPTS
-            ),
+            (TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS, TCLK_MESSAGE_ATTEMPTS),
             "a new key establishment restores the Verify-Key budget"
         );
 
@@ -1298,10 +1089,7 @@ mod tests {
             ex.verify_key_budget = 0;
             ex.request_key_budget = 0;
         }
-        assert_eq!(
-            step(&mut bdb),
-            TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure)
-        );
+        assert_eq!(step(&mut bdb), TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure));
         assert!(!bdb.is_on_network());
     }
 
@@ -1312,10 +1100,7 @@ mod tests {
         bdb.tclk_exchange.as_mut().unwrap().node_desc_budget = 0;
         assert!(bdb.zdo().nwk().is_joined());
 
-        assert_eq!(
-            step(&mut bdb),
-            TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure)
-        );
+        assert_eq!(step(&mut bdb), TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure));
 
         let history = bdb.zdo().nwk().mac().tx_history();
         let leave = history
@@ -1324,19 +1109,12 @@ mod tests {
             .map(|(header, _)| header)
             .filter(|header| header.frame_control.frame_type == NwkFrameType::Command as u8)
             .expect("a failed initial authentication must send a NWK Leave");
-        assert!(
-            leave.frame_control.security,
-            "the Leave must be NWK-secured with the network key"
-        );
+        assert!(leave.frame_control.security, "the Leave must be NWK-secured with the network key");
         assert_eq!(leave.src_addr, ShortAddress(TEST_SHORT_ADDR));
         assert!(!bdb.zdo().nwk().is_joined());
         assert!(!bdb.is_on_network());
         assert!(
-            bdb.zdo()
-                .aps()
-                .security()
-                .find_key(&TEST_TC_IEEE, ApsKeyType::TrustCenterLinkKey)
-                .is_none(),
+            bdb.zdo().aps().security().find_key(&TEST_TC_IEEE, ApsKeyType::TrustCenterLinkKey).is_none(),
             "local security material must be cleaned up after the Leave"
         );
     }
@@ -1351,26 +1129,16 @@ mod tests {
         set_stage(&mut bdb, TclkStage::SendNodeDesc);
         bdb.tclk_exchange.as_mut().unwrap().node_desc_budget = 0;
 
-        assert_eq!(
-            step(&mut bdb),
-            TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure)
-        );
+        assert_eq!(step(&mut bdb), TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure));
         assert!(!bdb.is_on_network());
-        assert_eq!(
-            mac_short_address(&bdb),
-            0xFFFF,
-            "the MAC must be reset when the Leave could not be sent"
-        );
+        assert_eq!(mac_short_address(&bdb), 0xFFFF, "the MAC must be reset when the Leave could not be sent");
     }
 
     #[test]
     fn advance_without_armed_exchange_reports_complete() {
         let mut bdb = test_bdb();
         assert!(!bdb.tclk_exchange_active());
-        assert_eq!(
-            block_on(bdb.advance_tclk_exchange(None)),
-            TclkProgress::Complete
-        );
+        assert_eq!(block_on(bdb.advance_tclk_exchange(None)), TclkProgress::Complete);
     }
 
     #[test]
@@ -1379,37 +1147,20 @@ mod tests {
         let mut announce = ScriptedAnnce::failing(0);
         let mut persistence = TestPersistence::default();
 
-        assert_eq!(
-            block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce)),
-            Ok(())
-        );
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        assert_eq!(block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce)), Ok(()));
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
         let counter_before = bdb.zdo().nwk().nib().outgoing_frame_counter;
         bdb.tclk_exchange.as_mut().unwrap().stage = TclkStage::Complete;
 
-        assert_eq!(
-            block_on(bdb.advance_tclk_exchange(Some(&mut persistence))),
-            TclkProgress::Complete
-        );
+        assert_eq!(block_on(bdb.advance_tclk_exchange(Some(&mut persistence))), TclkProgress::Complete);
         assert!(!bdb.tclk_exchange_active());
         assert!(
             bdb.zdo().nwk().nib().outgoing_frame_counter > counter_before,
             "the post-authentication announcement must consume a fresh NWK counter"
         );
         let history = bdb.zdo().nwk().mac().tx_history();
-        assert_eq!(
-            history.len(),
-            1,
-            "commissioning completion must emit one authenticated Device_annce"
-        );
-        assert_eq!(
-            history[0].dst,
-            MacAddress::Short(PanId(TEST_PAN_ID), ShortAddress::COORDINATOR)
-        );
+        assert_eq!(history.len(), 1, "commissioning completion must emit one authenticated Device_annce");
+        assert_eq!(history[0].dst, MacAddress::Short(PanId(TEST_PAN_ID), ShortAddress::COORDINATOR));
         assert!(history[0].ack_requested);
         let (header, _) = NwkHeader::parse(history[0].payload.as_slice()).unwrap();
         assert_eq!(header.src_addr, ShortAddress(TEST_SHORT_ADDR));
@@ -1418,10 +1169,16 @@ mod tests {
 
     // ── Device_annce retry regression coverage ──────────────
 
-    use zigbee_mac::pib::{PibAttribute, PibValue};
-    use zigbee_mac::primitives::{
-        AssociationStatus, MacFrame, MlmeAssociateConfirm, PanDescriptor, SuperframeSpec,
-        ZigbeeBeaconPayload,
+    use zigbee_mac::{
+        pib::{PibAttribute, PibValue},
+        primitives::{
+            AssociationStatus,
+            MacFrame,
+            MlmeAssociateConfirm,
+            PanDescriptor,
+            SuperframeSpec,
+            ZigbeeBeaconPayload,
+        },
     };
     use zigbee_nwk::frames::{NwkFrameControl, NwkFrameType, NwkHeader};
     use zigbee_types::{IeeeAddress, MacAddress, PanId};
@@ -1435,33 +1192,25 @@ mod tests {
     /// State observed by the injected transmitter at one announce attempt.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct AnnounceObservation {
-        short_address: u16,
+        short_address:          u16,
         outgoing_frame_counter: u32,
-        network_key_installed: bool,
-        announced_address: u16,
-        announced_ieee: IeeeAddress,
-        monotonic_micros: u32,
+        network_key_installed:  bool,
+        announced_address:      u16,
+        announced_ieee:         IeeeAddress,
+        monotonic_micros:       u32,
     }
 
     /// Deterministic `Device_annce` transmitter used to inject TX failures.
     struct ScriptedAnnce {
-        failures: u8,
-        attempts: u8,
+        failures:     u8,
+        attempts:     u8,
         observations: heapless::Vec<AnnounceObservation, 8>,
     }
 
     impl ScriptedAnnce {
-        fn failing(failures: u8) -> Self {
-            Self {
-                failures,
-                attempts: 0,
-                observations: heapless::Vec::new(),
-            }
-        }
+        fn failing(failures: u8) -> Self { Self { failures, attempts: 0, observations: heapless::Vec::new() } }
 
-        fn always_failing() -> Self {
-            Self::failing(u8::MAX)
-        }
+        fn always_failing() -> Self { Self::failing(u8::MAX) }
     }
 
     impl DeviceAnnceTransmitter<MockMac> for ScriptedAnnce {
@@ -1476,19 +1225,15 @@ mod tests {
             let transmit_result = zdo.device_annce(nwk_addr, ieee).await;
             self.attempts = self.attempts.saturating_add(1);
             let _ = self.observations.push(AnnounceObservation {
-                short_address: zdo.nwk().nib().network_address.0,
+                short_address:          zdo.nwk().nib().network_address.0,
                 outgoing_frame_counter: zdo.nwk().nib().outgoing_frame_counter,
-                network_key_installed: zdo.nwk().security().active_key().is_some(),
-                announced_address: nwk_addr.0,
-                announced_ieee: ieee,
-                monotonic_micros: zdo.nwk().mac().monotonic_micros(),
+                network_key_installed:  zdo.nwk().security().active_key().is_some(),
+                announced_address:      nwk_addr.0,
+                announced_ieee:         ieee,
+                monotonic_micros:       zdo.nwk().mac().monotonic_micros(),
             });
             transmit_result?;
-            if self.attempts <= self.failures {
-                Err(ZdpStatus::NotActive)
-            } else {
-                Ok(())
-            }
+            if self.attempts <= self.failures { Err(ZdpStatus::NotActive) } else { Ok(()) }
         }
     }
 
@@ -1500,25 +1245,25 @@ mod tests {
     /// coordinator-side CCM* encryptor in the unit test.
     fn parent_relayed_frame() -> heapless::Vec<u8, 32> {
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type: NwkFrameType::Data as u8,
-                protocol_version: 0x02,
-                discover_route: 0,
-                multicast: false,
-                security: false,
-                source_route: false,
-                dst_ieee_present: false,
-                src_ieee_present: false,
+            frame_control:     NwkFrameControl {
+                frame_type:           NwkFrameType::Data as u8,
+                protocol_version:     0x02,
+                discover_route:       0,
+                multicast:            false,
+                security:             false,
+                source_route:         false,
+                dst_ieee_present:     false,
+                src_ieee_present:     false,
                 end_device_initiator: false,
             },
-            dst_addr: ShortAddress(TEST_SHORT_ADDR),
-            src_addr: ShortAddress::COORDINATOR,
-            radius: 30,
-            seq_number: 1,
-            dst_ieee: None,
-            src_ieee: None,
+            dst_addr:          ShortAddress(TEST_SHORT_ADDR),
+            src_addr:          ShortAddress::COORDINATOR,
+            radius:            30,
+            seq_number:        1,
+            dst_ieee:          None,
+            src_ieee:          None,
             multicast_control: None,
-            source_route: None,
+            source_route:      None,
         };
         let mut buf = [0u8; 32];
         let header_len = header.serialize(&mut buf);
@@ -1537,41 +1282,37 @@ mod tests {
         {
             let mac = bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
             mac.add_beacon(PanDescriptor {
-                channel: TEST_CHANNEL,
-                coord_address: MacAddress::Short(PanId(TEST_PAN_ID), ShortAddress::COORDINATOR),
+                channel:         TEST_CHANNEL,
+                coord_address:   MacAddress::Short(PanId(TEST_PAN_ID), ShortAddress::COORDINATOR),
                 superframe_spec: SuperframeSpec {
                     association_permit: true,
                     pan_coordinator: true,
                     ..Default::default()
                 },
-                lqi: 200,
-                security_use: false,
-                zigbee_beacon: ZigbeeBeaconPayload {
-                    protocol_id: 0,
-                    stack_profile: 2,
-                    protocol_version: 2,
-                    router_capacity: true,
-                    device_depth: 0,
+                lqi:             200,
+                security_use:    false,
+                zigbee_beacon:   ZigbeeBeaconPayload {
+                    protocol_id:         0,
+                    stack_profile:       2,
+                    protocol_version:    2,
+                    router_capacity:     true,
+                    device_depth:        0,
                     end_device_capacity: true,
-                    extended_pan_id: [0xBB; 8],
-                    tx_offset: [0xFF; 3],
-                    update_id: 0,
+                    extended_pan_id:     [0xBB; 8],
+                    tx_offset:           [0xFF; 3],
+                    update_id:           0,
                 },
             });
             mac.set_associate_response(MlmeAssociateConfirm {
                 short_address: ShortAddress(TEST_SHORT_ADDR),
-                status: AssociationStatus::Success,
+                status:        AssociationStatus::Success,
             });
             let frame = parent_relayed_frame();
             mac.enqueue_poll_response(MacFrame::from_slice(&frame).unwrap());
         }
         // Model the Trust Center having transported the network key and having
         // been recorded as the Trust Center by that exchange.
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .security_mut()
-            .set_network_key(TEST_NETWORK_KEY, 0);
+        bdb.zdo_mut().aps_mut().nwk_mut().security_mut().set_network_key(TEST_NETWORK_KEY, 0);
         bdb.zdo_mut().aps_mut().nwk_mut().nib_mut().security_enabled = true;
         bdb.zdo_mut().aps_mut().aib_mut().aps_trust_center_address = TEST_TC_IEEE;
         bdb
@@ -1596,13 +1337,7 @@ mod tests {
     }
 
     fn mac_short_address(bdb: &BdbLayer<MockMac>) -> u16 {
-        match block_on(
-            bdb.zdo()
-                .aps()
-                .nwk()
-                .mac()
-                .mlme_get(PibAttribute::MacShortAddress),
-        ) {
+        match block_on(bdb.zdo().aps().nwk().mac().mlme_get(PibAttribute::MacShortAddress)) {
             Ok(PibValue::ShortAddress(addr)) => addr.0,
             other => panic!("unexpected MacShortAddress: {:?}", other),
         }
@@ -1611,19 +1346,13 @@ mod tests {
     fn assert_counters_never_rewound(announce: &ScriptedAnnce) {
         let mut previous: Option<u32> = None;
         for observation in &announce.observations {
-            assert!(
-                observation.network_key_installed,
-                "the transported network key must survive an announce retry"
-            );
+            assert!(observation.network_key_installed, "the transported network key must survive an announce retry");
             assert_eq!(
                 observation.short_address, TEST_SHORT_ADDR,
                 "the joined identity must survive an announce retry"
             );
             assert_eq!(observation.announced_address, TEST_SHORT_ADDR);
-            assert_eq!(
-                observation.announced_ieee,
-                [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
-            );
+            assert_eq!(observation.announced_ieee, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],);
             if let Some(previous) = previous {
                 assert!(
                     observation.outgoing_frame_counter > previous,
@@ -1640,9 +1369,7 @@ mod tests {
     fn assert_retry_spacing(announce: &ScriptedAnnce) {
         for attempts in announce.observations.windows(2) {
             assert_eq!(
-                attempts[1]
-                    .monotonic_micros
-                    .wrapping_sub(attempts[0].monotonic_micros),
+                attempts[1].monotonic_micros.wrapping_sub(attempts[0].monotonic_micros),
                 DEVICE_ANNCE_RETRY_INTERVAL_US,
                 "announce retries must be eight seconds apart"
             );
@@ -1666,30 +1393,17 @@ mod tests {
         let mut announce = ScriptedAnnce::failing(3);
         let mut persistence = TestPersistence::default();
 
-        let result =
-            block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce));
+        let result = block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce));
 
         assert_eq!(result, Ok(()), "a later announce success must commission");
-        assert_eq!(
-            announce.attempts, 4,
-            "the announce must be retried until it succeeds"
-        );
+        assert_eq!(announce.attempts, 4, "the announce must be retried until it succeeds");
         assert_counters_never_rewound(&announce);
         assert_retry_spacing(&announce);
-        assert!(
-            persistence.network_reserved.is_some(),
-            "network security must be durably reserved before announcing"
-        );
+        assert!(persistence.network_reserved.is_some(), "network security must be durably reserved before announcing");
 
         let diagnostics = bdb.steering_diagnostics();
-        assert_eq!(
-            diagnostics.scan_requests, 1,
-            "a failed announce must not trigger another scan"
-        );
-        assert_eq!(
-            diagnostics.join_attempts, 1,
-            "a failed announce must not trigger another MAC association"
-        );
+        assert_eq!(diagnostics.scan_requests, 1, "a failed announce must not trigger another scan");
+        assert_eq!(diagnostics.join_attempts, 1, "a failed announce must not trigger another MAC association");
         assert_eq!(diagnostics.join_successes, 1);
         assert!(diagnostics.transport_key_received);
         assert_eq!(diagnostics.assigned_address, TEST_SHORT_ADDR);
@@ -1704,21 +1418,11 @@ mod tests {
             TEST_SHORT_ADDR,
             "the MAC association must be left untouched by announce retries"
         );
-        assert_eq!(
-            bdb.zdo().nwk().nib().network_address.0,
-            TEST_SHORT_ADDR,
-            "the assigned identity must be retained"
-        );
+        assert_eq!(bdb.zdo().nwk().nib().network_address.0, TEST_SHORT_ADDR, "the assigned identity must be retained");
         assert!(bdb.zdo().nwk().security().active_key().is_some());
 
-        assert!(
-            bdb.is_on_network(),
-            "a successful announce brings the network up"
-        );
-        assert!(
-            bdb.tclk_exchange_active(),
-            "a successful announce must arm the unique-TCLK exchange"
-        );
+        assert!(bdb.is_on_network(), "a successful announce brings the network up");
+        assert!(bdb.tclk_exchange_active(), "a successful announce must arm the unique-TCLK exchange");
         assert_eq!(bdb.tclk_exchange_stage(), Some(TclkStage::StartDelay));
     }
 
@@ -1728,24 +1432,14 @@ mod tests {
         let mut announce = ScriptedAnnce::failing(2);
         let mut persistence = TestPersistence::default();
 
-        assert_eq!(
-            block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce)),
-            Ok(())
-        );
+        assert_eq!(block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce)), Ok(()));
 
         assert_eq!(announce.attempts, 3);
         assert_retry_spacing(&announce);
-        assert_eq!(
-            announce.observations.len(),
-            3,
-            "no announce attempt may be issued after the successful one"
-        );
+        assert_eq!(announce.observations.len(), 3, "no announce attempt may be issued after the successful one");
         assert_eq!(bdb.tclk_exchange_stage(), Some(TclkStage::StartDelay));
         // Exactly one exchange is armed: taking it leaves nothing behind.
-        assert_eq!(
-            block_on(bdb.advance_tclk_exchange(None)),
-            TclkProgress::InProgress
-        );
+        assert_eq!(block_on(bdb.advance_tclk_exchange(None)), TclkProgress::InProgress);
         assert_eq!(bdb.steering_diagnostics().join_attempts, 1);
     }
 
@@ -1754,71 +1448,42 @@ mod tests {
         let mut bdb = steerable_bdb();
         let mut announce = ScriptedAnnce::always_failing();
         let mut persistence = TestPersistence::default();
-        let mut expected_key = bdb
-            .zdo()
-            .nwk()
-            .security()
-            .active_key()
-            .map(|entry| entry.key);
+        let mut expected_key = bdb.zdo().nwk().security().active_key().map(|entry| entry.key);
 
-        let result =
-            block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce));
+        let result = block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce));
 
         assert_eq!(
             result,
             Err(BdbStatus::SteeringFailure),
             "an exhausted announce budget must fail commissioning explicitly"
         );
-        assert_eq!(
-            announce.attempts, DEVICE_ANNCE_ATTEMPTS,
-            "the announce budget must be spent exactly once"
-        );
+        assert_eq!(announce.attempts, DEVICE_ANNCE_ATTEMPTS, "the announce budget must be spent exactly once");
         assert_counters_never_rewound(&announce);
         assert_retry_spacing(&announce);
         assert!(
             persistence.network_reserved.is_some(),
             "retry exhaustion must not bypass the durable counter reservation"
         );
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::NoNetwork,
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::NoNetwork,);
 
         let diagnostics = bdb.steering_diagnostics();
-        assert_eq!(
-            diagnostics.scan_requests, 1,
-            "an exhausted announce budget must not rescan"
-        );
-        assert_eq!(
-            diagnostics.join_attempts, 1,
-            "an exhausted announce budget must not re-associate"
-        );
+        assert_eq!(diagnostics.scan_requests, 1, "an exhausted announce budget must not rescan");
+        assert_eq!(diagnostics.join_attempts, 1, "an exhausted announce budget must not re-associate");
         assert_eq!(
             diagnostics.poll_attempts,
             1 + 4 * DEVICE_ANNCE_RETRY_SLICES,
             "four retry gaps must be spent servicing the parent link"
         );
 
-        assert!(
-            !bdb.is_on_network(),
-            "commissioning failed, so the node must not claim to be on a network"
-        );
-        assert!(
-            !bdb.tclk_exchange_active(),
-            "no unique-TCLK exchange may be armed after an announce failure"
-        );
+        assert!(!bdb.is_on_network(), "commissioning failed, so the node must not claim to be on a network");
+        assert!(!bdb.tclk_exchange_active(), "no unique-TCLK exchange may be armed after an announce failure");
         assert_eq!(
             mac_short_address(&bdb),
             TEST_SHORT_ADDR,
             "association must be preserved for the caller to decide the next step"
         );
         assert_eq!(bdb.zdo().nwk().nib().network_address.0, TEST_SHORT_ADDR);
-        let retained_key = bdb
-            .zdo()
-            .nwk()
-            .security()
-            .active_key()
-            .map(|entry| entry.key);
+        let retained_key = bdb.zdo().nwk().security().active_key().map(|entry| entry.key);
         assert_eq!(
             retained_key,
             expected_key.take(),
@@ -1828,9 +1493,9 @@ mod tests {
 
     #[derive(Default)]
     struct TestPersistence {
-        network_reserved: Option<NetworkSecurityState>,
-        reserved: Option<TrustCenterLinkKeyState>,
-        committed: Option<TrustCenterLinkKeyState>,
+        network_reserved:      Option<NetworkSecurityState>,
+        reserved:              Option<TrustCenterLinkKeyState>,
+        committed:             Option<TrustCenterLinkKeyState>,
         distributed_committed: bool,
     }
 
@@ -1840,10 +1505,7 @@ mod tests {
             state: &NetworkSecurityState,
         ) -> Result<crate::CounterReservation, crate::SecurityPersistenceError> {
             self.network_reserved = Some(*state);
-            Ok(crate::CounterReservation {
-                current: 0x100,
-                limit: 0x200,
-            })
+            Ok(crate::CounterReservation { current: 0x100, limit: 0x200 })
         }
 
         fn reserve_trust_center_link_key(
@@ -1851,16 +1513,10 @@ mod tests {
             state: &TrustCenterLinkKeyState,
         ) -> Result<crate::CounterReservation, crate::SecurityPersistenceError> {
             self.reserved = Some(*state);
-            Ok(crate::CounterReservation {
-                current: 0x400,
-                limit: 0x800,
-            })
+            Ok(crate::CounterReservation { current: 0x400, limit: 0x800 })
         }
 
-        fn commit_network(
-            &mut self,
-            state: &TrustCenterLinkKeyState,
-        ) -> Result<(), crate::SecurityPersistenceError> {
+        fn commit_network(&mut self, state: &TrustCenterLinkKeyState) -> Result<(), crate::SecurityPersistenceError> {
             self.committed = Some(*state);
             Ok(())
         }
@@ -1877,47 +1533,28 @@ mod tests {
         let mut announce = ScriptedAnnce::failing(0);
         let mut persistence = TestPersistence::default();
 
-        assert_eq!(
-            block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce)),
-            Ok(())
-        );
+        assert_eq!(block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce)), Ok(()));
         assert_eq!(
             bdb.attributes().node_join_link_key_type,
             crate::attributes::NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey
         );
-        assert_eq!(
-            persistence
-                .network_reserved
-                .expect("network state is reserved")
-                .trust_center_address,
-            [0xFF; 8]
-        );
+        assert_eq!(persistence.network_reserved.expect("network state is reserved").trust_center_address, [0xFF; 8]);
         assert!(persistence.distributed_committed);
         assert!(!bdb.tclk_exchange_active());
         assert!(bdb.is_on_network());
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::Success
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::Success);
     }
 
     #[test]
     fn pre_r21_commits_configured_default_trust_center_key() {
         let tc_ieee = [0xAA; 8];
         let mut bdb = steered_bdb();
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
         let expected_key = *bdb.zdo().aps().security().default_tc_link_key();
         let mut exchange = TclkExchange::new(ShortAddress::COORDINATOR, tc_ieee, 0);
         let mut persistence = TestPersistence::default();
 
-        assert_eq!(
-            block_on(bdb.finalize_pre_r21(&mut exchange, Some(&mut persistence))),
-            TclkProgress::Complete
-        );
+        assert_eq!(block_on(bdb.finalize_pre_r21(&mut exchange, Some(&mut persistence))), TclkProgress::Complete);
         assert_eq!(
             persistence.reserved,
             Some(TrustCenterLinkKeyState {
@@ -1930,12 +1567,7 @@ mod tests {
             })
         );
         assert_eq!(persistence.committed.unwrap().outgoing_frame_counter, 0x400);
-        let stored = bdb
-            .zdo()
-            .aps()
-            .security()
-            .find_key(&tc_ieee, ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let stored = bdb.zdo().aps().security().find_key(&tc_ieee, ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(stored.key, expected_key);
         assert_eq!(stored.outgoing_frame_counter, 0x400);
         assert_eq!(stored.outgoing_frame_counter_limit, 0x800);
@@ -1943,14 +1575,10 @@ mod tests {
 
     /// 18-byte install code (16 data bytes + CRC-16/X-25) and its key.
     #[cfg(feature = "install-code")]
-    const INSTALL_CODE: [u8; 18] = [
-        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-        0x88, 0xD4, 0x90,
-    ];
-    const INSTALL_CODE_KEY: [u8; 16] = [
-        0xFA, 0x80, 0x81, 0xCA, 0xAA, 0x41, 0xD5, 0xAD, 0xE9, 0xB5, 0x65, 0x87, 0x99, 0x26, 0x8B,
-        0x88,
-    ];
+    const INSTALL_CODE: [u8; 18] =
+        [0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0xD4, 0x90];
+    const INSTALL_CODE_KEY: [u8; 16] =
+        [0xFA, 0x80, 0x81, 0xCA, 0xAA, 0x41, 0xD5, 0xAD, 0xE9, 0xB5, 0x65, 0x87, 0x99, 0x26, 0x8B, 0x88];
 
     fn steer(bdb: &mut BdbLayer<MockMac>) -> Result<(), BdbStatus> {
         let mut announce = ScriptedAnnce::failing(0);
@@ -1995,39 +1623,26 @@ mod tests {
         let mut bdb = steerable_bdb();
         #[cfg(feature = "install-code")]
         {
-            assert_eq!(
-                bdb.set_install_code(&INSTALL_CODE[..17]),
-                Err(zigbee_crypto::InstallCodeError::InvalidLength)
-            );
+            assert_eq!(bdb.set_install_code(&INSTALL_CODE[..17]), Err(zigbee_crypto::InstallCodeError::InvalidLength));
             assert_eq!(bdb.set_install_code(&INSTALL_CODE), Ok(()));
         }
         #[cfg(not(feature = "install-code"))]
         bdb.set_preconfigured_tc_link_key(INSTALL_CODE_KEY);
-        assert_eq!(
-            *bdb.zdo().aps().security().default_tc_link_key(),
-            INSTALL_CODE_KEY
-        );
+        assert_eq!(*bdb.zdo().aps().security().default_tc_link_key(), INSTALL_CODE_KEY);
 
         assert_eq!(steer(&mut bdb), Ok(()));
         assert_eq!(
             bdb.attributes().node_join_link_key_type,
             crate::attributes::NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey
         );
-        assert_eq!(
-            bdb.tclk_exchange.as_ref().unwrap().join_link_key,
-            INSTALL_CODE_KEY
-        );
+        assert_eq!(bdb.tclk_exchange.as_ref().unwrap().join_link_key, INSTALL_CODE_KEY);
 
         // Even with the install-code key recorded as the TC key-pair entry,
         // the initial key is not a replacement: BDB v3.0.1 §10.2.5 requires
         // Node_Desc → Request-Key → Verify-Key, because a Trust Center does
         // not accept Verify-Key for the initial key.
         install_tc_key_pair(&mut bdb, INSTALL_CODE_KEY);
-        bdb.zdo_mut()
-            .aps_mut()
-            .nwk_mut()
-            .mac_mut()
-            .clear_tx_history();
+        bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
         arrive_at_send_node_desc(&mut bdb);
         assert_eq!(step(&mut bdb), TclkProgress::InProgress);
         assert_eq!(stage(&bdb), TclkStage::AwaitNodeDesc);
@@ -2040,10 +1655,7 @@ mod tests {
         assert_eq!(stage(&bdb), TclkStage::SendVerifyKey);
 
         bdb.clear_install_code();
-        assert_eq!(
-            *bdb.zdo().aps().security().default_tc_link_key(),
-            zigbee_aps::security::DEFAULT_TC_LINK_KEY
-        );
+        assert_eq!(*bdb.zdo().aps().security().default_tc_link_key(), zigbee_aps::security::DEFAULT_TC_LINK_KEY);
     }
 
     #[test]
@@ -2070,11 +1682,7 @@ mod tests {
         install_tc_key_pair(&mut bdb, TEST_UNIQUE_TCLK);
         bdb.clear_unconfirmed_tc_link_key(&exchange);
         assert_eq!(
-            bdb.zdo()
-                .aps()
-                .security()
-                .find_key(&TEST_TC_IEEE, ApsKeyType::TrustCenterLinkKey)
-                .map(|entry| entry.key),
+            bdb.zdo().aps().security().find_key(&TEST_TC_IEEE, ApsKeyType::TrustCenterLinkKey).map(|entry| entry.key),
             Some(INSTALL_CODE_KEY)
         );
     }
@@ -2089,10 +1697,7 @@ mod tests {
         assert!(!bdb.zdo().nwk().is_joined());
         assert!(!bdb.is_on_network());
         assert!(!bdb.tclk_exchange_active());
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::NoNetwork
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::NoNetwork);
     }
 
     #[test]
@@ -2101,10 +1706,7 @@ mod tests {
         bdb.attributes_mut().tc_link_key_exchange_method =
             crate::attributes::TcLinkKeyExchangeMethod::CertificateBasedKeyExchange;
 
-        assert_eq!(
-            steer(&mut bdb),
-            Err(BdbStatus::TrustCenterLinkKeyExchangeFailure)
-        );
+        assert_eq!(steer(&mut bdb), Err(BdbStatus::TrustCenterLinkKeyExchangeFailure));
         assert!(!bdb.zdo().nwk().is_joined());
         assert_eq!(bdb.steering_diagnostics().join_attempts, 0);
         assert_eq!(
@@ -2159,20 +1761,15 @@ mod tests {
 
 impl<M: MacDriver> BdbLayer<M> {
     fn security_exchange_timed_out(&self, started: u32) -> bool {
-        self.zdo
-            .aps()
-            .nwk()
-            .mac()
-            .monotonic_micros()
-            .wrapping_sub(started)
-            >= TRANSPORT_KEY_WAIT_US
+        self.zdo.aps().nwk().mac().monotonic_micros().wrapping_sub(started) >= TRANSPORT_KEY_WAIT_US
     }
 
     /// Execute the Network Steering procedure (BDB spec §§8.1–8.2).
     ///
     /// Behaviour depends on `bdbNodeIsOnANetwork`:
     /// - **Not on network**: scan → join → announce → TC key exchange
-    /// - **On network**: open permit joining → broadcast Mgmt_Permit_Joining_req
+    /// - **On network**: open permit joining → broadcast
+    ///   Mgmt_Permit_Joining_req
     ///
     /// Runs the pre-network work (scan → join → Transport-Key →
     /// `Device_annce`) and arms the post-network unique-TCLK exchange. It
@@ -2191,8 +1788,7 @@ impl<M: MacDriver> BdbLayer<M> {
         &mut self,
         persistence: &mut dyn SecurityPersistence,
     ) -> Result<(), BdbStatus> {
-        self.network_steering_inner(Some(persistence), &mut ZdoDeviceAnnce)
-            .await
+        self.network_steering_inner(Some(persistence), &mut ZdoDeviceAnnce).await
     }
 
     async fn network_steering_inner<T: DeviceAnnceTransmitter<M>>(
@@ -2207,8 +1803,7 @@ impl<M: MacDriver> BdbLayer<M> {
             self.attributes.node_join_link_key_type =
                 crate::attributes::NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey;
         }
-        self.attributes.commissioning_status =
-            crate::attributes::BdbCommissioningStatus::InProgress;
+        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::InProgress;
         if self.attributes.node_is_on_a_network {
             self.steer_on_network().await
         } else {
@@ -2227,8 +1822,7 @@ impl<M: MacDriver> BdbLayer<M> {
         persistence: &mut dyn SecurityPersistence,
         announce: &mut T,
     ) -> Result<(), BdbStatus> {
-        self.network_steering_inner(Some(persistence), announce)
-            .await
+        self.network_steering_inner(Some(persistence), announce).await
     }
 
     /// Advance the armed unique Trust Center link-key exchange by one bounded
@@ -2259,28 +1853,25 @@ impl<M: MacDriver> BdbLayer<M> {
         match progress {
             TclkProgress::InProgress => {
                 self.tclk_exchange = Some(exchange);
-            }
+            },
             TclkProgress::Complete => {
                 let nwk_addr = self.zdo.local_nwk_addr();
                 let ieee = self.zdo.local_ieee_addr();
                 match self.zdo.device_annce(nwk_addr, ieee).await {
                     Ok(()) => {
                         log::info!("[BDB:Steering] Post-authentication Device_annce sent");
-                    }
+                    },
                     Err(status) => {
-                        log::warn!(
-                            "[BDB:Steering] Post-authentication Device_annce failed: {:?}",
-                            status
-                        );
-                    }
+                        log::warn!("[BDB:Steering] Post-authentication Device_annce failed: {:?}", status);
+                    },
                 }
                 // An end device has no local association flag; its only
                 // steering duty is the network-wide broadcast, which is best
                 // effort so a lost frame cannot undo a completed join.
                 #[cfg(not(any(feature = "router", test)))]
                 let _ = self.activate_permit_joining_after_steering().await;
-            }
-            TclkProgress::Failed(_) => {}
+            },
+            TclkProgress::Failed(_) => {},
         }
         progress
     }
@@ -2298,12 +1889,10 @@ impl<M: MacDriver> BdbLayer<M> {
             == crate::attributes::TcLinkKeyExchangeMethod::CertificateBasedKeyExchange
         {
             log::warn!("[BDB:Steering] CBKE TC link-key exchange is not supported");
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::TcLinkKeyExchangeFailure;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::TcLinkKeyExchangeFailure;
             return Err(BdbStatus::TrustCenterLinkKeyExchangeFailure);
         }
-        self.steering_diagnostics.attempt_started_us =
-            self.zdo.aps().nwk().mac().monotonic_micros();
+        self.steering_diagnostics.attempt_started_us = self.zdo.aps().nwk().mac().monotonic_micros();
         self.steering_diagnostics.stage = SteeringStage::Scanning;
         let mut discovered_any = false;
         let mut discovered_networks_total: u16 = 0;
@@ -2313,10 +1902,7 @@ impl<M: MacDriver> BdbLayer<M> {
         if self.attributes.steering_attempts_remaining == 0 {
             self.attributes.steering_attempts_remaining = 5;
         }
-        self.attributes.steering_attempts_remaining = self
-            .attributes
-            .steering_attempts_remaining
-            .saturating_sub(1);
+        self.attributes.steering_attempts_remaining = self.attributes.steering_attempts_remaining.saturating_sub(1);
 
         log::info!(
             "[BDB:Steering] Scanning for open networks… (attempts left: {})",
@@ -2325,10 +1911,8 @@ impl<M: MacDriver> BdbLayer<M> {
 
         // Give channel 15 a short dedicated first chance, then scan the rest
         // of the primary set and finally the non-overlapping secondary set.
-        let channel_sets = ordered_steering_channel_sets(
-            self.attributes.primary_channel_set,
-            self.attributes.secondary_channel_set,
-        );
+        let channel_sets =
+            ordered_steering_channel_sets(self.attributes.primary_channel_set, self.attributes.secondary_channel_set);
 
         for (idx, &channel_mask) in channel_sets.iter().enumerate() {
             if channel_mask.0 == 0 {
@@ -2340,31 +1924,22 @@ impl<M: MacDriver> BdbLayer<M> {
                 1 => "preferred",
                 _ => "fallback",
             };
-            log::debug!(
-                "[BDB:Steering] Scanning {} channels: 0x{:08X}",
-                set_name,
-                channel_mask.0
-            );
+            log::debug!("[BDB:Steering] Scanning {} channels: 0x{:08X}", set_name, channel_mask.0);
 
             // Step 1: Network discovery
-            self.steering_diagnostics.scan_requests =
-                self.steering_diagnostics.scan_requests.saturating_add(1);
-            let networks = match self
-                .zdo
-                .nlme_network_discovery(channel_mask, self.attributes.scan_duration)
-                .await
-            {
+            self.steering_diagnostics.scan_requests = self.steering_diagnostics.scan_requests.saturating_add(1);
+            let networks = match self.zdo.nlme_network_discovery(channel_mask, self.attributes.scan_duration).await {
                 Ok(n) => n,
                 Err(_) => {
                     log::debug!("[BDB:Steering] No networks on {} channels", set_name);
                     continue;
-                }
+                },
             };
 
             log::info!("[BDB:Steering] Found {} network(s)", networks.len());
             discovered_any = discovered_any || !networks.is_empty();
-            discovered_networks_total = discovered_networks_total
-                .saturating_add(networks.len().min(u16::MAX as usize) as u16);
+            discovered_networks_total =
+                discovered_networks_total.saturating_add(networks.len().min(u16::MAX as usize) as u16);
             self.steering_diagnostics.networks_discovered = self
                 .steering_diagnostics
                 .networks_discovered
@@ -2401,20 +1976,15 @@ impl<M: MacDriver> BdbLayer<M> {
                     // Apply extended PAN ID filter
                     if has_epid_filter && network.extended_pan_id != use_epid {
                         epid_rejects = epid_rejects.saturating_add(1);
-                        log::debug!(
-                            "[BDB:Steering] Skipping PAN 0x{:04X} — EPID mismatch",
-                            network.pan_id.0,
-                        );
+                        log::debug!("[BDB:Steering] Skipping PAN 0x{:04X} — EPID mismatch", network.pan_id.0,);
                         continue;
                     }
 
                     // Must have permit joining enabled
                     if !network.permit_joining {
                         permit_closed_rejects = permit_closed_rejects.saturating_add(1);
-                        self.steering_diagnostics.permit_closed_rejects = self
-                            .steering_diagnostics
-                            .permit_closed_rejects
-                            .saturating_add(1);
+                        self.steering_diagnostics.permit_closed_rejects =
+                            self.steering_diagnostics.permit_closed_rejects.saturating_add(1);
                         continue;
                     }
 
@@ -2432,14 +2002,14 @@ impl<M: MacDriver> BdbLayer<M> {
                     set_attempted_joins = set_attempted_joins.saturating_add(1);
                     attempted_joins = attempted_joins.saturating_add(1);
                     self.steering_diagnostics.stage = SteeringStage::Joining;
-                    self.steering_diagnostics.join_attempts =
-                        self.steering_diagnostics.join_attempts.saturating_add(1);
+                    self.steering_diagnostics.join_attempts = self.steering_diagnostics.join_attempts.saturating_add(1);
                     self.steering_diagnostics.channel = network.logical_channel;
                     self.steering_diagnostics.pan_id = network.pan_id.0;
                     self.steering_diagnostics.parent_address = network.router_address.0;
                     self.steering_diagnostics.parent_lqi = network.lqi;
                     self.steering_diagnostics.parent_depth = network.depth;
-                    // One attempt per parent — avoid polluting TC state with repeated join/leave
+                    // One attempt per parent — avoid polluting TC state with
+                    // repeated join/leave
                     let max_tries = 1u8;
                     let mut joined_addr = None;
                     for try_num in 0..max_tries {
@@ -2472,13 +2042,13 @@ impl<M: MacDriver> BdbLayer<M> {
                                 self.steering_diagnostics.assigned_address = addr.0;
                                 joined_addr = Some(addr);
                                 break;
-                            }
+                            },
                             Err(e) => {
                                 self.steering_diagnostics.last_join_status = e as u8;
                                 bdb_diag!("[BDB] nlme_join=err {:?}", e);
                                 log::warn!("[BDB:Steering] Join failed: {:?}", e);
                                 continue;
-                            }
+                            },
                         }
                     }
                     let nwk_addr = match joined_addr {
@@ -2489,10 +2059,11 @@ impl<M: MacDriver> BdbLayer<M> {
                     let ieee = self.zdo.nwk().nib().ieee_address;
 
                     // Step 5b: TC link key exchange
-                    // After joining, the coordinator sends Transport-Key (with NWK key)
-                    // encrypted with the well-known TC link key (ZigBeeAlliance09).
-                    // We must receive and process it before declaring success.
-                    // Then send APSME-REQUEST-KEY(0x04) so Z2M establishes a unique TC link key.
+                    // After joining, the coordinator sends Transport-Key (with
+                    // NWK key) encrypted with the well-known TC link key
+                    // (ZigBeeAlliance09). We must receive and process it before
+                    // declaring success. Then send APSME-REQUEST-KEY(0x04) so
+                    // Z2M establishes a unique TC link key.
                     log::info!("[BDB:Steering] Waiting for Transport-Key from TC...");
                     self.steering_diagnostics.stage = SteeringStage::WaitingForTransportKey;
 
@@ -2501,10 +2072,7 @@ impl<M: MacDriver> BdbLayer<M> {
                     if !key_received {
                         self.steering_diagnostics.stage = SteeringStage::TransportKeyMissing;
                         bdb_diag!("[BDB] transport_key=missing");
-                        bdb_diag!(
-                            "[BDB] reset pan=0x{:04X} reason=no_transport_key",
-                            network.pan_id.0
-                        );
+                        bdb_diag!("[BDB] reset pan=0x{:04X} reason=no_transport_key", network.pan_id.0);
                         log::warn!(
                             "[BDB:Steering] Transport-Key not received — resetting and trying next parent on PAN 0x{:04X}",
                             network.pan_id.0,
@@ -2519,8 +2087,7 @@ impl<M: MacDriver> BdbLayer<M> {
 
                     self.steering_diagnostics.stage = SteeringStage::TransportKeyReceived;
                     self.steering_diagnostics.transport_key_received = true;
-                    self.steering_diagnostics.transport_key_received_us =
-                        self.zdo.aps().nwk().mac().monotonic_micros();
+                    self.steering_diagnostics.transport_key_received_us = self.zdo.aps().nwk().mac().monotonic_micros();
                     #[cfg_attr(not(feature = "centralized-tclk"), allow(unused_variables))]
                     let join_link_key = match self.capture_join_link_key_type() {
                         Ok(key) => key,
@@ -2530,15 +2097,11 @@ impl<M: MacDriver> BdbLayer<M> {
                     if let Some(persistence) = persistence.as_deref_mut() {
                         if let Err(error) = self.reserve_network_security(persistence) {
                             self.steering_diagnostics.stage = SteeringStage::PersistenceFailed;
-                            log::error!(
-                                "[BDB:Steering] Failed to persist network security: {:?}",
-                                error
-                            );
+                            log::error!("[BDB:Steering] Failed to persist network security: {:?}", error);
                             let _ = self.zdo.nlme_reset(false);
                             return Err(BdbStatus::PersistenceFailure);
                         }
-                        self.steering_diagnostics.security_reserved_us =
-                            self.zdo.aps().nwk().mac().monotonic_micros();
+                        self.steering_diagnostics.security_reserved_us = self.zdo.aps().nwk().mac().monotonic_micros();
                     }
 
                     // Step 5b': a router starts routing (beacons, relaying,
@@ -2554,11 +2117,7 @@ impl<M: MacDriver> BdbLayer<M> {
                     self.steering_diagnostics.stage = SteeringStage::Announcing;
                     self.zdo.set_local_nwk_addr(nwk_addr);
                     self.zdo.set_local_ieee_addr(ieee);
-                    bdb_diag!(
-                        "[BDB] zdo_local addr=0x{:04X} ieee={:02X?}",
-                        nwk_addr.0,
-                        ieee
-                    );
+                    bdb_diag!("[BDB] zdo_local addr=0x{:04X} ieee={:02X?}", nwk_addr.0, ieee);
                     // The join, the installed network key and the reserved
                     // security counters survive a failed announce: retry the
                     // broadcast in place and fail commissioning explicitly only
@@ -2566,8 +2125,7 @@ impl<M: MacDriver> BdbLayer<M> {
                     // that would re-associate, re-authenticate and discard
                     // already reserved outgoing frame-counter space.
                     if let Err(status) = self.announce_with_retry(announce, nwk_addr, ieee).await {
-                        self.attributes.commissioning_status =
-                            crate::attributes::BdbCommissioningStatus::NoNetwork;
+                        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NoNetwork;
                         bdb_diag!("[BDB] device_annce=failed status={:?}", status);
                         log::error!(
                             "[BDB:Steering] Device_annce failed after {} attempts ({:?}) — \
@@ -2577,8 +2135,7 @@ impl<M: MacDriver> BdbLayer<M> {
                         );
                         return Err(BdbStatus::SteeringFailure);
                     }
-                    self.steering_diagnostics.device_annce_sent_us =
-                        self.zdo.aps().nwk().mac().monotonic_micros();
+                    self.steering_diagnostics.device_annce_sent_us = self.zdo.aps().nwk().mac().monotonic_micros();
 
                     // Step 5d: retrieve a unique Trust Center link key, prove
                     // possession, and wait for a successful Confirm-Key. In the
@@ -2588,18 +2145,18 @@ impl<M: MacDriver> BdbLayer<M> {
                     // processing and sleepy polling continue.
                     let tc_ieee = self.zdo.aps().aib().aps_trust_center_address;
                     if tc_ieee == [0u8; 8] {
-                        self.steering_diagnostics.stage =
-                            SteeringStage::TrustCenterLinkKeyExchangeFailed;
+                        self.steering_diagnostics.stage = SteeringStage::TrustCenterLinkKeyExchangeFailed;
                         self.attributes.commissioning_status =
                             crate::attributes::BdbCommissioningStatus::TcLinkKeyExchangeFailure;
                         let _ = self.zdo.nlme_reset(false);
                         return Err(BdbStatus::TrustCenterLinkKeyExchangeFailure);
                     }
 
-                    // The network is up. Mark the node on-network so the runtime
-                    // resumes normal servicing immediately (GSDK EMBER_NETWORK_UP);
-                    // the durable "commissioned" flag is only committed after
-                    // Confirm-Key via the persistence hook.
+                    // The network is up. Mark the node on-network so the
+                    // runtime resumes normal servicing immediately (GSDK
+                    // EMBER_NETWORK_UP); the durable "commissioned" flag is
+                    // only committed after Confirm-Key via the persistence
+                    // hook.
                     self.attributes.node_is_on_a_network = true;
                     let now = self.zdo.aps().nwk().mac().monotonic_micros();
                     self.steering_diagnostics.network_up_us = now;
@@ -2615,24 +2172,16 @@ impl<M: MacDriver> BdbLayer<M> {
                         if let Some(persistence) = persistence.as_deref_mut()
                             && let Err(error) = persistence.commit_distributed_network()
                         {
-                            log::error!(
-                                "[BDB:Steering] Failed to commit distributed network: {:?}",
-                                error
-                            );
+                            log::error!("[BDB:Steering] Failed to commit distributed network: {:?}", error);
                             self.attributes.node_is_on_a_network = false;
-                            self.attributes.commissioning_status =
-                                crate::attributes::BdbCommissioningStatus::NoNetwork;
+                            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NoNetwork;
                             let _ = self.zdo.nlme_reset(false);
                             return Err(BdbStatus::PersistenceFailure);
                         }
-                        self.attributes.commissioning_status =
-                            crate::attributes::BdbCommissioningStatus::Success;
+                        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::Success;
                         self.steering_diagnostics.stage = SteeringStage::Complete;
                         self.steering_diagnostics.tclk_complete_us = now;
-                        bdb_diag!(
-                            "[BDB] steering=distributed_complete addr=0x{:04X}",
-                            nwk_addr.0
-                        );
+                        bdb_diag!("[BDB] steering=distributed_complete addr=0x{:04X}", nwk_addr.0);
                         log::info!(
                             "[BDB:Steering] Distributed-security commissioning complete as 0x{:04X}",
                             nwk_addr.0,
@@ -2641,32 +2190,21 @@ impl<M: MacDriver> BdbLayer<M> {
                     }
                     #[cfg(not(feature = "centralized-tclk"))]
                     {
-                        self.steering_diagnostics.stage =
-                            SteeringStage::TrustCenterLinkKeyExchangeFailed;
-                        self.attributes.commissioning_status =
-                            crate::attributes::BdbCommissioningStatus::NotPermitted;
-                        self.leave_after_initial_commissioning_failure(&tc_ieee)
-                            .await;
+                        self.steering_diagnostics.stage = SteeringStage::TrustCenterLinkKeyExchangeFailed;
+                        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
+                        self.leave_after_initial_commissioning_failure(&tc_ieee).await;
                         return Err(BdbStatus::NotPermitted);
                     }
                     #[cfg(feature = "centralized-tclk")]
                     {
-                        let mut exchange =
-                            TclkExchange::new(ShortAddress::COORDINATOR, tc_ieee, now)
-                                .with_join_link_key(join_link_key)
-                                .with_attempts_max(
-                                    self.attributes.tc_link_key_exchange_attempts_max,
-                                );
+                        let mut exchange = TclkExchange::new(ShortAddress::COORDINATOR, tc_ieee, now)
+                            .with_join_link_key(join_link_key)
+                            .with_attempts_max(self.attributes.tc_link_key_exchange_attempts_max);
                         self.attributes.tc_link_key_exchange_attempts = 0;
-                        exchange.baseline_handshake_counters(
-                            &self.zdo.aps().security_handshake_stats(),
-                        );
+                        exchange.baseline_handshake_counters(&self.zdo.aps().security_handshake_stats());
                         self.tclk_exchange = Some(exchange);
                         bdb_diag!("[BDB] steering=network_up addr=0x{:04X}", nwk_addr.0);
-                        log::info!(
-                            "[BDB:Steering] Network up as 0x{:04X} — unique TCLK exchange armed",
-                            nwk_addr.0,
-                        );
+                        log::info!("[BDB:Steering] Network up as 0x{:04X} — unique TCLK exchange armed", nwk_addr.0,);
                         return Ok(());
                     }
                 }
@@ -2739,25 +2277,19 @@ impl<M: MacDriver> BdbLayer<M> {
                         );
                     }
                     return Ok(());
-                }
+                },
                 Err(status) => {
                     last_error = status;
-                    self.steering_diagnostics.device_annce_failures = self
-                        .steering_diagnostics
-                        .device_annce_failures
-                        .saturating_add(1);
-                    bdb_diag!(
-                        "[BDB] device_annce=retry attempt={} status={:?}",
-                        attempt,
-                        status
-                    );
+                    self.steering_diagnostics.device_annce_failures =
+                        self.steering_diagnostics.device_annce_failures.saturating_add(1);
+                    bdb_diag!("[BDB] device_annce=retry attempt={} status={:?}", attempt, status);
                     log::warn!(
                         "[BDB:Steering] Device_annce attempt {}/{} failed: {:?}",
                         attempt,
                         DEVICE_ANNCE_ATTEMPTS,
                         status,
                     );
-                }
+                },
             }
             if attempt < DEVICE_ANNCE_ATTEMPTS {
                 self.wait_before_announce_retry().await;
@@ -2777,13 +2309,7 @@ impl<M: MacDriver> BdbLayer<M> {
         let started = self.zdo.aps().nwk().mac().monotonic_micros();
         let rx_on = self.zdo.nwk().rx_on_when_idle();
         for slice_index in 1..=DEVICE_ANNCE_RETRY_SLICES {
-            let elapsed = self
-                .zdo
-                .aps()
-                .nwk()
-                .mac()
-                .monotonic_micros()
-                .wrapping_sub(started);
+            let elapsed = self.zdo.aps().nwk().mac().monotonic_micros().wrapping_sub(started);
             let Some(remaining) = DEVICE_ANNCE_RETRY_INTERVAL_US.checked_sub(elapsed) else {
                 break;
             };
@@ -2792,59 +2318,31 @@ impl<M: MacDriver> BdbLayer<M> {
             }
             let slice = DEVICE_ANNCE_RETRY_SLICE_US.min(remaining);
             if rx_on {
-                if let Ok(indication) = self
-                    .zdo
-                    .aps_mut()
-                    .nwk_mut()
-                    .mac_mut()
-                    .mcps_data_indication_timeout(slice)
-                    .await
+                if let Ok(indication) = self.zdo.aps_mut().nwk_mut().mac_mut().mcps_data_indication_timeout(slice).await
                 {
-                    self.steering_diagnostics.passive_rx_frames = self
-                        .steering_diagnostics
-                        .passive_rx_frames
-                        .saturating_add(1);
+                    self.steering_diagnostics.passive_rx_frames =
+                        self.steering_diagnostics.passive_rx_frames.saturating_add(1);
                     let _ = self.try_process_frame(indication.payload.as_slice());
                 }
             } else {
-                self.steering_diagnostics.poll_attempts =
-                    self.steering_diagnostics.poll_attempts.saturating_add(1);
-                match self
-                    .zdo
-                    .aps_mut()
-                    .nwk_mut()
-                    .mac_mut()
-                    .mlme_poll_timeout(slice)
-                    .await
-                {
+                self.steering_diagnostics.poll_attempts = self.steering_diagnostics.poll_attempts.saturating_add(1);
+                match self.zdo.aps_mut().nwk_mut().mac_mut().mlme_poll_timeout(slice).await {
                     Ok(Some(frame)) => {
                         self.steering_diagnostics.poll_data_frames =
                             self.steering_diagnostics.poll_data_frames.saturating_add(1);
                         let _ = self.try_process_frame(frame.as_slice());
-                    }
-                    Ok(None) => {}
+                    },
+                    Ok(None) => {},
                     Err(_) => {
-                        self.steering_diagnostics.poll_errors =
-                            self.steering_diagnostics.poll_errors.saturating_add(1);
-                    }
+                        self.steering_diagnostics.poll_errors = self.steering_diagnostics.poll_errors.saturating_add(1);
+                    },
                 }
             }
 
             let target_elapsed = u32::from(slice_index).saturating_mul(DEVICE_ANNCE_RETRY_SLICE_US);
-            let elapsed = self
-                .zdo
-                .aps()
-                .nwk()
-                .mac()
-                .monotonic_micros()
-                .wrapping_sub(started);
+            let elapsed = self.zdo.aps().nwk().mac().monotonic_micros().wrapping_sub(started);
             if elapsed < target_elapsed {
-                self.zdo
-                    .aps_mut()
-                    .nwk_mut()
-                    .mac_mut()
-                    .delay_micros(target_elapsed - elapsed)
-                    .await;
+                self.zdo.aps_mut().nwk_mut().mac_mut().delay_micros(target_elapsed - elapsed).await;
             }
         }
     }
@@ -2881,12 +2379,7 @@ impl<M: MacDriver> BdbLayer<M> {
         if !reservation.is_valid() || reservation.current < state.outgoing_frame_counter {
             return Err(crate::SecurityPersistenceError::InvalidState);
         }
-        if !self
-            .zdo
-            .nwk_mut()
-            .nib_mut()
-            .set_frame_counter_reservation(reservation.current, reservation.limit)
-        {
+        if !self.zdo.nwk_mut().nib_mut().set_frame_counter_reservation(reservation.current, reservation.limit) {
             return Err(crate::SecurityPersistenceError::InvalidState);
         }
         Ok(())
@@ -2908,8 +2401,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// the key the node joined with.
     fn capture_join_link_key_type(&mut self) -> Result<zigbee_aps::security::AesKey, BdbStatus> {
         use crate::attributes::NodeJoinLinkKeyType;
-        use zigbee_aps::NetworkKeyJoinMethod;
-        use zigbee_aps::security::DEFAULT_TC_LINK_KEY;
+        use zigbee_aps::{NetworkKeyJoinMethod, security::DEFAULT_TC_LINK_KEY};
 
         let method = self.zdo.aps_mut().take_network_key_join_method();
         let tc_ieee = self.zdo.aps().aib().aps_trust_center_address;
@@ -2924,10 +2416,7 @@ impl<M: MacDriver> BdbLayer<M> {
             #[cfg(not(any(feature = "distributed-security", test)))]
             return Err(BdbStatus::NotPermitted);
             #[cfg(any(feature = "distributed-security", test))]
-            (
-                NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey,
-                preconfigured,
-            )
+            (NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey, preconfigured)
         } else {
             // A key-pair join (or an unreported method with a known Trust
             // Center) used the TC entry when one exists; a preconfigured
@@ -3045,15 +2534,9 @@ impl<M: MacDriver> BdbLayer<M> {
     fn has_replacement_tc_link_key(&self, ex: &TclkExchange) -> bool {
         use zigbee_aps::security::DEFAULT_TC_LINK_KEY;
         let preconfigured = *self.zdo.aps().security().default_tc_link_key();
-        self.zdo
-            .aps()
-            .security()
-            .find_key(&ex.tc_ieee, ApsKeyType::TrustCenterLinkKey)
-            .is_some_and(|entry| {
-                entry.key != DEFAULT_TC_LINK_KEY
-                    && entry.key != preconfigured
-                    && entry.key != ex.join_link_key
-            })
+        self.zdo.aps().security().find_key(&ex.tc_ieee, ApsKeyType::TrustCenterLinkKey).is_some_and(|entry| {
+            entry.key != DEFAULT_TC_LINK_KEY && entry.key != preconfigured && entry.key != ex.join_link_key
+        })
     }
 
     /// Drop a unique TCLK that was installed but never confirmed.
@@ -3105,10 +2588,7 @@ impl<M: MacDriver> BdbLayer<M> {
         // The overall deadline is strict: no stage may keep running past it,
         // and a transport acknowledgement never substitutes for Confirm-Key.
         if !ex.stage.is_terminal() && ex.deadline_expired(now) {
-            log::warn!(
-                "[BDB:Steering] Unique TCLK exchange deadline expired in stage {:?}",
-                ex.stage
-            );
+            log::warn!("[BDB:Steering] Unique TCLK exchange deadline expired in stage {:?}", ex.stage);
             return self.finalize_exchange_failure(ex).await;
         }
 
@@ -3118,7 +2598,7 @@ impl<M: MacDriver> BdbLayer<M> {
                     ex.enter(TclkStage::SendNodeDesc, now);
                 }
                 TclkProgress::InProgress
-            }
+            },
 
             TclkStage::SendNodeDesc => {
                 // Never erase security material here. If the Trust Center
@@ -3126,21 +2606,13 @@ impl<M: MacDriver> BdbLayer<M> {
                 // unsolicited right after the join), reserve it and prove
                 // possession instead of throwing it away and re-probing.
                 if self.has_replacement_tc_link_key(ex) {
-                    log::info!(
-                        "[BDB:Steering] Unique TC link key already installed — verifying it"
-                    );
-                    self.steering_diagnostics.tclk_installations = self
-                        .steering_diagnostics
-                        .tclk_installations
-                        .saturating_add(1);
+                    log::info!("[BDB:Steering] Unique TC link key already installed — verifying it");
+                    self.steering_diagnostics.tclk_installations =
+                        self.steering_diagnostics.tclk_installations.saturating_add(1);
                     if let Some(persistence) = persistence.as_deref_mut()
-                        && let Err(error) =
-                            self.reserve_trust_center_link_key(persistence, &ex.tc_ieee)
+                        && let Err(error) = self.reserve_trust_center_link_key(persistence, &ex.tc_ieee)
                     {
-                        log::error!(
-                            "[BDB:Steering] Failed to persist Trust Center link key: {:?}",
-                            error
-                        );
+                        log::error!("[BDB:Steering] Failed to persist Trust Center link key: {:?}", error);
                         return self.finalize_persistence_failure(ex).await;
                     }
                     ex.enter(TclkStage::SendVerifyKey, now);
@@ -3151,38 +2623,34 @@ impl<M: MacDriver> BdbLayer<M> {
                     return self.finalize_exchange_failure(ex).await;
                 }
                 self.steering_diagnostics.stage = SteeringStage::QueryingTrustCenterNodeDescriptor;
-                self.steering_diagnostics.node_desc_requests = self
-                    .steering_diagnostics
-                    .node_desc_requests
-                    .saturating_add(1);
+                self.steering_diagnostics.node_desc_requests =
+                    self.steering_diagnostics.node_desc_requests.saturating_add(1);
                 match self.zdo.start_node_desc_req(ex.tc_addr).await {
                     Ok(slot) => {
                         ex.node_desc_slot = Some(slot);
                         let sent_at = self.zdo.aps().nwk().mac().monotonic_micros();
                         ex.enter(TclkStage::AwaitNodeDesc, sent_at);
-                    }
+                    },
                     Err(e) => {
-                        self.steering_diagnostics.node_desc_send_failures = self
-                            .steering_diagnostics
-                            .node_desc_send_failures
-                            .saturating_add(1);
+                        self.steering_diagnostics.node_desc_send_failures =
+                            self.steering_diagnostics.node_desc_send_failures.saturating_add(1);
                         self.steering_diagnostics.last_node_desc_status = e as u8;
                         log::warn!("[BDB:Steering] Node_Desc_req failed: {:?}", e);
                         if ex.has_node_desc_attempt() {
                             let failed_at = self.zdo.aps().nwk().mac().monotonic_micros();
                             ex.enter(TclkStage::RetryNodeDesc, failed_at);
                         }
-                    }
+                    },
                 }
                 TclkProgress::InProgress
-            }
+            },
 
             TclkStage::RetryNodeDesc => {
                 if ex.stage_timed_out(now) {
                     ex.enter(TclkStage::SendNodeDesc, now);
                 }
                 TclkProgress::InProgress
-            }
+            },
 
             TclkStage::AwaitNodeDesc => {
                 let slot = match ex.node_desc_slot {
@@ -3190,30 +2658,25 @@ impl<M: MacDriver> BdbLayer<M> {
                     None => {
                         ex.enter(TclkStage::SendNodeDesc, now);
                         return TclkProgress::InProgress;
-                    }
+                    },
                 };
                 if let Some(payload) = self.zdo.take_response(slot) {
                     ex.node_desc_slot = None;
-                    self.steering_diagnostics.node_desc_responses = self
-                        .steering_diagnostics
-                        .node_desc_responses
-                        .saturating_add(1);
-                    self.handle_node_desc_payload(ex, &payload, now, persistence.as_deref_mut())
-                        .await
+                    self.steering_diagnostics.node_desc_responses =
+                        self.steering_diagnostics.node_desc_responses.saturating_add(1);
+                    self.handle_node_desc_payload(ex, &payload, now, persistence.as_deref_mut()).await
                 } else if ex.stage_timed_out(now) {
                     self.zdo.cancel_pending(slot);
                     ex.node_desc_slot = None;
-                    self.steering_diagnostics.node_desc_timeouts = self
-                        .steering_diagnostics
-                        .node_desc_timeouts
-                        .saturating_add(1);
+                    self.steering_diagnostics.node_desc_timeouts =
+                        self.steering_diagnostics.node_desc_timeouts.saturating_add(1);
                     log::warn!("[BDB:Steering] Node_Desc_rsp timed out — retransmitting Node_Desc");
                     ex.enter(TclkStage::SendNodeDesc, now);
                     TclkProgress::InProgress
                 } else {
                     TclkProgress::InProgress
                 }
-            }
+            },
 
             TclkStage::SendRequestKey => {
                 if !ex.take_request_key_attempt() {
@@ -3221,59 +2684,47 @@ impl<M: MacDriver> BdbLayer<M> {
                     return self.finalize_exchange_failure(ex).await;
                 }
                 self.steering_diagnostics.stage = SteeringStage::RequestingTrustCenterLinkKey;
-                self.steering_diagnostics.request_key_attempts = self
-                    .steering_diagnostics
-                    .request_key_attempts
-                    .saturating_add(1);
+                self.steering_diagnostics.request_key_attempts =
+                    self.steering_diagnostics.request_key_attempts.saturating_add(1);
                 match self.zdo.aps_mut().send_request_key(ex.tc_addr).await {
                     Ok(()) => {
                         let sent_at = self.zdo.aps().nwk().mac().monotonic_micros();
-                        self.steering_diagnostics.request_key_send_successes = self
-                            .steering_diagnostics
-                            .request_key_send_successes
-                            .saturating_add(1);
+                        self.steering_diagnostics.request_key_send_successes =
+                            self.steering_diagnostics.request_key_send_successes.saturating_add(1);
                         self.steering_diagnostics.request_key_error = 0;
                         ex.enter(TclkStage::AwaitTclk, sent_at);
-                    }
+                    },
                     Err(e) => {
-                        self.steering_diagnostics.request_key_send_failures = self
-                            .steering_diagnostics
-                            .request_key_send_failures
-                            .saturating_add(1);
+                        self.steering_diagnostics.request_key_send_failures =
+                            self.steering_diagnostics.request_key_send_failures.saturating_add(1);
                         self.steering_diagnostics.request_key_error = e as u8;
                         log::warn!("[BDB:Steering] Request-Key failed: {:?}", e);
                         if ex.has_request_key_attempt() {
                             let failed_at = self.zdo.aps().nwk().mac().monotonic_micros();
                             ex.enter(TclkStage::RetryRequestKey, failed_at);
                         }
-                    }
+                    },
                 }
                 TclkProgress::InProgress
-            }
+            },
 
             TclkStage::RetryRequestKey => {
                 if ex.stage_timed_out(now) {
                     ex.enter(TclkStage::SendRequestKey, now);
                 }
                 TclkProgress::InProgress
-            }
+            },
 
             TclkStage::AwaitTclk => {
                 self.steering_diagnostics.stage = SteeringStage::WaitingForTrustCenterLinkKey;
                 if self.has_replacement_tc_link_key(ex) {
-                    self.steering_diagnostics.tclk_installations = self
-                        .steering_diagnostics
-                        .tclk_installations
-                        .saturating_add(1);
+                    self.steering_diagnostics.tclk_installations =
+                        self.steering_diagnostics.tclk_installations.saturating_add(1);
                     // Reserve the unique TCLK/counter *before* Verify-Key.
                     if let Some(persistence) = persistence.as_deref_mut()
-                        && let Err(error) =
-                            self.reserve_trust_center_link_key(persistence, &ex.tc_ieee)
+                        && let Err(error) = self.reserve_trust_center_link_key(persistence, &ex.tc_ieee)
                     {
-                        log::error!(
-                            "[BDB:Steering] Failed to persist Trust Center link key: {:?}",
-                            error
-                        );
+                        log::error!("[BDB:Steering] Failed to persist Trust Center link key: {:?}", error);
                         return self.finalize_persistence_failure(ex).await;
                     }
                     ex.enter(TclkStage::SendVerifyKey, now);
@@ -3288,7 +2739,7 @@ impl<M: MacDriver> BdbLayer<M> {
                 } else {
                     TclkProgress::InProgress
                 }
-            }
+            },
 
             TclkStage::SendVerifyKey => {
                 // A valid Confirm-Key may arrive after the response window
@@ -3300,22 +2751,14 @@ impl<M: MacDriver> BdbLayer<M> {
                 self.steering_diagnostics.confirm_key_successes = stats.confirm_key_successes;
                 self.steering_diagnostics.confirm_key_rejections = stats.confirm_key_rejections;
                 self.steering_diagnostics.last_confirm_key_status = stats.last_confirm_key_status;
-                if ex.verify_key_was_sent()
-                    && stats.confirm_key_successes > ex.confirm_success_baseline
-                {
-                    return self
-                        .finalize_tclk_success(ex, persistence.as_deref_mut())
-                        .await;
+                if ex.verify_key_was_sent() && stats.confirm_key_successes > ex.confirm_success_baseline {
+                    return self.finalize_tclk_success(ex, persistence.as_deref_mut()).await;
                 }
-                if ex.verify_key_was_sent()
-                    && stats.confirm_key_rejections > ex.confirm_reject_baseline
-                {
+                if ex.verify_key_was_sent() && stats.confirm_key_rejections > ex.confirm_reject_baseline {
                     ex.confirm_success_baseline = stats.confirm_key_successes;
                     ex.confirm_reject_baseline = stats.confirm_key_rejections;
                     if ex.has_verify_key_attempt() {
-                        log::warn!(
-                            "[BDB:Steering] Late Confirm-Key rejection — pacing Verify-Key retry"
-                        );
+                        log::warn!("[BDB:Steering] Late Confirm-Key rejection — pacing Verify-Key retry");
                         ex.enter(TclkStage::RetryVerifyKey, now);
                         return TclkProgress::InProgress;
                     }
@@ -3338,10 +2781,8 @@ impl<M: MacDriver> BdbLayer<M> {
                     return self.finalize_exchange_failure(ex).await;
                 }
                 self.steering_diagnostics.stage = SteeringStage::VerifyingLinkKey;
-                self.steering_diagnostics.verify_key_attempts = self
-                    .steering_diagnostics
-                    .verify_key_attempts
-                    .saturating_add(1);
+                self.steering_diagnostics.verify_key_attempts =
+                    self.steering_diagnostics.verify_key_attempts.saturating_add(1);
                 // Re-baseline the Confirm-Key counters for *this* transmission
                 // so a previous rejection cannot be mistaken for the answer to
                 // the retransmission.
@@ -3352,13 +2793,11 @@ impl<M: MacDriver> BdbLayer<M> {
                     Ok(()) => {
                         let sent_at = self.zdo.aps().nwk().mac().monotonic_micros();
                         ex.mark_verify_key_sent();
-                        self.steering_diagnostics.verify_key_successes = self
-                            .steering_diagnostics
-                            .verify_key_successes
-                            .saturating_add(1);
+                        self.steering_diagnostics.verify_key_successes =
+                            self.steering_diagnostics.verify_key_successes.saturating_add(1);
                         self.steering_diagnostics.verify_key_error = 0;
                         ex.enter(TclkStage::AwaitConfirmKey, sent_at);
-                    }
+                    },
                     Err(e) => {
                         self.steering_diagnostics.verify_key_error = e as u8;
                         log::warn!("[BDB:Steering] Verify-Key failed: {:?}", e);
@@ -3366,17 +2805,17 @@ impl<M: MacDriver> BdbLayer<M> {
                             let failed_at = self.zdo.aps().nwk().mac().monotonic_micros();
                             ex.enter(TclkStage::RetryVerifyKey, failed_at);
                         }
-                    }
+                    },
                 }
                 TclkProgress::InProgress
-            }
+            },
 
             TclkStage::RetryVerifyKey => {
                 if ex.stage_timed_out(now) {
                     ex.enter(TclkStage::SendVerifyKey, now);
                 }
                 TclkProgress::InProgress
-            }
+            },
 
             TclkStage::AwaitConfirmKey => {
                 self.steering_diagnostics.stage = SteeringStage::WaitingForConfirmKey;
@@ -3387,8 +2826,7 @@ impl<M: MacDriver> BdbLayer<M> {
                 self.steering_diagnostics.last_confirm_key_status = stats.last_confirm_key_status;
 
                 if stats.confirm_key_successes > ex.confirm_success_baseline {
-                    self.finalize_tclk_success(ex, persistence.as_deref_mut())
-                        .await
+                    self.finalize_tclk_success(ex, persistence.as_deref_mut()).await
                 } else if stats.confirm_key_rejections > ex.confirm_reject_baseline {
                     // The installed unique key stays: only the Verify-Key
                     // message is retransmitted, after the short scheduled
@@ -3403,15 +2841,13 @@ impl<M: MacDriver> BdbLayer<M> {
                     }
                     TclkProgress::InProgress
                 } else if ex.stage_timed_out(now) {
-                    log::warn!(
-                        "[BDB:Steering] Confirm-Key not received — retransmitting Verify-Key"
-                    );
+                    log::warn!("[BDB:Steering] Confirm-Key not received — retransmitting Verify-Key");
                     ex.enter(TclkStage::SendVerifyKey, now);
                     TclkProgress::InProgress
                 } else {
                     TclkProgress::InProgress
                 }
-            }
+            },
 
             TclkStage::Complete => TclkProgress::Complete,
             TclkStage::Failed => TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure),
@@ -3432,14 +2868,12 @@ impl<M: MacDriver> BdbLayer<M> {
         let node_desc = match NodeDescRsp::parse(payload) {
             Ok(response) => response,
             Err(e) => {
-                self.steering_diagnostics.node_desc_parse_failures = self
-                    .steering_diagnostics
-                    .node_desc_parse_failures
-                    .saturating_add(1);
+                self.steering_diagnostics.node_desc_parse_failures =
+                    self.steering_diagnostics.node_desc_parse_failures.saturating_add(1);
                 log::warn!("[BDB:Steering] Invalid Node_Desc_rsp: {:?}", e);
                 ex.enter(TclkStage::SendNodeDesc, now);
                 return TclkProgress::InProgress;
-            }
+            },
         };
         self.steering_diagnostics.last_node_desc_status = node_desc.status as u8;
         if node_desc.status != ZdpStatus::Success || node_desc.nwk_addr_of_interest != ex.tc_addr {
@@ -3452,10 +2886,8 @@ impl<M: MacDriver> BdbLayer<M> {
             return TclkProgress::InProgress;
         }
         let Some(node_descriptor) = node_desc.node_descriptor else {
-            self.steering_diagnostics.node_desc_parse_failures = self
-                .steering_diagnostics
-                .node_desc_parse_failures
-                .saturating_add(1);
+            self.steering_diagnostics.node_desc_parse_failures =
+                self.steering_diagnostics.node_desc_parse_failures.saturating_add(1);
             ex.enter(TclkStage::SendNodeDesc, now);
             return TclkProgress::InProgress;
         };
@@ -3469,9 +2901,7 @@ impl<M: MacDriver> BdbLayer<M> {
         );
 
         if stack_revision < TCLK_MIN_STACK_REVISION {
-            log::info!(
-                "[BDB:Steering] Pre-R21 Trust Center; unique link-key exchange not required"
-            );
+            log::info!("[BDB:Steering] Pre-R21 Trust Center; unique link-key exchange not required");
             return self.finalize_pre_r21(ex, persistence).await;
         }
 
@@ -3514,14 +2944,11 @@ impl<M: MacDriver> BdbLayer<M> {
                 Ok(_) => {
                     log::error!("[BDB:Steering] Invalid pre-R21 TCLK counter reservation");
                     return self.finalize_persistence_failure(ex).await;
-                }
+                },
                 Err(error) => {
-                    log::error!(
-                        "[BDB:Steering] Failed to reserve pre-R21 Trust Center key: {:?}",
-                        error
-                    );
+                    log::error!("[BDB:Steering] Failed to reserve pre-R21 Trust Center key: {:?}", error);
                     return self.finalize_persistence_failure(ex).await;
-                }
+                },
             };
             state.outgoing_frame_counter = reservation.current;
             if let Err(_entry) = self.zdo.aps_mut().security_mut().add_key(ApsLinkKeyEntry {
@@ -3547,10 +2974,7 @@ impl<M: MacDriver> BdbLayer<M> {
         if let (Some(persistence), Some(state)) = (persistence, state_to_commit)
             && let Err(error) = persistence.commit_network(&state)
         {
-            log::error!(
-                "[BDB:Steering] Failed to commit pre-R21 commissioned network: {:?}",
-                error
-            );
+            log::error!("[BDB:Steering] Failed to commit pre-R21 commissioned network: {:?}", error);
             return self.finalize_persistence_failure(ex).await;
         }
         self.mark_commissioned_success(ex)
@@ -3570,10 +2994,7 @@ impl<M: MacDriver> BdbLayer<M> {
         if let Some(persistence) = persistence
             && let Err(error) = self.commit_persisted_network(persistence, &ex.tc_ieee)
         {
-            log::error!(
-                "[BDB:Steering] Failed to commit commissioned network: {:?}",
-                error
-            );
+            log::error!("[BDB:Steering] Failed to commit commissioned network: {:?}", error);
             return self.finalize_persistence_failure(ex).await;
         }
         self.mark_commissioned_success(ex)
@@ -3585,10 +3006,8 @@ impl<M: MacDriver> BdbLayer<M> {
         self.cancel_pending_tclk_response(ex);
         ex.stage = TclkStage::Failed;
         self.steering_diagnostics.stage = SteeringStage::TrustCenterLinkKeyExchangeFailed;
-        self.attributes.commissioning_status =
-            crate::attributes::BdbCommissioningStatus::TcLinkKeyExchangeFailure;
-        self.leave_after_initial_commissioning_failure(&ex.tc_ieee)
-            .await;
+        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::TcLinkKeyExchangeFailure;
+        self.leave_after_initial_commissioning_failure(&ex.tc_ieee).await;
         TclkProgress::Failed(BdbStatus::TrustCenterLinkKeyExchangeFailure)
     }
 
@@ -3598,23 +3017,17 @@ impl<M: MacDriver> BdbLayer<M> {
         self.cancel_pending_tclk_response(ex);
         ex.stage = TclkStage::Failed;
         self.steering_diagnostics.stage = SteeringStage::PersistenceFailed;
-        self.leave_after_initial_commissioning_failure(&ex.tc_ieee)
-            .await;
+        self.leave_after_initial_commissioning_failure(&ex.tc_ieee).await;
         TclkProgress::Failed(BdbStatus::PersistenceFailure)
     }
 
     #[cfg(all(feature = "centralized-tclk", any(feature = "router", test)))]
-    async fn finalize_post_auth_steering_failure(
-        &mut self,
-        ex: &mut TclkExchange,
-        status: BdbStatus,
-    ) -> TclkProgress {
+    async fn finalize_post_auth_steering_failure(&mut self, ex: &mut TclkExchange, status: BdbStatus) -> TclkProgress {
         self.cancel_pending_tclk_response(ex);
         ex.stage = TclkStage::Failed;
         self.steering_diagnostics.stage = SteeringStage::PermitJoiningFailed;
         self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NoNetwork;
-        self.leave_after_initial_commissioning_failure(&ex.tc_ieee)
-            .await;
+        self.leave_after_initial_commissioning_failure(&ex.tc_ieee).await;
         TclkProgress::Failed(status)
     }
 
@@ -3640,26 +3053,17 @@ impl<M: MacDriver> BdbLayer<M> {
     /// secured NWK Leave is best effort: if it cannot be sent (no key, already
     /// down, radio error) the local stack is still reset so the device never
     /// stays commissioned after a failed R21+ initial join.
-    async fn leave_after_initial_commissioning_failure(
-        &mut self,
-        tc_ieee: &zigbee_types::IeeeAddress,
-    ) {
+    async fn leave_after_initial_commissioning_failure(&mut self, tc_ieee: &zigbee_types::IeeeAddress) {
         match self.zdo.nlme_leave(false).await {
             Ok(()) => {
                 log::info!("[BDB:Steering] Left the network after commissioning failure");
-            }
+            },
             Err(status) => {
-                log::warn!(
-                    "[BDB:Steering] Secured Leave failed ({:?}) — resetting the stack locally",
-                    status
-                );
+                log::warn!("[BDB:Steering] Secured Leave failed ({:?}) — resetting the stack locally", status);
                 let _ = self.zdo.nlme_reset(false);
-            }
+            },
         }
-        self.zdo
-            .aps_mut()
-            .security_mut()
-            .remove_key(tc_ieee, ApsKeyType::TrustCenterLinkKey);
+        self.zdo.aps_mut().security_mut().remove_key(tc_ieee, ApsKeyType::TrustCenterLinkKey);
         // The next steering may find another network.
         self.zdo.aps_mut().aib_mut().forget_trust_center();
         self.attributes.node_is_on_a_network = false;
@@ -3681,10 +3085,7 @@ impl<M: MacDriver> BdbLayer<M> {
         #[cfg(feature = "centralized-tclk")]
         if let Some(tc_ieee) = self.tclk_exchange.as_ref().map(|ex| ex.tc_ieee) {
             self.discard_tclk_exchange();
-            self.zdo
-                .aps_mut()
-                .security_mut()
-                .remove_key(&tc_ieee, ApsKeyType::TrustCenterLinkKey);
+            self.zdo.aps_mut().security_mut().remove_key(&tc_ieee, ApsKeyType::TrustCenterLinkKey);
             self.steering_diagnostics.stage = SteeringStage::TrustCenterLinkKeyExchangeFailed;
         }
         self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NoNetwork;
@@ -3703,17 +3104,13 @@ impl<M: MacDriver> BdbLayer<M> {
         log::info!("[BDB:Steering] Already on network — opening permit joining");
 
         if let Err(status) = self.activate_permit_joining_after_steering().await {
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NotPermitted;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
             return Err(status);
         }
 
         self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::Success;
 
-        log::info!(
-            "[BDB:Steering] Permit joining requested for {}s",
-            core::cmp::min(BDB_MIN_COMMISSIONING_TIME, 254),
-        );
+        log::info!("[BDB:Steering] Permit joining requested for {}s", core::cmp::min(BDB_MIN_COMMISSIONING_TIME, 254),);
         Ok(())
     }
 
@@ -3733,21 +3130,11 @@ impl<M: MacDriver> BdbLayer<M> {
 
         // A frame that does not go out is already reported by the NWK layer
         // ("[NWK TX] MAC send failed").
-        let _ = self
-            .zdo
-            .mgmt_permit_joining_req(
-                ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR,
-                duration,
-                true,
-            )
-            .await;
+        let _ = self.zdo.mgmt_permit_joining_req(ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR, duration, true).await;
 
         #[cfg(any(feature = "router", test))]
         if self.zdo.nwk().device_type() != DeviceType::EndDevice {
-            self.zdo
-                .nlme_permit_joining(duration)
-                .await
-                .map_err(|_| BdbStatus::SteeringFailure)?;
+            self.zdo.nlme_permit_joining(duration).await.map_err(|_| BdbStatus::SteeringFailure)?;
         }
 
         Ok(())
@@ -3782,45 +3169,27 @@ impl<M: MacDriver> BdbLayer<M> {
             && !self.security_exchange_timed_out(transport_key_wait_started)
         {
             total_rounds += 1;
-            let elapsed = self
-                .zdo
-                .aps()
-                .nwk()
-                .mac()
-                .monotonic_micros()
-                .wrapping_sub(transport_key_wait_started);
+            let elapsed = self.zdo.aps().nwk().mac().monotonic_micros().wrapping_sub(transport_key_wait_started);
             let remaining = TRANSPORT_KEY_WAIT_US.saturating_sub(elapsed);
 
-            self.steering_diagnostics.poll_attempts =
-                self.steering_diagnostics.poll_attempts.saturating_add(1);
+            self.steering_diagnostics.poll_attempts = self.steering_diagnostics.poll_attempts.saturating_add(1);
             // Each frame is processed where it was received, so the polled
             // and the heard frame never occupy the stack at the same time.
-            let mut heard = match self
-                .zdo
-                .aps_mut()
-                .nwk_mut()
-                .mac_mut()
-                .mlme_poll_timeout(POLL_TIMEOUT_US.min(remaining))
-                .await
-            {
-                Ok(Some(mac_frame)) => {
-                    self.steering_diagnostics.poll_data_frames =
-                        self.steering_diagnostics.poll_data_frames.saturating_add(1);
-                    log::info!(
-                        "[BDB:Steering] P-Poll {}: {} bytes",
-                        total_rounds,
-                        mac_frame.len()
-                    );
-                    Some(self.try_process_frame(mac_frame.as_slice()) == Some(true))
-                }
-                Ok(None) => None,
-                Err(error) => {
-                    self.steering_diagnostics.poll_errors =
-                        self.steering_diagnostics.poll_errors.saturating_add(1);
-                    log::warn!("[BDB:Steering] P-Poll {}: err {:?}", total_rounds, error);
-                    None
-                }
-            };
+            let mut heard =
+                match self.zdo.aps_mut().nwk_mut().mac_mut().mlme_poll_timeout(POLL_TIMEOUT_US.min(remaining)).await {
+                    Ok(Some(mac_frame)) => {
+                        self.steering_diagnostics.poll_data_frames =
+                            self.steering_diagnostics.poll_data_frames.saturating_add(1);
+                        log::info!("[BDB:Steering] P-Poll {}: {} bytes", total_rounds, mac_frame.len());
+                        Some(self.try_process_frame(mac_frame.as_slice()) == Some(true))
+                    },
+                    Ok(None) => None,
+                    Err(error) => {
+                        self.steering_diagnostics.poll_errors = self.steering_diagnostics.poll_errors.saturating_add(1);
+                        log::warn!("[BDB:Steering] P-Poll {}: err {:?}", total_rounds, error);
+                        None
+                    },
+                };
             if heard.is_none()
                 && rx_on
                 && let Ok(indication) = self
@@ -3831,10 +3200,8 @@ impl<M: MacDriver> BdbLayer<M> {
                     .mcps_data_indication_timeout(RX_ON_LISTEN_US.min(remaining))
                     .await
             {
-                self.steering_diagnostics.passive_rx_frames = self
-                    .steering_diagnostics
-                    .passive_rx_frames
-                    .saturating_add(1);
+                self.steering_diagnostics.passive_rx_frames =
+                    self.steering_diagnostics.passive_rx_frames.saturating_add(1);
                 heard = Some(self.try_process_frame(indication.payload.as_slice()) == Some(true));
             }
 
@@ -3863,11 +3230,8 @@ impl<M: MacDriver> BdbLayer<M> {
     /// Returns `Some(true)` if the NWK key was installed.
     fn try_process_frame(&mut self, mac_payload: &[u8]) -> Option<bool> {
         self.steering_diagnostics.last_frame_len = mac_payload.len().min(u8::MAX as usize) as u8;
-        let prefix_len = mac_payload
-            .len()
-            .min(self.steering_diagnostics.last_frame_prefix.len());
-        self.steering_diagnostics.last_frame_prefix[..prefix_len]
-            .copy_from_slice(&mac_payload[..prefix_len]);
+        let prefix_len = mac_payload.len().min(self.steering_diagnostics.last_frame_prefix.len());
+        self.steering_diagnostics.last_frame_prefix[..prefix_len].copy_from_slice(&mac_payload[..prefix_len]);
         if let Some((nwk_hdr, nwk_consumed)) = zigbee_nwk::frames::NwkHeader::parse(mac_payload) {
             self.steering_diagnostics.nwk_header_len = nwk_consumed.min(u8::MAX as usize) as u8;
             self.steering_diagnostics.nwk_security = nwk_hdr.frame_control.security;
@@ -3892,13 +3256,10 @@ impl<M: MacDriver> BdbLayer<M> {
             if nwk_hdr.src_addr.0 == 0x0000 {
                 log::info!(
                     "[BDB:Steering] COORD hex: {}",
-                    mac_payload[..mac_payload.len().min(32)].iter().fold(
-                        heapless::String::<96>::new(),
-                        |mut s, b| {
-                            let _ = core::fmt::Write::write_fmt(&mut s, format_args!("{:02X}", b));
-                            s
-                        }
-                    )
+                    mac_payload[..mac_payload.len().min(32)].iter().fold(heapless::String::<96>::new(), |mut s, b| {
+                        let _ = core::fmt::Write::write_fmt(&mut s, format_args!("{:02X}", b));
+                        s
+                    })
                 );
             }
             self.process_key_wait_frame(mac_payload, &nwk_hdr, nwk_consumed, 0)
@@ -3908,13 +3269,10 @@ impl<M: MacDriver> BdbLayer<M> {
             log::warn!(
                 "[BDB:Steering] NWK parse FAIL: len={} {}",
                 mac_payload.len(),
-                mac_payload[..mac_payload.len().min(20)].iter().fold(
-                    heapless::String::<60>::new(),
-                    |mut s, b| {
-                        let _ = core::fmt::Write::write_fmt(&mut s, format_args!("{:02X}", b));
-                        s
-                    }
-                )
+                mac_payload[..mac_payload.len().min(20)].iter().fold(heapless::String::<60>::new(), |mut s, b| {
+                    let _ = core::fmt::Write::write_fmt(&mut s, format_args!("{:02X}", b));
+                    s
+                })
             );
             None
         } else {
@@ -3924,10 +3282,10 @@ impl<M: MacDriver> BdbLayer<M> {
 
     /// Process a received MAC frame during Transport-Key wait.
     ///
-    /// Parses NWK header and security, attempts decrypt if needed, then processes
-    /// via APS layer. Returns `Some(true)` if NWK key was installed (Transport-Key
-    /// received), `Some(false)` if frame was processed but no key, `None` if
-    /// parsing/decrypt failed.
+    /// Parses NWK header and security, attempts decrypt if needed, then
+    /// processes via APS layer. Returns `Some(true)` if NWK key was installed
+    /// (Transport-Key received), `Some(false)` if frame was processed but no
+    /// key, `None` if parsing/decrypt failed.
     fn process_key_wait_frame(
         &mut self,
         mac_payload: &[u8],
@@ -3948,16 +3306,12 @@ impl<M: MacDriver> BdbLayer<M> {
                     sec_consumed,
                     after_nwk.len().saturating_sub(sec_consumed)
                 );
-                if let Some(key) = self
-                    .zdo
-                    .aps()
-                    .nwk()
-                    .security()
-                    .key_by_seq(sec_hdr.key_seq_number)
-                    .map(|key_entry| key_entry.key)
+                if let Some(key) =
+                    self.zdo.aps().nwk().security().key_by_seq(sec_hdr.key_seq_number).map(|key_entry| key_entry.key)
                 {
                     let aad_len = nwk_consumed + sec_consumed;
-                    // AAD must use ACTUAL security level (5), not OTA value (0).
+                    // AAD must use ACTUAL security level (5), not OTA value
+                    // (0).
                     let mut aad_buf = [0u8; 64];
                     let aad_copy_len = aad_len.min(aad_buf.len());
                     aad_buf[..aad_copy_len].copy_from_slice(&mac_payload[..aad_copy_len]);
@@ -3974,8 +3328,7 @@ impl<M: MacDriver> BdbLayer<M> {
                         buf[..len].copy_from_slice(&pt[..len]);
                         payload_data = Some((buf, len));
                     } else {
-                        self.steering_diagnostics.key_frame_result =
-                            KeyFrameResult::ActiveKeyDecryptFailed;
+                        self.steering_diagnostics.key_frame_result = KeyFrameResult::ActiveKeyDecryptFailed;
                         bdb_diag!("[BDB] nwk_decrypt=fail active_key");
                         log::warn!("[BDB:Steering] NWK decrypt failed");
                         payload_data = None;
@@ -4002,8 +3355,7 @@ impl<M: MacDriver> BdbLayer<M> {
                     payload_data = None;
                 }
             } else {
-                self.steering_diagnostics.key_frame_result =
-                    KeyFrameResult::SecurityHeaderParseFailed;
+                self.steering_diagnostics.key_frame_result = KeyFrameResult::SecurityHeaderParseFailed;
                 bdb_diag!("[BDB] nwk_sec=parse_fail len={}", after_nwk.len());
                 log::warn!("[BDB:Steering] NWK security header parse failed");
                 payload_data = None;
@@ -4011,10 +3363,7 @@ impl<M: MacDriver> BdbLayer<M> {
         } else {
             // NWK security OFF — this is what Transport-Key looks like
             bdb_diag!("[BDB] nwk_unsecured after_nwk={}", after_nwk.len());
-            log::info!(
-                "[BDB:Steering] NWK unsecured frame! {} bytes — possible Transport-Key",
-                after_nwk.len()
-            );
+            log::info!("[BDB:Steering] NWK unsecured frame! {} bytes — possible Transport-Key", after_nwk.len());
             let len = after_nwk.len().min(128);
             buf[..len].copy_from_slice(&after_nwk[..len]);
             payload_data = Some((buf, len));
@@ -4049,10 +3398,7 @@ impl<M: MacDriver> BdbLayer<M> {
                     nwk_hdr.src_addr,
                     nwk_hdr.dst_addr,
                     lqi,
-                    zigbee_aps::apsde::IncomingNwkSecurity::new(
-                        nwk_hdr.frame_control.security,
-                        None,
-                    ),
+                    zigbee_aps::apsde::IncomingNwkSecurity::new(nwk_hdr.frame_control.security, None),
                     &mut aps_buf,
                 )
             };

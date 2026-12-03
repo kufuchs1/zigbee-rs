@@ -20,10 +20,9 @@
 //! `touchlink` feature. It must not be advertised as a conformant Touchlink
 //! capability until the complete Inter-PAN procedures are implemented.
 
+use crate::{BdbLayer, BdbStatus};
 use zigbee_mac::MacDriver;
 use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
-
-use crate::{BdbLayer, BdbStatus};
 
 // ── Touchlink constants ─────────────────────────────────────
 
@@ -38,9 +37,8 @@ pub const TOUCHLINK_RSSI_THRESHOLD: i8 = -40;
 pub const TOUCHLINK_PRIMARY_CHANNELS: [u8; 4] = [11, 15, 20, 25];
 
 /// ZLL / Touchlink pre-configured link key (used for key transport).
-pub const TOUCHLINK_PRECONFIGURED_LINK_KEY: [u8; 16] = [
-    0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF,
-];
+pub const TOUCHLINK_PRECONFIGURED_LINK_KEY: [u8; 16] =
+    [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF];
 
 /// Scan duration per channel in milliseconds.
 pub const TOUCHLINK_SCAN_DURATION_MS: u32 = 250;
@@ -73,19 +71,19 @@ pub mod command_id {
 #[derive(Debug, Clone)]
 pub struct TouchlinkScanResponse {
     /// Transaction ID (must match our request)
-    pub transaction_id: TouchlinkTransactionId,
+    pub transaction_id:     TouchlinkTransactionId,
     /// Responder's IEEE address
-    pub ieee_address: IeeeAddress,
+    pub ieee_address:       IeeeAddress,
     /// RSSI of the response
-    pub rssi: i8,
+    pub rssi:               i8,
     /// Whether the target is factory new
-    pub factory_new: bool,
+    pub factory_new:        bool,
     /// Whether the target is address assignment capable
     pub address_assignment: bool,
     /// Channel on which the target's current network operates
-    pub logical_channel: u8,
+    pub logical_channel:    u8,
     /// Extended PAN ID of target's current network (all-zero if factory new)
-    pub extended_pan_id: IeeeAddress,
+    pub extended_pan_id:    IeeeAddress,
 }
 
 /// Touchlink Scan Request payload.
@@ -94,7 +92,7 @@ pub struct TouchlinkScanRequest {
     /// Inter-PAN transaction identifier
     pub transaction_id: TouchlinkTransactionId,
     /// Zigbee information field (device type + rx-on-when-idle)
-    pub zigbee_info: u8,
+    pub zigbee_info:    u8,
     /// Touchlink information field (factory new, address assignment, etc.)
     pub touchlink_info: u8,
 }
@@ -120,19 +118,19 @@ impl TouchlinkScanRequest {
 #[derive(Debug, Clone)]
 pub struct TouchlinkNetworkJoinRequest {
     /// Transaction ID (must match scan)
-    pub transaction_id: TouchlinkTransactionId,
+    pub transaction_id:        TouchlinkTransactionId,
     /// Extended PAN ID for the network
-    pub extended_pan_id: IeeeAddress,
+    pub extended_pan_id:       IeeeAddress,
     /// Key index (identifies the encryption key variant)
-    pub key_index: u8,
+    pub key_index:             u8,
     /// Encrypted network key
     pub encrypted_network_key: [u8; 16],
     /// Logical channel for the network
-    pub logical_channel: u8,
+    pub logical_channel:       u8,
     /// Short PAN ID
-    pub pan_id: u16,
+    pub pan_id:                u16,
     /// Network (short) address assigned to the target
-    pub network_address: u16,
+    pub network_address:       u16,
 }
 
 impl TouchlinkNetworkJoinRequest {
@@ -204,13 +202,8 @@ impl<M: MacDriver> BdbLayer<M> {
         // The scan retunes the radio; remember the operating channel so a
         // node that is already on a network is not stranded on a touchlink
         // channel when (as without Inter-PAN support) the attempt fails.
-        let operating_channel = self
-            .zdo()
-            .nwk()
-            .mac()
-            .mlme_get(zigbee_mac::pib::PibAttribute::PhyCurrentChannel)
-            .await
-            .ok();
+        let operating_channel =
+            self.zdo().nwk().mac().mlme_get(zigbee_mac::pib::PibAttribute::PhyCurrentChannel).await.ok();
 
         // Scan on each primary Touchlink channel
         for &channel in &TOUCHLINK_PRIMARY_CHANNELS {
@@ -219,10 +212,7 @@ impl<M: MacDriver> BdbLayer<M> {
                 .zdo_mut()
                 .nwk_mut()
                 .mac_mut()
-                .mlme_set(
-                    zigbee_mac::pib::PibAttribute::PhyCurrentChannel,
-                    zigbee_mac::pib::PibValue::U8(channel),
-                )
+                .mlme_set(zigbee_mac::pib::PibAttribute::PhyCurrentChannel, zigbee_mac::pib::PibValue::U8(channel))
                 .await;
 
             if set_result.is_err() {
@@ -243,31 +233,24 @@ impl<M: MacDriver> BdbLayer<M> {
                     .mac_mut()
                     .mcps_data(zigbee_mac::McpsDataRequest {
                         src_addr_mode: zigbee_mac::AddressMode::Extended,
-                        dst_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                        payload: &scan_payload[..scan_len],
-                        msdu_handle: 0,
-                        tx_options: zigbee_mac::TxOptions::default(),
+                        dst_address:   MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+                        payload:       &scan_payload[..scan_len],
+                        msdu_handle:   0,
+                        tx_options:    zigbee_mac::TxOptions::default(),
                     })
                     .await;
 
                 if send_result.is_err() {
                     // Inter-PAN not supported — expected for most MAC backends
-                    log::debug!(
-                        "[BDB:Touchlink] Inter-PAN TX failed on ch {} — no support",
-                        channel
-                    );
+                    log::debug!("[BDB:Touchlink] Inter-PAN TX failed on ch {} — no support", channel);
                     break;
                 }
 
-                // In a real implementation we would receive scan responses here.
-                // Without Inter-PAN RX support no responses will arrive.
+                // In a real implementation we would receive scan responses
+                // here. Without Inter-PAN RX support no responses will arrive.
             }
 
-            log::debug!(
-                "[BDB:Touchlink] Channel {} scan complete, {} responses so far",
-                channel,
-                responses.len()
-            );
+            log::debug!("[BDB:Touchlink] Channel {} scan complete, {} responses so far", channel, responses.len());
         }
 
         if let Some(channel) = operating_channel {
@@ -284,18 +267,12 @@ impl<M: MacDriver> BdbLayer<M> {
 
         if responses.is_empty() {
             log::warn!("[BDB:Touchlink] No scan responses received");
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NoScanResponse;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NoScanResponse;
             return Err(BdbStatus::TouchlinkFailure);
         }
 
         // Select target with highest RSSI
-        let best_idx = responses
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, r)| r.rssi)
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        let best_idx = responses.iter().enumerate().max_by_key(|(_, r)| r.rssi).map(|(i, _)| i).unwrap_or(0);
         let target = &responses[best_idx];
 
         log::info!(
@@ -325,17 +302,16 @@ impl<M: MacDriver> BdbLayer<M> {
             .mac_mut()
             .mcps_data(zigbee_mac::McpsDataRequest {
                 src_addr_mode: zigbee_mac::AddressMode::Extended,
-                dst_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                payload: &join_payload[..join_len],
-                msdu_handle: 1,
-                tx_options: zigbee_mac::TxOptions::default(),
+                dst_address:   MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+                payload:       &join_payload[..join_len],
+                msdu_handle:   1,
+                tx_options:    zigbee_mac::TxOptions::default(),
             })
             .await;
 
         if join_result.is_err() {
             log::warn!("[BDB:Touchlink] Network Join Request TX failed");
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::TargetFailure;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::TargetFailure;
             return Err(BdbStatus::TouchlinkFailure);
         }
 
@@ -382,11 +358,7 @@ impl<M: MacDriver> BdbLayer<M> {
         payload[0..4].copy_from_slice(&tid);
         payload[4..12].copy_from_slice(&response.ieee_address);
         payload[12] = if response.factory_new { 0x01 } else { 0x00 };
-        payload[13] = if response.address_assignment {
-            0x01
-        } else {
-            0x00
-        };
+        payload[13] = if response.address_assignment { 0x01 } else { 0x00 };
         payload[14] = response.logical_channel;
         payload[15..23].copy_from_slice(&response.extended_pan_id);
         let len = 23;
@@ -397,10 +369,10 @@ impl<M: MacDriver> BdbLayer<M> {
             .mac_mut()
             .mcps_data(zigbee_mac::McpsDataRequest {
                 src_addr_mode: zigbee_mac::AddressMode::Extended,
-                dst_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                payload: &payload[..len],
-                msdu_handle: 2,
-                tx_options: zigbee_mac::TxOptions::default(),
+                dst_address:   MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+                payload:       &payload[..len],
+                msdu_handle:   2,
+                tx_options:    zigbee_mac::TxOptions::default(),
             })
             .await;
 
@@ -409,10 +381,7 @@ impl<M: MacDriver> BdbLayer<M> {
             return Err(BdbStatus::TouchlinkFailure);
         }
 
-        log::info!(
-            "[BDB:Touchlink] Scan Response sent (tid=0x{:08X})",
-            transaction_id
-        );
+        log::info!("[BDB:Touchlink] Scan Response sent (tid=0x{:08X})", transaction_id);
         Ok(())
     }
 
@@ -432,8 +401,10 @@ mod tests {
     use super::*;
     use core::future::Future;
     use zigbee_aps::ApsLayer;
-    use zigbee_mac::mock::MockMac;
-    use zigbee_mac::pib::{PibAttribute, PibValue};
+    use zigbee_mac::{
+        mock::MockMac,
+        pib::{PibAttribute, PibValue},
+    };
     use zigbee_nwk::{DeviceType, NwkLayer};
     use zigbee_zdo::ZdoLayer;
 
@@ -472,31 +443,17 @@ mod tests {
     }
 
     fn channel(bdb: &BdbLayer<MockMac>) -> PibValue {
-        block_on(
-            bdb.zdo()
-                .nwk()
-                .mac()
-                .mlme_get(PibAttribute::PhyCurrentChannel),
-        )
-        .unwrap()
+        block_on(bdb.zdo().nwk().mac().mlme_get(PibAttribute::PhyCurrentChannel)).unwrap()
     }
 
     #[test]
     fn failed_touchlink_scan_returns_to_the_operating_channel() {
         let mut bdb = joined_bdb();
-        block_on(
-            bdb.zdo_mut()
-                .nwk_mut()
-                .mac_mut()
-                .mlme_set(PibAttribute::PhyCurrentChannel, PibValue::U8(20)),
-        )
-        .unwrap();
+        block_on(bdb.zdo_mut().nwk_mut().mac_mut().mlme_set(PibAttribute::PhyCurrentChannel, PibValue::U8(20)))
+            .unwrap();
         bdb.attributes_mut().commissioning_group_id = 0x1234;
 
-        assert_eq!(
-            block_on(bdb.touchlink_commissioning()),
-            Err(BdbStatus::TouchlinkFailure)
-        );
+        assert_eq!(block_on(bdb.touchlink_commissioning()), Err(BdbStatus::TouchlinkFailure));
         assert_eq!(channel(&bdb), PibValue::U8(20));
         // bdbCommissioningGroupID is not a scratch transaction counter.
         assert_eq!(bdb.attributes().commissioning_group_id, 0x1234);

@@ -4,10 +4,15 @@
 //! Provides arm/disarm, emergency/fire/panic, zone information,
 //! and panel status exchange between ACE devices and the IAS CIE.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Synthetic attribute for internal panel state tracking
 pub const ATTR_PANEL_STATUS: AttributeId = AttributeId(0xFF00);
@@ -75,9 +80,7 @@ pub struct IasAceCluster {
 }
 
 impl Default for IasAceCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl IasAceCluster {
@@ -85,10 +88,10 @@ impl IasAceCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_PANEL_STATUS,
+                id:        ATTR_PANEL_STATUS,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadOnly,
-                name: "PanelStatus",
+                access:    AttributeAccess::ReadOnly,
+                name:      "PanelStatus",
             },
             ZclValue::Enum8(PANEL_STATUS_DISARMED),
         );
@@ -111,15 +114,9 @@ impl IasAceCluster {
 }
 
 impl Cluster for IasAceCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId(0x0501)
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId(0x0501) }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_ARM => {
                 if payload.is_empty() {
@@ -128,54 +125,41 @@ impl Cluster for IasAceCluster {
                 let arm_mode = payload[0];
                 let notification = match arm_mode {
                     ARM_MODE_DISARM => {
-                        let _ = self
-                            .store
-                            .set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_DISARMED));
+                        let _ = self.store.set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_DISARMED));
                         ARM_NOTIF_ALL_ZONES_DISARMED
-                    }
+                    },
                     ARM_MODE_ARM_DAY_ZONES_ONLY => {
-                        let _ = self
-                            .store
-                            .set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_STAY));
+                        let _ = self.store.set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_STAY));
                         ARM_NOTIF_ONLY_DAY_ZONES_ARMED
-                    }
+                    },
                     ARM_MODE_ARM_NIGHT_ZONES_ONLY => {
-                        let _ = self
-                            .store
-                            .set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_NIGHT));
+                        let _ = self.store.set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_NIGHT));
                         ARM_NOTIF_ONLY_NIGHT_ZONES_ARMED
-                    }
+                    },
                     ARM_MODE_ARM_ALL_ZONES => {
-                        let _ = self
-                            .store
-                            .set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_AWAY));
+                        let _ = self.store.set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_ARMED_AWAY));
                         ARM_NOTIF_ALL_ZONES_ARMED
-                    }
+                    },
                     _ => ARM_NOTIF_INVALID_ARM_CODE,
                 };
-                // ArmResponse: command 0x00 server→client, payload = notification byte
+                // ArmResponse: command 0x00 server→client, payload =
+                // notification byte
                 let mut resp = heapless::Vec::new();
                 let _ = resp.push(notification);
                 Ok(resp)
-            }
+            },
             CMD_EMERGENCY => {
-                let _ = self
-                    .store
-                    .set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
+                let _ = self.store.set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
                 Ok(self.build_panel_status_payload(ALARM_STATUS_EMERGENCY))
-            }
+            },
             CMD_FIRE => {
-                let _ = self
-                    .store
-                    .set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
+                let _ = self.store.set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
                 Ok(self.build_panel_status_payload(ALARM_STATUS_FIRE))
-            }
+            },
             CMD_PANIC => {
-                let _ = self
-                    .store
-                    .set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
+                let _ = self.store.set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_IN_ALARM));
                 Ok(self.build_panel_status_payload(ALARM_STATUS_POLICE_PANIC))
-            }
+            },
             CMD_GET_PANEL_STATUS => Ok(self.build_panel_status_payload(ALARM_STATUS_NO_ALARM)),
             CMD_GET_ZONE_ID_MAP => {
                 // Return 16 zero u16 values (no zones mapped)
@@ -184,7 +168,7 @@ impl Cluster for IasAceCluster {
                     let _ = resp.extend_from_slice(&0u16.to_le_bytes());
                 }
                 Ok(resp)
-            }
+            },
             CMD_GET_ZONE_INFORMATION => {
                 // Payload: zone_id(u8)
                 let zone_id = if payload.is_empty() { 0u8 } else { payload[0] };
@@ -195,24 +179,24 @@ impl Cluster for IasAceCluster {
                 // zone_label: ZCL string (length-prefixed), empty
                 let _ = resp.push(0x00); // label length = 0
                 Ok(resp)
-            }
+            },
             CMD_BYPASS => {
                 // Accept but no-op (no bypass table)
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_GET_BYPASSED_ZONE_LIST => {
                 // Return empty bypassed zone list
                 let mut resp = heapless::Vec::new();
                 let _ = resp.push(0x00); // number of zones = 0
                 Ok(resp)
-            }
+            },
             CMD_GET_ZONE_STATUS => {
                 // Return zone status response with empty zone list
                 let mut resp = heapless::Vec::new();
                 let _ = resp.push(0x01); // zone_status_complete = true
                 let _ = resp.push(0x00); // number_of_zones = 0
                 Ok(resp)
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
@@ -248,19 +232,14 @@ impl Cluster for IasAceCluster {
         .unwrap_or_default()
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// `PanelStatus` is driven exclusively by this cluster's own Arm/
     /// Emergency/Fire/Panic commands (no external hardware feed), so a
     /// Basic cluster reset returns it to the idle, disarmed state.
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self
-            .store
-            .set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_DISARMED));
+        let _ = self.store.set_raw(ATTR_PANEL_STATUS, ZclValue::Enum8(PANEL_STATUS_DISARMED));
     }
 }

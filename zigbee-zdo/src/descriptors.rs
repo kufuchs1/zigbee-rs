@@ -3,9 +3,8 @@
 //! Each descriptor type has `serialize` / `parse` methods that operate on
 //! raw byte slices using little-endian encoding per the Zigbee PRO R22 spec.
 
-use heapless::Vec;
-
 use crate::ZdoError;
+use heapless::Vec;
 
 /// Maximum input/output clusters in a [`SimpleDescriptor`].
 pub const MAX_CLUSTERS: usize = 16;
@@ -26,8 +25,8 @@ pub const STACK_COMPLIANCE_REVISION: u8 = 22;
 #[repr(u8)]
 pub enum LogicalType {
     Coordinator = 0x00,
-    Router = 0x01,
-    EndDevice = 0x02,
+    Router      = 0x01,
+    EndDevice   = 0x02,
 }
 
 impl LogicalType {
@@ -58,63 +57,62 @@ impl LogicalType {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NodeDescriptor {
-    pub logical_type: LogicalType,
-    pub complex_desc_available: bool,
-    pub user_desc_available: bool,
+    pub logical_type:            LogicalType,
+    pub complex_desc_available:  bool,
+    pub user_desc_available:     bool,
     /// Deprecated APS flags (bits 5-7 of byte 0). Usually 0.
-    pub aps_flags: u8,
+    pub aps_flags:               u8,
     /// 5-bit bitmask: bit 3 = 2.4 GHz.
-    pub frequency_band: u8,
+    pub frequency_band:          u8,
     /// MAC capability flags byte.
-    pub mac_capabilities: u8,
-    pub manufacturer_code: u16,
-    pub max_buffer_size: u8,
-    pub max_incoming_transfer: u16,
+    pub mac_capabilities:        u8,
+    pub manufacturer_code:       u16,
+    pub max_buffer_size:         u8,
+    pub max_incoming_transfer:   u16,
     /// Server mask (Primary Trust Center, Backup Trust Center, …).
-    pub server_mask: u16,
-    pub max_outgoing_transfer: u16,
+    pub server_mask:             u16,
+    pub max_outgoing_transfer:   u16,
     pub descriptor_capabilities: u8,
 }
 
 impl Default for NodeDescriptor {
     fn default() -> Self {
         Self {
-            logical_type: LogicalType::EndDevice,
-            complex_desc_available: false,
-            user_desc_available: false,
-            aps_flags: 0,
-            frequency_band: 0x08,   // 2.4 GHz
-            mac_capabilities: 0x80, // AllocateAddress(bit7) only; RxOnWhenIdle set by builder
-            manufacturer_code: 0,
-            max_buffer_size: 127,
-            max_incoming_transfer: 127,
-            server_mask: 0,
-            max_outgoing_transfer: 127,
+            logical_type:            LogicalType::EndDevice,
+            complex_desc_available:  false,
+            user_desc_available:     false,
+            aps_flags:               0,
+            frequency_band:          0x08, // 2.4 GHz
+            mac_capabilities:        0x80, // AllocateAddress(bit7) only; RxOnWhenIdle set by builder
+            manufacturer_code:       0,
+            max_buffer_size:         127,
+            max_incoming_transfer:   127,
+            server_mask:             0,
+            max_outgoing_transfer:   127,
             descriptor_capabilities: 0,
         }
     }
 }
 
 impl NodeDescriptor {
-    /// On-the-wire size in bytes.
-    pub const WIRE_SIZE: usize = 13;
-
+    /// Widest stack compliance revision the 7-bit field can carry.
+    pub const MAX_STACK_REVISION: u8 = 0x7F;
+    /// Backup Binding Table Cache (bit 3).
+    pub const SERVER_BACKUP_BINDING_CACHE: u16 = 1 << 3;
+    /// Backup Discovery Cache (bit 5).
+    pub const SERVER_BACKUP_DISCOVERY_CACHE: u16 = 1 << 5;
+    /// Backup Trust Center (bit 1).
+    pub const SERVER_BACKUP_TRUST_CENTER: u16 = 1 << 1;
+    /// Network Manager (bit 6).
+    pub const SERVER_NETWORK_MANAGER: u16 = 1 << 6;
+    /// Primary Binding Table Cache (bit 2).
+    pub const SERVER_PRIMARY_BINDING_CACHE: u16 = 1 << 2;
+    /// Primary Discovery Cache (bit 4).
+    pub const SERVER_PRIMARY_DISCOVERY_CACHE: u16 = 1 << 4;
     // ── Server mask bits (R22 Table 2-34) ───────────────────────
 
     /// Primary Trust Center (bit 0).
     pub const SERVER_PRIMARY_TRUST_CENTER: u16 = 1 << 0;
-    /// Backup Trust Center (bit 1).
-    pub const SERVER_BACKUP_TRUST_CENTER: u16 = 1 << 1;
-    /// Primary Binding Table Cache (bit 2).
-    pub const SERVER_PRIMARY_BINDING_CACHE: u16 = 1 << 2;
-    /// Backup Binding Table Cache (bit 3).
-    pub const SERVER_BACKUP_BINDING_CACHE: u16 = 1 << 3;
-    /// Primary Discovery Cache (bit 4).
-    pub const SERVER_PRIMARY_DISCOVERY_CACHE: u16 = 1 << 4;
-    /// Backup Discovery Cache (bit 5).
-    pub const SERVER_BACKUP_DISCOVERY_CACHE: u16 = 1 << 5;
-    /// Network Manager (bit 6).
-    pub const SERVER_NETWORK_MANAGER: u16 = 1 << 6;
     /// Mask of the advertised server services (bits 0..=6). Bits 7-8 are
     /// reserved and must stay clear.
     pub const SERVER_SERVICE_MASK: u16 = 0x007F;
@@ -124,8 +122,8 @@ impl NodeDescriptor {
     /// part of the revision, not a reserved bit. Extracting only six bits
     /// truncates the revision a peer advertises.
     pub const SERVER_STACK_REVISION_MASK: u16 = 0xFE00;
-    /// Widest stack compliance revision the 7-bit field can carry.
-    pub const MAX_STACK_REVISION: u8 = 0x7F;
+    /// On-the-wire size in bytes.
+    pub const WIRE_SIZE: usize = 13;
 
     /// Build a server mask from service bits and a stack compliance revision.
     ///
@@ -133,14 +131,11 @@ impl NodeDescriptor {
     /// seven bits the field actually has.
     pub const fn server_mask(services: u16, stack_revision: u8) -> u16 {
         (services & Self::SERVER_SERVICE_MASK)
-            | (((stack_revision & Self::MAX_STACK_REVISION) as u16) << 9)
-                & Self::SERVER_STACK_REVISION_MASK
+            | (((stack_revision & Self::MAX_STACK_REVISION) as u16) << 9) & Self::SERVER_STACK_REVISION_MASK
     }
 
     /// Zigbee stack compliance revision encoded in server-mask bits 9..=15.
-    pub const fn stack_revision(&self) -> u8 {
-        ((self.server_mask >> 9) & Self::MAX_STACK_REVISION as u16) as u8
-    }
+    pub const fn stack_revision(&self) -> u8 { ((self.server_mask >> 9) & Self::MAX_STACK_REVISION as u16) as u8 }
 
     /// Replace the stack compliance revision, leaving the service bits intact.
     pub const fn set_stack_revision(&mut self, stack_revision: u8) {
@@ -158,11 +153,13 @@ impl NodeDescriptor {
         if buf.len() < Self::WIRE_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
-        // Byte 0: logical_type(0-2) | complex_desc(3) | user_desc(4) | reserved(5-7)
+        // Byte 0: logical_type(0-2) | complex_desc(3) | user_desc(4) |
+        // reserved(5-7)
         buf[0] = (self.logical_type as u8 & 0x07)
             | if self.complex_desc_available { 0x08 } else { 0 }
             | if self.user_desc_available { 0x10 } else { 0 };
-        // Byte 1: aps_flags(0-2) | frequency_band(3-7)  [Zigbee spec Table 2.29]
+        // Byte 1: aps_flags(0-2) | frequency_band(3-7)  [Zigbee spec Table
+        // 2.29]
         buf[1] = (self.aps_flags & 0x07) | ((self.frequency_band & 0x1F) << 3);
         buf[2] = self.mac_capabilities;
         buf[3..5].copy_from_slice(&self.manufacturer_code.to_le_bytes());
@@ -208,22 +205,22 @@ impl NodeDescriptor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PowerDescriptor {
     /// Current power mode (4 bits).
-    pub current_power_mode: u8,
+    pub current_power_mode:      u8,
     /// Available power sources (4-bit bitmask).
     pub available_power_sources: u8,
     /// Current power source (4-bit bitmask).
-    pub current_power_source: u8,
+    pub current_power_source:    u8,
     /// Current power source level (4 bits).
-    pub current_power_level: u8,
+    pub current_power_level:     u8,
 }
 
 impl Default for PowerDescriptor {
     fn default() -> Self {
         Self {
-            current_power_mode: 0,
+            current_power_mode:      0,
             available_power_sources: 0x01, // constant (mains)
-            current_power_source: 0x01,
-            current_power_level: 0x0C, // 100%
+            current_power_source:    0x01,
+            current_power_level:     0x0C, // 100%
         }
     }
 }
@@ -245,10 +242,10 @@ impl PowerDescriptor {
             return Err(ZdoError::InvalidLength);
         }
         Ok(Self {
-            current_power_mode: data[0] & 0x0F,
+            current_power_mode:      data[0] & 0x0F,
             available_power_sources: (data[0] >> 4) & 0x0F,
-            current_power_source: data[1] & 0x0F,
-            current_power_level: (data[1] >> 4) & 0x0F,
+            current_power_source:    data[1] & 0x0F,
+            current_power_level:     (data[1] >> 4) & 0x0F,
         })
     }
 }
@@ -269,11 +266,11 @@ impl PowerDescriptor {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleDescriptor {
-    pub endpoint: u8,
-    pub profile_id: u16,
-    pub device_id: u16,
-    pub device_version: u8,
-    pub input_clusters: Vec<u16, MAX_CLUSTERS>,
+    pub endpoint:        u8,
+    pub profile_id:      u16,
+    pub device_id:       u16,
+    pub device_version:  u8,
+    pub input_clusters:  Vec<u16, MAX_CLUSTERS>,
     pub output_clusters: Vec<u16, MAX_CLUSTERS>,
 }
 
@@ -358,14 +355,7 @@ impl SimpleDescriptor {
             off += 2;
         }
 
-        Ok(Self {
-            endpoint,
-            profile_id,
-            device_id,
-            device_version,
-            input_clusters,
-            output_clusters,
-        })
+        Ok(Self { endpoint, profile_id, device_id, device_version, input_clusters, output_clusters })
     }
 }
 
@@ -381,9 +371,7 @@ pub struct ComplexDescriptor {
 }
 
 impl Default for ComplexDescriptor {
-    fn default() -> Self {
-        Self { data: Vec::new() }
-    }
+    fn default() -> Self { Self { data: Vec::new() } }
 }
 
 impl ComplexDescriptor {
@@ -414,9 +402,7 @@ pub struct UserDescriptor {
 }
 
 impl Default for UserDescriptor {
-    fn default() -> Self {
-        Self { data: Vec::new() }
-    }
+    fn default() -> Self { Self { data: Vec::new() } }
 }
 
 impl UserDescriptor {

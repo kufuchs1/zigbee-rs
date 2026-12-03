@@ -4,9 +4,8 @@
 //! transaction lifetime expires. The parent runtime synchronizes this queue
 //! with the MAC ACK Frame Pending table.
 
-use zigbee_types::ShortAddress;
-
 use crate::IndirectFrameKind;
+use zigbee_types::ShortAddress;
 
 #[cfg(feature = "router")]
 pub const MAX_INDIRECT: usize = crate::ncp_capacity(8, 16);
@@ -18,63 +17,52 @@ const MAX_FRAME_SIZE: usize = 128;
 /// A buffered frame waiting for a sleeping child to poll.
 pub struct IndirectEntry {
     pub dst_addr: ShortAddress,
-    pub frame: [u8; MAX_FRAME_SIZE],
-    pub len: usize,
-    pub kind: IndirectFrameKind,
+    pub frame:    [u8; MAX_FRAME_SIZE],
+    pub len:      usize,
+    pub kind:     IndirectFrameKind,
     /// Remaining lifetime in seconds (spec: 7.68s ≈ nwkIndirectPollTimeout)
-    pub ttl: u8,
-    order: u32,
-    pub active: bool,
+    pub ttl:      u8,
+    order:        u32,
+    pub active:   bool,
 }
 
 impl IndirectEntry {
     fn empty() -> Self {
         Self {
             dst_addr: ShortAddress(0xFFFF),
-            frame: [0; MAX_FRAME_SIZE],
-            len: 0,
-            kind: IndirectFrameKind::Data,
-            ttl: 0,
-            order: 0,
-            active: false,
+            frame:    [0; MAX_FRAME_SIZE],
+            len:      0,
+            kind:     IndirectFrameKind::Data,
+            ttl:      0,
+            order:    0,
+            active:   false,
         }
     }
 }
 
 pub struct IndirectQueue {
-    entries: [IndirectEntry; MAX_INDIRECT],
+    entries:    [IndirectEntry; MAX_INDIRECT],
     next_order: u32,
 }
 
 /// Owned snapshot of the oldest frame waiting for one child.
 pub struct PendingIndirectFrame {
     frame: [u8; MAX_FRAME_SIZE],
-    len: usize,
-    kind: IndirectFrameKind,
+    len:   usize,
+    kind:  IndirectFrameKind,
 }
 
 impl PendingIndirectFrame {
-    pub fn as_slice(&self) -> &[u8] {
-        &self.frame[..self.len]
-    }
+    pub fn as_slice(&self) -> &[u8] { &self.frame[..self.len] }
 
-    pub fn kind(&self) -> IndirectFrameKind {
-        self.kind
-    }
+    pub fn kind(&self) -> IndirectFrameKind { self.kind }
 }
 
 impl IndirectQueue {
-    pub fn new() -> Self {
-        Self {
-            entries: core::array::from_fn(|_| IndirectEntry::empty()),
-            next_order: 0,
-        }
-    }
+    pub fn new() -> Self { Self { entries: core::array::from_fn(|_| IndirectEntry::empty()), next_order: 0 } }
 
     /// Buffer a frame for a sleeping child.
-    pub fn enqueue(&mut self, dst: ShortAddress, frame: &[u8]) -> bool {
-        self.enqueue_with_slot(dst, frame).is_some()
-    }
+    pub fn enqueue(&mut self, dst: ShortAddress, frame: &[u8]) -> bool { self.enqueue_with_slot(dst, frame).is_some() }
 
     pub(crate) fn enqueue_with_slot(&mut self, dst: ShortAddress, frame: &[u8]) -> Option<usize> {
         self.enqueue_tagged_with_slot(dst, frame, IndirectFrameKind::Data)
@@ -125,8 +113,8 @@ impl IndirectQueue {
         }
     }
 
-    /// Dequeue a pending frame for a child (called when child sends Data Request).
-    /// Returns (frame_slice, has_more_pending).
+    /// Dequeue a pending frame for a child (called when child sends Data
+    /// Request). Returns (frame_slice, has_more_pending).
     pub fn dequeue(&mut self, child: ShortAddress) -> Option<(&[u8], bool)> {
         let idx = self.oldest_index(child)?;
         self.entries[idx].active = false;
@@ -142,11 +130,7 @@ impl IndirectQueue {
         let entry = &self.entries[self.oldest_index(child)?];
         let mut frame = [0u8; MAX_FRAME_SIZE];
         frame[..entry.len].copy_from_slice(&entry.frame[..entry.len]);
-        Some(PendingIndirectFrame {
-            frame,
-            len: entry.len,
-            kind: entry.kind,
-        })
+        Some(PendingIndirectFrame { frame, len: entry.len, kind: entry.kind })
     }
 
     /// Complete one successfully transmitted transaction.
@@ -163,26 +147,17 @@ impl IndirectQueue {
 
     /// Check whether one child has a queued transaction of the requested kind.
     pub(crate) fn has_pending_kind(&self, child: ShortAddress, kind: IndirectFrameKind) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| entry.active && entry.dst_addr == child && entry.kind == kind)
+        self.entries.iter().any(|entry| entry.active && entry.dst_addr == child && entry.kind == kind)
     }
 
     /// Count pending frames for one child without modifying FIFO order.
     pub fn pending_count(&self, child: ShortAddress) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| entry.active && entry.dst_addr == child)
-            .count()
+        self.entries.iter().filter(|entry| entry.active && entry.dst_addr == child).count()
     }
 
     /// Remove every queued transaction for one child.
     pub fn remove_all(&mut self, child: ShortAddress) {
-        for entry in self
-            .entries
-            .iter_mut()
-            .filter(|entry| entry.active && entry.dst_addr == child)
-        {
+        for entry in self.entries.iter_mut().filter(|entry| entry.active && entry.dst_addr == child) {
             entry.active = false;
         }
     }
@@ -190,10 +165,8 @@ impl IndirectQueue {
     /// Remove only transactions of one kind for one child.
     pub(crate) fn remove_kind(&mut self, child: ShortAddress, kind: IndirectFrameKind) -> bool {
         let mut removed = false;
-        for entry in self
-            .entries
-            .iter_mut()
-            .filter(|entry| entry.active && entry.dst_addr == child && entry.kind == kind)
+        for entry in
+            self.entries.iter_mut().filter(|entry| entry.active && entry.dst_addr == child && entry.kind == kind)
         {
             entry.active = false;
             removed = true;
@@ -206,10 +179,7 @@ impl IndirectQueue {
     /// A child may appear more than once; beacon construction de-duplicates
     /// into its smaller bounded Pending Address list.
     pub fn pending_children(&self) -> impl Iterator<Item = ShortAddress> + '_ {
-        self.entries
-            .iter()
-            .filter(|entry| entry.active)
-            .map(|entry| entry.dst_addr)
+        self.entries.iter().filter(|entry| entry.active).map(|entry| entry.dst_addr)
     }
 
     /// Age entries. Call every second.
@@ -231,9 +201,7 @@ impl IndirectQueue {
 }
 
 impl Default for IndirectQueue {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 #[cfg(all(test, feature = "router"))]
@@ -251,11 +219,7 @@ mod tests {
 
         // Reuses the lower-numbered array slot freed by frame 1.
         assert!(queue.enqueue(child, &[3]));
-        assert_eq!(
-            queue.peek(child).unwrap().as_slice(),
-            &[2],
-            "array slot order must not overtake FIFO order"
-        );
+        assert_eq!(queue.peek(child).unwrap().as_slice(), &[2], "array slot order must not overtake FIFO order");
         assert_eq!(queue.complete_one(child), Some(true));
         assert_eq!(queue.peek(child).unwrap().as_slice(), &[3]);
     }

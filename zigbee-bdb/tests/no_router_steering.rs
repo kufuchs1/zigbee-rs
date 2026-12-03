@@ -1,15 +1,15 @@
 #![cfg(not(feature = "router"))]
 
-use core::future::Future;
-use core::task::{Context, Poll, Waker};
-
+use core::{
+    future::Future,
+    task::{Context, Poll, Waker},
+};
 use zigbee_aps::ApsLayer;
 use zigbee_bdb::BdbLayer;
 #[cfg(feature = "end-device")]
 use zigbee_bdb::BdbStatus;
 use zigbee_mac::mock::MockMac;
-use zigbee_nwk::frames::NwkHeader;
-use zigbee_nwk::{DeviceType, NwkLayer};
+use zigbee_nwk::{DeviceType, NwkLayer, frames::NwkHeader};
 use zigbee_types::{PanId, ShortAddress};
 use zigbee_zdo::ZdoLayer;
 
@@ -62,10 +62,7 @@ fn no_router_end_device_broadcasts_mgmt_permit_joining() {
     let history = bdb.zdo().nwk().mac().tx_history();
     assert_eq!(history.len(), 1);
     let (header, _) = NwkHeader::parse(history[0].payload.as_slice()).unwrap();
-    assert_eq!(
-        header.dst_addr,
-        ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR
-    );
+    assert_eq!(header.dst_addr, ShortAddress::BROADCAST_ROUTERS_AND_COORDINATOR);
     assert!(!bdb.zdo().nwk().nib().permit_joining);
 }
 
@@ -78,8 +75,5 @@ fn end_device_formation_is_explicitly_rejected() {
     let zdo = ZdoLayer::new(aps);
     let mut bdb = BdbLayer::new(zdo);
 
-    assert_eq!(
-        block_on(bdb.network_formation()),
-        Err(BdbStatus::NotPermitted)
-    );
+    assert_eq!(block_on(bdb.network_formation()), Err(BdbStatus::NotPermitted));
 }

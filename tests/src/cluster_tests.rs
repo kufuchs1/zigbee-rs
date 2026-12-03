@@ -2,9 +2,7 @@
 //! attribute store, setters, and edge cases (malformed payloads, unsupported
 //! commands, capacity limits, state machines).
 
-use zigbee_zcl::clusters::Cluster;
-use zigbee_zcl::data_types::ZclValue;
-use zigbee_zcl::{ClusterId, CommandId, ZclStatus};
+use zigbee_zcl::{clusters::Cluster, data_types::ZclValue, ClusterId, CommandId, ZclStatus};
 
 // ────────────────────────────────────────────────────────────────────────
 // Groups cluster (0x0004)
@@ -14,9 +12,7 @@ mod groups {
     use super::*;
     use zigbee_zcl::clusters::groups::*;
 
-    fn gid_payload(gid: u16) -> [u8; 2] {
-        gid.to_le_bytes()
-    }
+    fn gid_payload(gid: u16) -> [u8; 2] { gid.to_le_bytes() }
 
     #[test]
     fn cluster_id_is_groups() {
@@ -27,9 +23,7 @@ mod groups {
     #[test]
     fn add_group_success_and_response() {
         let mut c = GroupsCluster::new();
-        let resp = c
-            .handle_command(CMD_ADD_GROUP, &gid_payload(0x0001))
-            .unwrap();
+        let resp = c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001)).unwrap();
         assert_eq!(resp[0], ZclStatus::Success as u8);
         assert_eq!(u16::from_le_bytes([resp[1], resp[2]]), 0x0001);
     }
@@ -37,19 +31,15 @@ mod groups {
     #[test]
     fn add_duplicate_group_returns_duplicate_exists() {
         let mut c = GroupsCluster::new();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001))
-            .unwrap();
-        let resp = c
-            .handle_command(CMD_ADD_GROUP, &gid_payload(0x0001))
-            .unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001)).unwrap();
+        let resp = c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001)).unwrap();
         assert_eq!(resp[0], 0x8A); // DUPLICATE_EXISTS
     }
 
     #[test]
     fn add_group_triggers_added_action() {
         let mut c = GroupsCluster::new();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0042))
-            .unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0042)).unwrap();
         match c.take_action() {
             GroupAction::Added(gid) => assert_eq!(gid, 0x0042),
             other => panic!("expected Added, got {:?}", other),
@@ -61,31 +51,23 @@ mod groups {
     #[test]
     fn view_group_found_and_not_found() {
         let mut c = GroupsCluster::new();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A))
-            .unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A)).unwrap();
 
         // Found
-        let resp = c
-            .handle_command(CMD_VIEW_GROUP, &gid_payload(0x000A))
-            .unwrap();
+        let resp = c.handle_command(CMD_VIEW_GROUP, &gid_payload(0x000A)).unwrap();
         assert_eq!(resp[0], ZclStatus::Success as u8);
 
         // Not found
-        let resp = c
-            .handle_command(CMD_VIEW_GROUP, &gid_payload(0x00FF))
-            .unwrap();
+        let resp = c.handle_command(CMD_VIEW_GROUP, &gid_payload(0x00FF)).unwrap();
         assert_eq!(resp[0], ZclStatus::NotFound as u8);
     }
 
     #[test]
     fn remove_group_success_and_not_found() {
         let mut c = GroupsCluster::new();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0005))
-            .unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0005)).unwrap();
 
-        let resp = c
-            .handle_command(CMD_REMOVE_GROUP, &gid_payload(0x0005))
-            .unwrap();
+        let resp = c.handle_command(CMD_REMOVE_GROUP, &gid_payload(0x0005)).unwrap();
         assert_eq!(resp[0], ZclStatus::Success as u8);
         match c.take_action() {
             GroupAction::Removed(gid) => assert_eq!(gid, 0x0005),
@@ -93,39 +75,30 @@ mod groups {
         }
 
         // Already removed
-        let resp = c
-            .handle_command(CMD_REMOVE_GROUP, &gid_payload(0x0005))
-            .unwrap();
+        let resp = c.handle_command(CMD_REMOVE_GROUP, &gid_payload(0x0005)).unwrap();
         assert_eq!(resp[0], ZclStatus::NotFound as u8);
     }
 
     #[test]
     fn remove_all_groups_clears_and_triggers_action() {
         let mut c = GroupsCluster::new();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001))
-            .unwrap();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0002))
-            .unwrap();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0003))
-            .unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001)).unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0002)).unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x0003)).unwrap();
 
         c.handle_command(CMD_REMOVE_ALL_GROUPS, &[]).unwrap();
         assert!(matches!(c.take_action(), GroupAction::RemovedAll));
 
         // Verify all gone
-        let resp = c
-            .handle_command(CMD_VIEW_GROUP, &gid_payload(0x0001))
-            .unwrap();
+        let resp = c.handle_command(CMD_VIEW_GROUP, &gid_payload(0x0001)).unwrap();
         assert_eq!(resp[0], ZclStatus::NotFound as u8);
     }
 
     #[test]
     fn get_group_membership_all() {
         let mut c = GroupsCluster::new();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A))
-            .unwrap();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000B))
-            .unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A)).unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000B)).unwrap();
 
         // Empty request → return all groups
         let resp = c.handle_command(CMD_GET_GROUP_MEMBERSHIP, &[0]).unwrap();
@@ -136,19 +109,15 @@ mod groups {
     #[test]
     fn get_group_membership_filtered() {
         let mut c = GroupsCluster::new();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A))
-            .unwrap();
-        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000B))
-            .unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A)).unwrap();
+        c.handle_command(CMD_ADD_GROUP, &gid_payload(0x000B)).unwrap();
 
         // Request membership for [0x000A, 0x00FF]
         let mut payload = vec![2u8]; // count=2
         payload.extend_from_slice(&0x000Au16.to_le_bytes());
         payload.extend_from_slice(&0x00FFu16.to_le_bytes());
 
-        let resp = c
-            .handle_command(CMD_GET_GROUP_MEMBERSHIP, &payload)
-            .unwrap();
+        let resp = c.handle_command(CMD_GET_GROUP_MEMBERSHIP, &payload).unwrap();
         assert_eq!(resp[1], 1); // only 0x000A matched
     }
 
@@ -162,9 +131,7 @@ mod groups {
     #[test]
     fn add_group_if_identifying_no_response() {
         let mut c = GroupsCluster::new();
-        let resp = c
-            .handle_command(CMD_ADD_GROUP_IF_IDENTIFYING, &gid_payload(0x0010))
-            .unwrap();
+        let resp = c.handle_command(CMD_ADD_GROUP_IF_IDENTIFYING, &gid_payload(0x0010)).unwrap();
         assert!(resp.is_empty()); // no response per spec
         assert!(matches!(c.take_action(), GroupAction::None));
     }
@@ -180,23 +147,17 @@ mod groups {
     fn group_table_full_returns_insufficient_space() {
         let mut c = GroupsCluster::new();
         for i in 0..MAX_GROUPS as u16 {
-            c.handle_command(CMD_ADD_GROUP, &gid_payload(i + 1))
-                .unwrap();
+            c.handle_command(CMD_ADD_GROUP, &gid_payload(i + 1)).unwrap();
         }
         // Table is full (0xFFF7 is the highest valid group ID)
-        let resp = c
-            .handle_command(CMD_ADD_GROUP, &gid_payload(0xFFF7))
-            .unwrap();
+        let resp = c.handle_command(CMD_ADD_GROUP, &gid_payload(0xFFF7)).unwrap();
         assert_eq!(resp[0], ZclStatus::InsufficientSpace as u8);
     }
 
     #[test]
     fn unsupported_command_rejected() {
         let mut c = GroupsCluster::new();
-        assert_eq!(
-            c.handle_command(CommandId(0xFF), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0xFF), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 }
 
@@ -225,8 +186,7 @@ mod identify {
     #[test]
     fn identify_tick_counts_down() {
         let mut c = IdentifyCluster::new();
-        c.handle_command(CMD_IDENTIFY, &30u16.to_le_bytes())
-            .unwrap();
+        c.handle_command(CMD_IDENTIFY, &30u16.to_le_bytes()).unwrap();
         assert!(c.is_identifying());
 
         c.tick(10);
@@ -254,8 +214,7 @@ mod identify {
     #[test]
     fn identify_query_responds_when_identifying() {
         let mut c = IdentifyCluster::new();
-        c.handle_command(CMD_IDENTIFY, &120u16.to_le_bytes())
-            .unwrap();
+        c.handle_command(CMD_IDENTIFY, &120u16.to_le_bytes()).unwrap();
 
         let resp = c.handle_command(CMD_IDENTIFY_QUERY, &[]).unwrap();
         assert_eq!(resp.len(), 2);
@@ -289,10 +248,7 @@ mod identify {
     #[test]
     fn unsupported_command() {
         let mut c = IdentifyCluster::new();
-        assert_eq!(
-            c.handle_command(CommandId(0xFE), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0xFE), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 }
 
@@ -314,8 +270,7 @@ mod level_control {
     fn move_to_level_sets_level() {
         let mut c = LevelControlCluster::new();
         // payload: level(u8) + transition_time(u16 LE)
-        c.handle_command(CMD_MOVE_TO_LEVEL, &[128, 0x00, 0x00])
-            .unwrap();
+        c.handle_command(CMD_MOVE_TO_LEVEL, &[128, 0x00, 0x00]).unwrap();
         assert_eq!(c.current_level(), 128);
     }
 
@@ -323,8 +278,7 @@ mod level_control {
     fn move_to_level_with_on_off_also_sets_level() {
         let mut c = LevelControlCluster::new();
         // transition_time=10 starts a transition; tick to completion
-        c.handle_command(CMD_MOVE_TO_LEVEL_WITH_ON_OFF, &[200, 0x0A, 0x00])
-            .unwrap();
+        c.handle_command(CMD_MOVE_TO_LEVEL_WITH_ON_OFF, &[200, 0x0A, 0x00]).unwrap();
         c.tick(10); // complete the transition
         assert_eq!(c.current_level(), 200);
     }
@@ -368,8 +322,7 @@ mod level_control {
     fn step_up_saturates_at_max() {
         let mut c = LevelControlCluster::new();
         c.handle_command(CMD_MOVE_TO_LEVEL, &[250, 0, 0]).unwrap();
-        c.handle_command(CMD_STEP, &[0x00, 100, 0x00, 0x00])
-            .unwrap();
+        c.handle_command(CMD_STEP, &[0x00, 100, 0x00, 0x00]).unwrap();
         assert_eq!(c.current_level(), 0xFE); // capped at max
     }
 
@@ -377,8 +330,7 @@ mod level_control {
     fn step_down_saturates_at_min() {
         let mut c = LevelControlCluster::new();
         c.handle_command(CMD_MOVE_TO_LEVEL, &[5, 0, 0]).unwrap();
-        c.handle_command(CMD_STEP, &[0x01, 100, 0x00, 0x00])
-            .unwrap();
+        c.handle_command(CMD_STEP, &[0x01, 100, 0x00, 0x00]).unwrap();
         assert_eq!(c.current_level(), 0x01); // capped at min
     }
 
@@ -395,27 +347,20 @@ mod level_control {
     fn step_with_on_off_variant_works() {
         let mut c = LevelControlCluster::new();
         c.handle_command(CMD_MOVE_TO_LEVEL, &[50, 0, 0]).unwrap();
-        c.handle_command(CMD_STEP_WITH_ON_OFF, &[0x00, 10, 0x00, 0x00])
-            .unwrap();
+        c.handle_command(CMD_STEP_WITH_ON_OFF, &[0x00, 10, 0x00, 0x00]).unwrap();
         assert_eq!(c.current_level(), 60);
     }
 
     #[test]
     fn move_to_level_malformed() {
         let mut c = LevelControlCluster::new();
-        assert_eq!(
-            c.handle_command(CMD_MOVE_TO_LEVEL, &[128, 0x00]),
-            Err(ZclStatus::MalformedCommand)
-        );
+        assert_eq!(c.handle_command(CMD_MOVE_TO_LEVEL, &[128, 0x00]), Err(ZclStatus::MalformedCommand));
     }
 
     #[test]
     fn step_malformed() {
         let mut c = LevelControlCluster::new();
-        assert_eq!(
-            c.handle_command(CMD_STEP, &[0, 10, 0]),
-            Err(ZclStatus::MalformedCommand)
-        );
+        assert_eq!(c.handle_command(CMD_STEP, &[0, 10, 0]), Err(ZclStatus::MalformedCommand));
     }
 }
 
@@ -434,8 +379,7 @@ mod on_off {
         assert!(c.is_on());
 
         // effect_id=0, effect_variant=0
-        c.handle_command(CMD_OFF_WITH_EFFECT, &[0x00, 0x00])
-            .unwrap();
+        c.handle_command(CMD_OFF_WITH_EFFECT, &[0x00, 0x00]).unwrap();
         assert!(!c.is_on());
 
         // GlobalSceneControl should be false
@@ -448,11 +392,9 @@ mod on_off {
     fn on_with_recall_global_scene_restores() {
         let mut c = OnOffCluster::new();
         // Start off with global scene cleared
-        c.handle_command(CMD_OFF_WITH_EFFECT, &[0x00, 0x00])
-            .unwrap();
+        c.handle_command(CMD_OFF_WITH_EFFECT, &[0x00, 0x00]).unwrap();
 
-        c.handle_command(CMD_ON_WITH_RECALL_GLOBAL_SCENE, &[])
-            .unwrap();
+        c.handle_command(CMD_ON_WITH_RECALL_GLOBAL_SCENE, &[]).unwrap();
         assert!(c.is_on());
         if let Some(ZclValue::Bool(v)) = c.attributes().get(ATTR_GLOBAL_SCENE_CONTROL.into()) {
             assert!(v);
@@ -510,19 +452,13 @@ mod on_off {
     #[test]
     fn off_with_effect_malformed() {
         let mut c = OnOffCluster::new();
-        assert_eq!(
-            c.handle_command(CMD_OFF_WITH_EFFECT, &[0x00]),
-            Err(ZclStatus::MalformedCommand)
-        );
+        assert_eq!(c.handle_command(CMD_OFF_WITH_EFFECT, &[0x00]), Err(ZclStatus::MalformedCommand));
     }
 
     #[test]
     fn on_with_timed_off_malformed() {
         let mut c = OnOffCluster::new();
-        assert_eq!(
-            c.handle_command(CMD_ON_WITH_TIMED_OFF, &[0, 0, 0, 0]),
-            Err(ZclStatus::MalformedCommand)
-        );
+        assert_eq!(c.handle_command(CMD_ON_WITH_TIMED_OFF, &[0, 0, 0, 0]), Err(ZclStatus::MalformedCommand));
     }
 
     #[test]
@@ -572,8 +508,7 @@ mod color_control {
     #[test]
     fn move_to_saturation_sets_saturation() {
         let mut c = ColorControlCluster::new();
-        c.handle_command(CMD_MOVE_TO_SATURATION, &[200, 0, 0])
-            .unwrap();
+        c.handle_command(CMD_MOVE_TO_SATURATION, &[200, 0, 0]).unwrap();
         if let Some(ZclValue::U8(s)) = c.attributes().get(ATTR_CURRENT_SATURATION.into()) {
             assert_eq!(*s, 200);
         }
@@ -582,8 +517,7 @@ mod color_control {
     #[test]
     fn move_to_hue_and_saturation() {
         let mut c = ColorControlCluster::new();
-        c.handle_command(CMD_MOVE_TO_HUE_AND_SATURATION, &[120, 240, 0, 0])
-            .unwrap();
+        c.handle_command(CMD_MOVE_TO_HUE_AND_SATURATION, &[120, 240, 0, 0]).unwrap();
         if let Some(ZclValue::U8(h)) = c.attributes().get(ATTR_CURRENT_HUE.into()) {
             assert_eq!(*h, 120);
         }
@@ -621,8 +555,7 @@ mod color_control {
         let mut payload = Vec::new();
         payload.extend_from_slice(&mireds.to_le_bytes());
         payload.extend_from_slice(&0u16.to_le_bytes()); // transition
-        c.handle_command(CMD_MOVE_TO_COLOR_TEMPERATURE, &payload)
-            .unwrap();
+        c.handle_command(CMD_MOVE_TO_COLOR_TEMPERATURE, &payload).unwrap();
 
         if let Some(ZclValue::U16(m)) = c.attributes().get(ATTR_COLOR_TEMPERATURE_MIREDS.into()) {
             assert_eq!(*m, 370);
@@ -640,8 +573,7 @@ mod color_control {
         payload.extend_from_slice(&ehue.to_le_bytes());
         payload.push(0); // direction
         payload.extend_from_slice(&0u16.to_le_bytes()); // transition
-        c.handle_command(CMD_ENHANCED_MOVE_TO_HUE, &payload)
-            .unwrap();
+        c.handle_command(CMD_ENHANCED_MOVE_TO_HUE, &payload).unwrap();
 
         if let Some(ZclValue::U16(h)) = c.attributes().get(ATTR_ENHANCED_CURRENT_HUE.into()) {
             assert_eq!(*h, 0xBEEF);
@@ -669,7 +601,8 @@ mod color_control {
     #[test]
     fn color_loop_set_partial_flags() {
         let mut c = ColorControlCluster::new();
-        // Only update direction (flag 0x02), action=0, direction=1, time=0, start=0
+        // Only update direction (flag 0x02), action=0, direction=1, time=0,
+        // start=0
         let payload = [0x02, 0, 1, 0, 0, 0, 0];
         c.handle_command(CMD_COLOR_LOOP_SET, &payload).unwrap();
 
@@ -685,31 +618,16 @@ mod color_control {
     #[test]
     fn malformed_payloads() {
         let mut c = ColorControlCluster::new();
-        assert_eq!(
-            c.handle_command(CMD_MOVE_TO_HUE, &[1, 2, 3]),
-            Err(ZclStatus::MalformedCommand)
-        );
-        assert_eq!(
-            c.handle_command(CMD_MOVE_TO_COLOR, &[1, 2, 3, 4, 5]),
-            Err(ZclStatus::MalformedCommand)
-        );
-        assert_eq!(
-            c.handle_command(CMD_COLOR_LOOP_SET, &[0; 6]),
-            Err(ZclStatus::MalformedCommand)
-        );
-        assert_eq!(
-            c.handle_command(CMD_STEP_COLOR_TEMPERATURE, &[0; 8]),
-            Err(ZclStatus::MalformedCommand)
-        );
+        assert_eq!(c.handle_command(CMD_MOVE_TO_HUE, &[1, 2, 3]), Err(ZclStatus::MalformedCommand));
+        assert_eq!(c.handle_command(CMD_MOVE_TO_COLOR, &[1, 2, 3, 4, 5]), Err(ZclStatus::MalformedCommand));
+        assert_eq!(c.handle_command(CMD_COLOR_LOOP_SET, &[0; 6]), Err(ZclStatus::MalformedCommand));
+        assert_eq!(c.handle_command(CMD_STEP_COLOR_TEMPERATURE, &[0; 8]), Err(ZclStatus::MalformedCommand));
     }
 
     #[test]
     fn unsupported_command() {
         let mut c = ColorControlCluster::new();
-        assert_eq!(
-            c.handle_command(CommandId(0xFE), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0xFE), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 }
 
@@ -723,13 +641,7 @@ mod basic {
 
     #[test]
     fn attributes_set_from_constructor() {
-        let c = BasicCluster::new(
-            "TestMfr",
-            "Model-X",
-            "20260101",
-            "1.0.0",
-            PowerSource::MainsSinglePhase,
-        );
+        let c = BasicCluster::new("TestMfr", "Model-X", "20260101", "1.0.0", PowerSource::MainsSinglePhase);
         if let Some(ZclValue::CharString(s)) = c.attributes().get(ATTR_MANUFACTURER_NAME.into()) {
             assert_eq!(s.as_slice(), b"TestMfr");
         } else {
@@ -745,18 +657,9 @@ mod basic {
 
     #[test]
     fn explicit_application_version_is_reported() {
-        let c = BasicCluster::new_with_application_version(
-            "TestMfr",
-            "Model-X",
-            "20260101",
-            "3",
-            3,
-            PowerSource::Battery,
-        );
-        assert_eq!(
-            c.attributes().get(ATTR_APPLICATION_VERSION),
-            Some(&ZclValue::U8(3))
-        );
+        let c =
+            BasicCluster::new_with_application_version("TestMfr", "Model-X", "20260101", "3", 3, PowerSource::Battery);
+        assert_eq!(c.attributes().get(ATTR_APPLICATION_VERSION), Some(&ZclValue::U8(3)));
     }
 
     #[test]
@@ -792,28 +695,17 @@ mod basic {
     fn reset_to_factory_defaults_accepted() {
         let mut c = BasicCluster::new("", "", "", "", PowerSource::Unknown);
         c.attributes_mut()
-            .set(
-                ATTR_LOCATION_DESCRIPTION,
-                ZclValue::CharString(heapless::Vec::from_slice(b"Office").unwrap()),
-            )
+            .set(ATTR_LOCATION_DESCRIPTION, ZclValue::CharString(heapless::Vec::from_slice(b"Office").unwrap()))
             .unwrap();
-        let resp = c
-            .handle_command(CMD_RESET_TO_FACTORY_DEFAULTS, &[])
-            .unwrap();
+        let resp = c.handle_command(CMD_RESET_TO_FACTORY_DEFAULTS, &[]).unwrap();
         assert!(resp.is_empty());
-        assert_eq!(
-            c.attributes().get(ATTR_LOCATION_DESCRIPTION),
-            Some(&ZclValue::CharString(heapless::Vec::new()))
-        );
+        assert_eq!(c.attributes().get(ATTR_LOCATION_DESCRIPTION), Some(&ZclValue::CharString(heapless::Vec::new())));
     }
 
     #[test]
     fn unsupported_command() {
         let mut c = BasicCluster::new("", "", "", "", PowerSource::Unknown);
-        assert_eq!(
-            c.handle_command(CommandId(0x01), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x01), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 }
 
@@ -835,10 +727,7 @@ mod measurement {
         assert_eq!(c.cluster_id(), ClusterId::HUMIDITY);
 
         // No commands supported
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 
     #[test]
@@ -868,10 +757,7 @@ mod measurement {
     fn pressure_no_commands() {
         use zigbee_zcl::clusters::pressure::*;
         let mut c = PressureCluster::new(0, 2000);
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 
     #[test]
@@ -901,8 +787,7 @@ mod measurement {
         if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_VOLTAGE.into()) {
             assert_eq!(*v, 33);
         }
-        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_PERCENTAGE_REMAINING.into())
-        {
+        if let Some(ZclValue::U8(v)) = c.attributes().get(ATTR_BATTERY_PERCENTAGE_REMAINING.into()) {
             assert_eq!(*v, 200);
         }
         if let Some(ZclValue::Enum8(v)) = c.attributes().get(ATTR_BATTERY_SIZE.into()) {
@@ -917,10 +802,7 @@ mod measurement {
     fn power_config_no_commands() {
         use zigbee_zcl::clusters::power_config::*;
         let mut c = PowerConfigCluster::new();
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 }
 
@@ -929,8 +811,7 @@ mod measurement {
 // ────────────────────────────────────────────────────────────────────────
 
 mod default_response {
-    use zigbee_zcl::foundation::default_response::DefaultResponse;
-    use zigbee_zcl::ZclStatus;
+    use zigbee_zcl::{foundation::default_response::DefaultResponse, ZclStatus};
 
     #[test]
     fn parse_success() {
@@ -956,10 +837,7 @@ mod default_response {
 
     #[test]
     fn serialize_roundtrip() {
-        let dr = DefaultResponse {
-            command_id: 0x42,
-            status: ZclStatus::MalformedCommand,
-        };
+        let dr = DefaultResponse { command_id: 0x42, status: ZclStatus::MalformedCommand };
         let mut buf = [0u8; 4];
         let len = dr.serialize(&mut buf);
         assert_eq!(len, 2);
@@ -971,10 +849,7 @@ mod default_response {
 
     #[test]
     fn serialize_buffer_too_small() {
-        let dr = DefaultResponse {
-            command_id: 0,
-            status: ZclStatus::Success,
-        };
+        let dr = DefaultResponse { command_id: 0, status: ZclStatus::Success };
         let mut buf = [0u8; 1];
         assert_eq!(dr.serialize(&mut buf), 0);
     }
@@ -1000,10 +875,7 @@ mod analog_binary {
         }
 
         // No commands supported
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 
     #[test]
@@ -1023,10 +895,7 @@ mod analog_binary {
         }
 
         // No commands
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 
     #[test]
@@ -1040,10 +909,7 @@ mod analog_binary {
             assert!((*v - 99.9).abs() < 0.01);
         }
 
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 
     #[test]
@@ -1106,10 +972,7 @@ mod environmental {
             assert!((*v - 412.5e-6).abs() < f32::EPSILON);
         }
 
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 
     #[test]
@@ -1181,10 +1044,7 @@ mod config_clusters {
             assert_eq!(*v, 0x00FFFFFF);
         }
 
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 
     #[test]
@@ -1193,39 +1053,18 @@ mod config_clusters {
         let mut c = DeviceTempConfigCluster::new();
         assert_eq!(c.cluster_id(), ClusterId::DEVICE_TEMP_CONFIG);
 
-        assert_eq!(
-            c.attributes().get(ATTR_CURRENT_TEMPERATURE.into()),
-            Some(&ZclValue::I16(TEMPERATURE_UNAVAILABLE))
-        );
+        assert_eq!(c.attributes().get(ATTR_CURRENT_TEMPERATURE.into()), Some(&ZclValue::I16(TEMPERATURE_UNAVAILABLE)));
 
         c.set_temperature(4_200);
-        assert_eq!(
-            c.attributes().get(ATTR_CURRENT_TEMPERATURE.into()),
-            Some(&ZclValue::I16(4_200))
-        );
-        assert_eq!(
-            c.attributes().get(ATTR_MIN_TEMP_EXPERIENCED.into()),
-            Some(&ZclValue::I16(4_200))
-        );
-        assert_eq!(
-            c.attributes().get(ATTR_MAX_TEMP_EXPERIENCED.into()),
-            Some(&ZclValue::I16(4_200))
-        );
+        assert_eq!(c.attributes().get(ATTR_CURRENT_TEMPERATURE.into()), Some(&ZclValue::I16(4_200)));
+        assert_eq!(c.attributes().get(ATTR_MIN_TEMP_EXPERIENCED.into()), Some(&ZclValue::I16(4_200)));
+        assert_eq!(c.attributes().get(ATTR_MAX_TEMP_EXPERIENCED.into()), Some(&ZclValue::I16(4_200)));
 
         c.set_temperature(3_800);
         c.set_temperature(4_600);
-        assert_eq!(
-            c.attributes().get(ATTR_MIN_TEMP_EXPERIENCED.into()),
-            Some(&ZclValue::I16(3_800))
-        );
-        assert_eq!(
-            c.attributes().get(ATTR_MAX_TEMP_EXPERIENCED.into()),
-            Some(&ZclValue::I16(4_600))
-        );
+        assert_eq!(c.attributes().get(ATTR_MIN_TEMP_EXPERIENCED.into()), Some(&ZclValue::I16(3_800)));
+        assert_eq!(c.attributes().get(ATTR_MAX_TEMP_EXPERIENCED.into()), Some(&ZclValue::I16(4_600)));
 
-        assert_eq!(
-            c.handle_command(CommandId(0x00), &[]),
-            Err(ZclStatus::UnsupClusterCommand)
-        );
+        assert_eq!(c.handle_command(CommandId(0x00), &[]), Err(ZclStatus::UnsupClusterCommand));
     }
 }

@@ -1,8 +1,6 @@
 //! Tests for the Trust Center and coordinator/router modules.
 
-use zigbee::coordinator::*;
-use zigbee::router::*;
-use zigbee::trust_center::*;
+use zigbee::{coordinator::*, router::*, trust_center::*};
 use zigbee_types::*;
 
 // ── Trust Center Tests ───────────────────────────────
@@ -59,29 +57,14 @@ fn test_tc_join_acceptance() {
     tc.set_require_install_codes(true);
     assert!(!tc.should_accept_join(&dev));
     assert_eq!(tc.link_key_for_device(&dev), None);
-    tc.set_link_key(dev, [0x42; 16], TcKeyType::ApplicationDefined)
-        .unwrap();
+    tc.set_link_key(dev, [0x42; 16], TcKeyType::ApplicationDefined).unwrap();
     assert!(!tc.should_accept_join(&dev));
     assert_eq!(tc.link_key_for_device(&dev), None);
 
-    let install_code = [
-        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-        0x88, 0xD4, 0x90,
-    ];
-    let key = tc
-        .provision_install_code(
-            &mut zigbee::crypto::SoftwareAesProvider::new(),
-            dev,
-            &install_code,
-        )
-        .unwrap();
-    assert_eq!(
-        key,
-        [
-            0xFA, 0x80, 0x81, 0xCA, 0xAA, 0x41, 0xD5, 0xAD, 0xE9, 0xB5, 0x65, 0x87, 0x99, 0x26,
-            0x8B, 0x88,
-        ]
-    );
+    let install_code =
+        [0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0xD4, 0x90];
+    let key = tc.provision_install_code(&mut zigbee::crypto::SoftwareAesProvider::new(), dev, &install_code).unwrap();
+    assert_eq!(key, [0xFA, 0x80, 0x81, 0xCA, 0xAA, 0x41, 0xD5, 0xAD, 0xE9, 0xB5, 0x65, 0x87, 0x99, 0x26, 0x8B, 0x88,]);
     assert!(tc.should_accept_join(&dev));
 }
 
@@ -89,8 +72,7 @@ fn test_tc_join_acceptance() {
 fn test_tc_frame_counter() {
     let mut tc = TrustCenter::new([0; 16]);
     let dev: IeeeAddress = [1; 8];
-    tc.set_link_key(dev, [0; 16], TcKeyType::DefaultGlobal)
-        .unwrap();
+    tc.set_link_key(dev, [0; 16], TcKeyType::DefaultGlobal).unwrap();
 
     assert!(tc.update_frame_counter(&dev, 1));
     assert!(tc.update_frame_counter(&dev, 5));
@@ -113,10 +95,7 @@ fn test_coordinator_address_allocation() {
 
 #[test]
 fn test_coordinator_child_capacity() {
-    let config = CoordinatorConfig {
-        max_children: 2,
-        ..Default::default()
-    };
+    let config = CoordinatorConfig { max_children: 2, ..Default::default() };
     let mut coord = Coordinator::new(config);
     assert!(coord.can_accept_child());
     coord.allocate_address();
@@ -173,20 +152,11 @@ fn test_router_child_activity_resets_age() {
 
 #[test]
 fn test_router_capacity_limit() {
-    let config = RouterConfig {
-        max_children: 2,
-        ..Default::default()
-    };
+    let config = RouterConfig { max_children: 2, ..Default::default() };
     let mut router = Router::new(config);
 
-    router
-        .add_child([1; 8], ShortAddress(1), false, true)
-        .unwrap();
-    router
-        .add_child([2; 8], ShortAddress(2), false, true)
-        .unwrap();
+    router.add_child([1; 8], ShortAddress(1), false, true).unwrap();
+    router.add_child([2; 8], ShortAddress(2), false, true).unwrap();
     assert!(!router.can_accept_child());
-    assert!(router
-        .add_child([3; 8], ShortAddress(3), false, true)
-        .is_err());
+    assert!(router.add_child([3; 8], ShortAddress(3), false, true).is_err());
 }

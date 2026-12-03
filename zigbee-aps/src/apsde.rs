@@ -9,12 +9,15 @@
 
 #[cfg(any(feature = "router", test))]
 use crate::PendingApsTunnel;
-use crate::frames::{
-    ApsDeliveryMode, ApsExtendedHeader, ApsFrameControl, ApsFrameType, ApsHeader, FRAG_NONE,
-};
 use crate::{
-    ApsAddress, ApsAddressMode, ApsLayer, ApsStatus, ApsTxOptions, PendingApsAck,
+    ApsAddress,
+    ApsAddressMode,
+    ApsLayer,
+    ApsStatus,
+    ApsTxOptions,
+    PendingApsAck,
     PendingApsSecurity,
+    frames::{ApsDeliveryMode, ApsExtendedHeader, ApsFrameControl, ApsFrameType, ApsHeader, FRAG_NONE},
 };
 use zigbee_crypto::ForwardAesProvider;
 #[cfg(test)]
@@ -51,35 +54,33 @@ const BROADCAST_NETWORK_KEY_DESTINATION: IeeeAddress = [0; 8];
 /// counter from the same entry instead of repeating this one.
 #[derive(Debug, Clone, Copy)]
 struct OutgoingApsSecurity {
-    key: crate::security::AesKey,
+    key:           crate::security::AesKey,
     frame_counter: u32,
-    origin: crate::security::ApsKeyOrigin,
+    origin:        crate::security::ApsKeyOrigin,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct IncomingCommandSecurity {
-    nwk_secured: bool,
+    nwk_secured:                   bool,
     /// Last hop that applied NWK security (auxiliary header source).
-    nwk_source: Option<IeeeAddress>,
+    nwk_source:                    Option<IeeeAddress>,
     /// End-to-end originator named by the NWK header source.
-    nwk_originator: Option<IeeeAddress>,
-    aps_secured: bool,
-    aps_source: Option<IeeeAddress>,
-    aps_key_identifier: Option<u8>,
-    aps_used_default_link_key: bool,
+    nwk_originator:                Option<IeeeAddress>,
+    aps_secured:                   bool,
+    aps_source:                    Option<IeeeAddress>,
+    aps_key_identifier:            Option<u8>,
+    aps_used_default_link_key:     bool,
     aps_used_distributed_link_key: bool,
 }
 
 impl IncomingCommandSecurity {
-    fn nwk_authenticated(self) -> bool {
-        self.nwk_secured && self.nwk_source.is_some()
-    }
+    fn nwk_authenticated(self) -> bool { self.nwk_secured && self.nwk_source.is_some() }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ConfirmKeyCommand {
-    status: u8,
-    key_type: u8,
+    status:      u8,
+    key_type:    u8,
     destination: IeeeAddress,
 }
 
@@ -92,24 +93,24 @@ struct ConfirmKeyCommand {
 fn build_aps_ack_header(ack: &PendingApsAck, aps_secured: bool) -> ApsHeader {
     let addressed = !ack.command;
     ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: ApsFrameType::Ack as u8,
-            delivery_mode: ApsDeliveryMode::Unicast as u8,
-            ack_format: ack.command,
-            security: aps_secured,
-            ack_request: false,
+        frame_control:   ApsFrameControl {
+            frame_type:      ApsFrameType::Ack as u8,
+            delivery_mode:   ApsDeliveryMode::Unicast as u8,
+            ack_format:      ack.command,
+            security:        aps_secured,
+            ack_request:     false,
             extended_header: ack.fragment.is_some(),
         },
-        dst_endpoint: addressed.then_some(ack.dst_endpoint),
-        group_address: None,
-        cluster_id: addressed.then_some(ack.cluster_id),
-        profile_id: addressed.then_some(ack.profile_id),
-        src_endpoint: addressed.then_some(ack.src_endpoint),
-        aps_counter: ack.aps_counter,
+        dst_endpoint:    addressed.then_some(ack.dst_endpoint),
+        group_address:   None,
+        cluster_id:      addressed.then_some(ack.cluster_id),
+        profile_id:      addressed.then_some(ack.profile_id),
+        src_endpoint:    addressed.then_some(ack.src_endpoint),
+        aps_counter:     ack.aps_counter,
         extended_header: ack.fragment.map(|fragment| ApsExtendedHeader {
             fragmentation: fragment.fragmentation,
-            block_number: fragment.window_start,
-            ack_bitfield: Some(fragment.bitfield),
+            block_number:  fragment.window_start,
+            ack_bitfield:  Some(fragment.bitfield),
         }),
     }
 }
@@ -121,11 +122,7 @@ fn parse_confirm_key_command(data: &[u8]) -> Option<ConfirmKeyCommand> {
 
     let mut destination = [0u8; 8];
     destination.copy_from_slice(&data[2..10]);
-    Some(ConfirmKeyCommand {
-        status: data[0],
-        key_type: data[1],
-        destination,
-    })
+    Some(ConfirmKeyCommand { status: data[0], key_type: data[1], destination })
 }
 
 #[cfg(test)]
@@ -135,9 +132,7 @@ fn trust_center_link_key(
 ) -> crate::security::AesKey {
     nonzero_ieee(*trust_center)
         .and_then(|address| {
-            security
-                .find_key(&address, crate::security::ApsKeyType::TrustCenterLinkKey)
-                .map(|entry| entry.key)
+            security.find_key(&address, crate::security::ApsKeyType::TrustCenterLinkKey).map(|entry| entry.key)
         })
         .unwrap_or(*security.default_tc_link_key())
 }
@@ -235,13 +230,8 @@ fn build_tc_secured_command_frame_with<P: ForwardAesProvider>(
     authenticated_header[..aad_len].copy_from_slice(&frame[..aad_len]);
     authenticated_header[header_len] |= crate::security::SEC_LEVEL_ENC_MIC_32;
     let nonce_header = security_header.clone();
-    let encrypted = security.encrypt_with(
-        provider,
-        &authenticated_header[..aad_len],
-        command,
-        link_key,
-        &nonce_header,
-    )?;
+    let encrypted =
+        security.encrypt_with(provider, &authenticated_header[..aad_len], command, link_key, &nonce_header)?;
 
     if aad_len + encrypted.len() > frame.len() {
         return None;
@@ -250,9 +240,7 @@ fn build_tc_secured_command_frame_with<P: ForwardAesProvider>(
     Some(aad_len + encrypted.len())
 }
 
-fn nonzero_ieee(address: IeeeAddress) -> Option<IeeeAddress> {
-    (address != [0u8; 8]).then_some(address)
-}
+fn nonzero_ieee(address: IeeeAddress) -> Option<IeeeAddress> { (address != [0u8; 8]).then_some(address) }
 
 fn centralized_trust_center(address: IeeeAddress) -> Option<IeeeAddress> {
     nonzero_ieee(address).filter(|address| *address != BROADCAST_IEEE)
@@ -283,8 +271,7 @@ fn decrypt_into<P: ForwardAesProvider>(
     security_header: &crate::security::ApsSecurityHeader,
     buf: &mut ApsFrameBuffer,
 ) -> bool {
-    let Some(plaintext) = security.decrypt_with(provider, aad, ciphertext, key, security_header)
-    else {
+    let Some(plaintext) = security.decrypt_with(provider, aad, ciphertext, key, security_header) else {
         return false;
     };
     let pt_len = plaintext.len().min(buf.data.len());
@@ -365,12 +352,8 @@ where
     let after_header = &nwk_payload[consumed..];
     aps_diag!("[APS] secured payload has {} bytes", after_header.len());
     #[allow(clippy::question_mark)]
-    let Some((mut sec_hdr, sec_consumed)) = crate::security::ApsSecurityHeader::parse(after_header)
-    else {
-        aps_diag!(
-            "[APS] security header parse failed for {} bytes",
-            after_header.len()
-        );
+    let Some((mut sec_hdr, sec_consumed)) = crate::security::ApsSecurityHeader::parse(after_header) else {
+        aps_diag!("[APS] security header parse failed for {} bytes", after_header.len());
         return None;
     };
     if sec_hdr.source_address.is_none() {
@@ -379,9 +362,7 @@ where
         // that only knows a short address reports an all-zero placeholder,
         // which names no device — accepting it would pick the wrong key and
         // build a wrong nonce, so fall through to the Trust Center address.
-        sec_hdr.source_address = nwk_src_ieee
-            .and_then(nonzero_ieee)
-            .or_else(|| nonzero_ieee(tc_address));
+        sec_hdr.source_address = nwk_src_ieee.and_then(nonzero_ieee).or_else(|| nonzero_ieee(tc_address));
     }
     let aps_security_source = sec_hdr.source_address;
     aps_diag!(
@@ -393,15 +374,16 @@ where
     );
     let ciphertext = &after_header[sec_consumed..];
     let aad_end = consumed + sec_consumed;
-    // AAD must use the ACTUAL security level (5 = ENC-MIC-32), not the OTA value (0).
-    // The sender computes CCM* with actual level, then zeroes it for transmission.
-    // Copy AAD and patch the security control byte with actual level.
+    // AAD must use the ACTUAL security level (5 = ENC-MIC-32), not the OTA
+    // value (0). The sender computes CCM* with actual level, then zeroes it for
+    // transmission. Copy AAD and patch the security control byte with actual
+    // level.
     let mut aad_buf_patched = [0u8; 64];
     let aad_len = aad_end.min(aad_buf_patched.len());
     aad_buf_patched[..aad_len].copy_from_slice(&nwk_payload[..aad_len]);
-    // The security control byte is at offset `consumed` (first byte of aux header)
-    aad_buf_patched[consumed] =
-        (aad_buf_patched[consumed] & !0x07) | crate::security::SEC_LEVEL_ENC_MIC_32;
+    // The security control byte is at offset `consumed` (first byte of aux
+    // header)
+    aad_buf_patched[consumed] = (aad_buf_patched[consumed] & !0x07) | crate::security::SEC_LEVEL_ENC_MIC_32;
     let aad = &aad_buf_patched[..aad_len];
 
     let key_id = crate::security::ApsSecurityHeader::key_identifier(sec_hdr.security_control);
@@ -436,23 +418,15 @@ where
     > = heapless::Vec::new();
     if let Some(address) = sec_hdr.source_address {
         for pair in security.key_pairs_for(&address) {
-            let _ = candidates.push((
-                crate::security::ApsKeyOrigin::KeyPair {
-                    partner: address,
-                    key_type: pair.key_type,
-                },
-                pair.key,
-            ));
+            let _ = candidates
+                .push((crate::security::ApsKeyOrigin::KeyPair { partner: address, key_type: pair.key_type }, pair.key));
         }
     }
     if candidates.is_empty() {
         // Before the initial Network-Key transport the node does not know the
         // network security model, so it must be able to authenticate either
         // centralized or distributed commissioning.
-        let _ = candidates.push((
-            crate::security::ApsKeyOrigin::PreconfiguredGlobal,
-            *security.default_tc_link_key(),
-        ));
+        let _ = candidates.push((crate::security::ApsKeyOrigin::PreconfiguredGlobal, *security.default_tc_link_key()));
         if let Some(key) = security.distributed_security_link_key().copied() {
             let _ = candidates.push((crate::security::ApsKeyOrigin::DistributedGlobal, key));
         }
@@ -461,12 +435,7 @@ where
     let aad_raw = &nwk_payload[..aad_end.min(nwk_payload.len())];
     let default_link_key = *security.default_tc_link_key();
     let replay_source = sec_hdr.source_address?;
-    let mut accepted: Option<(
-        crate::security::ApsReplayCounter,
-        bool,
-        bool,
-        crate::security::ApsKeyOrigin,
-    )> = None;
+    let mut accepted: Option<(crate::security::ApsReplayCounter, bool, bool, crate::security::ApsKeyOrigin)> = None;
     for (origin, base_link_key) in candidates.iter().copied() {
         let replay = crate::security::ApsReplayCounter::from_verified(
             origin,
@@ -476,20 +445,14 @@ where
         );
         let replay_duplicate = !security.check_replay_counter(&replay);
         if replay_duplicate {
-            log::warn!(
-                "[APS] Replay detected: frame counter {} from src",
-                sec_hdr.frame_counter
-            );
+            log::warn!("[APS] Replay detected: frame counter {} from src", sec_hdr.frame_counter);
         }
         let uses_global_link_key = matches!(
             origin,
-            crate::security::ApsKeyOrigin::PreconfiguredGlobal
-                | crate::security::ApsKeyOrigin::DistributedGlobal
+            crate::security::ApsKeyOrigin::PreconfiguredGlobal | crate::security::ApsKeyOrigin::DistributedGlobal
         );
-        let uses_default_link_key =
-            matches!(origin, crate::security::ApsKeyOrigin::PreconfiguredGlobal)
-                || (matches!(origin, crate::security::ApsKeyOrigin::KeyPair { .. })
-                    && base_link_key == default_link_key);
+        let uses_default_link_key = matches!(origin, crate::security::ApsKeyOrigin::PreconfiguredGlobal)
+            || (matches!(origin, crate::security::ApsKeyOrigin::KeyPair { .. }) && base_link_key == default_link_key);
         if decrypt_with_link_key(
             provider,
             security,
@@ -512,11 +475,7 @@ where
     // reads like a bare `?` to clippy — the log line is the point.
     #[allow(clippy::question_mark)]
     let Some((replay, uses_default_link_key, replay_duplicate, key_origin)) = accepted else {
-        aps_diag!(
-            "[APS] decrypt ALL FAILED key_id={} ct_len={}",
-            key_id,
-            ciphertext.len()
-        );
+        aps_diag!("[APS] decrypt ALL FAILED key_id={} ct_len={}", key_id, ciphertext.len());
         return None;
     };
     let deferred_application_key_replay = (!replay_duplicate
@@ -571,10 +530,7 @@ where
         aps_key_identifier,
         aps_used_default_link_key: uses_default_link_key,
         aps_used_distributed_link_key: {
-            matches!(
-                replay.origin,
-                crate::security::ApsReplayOrigin::DistributedGlobal { .. }
-            )
+            matches!(replay.origin, crate::security::ApsReplayOrigin::DistributedGlobal { .. })
         },
         deferred_application_key_replay,
         deferred_network_key_replay,
@@ -624,59 +580,24 @@ fn decrypt_with_link_key<P: ForwardAesProvider>(
     };
 
     // Try decrypt with patched AAD (standard: OTA level→5).
-    if decrypt_into(
-        provider,
-        security,
-        aad,
-        ciphertext,
-        &key,
-        sec_hdr,
-        decrypted_buf,
-    ) {
+    if decrypt_into(provider, security, aad, ciphertext, &key, sec_hdr, decrypted_buf) {
         aps_diag!("[APS] decrypt succeeded with patched AAD");
         return true;
     }
 
     // Fallback: try with un-patched AAD (original OTA security level)
-    if decrypt_into(
-        provider,
-        security,
-        aad_raw,
-        ciphertext,
-        &key,
-        sec_hdr,
-        decrypted_buf,
-    ) {
+    if decrypt_into(provider, security, aad_raw, ciphertext, &key, sec_hdr, decrypted_buf) {
         aps_diag!("[APS] decrypt succeeded with raw AAD");
         return true;
     }
 
     // Fallback for key-transport: try raw TC link key (some impls don't derive)
-    if key_id == crate::security::KEY_ID_KEY_TRANSPORT
-        && uses_global_link_key
-        && !nwk_has_active_key
-    {
-        if decrypt_into(
-            provider,
-            security,
-            aad,
-            ciphertext,
-            base_link_key,
-            sec_hdr,
-            decrypted_buf,
-        ) {
+    if key_id == crate::security::KEY_ID_KEY_TRANSPORT && uses_global_link_key && !nwk_has_active_key {
+        if decrypt_into(provider, security, aad, ciphertext, base_link_key, sec_hdr, decrypted_buf) {
             aps_diag!("[APS] key-transport decrypt succeeded with raw TC key");
             return true;
         }
-        if decrypt_into(
-            provider,
-            security,
-            aad_raw,
-            ciphertext,
-            base_link_key,
-            sec_hdr,
-            decrypted_buf,
-        ) {
+        if decrypt_into(provider, security, aad_raw, ciphertext, base_link_key, sec_hdr, decrypted_buf) {
             aps_diag!("[APS] key-transport decrypt succeeded with raw TC key and raw AAD");
             return true;
         }
@@ -691,27 +612,27 @@ fn decrypt_with_link_key<P: ForwardAesProvider>(
 #[derive(Debug)]
 pub struct ApsdeDataRequest<'a> {
     /// Destination address mode
-    pub dst_addr_mode: ApsAddressMode,
+    pub dst_addr_mode:  ApsAddressMode,
     /// Destination address (short, extended, or group)
-    pub dst_address: ApsAddress,
+    pub dst_address:    ApsAddress,
     /// Destination endpoint (0x00-0xFF)
-    pub dst_endpoint: u8,
+    pub dst_endpoint:   u8,
     /// Profile identifier
-    pub profile_id: u16,
+    pub profile_id:     u16,
     /// Cluster identifier
-    pub cluster_id: u16,
+    pub cluster_id:     u16,
     /// Source endpoint
-    pub src_endpoint: u8,
+    pub src_endpoint:   u8,
     /// Application payload
-    pub payload: &'a [u8],
+    pub payload:        &'a [u8],
     /// Transmission options
-    pub tx_options: ApsTxOptions,
+    pub tx_options:     ApsTxOptions,
     /// NWK radius (0 = use NIB default)
-    pub radius: u8,
+    pub radius:         u8,
     /// Alias source address (for ZDP commissioning, usually not used)
     pub alias_src_addr: Option<ShortAddress>,
     /// Alias sequence number
-    pub alias_seq: Option<u8>,
+    pub alias_seq:      Option<u8>,
 }
 
 // ── APSDE-DATA.confirm ──────────────────────────────────────────
@@ -720,17 +641,17 @@ pub struct ApsdeDataRequest<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct ApsdeDataConfirm {
     /// Status of the transmission
-    pub status: ApsStatus,
+    pub status:        ApsStatus,
     /// Destination address mode
     pub dst_addr_mode: ApsAddressMode,
     /// Destination address
-    pub dst_address: ApsAddress,
+    pub dst_address:   ApsAddress,
     /// Destination endpoint
-    pub dst_endpoint: u8,
+    pub dst_endpoint:  u8,
     /// Source endpoint
-    pub src_endpoint: u8,
+    pub src_endpoint:  u8,
     /// APS counter used for this transmission
-    pub aps_counter: u8,
+    pub aps_counter:   u8,
 }
 
 // ── APSDE-DATA.indication ───────────────────────────────────────
@@ -739,29 +660,29 @@ pub struct ApsdeDataConfirm {
 #[derive(Debug)]
 pub struct ApsdeDataIndication<'a> {
     /// Destination address mode
-    pub dst_addr_mode: ApsAddressMode,
+    pub dst_addr_mode:   ApsAddressMode,
     /// Destination address
-    pub dst_address: ApsAddress,
+    pub dst_address:     ApsAddress,
     /// Destination endpoint
-    pub dst_endpoint: u8,
+    pub dst_endpoint:    u8,
     /// Source address mode
-    pub src_addr_mode: ApsAddressMode,
+    pub src_addr_mode:   ApsAddressMode,
     /// Source address
-    pub src_address: ApsAddress,
+    pub src_address:     ApsAddress,
     /// Source endpoint
-    pub src_endpoint: u8,
+    pub src_endpoint:    u8,
     /// Profile identifier
-    pub profile_id: u16,
+    pub profile_id:      u16,
     /// Cluster identifier
-    pub cluster_id: u16,
+    pub cluster_id:      u16,
     /// Application payload
-    pub payload: &'a [u8],
+    pub payload:         &'a [u8],
     /// APS counter
-    pub aps_counter: u8,
+    pub aps_counter:     u8,
     /// Whether the frame was secured at the APS level
     pub security_status: bool,
     /// Link quality indication from the MAC/NWK layer
-    pub lqi: u8,
+    pub lqi:             u8,
 }
 
 // ── APS frame buffer for parsed indication ──────────────────────
@@ -777,19 +698,13 @@ pub struct ApsdeDataIndication<'a> {
 /// source short address.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IncomingNwkSecurity {
-    secured: bool,
-    source: Option<IeeeAddress>,
+    secured:    bool,
+    source:     Option<IeeeAddress>,
     originator: Option<IeeeAddress>,
 }
 
 impl IncomingNwkSecurity {
-    pub const fn new(secured: bool, source: Option<IeeeAddress>) -> Self {
-        Self {
-            secured,
-            source,
-            originator: None,
-        }
-    }
+    pub const fn new(secured: bool, source: Option<IeeeAddress>) -> Self { Self { secured, source, originator: None } }
 
     /// Attach the originator's IEEE address taken from the NWK header
     /// extended source field (not the auxiliary security header).
@@ -813,16 +728,11 @@ pub const APS_FRAME_BUFFER_LEN: usize = crate::fragment::APS_MAX_FRAGMENTED_ASDU
 /// [`APS_FRAME_BUFFER_LEN`] and depends on the `fragmentation` feature.
 pub struct ApsFrameBuffer {
     pub data: [u8; APS_FRAME_BUFFER_LEN],
-    pub len: usize,
+    pub len:  usize,
 }
 
 impl ApsFrameBuffer {
-    pub const fn new() -> Self {
-        Self {
-            data: [0u8; APS_FRAME_BUFFER_LEN],
-            len: 0,
-        }
-    }
+    pub const fn new() -> Self { Self { data: [0u8; APS_FRAME_BUFFER_LEN], len: 0 } }
 
     /// Wipe the buffer (it may hold decrypted key material).
     pub fn clear(&mut self) {
@@ -830,15 +740,11 @@ impl ApsFrameBuffer {
         self.len = 0;
     }
 
-    pub fn payload(&self) -> &[u8] {
-        &self.data[..self.len]
-    }
+    pub fn payload(&self) -> &[u8] { &self.data[..self.len] }
 }
 
 impl Default for ApsFrameBuffer {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 // ── APSDE-DATA service implementation ───────────────────────────
@@ -848,14 +754,9 @@ impl<M: MacDriver> ApsLayer<M> {
     ///
     /// Builds an APS header, optionally encrypts with a link key, fragments
     /// if needed, serializes into NWK NSDUs, and calls `nlde_data_request`.
-    pub async fn apsde_data_request(
-        &mut self,
-        req: &ApsdeDataRequest<'_>,
-    ) -> Result<ApsdeDataConfirm, ApsStatus> {
+    pub async fn apsde_data_request(&mut self, req: &ApsdeDataRequest<'_>) -> Result<ApsdeDataConfirm, ApsStatus> {
         if self.nwk.nib().parent_link_provisional && req.src_endpoint != 0 {
-            log::warn!(
-                "[APS] Application traffic blocked until the rejoin parent proves NWK security"
-            );
+            log::warn!("[APS] Application traffic blocked until the rejoin parent proves NWK security");
             return Err(ApsStatus::SecurityFail);
         }
         // Green Power alias transmission (GP 1.1 A.3.6.3.3) is only defined
@@ -878,13 +779,9 @@ impl<M: MacDriver> ApsLayer<M> {
                     ApsAddress::Short(a) => a,
                     _ => return Err(ApsStatus::InvalidParameter),
                 };
-                let mode = if addr.0 >= 0xFFF8 {
-                    ApsDeliveryMode::Broadcast
-                } else {
-                    ApsDeliveryMode::Unicast
-                };
+                let mode = if addr.0 >= 0xFFF8 { ApsDeliveryMode::Broadcast } else { ApsDeliveryMode::Unicast };
                 (addr, mode)
-            }
+            },
             ApsAddressMode::Group => {
                 let _group = match req.dst_address {
                     ApsAddress::Group(g) => g,
@@ -893,11 +790,8 @@ impl<M: MacDriver> ApsLayer<M> {
                 // R22 §2.2.4.1.1: without NWK multicast a group-addressed
                 // frame is a NWK broadcast to every rx-on-when-idle device
                 // (0xFFFD), not to all devices including sleepy ones.
-                (
-                    ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
-                    ApsDeliveryMode::Group,
-                )
-            }
+                (ShortAddress::BROADCAST_RX_ON_WHEN_IDLE, ApsDeliveryMode::Group)
+            },
             ApsAddressMode::Extended => {
                 let ieee = match req.dst_address {
                     ApsAddress::Extended(addr) => addr,
@@ -907,34 +801,24 @@ impl<M: MacDriver> ApsLayer<M> {
                     Some(short) => (short, ApsDeliveryMode::Unicast),
                     None => return Err(ApsStatus::NoShortAddress),
                 }
-            }
+            },
             ApsAddressMode::Indirect => {
                 let ieee = self.nwk.nib().ieee_address;
-                let has_binding = self
-                    .binding_table
-                    .find_by_source(&ieee, req.src_endpoint, req.cluster_id)
-                    .next()
-                    .is_some();
+                let has_binding =
+                    self.binding_table.find_by_source(&ieee, req.src_endpoint, req.cluster_id).next().is_some();
                 if !has_binding {
                     return Err(ApsStatus::NoBoundDevice);
                 }
                 (ShortAddress::COORDINATOR, ApsDeliveryMode::Indirect)
-            }
+            },
         };
 
-        let radius = if req.radius == 0 {
-            self.nwk.nib().max_depth.saturating_mul(2)
-        } else {
-            req.radius
-        };
+        let radius = if req.radius == 0 { self.nwk.nib().max_depth.saturating_mul(2) } else { req.radius };
 
         // APS security is end-to-end with one partner's link key: it is never
         // applied to group or broadcast frames (R22 §4.4.1.1).
         if req.tx_options.security_enabled
-            && matches!(
-                delivery_mode,
-                ApsDeliveryMode::Group | ApsDeliveryMode::Broadcast
-            )
+            && matches!(delivery_mode, ApsDeliveryMode::Group | ApsDeliveryMode::Broadcast)
         {
             log::warn!("[APS] refusing APS security on a group/broadcast frame");
             return Err(ApsStatus::SecurityFail);
@@ -943,23 +827,20 @@ impl<M: MacDriver> ApsLayer<M> {
         // R22 §2.2.8.4.5: an ASDU larger than one frame is fragmented when
         // the request permits it.
         if req.payload.len() > APS_MAX_PAYLOAD && req.tx_options.fragmentation_permitted {
-            return self
-                .send_fragmented_data(req, nwk_dst, delivery_mode, radius)
-                .await;
+            return self.send_fragmented_data(req, nwk_dst, delivery_mode, radius).await;
         }
 
         // APS-level encryption
         if req.tx_options.security_enabled {
             let dst_ieee = self.nwk.find_ieee_by_short(nwk_dst);
-            let material = self
-                .next_aps_link_key_material(dst_ieee.as_ref(), nwk_dst)
-                .ok_or(ApsStatus::SecurityFail)?;
+            let material =
+                self.next_aps_link_key_material(dst_ieee.as_ref(), nwk_dst).ok_or(ApsStatus::SecurityFail)?;
             let src_ieee = self.nwk.nib().ieee_address;
             let sec_hdr = crate::security::ApsSecurityHeader {
                 security_control: crate::security::ApsSecurityHeader::APS_DEFAULT_EXT_NONCE,
-                frame_counter: material.frame_counter,
-                source_address: Some(src_ieee),
-                key_seq_number: None,
+                frame_counter:    material.frame_counter,
+                source_address:   Some(src_ieee),
+                key_seq_number:   None,
             };
 
             let aps_counter = self.next_aps_counter();
@@ -986,10 +867,8 @@ impl<M: MacDriver> ApsLayer<M> {
                 return Err(ApsStatus::SecurityFail);
             };
 
-            let nwk_result = self
-                .nwk
-                .nlde_data_request(nwk_dst, radius, &frame, req.tx_options.use_nwk_key, true)
-                .await;
+            let nwk_result =
+                self.nwk.nlde_data_request(nwk_dst, radius, &frame, req.tx_options.use_nwk_key, true).await;
 
             return match nwk_result {
                 Ok(_) => {
@@ -1001,11 +880,7 @@ impl<M: MacDriver> ApsLayer<M> {
                             aps_counter,
                             nwk_dst.0,
                             &plaintext[..plaintext_len],
-                            PendingApsSecurity {
-                                origin: material.origin,
-                                src_ieee,
-                                header_len: aps_hdr_len as u8,
-                            },
+                            PendingApsSecurity { origin: material.origin, src_ieee, header_len: aps_hdr_len as u8 },
                         );
                     }
                     Ok(ApsdeDataConfirm {
@@ -1016,7 +891,7 @@ impl<M: MacDriver> ApsLayer<M> {
                         src_endpoint: req.src_endpoint,
                         aps_counter,
                     })
-                }
+                },
                 Err(nwk_err) => Err(nwk_status_to_aps(nwk_err)),
             };
         }
@@ -1057,16 +932,8 @@ impl<M: MacDriver> ApsLayer<M> {
         if let Some((alias_addr, alias_seq)) = req.alias_src_addr.zip(req.alias_seq) {
             self.nwk.set_tx_alias(alias_addr, alias_seq);
         }
-        let nwk_result = self
-            .nwk
-            .nlde_data_request(
-                nwk_dst,
-                radius,
-                &aps_buf[..total_len],
-                req.tx_options.use_nwk_key,
-                true,
-            )
-            .await;
+        let nwk_result =
+            self.nwk.nlde_data_request(nwk_dst, radius, &aps_buf[..total_len], req.tx_options.use_nwk_key, true).await;
 
         match nwk_result {
             Ok(_) => {
@@ -1081,11 +948,11 @@ impl<M: MacDriver> ApsLayer<M> {
                     src_endpoint: req.src_endpoint,
                     aps_counter,
                 })
-            }
+            },
             Err(nwk_err) => {
                 log::warn!("APSDE-DATA.request failed: NWK error {:?}", nwk_err);
                 Err(nwk_status_to_aps(nwk_err))
-            }
+            },
         }
     }
 
@@ -1118,7 +985,7 @@ impl<M: MacDriver> ApsLayer<M> {
                     } else {
                         None
                     }
-                }
+                },
                 _ => None,
             },
             cluster_id: Some(req.cluster_id),
@@ -1141,8 +1008,7 @@ impl<M: MacDriver> ApsLayer<M> {
     ) -> Result<ApsdeDataConfirm, ApsStatus> {
         #[cfg(feature = "fragmentation")]
         {
-            self.start_fragmented_tx(req, nwk_dst, delivery_mode, radius)
-                .await
+            self.start_fragmented_tx(req, nwk_dst, delivery_mode, radius).await
         }
         #[cfg(not(feature = "fragmentation"))]
         {
@@ -1268,8 +1134,9 @@ impl<M: MacDriver> ApsLayer<M> {
         //
         // The decrypt, replay check and key derivation are `MacDriver`-
         // independent, so they run in the non-generic `aps_decrypt_incoming`
-        // helper (see its doc comment). The two `NwkLayer<M>`-derived inputs are
-        // resolved here and handed in by value so the helper never sees `M`.
+        // helper (see its doc comment). The two `NwkLayer<M>`-derived inputs
+        // are resolved here and handed in by value so the helper never sees
+        // `M`.
         if aps_secured {
             let nwk_src_ieee = self.nwk.find_ieee_by_short(nwk_src);
             let nwk_has_active_key = self.nwk.security().active_key().is_some();
@@ -1289,10 +1156,8 @@ impl<M: MacDriver> ApsLayer<M> {
                             && self.application_link_key_installation_enabled
                     }
                 },
-                header.frame_control.frame_type == ApsFrameType::Command as u8
-                    && self.network_key_persistence_enabled,
-                cfg!(feature = "router")
-                    && header.frame_control.frame_type == ApsFrameType::Command as u8,
+                header.frame_control.frame_type == ApsFrameType::Command as u8 && self.network_key_persistence_enabled,
+                cfg!(feature = "router") && header.frame_control.frame_type == ApsFrameType::Command as u8,
                 defer_data_replay && header.frame_control.frame_type == ApsFrameType::Data as u8,
                 replay_commit,
             )?;
@@ -1319,20 +1184,12 @@ impl<M: MacDriver> ApsLayer<M> {
                 // R22 §2.2.4.1.2: a group-addressed frame is only for this
                 // device when at least one local endpoint is a member.
                 if header.frame_control.delivery_mode == ApsDeliveryMode::Group as u8
-                    && header
-                        .group_address
-                        .is_none_or(|group| self.group_table.find(group).is_none())
+                    && header.group_address.is_none_or(|group| self.group_table.find(group).is_none())
                 {
-                    log::debug!(
-                        "[APS] dropping group frame for non-member group {:?}",
-                        header.group_address
-                    );
+                    log::debug!("[APS] dropping group frame for non-member group {:?}", header.group_address);
                     return None;
                 }
-                let fragmented = header
-                    .extended_header
-                    .as_ref()
-                    .is_some_and(|ext| ext.fragmentation != FRAG_NONE);
+                let fragmented = header.extended_header.as_ref().is_some_and(|ext| ext.fragmentation != FRAG_NONE);
                 if fragmented {
                     // Fragment blocks share one APS counter, so duplicate
                     // rejection for them is block-aware and lives in the
@@ -1366,11 +1223,7 @@ impl<M: MacDriver> ApsLayer<M> {
                         return None;
                     }
                     if self.is_aps_duplicate(nwk_src.0, header.aps_counter) {
-                        log::info!(
-                            "APS duplicate rejected: src=0x{:04X} counter={}",
-                            nwk_src.0,
-                            header.aps_counter
-                        );
+                        log::info!("APS duplicate rejected: src=0x{:04X} counter={}", nwk_src.0, header.aps_counter);
                         // R22 §2.2.4.1.3: a duplicate is discarded *after* the
                         // acknowledgement is regenerated. A duplicate only
                         // exists because the sender did not see the first ACK,
@@ -1383,11 +1236,11 @@ impl<M: MacDriver> ApsLayer<M> {
                     // cannot durably accept this frame, so its retry is
                     // delivered rather than ACKed and dropped.
                     self.pending_rx_rollback = Some(crate::ApsRxRollback::Duplicate {
-                        src_addr: nwk_src.0,
+                        src_addr:    nwk_src.0,
                         aps_counter: header.aps_counter,
                     });
                 }
-            }
+            },
             ApsFrameType::Ack => {
                 // A MIC-valid replay is still not an accepted APS frame. In
                 // particular, the eight-bit APS counter may already have
@@ -1406,13 +1259,10 @@ impl<M: MacDriver> ApsLayer<M> {
                     return None;
                 }
                 if !self.confirm_ack_with_security(nwk_src.0, header.aps_counter, aps_secured) {
-                    log::debug!(
-                        "APS ACK received (counter={}) - no matching pending",
-                        header.aps_counter
-                    );
+                    log::debug!("APS ACK received (counter={}) - no matching pending", header.aps_counter);
                 }
                 return None;
-            }
+            },
             ApsFrameType::Command => {
                 log::info!("[APS RX] APS Command frame, sec={}", aps_secured);
                 // R22 §2.2.4.1.3/§2.2.5.1.1.5: an APS *command* frame that
@@ -1434,25 +1284,22 @@ impl<M: MacDriver> ApsLayer<M> {
                     && self.nwk.security().active_key().is_some()
                 {
                     self.pending_aps_ack = Some(PendingApsAck {
-                        dst_addr: nwk_src,
+                        dst_addr:     nwk_src,
                         dst_endpoint: 0,
                         src_endpoint: 0,
-                        cluster_id: 0,
-                        profile_id: 0,
-                        aps_counter: header.aps_counter,
-                        command: true,
-                        fragment: None,
+                        cluster_id:   0,
+                        profile_id:   0,
+                        aps_counter:  header.aps_counter,
+                        command:      true,
+                        fragment:     None,
                         aps_security: None,
                     });
                 }
                 if aps_replay_duplicate {
                     return None;
                 }
-                let cmd_payload = if used_decrypted_buf {
-                    &decrypted_buf.data[..decrypted_buf.len]
-                } else {
-                    after_header
-                };
+                let cmd_payload =
+                    if used_decrypted_buf { &decrypted_buf.data[..decrypted_buf.len] } else { after_header };
                 if cmd_payload.is_empty() {
                     log::warn!("APS command frame with empty payload");
                     return None;
@@ -1473,37 +1320,32 @@ impl<M: MacDriver> ApsLayer<M> {
                 match crate::frames::ApsCommandId::from_u8(cmd_id) {
                     Some(crate::frames::ApsCommandId::TransportKey) => {
                         self.handle_transport_key(cmd_data, nwk_src, command_security);
-                    }
+                    },
                     Some(crate::frames::ApsCommandId::SwitchKey) => {
                         self.handle_switch_key(cmd_data, nwk_src, command_security);
-                    }
+                    },
                     #[cfg(feature = "router")]
                     Some(crate::frames::ApsCommandId::Tunnel) => {
                         self.handle_tunnel(cmd_data, nwk_src, nwk_security.secured, aps_secured);
-                    }
+                    },
                     #[cfg(feature = "router")]
                     Some(crate::frames::ApsCommandId::UpdateDevice) => {
                         self.handle_update_device(cmd_data, command_security);
-                    }
+                    },
                     Some(crate::frames::ApsCommandId::RemoveDevice) => {
                         self.handle_remove_device(cmd_data, command_security);
-                    }
+                    },
                     #[cfg(feature = "router")]
                     Some(crate::frames::ApsCommandId::RequestKey) => {
                         self.handle_request_key(cmd_data, command_security);
-                    }
+                    },
                     #[cfg(feature = "router")]
                     Some(crate::frames::ApsCommandId::VerifyKey) => {
                         self.handle_verify_key(cmd_data, command_security);
-                    }
+                    },
                     Some(crate::frames::ApsCommandId::ConfirmKey) => {
-                        self.handle_confirm_key(
-                            cmd_data,
-                            nwk_src,
-                            command_security,
-                            aps_used_default_link_key,
-                        );
-                    }
+                        self.handle_confirm_key(cmd_data, nwk_src, command_security, aps_used_default_link_key);
+                    },
                     #[cfg(not(feature = "router"))]
                     Some(
                         crate::frames::ApsCommandId::Tunnel
@@ -1512,13 +1354,14 @@ impl<M: MacDriver> ApsLayer<M> {
                         | crate::frames::ApsCommandId::VerifyKey,
                     ) => {
                         self.ignore_security_command();
-                    }
+                    },
                     None => {
                         log::debug!("Unknown APS command 0x{:02X}", cmd_id);
-                    }
+                    },
                 }
-                // Decrypted security commands carry key material (Transport-Key)
-                // and are never delivered upward: wipe the plaintext now.
+                // Decrypted security commands carry key material
+                // (Transport-Key) and are never delivered upward: wipe the
+                // plaintext now.
                 if used_decrypted_buf {
                     decrypted_buf.clear();
                 }
@@ -1559,11 +1402,11 @@ impl<M: MacDriver> ApsLayer<M> {
                     }
                 }
                 return None;
-            }
+            },
             ApsFrameType::InterPan => {
                 log::debug!("Inter-PAN frame received");
                 return None;
-            }
+            },
         }
 
         // Generate APS ACK if requested (fragments queued their windowed ACK).
@@ -1574,27 +1417,19 @@ impl<M: MacDriver> ApsLayer<M> {
         crate::host_rx_security!(self, aps_key_origin, aps_used_default_link_key);
         let dm = crate::frames::ApsDeliveryMode::from_u8(header.frame_control.delivery_mode)?;
         let (dst_addr_mode, dst_address, dst_ep) = match dm {
-            ApsDeliveryMode::Unicast | ApsDeliveryMode::Broadcast => (
-                ApsAddressMode::Short,
-                ApsAddress::Short(nwk_dst),
-                header.dst_endpoint.unwrap_or(0),
-            ),
+            ApsDeliveryMode::Unicast | ApsDeliveryMode::Broadcast => {
+                (ApsAddressMode::Short, ApsAddress::Short(nwk_dst), header.dst_endpoint.unwrap_or(0))
+            },
             ApsDeliveryMode::Group => {
                 let ga = header.group_address.unwrap_or(0);
                 (ApsAddressMode::Group, ApsAddress::Group(ga), 0xFF)
-            }
-            ApsDeliveryMode::Indirect => (
-                ApsAddressMode::Indirect,
-                ApsAddress::Short(nwk_dst),
-                header.dst_endpoint.unwrap_or(0),
-            ),
+            },
+            ApsDeliveryMode::Indirect => {
+                (ApsAddressMode::Indirect, ApsAddress::Short(nwk_dst), header.dst_endpoint.unwrap_or(0))
+            },
         };
 
-        let payload = if used_decrypted_buf {
-            decrypted_buf.payload()
-        } else {
-            after_header
-        };
+        let payload = if used_decrypted_buf { decrypted_buf.payload() } else { after_header };
 
         Some(ApsdeDataIndication {
             dst_addr_mode,
@@ -1641,9 +1476,7 @@ impl<M: MacDriver> ApsLayer<M> {
         fragment: Option<crate::fragment::FragmentAck>,
     ) {
         // Only an acknowledged unicast is ever acknowledged (R22 §2.2.4.1.3).
-        if !header.frame_control.ack_request
-            || header.frame_control.delivery_mode != ApsDeliveryMode::Unicast as u8
-        {
+        if !header.frame_control.ack_request || header.frame_control.delivery_mode != ApsDeliveryMode::Unicast as u8 {
             return;
         }
         self.pending_aps_ack = Some(PendingApsAck {
@@ -1680,13 +1513,8 @@ impl<M: MacDriver> ApsLayer<M> {
         let ext = header.extended_header?;
         // Fragmentation is only defined for acknowledged unicast
         // (R22 §2.2.8.4.5).
-        if !header.frame_control.ack_request
-            || header.frame_control.delivery_mode != ApsDeliveryMode::Unicast as u8
-        {
-            log::warn!(
-                "[APS] dropping fragment from 0x{:04X}: not an acknowledged unicast",
-                nwk_src.0
-            );
+        if !header.frame_control.ack_request || header.frame_control.delivery_mode != ApsDeliveryMode::Unicast as u8 {
+            log::warn!("[APS] dropping fragment from 0x{:04X}: not an acknowledged unicast", nwk_src.0);
             return None;
         }
         // A replayed APS frame counter is never a retransmission: every
@@ -1704,11 +1532,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 header,
                 nwk_src,
                 aps_security,
-                Some(crate::fragment::FragmentAck {
-                    fragmentation: ext.fragmentation,
-                    window_start,
-                    bitfield: 0xFF,
-                }),
+                Some(crate::fragment::FragmentAck { fragmentation: ext.fragmentation, window_start, bitfield: 0xFF }),
             );
             return None;
         }
@@ -1716,17 +1540,10 @@ impl<M: MacDriver> ApsLayer<M> {
         let src_ieee = self.nwk.find_ieee_by_short(nwk_src).and_then(nonzero_ieee);
         let now = self.nwk.mac().monotonic_micros();
         let window_size = self.aib.aps_max_window_size;
-        let block = if ext.fragmentation == crate::frames::FRAG_FIRST {
-            0
-        } else {
-            ext.block_number
-        };
+        let block = if ext.fragmentation == crate::frames::FRAG_FIRST { 0 } else { ext.block_number };
         let outcome = {
-            let payload: &[u8] = if block_in_decrypted_buf {
-                &decrypted_buf.data[..decrypted_buf.len]
-            } else {
-                after_header
-            };
+            let payload: &[u8] =
+                if block_in_decrypted_buf { &decrypted_buf.data[..decrypted_buf.len] } else { after_header };
             self.fragment_rx.insert_block(
                 now,
                 window_size,
@@ -1742,11 +1559,7 @@ impl<M: MacDriver> ApsLayer<M> {
             // The block now lives in the reassembly session.
             decrypted_buf.clear();
         }
-        let rollback = crate::ApsRxRollback::FragmentBlock {
-            src_addr: src,
-            aps_counter: counter,
-            block,
-        };
+        let rollback = crate::ApsRxRollback::FragmentBlock { src_addr: src, aps_counter: counter, block };
         match outcome {
             crate::fragment::FragmentOutcome::Pending { ack, stored } => {
                 if stored {
@@ -1756,35 +1569,20 @@ impl<M: MacDriver> ApsLayer<M> {
                     self.queue_data_ack_inner(header, nwk_src, aps_security, ack);
                 }
                 None
-            }
+            },
             crate::fragment::FragmentOutcome::Complete { ack } => {
-                let len = self.fragment_rx.take_reassembled(
-                    src,
-                    src_ieee,
-                    counter,
-                    &mut decrypted_buf.data,
-                )?;
+                let len = self.fragment_rx.take_reassembled(src, src_ieee, counter, &mut decrypted_buf.data)?;
                 decrypted_buf.len = len;
                 self.record_duplicate(src, counter, Some(ack.window_start));
                 self.pending_rx_rollback = Some(rollback);
                 self.queue_data_ack_inner(header, nwk_src, aps_security, Some(ack));
-                log::debug!(
-                    "[APS] reassembled {} octets from 0x{:04X} counter={}",
-                    len,
-                    src,
-                    counter
-                );
+                log::debug!("[APS] reassembled {} octets from 0x{:04X} counter={}", len, src, counter);
                 Some(())
-            }
+            },
             crate::fragment::FragmentOutcome::Rejected => {
-                log::warn!(
-                    "[APS] rejected fragment block {} from 0x{:04X} counter={}",
-                    block,
-                    src,
-                    counter
-                );
+                log::warn!("[APS] rejected fragment block {} from 0x{:04X} counter={}", block, src, counter);
                 None
-            }
+            },
         }
     }
 
@@ -1821,10 +1619,7 @@ impl<M: MacDriver> ApsLayer<M> {
         aps_used_default_link_key: bool,
     ) {
         let Some(command) = parse_confirm_key_command(data) else {
-            log::warn!(
-                "[APS] ignoring malformed Confirm-Key from 0x{:04X}",
-                nwk_src.0
-            );
+            log::warn!("[APS] ignoring malformed Confirm-Key from 0x{:04X}", nwk_src.0);
             self.note_ignored_confirm_key();
             return;
         };
@@ -1875,10 +1670,7 @@ impl<M: MacDriver> ApsLayer<M> {
             // An authenticated refusal under the negotiated unique key stays a
             // hard failure for the BDB exchange.
             stats.confirm_key_rejections = stats.confirm_key_rejections.wrapping_add(1);
-            log::warn!(
-                "[APS] Confirm-Key rejected by the Trust Center: status=0x{:02X}",
-                command.status
-            );
+            log::warn!("[APS] Confirm-Key rejected by the Trust Center: status=0x{:02X}", command.status);
         }
     }
 
@@ -1890,24 +1682,17 @@ impl<M: MacDriver> ApsLayer<M> {
     }
 
     fn ignore_security_command(&mut self) {
-        self.security_handshake_stats.security_commands_ignored = self
-            .security_handshake_stats
-            .security_commands_ignored
-            .saturating_add(1);
+        self.security_handshake_stats.security_commands_ignored =
+            self.security_handshake_stats.security_commands_ignored.saturating_add(1);
     }
 
     #[cfg(feature = "router")]
-    fn queue_security_indication(
-        &mut self,
-        indication: crate::apsme::ApsmeSecurityIndication,
-    ) -> bool {
+    fn queue_security_indication(&mut self, indication: crate::apsme::ApsmeSecurityIndication) -> bool {
         #[cfg(feature = "router")]
         {
             if self.pending_security_indication.is_some() {
-                self.security_handshake_stats.security_indications_dropped = self
-                    .security_handshake_stats
-                    .security_indications_dropped
-                    .saturating_add(1);
+                self.security_handshake_stats.security_indications_dropped =
+                    self.security_handshake_stats.security_indications_dropped.saturating_add(1);
                 return false;
             }
             self.pending_security_indication = Some(indication);
@@ -1917,27 +1702,18 @@ impl<M: MacDriver> ApsLayer<M> {
         #[cfg(not(feature = "router"))]
         {
             let _ = indication;
-            self.security_handshake_stats.security_indications_dropped = self
-                .security_handshake_stats
-                .security_indications_dropped
-                .saturating_add(1);
+            self.security_handshake_stats.security_indications_dropped =
+                self.security_handshake_stats.security_indications_dropped.saturating_add(1);
             false
         }
     }
 
-    fn authenticated_command_source(
-        &mut self,
-        security: IncomingCommandSecurity,
-    ) -> Option<IeeeAddress> {
+    fn authenticated_command_source(&mut self, security: IncomingCommandSecurity) -> Option<IeeeAddress> {
         // APS security authenticates the end-to-end command originator. NWK
         // security only proves that the last relay holds the network key, so
         // the auxiliary header source is a relay for any multi-hop frame; the
         // command source is the NWK header source (the originator).
-        let source = if security.aps_secured {
-            security.aps_source
-        } else {
-            security.nwk_originator
-        };
+        let source = if security.aps_secured { security.aps_source } else { security.nwk_originator };
         let Some(source) = source else {
             self.ignore_security_command();
             return None;
@@ -1954,11 +1730,7 @@ impl<M: MacDriver> ApsLayer<M> {
     /// the short address, otherwise — for 0x0000 — the centralized Trust
     /// Center. `None` when the originator cannot be identified; the NWK
     /// auxiliary-header source (last hop) is never substituted.
-    fn nwk_originator(
-        &self,
-        nwk_src: ShortAddress,
-        nwk_security: IncomingNwkSecurity,
-    ) -> Option<IeeeAddress> {
+    fn nwk_originator(&self, nwk_src: ShortAddress, nwk_security: IncomingNwkSecurity) -> Option<IeeeAddress> {
         nwk_security
             .originator
             .or_else(|| self.nwk.find_ieee_by_short(nwk_src))
@@ -1993,8 +1765,7 @@ impl<M: MacDriver> ApsLayer<M> {
         }
         let valid = security.aps_source == Some(source)
             && security.aps_key_identifier == Some(crate::security::KEY_ID_DATA_KEY)
-            && (!self.has_unique_trust_center_link_key(&source)
-                || !security.aps_used_default_link_key);
+            && (!self.has_unique_trust_center_link_key(&source) || !security.aps_used_default_link_key);
         if !valid {
             self.ignore_security_command();
         }
@@ -2011,8 +1782,7 @@ impl<M: MacDriver> ApsLayer<M> {
             return;
         };
         let aps_required = self.has_unique_trust_center_link_key(&source_address);
-        if !self.valid_data_key_security(source_address, security, aps_required) || data.len() != 11
-        {
+        if !self.valid_data_key_security(source_address, security, aps_required) || data.len() != 11 {
             if data.len() != 11 {
                 self.ignore_security_command();
             }
@@ -2037,12 +1807,7 @@ impl<M: MacDriver> ApsLayer<M> {
         }
 
         self.queue_security_indication(crate::apsme::ApsmeSecurityIndication::UpdateDevice(
-            crate::apsme::ApsmeUpdateDeviceIndication {
-                source_address,
-                device_address,
-                device_short_address,
-                status,
-            },
+            crate::apsme::ApsmeUpdateDeviceIndication { source_address, device_address, device_short_address, status },
         ));
     }
 
@@ -2074,10 +1839,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 return;
             }
             self.queue_security_indication(crate::apsme::ApsmeSecurityIndication::RemoveDevice(
-                crate::apsme::ApsmeRemoveDeviceIndication {
-                    source_address,
-                    child_address,
-                },
+                crate::apsme::ApsmeRemoveDeviceIndication { source_address, child_address },
             ));
         }
         #[cfg(not(feature = "router"))]
@@ -2096,10 +1858,7 @@ impl<M: MacDriver> ApsLayer<M> {
         if !self.valid_data_key_security(source_address, security, true) {
             return;
         }
-        let Some(key_type) = data
-            .first()
-            .and_then(|value| crate::apsme::ApsRequestKeyType::from_u8(*value))
-        else {
+        let Some(key_type) = data.first().and_then(|value| crate::apsme::ApsRequestKeyType::from_u8(*value)) else {
             self.ignore_security_command();
             return;
         };
@@ -2113,18 +1872,14 @@ impl<M: MacDriver> ApsLayer<M> {
                     return;
                 }
                 Some(partner)
-            }
+            },
             _ => {
                 self.ignore_security_command();
                 return;
-            }
+            },
         };
         self.queue_security_indication(crate::apsme::ApsmeSecurityIndication::RequestKey(
-            crate::apsme::ApsmeRequestKeyIndication {
-                source_address,
-                key_type,
-                partner_address,
-            },
+            crate::apsme::ApsmeRequestKeyIndication { source_address, key_type, partner_address },
         ));
     }
 
@@ -2134,10 +1889,7 @@ impl<M: MacDriver> ApsLayer<M> {
             self.ignore_security_command();
             return;
         }
-        if !security.nwk_authenticated()
-            || security.aps_secured
-            || data.len() != 25
-            || data[0] != WIRE_KEY_TYPE_TC_LINK
+        if !security.nwk_authenticated() || security.aps_secured || data.len() != 25 || data[0] != WIRE_KEY_TYPE_TC_LINK
         {
             self.ignore_security_command();
             return;
@@ -2153,7 +1905,8 @@ impl<M: MacDriver> ApsLayer<M> {
         self.queue_security_indication(crate::apsme::ApsmeSecurityIndication::VerifyKey(
             crate::apsme::ApsmeVerifyKeyIndication {
                 // Verify-Key is NWK-only and can arrive through a relay.
-                // The TC verifies the declared peer's key hash before admission.
+                // The TC verifies the declared peer's key hash before
+                // admission.
                 source_address: declared_source,
                 key_type: data[0],
                 hash,
@@ -2184,19 +1937,12 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Handle an incoming APS Switch-Key command.
     ///
     /// Activates the network key with the specified sequence number.
-    fn handle_switch_key(
-        &mut self,
-        data: &[u8],
-        src: ShortAddress,
-        security: IncomingCommandSecurity,
-    ) {
+    fn handle_switch_key(&mut self, data: &[u8], src: ShortAddress, security: IncomingCommandSecurity) {
         if data.is_empty() {
             log::warn!("[APS] Switch-Key too short");
             return;
         }
-        let trust_center = if self.aib.aps_trust_center_address == BROADCAST_IEEE
-            || !security.nwk_authenticated()
-        {
+        let trust_center = if self.aib.aps_trust_center_address == BROADCAST_IEEE || !security.nwk_authenticated() {
             None
         } else {
             self.authenticated_trust_center_source(src, security)
@@ -2216,32 +1962,21 @@ impl<M: MacDriver> ApsLayer<M> {
         }
         let key_seq = data[0];
         if !self.nwk_mut().switch_active_network_key(key_seq) {
-            log::warn!(
-                "[APS] Switch-Key references unknown network key sequence {}",
-                key_seq
-            );
+            log::warn!("[APS] Switch-Key references unknown network key sequence {}", key_seq);
             return;
         }
-        log::info!(
-            "[APS] Switch-Key: activate key seq={} from 0x{:04X}",
-            key_seq,
-            src.0
-        );
+        log::info!("[APS] Switch-Key: activate key seq={} from 0x{:04X}", key_seq, src.0);
     }
 
-    async fn send_unsecured_aps_command(
-        &mut self,
-        dst: ShortAddress,
-        cmd_payload: &[u8],
-    ) -> Result<u8, ApsStatus> {
+    async fn send_unsecured_aps_command(&mut self, dst: ShortAddress, cmd_payload: &[u8]) -> Result<u8, ApsStatus> {
         let aps_counter = self.next_aps_counter();
         let aps_header = ApsHeader {
             frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Command as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: false,
-                ack_request: false,
+                frame_type:      ApsFrameType::Command as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        false,
+                ack_request:     false,
                 extended_header: false,
             },
             dst_endpoint: None,
@@ -2261,14 +1996,12 @@ impl<M: MacDriver> ApsLayer<M> {
         frame[header_len..header_len + cmd_payload.len()].copy_from_slice(cmd_payload);
         let total = header_len + cmd_payload.len();
         let radius = self.nwk.nib().max_depth.saturating_mul(2);
-        self.nwk
-            .nlde_data_request(dst, radius, &frame[..total], true, false)
-            .await
-            .map_err(nwk_status_to_aps)?;
+        self.nwk.nlde_data_request(dst, radius, &frame[..total], true, false).await.map_err(nwk_status_to_aps)?;
         Ok(aps_counter)
     }
 
-    /// Notify the centralized Trust Center that a child joined, rejoined or left.
+    /// Notify the centralized Trust Center that a child joined, rejoined or
+    /// left.
     ///
     /// A unique Trust Center link key requires APS encryption. With the
     /// preconfigured global key, Zigbee interoperability rules permit sending
@@ -2300,14 +2033,9 @@ impl<M: MacDriver> ApsLayer<M> {
         let default_key = *self.security.default_tc_link_key();
         let has_unique_key = self
             .security
-            .find_key(
-                &trust_center,
-                crate::security::ApsKeyType::TrustCenterLinkKey,
-            )
+            .find_key(&trust_center, crate::security::ApsKeyType::TrustCenterLinkKey)
             .is_some_and(|entry| entry.key != default_key);
-        let material = self
-            .next_current_tc_link_key_material()
-            .ok_or(ApsStatus::SecurityFail)?;
+        let material = self.next_current_tc_link_key_material().ok_or(ApsStatus::SecurityFail)?;
         let encrypted = self
             .send_link_key_secured_command(
                 ShortAddress::COORDINATOR,
@@ -2324,20 +2052,17 @@ impl<M: MacDriver> ApsLayer<M> {
             return encrypted.map(|_| ());
         }
 
-        let nwk_only = self
-            .send_unsecured_aps_command(ShortAddress::COORDINATOR, &command)
-            .await
-            .map(|_| ());
+        let nwk_only = self.send_unsecured_aps_command(ShortAddress::COORDINATOR, &command).await.map(|_| ());
         match (encrypted, nwk_only) {
             (Ok(_), Ok(())) => Ok(()),
             (Ok(_), Err(error)) => {
                 log::warn!("[APS] NWK-only Update-Device copy failed: {error:?}");
                 Ok(())
-            }
+            },
             (Err(error), Ok(())) => {
                 log::warn!("[APS] APS-secured Update-Device copy failed: {error:?}");
                 Ok(())
-            }
+            },
             (Err(_), Err(error)) => Err(error),
         }
     }
@@ -2358,12 +2083,8 @@ impl<M: MacDriver> ApsLayer<M> {
         {
             return Err(ApsStatus::InvalidParameter);
         }
-        let parent_short = self
-            .nwk
-            .find_short_by_ieee(parent_address)
-            .ok_or(ApsStatus::NoShortAddress)?;
-        self.send_remove_device_to(parent_short, parent_address, child_address)
-            .await
+        let parent_short = self.nwk.find_short_by_ieee(parent_address).ok_or(ApsStatus::NoShortAddress)?;
+        self.send_remove_device_to(parent_short, parent_address, child_address).await
     }
 
     /// Address-explicit form used by a Trust Center restoring its durable
@@ -2388,9 +2109,7 @@ impl<M: MacDriver> ApsLayer<M> {
         command[0] = crate::frames::ApsCommandId::RemoveDevice as u8;
         command[1..].copy_from_slice(child_address);
         let local_ieee = self.nwk.nib().ieee_address;
-        let material = self
-            .next_installed_tc_link_key_material(parent_address)
-            .ok_or(ApsStatus::SecurityFail)?;
+        let material = self.next_installed_tc_link_key_material(parent_address).ok_or(ApsStatus::SecurityFail)?;
         self.send_link_key_secured_command(
             parent_short,
             &local_ieee,
@@ -2415,18 +2134,11 @@ impl<M: MacDriver> ApsLayer<M> {
         status: u8,
         key_type: u8,
     ) -> Result<(), ApsStatus> {
-        if *destination == [0u8; 8]
-            || *destination == BROADCAST_IEEE
-            || key_type != WIRE_KEY_TYPE_TC_LINK
-        {
+        if *destination == [0u8; 8] || *destination == BROADCAST_IEEE || key_type != WIRE_KEY_TYPE_TC_LINK {
             return Err(ApsStatus::InvalidParameter);
         }
-        let destination_short = self
-            .nwk
-            .find_short_by_ieee(destination)
-            .ok_or(ApsStatus::NoShortAddress)?;
-        self.send_confirm_key_to(destination_short, destination, status, key_type)
-            .await
+        let destination_short = self.nwk.find_short_by_ieee(destination).ok_or(ApsStatus::NoShortAddress)?;
+        self.send_confirm_key_to(destination_short, destination, status, key_type).await
     }
 
     /// Address-explicit form for a restored Trust Center device record.
@@ -2454,9 +2166,7 @@ impl<M: MacDriver> ApsLayer<M> {
 
         let result = if status == ApsStatus::Success as u8 {
             let local_ieee = self.nwk.nib().ieee_address;
-            let material = self
-                .next_installed_tc_link_key_material(destination)
-                .ok_or(ApsStatus::SecurityFail)?;
+            let material = self.next_installed_tc_link_key_material(destination).ok_or(ApsStatus::SecurityFail)?;
             self.send_link_key_secured_command(
                 destination_short,
                 &local_ieee,
@@ -2468,18 +2178,14 @@ impl<M: MacDriver> ApsLayer<M> {
             )
             .await
         } else {
-            self.send_unsecured_aps_command(destination_short, &command)
-                .await
+            self.send_unsecured_aps_command(destination_short, &command).await
         };
 
         // A floor committed under the confirmed key itself is kept: lowering
         // it would re-admit replays of frames already accepted with this key.
         // Only a floor inherited from the previous key value is reset.
         if result.is_ok() {
-            self.security.reset_stale_incoming_floor(
-                destination,
-                crate::security::ApsKeyType::TrustCenterLinkKey,
-            );
+            self.security.reset_stale_incoming_floor(destination, crate::security::ApsKeyType::TrustCenterLinkKey);
         }
         result.map(|_| ())
     }
@@ -2498,9 +2204,7 @@ impl<M: MacDriver> ApsLayer<M> {
         let parent_short = if *parent_address == local_ieee {
             ShortAddress::COORDINATOR
         } else {
-            self.nwk
-                .find_short_by_ieee(parent_address)
-                .ok_or(ApsStatus::NoShortAddress)?
+            self.nwk.find_short_by_ieee(parent_address).ok_or(ApsStatus::NoShortAddress)?
         };
         self.send_initial_network_key_to(
             parent_short,
@@ -2548,9 +2252,7 @@ impl<M: MacDriver> ApsLayer<M> {
         if parent_short.0 == 0 || parent_short.0 > 0xFFF7 {
             return Err(ApsStatus::InvalidParameter);
         }
-        let material = self
-            .next_installed_tc_link_key_material(child_address)
-            .ok_or(ApsStatus::SecurityFail)?;
+        let material = self.next_installed_tc_link_key_material(child_address).ok_or(ApsStatus::SecurityFail)?;
         let key_transport_key = crate::Secret(
             crate::security::derive_key_transport_key_with(self.nwk.mac_mut(), &material.key)
                 .ok_or(ApsStatus::SecurityFail)?,
@@ -2584,9 +2286,7 @@ impl<M: MacDriver> ApsLayer<M> {
         tunnel_command[0] = crate::frames::ApsCommandId::Tunnel as u8;
         tunnel_command[1..9].copy_from_slice(child_address);
         tunnel_command[9..9 + tunneled_len].copy_from_slice(&tunneled_frame[..tunneled_len]);
-        self.send_unsecured_aps_command(parent_short, &tunnel_command[..9 + tunneled_len])
-            .await
-            .map(|_| ())
+        self.send_unsecured_aps_command(parent_short, &tunnel_command[..9 + tunneled_len]).await.map(|_| ())
     }
 
     /// Transport an application link key to one endpoint of the requested
@@ -2607,12 +2307,8 @@ impl<M: MacDriver> ApsLayer<M> {
         {
             return Err(ApsStatus::InvalidParameter);
         }
-        let destination_short = self
-            .nwk
-            .find_short_by_ieee(destination)
-            .ok_or(ApsStatus::NoShortAddress)?;
-        self.send_application_link_key_to(destination_short, destination, partner, key, initiator)
-            .await
+        let destination_short = self.nwk.find_short_by_ieee(destination).ok_or(ApsStatus::NoShortAddress)?;
+        self.send_application_link_key_to(destination_short, destination, partner, key, initiator).await
     }
 
     /// Address-explicit application-key transport for a restored TC record.
@@ -2635,9 +2331,7 @@ impl<M: MacDriver> ApsLayer<M> {
         {
             return Err(ApsStatus::InvalidParameter);
         }
-        let material = self
-            .next_installed_tc_link_key_material(destination)
-            .ok_or(ApsStatus::SecurityFail)?;
+        let material = self.next_installed_tc_link_key_material(destination).ok_or(ApsStatus::SecurityFail)?;
         let key_load_key = crate::Secret(
             crate::security::derive_key_load_key_with(self.nwk.mac_mut(), &material.key)
                 .ok_or(ApsStatus::SecurityFail)?,
@@ -2664,8 +2358,7 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// Whether this device is the configured centralized Trust Center.
     pub fn is_trust_center(&self) -> bool {
-        centralized_trust_center(self.aib.aps_trust_center_address)
-            == Some(self.nwk.nib().ieee_address)
+        centralized_trust_center(self.aib.aps_trust_center_address) == Some(self.nwk.nib().ieee_address)
     }
 
     /// Deliver an Update-Device indication locally when the Trust Center is
@@ -2686,40 +2379,29 @@ impl<M: MacDriver> ApsLayer<M> {
         {
             return Err(ApsStatus::InvalidParameter);
         }
-        let indication = crate::apsme::ApsmeSecurityIndication::UpdateDevice(
-            crate::apsme::ApsmeUpdateDeviceIndication {
+        let indication =
+            crate::apsme::ApsmeSecurityIndication::UpdateDevice(crate::apsme::ApsmeUpdateDeviceIndication {
                 source_address: self.nwk.nib().ieee_address,
                 device_address,
                 device_short_address,
                 status,
-            },
-        );
-        if self.queue_security_indication(indication) {
-            Ok(())
-        } else {
-            Err(ApsStatus::TableFull)
-        }
+            });
+        if self.queue_security_indication(indication) { Ok(()) } else { Err(ApsStatus::TableFull) }
     }
 
     /// Return and clear the parsed Trust Center / parent security indication.
     #[cfg(feature = "router")]
-    pub fn take_pending_security_indication(
-        &mut self,
-    ) -> Option<crate::apsme::ApsmeSecurityIndication> {
+    pub fn take_pending_security_indication(&mut self) -> Option<crate::apsme::ApsmeSecurityIndication> {
         self.pending_security_indication.take()
     }
 
     /// Whether an upper layer must durably apply the returned security
     /// indication before its replay floor and incoming APS ACK may commit.
     #[cfg(feature = "router")]
-    pub const fn security_indication_persistence_pending(&self) -> bool {
-        self.pending_security_indication_persistence
-    }
+    pub const fn security_indication_persistence_pending(&self) -> bool { self.pending_security_indication_persistence }
 
     #[cfg(feature = "router")]
-    pub const fn pending_security_indication_replay(
-        &self,
-    ) -> Option<crate::security::ApsReplayCounter> {
+    pub const fn pending_security_indication_replay(&self) -> Option<crate::security::ApsReplayCounter> {
         self.pending_security_indication_replay
     }
 
@@ -2734,9 +2416,7 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// Return and clear the APS Tunnel command captured during receive.
     #[cfg(any(feature = "router", test))]
-    pub fn take_pending_tunnel(&mut self) -> Option<PendingApsTunnel> {
-        self.pending_tunnel.take()
-    }
+    pub fn take_pending_tunnel(&mut self) -> Option<PendingApsTunnel> { self.pending_tunnel.take() }
 
     /// Forward one tunneled APS command to its joining child.
     ///
@@ -2745,10 +2425,7 @@ impl<M: MacDriver> ApsLayer<M> {
     /// must be unsecured because the child does not know that key yet.
     #[cfg(any(feature = "router", test))]
     pub async fn forward_tunnel(&mut self, tunnel: &PendingApsTunnel) -> Result<(), ApsStatus> {
-        let destination = self
-            .nwk
-            .known_child_by_ieee(&tunnel.destination)
-            .ok_or(ApsStatus::NoShortAddress)?;
+        let destination = self.nwk.known_child_by_ieee(&tunnel.destination).ok_or(ApsStatus::NoShortAddress)?;
         let radius = self.nwk.nib().max_depth.saturating_mul(2);
         self.nwk
             .nlde_data_request(destination, radius, tunnel.frame(), false, false)
@@ -2771,8 +2448,7 @@ impl<M: MacDriver> ApsLayer<M> {
         child_ieee: &IeeeAddress,
         sequence: u8,
     ) -> Result<(), ApsStatus> {
-        let tc = centralized_trust_center(self.aib.aps_trust_center_address)
-            .ok_or(ApsStatus::InvalidParameter)?;
+        let tc = centralized_trust_center(self.aib.aps_trust_center_address).ok_or(ApsStatus::InvalidParameter)?;
         if self.nwk.known_child_by_ieee(child_ieee) != Some(child)
             || !self.nwk.child_is_authorized(child_ieee)
             || !self
@@ -2802,11 +2478,7 @@ impl<M: MacDriver> ApsLayer<M> {
         frame[21..29].copy_from_slice(&BROADCAST_NETWORK_KEY_DESTINATION);
         frame[29..37].copy_from_slice(&tc);
         frame[1] = self.next_aps_counter();
-        self.nwk
-            .send_network_key_update_to_child(child, &frame, sequence)
-            .await
-            .map(|_| ())
-            .map_err(nwk_status_to_aps)
+        self.nwk.send_network_key_update_to_child(child, &frame, sequence).await.map(|_| ()).map_err(nwk_status_to_aps)
     }
 
     /// Build and send an APSME-REQUEST-KEY to the Trust Center.
@@ -2823,9 +2495,7 @@ impl<M: MacDriver> ApsLayer<M> {
             crate::frames::ApsCommandId::RequestKey as u8, // 0x08
             0x04,                                          // key_type = TC Link Key
         ];
-        let material = self
-            .next_current_tc_link_key_material()
-            .ok_or(ApsStatus::SecurityFail)?;
+        let material = self.next_current_tc_link_key_material().ok_or(ApsStatus::SecurityFail)?;
         self.send_link_key_secured_command(
             tc_addr,
             &local_ieee,
@@ -2863,17 +2533,10 @@ impl<M: MacDriver> ApsLayer<M> {
             return Err(ApsStatus::InvalidParameter);
         }
 
-        let base_key = self
-            .security
-            .distributed_security_link_key()
-            .copied()
+        let base_key = self.security.distributed_security_link_key().copied().ok_or(ApsStatus::SecurityFail)?;
+        let key_transport_key = crate::security::derive_key_transport_key_with(self.nwk.mac_mut(), &base_key)
             .ok_or(ApsStatus::SecurityFail)?;
-        let key_transport_key =
-            crate::security::derive_key_transport_key_with(self.nwk.mac_mut(), &base_key)
-                .ok_or(ApsStatus::SecurityFail)?;
-        let frame_counter = self
-            .next_default_tc_link_key_frame_counter()
-            .ok_or(ApsStatus::SecurityFail)?;
+        let frame_counter = self.next_default_tc_link_key_frame_counter().ok_or(ApsStatus::SecurityFail)?;
         let local_ieee = self.nwk.nib().ieee_address;
 
         let mut command = crate::Secret::<35>::zeroed();
@@ -2907,10 +2570,7 @@ impl<M: MacDriver> ApsLayer<M> {
         key_seq_number: u8,
         src_ieee: &IeeeAddress,
     ) -> Result<(), ApsStatus> {
-        log::info!(
-            "[APS] Sending Transport-Key to 0x{:04X} type={key_type}",
-            dst.0
-        );
+        log::info!("[APS] Sending Transport-Key to 0x{:04X} type={key_type}", dst.0);
         let mut payload = crate::Secret::<35>::zeroed();
         payload[0] = crate::frames::ApsCommandId::TransportKey as u8;
         payload[1] = key_type;
@@ -2926,40 +2586,32 @@ impl<M: MacDriver> ApsLayer<M> {
                 });
                 payload[27..35].copy_from_slice(src_ieee);
                 35
-            }
+            },
             0x03 => {
                 payload[18..26].copy_from_slice(dst_ieee);
                 payload[26] = 0;
                 27
-            }
+            },
             0x04 => {
                 payload[18..26].copy_from_slice(dst_ieee);
                 payload[26..34].copy_from_slice(src_ieee);
                 34
-            }
+            },
             _ => return Err(ApsStatus::InvalidParameter),
         };
         if broadcast_network_key {
             if !self.is_trust_center() {
                 return Err(ApsStatus::InvalidParameter);
             }
-            return self
-                .send_unsecured_aps_command(ShortAddress::BROADCAST, &payload[..payload_len])
-                .await
-                .map(|_| ());
+            return self.send_unsecured_aps_command(ShortAddress::BROADCAST, &payload[..payload_len]).await.map(|_| ());
         }
 
-        let material = self
-            .next_link_key_material_for(dst_ieee)
-            .ok_or(ApsStatus::SecurityFail)?;
+        let material = self.next_link_key_material_for(dst_ieee).ok_or(ApsStatus::SecurityFail)?;
         let (security_key, key_identifier) = if key_type == 0x01 {
             (
                 crate::Secret(
-                    crate::security::derive_key_transport_key_with(
-                        self.nwk.mac_mut(),
-                        &material.key,
-                    )
-                    .ok_or(ApsStatus::SecurityFail)?,
+                    crate::security::derive_key_transport_key_with(self.nwk.mac_mut(), &material.key)
+                        .ok_or(ApsStatus::SecurityFail)?,
                 ),
                 crate::security::KEY_ID_KEY_TRANSPORT,
             )
@@ -2999,10 +2651,7 @@ impl<M: MacDriver> ApsLayer<M> {
         if !self.is_trust_center() {
             return Err(ApsStatus::InvalidParameter);
         }
-        log::info!(
-            "[APS] Sending Switch-Key to 0x{:04X} seq={key_seq_number}",
-            dst.0
-        );
+        log::info!("[APS] Sending Switch-Key to 0x{:04X} seq={key_seq_number}", dst.0);
         // cmd_id(1) + key_seq(1)
         let payload = [crate::frames::ApsCommandId::SwitchKey as u8, key_seq_number];
         if *dst_ieee == BROADCAST_IEEE {
@@ -3012,9 +2661,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 .map(|_| ());
         }
         let local_ieee = self.nwk.nib().ieee_address;
-        let material = self
-            .next_link_key_material_for(dst_ieee)
-            .ok_or(ApsStatus::SecurityFail)?;
+        let material = self.next_link_key_material_for(dst_ieee).ok_or(ApsStatus::SecurityFail)?;
         self.send_link_key_secured_command(
             dst,
             &local_ieee,
@@ -3036,10 +2683,7 @@ impl<M: MacDriver> ApsLayer<M> {
         key_type: u8,
         hash: &[u8; 16],
     ) -> Result<(), ApsStatus> {
-        log::info!(
-            "[APS] Sending Verify-Key to 0x{:04X} type={key_type}",
-            dst.0
-        );
+        log::info!("[APS] Sending Verify-Key to 0x{:04X} type={key_type}", dst.0);
         let payload = build_verify_key_command(src_ieee, key_type, hash);
         // R22 §4.4.10 requires every APS command frame to clear ACK Request;
         // Confirm-Key, not an APS acknowledgement, carries the Trust Center's
@@ -3047,10 +2691,7 @@ impl<M: MacDriver> ApsLayer<M> {
         let aps_counter = self.send_unsecured_aps_command(dst, &payload).await?;
         self.security_handshake_stats.last_verify_key_frame_counter = 0;
         self.security_handshake_stats.last_verify_key_aps_counter = aps_counter;
-        self.security_handshake_stats.verify_key_sent = self
-            .security_handshake_stats
-            .verify_key_sent
-            .wrapping_add(1);
+        self.security_handshake_stats.verify_key_sent = self.security_handshake_stats.verify_key_sent.wrapping_add(1);
         Ok(())
     }
 
@@ -3061,23 +2702,22 @@ impl<M: MacDriver> ApsLayer<M> {
     /// R22.
     pub async fn send_tc_verify_key(&mut self, tc_addr: ShortAddress) -> Result<(), ApsStatus> {
         let local_ieee = self.nwk.nib().ieee_address;
-        let tc_ieee =
-            nonzero_ieee(self.aib.aps_trust_center_address).ok_or(ApsStatus::SecurityFail)?;
+        let tc_ieee = nonzero_ieee(self.aib.aps_trust_center_address).ok_or(ApsStatus::SecurityFail)?;
         let tc_key = self
             .security
             .find_key(&tc_ieee, crate::security::ApsKeyType::TrustCenterLinkKey)
             .map(|entry| entry.key)
             .ok_or(ApsStatus::SecurityFail)?;
-        let hash = crate::security::derive_verify_key_hash_with(self.nwk.mac_mut(), &tc_key)
-            .ok_or(ApsStatus::SecurityFail)?;
+        let hash =
+            crate::security::derive_verify_key_hash_with(self.nwk.mac_mut(), &tc_key).ok_or(ApsStatus::SecurityFail)?;
         self.security_handshake_stats.last_verify_key_trust_center = tc_ieee;
-        self.send_verify_key(tc_addr, &local_ieee, WIRE_KEY_TYPE_TC_LINK, &hash)
-            .await
+        self.send_verify_key(tc_addr, &local_ieee, WIRE_KEY_TYPE_TC_LINK, &hash).await
     }
 
     #[cfg(not(feature = "global-aps-counter"))]
     fn next_default_tc_link_key_frame_counter(&mut self) -> Option<u32> {
-        // The preconfigured global TC link key uses the same persistent outgoing security counter as NWK security. This matches the Telink
+        // The preconfigured global TC link key uses the same persistent
+        // outgoing security counter as NWK security. This matches the Telink
         // stack and prevents Request-Key from restarting at zero after boot.
         self.nwk.nib_mut().next_frame_counter()
     }
@@ -3099,9 +2739,8 @@ impl<M: MacDriver> ApsLayer<M> {
         let trust_center = centralized_trust_center(self.aib.aps_trust_center_address);
         // The centralized Trust Center sits at 0x0000; its key-pair entry is
         // usable even when no address-map entry resolves the short address.
-        let resolved = destination
-            .copied()
-            .or_else(|| trust_center.filter(|_| nwk_destination == ShortAddress::COORDINATOR));
+        let resolved =
+            destination.copied().or_else(|| trust_center.filter(|_| nwk_destination == ShortAddress::COORDINATOR));
         let destination = resolved.as_ref();
         if let Some(destination) = destination
             && let Some(entry) = self.security.find_any_key(destination)
@@ -3109,17 +2748,10 @@ impl<M: MacDriver> ApsLayer<M> {
             let key = entry.key;
             return Some(if key == *self.security.default_tc_link_key() {
                 crate::security::ApsKeyOrigin::PreconfiguredGlobal
-            } else if self
-                .security
-                .distributed_security_link_key()
-                .is_some_and(|global| key == *global)
-            {
+            } else if self.security.distributed_security_link_key().is_some_and(|global| key == *global) {
                 crate::security::ApsKeyOrigin::DistributedGlobal
             } else {
-                crate::security::ApsKeyOrigin::KeyPair {
-                    partner: *destination,
-                    key_type: entry.key_type,
-                }
+                crate::security::ApsKeyOrigin::KeyPair { partner: *destination, key_type: entry.key_type }
             });
         }
         let to_trust_center = trust_center.is_some() && destination.copied() == trust_center;
@@ -3136,11 +2768,7 @@ impl<M: MacDriver> ApsLayer<M> {
         let origin = self.aps_data_key_origin(destination, nwk_destination)?;
         let key = self.security.key_for_origin(&origin)?;
         let frame_counter = self.next_frame_counter_for(&origin)?;
-        Some(OutgoingApsSecurity {
-            key,
-            frame_counter,
-            origin,
-        })
+        Some(OutgoingApsSecurity { key, frame_counter, origin })
     }
 
     fn next_key_pair_material(
@@ -3156,11 +2784,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 origin: crate::security::ApsKeyOrigin::PreconfiguredGlobal,
             });
         }
-        if self
-            .security
-            .distributed_security_link_key()
-            .is_some_and(|global| key == *global)
-        {
+        if self.security.distributed_security_link_key().is_some_and(|global| key == *global) {
             return Some(OutgoingApsSecurity {
                 key,
                 frame_counter: self.next_default_tc_link_key_frame_counter()?,
@@ -3171,10 +2795,7 @@ impl<M: MacDriver> ApsLayer<M> {
         Some(OutgoingApsSecurity {
             key,
             frame_counter: self.security.next_frame_counter(partner, key_type)?,
-            origin: crate::security::ApsKeyOrigin::KeyPair {
-                partner: *partner,
-                key_type,
-            },
+            origin: crate::security::ApsKeyOrigin::KeyPair { partner: *partner, key_type },
         })
     }
 
@@ -3182,18 +2803,14 @@ impl<M: MacDriver> ApsLayer<M> {
     ///
     /// Returns `None` when the key-pair entry is gone or its durably reserved
     /// counter range is exhausted — never a reused counter.
-    pub(crate) fn next_frame_counter_for(
-        &mut self,
-        origin: &crate::security::ApsKeyOrigin,
-    ) -> Option<u32> {
+    pub(crate) fn next_frame_counter_for(&mut self, origin: &crate::security::ApsKeyOrigin) -> Option<u32> {
         match origin {
             crate::security::ApsKeyOrigin::KeyPair { partner, key_type } => {
                 self.security.next_frame_counter(partner, *key_type)
-            }
-            crate::security::ApsKeyOrigin::PreconfiguredGlobal
-            | crate::security::ApsKeyOrigin::DistributedGlobal => {
+            },
+            crate::security::ApsKeyOrigin::PreconfiguredGlobal | crate::security::ApsKeyOrigin::DistributedGlobal => {
                 self.next_default_tc_link_key_frame_counter()
-            }
+            },
         }
     }
 
@@ -3266,15 +2883,10 @@ impl<M: MacDriver> ApsLayer<M> {
         let aad_len = aps_header.len() + sec_hdr_len;
         let mut authenticated_header = [0u8; 64];
         authenticated_header[..aad_len].copy_from_slice(&frame[..aad_len]);
-        authenticated_header[aps_header.len()] = (authenticated_header[aps_header.len()] & !0x07)
-            | crate::security::SEC_LEVEL_ENC_MIC_32;
-        let encrypted = self.security.encrypt_with(
-            self.nwk.mac_mut(),
-            &authenticated_header[..aad_len],
-            payload,
-            key,
-            sec_hdr,
-        )?;
+        authenticated_header[aps_header.len()] =
+            (authenticated_header[aps_header.len()] & !0x07) | crate::security::SEC_LEVEL_ENC_MIC_32;
+        let encrypted =
+            self.security.encrypt_with(self.nwk.mac_mut(), &authenticated_header[..aad_len], payload, key, sec_hdr)?;
         if aad_len + encrypted.len() > frame.len() {
             return None;
         }
@@ -3284,45 +2896,31 @@ impl<M: MacDriver> ApsLayer<M> {
 
     fn next_current_tc_link_key_material(&mut self) -> Option<OutgoingApsSecurity> {
         if let Some(tc_ieee) = nonzero_ieee(self.aib.aps_trust_center_address)
-            && self
-                .security
-                .find_key(&tc_ieee, crate::security::ApsKeyType::TrustCenterLinkKey)
-                .is_some()
+            && self.security.find_key(&tc_ieee, crate::security::ApsKeyType::TrustCenterLinkKey).is_some()
         {
-            let material = self.next_key_pair_material(
-                &tc_ieee,
-                crate::security::ApsKeyType::TrustCenterLinkKey,
-            )?;
+            let material = self.next_key_pair_material(&tc_ieee, crate::security::ApsKeyType::TrustCenterLinkKey)?;
             return Some(material);
         }
 
         Some(OutgoingApsSecurity {
-            key: *self.security.default_tc_link_key(),
+            key:           *self.security.default_tc_link_key(),
             frame_counter: self.next_default_tc_link_key_frame_counter()?,
-            origin: crate::security::ApsKeyOrigin::PreconfiguredGlobal,
+            origin:        crate::security::ApsKeyOrigin::PreconfiguredGlobal,
         })
     }
 
     fn next_link_key_material_for(&mut self, partner: &IeeeAddress) -> Option<OutgoingApsSecurity> {
-        if self
-            .security
-            .find_key(partner, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .is_some()
-        {
-            return self
-                .next_key_pair_material(partner, crate::security::ApsKeyType::TrustCenterLinkKey);
+        if self.security.find_key(partner, crate::security::ApsKeyType::TrustCenterLinkKey).is_some() {
+            return self.next_key_pair_material(partner, crate::security::ApsKeyType::TrustCenterLinkKey);
         }
         Some(OutgoingApsSecurity {
-            key: *self.security.default_tc_link_key(),
+            key:           *self.security.default_tc_link_key(),
             frame_counter: self.next_default_tc_link_key_frame_counter()?,
-            origin: crate::security::ApsKeyOrigin::PreconfiguredGlobal,
+            origin:        crate::security::ApsKeyOrigin::PreconfiguredGlobal,
         })
     }
 
-    fn next_installed_tc_link_key_material(
-        &mut self,
-        partner: &IeeeAddress,
-    ) -> Option<OutgoingApsSecurity> {
+    fn next_installed_tc_link_key_material(&mut self, partner: &IeeeAddress) -> Option<OutgoingApsSecurity> {
         self.next_key_pair_material(partner, crate::security::ApsKeyType::TrustCenterLinkKey)
     }
 
@@ -3381,11 +2979,10 @@ impl<M: MacDriver> ApsLayer<M> {
         let frame: &[u8] = match ack_info.aps_security {
             Some(origin) if aps_secured => {
                 let src_ieee = self.nwk.nib().ieee_address;
-                secured_frame = self
-                    .secure_with_origin(&origin, src_ieee, &buf[..hdr_len], &[])
-                    .ok_or(ApsStatus::SecurityFail)?;
+                secured_frame =
+                    self.secure_with_origin(&origin, src_ieee, &buf[..hdr_len], &[]).ok_or(ApsStatus::SecurityFail)?;
                 &secured_frame
-            }
+            },
             _ => &buf[..hdr_len],
         };
 
@@ -3396,34 +2993,20 @@ impl<M: MacDriver> ApsLayer<M> {
             .map_err(|_| ApsStatus::NoAck)?;
         self.pending_aps_ack = None;
 
-        log::debug!(
-            "[APS] Sent ACK (counter={}) to 0x{:04X}",
-            ack_info.aps_counter,
-            ack_info.dst_addr.0
-        );
+        log::debug!("[APS] Sent ACK (counter={}) to 0x{:04X}", ack_info.aps_counter, ack_info.dst_addr.0);
         Ok(())
     }
 
-    /// Drop a queued incoming APS acknowledgement after durable processing failed.
-    pub fn discard_pending_aps_ack(&mut self) {
-        self.pending_aps_ack = None;
-    }
+    /// Drop a queued incoming APS acknowledgement after durable processing
+    /// failed.
+    pub fn discard_pending_aps_ack(&mut self) { self.pending_aps_ack = None; }
 
     /// Handle an incoming APS Transport-Key command.
     ///
     /// Parses the key data and installs it into the appropriate security
     /// context (NWK key → NwkSecurity, link key → APS security table).
-    fn handle_transport_key(
-        &mut self,
-        data: &[u8],
-        src: ShortAddress,
-        security: IncomingCommandSecurity,
-    ) {
-        aps_diag!(
-            "[APS] Transport-Key! {} bytes from 0x{:04X}",
-            data.len(),
-            src.0
-        );
+    fn handle_transport_key(&mut self, data: &[u8], src: ShortAddress, security: IncomingCommandSecurity) {
+        aps_diag!("[APS] Transport-Key! {} bytes from 0x{:04X}", data.len(), src.0);
         if data.len() < 17 {
             aps_diag!("[APS] Transport-Key payload too short");
             return;
@@ -3453,18 +3036,14 @@ impl<M: MacDriver> ApsLayer<M> {
         match key_type {
             0x01 | 0x05 => {
                 // Standard / legacy high-security Network Key descriptor.
-                if (security.aps_secured
-                    && security.aps_key_identifier != Some(crate::security::KEY_ID_KEY_TRANSPORT))
+                if (security.aps_secured && security.aps_key_identifier != Some(crate::security::KEY_ID_KEY_TRANSPORT))
                     || (!security.aps_secured && !security.nwk_authenticated())
                 {
                     log::warn!("[APS] Transport-Key: invalid network-key protection");
                     return;
                 }
                 if data.len() < 34 {
-                    log::warn!(
-                        "[APS] Transport-Key: network-key descriptor too short ({} bytes)",
-                        data.len()
-                    );
+                    log::warn!("[APS] Transport-Key: network-key descriptor too short ({} bytes)", data.len());
                     return;
                 }
                 let key_seq = data[17];
@@ -3475,12 +3054,8 @@ impl<M: MacDriver> ApsLayer<M> {
                     log::warn!("[APS] Transport-Key: network key is for another device");
                     return;
                 }
-                if broadcast_update
-                    && (!security.nwk_authenticated() || self.nwk.security().active_key().is_none())
-                {
-                    log::warn!(
-                        "[APS] Transport-Key: broadcast network-key update lacks NWK authentication"
-                    );
+                if broadcast_update && (!security.nwk_authenticated() || self.nwk.security().active_key().is_none()) {
+                    log::warn!("[APS] Transport-Key: broadcast network-key update lacks NWK authentication");
                     return;
                 }
                 let mut tc_ieee = [0u8; 8];
@@ -3494,9 +3069,7 @@ impl<M: MacDriver> ApsLayer<M> {
                     return;
                 }
                 if !initial_key && self.aib.aps_trust_center_address == BROADCAST_IEEE {
-                    log::warn!(
-                        "[APS] Transport-Key: network-key updates are invalid in distributed security"
-                    );
+                    log::warn!("[APS] Transport-Key: network-key updates are invalid in distributed security");
                     return;
                 }
                 let join_method = if tc_ieee == BROADCAST_IEEE {
@@ -3507,9 +3080,7 @@ impl<M: MacDriver> ApsLayer<M> {
                         || security.aps_used_default_link_key
                         || src != self.nwk.nib().parent_address
                     {
-                        log::warn!(
-                            "[APS] Transport-Key: invalid distributed-security key transport"
-                        );
+                        log::warn!("[APS] Transport-Key: invalid distributed-security key transport");
                         return;
                     }
                     self.aib_mut().aps_trust_center_address = BROADCAST_IEEE;
@@ -3519,32 +3090,26 @@ impl<M: MacDriver> ApsLayer<M> {
                         log::warn!("[APS] Transport-Key: invalid Trust Center source");
                         return;
                     };
-                    let Some(authenticated_tc) = self
-                        .authenticated_trust_center_source(src, security)
-                        .or_else(|| {
-                            // A parent's child-facing update is a fresh NWK
-                            // unicast, not an APS-authenticated TC-origin frame.
-                            // Preserve the zero descriptor destination.
-                            // This narrow interoperability exception is only
-                            // for our configured parent and configured TC;
-                            // arbitrary NWK origins cannot claim TC authority.
-                            (!initial_key
-                                && broadcast_update
-                                && !security.aps_secured
-                                && security.nwk_authenticated()
-                                && src == self.nwk.nib().parent_address
-                                && src.0 < 0xFFF8)
-                                .then(|| {
-                                    centralized_trust_center(self.aib.aps_trust_center_address)
-                                })
-                                .flatten()
-                        })
-                    else {
+                    let Some(authenticated_tc) = self.authenticated_trust_center_source(src, security).or_else(|| {
+                        // A parent's child-facing update is a fresh NWK
+                        // unicast, not an APS-authenticated TC-origin frame.
+                        // Preserve the zero descriptor destination.
+                        // This narrow interoperability exception is only
+                        // for our configured parent and configured TC;
+                        // arbitrary NWK origins cannot claim TC authority.
+                        (!initial_key
+                            && broadcast_update
+                            && !security.aps_secured
+                            && security.nwk_authenticated()
+                            && src == self.nwk.nib().parent_address
+                            && src.0 < 0xFFF8)
+                            .then(|| centralized_trust_center(self.aib.aps_trust_center_address))
+                            .flatten()
+                    }) else {
                         log::warn!("[APS] rejecting unauthenticated Transport-Key command");
                         return;
                     };
-                    let source_mismatch =
-                        security.aps_used_distributed_link_key || tc_ieee != authenticated_tc;
+                    let source_mismatch = security.aps_used_distributed_link_key || tc_ieee != authenticated_tc;
                     if source_mismatch {
                         log::warn!("[APS] Transport-Key: Trust Center source mismatch");
                         return;
@@ -3562,8 +3127,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 // high-security keys as standard Network Keys.
                 #[cfg(feature = "router")]
                 {
-                    self.network_key_forwarding_intent =
-                        Some(crate::NetworkKeyForwardingIntent::Stop);
+                    self.network_key_forwarding_intent = Some(crate::NetworkKeyForwardingIntent::Stop);
                     if self.network_key_persistence_enabled {
                         self.pending_network_key_persistence = true;
                     }
@@ -3583,54 +3147,40 @@ impl<M: MacDriver> ApsLayer<M> {
                         self.pending_network_key_persistence = true;
                     }
                     aps_diag!("[APS] NWK key installed");
-                } else if !self
-                    .nwk_mut()
-                    .security_mut()
-                    .stage_network_key(*key, key_seq)
-                {
-                    log::warn!(
-                        "[APS] Transport-Key: sequence {} conflicts with the active key",
-                        key_seq
-                    );
+                } else if !self.nwk_mut().security_mut().stage_network_key(*key, key_seq) {
+                    log::warn!("[APS] Transport-Key: sequence {} conflicts with the active key", key_seq);
                 } else {
                     #[cfg(feature = "router")]
                     if broadcast_update {
-                        self.network_key_forwarding_intent =
-                            Some(crate::NetworkKeyForwardingIntent::Forward(key_seq));
+                        self.network_key_forwarding_intent = Some(crate::NetworkKeyForwardingIntent::Forward(key_seq));
                     }
                     if self.network_key_persistence_enabled {
                         self.pending_network_key_persistence = true;
                     }
                     aps_diag!("[APS] NWK key installed");
                 }
-            }
+            },
             0x03 => {
                 // Application Link Key
-                // Payload: key_type(1) + key(16) + partner_ieee(8) + initiator_flag(1)
+                // Payload: key_type(1) + key(16) + partner_ieee(8) +
+                // initiator_flag(1)
                 if !self.application_link_key_installation_enabled {
-                    log::warn!(
-                        "[APS] Transport-Key: application link keys require durable APS-table storage"
-                    );
+                    log::warn!("[APS] Transport-Key: application link keys require durable APS-table storage");
                     return;
                 }
-                let Some(authenticated_tc) = self.authenticated_trust_center_source(src, security)
-                else {
+                let Some(authenticated_tc) = self.authenticated_trust_center_source(src, security) else {
                     log::warn!("[APS] rejecting unauthenticated Transport-Key command");
                     return;
                 };
                 if !security.aps_secured
                     || security.aps_key_identifier != Some(crate::security::KEY_ID_KEY_LOAD)
-                    || centralized_trust_center(self.aib.aps_trust_center_address)
-                        != Some(authenticated_tc)
+                    || centralized_trust_center(self.aib.aps_trust_center_address) != Some(authenticated_tc)
                 {
                     log::warn!("[APS] Transport-Key: invalid application-key protection");
                     return;
                 }
                 if data.len() < 26 {
-                    log::warn!(
-                        "[APS] Transport-Key: App Link Key too short ({} bytes)",
-                        data.len()
-                    );
+                    log::warn!("[APS] Transport-Key: App Link Key too short ({} bytes)", data.len());
                     return;
                 }
                 let mut partner_ieee = [0u8; 8];
@@ -3642,30 +3192,17 @@ impl<M: MacDriver> ApsLayer<M> {
                     || partner_ieee == BROADCAST_IEEE
                     || partner_ieee == self.nwk.nib().ieee_address
                 {
-                    log::warn!(
-                        "[APS] Transport-Key: invalid application-key partner {:02X?}",
-                        partner_ieee
-                    );
+                    log::warn!("[APS] Transport-Key: invalid application-key partner {:02X?}", partner_ieee);
                     self.ignore_security_command();
                     return;
                 }
-                log::info!(
-                    "[APS] Transport-Key: App Link Key from 0x{:04X}, partner={:02X?}",
-                    src.0,
-                    partner_ieee,
-                );
+                log::info!("[APS] Transport-Key: App Link Key from 0x{:04X}, partner={:02X?}", src.0, partner_ieee,);
                 if self
                     .security()
-                    .find_key(
-                        &partner_ieee,
-                        crate::security::ApsKeyType::ApplicationLinkKey,
-                    )
+                    .find_key(&partner_ieee, crate::security::ApsKeyType::ApplicationLinkKey)
                     .is_some_and(|existing| existing.key == *key)
                 {
-                    log::info!(
-                        "[APS] Duplicate application link key retained for partner {:02X?}",
-                        partner_ieee
-                    );
+                    log::info!("[APS] Duplicate application link key retained for partner {:02X?}", partner_ieee);
                     return;
                 }
                 let entry = crate::security::ApsLinkKeyEntry {
@@ -3680,42 +3217,28 @@ impl<M: MacDriver> ApsLayer<M> {
                 match self.security_mut().add_key(entry) {
                     Ok(()) => {
                         self.pending_application_key_persistence = true;
-                        log::info!(
-                            "[APS] Application link key installed for partner {:02X?}",
-                            partner_ieee
-                        );
-                    }
-                    Err(_) => log::error!(
-                        "[APS] Application link key table full for partner {:02X?}",
-                        partner_ieee
-                    ),
+                        log::info!("[APS] Application link key installed for partner {:02X?}", partner_ieee);
+                    },
+                    Err(_) => log::error!("[APS] Application link key table full for partner {:02X?}", partner_ieee),
                 }
-            }
+            },
             0x04 => {
                 // Trust Center Link Key
                 // Payload: key_type(1) + key(16) + dest_ieee(8) + src_ieee(8)
                 if self.aib.aps_trust_center_address == BROADCAST_IEEE {
-                    log::warn!(
-                        "[APS] Transport-Key: Trust Center keys are invalid in distributed security"
-                    );
+                    log::warn!("[APS] Transport-Key: Trust Center keys are invalid in distributed security");
                     return;
                 }
-                let Some(authenticated_tc) = self.authenticated_trust_center_source(src, security)
-                else {
+                let Some(authenticated_tc) = self.authenticated_trust_center_source(src, security) else {
                     log::warn!("[APS] rejecting unauthenticated Transport-Key command");
                     return;
                 };
-                if !security.aps_secured
-                    || security.aps_key_identifier != Some(crate::security::KEY_ID_KEY_LOAD)
-                {
+                if !security.aps_secured || security.aps_key_identifier != Some(crate::security::KEY_ID_KEY_LOAD) {
                     log::warn!("[APS] Transport-Key: invalid Trust Center key protection");
                     return;
                 }
                 if data.len() < 33 {
-                    log::warn!(
-                        "[APS] Transport-Key: TC Link Key too short ({} bytes)",
-                        data.len()
-                    );
+                    log::warn!("[APS] Transport-Key: TC Link Key too short ({} bytes)", data.len());
                     return;
                 }
                 let mut destination_ieee = [0u8; 8];
@@ -3734,11 +3257,7 @@ impl<M: MacDriver> ApsLayer<M> {
                     log::warn!("[APS] Transport-Key: TC source address mismatch");
                     return;
                 }
-                log::info!(
-                    "[APS] Transport-Key: TC Link Key from 0x{:04X}, TC IEEE={:02X?}",
-                    src.0,
-                    tc_ieee,
-                );
+                log::info!("[APS] Transport-Key: TC Link Key from 0x{:04X}, TC IEEE={:02X?}", src.0, tc_ieee,);
                 self.aib_mut().aps_trust_center_address = tc_ieee;
                 // ZHA's Ember Trust Center commonly returns its current TCLK
                 // rather than generating a new key. Request-Key has already
@@ -3746,10 +3265,8 @@ impl<M: MacDriver> ApsLayer<M> {
                 // replacement entry at zero makes Verify-Key look like a
                 // replay. Carry the per-peer counter forward across rekeys.
                 let nwk_counter = self.nwk.nib().outgoing_frame_counter;
-                let prior = self
-                    .security
-                    .find_key(&tc_ieee, crate::security::ApsKeyType::TrustCenterLinkKey)
-                    .map(|entry| {
+                let prior =
+                    self.security.find_key(&tc_ieee, crate::security::ApsKeyType::TrustCenterLinkKey).map(|entry| {
                         (
                             entry.key,
                             entry.outgoing_frame_counter,
@@ -3766,11 +3283,11 @@ impl<M: MacDriver> ApsLayer<M> {
                 ) = match prior {
                     Some((prior_key, outgoing, limit, incoming, valid)) if prior_key == *key => {
                         (outgoing, limit, incoming, valid)
-                    }
+                    },
                     _ => {
                         let current = nwk_counter;
                         (current, current, 0, false)
-                    }
+                    },
                 };
                 let entry = crate::security::ApsLinkKeyEntry {
                     partner_address: tc_ieee,
@@ -3784,21 +3301,15 @@ impl<M: MacDriver> ApsLayer<M> {
                 if self.security_mut().add_key(entry).is_err() {
                     log::warn!("[APS] Transport-Key: APS key table is full");
                 }
-            }
+            },
             _ => {
                 log::debug!("[APS] Transport-Key: unknown key_type=0x{:02X}", key_type,);
-            }
+            },
         }
     }
 
     #[cfg(feature = "router")]
-    fn handle_tunnel(
-        &mut self,
-        data: &[u8],
-        src: ShortAddress,
-        nwk_security: bool,
-        aps_secured: bool,
-    ) {
+    fn handle_tunnel(&mut self, data: &[u8], src: ShortAddress, nwk_security: bool, aps_secured: bool) {
         if !nwk_security || aps_secured || src != ShortAddress::COORDINATOR {
             log::warn!(
                 "[APS] Rejecting Tunnel from 0x{:04X}: NWK security={} APS security={}",
@@ -3837,13 +3348,9 @@ impl<M: MacDriver> ApsLayer<M> {
             log::warn!("[APS] Tunnel contains a malformed APS security header");
             return;
         };
-        let key_identifier =
-            crate::security::ApsSecurityHeader::key_identifier(security_header.security_control);
+        let key_identifier = crate::security::ApsSecurityHeader::key_identifier(security_header.security_control);
         if key_identifier != crate::security::KEY_ID_KEY_TRANSPORT {
-            log::warn!(
-                "[APS] Tunnel contains embedded key identifier {}",
-                key_identifier
-            );
+            log::warn!("[APS] Tunnel contains embedded key identifier {}", key_identifier);
             return;
         }
         if security_header.source_address != Some(self.aib.aps_trust_center_address)
@@ -3906,10 +3413,7 @@ mod tests {
             (ApsStatus::TableFull, 0xAE),
             (ApsStatus::Unsecured, 0xAF),
             (ApsStatus::UnsupportedAttribute, 0xB0),
-            (
-                ApsStatus::RouteDiscoveryFailed,
-                NwkStatus::RouteDiscoveryFailed as u8,
-            ),
+            (ApsStatus::RouteDiscoveryFailed, NwkStatus::RouteDiscoveryFailed as u8),
             (ApsStatus::RouteError, NwkStatus::RouteError as u8),
         ];
         for (status, value) in table {
@@ -3935,10 +3439,8 @@ mod tests {
     use core::future::Future;
     #[cfg(feature = "router")]
     use core::task::{Context, Poll, Waker};
-    #[cfg(feature = "router")]
-    use std::sync::Arc;
-    #[cfg(feature = "router")]
-    use std::task::Wake;
+    #[cfg(feature = "router")] use std::sync::Arc;
+    #[cfg(feature = "router")] use std::task::Wake;
     #[cfg(feature = "router")]
     use zigbee_mac::CapabilityInfo;
     use zigbee_mac::mock::MockMac;
@@ -4020,11 +3522,11 @@ mod tests {
     fn unsecured_command_frame(command: &[u8], aps_counter: u8) -> heapless::Vec<u8, 128> {
         let header = ApsHeader {
             frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Command as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: false,
-                ack_request: false,
+                frame_type:      ApsFrameType::Command as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        false,
+                ack_request:     false,
                 extended_header: false,
             },
             dst_endpoint: None,
@@ -4050,11 +3552,11 @@ mod tests {
     ) -> heapless::Vec<u8, 128> {
         let header = ApsHeader {
             frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Ack as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: true,
-                security: true,
-                ack_request: false,
+                frame_type:      ApsFrameType::Ack as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      true,
+                security:        true,
+                ack_request:     false,
                 extended_header: false,
             },
             dst_endpoint: None,
@@ -4110,41 +3612,30 @@ mod tests {
     #[cfg(feature = "router")]
     fn nwk_payload(record: &TxRecord) -> heapless::Vec<u8, 128> {
         let bytes = record.payload.as_slice();
-        let (header, header_len) =
-            zigbee_nwk::frames::NwkHeader::parse(bytes).expect("NWK frame parses");
+        let (header, header_len) = zigbee_nwk::frames::NwkHeader::parse(bytes).expect("NWK frame parses");
         if !header.frame_control.security {
             return heapless::Vec::from_slice(&bytes[header_len..]).unwrap();
         }
         let (security_header, security_header_len) =
-            zigbee_nwk::security::NwkSecurityHeader::parse(&bytes[header_len..])
-                .expect("NWK security header parses");
+            zigbee_nwk::security::NwkSecurityHeader::parse(&bytes[header_len..]).expect("NWK security header parses");
         let aad_len = header_len + security_header_len;
         let mut aad = [0u8; 64];
         aad[..aad_len].copy_from_slice(&bytes[..aad_len]);
         aad[header_len] = (aad[header_len] & !0x07) | 0x05;
         zigbee_nwk::security::NwkSecurity::new()
-            .decrypt(
-                &aad[..aad_len],
-                &bytes[aad_len..],
-                &TEST_NETWORK_KEY,
-                &security_header,
-            )
+            .decrypt(&aad[..aad_len], &bytes[aad_len..], &TEST_NETWORK_KEY, &security_header)
             .expect("NWK payload decrypts")
     }
 
     #[cfg(feature = "router")]
     fn aps_command(frame: &[u8], key: &crate::security::AesKey) -> heapless::Vec<u8, 128> {
         let (header, header_len) = ApsHeader::parse(frame).expect("APS header parses");
-        assert_eq!(
-            ApsFrameType::from_u8(header.frame_control.frame_type),
-            Some(ApsFrameType::Command)
-        );
+        assert_eq!(ApsFrameType::from_u8(header.frame_control.frame_type), Some(ApsFrameType::Command));
         if !header.frame_control.security {
             return heapless::Vec::from_slice(&frame[header_len..]).unwrap();
         }
         let (security_header, security_header_len) =
-            crate::security::ApsSecurityHeader::parse(&frame[header_len..])
-                .expect("APS security header parses");
+            crate::security::ApsSecurityHeader::parse(&frame[header_len..]).expect("APS security header parses");
         let aad_len = header_len + security_header_len;
         let mut aad = [0u8; 32];
         aad[..aad_len].copy_from_slice(&frame[..aad_len]);
@@ -4157,18 +3648,12 @@ mod tests {
     #[test]
     fn verify_key_command_uses_spec_field_order() {
         let ieee = [0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55, 0x02];
-        let hash = [
-            0x1A, 0xB1, 0x28, 0xDF, 0x16, 0x39, 0xA1, 0x24, 0x6A, 0xAB, 0xA7, 0x2A, 0x6A, 0x55,
-            0x91, 0x24,
-        ];
+        let hash = [0x1A, 0xB1, 0x28, 0xDF, 0x16, 0x39, 0xA1, 0x24, 0x6A, 0xAB, 0xA7, 0x2A, 0x6A, 0x55, 0x91, 0x24];
 
-        assert_eq!(
-            build_verify_key_command(&ieee, 0x04, &hash),
-            [
-                0x0F, 0x04, 0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55, 0x02, 0x1A, 0xB1, 0x28, 0xDF,
-                0x16, 0x39, 0xA1, 0x24, 0x6A, 0xAB, 0xA7, 0x2A, 0x6A, 0x55, 0x91, 0x24,
-            ]
-        );
+        assert_eq!(build_verify_key_command(&ieee, 0x04, &hash), [
+            0x0F, 0x04, 0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55, 0x02, 0x1A, 0xB1, 0x28, 0xDF, 0x16, 0x39, 0xA1, 0x24,
+            0x6A, 0xAB, 0xA7, 0x2A, 0x6A, 0x55, 0x91, 0x24,
+        ]);
     }
 
     #[test]
@@ -4191,13 +3676,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            &frame[..len],
-            &[
-                0x21, 0x5A, 0x20, 0x08, 0x07, 0x06, 0x05, 0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55,
-                0x02, 0x14, 0x4D, 0xE4, 0x98, 0x93, 0x4A,
-            ]
-        );
+        assert_eq!(&frame[..len], &[
+            0x21, 0x5A, 0x20, 0x08, 0x07, 0x06, 0x05, 0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55, 0x02, 0x14, 0x4D, 0xE4,
+            0x98, 0x93, 0x4A,
+        ]);
 
         assert_secured_command_round_trip(
             &security,
@@ -4229,21 +3711,12 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            &frame[..len],
-            &[
-                0x21, 0x5A, 0x38, 0x08, 0x07, 0x06, 0x05, 0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55,
-                0x02, 0xE4, 0xCF, 0x3E, 0x3F, 0xED, 0x1E,
-            ]
-        );
+        assert_eq!(&frame[..len], &[
+            0x21, 0x5A, 0x38, 0x08, 0x07, 0x06, 0x05, 0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55, 0x02, 0xE4, 0xCF, 0x3E,
+            0x3F, 0xED, 0x1E,
+        ]);
 
-        assert_secured_command_round_trip(
-            &security,
-            &key,
-            crate::security::KEY_ID_KEY_LOAD,
-            &frame[..len],
-            &command,
-        );
+        assert_secured_command_round_trip(&security, &key, crate::security::KEY_ID_KEY_LOAD, &frame[..len], &command);
     }
 
     #[test]
@@ -4267,13 +3740,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            &frame[..len],
-            &[
-                0x21, 0x5A, 0x30, 0x08, 0x07, 0x06, 0x05, 0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55,
-                0x02, 0x8C, 0xE2, 0x6A, 0x40, 0xE2, 0xAE,
-            ]
-        );
+        assert_eq!(&frame[..len], &[
+            0x21, 0x5A, 0x30, 0x08, 0x07, 0x06, 0x05, 0x25, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55, 0x02, 0x8C, 0xE2, 0x6A,
+            0x40, 0xE2, 0xAE,
+        ]);
 
         assert_secured_command_round_trip(
             &security,
@@ -4304,14 +3774,8 @@ mod tests {
         let mut authenticated_header = [0u8; 16];
         authenticated_header[..aad_len].copy_from_slice(&frame[..aad_len]);
         authenticated_header[header_len] |= crate::security::SEC_LEVEL_ENC_MIC_32;
-        let plaintext = security
-            .decrypt(
-                &authenticated_header[..aad_len],
-                &frame[aad_len..],
-                key,
-                &security_header,
-            )
-            .unwrap();
+        let plaintext =
+            security.decrypt(&authenticated_header[..aad_len], &frame[aad_len..], key, &security_header).unwrap();
         assert_eq!(plaintext.as_slice(), command);
     }
 
@@ -4325,11 +3789,7 @@ mod tests {
 
         assert_eq!(
             parse_confirm_key_command(&command),
-            Some(ConfirmKeyCommand {
-                status: 0x00,
-                key_type: WIRE_KEY_TYPE_TC_LINK,
-                destination,
-            })
+            Some(ConfirmKeyCommand { status: 0x00, key_type: WIRE_KEY_TYPE_TC_LINK, destination })
         );
         assert_eq!(parse_confirm_key_command(&command[..9]), None);
     }
@@ -4352,10 +3812,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(trust_center_link_key(&security, &trust_center), unique_key);
-        assert_eq!(
-            trust_center_link_key(&security, &[0xBB; 8]),
-            *security.default_tc_link_key()
-        );
+        assert_eq!(trust_center_link_key(&security, &[0xBB; 8]), *security.default_tc_link_key());
     }
 
     #[cfg(feature = "global-aps-counter")]
@@ -4376,18 +3833,11 @@ mod tests {
     fn global_aps_counter_refuses_every_secured_send_until_installed() {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.security_mut().clear_global_outgoing_counter();
-        aps.nwk_mut()
-            .nib_mut()
-            .set_frame_counter_reservation(0x2000, 0x2400);
-        aps.security_mut()
-            .add_key(global_test_entry([0x11; 8], [0xA1; 16]))
-            .unwrap();
+        aps.nwk_mut().nib_mut().set_frame_counter_reservation(0x2000, 0x2400);
+        aps.security_mut().add_key(global_test_entry([0x11; 8], [0xA1; 16])).unwrap();
         // Neither a unique key nor the preconfigured global key may fall back
         // to a per-key or the NWK counter.
-        assert!(
-            aps.next_key_pair_material(&[0x11; 8], crate::security::ApsKeyType::TrustCenterLinkKey)
-                .is_none()
-        );
+        assert!(aps.next_key_pair_material(&[0x11; 8], crate::security::ApsKeyType::TrustCenterLinkKey).is_none());
         assert!(aps.next_default_tc_link_key_frame_counter().is_none());
         assert_eq!(aps.nwk().nib().outgoing_frame_counter, 0x2000);
     }
@@ -4397,50 +3847,25 @@ mod tests {
     fn global_aps_counter_is_shared_by_every_key_and_leaves_per_key_counters_alone() {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.security_mut().clear_global_outgoing_counter();
-        aps.nwk_mut()
-            .nib_mut()
-            .set_frame_counter_reservation(0x2000, 0x2400);
+        aps.nwk_mut().nib_mut().set_frame_counter_reservation(0x2000, 0x2400);
         let default_key = *aps.security().default_tc_link_key();
-        aps.security_mut()
-            .add_key(global_test_entry([0x11; 8], [0xA1; 16]))
-            .unwrap();
-        aps.security_mut()
-            .add_key(global_test_entry([0x22; 8], default_key))
-            .unwrap();
-        assert!(
-            aps.security_mut()
-                .set_global_outgoing_counter(0x9000, 0x9400)
-        );
+        aps.security_mut().add_key(global_test_entry([0x11; 8], [0xA1; 16])).unwrap();
+        aps.security_mut().add_key(global_test_entry([0x22; 8], default_key)).unwrap();
+        assert!(aps.security_mut().set_global_outgoing_counter(0x9000, 0x9400));
 
-        let unique = aps
-            .next_key_pair_material(&[0x11; 8], crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
-        let global = aps
-            .next_key_pair_material(&[0x22; 8], crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let unique = aps.next_key_pair_material(&[0x11; 8], crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
+        let global = aps.next_key_pair_material(&[0x22; 8], crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         let preconfigured = aps.next_default_tc_link_key_frame_counter().unwrap();
-        assert_eq!(
-            (unique.frame_counter, global.frame_counter, preconfigured),
-            (0x9000, 0x9001, 0x9002)
-        );
+        assert_eq!((unique.frame_counter, global.frame_counter, preconfigured), (0x9000, 0x9001, 0x9002));
         // The NWK counter and the per-key entries are untouched.
         assert_eq!(aps.nwk().nib().outgoing_frame_counter, 0x2000);
-        let entry = aps
-            .security()
-            .find_key(&[0x11; 8], crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let entry = aps.security().find_key(&[0x11; 8], crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(entry.outgoing_frame_counter, 0x100);
         // A key-pair entry that does not exist still gets no counter.
-        assert!(
-            aps.next_key_pair_material(&[0x33; 8], crate::security::ApsKeyType::TrustCenterLinkKey)
-                .is_none()
-        );
+        assert!(aps.next_key_pair_material(&[0x33; 8], crate::security::ApsKeyType::TrustCenterLinkKey).is_none());
         assert_eq!(
             aps.security().global_outgoing_counter(),
-            Some(crate::security::GlobalApsCounter {
-                current: 0x9003,
-                limit: 0x9400
-            })
+            Some(crate::security::GlobalApsCounter { current: 0x9003, limit: 0x9400 })
         );
     }
 
@@ -4448,9 +3873,7 @@ mod tests {
     #[cfg(feature = "global-aps-counter")]
     fn global_aps_counter_never_reaches_its_limit_and_only_moves_forward() {
         let mut security = crate::security::ApsSecurity::new();
-        security
-            .add_key(global_test_entry([0x11; 8], [0xA1; 16]))
-            .unwrap();
+        security.add_key(global_test_entry([0x11; 8], [0xA1; 16])).unwrap();
         assert!(security.set_global_outgoing_counter(10, 12));
         let tclk = crate::security::ApsKeyType::TrustCenterLinkKey;
         assert_eq!(security.next_frame_counter(&[0x11; 8], tclk), Some(10));
@@ -4477,9 +3900,7 @@ mod tests {
         let first = [0x11; 8];
         let second = [0x22; 8];
         let default_key = *aps.security().default_tc_link_key();
-        aps.nwk_mut()
-            .nib_mut()
-            .set_frame_counter_reservation(0x2000, 0x2400);
+        aps.nwk_mut().nib_mut().set_frame_counter_reservation(0x2000, 0x2400);
         for partner in [first, second] {
             aps.security_mut()
                 .add_key(crate::security::ApsLinkKeyEntry {
@@ -4494,28 +3915,17 @@ mod tests {
                 .unwrap();
         }
 
-        let first_material = aps
-            .next_key_pair_material(&first, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
-        let second_material = aps
-            .next_key_pair_material(&second, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let first_material =
+            aps.next_key_pair_material(&first, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
+        let second_material =
+            aps.next_key_pair_material(&second, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
 
         assert_eq!(first_material.frame_counter, 0x2000);
         assert_eq!(second_material.frame_counter, 0x2001);
-        assert_eq!(
-            first_material.origin,
-            crate::security::ApsKeyOrigin::PreconfiguredGlobal
-        );
-        assert_eq!(
-            second_material.origin,
-            crate::security::ApsKeyOrigin::PreconfiguredGlobal
-        );
+        assert_eq!(first_material.origin, crate::security::ApsKeyOrigin::PreconfiguredGlobal);
+        assert_eq!(second_material.origin, crate::security::ApsKeyOrigin::PreconfiguredGlobal);
         for partner in [first, second] {
-            let entry = aps
-                .security()
-                .find_key(&partner, crate::security::ApsKeyType::TrustCenterLinkKey)
-                .unwrap();
+            let entry = aps.security().find_key(&partner, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
             assert_eq!(entry.outgoing_frame_counter, 0x100);
             assert_eq!(entry.incoming_frame_counter, 7);
         }
@@ -4534,25 +3944,18 @@ mod tests {
         transport_key[17..25].copy_from_slice(&LOCAL_IEEE);
         transport_key[25..33].copy_from_slice(&TC_IEEE);
 
-        aps.handle_transport_key(
-            &transport_key,
-            ShortAddress::COORDINATOR,
-            IncomingCommandSecurity {
-                nwk_secured: true,
-                nwk_source: Some(TC_IEEE),
-                nwk_originator: Some(TC_IEEE),
-                aps_secured: true,
-                aps_source: Some(TC_IEEE),
-                aps_key_identifier: Some(crate::security::KEY_ID_KEY_LOAD),
-                aps_used_default_link_key: true,
-                aps_used_distributed_link_key: false,
-            },
-        );
+        aps.handle_transport_key(&transport_key, ShortAddress::COORDINATOR, IncomingCommandSecurity {
+            nwk_secured:                   true,
+            nwk_source:                    Some(TC_IEEE),
+            nwk_originator:                Some(TC_IEEE),
+            aps_secured:                   true,
+            aps_source:                    Some(TC_IEEE),
+            aps_key_identifier:            Some(crate::security::KEY_ID_KEY_LOAD),
+            aps_used_default_link_key:     true,
+            aps_used_distributed_link_key: false,
+        });
 
-        let entry = aps
-            .security()
-            .find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let entry = aps.security().find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(entry.key, unique_key);
         assert_eq!(entry.outgoing_frame_counter, 0x1234);
     }
@@ -4581,25 +3984,18 @@ mod tests {
         transport_key[1..17].copy_from_slice(&key);
         transport_key[17..25].copy_from_slice(&LOCAL_IEEE);
         transport_key[25..33].copy_from_slice(&TC_IEEE);
-        aps.handle_transport_key(
-            &transport_key,
-            ShortAddress::COORDINATOR,
-            IncomingCommandSecurity {
-                nwk_secured: true,
-                nwk_source: Some(TC_IEEE),
-                nwk_originator: Some(TC_IEEE),
-                aps_secured: true,
-                aps_source: Some(TC_IEEE),
-                aps_key_identifier: Some(crate::security::KEY_ID_KEY_LOAD),
-                aps_used_default_link_key: false,
-                aps_used_distributed_link_key: false,
-            },
-        );
+        aps.handle_transport_key(&transport_key, ShortAddress::COORDINATOR, IncomingCommandSecurity {
+            nwk_secured:                   true,
+            nwk_source:                    Some(TC_IEEE),
+            nwk_originator:                Some(TC_IEEE),
+            aps_secured:                   true,
+            aps_source:                    Some(TC_IEEE),
+            aps_key_identifier:            Some(crate::security::KEY_ID_KEY_LOAD),
+            aps_used_default_link_key:     false,
+            aps_used_distributed_link_key: false,
+        });
 
-        let entry = aps
-            .security()
-            .find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let entry = aps.security().find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(entry.outgoing_frame_counter, 0x1400);
         assert_eq!(entry.incoming_frame_counter, 0x2200);
         assert!(entry.incoming_frame_counter_valid);
@@ -4630,25 +4026,18 @@ mod tests {
         transport_key[17..25].copy_from_slice(&partner);
         transport_key[25] = 1;
 
-        aps.handle_transport_key(
-            &transport_key,
-            ShortAddress::COORDINATOR,
-            IncomingCommandSecurity {
-                nwk_secured: true,
-                nwk_source: Some(TC_IEEE),
-                nwk_originator: Some(TC_IEEE),
-                aps_secured: true,
-                aps_source: Some(TC_IEEE),
-                aps_key_identifier: Some(crate::security::KEY_ID_KEY_LOAD),
-                aps_used_default_link_key: false,
-                aps_used_distributed_link_key: false,
-            },
-        );
+        aps.handle_transport_key(&transport_key, ShortAddress::COORDINATOR, IncomingCommandSecurity {
+            nwk_secured:                   true,
+            nwk_source:                    Some(TC_IEEE),
+            nwk_originator:                Some(TC_IEEE),
+            aps_secured:                   true,
+            aps_source:                    Some(TC_IEEE),
+            aps_key_identifier:            Some(crate::security::KEY_ID_KEY_LOAD),
+            aps_used_default_link_key:     false,
+            aps_used_distributed_link_key: false,
+        });
 
-        let entry = aps
-            .security()
-            .find_key(&partner, crate::security::ApsKeyType::ApplicationLinkKey)
-            .unwrap();
+        let entry = aps.security().find_key(&partner, crate::security::ApsKeyType::ApplicationLinkKey).unwrap();
         assert_eq!(entry.outgoing_frame_counter, 0x1800);
         assert_eq!(entry.outgoing_frame_counter_limit, 0x1C00);
         assert_eq!(entry.incoming_frame_counter, 0x2200);
@@ -4670,24 +4059,18 @@ mod tests {
             transport_key[1..17].copy_from_slice(&[0xA3; 16]);
             transport_key[17..25].copy_from_slice(&partner);
             transport_key[25] = 1;
-            aps.handle_transport_key(
-                &transport_key,
-                ShortAddress::COORDINATOR,
-                IncomingCommandSecurity {
-                    nwk_secured: true,
-                    nwk_source: Some(TC_IEEE),
-                    nwk_originator: Some(TC_IEEE),
-                    aps_secured: true,
-                    aps_source: Some(TC_IEEE),
-                    aps_key_identifier: Some(crate::security::KEY_ID_KEY_LOAD),
-                    aps_used_default_link_key: false,
-                    aps_used_distributed_link_key: false,
-                },
-            );
+            aps.handle_transport_key(&transport_key, ShortAddress::COORDINATOR, IncomingCommandSecurity {
+                nwk_secured:                   true,
+                nwk_source:                    Some(TC_IEEE),
+                nwk_originator:                Some(TC_IEEE),
+                aps_secured:                   true,
+                aps_source:                    Some(TC_IEEE),
+                aps_key_identifier:            Some(crate::security::KEY_ID_KEY_LOAD),
+                aps_used_default_link_key:     false,
+                aps_used_distributed_link_key: false,
+            });
             assert!(
-                aps.security()
-                    .find_key(&partner, crate::security::ApsKeyType::ApplicationLinkKey)
-                    .is_none(),
+                aps.security().find_key(&partner, crate::security::ApsKeyType::ApplicationLinkKey).is_none(),
                 "partner {partner:02X?} must be rejected"
             );
             assert!(!aps.application_key_persistence_pending());
@@ -4702,25 +4085,17 @@ mod tests {
         transport_key[1..17].copy_from_slice(&[0xA3; 16]);
         transport_key[17..25].copy_from_slice(&[0x44; 8]);
         transport_key[25] = 1;
-        aps.handle_transport_key(
-            &transport_key,
-            ShortAddress::COORDINATOR,
-            IncomingCommandSecurity {
-                nwk_secured: true,
-                nwk_source: Some(TC_IEEE),
-                nwk_originator: Some(TC_IEEE),
-                aps_secured: true,
-                aps_source: Some(TC_IEEE),
-                aps_key_identifier: Some(crate::security::KEY_ID_KEY_LOAD),
-                aps_used_default_link_key: false,
-                aps_used_distributed_link_key: false,
-            },
-        );
-        assert!(
-            aps.security()
-                .find_key(&[0x44; 8], crate::security::ApsKeyType::ApplicationLinkKey)
-                .is_some()
-        );
+        aps.handle_transport_key(&transport_key, ShortAddress::COORDINATOR, IncomingCommandSecurity {
+            nwk_secured:                   true,
+            nwk_source:                    Some(TC_IEEE),
+            nwk_originator:                Some(TC_IEEE),
+            aps_secured:                   true,
+            aps_source:                    Some(TC_IEEE),
+            aps_key_identifier:            Some(crate::security::KEY_ID_KEY_LOAD),
+            aps_used_default_link_key:     false,
+            aps_used_distributed_link_key: false,
+        });
+        assert!(aps.security().find_key(&[0x44; 8], crate::security::ApsKeyType::ApplicationLinkKey).is_some());
     }
 
     #[test]
@@ -4735,26 +4110,18 @@ mod tests {
         transport_key[17..25].copy_from_slice(&partner);
         transport_key[25] = 1;
 
-        aps.handle_transport_key(
-            &transport_key,
-            ShortAddress::COORDINATOR,
-            IncomingCommandSecurity {
-                nwk_secured: true,
-                nwk_source: Some(TC_IEEE),
-                nwk_originator: Some(TC_IEEE),
-                aps_secured: true,
-                aps_source: Some(TC_IEEE),
-                aps_key_identifier: Some(crate::security::KEY_ID_KEY_LOAD),
-                aps_used_default_link_key: false,
-                aps_used_distributed_link_key: false,
-            },
-        );
+        aps.handle_transport_key(&transport_key, ShortAddress::COORDINATOR, IncomingCommandSecurity {
+            nwk_secured:                   true,
+            nwk_source:                    Some(TC_IEEE),
+            nwk_originator:                Some(TC_IEEE),
+            aps_secured:                   true,
+            aps_source:                    Some(TC_IEEE),
+            aps_key_identifier:            Some(crate::security::KEY_ID_KEY_LOAD),
+            aps_used_default_link_key:     false,
+            aps_used_distributed_link_key: false,
+        });
 
-        assert!(
-            aps.security()
-                .find_key(&partner, crate::security::ApsKeyType::ApplicationLinkKey)
-                .is_none()
-        );
+        assert!(aps.security().find_key(&partner, crate::security::ApsKeyType::ApplicationLinkKey).is_none());
         assert!(!aps.application_key_persistence_pending());
     }
 
@@ -4771,27 +4138,20 @@ mod tests {
         transport_key[17..25].copy_from_slice(&partner);
         transport_key[25] = 1;
 
-        aps.handle_transport_key(
-            &transport_key,
-            ShortAddress::COORDINATOR,
-            IncomingCommandSecurity {
-                nwk_secured: true,
-                nwk_source: Some(TC_IEEE),
-                nwk_originator: Some(TC_IEEE),
-                aps_secured: true,
-                aps_source: Some(TC_IEEE),
-                aps_key_identifier: Some(crate::security::KEY_ID_KEY_LOAD),
-                aps_used_default_link_key: false,
-                aps_used_distributed_link_key: false,
-            },
-        );
+        aps.handle_transport_key(&transport_key, ShortAddress::COORDINATOR, IncomingCommandSecurity {
+            nwk_secured:                   true,
+            nwk_source:                    Some(TC_IEEE),
+            nwk_originator:                Some(TC_IEEE),
+            aps_secured:                   true,
+            aps_source:                    Some(TC_IEEE),
+            aps_key_identifier:            Some(crate::security::KEY_ID_KEY_LOAD),
+            aps_used_default_link_key:     false,
+            aps_used_distributed_link_key: false,
+        });
 
         assert!(aps.application_key_persistence_pending());
         assert_eq!(
-            aps.security()
-                .find_key(&partner, crate::security::ApsKeyType::ApplicationLinkKey)
-                .unwrap()
-                .key,
+            aps.security().find_key(&partner, crate::security::ApsKeyType::ApplicationLinkKey).unwrap().key,
             [0xA3; 16]
         );
         aps.complete_application_key_persistence();
@@ -4803,10 +4163,7 @@ mod tests {
     fn tc_verify_key_is_aps_unsecured_and_does_not_consume_the_tclk_counter() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
-        assert_eq!(
-            block_on(aps.send_tc_verify_key(ShortAddress::COORDINATOR)),
-            Err(ApsStatus::SecurityFail)
-        );
+        assert_eq!(block_on(aps.send_tc_verify_key(ShortAddress::COORDINATOR)), Err(ApsStatus::SecurityFail));
         assert!(aps.nwk().mac().tx_history().is_empty());
 
         let key = [0xA5; 16];
@@ -4827,44 +4184,25 @@ mod tests {
         block_on(aps.send_tc_verify_key(ShortAddress::COORDINATOR)).unwrap();
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
-        let (nwk_header, _) =
-            zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
+        let (nwk_header, _) = zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
         assert!(nwk_header.frame_control.security);
 
         let frame = nwk_payload(&history[0]);
         let (header, header_len) = ApsHeader::parse(&frame).unwrap();
         assert_eq!(header_len, 2);
         assert_eq!(frame[0], 0x01);
-        assert_eq!(
-            ApsFrameType::from_u8(header.frame_control.frame_type),
-            Some(ApsFrameType::Command)
-        );
-        assert_eq!(
-            ApsDeliveryMode::from_u8(header.frame_control.delivery_mode),
-            Some(ApsDeliveryMode::Unicast)
-        );
+        assert_eq!(ApsFrameType::from_u8(header.frame_control.frame_type), Some(ApsFrameType::Command));
+        assert_eq!(ApsDeliveryMode::from_u8(header.frame_control.delivery_mode), Some(ApsDeliveryMode::Unicast));
         assert!(!header.frame_control.security);
         assert!(!header.frame_control.ack_request);
         let hash = crate::security::derive_verify_key_hash(&key);
-        assert_eq!(
-            &frame[header_len..],
-            &build_verify_key_command(&LOCAL_IEEE, WIRE_KEY_TYPE_TC_LINK, &hash)
-        );
+        assert_eq!(&frame[header_len..], &build_verify_key_command(&LOCAL_IEEE, WIRE_KEY_TYPE_TC_LINK, &hash));
         assert_eq!(frame.len(), 28);
 
-        let key_entry = aps
-            .security()
-            .find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let key_entry = aps.security().find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(key_entry.outgoing_frame_counter, 0x1234);
-        assert_eq!(
-            aps.security_handshake_stats().last_verify_key_frame_counter,
-            0
-        );
-        assert_eq!(
-            aps.security_handshake_stats().last_verify_key_trust_center,
-            TC_IEEE
-        );
+        assert_eq!(aps.security_handshake_stats().last_verify_key_frame_counter, 0);
+        assert_eq!(aps.security_handshake_stats().last_verify_key_trust_center, TC_IEEE);
         assert_eq!(aps.security_handshake_stats().verify_key_sent, 1);
     }
 
@@ -4878,9 +4216,9 @@ mod tests {
             .handle_child_association(
                 CHILD_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: false,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  false,
+                    mains_powered:    false,
+                    rx_on_when_idle:  true,
                     security_capable: true,
                     allocate_address: true,
                 }
@@ -4889,35 +4227,22 @@ mod tests {
             .unwrap();
         let transported_key = [0xA5; 16];
 
-        block_on(aps.send_transport_key(
-            child,
-            &CHILD_IEEE,
-            0x01,
-            &transported_key,
-            7,
-            &LOCAL_IEEE,
-        ))
-        .unwrap();
+        block_on(aps.send_transport_key(child, &CHILD_IEEE, 0x01, &transported_key, 7, &LOCAL_IEEE)).unwrap();
 
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
         let on_air = history[0].payload.as_slice();
         let (nwk_header, nwk_header_len) = zigbee_nwk::frames::NwkHeader::parse(on_air).unwrap();
-        assert!(
-            !nwk_header.frame_control.security,
-            "the joining child does not know the NWK key yet"
-        );
+        assert!(!nwk_header.frame_control.security, "the joining child does not know the NWK key yet");
         let aps_frame = &on_air[nwk_header_len..];
         let (aps_header, aps_header_len) = ApsHeader::parse(aps_frame).unwrap();
         assert!(!aps_header.frame_control.ack_request);
-        let (security_header, _) =
-            crate::security::ApsSecurityHeader::parse(&aps_frame[aps_header_len..]).unwrap();
+        let (security_header, _) = crate::security::ApsSecurityHeader::parse(&aps_frame[aps_header_len..]).unwrap();
         assert_eq!(
             crate::security::ApsSecurityHeader::key_identifier(security_header.security_control),
             crate::security::KEY_ID_KEY_TRANSPORT
         );
-        let transport_key =
-            crate::security::derive_key_transport_key(aps.security.default_tc_link_key());
+        let transport_key = crate::security::derive_key_transport_key(aps.security.default_tc_link_key());
         let command = aps_command(aps_frame, &transport_key);
         assert_eq!(command.len(), 35);
         assert_eq!(command[0], crate::frames::ApsCommandId::TransportKey as u8);
@@ -4933,17 +4258,16 @@ mod tests {
     fn distributed_network_transport_uses_the_global_key_and_ff_source_descriptor() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = BROADCAST_IEEE;
-        aps.security_mut()
-            .set_distributed_security_link_key(crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY);
+        aps.security_mut().set_distributed_security_link_key(crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY);
         aps.nwk_mut().nib_mut().permit_joining = true;
         let child = aps
             .nwk_mut()
             .handle_child_association(
                 CHILD_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: false,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  false,
+                    mains_powered:    false,
+                    rx_on_when_idle:  true,
                     security_capable: true,
                     allocate_address: true,
                 }
@@ -4952,8 +4276,7 @@ mod tests {
             .unwrap();
         let transported_key = [0xD5; 16];
 
-        block_on(aps.send_distributed_network_key(child, &CHILD_IEEE, &transported_key, 3))
-            .unwrap();
+        block_on(aps.send_distributed_network_key(child, &CHILD_IEEE, &transported_key, 3)).unwrap();
 
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
@@ -4962,12 +4285,10 @@ mod tests {
         assert!(!nwk_header.frame_control.security);
         let aps_frame = &on_air[nwk_header_len..];
         let (_aps_header, aps_header_len) = ApsHeader::parse(aps_frame).unwrap();
-        let (security_header, _) =
-            crate::security::ApsSecurityHeader::parse(&aps_frame[aps_header_len..]).unwrap();
+        let (security_header, _) = crate::security::ApsSecurityHeader::parse(&aps_frame[aps_header_len..]).unwrap();
         assert_eq!(security_header.source_address, Some(LOCAL_IEEE));
-        let transport_key = crate::security::derive_key_transport_key(
-            &crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY,
-        );
+        let transport_key =
+            crate::security::derive_key_transport_key(&crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY);
         let command = aps_command(aps_frame, &transport_key);
         assert_eq!(&command[2..18], &transported_key);
         assert_eq!(command[18], 3);
@@ -4986,9 +4307,9 @@ mod tests {
             .handle_child_association(
                 PARENT_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: true,
-                    mains_powered: true,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  true,
+                    mains_powered:    true,
+                    rx_on_when_idle:  true,
                     security_capable: false,
                     allocate_address: true,
                 }
@@ -5012,16 +4333,14 @@ mod tests {
 
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
-        let (nwk_header, _) =
-            zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
+        let (nwk_header, _) = zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
         assert_eq!(nwk_header.dst_addr, parent_short);
         assert!(nwk_header.frame_control.security);
         let frame = nwk_payload(&history[0]);
         let (header, header_len) = ApsHeader::parse(&frame).unwrap();
         assert!(header.frame_control.security);
         assert!(!header.frame_control.ack_request);
-        let (security_header, _) =
-            crate::security::ApsSecurityHeader::parse(&frame[header_len..]).unwrap();
+        let (security_header, _) = crate::security::ApsSecurityHeader::parse(&frame[header_len..]).unwrap();
         assert_eq!(
             crate::security::ApsSecurityHeader::key_identifier(security_header.security_control),
             crate::security::KEY_ID_DATA_KEY
@@ -5042,9 +4361,9 @@ mod tests {
             .handle_child_association(
                 CHILD_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: true,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  false,
+                    mains_powered:    true,
+                    rx_on_when_idle:  true,
                     security_capable: true,
                     allocate_address: true,
                 }
@@ -5056,9 +4375,9 @@ mod tests {
             .handle_child_association(
                 PARENT_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: true,
-                    mains_powered: true,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  true,
+                    mains_powered:    true,
+                    rx_on_when_idle:  true,
                     security_capable: true,
                     allocate_address: true,
                 }
@@ -5082,10 +4401,8 @@ mod tests {
         }
         let application_key = [0xA3; 16];
 
-        block_on(aps.send_application_link_key(&CHILD_IEEE, &PARENT_IEEE, &application_key, true))
-            .unwrap();
-        block_on(aps.send_application_link_key(&PARENT_IEEE, &CHILD_IEEE, &application_key, false))
-            .unwrap();
+        block_on(aps.send_application_link_key(&CHILD_IEEE, &PARENT_IEEE, &application_key, true)).unwrap();
+        block_on(aps.send_application_link_key(&PARENT_IEEE, &CHILD_IEEE, &application_key, false)).unwrap();
 
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 2);
@@ -5093,8 +4410,7 @@ mod tests {
             (&history[0], child_short, child_tclk, PARENT_IEEE, 1u8),
             (&history[1], parent_short, parent_tclk, CHILD_IEEE, 0u8),
         ] {
-            let (nwk_header, _) =
-                zigbee_nwk::frames::NwkHeader::parse(record.payload.as_slice()).unwrap();
+            let (nwk_header, _) = zigbee_nwk::frames::NwkHeader::parse(record.payload.as_slice()).unwrap();
             assert_eq!(nwk_header.dst_addr, short);
             assert!(nwk_header.frame_control.security);
             let frame = nwk_payload(record);
@@ -5129,9 +4445,9 @@ mod tests {
             .handle_child_association(
                 CHILD_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: false,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  false,
+                    mains_powered:    false,
+                    rx_on_when_idle:  true,
                     security_capable: false,
                     allocate_address: true,
                 }
@@ -5163,59 +4479,36 @@ mod tests {
             })
             .unwrap();
 
-        block_on(aps.send_confirm_key(
-            &CHILD_IEEE,
-            ApsStatus::Success as u8,
-            WIRE_KEY_TYPE_TC_LINK,
-        ))
-        .unwrap();
+        block_on(aps.send_confirm_key(&CHILD_IEEE, ApsStatus::Success as u8, WIRE_KEY_TYPE_TC_LINK)).unwrap();
 
         let frame = nwk_payload(&aps.nwk().mac().tx_history()[0]);
         let (header, _) = ApsHeader::parse(&frame).unwrap();
         assert!(header.frame_control.security);
         assert!(!header.frame_control.ack_request);
         let command = aps_command(&frame, &candidate_key);
-        assert_eq!(
-            command.as_slice(),
-            &[
-                crate::frames::ApsCommandId::ConfirmKey as u8,
-                ApsStatus::Success as u8,
-                WIRE_KEY_TYPE_TC_LINK,
-                CHILD_IEEE[0],
-                CHILD_IEEE[1],
-                CHILD_IEEE[2],
-                CHILD_IEEE[3],
-                CHILD_IEEE[4],
-                CHILD_IEEE[5],
-                CHILD_IEEE[6],
-                CHILD_IEEE[7],
-            ]
-        );
-        let entry = aps
-            .security()
-            .find_key(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        assert_eq!(command.as_slice(), &[
+            crate::frames::ApsCommandId::ConfirmKey as u8,
+            ApsStatus::Success as u8,
+            WIRE_KEY_TYPE_TC_LINK,
+            CHILD_IEEE[0],
+            CHILD_IEEE[1],
+            CHILD_IEEE[2],
+            CHILD_IEEE[3],
+            CHILD_IEEE[4],
+            CHILD_IEEE[5],
+            CHILD_IEEE[6],
+            CHILD_IEEE[7],
+        ]);
+        let entry = aps.security().find_key(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(entry.outgoing_frame_counter, 0x2001);
         assert_eq!(entry.incoming_frame_counter, 0);
         assert!(!entry.incoming_frame_counter_valid);
 
         // Finding F9: once a frame has been verified under the confirmed
         // key, a later Confirm-Key for the same key must not lower the floor.
-        aps.security_mut().commit_frame_counter(
-            &CHILD_IEEE,
-            crate::security::ApsKeyType::TrustCenterLinkKey,
-            90,
-        );
-        block_on(aps.send_confirm_key(
-            &CHILD_IEEE,
-            ApsStatus::Success as u8,
-            WIRE_KEY_TYPE_TC_LINK,
-        ))
-        .unwrap();
-        let entry = aps
-            .security()
-            .find_key(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        aps.security_mut().commit_frame_counter(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey, 90);
+        block_on(aps.send_confirm_key(&CHILD_IEEE, ApsStatus::Success as u8, WIRE_KEY_TYPE_TC_LINK)).unwrap();
+        let entry = aps.security().find_key(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(entry.incoming_frame_counter, 90);
         assert!(entry.incoming_frame_counter_valid);
     }
@@ -5228,8 +4521,7 @@ mod tests {
     fn confirm_key_for_an_unchanged_key_keeps_the_replay_floor() {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
-        aps.nwk_mut()
-            .update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
+        aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
         let key = [0x6B; 16];
         let entry = crate::security::ApsLinkKeyEntry {
             partner_address: CHILD_IEEE,
@@ -5243,17 +4535,9 @@ mod tests {
         aps.security_mut().add_key(entry.clone()).unwrap();
         // Re-installing the same key value does not make the floor stale.
         aps.security_mut().add_key(entry).unwrap();
-        block_on(aps.send_confirm_key_to(
-            CHILD_SHORT,
-            &CHILD_IEEE,
-            ApsStatus::Success as u8,
-            WIRE_KEY_TYPE_TC_LINK,
-        ))
-        .unwrap();
-        let entry = aps
-            .security()
-            .find_key(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
+        block_on(aps.send_confirm_key_to(CHILD_SHORT, &CHILD_IEEE, ApsStatus::Success as u8, WIRE_KEY_TYPE_TC_LINK))
             .unwrap();
+        let entry = aps.security().find_key(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(entry.incoming_frame_counter, 77);
         assert!(entry.incoming_frame_counter_valid);
     }
@@ -5268,9 +4552,9 @@ mod tests {
             .handle_child_association(
                 CHILD_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: false,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  false,
+                    mains_powered:    false,
+                    rx_on_when_idle:  true,
                     security_capable: false,
                     allocate_address: true,
                 }
@@ -5278,32 +4562,24 @@ mod tests {
             )
             .unwrap();
 
-        block_on(aps.send_confirm_key(
-            &CHILD_IEEE,
-            ApsStatus::SecurityFail as u8,
-            WIRE_KEY_TYPE_TC_LINK,
-        ))
-        .unwrap();
+        block_on(aps.send_confirm_key(&CHILD_IEEE, ApsStatus::SecurityFail as u8, WIRE_KEY_TYPE_TC_LINK)).unwrap();
 
         let frame = nwk_payload(&aps.nwk().mac().tx_history()[0]);
         let (header, _) = ApsHeader::parse(&frame).unwrap();
         assert!(!header.frame_control.security);
-        assert_eq!(
-            aps_command(&frame, &[0u8; 16]).as_slice(),
-            &[
-                crate::frames::ApsCommandId::ConfirmKey as u8,
-                ApsStatus::SecurityFail as u8,
-                WIRE_KEY_TYPE_TC_LINK,
-                CHILD_IEEE[0],
-                CHILD_IEEE[1],
-                CHILD_IEEE[2],
-                CHILD_IEEE[3],
-                CHILD_IEEE[4],
-                CHILD_IEEE[5],
-                CHILD_IEEE[6],
-                CHILD_IEEE[7],
-            ]
-        );
+        assert_eq!(aps_command(&frame, &[0u8; 16]).as_slice(), &[
+            crate::frames::ApsCommandId::ConfirmKey as u8,
+            ApsStatus::SecurityFail as u8,
+            WIRE_KEY_TYPE_TC_LINK,
+            CHILD_IEEE[0],
+            CHILD_IEEE[1],
+            CHILD_IEEE[2],
+            CHILD_IEEE[3],
+            CHILD_IEEE[4],
+            CHILD_IEEE[5],
+            CHILD_IEEE[6],
+            CHILD_IEEE[7],
+        ]);
     }
 
     #[test]
@@ -5317,9 +4593,9 @@ mod tests {
             .handle_child_association(
                 PARENT_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: true,
-                    mains_powered: true,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  true,
+                    mains_powered:    true,
+                    rx_on_when_idle:  true,
                     security_capable: false,
                     allocate_address: true,
                 }
@@ -5340,19 +4616,11 @@ mod tests {
             .unwrap();
         let network_key = [0xA6; 16];
 
-        block_on(aps.send_initial_network_key(
-            &PARENT_IEEE,
-            CHILD_SHORT,
-            &CHILD_IEEE,
-            &network_key,
-            9,
-        ))
-        .unwrap();
+        block_on(aps.send_initial_network_key(&PARENT_IEEE, CHILD_SHORT, &CHILD_IEEE, &network_key, 9)).unwrap();
 
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
-        let (nwk_header, _) =
-            zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
+        let (nwk_header, _) = zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
         assert_eq!(nwk_header.dst_addr, parent_short);
         assert!(nwk_header.frame_control.security);
         let outer_frame = nwk_payload(&history[0]);
@@ -5369,10 +4637,7 @@ mod tests {
         assert!(!inner_header.frame_control.ack_request);
         let transport_key = crate::security::derive_key_transport_key(&child_key);
         let inner_command = aps_command(tunneled, &transport_key);
-        assert_eq!(
-            inner_command[0],
-            crate::frames::ApsCommandId::TransportKey as u8
-        );
+        assert_eq!(inner_command[0], crate::frames::ApsCommandId::TransportKey as u8);
         assert_eq!(inner_command[1], WIRE_KEY_TYPE_NETWORK);
         assert_eq!(&inner_command[2..18], &network_key);
         assert_eq!(inner_command[18], 9);
@@ -5389,9 +4654,9 @@ mod tests {
             .handle_child_association(
                 CHILD_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: false,
-                    rx_on_when_idle: true,
+                    device_type_ffd:  false,
+                    mains_powered:    false,
+                    rx_on_when_idle:  true,
                     security_capable: false,
                     allocate_address: true,
                 }
@@ -5401,15 +4666,13 @@ mod tests {
         let key = [0xB7; 16];
 
         assert_eq!(
-            block_on(
-                aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
-                    dst_address: CHILD_IEEE,
-                    key_type: crate::security::ApsKeyType::TrustCenterLinkKey,
-                    key,
-                    key_seq_number: 0,
-                    link_key_counter_reservation: None,
-                })
-            ),
+            block_on(aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
+                dst_address: CHILD_IEEE,
+                key_type: crate::security::ApsKeyType::TrustCenterLinkKey,
+                key,
+                key_seq_number: 0,
+                link_key_counter_reservation: None,
+            })),
             ApsStatus::InvalidParameter
         );
         assert!(aps.nwk().mac().tx_history().is_empty());
@@ -5417,22 +4680,17 @@ mod tests {
 
         let reservation = crate::apsme::ApsFrameCounterReservation::new(0x2000, 0x2400).unwrap();
         assert_eq!(
-            block_on(
-                aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
-                    dst_address: CHILD_IEEE,
-                    key_type: crate::security::ApsKeyType::TrustCenterLinkKey,
-                    key,
-                    key_seq_number: 0,
-                    link_key_counter_reservation: Some(reservation),
-                })
-            ),
+            block_on(aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
+                dst_address: CHILD_IEEE,
+                key_type: crate::security::ApsKeyType::TrustCenterLinkKey,
+                key,
+                key_seq_number: 0,
+                link_key_counter_reservation: Some(reservation),
+            })),
             ApsStatus::Success
         );
         assert_eq!(aps.nwk().mac().tx_history().len(), 1);
-        let entry = aps
-            .security()
-            .find_key(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let entry = aps.security().find_key(&CHILD_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(entry.key, key);
         assert_eq!(entry.outgoing_frame_counter, 0x2000);
         assert_eq!(entry.outgoing_frame_counter_limit, 0x2400);
@@ -5445,22 +4703,19 @@ mod tests {
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
         let next_key = [0xB4; 16];
         assert_eq!(
-            block_on(
-                aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
-                    dst_address: BROADCAST_IEEE,
-                    key_type: crate::security::ApsKeyType::NetworkKey,
-                    key: next_key,
-                    key_seq_number: 7,
-                    link_key_counter_reservation: None,
-                })
-            ),
+            block_on(aps.apsme_transport_key(&crate::apsme::ApsmeTransportKeyRequest {
+                dst_address: BROADCAST_IEEE,
+                key_type: crate::security::ApsKeyType::NetworkKey,
+                key: next_key,
+                key_seq_number: 7,
+                link_key_counter_reservation: None,
+            })),
             ApsStatus::Success
         );
 
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
-        let (nwk_header, _) =
-            zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
+        let (nwk_header, _) = zigbee_nwk::frames::NwkHeader::parse(history[0].payload.as_slice()).unwrap();
         assert_eq!(nwk_header.dst_addr, ShortAddress::BROADCAST);
         assert!(nwk_header.frame_control.security);
         let transport = nwk_payload(&history[0]);
@@ -5473,24 +4728,17 @@ mod tests {
 
         assert_eq!(
             block_on(aps.apsme_switch_key(&crate::apsme::ApsmeSwitchKeyRequest {
-                dst_address: BROADCAST_IEEE,
+                dst_address:    BROADCAST_IEEE,
                 key_seq_number: 7,
             })),
             ApsStatus::Success
         );
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 2);
-        let (switch_nwk_header, _) =
-            zigbee_nwk::frames::NwkHeader::parse(history[1].payload.as_slice()).unwrap();
-        assert_eq!(
-            switch_nwk_header.dst_addr,
-            ShortAddress::BROADCAST_RX_ON_WHEN_IDLE
-        );
+        let (switch_nwk_header, _) = zigbee_nwk::frames::NwkHeader::parse(history[1].payload.as_slice()).unwrap();
+        assert_eq!(switch_nwk_header.dst_addr, ShortAddress::BROADCAST_RX_ON_WHEN_IDLE);
         let switch = nwk_payload(&history[1]);
-        assert_eq!(
-            aps_command(&switch, &[0; 16]).as_slice(),
-            &[crate::frames::ApsCommandId::SwitchKey as u8, 7]
-        );
+        assert_eq!(aps_command(&switch, &[0; 16]).as_slice(), &[crate::frames::ApsCommandId::SwitchKey as u8, 7]);
     }
 
     #[test]
@@ -5498,8 +4746,7 @@ mod tests {
     fn unicast_switch_key_neither_requests_ack_nor_retransmits() {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
-        aps.nwk_mut()
-            .update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
+        aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
         let key = [0x77; 16];
         aps.security_mut()
             .add_key(crate::security::ApsLinkKeyEntry {
@@ -5523,10 +4770,7 @@ mod tests {
         let (header, _) = ApsHeader::parse(&frame).unwrap();
         assert!(header.frame_control.security);
         assert!(!header.frame_control.ack_request);
-        assert_eq!(
-            aps_command(&frame, &key).as_slice(),
-            &[crate::frames::ApsCommandId::SwitchKey as u8, 7]
-        );
+        assert_eq!(aps_command(&frame, &key).as_slice(), &[crate::frames::ApsCommandId::SwitchKey as u8, 7]);
         assert!(aps.ack_handle(CHILD_SHORT.0, header.aps_counter).is_none());
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
         assert!(aps.age_ack_table().is_empty());
@@ -5559,17 +4803,10 @@ mod tests {
         ))
         .unwrap();
         let history = global.nwk().mac().tx_history();
-        assert_eq!(
-            history.len(),
-            2,
-            "global keys send both interoperable copies"
-        );
+        assert_eq!(history.len(), 2, "global keys send both interoperable copies");
         let encrypted = nwk_payload(&history[0]);
         let plain = nwk_payload(&history[1]);
-        assert_eq!(
-            aps_command(&encrypted, global.security.default_tc_link_key()).as_slice(),
-            expected
-        );
+        assert_eq!(aps_command(&encrypted, global.security.default_tc_link_key()).as_slice(), expected);
         assert_eq!(aps_command(&plain, &[0; 16]).as_slice(), expected);
 
         let unique_key = [0x77; 16];
@@ -5595,10 +4832,7 @@ mod tests {
         .unwrap();
         let history = unique.nwk().mac().tx_history();
         assert_eq!(history.len(), 1, "a unique key needs no NWK-only copy");
-        assert_eq!(
-            aps_command(&nwk_payload(&history[0]), &unique_key).as_slice(),
-            expected
-        );
+        assert_eq!(aps_command(&nwk_payload(&history[0]), &unique_key).as_slice(), expected);
     }
 
     #[test]
@@ -5607,18 +4841,10 @@ mod tests {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
 
-        block_on(aps.send_update_device(
-            &CHILD_IEEE,
-            CHILD_SHORT,
-            crate::apsme::ApsUpdateDeviceStatus::DeviceLeft,
-        ))
-        .unwrap();
+        block_on(aps.send_update_device(&CHILD_IEEE, CHILD_SHORT, crate::apsme::ApsUpdateDeviceStatus::DeviceLeft))
+            .unwrap();
         let history = aps.nwk().mac().tx_history();
-        assert_eq!(
-            history.len(),
-            2,
-            "the global-key compatibility copy remains"
-        );
+        assert_eq!(history.len(), 2, "the global-key compatibility copy remains");
 
         let secured = nwk_payload(&history[0]);
         let plain = nwk_payload(&history[1]);
@@ -5626,10 +4852,7 @@ mod tests {
         let (plain_header, _) = ApsHeader::parse(&plain).unwrap();
         assert!(!secured_header.frame_control.ack_request);
         assert!(!plain_header.frame_control.ack_request);
-        assert!(
-            aps.ack_handle(ShortAddress::COORDINATOR.0, secured_header.aps_counter)
-                .is_none()
-        );
+        assert!(aps.ack_handle(ShortAddress::COORDINATOR.0, secured_header.aps_counter).is_none());
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
         assert!(aps.age_ack_table().is_empty());
     }
@@ -5650,11 +4873,7 @@ mod tests {
         assert_eq!(current.aps_counter(), stale.aps_counter());
         assert_ne!(current, stale);
 
-        assert!(aps.confirm_ack_with_security(
-            current.destination().0,
-            current.aps_counter(),
-            true
-        ));
+        assert!(aps.confirm_ack_with_security(current.destination().0, current.aps_counter(), true));
         aps.clear_ack_status(stale);
         assert_eq!(
             aps.ack_status(current),
@@ -5683,11 +4902,8 @@ mod tests {
         let aps_counter = 0xFE;
         let old_ack = secured_command_ack_frame(&link_key, &CHILD_IEEE, aps_counter, 0x0000_0100);
 
-        aps.register_ack_pending(aps_counter, CHILD_SHORT.0, &[0x01])
-            .expect("the old transaction is tracked");
-        let old_handle = aps
-            .ack_handle(CHILD_SHORT.0, aps_counter)
-            .expect("the old transaction has a handle");
+        aps.register_ack_pending(aps_counter, CHILD_SHORT.0, &[0x01]).expect("the old transaction is tracked");
+        let old_handle = aps.ack_handle(CHILD_SHORT.0, aps_counter).expect("the old transaction has a handle");
         let mut scratch = ApsFrameBuffer::new();
         aps.process_incoming_aps_frame(
             &old_ack,
@@ -5697,10 +4913,7 @@ mod tests {
             IncomingNwkSecurity::new(true, Some(CHILD_IEEE)),
             &mut scratch,
         );
-        assert_eq!(
-            aps.ack_status(old_handle),
-            Some(crate::ApsAckStatus::Confirmed)
-        );
+        assert_eq!(aps.ack_status(old_handle), Some(crate::ApsAckStatus::Confirmed));
         aps.clear_ack_status(old_handle);
 
         // Advance the one-octet APS sequence through a complete wrap, then
@@ -5711,11 +4924,9 @@ mod tests {
         }
         let reused_counter = aps.next_aps_counter();
         assert_eq!(reused_counter, aps_counter);
-        aps.register_ack_pending(reused_counter, CHILD_SHORT.0, &[0x02])
-            .expect("the newer transaction is tracked");
-        let current_handle = aps
-            .ack_handle(CHILD_SHORT.0, reused_counter)
-            .expect("the newer transaction has a distinct handle");
+        aps.register_ack_pending(reused_counter, CHILD_SHORT.0, &[0x02]).expect("the newer transaction is tracked");
+        let current_handle =
+            aps.ack_handle(CHILD_SHORT.0, reused_counter).expect("the newer transaction has a distinct handle");
         assert_ne!(current_handle, old_handle);
 
         // Replaying the old secured ACK must stop at the replay gate. It may
@@ -5729,21 +4940,13 @@ mod tests {
             IncomingNwkSecurity::new(true, Some(CHILD_IEEE)),
             &mut replay_scratch,
         );
-        assert_eq!(
-            aps.ack_status(current_handle),
-            Some(crate::ApsAckStatus::Pending)
-        );
+        assert_eq!(aps.ack_status(current_handle), Some(crate::ApsAckStatus::Pending));
 
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
         let retransmissions = aps.age_ack_table();
-        assert_eq!(
-            retransmissions.len(),
-            1,
-            "the replayed ACK must not remove the newer transaction"
-        );
+        assert_eq!(retransmissions.len(), 1, "the replayed ACK must not remove the newer transaction");
 
-        let fresh_ack =
-            secured_command_ack_frame(&link_key, &CHILD_IEEE, reused_counter, 0x0000_0101);
+        let fresh_ack = secured_command_ack_frame(&link_key, &CHILD_IEEE, reused_counter, 0x0000_0101);
         let mut fresh_scratch = ApsFrameBuffer::new();
         aps.process_incoming_aps_frame(
             &fresh_ack,
@@ -5779,14 +4982,12 @@ mod tests {
         command[9..11].copy_from_slice(&CHILD_SHORT.0.to_le_bytes());
         command[11] = crate::apsme::ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin as u8;
         let expected = |source_address| {
-            Some(crate::apsme::ApsmeSecurityIndication::UpdateDevice(
-                crate::apsme::ApsmeUpdateDeviceIndication {
-                    source_address,
-                    device_address: CHILD_IEEE,
-                    device_short_address: CHILD_SHORT,
-                    status: crate::apsme::ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-                },
-            ))
+            Some(crate::apsme::ApsmeSecurityIndication::UpdateDevice(crate::apsme::ApsmeUpdateDeviceIndication {
+                source_address,
+                device_address: CHILD_IEEE,
+                device_short_address: CHILD_SHORT,
+                status: crate::apsme::ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+            }))
         };
         let tc = || {
             let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
@@ -5797,8 +4998,7 @@ mod tests {
 
         // Originator unknown: the relay must not be blamed or trusted.
         let mut aps = tc();
-        aps.nwk_mut()
-            .update_neighbor_address(ShortAddress(0x6677), UPDATE_RELAY);
+        aps.nwk_mut().update_neighbor_address(ShortAddress(0x6677), UPDATE_RELAY);
         aps.process_incoming_aps_frame(
             &unsecured_command_frame(&command, 1),
             ShortAddress(0x4455),
@@ -5811,8 +5011,7 @@ mod tests {
 
         // Originator resolved from the NWK source short address.
         let mut aps = tc();
-        aps.nwk_mut()
-            .update_neighbor_address(ShortAddress(0x4455), UPDATE_ORIGINATOR);
+        aps.nwk_mut().update_neighbor_address(ShortAddress(0x4455), UPDATE_ORIGINATOR);
         aps.process_incoming_aps_frame(
             &unsecured_command_frame(&command, 1),
             ShortAddress(0x4455),
@@ -5821,10 +5020,7 @@ mod tests {
             IncomingNwkSecurity::new(true, Some(UPDATE_RELAY)),
             &mut scratch,
         );
-        assert_eq!(
-            aps.take_pending_security_indication(),
-            expected(UPDATE_ORIGINATOR)
-        );
+        assert_eq!(aps.take_pending_security_indication(), expected(UPDATE_ORIGINATOR));
 
         // Originator supplied from the NWK header extended source.
         let mut aps = tc();
@@ -5836,10 +5032,7 @@ mod tests {
             IncomingNwkSecurity::new(true, Some(UPDATE_RELAY)).with_originator(UPDATE_ORIGINATOR),
             &mut scratch,
         );
-        assert_eq!(
-            aps.take_pending_security_indication(),
-            expected(UPDATE_ORIGINATOR)
-        );
+        assert_eq!(aps.take_pending_security_indication(), expected(UPDATE_ORIGINATOR));
     }
 
     #[test]
@@ -5847,8 +5040,7 @@ mod tests {
     fn update_device_indication_rejects_reserved_status_and_own_identity() {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
-        aps.nwk_mut()
-            .update_neighbor_address(ShortAddress(0x4455), UPDATE_ORIGINATOR);
+        aps.nwk_mut().update_neighbor_address(ShortAddress(0x4455), UPDATE_ORIGINATOR);
         let mut command = [0u8; 12];
         command[0] = crate::frames::ApsCommandId::UpdateDevice as u8;
         command[1..9].copy_from_slice(&CHILD_IEEE);
@@ -5867,14 +5059,12 @@ mod tests {
         );
         assert_eq!(
             aps.take_pending_security_indication(),
-            Some(crate::apsme::ApsmeSecurityIndication::UpdateDevice(
-                crate::apsme::ApsmeUpdateDeviceIndication {
-                    source_address: UPDATE_ORIGINATOR,
-                    device_address: CHILD_IEEE,
-                    device_short_address: CHILD_SHORT,
-                    status: crate::apsme::ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-                }
-            ))
+            Some(crate::apsme::ApsmeSecurityIndication::UpdateDevice(crate::apsme::ApsmeUpdateDeviceIndication {
+                source_address:       UPDATE_ORIGINATOR,
+                device_address:       CHILD_IEEE,
+                device_short_address: CHILD_SHORT,
+                status:               crate::apsme::ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+            }))
         );
         aps.complete_security_indication_persistence();
 
@@ -5947,13 +5137,11 @@ mod tests {
         );
         assert_eq!(
             aps.take_pending_security_indication(),
-            Some(crate::apsme::ApsmeSecurityIndication::RequestKey(
-                crate::apsme::ApsmeRequestKeyIndication {
-                    source_address: CHILD_IEEE,
-                    key_type: crate::apsme::ApsRequestKeyType::TrustCenterLink,
-                    partner_address: None,
-                }
-            ))
+            Some(crate::apsme::ApsmeSecurityIndication::RequestKey(crate::apsme::ApsmeRequestKeyIndication {
+                source_address:  CHILD_IEEE,
+                key_type:        crate::apsme::ApsRequestKeyType::TrustCenterLink,
+                partner_address: None,
+            }))
         );
 
         let invalid = [crate::frames::ApsCommandId::RequestKey as u8, 0x01];
@@ -6000,13 +5188,11 @@ mod tests {
         );
         assert_eq!(
             aps.take_pending_security_indication(),
-            Some(crate::apsme::ApsmeSecurityIndication::VerifyKey(
-                crate::apsme::ApsmeVerifyKeyIndication {
-                    source_address: CHILD_IEEE,
-                    key_type: WIRE_KEY_TYPE_TC_LINK,
-                    hash,
-                }
-            ))
+            Some(crate::apsme::ApsmeSecurityIndication::VerifyKey(crate::apsme::ApsmeVerifyKeyIndication {
+                source_address: CHILD_IEEE,
+                key_type: WIRE_KEY_TYPE_TC_LINK,
+                hash,
+            }))
         );
 
         let mut secured = [0u8; 80];
@@ -6049,14 +5235,12 @@ mod tests {
         assert!(aps.nwk().mac().tx_history().is_empty());
         assert_eq!(
             aps.take_pending_security_indication(),
-            Some(crate::apsme::ApsmeSecurityIndication::UpdateDevice(
-                crate::apsme::ApsmeUpdateDeviceIndication {
-                    source_address: LOCAL_IEEE,
-                    device_address: CHILD_IEEE,
-                    device_short_address: CHILD_SHORT,
-                    status: crate::apsme::ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-                }
-            ))
+            Some(crate::apsme::ApsmeSecurityIndication::UpdateDevice(crate::apsme::ApsmeUpdateDeviceIndication {
+                source_address:       LOCAL_IEEE,
+                device_address:       CHILD_IEEE,
+                device_short_address: CHILD_SHORT,
+                status:               crate::apsme::ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+            }))
         );
     }
 
@@ -6076,9 +5260,9 @@ mod tests {
             .handle_child_association(
                 CHILD_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: false,
-                    rx_on_when_idle: false,
+                    device_type_ffd:  false,
+                    mains_powered:    false,
+                    rx_on_when_idle:  false,
                     security_capable: true,
                     allocate_address: true,
                 }
@@ -6089,8 +5273,7 @@ mod tests {
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
 
         let command = [crate::frames::ApsCommandId::TransportKey as u8, 0x01, 0xA5];
-        let transport_key =
-            crate::security::derive_key_transport_key(aps.security.default_tc_link_key());
+        let transport_key = crate::security::derive_key_transport_key(aps.security.default_tc_link_key());
         let mut embedded = [0u8; 80];
         let embedded_len = build_tc_secured_command_frame(
             &aps.security,
@@ -6108,22 +5291,13 @@ mod tests {
         tunnel_data[..8].copy_from_slice(&CHILD_IEEE);
         tunnel_data[8..8 + embedded_len].copy_from_slice(&embedded[..embedded_len]);
 
-        aps.handle_tunnel(
-            &tunnel_data[..8 + embedded_len],
-            ShortAddress::COORDINATOR,
-            true,
-            false,
-        );
+        aps.handle_tunnel(&tunnel_data[..8 + embedded_len], ShortAddress::COORDINATOR, true, false);
         let tunnel = aps.take_pending_tunnel().expect("the Tunnel is accepted");
         assert_eq!(tunnel.frame(), &embedded[..embedded_len]);
         block_on(aps.forward_tunnel(&tunnel)).unwrap();
         assert!(aps.nwk().indirect_queue().has_pending(child));
 
-        block_on(
-            aps.nwk_mut()
-                .service_child_data_request(MacAddress::Short(TEST_PAN, child)),
-        )
-        .unwrap();
+        block_on(aps.nwk_mut().service_child_data_request(MacAddress::Short(TEST_PAN, child))).unwrap();
         let record = &aps.nwk().mac().tx_history()[0];
         let bytes = record.payload.as_slice();
         let (nwk_header, nwk_header_len) = zigbee_nwk::frames::NwkHeader::parse(bytes).unwrap();
@@ -6158,8 +5332,7 @@ mod tests {
         );
         assert!(aps.nwk().security().active_key().is_none());
 
-        let transport_key =
-            crate::security::derive_key_transport_key(aps.security.default_tc_link_key());
+        let transport_key = crate::security::derive_key_transport_key(aps.security.default_tc_link_key());
         let mut secured = [0u8; 80];
         let secured_len = build_tc_secured_command_frame(
             &aps.security,
@@ -6203,13 +5376,11 @@ mod tests {
             nib.ieee_address = LOCAL_IEEE;
         }
         let mut aps = ApsLayer::new(nwk);
-        aps.security_mut()
-            .set_distributed_security_link_key(crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY);
+        aps.security_mut().set_distributed_security_link_key(crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY);
         let transported_key = [0xD7; 16];
         let command = network_key_command_from(transported_key, 4, LOCAL_IEEE, BROADCAST_IEEE);
-        let transport_key = crate::security::derive_key_transport_key(
-            &crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY,
-        );
+        let transport_key =
+            crate::security::derive_key_transport_key(&crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY);
         let mut secured = [0u8; 80];
         let secured_len = build_tc_secured_command_frame(
             &aps.security,
@@ -6255,15 +5426,9 @@ mod tests {
             IncomingNwkSecurity::new(false, None),
             &mut decrypted,
         );
-        assert_eq!(
-            aps.nwk().security().active_key().map(|entry| entry.key),
-            Some(transported_key)
-        );
+        assert_eq!(aps.nwk().security().active_key().map(|entry| entry.key), Some(transported_key));
         assert_eq!(aps.aib().aps_trust_center_address, BROADCAST_IEEE);
-        assert_eq!(
-            aps.take_network_key_join_method(),
-            Some(crate::NetworkKeyJoinMethod::DistributedSecurityGlobal)
-        );
+        assert_eq!(aps.take_network_key_join_method(), Some(crate::NetworkKeyJoinMethod::DistributedSecurityGlobal));
     }
 
     #[test]
@@ -6277,12 +5442,10 @@ mod tests {
             nib.ieee_address = LOCAL_IEEE;
         }
         let mut aps = ApsLayer::new(nwk);
-        aps.security_mut()
-            .set_distributed_security_link_key(crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY);
+        aps.security_mut().set_distributed_security_link_key(crate::security::DISTRIBUTED_SECURITY_TEST_LINK_KEY);
         let transported_key = [0xD8; 16];
         let command = network_key_command_from(transported_key, 5, LOCAL_IEEE, BROADCAST_IEEE);
-        let wrong_transport_key =
-            crate::security::derive_key_transport_key(aps.security.default_tc_link_key());
+        let wrong_transport_key = crate::security::derive_key_transport_key(aps.security.default_tc_link_key());
         let mut secured = [0u8; 80];
         let secured_len = build_tc_secured_command_frame(
             &aps.security,
@@ -6317,10 +5480,7 @@ mod tests {
     fn distributed_network_rejects_network_key_update_and_switch_key() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = BROADCAST_IEEE;
-        let update = unsecured_command_frame(
-            &network_key_command([0xC8; 16], 1, BROADCAST_NETWORK_KEY_DESTINATION),
-            3,
-        );
+        let update = unsecured_command_frame(&network_key_command([0xC8; 16], 1, BROADCAST_NETWORK_KEY_DESTINATION), 3);
         let mut decrypted = ApsFrameBuffer::new();
 
         aps.process_incoming_aps_frame(
@@ -6333,9 +5493,7 @@ mod tests {
         );
         assert!(aps.nwk().security().key_by_seq(1).is_none());
 
-        aps.nwk_mut()
-            .security_mut()
-            .stage_network_key([0xB9; 16], 1);
+        aps.nwk_mut().security_mut().stage_network_key([0xB9; 16], 1);
         let switch = unsecured_command_frame(&[crate::frames::ApsCommandId::SwitchKey as u8, 1], 4);
         aps.process_incoming_aps_frame(
             &switch,
@@ -6357,10 +5515,7 @@ mod tests {
         let mut decrypted = ApsFrameBuffer::new();
 
         let request = unsecured_command_frame(
-            &[
-                crate::frames::ApsCommandId::RequestKey as u8,
-                crate::apsme::ApsRequestKeyType::TrustCenterLink as u8,
-            ],
+            &[crate::frames::ApsCommandId::RequestKey as u8, crate::apsme::ApsRequestKeyType::TrustCenterLink as u8],
             5,
         );
         aps.process_incoming_aps_frame(
@@ -6389,11 +5544,7 @@ mod tests {
         );
 
         assert!(aps.take_pending_security_indication().is_none());
-        assert!(
-            aps.security()
-                .find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-                .is_none()
-        );
+        assert!(aps.security().find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).is_none());
     }
 
     #[test]
@@ -6448,10 +5599,8 @@ mod tests {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
         let next_key = [0xB6; 16];
-        let transport = unsecured_command_frame(
-            &network_key_command(next_key, 1, BROADCAST_NETWORK_KEY_DESTINATION),
-            3,
-        );
+        let transport =
+            unsecured_command_frame(&network_key_command(next_key, 1, BROADCAST_NETWORK_KEY_DESTINATION), 3);
         let mut decrypted = ApsFrameBuffer::new();
 
         let _ = aps.process_incoming_aps_frame(
@@ -6465,10 +5614,7 @@ mod tests {
         assert_eq!(aps.nwk().security().active_key().unwrap().seq_number, 0);
         assert_eq!(aps.nwk().security().key_by_seq(1).unwrap().key, next_key);
 
-        let forged = unsecured_command_frame(
-            &network_key_command([0xC7; 16], 2, BROADCAST_NETWORK_KEY_DESTINATION),
-            4,
-        );
+        let forged = unsecured_command_frame(&network_key_command([0xC7; 16], 2, BROADCAST_NETWORK_KEY_DESTINATION), 4);
         let _ = aps.process_incoming_aps_frame(
             &forged,
             ShortAddress::COORDINATOR,
@@ -6533,11 +5679,7 @@ mod tests {
                     incoming_frame_counter_valid: false,
                 })
                 .unwrap();
-            assert!(
-                aps.nwk_mut()
-                    .security_mut()
-                    .stage_network_key([0xB6; 16], 1)
-            );
+            assert!(aps.nwk_mut().security_mut().stage_network_key([0xB6; 16], 1));
             aps
         };
 
@@ -6565,9 +5707,9 @@ mod tests {
             .handle_child_association(
                 CHILD_IEEE,
                 CapabilityInfo {
-                    device_type_ffd: false,
-                    mains_powered: false,
-                    rx_on_when_idle: false,
+                    device_type_ffd:  false,
+                    mains_powered:    false,
+                    rx_on_when_idle:  false,
                     security_capable: true,
                     allocate_address: true,
                 }
@@ -6575,43 +5717,28 @@ mod tests {
             )
             .unwrap();
         assert!(aps.nwk_mut().authorize_child(child));
-        assert!(
-            aps.nwk_mut()
-                .security_mut()
-                .stage_network_key([0xB6; 16], 1)
-        );
+        assert!(aps.nwk_mut().security_mut().stage_network_key([0xB6; 16], 1));
         block_on(aps.forward_network_key_update(child, &CHILD_IEEE, 1)).unwrap();
-        assert!(
-            aps.nwk().mac().tx_history().is_empty(),
-            "enqueue is not delivery"
-        );
+        assert!(aps.nwk().mac().tx_history().is_empty(), "enqueue is not delivery");
         assert!(matches!(
-            block_on(
-                aps.nwk_mut()
-                    .service_child_data_request(zigbee_types::MacAddress::Short(TEST_PAN, child))
-            ),
+            block_on(aps.nwk_mut().service_child_data_request(zigbee_types::MacAddress::Short(TEST_PAN, child))),
             Ok(zigbee_nwk::ChildPollOutcome::Delivered {
                 kind: zigbee_nwk::IndirectFrameKind::NetworkKeyUpdate(1),
                 ..
             })
         ));
         let tx = aps.nwk().mac().tx_history().last().unwrap();
-        let (nwk_header, len) =
-            zigbee_nwk::frames::NwkHeader::parse(tx.payload.as_slice()).unwrap();
+        let (nwk_header, len) = zigbee_nwk::frames::NwkHeader::parse(tx.payload.as_slice()).unwrap();
         assert_eq!(nwk_header.src_addr, LOCAL_SHORT);
         assert_eq!(nwk_header.dst_addr, child);
-        let (aux, _) =
-            zigbee_nwk::security::NwkSecurityHeader::parse(&tx.payload.as_slice()[len..]).unwrap();
+        let (aux, _) = zigbee_nwk::security::NwkSecurityHeader::parse(&tx.payload.as_slice()[len..]).unwrap();
         assert_eq!(aux.source_address, LOCAL_IEEE);
         assert_eq!(aux.key_seq_number, 0);
         let frame = nwk_payload(tx);
         let (header, header_len) = ApsHeader::parse(&frame).unwrap();
         assert!(!header.frame_control.security);
         assert!(!header.frame_control.ack_request);
-        assert_eq!(
-            &frame[header_len..],
-            &network_key_command([0xB6; 16], 1, BROADCAST_NETWORK_KEY_DESTINATION)
-        );
+        assert_eq!(&frame[header_len..], &network_key_command([0xB6; 16], 1, BROADCAST_NETWORK_KEY_DESTINATION));
     }
 
     #[test]
@@ -6629,10 +5756,7 @@ mod tests {
             let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
             aps.aib_mut().aps_trust_center_address = TC_IEEE;
             aps.nwk_mut().nib_mut().parent_address = parent;
-            let frame = unsecured_command_frame(
-                &network_key_command_from([0xB6; 16], 1, destination, tc),
-                1,
-            );
+            let frame = unsecured_command_frame(&network_key_command_from([0xB6; 16], 1, destination, tc), 1);
             let _ = aps.process_incoming_aps_frame(
                 &frame,
                 src,
@@ -6655,20 +5779,16 @@ mod tests {
         aps.network_key_persistence_enabled = true;
         let mut transport = network_key_command([0xC7; 16], 1, LOCAL_IEEE);
         transport[1] = 0x05;
-        aps.handle_transport_key(
-            &transport[1..],
-            ShortAddress::COORDINATOR,
-            IncomingCommandSecurity {
-                nwk_secured: false,
-                nwk_source: None,
-                nwk_originator: None,
-                aps_secured: true,
-                aps_source: Some(TC_IEEE),
-                aps_key_identifier: Some(crate::security::KEY_ID_KEY_TRANSPORT),
-                aps_used_default_link_key: true,
-                aps_used_distributed_link_key: false,
-            },
-        );
+        aps.handle_transport_key(&transport[1..], ShortAddress::COORDINATOR, IncomingCommandSecurity {
+            nwk_secured:                   false,
+            nwk_source:                    None,
+            nwk_originator:                None,
+            aps_secured:                   true,
+            aps_source:                    Some(TC_IEEE),
+            aps_key_identifier:            Some(crate::security::KEY_ID_KEY_TRANSPORT),
+            aps_used_default_link_key:     true,
+            aps_used_distributed_link_key: false,
+        });
         assert_eq!(aps.aib().aps_trust_center_address, original_tc);
         assert!(aps.nwk().security().active_key().is_none());
         assert!(aps.nwk().security().staged_key().is_none());
@@ -6682,38 +5802,25 @@ mod tests {
     fn later_network_key_transport_supersedes_only_after_descriptor_authentication() {
         for (key_type, destination, authenticated, expected) in [
             (1, LOCAL_IEEE, true, crate::NetworkKeyForwardingIntent::Stop),
-            (
-                1,
-                [0; 8],
-                true,
-                crate::NetworkKeyForwardingIntent::Forward(2),
-            ),
+            (1, [0; 8], true, crate::NetworkKeyForwardingIntent::Forward(2)),
             (5, [0; 8], true, crate::NetworkKeyForwardingIntent::Stop),
-            (
-                5,
-                [0; 8],
-                false,
-                crate::NetworkKeyForwardingIntent::Forward(1),
-            ),
+            (5, [0; 8], false, crate::NetworkKeyForwardingIntent::Forward(1)),
         ] {
             let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
             aps.aib_mut().aps_trust_center_address = TC_IEEE;
             let first = network_key_command([0xB6; 16], 1, [0; 8]);
             let mut security = IncomingCommandSecurity {
-                nwk_secured: true,
-                nwk_source: Some(TC_IEEE),
-                nwk_originator: Some(TC_IEEE),
-                aps_secured: false,
-                aps_source: None,
-                aps_key_identifier: None,
-                aps_used_default_link_key: false,
+                nwk_secured:                   true,
+                nwk_source:                    Some(TC_IEEE),
+                nwk_originator:                Some(TC_IEEE),
+                aps_secured:                   false,
+                aps_source:                    None,
+                aps_key_identifier:            None,
+                aps_used_default_link_key:     false,
                 aps_used_distributed_link_key: false,
             };
             aps.handle_transport_key(&first[1..], ShortAddress::COORDINATOR, security);
-            assert_eq!(
-                aps.network_key_forwarding_intent(),
-                Some(crate::NetworkKeyForwardingIntent::Forward(1))
-            );
+            assert_eq!(aps.network_key_forwarding_intent(), Some(crate::NetworkKeyForwardingIntent::Forward(1)));
             let mut later = network_key_command([0xC7; 16], 2, destination);
             later[1] = key_type;
             security.nwk_secured = authenticated;
@@ -6733,8 +5840,7 @@ mod tests {
     fn all_ones_network_key_destination_is_not_a_broadcast_update() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
-        let transport =
-            unsecured_command_frame(&network_key_command([0xC7; 16], 2, BROADCAST_IEEE), 4);
+        let transport = unsecured_command_frame(&network_key_command([0xC7; 16], 2, BROADCAST_IEEE), 4);
         let mut decrypted = ApsFrameBuffer::new();
 
         let _ = aps.process_incoming_aps_frame(
@@ -6809,18 +5915,9 @@ mod tests {
             .is_none()
         );
         let stats = aps.security_handshake_stats();
-        assert_eq!(
-            stats.confirm_key_successes, 0,
-            "a global-key Confirm-Key must never be accepted"
-        );
-        assert_eq!(
-            stats.confirm_key_received, 0,
-            "and it is not part of the exchange at all"
-        );
-        assert_eq!(
-            stats.confirm_key_rejections, 0,
-            "counting it as a rejection would let anyone force a leave"
-        );
+        assert_eq!(stats.confirm_key_successes, 0, "a global-key Confirm-Key must never be accepted");
+        assert_eq!(stats.confirm_key_received, 0, "and it is not part of the exchange at all");
+        assert_eq!(stats.confirm_key_rejections, 0, "counting it as a rejection would let anyone force a leave");
         assert_eq!(stats.confirm_key_ignored, 1, "it is visible as ignored");
     }
 
@@ -6892,11 +5989,7 @@ mod tests {
         let tc_security = crate::security::ApsSecurity::new();
 
         // Truncated payload.
-        let truncated = [
-            crate::frames::ApsCommandId::ConfirmKey as u8,
-            0x00,
-            WIRE_KEY_TYPE_TC_LINK,
-        ];
+        let truncated = [crate::frames::ApsCommandId::ConfirmKey as u8, 0x00, WIRE_KEY_TYPE_TC_LINK];
         let mut frame = [0u8; 64];
         let len = build_tc_secured_command_frame(
             &tc_security,
@@ -7064,14 +6157,9 @@ mod tests {
             .is_none()
         );
 
-        let pending = aps
-            .pending_aps_ack
-            .clone()
-            .expect("an APS command frame that requests an ACK must be acknowledged");
-        assert!(
-            pending.command,
-            "the ACK for a command frame uses the command acknowledgement format"
-        );
+        let pending =
+            aps.pending_aps_ack.clone().expect("an APS command frame that requests an ACK must be acknowledged");
+        assert!(pending.command, "the ACK for a command frame uses the command acknowledgement format");
         assert_eq!(pending.dst_addr, ShortAddress::COORDINATOR);
         assert_eq!(pending.aps_counter, 0x21);
 
@@ -7079,11 +6167,7 @@ mod tests {
         aps.nwk_mut().mac_mut().clear_tx_history();
         assert!(block_on(aps.send_pending_aps_ack()).is_ok());
         assert!(aps.pending_aps_ack.is_none());
-        assert_eq!(
-            aps.nwk().mac().tx_history().len(),
-            1,
-            "the command acknowledgement must be transmitted"
-        );
+        assert_eq!(aps.nwk().mac().tx_history().len(), 1, "the command acknowledgement must be transmitted");
     }
 
     /// An APS command frame that does not request an acknowledgement must not
@@ -7147,8 +6231,7 @@ mod tests {
         assert!(aps.nwk().security().active_key().is_none());
 
         let tc_security = crate::security::ApsSecurity::new();
-        let transport_key_key =
-            crate::security::derive_key_transport_key(aps.security().default_tc_link_key());
+        let transport_key_key = crate::security::derive_key_transport_key(aps.security().default_tc_link_key());
         let mut transport_key = [0u8; 35];
         transport_key[0] = crate::frames::ApsCommandId::TransportKey as u8;
         transport_key[1] = 0x01;
@@ -7179,10 +6262,7 @@ mod tests {
             IncomingNwkSecurity::new(false, None),
             &mut buf,
         );
-        assert!(
-            aps.pending_aps_ack.is_none(),
-            "an ACK that cannot be network-secured must not be queued"
-        );
+        assert!(aps.pending_aps_ack.is_none(), "an ACK that cannot be network-secured must not be queued");
     }
 
     /// R22 §2.2.4.1.3: a duplicate unicast data frame is discarded *after* its
@@ -7194,20 +6274,20 @@ mod tests {
     fn a_duplicate_data_frame_is_still_acknowledged() {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
         let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Data as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: false,
-                ack_request: true,
+            frame_control:   ApsFrameControl {
+                frame_type:      ApsFrameType::Data as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        false,
+                ack_request:     true,
                 extended_header: false,
             },
-            dst_endpoint: Some(0x00),
-            group_address: None,
-            cluster_id: Some(0x0004),
-            profile_id: Some(0x0000),
-            src_endpoint: Some(0x00),
-            aps_counter: 0x77,
+            dst_endpoint:    Some(0x00),
+            group_address:   None,
+            cluster_id:      Some(0x0004),
+            profile_id:      Some(0x0000),
+            src_endpoint:    Some(0x00),
+            aps_counter:     0x77,
             extended_header: None,
         };
         let mut frame = [0u8; 32];
@@ -7246,10 +6326,7 @@ mod tests {
             .is_none(),
             "a duplicate is not dispatched a second time"
         );
-        let repeat = aps
-            .pending_aps_ack
-            .clone()
-            .expect("a duplicate must still be acknowledged");
+        let repeat = aps.pending_aps_ack.clone().expect("a duplicate must still be acknowledged");
         assert_eq!(repeat.aps_counter, 0x77);
         assert_eq!(repeat.dst_addr, ShortAddress::COORDINATOR);
         assert!(!repeat.command);
@@ -7262,8 +6339,7 @@ mod tests {
     #[cfg(feature = "router")]
     fn an_aps_retransmission_keeps_its_unicast_destination() {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
-        aps.register_ack_pending(0x42, 0x1234, &[0xAA, 0xBB, 0xCC])
-            .expect("a free ACK slot");
+        aps.register_ack_pending(0x42, 0x1234, &[0xAA, 0xBB, 0xCC]).expect("a free ACK slot");
 
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
         let retransmissions = aps.age_ack_table();
@@ -7281,19 +6357,14 @@ mod tests {
     fn a_sleepy_child_gets_its_indirect_hold_added_to_the_ack_wait() {
         const CHILD: ShortAddress = ShortAddress(0x3D7A);
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
-        assert!(
-            aps.nwk_mut()
-                .restore_child([0x60; 8], CHILD, false, true, false, 8)
-        );
+        assert!(aps.nwk_mut().restore_child([0x60; 8], CHILD, false, true, false, 8));
         // A child restored after a reboot is held at the conservative bound
         // (its End Device Timeout, capped) until its long poll is relearned.
         let hold_secs = aps.nwk().sleepy_child_hold_secs(CHILD).unwrap();
         assert_eq!(hold_secs, zigbee_nwk::poll_estimate::MAX_HOLD_SECS);
         let hold_us = u32::from(hold_secs) * 1_000_000;
-        aps.register_ack_pending(0x42, CHILD.0, &[0xAA])
-            .expect("a free ACK slot");
-        aps.register_ack_pending(0x43, 0x1234, &[0xBB])
-            .expect("a free ACK slot");
+        aps.register_ack_pending(0x42, CHILD.0, &[0xAA]).expect("a free ACK slot");
+        aps.register_ack_pending(0x43, 0x1234, &[0xBB]).expect("a free ACK slot");
 
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
         let due = aps.age_ack_table();
@@ -7301,11 +6372,7 @@ mod tests {
         assert_eq!(due[0].dst_addr, ShortAddress(0x1234));
 
         // The mains retry restarts its own 1.5 s windows meanwhile.
-        let due_for = |aps: &mut ApsLayer<MockMac>, dst| {
-            aps.age_ack_table()
-                .iter()
-                .any(|retry| retry.dst_addr == dst)
-        };
+        let due_for = |aps: &mut ApsLayer<MockMac>, dst| aps.age_ack_table().iter().any(|retry| retry.dst_addr == dst);
         advance_aps_clock(&mut aps, hold_us - 1);
         assert!(!due_for(&mut aps, CHILD));
         advance_aps_clock(&mut aps, 1);
@@ -7320,19 +6387,15 @@ mod tests {
     fn an_extended_timeout_send_waits_for_the_remote_parent_hold() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.set_extended_timeout(true);
-        aps.register_ack_pending(0x42, 0x4444, &[0xAA])
-            .expect("a free ACK slot");
-        aps.register_ack_pending(0x43, 0x5555, &[0xBB])
-            .expect("a free ACK slot");
+        aps.register_ack_pending(0x42, 0x4444, &[0xAA]).expect("a free ACK slot");
+        aps.register_ack_pending(0x43, 0x5555, &[0xBB]).expect("a free ACK slot");
 
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
         let due = aps.age_ack_table();
         assert_eq!(due.len(), 1, "the flag applied to the first send only");
         assert_eq!(due[0].dst_addr, ShortAddress(0x5555));
         let due_for = |aps: &mut ApsLayer<MockMac>, dst| {
-            aps.age_ack_table()
-                .iter()
-                .any(|retry| retry.dst_addr == ShortAddress(dst))
+            aps.age_ack_table().iter().any(|retry| retry.dst_addr == ShortAddress(dst))
         };
         advance_aps_clock(&mut aps, crate::REMOTE_INDIRECT_HOLD_US - 1);
         assert!(!due_for(&mut aps, 0x4444));
@@ -7352,26 +6415,16 @@ mod tests {
         // Fill the table, each entry 100 ms apart and all still well inside
         // their window.
         for slot in 0..capacity {
-            assert_eq!(
-                aps.register_ack_pending(slot as u8, 0x1000 + slot as u16, &[slot as u8]),
-                Some(slot)
-            );
+            assert_eq!(aps.register_ack_pending(slot as u8, 0x1000 + slot as u16, &[slot as u8]), Some(slot));
             advance_aps_clock(&mut aps, 100_000);
         }
 
         // One more: it takes the oldest slot, and the oldest frame is gone.
-        let reused = aps
-            .register_ack_pending(0xEE, 0x2222, &[0xEE])
-            .expect("the newest transmission is always tracked");
+        let reused =
+            aps.register_ack_pending(0xEE, 0x2222, &[0xEE]).expect("the newest transmission is always tracked");
         assert_eq!(reused, 0, "the longest-waiting entry is the one reused");
-        assert!(
-            !aps.confirm_ack(0x1000, 0),
-            "the evicted transmission is no longer tracked"
-        );
-        assert!(
-            aps.confirm_ack(0x2222, 0xEE),
-            "the newest transmission is tracked"
-        );
+        assert!(!aps.confirm_ack(0x1000, 0), "the evicted transmission is no longer tracked");
+        assert!(aps.confirm_ack(0x2222, 0xEE), "the newest transmission is tracked");
         assert!(
             aps.confirm_ack(0x1000 + capacity as u16 - 1, capacity as u8 - 1),
             "the other in-flight transmissions are untouched"
@@ -7388,14 +6441,12 @@ mod tests {
         let capacity = crate::APS_ACK_TABLE_SIZE;
         aps.set_pin_next_ack(true);
         for slot in 0..capacity - 1 {
-            aps.register_ack_pending(slot as u8, 0x1000 + slot as u16, &[slot as u8])
-                .expect("room");
+            aps.register_ack_pending(slot as u8, 0x1000 + slot as u16, &[slot as u8]).expect("room");
             advance_aps_clock(&mut aps, 1_000);
         }
         aps.set_pin_next_ack(false);
         // The last entry is the stack's own, and the newest.
-        aps.register_ack_pending(0xE0, 0x2000, &[0xE0])
-            .expect("room");
+        aps.register_ack_pending(0xE0, 0x2000, &[0xE0]).expect("room");
         assert_eq!(aps.ack_slots_free(), 0);
         // Full: the stack's own frame is evicted, although the pinned ones
         // waited longer.
@@ -7404,22 +6455,15 @@ mod tests {
         assert!(!aps.confirm_ack(0x2000, 0xE0), "the unpinned entry went");
         // Every entry pinned: nothing is evicted, the newcomer is untracked.
         aps.set_pin_next_ack(true);
-        assert!(
-            aps.confirm_ack(0x2001, 0xE1),
-            "acknowledged: its slot is free"
-        );
-        aps.register_ack_pending(0xE2, 0x2002, &[0xE2])
-            .expect("free slot");
+        assert!(aps.confirm_ack(0x2001, 0xE1), "acknowledged: its slot is free");
+        aps.register_ack_pending(0xE2, 0x2002, &[0xE2]).expect("free slot");
         aps.set_pin_next_ack(false);
         assert_eq!(aps.register_ack_pending(0xE3, 0x2003, &[0xE3]), None);
         aps.set_pin_next_ack(true);
         assert_eq!(aps.register_ack_pending(0xE4, 0x2004, &[0xE4]), None);
         aps.set_pin_next_ack(false);
         for slot in 0..capacity - 1 {
-            assert!(
-                aps.confirm_ack(0x1000 + slot as u16, slot as u8),
-                "pinned entry {slot} kept"
-            );
+            assert!(aps.confirm_ack(0x1000 + slot as u16, slot as u8), "pinned entry {slot} kept");
         }
         assert!(aps.confirm_ack(0x2002, 0xE2));
     }
@@ -7434,8 +6478,7 @@ mod tests {
         let capacity = crate::APS_ACK_TABLE_SIZE;
         assert_eq!(aps.ack_slots_free(), capacity);
         for slot in 0..capacity {
-            aps.register_ack_pending(slot as u8, 0x1000 + slot as u16, &[slot as u8])
-                .expect("room");
+            aps.register_ack_pending(slot as u8, 0x1000 + slot as u16, &[slot as u8]).expect("room");
         }
         assert_eq!(aps.ack_slots_free(), 0);
         let handle = aps.ack_handle(0x1000, 0).unwrap();
@@ -7485,8 +6528,7 @@ mod tests {
     #[cfg(feature = "router")]
     fn no_retransmission_happens_before_the_ack_wait_duration() {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
-        aps.register_ack_pending(0x42, 0x1234, &[0xAA, 0xBB, 0xCC])
-            .expect("a free ACK slot");
+        aps.register_ack_pending(0x42, 0x1234, &[0xAA, 0xBB, 0xCC]).expect("a free ACK slot");
 
         // 20 ms of maintenance ticks all the way up to the window edge.
         let mut elapsed = 0u32;
@@ -7502,11 +6544,7 @@ mod tests {
         assert!(aps.age_ack_table().is_empty());
 
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US - elapsed);
-        assert_eq!(
-            aps.age_ack_table().len(),
-            1,
-            "exactly one retry is due once the full window has elapsed"
-        );
+        assert_eq!(aps.age_ack_table().len(), 1, "exactly one retry is due once the full window has elapsed");
     }
 
     /// Each successive retry gets its own full `apscAckWaitDuration`, and the
@@ -7516,22 +6554,14 @@ mod tests {
     #[cfg(feature = "router")]
     fn successive_retransmissions_each_wait_a_full_ack_window() {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
-        aps.register_ack_pending(0x42, 0x1234, &[0xAA, 0xBB, 0xCC])
-            .expect("a free ACK slot");
+        aps.register_ack_pending(0x42, 0x1234, &[0xAA, 0xBB, 0xCC]).expect("a free ACK slot");
 
         for retry in 1..=3 {
             advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US - 1);
-            assert!(
-                aps.age_ack_table().is_empty(),
-                "retry {retry} must not start before its own full window"
-            );
+            assert!(aps.age_ack_table().is_empty(), "retry {retry} must not start before its own full window");
             advance_aps_clock(&mut aps, 1);
             let retransmissions = aps.age_ack_table();
-            assert_eq!(
-                retransmissions.len(),
-                1,
-                "retry {retry} is due exactly once"
-            );
+            assert_eq!(retransmissions.len(), 1, "retry {retry} is due exactly once");
             assert_eq!(retransmissions[0].dst_addr, ShortAddress(0x1234));
         }
 
@@ -7540,14 +6570,8 @@ mod tests {
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US - 1);
         assert!(aps.age_ack_table().is_empty());
         advance_aps_clock(&mut aps, 1);
-        assert!(
-            aps.age_ack_table().is_empty(),
-            "an exhausted entry times out instead of retransmitting again"
-        );
-        assert!(
-            aps.take_ack_status(0x42).is_none(),
-            "the timed-out entry has been released"
-        );
+        assert!(aps.age_ack_table().is_empty(), "an exhausted entry times out instead of retransmitting again");
+        assert!(aps.take_ack_status(0x42).is_none(), "the timed-out entry has been released");
     }
 
     /// Unicasts that exhaust every retry count as end-to-end failures until
@@ -7557,8 +6581,7 @@ mod tests {
     fn exhausted_acknowledged_unicasts_count_until_an_ack_arrives() {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
         for counter in [0x40, 0x41] {
-            aps.register_ack_pending(counter, 0x0000, &[0xAA])
-                .expect("a free ACK slot");
+            aps.register_ack_pending(counter, 0x0000, &[0xAA]).expect("a free ACK slot");
             for _ in 0..=3 {
                 advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
                 let _ = aps.age_ack_table();
@@ -7566,13 +6589,11 @@ mod tests {
         }
         assert_eq!(aps.consecutive_ack_failures(), 2);
 
-        aps.register_ack_pending(0x42, 0x0000, &[0xAA])
-            .expect("a free ACK slot");
+        aps.register_ack_pending(0x42, 0x0000, &[0xAA]).expect("a free ACK slot");
         assert!(aps.confirm_ack(0x0000, 0x42));
         assert_eq!(aps.consecutive_ack_failures(), 0);
 
-        aps.register_ack_pending(0x43, 0x0000, &[0xAA])
-            .expect("a free ACK slot");
+        aps.register_ack_pending(0x43, 0x0000, &[0xAA]).expect("a free ACK slot");
         for _ in 0..=3 {
             advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
             let _ = aps.age_ack_table();
@@ -7588,25 +6609,15 @@ mod tests {
     #[cfg(feature = "router")]
     fn an_acknowledgement_inside_the_window_cancels_the_retransmission() {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
-        aps.register_ack_pending(0x42, 0x1234, &[0xAA, 0xBB, 0xCC])
-            .expect("a free ACK slot");
+        aps.register_ack_pending(0x42, 0x1234, &[0xAA, 0xBB, 0xCC]).expect("a free ACK slot");
 
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US / 2);
         assert!(aps.confirm_ack(0x1234, 0x42));
 
-        assert!(
-            aps.age_ack_table().is_empty(),
-            "an acknowledged frame is never retransmitted"
-        );
+        assert!(aps.age_ack_table().is_empty(), "an acknowledged frame is never retransmitted");
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US * 4);
-        assert!(
-            aps.age_ack_table().is_empty(),
-            "and it stays silent once the window it would have used has passed"
-        );
-        assert!(
-            aps.take_ack_status(0x42).is_none(),
-            "the acknowledged entry has been released"
-        );
+        assert!(aps.age_ack_table().is_empty(), "and it stays silent once the window it would have used has passed");
+        assert!(aps.take_ack_status(0x42).is_none(), "the acknowledged entry has been released");
     }
 
     /// A confirmed transmission must free its ACK-table slot. The table holds
@@ -7622,15 +6633,11 @@ mod tests {
         for round in 0..(capacity * 3) {
             let counter = round as u8;
             assert!(
-                aps.register_ack_pending(counter, 0x0000, &[0xDE, 0xAD])
-                    .is_some(),
+                aps.register_ack_pending(counter, 0x0000, &[0xDE, 0xAD]).is_some(),
                 "slot {round} must be available once earlier transmissions are confirmed"
             );
             assert!(aps.confirm_ack(0x0000, counter));
-            assert!(
-                aps.age_ack_table().is_empty(),
-                "a confirmed transmission is never retransmitted"
-            );
+            assert!(aps.age_ack_table().is_empty(), "a confirmed transmission is never retransmitted");
         }
     }
 
@@ -7699,10 +6706,7 @@ mod tests {
         // Finding F14: the decrypted command plaintext is wiped after use.
         assert_eq!(buf.len, 0);
         assert!(buf.data.iter().all(|byte| *byte == 0));
-        let entry = aps
-            .security()
-            .find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let entry = aps.security().find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert!(entry.incoming_frame_counter_valid);
         assert_eq!(entry.incoming_frame_counter, 0x0000_0100);
 
@@ -7722,10 +6726,7 @@ mod tests {
             .is_none()
         );
         assert_eq!(aps.security_handshake_stats().confirm_key_received, 1);
-        let after = aps
-            .security()
-            .find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let after = aps.security().find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(after.incoming_frame_counter, 0x0000_0100);
 
         // A forged frame at a higher counter but with a corrupted MIC must fail
@@ -7757,10 +6758,7 @@ mod tests {
             .is_none()
         );
         assert_eq!(aps.security_handshake_stats().confirm_key_received, 1);
-        let unchanged = aps
-            .security()
-            .find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey)
-            .unwrap();
+        let unchanged = aps.security().find_key(&TC_IEEE, crate::security::ApsKeyType::TrustCenterLinkKey).unwrap();
         assert_eq!(unchanged.incoming_frame_counter, 0x0000_0100);
     }
 
@@ -7811,10 +6809,7 @@ mod tests {
             .is_none()
         );
         assert!(aps.take_local_remove_device());
-        assert!(
-            !aps.take_local_remove_device(),
-            "the request is consumed once"
-        );
+        assert!(!aps.take_local_remove_device(), "the request is consumed once");
     }
 
     // ── APS replay scoping and secured-retry re-encryption ─────────
@@ -7832,11 +6827,11 @@ mod tests {
     ) -> heapless::Vec<u8, 128> {
         let header = ApsHeader {
             frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Data as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: true,
-                ack_request: false,
+                frame_type:      ApsFrameType::Data as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        true,
+                ack_request:     false,
                 extended_header: false,
             },
             dst_endpoint: Some(0x01),
@@ -7880,18 +6875,9 @@ mod tests {
     }
 
     #[cfg(feature = "router")]
-    fn incoming_counter(
-        aps: &ApsLayer<MockMac>,
-        key_type: crate::security::ApsKeyType,
-    ) -> (u32, bool) {
-        let entry = aps
-            .security()
-            .find_key(&CHILD_IEEE, key_type)
-            .expect("the key-pair entry is installed");
-        (
-            entry.incoming_frame_counter,
-            entry.incoming_frame_counter_valid,
-        )
+    fn incoming_counter(aps: &ApsLayer<MockMac>, key_type: crate::security::ApsKeyType) -> (u32, bool) {
+        let entry = aps.security().find_key(&CHILD_IEEE, key_type).expect("the key-pair entry is installed");
+        (entry.incoming_frame_counter, entry.incoming_frame_counter_valid)
     }
 
     /// R22 §4.4.1: the incoming (replay) frame counter belongs to the
@@ -7918,10 +6904,7 @@ mod tests {
 
         let payload = [0x18, 0x07, 0x0B];
         assert!(
-            deliver_secured_data(
-                &mut aps,
-                &secured_data_frame(&app_key, &CHILD_IEEE, 0x01, 0x0000_0100, &payload),
-            ),
+            deliver_secured_data(&mut aps, &secured_data_frame(&app_key, &CHILD_IEEE, 0x01, 0x0000_0100, &payload),),
             "a frame secured with the installed application link key is accepted"
         );
         assert_eq!(
@@ -7933,17 +6916,11 @@ mod tests {
         // A replayed security counter under a *fresh* APS counter bypasses
         // duplicate rejection, so only the key-pair replay window can stop it.
         assert!(
-            !deliver_secured_data(
-                &mut aps,
-                &secured_data_frame(&app_key, &CHILD_IEEE, 0x02, 0x0000_0100, &payload),
-            ),
+            !deliver_secured_data(&mut aps, &secured_data_frame(&app_key, &CHILD_IEEE, 0x02, 0x0000_0100, &payload),),
             "a replayed APS frame counter is rejected"
         );
         assert!(
-            !deliver_secured_data(
-                &mut aps,
-                &secured_data_frame(&app_key, &CHILD_IEEE, 0x03, 0x0000_0050, &payload),
-            ),
+            !deliver_secured_data(&mut aps, &secured_data_frame(&app_key, &CHILD_IEEE, 0x03, 0x0000_0050, &payload),),
             "an older APS frame counter is rejected"
         );
         assert_eq!(
@@ -7953,16 +6930,10 @@ mod tests {
         );
 
         assert!(
-            deliver_secured_data(
-                &mut aps,
-                &secured_data_frame(&app_key, &CHILD_IEEE, 0x04, 0x0000_0101, &payload),
-            ),
+            deliver_secured_data(&mut aps, &secured_data_frame(&app_key, &CHILD_IEEE, 0x04, 0x0000_0101, &payload),),
             "forward progress is still accepted"
         );
-        assert_eq!(
-            incoming_counter(&aps, crate::security::ApsKeyType::ApplicationLinkKey),
-            (0x0000_0101, true),
-        );
+        assert_eq!(incoming_counter(&aps, crate::security::ApsKeyType::ApplicationLinkKey), (0x0000_0101, true),);
     }
 
     /// Two key-pair entries for the same partner are two security contexts
@@ -7993,16 +6964,10 @@ mod tests {
 
         let payload = [0x18, 0x07, 0x0B];
         assert!(
-            deliver_secured_data(
-                &mut aps,
-                &secured_data_frame(&app_key, &CHILD_IEEE, 0x01, 0x0000_0200, &payload),
-            ),
+            deliver_secured_data(&mut aps, &secured_data_frame(&app_key, &CHILD_IEEE, 0x01, 0x0000_0200, &payload),),
             "the application link key decrypts even though the TC entry is tried first"
         );
-        assert_eq!(
-            incoming_counter(&aps, crate::security::ApsKeyType::ApplicationLinkKey),
-            (0x0000_0200, true),
-        );
+        assert_eq!(incoming_counter(&aps, crate::security::ApsKeyType::ApplicationLinkKey), (0x0000_0200, true),);
         assert_eq!(
             incoming_counter(&aps, crate::security::ApsKeyType::TrustCenterLinkKey),
             (0, false),
@@ -8012,16 +6977,10 @@ mod tests {
         // Far below the application key's window, yet perfectly valid for the
         // Trust Center key-pair entry's own window.
         assert!(
-            deliver_secured_data(
-                &mut aps,
-                &secured_data_frame(&tc_key, &CHILD_IEEE, 0x02, 0x0000_0010, &payload),
-            ),
+            deliver_secured_data(&mut aps, &secured_data_frame(&tc_key, &CHILD_IEEE, 0x02, 0x0000_0010, &payload),),
             "the Trust Center key has an independent counter space"
         );
-        assert_eq!(
-            incoming_counter(&aps, crate::security::ApsKeyType::TrustCenterLinkKey),
-            (0x0000_0010, true),
-        );
+        assert_eq!(incoming_counter(&aps, crate::security::ApsKeyType::TrustCenterLinkKey), (0x0000_0010, true),);
         assert_eq!(
             incoming_counter(&aps, crate::security::ApsKeyType::ApplicationLinkKey),
             (0x0000_0200, true),
@@ -8029,16 +6988,10 @@ mod tests {
         );
 
         assert!(
-            !deliver_secured_data(
-                &mut aps,
-                &secured_data_frame(&tc_key, &CHILD_IEEE, 0x03, 0x0000_0010, &payload),
-            ),
+            !deliver_secured_data(&mut aps, &secured_data_frame(&tc_key, &CHILD_IEEE, 0x03, 0x0000_0010, &payload),),
             "the Trust Center window still rejects its own replay"
         );
-        assert_eq!(
-            incoming_counter(&aps, crate::security::ApsKeyType::TrustCenterLinkKey),
-            (0x0000_0010, true),
-        );
+        assert_eq!(incoming_counter(&aps, crate::security::ApsKeyType::TrustCenterLinkKey), (0x0000_0010, true),);
     }
 
     /// Send one APS-secured, acknowledged unicast and return the layer plus
@@ -8047,8 +7000,7 @@ mod tests {
     fn secured_unicast_node(limit: u32) -> (ApsLayer<MockMac>, crate::security::AesKey) {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         let link_key = [0xC3; 16];
-        aps.nwk_mut()
-            .update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
+        aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
         aps.security_mut()
             .add_key(crate::security::ApsLinkKeyEntry {
                 partner_address: CHILD_IEEE,
@@ -8069,35 +7021,29 @@ mod tests {
     #[cfg(feature = "router")]
     fn send_secured_unicast(aps: &mut ApsLayer<MockMac>) -> u8 {
         let request = ApsdeDataRequest {
-            dst_addr_mode: ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(CHILD_SHORT),
-            dst_endpoint: 0x01,
-            profile_id: 0x0104,
-            cluster_id: 0x0006,
-            src_endpoint: 0x01,
-            payload: &SECURED_PAYLOAD,
-            tx_options: ApsTxOptions {
-                security_enabled: true,
-                use_nwk_key: true,
-                ack_request: true,
+            dst_addr_mode:  ApsAddressMode::Short,
+            dst_address:    ApsAddress::Short(CHILD_SHORT),
+            dst_endpoint:   0x01,
+            profile_id:     0x0104,
+            cluster_id:     0x0006,
+            src_endpoint:   0x01,
+            payload:        &SECURED_PAYLOAD,
+            tx_options:     ApsTxOptions {
+                security_enabled:        true,
+                use_nwk_key:             true,
+                ack_request:             true,
                 fragmentation_permitted: false,
-                include_extended_nonce: true,
+                include_extended_nonce:  true,
             },
-            radius: 0,
+            radius:         0,
             alias_src_addr: None,
-            alias_seq: None,
+            alias_seq:      None,
         };
-        block_on(aps.apsde_data_request(&request))
-            .expect("the secured unicast is sent")
-            .aps_counter
+        block_on(aps.apsde_data_request(&request)).expect("the secured unicast is sent").aps_counter
     }
 
     #[cfg(feature = "router")]
-    fn secured_request<'a>(
-        mode: ApsAddressMode,
-        address: ApsAddress,
-        payload: &'a [u8],
-    ) -> ApsdeDataRequest<'a> {
+    fn secured_request<'a>(mode: ApsAddressMode, address: ApsAddress, payload: &'a [u8]) -> ApsdeDataRequest<'a> {
         ApsdeDataRequest {
             dst_addr_mode: mode,
             dst_address: address,
@@ -8107,11 +7053,11 @@ mod tests {
             src_endpoint: 0x01,
             payload,
             tx_options: ApsTxOptions {
-                security_enabled: true,
-                use_nwk_key: true,
-                ack_request: true,
+                security_enabled:        true,
+                use_nwk_key:             true,
+                ack_request:             true,
                 fragmentation_permitted: false,
-                include_extended_nonce: true,
+                include_extended_nonce:  true,
             },
             radius: 0,
             alias_src_addr: None,
@@ -8128,23 +7074,14 @@ mod tests {
     fn secured_unicast_without_link_key_fails_instead_of_using_the_global_key() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.aib.aps_trust_center_address = [0x11; 8];
-        aps.nwk_mut()
-            .update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
-        let request = secured_request(
-            ApsAddressMode::Short,
-            ApsAddress::Short(CHILD_SHORT),
-            &SECURED_PAYLOAD,
-        );
+        aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
+        let request = secured_request(ApsAddressMode::Short, ApsAddress::Short(CHILD_SHORT), &SECURED_PAYLOAD);
         let result = block_on(aps.apsde_data_request(&request));
         assert_eq!(result.unwrap_err(), ApsStatus::SecurityFail);
         assert!(aps.nwk().mac().tx_history().is_empty());
 
         // Unknown IEEE address: no key can be selected either.
-        let request = secured_request(
-            ApsAddressMode::Short,
-            ApsAddress::Short(ShortAddress(0x4321)),
-            &SECURED_PAYLOAD,
-        );
+        let request = secured_request(ApsAddressMode::Short, ApsAddress::Short(ShortAddress(0x4321)), &SECURED_PAYLOAD);
         let result = block_on(aps.apsde_data_request(&request));
         assert_eq!(result.unwrap_err(), ApsStatus::SecurityFail);
         assert!(aps.nwk().mac().tx_history().is_empty());
@@ -8157,20 +7094,17 @@ mod tests {
     fn group_frames_are_nwk_broadcast_to_rx_on_when_idle_devices() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         let request = ApsdeDataRequest {
-            dst_addr_mode: ApsAddressMode::Group,
-            dst_address: ApsAddress::Group(0x0B84),
-            dst_endpoint: 0xFF,
-            profile_id: 0x0104,
-            cluster_id: 0x0006,
-            src_endpoint: 0x01,
-            payload: &[0x01, 0x00, 0x02],
-            tx_options: ApsTxOptions {
-                use_nwk_key: true,
-                ..ApsTxOptions::default()
-            },
-            radius: 0,
+            dst_addr_mode:  ApsAddressMode::Group,
+            dst_address:    ApsAddress::Group(0x0B84),
+            dst_endpoint:   0xFF,
+            profile_id:     0x0104,
+            cluster_id:     0x0006,
+            src_endpoint:   0x01,
+            payload:        &[0x01, 0x00, 0x02],
+            tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
+            radius:         0,
             alias_src_addr: None,
-            alias_seq: None,
+            alias_seq:      None,
         };
         block_on(aps.apsde_data_request(&request)).unwrap();
         let sent = &aps.nwk().mac().tx_history()[0];
@@ -8191,10 +7125,7 @@ mod tests {
         let (mut aps, _) = secured_unicast_node(0x1000);
         for (mode, address) in [
             (ApsAddressMode::Group, ApsAddress::Group(0x0001)),
-            (
-                ApsAddressMode::Short,
-                ApsAddress::Short(ShortAddress(0xFFFD)),
-            ),
+            (ApsAddressMode::Short, ApsAddress::Short(ShortAddress(0xFFFD))),
         ] {
             let request = secured_request(mode, address, &SECURED_PAYLOAD);
             let result = block_on(aps.apsde_data_request(&request));
@@ -8210,39 +7141,33 @@ mod tests {
         aps.nwk_mut().nib_mut().parent_link_provisional = true;
 
         let application = ApsdeDataRequest {
-            dst_addr_mode: ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(ShortAddress::COORDINATOR),
-            dst_endpoint: 1,
-            profile_id: 0x0104,
-            cluster_id: 0x0006,
-            src_endpoint: 1,
-            payload: &[0x01],
-            tx_options: ApsTxOptions::default(),
-            radius: 0,
+            dst_addr_mode:  ApsAddressMode::Short,
+            dst_address:    ApsAddress::Short(ShortAddress::COORDINATOR),
+            dst_endpoint:   1,
+            profile_id:     0x0104,
+            cluster_id:     0x0006,
+            src_endpoint:   1,
+            payload:        &[0x01],
+            tx_options:     ApsTxOptions::default(),
+            radius:         0,
             alias_src_addr: None,
-            alias_seq: None,
+            alias_seq:      None,
         };
-        assert!(matches!(
-            block_on(aps.apsde_data_request(&application)),
-            Err(ApsStatus::SecurityFail)
-        ));
+        assert!(matches!(block_on(aps.apsde_data_request(&application)), Err(ApsStatus::SecurityFail)));
         assert!(aps.nwk().mac().tx_history().is_empty());
 
         let zdo = ApsdeDataRequest {
-            dst_addr_mode: ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(ShortAddress::COORDINATOR),
-            dst_endpoint: 0,
-            profile_id: 0x0000,
-            cluster_id: 0x0002,
-            src_endpoint: 0,
-            payload: &[0x42],
-            tx_options: ApsTxOptions {
-                use_nwk_key: true,
-                ..ApsTxOptions::default()
-            },
-            radius: 0,
+            dst_addr_mode:  ApsAddressMode::Short,
+            dst_address:    ApsAddress::Short(ShortAddress::COORDINATOR),
+            dst_endpoint:   0,
+            profile_id:     0x0000,
+            cluster_id:     0x0002,
+            src_endpoint:   0,
+            payload:        &[0x42],
+            tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
+            radius:         0,
             alias_src_addr: None,
-            alias_seq: None,
+            alias_seq:      None,
         };
         block_on(aps.apsde_data_request(&zdo)).unwrap();
         assert_eq!(aps.nwk().mac().tx_history().len(), 1);
@@ -8278,14 +7203,10 @@ mod tests {
     fn gp_alias_replaces_nwk_source_and_sequence_for_one_frame() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.nwk_mut().nib_mut().sequence_number = 0x10;
-        let request = gp_alias_request(
-            ApsAddressMode::Group,
-            ApsAddress::Group(0x0B84),
-            ApsTxOptions {
-                use_nwk_key: true,
-                ..ApsTxOptions::default()
-            },
-        );
+        let request = gp_alias_request(ApsAddressMode::Group, ApsAddress::Group(0x0B84), ApsTxOptions {
+            use_nwk_key: true,
+            ..ApsTxOptions::default()
+        });
         let aps_counter_before = aps.aps_counter;
         let confirm = block_on(aps.apsde_data_request(&request)).unwrap();
         let frame = aps.nwk().mac().tx_history()[0].payload.as_slice();
@@ -8299,14 +7220,10 @@ mod tests {
         assert_eq!(aps.aps_counter, aps_counter_before);
 
         // The next ordinary frame uses this device's own identity again.
-        let mut plain = gp_alias_request(
-            ApsAddressMode::Group,
-            ApsAddress::Group(0x0B84),
-            ApsTxOptions {
-                use_nwk_key: true,
-                ..ApsTxOptions::default()
-            },
-        );
+        let mut plain = gp_alias_request(ApsAddressMode::Group, ApsAddress::Group(0x0B84), ApsTxOptions {
+            use_nwk_key: true,
+            ..ApsTxOptions::default()
+        });
         plain.alias_src_addr = None;
         plain.alias_seq = None;
         let plain_confirm = block_on(aps.apsde_data_request(&plain)).unwrap();
@@ -8324,32 +7241,17 @@ mod tests {
     #[cfg(all(feature = "router", feature = "green-power"))]
     fn gp_alias_rejects_ack_security_and_partial_alias() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
-        let unicast = (
-            ApsAddressMode::Short,
-            ApsAddress::Short(ShortAddress(0x0000)),
-        );
-        for options in [
-            ApsTxOptions {
-                ack_request: true,
-                ..ApsTxOptions::default()
-            },
-            ApsTxOptions {
-                security_enabled: true,
-                ..ApsTxOptions::default()
-            },
-        ] {
+        let unicast = (ApsAddressMode::Short, ApsAddress::Short(ShortAddress(0x0000)));
+        for options in [ApsTxOptions { ack_request: true, ..ApsTxOptions::default() }, ApsTxOptions {
+            security_enabled: true,
+            ..ApsTxOptions::default()
+        }] {
             let request = gp_alias_request(unicast.0, unicast.1, options);
-            assert_eq!(
-                block_on(aps.apsde_data_request(&request)).unwrap_err(),
-                ApsStatus::IllegalRequest
-            );
+            assert_eq!(block_on(aps.apsde_data_request(&request)).unwrap_err(), ApsStatus::IllegalRequest);
         }
         let mut partial = gp_alias_request(unicast.0, unicast.1, ApsTxOptions::default());
         partial.alias_seq = None;
-        assert_eq!(
-            block_on(aps.apsde_data_request(&partial)).unwrap_err(),
-            ApsStatus::IllegalRequest
-        );
+        assert_eq!(block_on(aps.apsde_data_request(&partial)).unwrap_err(), ApsStatus::IllegalRequest);
         assert!(aps.nwk().mac().tx_history().is_empty());
     }
 
@@ -8359,41 +7261,27 @@ mod tests {
     fn secured_data_parts(
         frame: &[u8],
         key: &crate::security::AesKey,
-    ) -> (
-        heapless::Vec<u8, 32>,
-        crate::security::ApsSecurityHeader,
-        heapless::Vec<u8, 128>,
-    ) {
+    ) -> (heapless::Vec<u8, 32>, crate::security::ApsSecurityHeader, heapless::Vec<u8, 128>) {
         let (header, header_len) = ApsHeader::parse(frame).expect("APS header parses");
         assert!(header.frame_control.security, "the frame is APS-secured");
         let (security_header, security_header_len) =
-            crate::security::ApsSecurityHeader::parse(&frame[header_len..])
-                .expect("APS auxiliary header parses");
+            crate::security::ApsSecurityHeader::parse(&frame[header_len..]).expect("APS auxiliary header parses");
         let aad_len = header_len + security_header_len;
         let payload = crate::security::ApsSecurity::new()
             .decrypt(&frame[..aad_len], &frame[aad_len..], key, &security_header)
             .expect("the MIC verifies and the payload decrypts");
-        (
-            heapless::Vec::from_slice(&frame[..header_len]).unwrap(),
-            security_header,
-            payload,
-        )
+        (heapless::Vec::from_slice(&frame[..header_len]).unwrap(), security_header, payload)
     }
 
     #[cfg(feature = "router")]
     fn secured_command_parts(
         frame: &[u8],
         key: &crate::security::AesKey,
-    ) -> (
-        heapless::Vec<u8, 32>,
-        crate::security::ApsSecurityHeader,
-        heapless::Vec<u8, 128>,
-    ) {
+    ) -> (heapless::Vec<u8, 32>, crate::security::ApsSecurityHeader, heapless::Vec<u8, 128>) {
         let (header, header_len) = ApsHeader::parse(frame).expect("APS header parses");
         assert_eq!(header.frame_control.frame_type, ApsFrameType::Command as u8);
         let (security_header, security_header_len) =
-            crate::security::ApsSecurityHeader::parse(&frame[header_len..])
-                .expect("APS auxiliary header parses");
+            crate::security::ApsSecurityHeader::parse(&frame[header_len..]).expect("APS auxiliary header parses");
         let aad_len = header_len + security_header_len;
         let mut aad = [0u8; 32];
         aad[..aad_len].copy_from_slice(&frame[..aad_len]);
@@ -8401,11 +7289,7 @@ mod tests {
         let payload = crate::security::ApsSecurity::new()
             .decrypt(&aad[..aad_len], &frame[aad_len..], key, &security_header)
             .expect("the command MIC verifies and its payload decrypts");
-        (
-            heapless::Vec::from_slice(&frame[..header_len]).unwrap(),
-            security_header,
-            payload,
-        )
+        (heapless::Vec::from_slice(&frame[..header_len]).unwrap(), security_header, payload)
     }
 
     /// R22 §4.4.1.1 forbids reusing an APS frame counter with the same key,
@@ -8422,8 +7306,7 @@ mod tests {
         let aps_counter = send_secured_unicast(&mut aps);
 
         let original = nwk_payload(&aps.nwk().mac().tx_history()[0]);
-        let (original_header, original_security, original_payload) =
-            secured_data_parts(&original, &link_key);
+        let (original_header, original_security, original_payload) = secured_data_parts(&original, &link_key);
         assert_eq!(original_payload.as_slice(), &SECURED_PAYLOAD);
         let mut previous_frame = original.clone();
 
@@ -8485,10 +7368,7 @@ mod tests {
         let aps_counter = send_secured_unicast(&mut aps);
 
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
-        assert!(
-            aps.age_ack_table().is_empty(),
-            "an exhausted counter reservation must not replay the secured frame"
-        );
+        assert!(aps.age_ack_table().is_empty(), "an exhausted counter reservation must not replay the secured frame");
         assert!(
             aps.take_ack_status(aps_counter).is_none(),
             "the transaction is released instead of retrying with stale security"
@@ -8497,15 +7377,9 @@ mod tests {
         // Same for a key-pair entry that disappeared (Remove-Device, re-key).
         let (mut aps, _link_key) = secured_unicast_node(0x1000);
         let aps_counter = send_secured_unicast(&mut aps);
-        assert!(
-            aps.security_mut()
-                .remove_key(&CHILD_IEEE, crate::security::ApsKeyType::ApplicationLinkKey)
-        );
+        assert!(aps.security_mut().remove_key(&CHILD_IEEE, crate::security::ApsKeyType::ApplicationLinkKey));
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
-        assert!(
-            aps.age_ack_table().is_empty(),
-            "a removed key-pair entry must not fall back to another key"
-        );
+        assert!(aps.age_ack_table().is_empty(), "a removed key-pair entry must not fall back to another key");
         assert!(aps.take_ack_status(aps_counter).is_none());
     }
 
@@ -8514,8 +7388,7 @@ mod tests {
     fn application_key_load_uses_derived_key_without_ack_or_retransmission() {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
-        aps.nwk_mut()
-            .update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
+        aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
         let tclk = [0xD4; 16];
         aps.security_mut()
             .add_key(crate::security::ApsLinkKeyEntry {
@@ -8531,31 +7404,18 @@ mod tests {
         let application_key = [0xE5; 16];
         let partner = [0xA7; 8];
 
-        block_on(aps.send_application_link_key_to(
-            CHILD_SHORT,
-            &CHILD_IEEE,
-            &partner,
-            &application_key,
-            true,
-        ))
-        .unwrap();
+        block_on(aps.send_application_link_key_to(CHILD_SHORT, &CHILD_IEEE, &partner, &application_key, true)).unwrap();
 
         let derived = crate::security::derive_key_load_key(&tclk);
         let original = nwk_payload(&aps.nwk().mac().tx_history()[0]);
         let (original_header, _, original_payload) = secured_command_parts(&original, &derived);
         let (original_header, _) = ApsHeader::parse(&original_header).unwrap();
         assert!(!original_header.frame_control.ack_request);
-        assert_eq!(
-            original_payload[0],
-            crate::frames::ApsCommandId::TransportKey as u8
-        );
+        assert_eq!(original_payload[0], crate::frames::ApsCommandId::TransportKey as u8);
 
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
         assert!(aps.age_ack_table().is_empty());
-        assert!(
-            aps.ack_handle(CHILD_SHORT.0, original_header.aps_counter)
-                .is_none()
-        );
+        assert!(aps.ack_handle(CHILD_SHORT.0, original_header.aps_counter).is_none());
     }
 
     // ── Fragmentation, duplicate rejection and group filtering ──────────
@@ -8624,43 +7484,18 @@ mod tests {
         // known next hop (R22 §3.6.3.3), so the sender must be a neighbour.
         aps.nwk_mut().update_neighbor_address(PEER_SHORT, [0x33; 8]);
         let counter = 0x42;
-        assert!(
-            deliver(
-                &mut aps,
-                &data_frame(counter, Some((FRAG_SUBSEQUENT, 2)), true, b"CC")
-            )
-            .is_none()
-        );
-        assert!(
-            aps.pending_aps_ack.is_none(),
-            "block 2 of an unknown-size window is not ACKed yet"
-        );
-        assert!(
-            deliver(
-                &mut aps,
-                &data_frame(counter, Some((FRAG_SUBSEQUENT, 1)), true, b"BBB")
-            )
-            .is_none()
-        );
-        let asdu = deliver(
-            &mut aps,
-            &data_frame(counter, Some((FRAG_FIRST, 3)), true, b"A"),
-        )
-        .expect("the final block delivers the ASDU");
+        assert!(deliver(&mut aps, &data_frame(counter, Some((FRAG_SUBSEQUENT, 2)), true, b"CC")).is_none());
+        assert!(aps.pending_aps_ack.is_none(), "block 2 of an unknown-size window is not ACKed yet");
+        assert!(deliver(&mut aps, &data_frame(counter, Some((FRAG_SUBSEQUENT, 1)), true, b"BBB")).is_none());
+        let asdu = deliver(&mut aps, &data_frame(counter, Some((FRAG_FIRST, 3)), true, b"A"))
+            .expect("the final block delivers the ASDU");
         assert_eq!(asdu.as_slice(), b"ABBBCC");
 
-        let ack = aps
-            .pending_aps_ack
-            .clone()
-            .expect("the transaction is acknowledged");
+        let ack = aps.pending_aps_ack.clone().expect("the transaction is acknowledged");
         assert_eq!(ack.aps_counter, counter);
         assert_eq!(
             ack.fragment,
-            Some(crate::fragment::FragmentAck {
-                fragmentation: FRAG_FIRST,
-                window_start: 0,
-                bitfield: 0xFF,
-            })
+            Some(crate::fragment::FragmentAck { fragmentation: FRAG_FIRST, window_start: 0, bitfield: 0xFF })
         );
 
         // On air: ACK frame with extended header, block number and bitfield.
@@ -8669,9 +7504,7 @@ mod tests {
         let frame = nwk_payload(history.last().unwrap());
         assert_eq!(
             frame.as_slice(),
-            &[
-                0x82, 0x02, 0x06, 0x00, 0x04, 0x01, 0x01, 0x42, 0x01, 0x00, 0xFF
-            ],
+            &[0x82, 0x02, 0x06, 0x00, 0x04, 0x01, 0x01, 0x42, 0x01, 0x00, 0xFF],
             "ACK: FC(ack|ext) dst-ep cluster profile src-ep counter | ext-FC block bitfield"
         );
     }
@@ -8689,10 +7522,7 @@ mod tests {
         aps.pending_aps_ack = None;
 
         assert!(deliver(&mut aps, &last).is_none());
-        let ack = aps
-            .pending_aps_ack
-            .clone()
-            .expect("the repeat is re-acknowledged");
+        let ack = aps.pending_aps_ack.clone().expect("the repeat is re-acknowledged");
         assert_eq!(ack.fragment.map(|f| f.bitfield), Some(0xFF));
         assert!(deliver(&mut aps, &data_frame(9, Some((FRAG_FIRST, 2)), true, b"A")).is_none());
     }
@@ -8703,13 +7533,7 @@ mod tests {
     fn unacknowledged_fragments_are_dropped() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         assert!(deliver(&mut aps, &data_frame(3, Some((FRAG_FIRST, 2)), false, b"A")).is_none());
-        assert!(
-            deliver(
-                &mut aps,
-                &data_frame(3, Some((FRAG_SUBSEQUENT, 1)), false, b"B")
-            )
-            .is_none()
-        );
+        assert!(deliver(&mut aps, &data_frame(3, Some((FRAG_SUBSEQUENT, 1)), false, b"B")).is_none());
         assert_eq!(aps.fragment_rx().active_sessions(), 0);
     }
 
@@ -8722,10 +7546,7 @@ mod tests {
         let frame = data_frame(0x55, None, true, b"payload");
         assert!(deliver(&mut aps, &frame).is_some());
         aps.abort_data_persistence();
-        assert!(
-            deliver(&mut aps, &frame).is_some(),
-            "the retry is delivered"
-        );
+        assert!(deliver(&mut aps, &frame).is_some(), "the retry is delivered");
         aps.complete_data_persistence();
         assert!(deliver(&mut aps, &frame).is_none(), "now it is a duplicate");
     }
@@ -8761,10 +7582,7 @@ mod tests {
         advance_aps_clock(&mut aps, timeout_ms * 1000 - 1);
         assert!(aps.is_aps_duplicate(0x1234, 1));
         advance_aps_clock(&mut aps, 1);
-        assert!(
-            !aps.is_aps_duplicate(0x1234, 1),
-            "expired without age_dup_table"
-        );
+        assert!(!aps.is_aps_duplicate(0x1234, 1), "expired without age_dup_table");
     }
 
     /// R22 §2.2.4.1.2: a group-addressed frame is discarded unless a local
@@ -8774,20 +7592,20 @@ mod tests {
     fn group_frames_require_local_membership() {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Data as u8,
-                delivery_mode: ApsDeliveryMode::Group as u8,
-                ack_format: false,
-                security: false,
-                ack_request: false,
+            frame_control:   ApsFrameControl {
+                frame_type:      ApsFrameType::Data as u8,
+                delivery_mode:   ApsDeliveryMode::Group as u8,
+                ack_format:      false,
+                security:        false,
+                ack_request:     false,
                 extended_header: false,
             },
-            dst_endpoint: None,
-            group_address: Some(0x4321),
-            cluster_id: Some(0x0006),
-            profile_id: Some(0x0104),
-            src_endpoint: Some(0x01),
-            aps_counter: 1,
+            dst_endpoint:    None,
+            group_address:   Some(0x4321),
+            cluster_id:      Some(0x0006),
+            profile_id:      Some(0x0104),
+            src_endpoint:    Some(0x01),
+            aps_counter:     1,
             extended_header: None,
         };
         let mut frame = [0u8; 16];
@@ -8827,17 +7645,11 @@ mod tests {
         assert_eq!(aps.last_rx_security(), ApsRxSecurity::default());
 
         let payload = [0x18, 0x07, 0x0B];
-        assert!(deliver_secured_data(
-            &mut aps,
-            &secured_data_frame(&app_key, &CHILD_IEEE, 0x01, 0x100, &payload),
-        ));
-        assert_eq!(
-            aps.last_rx_security(),
-            ApsRxSecurity {
-                aps_secured: true,
-                key_source: ApsRxKeySource::Application,
-            }
-        );
+        assert!(deliver_secured_data(&mut aps, &secured_data_frame(&app_key, &CHILD_IEEE, 0x01, 0x100, &payload),));
+        assert_eq!(aps.last_rx_security(), ApsRxSecurity {
+            aps_secured: true,
+            key_source:  ApsRxKeySource::Application,
+        });
 
         let tc_key = [0xD4; 16];
         aps.security_mut()
@@ -8851,31 +7663,25 @@ mod tests {
                 incoming_frame_counter_valid: false,
             })
             .unwrap();
-        assert!(deliver_secured_data(
-            &mut aps,
-            &secured_data_frame(&tc_key, &CHILD_IEEE, 0x02, 0x200, &payload),
-        ));
-        assert_eq!(
-            aps.last_rx_security().key_source,
-            ApsRxKeySource::UniqueTrustCenter
-        );
+        assert!(deliver_secured_data(&mut aps, &secured_data_frame(&tc_key, &CHILD_IEEE, 0x02, 0x200, &payload),));
+        assert_eq!(aps.last_rx_security().key_source, ApsRxKeySource::UniqueTrustCenter);
 
         // NWK-only security: not APS-secured, no key source.
         let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Data as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: false,
-                ack_request: false,
+            frame_control:   ApsFrameControl {
+                frame_type:      ApsFrameType::Data as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        false,
+                ack_request:     false,
                 extended_header: false,
             },
-            dst_endpoint: Some(0x01),
-            group_address: None,
-            cluster_id: Some(0x0006),
-            profile_id: Some(0x0104),
-            src_endpoint: Some(0x01),
-            aps_counter: 0x03,
+            dst_endpoint:    Some(0x01),
+            group_address:   None,
+            cluster_id:      Some(0x0006),
+            profile_id:      Some(0x0104),
+            src_endpoint:    Some(0x01),
+            aps_counter:     0x03,
             extended_header: None,
         };
         let mut frame = [0u8; 32];
@@ -8885,16 +7691,13 @@ mod tests {
         assert_eq!(aps.last_rx_security(), ApsRxSecurity::default());
 
         assert_eq!(
-            ApsRxKeySource::from_origin(
-                Some(crate::security::ApsKeyOrigin::PreconfiguredGlobal),
-                false
-            ),
+            ApsRxKeySource::from_origin(Some(crate::security::ApsKeyOrigin::PreconfiguredGlobal), false),
             ApsRxKeySource::GlobalTrustCenter
         );
         assert_eq!(
             ApsRxKeySource::from_origin(
                 Some(crate::security::ApsKeyOrigin::KeyPair {
-                    partner: CHILD_IEEE,
+                    partner:  CHILD_IEEE,
                     key_type: crate::security::ApsKeyType::TrustCenterLinkKey,
                 }),
                 true
@@ -8914,10 +7717,7 @@ mod tests {
 
         let acked = send_secured_unicast(&mut aps);
         let handle = aps.last_ack_handle().expect("tracked");
-        assert_eq!(
-            (handle.destination(), handle.aps_counter()),
-            (CHILD_SHORT, acked)
-        );
+        assert_eq!((handle.destination(), handle.aps_counter()), (CHILD_SHORT, acked));
         assert_eq!(aps.ack_status(handle), Some(crate::ApsAckStatus::Pending));
         assert!(aps.confirm_ack_with_security(CHILD_SHORT.0, acked, true));
         assert_eq!(aps.ack_status(handle), Some(crate::ApsAckStatus::Confirmed));

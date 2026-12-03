@@ -15,11 +15,10 @@
 //!
 //! # Exact R22 §2.4.3.1.12 / §2.4.4.2.22 behaviour implemented here
 //!
-//! - The broadcast destination is **0xFFFC** (all routers and the
-//!   coordinator), not the 0xFFFD RxOnWhenIdle broadcast used by
-//!   `Device_annce`.
-//! - Only neighbour table entries whose Device Type is ZigBee End Device
-//!   (0x02) are announced or reconciled; a router child is never touched.
+//! - The broadcast destination is **0xFFFC** (all routers and the coordinator),
+//!   not the 0xFFFD RxOnWhenIdle broadcast used by `Device_annce`.
+//! - Only neighbour table entries whose Device Type is ZigBee End Device (0x02)
+//!   are announced or reconciled; a router child is never touched.
 //! - Each broadcast is preceded by `apsParentAnnounceTimer` =
 //!   `apsParentAnnounceBaseTimer` (10 s) + a random value in
 //!   `0..=apsParentAnnounceJitterMax` (10 s). A child table that needs more
@@ -34,15 +33,13 @@
 //! - A message constructed with `NumberOfChildren == 0` is discarded, never
 //!   sent — including the response, which is unicast and needs no jitter.
 
+// `Parent_annce_rsp` is only ever *built* by a device with a child table.
+#[cfg(feature = "router")] use crate::ZdpStatus;
+use crate::{BROADCAST_ROUTERS, PARENT_ANNCE, PARENT_ANNCE_RSP, ZdoError, ZdoLayer};
 use zigbee_mac::MacDriver;
 use zigbee_types::IeeeAddress;
 #[cfg(any(feature = "router", test))]
 use zigbee_types::ShortAddress;
-
-use crate::{BROADCAST_ROUTERS, PARENT_ANNCE, PARENT_ANNCE_RSP, ZdoError, ZdoLayer};
-// `Parent_annce_rsp` is only ever *built* by a device with a child table.
-#[cfg(feature = "router")]
-use crate::ZdpStatus;
 
 /// Largest child list carried in one Parent Announce / Response.
 ///
@@ -110,11 +107,7 @@ pub fn serialize_child_list(children: &[IeeeAddress], buf: &mut [u8]) -> Result<
 
 /// Serialize a `Parent_annce_rsp`: `Status(1) || NumberOfChildren(1) ||
 /// IEEE[8]*N`.
-pub fn serialize_parent_annce_rsp(
-    status: u8,
-    children: &[IeeeAddress],
-    buf: &mut [u8],
-) -> Result<usize, ZdoError> {
+pub fn serialize_parent_annce_rsp(status: u8, children: &[IeeeAddress], buf: &mut [u8]) -> Result<usize, ZdoError> {
     if buf.is_empty() {
         return Err(ZdoError::BufferTooSmall);
     }
@@ -153,10 +146,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     #[cfg(feature = "router")]
     fn accepts_parent_annce_rsp(&self, tsn: u8) -> bool {
         self.pending_responses.iter().any(|slot| {
-            slot.active
-                && slot.rsp_cluster == PARENT_ANNCE_RSP
-                && slot.tsn == tsn
-                && slot.remaining_secs > 0
+            slot.active && slot.rsp_cluster == PARENT_ANNCE_RSP && slot.tsn == tsn && slot.remaining_secs > 0
         })
     }
 
@@ -183,9 +173,7 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     #[cfg(feature = "router")]
     /// Current value of `apsParentAnnounceTimer`, in seconds (`0` = stopped).
-    pub fn parent_annce_timer_secs(&self) -> u16 {
-        self.parent_annce_timer_secs
-    }
+    pub fn parent_annce_timer_secs(&self) -> u16 { self.parent_annce_timer_secs }
 
     #[cfg(feature = "router")]
     /// `apsParentAnnounceBaseTimer + random(0..=apsParentAnnounceJitterMax)`.
@@ -218,10 +206,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         self.nwk_mut().clear_parent_annce_pending();
         self.parent_annce_sequence_active = false;
         self.parent_annce_timer_secs = self.next_parent_annce_timer();
-        log::info!(
-            "[ZDO] Parent_annce scheduled in {}s (apsParentAnnounceTimer)",
-            self.parent_annce_timer_secs
-        );
+        log::info!("[ZDO] Parent_annce scheduled in {}s (apsParentAnnounceTimer)", self.parent_annce_timer_secs);
     }
 
     #[cfg(feature = "router")]
@@ -238,8 +223,8 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 
     #[cfg(feature = "router")]
-    /// Age `apsParentAnnounceTimer` and report whether a broadcast is now due.    ///
-    /// Returns `true` exactly on the tick the timer reaches zero, so the
+    /// Age `apsParentAnnounceTimer` and report whether a broadcast is now due.
+    /// /// Returns `true` exactly on the tick the timer reaches zero, so the
     /// caller sends one message and lets the send path re-arm the timer if
     /// more children remain.
     pub fn tick_parent_annce_timer(&mut self, elapsed_secs: u16) -> bool {
@@ -269,7 +254,8 @@ impl<M: MacDriver> ZdoLayer<M> {
         if !self.parent_annce_sequence_active {
             self.parent_annce_sequence_active = true;
             if self.nwk_mut().mark_parent_annce_pending() == 0 {
-                // Constructed with NumberOfChildren == 0 — discard, do not send.
+                // Constructed with NumberOfChildren == 0 — discard, do not
+                // send.
                 self.parent_annce_sequence_active = false;
                 return Ok(());
             }
@@ -280,9 +266,7 @@ impl<M: MacDriver> ZdoLayer<M> {
             self.parent_annce_sequence_active = false;
             return Ok(());
         }
-        let chunk = self
-            .nwk_mut()
-            .take_parent_annce_chunk::<MAX_PARENT_ANNCE_CHILDREN>();
+        let chunk = self.nwk_mut().take_parent_annce_chunk::<MAX_PARENT_ANNCE_CHILDREN>();
         if chunk.is_empty() {
             self.parent_annce_sequence_active = false;
             return Ok(());
@@ -312,16 +296,11 @@ impl<M: MacDriver> ZdoLayer<M> {
         if !self.nwk().can_route() {
             return Ok(());
         }
-        let children = self
-            .nwk()
-            .authenticated_child_ieees::<{ zigbee_nwk::neighbor::MAX_NEIGHBORS }>();
+        let children = self.nwk().authenticated_child_ieees::<{ zigbee_nwk::neighbor::MAX_NEIGHBORS }>();
         self.send_parent_annce_children(&children).await
     }
 
-    async fn send_parent_annce_children(
-        &mut self,
-        children: &[IeeeAddress],
-    ) -> Result<(), ZdoError> {
+    async fn send_parent_annce_children(&mut self, children: &[IeeeAddress]) -> Result<(), ZdoError> {
         self.clear_pending_parent_annce();
         // Nothing to announce means nothing to reconcile.
         if children.is_empty() {
@@ -338,9 +317,7 @@ impl<M: MacDriver> ZdoLayer<M> {
             buf[0] = tsn;
             let list_len = serialize_child_list(chunk, &mut buf[1..])?;
             let pending = self.register_pending_parent_annce(tsn)?;
-            if let Err(error) = self
-                .send_zdp_broadcast_to(BROADCAST_ROUTERS, PARENT_ANNCE, &buf[..1 + list_len])
-                .await
+            if let Err(error) = self.send_zdp_broadcast_to(BROADCAST_ROUTERS, PARENT_ANNCE, &buf[..1 + list_len]).await
             {
                 self.cancel_pending(pending);
                 return Err(error);
@@ -385,10 +362,8 @@ impl<M: MacDriver> ZdoLayer<M> {
         for chunk in outcome.kept.chunks(MAX_PARENT_ANNCE_CHILDREN) {
             let mut buf = [0u8; 1 + 1 + 1 + MAX_PARENT_ANNCE_CHILDREN * 8];
             buf[0] = request_tsn;
-            let body_len =
-                serialize_parent_annce_rsp(ZdpStatus::Success as u8, chunk, &mut buf[1..])?;
-            self.send_zdp_unicast(announcer, PARENT_ANNCE_RSP, &buf[..1 + body_len])
-                .await?;
+            let body_len = serialize_parent_annce_rsp(ZdpStatus::Success as u8, chunk, &mut buf[1..])?;
+            self.send_zdp_unicast(announcer, PARENT_ANNCE_RSP, &buf[..1 + body_len]).await?;
         }
         Ok(())
     }
@@ -410,10 +385,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         }
         let dropped = self.nwk_mut().remove_children_by_ieee(&children);
         if !dropped.is_empty() {
-            log::info!(
-                "[ZDO] Parent_annce_rsp: relinquished {} moved children",
-                dropped.len()
-            );
+            log::info!("[ZDO] Parent_annce_rsp: relinquished {} moved children", dropped.len());
         }
     }
 }
@@ -436,9 +408,7 @@ mod tests {
     fn block_on<F: Future>(future: F) -> F::Output {
         use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(core::ptr::null(), &VTABLE)
-        }
+        fn clone(_: *const ()) -> RawWaker { RawWaker::new(core::ptr::null(), &VTABLE) }
         static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
         let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
         let mut context = Context::from_waker(&waker);
@@ -464,10 +434,7 @@ mod tests {
 
     fn sent_parent_annce_payloads(
         zdo: &ZdoLayer<MockMac>,
-    ) -> heapless::Vec<
-        heapless::Vec<u8, { zigbee_aps::apsde::APS_MAX_PAYLOAD }>,
-        { crate::MAX_PENDING_ZDP },
-    > {
+    ) -> heapless::Vec<heapless::Vec<u8, { zigbee_aps::apsde::APS_MAX_PAYLOAD }>, { crate::MAX_PENDING_ZDP }> {
         let mut payloads = heapless::Vec::new();
         for record in zdo.nwk().mac().tx_history() {
             let frame = record.payload.as_slice();
@@ -515,10 +482,7 @@ mod tests {
         // Declares one child but carries only 4 IEEE bytes.
         assert_eq!(parse_child_list(&[0x01, 1, 2, 3, 4]), None);
         // Declares more children than the bound allows.
-        assert_eq!(
-            parse_child_list(&[(MAX_PARENT_ANNCE_CHILDREN as u8) + 1]),
-            None
-        );
+        assert_eq!(parse_child_list(&[(MAX_PARENT_ANNCE_CHILDREN as u8) + 1]), None);
         // Empty slice has no count byte.
         assert_eq!(parse_child_list(&[]), None);
     }
@@ -528,10 +492,7 @@ mod tests {
         assert_eq!(MAX_PARENT_ANNCE_CHILDREN, 9);
         let children = [[0x42; 8]; MAX_PARENT_ANNCE_CHILDREN + 1];
         let mut buf = [0u8; zigbee_aps::apsde::APS_MAX_PAYLOAD];
-        assert_eq!(
-            serialize_child_list(&children, &mut buf),
-            Err(ZdoError::InvalidLength)
-        );
+        assert_eq!(serialize_child_list(&children, &mut buf), Err(ZdoError::InvalidLength));
     }
 
     #[test]
@@ -550,17 +511,12 @@ mod tests {
         assert_eq!(payloads[0].len(), 2 + MAX_PARENT_ANNCE_CHILDREN * 8);
         assert_eq!(payloads[1][1], 1);
         assert_eq!(payloads[1].len(), 10);
-        assert_ne!(
-            payloads[0][0], payloads[1][0],
-            "each broadcast chunk is a distinct ZDP transaction"
-        );
+        assert_ne!(payloads[0][0], payloads[1][0], "each broadcast chunk is a distinct ZDP transaction");
     }
 
     #[test]
     fn parse_ignores_trailing_bytes_from_a_future_revision() {
-        let frame = [
-            0x01, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0xDE, 0xAD,
-        ];
+        let frame = [0x01, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0xDE, 0xAD];
         assert_eq!(parse_child_list(&frame).unwrap().as_slice(), &[A]);
     }
 
@@ -622,10 +578,7 @@ mod tests {
         block_on(zdo.send_parent_annce()).unwrap();
 
         assert_eq!(last_nwk_destination(&zdo), Some(BROADCAST_ROUTERS));
-        assert_ne!(
-            last_nwk_destination(&zdo),
-            Some(crate::BROADCAST_RX_ON_IDLE)
-        );
+        assert_ne!(last_nwk_destination(&zdo), Some(crate::BROADCAST_RX_ON_IDLE));
     }
 
     #[test]
@@ -647,10 +600,7 @@ mod tests {
         assert!(!zdo.tick_parent_annce_timer(armed - 1));
         assert!(zdo.tick_parent_annce_timer(1));
         assert_eq!(zdo.parent_annce_timer_secs(), 0);
-        assert!(
-            !zdo.tick_parent_annce_timer(100),
-            "a stopped timer is never due again on its own"
-        );
+        assert!(!zdo.tick_parent_annce_timer(100), "a stopped timer is never due again on its own");
     }
 
     #[test]
@@ -682,11 +632,7 @@ mod tests {
         let payloads = sent_parent_annce_payloads(&zdo);
         assert_eq!(payloads.len(), 2);
         assert_eq!(payloads[1][1], 1);
-        assert_eq!(
-            zdo.parent_annce_timer_secs(),
-            0,
-            "no further message, so no further timer"
-        );
+        assert_eq!(zdo.parent_annce_timer_secs(), 0, "no further message, so no further timer");
     }
 
     #[test]
@@ -706,11 +652,7 @@ mod tests {
         assert_eq!(sent_parent_annce_payloads(&zdo).len(), 1);
 
         let remaining = ShortAddress(0x1000 + MAX_PARENT_ANNCE_CHILDREN as u16);
-        block_on(
-            zdo.nwk_mut()
-                .service_child_data_request(MacAddress::Short(PanId(0x1234), remaining)),
-        )
-        .unwrap();
+        block_on(zdo.nwk_mut().service_child_data_request(MacAddress::Short(PanId(0x1234), remaining))).unwrap();
 
         expire_parent_annce_timer(&mut zdo);
         block_on(zdo.send_due_parent_annce()).unwrap();
@@ -775,11 +717,7 @@ mod tests {
         serialize_child_list(&[B], &mut payload).unwrap();
         block_on(zdo.process_parent_annce(ShortAddress(0x0002), 7, &payload)).unwrap();
 
-        assert_eq!(
-            zdo.parent_annce_timer_secs(),
-            0,
-            "receiving an announcement is not itself a generating condition"
-        );
+        assert_eq!(zdo.parent_annce_timer_secs(), 0, "receiving an announcement is not itself a generating condition");
     }
 
     #[test]

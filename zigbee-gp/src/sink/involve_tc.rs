@@ -7,8 +7,8 @@
 //!
 //! * a node joined to a distributed network (no Trust Center) clears it;
 //! * a node joined to a centralized network with a non-default preconfigured
-//!   Trust Center link key (an install code) sets it: such a network does
-//!   not trust a GPD key protected only with the well-known key;
+//!   Trust Center link key (an install code) sets it: such a network does not
+//!   trust a GPD key protected only with the well-known key;
 //! * a join with the default ZigBeeAlliance09 key leaves it as configured.
 //!
 //! While set, GP Sink Commissioning Mode is answered with UNSUP_COMMAND, the
@@ -38,14 +38,10 @@ pub enum JoinKind {
 
 impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Tell the sink whether this node is the network's Trust Center.
-    pub fn set_trust_center(&mut self, trust_center: bool) {
-        self.trust_center = trust_center;
-    }
+    pub fn set_trust_center(&mut self, trust_center: bool) { self.trust_center = trust_center; }
 
     /// Whether this sink is the network's Trust Center.
-    pub fn is_trust_center(&self) -> bool {
-        self.trust_center
-    }
+    pub fn is_trust_center(&self) -> bool { self.trust_center }
 
     /// Update InvolveTC from how this node joined (gecko_sdk
     /// `writeInvolveTCBit`); call once per join. Returns whether the bit
@@ -56,7 +52,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         match join {
             JoinKind::Distributed => *level &= !INVOLVE_TC,
             JoinKind::CentralizedPreconfiguredKey => *level |= INVOLVE_TC,
-            JoinKind::CentralizedDefaultKey => {}
+            JoinKind::CentralizedDefaultKey => {},
             JoinKind::TrustCenter => self.trust_center = true,
         }
         if join != JoinKind::TrustCenter {
@@ -66,5 +62,4 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;

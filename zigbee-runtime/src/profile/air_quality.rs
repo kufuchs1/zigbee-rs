@@ -16,25 +16,27 @@
 //! endpoints.
 
 use super::{
-    ApplicationClusters, BatteryDescriptor, BatteryMeasurement, ExpectedReportClusters,
-    ProfileComponent, ProfileError, TemperatureRange,
+    ApplicationClusters,
+    BatteryDescriptor,
+    BatteryMeasurement,
+    ExpectedReportClusters,
+    ProfileComponent,
+    ProfileError,
+    TemperatureRange,
 };
-use crate::builder::EndpointBuilder;
-use crate::{ClusterRef, ZigbeeDevice};
+use crate::{ClusterRef, ZigbeeDevice, builder::EndpointBuilder};
 use zigbee_mac::MacDriver;
-use zigbee_zcl::ClusterId;
-use zigbee_zcl::clusters::carbon_dioxide::{
-    ATTR_MEASURED_VALUE as CO2_MEASURED_VALUE, CarbonDioxideCluster,
+use zigbee_zcl::{
+    ClusterId,
+    clusters::{
+        carbon_dioxide::{ATTR_MEASURED_VALUE as CO2_MEASURED_VALUE, CarbonDioxideCluster},
+        humidity::{ATTR_MEASURED_VALUE as HUMIDITY_MEASURED_VALUE, HumidityCluster},
+        power_config::{ATTR_BATTERY_PERCENTAGE_REMAINING, PowerConfigCluster},
+        temperature::{ATTR_MEASURED_VALUE as TEMPERATURE_MEASURED_VALUE, TemperatureCluster},
+    },
+    data_types::{ZclDataType, ZclValue},
+    foundation::reporting::{ReportDirection, ReportingConfig},
 };
-use zigbee_zcl::clusters::humidity::{
-    ATTR_MEASURED_VALUE as HUMIDITY_MEASURED_VALUE, HumidityCluster,
-};
-use zigbee_zcl::clusters::power_config::{ATTR_BATTERY_PERCENTAGE_REMAINING, PowerConfigCluster};
-use zigbee_zcl::clusters::temperature::{
-    ATTR_MEASURED_VALUE as TEMPERATURE_MEASURED_VALUE, TemperatureCluster,
-};
-use zigbee_zcl::data_types::{ZclDataType, ZclValue};
-use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
 
 /// One CO₂ + temperature + humidity reading.
 ///
@@ -42,54 +44,54 @@ use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
 /// Sensirion SCD4x) report all three values from a single measurement cycle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AirQualityMeasurement {
-    pub co2_ppm: f32,
+    pub co2_ppm:                   f32,
     pub temperature_centi_celsius: i16,
-    pub humidity_centi_percent: u16,
+    pub humidity_centi_percent:    u16,
 }
 
 /// Reporting cadence and thresholds for the air quality archetype.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AirQualityReporting {
-    pub co2_min_secs: u16,
-    pub co2_max_secs: u16,
-    pub co2_change_ppm: f32,
-    pub temperature_min_secs: u16,
-    pub temperature_max_secs: u16,
+    pub co2_min_secs:                     u16,
+    pub co2_max_secs:                     u16,
+    pub co2_change_ppm:                   f32,
+    pub temperature_min_secs:             u16,
+    pub temperature_max_secs:             u16,
     pub temperature_change_centi_celsius: i16,
-    pub humidity_min_secs: u16,
-    pub humidity_max_secs: u16,
-    pub humidity_change_centi_percent: u16,
-    pub battery_min_secs: u16,
-    pub battery_max_secs: u16,
-    pub battery_change_half_percent: u8,
+    pub humidity_min_secs:                u16,
+    pub humidity_max_secs:                u16,
+    pub humidity_change_centi_percent:    u16,
+    pub battery_min_secs:                 u16,
+    pub battery_max_secs:                 u16,
+    pub battery_change_half_percent:      u8,
 }
 
 impl Default for AirQualityReporting {
     fn default() -> Self {
         Self {
-            co2_min_secs: 60,
-            co2_max_secs: 300,
-            co2_change_ppm: 50.0,
-            temperature_min_secs: 60,
-            temperature_max_secs: 300,
+            co2_min_secs:                     60,
+            co2_max_secs:                     300,
+            co2_change_ppm:                   50.0,
+            temperature_min_secs:             60,
+            temperature_max_secs:             300,
             temperature_change_centi_celsius: 50,
-            humidity_min_secs: 60,
-            humidity_max_secs: 300,
-            humidity_change_centi_percent: 100,
-            battery_min_secs: 300,
-            battery_max_secs: 3_600,
-            battery_change_half_percent: 4,
+            humidity_min_secs:                60,
+            humidity_max_secs:                300,
+            humidity_change_centi_percent:    100,
+            battery_min_secs:                 300,
+            battery_max_secs:                 3_600,
+            battery_change_half_percent:      4,
         }
     }
 }
 
 /// CO₂ + temperature + humidity clusters with an optional battery.
 pub struct AirQuality {
-    co2: CarbonDioxideCluster,
+    co2:         CarbonDioxideCluster,
     temperature: TemperatureCluster,
-    humidity: HumidityCluster,
-    battery: Option<PowerConfigCluster>,
-    reporting: AirQualityReporting,
+    humidity:    HumidityCluster,
+    battery:     Option<PowerConfigCluster>,
+    reporting:   AirQualityReporting,
 }
 
 impl AirQuality {
@@ -118,17 +120,13 @@ impl AirQuality {
         self
     }
 
-    pub fn has_battery(&self) -> bool {
-        self.battery.is_some()
-    }
+    pub fn has_battery(&self) -> bool { self.battery.is_some() }
 
     /// Update CO₂, temperature, and humidity from one measurement cycle.
     pub fn update_measurement(&mut self, measurement: AirQualityMeasurement) {
         self.co2.set_co2_ppm(measurement.co2_ppm);
-        self.temperature
-            .set_temperature(measurement.temperature_centi_celsius);
-        self.humidity
-            .set_humidity(measurement.humidity_centi_percent);
+        self.temperature.set_temperature(measurement.temperature_centi_celsius);
+        self.humidity.set_humidity(measurement.humidity_centi_percent);
     }
 
     /// Update the battery reading. No-op if no battery was configured via
@@ -149,29 +147,17 @@ impl AirQuality {
         }
     }
 
-    pub const fn co2(&self) -> &CarbonDioxideCluster {
-        &self.co2
-    }
+    pub const fn co2(&self) -> &CarbonDioxideCluster { &self.co2 }
 
-    pub const fn temperature(&self) -> &TemperatureCluster {
-        &self.temperature
-    }
+    pub const fn temperature(&self) -> &TemperatureCluster { &self.temperature }
 
-    pub const fn humidity(&self) -> &HumidityCluster {
-        &self.humidity
-    }
+    pub const fn humidity(&self) -> &HumidityCluster { &self.humidity }
 }
 
 impl ProfileComponent for AirQuality {
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
-        let endpoint = endpoint
-            .cluster_server(ClusterId::BASIC)
-            .cluster_server(ClusterId::IDENTIFY);
-        let endpoint = if self.battery.is_some() {
-            endpoint.cluster_server(ClusterId::POWER_CONFIG)
-        } else {
-            endpoint
-        };
+        let endpoint = endpoint.cluster_server(ClusterId::BASIC).cluster_server(ClusterId::IDENTIFY);
+        let endpoint = if self.battery.is_some() { endpoint.cluster_server(ClusterId::POWER_CONFIG) } else { endpoint };
         endpoint
             .cluster_server(ClusterId::TEMPERATURE)
             .cluster_server(ClusterId::HUMIDITY)
@@ -184,30 +170,14 @@ impl ProfileComponent for AirQuality {
         clusters: &mut ApplicationClusters<'a>,
     ) -> Result<(), ProfileError> {
         clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.temperature,
-            })
+            .push(ClusterRef { endpoint, cluster: &mut self.temperature })
             .map_err(|_| ProfileError::TooManyClusters)?;
         clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.humidity,
-            })
+            .push(ClusterRef { endpoint, cluster: &mut self.humidity })
             .map_err(|_| ProfileError::TooManyClusters)?;
-        clusters
-            .push(ClusterRef {
-                endpoint,
-                cluster: &mut self.co2,
-            })
-            .map_err(|_| ProfileError::TooManyClusters)?;
+        clusters.push(ClusterRef { endpoint, cluster: &mut self.co2 }).map_err(|_| ProfileError::TooManyClusters)?;
         if let Some(power) = &mut self.battery {
-            clusters
-                .push(ClusterRef {
-                    endpoint,
-                    cluster: power,
-                })
-                .map_err(|_| ProfileError::TooManyClusters)?;
+            clusters.push(ClusterRef { endpoint, cluster: power }).map_err(|_| ProfileError::TooManyClusters)?;
         }
         Ok(())
     }
@@ -228,69 +198,45 @@ impl ProfileComponent for AirQuality {
     ) -> Result<(), ProfileError> {
         let reporting = device.reporting_mut();
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::TEMPERATURE.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: TEMPERATURE_MEASURED_VALUE,
-                    data_type: ZclDataType::I16,
-                    min_interval: self.reporting.temperature_min_secs,
-                    max_interval: self.reporting.temperature_max_secs,
-                    reportable_change: Some(ZclValue::I16(
-                        self.reporting.temperature_change_centi_celsius,
-                    )),
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::TEMPERATURE.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      TEMPERATURE_MEASURED_VALUE,
+                data_type:         ZclDataType::I16,
+                min_interval:      self.reporting.temperature_min_secs,
+                max_interval:      self.reporting.temperature_max_secs,
+                reportable_change: Some(ZclValue::I16(self.reporting.temperature_change_centi_celsius)),
+            })
             .map_err(ProfileError::Reporting)?;
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::HUMIDITY.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: HUMIDITY_MEASURED_VALUE,
-                    data_type: ZclDataType::U16,
-                    min_interval: self.reporting.humidity_min_secs,
-                    max_interval: self.reporting.humidity_max_secs,
-                    reportable_change: Some(ZclValue::U16(
-                        self.reporting.humidity_change_centi_percent,
-                    )),
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::HUMIDITY.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      HUMIDITY_MEASURED_VALUE,
+                data_type:         ZclDataType::U16,
+                min_interval:      self.reporting.humidity_min_secs,
+                max_interval:      self.reporting.humidity_max_secs,
+                reportable_change: Some(ZclValue::U16(self.reporting.humidity_change_centi_percent)),
+            })
             .map_err(ProfileError::Reporting)?;
         reporting
-            .configure_for_cluster(
-                endpoint,
-                ClusterId::CARBON_DIOXIDE.0,
-                ReportingConfig {
-                    direction: ReportDirection::Send,
-                    attribute_id: CO2_MEASURED_VALUE,
-                    data_type: ZclDataType::Float32,
-                    min_interval: self.reporting.co2_min_secs,
-                    max_interval: self.reporting.co2_max_secs,
-                    reportable_change: Some(ZclValue::Float32(
-                        self.reporting.co2_change_ppm * 1.0e-6,
-                    )),
-                },
-            )
+            .configure_for_cluster(endpoint, ClusterId::CARBON_DIOXIDE.0, ReportingConfig {
+                direction:         ReportDirection::Send,
+                attribute_id:      CO2_MEASURED_VALUE,
+                data_type:         ZclDataType::Float32,
+                min_interval:      self.reporting.co2_min_secs,
+                max_interval:      self.reporting.co2_max_secs,
+                reportable_change: Some(ZclValue::Float32(self.reporting.co2_change_ppm * 1.0e-6)),
+            })
             .map_err(ProfileError::Reporting)?;
         if self.battery.is_some() {
             reporting
-                .configure_for_cluster(
-                    endpoint,
-                    ClusterId::POWER_CONFIG.0,
-                    ReportingConfig {
-                        direction: ReportDirection::Send,
-                        attribute_id: ATTR_BATTERY_PERCENTAGE_REMAINING,
-                        data_type: ZclDataType::U8,
-                        min_interval: self.reporting.battery_min_secs,
-                        max_interval: self.reporting.battery_max_secs,
-                        reportable_change: Some(ZclValue::U8(
-                            self.reporting.battery_change_half_percent,
-                        )),
-                    },
-                )
+                .configure_for_cluster(endpoint, ClusterId::POWER_CONFIG.0, ReportingConfig {
+                    direction:         ReportDirection::Send,
+                    attribute_id:      ATTR_BATTERY_PERCENTAGE_REMAINING,
+                    data_type:         ZclDataType::U8,
+                    min_interval:      self.reporting.battery_min_secs,
+                    max_interval:      self.reporting.battery_max_secs,
+                    reportable_change: Some(ZclValue::U8(self.reporting.battery_change_half_percent)),
+                })
                 .map_err(ProfileError::Reporting)?;
         }
         Ok(())
@@ -303,31 +249,22 @@ mod tests {
     use crate::ZigbeeDevice;
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
     use zigbee_mac::mock::MockMac;
-    use zigbee_zcl::DeviceId;
-    use zigbee_zcl::clusters::Cluster;
-    use zigbee_zcl::foundation::reporting::{AttributeReport, MAX_REPORT_CONFIGS, ReportDirection};
+    use zigbee_zcl::{
+        DeviceId,
+        clusters::Cluster,
+        foundation::reporting::{AttributeReport, MAX_REPORT_CONFIGS, ReportDirection},
+    };
 
-    fn range() -> TemperatureRange {
-        TemperatureRange {
-            min_centi_celsius: -1_000,
-            max_centi_celsius: 6_000,
-        }
-    }
+    fn range() -> TemperatureRange { TemperatureRange { min_centi_celsius: -1_000, max_centi_celsius: 6_000 } }
 
-    fn battery() -> BatteryDescriptor {
-        BatteryDescriptor {
-            size: 4,
-            quantity: 2,
-            rated_voltage_100mv: 15,
-        }
-    }
+    fn battery() -> BatteryDescriptor { BatteryDescriptor { size: 4, quantity: 2, rated_voltage_100mv: 15 } }
 
     fn endpoint_builder() -> EndpointBuilder {
         EndpointBuilder {
-            endpoint: 1,
-            profile_id: PROFILE_HOME_AUTOMATION,
-            device_id: DeviceId::SIMPLE_SENSOR,
-            device_version: 1,
+            endpoint:        1,
+            profile_id:      PROFILE_HOME_AUTOMATION,
+            device_id:       DeviceId::SIMPLE_SENSOR,
+            device_version:  1,
             server_clusters: heapless::Vec::new(),
             client_clusters: heapless::Vec::new(),
         }
@@ -363,35 +300,28 @@ mod tests {
     fn endpoint_without_battery_omits_power_config() {
         let component = AirQuality::new(range(), AirQualityReporting::default());
         let endpoint = component.configure_endpoint(endpoint_builder());
-        assert_eq!(
-            endpoint.server_clusters.as_slice(),
-            &[
-                ClusterId::BASIC,
-                ClusterId::IDENTIFY,
-                ClusterId::TEMPERATURE,
-                ClusterId::HUMIDITY,
-                ClusterId::CARBON_DIOXIDE,
-            ]
-        );
+        assert_eq!(endpoint.server_clusters.as_slice(), &[
+            ClusterId::BASIC,
+            ClusterId::IDENTIFY,
+            ClusterId::TEMPERATURE,
+            ClusterId::HUMIDITY,
+            ClusterId::CARBON_DIOXIDE,
+        ]);
     }
 
     #[test]
     fn endpoint_with_battery_adds_power_config() {
-        let component =
-            AirQuality::new(range(), AirQualityReporting::default()).with_battery(battery());
+        let component = AirQuality::new(range(), AirQualityReporting::default()).with_battery(battery());
         assert!(component.has_battery());
         let endpoint = component.configure_endpoint(endpoint_builder());
-        assert_eq!(
-            endpoint.server_clusters.as_slice(),
-            &[
-                ClusterId::BASIC,
-                ClusterId::IDENTIFY,
-                ClusterId::POWER_CONFIG,
-                ClusterId::TEMPERATURE,
-                ClusterId::HUMIDITY,
-                ClusterId::CARBON_DIOXIDE,
-            ]
-        );
+        assert_eq!(endpoint.server_clusters.as_slice(), &[
+            ClusterId::BASIC,
+            ClusterId::IDENTIFY,
+            ClusterId::POWER_CONFIG,
+            ClusterId::TEMPERATURE,
+            ClusterId::HUMIDITY,
+            ClusterId::CARBON_DIOXIDE,
+        ]);
     }
 
     #[test]
@@ -402,103 +332,59 @@ mod tests {
         without_battery.collect_clusters(1, &mut clusters).unwrap();
         assert_eq!(clusters.len(), 3);
 
-        let mut with_battery =
-            AirQuality::new(range(), AirQualityReporting::default()).with_battery(battery());
+        let mut with_battery = AirQuality::new(range(), AirQualityReporting::default()).with_battery(battery());
         assert_eq!(with_battery.expected_report_clusters(), 4);
         let mut clusters = ApplicationClusters::new();
         with_battery.collect_clusters(1, &mut clusters).unwrap();
         assert_eq!(clusters.len(), 4);
-        assert_eq!(
-            clusters.last().map(|c| c.cluster.cluster_id()),
-            Some(ClusterId::POWER_CONFIG)
-        );
+        assert_eq!(clusters.last().map(|c| c.cluster.cluster_id()), Some(ClusterId::POWER_CONFIG));
     }
 
     #[test]
     fn measured_value_limits_come_from_constructor_bounds() {
         let component = AirQuality::new(range(), AirQualityReporting::default());
         assert_eq!(
-            component
-                .temperature()
-                .attributes()
-                .get(zigbee_zcl::clusters::temperature::ATTR_MIN_MEASURED_VALUE),
+            component.temperature().attributes().get(zigbee_zcl::clusters::temperature::ATTR_MIN_MEASURED_VALUE),
             Some(&ZclValue::I16(-1_000))
         );
         assert_eq!(
-            component
-                .temperature()
-                .attributes()
-                .get(zigbee_zcl::clusters::temperature::ATTR_MAX_MEASURED_VALUE),
+            component.temperature().attributes().get(zigbee_zcl::clusters::temperature::ATTR_MAX_MEASURED_VALUE),
             Some(&ZclValue::I16(6_000))
         );
         assert_eq!(
-            component
-                .humidity()
-                .attributes()
-                .get(zigbee_zcl::clusters::humidity::ATTR_MAX_MEASURED_VALUE),
+            component.humidity().attributes().get(zigbee_zcl::clusters::humidity::ATTR_MAX_MEASURED_VALUE),
             Some(&ZclValue::U16(10_000))
         );
         assert_eq!(
-            component
-                .co2()
-                .attributes()
-                .get(zigbee_zcl::clusters::carbon_dioxide::ATTR_MAX_MEASURED_VALUE),
+            component.co2().attributes().get(zigbee_zcl::clusters::carbon_dioxide::ATTR_MAX_MEASURED_VALUE),
             Some(&ZclValue::Float32(0.01))
         );
     }
 
     #[test]
     fn update_measurement_and_battery_writes_owned_clusters() {
-        let mut component =
-            AirQuality::new(range(), AirQualityReporting::default()).with_battery(battery());
+        let mut component = AirQuality::new(range(), AirQualityReporting::default()).with_battery(battery());
         component.update_measurement(AirQualityMeasurement {
-            co2_ppm: 812.5,
+            co2_ppm:                   812.5,
             temperature_centi_celsius: 2_150,
-            humidity_centi_percent: 4_500,
+            humidity_centi_percent:    4_500,
         });
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 28,
-            percentage_remaining: 180,
-        });
+        component.update_battery(BatteryMeasurement { voltage_100mv: 28, percentage_remaining: 180 });
 
-        assert_eq!(
-            component.co2().attributes().get(CO2_MEASURED_VALUE),
-            Some(&ZclValue::Float32(812.5e-6))
-        );
-        assert_eq!(
-            component
-                .temperature()
-                .attributes()
-                .get(TEMPERATURE_MEASURED_VALUE),
-            Some(&ZclValue::I16(2_150))
-        );
-        assert_eq!(
-            component
-                .humidity()
-                .attributes()
-                .get(HUMIDITY_MEASURED_VALUE),
-            Some(&ZclValue::U16(4_500))
-        );
+        assert_eq!(component.co2().attributes().get(CO2_MEASURED_VALUE), Some(&ZclValue::Float32(812.5e-6)));
+        assert_eq!(component.temperature().attributes().get(TEMPERATURE_MEASURED_VALUE), Some(&ZclValue::I16(2_150)));
+        assert_eq!(component.humidity().attributes().get(HUMIDITY_MEASURED_VALUE), Some(&ZclValue::U16(4_500)));
 
         component.set_battery_unknown();
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 0,
-            percentage_remaining: 0,
-        }); // battery still present; verifies update path re-applies real values
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 30,
-            percentage_remaining: 200,
-        });
+        component.update_battery(BatteryMeasurement { voltage_100mv: 0, percentage_remaining: 0 }); // battery still present; verifies update path re-applies real values
+        component.update_battery(BatteryMeasurement { voltage_100mv: 30, percentage_remaining: 200 });
     }
 
     #[test]
     fn update_battery_is_a_no_op_without_a_configured_battery() {
         let mut component = AirQuality::new(range(), AirQualityReporting::default());
         // Must not panic — there is no Power Configuration cluster to write to.
-        component.update_battery(BatteryMeasurement {
-            voltage_100mv: 30,
-            percentage_remaining: 200,
-        });
+        component.update_battery(BatteryMeasurement { voltage_100mv: 30, percentage_remaining: 200 });
         component.set_battery_unknown();
         assert!(!component.has_battery());
     }
@@ -515,40 +401,27 @@ mod tests {
                     .cluster_server(ClusterId::CARBON_DIOXIDE)
             })
             .build();
-        let component =
-            AirQuality::new(range(), AirQualityReporting::default()).with_battery(battery());
-        component
-            .configure_default_reporting(1, &mut device)
-            .unwrap();
+        let component = AirQuality::new(range(), AirQualityReporting::default()).with_battery(battery());
+        component.configure_default_reporting(1, &mut device).unwrap();
 
         assert_eq!(device.configured_cluster_count(1), 4);
 
         let co2_config = device
             .reporting()
-            .get_config(
-                1,
-                ClusterId::CARBON_DIOXIDE.0,
-                ReportDirection::Send,
-                CO2_MEASURED_VALUE,
-            )
+            .get_config(1, ClusterId::CARBON_DIOXIDE.0, ReportDirection::Send, CO2_MEASURED_VALUE)
             .unwrap();
         assert_eq!(co2_config.min_interval, 60);
         assert_eq!(co2_config.max_interval, 300);
         match &co2_config.reportable_change {
             Some(ZclValue::Float32(change)) => {
                 assert!((*change - 50.0e-6).abs() < f32::EPSILON);
-            }
+            },
             other => panic!("unexpected CO2 reportable change: {other:?}"),
         }
 
         let battery_config = device
             .reporting()
-            .get_config(
-                1,
-                ClusterId::POWER_CONFIG.0,
-                ReportDirection::Send,
-                ATTR_BATTERY_PERCENTAGE_REMAINING,
-            )
+            .get_config(1, ClusterId::POWER_CONFIG.0, ReportDirection::Send, ATTR_BATTERY_PERCENTAGE_REMAINING)
             .unwrap();
         assert_eq!(battery_config.min_interval, 300);
         assert_eq!(battery_config.max_interval, 3_600);
@@ -564,38 +437,36 @@ mod tests {
         };
         let mut component = AirQuality::new(range(), reporting);
         let mut device = reporting_device();
-        component
-            .configure_default_reporting(1, &mut device)
-            .unwrap();
+        component.configure_default_reporting(1, &mut device).unwrap();
 
         component.update_measurement(AirQualityMeasurement {
-            co2_ppm: 1_000.0,
+            co2_ppm:                   1_000.0,
             temperature_centi_celsius: 2_000,
-            humidity_centi_percent: 4_000,
+            humidity_centi_percent:    4_000,
         });
         device.reporting_mut().tick(1);
         assert_eq!(collect_co2_reports(&mut device, &component).len(), 1);
 
         component.update_measurement(AirQualityMeasurement {
-            co2_ppm: 1_049.9,
+            co2_ppm:                   1_049.9,
             temperature_centi_celsius: 2_000,
-            humidity_centi_percent: 4_000,
+            humidity_centi_percent:    4_000,
         });
         device.reporting_mut().tick(1);
         assert!(collect_co2_reports(&mut device, &component).is_empty());
 
         component.update_measurement(AirQualityMeasurement {
-            co2_ppm: 1_050.0,
+            co2_ppm:                   1_050.0,
             temperature_centi_celsius: 2_000,
-            humidity_centi_percent: 4_000,
+            humidity_centi_percent:    4_000,
         });
         device.reporting_mut().tick(1);
         assert_eq!(collect_co2_reports(&mut device, &component).len(), 1);
 
         component.update_measurement(AirQualityMeasurement {
-            co2_ppm: 1_051.0,
+            co2_ppm:                   1_051.0,
             temperature_centi_celsius: 2_000,
-            humidity_centi_percent: 4_000,
+            humidity_centi_percent:    4_000,
         });
         device.reporting_mut().tick(5);
         assert_eq!(collect_co2_reports(&mut device, &component).len(), 1);
@@ -611,30 +482,28 @@ mod tests {
         };
         let mut component = AirQuality::new(range(), reporting);
         let mut device = reporting_device();
-        component
-            .configure_default_reporting(1, &mut device)
-            .unwrap();
+        component.configure_default_reporting(1, &mut device).unwrap();
 
         component.update_measurement(AirQualityMeasurement {
-            co2_ppm: f32::NAN,
+            co2_ppm:                   f32::NAN,
             temperature_centi_celsius: 2_000,
-            humidity_centi_percent: 4_000,
+            humidity_centi_percent:    4_000,
         });
         device.reporting_mut().tick(1);
         assert_eq!(collect_co2_reports(&mut device, &component).len(), 1);
 
         component.update_measurement(AirQualityMeasurement {
-            co2_ppm: f32::NAN,
+            co2_ppm:                   f32::NAN,
             temperature_centi_celsius: 2_000,
-            humidity_centi_percent: 4_000,
+            humidity_centi_percent:    4_000,
         });
         device.reporting_mut().tick(1);
         assert!(collect_co2_reports(&mut device, &component).is_empty());
 
         component.update_measurement(AirQualityMeasurement {
-            co2_ppm: f32::INFINITY,
+            co2_ppm:                   f32::INFINITY,
             temperature_centi_celsius: 2_000,
-            humidity_centi_percent: 4_000,
+            humidity_centi_percent:    4_000,
         });
         device.reporting_mut().tick(1);
         assert_eq!(collect_co2_reports(&mut device, &component).len(), 1);

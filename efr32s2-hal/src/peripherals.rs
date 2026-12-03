@@ -1,6 +1,5 @@
-//! Exclusive ownership tokens for the EFR32 Series 2 peripherals used by the BSP.
-
-use core::sync::atomic::{AtomicBool, Ordering};
+//! Exclusive ownership tokens for the EFR32 Series 2 peripherals used by the
+//! BSP.
 
 use crate::{
     clock::ClockControl,
@@ -12,6 +11,7 @@ use crate::{
     usart::{Instance, Usart},
     watchdog::WdogToken,
 };
+use core::sync::atomic::{AtomicBool, Ordering};
 
 static TAKEN: AtomicBool = AtomicBool::new(false);
 
@@ -22,15 +22,15 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 /// owner, so the two persistence formats cannot alias the MSC concurrently.
 pub struct Peripherals {
     pub clocks: ClockControl,
-    pub gpio: Gpio,
-    pub flash: Efr32s2Flash,
+    pub gpio:   Gpio,
+    pub flash:  Efr32s2Flash,
     pub usart0: Usart,
-    pub i2c0: I2c0Token,
-    pub radio: RadioToken,
-    pub rtcc: RtccToken,
-    pub wdog: WdogToken,
+    pub i2c0:   I2c0Token,
+    pub radio:  RadioToken,
+    pub rtcc:   RtccToken,
+    pub wdog:   WdogToken,
     /// LDMA controller and crossbar (the host UART receiver's).
-    pub ldma: crate::ldma::Ldma,
+    pub ldma:   crate::ldma::Ldma,
 }
 
 impl Peripherals {
@@ -49,14 +49,14 @@ impl Peripherals {
             })
             .map(|_| Self {
                 clocks: ClockControl::new(),
-                gpio: Gpio::new(),
-                flash: Efr32s2Flash::new(),
+                gpio:   Gpio::new(),
+                flash:  Efr32s2Flash::new(),
                 usart0: Usart::new(Instance::Usart0),
-                i2c0: I2c0Token::new(),
-                radio: RadioToken::new(),
-                rtcc: RtccToken::new(),
-                wdog: WdogToken::new(),
-                ldma: crate::ldma::Ldma::new(),
+                i2c0:   I2c0Token::new(),
+                radio:  RadioToken::new(),
+                rtcc:   RtccToken::new(),
+                wdog:   WdogToken::new(),
+                ldma:   crate::ldma::Ldma::new(),
             })
     }
 }

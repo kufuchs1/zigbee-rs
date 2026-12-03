@@ -10,9 +10,9 @@ pub enum ApplicationId {
     /// GPD identified by a 32-bit SrcID.
     SrcId = 0b000,
     /// Low-power end device (LPED); not processed by this crate.
-    Lped = 0b001,
+    Lped  = 0b001,
     /// GPD identified by its IEEE address and an endpoint.
-    Ieee = 0b010,
+    Ieee  = 0b010,
 }
 
 impl ApplicationId {
@@ -35,7 +35,7 @@ pub enum GpdId {
     /// ApplicationID 0b010.
     Ieee {
         /// GPD IEEE address (little-endian as on air).
-        ieee: IeeeAddress,
+        ieee:     IeeeAddress,
         /// GPD endpoint.
         endpoint: u8,
     },
@@ -78,16 +78,9 @@ impl GpdId {
     pub fn matches(&self, other: &GpdId) -> bool {
         match (self, other) {
             (Self::SrcId(a), Self::SrcId(b)) => a == b,
-            (
-                Self::Ieee {
-                    ieee: a,
-                    endpoint: ea,
-                },
-                Self::Ieee {
-                    ieee: b,
-                    endpoint: eb,
-                },
-            ) => a == b && (ea == eb || matches!(*ea, 0x00 | 0xFF) || matches!(*eb, 0x00 | 0xFF)),
+            (Self::Ieee { ieee: a, endpoint: ea }, Self::Ieee { ieee: b, endpoint: eb }) => {
+                a == b && (ea == eb || matches!(*ea, 0x00 | 0xFF) || matches!(*eb, 0x00 | 0xFF))
+            },
             _ => false,
         }
     }
@@ -107,13 +100,13 @@ impl GpdId {
 #[repr(u8)]
 pub enum SecurityLevel {
     /// No security.
-    None = 0b00,
+    None           = 0b00,
     /// Deprecated short-MIC level; reserved since GP 1.1 and rejected.
-    Reserved = 0b01,
+    Reserved       = 0b01,
     /// Full 4-byte frame counter and 4-byte MIC.
     FullCounterMic = 0b10,
     /// Encryption plus full frame counter and MIC.
-    Encrypted = 0b11,
+    Encrypted      = 0b11,
 }
 
 impl SecurityLevel {
@@ -128,9 +121,7 @@ impl SecurityLevel {
     }
 
     /// Whether frames at this level carry a 4-byte counter and MIC.
-    pub fn is_protected(self) -> bool {
-        matches!(self, Self::FullCounterMic | Self::Encrypted)
-    }
+    pub fn is_protected(self) -> bool { matches!(self, Self::FullCounterMic | Self::Encrypted) }
 }
 
 /// GP security key type (3 bits).
@@ -138,15 +129,15 @@ impl SecurityLevel {
 #[repr(u8)]
 pub enum KeyType {
     /// No key.
-    NoKey = 0b000,
+    NoKey                = 0b000,
     /// Zigbee network key.
-    NwkKey = 0b001,
+    NwkKey               = 0b001,
     /// GPD group key.
-    GpdGroupKey = 0b010,
+    GpdGroupKey          = 0b010,
     /// NWK-key derived GPD group key.
     NwkKeyDerivedGroupKey = 0b011,
     /// Out-of-the-box individual GPD key.
-    IndividualKey = 0b100,
+    IndividualKey        = 0b100,
     /// Individual key derived from the GPD group key.
     DerivedIndividualKey = 0b111,
 }
@@ -167,9 +158,7 @@ impl KeyType {
 
     /// Value of the 1-bit SecurityKey sub-field of the Extended NWK FC that
     /// corresponds to this key type (1 = individual key).
-    pub fn is_individual(self) -> bool {
-        matches!(self, Self::IndividualKey | Self::DerivedIndividualKey)
-    }
+    pub fn is_individual(self) -> bool { matches!(self, Self::IndividualKey | Self::DerivedIndividualKey) }
 }
 
 /// GP communication mode (Pairing options / sink tables).
@@ -177,9 +166,9 @@ impl KeyType {
 #[repr(u8)]
 pub enum CommunicationMode {
     /// Full unicast with GP Notification Response.
-    FullUnicast = 0b00,
+    FullUnicast        = 0b00,
     /// Groupcast to the GPD-ID derived group.
-    DerivedGroupcast = 0b01,
+    DerivedGroupcast   = 0b01,
     /// Groupcast to a pre-commissioned group.
     CommissionedGroupcast = 0b10,
     /// Lightweight unicast (no response, no tunnelling delay).
@@ -198,9 +187,7 @@ impl CommunicationMode {
     }
 
     /// Whether this is a unicast mode (carries sink IEEE + NWK).
-    pub fn is_unicast(self) -> bool {
-        matches!(self, Self::FullUnicast | Self::LightweightUnicast)
-    }
+    pub fn is_unicast(self) -> bool { matches!(self, Self::FullUnicast | Self::LightweightUnicast) }
 }
 
 /// GPD command identifiers (GP spec Table 48/49).
@@ -251,16 +238,11 @@ pub mod cmd {
     /// Whether `id` is a commissioning-related command handled only in
     /// commissioning mode (0xE0-0xE3).
     pub fn is_commissioning(id: u8) -> bool {
-        matches!(
-            id,
-            COMMISSIONING | DECOMMISSIONING | SUCCESS | CHANNEL_REQUEST
-        )
+        matches!(id, COMMISSIONING | DECOMMISSIONING | SUCCESS | CHANNEL_REQUEST)
     }
 
     /// Whether `id` belongs to the GPP → GPD range (0xF0-0xFF).
-    pub fn is_to_gpd(id: u8) -> bool {
-        id >= 0xF0
-    }
+    pub fn is_to_gpd(id: u8) -> bool { id >= 0xF0 }
 }
 
 /// GPD device identifiers (GP spec Table 51).
@@ -325,9 +307,7 @@ pub mod alias_seq {
     pub const BROADCAST_NOTIFICATION: u8 = 14;
 
     /// Alias sequence number for `offset` given the GPDF MAC sequence.
-    pub fn derive(mac_seq: u8, offset: u8) -> u8 {
-        mac_seq.wrapping_sub(offset)
-    }
+    pub fn derive(mac_seq: u8, offset: u8) -> u8 { mac_seq.wrapping_sub(offset) }
 }
 
 #[cfg(test)]
@@ -364,18 +344,9 @@ mod tests {
 
     #[test]
     fn ieee_endpoint_wildcards() {
-        let a = GpdId::Ieee {
-            ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-            endpoint: 1,
-        };
-        let any = GpdId::Ieee {
-            ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-            endpoint: 0xFF,
-        };
-        let other = GpdId::Ieee {
-            ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-            endpoint: 2,
-        };
+        let a = GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 1 };
+        let any = GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 0xFF };
+        let other = GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 2 };
         assert!(a.matches(&any));
         assert!(!a.matches(&other));
         assert!(!a.matches(&GpdId::SrcId(1)));

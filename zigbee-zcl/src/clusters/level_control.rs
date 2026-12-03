@@ -1,10 +1,15 @@
 //! Level Control cluster (0x0008).
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::transition::TransitionManager;
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+    transition::TransitionManager,
+};
 
 // Attribute IDs
 pub const ATTR_CURRENT_LEVEL: AttributeId = AttributeId(0x0000);
@@ -28,14 +33,12 @@ pub const CMD_STOP_WITH_ON_OFF: CommandId = CommandId(0x07);
 
 /// Level Control cluster implementation.
 pub struct LevelControlCluster {
-    store: AttributeStore<10>,
+    store:           AttributeStore<10>,
     pub transitions: TransitionManager<2>,
 }
 
 impl Default for LevelControlCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl LevelControlCluster {
@@ -43,80 +46,77 @@ impl LevelControlCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_CURRENT_LEVEL,
+                id:        ATTR_CURRENT_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::Reportable,
-                name: "CurrentLevel",
+                access:    AttributeAccess::Reportable,
+                name:      "CurrentLevel",
             },
             ZclValue::U8(0x00),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_REMAINING_TIME,
+                id:        ATTR_REMAINING_TIME,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "RemainingTime",
+                access:    AttributeAccess::ReadOnly,
+                name:      "RemainingTime",
             },
             ZclValue::U16(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MIN_LEVEL,
+                id:        ATTR_MIN_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "MinLevel",
+                access:    AttributeAccess::ReadOnly,
+                name:      "MinLevel",
             },
             ZclValue::U8(0x01),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MAX_LEVEL,
+                id:        ATTR_MAX_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "MaxLevel",
+                access:    AttributeAccess::ReadOnly,
+                name:      "MaxLevel",
             },
             ZclValue::U8(0xFE),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ON_OFF_TRANSITION_TIME,
+                id:        ATTR_ON_OFF_TRANSITION_TIME,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadWrite,
-                name: "OnOffTransitionTime",
+                access:    AttributeAccess::ReadWrite,
+                name:      "OnOffTransitionTime",
             },
             ZclValue::U16(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ON_LEVEL,
+                id:        ATTR_ON_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "OnLevel",
+                access:    AttributeAccess::ReadWrite,
+                name:      "OnLevel",
             },
             ZclValue::U8(0xFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_OPTIONS,
+                id:        ATTR_OPTIONS,
                 data_type: ZclDataType::Bitmap8,
-                access: AttributeAccess::ReadWrite,
-                name: "Options",
+                access:    AttributeAccess::ReadWrite,
+                name:      "Options",
             },
             ZclValue::Bitmap8(0x00),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_STARTUP_CURRENT_LEVEL,
+                id:        ATTR_STARTUP_CURRENT_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "StartUpCurrentLevel",
+                access:    AttributeAccess::ReadWrite,
+                name:      "StartUpCurrentLevel",
             },
             ZclValue::U8(0xFF),
         );
-        Self {
-            store,
-            transitions: TransitionManager::new(),
-        }
+        Self { store, transitions: TransitionManager::new() }
     }
 
     /// Get the current level.
@@ -127,9 +127,7 @@ impl LevelControlCluster {
         }
     }
 
-    fn set_level(&mut self, level: u8) {
-        let _ = self.store.set_raw(ATTR_CURRENT_LEVEL, ZclValue::U8(level));
-    }
+    fn set_level(&mut self, level: u8) { let _ = self.store.set_raw(ATTR_CURRENT_LEVEL, ZclValue::U8(level)); }
 
     /// Advance all active transitions by `elapsed_ds` deciseconds.
     /// Updates CurrentLevel and RemainingTime attributes.
@@ -138,32 +136,20 @@ impl LevelControlCluster {
         for (attr_id, value) in &updates {
             if *attr_id == ATTR_CURRENT_LEVEL.0 {
                 let clamped = (*value).clamp(0, 254) as u8;
-                let _ = self
-                    .store
-                    .set_raw(ATTR_CURRENT_LEVEL, ZclValue::U8(clamped));
+                let _ = self.store.set_raw(ATTR_CURRENT_LEVEL, ZclValue::U8(clamped));
             }
         }
         let remaining = self.transitions.max_remaining_ds();
-        let _ = self
-            .store
-            .set_raw(ATTR_REMAINING_TIME, ZclValue::U16(remaining));
+        let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(remaining));
     }
 }
 
 impl Cluster for LevelControlCluster {
-    fn cluster_role(&mut self) -> super::ClusterRole<'_> {
-        super::ClusterRole::SceneState(self)
-    }
+    fn cluster_role(&mut self) -> super::ClusterRole<'_> { super::ClusterRole::SceneState(self) }
 
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::LEVEL_CONTROL
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId::LEVEL_CONTROL }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_MOVE_TO_LEVEL | CMD_MOVE_TO_LEVEL_WITH_ON_OFF => {
                 if payload.len() < 3 {
@@ -188,18 +174,11 @@ impl Cluster for LevelControlCluster {
                     let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(0));
                 } else {
                     let current = self.current_level() as i32;
-                    self.transitions.start(
-                        ATTR_CURRENT_LEVEL.0,
-                        current,
-                        level as i32,
-                        transition_time,
-                    );
-                    let _ = self
-                        .store
-                        .set_raw(ATTR_REMAINING_TIME, ZclValue::U16(transition_time));
+                    self.transitions.start(ATTR_CURRENT_LEVEL.0, current, level as i32, transition_time);
+                    let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(transition_time));
                 }
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_MOVE | CMD_MOVE_WITH_ON_OFF => {
                 if payload.len() < 2 {
                     return Err(ZclStatus::MalformedCommand);
@@ -220,18 +199,11 @@ impl Cluster for LevelControlCluster {
                     };
                     // rate is in units/second, time in deciseconds
                     let time_ds = (diff * 10 / (rate as u16)).max(1);
-                    self.transitions.start(
-                        ATTR_CURRENT_LEVEL.0,
-                        current as i32,
-                        target as i32,
-                        time_ds,
-                    );
-                    let _ = self
-                        .store
-                        .set_raw(ATTR_REMAINING_TIME, ZclValue::U16(time_ds));
+                    self.transitions.start(ATTR_CURRENT_LEVEL.0, current as i32, target as i32, time_ds);
+                    let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(time_ds));
                 }
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_STEP | CMD_STEP_WITH_ON_OFF => {
                 if payload.len() < 4 {
                     return Err(ZclStatus::MalformedCommand);
@@ -254,38 +226,26 @@ impl Cluster for LevelControlCluster {
                     self.transitions.stop(ATTR_CURRENT_LEVEL.0);
                     let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(0));
                 } else {
-                    self.transitions.start(
-                        ATTR_CURRENT_LEVEL.0,
-                        current as i32,
-                        new_level as i32,
-                        transition_time,
-                    );
-                    let _ = self
-                        .store
-                        .set_raw(ATTR_REMAINING_TIME, ZclValue::U16(transition_time));
+                    self.transitions.start(ATTR_CURRENT_LEVEL.0, current as i32, new_level as i32, transition_time);
+                    let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(transition_time));
                 }
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_STOP | CMD_STOP_WITH_ON_OFF => {
                 self.transitions.stop_all();
                 let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(0));
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     fn received_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::from_slice(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07])
-            .unwrap_or_default()
+        heapless::Vec::from_slice(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07]).unwrap_or_default()
     }
 
     /// `CurrentLevel`/`RemainingTime` are driven exclusively by this
@@ -298,14 +258,10 @@ impl Cluster for LevelControlCluster {
         self.transitions.stop_all();
         let _ = self.store.set_raw(ATTR_CURRENT_LEVEL, ZclValue::U8(0x00));
         let _ = self.store.set_raw(ATTR_REMAINING_TIME, ZclValue::U16(0));
-        let _ = self
-            .store
-            .set_raw(ATTR_ON_OFF_TRANSITION_TIME, ZclValue::U16(0));
+        let _ = self.store.set_raw(ATTR_ON_OFF_TRANSITION_TIME, ZclValue::U16(0));
         let _ = self.store.set_raw(ATTR_ON_LEVEL, ZclValue::U8(0xFF));
         let _ = self.store.set_raw(ATTR_OPTIONS, ZclValue::Bitmap8(0x00));
-        let _ = self
-            .store
-            .set_raw(ATTR_STARTUP_CURRENT_LEVEL, ZclValue::U8(0xFF));
+        let _ = self.store.set_raw(ATTR_STARTUP_CURRENT_LEVEL, ZclValue::U8(0xFF));
     }
 }
 
@@ -316,37 +272,17 @@ mod tests {
     #[test]
     fn reset_stops_transitions_and_restores_nonzero_defaults() {
         let mut cluster = LevelControlCluster::new();
-        cluster
-            .handle_command(CMD_MOVE_TO_LEVEL, &[0x80, 0x64, 0x00])
-            .unwrap();
-        cluster
-            .attributes_mut()
-            .set(ATTR_ON_LEVEL, ZclValue::U8(10))
-            .unwrap();
-        cluster
-            .attributes_mut()
-            .set(ATTR_STARTUP_CURRENT_LEVEL, ZclValue::U8(10))
-            .unwrap();
-        assert_ne!(
-            cluster.attributes().get(ATTR_REMAINING_TIME),
-            Some(&ZclValue::U16(0))
-        );
+        cluster.handle_command(CMD_MOVE_TO_LEVEL, &[0x80, 0x64, 0x00]).unwrap();
+        cluster.attributes_mut().set(ATTR_ON_LEVEL, ZclValue::U8(10)).unwrap();
+        cluster.attributes_mut().set(ATTR_STARTUP_CURRENT_LEVEL, ZclValue::U8(10)).unwrap();
+        assert_ne!(cluster.attributes().get(ATTR_REMAINING_TIME), Some(&ZclValue::U16(0)));
 
         Cluster::reset_to_factory_defaults(&mut cluster);
 
         assert_eq!(cluster.current_level(), 0x00);
-        assert_eq!(
-            cluster.attributes().get(ATTR_REMAINING_TIME),
-            Some(&ZclValue::U16(0))
-        );
-        assert_eq!(
-            cluster.attributes().get(ATTR_ON_LEVEL),
-            Some(&ZclValue::U8(0xFF))
-        );
-        assert_eq!(
-            cluster.attributes().get(ATTR_STARTUP_CURRENT_LEVEL),
-            Some(&ZclValue::U8(0xFF))
-        );
+        assert_eq!(cluster.attributes().get(ATTR_REMAINING_TIME), Some(&ZclValue::U16(0)));
+        assert_eq!(cluster.attributes().get(ATTR_ON_LEVEL), Some(&ZclValue::U8(0xFF)));
+        assert_eq!(cluster.attributes().get(ATTR_STARTUP_CURRENT_LEVEL), Some(&ZclValue::U8(0xFF)));
         // Transition engine must actually be stopped, not just RemainingTime
         // zeroed — advancing time should produce no further updates.
         cluster.tick(100);
@@ -356,24 +292,14 @@ mod tests {
     #[test]
     fn move_to_level_rejects_0xff_and_uses_on_off_transition_time_for_0xffff() {
         let mut c = LevelControlCluster::new();
-        assert_eq!(
-            c.handle_command(CMD_MOVE_TO_LEVEL, &[0xFF, 0, 0]),
-            Err(ZclStatus::InvalidField)
-        );
+        assert_eq!(c.handle_command(CMD_MOVE_TO_LEVEL, &[0xFF, 0, 0]), Err(ZclStatus::InvalidField));
         // OnOffTransitionTime = 0 → immediate.
-        c.handle_command(CMD_MOVE_TO_LEVEL, &[0x40, 0xFF, 0xFF])
-            .unwrap();
+        c.handle_command(CMD_MOVE_TO_LEVEL, &[0x40, 0xFF, 0xFF]).unwrap();
         assert_eq!(c.current_level(), 0x40);
         // OnOffTransitionTime = 20 ds → a 2 s transition.
-        c.attributes_mut()
-            .set(ATTR_ON_OFF_TRANSITION_TIME, ZclValue::U16(20))
-            .unwrap();
-        c.handle_command(CMD_MOVE_TO_LEVEL, &[0x80, 0xFF, 0xFF])
-            .unwrap();
-        assert_eq!(
-            c.attributes().get(ATTR_REMAINING_TIME),
-            Some(&ZclValue::U16(20))
-        );
+        c.attributes_mut().set(ATTR_ON_OFF_TRANSITION_TIME, ZclValue::U16(20)).unwrap();
+        c.handle_command(CMD_MOVE_TO_LEVEL, &[0x80, 0xFF, 0xFF]).unwrap();
+        assert_eq!(c.attributes().get(ATTR_REMAINING_TIME), Some(&ZclValue::U16(20)));
         c.tick(20);
         assert_eq!(c.current_level(), 0x80);
     }

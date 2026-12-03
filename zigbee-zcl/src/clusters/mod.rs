@@ -4,12 +4,9 @@
 //! command IDs, and a struct that implements the [`Cluster`] trait.
 
 pub mod alarms;
-#[cfg(feature = "float32")]
-pub mod analog_input;
-#[cfg(feature = "float32")]
-pub mod analog_output;
-#[cfg(feature = "float32")]
-pub mod analog_value;
+#[cfg(feature = "float32")] pub mod analog_input;
+#[cfg(feature = "float32")] pub mod analog_output;
+#[cfg(feature = "float32")] pub mod analog_value;
 pub mod ballast_config;
 pub mod basic;
 pub mod binary_input;
@@ -47,8 +44,7 @@ pub mod on_off;
 pub mod on_off_switch_config;
 pub mod ota;
 pub mod ota_image;
-#[cfg(feature = "float32")]
-pub mod pm25;
+#[cfg(feature = "float32")] pub mod pm25;
 pub mod poll_control;
 pub mod power_config;
 pub mod pressure;
@@ -61,8 +57,7 @@ pub mod time;
 pub mod touchlink;
 pub mod window_covering;
 
-use crate::attribute::AttributeStore;
-use crate::{ClusterId, CommandId, ZclStatus};
+use crate::{ClusterId, CommandId, ZclStatus, attribute::AttributeStore};
 
 /// A cluster's part in behaviour that spans more than one cluster or needs
 /// context only the endpoint dispatcher has, reachable through a
@@ -86,11 +81,7 @@ pub trait Cluster {
     /// Handle a cluster-specific command.
     ///
     /// Returns the response payload on success, or a ZCL status on failure.
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus>;
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus>;
 
     /// Handle a cluster-specific command received from the node whose IEEE
     /// address is `src_ieee` (`None` when the dispatcher could not resolve
@@ -115,21 +106,15 @@ pub trait Cluster {
     fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess;
 
     /// Command IDs this cluster can receive (client→server).
-    fn received_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::new()
-    }
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
     /// This cluster's [`ClusterRole`]. A cluster implementing
     /// [`scenes::SceneCapable`] returns [`ClusterRole::SceneState`] so its
     /// state is captured by Store Scene and restored by Recall Scene.
-    fn cluster_role(&mut self) -> ClusterRole<'_> {
-        ClusterRole::None
-    }
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
 
     /// Command IDs this cluster can generate (server→client).
-    fn generated_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::new()
-    }
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
     /// Restore this cluster's writable application attributes and transient
     /// command/effect state to their constructor (factory) defaults, as part
@@ -137,16 +122,15 @@ pub trait Cluster {
     ///
     /// Implementations MUST NOT:
     /// - touch APS group or binding tables, network/security state, or any
-    ///   commissioning/enrollment relationship (e.g. IAS CIE binding) —
-    ///   those are reset only by the full BDB factory-reset procedure;
-    /// - erase security-sensitive credential stores (e.g. Door Lock PIN
-    ///   codes) or durable security frame counters/keys;
+    ///   commissioning/enrollment relationship (e.g. IAS CIE binding) — those
+    ///   are reset only by the full BDB factory-reset procedure;
+    /// - erase security-sensitive credential stores (e.g. Door Lock PIN codes)
+    ///   or durable security frame counters/keys;
     /// - discard cumulative metering/energy registers or other durable
     ///   billing-relevant data;
     /// - clobber read-only identity, physical capability, or calibration
     ///   attributes supplied by the product at construction time (e.g.
-    ///   manufacturer/model strings, sensor min/max range, zone/switch
-    ///   type).
+    ///   manufacturer/model strings, sensor min/max range, zone/switch type).
     ///
     /// Every in-tree implementation provides an explicit body — including a
     /// deliberate no-op for clusters with no resettable state — so that
@@ -169,17 +153,10 @@ pub trait AttributeStoreAccess {
 
 /// Type-erased write access to an attribute store.
 pub trait AttributeStoreMutAccess {
-    fn set(
-        &mut self,
-        id: crate::AttributeId,
-        value: crate::data_types::ZclValue,
-    ) -> Result<(), ZclStatus>;
-    fn set_raw(
-        &mut self,
-        id: crate::AttributeId,
-        value: crate::data_types::ZclValue,
-    ) -> Result<(), ZclStatus>;
-    /// Look up an attribute definition for validation (needed by Write Undivided).
+    fn set(&mut self, id: crate::AttributeId, value: crate::data_types::ZclValue) -> Result<(), ZclStatus>;
+    fn set_raw(&mut self, id: crate::AttributeId, value: crate::data_types::ZclValue) -> Result<(), ZclStatus>;
+    /// Look up an attribute definition for validation (needed by Write
+    /// Undivided).
     fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition>;
     /// Report whether a [`Self::set`] of `value` into `id` would succeed,
     /// without mutating the store.
@@ -197,11 +174,7 @@ pub trait AttributeStoreMutAccess {
     /// reason MUST override this method so it stays exactly consistent with
     /// `set`; otherwise an undivided write it validates may still commit part
     /// of a batch.
-    fn validate_set(
-        &self,
-        id: crate::AttributeId,
-        value: &crate::data_types::ZclValue,
-    ) -> Result<(), ZclStatus> {
+    fn validate_set(&self, id: crate::AttributeId, value: &crate::data_types::ZclValue) -> Result<(), ZclStatus> {
         match self.find(id) {
             Some(def) => {
                 if !def.access.is_writable() {
@@ -211,25 +184,21 @@ pub trait AttributeStoreMutAccess {
                 } else {
                     Ok(())
                 }
-            }
+            },
             None => Err(ZclStatus::UnsupportedAttribute),
         }
     }
 }
 
 impl<const N: usize> AttributeStoreAccess for AttributeStore<N> {
-    fn get(&self, id: crate::AttributeId) -> Option<&crate::data_types::ZclValue> {
-        self.get(id)
-    }
-    fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition> {
-        self.find(id)
-    }
-    fn len(&self) -> usize {
-        self.len()
-    }
-    fn is_empty(&self) -> bool {
-        self.is_empty()
-    }
+    fn get(&self, id: crate::AttributeId) -> Option<&crate::data_types::ZclValue> { self.get(id) }
+
+    fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition> { self.find(id) }
+
+    fn len(&self) -> usize { self.len() }
+
+    fn is_empty(&self) -> bool { self.is_empty() }
+
     fn all_ids(&self) -> heapless::Vec<crate::AttributeId, 32> {
         let mut ids = heapless::Vec::new();
         for attr in self.iter() {
@@ -240,28 +209,17 @@ impl<const N: usize> AttributeStoreAccess for AttributeStore<N> {
 }
 
 impl<const N: usize> AttributeStoreMutAccess for AttributeStore<N> {
-    fn set(
-        &mut self,
-        id: crate::AttributeId,
-        value: crate::data_types::ZclValue,
-    ) -> Result<(), ZclStatus> {
+    fn set(&mut self, id: crate::AttributeId, value: crate::data_types::ZclValue) -> Result<(), ZclStatus> {
         self.set(id, value)
     }
-    fn set_raw(
-        &mut self,
-        id: crate::AttributeId,
-        value: crate::data_types::ZclValue,
-    ) -> Result<(), ZclStatus> {
+
+    fn set_raw(&mut self, id: crate::AttributeId, value: crate::data_types::ZclValue) -> Result<(), ZclStatus> {
         self.set_raw(id, value)
     }
-    fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition> {
-        self.find(id)
-    }
-    fn validate_set(
-        &self,
-        id: crate::AttributeId,
-        value: &crate::data_types::ZclValue,
-    ) -> Result<(), ZclStatus> {
+
+    fn find(&self, id: crate::AttributeId) -> Option<&crate::attribute::AttributeDefinition> { self.find(id) }
+
+    fn validate_set(&self, id: crate::AttributeId, value: &crate::data_types::ZclValue) -> Result<(), ZclStatus> {
         // Exact preflight for the in-tree store: delegates to the same
         // `writable_slot` resolver used by `set`, so validation and the write
         // it guards can never diverge.

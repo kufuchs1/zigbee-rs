@@ -37,26 +37,16 @@ pub struct GroupTable {
 
 impl GroupTable {
     /// Create an empty group table.
-    pub fn new() -> Self {
-        Self {
-            groups: heapless::Vec::new(),
-        }
-    }
+    pub fn new() -> Self { Self { groups: heapless::Vec::new() } }
 
     /// Number of groups currently in the table.
-    pub fn len(&self) -> usize {
-        self.groups.len()
-    }
+    pub fn len(&self) -> usize { self.groups.len() }
 
     /// Whether the table is empty.
-    pub fn is_empty(&self) -> bool {
-        self.groups.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.groups.is_empty() }
 
     /// Remove all groups.
-    pub fn clear(&mut self) {
-        self.groups.clear();
-    }
+    pub fn clear(&mut self) { self.groups.clear(); }
 
     /// Add an endpoint to a group. Creates the group if it doesn't exist.
     ///
@@ -64,11 +54,7 @@ impl GroupTable {
     /// Returns `false` if the group table is full or the endpoint list is full.
     pub fn add_group(&mut self, group_address: u16, endpoint: u8) -> bool {
         // Find existing group
-        if let Some(group) = self
-            .groups
-            .iter_mut()
-            .find(|g| g.group_address == group_address)
-        {
+        if let Some(group) = self.groups.iter_mut().find(|g| g.group_address == group_address) {
             // Already a member?
             if group.endpoint_list.contains(&endpoint) {
                 return true;
@@ -82,12 +68,7 @@ impl GroupTable {
         if ep_list.push(endpoint).is_err() {
             return false;
         }
-        self.groups
-            .push(GroupEntry {
-                group_address,
-                endpoint_list: ep_list,
-            })
-            .is_ok()
+        self.groups.push(GroupEntry { group_address, endpoint_list: ep_list }).is_ok()
     }
 
     /// Remove an endpoint from a group. If the group becomes empty, it is
@@ -95,11 +76,7 @@ impl GroupTable {
     ///
     /// Returns `true` if the endpoint was removed.
     pub fn remove_group(&mut self, group_address: u16, endpoint: u8) -> bool {
-        if let Some(idx) = self
-            .groups
-            .iter()
-            .position(|g| g.group_address == group_address)
-        {
+        if let Some(idx) = self.groups.iter().position(|g| g.group_address == group_address) {
             let group = &mut self.groups[idx];
             if let Some(ep_idx) = group.endpoint_list.iter().position(|&e| e == endpoint) {
                 group.endpoint_list.swap_remove(ep_idx);
@@ -133,26 +110,18 @@ impl GroupTable {
 
     /// Find a group by address. Returns the endpoint list.
     pub fn find(&self, group_address: u16) -> Option<&GroupEntry> {
-        self.groups
-            .iter()
-            .find(|g| g.group_address == group_address)
+        self.groups.iter().find(|g| g.group_address == group_address)
     }
 
     /// Check whether an endpoint is a member of a group.
     pub fn is_member(&self, group_address: u16, endpoint: u8) -> bool {
-        self.groups
-            .iter()
-            .any(|g| g.group_address == group_address && g.endpoint_list.contains(&endpoint))
+        self.groups.iter().any(|g| g.group_address == group_address && g.endpoint_list.contains(&endpoint))
     }
 
     /// Get all groups as a slice.
-    pub fn groups(&self) -> &[GroupEntry] {
-        &self.groups
-    }
+    pub fn groups(&self) -> &[GroupEntry] { &self.groups }
 }
 
 impl Default for GroupTable {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }

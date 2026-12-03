@@ -9,10 +9,15 @@
 //! The runtime's OtaManager drives this state machine and uses
 //! a FirmwareWriter to persist the downloaded image to flash.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // ── Attribute IDs ───────────────────────────────────────────────
 
@@ -67,7 +72,7 @@ pub enum OtaState {
     /// Downloading image block-by-block.
     Downloading {
         /// Current file offset.
-        offset: u32,
+        offset:     u32,
         /// Total image size.
         total_size: u32,
     },
@@ -80,13 +85,13 @@ pub enum OtaState {
     /// Waiting for server-specified delay before retrying.
     WaitForData {
         /// Seconds to wait.
-        delay_secs: u32,
+        delay_secs:      u32,
         /// Timer countdown.
-        elapsed: u32,
+        elapsed:         u32,
         /// Saved download offset to resume from.
         download_offset: u32,
         /// Saved download total size.
-        download_total: u32,
+        download_total:  u32,
     },
     /// Image is verified and waiting for the server-selected upgrade time.
     WaitingUpgrade { delay_secs: u32, elapsed: u32 },
@@ -116,10 +121,7 @@ pub enum OtaAction {
     /// Send an Image Block Request.
     SendBlockRequest(ImageBlockRequest),
     /// Write a block of data to the firmware slot.
-    WriteBlock {
-        offset: u32,
-        data: heapless::Vec<u8, 64>,
-    },
+    WriteBlock { offset: u32, data: heapless::Vec<u8, 64> },
     /// Send an Upgrade End Request (success or failure).
     SendEndRequest(UpgradeEndRequest),
     /// Activate the new firmware image and reboot.
@@ -134,7 +136,7 @@ pub enum OtaAction {
 #[derive(Debug)]
 pub struct OtaCommandOutcome {
     /// Action for the runtime to perform.
-    pub action: OtaAction,
+    pub action:   OtaAction,
     /// Whether the command matched the current OTA transaction.
     pub accepted: bool,
 }
@@ -144,11 +146,11 @@ pub struct OtaCommandOutcome {
 /// Query Next Image Request (client → server).
 #[derive(Debug, Clone)]
 pub struct QueryNextImageRequest {
-    pub field_control: u8,
-    pub manufacturer_code: u16,
-    pub image_type: u16,
+    pub field_control:        u8,
+    pub manufacturer_code:    u16,
+    pub image_type:           u16,
     pub current_file_version: u32,
-    pub hardware_version: Option<u16>,
+    pub hardware_version:     Option<u16>,
 }
 
 impl QueryNextImageRequest {
@@ -174,11 +176,11 @@ impl QueryNextImageRequest {
 /// Query Next Image Response (server → client).
 #[derive(Debug, Clone)]
 pub struct QueryNextImageResponse {
-    pub status: u8,
+    pub status:            u8,
     pub manufacturer_code: Option<u16>,
-    pub image_type: Option<u16>,
-    pub file_version: Option<u32>,
-    pub image_size: Option<u32>,
+    pub image_type:        Option<u16>,
+    pub file_version:      Option<u32>,
+    pub image_size:        Option<u32>,
 }
 
 impl QueryNextImageResponse {
@@ -198,7 +200,8 @@ impl QueryNextImageResponse {
                 image_size: None,
             });
         }
-        // Success response: status(1) + mfg(2) + type(2) + version(4) + size(4) = 13
+        // Success response: status(1) + mfg(2) + type(2) + version(4) + size(4)
+        // = 13
         if data.len() < 13 {
             return None;
         }
@@ -215,12 +218,12 @@ impl QueryNextImageResponse {
 /// Image Block Request (client → server).
 #[derive(Debug, Clone)]
 pub struct ImageBlockRequest {
-    pub field_control: u8,
+    pub field_control:     u8,
     pub manufacturer_code: u16,
-    pub image_type: u16,
-    pub file_version: u32,
-    pub file_offset: u32,
-    pub max_data_size: u8,
+    pub image_type:        u16,
+    pub file_version:      u32,
+    pub file_offset:       u32,
+    pub max_data_size:     u8,
 }
 
 impl ImageBlockRequest {
@@ -243,20 +246,20 @@ impl ImageBlockRequest {
 /// Image Block Response (server → client) — success variant.
 #[derive(Debug, Clone)]
 pub struct ImageBlockResponse {
-    pub status: u8,
+    pub status:            u8,
     pub manufacturer_code: u16,
-    pub image_type: u16,
-    pub file_version: u32,
-    pub file_offset: u32,
-    pub data_size: u8,
-    pub data: heapless::Vec<u8, 64>,
+    pub image_type:        u16,
+    pub file_version:      u32,
+    pub file_offset:       u32,
+    pub data_size:         u8,
+    pub data:              heapless::Vec<u8, 64>,
 }
 
 /// Image Block Response — WaitForData variant.
 #[derive(Debug, Clone)]
 pub struct ImageBlockWaitForData {
-    pub current_time: u32,
-    pub request_time: u32,
+    pub current_time:         u32,
+    pub request_time:         u32,
     pub minimum_block_period: u16,
 }
 
@@ -292,17 +295,12 @@ impl ParsedBlockResponse {
                 let data_size = data[13];
                 // Validate that the payload actually contains data_size bytes
                 if data.len() < 14 + data_size as usize {
-                    log::warn!(
-                        "[OTA] Block truncated: expected {} bytes, got {}",
-                        data_size,
-                        data.len() - 14
-                    );
+                    log::warn!("[OTA] Block truncated: expected {} bytes, got {}", data_size, data.len() - 14);
                     return None;
                 }
                 // A block larger than the 64-byte buffer cannot be stored
                 // without dropping bytes; reject it rather than truncate.
-                let block_data =
-                    heapless::Vec::from_slice(&data[14..14 + data_size as usize]).ok()?;
+                let block_data = heapless::Vec::from_slice(&data[14..14 + data_size as usize]).ok()?;
                 Some(Self::Success(ImageBlockResponse {
                     status,
                     manufacturer_code: mfr,
@@ -312,18 +310,18 @@ impl ParsedBlockResponse {
                     data_size,
                     data: block_data,
                 }))
-            }
+            },
             0x97 => {
                 // WAIT_FOR_DATA
                 if data.len() < 11 {
                     return None;
                 }
                 Some(Self::WaitForData(ImageBlockWaitForData {
-                    current_time: u32::from_le_bytes([data[1], data[2], data[3], data[4]]),
-                    request_time: u32::from_le_bytes([data[5], data[6], data[7], data[8]]),
+                    current_time:         u32::from_le_bytes([data[1], data[2], data[3], data[4]]),
+                    request_time:         u32::from_le_bytes([data[5], data[6], data[7], data[8]]),
                     minimum_block_period: u16::from_le_bytes([data[9], data[10]]),
                 }))
-            }
+            },
             _ => Some(Self::Error(status)),
         }
     }
@@ -332,10 +330,10 @@ impl ParsedBlockResponse {
 /// Upgrade End Request (client → server).
 #[derive(Debug, Clone)]
 pub struct UpgradeEndRequest {
-    pub status: u8,
+    pub status:            u8,
     pub manufacturer_code: u16,
-    pub image_type: u16,
-    pub file_version: u32,
+    pub image_type:        u16,
+    pub file_version:      u32,
 }
 
 impl UpgradeEndRequest {
@@ -357,10 +355,10 @@ impl UpgradeEndRequest {
 #[derive(Debug, Clone)]
 pub struct UpgradeEndResponse {
     pub manufacturer_code: u16,
-    pub image_type: u16,
-    pub file_version: u32,
-    pub current_time: u32,
-    pub upgrade_time: u32,
+    pub image_type:        u16,
+    pub file_version:      u32,
+    pub current_time:      u32,
+    pub upgrade_time:      u32,
 }
 
 impl UpgradeEndResponse {
@@ -371,10 +369,10 @@ impl UpgradeEndResponse {
         }
         Some(Self {
             manufacturer_code: u16::from_le_bytes([data[0], data[1]]),
-            image_type: u16::from_le_bytes([data[2], data[3]]),
-            file_version: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
-            current_time: u32::from_le_bytes([data[8], data[9], data[10], data[11]]),
-            upgrade_time: u32::from_le_bytes([data[12], data[13], data[14], data[15]]),
+            image_type:        u16::from_le_bytes([data[2], data[3]]),
+            file_version:      u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
+            current_time:      u32::from_le_bytes([data[8], data[9], data[10], data[11]]),
+            upgrade_time:      u32::from_le_bytes([data[12], data[13], data[14], data[15]]),
         })
     }
 }
@@ -386,21 +384,21 @@ impl UpgradeEndResponse {
 /// Manages OTA attributes and provides command parsing/building.
 /// The actual download state machine is driven by the runtime's OtaManager.
 pub struct OtaCluster {
-    store: AttributeStore<12>,
-    state: OtaState,
+    store:             AttributeStore<12>,
+    state:             OtaState,
     manufacturer_code: u16,
-    image_type: u16,
-    current_version: u32,
+    image_type:        u16,
+    current_version:   u32,
     /// Target version being downloaded (set by query response).
-    target_version: u32,
+    target_version:    u32,
     /// Total image size being downloaded.
-    target_size: u32,
+    target_size:       u32,
     /// Block size to request.
-    block_size: u8,
+    block_size:        u8,
     /// Hardware version (included in QueryNextImageRequest if set).
-    hardware_version: Option<u16>,
+    hardware_version:  Option<u16>,
     /// Caller-provided random value for QueryJitter selection.
-    notify_random: Option<u8>,
+    notify_random:     Option<u8>,
 }
 
 impl OtaCluster {
@@ -408,91 +406,91 @@ impl OtaCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_UPGRADE_SERVER_ID,
+                id:        ATTR_UPGRADE_SERVER_ID,
                 data_type: ZclDataType::IeeeAddr,
-                access: AttributeAccess::ReadOnly,
-                name: "UpgradeServerID",
+                access:    AttributeAccess::ReadOnly,
+                name:      "UpgradeServerID",
             },
             ZclValue::IeeeAddr(0xFFFFFFFFFFFFFFFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_FILE_OFFSET,
+                id:        ATTR_FILE_OFFSET,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadOnly,
-                name: "FileOffset",
+                access:    AttributeAccess::ReadOnly,
+                name:      "FileOffset",
             },
             ZclValue::U32(0xFFFFFFFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_CURRENT_FILE_VERSION,
+                id:        ATTR_CURRENT_FILE_VERSION,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadOnly,
-                name: "CurrentFileVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "CurrentFileVersion",
             },
             ZclValue::U32(current_version),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_CURRENT_STACK_VERSION,
+                id:        ATTR_CURRENT_STACK_VERSION,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "CurrentZigbeeStackVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "CurrentZigbeeStackVersion",
             },
             ZclValue::U16(0x0002), // Zigbee PRO
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_DOWNLOADED_FILE_VERSION,
+                id:        ATTR_DOWNLOADED_FILE_VERSION,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadOnly,
-                name: "DownloadedFileVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "DownloadedFileVersion",
             },
             ZclValue::U32(0xFFFFFFFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_DOWNLOADED_STACK_VERSION,
+                id:        ATTR_DOWNLOADED_STACK_VERSION,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "DownloadedZigbeeStackVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "DownloadedZigbeeStackVersion",
             },
             ZclValue::U16(0xFFFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_IMAGE_UPGRADE_STATUS,
+                id:        ATTR_IMAGE_UPGRADE_STATUS,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadOnly,
-                name: "ImageUpgradeStatus",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ImageUpgradeStatus",
             },
             ZclValue::Enum8(STATUS_NORMAL),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MANUFACTURER_ID,
+                id:        ATTR_MANUFACTURER_ID,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "ManufacturerID",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ManufacturerID",
             },
             ZclValue::U16(manufacturer_code),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_IMAGE_TYPE_ID,
+                id:        ATTR_IMAGE_TYPE_ID,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "ImageTypeID",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ImageTypeID",
             },
             ZclValue::U16(image_type),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MIN_BLOCK_PERIOD,
+                id:        ATTR_MIN_BLOCK_PERIOD,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "MinimumBlockPeriod",
+                access:    AttributeAccess::ReadOnly,
+                name:      "MinimumBlockPeriod",
             },
             ZclValue::U16(0),
         );
@@ -524,24 +522,17 @@ impl OtaCluster {
     }
 
     /// Get the current OTA state.
-    pub fn state(&self) -> OtaState {
-        self.state
-    }
+    pub fn state(&self) -> OtaState { self.state }
 
     /// Get the target firmware version being downloaded.
-    pub fn target_version(&self) -> u32 {
-        self.target_version
-    }
+    pub fn target_version(&self) -> u32 { self.target_version }
 
     /// Set the block size for image block requests.
-    pub fn set_block_size(&mut self, size: u8) {
-        self.block_size = size.min(64);
-    }
+    pub fn set_block_size(&mut self, size: u8) { self.block_size = size.min(64); }
 
-    /// Set the hardware version for this device (sent in QueryNextImageRequest).
-    pub fn set_hardware_version(&mut self, hw_version: u16) {
-        self.hardware_version = Some(hw_version);
-    }
+    /// Set the hardware version for this device (sent in
+    /// QueryNextImageRequest).
+    pub fn set_hardware_version(&mut self, hw_version: u16) { self.hardware_version = Some(hw_version); }
 
     /// Set the UpgradeServerID attribute (IEEE address of the OTA server).
     pub fn set_upgrade_server_id(&mut self, ieee: u64) {
@@ -554,11 +545,11 @@ impl OtaCluster {
         self.set_attr(ATTR_IMAGE_UPGRADE_STATUS, ZclValue::Enum8(STATUS_NORMAL));
         let hw = self.hardware_version;
         OtaAction::SendQuery(QueryNextImageRequest {
-            field_control: if hw.is_some() { 0x01 } else { 0x00 },
-            manufacturer_code: self.manufacturer_code,
-            image_type: self.image_type,
+            field_control:        if hw.is_some() { 0x01 } else { 0x00 },
+            manufacturer_code:    self.manufacturer_code,
+            image_type:           self.image_type,
             current_file_version: self.current_version,
-            hardware_version: hw,
+            hardware_version:     hw,
         })
     }
 
@@ -566,16 +557,12 @@ impl OtaCluster {
     ///
     /// Returns the action(s) the runtime should perform.
     pub fn process_server_command(&mut self, cmd_id: u8, payload: &[u8]) -> OtaAction {
-        self.process_server_command_with_outcome(cmd_id, payload)
-            .action
+        self.process_server_command_with_outcome(cmd_id, payload).action
     }
 
-    /// Process an OTA command and report whether it matched the active transaction.
-    pub fn process_server_command_with_outcome(
-        &mut self,
-        cmd_id: u8,
-        payload: &[u8],
-    ) -> OtaCommandOutcome {
+    /// Process an OTA command and report whether it matched the active
+    /// transaction.
+    pub fn process_server_command_with_outcome(&mut self, cmd_id: u8, payload: &[u8]) -> OtaCommandOutcome {
         let previous_state = self.state;
         let action = match cmd_id {
             0x00 => self.handle_image_notify(payload),
@@ -585,7 +572,7 @@ impl OtaCluster {
             _ => {
                 log::warn!("[OTA] Unknown server command: 0x{:02X}", cmd_id);
                 OtaAction::None
-            }
+            },
         };
         let accepted = !matches!(action, OtaAction::None) || self.state != previous_state;
         OtaCommandOutcome { action, accepted }
@@ -595,46 +582,28 @@ impl OtaCluster {
     /// Handles WaitForData countdown and resumes download.
     pub fn tick(&mut self, elapsed_secs: u16) -> OtaAction {
         match self.state {
-            OtaState::WaitForData {
-                delay_secs,
-                elapsed,
-                download_offset,
-                download_total,
-            } => {
+            OtaState::WaitForData { delay_secs, elapsed, download_offset, download_total } => {
                 let new_elapsed = elapsed + elapsed_secs as u32;
                 if new_elapsed >= delay_secs {
                     // Timer expired — restore Downloading state and retry
-                    self.state = OtaState::Downloading {
-                        offset: download_offset,
-                        total_size: download_total,
-                    };
+                    self.state = OtaState::Downloading { offset: download_offset, total_size: download_total };
                     self.build_block_request(download_offset, download_total)
                 } else {
-                    self.state = OtaState::WaitForData {
-                        delay_secs,
-                        elapsed: new_elapsed,
-                        download_offset,
-                        download_total,
-                    };
+                    self.state =
+                        OtaState::WaitForData { delay_secs, elapsed: new_elapsed, download_offset, download_total };
                     OtaAction::None
                 }
-            }
-            OtaState::WaitingUpgrade {
-                delay_secs,
-                elapsed,
-            } => {
+            },
+            OtaState::WaitingUpgrade { delay_secs, elapsed } => {
                 let new_elapsed = elapsed.saturating_add(elapsed_secs as u32);
                 if new_elapsed >= delay_secs {
                     self.state = OtaState::Done;
                     OtaAction::ActivateImage
                 } else {
-                    self.state = OtaState::WaitingUpgrade {
-                        delay_secs,
-                        elapsed: new_elapsed,
-                    };
+                    self.state = OtaState::WaitingUpgrade { delay_secs, elapsed: new_elapsed };
                     OtaAction::None
                 }
-            }
+            },
             _ => OtaAction::None,
         }
     }
@@ -644,7 +613,7 @@ impl OtaCluster {
         match self.state {
             OtaState::Downloading { offset, total_size } if total_size > 0 => {
                 ((offset as u64 * 100) / total_size as u64) as u8
-            }
+            },
             OtaState::Verifying
             | OtaState::WaitingActivate
             | OtaState::WaitingUpgradeCommand
@@ -664,35 +633,24 @@ impl OtaCluster {
     /// Mark download as complete and transition to Verifying.
     pub fn mark_download_complete(&mut self) {
         self.state = OtaState::Verifying;
-        self.set_attr(
-            ATTR_IMAGE_UPGRADE_STATUS,
-            ZclValue::Enum8(STATUS_DOWNLOAD_COMPLETE),
-        );
-        self.set_attr(
-            ATTR_DOWNLOADED_FILE_VERSION,
-            ZclValue::U32(self.target_version),
-        );
+        self.set_attr(ATTR_IMAGE_UPGRADE_STATUS, ZclValue::Enum8(STATUS_DOWNLOAD_COMPLETE));
+        self.set_attr(ATTR_DOWNLOADED_FILE_VERSION, ZclValue::U32(self.target_version));
     }
 
     /// Mark verification passed, move to WaitingActivate.
     pub fn mark_verified(&mut self) -> OtaAction {
         self.state = OtaState::WaitingActivate;
-        self.set_attr(
-            ATTR_IMAGE_UPGRADE_STATUS,
-            ZclValue::Enum8(STATUS_WAITING_TO_UPGRADE),
-        );
+        self.set_attr(ATTR_IMAGE_UPGRADE_STATUS, ZclValue::Enum8(STATUS_WAITING_TO_UPGRADE));
         OtaAction::SendEndRequest(UpgradeEndRequest {
-            status: 0x00, // Success
+            status:            0x00, // Success
             manufacturer_code: self.manufacturer_code,
-            image_type: self.image_type,
-            file_version: self.target_version,
+            image_type:        self.image_type,
+            file_version:      self.target_version,
         })
     }
 
     /// Mark OTA as failed.
-    pub fn mark_failed(&mut self) -> OtaAction {
-        self.fail_with(ZclStatus::InvalidImage as u8)
-    }
+    pub fn mark_failed(&mut self) -> OtaAction { self.fail_with(ZclStatus::InvalidImage as u8) }
 
     /// Fail the transfer, reporting `status` in the Upgrade End Request
     /// (INVALID_IMAGE / ABORT, ZCL r8 §11.13.9).
@@ -713,11 +671,7 @@ impl OtaCluster {
     /// match, and when both the header and this device carry a hardware
     /// version it must be within the header's min/max range.
     pub fn validate_image_header(&self, header: &super::ota_image::OtaImageHeader) -> bool {
-        let hw_ok = match (
-            self.hardware_version,
-            header.min_hardware_version,
-            header.max_hardware_version,
-        ) {
+        let hw_ok = match (self.hardware_version, header.min_hardware_version, header.max_hardware_version) {
             (Some(hw), Some(min), Some(max)) => (min..=max).contains(&hw),
             _ => true,
         };
@@ -731,9 +685,7 @@ impl OtaCluster {
     /// Supply a random value in `1..=100` used to apply the QueryJitter of
     /// the next Image Notify (ZCL r8 §11.13.3.4). Without one, a notify
     /// is treated as if the device was selected.
-    pub fn set_notify_random(&mut self, random: u8) {
-        self.notify_random = Some(random);
-    }
+    pub fn set_notify_random(&mut self, random: u8) { self.notify_random = Some(random); }
 
     // ── Private command handlers ─────────────────────────────
 
@@ -741,10 +693,7 @@ impl OtaCluster {
         // A notify is only acted on when no transfer is in progress; a
         // previously failed transfer may be restarted.
         if !matches!(self.state, OtaState::Idle | OtaState::Failed) {
-            log::debug!(
-                "[OTA] Image Notify received in state {:?}, ignoring",
-                self.state
-            );
+            log::debug!("[OTA] Image Notify received in state {:?}, ignoring", self.state);
             return OtaAction::None;
         }
 
@@ -754,17 +703,10 @@ impl OtaCluster {
         // An empty notify is tolerated as "type 0, jitter 100" (legacy
         // servers); any present-but-invalid field rejects the command.
         let payload_type = payload.first().copied().unwrap_or(0);
-        let jitter = if payload.is_empty() {
-            100
-        } else {
-            payload.get(1).copied().unwrap_or(0)
-        };
+        let jitter = if payload.is_empty() { 100 } else { payload.get(1).copied().unwrap_or(0) };
         const NOTIFY_LEN: [usize; 4] = [0, 4, 6, 10];
         let field = |i: usize| u16::from_le_bytes([payload[i], payload[i + 1]]);
-        if payload_type > 3
-            || payload.len() < NOTIFY_LEN[payload_type as usize]
-            || !(1..=100).contains(&jitter)
-        {
+        if payload_type > 3 || payload.len() < NOTIFY_LEN[payload_type as usize] || !(1..=100).contains(&jitter) {
             log::debug!("[OTA] Malformed Image Notify");
             return OtaAction::None;
         }
@@ -798,10 +740,7 @@ impl OtaCluster {
     fn handle_query_response(&mut self, payload: &[u8]) -> OtaAction {
         // State guard: only accept query response when we're waiting for one
         if self.state != OtaState::QuerySent {
-            log::warn!(
-                "[OTA] Query Response in wrong state {:?}, ignoring",
-                self.state
-            );
+            log::warn!("[OTA] Query Response in wrong state {:?}, ignoring", self.state);
             return OtaAction::None;
         }
 
@@ -811,14 +750,11 @@ impl OtaCluster {
                 log::warn!("[OTA] Failed to parse Query Response");
                 self.state = OtaState::Idle;
                 return OtaAction::None;
-            }
+            },
         };
 
         if resp.status != 0x00 {
-            log::info!(
-                "[OTA] No new image available (status=0x{:02X})",
-                resp.status
-            );
+            log::info!("[OTA] No new image available (status=0x{:02X})", resp.status);
             self.state = OtaState::Idle;
             return OtaAction::None;
         }
@@ -835,23 +771,13 @@ impl OtaCluster {
             return OtaAction::None;
         }
 
-        log::info!(
-            "[OTA] New image available: version=0x{:08X} size={}",
-            version,
-            size
-        );
+        log::info!("[OTA] New image available: version=0x{:08X} size={}", version, size);
 
         self.target_version = version;
         self.target_size = size;
-        self.state = OtaState::Downloading {
-            offset: 0,
-            total_size: size,
-        };
+        self.state = OtaState::Downloading { offset: 0, total_size: size };
 
-        self.set_attr(
-            ATTR_IMAGE_UPGRADE_STATUS,
-            ZclValue::Enum8(STATUS_DOWNLOAD_IN_PROGRESS),
-        );
+        self.set_attr(ATTR_IMAGE_UPGRADE_STATUS, ZclValue::Enum8(STATUS_DOWNLOAD_IN_PROGRESS));
         self.set_attr(ATTR_FILE_OFFSET, ZclValue::U32(0));
 
         self.build_block_request(0, size)
@@ -860,21 +786,17 @@ impl OtaCluster {
     fn handle_block_response(&mut self, payload: &[u8]) -> OtaAction {
         // State guard: only accept block responses during download or wait
         match self.state {
-            OtaState::Downloading { .. } | OtaState::WaitForData { .. } => {}
+            OtaState::Downloading { .. } | OtaState::WaitForData { .. } => {},
             _ => {
-                log::warn!(
-                    "[OTA] Block Response in wrong state {:?}, ignoring",
-                    self.state
-                );
+                log::warn!("[OTA] Block Response in wrong state {:?}, ignoring", self.state);
                 return OtaAction::None;
-            }
+            },
         }
 
         let Some(parsed) = ParsedBlockResponse::parse(payload) else {
             // A success block claiming more data than requested cannot be
             // stored without a hole; abort instead of stalling (§11.13.8).
-            if payload.first() == Some(&0) && payload.get(13).is_some_and(|&n| n > self.block_size)
-            {
+            if payload.first() == Some(&0) && payload.get(13).is_some_and(|&n| n > self.block_size) {
                 log::warn!("[OTA] Block larger than MaxDataSize, aborting");
                 return self.fail_with(ZclStatus::Abort as u8);
             }
@@ -885,11 +807,9 @@ impl OtaCluster {
         match parsed {
             ParsedBlockResponse::Success(block) => {
                 let expected_offset = match self.state {
-                    OtaState::Downloading { offset, .. }
-                    | OtaState::WaitForData {
-                        download_offset: offset,
-                        ..
-                    } => offset,
+                    OtaState::Downloading { offset, .. } | OtaState::WaitForData { download_offset: offset, .. } => {
+                        offset
+                    },
                     _ => unreachable!(),
                 };
                 if block.manufacturer_code != self.manufacturer_code
@@ -910,18 +830,14 @@ impl OtaCluster {
                 }
                 // Never advance the offset beyond the bytes actually stored,
                 // and never accept more than the requested MaxDataSize.
-                if block.data_size > self.block_size || block.data.len() != block.data_size as usize
-                {
+                if block.data_size > self.block_size || block.data.len() != block.data_size as usize {
                     log::warn!("[OTA] Block exceeds requested MaxDataSize, aborting");
                     return self.fail_with(ZclStatus::Abort as u8);
                 }
 
                 // Update state
                 let total = self.target_size;
-                self.state = OtaState::Downloading {
-                    offset: new_offset,
-                    total_size: total,
-                };
+                self.state = OtaState::Downloading { offset: new_offset, total_size: total };
                 self.set_attr(ATTR_FILE_OFFSET, ZclValue::U32(new_offset));
 
                 log::debug!(
@@ -931,58 +847,44 @@ impl OtaCluster {
                     self.progress_percent()
                 );
 
-                // Return write action — runtime will write then request next block
-                OtaAction::WriteBlock {
-                    offset: block.file_offset,
-                    data: block.data,
-                }
-            }
+                // Return write action — runtime will write then request next
+                // block
+                OtaAction::WriteBlock { offset: block.file_offset, data: block.data }
+            },
             ParsedBlockResponse::WaitForData(wait) => {
                 let delay = wait.request_time.saturating_sub(wait.current_time);
-                self.set_attr(
-                    ATTR_MIN_BLOCK_PERIOD,
-                    ZclValue::U16(wait.minimum_block_period),
-                );
+                self.set_attr(ATTR_MIN_BLOCK_PERIOD, ZclValue::U16(wait.minimum_block_period));
                 log::debug!("[OTA] Server says wait {} seconds", delay);
                 // Save current download position so we can resume
                 let (offset, total) = match self.state {
                     OtaState::Downloading { offset, total_size } => (offset, total_size),
-                    OtaState::WaitForData {
-                        download_offset,
-                        download_total,
-                        ..
-                    } => (download_offset, download_total),
+                    OtaState::WaitForData { download_offset, download_total, .. } => (download_offset, download_total),
                     _ => unreachable!(),
                 };
                 if delay == 0 {
-                    self.state = OtaState::Downloading {
-                        offset,
-                        total_size: total,
-                    };
+                    self.state = OtaState::Downloading { offset, total_size: total };
                     self.build_block_request(offset, total)
                 } else {
                     self.state = OtaState::WaitForData {
-                        delay_secs: delay,
-                        elapsed: 0,
+                        delay_secs:      delay,
+                        elapsed:         0,
                         download_offset: offset,
-                        download_total: total,
+                        download_total:  total,
                     };
                     OtaAction::Wait(delay)
                 }
-            }
+            },
             ParsedBlockResponse::Error(status) => {
                 log::warn!("[OTA] Block response error: 0x{:02X}", status);
-                // Transition to failed and send Upgrade End Request so server stops waiting
+                // Transition to failed and send Upgrade End Request so server
+                // stops waiting
                 self.mark_failed()
-            }
+            },
         }
     }
 
     fn handle_end_response(&mut self, payload: &[u8]) -> OtaAction {
-        if !matches!(
-            self.state,
-            OtaState::WaitingActivate | OtaState::WaitingUpgradeCommand
-        ) {
+        if !matches!(self.state, OtaState::WaitingActivate | OtaState::WaitingUpgradeCommand) {
             log::warn!("[OTA] Ignoring End Response outside WaitingActivate");
             return OtaAction::None;
         }
@@ -991,7 +893,7 @@ impl OtaCluster {
             None => {
                 log::warn!("[OTA] Failed to parse End Response");
                 return OtaAction::None;
-            }
+            },
         };
         if resp.manufacturer_code != self.manufacturer_code
             || resp.image_type != self.image_type
@@ -1014,26 +916,20 @@ impl OtaCluster {
         } else {
             let delay = resp.upgrade_time.saturating_sub(resp.current_time);
             log::info!("[OTA] Server says upgrade in {} seconds", delay);
-            self.state = OtaState::WaitingUpgrade {
-                delay_secs: delay,
-                elapsed: 0,
-            };
-            self.set_attr(
-                ATTR_IMAGE_UPGRADE_STATUS,
-                ZclValue::Enum8(STATUS_COUNT_DOWN),
-            );
+            self.state = OtaState::WaitingUpgrade { delay_secs: delay, elapsed: 0 };
+            self.set_attr(ATTR_IMAGE_UPGRADE_STATUS, ZclValue::Enum8(STATUS_COUNT_DOWN));
             OtaAction::Wait(delay)
         }
     }
 
     fn build_block_request(&self, offset: u32, _total_size: u32) -> OtaAction {
         OtaAction::SendBlockRequest(ImageBlockRequest {
-            field_control: 0x00,
+            field_control:     0x00,
             manufacturer_code: self.manufacturer_code,
-            image_type: self.image_type,
-            file_version: self.target_version,
-            file_offset: offset,
-            max_data_size: self.block_size,
+            image_type:        self.image_type,
+            file_version:      self.target_version,
+            file_offset:       offset,
+            max_data_size:     self.block_size,
         })
     }
 
@@ -1046,7 +942,7 @@ impl OtaCluster {
                 } else {
                     self.build_block_request(offset, total_size)
                 }
-            }
+            },
             _ => OtaAction::None,
         }
     }
@@ -1062,14 +958,11 @@ impl OtaCluster {
     /// the download cannot be resumed at `offset`.
     pub fn resume_download(&mut self, offset: u32) -> OtaAction {
         match self.state {
-            OtaState::Downloading {
-                offset: 0,
-                total_size,
-            } if offset > 0 && offset < total_size => {
+            OtaState::Downloading { offset: 0, total_size } if offset > 0 && offset < total_size => {
                 self.state = OtaState::Downloading { offset, total_size };
                 self.set_attr(ATTR_FILE_OFFSET, ZclValue::U32(offset));
                 self.build_block_request(offset, total_size)
-            }
+            },
             _ => OtaAction::None,
         }
     }
@@ -1084,24 +977,20 @@ impl OtaCluster {
 }
 
 impl Cluster for OtaCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::OTA_UPGRADE
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId::OTA_UPGRADE }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         // Route server→client OTA commands through the state machine.
         // The result is an OtaAction which the runtime must pick up via
-        // process_server_command() — here we just validate the command is known.
+        // process_server_command() — here we just validate the command is
+        // known.
         match cmd_id.0 {
             0x00 | 0x02 | 0x05 | 0x07 => {
-                // The runtime processes the command after preserving its APS source.
+                // The runtime processes the command after preserving its APS
+                // source.
                 let _ = payload;
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
@@ -1125,13 +1014,9 @@ impl Cluster for OtaCluster {
         cmds
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// Resets only the in-memory OTA *transport* conversation state back to
     /// idle — it does not touch image identity (`manufacturer_code`,
@@ -1169,10 +1054,7 @@ mod tests {
         rsp[3..5].copy_from_slice(&TYPE.to_le_bytes());
         rsp[5..9].copy_from_slice(&2u32.to_le_bytes());
         rsp[9..13].copy_from_slice(&size.to_le_bytes());
-        assert!(matches!(
-            c.process_server_command(0x02, &rsp),
-            OtaAction::SendBlockRequest(_)
-        ));
+        assert!(matches!(c.process_server_command(0x02, &rsp), OtaAction::SendBlockRequest(_)));
         c
     }
 
@@ -1188,28 +1070,17 @@ mod tests {
         p
     }
 
-    fn attr(c: &OtaCluster, id: AttributeId) -> ZclValue {
-        c.attributes().get(id).unwrap().clone()
-    }
+    fn attr(c: &OtaCluster, id: AttributeId) -> ZclValue { c.attributes().get(id).unwrap().clone() }
 
     #[test]
     fn read_only_attributes_are_updated_internally() {
         let mut c = downloading(1000);
-        assert_eq!(
-            attr(&c, ATTR_IMAGE_UPGRADE_STATUS),
-            ZclValue::Enum8(STATUS_DOWNLOAD_IN_PROGRESS)
-        );
+        assert_eq!(attr(&c, ATTR_IMAGE_UPGRADE_STATUS), ZclValue::Enum8(STATUS_DOWNLOAD_IN_PROGRESS));
         assert_eq!(attr(&c, ATTR_FILE_OFFSET), ZclValue::U32(0));
-        assert!(matches!(
-            c.process_server_command(0x05, &block(0, &[1; 10])),
-            OtaAction::WriteBlock { offset: 0, .. }
-        ));
+        assert!(matches!(c.process_server_command(0x05, &block(0, &[1; 10])), OtaAction::WriteBlock { offset: 0, .. }));
         assert_eq!(attr(&c, ATTR_FILE_OFFSET), ZclValue::U32(10));
         c.set_upgrade_server_id(0x0011_2233_4455_6677);
-        assert_eq!(
-            attr(&c, ATTR_UPGRADE_SERVER_ID),
-            ZclValue::IeeeAddr(0x0011_2233_4455_6677)
-        );
+        assert_eq!(attr(&c, ATTR_UPGRADE_SERVER_ID), ZclValue::IeeeAddr(0x0011_2233_4455_6677));
         // WAIT_FOR_DATA updates MinimumBlockPeriod.
         let mut w = [0u8; 11];
         w[0] = 0x97;
@@ -1226,19 +1097,13 @@ mod tests {
             OtaAction::SendBlockRequest(r) => assert_eq!(r.file_offset, 480),
             other => panic!("unexpected {other:?}"),
         }
-        assert_eq!(
-            c.state(),
-            OtaState::Downloading {
-                offset: 480,
-                total_size: 1000
-            }
-        );
+        assert_eq!(c.state(), OtaState::Downloading { offset: 480, total_size: 1000 });
         assert_eq!(attr(&c, ATTR_FILE_OFFSET), ZclValue::U32(480));
         // The next block must continue at the resumed offset.
-        assert!(matches!(
-            c.process_server_command(0x05, &block(480, &[1; 10])),
-            OtaAction::WriteBlock { offset: 480, .. }
-        ));
+        assert!(matches!(c.process_server_command(0x05, &block(480, &[1; 10])), OtaAction::WriteBlock {
+            offset: 480,
+            ..
+        }));
         // Only a fresh download can be moved, and only inside the image.
         assert!(matches!(c.resume_download(100), OtaAction::None));
         let mut c = downloading(1000);
@@ -1307,57 +1172,34 @@ mod tests {
         let mut c = OtaCluster::new(MFR, TYPE, 1);
         // Jitter 0 or > 100 and truncated payloads are malformed.
         assert!(matches!(c.process_server_command(0, &[0]), OtaAction::None));
-        assert!(matches!(
-            c.process_server_command(0, &[0, 0]),
-            OtaAction::None
-        ));
-        assert!(matches!(
-            c.process_server_command(0, &[0, 101]),
-            OtaAction::None
-        ));
-        assert!(matches!(
-            c.process_server_command(0, &[1, 50, 0x34]),
-            OtaAction::None
-        ));
-        assert!(matches!(
-            c.process_server_command(0, &[4, 50]),
-            OtaAction::None
-        ));
+        assert!(matches!(c.process_server_command(0, &[0, 0]), OtaAction::None));
+        assert!(matches!(c.process_server_command(0, &[0, 101]), OtaAction::None));
+        assert!(matches!(c.process_server_command(0, &[1, 50, 0x34]), OtaAction::None));
+        assert!(matches!(c.process_server_command(0, &[4, 50]), OtaAction::None));
         // Random value above the jitter: not selected (value is consumed).
         c.set_notify_random(60);
-        assert!(matches!(
-            c.process_server_command(0, &[0, 50]),
-            OtaAction::None
-        ));
+        assert!(matches!(c.process_server_command(0, &[0, 50]), OtaAction::None));
         c.set_notify_random(50);
-        assert!(matches!(
-            c.process_server_command(0, &[0, 50]),
-            OtaAction::SendQuery(_)
-        ));
+        assert!(matches!(c.process_server_command(0, &[0, 50]), OtaAction::SendQuery(_)));
         // Ignored while a transfer is in progress.
-        assert!(matches!(
-            c.process_server_command(0, &[0, 100]),
-            OtaAction::None
-        ));
+        assert!(matches!(c.process_server_command(0, &[0, 100]), OtaAction::None));
         assert_eq!(c.state(), OtaState::QuerySent);
     }
 
     #[test]
     fn request_serializers_never_panic_on_small_buffers() {
         let c = downloading(1000);
-        let OtaAction::SendBlockRequest(req) = c.next_block_request() else {
-            panic!()
-        };
+        let OtaAction::SendBlockRequest(req) = c.next_block_request() else { panic!() };
         let mut buf = [0u8; 32];
         let full = req.serialize(&mut buf);
         for cap in 0..full {
             assert_eq!(req.serialize(&mut buf[..cap]), 0);
         }
         let end = UpgradeEndRequest {
-            status: 0,
+            status:            0,
             manufacturer_code: MFR,
-            image_type: TYPE,
-            file_version: 2,
+            image_type:        TYPE,
+            file_version:      2,
         };
         let full = end.serialize(&mut buf);
         for cap in 0..full {

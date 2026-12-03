@@ -7,11 +7,13 @@
 //!
 //! Decoders are strict (trailing bytes are rejected) to match zigpy.
 
+use crate::{
+    Error,
+    Result,
+    codec::{Reader, Writer},
+    types::{ApplicationId, CommunicationMode, GpdId, IeeeAddress, KeyType, SecurityLevel},
+};
 use zigbee_crypto::AesKey;
-
-use crate::codec::{Reader, Writer};
-use crate::types::{ApplicationId, CommunicationMode, GpdId, IeeeAddress, KeyType, SecurityLevel};
-use crate::{Error, Result};
 
 /// Commands received by the GP server (sent by proxies, client → server).
 pub mod server_cmd {
@@ -155,7 +157,7 @@ fn read_gpd_id(r: &mut Reader<'_>, app: ApplicationId) -> Result<GpdId> {
             let ieee = r.array::<8>()?;
             let endpoint = r.u8()?;
             Ok(GpdId::Ieee { ieee, endpoint })
-        }
+        },
         ApplicationId::Lped => Err(Error::Unsupported),
     }
 }
@@ -166,16 +168,14 @@ fn write_gpd_id(w: &mut Writer<'_>, id: &GpdId) -> Result<()> {
         GpdId::Ieee { ieee, endpoint } => {
             w.bytes(ieee)?;
             w.u8(*endpoint)
-        }
+        },
     }
 }
 
 /// Read a GPD ID that is always 4 bytes on the wire, regardless of app id
 /// (zigpy's Response / Notification Response / Pairing Search use SrcID only
 /// for ApplicationID 0b000; IEEE GPDs carry IEEE + endpoint).
-fn read_gpd_id_basic(r: &mut Reader<'_>, app: ApplicationId) -> Result<GpdId> {
-    read_gpd_id(r, app)
-}
+fn read_gpd_id_basic(r: &mut Reader<'_>, app: ApplicationId) -> Result<GpdId> { read_gpd_id(r, app) }
 
 fn read_payload<'a>(r: &mut Reader<'a>) -> Result<Option<&'a [u8]>> {
     let len = r.u8()?;
@@ -194,7 +194,7 @@ fn write_payload(w: &mut Writer<'_>, payload: Option<&[u8]>) -> Result<()> {
             }
             w.u8(p.len() as u8)?;
             w.bytes(p)
-        }
+        },
     }
 }
 
@@ -247,14 +247,10 @@ impl GppGpdLink {
     }
 
     /// Encoded RSSI part converted back to dBm.
-    pub fn rssi_dbm(self) -> i16 {
-        (self.0 & 0x3F) as i16 * 2 - 110
-    }
+    pub fn rssi_dbm(self) -> i16 { (self.0 & 0x3F) as i16 * 2 - 110 }
 
     /// Link quality (0 poor .. 3 excellent).
-    pub fn link_quality(self) -> u8 {
-        self.0 >> 6
-    }
+    pub fn link_quality(self) -> u8 { self.0 >> 6 }
 }
 
 /// Optional proxy information attached to (Commissioning) Notifications.
@@ -267,21 +263,19 @@ pub enum ProxyInfo {
         /// Short address of the forwarding proxy.
         gpp_short: u16,
         /// Link quality of the received GPDF.
-        link: GppGpdLink,
+        link:      GppGpdLink,
     },
     /// rxAfterTx without proxy info: GPP short address and distance.
     Distance {
         /// Short address of the forwarding proxy.
         gpp_short: u16,
         /// GPP distance to the GPD.
-        distance: u8,
+        distance:  u8,
     },
 }
 
 impl ProxyInfo {
-    fn proxy_info_present(&self) -> bool {
-        matches!(self, Self::Link { .. })
-    }
+    fn proxy_info_present(&self) -> bool { matches!(self, Self::Link { .. }) }
 
     fn validate(&self, rx_after_tx: bool) -> Result<()> {
         match (self, rx_after_tx) {
@@ -296,30 +290,21 @@ impl ProxyInfo {
             Self::Link { gpp_short, link } => {
                 w.u16(gpp_short)?;
                 w.u8(link.0)
-            }
-            Self::Distance {
-                gpp_short,
-                distance,
-            } => {
+            },
+            Self::Distance { gpp_short, distance } => {
                 w.u16(gpp_short)?;
                 w.u8(distance)
-            }
+            },
         }
     }
 
     fn read(r: &mut Reader<'_>, proxy_info_present: bool, rx_after_tx: bool) -> Result<Self> {
         if proxy_info_present {
             let gpp_short = r.u16()?;
-            Ok(Self::Link {
-                gpp_short,
-                link: GppGpdLink(r.u8()?),
-            })
+            Ok(Self::Link { gpp_short, link: GppGpdLink(r.u8()?) })
         } else if rx_after_tx {
             let gpp_short = r.u16()?;
-            Ok(Self::Distance {
-                gpp_short,
-                distance: r.u8()?,
-            })
+            Ok(Self::Distance { gpp_short, distance: r.u8()? })
         } else {
             Ok(Self::None)
         }
@@ -330,31 +315,31 @@ impl ProxyInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Notification<'a> {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:                  GpdId,
     /// Also sent in unicast.
-    pub also_unicast: bool,
+    pub also_unicast:            bool,
     /// Also sent to the derived group.
-    pub also_derived_group: bool,
+    pub also_derived_group:      bool,
     /// Also sent to a commissioned group.
     pub also_commissioned_group: bool,
     /// Security level of the GPDF.
-    pub security_level: SecurityLevel,
+    pub security_level:          SecurityLevel,
     /// Key type of the GPDF.
-    pub key_type: KeyType,
+    pub key_type:                KeyType,
     /// RxAfterTx of the GPDF.
-    pub rx_after_tx: bool,
+    pub rx_after_tx:             bool,
     /// gpTxQueue full for this GPD.
-    pub tx_queue_full: bool,
+    pub tx_queue_full:           bool,
     /// Proxy is bidirectional-capable.
-    pub bidirectional_cap: bool,
+    pub bidirectional_cap:       bool,
     /// Security frame counter, or MAC sequence number for level 0.
-    pub frame_counter: u32,
+    pub frame_counter:           u32,
     /// GPD CommandID.
-    pub command_id: u8,
+    pub command_id:              u8,
     /// GPD command payload (`None` = unspecified, 0xFF length).
-    pub payload: Option<&'a [u8]>,
+    pub payload:                 Option<&'a [u8]>,
     /// Proxy information.
-    pub proxy_info: ProxyInfo,
+    pub proxy_info:              ProxyInfo,
 }
 
 impl<'a> Notification<'a> {
@@ -419,26 +404,26 @@ impl<'a> Notification<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommissioningNotification<'a> {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:            GpdId,
     /// RxAfterTx of the GPDF.
-    pub rx_after_tx: bool,
+    pub rx_after_tx:       bool,
     /// Security level of the GPDF.
-    pub security_level: SecurityLevel,
+    pub security_level:    SecurityLevel,
     /// Key type the proxy used / would use.
-    pub key_type: KeyType,
+    pub key_type:          KeyType,
     /// Security processing failed; `mic` carries the GPDF MIC and the
     /// command id / payload are forwarded still protected.
-    pub security_failed: Option<u32>,
+    pub security_failed:   Option<u32>,
     /// Proxy is bidirectional-capable.
     pub bidirectional_cap: bool,
     /// Security frame counter, or MAC sequence number for level 0.
-    pub frame_counter: u32,
+    pub frame_counter:     u32,
     /// GPD CommandID.
-    pub command_id: u8,
+    pub command_id:        u8,
     /// GPD command payload (`None` = unspecified).
-    pub payload: Option<&'a [u8]>,
+    pub payload:           Option<&'a [u8]>,
     /// Proxy information.
-    pub proxy_info: ProxyInfo,
+    pub proxy_info:        ProxyInfo,
 }
 
 impl<'a> CommissioningNotification<'a> {
@@ -480,11 +465,7 @@ impl<'a> CommissioningNotification<'a> {
         let command_id = r.u8()?;
         let payload = read_payload(&mut r)?;
         let proxy_info = ProxyInfo::read(&mut r, o & (1 << 11) != 0, rx_after_tx)?;
-        let security_failed = if o & (1 << 9) != 0 {
-            Some(r.u32()?)
-        } else {
-            None
-        };
+        let security_failed = if o & (1 << 9) != 0 { Some(r.u32()?) } else { None };
         r.finish()?;
         Ok(Self {
             gpd_id,
@@ -511,7 +492,7 @@ pub enum PairingSink {
         /// Sink IEEE address.
         ieee: IeeeAddress,
         /// Sink NWK address.
-        nwk: u16,
+        nwk:  u16,
     },
     /// Groupcast sink group (derived or commissioned).
     Group(u16),
@@ -521,33 +502,33 @@ pub enum PairingSink {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pairing {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:             GpdId,
     /// AddSink.
-    pub add_sink: bool,
+    pub add_sink:           bool,
     /// RemoveGPD.
-    pub remove_gpd: bool,
+    pub remove_gpd:         bool,
     /// Communication mode.
     pub communication_mode: CommunicationMode,
     /// GPDfixed.
-    pub gpd_fixed: bool,
+    pub gpd_fixed:          bool,
     /// GPD MAC sequence number capability (incremental).
-    pub mac_seq_cap: bool,
+    pub mac_seq_cap:        bool,
     /// Security level.
-    pub security_level: SecurityLevel,
+    pub security_level:     SecurityLevel,
     /// Key type.
-    pub key_type: KeyType,
+    pub key_type:           KeyType,
     /// Sink addressing.
-    pub sink: PairingSink,
+    pub sink:               PairingSink,
     /// DeviceID (present iff AddSink).
-    pub device_id: Option<u8>,
+    pub device_id:          Option<u8>,
     /// GPD security frame counter.
-    pub frame_counter: Option<u32>,
+    pub frame_counter:      Option<u32>,
     /// GPD key.
-    pub key: Option<AesKey>,
+    pub key:                Option<AesKey>,
     /// Assigned alias.
-    pub assigned_alias: Option<u16>,
+    pub assigned_alias:     Option<u16>,
     /// Groupcast radius.
-    pub groupcast_radius: Option<u8>,
+    pub groupcast_radius:   Option<u8>,
 }
 
 impl Pairing {
@@ -600,11 +581,11 @@ impl Pairing {
         w.u24(self.options())?;
         write_gpd_id(&mut w, &self.gpd_id)?;
         match self.sink {
-            PairingSink::None => {}
+            PairingSink::None => {},
             PairingSink::Unicast { ieee, nwk } => {
                 w.bytes(&ieee)?;
                 w.u16(nwk)?;
-            }
+            },
             PairingSink::Group(g) => w.u16(g)?,
         }
         if let Some(d) = self.device_id {
@@ -638,34 +619,15 @@ impl Pairing {
             0 => PairingSink::None,
             1 => {
                 let ieee = r.array::<8>()?;
-                PairingSink::Unicast {
-                    ieee,
-                    nwk: r.u16()?,
-                }
-            }
+                PairingSink::Unicast { ieee, nwk: r.u16()? }
+            },
             _ => PairingSink::Group(r.u16()?),
         };
         let device_id = if add_sink { Some(r.u8()?) } else { None };
-        let fc = if add_sink && o & (1 << 14) != 0 {
-            Some(r.u32()?)
-        } else {
-            None
-        };
-        let key = if add_sink && o & (1 << 15) != 0 {
-            Some(r.array::<16>()?)
-        } else {
-            None
-        };
-        let alias = if add_sink && o & (1 << 16) != 0 {
-            Some(r.u16()?)
-        } else {
-            None
-        };
-        let radius = if add_sink && o & (1 << 17) != 0 {
-            Some(r.u8()?)
-        } else {
-            None
-        };
+        let fc = if add_sink && o & (1 << 14) != 0 { Some(r.u32()?) } else { None };
+        let key = if add_sink && o & (1 << 15) != 0 { Some(r.array::<16>()?) } else { None };
+        let alias = if add_sink && o & (1 << 16) != 0 { Some(r.u16()?) } else { None };
+        let radius = if add_sink && o & (1 << 17) != 0 { Some(r.u8()?) } else { None };
         r.finish()?;
         Ok(Self {
             gpd_id,
@@ -698,15 +660,15 @@ pub mod exit_mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProxyCommissioningMode {
     /// Enter (true) or exit (false) commissioning mode.
-    pub enter: bool,
+    pub enter:     bool,
     /// Exit mode bits ([`exit_mode`]).
     pub exit_mode: u8,
     /// Commissioning window in seconds.
-    pub window_s: Option<u16>,
+    pub window_s:  Option<u16>,
     /// Channel (low nibble = channel − 11).
-    pub channel: Option<u8>,
+    pub channel:   Option<u8>,
     /// Unicast communication requested.
-    pub unicast: bool,
+    pub unicast:   bool,
 }
 
 impl ProxyCommissioningMode {
@@ -735,13 +697,7 @@ impl ProxyCommissioningMode {
         let window_s = if o & 0x02 != 0 { Some(r.u16()?) } else { None };
         let channel = if o & 0x10 != 0 { Some(r.u8()?) } else { None };
         r.finish()?;
-        Ok(Self {
-            enter: o & 0x01 != 0,
-            exit_mode: (o >> 2) & 0x03,
-            window_s,
-            channel,
-            unicast: o & 0x20 != 0,
-        })
+        Ok(Self { enter: o & 0x01 != 0, exit_mode: (o >> 2) & 0x03, window_s, channel, unicast: o & 0x20 != 0 })
     }
 }
 
@@ -749,24 +705,22 @@ impl ProxyCommissioningMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Response<'a> {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:                     GpdId,
     /// Transmit on endpoint match (IEEE GPDs).
     pub transmit_on_endpoint_match: bool,
     /// Appointed TempMaster short address.
-    pub temp_master_short: u16,
+    pub temp_master_short:          u16,
     /// TempMaster Tx channel (low nibble = channel − 11).
-    pub temp_master_tx_channel: u8,
+    pub temp_master_tx_channel:     u8,
     /// GPD CommandID to send.
-    pub command_id: u8,
+    pub command_id:                 u8,
     /// GPD command payload.
-    pub payload: &'a [u8],
+    pub payload:                    &'a [u8],
 }
 
 impl<'a> Response<'a> {
     /// IEEE 802.15.4 channel the TempMaster transmits on.
-    pub fn tx_channel(&self) -> u8 {
-        (self.temp_master_tx_channel & 0x0F) + 11
-    }
+    pub fn tx_channel(&self) -> u8 { (self.temp_master_tx_channel & 0x0F) + 11 }
 
     /// Encode into `out`, returning the length.
     pub fn encode(&self, out: &mut [u8]) -> Result<usize> {
@@ -806,22 +760,20 @@ impl<'a> Response<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotificationResponse {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:           GpdId,
     /// FirstToForward.
     pub first_to_forward: bool,
     /// NoPairing.
-    pub no_pairing: bool,
+    pub no_pairing:       bool,
     /// Security frame counter being acknowledged.
-    pub frame_counter: u32,
+    pub frame_counter:    u32,
 }
 
 impl NotificationResponse {
     /// Encode into `out`, returning the length.
     pub fn encode(&self, out: &mut [u8]) -> Result<usize> {
         let mut w = Writer::new(out);
-        w.u8(self.gpd_id.application_id() as u8
-            | (self.first_to_forward as u8) << 3
-            | (self.no_pairing as u8) << 4)?;
+        w.u8(self.gpd_id.application_id() as u8 | (self.first_to_forward as u8) << 3 | (self.no_pairing as u8) << 4)?;
         write_gpd_id(&mut w, &self.gpd_id)?;
         w.u32(self.frame_counter)?;
         Ok(w.len())
@@ -834,12 +786,7 @@ impl NotificationResponse {
         let gpd_id = read_gpd_id(&mut r, ApplicationId::from_bits(o)?)?;
         let frame_counter = r.u32()?;
         r.finish()?;
-        Ok(Self {
-            gpd_id,
-            first_to_forward: o & 0x08 != 0,
-            no_pairing: o & 0x10 != 0,
-            frame_counter,
-        })
+        Ok(Self { gpd_id, first_to_forward: o & 0x08 != 0, no_pairing: o & 0x10 != 0, frame_counter })
     }
 }
 
@@ -847,15 +794,15 @@ impl NotificationResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TunnelingStop {
     /// Options byte; the low three bits select the GPD ApplicationID.
-    pub options: u8,
+    pub options:           u8,
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:            GpdId,
     /// Last GPD security frame counter.
-    pub frame_counter: u32,
+    pub frame_counter:     u32,
     /// Proxy IEEE short address.
     pub gpp_short_address: u16,
     /// Proxy distance.
-    pub gpp_distance: i8,
+    pub gpp_distance:      i8,
 }
 
 impl TunnelingStop {
@@ -882,13 +829,7 @@ impl TunnelingStop {
         let gpp_short_address = r.u16()?;
         let gpp_distance = r.u8()? as i8;
         r.finish()?;
-        Ok(Self {
-            options,
-            gpd_id,
-            frame_counter,
-            gpp_short_address,
-            gpp_distance,
-        })
+        Ok(Self { options, gpd_id, frame_counter, gpp_short_address, gpp_distance })
     }
 }
 
@@ -972,11 +913,11 @@ impl ProxyTableRequest {
             Self::ByGpdId(id) => {
                 w.u8(id.application_id() as u8)?;
                 write_gpd_id(&mut w, id)?;
-            }
+            },
             Self::ByIndex(i) => {
                 w.u8(1 << 3)?;
                 w.u8(*i)?;
-            }
+            },
         }
         Ok(w.len())
     }
@@ -1027,68 +968,51 @@ mod tests {
     #[test]
     fn notification_round_trip_and_strictness() {
         let n = Notification {
-            gpd_id: GpdId::SrcId(0x0102_0304),
-            also_unicast: false,
-            also_derived_group: false,
+            gpd_id:                  GpdId::SrcId(0x0102_0304),
+            also_unicast:            false,
+            also_derived_group:      false,
             also_commissioned_group: true,
-            security_level: SecurityLevel::Encrypted,
-            key_type: KeyType::IndividualKey,
-            rx_after_tx: false,
-            tx_queue_full: false,
-            bidirectional_cap: false,
-            frame_counter: 7,
-            command_id: 0x20,
-            payload: Some(&[]),
-            proxy_info: ProxyInfo::Link {
-                gpp_short: 0x5C06,
-                link: GppGpdLink(0xC0 | 20),
-            },
+            security_level:          SecurityLevel::Encrypted,
+            key_type:                KeyType::IndividualKey,
+            rx_after_tx:             false,
+            tx_queue_full:           false,
+            bidirectional_cap:       false,
+            frame_counter:           7,
+            command_id:              0x20,
+            payload:                 Some(&[]),
+            proxy_info:              ProxyInfo::Link { gpp_short: 0x5C06, link: GppGpdLink(0xC0 | 20) },
         };
         let mut buf = [0u8; 32];
         let len = n.encode(&mut buf).unwrap();
         assert_eq!(Notification::decode(&buf[..len]).unwrap(), n);
-        assert_eq!(
-            Notification::decode(&buf[..len + 1]),
-            Err(Error::TrailingBytes)
-        );
+        assert_eq!(Notification::decode(&buf[..len + 1]), Err(Error::TrailingBytes));
     }
 
     #[test]
     fn tunneling_stop_round_trips_srcid_and_ieee_payloads() {
         for stop in [
             TunnelingStop {
-                options: 0,
-                gpd_id: GpdId::SrcId(0x0102_0304),
-                frame_counter: 0x1122_3344,
+                options:           0,
+                gpd_id:            GpdId::SrcId(0x0102_0304),
+                frame_counter:     0x1122_3344,
                 gpp_short_address: 0x5566,
-                gpp_distance: -7,
+                gpp_distance:      -7,
             },
             TunnelingStop {
-                options: 2,
-                gpd_id: GpdId::Ieee {
-                    ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-                    endpoint: 9,
-                },
-                frame_counter: 0x1122_3344,
+                options:           2,
+                gpd_id:            GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 9 },
+                frame_counter:     0x1122_3344,
                 gpp_short_address: 0x5566,
-                gpp_distance: -7,
+                gpp_distance:      -7,
             },
         ] {
             let mut buf = [0u8; 32];
             let len = stop.encode(&mut buf).unwrap();
             if matches!(stop.gpd_id, GpdId::SrcId(_)) {
-                assert_eq!(
-                    &buf[..len],
-                    &[
-                        0x00, 0x04, 0x03, 0x02, 0x01, 0x44, 0x33, 0x22, 0x11, 0x66, 0x55, 0xF9,
-                    ]
-                );
+                assert_eq!(&buf[..len], &[0x00, 0x04, 0x03, 0x02, 0x01, 0x44, 0x33, 0x22, 0x11, 0x66, 0x55, 0xF9,]);
             }
             assert_eq!(TunnelingStop::decode(&buf[..len]).unwrap(), stop);
-            assert_eq!(
-                TunnelingStop::decode(&buf[..len + 1]),
-                Err(Error::TrailingBytes)
-            );
+            assert_eq!(TunnelingStop::decode(&buf[..len + 1]), Err(Error::TrailingBytes));
         }
     }
 }

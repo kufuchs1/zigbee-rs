@@ -3,15 +3,30 @@
 //! Provides methods on NwkLayer to build and transmit NWK command frames
 //! (Route Request, Route Reply, Link Status, Route Record).
 
-use crate::frames::{
-    EdTimeoutRequest, LINK_STATUS_ENTRIES_PER_FRAME, LeaveCommand, LinkStatusCommand,
-    NetworkStatusCommand, NwkCommandId, NwkFrameControl, NwkFrameType, NwkHeader,
-    PanIdConflictReport, PanIdUpdate, RouteReply, RouteRequest,
-};
-use crate::nlde::{is_nwk_broadcast, is_unicast_address};
 #[cfg(feature = "router")]
 use crate::routing::routing_random_sample;
-use crate::{IndirectFrameKind, LeaveRequestDelivery, NwkLayer, NwkStatus};
+use crate::{
+    IndirectFrameKind,
+    LeaveRequestDelivery,
+    NwkLayer,
+    NwkStatus,
+    frames::{
+        EdTimeoutRequest,
+        LINK_STATUS_ENTRIES_PER_FRAME,
+        LeaveCommand,
+        LinkStatusCommand,
+        NetworkStatusCommand,
+        NwkCommandId,
+        NwkFrameControl,
+        NwkFrameType,
+        NwkHeader,
+        PanIdConflictReport,
+        PanIdUpdate,
+        RouteReply,
+        RouteRequest,
+    },
+    nlde::{is_nwk_broadcast, is_unicast_address},
+};
 use zigbee_mac::MacDriver;
 #[cfg(not(feature = "router"))]
 use zigbee_mac::{AddressMode, McpsDataRequest, TxOptions};
@@ -50,23 +65,10 @@ impl<M: MacDriver> NwkLayer<M> {
         if !is_unicast_address(destination) {
             return Err(NwkStatus::InvalidRequest);
         }
-        let command = LeaveCommand {
-            remove_children,
-            request: true,
-            rejoin,
-        };
-        let indirect = self
-            .send_nwk_command_with_delivery(
-                destination,
-                NwkCommandId::Leave,
-                &[command.serialize()],
-            )
-            .await?;
-        Ok(if indirect {
-            LeaveRequestDelivery::Indirect
-        } else {
-            LeaveRequestDelivery::Direct
-        })
+        let command = LeaveCommand { remove_children, request: true, rejoin };
+        let indirect =
+            self.send_nwk_command_with_delivery(destination, NwkCommandId::Leave, &[command.serialize()]).await?;
+        Ok(if indirect { LeaveRequestDelivery::Indirect } else { LeaveRequestDelivery::Direct })
     }
 
     /// Build and send a NWK command frame.
@@ -76,9 +78,7 @@ impl<M: MacDriver> NwkLayer<M> {
         cmd_id: NwkCommandId,
         cmd_payload: &[u8],
     ) -> Result<(), NwkStatus> {
-        self.send_nwk_command_with_delivery(dst_addr, cmd_id, cmd_payload)
-            .await
-            .map(|_| ())
+        self.send_nwk_command_with_delivery(dst_addr, cmd_id, cmd_payload).await.map(|_| ())
     }
 
     async fn send_nwk_command_with_delivery(
@@ -181,14 +181,14 @@ impl<M: MacDriver> NwkLayer<M> {
         let total_len = {
             let header = NwkHeader {
                 frame_control: NwkFrameControl {
-                    frame_type: NwkFrameType::Command as u8,
-                    protocol_version: 0x02,
-                    discover_route: 0,
-                    multicast: false,
-                    security: self.nib.security_enabled,
-                    source_route: false,
-                    dst_ieee_present: dst_ieee.is_some(),
-                    src_ieee_present: src_ieee.is_some(),
+                    frame_type:           NwkFrameType::Command as u8,
+                    protocol_version:     0x02,
+                    discover_route:       0,
+                    multicast:            false,
+                    security:             self.nib.security_enabled,
+                    source_route:         false,
+                    dst_ieee_present:     dst_ieee.is_some(),
+                    src_ieee_present:     src_ieee.is_some(),
                     end_device_initiator: false,
                 },
                 dst_addr,
@@ -227,22 +227,11 @@ impl<M: MacDriver> NwkLayer<M> {
                 entry.relationship == crate::neighbor::Relationship::Child && !entry.rx_on_when_idle
             });
         if sleepy_direct_child {
-            let kind = if cmd_id == NwkCommandId::Leave {
-                IndirectFrameKind::Leave
-            } else {
-                IndirectFrameKind::Data
-            };
-            let Some(slot) =
-                self.indirect
-                    .enqueue_tagged_with_slot(next_hop, &buf[..total_len], kind)
-            else {
+            let kind = if cmd_id == NwkCommandId::Leave { IndirectFrameKind::Leave } else { IndirectFrameKind::Data };
+            let Some(slot) = self.indirect.enqueue_tagged_with_slot(next_hop, &buf[..total_len], kind) else {
                 return Err(NwkStatus::FrameNotBuffered);
             };
-            if self
-                .mac
-                .set_indirect_data_pending(MacAddress::Short(self.nib.pan_id, next_hop), true)
-                .is_err()
-            {
+            if self.mac.set_indirect_data_pending(MacAddress::Short(self.nib.pan_id, next_hop), true).is_err() {
                 self.indirect.remove_slot(slot);
                 return Err(NwkStatus::FrameNotBuffered);
             }
@@ -267,13 +256,10 @@ impl<M: MacDriver> NwkLayer<M> {
         self.mac
             .mcps_data(McpsDataRequest {
                 src_addr_mode: AddressMode::Short,
-                dst_address: MacAddress::Short(self.nib.pan_id, next_hop),
-                payload: &buf[..total_len],
-                msdu_handle: seq,
-                tx_options: TxOptions {
-                    ack_tx: next_hop != ShortAddress::BROADCAST,
-                    ..Default::default()
-                },
+                dst_address:   MacAddress::Short(self.nib.pan_id, next_hop),
+                payload:       &buf[..total_len],
+                msdu_handle:   seq,
+                tx_options:    TxOptions { ack_tx: next_hop != ShortAddress::BROADCAST, ..Default::default() },
             })
             .await
             .map_err(|_| NwkStatus::RouteError)?;
@@ -282,22 +268,17 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// Send a Route Request (RREQ) broadcast.
-    pub async fn send_route_request(
-        &mut self,
-        dest: ShortAddress,
-        path_cost: u8,
-    ) -> Result<(), NwkStatus> {
+    pub async fn send_route_request(&mut self, dest: ShortAddress, path_cost: u8) -> Result<(), NwkStatus> {
         let rreq_id = self.nib.next_route_request_id();
-        self.send_route_request_with_id(rreq_id, dest, path_cost)
-            .await
+        self.send_route_request_with_id(rreq_id, dest, path_cost).await
     }
 
     /// Send a Route Request (RREQ) broadcast with a caller-chosen request ID.
     ///
     /// The frame follows R22:
     ///
-    /// - §3.4.1.2: the NWK destination is `0xFFFC`, the broadcast address
-    ///   for all routers and the coordinator, and the header carries the
+    /// - §3.4.1.2: the NWK destination is `0xFFFC`, the broadcast address for
+    ///   all routers and the coordinator, and the header carries the
     ///   originator's IEEE address. (End devices drop a Route Request anyway,
     ///   §3.6.3.5.2; an `0xFFFF` copy would only be buffered for sleepy
     ///   children by their parents.)
@@ -306,9 +287,9 @@ impl<M: MacDriver> NwkLayer<M> {
     /// - §3.6.3.5.1: a router or coordinator repeats the broadcast
     ///   `nwkcInitialRREQRetries` (3) times, `nwkcRREQRetryInterval` (254 ms)
     ///   apart. The first copy goes on air here, so a MAC failure is still
-    ///   reported to the caller; the repeats are the same frame and MAC
-    ///   handle, carried by [`Self::service_broadcast_tx`] while the receive
-    ///   loop keeps running.
+    ///   reported to the caller; the repeats are the same frame and MAC handle,
+    ///   carried by [`Self::service_broadcast_tx`] while the receive loop keeps
+    ///   running.
     async fn send_route_request_with_id(
         &mut self,
         rreq_id: u8,
@@ -319,19 +300,12 @@ impl<M: MacDriver> NwkLayer<M> {
         let mut payload = [0u8; 16];
         let len = {
             let dst_ieee = if is_unicast_address(dest) {
-                self.find_ieee_by_short(dest)
-                    .filter(|ieee| *ieee != [0; 8] && *ieee != [0xFF; 8])
+                self.find_ieee_by_short(dest).filter(|ieee| *ieee != [0; 8] && *ieee != [0xFF; 8])
             } else {
                 None
             };
-            RouteRequest {
-                command_options: 0x00,
-                route_request_id: rreq_id,
-                dst_addr: dest,
-                path_cost,
-                dst_ieee,
-            }
-            .serialize(&mut payload)
+            RouteRequest { command_options: 0x00, route_request_id: rreq_id, dst_addr: dest, path_cost, dst_ieee }
+                .serialize(&mut payload)
         };
 
         // Mark discovery in routing table
@@ -342,12 +316,7 @@ impl<M: MacDriver> NwkLayer<M> {
             self.originate_route_request(&payload[..len]).await
         }
         #[cfg(not(feature = "router"))]
-        self.send_nwk_command(
-            ALL_ROUTERS_AND_COORDINATOR,
-            NwkCommandId::RouteRequest,
-            &payload[..len],
-        )
-        .await
+        self.send_nwk_command(ALL_ROUTERS_AND_COORDINATOR, NwkCommandId::RouteRequest, &payload[..len]).await
     }
 
     /// Put an originated Route Request on air and schedule its
@@ -368,25 +337,25 @@ impl<M: MacDriver> NwkLayer<M> {
         let mut buf = [0u8; crate::nlde::MAX_NWK_FRAME];
         let total_len = {
             let header = NwkHeader {
-                frame_control: NwkFrameControl {
-                    frame_type: NwkFrameType::Command as u8,
-                    protocol_version: 0x02,
-                    discover_route: 0,
-                    multicast: false,
-                    security: self.nib.security_enabled,
-                    source_route: false,
-                    dst_ieee_present: false,
-                    src_ieee_present: true,
+                frame_control:     NwkFrameControl {
+                    frame_type:           NwkFrameType::Command as u8,
+                    protocol_version:     0x02,
+                    discover_route:       0,
+                    multicast:            false,
+                    security:             self.nib.security_enabled,
+                    source_route:         false,
+                    dst_ieee_present:     false,
+                    src_ieee_present:     true,
                     end_device_initiator: false,
                 },
-                dst_addr: ALL_ROUTERS_AND_COORDINATOR,
-                src_addr: self.nib.network_address,
-                radius: RREQ_RADIUS,
-                seq_number: seq,
-                dst_ieee: None,
-                src_ieee: Some(self.nib.ieee_address),
+                dst_addr:          ALL_ROUTERS_AND_COORDINATOR,
+                src_addr:          self.nib.network_address,
+                radius:            RREQ_RADIUS,
+                seq_number:        seq,
+                dst_ieee:          None,
+                src_ieee:          Some(self.nib.ieee_address),
                 multicast_control: None,
-                source_route: None,
+                source_route:      None,
             };
             let mut cmd = [0u8; 16];
             cmd[0] = NwkCommandId::RouteRequest as u8;
@@ -399,15 +368,9 @@ impl<M: MacDriver> NwkLayer<M> {
         };
 
         let request = self.hop_request(ShortAddress::BROADCAST, &buf[..total_len], seq);
-        self.mac
-            .mcps_data(request)
-            .await
-            .map_err(|_| NwkStatus::RouteError)?;
+        self.mac.mcps_data(request).await.map_err(|_| NwkStatus::RouteError)?;
 
-        let deadline_us = self
-            .mac
-            .monotonic_micros()
-            .wrapping_add(RREQ_RETRY_INTERVAL_US);
+        let deadline_us = self.mac.monotonic_micros().wrapping_add(RREQ_RETRY_INTERVAL_US);
         if self
             .schedule_broadcast(
                 crate::routing::PendingBroadcast {
@@ -463,14 +426,14 @@ impl<M: MacDriver> NwkLayer<M> {
         if self
             .routing
             .add_discovery(crate::routing::RouteDiscovery {
-                request_id: rreq_id,
-                originator: self.nib.network_address,
-                destination: dest,
-                sender: self.nib.network_address,
-                forward_cost: 0,
+                request_id:    rreq_id,
+                originator:    self.nib.network_address,
+                destination:   dest,
+                sender:        self.nib.network_address,
+                forward_cost:  0,
                 residual_cost: 0xFF,
-                timestamp: now,
-                active: true,
+                timestamp:     now,
+                active:        true,
             })
             .is_err()
         {
@@ -482,13 +445,8 @@ impl<M: MacDriver> NwkLayer<M> {
             // Nothing was broadcast, so nothing may be waited for: withdraw
             // the record this call installed and report why the discovery
             // could not be started.
-            self.routing
-                .fail_discovery_for(self.nib.network_address, rreq_id);
-            log::warn!(
-                "[NWK] Route Request for 0x{:04X} not sent ({:?}); discovery withdrawn",
-                dest.0,
-                e,
-            );
+            self.routing.fail_discovery_for(self.nib.network_address, rreq_id);
+            log::warn!("[NWK] Route Request for 0x{:04X} not sent ({:?}); discovery withdrawn", dest.0, e,);
             return Err(e);
         }
         Ok(rreq_id)
@@ -515,8 +473,7 @@ impl<M: MacDriver> NwkLayer<M> {
         else {
             return Err(NwkStatus::InvalidRequest);
         };
-        self.send_route_reply_with_id(dest, originator, route_request_id, path_cost)
-            .await
+        self.send_route_reply_with_id(dest, originator, route_request_id, path_cost).await
     }
 
     /// Send a Route Reply (RREP) for discovery (`originator`,
@@ -549,11 +506,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// frame is handed to the MAC for it directly. That neighbour is known to
     /// be in range because its request was just received, even when it has
     /// not been entered into the neighbour table.
-    async fn send_route_reply_frame(
-        &mut self,
-        next_hop: ShortAddress,
-        rrep: &RouteReply,
-    ) -> Result<(), NwkStatus> {
+    async fn send_route_reply_frame(&mut self, next_hop: ShortAddress, rrep: &RouteReply) -> Result<(), NwkStatus> {
         let mut payload = [0u8; 32];
         let len = rrep.serialize(&mut payload);
         self.send_nwk_command_from_with_radius(
@@ -599,14 +552,10 @@ impl<M: MacDriver> NwkLayer<M> {
         loop {
             let mut frame = LinkStatusCommand {
                 first_frame: first_entry == 0,
-                last_frame: true,
-                entries: heapless::Vec::new(),
+                last_frame:  true,
+                entries:     heapless::Vec::new(),
             };
-            for entry in entries
-                .iter()
-                .skip(first_entry)
-                .take(LINK_STATUS_ENTRIES_PER_FRAME)
-            {
+            for entry in entries.iter().skip(first_entry).take(LINK_STATUS_ENTRIES_PER_FRAME) {
                 let _ = frame.entries.push(*entry);
             }
             // The next fragment repeats this fragment's last entry, so a
@@ -650,13 +599,7 @@ impl<M: MacDriver> NwkLayer<M> {
         dest: ShortAddress,
         relay_list: &[ShortAddress],
     ) -> Result<(), NwkStatus> {
-        self.send_route_record_from(
-            dest,
-            self.nib.network_address,
-            self.nib.ieee_address,
-            relay_list,
-        )
-        .await
+        self.send_route_record_from(dest, self.nib.network_address, self.nib.ieee_address, relay_list).await
     }
 
     /// Send a Route Record whose NWK source is another local device.
@@ -706,10 +649,7 @@ impl<M: MacDriver> NwkLayer<M> {
         status_code: u8,
         failed_destination: ShortAddress,
     ) -> Result<(), NwkStatus> {
-        let ns = NetworkStatusCommand {
-            status_code,
-            destination: failed_destination,
-        };
+        let ns = NetworkStatusCommand { status_code, destination: failed_destination };
         let mut payload = [0u8; 4];
         let len = ns.serialize(&mut payload);
         let dst_ieee = self.find_ieee_by_short(dest);
@@ -745,16 +685,9 @@ impl<M: MacDriver> NwkLayer<M> {
         let mut payload = [0u8; 4];
         let len = ns.serialize(&mut payload);
 
-        log::warn!(
-            "[NWK] Broadcasting address conflict for 0x{:04X}",
-            offending_address.0,
-        );
-        self.send_nwk_command(
-            ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
-            NwkCommandId::NetworkStatus,
-            &payload[..len],
-        )
-        .await
+        log::warn!("[NWK] Broadcasting address conflict for 0x{:04X}", offending_address.0,);
+        self.send_nwk_command(ShortAddress::BROADCAST_RX_ON_WHEN_IDLE, NwkCommandId::NetworkStatus, &payload[..len])
+            .await
     }
 
     /// Unicast a Network Report of type PAN identifier conflict to the network
@@ -765,10 +698,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// that list nor its own neighborhood. The report carries this network's
     /// EPID and, when known, the manager's IEEE address in the NWK header so a
     /// device that has taken over the manager address cannot absorb it.
-    pub async fn send_pan_id_conflict_report(
-        &mut self,
-        observed: &[PanId],
-    ) -> Result<(), NwkStatus> {
+    pub async fn send_pan_id_conflict_report(&mut self, observed: &[PanId]) -> Result<(), NwkStatus> {
         if !self.can_route() {
             return Err(NwkStatus::InvalidRequest);
         }
@@ -779,10 +709,7 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(NwkStatus::InvalidRequest);
         }
 
-        let mut report = PanIdConflictReport {
-            epid: self.nib.extended_pan_id,
-            pan_ids: heapless::Vec::new(),
-        };
+        let mut report = PanIdConflictReport { epid: self.nib.extended_pan_id, pan_ids: heapless::Vec::new() };
         for pan_id in observed {
             if report.pan_ids.contains(pan_id) {
                 continue;
@@ -797,11 +724,7 @@ impl<M: MacDriver> NwkLayer<M> {
         };
         let manager_ieee = self.find_ieee_by_short(manager);
 
-        log::info!(
-            "[NWK] Reporting PAN ID conflict ({} PAN IDs) to manager 0x{:04X}",
-            report.pan_ids.len(),
-            manager.0,
-        );
+        log::info!("[NWK] Reporting PAN ID conflict ({} PAN IDs) to manager 0x{:04X}", report.pan_ids.len(), manager.0,);
         self.send_nwk_command_from_with_radius(
             manager,
             self.nib.network_address,
@@ -827,13 +750,10 @@ impl<M: MacDriver> NwkLayer<M> {
     /// direct manager API, so undo that preparation before awaiting the send;
     /// a failed request must leave the PAN identifier, channel, update ID and
     /// delivery timer exactly where they were.
-    pub(crate) async fn send_pan_id_update(
-        &mut self,
-        mut update: PanIdUpdate,
-    ) -> Result<(), NwkStatus> {
-        let queued_broadcast = self.pending_pan_id_broadcast.is_some_and(|pending| {
-            pending.epid == update.epid && pending.new_pan_id == update.new_pan_id
-        });
+    pub(crate) async fn send_pan_id_update(&mut self, mut update: PanIdUpdate) -> Result<(), NwkStatus> {
+        let queued_broadcast = self
+            .pending_pan_id_broadcast
+            .is_some_and(|pending| pending.epid == update.epid && pending.new_pan_id == update.new_pan_id);
         if queued_broadcast && self.nib.nwk_update_id() == Some(update.update_id) {
             // A crash-safe restore stores the pre-send update ID together with
             // the staged PAN identifier. Reconstruct the command's next serial
@@ -842,9 +762,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
         let transition_was_prepared = !queued_broadcast
             && self.nib.nwk_update_id() == Some(update.update_id)
-            && self
-                .pending_pan_id_update
-                .is_some_and(|pending| pending.new_pan_id == update.new_pan_id);
+            && self.pending_pan_id_update.is_some_and(|pending| pending.new_pan_id == update.new_pan_id);
         if transition_was_prepared {
             // A joined network manager has an authoritative update ID. The
             // prepared value is exactly one serial-number step ahead, including
@@ -865,13 +783,7 @@ impl<M: MacDriver> NwkLayer<M> {
             update.new_pan_id.0,
             update.update_id,
         );
-        let result = self
-            .send_nwk_command(
-                ShortAddress::BROADCAST,
-                NwkCommandId::NetworkUpdate,
-                &payload[..len],
-            )
-            .await;
+        let result = self.send_nwk_command(ShortAddress::BROADCAST, NwkCommandId::NetworkUpdate, &payload[..len]).await;
         if result.is_ok() {
             self.nib.set_nwk_update_id(update.update_id);
             self.arm_pan_id_update(update.new_pan_id);
@@ -909,10 +821,7 @@ impl<M: MacDriver> NwkLayer<M> {
         failed_destination: ShortAddress,
         next_hop: ShortAddress,
     ) -> Result<(), NwkStatus> {
-        let ns = NetworkStatusCommand {
-            status_code,
-            destination: failed_destination,
-        };
+        let ns = NetworkStatusCommand { status_code, destination: failed_destination };
         let mut payload = [0u8; 4];
         let len = ns.serialize(&mut payload);
         let dst_ieee = self.find_ieee_by_short(dest);
@@ -939,11 +848,11 @@ impl<M: MacDriver> NwkLayer<M> {
         self.concentrator_counter = 0;
         let rreq_id = self.nib.next_route_request_id();
         let rreq = RouteRequest {
-            command_options: self.concentrator_type.rreq_options(),
+            command_options:  self.concentrator_type.rreq_options(),
             route_request_id: rreq_id,
-            dst_addr: ALL_ROUTERS_AND_COORDINATOR,
-            path_cost: 0,
-            dst_ieee: None,
+            dst_addr:         ALL_ROUTERS_AND_COORDINATOR,
+            path_cost:        0,
+            dst_ieee:         None,
         };
         let mut payload = [0u8; 16];
         let len = rreq.serialize(&mut payload);
@@ -974,9 +883,9 @@ impl<M: MacDriver> NwkLayer<M> {
     /// - the NWK source address stays the originator's, so every receiver's
     ///   broadcast transaction record recognises the copies that come back
     ///   through other neighbours and suppresses them;
-    /// - the NWK sequence number and the end-device-initiator bit are
-    ///   preserved for the same reason, and because they belong to the
-    ///   originator's broadcast rather than to this hop;
+    /// - the NWK sequence number and the end-device-initiator bit are preserved
+    ///   for the same reason, and because they belong to the originator's
+    ///   broadcast rather than to this hop;
     /// - the radius is the received one minus one, so the flood stays inside
     ///   the bound the originator set;
     /// - only the RREQ path cost changes, carrying the cost of the path this
@@ -991,10 +900,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// `nwkcRREQRetryInterval`, and [`Self::service_broadcast_tx`] carries
     /// out those transmissions while the receive loop keeps running.
     #[cfg(feature = "router")]
-    fn schedule_route_request_forward(
-        &mut self,
-        pending: &crate::QueuedRreqForward,
-    ) -> Result<(), NwkStatus> {
+    fn schedule_route_request_forward(&mut self, pending: &crate::QueuedRreqForward) -> Result<(), NwkStatus> {
         if !self.can_route() {
             // Membership can end between accepting the request and this
             // maintenance pass (a Leave, or a failed rejoin).
@@ -1002,36 +908,36 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type: NwkFrameType::Command as u8,
-                protocol_version: pending.frame_control.protocol_version,
-                discover_route: pending.frame_control.discover_route,
+            frame_control:     NwkFrameControl {
+                frame_type:           NwkFrameType::Command as u8,
+                protocol_version:     pending.frame_control.protocol_version,
+                discover_route:       pending.frame_control.discover_route,
                 // A Route Request is a plain broadcast: neither subframe is
                 // carried, so their flags are cleared rather than preserved
                 // over a header that no longer has them.
-                multicast: false,
-                security: pending.frame_control.security,
-                source_route: false,
-                dst_ieee_present: false,
-                src_ieee_present: pending.src_ieee.is_some(),
+                multicast:            false,
+                security:             pending.frame_control.security,
+                source_route:         false,
+                dst_ieee_present:     false,
+                src_ieee_present:     pending.src_ieee.is_some(),
                 end_device_initiator: pending.frame_control.end_device_initiator,
             },
-            dst_addr: pending.dst_addr,
-            src_addr: pending.originator,
-            radius: pending.radius,
-            seq_number: pending.seq_number,
-            dst_ieee: None,
-            src_ieee: pending.src_ieee,
+            dst_addr:          pending.dst_addr,
+            src_addr:          pending.originator,
+            radius:            pending.radius,
+            seq_number:        pending.seq_number,
+            dst_ieee:          None,
+            src_ieee:          pending.src_ieee,
             multicast_control: None,
-            source_route: None,
+            source_route:      None,
         };
 
         let rreq = RouteRequest {
-            command_options: pending.command_options,
+            command_options:  pending.command_options,
             route_request_id: pending.route_request_id,
-            dst_addr: pending.rreq_dst,
-            path_cost: pending.path_cost,
-            dst_ieee: pending.rreq_dst_ieee,
+            dst_addr:         pending.rreq_dst,
+            path_cost:        pending.path_cost,
+            dst_ieee:         pending.rreq_dst_ieee,
         };
         let mut cmd = [0u8; 16];
         cmd[0] = NwkCommandId::RouteRequest as u8;
@@ -1057,15 +963,15 @@ impl<M: MacDriver> NwkLayer<M> {
 
         self.schedule_broadcast(
             crate::routing::PendingBroadcast {
-                src: pending.originator,
-                seq: pending.seq_number,
-                frame: heapless::Vec::new(),
+                src:          pending.originator,
+                seq:          pending.seq_number,
+                frame:        heapless::Vec::new(),
                 retries_left: RREQ_RELAY_RETRIES,
-                deadline_us: now.wrapping_add(jitter_ms * 1_000),
-                sent: false,
-                rreq: true,
-                handle: 0,
-                heard: heapless::Vec::new(),
+                deadline_us:  now.wrapping_add(jitter_ms * 1_000),
+                sent:         false,
+                rreq:         true,
+                handle:       0,
+                heard:        heapless::Vec::new(),
             },
             &buf[..total_len],
         )
@@ -1079,22 +985,16 @@ impl<M: MacDriver> NwkLayer<M> {
     pub async fn process_pending_routing(&mut self) {
         while let Some(pending) = self.pending_route_replies.pop() {
             let rrep = RouteReply {
-                command_options: 0x00,
+                command_options:  0x00,
                 route_request_id: pending.route_request_id,
-                originator: pending.originator,
-                responder: pending.responder,
-                path_cost: pending.path_cost,
-                originator_ieee: None,
-                responder_ieee: None,
+                originator:       pending.originator,
+                responder:        pending.responder,
+                path_cost:        pending.path_cost,
+                originator_ieee:  None,
+                responder_ieee:   None,
             };
-            if let Err(e) = zigbee_types::await_out_of_line!(
-                self.send_route_reply_frame(pending.next_hop, &rrep)
-            ) {
-                log::warn!(
-                    "[NWK] Failed to send queued RREP to 0x{:04X}: {:?}",
-                    pending.next_hop.0,
-                    e
-                );
+            if let Err(e) = zigbee_types::await_out_of_line!(self.send_route_reply_frame(pending.next_hop, &rrep)) {
+                log::warn!("[NWK] Failed to send queued RREP to 0x{:04X}: {:?}", pending.next_hop.0, e);
             }
         }
 
@@ -1108,11 +1008,7 @@ impl<M: MacDriver> NwkLayer<M> {
             && let Some(pending) = self.pending_rreq_forwards.pop()
         {
             if let Err(e) = self.schedule_route_request_forward(&pending) {
-                log::warn!(
-                    "[NWK] Failed to forward RREQ for 0x{:04X}: {:?}",
-                    pending.rreq_dst.0,
-                    e
-                );
+                log::warn!("[NWK] Failed to forward RREQ for 0x{:04X}: {:?}", pending.rreq_dst.0, e);
             }
         }
 
@@ -1145,11 +1041,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 )),
             };
             if let Err(e) = result {
-                log::warn!(
-                    "[NWK] Failed to send NetworkStatus to 0x{:04X}: {:?}",
-                    pending.destination.0,
-                    e
-                );
+                log::warn!("[NWK] Failed to send NetworkStatus to 0x{:04X}: {:?}", pending.destination.0, e);
             }
         }
 
@@ -1194,9 +1086,7 @@ impl<M: MacDriver> NwkLayer<M> {
         let Some(pending) = self.pending_conflicts.first().copied() else {
             return;
         };
-        let remaining = pending
-            .send_after_us
-            .wrapping_sub(self.mac.monotonic_micros());
+        let remaining = pending.send_after_us.wrapping_sub(self.mac.monotonic_micros());
         if remaining != 0 && remaining < u32::MAX / 2 {
             self.mac.delay_micros(remaining).await;
         }
@@ -1229,22 +1119,16 @@ impl<M: MacDriver> NwkLayer<M> {
                 Ok(()) => self.pending_pan_id_broadcast = None,
                 Err(e) => {
                     log::warn!("[NWK] Failed to broadcast PAN ID update: {:?}", e);
-                }
+                },
             }
         }
 
-        while let Some(index) = self
-            .pending_conflicts
-            .iter()
-            .position(|pending| now.wrapping_sub(pending.send_after_us) < u32::MAX / 2)
+        while let Some(index) =
+            self.pending_conflicts.iter().position(|pending| now.wrapping_sub(pending.send_after_us) < u32::MAX / 2)
         {
             let pending = self.pending_conflicts.swap_remove(index);
             if let Err(e) = self.send_address_conflict_status(pending.address).await {
-                log::warn!(
-                    "[NWK] Address conflict broadcast for 0x{:04X} failed: {:?}",
-                    pending.address.0,
-                    e,
-                );
+                log::warn!("[NWK] Address conflict broadcast for 0x{:04X} failed: {:?}", pending.address.0, e,);
             }
         }
 
@@ -1258,11 +1142,7 @@ impl<M: MacDriver> NwkLayer<M> {
         {
             self.pending_pan_id_update = None;
             if let Err(e) = self.apply_pan_id(pending.new_pan_id).await {
-                log::error!(
-                    "[NWK] PAN ID switch to 0x{:04X} failed: {:?}",
-                    pending.new_pan_id.0,
-                    e,
-                );
+                log::error!("[NWK] PAN ID switch to 0x{:04X} failed: {:?}", pending.new_pan_id.0, e,);
                 self.arm_pan_id_update(pending.new_pan_id);
             }
         }
@@ -1274,11 +1154,7 @@ impl<M: MacDriver> NwkLayer<M> {
         {
             self.pending_channel_change = None;
             if let Err(e) = self.nlme_set_channel(pending.channel).await {
-                log::error!(
-                    "[NWK] Channel change to {} failed: {:?}",
-                    pending.channel,
-                    e
-                );
+                log::error!("[NWK] Channel change to {} failed: {:?}", pending.channel, e);
                 self.arm_channel_change(pending.channel);
             }
         }
@@ -1294,37 +1170,27 @@ impl<M: MacDriver> NwkLayer<M> {
         if self.device_type == crate::DeviceType::Coordinator {
             self.mac
                 .mlme_start(zigbee_mac::MlmeStartRequest {
-                    pan_id: new_pan_id,
-                    channel: self.nib.logical_channel,
-                    beacon_order: 15,
+                    pan_id:           new_pan_id,
+                    channel:          self.nib.logical_channel,
+                    beacon_order:     15,
                     superframe_order: 15,
-                    pan_coordinator: true,
+                    pan_coordinator:  true,
                     battery_life_ext: false,
                 })
                 .await
                 .map_err(|_| NwkStatus::StartupFailure)?;
         } else {
             self.mac
-                .mlme_set(
-                    zigbee_mac::PibAttribute::MacPanId,
-                    zigbee_mac::PibValue::PanId(new_pan_id),
-                )
+                .mlme_set(zigbee_mac::PibAttribute::MacPanId, zigbee_mac::PibValue::PanId(new_pan_id))
                 .await
                 .map_err(|_| NwkStatus::InvalidRequest)?;
         }
         #[cfg(not(feature = "router"))]
         self.mac
-            .mlme_set(
-                zigbee_mac::PibAttribute::MacPanId,
-                zigbee_mac::PibValue::PanId(new_pan_id),
-            )
+            .mlme_set(zigbee_mac::PibAttribute::MacPanId, zigbee_mac::PibValue::PanId(new_pan_id))
             .await
             .map_err(|_| NwkStatus::InvalidRequest)?;
-        log::warn!(
-            "[NWK] PAN ID changed 0x{:04X} -> 0x{:04X}",
-            self.nib.pan_id.0,
-            new_pan_id.0,
-        );
+        log::warn!("[NWK] PAN ID changed 0x{:04X} -> 0x{:04X}", self.nib.pan_id.0, new_pan_id.0,);
         self.nib.pan_id = new_pan_id;
         Ok(())
     }
@@ -1358,13 +1224,8 @@ impl<M: MacDriver> NwkLayer<M> {
             req.requested_timeout,
             self.nib.parent_address.0
         );
-        let result = self
-            .send_nwk_command(
-                self.nib.parent_address,
-                NwkCommandId::EdTimeoutRequest,
-                &payload[..len],
-            )
-            .await;
+        let result =
+            self.send_nwk_command(self.nib.parent_address, NwkCommandId::EdTimeoutRequest, &payload[..len]).await;
         if result.is_ok() {
             self.nib.mark_end_device_timeout_response_pending();
         }
@@ -1376,21 +1237,22 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Used when the runtime exhausts its bounded response retries. A late
     /// response after that point belongs to an abandoned negotiation round and
     /// must not change the selected timeout or keepalive method.
-    pub fn cancel_ed_timeout_response_wait(&mut self) {
-        self.nib.clear_end_device_timeout_response_pending();
-    }
+    pub fn cancel_ed_timeout_response_wait(&mut self) { self.nib.clear_end_device_timeout_response_pending(); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::DeviceType;
-    use crate::frames::{LinkStatusReport, NwkHeader};
-    use crate::neighbor::{NeighborDeviceType, NeighborEntry, Relationship};
-    use core::future::Future;
-    use core::task::{Context, Poll, Waker};
-    use std::sync::Arc;
-    use std::task::Wake;
+    use crate::{
+        DeviceType,
+        frames::{LinkStatusReport, NwkHeader},
+        neighbor::{NeighborDeviceType, NeighborEntry, Relationship},
+    };
+    use core::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    use std::{sync::Arc, task::Wake};
     use zigbee_mac::mock::MockMac;
 
     const OUR_ADDR: ShortAddress = ShortAddress(0x1111);
@@ -1436,9 +1298,7 @@ mod tests {
         entry.relationship = Relationship::Sibling;
         entry.incoming_cost = incoming_cost;
         entry.outgoing_cost = outgoing_cost;
-        nwk.neighbors
-            .add_or_update(entry)
-            .expect("the neighbour table has room");
+        nwk.neighbors.add_or_update(entry).expect("the neighbour table has room");
     }
 
     /// The Link Status payloads a device put on air, in transmission order.
@@ -1457,10 +1317,7 @@ mod tests {
                     "R22 §3.4.8.2: the destination is the router-only broadcast address",
                 );
                 assert_eq!(header.radius, 1, "R22 §3.4.8.2: the radius is 1");
-                assert!(
-                    header.src_ieee.is_some(),
-                    "R22 §3.4.8.2: the source IEEE address is present",
-                );
+                assert!(header.src_ieee.is_some(), "R22 §3.4.8.2: the source IEEE address is present",);
                 Some(bytes[consumed + 1..].to_vec())
             })
             .collect()
@@ -1469,46 +1326,19 @@ mod tests {
     #[test]
     fn link_status_lists_only_router_neighbours_sorted_by_address() {
         let mut router = node(DeviceType::Router);
-        neighbour(
-            &mut router,
-            ShortAddress(0x4444),
-            NeighborDeviceType::Router,
-            3,
-            2,
-        );
-        neighbour(
-            &mut router,
-            ShortAddress(0x2222),
-            NeighborDeviceType::Coordinator,
-            1,
-            0,
-        );
+        neighbour(&mut router, ShortAddress(0x4444), NeighborDeviceType::Router, 3, 2);
+        neighbour(&mut router, ShortAddress(0x2222), NeighborDeviceType::Coordinator, 1, 0);
         // An end device neither routes nor exchanges link status frames.
-        neighbour(
-            &mut router,
-            ShortAddress(0x3333),
-            NeighborDeviceType::EndDevice,
-            1,
-            1,
-        );
+        neighbour(&mut router, ShortAddress(0x3333), NeighborDeviceType::EndDevice, 1, 1);
         // A device only known from a Device_annce is not a proven neighbour.
-        neighbour(
-            &mut router,
-            ShortAddress(0x5555),
-            NeighborDeviceType::Unknown,
-            1,
-            1,
-        );
+        neighbour(&mut router, ShortAddress(0x5555), NeighborDeviceType::Unknown, 1, 1);
 
         block_on(router.send_link_status()).expect("the link status is sent");
         let frames = link_status_frames(&router);
         assert_eq!(frames.len(), 1, "three entries fit in one frame");
 
         let report = LinkStatusReport::parse(&frames[0]).expect("the frame parses");
-        assert!(
-            report.first_frame() && report.last_frame(),
-            "R22 §3.4.8.3.1: a single-frame list sets both flags",
-        );
+        assert!(report.first_frame() && report.last_frame(), "R22 §3.4.8.3.1: a single-frame list sets both flags",);
         let entries: std::vec::Vec<_> = report.iter().collect();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].address, ShortAddress(0x2222));
@@ -1527,13 +1357,7 @@ mod tests {
         let mut router = node(DeviceType::Router);
         let count = LINK_STATUS_ENTRIES_PER_FRAME + 3;
         for index in 0..count {
-            neighbour(
-                &mut router,
-                ShortAddress(0x0100 + index as u16),
-                NeighborDeviceType::Router,
-                2,
-                3,
-            );
+            neighbour(&mut router, ShortAddress(0x0100 + index as u16), NeighborDeviceType::Router, 2, 3);
         }
 
         block_on(router.send_link_status()).expect("the link status is sent");
@@ -1555,11 +1379,7 @@ mod tests {
         );
         // Every neighbour is covered exactly once across the pair, and the two
         // ranges join without a gap.
-        assert_eq!(
-            first_entries.len() + second_entries.len() - 1,
-            count,
-            "every router neighbour is listed",
-        );
+        assert_eq!(first_entries.len() + second_entries.len() - 1, count, "every router neighbour is listed",);
         assert!(first.covers(ShortAddress(0x0100)));
         assert!(second.covers(ShortAddress(0x0100 + count as u16 - 1)));
     }
@@ -1568,13 +1388,7 @@ mod tests {
     fn an_end_device_never_sends_link_status() {
         // R22 §3.6.3.4.1: "End devices do not send link status command frames."
         let mut end_device = node(DeviceType::EndDevice);
-        neighbour(
-            &mut end_device,
-            ShortAddress(0x0000),
-            NeighborDeviceType::Coordinator,
-            1,
-            1,
-        );
+        neighbour(&mut end_device, ShortAddress(0x0000), NeighborDeviceType::Coordinator, 1, 1);
         block_on(end_device.send_link_status()).expect("the call is a no-op");
         assert!(end_device.mac().tx_history().is_empty());
     }
@@ -1587,13 +1401,7 @@ mod tests {
         let coordinator = ShortAddress(0x0000);
         let relay = ShortAddress(0x4444);
         let mut router = node(DeviceType::Router);
-        neighbour(
-            &mut router,
-            coordinator,
-            NeighborDeviceType::Coordinator,
-            2,
-            2,
-        );
+        neighbour(&mut router, coordinator, NeighborDeviceType::Coordinator, 2, 2);
         router.routing.update_route(coordinator, relay, 2).unwrap();
         router.mac_mut().set_tx_failures(1);
 
@@ -1604,11 +1412,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].dst, MacAddress::Short(PAN, relay));
         assert_eq!(
-            router
-                .neighbors
-                .find_by_short(coordinator)
-                .unwrap()
-                .outgoing_cost,
+            router.neighbors.find_by_short(coordinator).unwrap().outgoing_cost,
             0,
             "the failed link waits for the coordinator's next Link Status",
         );
@@ -1651,25 +1455,18 @@ mod tests {
 
         block_on(router.send_leave_request(PEER, false, false)).unwrap();
         block_on(router.send_route_request(ShortAddress(0x4444), 0)).unwrap();
-        block_on(router.send_network_status(
-            PEER,
-            NetworkStatusCommand::NO_ROUTE_AVAILABLE,
-            ShortAddress(0x4444),
-        ))
-        .unwrap();
+        block_on(router.send_network_status(PEER, NetworkStatusCommand::NO_ROUTE_AVAILABLE, ShortAddress(0x4444)))
+            .unwrap();
         block_on(router.send_route_record(PEER, &[])).unwrap();
         block_on(router.send_link_status()).unwrap();
 
-        assert_eq!(
-            originated_commands(&router, OUR_IEEE),
-            [
-                NwkCommandId::Leave as u8,
-                NwkCommandId::RouteRequest as u8,
-                NwkCommandId::NetworkStatus as u8,
-                NwkCommandId::RouteRecord as u8,
-                NwkCommandId::LinkStatus as u8,
-            ],
-        );
+        assert_eq!(originated_commands(&router, OUR_IEEE), [
+            NwkCommandId::Leave as u8,
+            NwkCommandId::RouteRequest as u8,
+            NwkCommandId::NetworkStatus as u8,
+            NwkCommandId::RouteRecord as u8,
+            NwkCommandId::LinkStatus as u8,
+        ],);
     }
 
     #[test]
@@ -1682,9 +1479,6 @@ mod tests {
 
         block_on(end_device.send_ed_timeout_request()).unwrap();
 
-        assert_eq!(
-            originated_commands(&end_device, OUR_IEEE),
-            [NwkCommandId::EdTimeoutRequest as u8],
-        );
+        assert_eq!(originated_commands(&end_device, OUR_IEEE), [NwkCommandId::EdTimeoutRequest as u8],);
     }
 }

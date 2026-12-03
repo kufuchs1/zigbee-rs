@@ -10,13 +10,20 @@
 //! - NLME-ED-SCAN — energy detection scan
 //! - NLME-RESET — reset NWK layer
 
-use crate::frames::{NwkFrameControl, NwkFrameType, NwkHeader};
-use crate::neighbor::{NeighborDeviceType, NeighborEntry, Relationship};
-use crate::nib::Nib;
-use crate::{DeviceType, NwkLayer, NwkStatus};
-use zigbee_mac::pib::{PibAttribute, PibValue};
-use zigbee_mac::primitives::*;
-use zigbee_mac::{MacDriver, MacError};
+use crate::{
+    DeviceType,
+    NwkLayer,
+    NwkStatus,
+    frames::{NwkFrameControl, NwkFrameType, NwkHeader},
+    neighbor::{NeighborDeviceType, NeighborEntry, Relationship},
+    nib::Nib,
+};
+use zigbee_mac::{
+    MacDriver,
+    MacError,
+    pib::{PibAttribute, PibValue},
+    primitives::*,
+};
 use zigbee_types::*;
 
 #[cfg(feature = "trace")]
@@ -35,23 +42,23 @@ const REJOIN_RESPONSE_WAIT_US: u32 = 491_520;
 /// Network descriptor — result of network discovery.
 #[derive(Debug, Clone)]
 pub struct NetworkDescriptor {
-    pub extended_pan_id: IeeeAddress,
-    pub pan_id: PanId,
-    pub logical_channel: u8,
-    pub stack_profile: u8,
-    pub zigbee_version: u8,
-    pub beacon_order: u8,
-    pub superframe_order: u8,
-    pub permit_joining: bool,
-    pub router_capacity: bool,
+    pub extended_pan_id:     IeeeAddress,
+    pub pan_id:              PanId,
+    pub logical_channel:     u8,
+    pub stack_profile:       u8,
+    pub zigbee_version:      u8,
+    pub beacon_order:        u8,
+    pub superframe_order:    u8,
+    pub permit_joining:      bool,
+    pub router_capacity:     bool,
     pub end_device_capacity: bool,
-    pub update_id: u8,
+    pub update_id:           u8,
     /// LQI to the coordinator/router
-    pub lqi: u8,
+    pub lqi:                 u8,
     /// Short address of the beacon sender (coordinator or router)
-    pub router_address: ShortAddress,
+    pub router_address:      ShortAddress,
     /// Network depth of the beacon sender (from Zigbee beacon payload)
-    pub depth: u8,
+    pub depth:               u8,
 }
 
 impl From<&PanDescriptor> for NetworkDescriptor {
@@ -79,7 +86,8 @@ impl From<&PanDescriptor> for NetworkDescriptor {
     }
 }
 
-/// Sort the bounded network-discovery list with a compact stable insertion sort.
+/// Sort the bounded network-discovery list with a compact stable insertion
+/// sort.
 pub fn sort_network_descriptors_by(
     networks: &mut [NetworkDescriptor],
     mut precedes: impl FnMut(&NetworkDescriptor, &NetworkDescriptor) -> bool,
@@ -126,9 +134,7 @@ pub const fn nwk_update_id_is_newer(candidate: u8, reference: u8) -> bool {
 /// half-window distance (`128`) is treated as stale, so a candidate whose
 /// network update state cannot be ordered against ours is never preferred over
 /// a candidate that can.
-pub const fn nwk_update_id_is_current(candidate: u8, reference: u8) -> bool {
-    candidate.wrapping_sub(reference) < 0x80
-}
+pub const fn nwk_update_id_is_current(candidate: u8, reference: u8) -> bool { candidate.wrapping_sub(reference) < 0x80 }
 
 /// R22 rejoin parent-candidate eligibility and ordering (§3.6.1.4.2, which
 /// reuses the association procedure of §3.6.1.4.1 with MAC association
@@ -142,8 +148,8 @@ pub const fn nwk_update_id_is_current(candidate: u8, reference: u8) -> bool {
 ///   rejoining as an end device;
 /// - carries an `nwkUpdateId` that is not older than the one we hold
 ///   (wrap-aware serial-number comparison, §3.6.1.4.1) and, among the
-///   candidates that survive the above, is the **most recent** one seen in
-///   this scan;
+///   candidates that survive the above, is the **most recent** one seen in this
+///   scan;
 /// - has a link cost of at most [`MAX_PARENT_LINK_COST`].
 ///
 /// Of the resulting suitable parents the normative choice is the one at
@@ -166,20 +172,20 @@ pub const fn nwk_update_id_is_current(candidate: u8, reference: u8) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RejoinParentCriteria {
     /// Extended PAN ID of the network we are rejoining (`nwkExtendedPANID`).
-    pub extended_pan_id: IeeeAddress,
+    pub extended_pan_id:    IeeeAddress,
     /// Our own `nwkUpdateId` when it is known-good; candidates older than it
     /// are stale. `None` when this device holds no authoritative update state,
     /// which disables the staleness gate rather than defaulting it to `0`.
-    pub nwk_update_id: Option<u8>,
+    pub nwk_update_id:      Option<u8>,
     /// Device type we are requesting to rejoin as. Selects which beacon
     /// capacity bit a candidate must advertise.
-    pub device_type: DeviceType,
+    pub device_type:        DeviceType,
     /// Parent we were attached to. Implementation tie-break only.
-    pub previous_parent: Option<ShortAddress>,
+    pub previous_parent:    Option<ShortAddress>,
     /// Highest link cost accepted by the current selection pass. Starts at
     /// [`MAX_PARENT_LINK_COST`]; only [`Self::select`]'s poor-link fallback
     /// raises it.
-    pub max_link_cost: u8,
+    pub max_link_cost:      u8,
     /// When no candidate meets [`MAX_PARENT_LINK_COST`], retry the selection
     /// accepting any valid link cost (1..=7), still ranked by depth then cost.
     ///
@@ -198,11 +204,7 @@ impl RejoinParentCriteria {
     /// Pass `None` for `nwk_update_id` when the local update state is not
     /// known-good; pass the value from
     /// [`Nib::nwk_update_id`](crate::nib::Nib::nwk_update_id) otherwise.
-    pub const fn new(
-        extended_pan_id: IeeeAddress,
-        nwk_update_id: Option<u8>,
-        device_type: DeviceType,
-    ) -> Self {
+    pub const fn new(extended_pan_id: IeeeAddress, nwk_update_id: Option<u8>, device_type: DeviceType) -> Self {
         Self {
             extended_pan_id,
             nwk_update_id,
@@ -309,9 +311,7 @@ impl RejoinParentCriteria {
     /// leave the answer untouched, so discovery order breaks every tie and the
     /// outcome is deterministic for a given scan.
     pub fn most_recent_update_id(&self, networks: &[NetworkDescriptor]) -> Option<u8> {
-        let mut eligible = networks
-            .iter()
-            .filter(|candidate| self.is_base_eligible(candidate));
+        let mut eligible = networks.iter().filter(|candidate| self.is_base_eligible(candidate));
 
         match self.nwk_update_id {
             Some(local) => eligible
@@ -326,7 +326,7 @@ impl RejoinParentCriteria {
                     }
                 }
                 Some(most_recent)
-            }
+            },
         }
     }
 
@@ -379,9 +379,7 @@ impl RejoinParentCriteria {
         }
 
         match self.previous_parent {
-            Some(previous) => {
-                candidate.router_address == previous && other.router_address != previous
-            }
+            Some(previous) => candidate.router_address == previous && other.router_address != previous,
             None => false,
         }
     }
@@ -398,11 +396,7 @@ impl RejoinParentCriteria {
     pub fn select(&self, networks: &mut [NetworkDescriptor]) -> usize {
         let suitable = self.select_pass(networks);
         if suitable == 0 && self.poor_link_fallback && self.max_link_cost < 7 {
-            return Self {
-                max_link_cost: 7,
-                ..*self
-            }
-            .select_pass(networks);
+            return Self { max_link_cost: 7, ..*self }.select_pass(networks);
         }
         suitable
     }
@@ -414,10 +408,7 @@ impl RejoinParentCriteria {
         sort_network_descriptors_by(networks, |candidate, other| {
             self.precedes(candidate, other, most_recent_update_id)
         });
-        networks
-            .iter()
-            .position(|network| !self.is_suitable(network, most_recent_update_id))
-            .unwrap_or(networks.len())
+        networks.iter().position(|network| !self.is_suitable(network, most_recent_update_id)).unwrap_or(networks.len())
     }
 }
 
@@ -458,11 +449,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// capacity bit), and keeps the previous parent as an implementation
     /// tie-break.
     pub fn rejoin_parent_criteria(&self) -> RejoinParentCriteria {
-        let criteria = RejoinParentCriteria::new(
-            self.nib.extended_pan_id,
-            self.nib.nwk_update_id(),
-            self.device_type,
-        );
+        let criteria = RejoinParentCriteria::new(self.nib.extended_pan_id, self.nib.nwk_update_id(), self.device_type);
         if self.nib.parent_address == ShortAddress(0xFFFF) {
             criteria
         } else {
@@ -493,31 +480,18 @@ impl<M: MacDriver> NwkLayer<M> {
         nwk_diag!("[NWK] discovery mask=0x{:08X}", channel_mask.0);
 
         // Set macAutoRequest = false during scan
-        let _ = self
-            .mac
-            .mlme_set(PibAttribute::MacAutoRequest, PibValue::Bool(false))
-            .await;
+        let _ = self.mac.mlme_set(PibAttribute::MacAutoRequest, PibValue::Bool(false)).await;
 
         let scan_result = self
             .mac
-            .mlme_scan(MlmeScanRequest {
-                scan_type: ScanType::Active,
-                channel_mask,
-                scan_duration,
-            })
+            .mlme_scan(MlmeScanRequest { scan_type: ScanType::Active, channel_mask, scan_duration })
             .await
             .map_err(|_| NwkStatus::NoNetworks)?;
 
         // Restore macAutoRequest
-        let _ = self
-            .mac
-            .mlme_set(PibAttribute::MacAutoRequest, PibValue::Bool(true))
-            .await;
+        let _ = self.mac.mlme_set(PibAttribute::MacAutoRequest, PibValue::Bool(true)).await;
 
-        nwk_diag!(
-            "[NWK] discovery found {} PAN descriptors",
-            scan_result.pan_descriptors.len()
-        );
+        nwk_diag!("[NWK] discovery found {} PAN descriptors", scan_result.pan_descriptors.len());
 
         let mut networks: heapless::Vec<NetworkDescriptor, 16> = heapless::Vec::new();
         for pd in &scan_result.pan_descriptors {
@@ -529,15 +503,13 @@ impl<M: MacDriver> NwkLayer<M> {
                 pd.zigbee_beacon.device_depth,
                 pd.superframe_spec.association_permit,
             );
-            // Filter: only Zigbee PRO beacons (protocol_id = 0, stack_profile = 2)
+            // Filter: only Zigbee PRO beacons (protocol_id = 0, stack_profile =
+            // 2)
             if pd.zigbee_beacon.protocol_id != 0 {
                 continue;
             }
             if pd.zigbee_beacon.stack_profile != 2 {
-                log::info!(
-                    "[NWK] Skipping non-PRO beacon (stack_profile={})",
-                    pd.zigbee_beacon.stack_profile
-                );
+                log::info!("[NWK] Skipping non-PRO beacon (stack_profile={})", pd.zigbee_beacon.stack_profile);
                 continue;
             }
             let mut descriptor = NetworkDescriptor::from(pd);
@@ -557,9 +529,7 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(NwkStatus::NoNetworks);
         }
 
-        sort_network_descriptors_by(&mut networks, |candidate, current| {
-            candidate.lqi > current.lqi
-        });
+        sort_network_descriptors_by(&mut networks, |candidate, current| candidate.lqi > current.lqi);
 
         Ok(networks)
     }
@@ -584,35 +554,21 @@ impl<M: MacDriver> NwkLayer<M> {
         // ED scan to find quietest channel
         let ed_result = self
             .mac
-            .mlme_scan(MlmeScanRequest {
-                scan_type: ScanType::Ed,
-                channel_mask,
-                scan_duration,
-            })
+            .mlme_scan(MlmeScanRequest { scan_type: ScanType::Ed, channel_mask, scan_duration })
             .await
             .map_err(|_| NwkStatus::StartupFailure)?;
 
         // Pick channel with lowest energy
-        let best_channel = ed_result
-            .energy_list
-            .iter()
-            .min_by_key(|ed| ed.energy)
-            .map(|ed| ed.channel)
-            .unwrap_or(15); // Default to ch 15
+        let best_channel = ed_result.energy_list.iter().min_by_key(|ed| ed.energy).map(|ed| ed.channel).unwrap_or(15); // Default to ch 15
 
         // Generate a PAN ID from the platform entropy source.
         let mut pan_id_bytes = [0u8; 2];
-        self.mac
-            .fill_random(&mut pan_id_bytes)
-            .map_err(|_| NwkStatus::StartupFailure)?;
+        self.mac.fill_random(&mut pan_id_bytes).map_err(|_| NwkStatus::StartupFailure)?;
         let pan_id = PanId(u16::from_le_bytes(pan_id_bytes) & 0x3FFF);
 
         // Configure MAC
         self.mac
-            .mlme_set(
-                PibAttribute::MacShortAddress,
-                PibValue::ShortAddress(ShortAddress::COORDINATOR),
-            )
+            .mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::COORDINATOR))
             .await
             .map_err(|_| NwkStatus::StartupFailure)?;
         self.mac
@@ -648,20 +604,13 @@ impl<M: MacDriver> NwkLayer<M> {
         self.nib.set_nwk_update_id(0);
 
         // Read our IEEE address from MAC
-        if let Ok(PibValue::ExtendedAddress(addr)) =
-            self.mac.mlme_get(PibAttribute::MacExtendedAddress).await
-        {
+        if let Ok(PibValue::ExtendedAddress(addr)) = self.mac.mlme_get(PibAttribute::MacExtendedAddress).await {
             self.nib.ieee_address = addr;
             self.nib.extended_pan_id = addr; // Use own IEEE as extended PAN ID
         }
 
         self.joined = true;
-        log::info!(
-            "[NWK] Network formed: PAN 0x{:04X} ch {} addr 0x{:04X}",
-            pan_id.0,
-            best_channel,
-            0x0000u16
-        );
+        log::info!("[NWK] Network formed: PAN 0x{:04X} ch {} addr 0x{:04X}", pan_id.0, best_channel, 0x0000u16);
 
         Ok(())
     }
@@ -678,8 +627,7 @@ impl<M: MacDriver> NwkLayer<M> {
         method: JoinMethod,
     ) -> Result<ShortAddress, NwkStatus> {
         let mut volatile_commit = |_| true;
-        self.nlme_join_with_replay_commit(network, method, &mut volatile_commit)
-            .await
+        self.nlme_join_with_replay_commit(network, method, &mut volatile_commit).await
     }
 
     /// Join by MAC association.
@@ -692,10 +640,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// generic dispatcher instantiates `join_via_rejoin` with a *volatile*
     /// commit closure as well — a second full copy of the rejoin path in every
     /// image, beside the durable one the stack actually uses.
-    pub async fn nlme_join_association(
-        &mut self,
-        network: &NetworkDescriptor,
-    ) -> Result<ShortAddress, NwkStatus> {
+    pub async fn nlme_join_association(&mut self, network: &NetworkDescriptor) -> Result<ShortAddress, NwkStatus> {
         self.join_via_association(network).await
     }
 
@@ -713,17 +658,12 @@ impl<M: MacDriver> NwkLayer<M> {
         match method {
             JoinMethod::Association => self.join_via_association(network).await,
             JoinMethod::Rejoin => self.join_via_rejoin(network, true, replay_commit).await,
-            JoinMethod::TrustCenterRejoin => {
-                self.join_via_rejoin(network, false, replay_commit).await
-            }
+            JoinMethod::TrustCenterRejoin => self.join_via_rejoin(network, false, replay_commit).await,
             JoinMethod::Direct => Err(NwkStatus::InvalidRequest),
         }
     }
 
-    async fn join_via_association(
-        &mut self,
-        network: &NetworkDescriptor,
-    ) -> Result<ShortAddress, NwkStatus> {
+    async fn join_via_association(&mut self, network: &NetworkDescriptor) -> Result<ShortAddress, NwkStatus> {
         nwk_diag!(
             "[NWK] join_assoc: pan=0x{:04X} ch={} via=0x{:04X} permit={} ed_cap={} rtr_cap={}",
             network.pan_id.0,
@@ -739,12 +679,12 @@ impl<M: MacDriver> NwkLayer<M> {
             DeviceType::Router if !network.router_capacity => {
                 nwk_diag!("[NWK] join rejected: no router capacity");
                 return Err(NwkStatus::NotPermitted);
-            }
+            },
             DeviceType::EndDevice if !network.end_device_capacity => {
                 nwk_diag!("[NWK] join rejected: no end-device capacity");
                 return Err(NwkStatus::NotPermitted);
-            }
-            _ => {}
+            },
+            _ => {},
         }
         if !network.permit_joining {
             nwk_diag!("[NWK] join rejected: association permit is closed");
@@ -764,17 +704,14 @@ impl<M: MacDriver> NwkLayer<M> {
         );
 
         // Perform MAC association
-        let join_target = if network.router_address.0 != 0xFFFF {
-            network.router_address
-        } else {
-            ShortAddress::COORDINATOR
-        };
+        let join_target =
+            if network.router_address.0 != 0xFFFF { network.router_address } else { ShortAddress::COORDINATOR };
         let coord_addr = MacAddress::Short(network.pan_id, join_target);
         let result = self
             .mac
             .mlme_associate(MlmeAssociateRequest {
-                channel: network.logical_channel,
-                coord_address: coord_addr,
+                channel:         network.logical_channel,
+                coord_address:   coord_addr,
                 capability_info: cap,
             })
             .await
@@ -786,11 +723,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 }
             })?;
 
-        nwk_diag!(
-            "[NWK] assoc result: status={:?} addr=0x{:04X}",
-            result.status,
-            result.short_address.0,
-        );
+        nwk_diag!("[NWK] assoc result: status={:?} addr=0x{:04X}", result.status, result.short_address.0,);
 
         if result.status != AssociationStatus::Success {
             return Err(NwkStatus::NotPermitted);
@@ -813,54 +746,30 @@ impl<M: MacDriver> NwkLayer<M> {
         self.nib.reset_end_device_timeout_negotiation();
 
         // Set macCoordShortAddress so MAC layer knows the parent for mlme_poll
-        let _ = self
-            .mac
-            .mlme_set(
-                PibAttribute::MacCoordShortAddress,
-                PibValue::ShortAddress(join_target),
-            )
-            .await;
+        let _ = self.mac.mlme_set(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(join_target)).await;
 
         // Set MAC PAN ID — critical for outgoing frames to have correct PAN
-        let _ = self
-            .mac
-            .mlme_set(PibAttribute::MacPanId, PibValue::PanId(network.pan_id))
-            .await;
+        let _ = self.mac.mlme_set(PibAttribute::MacPanId, PibValue::PanId(network.pan_id)).await;
 
         // Set our MAC short address — needed for source addressing in TX frames
-        let _ = self
-            .mac
-            .mlme_set(
-                PibAttribute::MacShortAddress,
-                PibValue::ShortAddress(result.short_address),
-            )
-            .await;
+        let _ = self.mac.mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(result.short_address)).await;
 
         // Read our IEEE address
-        if let Ok(PibValue::ExtendedAddress(addr)) =
-            self.mac.mlme_get(PibAttribute::MacExtendedAddress).await
-        {
+        if let Ok(PibValue::ExtendedAddress(addr)) = self.mac.mlme_get(PibAttribute::MacExtendedAddress).await {
             self.nib.ieee_address = addr;
         }
 
-        // Set depth from beacon's device_depth + 1 (our depth is one hop deeper than parent)
+        // Set depth from beacon's device_depth + 1 (our depth is one hop deeper
+        // than parent)
         self.nib.depth = network.depth.saturating_add(1);
 
         // Update MAC PIB
-        let _ = self
-            .mac
-            .mlme_set(
-                PibAttribute::MacRxOnWhenIdle,
-                PibValue::Bool(self.rx_on_when_idle),
-            )
-            .await;
+        let _ = self.mac.mlme_set(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(self.rx_on_when_idle)).await;
 
         // Add parent to neighbor table — use actual join target info
         // Try to get coordinator IEEE from MAC PIB (cached from association)
-        let parent_ieee = if let Ok(PibValue::ExtendedAddress(addr)) = self
-            .mac
-            .mlme_get(PibAttribute::MacCoordExtendedAddress)
-            .await
+        let parent_ieee = if let Ok(PibValue::ExtendedAddress(addr)) =
+            self.mac.mlme_get(PibAttribute::MacCoordExtendedAddress).await
         {
             addr
         } else {
@@ -928,8 +837,7 @@ impl<M: MacDriver> NwkLayer<M> {
         replay_commit: &mut dyn FnMut(crate::security::NwkReplayCounter) -> bool,
     ) -> Result<ShortAddress, NwkStatus> {
         self.rejoin_diagnostics.stage = 1;
-        self.rejoin_diagnostics.candidate_attempts =
-            self.rejoin_diagnostics.candidate_attempts.saturating_add(1);
+        self.rejoin_diagnostics.candidate_attempts = self.rejoin_diagnostics.candidate_attempts.saturating_add(1);
         self.rejoin_diagnostics.last_parent = network.router_address.0;
 
         // R22 §3.6.1.4.1/§3.6.1.4.2 — never rejoin through a candidate that is
@@ -978,37 +886,15 @@ impl<M: MacDriver> NwkLayer<M> {
         // APS link key.
 
         // Switch to the target channel
-        let _ = self
-            .mac
-            .mlme_set(
-                PibAttribute::PhyCurrentChannel,
-                PibValue::U8(network.logical_channel),
-            )
-            .await;
-        let _ = self
-            .mac
-            .mlme_set(PibAttribute::MacPanId, PibValue::PanId(network.pan_id))
-            .await;
+        let _ = self.mac.mlme_set(PibAttribute::PhyCurrentChannel, PibValue::U8(network.logical_channel)).await;
+        let _ = self.mac.mlme_set(PibAttribute::MacPanId, PibValue::PanId(network.pan_id)).await;
         // Set MAC short address so the MAC address filter accepts the
         // unicast Rejoin Response addressed to our restored NWK address.
-        let _ = self
-            .mac
-            .mlme_set(
-                PibAttribute::MacShortAddress,
-                PibValue::ShortAddress(self.nib.network_address),
-            )
-            .await;
-        let _ = self
-            .mac
-            .mlme_set(
-                PibAttribute::MacCoordShortAddress,
-                PibValue::ShortAddress(network.router_address),
-            )
-            .await;
-        let _ = self
-            .mac
-            .mlme_set(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true))
-            .await;
+        let _ =
+            self.mac.mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(self.nib.network_address)).await;
+        let _ =
+            self.mac.mlme_set(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(network.router_address)).await;
+        let _ = self.mac.mlme_set(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true)).await;
 
         // Build NWK Rejoin Request frame
         let cap_byte = zigbee_capability_info(self.device_type, self.rx_on_when_idle);
@@ -1016,27 +902,27 @@ impl<M: MacDriver> NwkLayer<M> {
         let seq = self.nib.next_seq();
         let mut nwk_frame_buf = [0u8; 64];
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type: NwkFrameType::Command as u8,
-                protocol_version: 0x02,
-                discover_route: 0,
-                multicast: false,
-                security: secured,
-                source_route: false,
-                dst_ieee_present: false,
-                src_ieee_present: true,
+            frame_control:     NwkFrameControl {
+                frame_type:           NwkFrameType::Command as u8,
+                protocol_version:     0x02,
+                discover_route:       0,
+                multicast:            false,
+                security:             secured,
+                source_route:         false,
+                dst_ieee_present:     false,
+                src_ieee_present:     true,
                 // EDI indicates forwarding on behalf of a child. A device
                 // selecting a new prospective parent clears it during rejoin.
                 end_device_initiator: false,
             },
-            dst_addr: network.router_address,
-            src_addr: self.nib.network_address,
-            radius: 1,
-            seq_number: seq,
-            dst_ieee: None,
-            src_ieee: Some(self.nib.ieee_address),
+            dst_addr:          network.router_address,
+            src_addr:          self.nib.network_address,
+            radius:            1,
+            seq_number:        seq,
+            dst_ieee:          None,
+            src_ieee:          Some(self.nib.ieee_address),
             multicast_control: None,
-            source_route: None,
+            source_route:      None,
         };
 
         let hdr_len = header.serialize(&mut nwk_frame_buf);
@@ -1053,23 +939,16 @@ impl<M: MacDriver> NwkLayer<M> {
             };
             let sec_hdr = crate::security::NwkSecurityHeader {
                 security_control: crate::security::NwkSecurityHeader::ZIGBEE_DEFAULT,
-                frame_counter: self
-                    .nib
-                    .next_frame_counter()
-                    .ok_or(NwkStatus::InvalidRequest)?,
+                frame_counter: self.nib.next_frame_counter().ok_or(NwkStatus::InvalidRequest)?,
                 source_address: self.nib.ieee_address,
                 key_seq_number,
             };
             let sec_hdr_len = sec_hdr.serialize(&mut nwk_frame_buf[hdr_len..]);
             let aad_len = hdr_len + sec_hdr_len;
 
-            if let Some(encrypted) = self.security.encrypt_with(
-                &mut self.mac,
-                &nwk_frame_buf[..aad_len],
-                &cmd_payload,
-                &key,
-                &sec_hdr,
-            ) {
+            if let Some(encrypted) =
+                self.security.encrypt_with(&mut self.mac, &nwk_frame_buf[..aad_len], &cmd_payload, &key, &sec_hdr)
+            {
                 if aad_len + encrypted.len() > nwk_frame_buf.len() {
                     return Err(NwkStatus::FrameTooLong);
                 }
@@ -1092,34 +971,28 @@ impl<M: MacDriver> NwkLayer<M> {
             .mac
             .mcps_data(zigbee_mac::McpsDataRequest {
                 src_addr_mode: zigbee_mac::AddressMode::Short,
-                dst_address: MacAddress::Short(network.pan_id, network.router_address),
-                payload: &nwk_frame_buf[..total_len],
-                msdu_handle: seq,
-                tx_options: zigbee_mac::TxOptions {
-                    ack_tx: true,
-                    ..Default::default()
-                },
+                dst_address:   MacAddress::Short(network.pan_id, network.router_address),
+                payload:       &nwk_frame_buf[..total_len],
+                msdu_handle:   seq,
+                tx_options:    zigbee_mac::TxOptions { ack_tx: true, ..Default::default() },
             })
             .await;
         if let Err(error) = tx_result {
             let status = match error {
                 MacError::NoAck => {
-                    self.rejoin_diagnostics.no_ack_failures =
-                        self.rejoin_diagnostics.no_ack_failures.saturating_add(1);
+                    self.rejoin_diagnostics.no_ack_failures = self.rejoin_diagnostics.no_ack_failures.saturating_add(1);
                     NwkStatus::NoNetworks
-                }
+                },
                 MacError::ChannelAccessFailure => {
-                    self.rejoin_diagnostics.channel_access_failures = self
-                        .rejoin_diagnostics
-                        .channel_access_failures
-                        .saturating_add(1);
+                    self.rejoin_diagnostics.channel_access_failures =
+                        self.rejoin_diagnostics.channel_access_failures.saturating_add(1);
                     NwkStatus::NoNetworks
-                }
+                },
                 _ => {
                     self.rejoin_diagnostics.other_tx_failures =
                         self.rejoin_diagnostics.other_tx_failures.saturating_add(1);
                     NwkStatus::StartupFailure
-                }
+                },
             };
             self.rejoin_diagnostics.stage = 2;
             self.rejoin_diagnostics.last_status = status as u8;
@@ -1140,39 +1013,26 @@ impl<M: MacDriver> NwkLayer<M> {
             if attempt >= MAX_RX_ATTEMPTS {
                 break;
             }
-            let elapsed = self
-                .mac
-                .monotonic_micros()
-                .wrapping_sub(response_wait_started);
+            let elapsed = self.mac.monotonic_micros().wrapping_sub(response_wait_started);
             if elapsed >= REJOIN_RESPONSE_WAIT_US {
                 break;
             }
             let response_time_remaining = REJOIN_RESPONSE_WAIT_US.saturating_sub(elapsed);
             attempt += 1;
-            self.rejoin_diagnostics.poll_attempts =
-                self.rejoin_diagnostics.poll_attempts.saturating_add(1);
+            self.rejoin_diagnostics.poll_attempts = self.rejoin_diagnostics.poll_attempts.saturating_add(1);
 
             let frame = if sleepy {
                 match self.mac.mlme_poll_timeout(response_time_remaining).await {
                     Ok(Some(frame)) => frame,
                     Ok(None) | Err(_) => {
-                        let elapsed = self
-                            .mac
-                            .monotonic_micros()
-                            .wrapping_sub(response_wait_started);
+                        let elapsed = self.mac.monotonic_micros().wrapping_sub(response_wait_started);
                         let remaining = REJOIN_RESPONSE_WAIT_US.saturating_sub(elapsed);
-                        self.mac
-                            .delay_micros(SLEEPY_POLL_INTERVAL_US.min(remaining))
-                            .await;
+                        self.mac.delay_micros(SLEEPY_POLL_INTERVAL_US.min(remaining)).await;
                         continue;
-                    }
+                    },
                 }
             } else {
-                match self
-                    .mac
-                    .mcps_data_indication_timeout(response_time_remaining)
-                    .await
-                {
+                match self.mac.mcps_data_indication_timeout(response_time_remaining).await {
                     Ok(indication) => indication.payload,
                     Err(_) => break,
                 }
@@ -1183,13 +1043,9 @@ impl<M: MacDriver> NwkLayer<M> {
             let (hdr, consumed) = match NwkHeader::parse(data) {
                 Some(v) => v,
                 None => {
-                    log::info!(
-                        "[NWK] Rejoin RX #{}: not NWK ({} bytes)",
-                        attempt,
-                        data.len()
-                    );
+                    log::info!("[NWK] Rejoin RX #{}: not NWK ({} bytes)", attempt, data.len());
                     continue;
-                }
+                },
             };
 
             let ft = hdr.frame_control.frame_type;
@@ -1221,14 +1077,13 @@ impl<M: MacDriver> NwkLayer<M> {
             // Get command payload — may need NWK decryption
             let cmd_data = if hdr.frame_control.security {
                 let after_hdr = &data[consumed..];
-                let (sec_hdr, sec_consumed) =
-                    match crate::security::NwkSecurityHeader::parse(after_hdr) {
-                        Some(v) => v,
-                        None => {
-                            log::warn!("[NWK] Rejoin RX #{}: bad security header", attempt);
-                            continue;
-                        }
-                    };
+                let (sec_hdr, sec_consumed) = match crate::security::NwkSecurityHeader::parse(after_hdr) {
+                    Some(v) => v,
+                    None => {
+                        log::warn!("[NWK] Rejoin RX #{}: bad security header", attempt);
+                        continue;
+                    },
+                };
                 if sec_hdr.source_address != parent_ieee
                     || self.incoming_replay_admission(
                         &sec_hdr.source_address,
@@ -1247,17 +1102,14 @@ impl<M: MacDriver> NwkLayer<M> {
                 let key = match self.security.key_by_seq(sec_hdr.key_seq_number) {
                     Some(k) => k.key,
                     None => {
-                        log::warn!(
-                            "[NWK] Rejoin RX #{}: unknown key seq {}",
-                            attempt,
-                            sec_hdr.key_seq_number
-                        );
+                        log::warn!("[NWK] Rejoin RX #{}: unknown key seq {}", attempt, sec_hdr.key_seq_number);
                         continue;
-                    }
+                    },
                 };
                 let aad_len = consumed + sec_consumed;
                 // AAD must use ACTUAL security level (5), not OTA value (0).
-                // Patch the security control byte (first byte after NWK header).
+                // Patch the security control byte (first byte after NWK
+                // header).
                 let mut aad_buf = [0u8; 64];
                 let copy_len = aad_len.min(aad_buf.len());
                 aad_buf[..copy_len].copy_from_slice(&data[..copy_len]);
@@ -1271,31 +1123,24 @@ impl<M: MacDriver> NwkLayer<M> {
                 ) {
                     Some(v) => {
                         let replay = crate::security::NwkReplayCounter {
-                            source: sec_hdr.source_address,
-                            key_sequence: sec_hdr.key_seq_number,
+                            source:          sec_hdr.source_address,
+                            key_sequence:    sec_hdr.key_seq_number,
                             key_fingerprint: zigbee_crypto::key_fingerprint(&key),
-                            counter: sec_hdr.frame_counter,
+                            counter:         sec_hdr.frame_counter,
                         };
                         if !replay_commit(replay) {
-                            log::error!(
-                                "[NWK] Rejoin RX #{}: durable replay commit failed",
-                                attempt
-                            );
+                            log::error!("[NWK] Rejoin RX #{}: durable replay commit failed", attempt);
                             continue;
                         }
                         if !self.commit_replay_floor(replay, Some(&parent_ieee)) {
                             continue;
                         }
                         v
-                    }
+                    },
                     None => {
-                        log::warn!(
-                            "[NWK] Rejoin RX #{}: decrypt failed (fc={})",
-                            attempt,
-                            sec_hdr.frame_counter
-                        );
+                        log::warn!("[NWK] Rejoin RX #{}: decrypt failed (fc={})", attempt, sec_hdr.frame_counter);
                         continue;
-                    }
+                    },
                 }
             } else {
                 let payload = &data[consumed..];
@@ -1304,7 +1149,8 @@ impl<M: MacDriver> NwkLayer<M> {
                 v
             };
 
-            // Rejoin Response: cmd_id(0x07) + new_short_addr(2) + rejoin_status(1)
+            // Rejoin Response: cmd_id(0x07) + new_short_addr(2) +
+            // rejoin_status(1)
             log::info!(
                 "[NWK] Rejoin RX #{}: decrypted cmd_id=0x{:02X} len={}",
                 attempt,
@@ -1320,7 +1166,8 @@ impl<M: MacDriver> NwkLayer<M> {
                     self.rejoin_diagnostics.last_status = 0;
                     log::info!("[NWK] Rejoin accepted, new addr=0x{:04X}", new_addr);
                     self.nib.network_address = ShortAddress(new_addr);
-                    // Refresh parent address to the sender of the rejoin response
+                    // Refresh parent address to the sender of the rejoin
+                    // response
                     self.nib.parent_address = hdr.src_addr;
                     // Authoritative parent assignment — renegotiate the R22
                     // End Device Timeout with the parent that accepted us.
@@ -1337,22 +1184,13 @@ impl<M: MacDriver> NwkLayer<M> {
                     self.nib.depth = network.depth.saturating_add(1);
                     let _ = self
                         .mac
-                        .mlme_set(
-                            PibAttribute::MacShortAddress,
-                            PibValue::ShortAddress(ShortAddress(new_addr)),
-                        )
+                        .mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(new_addr)))
                         .await;
                     let _ = self
                         .mac
-                        .mlme_set(
-                            PibAttribute::MacCoordShortAddress,
-                            PibValue::ShortAddress(hdr.src_addr),
-                        )
+                        .mlme_set(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(hdr.src_addr))
                         .await;
-                    let _ = self
-                        .mac
-                        .mlme_set(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true))
-                        .await;
+                    let _ = self.mac.mlme_set(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true)).await;
                     // Update parent neighbor entry
                     let parent_device_type = if hdr.src_addr == ShortAddress::COORDINATOR {
                         NeighborDeviceType::Coordinator
@@ -1369,8 +1207,8 @@ impl<M: MacDriver> NwkLayer<M> {
                         relationship: Relationship::Parent,
                         lqi: network.lqi,
                         // R22 §3.6.1.5: the outgoing cost is the neighbor's own
-                        // measurement and stays unknown until a Link Status naming
-                        // this device arrives (§3.6.3.4.2).
+                        // measurement and stays unknown until a Link Status
+                        // naming this device arrives (§3.6.3.4.2).
                         incoming_cost: crate::neighbor::link_cost_from_lqi(network.lqi),
                         outgoing_cost: 0,
                         link_status_age: 0,
@@ -1399,10 +1237,7 @@ impl<M: MacDriver> NwkLayer<M> {
             }
         }
 
-        log::warn!(
-            "[NWK] Rejoin response not received after {} attempts",
-            attempt
-        );
+        log::warn!("[NWK] Rejoin response not received after {} attempts", attempt);
         self.rejoin_diagnostics.stage = 4;
         self.rejoin_diagnostics.last_status = NwkStatus::NoNetworks as u8;
         Err(NwkStatus::NoNetworks)
@@ -1420,34 +1255,30 @@ impl<M: MacDriver> NwkLayer<M> {
         let seq = self.nib.next_seq();
         let mut buf = [0u8; 128];
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type: NwkFrameType::Command as u8,
-                protocol_version: 0x02,
-                discover_route: 0,
-                multicast: false,
-                security: self.nib.security_enabled,
-                source_route: false,
-                dst_ieee_present: false,
-                src_ieee_present: true,
+            frame_control:     NwkFrameControl {
+                frame_type:           NwkFrameType::Command as u8,
+                protocol_version:     0x02,
+                discover_route:       0,
+                multicast:            false,
+                security:             self.nib.security_enabled,
+                source_route:         false,
+                dst_ieee_present:     false,
+                src_ieee_present:     true,
                 end_device_initiator: false,
             },
-            dst_addr: ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
-            src_addr: self.nib.network_address,
-            radius: 1,
-            seq_number: seq,
-            dst_ieee: None,
-            src_ieee: Some(self.nib.ieee_address),
+            dst_addr:          ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
+            src_addr:          self.nib.network_address,
+            radius:            1,
+            seq_number:        seq,
+            dst_ieee:          None,
+            src_ieee:          Some(self.nib.ieee_address),
             multicast_control: None,
-            source_route: None,
+            source_route:      None,
         };
         let hdr_len = header.serialize(&mut buf);
 
         // Leave command payload: command ID + options byte
-        let leave_cmd = crate::frames::LeaveCommand {
-            remove_children: false,
-            request: false,
-            rejoin,
-        };
+        let leave_cmd = crate::frames::LeaveCommand { remove_children: false, request: false, rejoin };
         let payload = [0x04u8, leave_cmd.serialize()]; // cmd_id=Leave, options
 
         let total_len;
@@ -1458,10 +1289,7 @@ impl<M: MacDriver> NwkLayer<M> {
             };
             let sec_hdr = crate::security::NwkSecurityHeader {
                 security_control: crate::security::NwkSecurityHeader::ZIGBEE_DEFAULT,
-                frame_counter: self
-                    .nib
-                    .next_frame_counter()
-                    .ok_or(NwkStatus::InvalidRequest)?,
+                frame_counter: self.nib.next_frame_counter().ok_or(NwkStatus::InvalidRequest)?,
                 source_address: self.nib.ieee_address,
                 key_seq_number,
             };
@@ -1469,8 +1297,7 @@ impl<M: MacDriver> NwkLayer<M> {
             let aad_len = hdr_len + sec_hdr_len;
 
             if let Some(encrypted) =
-                self.security
-                    .encrypt_with(&mut self.mac, &buf[..aad_len], &payload, &key, &sec_hdr)
+                self.security.encrypt_with(&mut self.mac, &buf[..aad_len], &payload, &key, &sec_hdr)
             {
                 if aad_len + encrypted.len() > buf.len() {
                     return Err(NwkStatus::FrameTooLong);
@@ -1491,13 +1318,10 @@ impl<M: MacDriver> NwkLayer<M> {
             .mac
             .mcps_data(zigbee_mac::McpsDataRequest {
                 src_addr_mode: zigbee_mac::AddressMode::Short,
-                dst_address: MacAddress::Short(self.nib.pan_id, ShortAddress::BROADCAST),
-                payload: &buf[..total_len],
-                msdu_handle: seq,
-                tx_options: zigbee_mac::TxOptions {
-                    ack_tx: false,
-                    ..Default::default()
-                },
+                dst_address:   MacAddress::Short(self.nib.pan_id, ShortAddress::BROADCAST),
+                payload:       &buf[..total_len],
+                msdu_handle:   seq,
+                tx_options:    zigbee_mac::TxOptions { ack_tx: false, ..Default::default() },
             })
             .await
             .map_err(|_| NwkStatus::SyncFailure)?;
@@ -1507,8 +1331,8 @@ impl<M: MacDriver> NwkLayer<M> {
             .mac
             .mlme_disassociate(MlmeDisassociateRequest {
                 device_address: MacAddress::Short(self.nib.pan_id, self.nib.parent_address),
-                reason: DisassociateReason::DeviceLeave,
-                tx_indirect: false,
+                reason:         DisassociateReason::DeviceLeave,
+                tx_indirect:    false,
             })
             .await;
 
@@ -1599,10 +1423,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         // Phase 3 — all 2.4 GHz channels
-        if let Ok(addr) = self
-            .try_rejoin_on_mask(ChannelMask::ALL_2_4GHZ, &saved_ext_pan)
-            .await
-        {
+        if let Ok(addr) = self.try_rejoin_on_mask(ChannelMask::ALL_2_4GHZ, &saved_ext_pan).await {
             return Ok(addr);
         }
 
@@ -1618,8 +1439,7 @@ impl<M: MacDriver> NwkLayer<M> {
         ext_pan: &IeeeAddress,
     ) -> Result<ShortAddress, NwkStatus> {
         let mut networks = self.nlme_network_discovery(mask, 3).await?;
-        let criteria =
-            RejoinParentCriteria::new(*ext_pan, self.nib.nwk_update_id(), self.device_type());
+        let criteria = RejoinParentCriteria::new(*ext_pan, self.nib.nwk_update_id(), self.device_type());
         let criteria = if self.nib.parent_address == ShortAddress(0xFFFF) {
             criteria
         } else {
@@ -1627,10 +1447,7 @@ impl<M: MacDriver> NwkLayer<M> {
         };
         let suitable = criteria.select(&mut networks);
         if suitable == 0 {
-            log::warn!(
-                "[NWK] Orphan recovery: {} beacon(s), none suitable as rejoin parent",
-                networks.len()
-            );
+            log::warn!("[NWK] Orphan recovery: {} beacon(s), none suitable as rejoin parent", networks.len());
             return Err(NwkStatus::NoNetworks);
         }
         for net in &networks[..suitable] {
@@ -1638,10 +1455,10 @@ impl<M: MacDriver> NwkLayer<M> {
                 Ok(addr) => {
                     log::info!("[NWK] Orphan recovery succeeded — addr=0x{:04X}", addr.0);
                     return Ok(addr);
-                }
+                },
                 Err(e) => {
                     log::debug!("[NWK] Rejoin attempt failed: {:?}", e);
-                }
+                },
             }
         }
         Err(NwkStatus::NoNetworks)
@@ -1651,7 +1468,8 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Open or close the network for joining.
     ///
-    /// Duration: 0 = close, 0xFF = open permanently, 1-254 = open for N seconds.
+    /// Duration: 0 = close, 0xFF = open permanently, 1-254 = open for N
+    /// seconds.
     pub async fn nlme_permit_joining(&mut self, duration: u8) -> Result<(), NwkStatus> {
         if self.device_type == DeviceType::EndDevice {
             return Err(NwkStatus::InvalidRequest);
@@ -1660,10 +1478,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Commit the NIB only after the MAC accepts the matching PIB state so
         // policy and over-the-air association handling cannot diverge.
         self.mac
-            .mlme_set(
-                PibAttribute::MacAssociationPermit,
-                PibValue::Bool(duration != 0),
-            )
+            .mlme_set(PibAttribute::MacAssociationPermit, PibValue::Bool(duration != 0))
             .await
             .map_err(|_| NwkStatus::InvalidRequest)?;
         self.nib.permit_joining = duration != 0;
@@ -1708,27 +1523,20 @@ impl<M: MacDriver> NwkLayer<M> {
         // Start MAC (non-beacon mode)
         self.mac
             .mlme_start(MlmeStartRequest {
-                pan_id: self.nib.pan_id,
-                channel: self.nib.logical_channel,
-                beacon_order: 15,
+                pan_id:           self.nib.pan_id,
+                channel:          self.nib.logical_channel,
+                beacon_order:     15,
                 superframe_order: 15,
-                pan_coordinator: false,
+                pan_coordinator:  false,
                 battery_life_ext: false,
             })
             .await
             .map_err(|_| NwkStatus::StartupFailure)?;
 
         // Ensure RX on when idle
-        let _ = self
-            .mac
-            .mlme_set(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true))
-            .await;
+        let _ = self.mac.mlme_set(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true)).await;
 
-        log::info!(
-            "[NWK] Router started on PAN 0x{:04X} ch {}",
-            self.nib.pan_id.0,
-            self.nib.logical_channel
-        );
+        log::info!("[NWK] Router started on PAN 0x{:04X} ch {}", self.nib.pan_id.0, self.nib.logical_channel);
         Ok(())
     }
 
@@ -1743,11 +1551,7 @@ impl<M: MacDriver> NwkLayer<M> {
         scan_duration: u8,
     ) -> Result<MlmeScanConfirm, NwkStatus> {
         self.mac
-            .mlme_scan(MlmeScanRequest {
-                scan_type: ScanType::Ed,
-                channel_mask,
-                scan_duration,
-            })
+            .mlme_scan(MlmeScanRequest { scan_type: ScanType::Ed, channel_mask, scan_duration })
             .await
             .map_err(|_| NwkStatus::InvalidRequest)
     }
@@ -1785,9 +1589,7 @@ impl<M: MacDriver> NwkLayer<M> {
             self.abort_lifecycle_persistence();
         }
 
-        self.mac
-            .mlme_reset(!warm_start)
-            .map_err(|_| NwkStatus::InvalidRequest)?;
+        self.mac.mlme_reset(!warm_start).map_err(|_| NwkStatus::InvalidRequest)?;
 
         Ok(())
     }
@@ -1819,56 +1621,37 @@ mod tests {
 
     #[test]
     fn bounded_descriptor_sort_orders_by_lqi_and_preserves_ties() {
-        let mut networks = [
-            descriptor(0x0001, 100),
-            descriptor(0x0002, 200),
-            descriptor(0x0003, 200),
-            descriptor(0x0004, 50),
-        ];
+        let mut networks =
+            [descriptor(0x0001, 100), descriptor(0x0002, 200), descriptor(0x0003, 200), descriptor(0x0004, 50)];
 
-        sort_network_descriptors_by(&mut networks, |candidate, current| {
-            candidate.lqi > current.lqi
-        });
+        sort_network_descriptors_by(&mut networks, |candidate, current| candidate.lqi > current.lqi);
 
-        assert_eq!(
-            networks.map(|network| network.router_address),
-            [
-                ShortAddress(0x0002),
-                ShortAddress(0x0003),
-                ShortAddress(0x0001),
-                ShortAddress(0x0004),
-            ]
-        );
+        assert_eq!(networks.map(|network| network.router_address), [
+            ShortAddress(0x0002),
+            ShortAddress(0x0003),
+            ShortAddress(0x0001),
+            ShortAddress(0x0004),
+        ]);
     }
 
     #[test]
     fn bounded_descriptor_sort_supports_parent_preference() {
         let previous_parent = ShortAddress(0x0001);
-        let mut networks = [
-            descriptor(0x0002, 220),
-            descriptor(0x0001, 80),
-            descriptor(0x0003, 180),
-        ];
+        let mut networks = [descriptor(0x0002, 220), descriptor(0x0001, 80), descriptor(0x0003, 180)];
 
         sort_network_descriptors_by(&mut networks, |candidate, current| {
-            match (
-                candidate.router_address == previous_parent,
-                current.router_address == previous_parent,
-            ) {
+            match (candidate.router_address == previous_parent, current.router_address == previous_parent) {
                 (true, false) => true,
                 (false, true) => false,
                 _ => candidate.lqi > current.lqi,
             }
         });
 
-        assert_eq!(
-            networks.map(|network| network.router_address),
-            [
-                ShortAddress(0x0001),
-                ShortAddress(0x0002),
-                ShortAddress(0x0003),
-            ]
-        );
+        assert_eq!(networks.map(|network| network.router_address), [
+            ShortAddress(0x0001),
+            ShortAddress(0x0002),
+            ShortAddress(0x0003),
+        ]);
     }
 
     // ── R22 rejoin parent selection (§3.6.1.4.2) ────────────
@@ -2022,18 +1805,12 @@ mod tests {
 
         // Link cost above MAX_PARENT_LINK_COST is unusable — a hard gate, not
         // a ranking penalty.
-        assert_eq!(
-            criteria.link_cost(&candidate(0x0002, UNUSABLE_LQI, 0x05, 1, REJOIN_EPID)),
-            None
-        );
+        assert_eq!(criteria.link_cost(&candidate(0x0002, UNUSABLE_LQI, 0x05, 1, REJOIN_EPID)), None);
         assert!(!criteria.is_base_eligible(&candidate(0x0002, UNUSABLE_LQI, 0x05, 1, REJOIN_EPID)));
         // An unreported/zero LQI is not treated as a perfect link.
         assert!(!criteria.is_base_eligible(&candidate(0x0003, 0, 0x05, 1, REJOIN_EPID)));
         // The worst still-usable cost is accepted.
-        assert_eq!(
-            criteria.link_cost(&candidate(0x0004, WEAK_LQI, 0x05, 1, REJOIN_EPID)),
-            Some(MAX_PARENT_LINK_COST)
-        );
+        assert_eq!(criteria.link_cost(&candidate(0x0004, WEAK_LQI, 0x05, 1, REJOIN_EPID)), Some(MAX_PARENT_LINK_COST));
         assert!(criteria.is_base_eligible(&candidate(0x0004, WEAK_LQI, 0x05, 1, REJOIN_EPID)));
     }
 
@@ -2048,12 +1825,7 @@ mod tests {
             candidate_with_capacity(0x0004, UNUSABLE_LQI, 5, 0, false, false),
         ];
         let criteria = end_device_criteria(5);
-        assert_eq!(
-            criteria
-                .with_poor_link_fallback(false)
-                .select(&mut poor.clone()),
-            0
-        );
+        assert_eq!(criteria.with_poor_link_fallback(false).select(&mut poor.clone()), 0);
         // Fallback: other gates still apply, then depth, then link cost.
         assert_eq!(criteria.select(&mut poor), 2);
         assert_eq!(poor[0].router_address, ShortAddress(0x0002));
@@ -2061,10 +1833,8 @@ mod tests {
 
         // A single strictly usable parent wins outright; poor links are
         // not mixed in.
-        let mut mixed = [
-            candidate(0x0001, UNUSABLE_LQI, 5, 0, REJOIN_EPID),
-            candidate(0x0002, WEAK_LQI, 5, 3, REJOIN_EPID),
-        ];
+        let mut mixed =
+            [candidate(0x0001, UNUSABLE_LQI, 5, 0, REJOIN_EPID), candidate(0x0002, WEAK_LQI, 5, 3, REJOIN_EPID)];
         assert_eq!(criteria.select(&mut mixed), 1);
         assert_eq!(mixed[0].router_address, ShortAddress(0x0002));
     }
@@ -2111,10 +1881,7 @@ mod tests {
         ];
         assert_eq!(criteria.most_recent_update_id(&none), None);
         let mut strict = none.clone();
-        assert_eq!(
-            criteria.with_poor_link_fallback(false).select(&mut strict),
-            0
-        );
+        assert_eq!(criteria.with_poor_link_fallback(false).select(&mut strict), 0);
         // The poor-link fallback recovers only the unusable-cost candidate.
         let mut none = none;
         assert_eq!(criteria.select(&mut none), 1);
@@ -2145,9 +1912,7 @@ mod tests {
         // Every other gate still applies unchanged.
         assert!(!criteria.is_base_eligible(&candidate(0x0002, GOOD_LQI, 0x42, 1, OTHER_EPID)));
         assert!(!criteria.is_base_eligible(&candidate(0x0003, UNUSABLE_LQI, 0x42, 1, REJOIN_EPID)));
-        assert!(!criteria.is_base_eligible(&candidate_with_capacity(
-            0x0004, GOOD_LQI, 0x42, 1, true, false
-        )));
+        assert!(!criteria.is_base_eligible(&candidate_with_capacity(0x0004, GOOD_LQI, 0x42, 1, true, false)));
 
         // The known-state gate is unchanged by all this.
         let known = end_device_criteria(0x00);
@@ -2184,19 +1949,12 @@ mod tests {
 
         // Ambiguous half-window pair: neither is newer, so discovery order
         // decides — deterministically, and without inventing an ordering.
-        let ambiguous = [
-            candidate(0x0001, GOOD_LQI, 0x00, 0, REJOIN_EPID),
-            candidate(0x0002, GOOD_LQI, 0x80, 0, REJOIN_EPID),
-        ];
+        let ambiguous =
+            [candidate(0x0001, GOOD_LQI, 0x00, 0, REJOIN_EPID), candidate(0x0002, GOOD_LQI, 0x80, 0, REJOIN_EPID)];
         assert_eq!(criteria.most_recent_update_id(&ambiguous), Some(0x00));
-        let ambiguous_reversed = [
-            candidate(0x0002, GOOD_LQI, 0x80, 0, REJOIN_EPID),
-            candidate(0x0001, GOOD_LQI, 0x00, 0, REJOIN_EPID),
-        ];
-        assert_eq!(
-            criteria.most_recent_update_id(&ambiguous_reversed),
-            Some(0x80)
-        );
+        let ambiguous_reversed =
+            [candidate(0x0002, GOOD_LQI, 0x80, 0, REJOIN_EPID), candidate(0x0001, GOOD_LQI, 0x00, 0, REJOIN_EPID)];
+        assert_eq!(criteria.most_recent_update_id(&ambiguous_reversed), Some(0x80));
 
         // Ineligible candidates never seed or move the answer.
         let with_noise = [
@@ -2208,10 +1966,7 @@ mod tests {
         assert_eq!(criteria.most_recent_update_id(&with_noise), Some(0x02));
 
         // No eligible candidate at all is still "nothing to select".
-        assert_eq!(
-            criteria.most_recent_update_id(&[candidate(0x0001, GOOD_LQI, 0x02, 0, OTHER_EPID)]),
-            None
-        );
+        assert_eq!(criteria.most_recent_update_id(&[candidate(0x0001, GOOD_LQI, 0x02, 0, OTHER_EPID)]), None);
     }
 
     /// Unknown local state still narrows the scan to one update ID and then
@@ -2244,18 +1999,12 @@ mod tests {
 
         // A beacon that a fabricated local `0` would have called stale.
         let stale_looking = candidate(0x0001, GOOD_LQI, 0xF0, 1, REJOIN_EPID);
-        assert!(
-            nwk.rejoin_parent_criteria()
-                .is_base_eligible(&stale_looking)
-        );
+        assert!(nwk.rejoin_parent_criteria().is_base_eligible(&stale_looking));
 
         // Adopting an update state switches the gate on.
         nwk.nib.set_nwk_update_id(0x00);
         assert_eq!(nwk.rejoin_parent_criteria().nwk_update_id, Some(0x00));
-        assert!(
-            !nwk.rejoin_parent_criteria()
-                .is_base_eligible(&stale_looking)
-        );
+        assert!(!nwk.rejoin_parent_criteria().is_base_eligible(&stale_looking));
 
         // And clearing it takes the gate back off.
         nwk.nib.clear_nwk_update_id();
@@ -2328,10 +2077,8 @@ mod tests {
         assert_eq!(addresses(&networks), [0x0002, 0x0003, 0x0001]);
 
         // The previous parent never beats the normative depth rule.
-        let mut networks = [
-            candidate(0x0002, GOOD_LQI, 3, 3, REJOIN_EPID),
-            candidate(0x0001, WEAK_LQI, 3, 1, REJOIN_EPID),
-        ];
+        let mut networks =
+            [candidate(0x0002, GOOD_LQI, 3, 3, REJOIN_EPID), candidate(0x0001, WEAK_LQI, 3, 1, REJOIN_EPID)];
         assert_eq!(criteria.select(&mut networks), 2);
         assert_eq!(addresses(&networks), [0x0001, 0x0002]);
     }
@@ -2352,46 +2099,24 @@ mod tests {
 
         // 0x0005 is shallower than 0x0003, so depth puts it first.
         assert_eq!(suitable, 2);
-        assert_eq!(
-            addresses(&networks),
-            [0x0005, 0x0003, 0x0001, 0x0002, 0x0004, 0x0006]
-        );
-        let most_recent = criteria
-            .most_recent_update_id(&networks)
-            .expect("a suitable candidate exists");
-        assert!(
-            networks[..suitable]
-                .iter()
-                .all(|network| criteria.is_suitable(network, most_recent))
-        );
-        assert!(
-            networks[suitable..]
-                .iter()
-                .all(|network| !criteria.is_suitable(network, most_recent))
-        );
+        assert_eq!(addresses(&networks), [0x0005, 0x0003, 0x0001, 0x0002, 0x0004, 0x0006]);
+        let most_recent = criteria.most_recent_update_id(&networks).expect("a suitable candidate exists");
+        assert!(networks[..suitable].iter().all(|network| criteria.is_suitable(network, most_recent)));
+        assert!(networks[suitable..].iter().all(|network| !criteria.is_suitable(network, most_recent)));
     }
 
     #[test]
     fn rejoin_criteria_track_the_nib() {
-        let mut nwk = NwkLayer::new(
-            MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]),
-            DeviceType::EndDevice,
-        );
+        let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
         nwk.nib.extended_pan_id = REJOIN_EPID;
         nwk.nib.set_nwk_update_id(9);
 
         // No parent yet — nothing to prefer on a tie.
         assert_eq!(nwk.rejoin_parent_criteria(), end_device_criteria(9));
-        assert_eq!(
-            nwk.rejoin_parent_criteria().device_type,
-            DeviceType::EndDevice
-        );
+        assert_eq!(nwk.rejoin_parent_criteria().device_type, DeviceType::EndDevice);
 
         nwk.nib.parent_address = ShortAddress(0x1234);
-        assert_eq!(
-            nwk.rejoin_parent_criteria(),
-            end_device_criteria(9).with_previous_parent(ShortAddress(0x1234))
-        );
+        assert_eq!(nwk.rejoin_parent_criteria(), end_device_criteria(9).with_previous_parent(ShortAddress(0x1234)));
 
         // A router rejoins against the router capacity bit instead.
         let mut router = NwkLayer::new(MockMac::new([2; 8]), DeviceType::Router);
@@ -2405,26 +2130,14 @@ mod tests {
 
     #[test]
     fn zigbee_capability_bytes_match_reference_stack() {
-        assert_eq!(
-            zigbee_capability_info(DeviceType::EndDevice, false).to_byte(),
-            0x80
-        );
-        assert_eq!(
-            zigbee_capability_info(DeviceType::EndDevice, true).to_byte(),
-            0x88
-        );
-        assert_eq!(
-            zigbee_capability_info(DeviceType::Router, true).to_byte(),
-            0x8E
-        );
+        assert_eq!(zigbee_capability_info(DeviceType::EndDevice, false).to_byte(), 0x80);
+        assert_eq!(zigbee_capability_info(DeviceType::EndDevice, true).to_byte(), 0x88);
+        assert_eq!(zigbee_capability_info(DeviceType::Router, true).to_byte(), 0x8E);
     }
 
     #[test]
     fn rejoin_leave_preserves_previous_network_identity() {
-        let mut nwk = NwkLayer::new(
-            MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]),
-            DeviceType::EndDevice,
-        );
+        let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
         nwk.joined = true;
         nwk.nib.network_address = ShortAddress(0x1234);
         nwk.nib.pan_id = PanId(0xABCD);
@@ -2444,10 +2157,7 @@ mod tests {
 
     #[test]
     fn final_leave_clears_previous_network_identity() {
-        let mut nwk = NwkLayer::new(
-            MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]),
-            DeviceType::EndDevice,
-        );
+        let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
         nwk.joined = true;
         nwk.nib.network_address = ShortAddress(0x1234);
         nwk.nib.pan_id = PanId(0xABCD);
@@ -2469,10 +2179,8 @@ mod tests {
     fn sleepy_secure_rejoin_unicasts_and_polls_selected_parent() {
         const DEVICE_IEEE: IeeeAddress = [0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x46];
         const PARENT_IEEE: IeeeAddress = [0x00, 0x12, 0x4B, 0x00, 0x01, 0xAA, 0xBB, 0xCC];
-        const KEY: [u8; 16] = [
-            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD,
-            0xEE, 0xFF,
-        ];
+        const KEY: [u8; 16] =
+            [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
         const PAN_ID: PanId = PanId(0x5A3C);
         const OLD_ADDRESS: ShortAddress = ShortAddress(0x07D6);
         const NEW_ADDRESS: ShortAddress = ShortAddress(0x1234);
@@ -2485,9 +2193,7 @@ mod tests {
             use std::boxed::Box;
 
             fn no_op(_: *const ()) {}
-            fn clone(_: *const ()) -> RawWaker {
-                RawWaker::new(core::ptr::null(), &VTABLE)
-            }
+            fn clone(_: *const ()) -> RawWaker { RawWaker::new(core::ptr::null(), &VTABLE) }
             static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, no_op, no_op, no_op);
 
             let waker = unsafe { Waker::from_raw(clone(core::ptr::null())) };
@@ -2502,71 +2208,63 @@ mod tests {
         }
 
         let network = NetworkDescriptor {
-            extended_pan_id: [0xAA; 8],
-            pan_id: PAN_ID,
-            logical_channel: 15,
-            stack_profile: 2,
-            zigbee_version: 2,
-            beacon_order: 15,
-            superframe_order: 15,
-            permit_joining: false,
-            router_capacity: true,
+            extended_pan_id:     [0xAA; 8],
+            pan_id:              PAN_ID,
+            logical_channel:     15,
+            stack_profile:       2,
+            zigbee_version:      2,
+            beacon_order:        15,
+            superframe_order:    15,
+            permit_joining:      false,
+            router_capacity:     true,
             end_device_capacity: true,
-            update_id: 0,
-            lqi: 200,
-            router_address: PARENT_ADDRESS,
-            depth: 1,
+            update_id:           0,
+            lqi:                 200,
+            router_address:      PARENT_ADDRESS,
+            depth:               1,
         };
 
-        let build_response =
-            |frame_counter: u32, destination: ShortAddress, address: ShortAddress, status: u8| {
-                let response_header = NwkHeader {
-                    frame_control: NwkFrameControl {
-                        frame_type: NwkFrameType::Command as u8,
-                        protocol_version: 2,
-                        discover_route: 0,
-                        multicast: false,
-                        security: true,
-                        source_route: false,
-                        dst_ieee_present: true,
-                        src_ieee_present: true,
-                        end_device_initiator: false,
-                    },
-                    dst_addr: destination,
-                    src_addr: PARENT_ADDRESS,
-                    radius: 1,
-                    seq_number: 0x42,
-                    dst_ieee: Some(DEVICE_IEEE),
-                    src_ieee: Some(PARENT_IEEE),
-                    multicast_control: None,
-                    source_route: None,
-                };
-                let response_security = crate::security::NwkSecurityHeader {
-                    security_control: crate::security::NwkSecurityHeader::ZIGBEE_DEFAULT,
-                    frame_counter,
-                    source_address: PARENT_IEEE,
-                    key_seq_number: 0,
-                };
-                let mut response_buf = [0u8; 128];
-                let response_header_len = response_header.serialize(&mut response_buf);
-                let response_security_len =
-                    response_security.serialize(&mut response_buf[response_header_len..]);
-                let response_aad_len = response_header_len + response_security_len;
-                let response_plaintext = [0x07, address.0 as u8, (address.0 >> 8) as u8, status];
-                let crypto = crate::security::NwkSecurity::new();
-                let encrypted = crypto
-                    .encrypt(
-                        &response_buf[..response_aad_len],
-                        &response_plaintext,
-                        &KEY,
-                        &response_security,
-                    )
-                    .unwrap();
-                response_buf[response_aad_len..response_aad_len + encrypted.len()]
-                    .copy_from_slice(&encrypted);
-                response_buf[response_header_len] &= !0x07;
-                MacFrame::from_slice(&response_buf[..response_aad_len + encrypted.len()]).unwrap()
+        let build_response = |frame_counter: u32, destination: ShortAddress, address: ShortAddress, status: u8| {
+            let response_header = NwkHeader {
+                frame_control:     NwkFrameControl {
+                    frame_type:           NwkFrameType::Command as u8,
+                    protocol_version:     2,
+                    discover_route:       0,
+                    multicast:            false,
+                    security:             true,
+                    source_route:         false,
+                    dst_ieee_present:     true,
+                    src_ieee_present:     true,
+                    end_device_initiator: false,
+                },
+                dst_addr:          destination,
+                src_addr:          PARENT_ADDRESS,
+                radius:            1,
+                seq_number:        0x42,
+                dst_ieee:          Some(DEVICE_IEEE),
+                src_ieee:          Some(PARENT_IEEE),
+                multicast_control: None,
+                source_route:      None,
             };
+            let response_security = crate::security::NwkSecurityHeader {
+                security_control: crate::security::NwkSecurityHeader::ZIGBEE_DEFAULT,
+                frame_counter,
+                source_address: PARENT_IEEE,
+                key_seq_number: 0,
+            };
+            let mut response_buf = [0u8; 128];
+            let response_header_len = response_header.serialize(&mut response_buf);
+            let response_security_len = response_security.serialize(&mut response_buf[response_header_len..]);
+            let response_aad_len = response_header_len + response_security_len;
+            let response_plaintext = [0x07, address.0 as u8, (address.0 >> 8) as u8, status];
+            let crypto = crate::security::NwkSecurity::new();
+            let encrypted = crypto
+                .encrypt(&response_buf[..response_aad_len], &response_plaintext, &KEY, &response_security)
+                .unwrap();
+            response_buf[response_aad_len..response_aad_len + encrypted.len()].copy_from_slice(&encrypted);
+            response_buf[response_header_len] &= !0x07;
+            MacFrame::from_slice(&response_buf[..response_aad_len + encrypted.len()]).unwrap()
+        };
 
         let mut mac = MockMac::new(DEVICE_IEEE);
         mac.enqueue_poll_response(build_response(4, OLD_ADDRESS, ShortAddress(0x2222), 0x00));
@@ -2592,10 +2290,7 @@ mod tests {
         // staleness gate is off and the candidate is attempted on its merits.
         assert_eq!(nwk.nib().nwk_update_id(), None);
 
-        assert_eq!(
-            block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)),
-            Err(NwkStatus::NotPermitted)
-        );
+        assert_eq!(block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)), Err(NwkStatus::NotPermitted));
         assert_eq!(
             nwk.nib().nwk_update_id(),
             None,
@@ -2608,28 +2303,23 @@ mod tests {
         assert!(!nwk.security().check_frame_counter(&PARENT_IEEE, 6));
         assert!(nwk.security().check_frame_counter(&PARENT_IEEE, 7));
 
-        nwk.mac_mut()
-            .enqueue_poll_response(build_response(7, OLD_ADDRESS, NEW_ADDRESS, 0x00));
+        nwk.mac_mut().enqueue_poll_response(build_response(7, OLD_ADDRESS, NEW_ADDRESS, 0x00));
         let mut attempted_replay = None;
         let mut reject_replay = |replay| {
             attempted_replay = Some(replay);
             false
         };
         assert_eq!(
-            block_on(nwk.nlme_join_with_replay_commit(
-                &network,
-                JoinMethod::Rejoin,
-                &mut reject_replay,
-            )),
+            block_on(nwk.nlme_join_with_replay_commit(&network, JoinMethod::Rejoin, &mut reject_replay,)),
             Err(NwkStatus::NoNetworks)
         );
         assert_eq!(
             attempted_replay,
             Some(crate::security::NwkReplayCounter {
-                source: PARENT_IEEE,
-                key_sequence: 0,
+                source:          PARENT_IEEE,
+                key_sequence:    0,
                 key_fingerprint: zigbee_crypto::key_fingerprint(&KEY),
-                counter: 7,
+                counter:         7,
             })
         );
         assert_eq!(nwk.nib().network_address, OLD_ADDRESS);
@@ -2638,12 +2328,8 @@ mod tests {
             "failed durable commit must not consume the live replay counter"
         );
 
-        nwk.mac_mut()
-            .enqueue_poll_response(build_response(7, OLD_ADDRESS, NEW_ADDRESS, 0x00));
-        assert_eq!(
-            block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)).unwrap(),
-            NEW_ADDRESS
-        );
+        nwk.mac_mut().enqueue_poll_response(build_response(7, OLD_ADDRESS, NEW_ADDRESS, 0x00));
+        assert_eq!(block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)).unwrap(), NEW_ADDRESS);
         let sleepy_poll_count = nwk.mac().poll_count();
         assert_eq!(nwk.nib().pan_id, PAN_ID);
         assert_eq!(
@@ -2673,43 +2359,33 @@ mod tests {
 
         nwk.set_rx_on_when_idle(true);
         nwk.mac_mut().enqueue_rx(McpsDataIndication {
-            src_address: MacAddress::Short(PAN_ID, PARENT_ADDRESS),
-            dst_address: MacAddress::Short(PAN_ID, NEW_ADDRESS),
-            lqi: 100,
-            payload: MacFrame::from_slice(&[0x00]).unwrap(),
+            src_address:  MacAddress::Short(PAN_ID, PARENT_ADDRESS),
+            dst_address:  MacAddress::Short(PAN_ID, NEW_ADDRESS),
+            lqi:          100,
+            payload:      MacFrame::from_slice(&[0x00]).unwrap(),
             security_use: false,
         });
         nwk.mac_mut().enqueue_rx(McpsDataIndication {
-            src_address: MacAddress::Short(PAN_ID, PARENT_ADDRESS),
-            dst_address: MacAddress::Short(PAN_ID, NEW_ADDRESS),
-            lqi: 200,
-            payload: build_response(8, NEW_ADDRESS, DIRECT_ADDRESS, 0x00),
+            src_address:  MacAddress::Short(PAN_ID, PARENT_ADDRESS),
+            dst_address:  MacAddress::Short(PAN_ID, NEW_ADDRESS),
+            lqi:          200,
+            payload:      build_response(8, NEW_ADDRESS, DIRECT_ADDRESS, 0x00),
             security_use: true,
         });
-        assert_eq!(
-            block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)).unwrap(),
-            DIRECT_ADDRESS
-        );
-        assert_eq!(
-            nwk.mac().poll_count(),
-            sleepy_poll_count,
-            "RX-on devices must wait directly without polling"
-        );
+        assert_eq!(block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)).unwrap(), DIRECT_ADDRESS);
+        assert_eq!(nwk.mac().poll_count(), sleepy_poll_count, "RX-on devices must wait directly without polling");
         assert!(!nwk.security().check_frame_counter(&PARENT_IEEE, 8));
         assert!(nwk.security().check_frame_counter(&PARENT_IEEE, 9));
 
         nwk.mac_mut().enqueue_rx(McpsDataIndication {
-            src_address: MacAddress::Short(PAN_ID, PARENT_ADDRESS),
-            dst_address: MacAddress::Short(PAN_ID, DIRECT_ADDRESS),
-            lqi: 200,
-            payload: build_response(9, DIRECT_ADDRESS, LATE_ADDRESS, 0x00),
+            src_address:  MacAddress::Short(PAN_ID, PARENT_ADDRESS),
+            dst_address:  MacAddress::Short(PAN_ID, DIRECT_ADDRESS),
+            lqi:          200,
+            payload:      build_response(9, DIRECT_ADDRESS, LATE_ADDRESS, 0x00),
             security_use: true,
         });
         nwk.mac_mut().set_rx_delay_us(REJOIN_RESPONSE_WAIT_US);
-        assert_eq!(
-            block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)),
-            Err(NwkStatus::NoNetworks)
-        );
+        assert_eq!(block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)), Err(NwkStatus::NoNetworks));
         assert_eq!(nwk.nib().network_address, DIRECT_ADDRESS);
         assert!(
             nwk.security().check_frame_counter(&PARENT_IEEE, 9),
@@ -2717,13 +2393,9 @@ mod tests {
         );
 
         nwk.set_rx_on_when_idle(false);
-        nwk.mac_mut()
-            .enqueue_poll_response(build_response(9, DIRECT_ADDRESS, LATE_ADDRESS, 0x00));
+        nwk.mac_mut().enqueue_poll_response(build_response(9, DIRECT_ADDRESS, LATE_ADDRESS, 0x00));
         nwk.mac_mut().set_poll_delay_us(REJOIN_RESPONSE_WAIT_US);
-        assert_eq!(
-            block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)),
-            Err(NwkStatus::NoNetworks)
-        );
+        assert_eq!(block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)), Err(NwkStatus::NoNetworks));
         assert_eq!(nwk.nib().network_address, DIRECT_ADDRESS);
         assert!(
             nwk.security().check_frame_counter(&PARENT_IEEE, 9),
@@ -2749,9 +2421,7 @@ mod tests {
             use std::boxed::Box;
 
             fn no_op(_: *const ()) {}
-            fn clone(_: *const ()) -> RawWaker {
-                RawWaker::new(core::ptr::null(), &VTABLE)
-            }
+            fn clone(_: *const ()) -> RawWaker { RawWaker::new(core::ptr::null(), &VTABLE) }
             static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, no_op, no_op, no_op);
 
             let waker = unsafe { Waker::from_raw(clone(core::ptr::null())) };
@@ -2766,56 +2436,55 @@ mod tests {
         }
 
         let network = NetworkDescriptor {
-            extended_pan_id: [0xAA; 8],
-            pan_id: PAN_ID,
-            logical_channel: 15,
-            stack_profile: 2,
-            zigbee_version: 2,
-            beacon_order: 15,
-            superframe_order: 15,
-            permit_joining: false,
-            router_capacity: true,
+            extended_pan_id:     [0xAA; 8],
+            pan_id:              PAN_ID,
+            logical_channel:     15,
+            stack_profile:       2,
+            zigbee_version:      2,
+            beacon_order:        15,
+            superframe_order:    15,
+            permit_joining:      false,
+            router_capacity:     true,
             end_device_capacity: true,
-            update_id: 0,
-            lqi: 200,
-            router_address: NEW_PARENT_ADDRESS,
-            depth: 1,
+            update_id:           0,
+            lqi:                 200,
+            router_address:      NEW_PARENT_ADDRESS,
+            depth:               1,
         };
         let response = {
             let header = NwkHeader {
-                frame_control: NwkFrameControl {
-                    frame_type: NwkFrameType::Command as u8,
-                    protocol_version: 2,
-                    discover_route: 0,
-                    multicast: false,
-                    security: true,
-                    source_route: false,
-                    dst_ieee_present: true,
-                    src_ieee_present: true,
+                frame_control:     NwkFrameControl {
+                    frame_type:           NwkFrameType::Command as u8,
+                    protocol_version:     2,
+                    discover_route:       0,
+                    multicast:            false,
+                    security:             true,
+                    source_route:         false,
+                    dst_ieee_present:     true,
+                    src_ieee_present:     true,
                     end_device_initiator: false,
                 },
-                dst_addr: OLD_ADDRESS,
-                src_addr: NEW_PARENT_ADDRESS,
-                radius: 1,
-                seq_number: 0x42,
-                dst_ieee: Some(DEVICE_IEEE),
-                src_ieee: Some(NEW_PARENT_IEEE),
+                dst_addr:          OLD_ADDRESS,
+                src_addr:          NEW_PARENT_ADDRESS,
+                radius:            1,
+                seq_number:        0x42,
+                dst_ieee:          Some(DEVICE_IEEE),
+                src_ieee:          Some(NEW_PARENT_IEEE),
                 multicast_control: None,
-                source_route: None,
+                source_route:      None,
             };
             let security = crate::security::NwkSecurityHeader {
                 security_control: crate::security::NwkSecurityHeader::ZIGBEE_DEFAULT,
-                frame_counter: 77,
-                source_address: NEW_PARENT_IEEE,
-                key_seq_number: 0,
+                frame_counter:    77,
+                source_address:   NEW_PARENT_IEEE,
+                key_seq_number:   0,
             };
             let mut buf = [0u8; 128];
             let header_len = header.serialize(&mut buf);
             let aad_len = header_len + security.serialize(&mut buf[header_len..]);
             let plaintext = [0x07, NEW_ADDRESS.0 as u8, (NEW_ADDRESS.0 >> 8) as u8, 0x00];
-            let encrypted = crate::security::NwkSecurity::new()
-                .encrypt(&buf[..aad_len], &plaintext, &KEY, &security)
-                .unwrap();
+            let encrypted =
+                crate::security::NwkSecurity::new().encrypt(&buf[..aad_len], &plaintext, &KEY, &security).unwrap();
             buf[aad_len..aad_len + encrypted.len()].copy_from_slice(&encrypted);
             buf[header_len] &= !0x07;
             MacFrame::from_slice(&buf[..aad_len + encrypted.len()]).unwrap()
@@ -2838,41 +2507,25 @@ mod tests {
             nib.outgoing_frame_counter_limit = 0x200;
         }
         nwk.security_mut().set_network_key(KEY, 0);
-        let mut old_parent =
-            crate::neighbor::NeighborEntry::new_from_annce(OLD_PARENT_ADDRESS, OLD_PARENT_IEEE);
+        let mut old_parent = crate::neighbor::NeighborEntry::new_from_annce(OLD_PARENT_ADDRESS, OLD_PARENT_IEEE);
         old_parent.relationship = crate::neighbor::Relationship::Parent;
         old_parent.active = true;
         nwk.neighbors.add_or_update(old_parent).unwrap();
         // The old parent's floor was admitted first, then other neighbours
         // filled every remaining slot: the new parent has no free slot.
-        assert!(
-            nwk.security_mut()
-                .commit_frame_counter(&OLD_PARENT_IEEE, 10)
-        );
+        assert!(nwk.security_mut().commit_frame_counter(&OLD_PARENT_IEEE, 10));
         for i in 1..crate::security::MAX_FRAME_COUNTER_ENTRIES {
-            assert!(
-                nwk.security_mut()
-                    .commit_frame_counter(&[i as u8 + 0x10; 8], 10)
-            );
+            assert!(nwk.security_mut().commit_frame_counter(&[i as u8 + 0x10; 8], 10));
         }
 
-        assert_eq!(
-            block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)).unwrap(),
-            NEW_ADDRESS
-        );
+        assert_eq!(block_on(nwk.nlme_join(&network, JoinMethod::Rejoin)).unwrap(), NEW_ADDRESS);
         // The new parent replaced the earliest-admitted floor (the former
         // parent, now an ordinary neighbour) and is authoritative.
         assert!(!nwk.security().check_frame_counter(&NEW_PARENT_IEEE, 77));
         assert!(nwk.security().check_frame_counter(&NEW_PARENT_IEEE, 78));
-        assert!(
-            !nwk.security()
-                .has_frame_counter_for_key(&OLD_PARENT_IEEE, 0)
-        );
+        assert!(!nwk.security().has_frame_counter_for_key(&OLD_PARENT_IEEE, 0));
         for i in 1..crate::security::MAX_FRAME_COUNTER_ENTRIES {
-            assert!(
-                nwk.security()
-                    .has_frame_counter_for_key(&[i as u8 + 0x10; 8], 0)
-            );
+            assert!(nwk.security().has_frame_counter_for_key(&[i as u8 + 0x10; 8], 0));
         }
     }
 
@@ -2899,62 +2552,54 @@ mod tests {
         }
 
         let network = NetworkDescriptor {
-            extended_pan_id: [0xAA; 8],
-            pan_id: PAN_ID,
-            logical_channel: 15,
-            stack_profile: 2,
-            zigbee_version: 2,
-            beacon_order: 15,
-            superframe_order: 15,
-            permit_joining: false,
-            router_capacity: true,
+            extended_pan_id:     [0xAA; 8],
+            pan_id:              PAN_ID,
+            logical_channel:     15,
+            stack_profile:       2,
+            zigbee_version:      2,
+            beacon_order:        15,
+            superframe_order:    15,
+            permit_joining:      false,
+            router_capacity:     true,
             end_device_capacity: true,
-            update_id: 3,
-            lqi: 220,
-            router_address: PARENT_ADDRESS,
-            depth: 1,
+            update_id:           3,
+            lqi:                 220,
+            router_address:      PARENT_ADDRESS,
+            depth:               1,
         };
         let response_header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type: NwkFrameType::Command as u8,
-                protocol_version: 2,
-                discover_route: 0,
-                multicast: false,
-                security: false,
-                source_route: false,
-                dst_ieee_present: true,
-                src_ieee_present: true,
+            frame_control:     NwkFrameControl {
+                frame_type:           NwkFrameType::Command as u8,
+                protocol_version:     2,
+                discover_route:       0,
+                multicast:            false,
+                security:             false,
+                source_route:         false,
+                dst_ieee_present:     true,
+                src_ieee_present:     true,
                 end_device_initiator: false,
             },
-            dst_addr: OLD_ADDRESS,
-            src_addr: PARENT_ADDRESS,
-            radius: 1,
-            seq_number: 0x42,
-            dst_ieee: Some(DEVICE_IEEE),
-            src_ieee: Some(PARENT_IEEE),
+            dst_addr:          OLD_ADDRESS,
+            src_addr:          PARENT_ADDRESS,
+            radius:            1,
+            seq_number:        0x42,
+            dst_ieee:          Some(DEVICE_IEEE),
+            src_ieee:          Some(PARENT_IEEE),
             multicast_control: None,
-            source_route: None,
+            source_route:      None,
         };
-        let response_payload = [
-            crate::frames::NwkCommandId::RejoinResponse as u8,
-            NEW_ADDRESS.0 as u8,
-            (NEW_ADDRESS.0 >> 8) as u8,
-            0,
-        ];
+        let response_payload =
+            [crate::frames::NwkCommandId::RejoinResponse as u8, NEW_ADDRESS.0 as u8, (NEW_ADDRESS.0 >> 8) as u8, 0];
         let mut response = [0u8; 64];
         let response_header_len = response_header.serialize(&mut response);
-        response[response_header_len..response_header_len + response_payload.len()]
-            .copy_from_slice(&response_payload);
+        response[response_header_len..response_header_len + response_payload.len()].copy_from_slice(&response_payload);
 
         let mut mac = MockMac::new(DEVICE_IEEE);
         mac.enqueue_rx(McpsDataIndication {
-            src_address: MacAddress::Short(PAN_ID, PARENT_ADDRESS),
-            dst_address: MacAddress::Short(PAN_ID, OLD_ADDRESS),
-            lqi: 220,
-            payload: MacFrame::from_slice(
-                &response[..response_header_len + response_payload.len()],
-            )
-            .unwrap(),
+            src_address:  MacAddress::Short(PAN_ID, PARENT_ADDRESS),
+            dst_address:  MacAddress::Short(PAN_ID, OLD_ADDRESS),
+            lqi:          220,
+            payload:      MacFrame::from_slice(&response[..response_header_len + response_payload.len()]).unwrap(),
             security_use: false,
         });
         let mut nwk = NwkLayer::new(mac, DeviceType::EndDevice);
@@ -2973,16 +2618,10 @@ mod tests {
         }
         nwk.security_mut().set_network_key([0x55; 16], 0);
 
-        assert_eq!(
-            block_on(nwk.nlme_join(&network, JoinMethod::TrustCenterRejoin)).unwrap(),
-            NEW_ADDRESS
-        );
+        assert_eq!(block_on(nwk.nlme_join(&network, JoinMethod::TrustCenterRejoin)).unwrap(), NEW_ADDRESS);
         let request = &nwk.mac().tx_history()[0];
         let (header, consumed) = NwkHeader::parse(request.payload.as_slice()).unwrap();
         assert!(!header.frame_control.security);
-        assert_eq!(
-            &request.payload.as_slice()[consumed..],
-            &[crate::frames::NwkCommandId::RejoinRequest as u8, 0x88]
-        );
+        assert_eq!(&request.payload.as_slice()[consumed..], &[crate::frames::NwkCommandId::RejoinRequest as u8, 0x88]);
     }
 }

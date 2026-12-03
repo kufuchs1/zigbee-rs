@@ -18,10 +18,7 @@ pub enum BindingDst {
     /// Group address (16-bit)
     Group(u16),
     /// Unicast: IEEE address + endpoint
-    Unicast {
-        dst_addr: IeeeAddress,
-        dst_endpoint: u8,
-    },
+    Unicast { dst_addr: IeeeAddress, dst_endpoint: u8 },
 }
 
 /// Destination address mode in a binding entry (Zigbee spec Table 2-13).
@@ -29,7 +26,7 @@ pub enum BindingDst {
 #[repr(u8)]
 pub enum BindingDstMode {
     /// 16-bit group address
-    Group = 0x01,
+    Group    = 0x01,
     /// 64-bit IEEE address + endpoint
     Extended = 0x03,
 }
@@ -43,15 +40,15 @@ pub enum BindingDstMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingEntry {
     /// Source IEEE address (this device, typically)
-    pub src_addr: IeeeAddress,
+    pub src_addr:      IeeeAddress,
     /// Source endpoint (1-240)
-    pub src_endpoint: u8,
+    pub src_endpoint:  u8,
     /// Cluster identifier
-    pub cluster_id: u16,
+    pub cluster_id:    u16,
     /// Destination address mode
     pub dst_addr_mode: BindingDstMode,
     /// Destination
-    pub dst: BindingDst,
+    pub dst:           BindingDst,
 }
 
 impl BindingEntry {
@@ -68,20 +65,12 @@ impl BindingEntry {
             src_endpoint,
             cluster_id,
             dst_addr_mode: BindingDstMode::Extended,
-            dst: BindingDst::Unicast {
-                dst_addr,
-                dst_endpoint,
-            },
+            dst: BindingDst::Unicast { dst_addr, dst_endpoint },
         }
     }
 
     /// Create a group binding entry.
-    pub fn group(
-        src_addr: IeeeAddress,
-        src_endpoint: u8,
-        cluster_id: u16,
-        group_address: u16,
-    ) -> Self {
+    pub fn group(src_addr: IeeeAddress, src_endpoint: u8, cluster_id: u16, group_address: u16) -> Self {
         Self {
             src_addr,
             src_endpoint,
@@ -102,31 +91,19 @@ pub struct BindingTable {
 
 impl BindingTable {
     /// Create an empty binding table.
-    pub fn new() -> Self {
-        Self {
-            entries: heapless::Vec::new(),
-        }
-    }
+    pub fn new() -> Self { Self { entries: heapless::Vec::new() } }
 
     /// Number of entries currently in the table.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
+    pub fn len(&self) -> usize { self.entries.len() }
 
     /// Whether the table is empty.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
 
     /// Whether the table is full.
-    pub fn is_full(&self) -> bool {
-        self.entries.is_full()
-    }
+    pub fn is_full(&self) -> bool { self.entries.is_full() }
 
     /// Remove all binding entries.
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
+    pub fn clear(&mut self) { self.entries.clear(); }
 
     /// Add a binding entry. Returns `Err(entry)` if the table is full
     /// or the entry already exists.
@@ -139,18 +116,9 @@ impl BindingTable {
     }
 
     /// Remove a binding entry matching all fields. Returns true if found.
-    pub fn remove(
-        &mut self,
-        src_addr: &IeeeAddress,
-        src_endpoint: u8,
-        cluster_id: u16,
-        dst: &BindingDst,
-    ) -> bool {
+    pub fn remove(&mut self, src_addr: &IeeeAddress, src_endpoint: u8, cluster_id: u16, dst: &BindingDst) -> bool {
         if let Some(idx) = self.entries.iter().position(|e| {
-            e.src_addr == *src_addr
-                && e.src_endpoint == src_endpoint
-                && e.cluster_id == cluster_id
-                && e.dst == *dst
+            e.src_addr == *src_addr && e.src_endpoint == src_endpoint && e.cluster_id == cluster_id && e.dst == *dst
         }) {
             self.entries.swap_remove(idx);
             true
@@ -161,36 +129,31 @@ impl BindingTable {
 
     /// Find all entries matching (src_addr, src_endpoint, cluster_id).
     ///
-    /// Returns an iterator over matching entries — used for indirect addressing.
+    /// Returns an iterator over matching entries — used for indirect
+    /// addressing.
     pub fn find_by_source(
         &self,
         src_addr: &IeeeAddress,
         src_endpoint: u8,
         cluster_id: u16,
     ) -> impl Iterator<Item = &BindingEntry> {
-        self.entries.iter().filter(move |e| {
-            e.src_addr == *src_addr && e.src_endpoint == src_endpoint && e.cluster_id == cluster_id
-        })
+        self.entries
+            .iter()
+            .filter(move |e| e.src_addr == *src_addr && e.src_endpoint == src_endpoint && e.cluster_id == cluster_id)
     }
 
     /// Find all entries matching a given cluster ID (across all endpoints).
     pub fn find_by_cluster(&self, cluster_id: u16) -> impl Iterator<Item = &BindingEntry> {
-        self.entries
-            .iter()
-            .filter(move |e| e.cluster_id == cluster_id)
+        self.entries.iter().filter(move |e| e.cluster_id == cluster_id)
     }
 
     /// Find all entries for a given source endpoint.
     pub fn find_by_endpoint(&self, src_endpoint: u8) -> impl Iterator<Item = &BindingEntry> {
-        self.entries
-            .iter()
-            .filter(move |e| e.src_endpoint == src_endpoint)
+        self.entries.iter().filter(move |e| e.src_endpoint == src_endpoint)
     }
 
     /// Get all entries as a slice.
-    pub fn entries(&self) -> &[BindingEntry] {
-        &self.entries
-    }
+    pub fn entries(&self) -> &[BindingEntry] { &self.entries }
 
     /// Internal: check if an exact duplicate exists.
     fn find_exact(&self, entry: &BindingEntry) -> Option<usize> {
@@ -204,7 +167,5 @@ impl BindingTable {
 }
 
 impl Default for BindingTable {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }

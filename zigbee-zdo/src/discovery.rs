@@ -5,11 +5,12 @@
 //! is **not** included in these structs — it is prepended/stripped by the
 //! ZDP dispatcher in [`crate::handler`].
 
+use crate::{
+    ZdoError,
+    descriptors::{NodeDescriptor, PowerDescriptor, SimpleDescriptor},
+};
 use heapless::Vec;
 use zigbee_types::{IeeeAddress, ShortAddress};
-
-use crate::ZdoError;
-use crate::descriptors::{NodeDescriptor, PowerDescriptor, SimpleDescriptor};
 
 // ── NWK_addr (0x0000 / 0x8000) ─────────────────────────────────
 
@@ -18,7 +19,7 @@ use crate::descriptors::{NodeDescriptor, PowerDescriptor, SimpleDescriptor};
 #[repr(u8)]
 pub enum RequestType {
     /// Single device response.
-    Single = 0x00,
+    Single   = 0x00,
     /// Extended response (include associated device list).
     Extended = 0x01,
 }
@@ -30,9 +31,9 @@ pub enum RequestType {
 /// ```
 #[derive(Debug, Clone)]
 pub struct NwkAddrReq {
-    pub ieee_addr: IeeeAddress,
+    pub ieee_addr:    IeeeAddress,
     pub request_type: RequestType,
-    pub start_index: u8,
+    pub start_index:  u8,
 }
 
 impl NwkAddrReq {
@@ -59,11 +60,7 @@ impl NwkAddrReq {
             1 => RequestType::Extended,
             _ => return Err(ZdoError::InvalidData),
         };
-        Ok(Self {
-            ieee_addr,
-            request_type,
-            start_index: data[9],
-        })
+        Ok(Self { ieee_addr, request_type, start_index: data[9] })
     }
 }
 
@@ -71,8 +68,7 @@ impl NwkAddrReq {
 /// `(ZDP_MAX_RX_PAYLOAD - TSN(1) - 13) / 2 = 43`, reached by an unsecured
 /// frame. A NWK-secured response holds at most 34 and a concentrator's own
 /// response 25, so every frame this stack can receive or send fits.
-pub const NWK_ADDR_RSP_MAX_ASSOC_DEV: usize =
-    (crate::ZDP_MAX_RX_PAYLOAD - 1 - NwkAddrRsp::MIN_SIZE - 2) / 2;
+pub const NWK_ADDR_RSP_MAX_ASSOC_DEV: usize = (crate::ZDP_MAX_RX_PAYLOAD - 1 - NwkAddrRsp::MIN_SIZE - 2) / 2;
 
 const _: () = assert!(NWK_ADDR_RSP_MAX_ASSOC_DEV == 43);
 
@@ -94,11 +90,11 @@ const _: () = assert!(NWK_ADDR_RSP_MAX_ASSOC_DEV == 43);
 /// and status is left to the caller.
 #[derive(Debug, Clone)]
 pub struct NwkAddrRsp {
-    pub status: crate::ZdpStatus,
-    pub ieee_addr: IeeeAddress,
-    pub nwk_addr: ShortAddress,
-    pub num_assoc_dev: u8,
-    pub start_index: u8,
+    pub status:         crate::ZdpStatus,
+    pub ieee_addr:      IeeeAddress,
+    pub nwk_addr:       ShortAddress,
+    pub num_assoc_dev:  u8,
+    pub start_index:    u8,
     pub assoc_dev_list: Vec<ShortAddress, NWK_ADDR_RSP_MAX_ASSOC_DEV>,
 }
 
@@ -106,12 +102,7 @@ impl NwkAddrRsp {
     pub const MIN_SIZE: usize = 11;
 
     pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
-        let total = Self::MIN_SIZE
-            + if self.num_assoc_dev > 0 {
-                2 + self.assoc_dev_list.len() * 2
-            } else {
-                0
-            };
+        let total = Self::MIN_SIZE + if self.num_assoc_dev > 0 { 2 + self.assoc_dev_list.len() * 2 } else { 0 };
         if buf.len() < total {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -152,18 +143,9 @@ impl NwkAddrRsp {
         }
         let mut assoc_dev_list = Vec::new();
         for a in list.chunks_exact(2) {
-            assoc_dev_list
-                .push(ShortAddress(u16::from_le_bytes([a[0], a[1]])))
-                .map_err(|_| ZdoError::InvalidData)?;
+            assoc_dev_list.push(ShortAddress(u16::from_le_bytes([a[0], a[1]]))).map_err(|_| ZdoError::InvalidData)?;
         }
-        Ok(Self {
-            status,
-            ieee_addr,
-            nwk_addr,
-            num_assoc_dev,
-            start_index,
-            assoc_dev_list,
-        })
+        Ok(Self { status, ieee_addr, nwk_addr, num_assoc_dev, start_index, assoc_dev_list })
     }
 }
 
@@ -177,8 +159,8 @@ impl NwkAddrRsp {
 #[derive(Debug, Clone)]
 pub struct IeeeAddrReq {
     pub nwk_addr_of_interest: ShortAddress,
-    pub request_type: RequestType,
-    pub start_index: u8,
+    pub request_type:         RequestType,
+    pub start_index:          u8,
 }
 
 impl IeeeAddrReq {
@@ -204,11 +186,7 @@ impl IeeeAddrReq {
             1 => RequestType::Extended,
             _ => return Err(ZdoError::InvalidData),
         };
-        Ok(Self {
-            nwk_addr_of_interest,
-            request_type,
-            start_index: data[3],
-        })
+        Ok(Self { nwk_addr_of_interest, request_type, start_index: data[3] })
     }
 }
 
@@ -238,18 +216,16 @@ impl NodeDescReq {
         if data.len() < Self::SIZE {
             return Err(ZdoError::InvalidLength);
         }
-        Ok(Self {
-            nwk_addr_of_interest: ShortAddress(u16::from_le_bytes([data[0], data[1]])),
-        })
+        Ok(Self { nwk_addr_of_interest: ShortAddress(u16::from_le_bytes([data[0], data[1]])) })
     }
 }
 
 /// Node_Desc_rsp: `status(1) | NWK_addr(2) | node_descriptor(13)`
 #[derive(Debug, Clone)]
 pub struct NodeDescRsp {
-    pub status: crate::ZdpStatus,
+    pub status:               crate::ZdpStatus,
     pub nwk_addr_of_interest: ShortAddress,
-    pub node_descriptor: Option<NodeDescriptor>,
+    pub node_descriptor:      Option<NodeDescriptor>,
 }
 
 impl NodeDescRsp {
@@ -274,17 +250,12 @@ impl NodeDescRsp {
         }
         let status = crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?;
         let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[1], data[2]]));
-        let node_descriptor =
-            if status == crate::ZdpStatus::Success && data.len() >= 3 + NodeDescriptor::WIRE_SIZE {
-                Some(NodeDescriptor::parse(&data[3..])?)
-            } else {
-                None
-            };
-        Ok(Self {
-            status,
-            nwk_addr_of_interest,
-            node_descriptor,
-        })
+        let node_descriptor = if status == crate::ZdpStatus::Success && data.len() >= 3 + NodeDescriptor::WIRE_SIZE {
+            Some(NodeDescriptor::parse(&data[3..])?)
+        } else {
+            None
+        };
+        Ok(Self { status, nwk_addr_of_interest, node_descriptor })
     }
 }
 
@@ -296,9 +267,9 @@ pub type PowerDescReq = NodeDescReq;
 /// Power_Desc_rsp: `status(1) | NWK_addr(2) | power_descriptor(2)`
 #[derive(Debug, Clone)]
 pub struct PowerDescRsp {
-    pub status: crate::ZdpStatus,
+    pub status:               crate::ZdpStatus,
     pub nwk_addr_of_interest: ShortAddress,
-    pub power_descriptor: Option<PowerDescriptor>,
+    pub power_descriptor:     Option<PowerDescriptor>,
 }
 
 impl PowerDescRsp {
@@ -322,18 +293,12 @@ impl PowerDescRsp {
         }
         let status = crate::ZdpStatus::from_u8(data[0]).ok_or(ZdoError::InvalidData)?;
         let nwk_addr_of_interest = ShortAddress(u16::from_le_bytes([data[1], data[2]]));
-        let power_descriptor = if status == crate::ZdpStatus::Success
-            && data.len() >= 3 + PowerDescriptor::WIRE_SIZE
-        {
+        let power_descriptor = if status == crate::ZdpStatus::Success && data.len() >= 3 + PowerDescriptor::WIRE_SIZE {
             Some(PowerDescriptor::parse(&data[3..])?)
         } else {
             None
         };
-        Ok(Self {
-            status,
-            nwk_addr_of_interest,
-            power_descriptor,
-        })
+        Ok(Self { status, nwk_addr_of_interest, power_descriptor })
     }
 }
 
@@ -343,7 +308,7 @@ impl PowerDescRsp {
 #[derive(Debug, Clone)]
 pub struct SimpleDescReq {
     pub nwk_addr_of_interest: ShortAddress,
-    pub endpoint: u8,
+    pub endpoint:             u8,
 }
 
 impl SimpleDescReq {
@@ -364,17 +329,18 @@ impl SimpleDescReq {
         }
         Ok(Self {
             nwk_addr_of_interest: ShortAddress(u16::from_le_bytes([data[0], data[1]])),
-            endpoint: data[2],
+            endpoint:             data[2],
         })
     }
 }
 
-/// Simple_Desc_rsp: `status(1) | NWK_addr(2) | length(1) | simple_descriptor(var)`
+/// Simple_Desc_rsp: `status(1) | NWK_addr(2) | length(1) |
+/// simple_descriptor(var)`
 #[derive(Debug, Clone)]
 pub struct SimpleDescRsp {
-    pub status: crate::ZdpStatus,
+    pub status:               crate::ZdpStatus,
     pub nwk_addr_of_interest: ShortAddress,
-    pub simple_descriptor: Option<SimpleDescriptor>,
+    pub simple_descriptor:    Option<SimpleDescriptor>,
 }
 
 impl SimpleDescRsp {
@@ -407,11 +373,7 @@ impl SimpleDescRsp {
         } else {
             None
         };
-        Ok(Self {
-            status,
-            nwk_addr_of_interest,
-            simple_descriptor,
-        })
+        Ok(Self { status, nwk_addr_of_interest, simple_descriptor })
     }
 }
 
@@ -423,9 +385,9 @@ pub type ActiveEpReq = NodeDescReq;
 /// Active_EP_rsp: `status(1) | NWK_addr(2) | EP_count(1) | EP_list(N)`
 #[derive(Debug, Clone)]
 pub struct ActiveEpRsp {
-    pub status: crate::ZdpStatus,
+    pub status:               crate::ZdpStatus,
     pub nwk_addr_of_interest: ShortAddress,
-    pub active_ep_list: Vec<u8, 32>,
+    pub active_ep_list:       Vec<u8, 32>,
 }
 
 impl ActiveEpRsp {
@@ -455,11 +417,7 @@ impl ActiveEpRsp {
         for &ep in &data[4..4 + count] {
             let _ = active_ep_list.push(ep);
         }
-        Ok(Self {
-            status,
-            nwk_addr_of_interest,
-            active_ep_list,
-        })
+        Ok(Self { status, nwk_addr_of_interest, active_ep_list })
     }
 }
 
@@ -474,9 +432,9 @@ impl ActiveEpRsp {
 #[derive(Debug, Clone)]
 pub struct MatchDescReq {
     pub nwk_addr_of_interest: ShortAddress,
-    pub profile_id: u16,
-    pub input_clusters: Vec<u16, 16>,
-    pub output_clusters: Vec<u16, 16>,
+    pub profile_id:           u16,
+    pub input_clusters:       Vec<u16, 16>,
+    pub output_clusters:      Vec<u16, 16>,
 }
 
 impl MatchDescReq {
@@ -539,21 +497,16 @@ impl MatchDescReq {
             off += 2;
         }
 
-        Ok(Self {
-            nwk_addr_of_interest,
-            profile_id,
-            input_clusters,
-            output_clusters,
-        })
+        Ok(Self { nwk_addr_of_interest, profile_id, input_clusters, output_clusters })
     }
 }
 
 /// Match_Desc_rsp: `status(1) | NWK_addr(2) | match_len(1) | match_list(N)`
 #[derive(Debug, Clone)]
 pub struct MatchDescRsp {
-    pub status: crate::ZdpStatus,
+    pub status:               crate::ZdpStatus,
     pub nwk_addr_of_interest: ShortAddress,
-    pub match_list: Vec<u8, 32>,
+    pub match_list:           Vec<u8, 32>,
 }
 
 impl MatchDescRsp {
@@ -583,11 +536,7 @@ impl MatchDescRsp {
         for &ep in &data[4..4 + count] {
             let _ = match_list.push(ep);
         }
-        Ok(Self {
-            status,
-            nwk_addr_of_interest,
-            match_list,
-        })
+        Ok(Self { status, nwk_addr_of_interest, match_list })
     }
 }
 
@@ -602,16 +551,18 @@ mod addr_rsp_tests {
     //! * 11 octets — no association extension;
     //! * 12 octets — `NumAssocDev = 0` (no `StartIndex`, no list), the R22
     //!   Extended SUCCESS form with no associated devices;
-    //! * `13 + 2·N` octets — `NumAssocDev = N ≥ 1` followed by `StartIndex`
-    //!   and `N` 16-bit addresses (trailing octets are ignored).
+    //! * `13 + 2·N` octets — `NumAssocDev = N ≥ 1` followed by `StartIndex` and
+    //!   `N` 16-bit addresses (trailing octets are ignored).
     extern crate std;
 
     use super::*;
     use crate::ZdpStatus;
-    use std::format;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::string::String;
-    use std::vec::Vec as StdVec;
+    use std::{
+        format,
+        panic::{AssertUnwindSafe, catch_unwind},
+        string::String,
+        vec::Vec as StdVec,
+    };
 
     const IEEE: IeeeAddress = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
     const NWK: u16 = 0x1234;
@@ -650,11 +601,7 @@ mod addr_rsp_tests {
     fn nwk_addr_rsp_length_table_0_to_14() {
         let mut failures = StdVec::new();
         for len in 0..=14usize {
-            let nums: &[u8] = if len > 11 {
-                &[0, 1, 2, 0x21, 0xFF]
-            } else {
-                &[0]
-            };
+            let nums: &[u8] = if len > 11 { &[0, 1, 2, 0x21, 0xFF] } else { &[0] };
             for &num in nums {
                 let mut data = base();
                 data.resize(len.max(11), 0xAB);
@@ -666,11 +613,12 @@ mod addr_rsp_tests {
                 let ok = match (len, num, &outcome) {
                     (0..=10, _, Ok(Err(ZdoError::InvalidLength))) => true,
                     (11, _, Ok(Ok(r))) => r.num_assoc_dev == 0 && r.assoc_dev_list.is_empty(),
-                    // NumAssocDev = 0 means "no associated devices": no list may
-                    // be fabricated, whatever follows.
+                    // NumAssocDev = 0 means "no associated devices": no list
+                    // may be fabricated, whatever follows.
                     (12.., 0, Ok(Ok(r))) => r.num_assoc_dev == 0 && r.assoc_dev_list.is_empty(),
                     // NumAssocDev ≥ 1 needs StartIndex + 2·N octets; a frame of
-                    // at most 14 octets can carry neither N = 1 (needs 15) nor more.
+                    // at most 14 octets can carry neither N = 1 (needs 15) nor
+                    // more.
                     (12.., 1.., Ok(Err(_))) => true,
                     _ => false,
                 };
@@ -679,11 +627,7 @@ mod addr_rsp_tests {
                 }
             }
         }
-        assert!(
-            failures.is_empty(),
-            "NWK_addr_rsp length table violations:\n{}",
-            failures.join("\n")
-        );
+        assert!(failures.is_empty(), "NWK_addr_rsp length table violations:\n{}", failures.join("\n"));
     }
 
     /// The 12-octet Extended/no-devices form is an accepted structural form.
@@ -691,8 +635,7 @@ mod addr_rsp_tests {
     fn nwk_addr_rsp_parses_the_extended_response_without_associated_devices() {
         let mut data = base();
         data.push(0);
-        let rsp = NwkAddrRsp::parse(&data)
-            .expect("12-octet NumAssocDev=0 is an accepted structural form");
+        let rsp = NwkAddrRsp::parse(&data).expect("12-octet NumAssocDev=0 is an accepted structural form");
         assert_eq!(rsp.status, ZdpStatus::Success);
         assert_eq!(rsp.ieee_addr, IEEE);
         assert_eq!(rsp.nwk_addr, ShortAddress(NWK));
@@ -734,17 +677,11 @@ mod addr_rsp_tests {
             data.extend(core::iter::repeat_n(0xCD, extra));
             let outcome = parse_catching(&data);
             if !matches!(outcome, Ok(Err(_))) {
-                failures.push(format!(
-                    "num={num} entries={entries} (+{extra} octet) len={} -> {outcome:?}",
-                    data.len()
-                ));
+                failures
+                    .push(format!("num={num} entries={entries} (+{extra} octet) len={} -> {outcome:?}", data.len()));
             }
         }
-        assert!(
-            failures.is_empty(),
-            "truncated association lists were accepted:\n{}",
-            failures.join("\n")
-        );
+        assert!(failures.is_empty(), "truncated association lists were accepted:\n{}", failures.join("\n"));
     }
 
     /// A count the fixed-capacity list cannot hold must never be reported
@@ -755,8 +692,8 @@ mod addr_rsp_tests {
         for n in [33u8, 57, 0xFF] {
             let data = with_entries(n, 0, n as usize);
             match parse_catching(&data) {
-                Ok(Err(_)) => {}
-                Ok(Ok(r)) if r.assoc_dev_list.len() == n as usize => {}
+                Ok(Err(_)) => {},
+                Ok(Ok(r)) if r.assoc_dev_list.len() == n as usize => {},
                 other => failures.push(format!(
                     "num={n} len={} -> list.len()={:?}",
                     data.len(),
@@ -764,11 +701,7 @@ mod addr_rsp_tests {
                 )),
             }
         }
-        assert!(
-            failures.is_empty(),
-            "entries beyond capacity were silently dropped:\n{}",
-            failures.join("\n")
-        );
+        assert!(failures.is_empty(), "entries beyond capacity were silently dropped:\n{}", failures.join("\n"));
     }
 
     /// Capacity is the largest list one unfragmented frame can carry (43,
@@ -779,31 +712,20 @@ mod addr_rsp_tests {
         let secured_max = (crate::ZDP_MAX_PAYLOAD - 1 - NwkAddrRsp::MIN_SIZE - 2) / 2;
         assert_eq!(secured_max, 34);
         assert_eq!(NWK_ADDR_RSP_MAX_ASSOC_DEV, 43);
-        // TSN + largest list fills the unsecured ASDU; one more entry would not.
-        assert_eq!(
-            1 + NwkAddrRsp::MIN_SIZE + 2 + 2 * NWK_ADDR_RSP_MAX_ASSOC_DEV,
-            crate::ZDP_MAX_RX_PAYLOAD
-        );
+        // TSN + largest list fills the unsecured ASDU; one more entry would
+        // not.
+        assert_eq!(1 + NwkAddrRsp::MIN_SIZE + 2 + 2 * NWK_ADDR_RSP_MAX_ASSOC_DEV, crate::ZDP_MAX_RX_PAYLOAD);
         for n in [secured_max, NWK_ADDR_RSP_MAX_ASSOC_DEV] {
             let data = with_entries(n as u8, 3, n);
             let rsp = NwkAddrRsp::parse(&data).unwrap();
             assert_eq!(usize::from(rsp.num_assoc_dev), n);
             assert_eq!(rsp.assoc_dev_list.len(), n);
-            assert_eq!(
-                rsp.assoc_dev_list[n - 1],
-                ShortAddress(0x2000 + n as u16 - 1)
-            );
+            assert_eq!(rsp.assoc_dev_list[n - 1], ShortAddress(0x2000 + n as u16 - 1));
         }
         let over = NWK_ADDR_RSP_MAX_ASSOC_DEV + 1;
-        assert!(matches!(
-            NwkAddrRsp::parse(&with_entries(over as u8, 0, over)),
-            Err(ZdoError::InvalidData)
-        ));
+        assert!(matches!(NwkAddrRsp::parse(&with_entries(over as u8, 0, over)), Err(ZdoError::InvalidData)));
         // A truncated over-capacity frame reports the truncation first.
-        assert!(matches!(
-            NwkAddrRsp::parse(&with_entries(over as u8, 0, over - 1)),
-            Err(ZdoError::InvalidLength)
-        ));
+        assert!(matches!(NwkAddrRsp::parse(&with_entries(over as u8, 0, over - 1)), Err(ZdoError::InvalidLength)));
     }
 
     /// The parser intentionally checks structure identically for every
@@ -831,10 +753,7 @@ mod addr_rsp_tests {
             assert_eq!(NwkAddrRsp::parse(&ok).unwrap().status, status);
             let mut bad = with_entries(1, 0, 0);
             bad[0] = status as u8;
-            assert!(matches!(
-                NwkAddrRsp::parse(&bad),
-                Err(ZdoError::InvalidLength)
-            ));
+            assert!(matches!(NwkAddrRsp::parse(&bad), Err(ZdoError::InvalidLength)));
         }
     }
 
@@ -873,9 +792,6 @@ mod addr_rsp_tests {
             let data: StdVec<u8> = (0..len).map(|_| next() as u8).collect();
             record(&data);
         }
-        assert!(
-            panics.is_empty(),
-            "NwkAddrRsp::parse panicked (len -> (count, first message)): {panics:#?}"
-        );
+        assert!(panics.is_empty(), "NwkAddrRsp::parse panicked (len -> (count, first message)): {panics:#?}");
     }
 }

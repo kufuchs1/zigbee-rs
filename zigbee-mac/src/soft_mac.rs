@@ -27,24 +27,51 @@
 //!
 //! See `docs/book/src/advanced/soft-mac-porting.md`.
 
-use zigbee_types::{MacAddress, PanId, ShortAddress};
-
-use crate::frames::{
-    build_association_request, build_beacon_request, build_data_frame, build_data_request,
-    build_data_request_short, build_disassociation_notification, parse_association_response,
-    parse_beacon, parse_mac_addresses,
-};
 pub use crate::phy::AckResult;
-use crate::phy::TxParams;
-use crate::pib::scan_duration_us;
 use crate::{
-    AssociationStatus, EdValue, MacCapabilities, MacDriver, MacError, MacFrame, MacPib,
-    McpsDataConfirm, McpsDataIndication, McpsDataRequest, MlmeAssociateConfirm,
-    MlmeAssociateRequest, MlmeAssociateResponse, MlmeDisassociateRequest, MlmeScanConfirm,
-    MlmeScanRequest, MlmeStartRequest, PanDescriptor, PhyAddressFilter, PhyError, PhyRxFrame,
-    PibAttribute, PibError, PibValue, PlatformServices, PollAckReport, RadioPhy, ScanType,
+    AssociationStatus,
+    EdValue,
+    MacCapabilities,
+    MacDriver,
+    MacError,
+    MacFrame,
+    MacPib,
+    McpsDataConfirm,
+    McpsDataIndication,
+    McpsDataRequest,
+    MlmeAssociateConfirm,
+    MlmeAssociateRequest,
+    MlmeAssociateResponse,
+    MlmeDisassociateRequest,
+    MlmeScanConfirm,
+    MlmeScanRequest,
+    MlmeStartRequest,
+    PanDescriptor,
+    PhyAddressFilter,
+    PhyError,
+    PhyRxFrame,
+    PibAttribute,
+    PibError,
+    PibValue,
+    PlatformServices,
+    PollAckReport,
+    RadioPhy,
+    ScanType,
+    frames::{
+        build_association_request,
+        build_beacon_request,
+        build_data_frame,
+        build_data_request,
+        build_data_request_short,
+        build_disassociation_notification,
+        parse_association_response,
+        parse_beacon,
+        parse_mac_addresses,
+    },
+    phy::TxParams,
+    pib::scan_duration_us,
 };
-use zigbee_types::TxPower;
+use zigbee_types::{MacAddress, PanId, ShortAddress, TxPower};
 
 mod parent;
 pub use parent::Parent;
@@ -194,11 +221,7 @@ impl TxOffload for FullTx {
     ) -> impl Future<Output = Result<AckResult, MacError>> + 'a {
         async move {
             let params = core.tx_params();
-            match core
-                .phy
-                .transmit_offloaded(frame, ack_requested, params)
-                .await
-            {
+            match core.phy.transmit_offloaded(frame, ack_requested, params).await {
                 Ok(Some(ack)) => Ok(ack),
                 Ok(None) if ack_requested => Err(MacError::NoAck),
                 Ok(None) => Ok(AckResult::default()),
@@ -262,8 +285,8 @@ fn pib_error(error: PibError) -> MacError {
 
 fn address_filter(pib: &MacPib) -> Option<PhyAddressFilter> {
     (!pib.promiscuous()).then_some(PhyAddressFilter {
-        pan_id: pib.pan_id(),
-        short_address: pib.short_address(),
+        pan_id:           pib.pan_id(),
+        short_address:    pib.short_address(),
         extended_address: pib.extended_address(),
     })
 }
@@ -301,9 +324,7 @@ pub trait MacRole: role_sealed::Sealed {
 
     /// Frame Pending bit for a software ACK to a Data Request from `source`.
     #[doc(hidden)]
-    fn frame_pending_for(&self, _source: &MacAddress) -> bool {
-        false
-    }
+    fn frame_pending_for(&self, _source: &MacAddress) -> bool { false }
 
     /// Queue a received parent-side MAC command. For a Data Request:
     /// `acked_without_frame_pending`, its ACK carried Frame Pending = 0 (the
@@ -322,9 +343,7 @@ pub trait MacRole: role_sealed::Sealed {
     /// True (once) after a Data Request was queued: receive loops end early
     /// so the runtime can service the child poll promptly.
     #[doc(hidden)]
-    fn take_service_request(&mut self) -> bool {
-        false
-    }
+    fn take_service_request(&mut self) -> bool { false }
 
     /// Drop every queued command, association transaction and pending flag
     /// (and the senders of [`Self::repeated_frame`], keeping its count).
@@ -338,16 +357,12 @@ pub trait MacRole: role_sealed::Sealed {
     /// builds leave a repeat to the NWK replay check (and carry no code or
     /// RAM for it).
     #[doc(hidden)]
-    fn repeated_frame(&mut self, _source: &MacAddress, _sequence: u8, _now_us: u32) -> bool {
-        false
-    }
+    fn repeated_frame(&mut self, _source: &MacAddress, _sequence: u8, _now_us: u32) -> bool { false }
 
     /// Retransmissions rejected since boot (wrapping); `None` without the
     /// table.
     #[doc(hidden)]
-    fn retransmissions_rejected(&self) -> Option<u32> {
-        None
-    }
+    fn retransmissions_rejected(&self) -> Option<u32> { None }
 }
 
 /// End-device / sleepy-end-device role: no parent state at all.
@@ -359,9 +374,7 @@ impl role_sealed::Sealed for EndDevice {}
 impl MacRole for EndDevice {
     const PARENT: bool = false;
 
-    fn new_role() -> Self {
-        Self
-    }
+    fn new_role() -> Self { Self }
 }
 
 /// Fixed-capacity FIFO of retained received frames.
@@ -376,46 +389,32 @@ impl MacRole for EndDevice {
 /// slot free again.
 struct RxQueue<const N: usize> {
     frames: [PhyRxFrame; N],
-    head: u8,
-    len: u8,
+    head:   u8,
+    len:    u8,
 }
 
 impl<const N: usize> RxQueue<N> {
     fn new() -> Self {
         const { assert!(N > 0 && N <= u8::MAX as usize, "RX must be 1..=255") };
-        Self {
-            frames: [const { PhyRxFrame::EMPTY }; N],
-            head: 0,
-            len: 0,
-        }
+        Self { frames: [const { PhyRxFrame::EMPTY }; N], head: 0, len: 0 }
     }
 
-    fn len(&self) -> usize {
-        usize::from(self.len)
-    }
+    fn len(&self) -> usize { usize::from(self.len) }
 
     #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
+    fn is_empty(&self) -> bool { self.len == 0 }
 
     fn clear(&mut self) {
         self.head = 0;
         self.len = 0;
     }
 
-    fn wrap(index: usize) -> u8 {
-        (if index >= N { index - N } else { index }) as u8
-    }
+    fn wrap(index: usize) -> u8 { (if index >= N { index - N } else { index }) as u8 }
 
     /// The `index`-th oldest frame; `index` must be below [`Self::len`].
-    fn get(&self, index: usize) -> &PhyRxFrame {
-        &self.frames[usize::from(Self::wrap(usize::from(self.head) + index))]
-    }
+    fn get(&self, index: usize) -> &PhyRxFrame { &self.frames[usize::from(Self::wrap(usize::from(self.head) + index))] }
 
-    fn front(&self) -> Option<&PhyRxFrame> {
-        (self.len != 0).then(|| &self.frames[usize::from(self.head)])
-    }
+    fn front(&self) -> Option<&PhyRxFrame> { (self.len != 0).then(|| &self.frames[usize::from(self.head)]) }
 
     fn drop_front(&mut self) {
         if self.len != 0 {
@@ -430,9 +429,7 @@ impl<const N: usize> RxQueue<N> {
         Some(frame)
     }
 
-    fn tail(&self) -> usize {
-        usize::from(Self::wrap(usize::from(self.head) + self.len()))
-    }
+    fn tail(&self) -> usize { usize::from(Self::wrap(usize::from(self.head) + self.len())) }
 
     /// The free slot the next received frame is written to. A full queue
     /// evicts its oldest frame to make room.
@@ -445,14 +442,10 @@ impl<const N: usize> RxQueue<N> {
     }
 
     /// The frame last written to [`Self::rx_slot`].
-    fn received(&self) -> &PhyRxFrame {
-        &self.frames[self.tail()]
-    }
+    fn received(&self) -> &PhyRxFrame { &self.frames[self.tail()] }
 
     /// Retain the received frame as the newest one.
-    fn commit_back(&mut self) {
-        self.len += 1;
-    }
+    fn commit_back(&mut self) { self.len += 1; }
 
     /// Retain the received frame as the oldest one (consumed next).
     fn commit_front(&mut self) {
@@ -497,8 +490,8 @@ impl<const N: usize> RxQueue<N> {
 struct RxHeard {
     /// The sender: its IEEE address, or `SHORT_SOURCE` | PAN ID << 16 |
     /// short address. 0: a free slot.
-    source: u64,
-    at_us: u32,
+    source:   u64,
+    at_us:    u32,
     sequence: u8,
 }
 
@@ -522,9 +515,9 @@ const SHORT_SOURCE: u64 = 0xFFFF_0000_0000_0000;
 /// TLSR8258 router's one-shot boot frame cannot afford.
 #[cfg(feature = "rx-retransmission-filter")]
 struct RxRetransmissions {
-    heard: [RxHeard; RX_RETRANSMISSION_SOURCES],
+    heard:    [RxHeard; RX_RETRANSMISSION_SOURCES],
     /// Slot a new sender takes (round robin).
-    next: u8,
+    next:     u8,
     rejected: u32,
 }
 
@@ -532,12 +525,8 @@ struct RxRetransmissions {
 impl RxRetransmissions {
     const fn new() -> Self {
         Self {
-            heard: [RxHeard {
-                source: 0,
-                at_us: 0,
-                sequence: 0,
-            }; RX_RETRANSMISSION_SOURCES],
-            next: 0,
+            heard:    [RxHeard { source: 0, at_us: 0, sequence: 0 }; RX_RETRANSMISSION_SOURCES],
+            next:     0,
             rejected: 0,
         }
     }
@@ -555,33 +544,25 @@ impl RxRetransmissions {
     /// sender takes the slots in turn.
     fn repeated(&mut self, source: &MacAddress, sequence: u8, now_us: u32) -> bool {
         let source = match source {
-            MacAddress::Short(pan, short) => {
-                SHORT_SOURCE | u64::from(pan.0) << 16 | u64::from(short.0)
-            }
+            MacAddress::Short(pan, short) => SHORT_SOURCE | u64::from(pan.0) << 16 | u64::from(short.0),
             MacAddress::Extended(_, ieee) => u64::from_le_bytes(*ieee),
         };
         let slot = match self.heard.iter().position(|heard| heard.source == source) {
             Some(slot) => {
                 let heard = &self.heard[slot];
-                if heard.sequence == sequence
-                    && now_us.wrapping_sub(heard.at_us) < RX_RETRANSMISSION_WINDOW_US
-                {
+                if heard.sequence == sequence && now_us.wrapping_sub(heard.at_us) < RX_RETRANSMISSION_WINDOW_US {
                     self.rejected = self.rejected.wrapping_add(1);
                     return true;
                 }
                 slot
-            }
+            },
             None => {
                 let slot = usize::from(self.next) % RX_RETRANSMISSION_SOURCES;
                 self.next = ((slot + 1) % RX_RETRANSMISSION_SOURCES) as u8;
                 slot
-            }
+            },
         };
-        self.heard[slot] = RxHeard {
-            source,
-            at_us: now_us,
-            sequence,
-        };
+        self.heard[slot] = RxHeard { source, at_us: now_us, sequence };
         false
     }
 }
@@ -590,22 +571,20 @@ impl RxRetransmissions {
 ///
 /// * `P` — the radio backend ([`RadioPhy`] + [`PlatformServices`]).
 /// * `R` — [`EndDevice`] (default) or [`Parent`] for a router.
-/// * `RX` — how many received frames may be retained while the MAC waits for
-///   an ACK, poll response or association response.
+/// * `RX` — how many received frames may be retained while the MAC waits for an
+///   ACK, poll response or association response.
 pub struct SoftMacCore<P: RadioPhy, R: MacRole = EndDevice, const RX: usize = DEFAULT_PENDING_RX> {
-    phy: P,
-    pib: MacPib,
-    pending_rx: RxQueue<RX>,
+    phy:           P,
+    pib:           MacPib,
+    pending_rx:    RxQueue<RX>,
     pending_error: Option<MacError>,
-    random_state: u32,
-    role: R,
+    random_state:  u32,
+    role:          R,
 }
 
 impl<P: RadioPhy> SoftMacCore<P> {
     /// Construct the default end-device MAC (`RX` = [`DEFAULT_PENDING_RX`]).
-    pub fn new(phy: P, pib: MacPib) -> Result<Self, MacError> {
-        Self::new_custom(phy, pib)
-    }
+    pub fn new(phy: P, pib: MacPib) -> Result<Self, MacError> { Self::new_custom(phy, pib) }
 }
 
 impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
@@ -614,35 +593,18 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
     pub fn new_custom(mut phy: P, pib: MacPib) -> Result<Self, MacError> {
         Self::apply_full_config(&mut phy, &pib)?;
         let random_state = Self::random_seed(&pib);
-        Ok(Self {
-            phy,
-            pib,
-            pending_rx: RxQueue::new(),
-            pending_error: None,
-            random_state,
-            role: R::new_role(),
-        })
+        Ok(Self { phy, pib, pending_rx: RxQueue::new(), pending_error: None, random_state, role: R::new_role() })
     }
 
-    pub fn phy(&self) -> &P {
-        &self.phy
-    }
+    pub fn phy(&self) -> &P { &self.phy }
 
-    pub fn phy_mut(&mut self) -> &mut P {
-        &mut self.phy
-    }
+    pub fn phy_mut(&mut self) -> &mut P { &mut self.phy }
 
-    pub fn into_phy(self) -> P {
-        self.phy
-    }
+    pub fn into_phy(self) -> P { self.phy }
 
-    pub fn pib(&self) -> &MacPib {
-        &self.pib
-    }
+    pub fn pib(&self) -> &MacPib { &self.pib }
 
-    pub fn get_pib(&self, attr: PibAttribute) -> PibValue {
-        self.pib.get(attr)
-    }
+    pub fn get_pib(&self, attr: PibAttribute) -> PibValue { self.pib.get(attr) }
 
     /// MLME-SET. A value whose radio side effect fails is not committed.
     pub fn set_pib(&mut self, attr: PibAttribute, value: PibValue) -> Result<(), MacError> {
@@ -659,11 +621,8 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
     pub fn reset_pib(&mut self, dsn: u8, bsn: u8) -> Result<(), MacError> {
         let mut next = MacPib::new(self.pib.extended_address(), dsn, bsn);
         if self.phy.default_tx_power_dbm() != 0 {
-            next.set(
-                PibAttribute::PhyTransmitPower,
-                PibValue::I8(self.phy.default_tx_power_dbm()),
-            )
-            .map_err(pib_error)?;
+            next.set(PibAttribute::PhyTransmitPower, PibValue::I8(self.phy.default_tx_power_dbm()))
+                .map_err(pib_error)?;
         }
         Self::apply_full_config(&mut self.phy, &next)?;
         self.pib = next;
@@ -678,13 +637,9 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
     /// with the same source and DSN) acknowledged and dropped since boot,
     /// wrapping; `None` for an end device, or a parent built without
     /// `rx-retransmission-filter`, which does not filter them.
-    pub fn rx_retransmissions_rejected(&self) -> Option<u32> {
-        self.role.retransmissions_rejected()
-    }
+    pub fn rx_retransmissions_rejected(&self) -> Option<u32> { self.role.retransmissions_rejected() }
 
-    pub fn take_pending_rx(&mut self) -> Option<PhyRxFrame> {
-        self.pending_rx.pop_front()
-    }
+    pub fn take_pending_rx(&mut self) -> Option<PhyRxFrame> { self.pending_rx.pop_front() }
 
     pub fn accepts_destination(&self, destination: &MacAddress) -> bool {
         if self.pib.promiscuous() {
@@ -695,24 +650,21 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
             MacAddress::Short(pan_id, address) => {
                 (*pan_id == self.pib.pan_id() || pan_id.0 == 0xFFFF)
                     && (*address == self.pib.short_address() || address.0 == 0xFFFF)
-            }
+            },
             MacAddress::Extended(pan_id, address) => {
-                (*pan_id == self.pib.pan_id() || pan_id.0 == 0xFFFF)
-                    && *address == self.pib.extended_address()
-            }
+                (*pan_id == self.pib.pan_id() || pan_id.0 == 0xFFFF) && *address == self.pib.extended_address()
+            },
         }
     }
 
     pub fn is_exact_destination(&self, destination: &MacAddress) -> bool {
         match destination {
             MacAddress::Short(pan_id, address) => {
-                address.0 != 0xFFFF
-                    && *pan_id == self.pib.pan_id()
-                    && *address == self.pib.short_address()
-            }
+                address.0 != 0xFFFF && *pan_id == self.pib.pan_id() && *address == self.pib.short_address()
+            },
             MacAddress::Extended(pan_id, address) => {
                 *pan_id == self.pib.pan_id() && *address == self.pib.extended_address()
-            }
+            },
         }
     }
 
@@ -724,11 +676,11 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
             PhyTransmitPower => self.phy.set_tx_power(self.pib.transmit_power()),
             MacShortAddress | MacPanId | MacExtendedAddress | MacPromiscuousMode => {
                 self.phy.set_address_filter(address_filter(&self.pib))
-            }
+            },
             MacRxOnWhenIdle => {
                 self.phy.set_rx_on_when_idle(self.pib.rx_on_when_idle());
                 Ok(())
-            }
+            },
             _ => Ok(()),
         }
         .map_err(phy_error)
@@ -737,8 +689,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
     fn apply_full_config(phy: &mut P, pib: &MacPib) -> Result<(), MacError> {
         phy.set_channel(pib.current_channel()).map_err(phy_error)?;
         phy.set_tx_power(pib.transmit_power()).map_err(phy_error)?;
-        phy.set_address_filter(address_filter(pib))
-            .map_err(phy_error)?;
+        phy.set_address_filter(address_filter(pib)).map_err(phy_error)?;
         phy.set_rx_on_when_idle(pib.rx_on_when_idle());
         Ok(())
     }
@@ -755,11 +706,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
 
     /// Program the address filter, then commit `macPANId` and
     /// `macShortAddress`.
-    fn set_addresses(
-        &mut self,
-        pan_id: PanId,
-        short_address: ShortAddress,
-    ) -> Result<(), MacError> {
+    fn set_addresses(&mut self, pan_id: PanId, short_address: ShortAddress) -> Result<(), MacError> {
         let filter = (!self.pib.promiscuous()).then_some(PhyAddressFilter {
             pan_id,
             short_address,
@@ -800,8 +747,8 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
     fn tx_params(&self) -> TxParams {
         TxParams {
             max_csma_backoffs: self.pib.max_csma_backoffs(),
-            min_be: self.pib.min_be(),
-            max_be: self.pib.max_be(),
+            min_be:            self.pib.min_be(),
+            max_be:            self.pib.max_be(),
             max_frame_retries: self.pib.max_frame_retries(),
         }
     }
@@ -817,35 +764,24 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
     }
 }
 
-/// A [`SoftMacCore`] is a [`zigbee_crypto::ForwardAesProvider`] by delegating to its phy,
-/// so a platform whose `RadioPhy` overrides `forward_cipher` with a
+/// A [`SoftMacCore`] is a [`zigbee_crypto::ForwardAesProvider`] by delegating
+/// to its phy, so a platform whose `RadioPhy` overrides `forward_cipher` with a
 /// hardware AES backend (e.g. the BL702 phy under `hardware-aes-bl702`)
 /// serves CCM*/AES-MMO from hardware, while every phy that keeps the
 /// default software provider yields the exact software behaviour as before.
 impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> zigbee_crypto::ForwardAesProvider
     for SoftMacCore<P, R, RX>
 {
-    fn forward_cipher(
-        &mut self,
-        key: &zigbee_crypto::AesKey,
-    ) -> impl zigbee_crypto::Aes128Forward + '_ {
+    fn forward_cipher(&mut self, key: &zigbee_crypto::AesKey) -> impl zigbee_crypto::Aes128Forward + '_ {
         self.phy.forward_cipher(key)
     }
 }
-impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> PlatformServices
-    for SoftMacCore<P, R, RX>
-{
-    fn monotonic_micros(&self) -> u32 {
-        self.phy.monotonic_micros()
-    }
+impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> PlatformServices for SoftMacCore<P, R, RX> {
+    fn monotonic_micros(&self) -> u32 { self.phy.monotonic_micros() }
 
-    fn delay_micros(&mut self, duration_us: u32) -> impl Future<Output = ()> {
-        self.phy.delay_micros(duration_us)
-    }
+    fn delay_micros(&mut self, duration_us: u32) -> impl Future<Output = ()> { self.phy.delay_micros(duration_us) }
 
-    fn fill_random(&mut self, output: &mut [u8]) -> Result<(), MacError> {
-        self.phy.fill_random(output)
-    }
+    fn fill_random(&mut self, output: &mut [u8]) -> Result<(), MacError> { self.phy.fill_random(output) }
 }
 
 impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P, R, RX> {
@@ -866,28 +802,19 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
                     let sequence = self.pib.next_dsn();
                     let own = self.pib.extended_address();
                     let frame = if polls == 0 {
-                        build_association_request(
-                            sequence,
-                            &req.coord_address,
-                            &own,
-                            &req.capability_info,
-                        )
+                        build_association_request(sequence, &req.coord_address, &own, &req.capability_info)
                     } else {
                         let mut frame = heapless::Vec::new();
-                        let _ = frame.extend_from_slice(&build_data_request(
-                            sequence,
-                            &req.coord_address,
-                            &own,
-                        ));
+                        let _ = frame.extend_from_slice(&build_data_request(sequence, &req.coord_address, &own));
                         frame
                     };
                     self.transmit(&frame, true).await?
                 };
 
                 // The direct response window follows the request; after a poll,
-                // a Frame Pending ACK announces the queued response, so wait the
-                // backend's poll-response window for it. Otherwise listen only
-                // briefly before the next poll.
+                // a Frame Pending ACK announces the queued response, so wait
+                // the backend's poll-response window for it. Otherwise listen
+                // only briefly before the next poll.
                 let wait_us = if polls == 0 {
                     ASSOCIATION_DIRECT_WAIT_US
                 } else if ack.frame_pending {
@@ -931,10 +858,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     }
 
     /// MLME-DISASSOCIATE (direct notification to the parent).
-    pub fn disassociate(
-        &mut self,
-        req: MlmeDisassociateRequest,
-    ) -> impl Future<Output = Result<(), MacError>> + '_ {
+    pub fn disassociate(&mut self, req: MlmeDisassociateRequest) -> impl Future<Output = Result<(), MacError>> + '_ {
         let notification = self.disassociation_notification(&req);
         self.send_disassociation(notification)
     }
@@ -996,9 +920,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     }
 
     /// Put the radio into its lowest-power idle state ([`RadioPhy::sleep`]).
-    pub fn sleep(&mut self) -> Result<(), MacError> {
-        self.phy.sleep().map_err(phy_error)
-    }
+    pub fn sleep(&mut self) -> Result<(), MacError> { self.phy.sleep().map_err(phy_error) }
 
     /// Wake the radio ([`RadioPhy::wake`]) and re-apply channel, TX power
     /// and address filter from the PIB.
@@ -1019,10 +941,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
 
     /// Build the MPDU of a direct MCPS-DATA request and decide whether it
     /// requests an ACK.
-    fn data_frame(
-        &mut self,
-        req: &McpsDataRequest<'_>,
-    ) -> Result<(heapless::Vec<u8, 125>, bool), MacError> {
+    fn data_frame(&mut self, req: &McpsDataRequest<'_>) -> Result<(heapless::Vec<u8, 125>, bool), MacError> {
         if req.tx_options.indirect {
             return Err(MacError::Unsupported);
         }
@@ -1066,10 +985,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
                 Err(error) => return Err(*error),
             };
             self.transmit(frame, ack_requested).await?;
-            Ok(McpsDataConfirm {
-                msdu_handle,
-                timestamp: None,
-            })
+            Ok(McpsDataConfirm { msdu_handle, timestamp: None })
         }
     }
 
@@ -1097,21 +1013,14 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     /// poll that retrieves a frame the parent queued by our EUI-64 (Rejoin
     /// Response, Transport-Key). A transmit failure of that optional second
     /// poll is reported as "no data" so it never masks the first result.
-    pub fn poll_within(
-        &mut self,
-        timeout_us: u32,
-    ) -> impl Future<Output = Result<Option<MacFrame>, MacError>> + '_ {
+    pub fn poll_within(&mut self, timeout_us: u32) -> impl Future<Output = Result<Option<MacFrame>, MacError>> + '_ {
         self.poll_with(timeout_us, true)
     }
 
     /// [`Self::poll_within`]; `extended_fallback == false` never sends the
     /// second, extended-source poll ([`MacDriver::mlme_poll_joined`]). One
     /// instance serves both (a backend without the fallback ignores it).
-    async fn poll_with(
-        &mut self,
-        timeout_us: u32,
-        extended_fallback: bool,
-    ) -> Result<Option<MacFrame>, MacError> {
+    async fn poll_with(&mut self, timeout_us: u32, extended_fallback: bool) -> Result<Option<MacFrame>, MacError> {
         let started_at = self.phy.monotonic_micros();
         if let Some(frame) = self.take_pending_data() {
             return Ok(Some(frame));
@@ -1120,8 +1029,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             return Err(error);
         }
 
-        let (coordinator, own_short, has_short_source, has_extended_source) =
-            self.poll_addresses()?;
+        let (coordinator, own_short, has_short_source, has_extended_source) = self.poll_addresses()?;
         let mut short_source = has_short_source;
         loop {
             let sent = {
@@ -1152,20 +1060,13 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             // `listen` queues it at the front of pending RX.
             if ack.frame_pending
                 && self
-                    .listen(
-                        self.phy.poll_response_wait_us().min(timeout_us - elapsed),
-                        Want::PollResponse,
-                    )
+                    .listen(self.phy.poll_response_wait_us().min(timeout_us - elapsed), Want::PollResponse)
                     .await?
                     .is_some()
             {
                 return Ok(self.take_pending_data());
             }
-            if !(P::POLL_EXTENDED_FALLBACK
-                && extended_fallback
-                && short_source
-                && has_extended_source)
-            {
+            if !(P::POLL_EXTENDED_FALLBACK && extended_fallback && short_source && has_extended_source) {
                 return Ok(None);
             }
             short_source = false;
@@ -1191,12 +1092,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
         if !has_short_source && !has_extended_source {
             return Err(MacError::InvalidParameter);
         }
-        Ok((
-            coordinator,
-            own_short,
-            has_short_source,
-            has_extended_source,
-        ))
+        Ok((coordinator, own_short, has_short_source, has_extended_source))
     }
 
     fn is_from_coordinator(&self, source: &MacAddress) -> bool {
@@ -1204,13 +1100,9 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
         let coordinator_extended = self.pib.coord_extended_address();
         match source {
             MacAddress::Short(pan_id, address) => {
-                coordinator_short.0 < 0xFFF8
-                    && *address == coordinator_short
-                    && *pan_id == self.pib.pan_id()
-            }
-            MacAddress::Extended(_, address) => {
-                coordinator_extended != [0; 8] && *address == coordinator_extended
-            }
+                coordinator_short.0 < 0xFFF8 && *address == coordinator_short && *pan_id == self.pib.pan_id()
+            },
+            MacAddress::Extended(_, address) => coordinator_extended != [0; 8] && *address == coordinator_extended,
         }
     }
 
@@ -1246,10 +1138,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     /// the scan; the original channel and filter are restored afterwards,
     /// also when the scan fails.
     #[allow(clippy::manual_async_fn)] // avoids a second copy of by-value args
-    pub fn scan(
-        &mut self,
-        req: MlmeScanRequest,
-    ) -> impl Future<Output = Result<MlmeScanConfirm, MacError>> + '_ {
+    pub fn scan(&mut self, req: MlmeScanRequest) -> impl Future<Output = Result<MlmeScanConfirm, MacError>> + '_ {
         // Not an `async fn`, see `send_data`.
         async move {
             if req.scan_duration > 14 {
@@ -1258,16 +1147,16 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             if req.scan_type == ScanType::Orphan {
                 return Err(MacError::Unsupported);
             }
-            let duration_us = u32::try_from(scan_duration_us(req.scan_duration))
-                .map_err(|_| MacError::InvalidParameter)?;
+            let duration_us =
+                u32::try_from(scan_duration_us(req.scan_duration)).map_err(|_| MacError::InvalidParameter)?;
 
             let original_channel = self.pib.current_channel();
             self.phy.set_address_filter(None).map_err(phy_error)?;
 
             let mut confirm = MlmeScanConfirm {
-                scan_type: req.scan_type,
+                scan_type:       req.scan_type,
                 pan_descriptors: heapless::Vec::new(),
-                energy_list: heapless::Vec::new(),
+                energy_list:     heapless::Vec::new(),
             };
             let scan_result: Result<(), MacError> = 'scan: {
                 for channel in req.channel_mask.iter() {
@@ -1280,7 +1169,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
                         match self.phy.energy_detect(duration_us).await {
                             Ok(energy) => {
                                 let _ = confirm.energy_list.push(EdValue { channel, energy });
-                            }
+                            },
                             Err(error) => break 'scan Err(phy_error(error)),
                         }
                         continue;
@@ -1291,19 +1180,15 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
                             self.transmit(&beacon_request, false).await
                         };
                         match sent {
-                            Ok(_) => {}
+                            Ok(_) => {},
                             // A busy channel only means no beacon request went
                             // out on it; keep scanning the remaining channels.
                             Err(MacError::ChannelAccessFailure) => continue,
                             Err(error) => break 'scan Err(error),
                         }
                     }
-                    if let Err(error) = self
-                        .listen(
-                            duration_us,
-                            Want::Beacons(channel, &mut confirm.pan_descriptors),
-                        )
-                        .await
+                    if let Err(error) =
+                        self.listen(duration_us, Want::Beacons(channel, &mut confirm.pan_descriptors)).await
                     {
                         break 'scan Err(error);
                     }
@@ -1312,9 +1197,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             };
 
             self.set_channel(original_channel)?;
-            self.phy
-                .set_address_filter(address_filter(&self.pib))
-                .map_err(phy_error)?;
+            self.phy.set_address_filter(address_filter(&self.pib)).map_err(phy_error)?;
             scan_result?;
 
             if req.scan_type != ScanType::Ed && confirm.pan_descriptors.is_empty() {
@@ -1364,26 +1247,20 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             loop {
                 let slots = self.random_backoff_slots(backoff_exponent);
                 if slots != 0 {
-                    self.phy
-                        .delay_micros(u32::from(slots) * UNIT_BACKOFF_PERIOD_US)
-                        .await;
+                    self.phy.delay_micros(u32::from(slots) * UNIT_BACKOFF_PERIOD_US).await;
                 }
 
                 let result = if <P::Tx as TxOffload>::ACK_WAIT && ack_wait {
                     self.phy.try_transmit_acknowledged(frame).await
                 } else {
-                    self.phy
-                        .try_transmit(frame)
-                        .await
-                        .map(|()| Some(AckResult::default()))
+                    self.phy.try_transmit(frame).await.map(|()| Some(AckResult::default()))
                 };
                 match result {
                     Ok(ack) => return Ok(ack),
                     Err(PhyError::ChannelBusy) if backoff_count < self.pib.max_csma_backoffs() => {
                         backoff_count = backoff_count.saturating_add(1);
-                        backoff_exponent =
-                            core::cmp::min(backoff_exponent.saturating_add(1), self.pib.max_be());
-                    }
+                        backoff_exponent = core::cmp::min(backoff_exponent.saturating_add(1), self.pib.max_be());
+                    },
                     Err(error) => return Err(phy_error(error)),
                 }
             }
@@ -1412,11 +1289,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     /// retained-frame queue's free slot and classified by [`Self::accept`]
     /// (synchronously, so no frame is held across an await or copied through
     /// the stack); a software Imm-Ack, when one is due, is sent afterwards.
-    async fn listen(
-        &mut self,
-        timeout_us: u32,
-        mut want: Want<'_>,
-    ) -> Result<Option<Heard>, MacError> {
+    async fn listen(&mut self, timeout_us: u32, mut want: Want<'_>) -> Result<Option<Heard>, MacError> {
         let started_at = self.phy.monotonic_micros();
 
         for _ in 0..MAX_RX_FRAMES {
@@ -1436,7 +1309,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             // lost on air.
             if let Some((sequence, frame_pending)) = ack {
                 match self.phy.send_ack(sequence, frame_pending).await {
-                    Ok(()) | Err(PhyError::ChannelBusy) => {}
+                    Ok(()) | Err(PhyError::ChannelBusy) => {},
                     Err(error) => return Err(phy_error(error)),
                 }
             }
@@ -1454,12 +1327,12 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     /// * An Imm-Ack ends the window only when it matches `Want::Ack`.
     /// * Data frames and MAC commands addressed exactly to us with the ACK
     ///   request bit get a software ACK (unless the PHY auto-ACKs).
-    /// * Retained frames: data frames to an accepted destination (pending
-    ///   RX), MAC commands on a parent (command queue), and Association
-    ///   Responses addressed to us (pending RX, unless it is the response
-    ///   being waited for). Everything else is dropped, including the
-    ///   retransmission of an acknowledged data frame already retained
-    ///   on a parent ([`RxRetransmissions`]; it is acknowledged again).
+    /// * Retained frames: data frames to an accepted destination (pending RX),
+    ///   MAC commands on a parent (command queue), and Association Responses
+    ///   addressed to us (pending RX, unless it is the response being waited
+    ///   for). Everything else is dropped, including the retransmission of an
+    ///   acknowledged data frame already retained on a parent
+    ///   ([`RxRetransmissions`]; it is acknowledged again).
     ///
     /// Returns the software ACK to send (`sequence`, `frame_pending`) and
     /// the early-exit outcome. The frame is the one just written to
@@ -1481,9 +1354,9 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
         }
         if kind == 0x02 {
             let heard = match want {
-                Want::Ack(sequence) if data[2] == *sequence => Some(Heard::Ack(AckResult {
-                    frame_pending: data[0] & (1 << 4) != 0,
-                })),
+                Want::Ack(sequence) if data[2] == *sequence => {
+                    Some(Heard::Ack(AckResult { frame_pending: data[0] & (1 << 4) != 0 }))
+                },
                 _ => None,
             };
             return (None, heard);
@@ -1499,12 +1372,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
         }
         let exact = self.is_exact_destination(&destination);
         let ack = (data[0] & (1 << 5) != 0 && exact && !self.phy.capabilities().hardware_auto_ack)
-            .then(|| {
-                (
-                    data[2],
-                    R::PARENT && command && self.role.frame_pending_for(&source),
-                )
-            });
+            .then(|| (data[2], R::PARENT && command && self.role.frame_pending_for(&source)));
         // An acknowledged data frame to us that repeats the sender's last one
         // (it missed our ACK): acknowledged again, not retained (a parent).
         #[cfg(feature = "rx-retransmission-filter")]
@@ -1513,9 +1381,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             && exact
             && data[0] & (1 << 5) != 0
             && data[1] & 0xC0 != 0
-            && self
-                .role
-                .repeated_frame(&source, data[2], self.phy.monotonic_micros())
+            && self.role.repeated_frame(&source, data[2], self.phy.monotonic_micros())
         {
             return (ack, None);
         }
@@ -1527,11 +1393,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
         };
 
         let retained = matches!(want, Want::Retained).then_some(Heard::Queued);
-        let association = if command && exact {
-            parse_association_response(data)
-        } else {
-            None
-        };
+        let association = if command && exact { parse_association_response(data) } else { None };
         let heard = if let Some((address, status)) = association {
             if matches!(want, Want::AssocResponse) {
                 Some(Heard::Association(address, status))
@@ -1549,8 +1411,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
                     Some((_, frame_pending)) => Some(frame_pending),
                     None => self.auto_ack_frame_pending(data, exact, acked_without_frame_pending),
                 };
-                self.role
-                    .queue_command(data, lqi, acked_without_frame_pending, ack_frame_pending);
+                self.role.queue_command(data, lqi, acked_without_frame_pending, ack_frame_pending);
                 retained
             } else {
                 None
@@ -1577,10 +1438,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
         }
 
         let (source, destination, payload_offset, security_use) = parse_mac_addresses(data);
-        if payload_offset < 3
-            || payload_offset > data.len()
-            || !self.accepts_destination(&destination)
-        {
+        if payload_offset < 3 || payload_offset > data.len() || !self.accepts_destination(&destination) {
             return None;
         }
 
@@ -1614,8 +1472,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     }
 
     fn take_pending_data(&mut self) -> Option<MacFrame> {
-        self.take_pending_indication()
-            .map(|indication| indication.payload)
+        self.take_pending_indication().map(|indication| indication.payload)
     }
 
     fn prepare_association(&mut self, req: &MlmeAssociateRequest) -> Result<(), MacError> {
@@ -1658,8 +1515,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     /// other retained frames keep their order.
     fn take_pending_association_response(&mut self) -> Option<(ShortAddress, u8)> {
         let (index, response) = (0..self.pending_rx.len()).find_map(|index| {
-            self.association_response_for_us(self.pending_rx.get(index))
-                .map(|response| (index, response))
+            self.association_response_for_us(self.pending_rx.get(index)).map(|response| (index, response))
         })?;
         self.pending_rx.remove(index);
         Some(response)
@@ -1668,11 +1524,9 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
     fn association_response_for_us(&self, frame: &PhyRxFrame) -> Option<(ShortAddress, u8)> {
         let data = frame.as_slice();
         let (_, destination, payload_offset, _) = parse_mac_addresses(data);
-        (payload_offset >= 3
-            && payload_offset <= data.len()
-            && self.is_exact_destination(&destination))
-        .then(|| parse_association_response(data))
-        .flatten()
+        (payload_offset >= 3 && payload_offset <= data.len() && self.is_exact_destination(&destination))
+            .then(|| parse_association_response(data))
+            .flatten()
     }
 
     /// Commit a successful Association Response to the PIB.
@@ -1692,10 +1546,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
             self.set_addresses(self.pib.pan_id(), short_address)?;
             self.pib.associated_pan_coord = true;
         }
-        Ok(MlmeAssociateConfirm {
-            short_address,
-            status,
-        })
+        Ok(MlmeAssociateConfirm { short_address, status })
     }
 }
 
@@ -1706,10 +1557,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> SoftMacCore<P,
 /// extra future layer is added to every NWK caller.
 macro_rules! soft_mac_driver_common {
     () => {
-        fn mlme_scan(
-            &mut self,
-            req: MlmeScanRequest,
-        ) -> impl Future<Output = Result<MlmeScanConfirm, MacError>> {
+        fn mlme_scan(&mut self, req: MlmeScanRequest) -> impl Future<Output = Result<MlmeScanConfirm, MacError>> {
             self.scan(req)
         }
 
@@ -1720,26 +1568,15 @@ macro_rules! soft_mac_driver_common {
             self.associate(req)
         }
 
-        fn mlme_disassociate(
-            &mut self,
-            req: MlmeDisassociateRequest,
-        ) -> impl Future<Output = Result<(), MacError>> {
+        fn mlme_disassociate(&mut self, req: MlmeDisassociateRequest) -> impl Future<Output = Result<(), MacError>> {
             self.disassociate(req)
         }
 
-        fn mlme_reset(&mut self, set_default_pib: bool) -> Result<(), MacError> {
-            self.reset(set_default_pib)
-        }
+        fn mlme_reset(&mut self, set_default_pib: bool) -> Result<(), MacError> { self.reset(set_default_pib) }
 
-        async fn mlme_get(&self, attr: PibAttribute) -> Result<PibValue, MacError> {
-            Ok(self.get_pib(attr))
-        }
+        async fn mlme_get(&self, attr: PibAttribute) -> Result<PibValue, MacError> { Ok(self.get_pib(attr)) }
 
-        fn mlme_set(
-            &mut self,
-            attr: PibAttribute,
-            value: PibValue,
-        ) -> impl Future<Output = Result<(), MacError>> {
+        fn mlme_set(&mut self, attr: PibAttribute, value: PibValue) -> impl Future<Output = Result<(), MacError>> {
             core::future::ready(self.set_pib(attr, value))
         }
 
@@ -1751,29 +1588,19 @@ macro_rules! soft_mac_driver_common {
             self.poll_with(u32::MAX, false)
         }
 
-        fn mlme_poll_timeout(
-            &mut self,
-            timeout_us: u32,
-        ) -> impl Future<Output = Result<Option<MacFrame>, MacError>> {
+        fn mlme_poll_timeout(&mut self, timeout_us: u32) -> impl Future<Output = Result<Option<MacFrame>, MacError>> {
             self.poll_within(timeout_us)
         }
 
-        fn mcps_data(
-            &mut self,
-            req: McpsDataRequest<'_>,
-        ) -> impl Future<Output = Result<McpsDataConfirm, MacError>> {
+        fn mcps_data(&mut self, req: McpsDataRequest<'_>) -> impl Future<Output = Result<McpsDataConfirm, MacError>> {
             self.transmit_data(req)
         }
 
-        fn mcps_data_indication(
-            &mut self,
-        ) -> impl Future<Output = Result<McpsDataIndication, MacError>> {
+        fn mcps_data_indication(&mut self) -> impl Future<Output = Result<McpsDataIndication, MacError>> {
             self.receive_data(DATA_INDICATION_WAIT_US)
         }
 
-        fn rx_retransmissions_rejected(&self) -> Option<u32> {
-            self.role.retransmissions_rejected()
-        }
+        fn rx_retransmissions_rejected(&self) -> Option<u32> { self.role.retransmissions_rejected() }
 
         fn mcps_data_indication_timeout(
             &mut self,
@@ -1783,9 +1610,7 @@ macro_rules! soft_mac_driver_common {
         }
 
         #[cfg(feature = "timed-tx")]
-        fn timed_tx_supported(&self) -> bool {
-            P::TIMED_TX
-        }
+        fn timed_tx_supported(&self) -> bool { P::TIMED_TX }
 
         #[cfg(feature = "timed-tx")]
         async fn transmit_raw_at(&mut self, frame: &[u8], at_us: u32) -> Result<(), MacError> {
@@ -1796,21 +1621,12 @@ macro_rules! soft_mac_driver_common {
         }
 
         #[cfg(feature = "timed-tx")]
-        fn arm_gp_reply(
-            &mut self,
-            src_id: u32,
-            frame: &[u8],
-            offset_us: u32,
-        ) -> Result<(), MacError> {
-            self.phy
-                .arm_gp_reply(src_id, frame, offset_us)
-                .map_err(phy_error)
+        fn arm_gp_reply(&mut self, src_id: u32, frame: &[u8], offset_us: u32) -> Result<(), MacError> {
+            self.phy.arm_gp_reply(src_id, frame, offset_us).map_err(phy_error)
         }
 
         #[cfg(feature = "timed-tx")]
-        fn disarm_gp_reply(&mut self) {
-            self.phy.disarm_gp_reply();
-        }
+        fn disarm_gp_reply(&mut self) { self.phy.disarm_gp_reply(); }
 
         #[cfg(feature = "timed-tx")]
         fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::GpReplyOutcome> {
@@ -1820,12 +1636,12 @@ macro_rules! soft_mac_driver_common {
         fn capabilities(&self) -> MacCapabilities {
             let phy = self.phy.capabilities();
             MacCapabilities {
-                coordinator: cfg!(feature = "pan-coordinator") && <Self as RoleOf>::Role::PARENT,
-                router: <Self as RoleOf>::Role::PARENT,
+                coordinator:       cfg!(feature = "pan-coordinator") && <Self as RoleOf>::Role::PARENT,
+                router:            <Self as RoleOf>::Role::PARENT,
                 hardware_security: false,
-                max_payload: 102,
-                tx_power_min: TxPower(phy.tx_power_min),
-                tx_power_max: TxPower(phy.tx_power_max),
+                max_payload:       102,
+                tx_power_min:      TxPower(phy.tx_power_min),
+                tx_power_max:      TxPower(phy.tx_power_max),
             }
         }
     };
@@ -1844,10 +1660,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> RoleOf for SoftMacCore<P, R, RX> 
 impl<P: RadioPhy + PlatformServices, const RX: usize> MacDriver for SoftMacCore<P, EndDevice, RX> {
     soft_mac_driver_common!();
 
-    fn mlme_associate_response(
-        &mut self,
-        _rsp: MlmeAssociateResponse,
-    ) -> impl Future<Output = Result<(), MacError>> {
+    fn mlme_associate_response(&mut self, _rsp: MlmeAssociateResponse) -> impl Future<Output = Result<(), MacError>> {
         core::future::ready(Err(MacError::Unsupported))
     }
 
@@ -1860,16 +1673,21 @@ impl<P: RadioPhy + PlatformServices, const RX: usize> MacDriver for SoftMacCore<
 mod tests {
     extern crate std;
 
-    use core::future::Future;
-    use core::task::{Context, Poll, Waker};
-    use std::sync::Arc;
-    use std::task::Wake;
-
     use super::*;
     use crate::{
-        AddressMode, MacCommandEvent, MlmeBeaconResponse, MlmeOrphanResponse, PhyCapabilities,
-        TxOptions, pib::PibPayload,
+        AddressMode,
+        MacCommandEvent,
+        MlmeBeaconResponse,
+        MlmeOrphanResponse,
+        PhyCapabilities,
+        TxOptions,
+        pib::PibPayload,
     };
+    use core::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    use std::{sync::Arc, task::Wake};
     use zigbee_types::{ChannelMask, PanId, ShortAddress};
 
     const IEEE: [u8; 8] = [0x02, 1, 2, 3, 4, 5, 6, 7];
@@ -1877,72 +1695,61 @@ mod tests {
     /// `T`: transmit offload marker. `FALLBACK` = `POLL_EXTENDED_FALLBACK`.
     /// `POWER` = `DEFAULT_TX_POWER_DBM`. `REPORT` = `POLL_ACK_REPORT` (0
     /// `Unknown`, 1 `MarkedClear`, 2 `Exact`).
-    struct TestPhy<
-        T: TxOffload = SoftwareTx,
-        const FALLBACK: bool = false,
-        const POWER: i8 = 0,
-        const REPORT: u8 = 0,
-    > {
-        offload: core::marker::PhantomData<T>,
-        channel: u8,
-        tx_power: i8,
-        filter: Option<PhyAddressFilter>,
-        fail_channel: Option<u8>,
-        tx_attempts: u8,
-        tx_results: heapless::Deque<Result<(), PhyError>, 8>,
-        rx_frames: heapless::Deque<Result<Option<PhyRxFrame>, PhyError>, 8>,
-        delayed_us: u32,
-        last_tx: heapless::Vec<u8, { crate::MAX_PHY_FRAME_LEN }>,
-        energy: Result<u8, PhyError>,
-        capabilities: PhyCapabilities,
-        sent_acks: heapless::Vec<(u8, bool), 8>,
-        ack_result: Result<(), PhyError>,
-        now_us: u32,
-        offload_results: heapless::Deque<Result<Option<AckResult>, PhyError>, 8>,
-        offload_calls: heapless::Vec<(bool, TxParams), 8>,
-        hw_pending: heapless::Vec<(MacAddress, bool), 8>,
+    struct TestPhy<T: TxOffload = SoftwareTx, const FALLBACK: bool = false, const POWER: i8 = 0, const REPORT: u8 = 0> {
+        offload:            core::marker::PhantomData<T>,
+        channel:            u8,
+        tx_power:           i8,
+        filter:             Option<PhyAddressFilter>,
+        fail_channel:       Option<u8>,
+        tx_attempts:        u8,
+        tx_results:         heapless::Deque<Result<(), PhyError>, 8>,
+        rx_frames:          heapless::Deque<Result<Option<PhyRxFrame>, PhyError>, 8>,
+        delayed_us:         u32,
+        last_tx:            heapless::Vec<u8, { crate::MAX_PHY_FRAME_LEN }>,
+        energy:             Result<u8, PhyError>,
+        capabilities:       PhyCapabilities,
+        sent_acks:          heapless::Vec<(u8, bool), 8>,
+        ack_result:         Result<(), PhyError>,
+        now_us:             u32,
+        offload_results:    heapless::Deque<Result<Option<AckResult>, PhyError>, 8>,
+        offload_calls:      heapless::Vec<(bool, TxParams), 8>,
+        hw_pending:         heapless::Vec<(MacAddress, bool), 8>,
         hw_pending_cleared: bool,
-        rx_on_when_idle: Option<bool>,
+        rx_on_when_idle:    Option<bool>,
         /// Mock time that one `try_transmit` takes.
-        tx_duration_us: u32,
+        tx_duration_us:     u32,
         /// `timeout_us` of every `receive` call.
-        rx_timeouts: heapless::Vec<u32, 8>,
+        rx_timeouts:        heapless::Vec<u32, 8>,
         /// Runtime data-poll response window, if overridden.
-        poll_wait_us: Option<u32>,
+        poll_wait_us:       Option<u32>,
     }
 
-    impl<T: TxOffload, const FALLBACK: bool, const POWER: i8, const REPORT: u8>
-        TestPhy<T, FALLBACK, POWER, REPORT>
-    {
+    impl<T: TxOffload, const FALLBACK: bool, const POWER: i8, const REPORT: u8> TestPhy<T, FALLBACK, POWER, REPORT> {
         fn new() -> Self {
             Self {
-                offload: core::marker::PhantomData,
-                channel: 0,
-                tx_power: i8::MIN,
-                filter: None,
-                fail_channel: None,
-                tx_attempts: 0,
-                tx_results: heapless::Deque::new(),
-                rx_frames: heapless::Deque::new(),
-                delayed_us: 0,
-                last_tx: heapless::Vec::new(),
-                energy: Ok(0),
-                capabilities: PhyCapabilities {
-                    tx_power_min: -8,
-                    tx_power_max: 4,
-                    ..Default::default()
-                },
-                sent_acks: heapless::Vec::new(),
-                ack_result: Ok(()),
-                now_us: 123,
-                offload_results: heapless::Deque::new(),
-                offload_calls: heapless::Vec::new(),
-                hw_pending: heapless::Vec::new(),
+                offload:            core::marker::PhantomData,
+                channel:            0,
+                tx_power:           i8::MIN,
+                filter:             None,
+                fail_channel:       None,
+                tx_attempts:        0,
+                tx_results:         heapless::Deque::new(),
+                rx_frames:          heapless::Deque::new(),
+                delayed_us:         0,
+                last_tx:            heapless::Vec::new(),
+                energy:             Ok(0),
+                capabilities:       PhyCapabilities { tx_power_min: -8, tx_power_max: 4, ..Default::default() },
+                sent_acks:          heapless::Vec::new(),
+                ack_result:         Ok(()),
+                now_us:             123,
+                offload_results:    heapless::Deque::new(),
+                offload_calls:      heapless::Vec::new(),
+                hw_pending:         heapless::Vec::new(),
                 hw_pending_cleared: false,
-                rx_on_when_idle: None,
-                tx_duration_us: 0,
-                rx_timeouts: heapless::Vec::new(),
-                poll_wait_us: None,
+                rx_on_when_idle:    None,
+                tx_duration_us:     0,
+                rx_timeouts:        heapless::Vec::new(),
+                poll_wait_us:       None,
             }
         }
     }
@@ -1951,50 +1758,39 @@ mod tests {
         for TestPhy<T, FALLBACK, POWER, REPORT>
     {
         type Tx = T;
-        const POLL_EXTENDED_FALLBACK: bool = FALLBACK;
+
         const DEFAULT_TX_POWER_DBM: i8 = POWER;
         const POLL_ACK_REPORT: PollAckReport = match REPORT {
             1 => PollAckReport::MarkedClear,
             2 => PollAckReport::Exact,
             _ => PollAckReport::Unknown,
         };
+        const POLL_EXTENDED_FALLBACK: bool = FALLBACK;
 
-        fn poll_response_wait_us(&self) -> u32 {
-            self.poll_wait_us.unwrap_or(Self::POLL_RESPONSE_WAIT_US)
-        }
+        fn poll_response_wait_us(&self) -> u32 { self.poll_wait_us.unwrap_or(Self::POLL_RESPONSE_WAIT_US) }
 
-        fn capabilities(&self) -> PhyCapabilities {
-            self.capabilities
-        }
+        fn capabilities(&self) -> PhyCapabilities { self.capabilities }
 
         async fn try_transmit(&mut self, frame: &[u8]) -> Result<(), PhyError> {
             self.tx_attempts = self.tx_attempts.saturating_add(1);
             self.now_us = self.now_us.wrapping_add(self.tx_duration_us);
             self.last_tx.clear();
-            self.last_tx
-                .extend_from_slice(frame)
-                .map_err(|_| PhyError::FrameTooLong)?;
+            self.last_tx.extend_from_slice(frame).map_err(|_| PhyError::FrameTooLong)?;
             self.tx_results.pop_front().unwrap_or(Ok(()))
         }
 
         async fn send_ack(&mut self, sequence: u8, frame_pending: bool) -> Result<(), PhyError> {
             self.ack_result?;
-            self.sent_acks
-                .push((sequence, frame_pending))
-                .map_err(|_| PhyError::Hardware)
+            self.sent_acks.push((sequence, frame_pending)).map_err(|_| PhyError::Hardware)
         }
 
-        async fn receive(
-            &mut self,
-            timeout_us: u32,
-            frame: &mut PhyRxFrame,
-        ) -> Result<bool, PhyError> {
+        async fn receive(&mut self, timeout_us: u32, frame: &mut PhyRxFrame) -> Result<bool, PhyError> {
             let _ = self.rx_timeouts.push(timeout_us);
             match self.rx_frames.pop_front().unwrap_or(Ok(None)) {
                 Ok(Some(received)) => {
                     *frame = received;
                     Ok(true)
-                }
+                },
                 Ok(None) => Ok(false),
                 Err(error) => Err(error),
             }
@@ -2013,19 +1809,14 @@ mod tests {
             Ok(())
         }
 
-        async fn energy_detect(&mut self, _duration_us: u32) -> Result<u8, PhyError> {
-            self.energy
-        }
+        async fn energy_detect(&mut self, _duration_us: u32) -> Result<u8, PhyError> { self.energy }
 
         fn set_address_filter(&mut self, filter: Option<PhyAddressFilter>) -> Result<(), PhyError> {
             self.filter = filter;
             Ok(())
         }
 
-        async fn try_transmit_acknowledged(
-            &mut self,
-            frame: &[u8],
-        ) -> Result<Option<AckResult>, PhyError> {
+        async fn try_transmit_acknowledged(&mut self, frame: &[u8]) -> Result<Option<AckResult>, PhyError> {
             assert!(T::ACK_WAIT, "AckWait hook used by a non-AckWait PHY");
             self.try_transmit(frame).await?;
             self.offload_results.pop_front().unwrap_or(Ok(None))
@@ -2043,44 +1834,28 @@ mod tests {
                 "Full offload hook used by a non-Full PHY"
             );
             self.last_tx.clear();
-            self.last_tx
-                .extend_from_slice(frame)
-                .map_err(|_| PhyError::FrameTooLong)?;
-            self.offload_calls
-                .push((ack_requested, params))
-                .map_err(|_| PhyError::Hardware)?;
+            self.last_tx.extend_from_slice(frame).map_err(|_| PhyError::FrameTooLong)?;
+            self.offload_calls.push((ack_requested, params)).map_err(|_| PhyError::Hardware)?;
             self.offload_results.pop_front().unwrap_or(Ok(None))
         }
 
-        fn set_ack_frame_pending(
-            &mut self,
-            source: &MacAddress,
-            pending: bool,
-        ) -> Result<(), PhyError> {
-            self.hw_pending
-                .push((*source, pending))
-                .map_err(|_| PhyError::Hardware)
+        fn set_ack_frame_pending(&mut self, source: &MacAddress, pending: bool) -> Result<(), PhyError> {
+            self.hw_pending.push((*source, pending)).map_err(|_| PhyError::Hardware)
         }
 
-        fn clear_ack_frame_pending(&mut self) {
-            self.hw_pending_cleared = true;
-        }
+        fn clear_ack_frame_pending(&mut self) { self.hw_pending_cleared = true; }
 
-        fn set_rx_on_when_idle(&mut self, enabled: bool) {
-            self.rx_on_when_idle = Some(enabled);
-        }
+        fn set_rx_on_when_idle(&mut self, enabled: bool) { self.rx_on_when_idle = Some(enabled); }
     }
 
-    impl<T: TxOffload, const FALLBACK: bool, const POWER: i8, const REPORT: u8>
-        zigbee_crypto::ForwardAesProvider for TestPhy<T, FALLBACK, POWER, REPORT>
+    impl<T: TxOffload, const FALLBACK: bool, const POWER: i8, const REPORT: u8> zigbee_crypto::ForwardAesProvider
+        for TestPhy<T, FALLBACK, POWER, REPORT>
     {
     }
-    impl<T: TxOffload + 'static, const FALLBACK: bool, const POWER: i8, const REPORT: u8>
-        PlatformServices for TestPhy<T, FALLBACK, POWER, REPORT>
+    impl<T: TxOffload + 'static, const FALLBACK: bool, const POWER: i8, const REPORT: u8> PlatformServices
+        for TestPhy<T, FALLBACK, POWER, REPORT>
     {
-        fn monotonic_micros(&self) -> u32 {
-            self.now_us
-        }
+        fn monotonic_micros(&self) -> u32 { self.now_us }
 
         async fn delay_micros(&mut self, duration_us: u32) {
             self.delayed_us = self.delayed_us.saturating_add(duration_us);
@@ -2111,12 +1886,9 @@ mod tests {
         }
     }
 
-    fn core() -> SoftMacCore<TestPhy> {
-        core_of()
-    }
+    fn core() -> SoftMacCore<TestPhy> { core_of() }
 
-    fn core_of<T: TxOffload + 'static, const FALLBACK: bool>() -> SoftMacCore<TestPhy<T, FALLBACK>>
-    {
+    fn core_of<T: TxOffload + 'static, const FALLBACK: bool>() -> SoftMacCore<TestPhy<T, FALLBACK>> {
         SoftMacCore::new(TestPhy::new(), MacPib::new(IEEE, 1, 2)).unwrap()
     }
 
@@ -2125,24 +1897,18 @@ mod tests {
         let mut core = core();
         assert_eq!(core.phy().rx_on_when_idle, Some(false));
 
-        core.set_pib(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true))
-            .unwrap();
+        core.set_pib(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true)).unwrap();
         assert_eq!(core.phy().rx_on_when_idle, Some(true));
 
         core.phy_mut().rx_on_when_idle = None;
         core.wake().unwrap();
         assert_eq!(core.phy().rx_on_when_idle, Some(true));
 
-        core.set_pib(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(false))
-            .unwrap();
+        core.set_pib(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(false)).unwrap();
         assert_eq!(core.phy().rx_on_when_idle, Some(false));
     }
 
-    fn association_response(
-        sequence: u8,
-        assigned_address: ShortAddress,
-        status: u8,
-    ) -> heapless::Vec<u8, 24> {
+    fn association_response(sequence: u8, assigned_address: ShortAddress, status: u8) -> heapless::Vec<u8, 24> {
         let mut frame = heapless::Vec::new();
         frame.extend_from_slice(&0x8C63u16.to_le_bytes()).unwrap();
         frame.push(sequence).unwrap();
@@ -2150,70 +1916,44 @@ mod tests {
         frame.extend_from_slice(&IEEE).unwrap();
         frame.extend_from_slice(&0x0000u16.to_le_bytes()).unwrap();
         frame.push(0x02).unwrap();
-        frame
-            .extend_from_slice(&assigned_address.0.to_le_bytes())
-            .unwrap();
+        frame.extend_from_slice(&assigned_address.0.to_le_bytes()).unwrap();
         frame.push(status).unwrap();
         frame
     }
 
     fn associate_request() -> MlmeAssociateRequest {
         MlmeAssociateRequest {
-            channel: 15,
-            coord_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
-            capability_info: crate::CapabilityInfo {
-                allocate_address: true,
-                ..Default::default()
-            },
+            channel:         15,
+            coord_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+            capability_info: crate::CapabilityInfo { allocate_address: true, ..Default::default() },
         }
     }
 
-    fn associated_core() -> SoftMacCore<TestPhy> {
-        associated_core_of()
-    }
+    fn associated_core() -> SoftMacCore<TestPhy> { associated_core_of() }
 
-    fn associated_core_of<T: TxOffload + 'static, const FALLBACK: bool>()
-    -> SoftMacCore<TestPhy<T, FALLBACK>> {
+    fn associated_core_of<T: TxOffload + 'static, const FALLBACK: bool>() -> SoftMacCore<TestPhy<T, FALLBACK>> {
         let mut core = core_of();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
-        core.set_pib(
-            PibAttribute::MacCoordShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x0000)),
-        )
-        .unwrap();
-        core.set_pib(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true))
-            .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
+        core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
+        core.set_pib(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true)).unwrap();
         core
     }
 
     #[test]
     fn default_reset_restores_the_phy_default_tx_power() {
-        let mut core: SoftMacCore<TestPhy> =
-            SoftMacCore::new(TestPhy::new(), MacPib::new(IEEE, 1, 2)).unwrap();
+        let mut core: SoftMacCore<TestPhy> = SoftMacCore::new(TestPhy::new(), MacPib::new(IEEE, 1, 2)).unwrap();
         core.reset(true).unwrap();
         // The IEEE default unless the PHY overrides it.
-        assert_eq!(
-            core.get_pib(PibAttribute::PhyTransmitPower),
-            PibValue::I8(0)
-        );
+        assert_eq!(core.get_pib(PibAttribute::PhyTransmitPower), PibValue::I8(0));
         assert_eq!(core.phy().tx_power, 0);
 
         let mut core: SoftMacCore<TestPhy<SoftwareTx, false, 3>> =
             SoftMacCore::new(TestPhy::new(), MacPib::new(IEEE, 1, 2)).unwrap();
-        core.set_pib(PibAttribute::PhyTransmitPower, PibValue::I8(-4))
-            .unwrap();
+        core.set_pib(PibAttribute::PhyTransmitPower, PibValue::I8(-4)).unwrap();
         assert_eq!(core.phy().tx_power, -4);
         core.reset(true).unwrap();
-        assert_eq!(
-            core.get_pib(PibAttribute::PhyTransmitPower),
-            PibValue::I8(3)
-        );
+        assert_eq!(core.get_pib(PibAttribute::PhyTransmitPower), PibValue::I8(3));
         assert_eq!(core.phy().tx_power, 3);
     }
 
@@ -2225,8 +1965,8 @@ mod tests {
         assert_eq!(
             core.phy().filter,
             Some(PhyAddressFilter {
-                pan_id: PanId(0xFFFF),
-                short_address: ShortAddress(0xFFFF),
+                pan_id:           PanId(0xFFFF),
+                short_address:    ShortAddress(0xFFFF),
                 extended_address: IEEE,
             })
         );
@@ -2237,26 +1977,15 @@ mod tests {
         let mut core = core();
         core.phy_mut().fail_channel = Some(26);
 
-        assert_eq!(
-            core.set_pib(PibAttribute::PhyCurrentChannel, PibValue::U8(26)),
-            Err(MacError::RadioError)
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::PhyCurrentChannel),
-            PibValue::U8(11)
-        );
+        assert_eq!(core.set_pib(PibAttribute::PhyCurrentChannel, PibValue::U8(26)), Err(MacError::RadioError));
+        assert_eq!(core.get_pib(PibAttribute::PhyCurrentChannel), PibValue::U8(11));
     }
 
     #[test]
     fn destination_filter_accepts_exact_and_broadcast_addresses() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
 
         let exact = MacAddress::Short(PanId(0x1234), ShortAddress(0x5678));
         let broadcast = MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF));
@@ -2281,8 +2010,7 @@ mod tests {
     #[test]
     fn promiscuous_mode_disables_hardware_and_software_filtering() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPromiscuousMode, PibValue::Bool(true))
-            .unwrap();
+        core.set_pib(PibAttribute::MacPromiscuousMode, PibValue::Bool(true)).unwrap();
 
         assert_eq!(core.phy().filter, None);
         assert!(core.accepts_destination(&MacAddress::Short(PanId(0x1111), ShortAddress(0x2222))));
@@ -2301,14 +2029,8 @@ mod tests {
     #[test]
     fn csma_retries_busy_channel_with_pib_backoff_policy() {
         let mut core = core();
-        core.phy_mut()
-            .tx_results
-            .push_back(Err(PhyError::ChannelBusy))
-            .unwrap();
-        core.phy_mut()
-            .tx_results
-            .push_back(Err(PhyError::ChannelBusy))
-            .unwrap();
+        core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)).unwrap();
+        core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)).unwrap();
         core.phy_mut().tx_results.push_back(Ok(())).unwrap();
 
         block_on(core.transmit_csma(&[1, 2, 3])).unwrap();
@@ -2323,19 +2045,12 @@ mod tests {
         core.phy_mut().rx_frames.push_back(Ok(None)).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x12, 0x00, 0x2A], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x12, 0x00, 0x2A], 255).unwrap())))
             .unwrap();
 
         let result = block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])).unwrap();
 
-        assert_eq!(
-            result,
-            AckResult {
-                frame_pending: true
-            }
-        );
+        assert_eq!(result, AckResult { frame_pending: true });
         assert_eq!(core.phy().tx_attempts, 2);
     }
 
@@ -2346,9 +2061,7 @@ mod tests {
         core.phy_mut().rx_frames.push_back(Ok(Some(data))).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255).unwrap())))
             .unwrap();
 
         block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])).unwrap();
@@ -2359,13 +2072,9 @@ mod tests {
     #[test]
     fn acknowledged_transmit_stops_after_configured_retries() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacMaxFrameRetries, PibValue::U8(2))
-            .unwrap();
+        core.set_pib(PibAttribute::MacMaxFrameRetries, PibValue::U8(2)).unwrap();
 
-        assert_eq!(
-            block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])),
-            Err(MacError::NoAck)
-        );
+        assert_eq!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])), Err(MacError::NoAck));
         assert_eq!(core.phy().tx_attempts, 3);
     }
 
@@ -2373,18 +2082,15 @@ mod tests {
     fn active_scan_collects_beacon_and_restores_radio_config() {
         let mut core = core();
         let beacon = [
-            0x00, 0x80, 0x55, 0x3C, 0x5A, 0x4B, 0x3C, 0xFF, 0xCF, 0x00, 0x00, 0x00, 0x22, 0x84, 1,
-            2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0x09,
+            0x00, 0x80, 0x55, 0x3C, 0x5A, 0x4B, 0x3C, 0xFF, 0xCF, 0x00, 0x00, 0x00, 0x22, 0x84, 1, 2, 3, 4, 5, 6, 7, 8,
+            0, 0, 0, 0x09,
         ];
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&beacon, 200).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&beacon, 200).unwrap()))).unwrap();
         core.phy_mut().rx_frames.push_back(Ok(None)).unwrap();
 
         let confirm = block_on(core.scan(MlmeScanRequest {
-            scan_type: ScanType::Active,
-            channel_mask: ChannelMask(1 << 15),
+            scan_type:     ScanType::Active,
+            channel_mask:  ChannelMask(1 << 15),
             scan_duration: 3,
         }))
         .unwrap();
@@ -2402,8 +2108,8 @@ mod tests {
         core.phy_mut().energy = Ok(177);
 
         let confirm = block_on(core.scan(MlmeScanRequest {
-            scan_type: ScanType::Ed,
-            channel_mask: ChannelMask(1 << 20),
+            scan_type:     ScanType::Ed,
+            channel_mask:  ChannelMask(1 << 20),
             scan_duration: 2,
         }))
         .unwrap();
@@ -2421,8 +2127,8 @@ mod tests {
 
         assert!(matches!(
             block_on(core.scan(MlmeScanRequest {
-                scan_type: ScanType::Active,
-                channel_mask: ChannelMask(1 << 15),
+                scan_type:     ScanType::Active,
+                channel_mask:  ChannelMask(1 << 15),
                 scan_duration: 15,
             })),
             Err(MacError::InvalidParameter)
@@ -2434,51 +2140,31 @@ mod tests {
     #[test]
     fn transmit_data_uses_shared_frame_builder_and_ack_engine() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
 
         let confirm = block_on(core.transmit_data(McpsDataRequest {
             src_addr_mode: AddressMode::Short,
-            dst_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
-            payload: &[0xAA, 0xBB],
-            msdu_handle: 7,
-            tx_options: TxOptions {
-                ack_tx: true,
-                ..TxOptions::default()
-            },
+            dst_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+            payload:       &[0xAA, 0xBB],
+            msdu_handle:   7,
+            tx_options:    TxOptions { ack_tx: true, ..TxOptions::default() },
         }))
         .unwrap();
 
         assert_eq!(confirm.msdu_handle, 7);
-        assert_eq!(
-            core.phy().last_tx.as_slice(),
-            [
-                0x61, 0x88, 0x01, 0x34, 0x12, 0x00, 0x00, 0x78, 0x56, 0xAA, 0xBB
-            ]
-        );
+        assert_eq!(core.phy().last_tx.as_slice(), [0x61, 0x88, 0x01, 0x34, 0x12, 0x00, 0x00, 0x78, 0x56, 0xAA, 0xBB]);
     }
 
     #[test]
     fn receive_data_sends_software_ack_for_exact_unicast() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
         let incoming = build_data_frame(
             0x2A,
             AddressMode::Short,
@@ -2490,10 +2176,7 @@ mod tests {
             false,
         )
         .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap()))).unwrap();
 
         let indication = block_on(core.receive_data(5_000)).unwrap();
 
@@ -2508,8 +2191,7 @@ mod tests {
     #[cfg(feature = "timed-tx")]
     fn received_frame_end_time_reaches_the_indication() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         let gpdf = [
             0x01, 0x08, 0xA7, 0xFF, 0xFF, 0xFF, 0xFF, // MAC header, seq 0xA7
             0x8C, 0x10, 0x32, 0x54, 0x76, 0x98, 0x20, // NWK FC v3, SrcID, Off
@@ -2534,8 +2216,7 @@ mod tests {
     #[cfg(feature = "rx-rssi")]
     fn received_frame_rssi_reaches_the_indication() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         let gpdf = [
             0x01, 0x08, 0xA7, 0xFF, 0xFF, 0xFF, 0xFF, // MAC header, seq 0xA7
             0x8C, 0x10, 0x32, 0x54, 0x76, 0x98, 0x20, // NWK FC v3, SrcID, Off
@@ -2563,10 +2244,7 @@ mod tests {
     fn timed_tx_is_refused_by_a_phy_without_it() {
         let mut core = core();
         assert!(!core.timed_tx_supported());
-        assert_eq!(
-            block_on(core.transmit_raw_at(&[0x01, 0x08, 0x00], 1_000)),
-            Err(MacError::Unsupported)
-        );
+        assert_eq!(block_on(core.transmit_raw_at(&[0x01, 0x08, 0x00], 1_000)), Err(MacError::Unsupported));
         assert_eq!(core.phy().tx_attempts, 0);
         assert_eq!(phy_error(PhyError::Missed), MacError::TransactionExpired);
     }
@@ -2579,25 +2257,18 @@ mod tests {
     #[cfg(feature = "green-power")]
     fn gpdf_broadcast_is_delivered_with_its_mac_sequence() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         let gpdf = [
             0x01, 0x08, 0xA7, 0xFF, 0xFF, 0xFF, 0xFF, // MAC header, seq 0xA7
             0x8C, 0x10, 0x32, 0x54, 0x76, 0x98, 0x20, // NWK FC v3, SrcID, Off
         ];
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&gpdf, 150).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&gpdf, 150).unwrap()))).unwrap();
 
         let indication = block_on(core.receive_data(5_000)).unwrap();
 
         assert_eq!(indication.payload.as_slice(), &gpdf[7..]);
         assert_eq!(indication.payload.mac_sequence(), 0xA7);
-        assert!(matches!(
-            indication.src_address,
-            MacAddress::Short(_, ShortAddress(0xFFFF))
-        ));
+        assert!(matches!(indication.src_address, MacAddress::Short(_, ShortAddress(0xFFFF))));
     }
 
     #[test]
@@ -2606,13 +2277,10 @@ mod tests {
 
         block_on(core.transmit_data(McpsDataRequest {
             src_addr_mode: AddressMode::Extended,
-            dst_address: MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
-            payload: &[0xAA],
-            msdu_handle: 8,
-            tx_options: TxOptions {
-                ack_tx: true,
-                ..TxOptions::default()
-            },
+            dst_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
+            payload:       &[0xAA],
+            msdu_handle:   8,
+            tx_options:    TxOptions { ack_tx: true, ..TxOptions::default() },
         }))
         .unwrap();
 
@@ -2623,8 +2291,7 @@ mod tests {
     #[test]
     fn receive_data_never_acks_broadcast() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
         let incoming = build_data_frame(
             0x2B,
             AddressMode::Short,
@@ -2636,10 +2303,7 @@ mod tests {
             false,
         )
         .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 170).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 170).unwrap()))).unwrap();
 
         let indication = block_on(core.receive_data(5_000)).unwrap();
 
@@ -2651,13 +2315,8 @@ mod tests {
     fn hardware_auto_ack_suppresses_software_ack() {
         let mut core = core();
         core.phy_mut().capabilities.hardware_auto_ack = true;
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
         let incoming = build_data_frame(
             0x2C,
             AddressMode::Short,
@@ -2669,10 +2328,7 @@ mod tests {
             false,
         )
         .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 160).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 160).unwrap()))).unwrap();
 
         block_on(core.receive_data(5_000)).unwrap();
 
@@ -2685,10 +2341,7 @@ mod tests {
     fn parent_receiving(frames: &[PhyRxFrame]) -> ParentCore {
         let mut core = parent_core();
         for frame in frames {
-            core.phy_mut()
-                .rx_frames
-                .push_back(Ok(Some(*frame)))
-                .unwrap();
+            core.phy_mut().rx_frames.push_back(Ok(Some(*frame))).unwrap();
         }
         core
     }
@@ -2712,16 +2365,10 @@ mod tests {
         assert_eq!(first.payload.as_slice(), [0xCC]);
         assert_eq!(second.payload.as_slice(), [0xDD]);
         // The sender missed the first ACK: the repeat is acknowledged too.
-        assert_eq!(
-            core.phy().sent_acks.as_slice(),
-            [(0x2A, false), (0x2A, false), (0x2B, false)]
-        );
+        assert_eq!(core.phy().sent_acks.as_slice(), [(0x2A, false), (0x2A, false), (0x2B, false)]);
         assert_eq!(core.rx_retransmissions_rejected(), Some(1));
         assert_eq!(MacDriver::rx_retransmissions_rejected(&core), Some(1));
-        assert_eq!(
-            block_on(core.receive_data(5_000)).map(|_| ()),
-            Err(MacError::NoData)
-        );
+        assert_eq!(block_on(core.receive_data(5_000)).map(|_| ()), Err(MacError::NoData));
     }
 
     #[cfg(feature = "rx-retransmission-filter")]
@@ -2731,33 +2378,12 @@ mod tests {
             unicast_data(0x2A, 0x0011, TO_ROUTER, 0x01),
             unicast_data(0x2A, 0x0012, TO_ROUTER, 0x02),
         ]);
-        assert_eq!(
-            block_on(core.receive_data(5_000))
-                .unwrap()
-                .payload
-                .as_slice(),
-            [0x01]
-        );
-        assert_eq!(
-            block_on(core.receive_data(5_000))
-                .unwrap()
-                .payload
-                .as_slice(),
-            [0x02]
-        );
+        assert_eq!(block_on(core.receive_data(5_000)).unwrap().payload.as_slice(), [0x01]);
+        assert_eq!(block_on(core.receive_data(5_000)).unwrap().payload.as_slice(), [0x02]);
 
         core.phy_mut().now_us += RX_RETRANSMISSION_WINDOW_US;
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(unicast_data(0x2A, 0x0011, TO_ROUTER, 0x03))))
-            .unwrap();
-        assert_eq!(
-            block_on(core.receive_data(5_000))
-                .unwrap()
-                .payload
-                .as_slice(),
-            [0x03]
-        );
+        core.phy_mut().rx_frames.push_back(Ok(Some(unicast_data(0x2A, 0x0011, TO_ROUTER, 0x03)))).unwrap();
+        assert_eq!(block_on(core.receive_data(5_000)).unwrap().payload.as_slice(), [0x03]);
         assert_eq!(core.rx_retransmissions_rejected(), Some(0));
     }
 
@@ -2795,10 +2421,7 @@ mod tests {
         // (rejected).
         let senders = (0x0011..=newest).chain([0x0011, newest]);
         for (index, sender) in senders.enumerate() {
-            core.phy_mut()
-                .rx_frames
-                .push_back(Ok(Some(unicast_data(0x10, sender, TO_ROUTER, index as u8))))
-                .unwrap();
+            core.phy_mut().rx_frames.push_back(Ok(Some(unicast_data(0x10, sender, TO_ROUTER, index as u8)))).unwrap();
             if let Ok(indication) = block_on(core.receive_data(5_000)) {
                 payloads.push(indication.payload.as_slice()[0]).unwrap();
             }
@@ -2823,13 +2446,7 @@ mod tests {
         core.reset_pib(0, 0).unwrap();
 
         assert_eq!(core.rx_retransmissions_rejected(), Some(1));
-        assert!(
-            core.role
-                .retransmissions
-                .heard
-                .iter()
-                .all(|heard| heard.source == 0)
-        );
+        assert!(core.role.retransmissions.heard.iter().all(|heard| heard.source == 0));
     }
 
     #[cfg(not(feature = "rx-retransmission-filter"))]
@@ -2837,37 +2454,23 @@ mod tests {
     fn without_the_filter_a_parent_leaves_repeats_to_the_nwk_layer() {
         let mut core = parent_core();
         for _ in 0..2 {
-            core.phy_mut()
-                .rx_frames
-                .push_back(Ok(Some(unicast_data(0x2A, 0x4321, 0x0001, 0xCC))))
-                .unwrap();
+            core.phy_mut().rx_frames.push_back(Ok(Some(unicast_data(0x2A, 0x4321, 0x0001, 0xCC)))).unwrap();
         }
 
         block_on(core.receive_data(5_000)).unwrap();
         block_on(core.receive_data(5_000)).unwrap();
 
-        assert_eq!(
-            core.phy().sent_acks.as_slice(),
-            [(0x2A, false), (0x2A, false)]
-        );
+        assert_eq!(core.phy().sent_acks.as_slice(), [(0x2A, false), (0x2A, false)]);
         assert_eq!(core.rx_retransmissions_rejected(), None);
     }
 
     #[test]
     fn an_end_device_leaves_repeats_to_the_nwk_layer() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
         for _ in 0..2 {
-            core.phy_mut()
-                .rx_frames
-                .push_back(Ok(Some(unicast_data(0x2A, 0x0000, 0x5678, 0xCC))))
-                .unwrap();
+            core.phy_mut().rx_frames.push_back(Ok(Some(unicast_data(0x2A, 0x0000, 0x5678, 0xCC)))).unwrap();
         }
 
         block_on(core.receive_data(5_000)).unwrap();
@@ -2883,31 +2486,17 @@ mod tests {
         let response = association_response(0x44, ShortAddress(0x5678), 0);
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap()))).unwrap();
 
         let confirm = block_on(core.associate(associate_request())).unwrap();
 
         assert_eq!(confirm.status, AssociationStatus::Success);
         assert_eq!(confirm.short_address, ShortAddress(0x5678));
-        assert_eq!(
-            core.get_pib(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0x5678))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacCoordShortAddress),
-            PibValue::ShortAddress(ShortAddress(0x0000))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacAssociatedPanCoord),
-            PibValue::Bool(true)
-        );
+        assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0x5678)));
+        assert_eq!(core.get_pib(PibAttribute::MacCoordShortAddress), PibValue::ShortAddress(ShortAddress(0x0000)));
+        assert_eq!(core.get_pib(PibAttribute::MacAssociatedPanCoord), PibValue::Bool(true));
         assert_eq!(core.phy().channel, 15);
         assert_eq!(core.phy().sent_acks.as_slice(), [(0x44, false)]);
     }
@@ -2916,15 +2505,10 @@ mod tests {
     fn association_uses_a_response_retained_during_the_ack_window() {
         let mut core = core();
         let response = association_response(0x44, ShortAddress(0x5678), 0);
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap()))).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap())))
-            .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
 
         let confirm = block_on(core.associate(associate_request())).unwrap();
@@ -2942,15 +2526,11 @@ mod tests {
         let data = |tag: u8| PhyRxFrame::from_slice(&[0x41, 0x88, tag], 200).unwrap();
         let response = association_response(0x44, ShortAddress(0x5678), 0);
         core.pending_rx.push_back(data(1));
-        core.pending_rx
-            .push_back(PhyRxFrame::from_slice(&response, 210).unwrap());
+        core.pending_rx.push_back(PhyRxFrame::from_slice(&response, 210).unwrap());
         core.pending_rx.push_back(data(2));
         core.pending_rx.push_back(data(3));
 
-        assert_eq!(
-            core.take_pending_association_response(),
-            Some((ShortAddress(0x5678), 0))
-        );
+        assert_eq!(core.take_pending_association_response(), Some((ShortAddress(0x5678), 0)));
         assert_eq!(core.take_pending_association_response(), None);
         let mut order = heapless::Vec::<u8, 4>::new();
         while let Some(frame) = core.pending_rx.pop_front() {
@@ -3032,10 +2612,7 @@ mod tests {
 
         assert_eq!(captured.as_slice(), [0xA5, 0x5A]);
         assert_eq!(core.phy().tx_attempts, tx_attempts);
-        assert_eq!(
-            core.phy().sent_acks.as_slice(),
-            [(0x44, false), (0x55, false)]
-        );
+        assert_eq!(core.phy().sent_acks.as_slice(), [(0x44, false), (0x55, false)]);
     }
 
     #[test]
@@ -3057,36 +2634,22 @@ mod tests {
         };
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap()))).unwrap();
         // The key, then more broadcasts than retained RX can hold.
         let key = data(0x55, 0x5678, 0xEE, true);
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&key, 200).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&key, 200).unwrap()))).unwrap();
         for tag in 0..DEFAULT_PENDING_RX as u8 + 1 {
             let broadcast = data(0x60 + tag, 0xFFFF, tag, false);
-            core.phy_mut()
-                .rx_frames
-                .push_back(Ok(Some(PhyRxFrame::from_slice(&broadcast, 200).unwrap())))
-                .unwrap();
+            core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&broadcast, 200).unwrap()))).unwrap();
         }
 
         block_on(core.associate(associate_request())).unwrap();
         let first = block_on(core.receive_data(0)).unwrap();
 
         assert_eq!(first.payload.as_slice(), [0xEE]);
-        assert_eq!(
-            core.phy().sent_acks.as_slice(),
-            [(0x44, false), (0x55, false)]
-        );
+        assert_eq!(core.phy().sent_acks.as_slice(), [(0x44, false), (0x55, false)]);
         // The burst was left with the radio for the next receive.
         assert_eq!(core.phy().rx_frames.len(), DEFAULT_PENDING_RX + 1);
     }
@@ -3097,18 +2660,10 @@ mod tests {
         let response = association_response(0x44, ShortAddress(0x5678), 0);
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap())))
-            .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Err(PhyError::Hardware))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap()))).unwrap();
+        core.phy_mut().rx_frames.push_back(Err(PhyError::Hardware)).unwrap();
 
         let confirm = block_on(core.associate(associate_request())).unwrap();
         let tx_attempts = core.phy().tx_attempts;
@@ -3124,26 +2679,15 @@ mod tests {
         let response = association_response(0x44, ShortAddress(0xFFFE), 1);
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&response, 210).unwrap()))).unwrap();
 
         let confirm = block_on(core.associate(associate_request())).unwrap();
 
         assert_eq!(confirm.status, AssociationStatus::PanAtCapacity);
-        assert_eq!(
-            core.get_pib(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0xFFFF))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacAssociatedPanCoord),
-            PibValue::Bool(false)
-        );
+        assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
+        assert_eq!(core.get_pib(PibAttribute::MacAssociatedPanCoord), PibValue::Bool(false));
     }
 
     #[test]
@@ -3152,10 +2696,7 @@ mod tests {
         let mut request = associate_request();
         request.coord_address = MacAddress::Short(PanId(0x1234), ShortAddress::BROADCAST);
 
-        assert!(matches!(
-            block_on(core.associate(request)),
-            Err(MacError::InvalidParameter)
-        ));
+        assert!(matches!(block_on(core.associate(request)), Err(MacError::InvalidParameter)));
         assert_eq!(core.phy().tx_attempts, 0);
         assert_eq!(core.phy().channel, 11);
     }
@@ -3165,32 +2706,21 @@ mod tests {
         let mut core = associated_core();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
 
         block_on(core.disassociate(MlmeDisassociateRequest {
             device_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
-            reason: crate::DisassociateReason::DeviceLeave,
-            tx_indirect: false,
+            reason:         crate::DisassociateReason::DeviceLeave,
+            tx_indirect:    false,
         }))
         .unwrap();
 
         assert_eq!(core.phy().tx_attempts, 1);
         assert_eq!(core.phy().last_tx.last(), Some(&0x02));
-        assert_eq!(
-            core.get_pib(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0xFFFF))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacPanId),
-            PibValue::PanId(PanId(0xFFFF))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacAssociatedPanCoord),
-            PibValue::Bool(false)
-        );
+        assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
+        assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId(0xFFFF)));
+        assert_eq!(core.get_pib(PibAttribute::MacAssociatedPanCoord), PibValue::Bool(false));
         assert_eq!(core.phy().channel, 11);
     }
 
@@ -3201,16 +2731,13 @@ mod tests {
         assert!(matches!(
             block_on(core.disassociate(MlmeDisassociateRequest {
                 device_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
-                reason: crate::DisassociateReason::DeviceLeave,
-                tx_indirect: true,
+                reason:         crate::DisassociateReason::DeviceLeave,
+                tx_indirect:    true,
             })),
             Err(MacError::Unsupported)
         ));
         assert_eq!(core.phy().tx_attempts, 0);
-        assert_eq!(
-            core.get_pib(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0x5678))
-        );
+        assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0x5678)));
     }
 
     #[test]
@@ -3220,65 +2747,39 @@ mod tests {
         assert!(matches!(
             block_on(core.disassociate(MlmeDisassociateRequest {
                 device_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
-                reason: crate::DisassociateReason::DeviceLeave,
-                tx_indirect: false,
+                reason:         crate::DisassociateReason::DeviceLeave,
+                tx_indirect:    false,
             })),
             Err(MacError::NoAck)
         ));
-        assert_eq!(
-            core.get_pib(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0xFFFF))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacPanId),
-            PibValue::PanId(PanId(0xFFFF))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacAssociatedPanCoord),
-            PibValue::Bool(false)
-        );
+        assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
+        assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId(0xFFFF)));
+        assert_eq!(core.get_pib(PibAttribute::MacAssociatedPanCoord), PibValue::Bool(false));
     }
 
     #[test]
     fn default_reset_preserves_eui_and_restores_portable_pib_defaults() {
         let mut core = associated_core();
-        core.set_pib(PibAttribute::PhyCurrentChannel, PibValue::U8(20))
-            .unwrap();
+        core.set_pib(PibAttribute::PhyCurrentChannel, PibValue::U8(20)).unwrap();
 
         core.reset(true).unwrap();
 
-        assert_eq!(
-            core.get_pib(PibAttribute::MacExtendedAddress),
-            PibValue::ExtendedAddress(IEEE)
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0xFFFF))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::MacPanId),
-            PibValue::PanId(PanId(0xFFFF))
-        );
-        assert_eq!(
-            core.get_pib(PibAttribute::PhyCurrentChannel),
-            PibValue::U8(11)
-        );
+        assert_eq!(core.get_pib(PibAttribute::MacExtendedAddress), PibValue::ExtendedAddress(IEEE));
+        assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
+        assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId(0xFFFF)));
+        assert_eq!(core.get_pib(PibAttribute::PhyCurrentChannel), PibValue::U8(11));
         assert_eq!(core.phy().channel, 11);
     }
 
     #[test]
     fn non_default_reset_preserves_pib_and_clears_transient_receive_state() {
         let mut core = associated_core();
-        core.pending_rx
-            .push_back(PhyRxFrame::from_slice(&[0x01, 0x00, 0x33], 100).unwrap());
+        core.pending_rx.push_back(PhyRxFrame::from_slice(&[0x01, 0x00, 0x33], 100).unwrap());
         core.pending_error = Some(MacError::RadioError);
 
         core.reset(false).unwrap();
 
-        assert_eq!(
-            core.get_pib(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0x5678))
-        );
+        assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0x5678)));
         assert!(core.pending_rx.is_empty());
         assert_eq!(core.pending_error, None);
     }
@@ -3289,8 +2790,7 @@ mod tests {
         assert_mac_driver::<SoftMacCore<TestPhy>>();
 
         let mut core = core();
-        core.set_pib(PibAttribute::PhyTransmitPower, PibValue::I8(-4))
-            .unwrap();
+        core.set_pib(PibAttribute::PhyTransmitPower, PibValue::I8(-4)).unwrap();
         let capabilities = MacDriver::capabilities(&core);
 
         assert!(!capabilities.coordinator);
@@ -3308,28 +2808,13 @@ mod tests {
     #[test]
     fn poll_returns_none_when_parent_ack_has_no_pending_data() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
-        core.set_pib(
-            PibAttribute::MacCoordShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x0000)),
-        )
-        .unwrap();
-        core.set_pib(
-            PibAttribute::MacExtendedAddress,
-            PibValue::ExtendedAddress([0; 8]),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
+        core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
+        core.set_pib(PibAttribute::MacExtendedAddress, PibValue::ExtendedAddress([0; 8])).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
 
         assert!(block_on(core.poll()).unwrap().is_none());
@@ -3339,18 +2824,9 @@ mod tests {
     #[test]
     fn poll_returns_indirect_data_when_frame_pending_is_set() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
-        core.set_pib(
-            PibAttribute::MacCoordShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x0000)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
+        core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
         let incoming = build_data_frame(
             0x33,
             AddressMode::Short,
@@ -3364,14 +2840,9 @@ mod tests {
         .unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap())))
             .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 190).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 190).unwrap()))).unwrap();
 
         let frame = block_on(core.poll()).unwrap().unwrap();
 
@@ -3427,18 +2898,9 @@ mod tests {
         )
         .unwrap();
         let rx = &mut core.phy_mut().rx_frames;
-        rx.push_back(Ok(Some(
-            PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap(),
-        )))
-        .unwrap();
-        for frame in [
-            &neighbour_broadcast,
-            &neighbour_unicast,
-            &parent_broadcast,
-            &parent_unicast,
-        ] {
-            rx.push_back(Ok(Some(PhyRxFrame::from_slice(frame, 190).unwrap())))
-                .unwrap();
+        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap()))).unwrap();
+        for frame in [&neighbour_broadcast, &neighbour_unicast, &parent_broadcast, &parent_unicast] {
+            rx.push_back(Ok(Some(PhyRxFrame::from_slice(frame, 190).unwrap()))).unwrap();
         }
 
         let frame = block_on(core.poll()).unwrap().unwrap();
@@ -3446,10 +2908,7 @@ mod tests {
         assert_eq!(frame.as_slice(), [0xEE]);
         // The neighbour unicast is ACKed on receipt and the parent response
         // when returned; broadcasts are never ACKed.
-        assert_eq!(
-            core.phy().sent_acks.as_slice(),
-            [(0x41, false), (0x43, false)]
-        );
+        assert_eq!(core.phy().sent_acks.as_slice(), [(0x41, false), (0x43, false)]);
         // Everything else stays available to normal reception, in order.
         for expected in [[0xBB], [0xCC], [0xDD]] {
             let indication = block_on(core.receive_data(1_000)).unwrap();
@@ -3461,18 +2920,9 @@ mod tests {
     #[test]
     fn poll_consumes_data_queued_during_the_ack_window() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
-        core.set_pib(
-            PibAttribute::MacCoordShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x0000)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
+        core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
         let incoming = build_data_frame(
             0x33,
             AddressMode::Short,
@@ -3484,15 +2934,10 @@ mod tests {
             false,
         )
         .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 190).unwrap()))).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 190).unwrap())))
-            .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
 
         let frame = block_on(core.poll()).unwrap().unwrap();
@@ -3504,13 +2949,8 @@ mod tests {
     #[test]
     fn ack_window_immediately_acknowledges_queued_unicast_data() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
         let incoming = build_data_frame(
             0x34,
             AddressMode::Short,
@@ -3522,19 +2962,13 @@ mod tests {
             false,
         )
         .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 190).unwrap()))).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 190).unwrap())))
-            .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x44], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x44], 255).unwrap())))
             .unwrap();
 
-        let Some(Heard::Ack(ack)) = block_on(core.listen(ACK_WAIT_US, Want::Ack(0x44))).unwrap()
-        else {
+        let Some(Heard::Ack(ack)) = block_on(core.listen(ACK_WAIT_US, Want::Ack(0x44))).unwrap() else {
             panic!("ACK not matched");
         };
 
@@ -3547,56 +2981,32 @@ mod tests {
     #[test]
     fn poll_uses_short_source_once_when_assigned() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x5678)),
-        )
-        .unwrap();
-        core.set_pib(
-            PibAttribute::MacCoordShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x0000)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).unwrap();
+        core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
 
         assert!(block_on(core.poll()).unwrap().is_none());
         assert_eq!(core.phy().tx_attempts, 1);
-        assert_eq!(
-            core.phy().last_tx.as_slice(),
-            [0x63, 0x88, 0x01, 0x34, 0x12, 0x00, 0x00, 0x78, 0x56, 0x04]
-        );
+        assert_eq!(core.phy().last_tx.as_slice(), [0x63, 0x88, 0x01, 0x34, 0x12, 0x00, 0x00, 0x78, 0x56, 0x04]);
     }
 
     #[test]
     fn poll_uses_extended_source_before_short_assignment() {
         let mut core = core();
-        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234)))
-            .unwrap();
-        core.set_pib(
-            PibAttribute::MacCoordShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x0000)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).unwrap();
+        core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255).unwrap())))
             .unwrap();
 
         assert!(block_on(core.poll()).unwrap().is_none());
         assert_eq!(core.phy().tx_attempts, 1);
-        assert_eq!(
-            &core.phy().last_tx[..7],
-            &[0x63, 0xC8, 0x01, 0x34, 0x12, 0x00, 0x00]
-        );
+        assert_eq!(&core.phy().last_tx[..7], &[0x63, 0xC8, 0x01, 0x34, 0x12, 0x00, 0x00]);
         assert_eq!(&core.phy().last_tx[7..15], &IEEE);
         assert_eq!(core.phy().last_tx[15], 0x04);
     }
@@ -3605,10 +3015,7 @@ mod tests {
     fn poll_rejects_missing_coordinator_addresses() {
         let mut core = core();
 
-        assert!(matches!(
-            block_on(core.poll()),
-            Err(MacError::InvalidParameter)
-        ));
+        assert!(matches!(block_on(core.poll()), Err(MacError::InvalidParameter)));
         assert_eq!(core.phy().tx_attempts, 0);
     }
 
@@ -3619,10 +3026,10 @@ mod tests {
         assert!(matches!(
             block_on(core.transmit_data(McpsDataRequest {
                 src_addr_mode: AddressMode::Short,
-                dst_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
-                payload: &[0xAA],
-                msdu_handle: 9,
-                tx_options: TxOptions::default(),
+                dst_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+                payload:       &[0xAA],
+                msdu_handle:   9,
+                tx_options:    TxOptions::default(),
             })),
             Err(MacError::InvalidParameter)
         ));
@@ -3634,12 +3041,7 @@ mod tests {
     #[test]
     fn full_offload_hands_csma_ack_and_retries_to_the_phy() {
         let mut core = core_of::<FullTx, false>();
-        core.phy_mut()
-            .offload_results
-            .push_back(Ok(Some(AckResult {
-                frame_pending: true,
-            })))
-            .unwrap();
+        core.phy_mut().offload_results.push_back(Ok(Some(AckResult { frame_pending: true }))).unwrap();
 
         let ack = block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])).unwrap();
 
@@ -3647,30 +3049,18 @@ mod tests {
         // The software CSMA/ACK engine is not used at all.
         assert_eq!(core.phy().tx_attempts, 0);
         assert_eq!(core.phy().delayed_us, 0);
-        assert_eq!(
-            core.phy().offload_calls.as_slice(),
-            [(true, core.tx_params())]
-        );
+        assert_eq!(core.phy().offload_calls.as_slice(), [(true, core.tx_params())]);
     }
 
     #[test]
     fn full_offload_maps_missing_ack_and_busy_channel() {
         let mut core = core_of::<FullTx, false>();
         core.phy_mut().offload_results.push_back(Ok(None)).unwrap();
-        core.phy_mut()
-            .offload_results
-            .push_back(Err(PhyError::ChannelBusy))
-            .unwrap();
+        core.phy_mut().offload_results.push_back(Err(PhyError::ChannelBusy)).unwrap();
         core.phy_mut().offload_results.push_back(Ok(None)).unwrap();
 
-        assert_eq!(
-            block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])),
-            Err(MacError::NoAck)
-        );
-        assert_eq!(
-            block_on(core.transmit_csma(&[0x41, 0x88, 0x2B])),
-            Err(MacError::ChannelAccessFailure)
-        );
+        assert_eq!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])), Err(MacError::NoAck));
+        assert_eq!(block_on(core.transmit_csma(&[0x41, 0x88, 0x2B])), Err(MacError::ChannelAccessFailure));
         // Without an ACK request `Ok(None)` is a successful transmission.
         assert_eq!(block_on(core.transmit_csma(&[0x41, 0x88, 0x2C])), Ok(()));
         assert_eq!(core.phy().offload_calls.len(), 3);
@@ -3682,22 +3072,14 @@ mod tests {
     fn ack_wait_offload_keeps_software_backoff_and_retries() {
         let mut core = core_of::<AckWaitTx, false>();
         let phy = core.phy_mut();
-        phy.tx_results
-            .push_back(Err(PhyError::ChannelBusy))
-            .unwrap();
+        phy.tx_results.push_back(Err(PhyError::ChannelBusy)).unwrap();
         phy.tx_results.push_back(Ok(())).unwrap();
         phy.tx_results.push_back(Ok(())).unwrap();
         // First transmission: ACK window closes empty; retry is ACKed.
         phy.offload_results.push_back(Ok(None)).unwrap();
-        phy.offload_results
-            .push_back(Ok(Some(AckResult::default())))
-            .unwrap();
+        phy.offload_results.push_back(Ok(Some(AckResult::default()))).unwrap();
         // A frame the software ACK wait would have consumed stays unread.
-        phy.rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255).unwrap(),
-            )))
-            .unwrap();
+        phy.rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255).unwrap()))).unwrap();
 
         let ack = block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])).unwrap();
 
@@ -3711,13 +3093,9 @@ mod tests {
     #[test]
     fn ack_wait_offload_stops_after_configured_retries() {
         let mut core = core_of::<AckWaitTx, false>();
-        core.set_pib(PibAttribute::MacMaxFrameRetries, PibValue::U8(1))
-            .unwrap();
+        core.set_pib(PibAttribute::MacMaxFrameRetries, PibValue::U8(1)).unwrap();
 
-        assert_eq!(
-            block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])),
-            Err(MacError::NoAck)
-        );
+        assert_eq!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])), Err(MacError::NoAck));
         assert_eq!(core.phy().tx_attempts, 2);
     }
 
@@ -3736,10 +3114,7 @@ mod tests {
             false,
         )
         .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap()))).unwrap();
 
         let indication = block_on(core.receive_data(5_000)).unwrap();
 
@@ -3762,15 +3137,9 @@ mod tests {
             false,
         )
         .unwrap();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 180).unwrap()))).unwrap();
 
-        assert_eq!(
-            block_on(core.receive_data(5_000)).map(|_| ()),
-            Err(MacError::RadioError)
-        );
+        assert_eq!(block_on(core.receive_data(5_000)).map(|_| ()), Err(MacError::RadioError));
     }
 
     // ── Poll policy ─────────────────────────────────────────────
@@ -3792,16 +3161,9 @@ mod tests {
         )
         .unwrap();
         let rx = &mut core.phy_mut().rx_frames;
-        rx.push_back(Ok(Some(
-            PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap(),
-        )))
-        .unwrap();
-        rx.push_back(Ok(Some(
-            PhyRxFrame::from_slice(&[0x12, 0x00, second], 255).unwrap(),
-        )))
-        .unwrap();
-        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 150).unwrap())))
-            .unwrap();
+        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap()))).unwrap();
+        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x12, 0x00, second], 255).unwrap()))).unwrap();
+        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&incoming, 150).unwrap()))).unwrap();
 
         let frame = block_on(core.poll()).unwrap().unwrap();
 
@@ -3816,14 +3178,11 @@ mod tests {
     #[test]
     fn extended_fallback_failure_does_not_mask_an_empty_first_poll() {
         let mut core = associated_core_of::<SoftwareTx, true>();
-        core.set_pib(PibAttribute::MacMaxFrameRetries, PibValue::U8(0))
-            .unwrap();
+        core.set_pib(PibAttribute::MacMaxFrameRetries, PibValue::U8(0)).unwrap();
         let first = core.pib().dsn();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap())))
             .unwrap();
 
         // The extended-source poll gets no ACK: reported as "no data".
@@ -3840,9 +3199,7 @@ mod tests {
         let first = core.pib().dsn();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap())))
             .unwrap();
 
         assert!(block_on(core.mlme_poll_joined()).unwrap().is_none());
@@ -3857,9 +3214,7 @@ mod tests {
         let first = core.pib().dsn();
         core.phy_mut()
             .rx_frames
-            .push_back(Ok(Some(
-                PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap(),
-            )))
+            .push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, first], 255).unwrap())))
             .unwrap();
 
         assert!(block_on(core.poll()).unwrap().is_none());
@@ -3870,24 +3225,18 @@ mod tests {
     fn active_scan_skips_a_busy_channel_and_continues() {
         let mut core = core();
         for _ in 0..=core.pib().max_csma_backoffs() {
-            core.phy_mut()
-                .tx_results
-                .push_back(Err(PhyError::ChannelBusy))
-                .unwrap();
+            core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)).unwrap();
         }
         let beacon = [
-            0x00, 0x80, 0x55, 0x3C, 0x5A, 0x4B, 0x3C, 0xFF, 0xCF, 0x00, 0x00, 0x00, 0x22, 0x84, 1,
-            2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0x09,
+            0x00, 0x80, 0x55, 0x3C, 0x5A, 0x4B, 0x3C, 0xFF, 0xCF, 0x00, 0x00, 0x00, 0x22, 0x84, 1, 2, 3, 4, 5, 6, 7, 8,
+            0, 0, 0, 0x09,
         ];
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(&beacon, 200).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(&beacon, 200).unwrap()))).unwrap();
         core.phy_mut().rx_frames.push_back(Ok(None)).unwrap();
 
         let confirm = block_on(core.scan(MlmeScanRequest {
-            scan_type: ScanType::Active,
-            channel_mask: ChannelMask((1 << 15) | (1 << 16)),
+            scan_type:     ScanType::Active,
+            channel_mask:  ChannelMask((1 << 15) | (1 << 16)),
             scan_duration: 3,
         }))
         .unwrap();
@@ -3902,14 +3251,8 @@ mod tests {
         let mut core = core();
         let mut req = router_start(15);
         req.channel = 27;
-        assert_eq!(
-            block_on(MacDriver::mlme_start(&mut core, req)),
-            Err(MacError::InvalidParameter)
-        );
-        assert_eq!(
-            block_on(MacDriver::mlme_start(&mut core, router_start(15))),
-            Err(MacError::Unsupported)
-        );
+        assert_eq!(block_on(MacDriver::mlme_start(&mut core, req)), Err(MacError::InvalidParameter));
+        assert_eq!(block_on(MacDriver::mlme_start(&mut core, router_start(15))), Err(MacError::Unsupported));
         assert_eq!(core.phy().channel, 11);
     }
 
@@ -3920,8 +3263,7 @@ mod tests {
     const ROUTER: ShortAddress = ShortAddress(0x0001);
     const CHILD_SHORT: ShortAddress = ShortAddress(0x4321);
 
-    type ParentCoreOf<const REPORT: u8> =
-        SoftMacCore<TestPhy<SoftwareTx, false, 0, REPORT>, Parent<4, 2, 2>, 4>;
+    type ParentCoreOf<const REPORT: u8> = SoftMacCore<TestPhy<SoftwareTx, false, 0, REPORT>, Parent<4, 2, 2>, 4>;
     type ParentCore = ParentCoreOf<0>;
 
     fn router_start(channel: u8) -> MlmeStartRequest {
@@ -3935,35 +3277,25 @@ mod tests {
         }
     }
 
-    fn parent_core() -> ParentCore {
-        parent_core_of()
-    }
+    fn parent_core() -> ParentCore { parent_core_of() }
 
     fn parent_core_of<const REPORT: u8>() -> ParentCoreOf<REPORT> {
-        let mut core =
-            ParentCoreOf::<REPORT>::new_custom(TestPhy::new(), MacPib::new(IEEE, 1, 2)).unwrap();
+        let mut core = ParentCoreOf::<REPORT>::new_custom(TestPhy::new(), MacPib::new(IEEE, 1, 2)).unwrap();
         core.start(router_start(15)).unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ROUTER),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ROUTER)).unwrap();
         core
     }
 
     fn child_response() -> MlmeAssociateResponse {
         MlmeAssociateResponse {
             device_address: CHILD,
-            short_address: CHILD_SHORT,
-            status: AssociationStatus::Success,
+            short_address:  CHILD_SHORT,
+            status:         AssociationStatus::Success,
         }
     }
 
     fn rx<const REPORT: u8>(core: &mut ParentCoreOf<REPORT>, frame: &[u8]) {
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(PhyRxFrame::from_slice(frame, 200).unwrap())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(PhyRxFrame::from_slice(frame, 200).unwrap()))).unwrap();
     }
 
     fn extended_data_request(sequence: u8) -> heapless::Vec<u8, 24> {
@@ -3981,11 +3313,8 @@ mod tests {
         coordinator.pan_coordinator = true;
         // A PAN-coordinator start needs the `pan-coordinator` feature and
         // short address 0x0000; this core is a router (0x0001 below).
-        let expected = if cfg!(feature = "pan-coordinator") {
-            MacError::InvalidParameter
-        } else {
-            MacError::Unsupported
-        };
+        let expected =
+            if cfg!(feature = "pan-coordinator") { MacError::InvalidParameter } else { MacError::Unsupported };
         assert_eq!(core.start(coordinator), Err(expected));
         assert_eq!(core.phy().channel, 11);
 
@@ -3993,10 +3322,7 @@ mod tests {
 
         assert_eq!(core.phy().channel, 20);
         assert_eq!(core.pib().pan_id(), PAN);
-        assert_eq!(
-            core.get_pib(PibAttribute::MacRxOnWhenIdle),
-            PibValue::Bool(true)
-        );
+        assert_eq!(core.get_pib(PibAttribute::MacRxOnWhenIdle), PibValue::Bool(true));
         assert_eq!(core.phy().rx_on_when_idle, Some(true));
         assert!(MacDriver::capabilities(&core).router);
     }
@@ -4005,11 +3331,7 @@ mod tests {
     #[test]
     fn pan_coordinator_start_with_short_address_zero() {
         let mut core = ParentCore::new_custom(TestPhy::new(), MacPib::new(IEEE, 1, 2)).unwrap();
-        core.set_pib(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x0000)),
-        )
-        .unwrap();
+        core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).unwrap();
         let mut coordinator = router_start(25);
         coordinator.pan_coordinator = true;
         block_on(MacDriver::mlme_start(&mut core, coordinator)).unwrap();
@@ -4032,17 +3354,14 @@ mod tests {
             event,
             MacCommandEvent::AssociationResponseDelivery(crate::MlmeAssociateResponseDelivery {
                 device_address: CHILD,
-                short_address: CHILD_SHORT,
-                status: AssociationStatus::Success,
-                result: Ok(()),
+                short_address:  CHILD_SHORT,
+                status:         AssociationStatus::Success,
+                result:         Ok(()),
             })
         );
         // The software ACK to the Data Request announced the response.
         assert_eq!(core.phy().sent_acks.as_slice(), [(0x10, true)]);
-        assert_eq!(
-            parse_association_response(&core.phy().last_tx),
-            Some((CHILD_SHORT, 0))
-        );
+        assert_eq!(parse_association_response(&core.phy().last_tx), Some((CHILD_SHORT, 0)));
 
         // The transaction is gone: the next poll is ACKed without FP.
         rx(&mut core, &extended_data_request(0x11));
@@ -4054,8 +3373,7 @@ mod tests {
     #[test]
     fn parent_retries_an_unacknowledged_association_response_on_the_next_poll() {
         let mut core = parent_core();
-        core.set_pib(PibAttribute::MacMaxFrameRetries, PibValue::U8(0))
-            .unwrap();
+        core.set_pib(PibAttribute::MacMaxFrameRetries, PibValue::U8(0)).unwrap();
         core.associate_response(child_response()).unwrap();
         rx(&mut core, &extended_data_request(0x10));
 
@@ -4070,15 +3388,9 @@ mod tests {
         let event = block_on(core.command_event(10_000)).unwrap();
         assert!(matches!(
             event,
-            MacCommandEvent::AssociationResponseDelivery(crate::MlmeAssociateResponseDelivery {
-                result: Ok(()),
-                ..
-            })
+            MacCommandEvent::AssociationResponseDelivery(crate::MlmeAssociateResponseDelivery { result: Ok(()), .. })
         ));
-        assert_eq!(
-            core.phy().sent_acks.as_slice(),
-            [(0x10, true), (0x11, true)]
-        );
+        assert_eq!(core.phy().sent_acks.as_slice(), [(0x10, true), (0x11, true)]);
     }
 
     #[test]
@@ -4133,10 +3445,8 @@ mod tests {
             core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(0xFFFF)), true),
             Err(MacError::InvalidParameter)
         );
-        core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(1)), true)
-            .unwrap();
-        core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(2)), true)
-            .unwrap();
+        core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(1)), true).unwrap();
+        core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(2)), true).unwrap();
         assert_eq!(
             core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(3)), true),
             Err(MacError::TransactionOverflow)
@@ -4148,8 +3458,7 @@ mod tests {
         let mut core = parent_core();
         core.phy_mut().capabilities.hardware_auto_ack = true;
         core.associate_response(child_response()).unwrap();
-        core.set_frame_pending(MacAddress::Short(PAN, CHILD_SHORT), true)
-            .unwrap();
+        core.set_frame_pending(MacAddress::Short(PAN, CHILD_SHORT), true).unwrap();
         rx(&mut core, &extended_data_request(0x10));
         let response_sequence = core.pib().dsn();
         rx(&mut core, &[0x02, 0x00, response_sequence]);
@@ -4158,14 +3467,11 @@ mod tests {
 
         // The PHY acknowledged the poll; the software never sends an ACK.
         assert!(core.phy().sent_acks.is_empty());
-        assert_eq!(
-            core.phy().hw_pending.as_slice(),
-            [
-                (MacAddress::Extended(PAN, CHILD), true),
-                (MacAddress::Short(PAN, CHILD_SHORT), true),
-                (MacAddress::Extended(PAN, CHILD), false),
-            ]
-        );
+        assert_eq!(core.phy().hw_pending.as_slice(), [
+            (MacAddress::Extended(PAN, CHILD), true),
+            (MacAddress::Short(PAN, CHILD_SHORT), true),
+            (MacAddress::Extended(PAN, CHILD), false),
+        ]);
         core.reset(false).unwrap();
         assert!(core.phy().hw_pending_cleared);
     }
@@ -4178,15 +3484,10 @@ mod tests {
     ) {
         let mut received = PhyRxFrame::from_slice(frame, 200).unwrap();
         received.set_acked_without_frame_pending(acked_without_frame_pending);
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(received)))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(received))).unwrap();
     }
 
-    fn polled<const REPORT: u8>(
-        core: &mut ParentCoreOf<REPORT>,
-    ) -> crate::MlmeDataRequestIndication {
+    fn polled<const REPORT: u8>(core: &mut ParentCoreOf<REPORT>) -> crate::MlmeDataRequestIndication {
         match block_on(core.command_event(10_000)).unwrap() {
             MacCommandEvent::DataRequest(indication) => indication,
             other => panic!("expected a Data Request event, got {other:?}"),
@@ -4210,10 +3511,7 @@ mod tests {
         let poll = polled(&mut core);
         assert!(!poll.acked_without_frame_pending);
         assert_eq!(poll.ack_frame_pending, Some(true), "the software ACK knows");
-        assert_eq!(
-            core.phy().sent_acks.as_slice(),
-            [(0x20, false), (0x21, true)]
-        );
+        assert_eq!(core.phy().sent_acks.as_slice(), [(0x20, false), (0x21, true)]);
 
         // Auto-ACK PHYs: (mark, acked_without, ack_frame_pending) per mode.
         fn auto_acked<const REPORT: u8>() -> [(bool, Option<bool>); 2] {
@@ -4231,10 +3529,7 @@ mod tests {
         // `MarkedClear`: only a mark is a value.
         assert_eq!(auto_acked::<1>(), [(true, Some(false)), (false, None)]);
         // `Exact`: an unmarked poll had FP = 1.
-        assert_eq!(
-            auto_acked::<2>(),
-            [(true, Some(false)), (false, Some(true))]
-        );
+        assert_eq!(auto_acked::<2>(), [(true, Some(false)), (false, Some(true))]);
     }
 
     /// Without the address filter (promiscuous) an auto-ACK PHY sends no
@@ -4243,8 +3538,7 @@ mod tests {
     fn a_promiscuous_parent_reports_no_auto_ack_decision() {
         let mut core = parent_core_of::<2>();
         core.phy_mut().capabilities.hardware_auto_ack = true;
-        core.set_pib(PibAttribute::MacPromiscuousMode, PibValue::Bool(true))
-            .unwrap();
+        core.set_pib(PibAttribute::MacPromiscuousMode, PibValue::Bool(true)).unwrap();
         rx_auto_acked(&mut core, &short_data_request(0x26), false);
         let poll = polled(&mut core);
         assert!(!poll.acked_without_frame_pending);
@@ -4270,33 +3564,19 @@ mod tests {
         rx(&mut core, &[0x02, 0x00, response_sequence]);
         assert!(matches!(
             block_on(core.command_event(10_000)).unwrap(),
-            MacCommandEvent::AssociationResponseDelivery(crate::MlmeAssociateResponseDelivery {
-                result: Ok(()),
-                ..
-            })
+            MacCommandEvent::AssociationResponseDelivery(crate::MlmeAssociateResponseDelivery { result: Ok(()), .. })
         ));
-        assert_eq!(
-            parse_association_response(&core.phy().last_tx),
-            Some((CHILD_SHORT, 0))
-        );
+        assert_eq!(parse_association_response(&core.phy().last_tx), Some((CHILD_SHORT, 0)));
     }
 
     #[test]
     fn parent_reports_beacon_requests_and_orphans_without_acking() {
         let mut core = parent_core();
         rx(&mut core, &build_beacon_request(0x30));
-        rx(
-            &mut core,
-            &crate::frames::build_orphan_notification(0x31, &CHILD),
-        );
+        rx(&mut core, &crate::frames::build_orphan_notification(0x31, &CHILD));
 
-        assert!(matches!(
-            block_on(core.command_event(10_000)).unwrap(),
-            MacCommandEvent::BeaconRequest(_)
-        ));
-        let MacCommandEvent::OrphanNotification(orphan) =
-            block_on(core.command_event(10_000)).unwrap()
-        else {
+        assert!(matches!(block_on(core.command_event(10_000)).unwrap(), MacCommandEvent::BeaconRequest(_)));
+        let MacCommandEvent::OrphanNotification(orphan) = block_on(core.command_event(10_000)).unwrap() else {
             panic!("expected an orphan notification");
         };
         assert_eq!(orphan.orphan_address, CHILD);
@@ -4320,27 +3600,17 @@ mod tests {
         rx(&mut core, &data);
         rx(
             &mut core,
-            &build_association_request(
-                0x41,
-                &MacAddress::Short(PAN, ROUTER),
-                &CHILD,
-                &crate::CapabilityInfo {
-                    allocate_address: true,
-                    ..Default::default()
-                },
-            ),
+            &build_association_request(0x41, &MacAddress::Short(PAN, ROUTER), &CHILD, &crate::CapabilityInfo {
+                allocate_address: true,
+                ..Default::default()
+            }),
         );
 
-        let MacCommandEvent::AssociationRequest(request) =
-            block_on(core.command_event(10_000)).unwrap()
-        else {
+        let MacCommandEvent::AssociationRequest(request) = block_on(core.command_event(10_000)).unwrap() else {
             panic!("expected an association request");
         };
         assert_eq!(request.device_address, CHILD);
-        assert_eq!(
-            core.phy().sent_acks.as_slice(),
-            [(0x40, false), (0x41, false)]
-        );
+        assert_eq!(core.phy().sent_acks.as_slice(), [(0x40, false), (0x41, false)]);
         // The data frame heard while listening is delivered once, unACKed
         // a second time.
         let indication = block_on(core.receive_data(1_000)).unwrap();
@@ -4351,9 +3621,7 @@ mod tests {
     #[test]
     fn parent_beacon_and_orphan_responses_use_shared_builders() {
         let mut core = parent_core();
-        let zigbee_payload = [
-            0x00, 0x22, 0x84, 1, 2, 3, 4, 5, 6, 7, 8, 0xFF, 0xFF, 0xFF, 0x00,
-        ];
+        let zigbee_payload = [0x00, 0x22, 0x84, 1, 2, 3, 4, 5, 6, 7, 8, 0xFF, 0xFF, 0xFF, 0x00];
         let mut beacon = MlmeBeaconResponse::new(PibPayload::from_slice(&zigbee_payload).unwrap());
         beacon.association_permit = true;
         block_on(core.beacon_response(beacon)).unwrap();
@@ -4365,8 +3633,8 @@ mod tests {
         // A non-member orphan is ignored without transmitting.
         let attempts = core.phy().tx_attempts;
         block_on(core.orphan_response(MlmeOrphanResponse {
-            orphan_address: CHILD,
-            short_address: CHILD_SHORT,
+            orphan_address:    CHILD,
+            short_address:     CHILD_SHORT,
             associated_member: false,
         }))
         .unwrap();
@@ -4375,14 +3643,13 @@ mod tests {
         let sequence = core.pib().dsn();
         rx(&mut core, &[0x02, 0x00, sequence]);
         block_on(core.orphan_response(MlmeOrphanResponse {
-            orphan_address: CHILD,
-            short_address: CHILD_SHORT,
+            orphan_address:    CHILD,
+            short_address:     CHILD_SHORT,
             associated_member: true,
         }))
         .unwrap();
         let (_, coordinator, orphan) =
-            crate::frames::parse_coordinator_realignment_orphan_response(&core.phy().last_tx)
-                .unwrap();
+            crate::frames::parse_coordinator_realignment_orphan_response(&core.phy().last_tx).unwrap();
         assert_eq!(coordinator, IEEE);
         assert_eq!(orphan, CHILD);
     }
@@ -4392,25 +3659,15 @@ mod tests {
         let mut core = parent_core();
         let request = |dst, indirect| McpsDataRequest {
             src_addr_mode: AddressMode::Short,
-            dst_address: dst,
-            payload: &[0x01],
-            msdu_handle: 1,
-            tx_options: TxOptions {
-                ack_tx: true,
-                indirect,
-                ..TxOptions::default()
-            },
+            dst_address:   dst,
+            payload:       &[0x01],
+            msdu_handle:   1,
+            tx_options:    TxOptions { ack_tx: true, indirect, ..TxOptions::default() },
         };
         let child = MacAddress::Short(PAN, CHILD_SHORT);
+        assert_eq!(block_on(core.indirect_data(request(child, false))).map(|_| ()), Err(MacError::InvalidParameter));
         assert_eq!(
-            block_on(core.indirect_data(request(child, false))).map(|_| ()),
-            Err(MacError::InvalidParameter)
-        );
-        assert_eq!(
-            block_on(
-                core.indirect_data(request(MacAddress::Short(PAN, ShortAddress(0xFFFF)), true))
-            )
-            .map(|_| ()),
+            block_on(core.indirect_data(request(MacAddress::Short(PAN, ShortAddress(0xFFFF)), true))).map(|_| ()),
             Err(MacError::InvalidParameter)
         );
 
@@ -4440,14 +3697,9 @@ mod tests {
     fn ack_window_drops_frames_addressed_to_other_devices() {
         let mut core = associated_core();
         let rx = &mut core.phy_mut().rx_frames;
-        rx.push_back(Ok(Some(unicast_data(0x50, 0x2222, 0x9999, 0x01))))
-            .unwrap();
-        rx.push_back(Ok(Some(unicast_data(0x51, 0x2222, 0x5678, 0x02))))
-            .unwrap();
-        rx.push_back(Ok(Some(
-            PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255).unwrap(),
-        )))
-        .unwrap();
+        rx.push_back(Ok(Some(unicast_data(0x50, 0x2222, 0x9999, 0x01)))).unwrap();
+        rx.push_back(Ok(Some(unicast_data(0x51, 0x2222, 0x5678, 0x02)))).unwrap();
+        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255).unwrap()))).unwrap();
 
         block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])).unwrap();
 
@@ -4463,12 +3715,8 @@ mod tests {
         // Command, ACK request, PAN ID compression, short source/destination.
         let command = [0x63, 0x88, 0x60, 0x34, 0x12, 0x78, 0x56, 0x00, 0x00, 0x08];
         let rx = &mut core.phy_mut().rx_frames;
-        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&command, 200).unwrap())))
-            .unwrap();
-        rx.push_back(Ok(Some(
-            PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255).unwrap(),
-        )))
-        .unwrap();
+        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&command, 200).unwrap()))).unwrap();
+        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255).unwrap()))).unwrap();
 
         block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])).unwrap();
 
@@ -4480,16 +3728,11 @@ mod tests {
     fn poll_response_evicts_the_oldest_frame_when_pending_rx_is_full() {
         let mut core = associated_core();
         let rx = &mut core.phy_mut().rx_frames;
-        rx.push_back(Ok(Some(
-            PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap(),
-        )))
-        .unwrap();
+        rx.push_back(Ok(Some(PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap()))).unwrap();
         for index in 0..5 {
-            rx.push_back(Ok(Some(unicast_data(0x60 + index, 0x2222, 0x5678, index))))
-                .unwrap();
+            rx.push_back(Ok(Some(unicast_data(0x60 + index, 0x2222, 0x5678, index)))).unwrap();
         }
-        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE))))
-            .unwrap();
+        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE)))).unwrap();
 
         let frame = block_on(core.poll()).unwrap().unwrap();
 
@@ -4503,9 +3746,7 @@ mod tests {
     }
 
     /// Frame Pending Imm-Ack for the first Data Request (DSN 1).
-    fn pending_ack() -> PhyRxFrame {
-        PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap()
-    }
+    fn pending_ack() -> PhyRxFrame { PhyRxFrame::from_slice(&[0x12, 0x00, 0x01], 255).unwrap() }
 
     #[test]
     fn poll_within_caps_the_response_window_at_the_callers_deadline() {
@@ -4513,8 +3754,7 @@ mod tests {
         core.phy_mut().tx_duration_us = 4_000;
         let rx = &mut core.phy_mut().rx_frames;
         rx.push_back(Ok(Some(pending_ack()))).unwrap();
-        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE))))
-            .unwrap();
+        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE)))).unwrap();
 
         let frame = block_on(core.poll_within(10_000)).unwrap().unwrap();
 
@@ -4526,17 +3766,11 @@ mod tests {
     #[test]
     fn poll_listens_for_the_backend_default_window_after_frame_pending() {
         let mut core = associated_core();
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(pending_ack())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(pending_ack()))).unwrap();
 
         assert!(block_on(core.poll_within(1_000_000)).unwrap().is_none());
 
-        assert_eq!(
-            core.phy().rx_timeouts.last(),
-            Some(&<TestPhy as RadioPhy>::POLL_RESPONSE_WAIT_US)
-        );
+        assert_eq!(core.phy().rx_timeouts.last(), Some(&<TestPhy as RadioPhy>::POLL_RESPONSE_WAIT_US));
     }
 
     #[test]
@@ -4545,8 +3779,7 @@ mod tests {
         core.phy_mut().poll_wait_us = Some(12_000);
         let rx = &mut core.phy_mut().rx_frames;
         rx.push_back(Ok(Some(pending_ack()))).unwrap();
-        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE))))
-            .unwrap();
+        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE)))).unwrap();
 
         let frame = block_on(core.poll_within(1_000_000)).unwrap().unwrap();
 
@@ -4559,10 +3792,7 @@ mod tests {
         let mut core = associated_core();
         core.phy_mut().poll_wait_us = Some(250_000);
         core.phy_mut().tx_duration_us = 4_000;
-        core.phy_mut()
-            .rx_frames
-            .push_back(Ok(Some(pending_ack())))
-            .unwrap();
+        core.phy_mut().rx_frames.push_back(Ok(Some(pending_ack()))).unwrap();
 
         assert!(block_on(core.poll_within(10_000)).unwrap().is_none());
 
@@ -4575,8 +3805,7 @@ mod tests {
         core.phy_mut().tx_duration_us = 1_000;
         let rx = &mut core.phy_mut().rx_frames;
         rx.push_back(Ok(Some(pending_ack()))).unwrap();
-        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE))))
-            .unwrap();
+        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE)))).unwrap();
 
         // The Data Request (and its ACK) used the whole budget.
         assert!(block_on(core.poll_within(1_000)).unwrap().is_none());
@@ -4594,8 +3823,7 @@ mod tests {
         core.phy_mut().tx_duration_us = 1_000;
         let rx = &mut core.phy_mut().rx_frames;
         // Heard during the Data Request's ACK wait, after the deadline.
-        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE))))
-            .unwrap();
+        rx.push_back(Ok(Some(unicast_data(0x70, 0x0000, 0x5678, 0xEE)))).unwrap();
         rx.push_back(Ok(Some(pending_ack()))).unwrap();
 
         assert!(block_on(core.poll_within(1_000)).unwrap().is_none());

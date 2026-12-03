@@ -5,11 +5,12 @@
 //! `I2C_Transfer`: START + address, ACK/NACK per byte, repeated START on a
 //! direction change, STOP after the last operation. Every wait is bounded.
 
+use crate::{
+    chip::{BusClock, base, route},
+    delay::Deadline,
+    gpio::{OpenDrain, Pin},
+};
 use embedded_hal::i2c::{ErrorKind, ErrorType, NoAcknowledgeSource, Operation, SevenBitAddress};
-
-use crate::chip::{BusClock, base, route};
-use crate::delay::Deadline;
-use crate::gpio::{OpenDrain, Pin};
 
 const EN: u32 = 0x04;
 const CTRL: u32 = 0x08;
@@ -74,9 +75,7 @@ pub struct I2c0Token {
 }
 
 impl I2c0Token {
-    pub(crate) const fn new() -> Self {
-        Self { _private: () }
-    }
+    pub(crate) const fn new() -> Self { Self { _private: () } }
 
     /// Route I2C0 to `scl`/`sda` and run at `frequency_hz` (standard-mode
     /// 4:4 duty, at most 400 kHz).
@@ -94,11 +93,7 @@ impl I2c0Token {
                 write(base::I2C0 + CMD, CMD_ABORT);
             }
         }
-        I2c {
-            _token: self,
-            _scl: scl,
-            _sda: sda,
-        }
+        I2c { _token: self, _scl: scl, _sda: sda }
     }
 }
 
@@ -114,8 +109,8 @@ pub const fn clkdiv(fref: u32, fscl: u32) -> u32 {
 /// Polled I2C0 master.
 pub struct I2c {
     _token: I2c0Token,
-    _scl: Pin<OpenDrain>,
-    _sda: Pin<OpenDrain>,
+    _scl:   Pin<OpenDrain>,
+    _sda:   Pin<OpenDrain>,
 }
 
 impl I2c {
@@ -124,11 +119,7 @@ impl I2c {
         loop {
             let flags = unsafe { read(base::I2C0 + IF) };
             if flags & IF_ERRORS != 0 {
-                return Err(if flags & IF_ARBLOST != 0 {
-                    Error::ArbitrationLost
-                } else {
-                    Error::Bus
-                });
+                return Err(if flags & IF_ARBLOST != 0 { Error::ArbitrationLost } else { Error::Bus });
             }
             if flags & mask != 0 {
                 return Ok(flags);
@@ -139,18 +130,13 @@ impl I2c {
         }
     }
 
-    fn clear_flags(mask: u32) {
-        unsafe { write(base::I2C0 + CLEAR_ALIAS_OFFSET + IF, mask) };
-    }
+    fn clear_flags(mask: u32) { unsafe { write(base::I2C0 + CLEAR_ALIAS_OFFSET + IF, mask) }; }
 
     fn start(address: u8, read_mode: bool) -> Result<(), Error> {
         Self::clear_flags(IF_ACK | IF_NACK);
         unsafe {
             write(base::I2C0 + CMD, CMD_START);
-            write(
-                base::I2C0 + TXDATA,
-                ((address as u32) << 1) | read_mode as u32,
-            );
+            write(base::I2C0 + TXDATA, ((address as u32) << 1) | read_mode as u32);
         }
         let flags = Self::wait_flags(IF_ACK | IF_NACK)?;
         Self::clear_flags(IF_ACK | IF_NACK);
@@ -205,11 +191,7 @@ impl ErrorType for I2c {
 }
 
 impl embedded_hal::i2c::I2c<SevenBitAddress> for I2c {
-    fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [Operation<'_>],
-    ) -> Result<(), Self::Error> {
+    fn transaction(&mut self, address: u8, operations: &mut [Operation<'_>]) -> Result<(), Self::Error> {
         unsafe { write(base::I2C0 + CMD, CMD_CLEARTX | CMD_CLEARPC) };
         Self::clear_flags(u32::MAX);
         let mut previous_read: Option<bool> = None;
@@ -235,20 +217,16 @@ impl embedded_hal::i2c::I2c<SevenBitAddress> for I2c {
                 let _ = Self::stop();
                 Self::recover();
                 Err(error)
-            }
+            },
         }
     }
 }
 
 #[inline]
-unsafe fn read(address: u32) -> u32 {
-    unsafe { core::ptr::read_volatile(address as *const u32) }
-}
+unsafe fn read(address: u32) -> u32 { unsafe { core::ptr::read_volatile(address as *const u32) } }
 
 #[inline]
-unsafe fn write(address: u32, value: u32) {
-    unsafe { core::ptr::write_volatile(address as *mut u32, value) }
-}
+unsafe fn write(address: u32, value: u32) { unsafe { core::ptr::write_volatile(address as *mut u32, value) } }
 
 #[cfg(test)]
 mod tests {
@@ -261,5 +239,4 @@ mod tests {
         // 400 kHz: (19.2e6 - 3.2e6) / 3.2e6 = 5 -> DIV 4 (400 kHz).
         assert_eq!(clkdiv(19_200_000, 400_000), 4);
     }
-
 }

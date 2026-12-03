@@ -1,9 +1,14 @@
 //! On/Off cluster (0x0006).
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs
 pub const ATTR_ON_OFF: AttributeId = AttributeId(0x0000);
@@ -26,9 +31,7 @@ pub struct OnOffCluster {
 }
 
 impl Default for OnOffCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl OnOffCluster {
@@ -36,46 +39,46 @@ impl OnOffCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ON_OFF,
+                id:        ATTR_ON_OFF,
                 data_type: ZclDataType::Bool,
-                access: AttributeAccess::Reportable,
-                name: "OnOff",
+                access:    AttributeAccess::Reportable,
+                name:      "OnOff",
             },
             ZclValue::Bool(false),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_GLOBAL_SCENE_CONTROL,
+                id:        ATTR_GLOBAL_SCENE_CONTROL,
                 data_type: ZclDataType::Bool,
-                access: AttributeAccess::ReadOnly,
-                name: "GlobalSceneControl",
+                access:    AttributeAccess::ReadOnly,
+                name:      "GlobalSceneControl",
             },
             ZclValue::Bool(true),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ON_TIME,
+                id:        ATTR_ON_TIME,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadWrite,
-                name: "OnTime",
+                access:    AttributeAccess::ReadWrite,
+                name:      "OnTime",
             },
             ZclValue::U16(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_OFF_WAIT_TIME,
+                id:        ATTR_OFF_WAIT_TIME,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadWrite,
-                name: "OffWaitTime",
+                access:    AttributeAccess::ReadWrite,
+                name:      "OffWaitTime",
             },
             ZclValue::U16(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_START_UP_ON_OFF,
+                id:        ATTR_START_UP_ON_OFF,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadWrite,
-                name: "StartUpOnOff",
+                access:    AttributeAccess::ReadWrite,
+                name:      "StartUpOnOff",
             },
             ZclValue::Enum8(0xFF), // Previous
         );
@@ -83,13 +86,9 @@ impl OnOffCluster {
     }
 
     /// Current on/off state.
-    pub fn is_on(&self) -> bool {
-        matches!(self.store.get(ATTR_ON_OFF), Some(ZclValue::Bool(true)))
-    }
+    pub fn is_on(&self) -> bool { matches!(self.store.get(ATTR_ON_OFF), Some(ZclValue::Bool(true))) }
 
-    fn set_on_off(&mut self, on: bool) {
-        let _ = self.store.set_raw(ATTR_ON_OFF, ZclValue::Bool(on));
-    }
+    fn set_on_off(&mut self, on: bool) { let _ = self.store.set_raw(ATTR_ON_OFF, ZclValue::Bool(on)); }
 
     fn u16_attr(&self, id: AttributeId) -> u16 {
         match self.store.get(id) {
@@ -108,9 +107,7 @@ impl OnOffCluster {
     /// TRUE, and OffWaitTime is cleared when OnTime is 0.
     fn turn_on(&mut self) {
         self.set_on_off(true);
-        let _ = self
-            .store
-            .set_raw(ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(true));
+        let _ = self.store.set_raw(ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(true));
         if self.u16_attr(ATTR_ON_TIME) == 0 {
             let _ = self.store.set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(0));
         }
@@ -121,9 +118,7 @@ impl OnOffCluster {
     /// OnTime and OffWaitTime are in 1/10th seconds per ZCL spec.
     /// When OnTime reaches 0 while the device is on, it turns off and
     /// OffWaitTime begins counting down.
-    pub fn tick(&mut self) {
-        self.tick_by(1);
-    }
+    pub fn tick(&mut self) { self.tick_by(1); }
 
     /// Advance the timers by `elapsed_deciseconds` without replaying one call
     /// per missed 100 ms period.
@@ -149,16 +144,11 @@ impl OnOffCluster {
                 self.set_on_off(false);
                 let elapsed_off = elapsed_deciseconds - u32::from(elapsed_on);
                 let new_wait = off_wait.saturating_sub(elapsed_off.min(u32::from(u16::MAX)) as u16);
-                let _ = self
-                    .store
-                    .set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(new_wait));
+                let _ = self.store.set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(new_wait));
             }
         } else if !self.is_on() && off_wait > 0 {
-            let new_wait =
-                off_wait.saturating_sub(elapsed_deciseconds.min(u32::from(u16::MAX)) as u16);
-            let _ = self
-                .store
-                .set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(new_wait));
+            let new_wait = off_wait.saturating_sub(elapsed_deciseconds.min(u32::from(u16::MAX)) as u16);
+            let _ = self.store.set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(new_wait));
         }
     }
 
@@ -186,12 +176,11 @@ impl AttributeStoreMutAccess for OnOffCluster {
         AttributeStoreMutAccess::validate_set(self, id, &value)?;
         self.store.set(id, value)
     }
-    fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
-        self.store.set_raw(id, value)
-    }
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> {
-        self.store.find(id)
-    }
+
+    fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> { self.store.set_raw(id, value) }
+
+    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> { self.store.find(id) }
+
     fn validate_set(&self, id: AttributeId, value: &ZclValue) -> Result<(), ZclStatus> {
         self.store.validate_set(id, value)?;
         match (id, value) {
@@ -202,28 +191,20 @@ impl AttributeStoreMutAccess for OnOffCluster {
 }
 
 impl Cluster for OnOffCluster {
-    fn cluster_role(&mut self) -> super::ClusterRole<'_> {
-        super::ClusterRole::SceneState(self)
-    }
+    fn cluster_role(&mut self) -> super::ClusterRole<'_> { super::ClusterRole::SceneState(self) }
 
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::ON_OFF
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId::ON_OFF }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_OFF => {
                 self.turn_off();
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_ON => {
                 self.turn_on();
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_TOGGLE => {
                 if self.is_on() {
                     self.turn_off();
@@ -231,27 +212,23 @@ impl Cluster for OnOffCluster {
                     self.turn_on();
                 }
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_OFF_WITH_EFFECT => {
                 if payload.len() < 2 {
                     return Err(ZclStatus::MalformedCommand);
                 }
                 // Effect ID (u8) + Effect Variant (u8) — we just turn off.
-                self.store
-                    .set_raw(ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(false))?;
+                self.store.set_raw(ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(false))?;
                 self.turn_off();
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_ON_WITH_RECALL_GLOBAL_SCENE => {
                 // §3.8.2.3.5: discarded while GlobalSceneControl is TRUE.
-                if !matches!(
-                    self.store.get(ATTR_GLOBAL_SCENE_CONTROL),
-                    Some(ZclValue::Bool(true))
-                ) {
+                if !matches!(self.store.get(ATTR_GLOBAL_SCENE_CONTROL), Some(ZclValue::Bool(true))) {
                     self.turn_on();
                 }
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_ON_WITH_TIMED_OFF => {
                 if payload.len() < 5 {
                     return Err(ZclStatus::MalformedCommand);
@@ -266,29 +243,22 @@ impl Cluster for OnOffCluster {
                 let cur_wait = self.u16_attr(ATTR_OFF_WAIT_TIME);
                 if !self.is_on() && cur_wait > 0 {
                     // Delayed-off guard: only shorten the remaining wait.
-                    self.store
-                        .set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(cur_wait.min(off_wait)))?;
+                    self.store.set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(cur_wait.min(off_wait)))?;
                 } else {
                     let cur_on = self.u16_attr(ATTR_ON_TIME);
                     self.turn_on();
-                    self.store
-                        .set_raw(ATTR_ON_TIME, ZclValue::U16(cur_on.max(on_time)))?;
-                    self.store
-                        .set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(off_wait))?;
+                    self.store.set_raw(ATTR_ON_TIME, ZclValue::U16(cur_on.max(on_time)))?;
+                    self.store.set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(off_wait))?;
                 }
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        self
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { self }
 
     fn received_commands(&self) -> heapless::Vec<u8, 32> {
         heapless::Vec::from_slice(&[0x00, 0x01, 0x02, 0x40, 0x41, 0x42]).unwrap_or_default()
@@ -300,14 +270,10 @@ impl Cluster for OnOffCluster {
     /// their factory-shipped values alongside the writable timers/config.
     fn reset_to_factory_defaults(&mut self) {
         let _ = self.store.set_raw(ATTR_ON_OFF, ZclValue::Bool(false));
-        let _ = self
-            .store
-            .set_raw(ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(true));
+        let _ = self.store.set_raw(ATTR_GLOBAL_SCENE_CONTROL, ZclValue::Bool(true));
         let _ = self.store.set_raw(ATTR_ON_TIME, ZclValue::U16(0));
         let _ = self.store.set_raw(ATTR_OFF_WAIT_TIME, ZclValue::U16(0));
-        let _ = self
-            .store
-            .set_raw(ATTR_START_UP_ON_OFF, ZclValue::Enum8(0xFF));
+        let _ = self.store.set_raw(ATTR_START_UP_ON_OFF, ZclValue::Enum8(0xFF));
     }
 }
 
@@ -321,66 +287,34 @@ mod tests {
         cluster.handle_command(CMD_ON, &[]).unwrap();
         // On With Timed Off sets GlobalSceneControl (OnOff becomes TRUE);
         // Off With Effect then clears it while OffWaitTime keeps running.
-        cluster
-            .handle_command(CMD_ON_WITH_TIMED_OFF, &[0x00, 0x0A, 0x00, 0x05, 0x00])
-            .unwrap();
-        cluster
-            .handle_command(CMD_OFF_WITH_EFFECT, &[0x00, 0x00])
-            .unwrap();
+        cluster.handle_command(CMD_ON_WITH_TIMED_OFF, &[0x00, 0x0A, 0x00, 0x05, 0x00]).unwrap();
+        cluster.handle_command(CMD_OFF_WITH_EFFECT, &[0x00, 0x00]).unwrap();
         assert!(!cluster.is_on());
-        assert_eq!(
-            cluster.attributes().get(ATTR_OFF_WAIT_TIME),
-            Some(&ZclValue::U16(5))
-        );
-        assert_eq!(
-            cluster.attributes().get(ATTR_GLOBAL_SCENE_CONTROL),
-            Some(&ZclValue::Bool(false))
-        );
+        assert_eq!(cluster.attributes().get(ATTR_OFF_WAIT_TIME), Some(&ZclValue::U16(5)));
+        assert_eq!(cluster.attributes().get(ATTR_GLOBAL_SCENE_CONTROL), Some(&ZclValue::Bool(false)));
 
         Cluster::reset_to_factory_defaults(&mut cluster);
 
         assert!(!cluster.is_on());
-        assert_eq!(
-            cluster.attributes().get(ATTR_GLOBAL_SCENE_CONTROL),
-            Some(&ZclValue::Bool(true))
-        );
-        assert_eq!(
-            cluster.attributes().get(ATTR_ON_TIME),
-            Some(&ZclValue::U16(0))
-        );
-        assert_eq!(
-            cluster.attributes().get(ATTR_OFF_WAIT_TIME),
-            Some(&ZclValue::U16(0))
-        );
-        assert_eq!(
-            cluster.attributes().get(ATTR_START_UP_ON_OFF),
-            Some(&ZclValue::Enum8(0xFF))
-        );
+        assert_eq!(cluster.attributes().get(ATTR_GLOBAL_SCENE_CONTROL), Some(&ZclValue::Bool(true)));
+        assert_eq!(cluster.attributes().get(ATTR_ON_TIME), Some(&ZclValue::U16(0)));
+        assert_eq!(cluster.attributes().get(ATTR_OFF_WAIT_TIME), Some(&ZclValue::U16(0)));
+        assert_eq!(cluster.attributes().get(ATTR_START_UP_ON_OFF), Some(&ZclValue::Enum8(0xFF)));
     }
 
     #[test]
     fn elapsed_tick_consumes_on_time_and_remaining_off_wait_time() {
         let mut cluster = OnOffCluster::new();
-        cluster
-            .handle_command(CMD_ON_WITH_TIMED_OFF, &[0x00, 0x03, 0x00, 0x05, 0x00])
-            .unwrap();
+        cluster.handle_command(CMD_ON_WITH_TIMED_OFF, &[0x00, 0x03, 0x00, 0x05, 0x00]).unwrap();
 
         cluster.tick_by(4);
 
         assert!(!cluster.is_on());
-        assert_eq!(
-            cluster.attributes().get(ATTR_ON_TIME),
-            Some(&ZclValue::U16(0))
-        );
-        assert_eq!(
-            cluster.attributes().get(ATTR_OFF_WAIT_TIME),
-            Some(&ZclValue::U16(4))
-        );
+        assert_eq!(cluster.attributes().get(ATTR_ON_TIME), Some(&ZclValue::U16(0)));
+        assert_eq!(cluster.attributes().get(ATTR_OFF_WAIT_TIME), Some(&ZclValue::U16(4)));
     }
 
-    fn u16(c: &OnOffCluster, id: AttributeId) -> u16 {
-        c.u16_attr(id)
-    }
+    fn u16(c: &OnOffCluster, id: AttributeId) -> u16 { c.u16_attr(id) }
 
     fn timed(c: &mut OnOffCluster, ctrl: u8, on: u16, wait: u16) {
         let mut p = [ctrl, 0, 0, 0, 0];
@@ -393,10 +327,7 @@ mod tests {
     fn off_clears_on_time_and_on_clears_off_wait_when_on_time_is_zero() {
         let mut c = OnOffCluster::new();
         timed(&mut c, 0, 50, 30);
-        assert_eq!(
-            (u16(&c, ATTR_ON_TIME), u16(&c, ATTR_OFF_WAIT_TIME)),
-            (50, 30)
-        );
+        assert_eq!((u16(&c, ATTR_ON_TIME), u16(&c, ATTR_OFF_WAIT_TIME)), (50, 30));
         c.handle_command(CMD_OFF, &[]).unwrap();
         assert!(!c.is_on());
         assert_eq!(u16(&c, ATTR_ON_TIME), 0);
@@ -420,10 +351,7 @@ mod tests {
         timed(&mut c, 0, 50, 30);
         timed(&mut c, 0, 20, 10);
         assert!(c.is_on());
-        assert_eq!(
-            (u16(&c, ATTR_ON_TIME), u16(&c, ATTR_OFF_WAIT_TIME)),
-            (50, 10)
-        );
+        assert_eq!((u16(&c, ATTR_ON_TIME), u16(&c, ATTR_OFF_WAIT_TIME)), (50, 10));
         // Off with OffWaitTime > 0: only shorten the wait, stay off.
         c.handle_command(CMD_OFF, &[]).unwrap();
         timed(&mut c, 0, 70, 40);
@@ -437,16 +365,10 @@ mod tests {
     fn start_up_on_off_rejects_reserved_values() {
         let mut c = OnOffCluster::new();
         for v in [0x00, 0x01, 0x02, 0xFF] {
-            c.attributes_mut()
-                .set(ATTR_START_UP_ON_OFF, ZclValue::Enum8(v))
-                .unwrap();
+            c.attributes_mut().set(ATTR_START_UP_ON_OFF, ZclValue::Enum8(v)).unwrap();
         }
         for v in [0x03, 0x80, 0xFE] {
-            assert_eq!(
-                c.attributes_mut()
-                    .set(ATTR_START_UP_ON_OFF, ZclValue::Enum8(v)),
-                Err(ZclStatus::InvalidValue)
-            );
+            assert_eq!(c.attributes_mut().set(ATTR_START_UP_ON_OFF, ZclValue::Enum8(v)), Err(ZclStatus::InvalidValue));
         }
     }
 }

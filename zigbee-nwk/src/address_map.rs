@@ -32,7 +32,7 @@ pub const MAX_ADDRESS_MAP_ENTRIES: usize = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddressMapEntry {
     pub network_address: ShortAddress,
-    pub ieee_address: IeeeAddress,
+    pub ieee_address:    IeeeAddress,
 }
 
 /// The NWK address map.
@@ -44,26 +44,16 @@ pub struct AddressMap {
 
 #[cfg(feature = "router")]
 impl AddressMap {
-    pub const fn new() -> Self {
-        Self {
-            entries: heapless::Vec::new(),
-        }
-    }
+    pub const fn new() -> Self { Self { entries: heapless::Vec::new() } }
 
     /// IEEE address recorded for `short`.
     pub fn ieee_of(&self, short: ShortAddress) -> Option<IeeeAddress> {
-        self.entries
-            .iter()
-            .find(|entry| entry.network_address == short)
-            .map(|entry| entry.ieee_address)
+        self.entries.iter().find(|entry| entry.network_address == short).map(|entry| entry.ieee_address)
     }
 
     /// Network address recorded for `ieee`.
     pub fn short_of(&self, ieee: &IeeeAddress) -> Option<ShortAddress> {
-        self.entries
-            .iter()
-            .find(|entry| entry.ieee_address == *ieee)
-            .map(|entry| entry.network_address)
+        self.entries.iter().find(|entry| entry.ieee_address == *ieee).map(|entry| entry.network_address)
     }
 
     /// Record `short` ↔ `ieee` as the current pairing.
@@ -71,58 +61,38 @@ impl AddressMap {
     /// Any older entry naming either address is replaced, so the two lookups
     /// can never disagree. A full map evicts its least-recently-updated pair.
     pub fn update(&mut self, short: ShortAddress, ieee: IeeeAddress) {
-        self.entries
-            .retain(|entry| entry.network_address != short && entry.ieee_address != ieee);
+        self.entries.retain(|entry| entry.network_address != short && entry.ieee_address != ieee);
         if self.entries.is_full() {
             self.entries.remove(0);
         }
-        let _ = self.entries.push(AddressMapEntry {
-            network_address: short,
-            ieee_address: ieee,
-        });
+        let _ = self.entries.push(AddressMapEntry { network_address: short, ieee_address: ieee });
     }
 
     /// Forget the pairing recorded for `short`.
-    pub fn remove(&mut self, short: ShortAddress) {
-        self.entries.retain(|entry| entry.network_address != short);
-    }
+    pub fn remove(&mut self, short: ShortAddress) { self.entries.retain(|entry| entry.network_address != short); }
 
     /// Forget every pairing.
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
+    pub fn clear(&mut self) { self.entries.clear(); }
 
     /// All recorded pairs, least recently updated first.
-    pub fn iter(&self) -> impl Iterator<Item = &AddressMapEntry> {
-        self.entries.iter()
-    }
+    pub fn iter(&self) -> impl Iterator<Item = &AddressMapEntry> { self.entries.iter() }
 
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
+    pub fn len(&self) -> usize { self.entries.len() }
 
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
 }
 
 /// Without the `router` feature the map has no storage and every operation
 /// is a no-op, so nothing of it is linked into an end-device image.
 #[cfg(not(feature = "router"))]
 impl AddressMap {
-    pub const fn new() -> Self {
-        Self {}
-    }
+    pub const fn new() -> Self { Self {} }
 
     #[inline(always)]
-    pub fn ieee_of(&self, _short: ShortAddress) -> Option<IeeeAddress> {
-        None
-    }
+    pub fn ieee_of(&self, _short: ShortAddress) -> Option<IeeeAddress> { None }
 
     #[inline(always)]
-    pub fn short_of(&self, _ieee: &IeeeAddress) -> Option<ShortAddress> {
-        None
-    }
+    pub fn short_of(&self, _ieee: &IeeeAddress) -> Option<ShortAddress> { None }
 
     #[inline(always)]
     pub fn update(&mut self, _short: ShortAddress, _ieee: IeeeAddress) {}
@@ -133,17 +103,11 @@ impl AddressMap {
     #[inline(always)]
     pub fn clear(&mut self) {}
 
-    pub fn iter(&self) -> impl Iterator<Item = &AddressMapEntry> {
-        core::iter::empty()
-    }
+    pub fn iter(&self) -> impl Iterator<Item = &AddressMapEntry> { core::iter::empty() }
 
-    pub fn len(&self) -> usize {
-        0
-    }
+    pub fn len(&self) -> usize { 0 }
 
-    pub fn is_empty(&self) -> bool {
-        true
-    }
+    pub fn is_empty(&self) -> bool { true }
 }
 
 #[cfg(all(test, feature = "router"))]

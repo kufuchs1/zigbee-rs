@@ -3,9 +3,7 @@
 //! The NIB stores all NWK-layer configuration and state.
 //! It's the NWK equivalent of the MAC PIB.
 
-use crate::frames::{
-    ED_TIMEOUT_ENUM_DEFAULT, ED_TIMEOUT_ENUM_MAX, ED_TIMEOUT_ENUM_REQUESTED, PARENT_INFO_MASK,
-};
+use crate::frames::{ED_TIMEOUT_ENUM_DEFAULT, ED_TIMEOUT_ENUM_MAX, ED_TIMEOUT_ENUM_REQUESTED, PARENT_INFO_MASK};
 use zigbee_types::*;
 
 /// NWK Information Base — all NWK layer state.
@@ -15,7 +13,7 @@ pub struct Nib {
     /// Extended PAN ID of the network (64-bit)
     pub extended_pan_id: IeeeAddress,
     /// Short (16-bit) PAN ID
-    pub pan_id: PanId,
+    pub pan_id:          PanId,
     /// Own network (short) address
     pub network_address: ShortAddress,
     /// Operating channel (11-26)
@@ -23,22 +21,22 @@ pub struct Nib {
 
     // ── Network parameters ──────────────────────────────
     /// Stack profile: 0x02 = Zigbee PRO
-    pub stack_profile: u8,
+    pub stack_profile:           u8,
     /// Network depth of this device
-    pub depth: u8,
+    pub depth:                   u8,
     /// Maximum depth for the network
-    pub max_depth: u8,
+    pub max_depth:               u8,
     /// Maximum number of child routers
-    pub max_routers: u8,
+    pub max_routers:             u8,
     /// Maximum number of child end devices
-    pub max_children: u8,
+    pub max_children:            u8,
     /// `nwkUpdateId` — the network's update state as this device knows it.
     ///
     /// Only meaningful while [`Self::update_id_valid`] is set. Read it through
     /// [`Self::nwk_update_id`] rather than directly whenever the answer is
     /// used to *reject* something: a factory-new device holds `0` here purely
     /// as a placeholder, and `0` is a perfectly ordinary live update state.
-    pub update_id: u8,
+    pub update_id:               u8,
     /// Whether [`Self::update_id`] is a known-good network update state.
     ///
     /// A factory-new device, and a device restored from a persistence record
@@ -52,9 +50,9 @@ pub struct Nib {
     /// Set by network formation, successful association, successful rejoin,
     /// a security-journal restore (which only ever describes commissioned
     /// state), an explicit valid NV item, and an accepted `Mgmt_NWK_Update`.
-    pub update_id_valid: bool,
+    pub update_id_valid:         bool,
     /// NWK manager address (for frequency agility)
-    pub nwk_manager_addr: ShortAddress,
+    pub nwk_manager_addr:        ShortAddress,
     /// The current address/parent checkpoint still needs a successful
     /// `Device_annce` before the transition is complete.
     pub device_announce_pending: bool,
@@ -64,7 +62,7 @@ pub struct Nib {
 
     // ── Addressing ──────────────────────────────────────
     /// Own IEEE (extended) address
-    pub ieee_address: IeeeAddress,
+    pub ieee_address:   IeeeAddress,
     /// Parent's short address
     pub parent_address: ShortAddress,
     /// Short address assignment method
@@ -72,43 +70,43 @@ pub struct Nib {
 
     // ── Timing ──────────────────────────────────────────
     /// Network broadcast delivery time (in half-seconds)
-    pub broadcast_delivery_time: u8,
+    pub broadcast_delivery_time:      u8,
     /// Passive ack timeout (ms)
-    pub passive_ack_timeout: u16,
+    pub passive_ack_timeout:          u16,
     /// Max broadcast retries
-    pub max_broadcast_retries: u8,
+    pub max_broadcast_retries:        u8,
     /// Transaction persistence time (ms)
     pub transaction_persistence_time: u16,
 
     // ── Routing ─────────────────────────────────────────
     /// Use tree routing (vs mesh-only)
-    pub use_tree_routing: bool,
+    pub use_tree_routing:        bool,
     /// Use source routing
-    pub source_routing: bool,
+    pub source_routing:          bool,
     /// Route discovery retries
     pub route_discovery_retries: u8,
 
     // ── Security ────────────────────────────────────────
     /// Security level (0=none, 5=ENC-MIC-32, typical for Zigbee)
-    pub security_level: u8,
+    pub security_level:               u8,
     /// Whether NWK security is enabled
-    pub security_enabled: bool,
+    pub security_enabled:             bool,
     /// Active network key index
-    pub active_key_seq_number: u8,
+    pub active_key_seq_number:        u8,
     /// NWK frame counter (outgoing)
-    pub outgoing_frame_counter: u32,
+    pub outgoing_frame_counter:       u32,
     /// Exclusive upper bound of the durably reserved outgoing-counter range.
     pub outgoing_frame_counter_limit: u32,
 
     // ── Sequences ───────────────────────────────────────
     /// NWK sequence number
-    pub sequence_number: u8,
+    pub sequence_number:  u8,
     /// Route request ID counter
     pub route_request_id: u8,
 
     // ── Permit joining ──────────────────────────────────
     /// Whether new devices can join through this device
-    pub permit_joining: bool,
+    pub permit_joining:          bool,
     /// Time remaining for permit joining (0 = closed, 0xFF = indefinite)
     pub permit_joining_duration: u8,
 
@@ -260,13 +258,7 @@ impl Nib {
     /// rejoin parent selection (R22 §3.6.1.4.1/§3.6.1.4.2) and
     /// `Mgmt_NWK_Update` adoption — must go through this accessor, so an
     /// unknown local state cannot masquerade as update state `0`.
-    pub const fn nwk_update_id(&self) -> Option<u8> {
-        if self.update_id_valid {
-            Some(self.update_id)
-        } else {
-            None
-        }
-    }
+    pub const fn nwk_update_id(&self) -> Option<u8> { if self.update_id_valid { Some(self.update_id) } else { None } }
 
     /// Adopt `update_id` as the authoritative network update state.
     ///
@@ -349,11 +341,8 @@ impl Nib {
         self.parent_information = parent_information;
         self.parent_information_valid = parent_information_valid;
         self.end_device_timeout = end_device_timeout;
-        self.requested_end_device_timeout = if parent_information_valid {
-            end_device_timeout
-        } else {
-            ED_TIMEOUT_ENUM_REQUESTED
-        };
+        self.requested_end_device_timeout =
+            if parent_information_valid { end_device_timeout } else { ED_TIMEOUT_ENUM_REQUESTED };
         self.end_device_timeout_response_pending = false;
         true
     }
@@ -403,16 +392,13 @@ impl Nib {
     /// Falls back to [`ED_TIMEOUT_ENUM_DEFAULT`] if the stored enumeration is
     /// somehow undefined, so a keepalive deadline always exists.
     pub fn end_device_timeout_seconds(&self) -> u32 {
-        crate::frames::ed_timeout_enum_to_seconds(self.end_device_timeout).unwrap_or_else(|| {
-            crate::frames::ed_timeout_enum_to_seconds(ED_TIMEOUT_ENUM_DEFAULT).unwrap_or(10)
-        })
+        crate::frames::ed_timeout_enum_to_seconds(self.end_device_timeout)
+            .unwrap_or_else(|| crate::frames::ed_timeout_enum_to_seconds(ED_TIMEOUT_ENUM_DEFAULT).unwrap_or(10))
     }
 }
 
 impl Default for Nib {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 #[cfg(test)]
@@ -472,10 +458,7 @@ mod tests {
 
         assert_eq!(nib.parent_information, information);
         assert_eq!(nib.end_device_timeout, timeout);
-        assert_ne!(
-            nib.end_device_timeout_accepts, first,
-            "a recurring keepalive acceptance must remain detectable"
-        );
+        assert_ne!(nib.end_device_timeout_accepts, first, "a recurring keepalive acceptance must remain detectable");
     }
 
     #[test]
@@ -506,10 +489,7 @@ mod tests {
         assert_eq!(nib.parent_information, 0x02);
         assert!(nib.parent_information_valid);
         assert_eq!(nib.end_device_timeout, 14);
-        assert_eq!(
-            nib.requested_end_device_timeout, 14,
-            "an accepted timeout is re-requested unchanged"
-        );
+        assert_eq!(nib.requested_end_device_timeout, 14, "an accepted timeout is re-requested unchanged");
     }
 
     #[test]

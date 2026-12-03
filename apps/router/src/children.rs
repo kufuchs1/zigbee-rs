@@ -11,19 +11,11 @@ pub struct PersistentChildren<C> {
 }
 
 impl<C> PersistentChildren<C> {
-    pub const fn new(store: C) -> Self {
-        Self { store }
-    }
+    pub const fn new(store: C) -> Self { Self { store } }
 
-    pub const fn store(&self) -> &C {
-        &self.store
-    }
+    pub const fn store(&self) -> &C { &self.store }
 
-    pub fn store_mut(&mut self) -> &mut C {
-        &mut self.store
-    }
+    pub fn store_mut(&mut self) -> &mut C { &mut self.store }
 
-    pub fn into_inner(self) -> C {
-        self.store
-    }
+    pub fn into_inner(self) -> C { self.store }
 }

@@ -7,42 +7,42 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ZclDataType {
-    NoData = 0x00,
-    Bool = 0x10,
-    Bitmap8 = 0x18,
-    Bitmap16 = 0x19,
-    Bitmap32 = 0x1B,
-    Bitmap64 = 0x1F,
-    U8 = 0x20,
-    U16 = 0x21,
-    U24 = 0x22,
-    U32 = 0x23,
-    U48 = 0x25,
-    U64 = 0x27,
-    I8 = 0x28,
-    I16 = 0x29,
-    I32 = 0x2B,
-    I64 = 0x2F,
-    Enum8 = 0x30,
-    Enum16 = 0x31,
-    Float16 = 0x38,
-    Float32 = 0x39,
-    Float64 = 0x3A,
-    OctetString = 0x41,
-    CharString = 0x42,
-    OctetString16 = 0x43,
-    CharString16 = 0x44,
-    Array = 0x48,
-    Struct = 0x4C,
-    Set = 0x50,
-    Bag = 0x51,
-    TimeOfDay = 0xE0,
-    Date = 0xE1,
-    UtcTime = 0xE2,
-    ClusterId = 0xE8,
-    AttributeId = 0xE9,
-    BacNetOid = 0xEA,
-    IeeeAddr = 0xF0,
+    NoData         = 0x00,
+    Bool           = 0x10,
+    Bitmap8        = 0x18,
+    Bitmap16       = 0x19,
+    Bitmap32       = 0x1B,
+    Bitmap64       = 0x1F,
+    U8             = 0x20,
+    U16            = 0x21,
+    U24            = 0x22,
+    U32            = 0x23,
+    U48            = 0x25,
+    U64            = 0x27,
+    I8             = 0x28,
+    I16            = 0x29,
+    I32            = 0x2B,
+    I64            = 0x2F,
+    Enum8          = 0x30,
+    Enum16         = 0x31,
+    Float16        = 0x38,
+    Float32        = 0x39,
+    Float64        = 0x3A,
+    OctetString    = 0x41,
+    CharString     = 0x42,
+    OctetString16  = 0x43,
+    CharString16   = 0x44,
+    Array          = 0x48,
+    Struct         = 0x4C,
+    Set            = 0x50,
+    Bag            = 0x51,
+    TimeOfDay      = 0xE0,
+    Date           = 0xE1,
+    UtcTime        = 0xE2,
+    ClusterId      = 0xE8,
+    AttributeId    = 0xE9,
+    BacNetOid      = 0xEA,
+    IeeeAddr       = 0xF0,
     SecurityKey128 = 0xF1,
 }
 
@@ -120,15 +120,11 @@ pub const fn is_data_type_enabled(dt: ZclDataType) -> bool {
 
 /// Whether support for this data type is enabled in the current build.
 #[cfg(all(feature = "float32", not(feature = "float64")))]
-pub const fn is_data_type_enabled(dt: ZclDataType) -> bool {
-    !matches!(dt, ZclDataType::Float64)
-}
+pub const fn is_data_type_enabled(dt: ZclDataType) -> bool { !matches!(dt, ZclDataType::Float64) }
 
 /// Whether support for this data type is enabled in the current build.
 #[cfg(all(not(feature = "float32"), feature = "float64"))]
-pub const fn is_data_type_enabled(dt: ZclDataType) -> bool {
-    !matches!(dt, ZclDataType::Float32)
-}
+pub const fn is_data_type_enabled(dt: ZclDataType) -> bool { !matches!(dt, ZclDataType::Float32) }
 
 /// Whether support for this data type is enabled in the current build.
 #[cfg(all(not(feature = "float32"), not(feature = "float64")))]
@@ -231,9 +227,7 @@ impl ZclValue {
             Self::U64(v) | Self::IeeeAddr(v) | Self::Bitmap64(v) => (v, 8),
             Self::I64(v) => (v as u64, 8),
             Self::Float64(v) => (v.to_bits(), 8),
-            Self::NoData | Self::OctetString(_) | Self::CharString(_) | Self::SecurityKey128(_) => {
-                (0, 0)
-            }
+            Self::NoData | Self::OctetString(_) | Self::CharString(_) | Self::SecurityKey128(_) => (0, 0),
         };
         (v.to_le_bytes(), n)
     }
@@ -251,7 +245,7 @@ impl ZclValue {
             _ => {
                 (le, n) = self.scalar_le();
                 (false, &le[..n])
-            }
+            },
         };
         let out = buf.get_mut(..p as usize + src.len())?;
         if p {
@@ -264,9 +258,7 @@ impl ZclValue {
     /// Serialize this value to a buffer (little-endian, ZCL wire format).
     /// Returns the number of bytes written, or 0 (nothing written) when the
     /// buffer is too small. Never panics.
-    pub fn serialize(&self, buf: &mut [u8]) -> usize {
-        self.try_serialize(buf).unwrap_or(0)
-    }
+    pub fn serialize(&self, buf: &mut [u8]) -> usize { self.try_serialize(buf).unwrap_or(0) }
 
     /// Deserialize a ZCL value of a known type from a buffer.
     /// Returns `(value, bytes_consumed)`.
@@ -277,11 +269,7 @@ impl ZclValue {
         if matches!(dt, ZclDataType::OctetString | ZclDataType::CharString) {
             let len = *data.first()? as usize;
             let v = heapless::Vec::from_slice(data.get(1..1 + len)?).ok()?;
-            let value = if dt == ZclDataType::OctetString {
-                Self::OctetString(v)
-            } else {
-                Self::CharString(v)
-            };
+            let value = if dt == ZclDataType::OctetString { Self::OctetString(v) } else { Self::CharString(v) };
             return Some((value, 1 + len));
         }
         // Fixed-size types: read `n` little-endian bytes.
@@ -356,36 +344,28 @@ impl ZclValue {
     /// returns `true` if the values differ.
     pub fn exceeds_threshold(&self, other: &ZclValue, threshold: &ZclValue) -> bool {
         let d = core::mem::discriminant(self);
-        let same_type =
-            d == core::mem::discriminant(other) && d == core::mem::discriminant(threshold);
+        let same_type = d == core::mem::discriminant(other) && d == core::mem::discriminant(threshold);
         if same_type
             && let (Some((a, signed)), Some((b, _)), Some((t, _))) =
                 (self.int_bits(), other.int_bits(), threshold.int_bits())
         {
-            let (diff, t) = if signed {
-                ((a as i64).abs_diff(b as i64), (t as i64).unsigned_abs())
-            } else {
-                (a.abs_diff(b), t)
-            };
+            let (diff, t) =
+                if signed { ((a as i64).abs_diff(b as i64), (t as i64).unsigned_abs()) } else { (a.abs_diff(b), t) };
             return diff != 0 && diff >= t;
         }
         match (self, other, threshold) {
             #[cfg(feature = "float32")]
             (ZclValue::Float16(a), ZclValue::Float16(b), ZclValue::Float16(t)) => {
                 float32_exceeds_threshold(f16_to_f32(*a), f16_to_f32(*b), f16_to_f32(*t))
-            }
+            },
             #[cfg(feature = "float32")]
-            (ZclValue::Float32(a), ZclValue::Float32(b), ZclValue::Float32(t)) => {
-                float32_exceeds_threshold(*a, *b, *t)
-            }
+            (ZclValue::Float32(a), ZclValue::Float32(b), ZclValue::Float32(t)) => float32_exceeds_threshold(*a, *b, *t),
             #[cfg(not(feature = "float32"))]
             (ZclValue::Float32(a), ZclValue::Float32(b), _) => a.to_bits() != b.to_bits(),
             #[cfg(not(feature = "float32"))]
             (ZclValue::Float32(_), _, _) | (_, ZclValue::Float32(_), _) => true,
             #[cfg(feature = "float64")]
-            (ZclValue::Float64(a), ZclValue::Float64(b), ZclValue::Float64(t)) => {
-                float64_exceeds_threshold(*a, *b, *t)
-            }
+            (ZclValue::Float64(a), ZclValue::Float64(b), ZclValue::Float64(t)) => float64_exceeds_threshold(*a, *b, *t),
             #[cfg(not(feature = "float64"))]
             (ZclValue::Float64(a), ZclValue::Float64(b), _) => a.to_bits() != b.to_bits(),
             #[cfg(not(feature = "float64"))]
@@ -408,7 +388,7 @@ pub fn f16_to_f32(h: u16) -> f32 {
             // Subnormal: man * 2^-24.
             let v = man as f32 * (1.0 / 16_777_216.0);
             return if sign != 0 { -v } else { v };
-        }
+        },
         0x1F => sign | 0x7F80_0000 | (man << 13),
         _ => sign | ((exp + 112) << 23) | (man << 13),
     };
@@ -418,11 +398,7 @@ pub fn f16_to_f32(h: u16) -> f32 {
 #[cfg(feature = "float32")]
 fn float32_exceeds_threshold(current: f32, previous: f32, threshold: f32) -> bool {
     if !current.is_finite() || !previous.is_finite() {
-        return if current.is_nan() && previous.is_nan() {
-            false
-        } else {
-            current != previous
-        };
+        return if current.is_nan() && previous.is_nan() { false } else { current != previous };
     }
     if current == previous || !threshold.is_finite() || threshold < 0.0 {
         return false;
@@ -436,11 +412,7 @@ fn float32_exceeds_threshold(current: f32, previous: f32, threshold: f32) -> boo
 #[cfg(feature = "float64")]
 fn float64_exceeds_threshold(current: f64, previous: f64, threshold: f64) -> bool {
     if !current.is_finite() || !previous.is_finite() {
-        return if current.is_nan() && previous.is_nan() {
-            false
-        } else {
-            current != previous
-        };
+        return if current.is_nan() && previous.is_nan() { false } else { current != previous };
     }
     if current == previous || !threshold.is_finite() || threshold < 0.0 {
         return false;
@@ -453,9 +425,7 @@ fn float64_exceeds_threshold(current: f64, previous: f64, threshold: f64) -> boo
 
 /// Convenience free function: serialize a value into `buf`.
 /// Returns the number of bytes written.
-pub fn serialize_value(val: &ZclValue, buf: &mut [u8]) -> usize {
-    val.serialize(buf)
-}
+pub fn serialize_value(val: &ZclValue, buf: &mut [u8]) -> usize { val.serialize(buf) }
 
 /// Convenience free function: parse a value of a known type from `data`.
 /// Returns `(value, bytes_consumed)`.
@@ -487,9 +457,7 @@ pub fn is_analog_type(dt: ZclDataType) -> bool {
 }
 
 /// Whether a data type is "discrete" (does not support reportable change).
-pub fn is_discrete_type(dt: ZclDataType) -> bool {
-    !is_analog_type(dt)
-}
+pub fn is_discrete_type(dt: ZclDataType) -> bool { !is_analog_type(dt) }
 
 #[cfg(test)]
 mod tests {
@@ -534,16 +502,7 @@ mod tests {
         for (dt, n) in fixed {
             assert_eq!(super::data_type_size(dt), Some(n), "{dt:?}");
         }
-        for dt in [
-            OctetString,
-            CharString,
-            OctetString16,
-            CharString16,
-            Array,
-            Struct,
-            Set,
-            Bag,
-        ] {
+        for dt in [OctetString, CharString, OctetString16, CharString16, Array, Struct, Set, Bag] {
             assert_eq!(super::data_type_size(dt), None, "{dt:?}");
         }
     }
@@ -551,8 +510,7 @@ mod tests {
     #[test]
     fn serialize_never_panics_on_short_buffers() {
         let mut long = heapless::Vec::new();
-        long.extend_from_slice(&[b'x'; super::MAX_STRING_LEN])
-            .unwrap();
+        long.extend_from_slice(&[b'x'; super::MAX_STRING_LEN]).unwrap();
         let values = [
             ZclValue::NoData,
             ZclValue::Bool(true),
@@ -593,21 +551,11 @@ mod tests {
         // U24 / U48 / I64 / UtcTime used to fall back to `!=`.
         assert!(!ZclValue::U24(100).exceeds_threshold(&ZclValue::U24(99), &ZclValue::U24(10)));
         assert!(ZclValue::U24(110).exceeds_threshold(&ZclValue::U24(100), &ZclValue::U24(10)));
-        assert!(
-            !ZclValue::U48(1_000_001)
-                .exceeds_threshold(&ZclValue::U48(1_000_000), &ZclValue::U48(100))
-        );
-        assert!(
-            ZclValue::U48(1_000_100)
-                .exceeds_threshold(&ZclValue::U48(1_000_000), &ZclValue::U48(100))
-        );
+        assert!(!ZclValue::U48(1_000_001).exceeds_threshold(&ZclValue::U48(1_000_000), &ZclValue::U48(100)));
+        assert!(ZclValue::U48(1_000_100).exceeds_threshold(&ZclValue::U48(1_000_000), &ZclValue::U48(100)));
         assert!(!ZclValue::I64(-5).exceeds_threshold(&ZclValue::I64(-4), &ZclValue::I64(2)));
-        assert!(
-            ZclValue::I64(i64::MIN).exceeds_threshold(&ZclValue::I64(i64::MAX), &ZclValue::I64(2))
-        );
-        assert!(
-            !ZclValue::UtcTime(5).exceeds_threshold(&ZclValue::UtcTime(4), &ZclValue::UtcTime(60))
-        );
+        assert!(ZclValue::I64(i64::MIN).exceeds_threshold(&ZclValue::I64(i64::MAX), &ZclValue::I64(2)));
+        assert!(!ZclValue::UtcTime(5).exceeds_threshold(&ZclValue::UtcTime(4), &ZclValue::UtcTime(60)));
         // Negative signed thresholds are magnitudes, not huge unsigned casts.
         assert!(ZclValue::I8(-10).exceeds_threshold(&ZclValue::I8(0), &ZclValue::I8(-5)));
         assert!(!ZclValue::I8(-4).exceeds_threshold(&ZclValue::I8(0), &ZclValue::I8(-5)));
@@ -626,14 +574,8 @@ mod tests {
         assert_eq!((v.clone(), n), (ZclValue::Float16(0x3C00), 2));
         assert_eq!(v.data_type(), ZclDataType::Float16);
         // 1.0 -> 2.0 crosses 0.5; 1.0 -> 1.0 does not.
-        assert!(
-            ZclValue::Float16(0x4000)
-                .exceeds_threshold(&ZclValue::Float16(0x3C00), &ZclValue::Float16(0x3800))
-        );
-        assert!(
-            !ZclValue::Float16(0x3C00)
-                .exceeds_threshold(&ZclValue::Float16(0x3C00), &ZclValue::Float16(0x3800))
-        );
+        assert!(ZclValue::Float16(0x4000).exceeds_threshold(&ZclValue::Float16(0x3C00), &ZclValue::Float16(0x3800)));
+        assert!(!ZclValue::Float16(0x3C00).exceeds_threshold(&ZclValue::Float16(0x3C00), &ZclValue::Float16(0x3800)));
     }
 
     #[cfg(feature = "float32")]
@@ -647,10 +589,7 @@ mod tests {
         assert!(f16_to_f32(0x7C00).is_infinite());
         assert!(f16_to_f32(0x7E00).is_nan());
         // 1.0 -> 1.25 is below a 0.5 threshold.
-        assert!(
-            !ZclValue::Float16(0x3D00)
-                .exceeds_threshold(&ZclValue::Float16(0x3C00), &ZclValue::Float16(0x3800))
-        );
+        assert!(!ZclValue::Float16(0x3D00).exceeds_threshold(&ZclValue::Float16(0x3C00), &ZclValue::Float16(0x3800)));
     }
 
     #[cfg(feature = "float32")]
@@ -661,22 +600,11 @@ mod tests {
         assert!(ZclValue::Float32(1_050.0).exceeds_threshold(&previous, &ZclValue::Float32(50.0)));
 
         let fractional_previous = ZclValue::Float32(1_000.0e-6);
-        assert!(
-            !ZclValue::Float32(1_049.9e-6)
-                .exceeds_threshold(&fractional_previous, &ZclValue::Float32(50.0e-6))
-        );
-        assert!(
-            ZclValue::Float32(1_050.0e-6)
-                .exceeds_threshold(&fractional_previous, &ZclValue::Float32(50.0e-6))
-        );
+        assert!(!ZclValue::Float32(1_049.9e-6).exceeds_threshold(&fractional_previous, &ZclValue::Float32(50.0e-6)));
+        assert!(ZclValue::Float32(1_050.0e-6).exceeds_threshold(&fractional_previous, &ZclValue::Float32(50.0e-6)));
 
-        assert!(
-            !ZclValue::Float32(2_000.0).exceeds_threshold(&previous, &ZclValue::Float32(f32::NAN))
-        );
-        assert!(
-            !ZclValue::Float32(2_000.0)
-                .exceeds_threshold(&previous, &ZclValue::Float32(f32::INFINITY))
-        );
+        assert!(!ZclValue::Float32(2_000.0).exceeds_threshold(&previous, &ZclValue::Float32(f32::NAN)));
+        assert!(!ZclValue::Float32(2_000.0).exceeds_threshold(&previous, &ZclValue::Float32(f32::INFINITY)));
     }
 
     #[cfg(feature = "float64")]
@@ -690,14 +618,8 @@ mod tests {
     #[cfg(all(feature = "float32", feature = "float64"))]
     #[test]
     fn non_finite_float_values_do_not_repeat_without_a_transition() {
-        assert!(
-            !ZclValue::Float32(f32::NAN)
-                .exceeds_threshold(&ZclValue::Float32(f32::NAN), &ZclValue::Float32(1.0),)
-        );
-        assert!(
-            ZclValue::Float32(f32::NAN)
-                .exceeds_threshold(&ZclValue::Float32(1.0), &ZclValue::Float32(1.0),)
-        );
+        assert!(!ZclValue::Float32(f32::NAN).exceeds_threshold(&ZclValue::Float32(f32::NAN), &ZclValue::Float32(1.0),));
+        assert!(ZclValue::Float32(f32::NAN).exceeds_threshold(&ZclValue::Float32(1.0), &ZclValue::Float32(1.0),));
         assert!(
             !ZclValue::Float64(f64::INFINITY)
                 .exceeds_threshold(&ZclValue::Float64(f64::INFINITY), &ZclValue::Float64(1.0),)
@@ -711,18 +633,9 @@ mod tests {
     #[cfg(all(feature = "float32", feature = "float64"))]
     #[test]
     fn mismatched_float_types_keep_change_detection_semantics() {
-        assert!(
-            ZclValue::Float32(1.0)
-                .exceeds_threshold(&ZclValue::Float64(1.0), &ZclValue::Float32(1.0),)
-        );
-        assert!(
-            !ZclValue::Float32(1.0)
-                .exceeds_threshold(&ZclValue::Float32(1.0), &ZclValue::Float64(1.0),)
-        );
-        assert!(
-            ZclValue::Float32(2.0)
-                .exceeds_threshold(&ZclValue::Float32(1.0), &ZclValue::Float64(1.0),)
-        );
+        assert!(ZclValue::Float32(1.0).exceeds_threshold(&ZclValue::Float64(1.0), &ZclValue::Float32(1.0),));
+        assert!(!ZclValue::Float32(1.0).exceeds_threshold(&ZclValue::Float32(1.0), &ZclValue::Float64(1.0),));
+        assert!(ZclValue::Float32(2.0).exceeds_threshold(&ZclValue::Float32(1.0), &ZclValue::Float64(1.0),));
     }
 
     #[cfg(not(feature = "float32"))]
@@ -730,10 +643,7 @@ mod tests {
     fn disabled_float32_rejects_wire_values_without_losing_public_variant() {
         assert!(!is_data_type_enabled(ZclDataType::Float32));
         assert!(ZclValue::deserialize(ZclDataType::Float32, &[0, 0, 0, 0]).is_none());
-        assert!(
-            ZclValue::Float32(2.0)
-                .exceeds_threshold(&ZclValue::Float32(1.0), &ZclValue::Float32(0.5))
-        );
+        assert!(ZclValue::Float32(2.0).exceeds_threshold(&ZclValue::Float32(1.0), &ZclValue::Float32(0.5)));
     }
 
     #[cfg(not(feature = "float64"))]
@@ -741,9 +651,6 @@ mod tests {
     fn disabled_float64_rejects_wire_values_without_losing_public_variant() {
         assert!(!is_data_type_enabled(ZclDataType::Float64));
         assert!(ZclValue::deserialize(ZclDataType::Float64, &[0; 8]).is_none());
-        assert!(
-            !ZclValue::Float64(1.0)
-                .exceeds_threshold(&ZclValue::Float64(1.0), &ZclValue::Float64(0.5))
-        );
+        assert!(!ZclValue::Float64(1.0).exceeds_threshold(&ZclValue::Float64(1.0), &ZclValue::Float64(0.5)));
     }
 }

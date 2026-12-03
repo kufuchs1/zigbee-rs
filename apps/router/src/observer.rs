@@ -1,11 +1,12 @@
 //! Zero-storage static observer hooks for platform-specific metrics.
 
-use zigbee_mac::MacDriver;
-use zigbee_runtime::ZigbeeDevice;
-use zigbee_runtime::event_loop::{StackEvent, StartError, TickResult};
-use zigbee_runtime::role::DeviceRole;
-
 use crate::RouterAppError;
+use zigbee_mac::MacDriver;
+use zigbee_runtime::{
+    ZigbeeDevice,
+    event_loop::{StackEvent, StartError, TickResult},
+    role::DeviceRole,
+};
 
 /// Static metrics observer.
 ///
@@ -32,11 +33,7 @@ where
 
     /// Called after a committed factory reset has either completed its
     /// journal and child-table work or failed.
-    fn on_urgent_factory_reset_result(
-        _device: &ZigbeeDevice<M, R>,
-        _result: Result<(), RouterAppError>,
-    ) {
-    }
+    fn on_urgent_factory_reset_result(_device: &ZigbeeDevice<M, R>, _result: Result<(), RouterAppError>) {}
 
     /// Called only after security is checkpointed and any child table is live.
     fn on_network_ready(_device: &ZigbeeDevice<M, R>) {}
@@ -48,12 +45,7 @@ where
     fn on_frame_received(_device: &ZigbeeDevice<M, R>, _receive_elapsed_us: u32) {}
 
     /// Called after one incoming frame has been processed by the runtime.
-    fn on_frame_processed(
-        _device: &ZigbeeDevice<M, R>,
-        _event: Option<&StackEvent>,
-        _elapsed_us: u32,
-    ) {
-    }
+    fn on_frame_processed(_device: &ZigbeeDevice<M, R>, _event: Option<&StackEvent>, _elapsed_us: u32) {}
 
     fn on_stack_event(_device: &ZigbeeDevice<M, R>, _event: &StackEvent) {}
 
@@ -75,9 +67,7 @@ where
     /// never be silently ignored by an application built without the
     /// request path.
     #[cfg(feature = "rejoin-request")]
-    fn take_rejoin_request(_device: &ZigbeeDevice<M, R>) -> Option<RejoinRequest> {
-        None
-    }
+    fn take_rejoin_request(_device: &ZigbeeDevice<M, R>) -> Option<RejoinRequest> { None }
 }
 
 /// Maintenance rejoin selected by [`RouterObserver::take_rejoin_request`].

@@ -32,53 +32,43 @@
 #![no_std]
 #![allow(async_fn_in_trait)]
 
-#[cfg(test)]
-extern crate std;
+#[cfg(test)] extern crate std;
 
 pub mod aib;
 pub mod apsde;
 pub mod apsme;
 pub mod binding;
 pub mod fragment;
-#[cfg(feature = "fragmentation")]
-mod fragment_tx;
+#[cfg(feature = "fragmentation")] mod fragment_tx;
 pub mod frames;
 pub mod group;
 pub mod security;
 
-use zigbee_mac::MacDriver;
-use zigbee_nwk::NwkLayer;
-
 /// Volatile wipe of secret material (re-exported from `zigbee-crypto`).
 pub(crate) use zigbee_crypto::zeroize;
+use zigbee_mac::MacDriver;
+use zigbee_nwk::NwkLayer;
 
 /// Stack buffer holding secret material (plaintext keys, derived keys,
 /// key-bearing command payloads) that is wiped on drop, on every return path.
 pub(crate) struct Secret<const N: usize>(pub(crate) [u8; N]);
 
 impl<const N: usize> Secret<N> {
-    pub(crate) const fn zeroed() -> Self {
-        Self([0u8; N])
-    }
+    pub(crate) const fn zeroed() -> Self { Self([0u8; N]) }
 }
 
 impl<const N: usize> Drop for Secret<N> {
-    fn drop(&mut self) {
-        zeroize(&mut self.0);
-    }
+    fn drop(&mut self) { zeroize(&mut self.0); }
 }
 
 impl<const N: usize> core::ops::Deref for Secret<N> {
     type Target = [u8; N];
-    fn deref(&self) -> &[u8; N] {
-        &self.0
-    }
+
+    fn deref(&self) -> &[u8; N] { &self.0 }
 }
 
 impl<const N: usize> core::ops::DerefMut for Secret<N> {
-    fn deref_mut(&mut self) -> &mut [u8; N] {
-        &mut self.0
-    }
+    fn deref_mut(&mut self) -> &mut [u8; N] { &mut self.0 }
 }
 
 // ── Well-known endpoints ────────────────────────────────────────
@@ -122,51 +112,51 @@ pub const PROFILE_WILDCARD: u16 = 0xFFFF;
 #[repr(u8)]
 pub enum ApsStatus {
     /// Request executed successfully
-    Success = 0x00,
+    Success              = 0x00,
     /// A transmit request failed since the ASDU is too large and fragmentation
     /// is not supported
-    AsduTooLong = 0xA0,
+    AsduTooLong          = 0xA0,
     /// A received fragmented frame could not be defragmented at the current
     /// time
-    DefragDeferred = 0xA1,
+    DefragDeferred       = 0xA1,
     /// A received fragmented frame could not be defragmented since the device
     /// does not support fragmentation
-    DefragUnsupported = 0xA2,
+    DefragUnsupported    = 0xA2,
     /// A parameter value was out of range
-    IllegalRequest = 0xA3,
+    IllegalRequest       = 0xA3,
     /// An APSME-UNBIND.request failed because the requested binding table
     /// entry was not found
-    InvalidBinding = 0xA4,
+    InvalidBinding       = 0xA4,
     /// An APSME-REMOVE-GROUP.request was issued with a group identifier that
     /// does not appear in the group table
-    InvalidGroup = 0xA5,
+    InvalidGroup         = 0xA5,
     /// A parameter value was invalid or out of range
-    InvalidParameter = 0xA6,
+    InvalidParameter     = 0xA6,
     /// An APSDE-DATA.request requesting acknowledged transmission failed due
     /// to no acknowledgement being received
-    NoAck = 0xA7,
+    NoAck                = 0xA7,
     /// An APSDE-DATA.request with a destination addressing mode set to 0x00
     /// failed due to there being no devices bound to this device
-    NoBoundDevice = 0xA8,
+    NoBoundDevice        = 0xA8,
     /// An APSDE-DATA.request with a destination addressing mode set to 0x03
     /// failed due to no corresponding short (16-bit) address found in the
     /// address map table
-    NoShortAddress = 0xA9,
+    NoShortAddress       = 0xA9,
     /// An APSDE-DATA.request with a destination addressing mode set to 0x00
     /// failed due to a binding table not being supported on the device
-    NotSupported = 0xAA,
+    NotSupported         = 0xAA,
     /// An ASDU was received that was secured using a link key
-    SecuredLinkKey = 0xAB,
+    SecuredLinkKey       = 0xAB,
     /// An ASDU was received that was secured using a network key
-    SecuredNwkKey = 0xAC,
+    SecuredNwkKey        = 0xAC,
     /// An APSDE-DATA.request requesting security has resulted in an error
     /// during the corresponding security processing
-    SecurityFail = 0xAD,
+    SecurityFail         = 0xAD,
     /// An APSME-BIND.request or APSME-ADD-GROUP.request issued when the
     /// binding or group tables, respectively, were full
-    TableFull = 0xAE,
+    TableFull            = 0xAE,
     /// An ASDU was received without any security
-    Unsecured = 0xAF,
+    Unsecured            = 0xAF,
     /// An APSME-GET.request or APSME-SET.request has been issued with an
     /// unknown attribute identifier
     UnsupportedAttribute = 0xB0,
@@ -175,7 +165,7 @@ pub enum ApsStatus {
     RouteDiscoveryFailed = 0xD0,
     /// NLDE-DATA.confirm pass-through: the frame could not be routed (NWK
     /// `ROUTE_ERROR`)
-    RouteError = 0xD1,
+    RouteError           = 0xD1,
 }
 
 // ── APS address modes ───────────────────────────────────────────
@@ -187,9 +177,9 @@ pub enum ApsAddressMode {
     /// Indirect (via binding table)
     Indirect = 0x00,
     /// Group addressing (16-bit group address)
-    Group = 0x01,
+    Group    = 0x01,
     /// Direct short (16-bit NWK address + endpoint)
-    Short = 0x02,
+    Short    = 0x02,
     /// Direct extended (64-bit IEEE address + endpoint)
     Extended = 0x03,
 }
@@ -209,23 +199,23 @@ pub enum ApsAddress {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApsSecurityHandshakeStats {
-    pub verify_key_sent: u32,
+    pub verify_key_sent:                 u32,
     /// Legacy APS security frame-counter diagnostic.
     ///
     /// R22 requires Verify-Key to be sent without APS encryption, so compliant
     /// transmissions leave this at zero and do not consume the Trust Center
     /// link key's outgoing security counter.
-    pub last_verify_key_frame_counter: u32,
-    pub last_verify_key_trust_center: zigbee_types::IeeeAddress,
+    pub last_verify_key_frame_counter:   u32,
+    pub last_verify_key_trust_center:    zigbee_types::IeeeAddress,
     /// APS counter carried by the most recent Verify-Key transmission.
     ///
     /// This is the ordinary one-octet APS sequence counter, not an APS security
     /// frame counter. It is retained for wire diagnostics only; an
     /// acknowledgement of Verify-Key is never proof of link-key possession.
-    pub last_verify_key_aps_counter: u8,
-    pub confirm_key_received: u32,
-    pub confirm_key_successes: u32,
-    pub confirm_key_rejections: u32,
+    pub last_verify_key_aps_counter:     u8,
+    pub confirm_key_received:            u32,
+    pub confirm_key_successes:           u32,
+    pub confirm_key_rejections:          u32,
     /// Confirm-Key frames that did not authenticate as coming from the
     /// configured Trust Center under the unique Trust Center link key, or that
     /// were malformed or addressed elsewhere.
@@ -235,44 +225,44 @@ pub struct ApsSecurityHandshakeStats {
     /// the network), so an unauthenticated frame must never move them. This
     /// one is pure diagnostics — a forged or stray Confirm-Key is visible
     /// without being able to influence commissioning.
-    pub confirm_key_ignored: u32,
-    pub last_confirm_key_status: u8,
-    pub last_confirm_key_type: u8,
+    pub confirm_key_ignored:             u32,
+    pub last_confirm_key_status:         u8,
+    pub last_confirm_key_type:           u8,
     pub last_confirm_key_key_identifier: u8,
-    pub last_confirm_key_aps_secured: bool,
-    pub last_confirm_key_nwk_secured: bool,
-    pub last_confirm_key_source: u16,
-    pub last_confirm_key_source_ieee: zigbee_types::IeeeAddress,
-    pub last_confirm_key_destination: zigbee_types::IeeeAddress,
+    pub last_confirm_key_aps_secured:    bool,
+    pub last_confirm_key_nwk_secured:    bool,
+    pub last_confirm_key_source:         u16,
+    pub last_confirm_key_source_ieee:    zigbee_types::IeeeAddress,
+    pub last_confirm_key_destination:    zigbee_types::IeeeAddress,
     /// Malformed or unauthenticated Trust Center command indications dropped
     /// before reaching the runtime.
-    pub security_commands_ignored: u32,
+    pub security_commands_ignored:       u32,
     /// Valid indications dropped because the single upper-layer handoff slot
     /// was still occupied.
-    pub security_indications_dropped: u32,
+    pub security_indications_dropped:    u32,
 }
 
 impl Default for ApsSecurityHandshakeStats {
     fn default() -> Self {
         Self {
-            verify_key_sent: 0,
-            last_verify_key_frame_counter: 0,
-            last_verify_key_trust_center: [0u8; 8],
-            last_verify_key_aps_counter: 0,
-            confirm_key_received: 0,
-            confirm_key_successes: 0,
-            confirm_key_rejections: 0,
-            confirm_key_ignored: 0,
-            last_confirm_key_status: 0xFF,
-            last_confirm_key_type: 0xFF,
+            verify_key_sent:                 0,
+            last_verify_key_frame_counter:   0,
+            last_verify_key_trust_center:    [0u8; 8],
+            last_verify_key_aps_counter:     0,
+            confirm_key_received:            0,
+            confirm_key_successes:           0,
+            confirm_key_rejections:          0,
+            confirm_key_ignored:             0,
+            last_confirm_key_status:         0xFF,
+            last_confirm_key_type:           0xFF,
             last_confirm_key_key_identifier: 0xFF,
-            last_confirm_key_aps_secured: false,
-            last_confirm_key_nwk_secured: false,
-            last_confirm_key_source: 0xFFFF,
-            last_confirm_key_source_ieee: [0u8; 8],
-            last_confirm_key_destination: [0u8; 8],
-            security_commands_ignored: 0,
-            security_indications_dropped: 0,
+            last_confirm_key_aps_secured:    false,
+            last_confirm_key_nwk_secured:    false,
+            last_confirm_key_source:         0xFFFF,
+            last_confirm_key_source_ieee:    [0u8; 8],
+            last_confirm_key_destination:    [0u8; 8],
+            security_commands_ignored:       0,
+            security_indications_dropped:    0,
         }
     }
 }
@@ -294,15 +284,15 @@ pub enum NetworkKeyJoinMethod {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApsTxOptions {
     /// Use APS-level security (link key encryption)
-    pub security_enabled: bool,
+    pub security_enabled:        bool,
     /// Use NWK key (standard NWK encryption)
-    pub use_nwk_key: bool,
+    pub use_nwk_key:             bool,
     /// Request APS acknowledgement
-    pub ack_request: bool,
+    pub ack_request:             bool,
     /// Enable fragmentation
     pub fragmentation_permitted: bool,
     /// Include extended nonce in APS security frame
-    pub include_extended_nonce: bool,
+    pub include_extended_nonce:  bool,
 }
 
 // ── The APS Layer ───────────────────────────────────────────────
@@ -310,22 +300,22 @@ pub struct ApsTxOptions {
 /// Pending APS ACK to be sent (queued during receive processing).
 #[derive(Debug, Clone)]
 pub struct PendingApsAck {
-    pub dst_addr: zigbee_types::ShortAddress,
+    pub dst_addr:     zigbee_types::ShortAddress,
     pub dst_endpoint: u8,
     pub src_endpoint: u8,
-    pub cluster_id: u16,
-    pub profile_id: u16,
-    pub aps_counter: u8,
+    pub cluster_id:   u16,
+    pub profile_id:   u16,
+    pub aps_counter:  u8,
     /// Acknowledgement-format sub-field (R22 §2.2.5.1.1.5).
     ///
     /// `true` acknowledges an APS *command* frame: the ACK carries neither
     /// endpoints nor cluster/profile identifiers. `false` acknowledges a data
     /// frame and echoes the addressing fields.
-    pub command: bool,
+    pub command:      bool,
     /// Windowed acknowledgement of a fragmented transaction
     /// (R22 §2.2.5.2.3): when `Some`, the ACK carries the extended header with
     /// the block number of the receive window and the ACK bitfield.
-    pub fragment: Option<fragment::FragmentAck>,
+    pub fragment:     Option<fragment::FragmentAck>,
     /// APS security of the acknowledged data frame. When `Some`, the ACK is
     /// APS-secured with the same key, so the sender can authenticate that the
     /// acknowledgement came from the key holder.
@@ -339,33 +329,23 @@ pub struct PendingApsAck {
 #[derive(Debug, Clone)]
 pub struct ApsRetransmission {
     pub dst_addr: zigbee_types::ShortAddress,
-    pub frame: heapless::Vec<u8, 128>,
+    pub frame:    heapless::Vec<u8, 128>,
 }
 
 /// Stable identity of one acknowledged APS unicast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApsAckHandle {
-    dst_addr: u16,
-    generation: u16,
+    dst_addr:    u16,
+    generation:  u16,
     aps_counter: u8,
 }
 
 impl ApsAckHandle {
-    const fn new(dst_addr: u16, aps_counter: u8, generation: u16) -> Self {
-        Self {
-            dst_addr,
-            generation,
-            aps_counter,
-        }
-    }
+    const fn new(dst_addr: u16, aps_counter: u8, generation: u16) -> Self { Self { dst_addr, generation, aps_counter } }
 
-    pub const fn destination(self) -> zigbee_types::ShortAddress {
-        zigbee_types::ShortAddress(self.dst_addr)
-    }
+    pub const fn destination(self) -> zigbee_types::ShortAddress { zigbee_types::ShortAddress(self.dst_addr) }
 
-    pub const fn aps_counter(self) -> u8 {
-        self.aps_counter
-    }
+    pub const fn aps_counter(self) -> u8 { self.aps_counter }
 }
 
 /// Current delivery state of an acknowledged APS unicast.
@@ -380,14 +360,12 @@ pub enum ApsAckStatus {
 #[derive(Debug, Clone)]
 pub struct PendingApsTunnel {
     pub destination: zigbee_types::IeeeAddress,
-    frame: heapless::Vec<u8, 128>,
+    frame:           heapless::Vec<u8, 128>,
 }
 
 #[cfg(any(feature = "router", test))]
 impl PendingApsTunnel {
-    pub fn frame(&self) -> &[u8] {
-        self.frame.as_slice()
-    }
+    pub fn frame(&self) -> &[u8] { self.frame.as_slice() }
 }
 
 /// Maximum entries in APS duplicate rejection table
@@ -448,26 +426,26 @@ pub const REMOTE_INDIRECT_HOLD_US: u32 = 7_680_000;
 /// runtime happens to call [`ApsLayer::age_dup_table`].
 #[derive(Debug, Clone, Copy)]
 struct ApsDuplicateEntry {
-    src_addr: u16,
-    aps_counter: u8,
+    src_addr:        u16,
+    aps_counter:     u8,
     /// `Some(window)` for a *completed fragmented* transaction: every later
     /// block with this (source, APS counter) is a retransmission caused by a
     /// lost final acknowledgement, and `window` is the first block of the
     /// final receive window that acknowledgement must repeat
     /// (R22 §2.2.8.4.5.2). `None` for an unfragmented frame.
     fragment_window: Option<u8>,
-    accepted_at_us: u32,
-    active: bool,
+    accepted_at_us:  u32,
+    active:          bool,
 }
 
 impl ApsDuplicateEntry {
     const fn empty() -> Self {
         Self {
-            src_addr: 0,
-            aps_counter: 0,
+            src_addr:        0,
+            aps_counter:     0,
             fragment_window: None,
-            accepted_at_us: 0,
-            active: false,
+            accepted_at_us:  0,
+            active:          false,
         }
     }
 }
@@ -481,32 +459,28 @@ enum ApsRxRollback {
     Duplicate { src_addr: u16, aps_counter: u8 },
     /// A fragment block recorded in an in-progress reassembly session.
     #[cfg(feature = "fragmentation")]
-    FragmentBlock {
-        src_addr: u16,
-        aps_counter: u8,
-        block: u8,
-    },
+    FragmentBlock { src_addr: u16, aps_counter: u8, block: u8 },
 }
 
 /// Tracks an outbound APS frame that requested an ACK.
 #[derive(Debug, Clone)]
 struct PendingApsAckEntry {
     /// Whether this slot is in use
-    active: bool,
+    active:           bool,
     /// Monotonic in-RAM identity that prevents a stale handle from matching a
     /// later transaction which reused the same destination and APS counter.
-    generation: u16,
+    generation:       u16,
     /// APS counter of the sent frame
-    aps_counter: u8,
+    aps_counter:      u8,
     /// Destination short address
-    dst_addr: u16,
+    dst_addr:         u16,
     /// Whether an ACK has been received
-    confirmed: bool,
+    confirmed:        bool,
     /// Never evicted for another transaction ([`ApsLayer::set_pin_next_ack`]):
     /// a host's acknowledged unicast, whose outcome the host is waiting for.
-    pinned: bool,
+    pinned:           bool,
     /// Remaining retries (decremented each timeout tick)
-    retries: u8,
+    retries:          u8,
     /// Monotonic microsecond timestamp of the transmission this entry is
     /// currently waiting on — the original send, or the most recent retry.
     ///
@@ -522,12 +496,12 @@ struct PendingApsAckEntry {
     /// APS-secured frame they are the *plaintext* form — APS header followed
     /// by the unencrypted payload — because every retry has to be secured
     /// again with a fresh frame counter (see [`PendingApsSecurity`]).
-    original_frame: heapless::Vec<u8, 128>,
+    original_frame:   heapless::Vec<u8, 128>,
     /// APS security context of the original transmission, when it was secured.
-    security: Option<PendingApsSecurity>,
+    security:         Option<PendingApsSecurity>,
     /// Acknowledgement wait of this transaction (`adaptive-indirect`).
     #[cfg(feature = "adaptive-indirect")]
-    wait_us: u32,
+    wait_us:          u32,
 }
 
 impl PendingApsAckEntry {
@@ -562,9 +536,9 @@ impl PendingApsAckEntry {
 #[derive(Debug, Clone, Copy)]
 struct PendingApsSecurity {
     /// Key-pair entry (or preconfigured global key) that secured the frame.
-    origin: security::ApsKeyOrigin,
+    origin:     security::ApsKeyOrigin,
     /// Local IEEE address that forms the CCM* nonce source address.
-    src_ieee: zigbee_types::IeeeAddress,
+    src_ieee:   zigbee_types::IeeeAddress,
     /// Length of the APS header prefix inside `original_frame`.
     header_len: u8,
 }
@@ -601,7 +575,8 @@ pub struct ApsLayer<M: MacDriver> {
     /// Pending APS Tunnel payload to forward without NWK security.
     #[cfg(any(feature = "router", test))]
     pending_tunnel: Option<PendingApsTunnel>,
-    /// Protection that authenticated the most recently installed initial NWK key.
+    /// Protection that authenticated the most recently installed initial NWK
+    /// key.
     network_key_join_method: Option<NetworkKeyJoinMethod>,
     /// Parsed Trust Center / parent security command for the runtime.
     #[cfg(feature = "router")]
@@ -628,7 +603,8 @@ pub struct ApsLayer<M: MacDriver> {
     pending_application_key_persistence: bool,
     /// Replay floor held until the corresponding application key is durable.
     pending_application_key_replay: Option<security::ApsReplayCounter>,
-    /// Verified data-frame replay floor held for an upper-layer durable mutation.
+    /// Verified data-frame replay floor held for an upper-layer durable
+    /// mutation.
     pending_data_replay: Option<security::ApsReplayCounter>,
     /// APS duplicate rejection table
     dup_table: [ApsDuplicateEntry; APS_DUP_TABLE_SIZE],
@@ -710,7 +686,8 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Construct an APS layer directly into caller-provided storage.
     ///
     /// # Safety
-    /// `slot` must point to valid, properly aligned, uninitialized storage for `Self`.
+    /// `slot` must point to valid, properly aligned, uninitialized storage for
+    /// `Self`.
     #[inline(never)]
     pub unsafe fn write_into(slot: *mut Self, mac: M, device_type: zigbee_nwk::DeviceType) {
         use zigbee_types::init_field;
@@ -719,13 +696,9 @@ impl<M: MacDriver> ApsLayer<M> {
             core::ptr::addr_of_mut!((*slot).aib).write(aib::Aib::new());
             core::ptr::addr_of_mut!((*slot).binding_table).write(binding::BindingTable::new());
             core::ptr::addr_of_mut!((*slot).group_table).write(group::GroupTable::new());
-            init_field(
-                core::ptr::addr_of_mut!((*slot).security),
-                security::ApsSecurity::new,
-            );
+            init_field(core::ptr::addr_of_mut!((*slot).security), security::ApsSecurity::new);
             core::ptr::addr_of_mut!((*slot).aps_counter).write(0);
-            core::ptr::addr_of_mut!((*slot).security_handshake_stats)
-                .write(ApsSecurityHandshakeStats::default());
+            core::ptr::addr_of_mut!((*slot).security_handshake_stats).write(ApsSecurityHandshakeStats::default());
             core::ptr::addr_of_mut!((*slot).pending_aps_ack).write(None);
             #[cfg(any(feature = "router", test))]
             core::ptr::addr_of_mut!((*slot).pending_tunnel).write(None);
@@ -746,16 +719,12 @@ impl<M: MacDriver> ApsLayer<M> {
             core::ptr::addr_of_mut!((*slot).pending_application_key_persistence).write(false);
             core::ptr::addr_of_mut!((*slot).pending_application_key_replay).write(None);
             core::ptr::addr_of_mut!((*slot).pending_data_replay).write(None);
-            core::ptr::addr_of_mut!((*slot).dup_table)
-                .write([ApsDuplicateEntry::empty(); APS_DUP_TABLE_SIZE]);
+            core::ptr::addr_of_mut!((*slot).dup_table).write([ApsDuplicateEntry::empty(); APS_DUP_TABLE_SIZE]);
             core::ptr::addr_of_mut!((*slot).pending_rx_rollback).write(None);
             #[cfg(feature = "fragmentation")]
             core::ptr::addr_of_mut!((*slot).fragment_tx).write(None);
             core::ptr::addr_of_mut!((*slot).fragment_tx_confirm).write(None);
-            init_field(
-                core::ptr::addr_of_mut!((*slot).ack_table),
-                heapless::Vec::new,
-            );
+            init_field(core::ptr::addr_of_mut!((*slot).ack_table), heapless::Vec::new);
             core::ptr::addr_of_mut!((*slot).ack_completions).write(heapless::Vec::new());
             core::ptr::addr_of_mut!((*slot).next_ack_generation).write(1);
             #[cfg(feature = "adaptive-indirect")]
@@ -763,10 +732,7 @@ impl<M: MacDriver> ApsLayer<M> {
             core::ptr::addr_of_mut!((*slot).pin_next_ack).write(false);
             core::ptr::addr_of_mut!((*slot).consecutive_ack_failures).write(0);
             core::ptr::addr_of_mut!((*slot).host_rx).write(HostRxSecurity::new());
-            init_field(
-                core::ptr::addr_of_mut!((*slot).fragment_rx),
-                fragment::FragmentReassembly::new,
-            );
+            init_field(core::ptr::addr_of_mut!((*slot).fragment_rx), fragment::FragmentReassembly::new);
         }
     }
 
@@ -777,9 +743,7 @@ impl<M: MacDriver> ApsLayer<M> {
         c
     }
 
-    pub fn security_handshake_stats(&self) -> ApsSecurityHandshakeStats {
-        self.security_handshake_stats
-    }
+    pub fn security_handshake_stats(&self) -> ApsSecurityHandshakeStats { self.security_handshake_stats }
 
     /// Take the link-key regime recorded by the initial Network-Key transport.
     pub fn take_network_key_join_method(&mut self) -> Option<NetworkKeyJoinMethod> {
@@ -787,9 +751,7 @@ impl<M: MacDriver> ApsLayer<M> {
     }
 
     /// Take an authenticated Remove-Device command addressed to this node.
-    pub fn take_local_remove_device(&mut self) -> bool {
-        core::mem::take(&mut self.pending_local_remove_device)
-    }
+    pub fn take_local_remove_device(&mut self) -> bool { core::mem::take(&mut self.pending_local_remove_device) }
 
     /// Enable or disable application-link-key installation by Transport-Key.
     ///
@@ -807,9 +769,7 @@ impl<M: MacDriver> ApsLayer<M> {
         }
     }
 
-    pub const fn network_key_persistence_pending(&self) -> bool {
-        self.pending_network_key_persistence
-    }
+    pub const fn network_key_persistence_pending(&self) -> bool { self.pending_network_key_persistence }
 
     pub const fn pending_network_key_replay(&self) -> Option<security::ApsReplayCounter> {
         self.pending_network_key_replay
@@ -828,11 +788,7 @@ impl<M: MacDriver> ApsLayer<M> {
     pub fn request_network_key_forwarding(&mut self, sequence: u8) -> Result<(), ApsStatus> {
         if self.nwk.device_type() != zigbee_nwk::DeviceType::Coordinator
             || self.aib.aps_trust_center_address != self.nwk.nib().ieee_address
-            || self
-                .nwk
-                .security()
-                .staged_key()
-                .is_none_or(|key| key.seq_number != sequence)
+            || self.nwk.security().staged_key().is_none_or(|key| key.seq_number != sequence)
         {
             return Err(ApsStatus::InvalidParameter);
         }
@@ -842,9 +798,7 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// Complete only after the key and forwarding intent are durably stored.
     #[cfg(feature = "router")]
-    pub fn complete_network_key_forwarding_checkpoint(&mut self) {
-        self.network_key_forwarding_intent = None;
-    }
+    pub fn complete_network_key_forwarding_checkpoint(&mut self) { self.network_key_forwarding_intent = None; }
 
     pub fn complete_network_key_persistence(&mut self) {
         if let Some(replay) = self.pending_network_key_replay.take() {
@@ -860,9 +814,7 @@ impl<M: MacDriver> ApsLayer<M> {
         self.network_key_persistence_enabled = false;
     }
 
-    pub const fn application_key_persistence_pending(&self) -> bool {
-        self.pending_application_key_persistence
-    }
+    pub const fn application_key_persistence_pending(&self) -> bool { self.pending_application_key_persistence }
 
     pub const fn pending_application_key_replay(&self) -> Option<security::ApsReplayCounter> {
         self.pending_application_key_replay
@@ -875,9 +827,7 @@ impl<M: MacDriver> ApsLayer<M> {
         self.pending_application_key_persistence = false;
     }
 
-    pub const fn pending_data_replay(&self) -> Option<security::ApsReplayCounter> {
-        self.pending_data_replay
-    }
+    pub const fn pending_data_replay(&self) -> Option<security::ApsReplayCounter> { self.pending_data_replay }
 
     /// Apply the live floor only after the caller has committed the data-frame
     /// side effect and this replay counter. Does not release the pending ACK.
@@ -899,25 +849,15 @@ impl<M: MacDriver> ApsLayer<M> {
     pub fn abort_data_persistence(&mut self) {
         self.pending_data_replay = None;
         match self.pending_rx_rollback.take() {
-            Some(ApsRxRollback::Duplicate {
-                src_addr,
-                aps_counter,
-            }) => {
+            Some(ApsRxRollback::Duplicate { src_addr, aps_counter }) => {
                 for entry in self.dup_table.iter_mut() {
-                    if entry.active
-                        && entry.src_addr == src_addr
-                        && entry.aps_counter == aps_counter
-                    {
+                    if entry.active && entry.src_addr == src_addr && entry.aps_counter == aps_counter {
                         entry.active = false;
                     }
                 }
-            }
+            },
             #[cfg(feature = "fragmentation")]
-            Some(ApsRxRollback::FragmentBlock {
-                src_addr,
-                aps_counter,
-                block,
-            }) => {
+            Some(ApsRxRollback::FragmentBlock { src_addr, aps_counter, block }) => {
                 for entry in self.dup_table.iter_mut() {
                     if entry.active
                         && entry.fragment_window.is_some()
@@ -927,10 +867,9 @@ impl<M: MacDriver> ApsLayer<M> {
                         entry.active = false;
                     }
                 }
-                self.fragment_rx
-                    .rollback_block(src_addr, aps_counter, block);
-            }
-            None => {}
+                self.fragment_rx.rollback_block(src_addr, aps_counter, block);
+            },
+            None => {},
         }
     }
 
@@ -975,13 +914,8 @@ impl<M: MacDriver> ApsLayer<M> {
             }
         }
         if let Some((idx, _)) = best {
-            self.dup_table[idx] = ApsDuplicateEntry {
-                src_addr,
-                aps_counter,
-                fragment_window,
-                accepted_at_us: now,
-                active: true,
-            };
+            self.dup_table[idx] =
+                ApsDuplicateEntry { src_addr, aps_counter, fragment_window, accepted_at_us: now, active: true };
         }
     }
 
@@ -1004,9 +938,9 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Timing is read from the platform monotonic clock
     /// ([`zigbee_mac::PlatformServices::monotonic_micros`], the same base as
     /// the ACK table), so the call frequency no longer matters: entries expire
-    /// after `apsDuplicateRejectionTimeout` milliseconds whether this runs every
-    /// 10 ms or every few seconds. Lookups apply the same deadline, so calling
-    /// this only reclaims slots early.
+    /// after `apsDuplicateRejectionTimeout` milliseconds whether this runs
+    /// every 10 ms or every few seconds. Lookups apply the same deadline, so
+    /// calling this only reclaims slots early.
     pub fn age_dup_table(&mut self) {
         let now = self.nwk.mac().monotonic_micros();
         let timeout = self.duplicate_rejection_timeout_us();
@@ -1030,12 +964,7 @@ impl<M: MacDriver> ApsLayer<M> {
     /// still inside its acknowledgement window, the longest-waiting entry is
     /// reused (and logged) so the newest transmission is always the one that
     /// keeps its retries.
-    pub fn register_ack_pending(
-        &mut self,
-        aps_counter: u8,
-        dst_addr: u16,
-        frame_bytes: &[u8],
-    ) -> Option<usize> {
+    pub fn register_ack_pending(&mut self, aps_counter: u8, dst_addr: u16, frame_bytes: &[u8]) -> Option<usize> {
         self.register_ack_pending_inner(aps_counter, dst_addr, frame_bytes, None)
     }
 
@@ -1192,18 +1121,12 @@ impl<M: MacDriver> ApsLayer<M> {
     /// later transaction evicts it; the caller resets it after the
     /// APSDE-DATA.request, as with [`Self::set_extended_timeout`]. A host
     /// interface sets it for the host's own acknowledged unicasts.
-    pub fn set_pin_next_ack(&mut self, pin: bool) {
-        self.pin_next_ack = pin;
-    }
+    pub fn set_pin_next_ack(&mut self, pin: bool) { self.pin_next_ack = pin; }
 
     /// ACK-table entries a new acknowledged unicast can take without
     /// evicting a transaction that still waits for its ACK.
     pub fn ack_slots_free(&self) -> usize {
-        let waiting = self
-            .ack_table
-            .iter()
-            .filter(|entry| entry.active && !entry.confirmed)
-            .count();
+        let waiting = self.ack_table.iter().filter(|entry| entry.active && !entry.confirmed).count();
         APS_ACK_TABLE_SIZE - waiting
     }
 
@@ -1220,24 +1143,19 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Mark the next acknowledged unicast as addressed to a sleepy
     /// destination (ZRHP `tx_options` bit5); cleared once it is registered.
     #[cfg(feature = "adaptive-indirect")]
-    pub fn set_extended_timeout(&mut self, extended: bool) {
-        self.extended_timeout = extended;
-    }
+    pub fn set_extended_timeout(&mut self, extended: bool) { self.extended_timeout = extended; }
 
     /// Acknowledgement wait for one transmission to `dst_addr`
     /// (`adaptive-indirect`): `apscAckWaitDuration`, plus
     /// - for a sleepy child of this node, the time its frame stays in the
     ///   indirect queue — a retry is only sent once the previous copy was
     ///   delivered or expired, never queued beside it;
-    /// - for another sleepy destination (`set_extended_timeout`), the
-    ///   default transaction persistence of its parent (7.68 s).
+    /// - for another sleepy destination (`set_extended_timeout`), the default
+    ///   transaction persistence of its parent (7.68 s).
     #[cfg(feature = "adaptive-indirect")]
     fn ack_wait_us(&mut self, dst_addr: u16) -> u32 {
         let extended = core::mem::take(&mut self.extended_timeout);
-        let hold_us = match self
-            .nwk
-            .sleepy_child_hold_secs(zigbee_types::ShortAddress(dst_addr))
-        {
+        let hold_us = match self.nwk.sleepy_child_hold_secs(zigbee_types::ShortAddress(dst_addr)) {
             Some(hold_secs) => u32::from(hold_secs) * 1_000_000,
             None if extended => REMOTE_INDIRECT_HOLD_US,
             None => 0,
@@ -1245,15 +1163,11 @@ impl<M: MacDriver> ApsLayer<M> {
         APS_ACK_WAIT_DURATION_US + hold_us
     }
 
-    pub fn consecutive_ack_failures(&self) -> u8 {
-        self.consecutive_ack_failures
-    }
+    pub fn consecutive_ack_failures(&self) -> u8 { self.consecutive_ack_failures }
 
     /// Forget accumulated end-to-end failures, e.g. after other evidence
     /// that the network delivers (an authenticated inbound frame, a rejoin).
-    pub fn clear_ack_failures(&mut self) {
-        self.consecutive_ack_failures = 0;
-    }
+    pub fn clear_ack_failures(&mut self) { self.consecutive_ack_failures = 0; }
 
     /// Whether an outbound unicast still needs its peer's acknowledgement.
     pub fn has_pending_ack(&self) -> bool {
@@ -1274,20 +1188,14 @@ impl<M: MacDriver> ApsLayer<M> {
         self.unicast_ack_pending()
     }
 
-    fn unicast_ack_pending(&self) -> bool {
-        self.ack_table
-            .iter()
-            .any(|entry| entry.active && !entry.confirmed)
-    }
+    fn unicast_ack_pending(&self) -> bool { self.ack_table.iter().any(|entry| entry.active && !entry.confirmed) }
 
     /// Final APSDE-DATA.confirm of a fragmented transaction (R22
     /// §2.2.8.4.5.1): `SUCCESS` once every block was acknowledged, `NO_ACK`
     /// after `apscMaxFrameRetries` unanswered retries, `SECURITY_FAIL` if a
     /// block could not be secured. `None` while the transaction is in flight
     /// or when none was started. Taking the result clears it.
-    pub fn take_fragmented_tx_confirm(&mut self) -> Option<apsde::ApsdeDataConfirm> {
-        self.fragment_tx_confirm.take()
-    }
+    pub fn take_fragmented_tx_confirm(&mut self) -> Option<apsde::ApsdeDataConfirm> { self.fragment_tx_confirm.take() }
 
     /// Deliver an incoming APS ACK. Returns true if matched a pending request.
     ///
@@ -1304,18 +1212,9 @@ impl<M: MacDriver> ApsLayer<M> {
     /// a device holding just the network key could otherwise forge the
     /// acknowledgement and suppress the retries of a link-key-protected
     /// frame.
-    pub(crate) fn confirm_ack_with_security(
-        &mut self,
-        src_addr: u16,
-        aps_counter: u8,
-        aps_secured_ack: bool,
-    ) -> bool {
+    pub(crate) fn confirm_ack_with_security(&mut self, src_addr: u16, aps_counter: u8, aps_secured_ack: bool) -> bool {
         for entry in self.ack_table.iter_mut() {
-            if entry.active
-                && entry.aps_counter == aps_counter
-                && entry.dst_addr == src_addr
-                && !entry.confirmed
-            {
+            if entry.active && entry.aps_counter == aps_counter && entry.dst_addr == src_addr && !entry.confirmed {
                 if entry.security.is_some() && !aps_secured_ack {
                     log::warn!(
                         "[APS] ignoring unsecured ACK for APS-secured counter={} from 0x{:04X}",
@@ -1331,15 +1230,9 @@ impl<M: MacDriver> ApsLayer<M> {
                     if self.ack_completions.is_full() {
                         self.ack_completions.remove(0);
                     }
-                    self.ack_completions
-                        .push(handle)
-                        .expect("completion capacity checked above");
+                    self.ack_completions.push(handle).expect("completion capacity checked above");
                 }
-                log::debug!(
-                    "[APS] ACK confirmed counter={} from 0x{:04X}",
-                    aps_counter,
-                    src_addr,
-                );
+                log::debug!("[APS] ACK confirmed counter={} from 0x{:04X}", aps_counter, src_addr,);
                 return true;
             }
         }
@@ -1356,22 +1249,14 @@ impl<M: MacDriver> ApsLayer<M> {
                 && entry.generation == handle.generation
                 && entry.aps_counter == handle.aps_counter
                 && entry.dst_addr == handle.dst_addr)
-                .then_some(if entry.confirmed {
-                    ApsAckStatus::Confirmed
-                } else {
-                    ApsAckStatus::Pending
-                })
+                .then_some(if entry.confirmed { ApsAckStatus::Confirmed } else { ApsAckStatus::Pending })
         })
     }
 
     /// Release ACK tracking after an upper-layer durable transaction records
     /// the delivery outcome.
     pub fn clear_ack_status(&mut self, handle: ApsAckHandle) {
-        if let Some(index) = self
-            .ack_completions
-            .iter()
-            .position(|completed| *completed == handle)
-        {
+        if let Some(index) = self.ack_completions.iter().position(|completed| *completed == handle) {
             self.ack_completions.swap_remove(index);
         }
         if let Some(entry) = self.ack_table.iter_mut().find(|entry| {
@@ -1396,7 +1281,8 @@ impl<M: MacDriver> ApsLayer<M> {
         self.ack_completions.clear();
     }
 
-    /// Check if a specific APS counter has been ACK'd. Clears the slot if confirmed.
+    /// Check if a specific APS counter has been ACK'd. Clears the slot if
+    /// confirmed.
     pub fn take_ack_status(&mut self, aps_counter: u8) -> Option<bool> {
         for entry in self.ack_table.iter_mut() {
             if entry.active && entry.aps_counter == aps_counter {
@@ -1464,11 +1350,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 continue;
             }
             if entry.retries == 0 {
-                log::warn!(
-                    "[APS] ACK timeout counter={} dst=0x{:04X}",
-                    entry.aps_counter,
-                    entry.dst_addr,
-                );
+                log::warn!("[APS] ACK timeout counter={} dst=0x{:04X}", entry.aps_counter, entry.dst_addr,);
                 entry.active = false;
                 entry.original_frame.clear();
                 self.consecutive_ack_failures = self.consecutive_ack_failures.saturating_add(1);
@@ -1482,8 +1364,7 @@ impl<M: MacDriver> ApsLayer<M> {
                         entry.dst_addr,
                         entry.retries,
                     );
-                    due.push(index)
-                        .expect("one due index per ACK table entry at most");
+                    due.push(index).expect("one due index per ACK table entry at most");
                 }
             }
         }
@@ -1507,7 +1388,7 @@ impl<M: MacDriver> ApsLayer<M> {
                     retransmit
                         .push(ApsRetransmission { dst_addr, frame })
                         .expect("retransmission capacity matches the ACK table");
-                }
+                },
                 None => {
                     log::error!(
                         "[APS] Cannot re-secure retransmission counter={} dst=0x{:04X}; dropping",
@@ -1517,7 +1398,7 @@ impl<M: MacDriver> ApsLayer<M> {
                     let entry = &mut self.ack_table[index];
                     entry.active = false;
                     entry.original_frame.clear();
-                }
+                },
             }
         }
 
@@ -1531,9 +1412,7 @@ impl<M: MacDriver> ApsLayer<M> {
                 let Some((dst_addr, _, _, frame)) = self.next_due_fragment() else {
                     break;
                 };
-                retransmit
-                    .push(ApsRetransmission { dst_addr, frame })
-                    .expect("capacity checked above");
+                retransmit.push(ApsRetransmission { dst_addr, frame }).expect("capacity checked above");
             }
         }
         retransmit
@@ -1546,71 +1425,44 @@ impl<M: MacDriver> ApsLayer<M> {
     /// endpoint `0xFF`; the receiver must hand the ASDU to each endpoint
     /// returned here (and only those).
     pub fn group_member_endpoints(&self, group_address: u16) -> &[u8] {
-        self.group_table
-            .find(group_address)
-            .map(|group| group.endpoint_list.as_slice())
-            .unwrap_or(&[])
+        self.group_table.find(group_address).map(|group| group.endpoint_list.as_slice()).unwrap_or(&[])
     }
 
     /// Reference to the underlying NWK layer.
-    pub fn nwk(&self) -> &NwkLayer<M> {
-        &self.nwk
-    }
+    pub fn nwk(&self) -> &NwkLayer<M> { &self.nwk }
 
     /// Mutable reference to the underlying NWK layer.
-    pub fn nwk_mut(&mut self) -> &mut NwkLayer<M> {
-        &mut self.nwk
-    }
+    pub fn nwk_mut(&mut self) -> &mut NwkLayer<M> { &mut self.nwk }
 
     /// Reference to the APS Information Base.
-    pub fn aib(&self) -> &aib::Aib {
-        &self.aib
-    }
+    pub fn aib(&self) -> &aib::Aib { &self.aib }
 
     /// Mutable reference to the APS Information Base.
-    pub fn aib_mut(&mut self) -> &mut aib::Aib {
-        &mut self.aib
-    }
+    pub fn aib_mut(&mut self) -> &mut aib::Aib { &mut self.aib }
 
     /// Reference to the binding table.
-    pub fn binding_table(&self) -> &binding::BindingTable {
-        &self.binding_table
-    }
+    pub fn binding_table(&self) -> &binding::BindingTable { &self.binding_table }
 
     /// Mutable reference to the binding table.
-    pub fn binding_table_mut(&mut self) -> &mut binding::BindingTable {
-        &mut self.binding_table
-    }
+    pub fn binding_table_mut(&mut self) -> &mut binding::BindingTable { &mut self.binding_table }
 
     /// Reference to the group table.
-    pub fn group_table(&self) -> &group::GroupTable {
-        &self.group_table
-    }
+    pub fn group_table(&self) -> &group::GroupTable { &self.group_table }
 
     /// Mutable reference to the group table.
-    pub fn group_table_mut(&mut self) -> &mut group::GroupTable {
-        &mut self.group_table
-    }
+    pub fn group_table_mut(&mut self) -> &mut group::GroupTable { &mut self.group_table }
 
     /// Reference to APS security state.
-    pub fn security(&self) -> &security::ApsSecurity {
-        &self.security
-    }
+    pub fn security(&self) -> &security::ApsSecurity { &self.security }
 
     /// Mutable reference to APS security state.
-    pub fn security_mut(&mut self) -> &mut security::ApsSecurity {
-        &mut self.security
-    }
+    pub fn security_mut(&mut self) -> &mut security::ApsSecurity { &mut self.security }
 
     /// Reference to the fragment reassembly buffer.
-    pub fn fragment_rx(&self) -> &fragment::FragmentReassembly {
-        &self.fragment_rx
-    }
+    pub fn fragment_rx(&self) -> &fragment::FragmentReassembly { &self.fragment_rx }
 
     /// Mutable reference to the fragment reassembly buffer.
-    pub fn fragment_rx_mut(&mut self) -> &mut fragment::FragmentReassembly {
-        &mut self.fragment_rx
-    }
+    pub fn fragment_rx_mut(&mut self) -> &mut fragment::FragmentReassembly { &mut self.fragment_rx }
 }
 
 /// APS security of a received data frame (`host-passthrough`).
@@ -1621,7 +1473,7 @@ pub struct ApsRxSecurity {
     /// of NWK security.
     pub aps_secured: bool,
     /// The link key that secured it.
-    pub key_source: ApsRxKeySource,
+    pub key_source:  ApsRxKeySource,
 }
 
 /// Link key of an APS-secured data frame (ZRHP `key_source`).
@@ -1631,14 +1483,14 @@ pub struct ApsRxSecurity {
 pub enum ApsRxKeySource {
     /// Not APS-secured.
     #[default]
-    None = 0,
+    None              = 0,
     /// A preconfigured global link key (the well-known Trust Center link
     /// key or the distributed-security global key).
     GlobalTrustCenter = 1,
     /// A unique (key-pair entry) Trust Center link key.
     UniqueTrustCenter = 2,
     /// An application link key.
-    Application = 3,
+    Application       = 3,
 }
 
 #[cfg(feature = "host-passthrough")]
@@ -1648,14 +1500,12 @@ impl ApsRxKeySource {
         match origin {
             None => Self::None,
             Some(_) if used_default_key => Self::GlobalTrustCenter,
-            Some(
-                security::ApsKeyOrigin::PreconfiguredGlobal
-                | security::ApsKeyOrigin::DistributedGlobal,
-            ) => Self::GlobalTrustCenter,
-            Some(security::ApsKeyOrigin::KeyPair {
-                key_type: security::ApsKeyType::ApplicationLinkKey,
-                ..
-            }) => Self::Application,
+            Some(security::ApsKeyOrigin::PreconfiguredGlobal | security::ApsKeyOrigin::DistributedGlobal) => {
+                Self::GlobalTrustCenter
+            },
+            Some(security::ApsKeyOrigin::KeyPair { key_type: security::ApsKeyType::ApplicationLinkKey, .. }) => {
+                Self::Application
+            },
             Some(security::ApsKeyOrigin::KeyPair { .. }) => Self::UniqueTrustCenter,
         }
     }
@@ -1672,9 +1522,9 @@ impl HostRxSecurity {
     const fn new() -> Self {
         Self {
             #[cfg(feature = "host-passthrough")]
-            last: ApsRxSecurity {
+            last:                                      ApsRxSecurity {
                 aps_secured: false,
-                key_source: ApsRxKeySource::None,
+                key_source:  ApsRxKeySource::None,
             },
         }
     }
@@ -1687,7 +1537,7 @@ macro_rules! host_rx_security {
     ($aps:ident, $origin:expr, $used_default:expr) => {
         $aps.host_rx.last = crate::ApsRxSecurity {
             aps_secured: $origin.is_some(),
-            key_source: crate::ApsRxKeySource::from_origin($origin, $used_default),
+            key_source:  crate::ApsRxKeySource::from_origin($origin, $used_default),
         }
     };
 }
@@ -1702,9 +1552,7 @@ pub(crate) use host_rx_security;
 impl<M: MacDriver> ApsLayer<M> {
     /// APS security of the last data frame this layer delivered upward.
     /// Read it while handling that frame's indication.
-    pub fn last_rx_security(&self) -> ApsRxSecurity {
-        self.host_rx.last
-    }
+    pub fn last_rx_security(&self) -> ApsRxSecurity { self.host_rx.last }
 
     /// Handle of the acknowledged unicast registered by the last
     /// [`Self::apsde_data_request`] with `ack_request`, while it is tracked.
@@ -1740,19 +1588,10 @@ mod write_into_tests {
     /// poison, which static storage would only hide by being zeroed).
     #[test]
     fn write_into_initializes_every_field_over_poisoned_storage() {
-        let mut storage =
-            std::boxed::Box::new(core::mem::MaybeUninit::<ApsLayer<MockMac>>::uninit());
+        let mut storage = std::boxed::Box::new(core::mem::MaybeUninit::<ApsLayer<MockMac>>::uninit());
         let aps = unsafe {
-            core::ptr::write_bytes(
-                storage.as_mut_ptr().cast::<u8>(),
-                0xA5,
-                core::mem::size_of::<ApsLayer<MockMac>>(),
-            );
-            ApsLayer::write_into(
-                storage.as_mut_ptr(),
-                MockMac::new([1; 8]),
-                DeviceType::Router,
-            );
+            core::ptr::write_bytes(storage.as_mut_ptr().cast::<u8>(), 0xA5, core::mem::size_of::<ApsLayer<MockMac>>());
+            ApsLayer::write_into(storage.as_mut_ptr(), MockMac::new([1; 8]), DeviceType::Router);
             storage.assume_init_mut()
         };
         assert_eq!(aps.consecutive_ack_failures(), 0);

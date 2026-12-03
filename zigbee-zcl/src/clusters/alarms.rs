@@ -2,10 +2,15 @@
 //!
 //! Provides a mechanism for alerting the network about device-specific alarms.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs
 pub const ATTR_ALARM_COUNT: AttributeId = AttributeId(0x0000);
@@ -26,9 +31,7 @@ pub struct AlarmsCluster {
 }
 
 impl Default for AlarmsCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl AlarmsCluster {
@@ -36,10 +39,10 @@ impl AlarmsCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ALARM_COUNT,
+                id:        ATTR_ALARM_COUNT,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadOnly,
-                name: "AlarmCount",
+                access:    AttributeAccess::ReadOnly,
+                name:      "AlarmCount",
             },
             ZclValue::U16(0),
         );
@@ -71,15 +74,9 @@ impl AlarmsCluster {
 }
 
 impl Cluster for AlarmsCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId(0x0009)
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId(0x0009) }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_RESET_ALARM => {
                 if payload.len() < 3 {
@@ -87,44 +84,36 @@ impl Cluster for AlarmsCluster {
                 }
                 // alarm_code (u8) + cluster_id (u16 LE) — acknowledged
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_RESET_ALL_ALARMS => {
                 let _ = self.store.set_raw(ATTR_ALARM_COUNT, ZclValue::U16(0));
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_GET_ALARM => {
-                // Respond with GetAlarmResponse: no pending alarms → status 0x01 (NOT_FOUND)
+                // Respond with GetAlarmResponse: no pending alarms → status
+                // 0x01 (NOT_FOUND)
                 Ok(Self::build_get_alarm_response(0x01, 0x00, 0x0000, 0))
-            }
+            },
             CMD_RESET_ALARM_LOG => {
                 let _ = self.store.set_raw(ATTR_ALARM_COUNT, ZclValue::U16(0));
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
 
     fn received_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::from_slice(&[
-            CMD_RESET_ALARM.0,
-            CMD_RESET_ALL_ALARMS.0,
-            CMD_GET_ALARM.0,
-            CMD_RESET_ALARM_LOG.0,
-        ])
-        .unwrap_or_default()
+        heapless::Vec::from_slice(&[CMD_RESET_ALARM.0, CMD_RESET_ALL_ALARMS.0, CMD_GET_ALARM.0, CMD_RESET_ALARM_LOG.0])
+            .unwrap_or_default()
     }
 
     fn generated_commands(&self) -> heapless::Vec<u8, 32> {
         heapless::Vec::from_slice(&[CMD_ALARM.0, CMD_GET_ALARM_RESPONSE.0]).unwrap_or_default()
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     fn reset_to_factory_defaults(&mut self) {
         // AlarmCount tracks the pending-alarm log, which the cluster's own

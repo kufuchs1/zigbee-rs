@@ -12,14 +12,12 @@ use zigbee_types::IeeeAddress;
 
 /// Well-known default Trust Center link key (ZigBeeAlliance09).
 /// Used when install codes are not required.
-pub const DEFAULT_TC_LINK_KEY: [u8; 16] = [
-    0x5A, 0x69, 0x67, 0x42, 0x65, 0x65, 0x41, 0x6C, 0x6C, 0x69, 0x61, 0x6E, 0x63, 0x65, 0x30, 0x39,
-];
+pub const DEFAULT_TC_LINK_KEY: [u8; 16] =
+    [0x5A, 0x69, 0x67, 0x42, 0x65, 0x65, 0x41, 0x6C, 0x6C, 0x69, 0x61, 0x6E, 0x63, 0x65, 0x30, 0x39];
 
 /// Distributed security global link key.
-pub const DISTRIBUTED_SECURITY_KEY: [u8; 16] = [
-    0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF,
-];
+pub const DISTRIBUTED_SECURITY_KEY: [u8; 16] =
+    [0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF];
 
 /// Key type for TC link keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,31 +41,31 @@ pub enum TrustCenterError {
 /// A TC link key entry (one per joined device).
 #[derive(Debug, Clone)]
 pub struct TcLinkKeyEntry {
-    pub ieee_address: IeeeAddress,
-    pub key: [u8; 16],
-    pub key_type: TcKeyType,
+    pub ieee_address:           IeeeAddress,
+    pub key:                    [u8; 16],
+    pub key_type:               TcKeyType,
     /// Incoming frame counter from this device.
     pub incoming_frame_counter: u32,
     /// Whether the key has been verified (APSME-VERIFY-KEY).
-    pub verified: bool,
-    pub active: bool,
+    pub verified:               bool,
+    pub active:                 bool,
 }
 
 /// Trust Center state.
 pub struct TrustCenter {
     /// Network key (shared by all devices in the network).
-    network_key: [u8; 16],
+    network_key:           [u8; 16],
     /// Network key sequence number.
-    key_seq_number: u8,
+    key_seq_number:        u8,
     /// Per-device link keys.
-    link_keys: [Option<TcLinkKeyEntry>; 32],
+    link_keys:             [Option<TcLinkKeyEntry>; 32],
     /// Whether install codes are required for joining.
     require_install_codes: bool,
     /// Whether to allow unauthenticated joins (using default TC key).
     #[allow(dead_code)]
-    allow_unsecured_join: bool,
+    allow_unsecured_join:  bool,
     /// Outgoing frame counter.
-    frame_counter: u32,
+    frame_counter:         u32,
 }
 
 impl TrustCenter {
@@ -83,9 +81,7 @@ impl TrustCenter {
     }
 
     /// Get the current network key.
-    pub fn network_key(&self) -> &[u8; 16] {
-        &self.network_key
-    }
+    pub fn network_key(&self) -> &[u8; 16] { &self.network_key }
 
     /// Set a new network key (for key rotation).
     pub fn set_network_key(&mut self, key: [u8; 16]) {
@@ -94,30 +90,18 @@ impl TrustCenter {
     }
 
     /// Get the network key sequence number.
-    pub fn key_seq_number(&self) -> u8 {
-        self.key_seq_number
-    }
+    pub fn key_seq_number(&self) -> u8 { self.key_seq_number }
 
     /// Set whether install codes are required.
-    pub fn set_require_install_codes(&mut self, require: bool) {
-        self.require_install_codes = require;
-    }
+    pub fn set_require_install_codes(&mut self, require: bool) { self.require_install_codes = require; }
 
     /// Get the link key for a device (or default TC key if none provisioned).
     pub fn link_key_for_device(&self, ieee: &IeeeAddress) -> Option<[u8; 16]> {
-        let provisioned = self
-            .link_keys
-            .iter()
-            .flatten()
-            .find(|entry| entry.active && &entry.ieee_address == ieee);
+        let provisioned = self.link_keys.iter().flatten().find(|entry| entry.active && &entry.ieee_address == ieee);
         if self.require_install_codes {
-            provisioned
-                .filter(|entry| entry.key_type == TcKeyType::InstallCode)
-                .map(|entry| entry.key)
+            provisioned.filter(|entry| entry.key_type == TcKeyType::InstallCode).map(|entry| entry.key)
         } else {
-            provisioned
-                .map(|entry| entry.key)
-                .or(Some(DEFAULT_TC_LINK_KEY))
+            provisioned.map(|entry| entry.key).or(Some(DEFAULT_TC_LINK_KEY))
         }
     }
 
@@ -129,12 +113,7 @@ impl TrustCenter {
         key_type: TcKeyType,
     ) -> Result<(), TrustCenterError> {
         // Update existing entry
-        if let Some(entry) = self
-            .link_keys
-            .iter_mut()
-            .flatten()
-            .find(|e| e.ieee_address == ieee)
-        {
+        if let Some(entry) = self.link_keys.iter_mut().flatten().find(|e| e.ieee_address == ieee) {
             entry.key = key;
             entry.key_type = key_type;
             entry.verified = false;
@@ -173,35 +152,23 @@ impl TrustCenter {
         install_code: &[u8],
     ) -> Result<[u8; 16], TrustCenterError> {
         if install_code.len() != 18 {
-            return Err(TrustCenterError::InvalidInstallCode(
-                InstallCodeError::InvalidLength,
-            ));
+            return Err(TrustCenterError::InvalidInstallCode(InstallCodeError::InvalidLength));
         }
-        let key = derive_install_code_key_with(aes, install_code)
-            .map_err(TrustCenterError::InvalidInstallCode)?;
+        let key = derive_install_code_key_with(aes, install_code).map_err(TrustCenterError::InvalidInstallCode)?;
         self.set_link_key(ieee, key, TcKeyType::InstallCode)?;
         Ok(key)
     }
 
     /// Remove a device's link key (on device removal).
     pub fn remove_link_key(&mut self, ieee: &IeeeAddress) {
-        if let Some(slot) = self
-            .link_keys
-            .iter_mut()
-            .find(|s| s.as_ref().is_some_and(|e| &e.ieee_address == ieee))
-        {
+        if let Some(slot) = self.link_keys.iter_mut().find(|s| s.as_ref().is_some_and(|e| &e.ieee_address == ieee)) {
             *slot = None;
         }
     }
 
     /// Mark a device's key as verified.
     pub fn mark_key_verified(&mut self, ieee: &IeeeAddress) {
-        if let Some(entry) = self
-            .link_keys
-            .iter_mut()
-            .flatten()
-            .find(|e| &e.ieee_address == ieee)
-        {
+        if let Some(entry) = self.link_keys.iter_mut().flatten().find(|e| &e.ieee_address == ieee) {
             entry.verified = true;
         }
     }
@@ -212,19 +179,15 @@ impl TrustCenter {
             return true; // Accept all with default TC key
         }
         // Require pre-provisioned install code key
-        self.link_keys.iter().flatten().any(|entry| {
-            entry.active && &entry.ieee_address == ieee && entry.key_type == TcKeyType::InstallCode
-        })
+        self.link_keys
+            .iter()
+            .flatten()
+            .any(|entry| entry.active && &entry.ieee_address == ieee && entry.key_type == TcKeyType::InstallCode)
     }
 
     /// Update incoming frame counter for a device (replay protection).
     pub fn update_frame_counter(&mut self, ieee: &IeeeAddress, counter: u32) -> bool {
-        if let Some(entry) = self
-            .link_keys
-            .iter_mut()
-            .flatten()
-            .find(|e| &e.ieee_address == ieee)
-        {
+        if let Some(entry) = self.link_keys.iter_mut().flatten().find(|e| &e.ieee_address == ieee) {
             if counter > entry.incoming_frame_counter {
                 entry.incoming_frame_counter = counter;
                 return true;
@@ -242,7 +205,5 @@ impl TrustCenter {
     }
 
     /// Number of devices with link keys.
-    pub fn device_count(&self) -> usize {
-        self.link_keys.iter().flatten().filter(|e| e.active).count()
-    }
+    pub fn device_count(&self) -> usize { self.link_keys.iter().flatten().filter(|e| e.active).count() }
 }

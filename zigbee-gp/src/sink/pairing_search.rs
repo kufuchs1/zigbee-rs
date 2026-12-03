@@ -13,11 +13,7 @@ use crate::cluster::PairingSearch;
 
 impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// GP Pairing Search from `src_nwk`.
-    pub(super) fn on_pairing_search(
-        &mut self,
-        src_nwk: u16,
-        payload: &[u8],
-    ) -> Result<(u8, Option<SinkOutcome>)> {
+    pub(super) fn on_pairing_search(&mut self, src_nwk: u16, payload: &[u8]) -> Result<(u8, Option<SinkOutcome>)> {
         let search = PairingSearch::decode(payload)?;
         if src_nwk == self.own_nwk {
             return Ok((zcl_status::SUCCESS, None));
@@ -40,9 +36,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 /// Whether `search` asks for pairings in `mode`.
 fn wants(search: &PairingSearch, mode: CommunicationMode) -> bool {
     match mode {
-        CommunicationMode::FullUnicast | CommunicationMode::LightweightUnicast => {
-            search.request_unicast
-        }
+        CommunicationMode::FullUnicast | CommunicationMode::LightweightUnicast => search.request_unicast,
         CommunicationMode::DerivedGroupcast => search.request_derived_groupcast,
         CommunicationMode::CommissionedGroupcast => search.request_commissioned_groupcast,
     }

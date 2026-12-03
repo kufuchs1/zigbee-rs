@@ -8,12 +8,12 @@
 //!
 //! [`OtaSession`] is the transport glue that turns that into a running
 //! upgrade:
-//! * remembering which server (short address + endpoint) is driving the
-//!   current transfer, so a second server cannot interleave into it;
+//! * remembering which server (short address + endpoint) is driving the current
+//!   transfer, so a second server cannot interleave into it;
 //! * accepting only an Image Notify to start a transfer with a new server;
-//! * sending the manager's queued request via APS and putting it back for
-//!   the next call if the parent was unreachable (OTA requests carry their
-//!   own file offset, so a resend is idempotent);
+//! * sending the manager's queued request via APS and putting it back for the
+//!   next call if the parent was unreachable (OTA requests carry their own file
+//!   offset, so a resend is idempotent);
 //! * tracking whether a verified image is waiting for the application to
 //!   checkpoint state before calling [`OtaSession::activate`].
 //!
@@ -28,15 +28,19 @@
 //!   logging, and the checkpoint-before-activate ordering remain product
 //!   policy, so callers own their concrete [`OtaManager`].
 
-use crate::ZigbeeDevice;
-use crate::event_loop::StackEvent;
-use crate::firmware_writer::{FirmwareError, FirmwareWriter};
-use crate::ota::OtaManager;
+use crate::{
+    ZigbeeDevice,
+    event_loop::StackEvent,
+    firmware_writer::{FirmwareError, FirmwareWriter},
+    ota::OtaManager,
+};
 use zigbee_mac::MacDriver;
 use zigbee_types::ShortAddress;
-use zigbee_zcl::ClusterId;
-use zigbee_zcl::clusters::ota::{CMD_IMAGE_NOTIFY, OtaState};
-use zigbee_zcl::frame::ZclFrameType;
+use zigbee_zcl::{
+    ClusterId,
+    clusters::ota::{CMD_IMAGE_NOTIFY, OtaState},
+    frame::ZclFrameType,
+};
 
 /// Result of handing a [`StackEvent`] to [`OtaSession::handle_event`].
 #[derive(Debug)]
@@ -69,25 +73,25 @@ pub enum OtaEventOutcome {
 #[derive(Debug, Default)]
 pub struct OtaSession {
     /// (short address, endpoint) of the server driving the current transfer.
-    server: Option<(u16, u8)>,
+    server:             Option<(u16, u8)>,
     /// Set when the transfer failed and the manager has to be reset once its
     /// last frame has been flushed.
-    cleanup_pending: bool,
+    cleanup_pending:    bool,
     /// Set when a verified image is waiting for the application's checkpoint.
     activation_pending: bool,
     /// Server whose offer is waiting for [`Self::accept_offer`]
     /// (`auto_accept = false` only).
-    offer_server: Option<(u16, u8)>,
+    offer_server:       Option<(u16, u8)>,
 }
 
 impl OtaSession {
     /// Create a new, idle session.
     pub const fn new() -> Self {
         Self {
-            server: None,
-            cleanup_pending: false,
+            server:             None,
+            cleanup_pending:    false,
             activation_pending: false,
-            offer_server: None,
+            offer_server:       None,
         }
     }
 
@@ -161,18 +165,13 @@ impl OtaSession {
 
     /// Whether a verified image is waiting for the application to persist
     /// state before calling [`Self::activate`].
-    pub const fn activation_pending(&self) -> bool {
-        self.activation_pending
-    }
+    pub const fn activation_pending(&self) -> bool { self.activation_pending }
 
     /// Whether a transfer is in flight (drives fast polling).
     pub fn is_active<F: FirmwareWriter>(manager: &OtaManager<F>) -> bool {
         matches!(
             manager.state(),
-            OtaState::QuerySent
-                | OtaState::Downloading { .. }
-                | OtaState::Verifying
-                | OtaState::WaitingActivate
+            OtaState::QuerySent | OtaState::Downloading { .. } | OtaState::Verifying | OtaState::WaitingActivate
         )
     }
 
@@ -220,7 +219,7 @@ impl OtaSession {
             // Only an Image Notify may start a transfer with a new server.
             None if *command_id != CMD_IMAGE_NOTIFY.0 => return OtaEventOutcome::Ignored,
             None => self.server = Some(sender),
-            Some(_) => {}
+            Some(_) => {},
         }
 
         if *command_id == CMD_IMAGE_NOTIFY.0 {
@@ -233,16 +232,9 @@ impl OtaSession {
                 manager.cluster_mut().set_notify_random(random);
             }
         }
-        let status = manager.handle_incoming_with_sequence(
-            *command_id,
-            payload.as_slice(),
-            Some(*seq_number),
-            None,
-        );
+        let status = manager.handle_incoming_with_sequence(*command_id, payload.as_slice(), Some(*seq_number), None);
         self.note_status(&status);
-        if matches!(status, Some(StackEvent::OtaImageAvailable { .. }))
-            && manager.offered_image().is_some()
-        {
+        if matches!(status, Some(StackEvent::OtaImageAvailable { .. })) && manager.offered_image().is_some() {
             self.offer_server = Some(sender);
         }
         self.send_pending(device, manager).await;
@@ -270,10 +262,7 @@ impl OtaSession {
 
     /// Activate a verified image after the application has persisted any
     /// state that must survive the reset into the staged image.
-    pub fn activate<F: FirmwareWriter>(
-        &mut self,
-        manager: &mut OtaManager<F>,
-    ) -> Result<(), FirmwareError> {
+    pub fn activate<F: FirmwareWriter>(&mut self, manager: &mut OtaManager<F>) -> Result<(), FirmwareError> {
         self.activation_pending = false;
         let result = manager.activate();
         if result.is_err() {
@@ -289,7 +278,7 @@ impl OtaSession {
         match status {
             Some(StackEvent::OtaFailed) => self.cleanup_pending = true,
             Some(StackEvent::OtaComplete) => self.activation_pending = true,
-            _ => {}
+            _ => {},
         }
     }
 
@@ -339,19 +328,22 @@ impl OtaSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::firmware_writer::MockFirmwareWriter;
-    use crate::ota::OtaConfig;
-    use crate::security_store::{
-        PersistentSecurityState, RamSecurityStateStore, SecurityStateStore,
+    use crate::{
+        firmware_writer::MockFirmwareWriter,
+        ota::OtaConfig,
+        security_store::{PersistentSecurityState, RamSecurityStateStore, SecurityStateStore},
     };
-    use core::future::Future;
-    use core::task::{Context, Poll, Waker};
-    use std::sync::Arc;
-    use std::task::Wake;
+    use core::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    use std::{sync::Arc, task::Wake};
     use zigbee_mac::mock::MockMac;
     use zigbee_nwk::DeviceType;
     use zigbee_zcl::clusters::ota::{
-        CMD_IMAGE_BLOCK_RESPONSE, CMD_IMAGE_NOTIFY, CMD_QUERY_NEXT_IMAGE_RESPONSE,
+        CMD_IMAGE_BLOCK_RESPONSE,
+        CMD_IMAGE_NOTIFY,
+        CMD_QUERY_NEXT_IMAGE_RESPONSE,
         CMD_UPGRADE_END_RESPONSE,
     };
 
@@ -382,9 +374,7 @@ mod tests {
     /// commissioning tests, by restoring a fabricated commissioned state
     /// instead of driving a real join handshake.
     fn joined_device() -> ZigbeeDevice<MockMac> {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
-            .device_type(DeviceType::EndDevice)
-            .build();
+        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         let mut state = PersistentSecurityState::empty();
         state.commissioned = true;
         state.extended_pan_id = [1; 8];
@@ -409,27 +399,18 @@ mod tests {
     }
 
     fn manager(endpoint: u8) -> OtaManager<MockFirmwareWriter> {
-        OtaManager::new(
-            MockFirmwareWriter::new(4096),
-            OtaConfig {
-                manufacturer_code: 0x1234,
-                image_type: 0x0001,
-                current_version: 1,
-                endpoint,
-                block_size: 48,
-                auto_accept: true,
-                hardware_version: None,
-            },
-        )
+        OtaManager::new(MockFirmwareWriter::new(4096), OtaConfig {
+            manufacturer_code: 0x1234,
+            image_type: 0x0001,
+            current_version: 1,
+            endpoint,
+            block_size: 48,
+            auto_accept: true,
+            hardware_version: None,
+        })
     }
 
-    fn command_event(
-        server: (u16, u8),
-        endpoint: u8,
-        cluster_id: u16,
-        command_id: u8,
-        payload: &[u8],
-    ) -> StackEvent {
+    fn command_event(server: (u16, u8), endpoint: u8, cluster_id: u16, command_id: u8, payload: &[u8]) -> StackEvent {
         let mut buf = heapless::Vec::new();
         for &b in payload {
             let _ = buf.push(b);
@@ -448,13 +429,7 @@ mod tests {
 
     fn image_notify(server: (u16, u8), endpoint: u8) -> StackEvent {
         // Payload type 0 (jitter only) always matches this device.
-        command_event(
-            server,
-            endpoint,
-            ClusterId::OTA_UPGRADE.0,
-            CMD_IMAGE_NOTIFY.0,
-            &[],
-        )
+        command_event(server, endpoint, ClusterId::OTA_UPGRADE.0, CMD_IMAGE_NOTIFY.0, &[])
     }
 
     /// Build a minimal valid OTA file: 56B header + 6B UpgradeImage
@@ -493,11 +468,7 @@ mod tests {
         let mut device = joined_device();
         let mut mgr = manager(ENDPOINT);
 
-        let joined = StackEvent::Joined {
-            short_address: 0x5678,
-            channel: 15,
-            pan_id: 0x1234,
-        };
+        let joined = StackEvent::Joined { short_address: 0x5678, channel: 15, pan_id: 0x1234 };
         assert!(matches!(
             block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &joined)),
             OtaEventOutcome::NotOta
@@ -508,11 +479,7 @@ mod tests {
             block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &other_cluster)),
             OtaEventOutcome::NotOta
         ));
-        assert_eq!(
-            mgr.state(),
-            OtaState::Idle,
-            "unrelated traffic must not touch the manager"
-        );
+        assert_eq!(mgr.state(), OtaState::Idle, "unrelated traffic must not touch the manager");
     }
 
     #[test]
@@ -521,13 +488,7 @@ mod tests {
         let mut device = joined_device();
         let mut mgr = manager(ENDPOINT);
         let sent_before = device.mac_mut().tx_history().len();
-        let mut event = command_event(
-            SERVER_A,
-            ENDPOINT,
-            ClusterId::OTA_UPGRADE.0,
-            CMD_IMAGE_NOTIFY.0,
-            &[0x02, 0x00],
-        );
+        let mut event = command_event(SERVER_A, ENDPOINT, ClusterId::OTA_UPGRADE.0, CMD_IMAGE_NOTIFY.0, &[0x02, 0x00]);
         let StackEvent::CommandReceived { frame_type, .. } = &mut event else {
             unreachable!();
         };
@@ -582,13 +543,7 @@ mod tests {
         let mut device = joined_device();
         let mut mgr = manager(ENDPOINT);
         // Payload type 0 with QueryJitter 1.
-        let notify = command_event(
-            SERVER_A,
-            ENDPOINT,
-            ClusterId::OTA_UPGRADE.0,
-            CMD_IMAGE_NOTIFY.0,
-            &[0x00, 0x01],
-        );
+        let notify = command_event(SERVER_A, ENDPOINT, ClusterId::OTA_UPGRADE.0, CMD_IMAGE_NOTIFY.0, &[0x00, 0x01]);
         let mut answered = 0;
         for _ in 0..20 {
             block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &notify));
@@ -597,19 +552,10 @@ mod tests {
                 mgr.abort();
             }
         }
-        assert!(
-            answered <= 1,
-            "QueryJitter 1 answered {answered} of 20 notifies"
-        );
+        assert!(answered <= 1, "QueryJitter 1 answered {answered} of 20 notifies");
 
         // QueryJitter 100 selects every client.
-        let notify = command_event(
-            SERVER_A,
-            ENDPOINT,
-            ClusterId::OTA_UPGRADE.0,
-            CMD_IMAGE_NOTIFY.0,
-            &[0x00, 100],
-        );
+        let notify = command_event(SERVER_A, ENDPOINT, ClusterId::OTA_UPGRADE.0, CMD_IMAGE_NOTIFY.0, &[0x00, 100]);
         block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &notify));
         assert_eq!(mgr.state(), OtaState::QuerySent);
     }
@@ -620,20 +566,11 @@ mod tests {
         let mut device = joined_device();
         let mut mgr = manager(ENDPOINT);
 
-        block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &image_notify(SERVER_A, ENDPOINT),
-        ));
+        block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &image_notify(SERVER_A, ENDPOINT)));
         let sent_before = device.mac_mut().tx_history().len();
 
-        let outcome = block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &image_notify(SERVER_B, ENDPOINT),
-        ));
+        let outcome =
+            block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &image_notify(SERVER_B, ENDPOINT)));
         assert!(matches!(outcome, OtaEventOutcome::Ignored));
         assert_eq!(
             device.mac_mut().tx_history().len(),
@@ -644,18 +581,15 @@ mod tests {
     }
 
     fn manual_manager(endpoint: u8) -> OtaManager<MockFirmwareWriter> {
-        OtaManager::new(
-            MockFirmwareWriter::new(4096),
-            OtaConfig {
-                manufacturer_code: 0x1234,
-                image_type: 0x0001,
-                current_version: 1,
-                endpoint,
-                block_size: 48,
-                auto_accept: false,
-                hardware_version: None,
-            },
-        )
+        OtaManager::new(MockFirmwareWriter::new(4096), OtaConfig {
+            manufacturer_code: 0x1234,
+            image_type: 0x0001,
+            current_version: 1,
+            endpoint,
+            block_size: 48,
+            auto_accept: false,
+            hardware_version: None,
+        })
     }
 
     fn query_response(server: (u16, u8), version: u32, size: u32) -> StackEvent {
@@ -685,23 +619,10 @@ mod tests {
         assert_eq!(device.mac_mut().tx_history().len(), sent_before + 1);
 
         // Only the queried server's response is accepted.
-        let outcome = block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &query_response(SERVER_B, 2, 64),
-        ));
+        let outcome = block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &query_response(SERVER_B, 2, 64)));
         assert!(matches!(outcome, OtaEventOutcome::Ignored));
-        let outcome = block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &query_response(SERVER_A, 2, 64),
-        ));
-        assert!(matches!(
-            outcome,
-            OtaEventOutcome::Consumed(Some(StackEvent::OtaImageAvailable { version: 2, .. }))
-        ));
+        let outcome = block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &query_response(SERVER_A, 2, 64)));
+        assert!(matches!(outcome, OtaEventOutcome::Consumed(Some(StackEvent::OtaImageAvailable { version: 2, .. }))));
         assert!(matches!(mgr.state(), OtaState::Downloading { .. }));
     }
 
@@ -712,16 +633,8 @@ mod tests {
         let mut mgr = manual_manager(ENDPOINT);
 
         block_on(session.query_next_image(&mut device, &mut mgr, SERVER_A));
-        let outcome = block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &query_response(SERVER_A, 2, 64),
-        ));
-        assert!(matches!(
-            outcome,
-            OtaEventOutcome::Consumed(Some(StackEvent::OtaImageAvailable { version: 2, .. }))
-        ));
+        let outcome = block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &query_response(SERVER_A, 2, 64)));
+        assert!(matches!(outcome, OtaEventOutcome::Consumed(Some(StackEvent::OtaImageAvailable { version: 2, .. }))));
         assert_eq!(mgr.state(), OtaState::Idle);
         assert!(session.offer_pending(&mgr));
 
@@ -739,18 +652,8 @@ mod tests {
         let mut device = joined_device();
         let mut mgr = manual_manager(ENDPOINT);
 
-        block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &image_notify(SERVER_A, ENDPOINT),
-        ));
-        block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &query_response(SERVER_A, 2, 64),
-        ));
+        block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &image_notify(SERVER_A, ENDPOINT)));
+        block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &query_response(SERVER_A, 2, 64)));
         assert!(session.offer_pending(&mgr));
 
         let sent_before = device.mac_mut().tx_history().len();
@@ -758,12 +661,7 @@ mod tests {
         assert_eq!(mgr.state(), OtaState::QuerySent);
         assert_eq!(device.mac_mut().tx_history().len(), sent_before + 1);
 
-        let outcome = block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &query_response(SERVER_A, 2, 64),
-        ));
+        let outcome = block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &query_response(SERVER_A, 2, 64)));
         assert!(matches!(outcome, OtaEventOutcome::Consumed(None)));
         assert!(matches!(mgr.state(), OtaState::Downloading { .. }));
         assert!(!session.offer_pending(&mgr));
@@ -788,17 +686,8 @@ mod tests {
     /// — exactly the limit real hardware runs into, which is why an OTA
     /// image header (56B) plus its sub-element header (6B) is always
     /// delivered across at least two block responses in practice.
-    fn block_response_event(
-        server: (u16, u8),
-        endpoint: u8,
-        version: u32,
-        offset: u32,
-        chunk: &[u8],
-    ) -> StackEvent {
-        assert!(
-            14 + chunk.len() <= 64,
-            "chunk too large for a StackEvent payload"
-        );
+    fn block_response_event(server: (u16, u8), endpoint: u8, version: u32, offset: u32, chunk: &[u8]) -> StackEvent {
+        assert!(14 + chunk.len() <= 64, "chunk too large for a StackEvent payload");
         let mut payload = [0u8; 64];
         payload[0] = 0x00; // success
         payload[1..3].copy_from_slice(&0x1234u16.to_le_bytes());
@@ -844,10 +733,7 @@ mod tests {
             ),
         ));
         assert!(
-            matches!(
-                outcome,
-                OtaEventOutcome::Consumed(Some(StackEvent::OtaImageAvailable { .. }))
-            ),
+            matches!(outcome, OtaEventOutcome::Consumed(Some(StackEvent::OtaImageAvailable { .. }))),
             "query response must start the download: {outcome:?}"
         );
 
@@ -885,8 +771,7 @@ mod tests {
         let mut mgr = manager(ENDPOINT);
 
         let ota_file = build_ota_file(0x1234, 0x0001, 2);
-        let last_status =
-            drive_download(&mut session, &mut device, &mut mgr, SERVER_A, &ota_file, 2);
+        let last_status = drive_download(&mut session, &mut device, &mut mgr, SERVER_A, &ota_file, 2);
         assert!(
             matches!(last_status, Some(StackEvent::OtaProgress { .. })),
             "last status before the end request must be progress: {last_status:?}"
@@ -902,22 +787,10 @@ mod tests {
             &mut device,
             &mut mgr,
             ENDPOINT,
-            &command_event(
-                SERVER_A,
-                ENDPOINT,
-                ClusterId::OTA_UPGRADE.0,
-                CMD_UPGRADE_END_RESPONSE.0,
-                &end_resp,
-            ),
+            &command_event(SERVER_A, ENDPOINT, ClusterId::OTA_UPGRADE.0, CMD_UPGRADE_END_RESPONSE.0, &end_resp),
         ));
-        assert!(matches!(
-            outcome,
-            OtaEventOutcome::Consumed(Some(StackEvent::OtaComplete))
-        ));
-        assert!(
-            session.activation_pending(),
-            "activation must wait for the application to checkpoint state first"
-        );
+        assert!(matches!(outcome, OtaEventOutcome::Consumed(Some(StackEvent::OtaComplete))));
+        assert!(session.activation_pending(), "activation must wait for the application to checkpoint state first");
 
         // The application checkpoints here, then activates.
         assert!(session.activate(&mut mgr).is_ok());
@@ -934,8 +807,7 @@ mod tests {
         // A file for a different manufacturer triggers a header validation
         // failure once enough of the header has been buffered.
         let ota_file = build_ota_file(0x9999, 0x0001, 2);
-        let last_status =
-            drive_download(&mut session, &mut device, &mut mgr, SERVER_A, &ota_file, 2);
+        let last_status = drive_download(&mut session, &mut device, &mut mgr, SERVER_A, &ota_file, 2);
         assert!(
             matches!(last_status, Some(StackEvent::OtaFailed)),
             "manufacturer mismatch must fail the transfer: {last_status:?}"
@@ -947,12 +819,8 @@ mod tests {
         );
 
         // The session must accept a brand new server after the reset.
-        let outcome = block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &image_notify(SERVER_B, ENDPOINT),
-        ));
+        let outcome =
+            block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &image_notify(SERVER_B, ENDPOINT)));
         assert!(matches!(outcome, OtaEventOutcome::Consumed(None)));
         assert_eq!(mgr.state(), OtaState::QuerySent);
     }
@@ -986,16 +854,10 @@ mod tests {
         let total = ota_file.len() as u32;
 
         accept_and_start(&mut session, &mut device, &mut mgr, SERVER_A, total);
-        assert!(matches!(
-            mgr.state(),
-            OtaState::Downloading { offset: 0, .. }
-        ));
+        assert!(matches!(mgr.state(), OtaState::Downloading { offset: 0, .. }));
         let first = block_response_event(SERVER_A, ENDPOINT, 2, 0, &ota_file[..48]);
         block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &first));
-        assert!(matches!(
-            mgr.state(),
-            OtaState::Downloading { offset: 48, .. }
-        ));
+        assert!(matches!(mgr.state(), OtaState::Downloading { offset: 48, .. }));
 
         let mut status = None;
         let mut retries = 0;
@@ -1008,23 +870,14 @@ mod tests {
             }
         }
         assert!(matches!(status, Some(StackEvent::OtaFailed)));
-        assert_eq!(
-            retries, 25,
-            "block request must be retried until the response timeout"
-        );
+        assert_eq!(retries, 25, "block request must be retried until the response timeout");
         assert_eq!(mgr.state(), OtaState::Idle);
-        assert!(
-            !OtaSession::is_active(&mgr),
-            "suspension returns to slow poll"
-        );
+        assert!(!OtaSession::is_active(&mgr), "suspension returns to slow poll");
         assert_eq!(mgr.suspended_download().map(|(_, offset)| offset), Some(48));
 
         // The server starts a new attempt for the same image.
         accept_and_start(&mut session, &mut device, &mut mgr, SERVER_A, total);
-        assert!(matches!(
-            mgr.state(),
-            OtaState::Downloading { offset: 48, .. }
-        ));
+        assert!(matches!(mgr.state(), OtaState::Downloading { offset: 48, .. }));
         let rest = block_response_event(SERVER_A, ENDPOINT, 2, 48, &ota_file[48..]);
         block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &rest));
         assert_eq!(mgr.state(), OtaState::WaitingActivate);
@@ -1047,18 +900,8 @@ mod tests {
         while block_on(session.service(&mut device, &mut mgr, 10)).is_none() {}
         assert!(mgr.is_suspended());
 
-        block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &image_notify(SERVER_A, ENDPOINT),
-        ));
-        block_on(session.handle_event(
-            &mut device,
-            &mut mgr,
-            ENDPOINT,
-            &query_response(SERVER_A, 2, total),
-        ));
+        block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &image_notify(SERVER_A, ENDPOINT)));
+        block_on(session.handle_event(&mut device, &mut mgr, ENDPOINT, &query_response(SERVER_A, 2, total)));
         assert!(session.offer_pending(&mgr));
         session.decline_offer(&mut mgr);
         assert!(mgr.is_suspended());

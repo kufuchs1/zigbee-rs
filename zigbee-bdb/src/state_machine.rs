@@ -32,11 +32,10 @@
 //!              └───────────────┴────────────────────────┘
 //! ```
 
+use crate::{BdbLayer, BdbStatus};
 use zigbee_mac::MacDriver;
 #[cfg(any(not(feature = "end-device"), feature = "router"))]
 use zigbee_nwk::DeviceType;
-
-use crate::{BdbLayer, BdbStatus};
 
 // ── Commissioning mode bitmask ──────────────────────────────
 
@@ -47,32 +46,24 @@ use crate::{BdbLayer, BdbStatus};
 pub struct CommissioningMode(pub u8);
 
 impl CommissioningMode {
-    /// Network Steering (BDB §§8.1–8.2) — join or open permit joining.
-    pub const STEERING: Self = Self(1 << 0);
-    /// Network Formation (BDB §8.3) — create a new PAN.
-    pub const FORMATION: Self = Self(1 << 1);
-    /// Finding & Binding (BDB §§8.4–8.5).
-    pub const FINDING_BINDING: Self = Self(1 << 2);
-    /// Touchlink commissioning (BDB §§8.6–8.7).
-    pub const TOUCHLINK: Self = Self(1 << 3);
     /// All methods enabled
     pub const ALL: Self = Self(0x0F);
+    /// Finding & Binding (BDB §§8.4–8.5).
+    pub const FINDING_BINDING: Self = Self(1 << 2);
+    /// Network Formation (BDB §8.3) — create a new PAN.
+    pub const FORMATION: Self = Self(1 << 1);
+    /// Network Steering (BDB §§8.1–8.2) — join or open permit joining.
+    pub const STEERING: Self = Self(1 << 0);
+    /// Touchlink commissioning (BDB §§8.6–8.7).
+    pub const TOUCHLINK: Self = Self(1 << 3);
 
-    pub const fn contains(self, other: Self) -> bool {
-        (self.0 & other.0) != 0
-    }
+    pub const fn contains(self, other: Self) -> bool { (self.0 & other.0) != 0 }
 
-    pub const fn or(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
+    pub const fn or(self, other: Self) -> Self { Self(self.0 | other.0) }
 
-    pub const fn empty() -> Self {
-        Self(0)
-    }
+    pub const fn empty() -> Self { Self(0) }
 
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
+    pub const fn is_empty(self) -> bool { self.0 == 0 }
 }
 
 // ── BDB state ───────────────────────────────────────────────
@@ -101,16 +92,10 @@ pub enum BdbState {
 /// Keep the public BDB entry point so generic downstream application code gets
 /// an explicit `NotPermitted` result rather than a configuration-dependent
 /// missing method.
-#[cfg(all(
-    feature = "end-device",
-    not(feature = "formation"),
-    not(feature = "router"),
-    not(test)
-))]
+#[cfg(all(feature = "end-device", not(feature = "formation"), not(feature = "router"), not(test)))]
 impl<M: MacDriver> BdbLayer<M> {
     pub async fn network_formation(&mut self) -> Result<(), BdbStatus> {
-        self.attributes.commissioning_status =
-            crate::attributes::BdbCommissioningStatus::NotPermitted;
+        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
         Err(BdbStatus::NotPermitted)
     }
 }
@@ -137,26 +122,15 @@ impl<M: MacDriver> BdbLayer<M> {
         let device_type = self.zdo.nwk().device_type();
         #[cfg(any(feature = "finding-binding", feature = "touchlink", test))]
         let requested_capabilities = self.attributes.node_commissioning_capability;
-        #[cfg(any(
-            not(feature = "end-device"),
-            feature = "finding-binding",
-            feature = "touchlink",
-            test
-        ))]
+        #[cfg(any(not(feature = "end-device"), feature = "finding-binding", feature = "touchlink", test))]
         let mut cap = CommissioningMode::STEERING;
-        #[cfg(not(any(
-            not(feature = "end-device"),
-            feature = "finding-binding",
-            feature = "touchlink",
-            test
-        )))]
+        #[cfg(not(any(not(feature = "end-device"), feature = "finding-binding", feature = "touchlink", test)))]
         let cap = CommissioningMode::STEERING;
         // Advertise formation only when the radio can actually own a PAN:
         // `network_formation_with_persistence` rejects a MAC without
         // coordinator capability, so the capability bitmap must agree.
         #[cfg(any(not(feature = "end-device"), feature = "router"))]
-        if device_type == DeviceType::Coordinator && self.zdo.nwk().mac().capabilities().coordinator
-        {
+        if device_type == DeviceType::Coordinator && self.zdo.nwk().mac().capabilities().coordinator {
             cap = cap.or(CommissioningMode::FORMATION);
         }
         #[cfg(any(feature = "finding-binding", test))]
@@ -173,11 +147,7 @@ impl<M: MacDriver> BdbLayer<M> {
         self.attributes.node_is_on_a_network = self.zdo.nwk().is_joined();
 
         self.state = BdbState::Idle;
-        log::info!(
-            "[BDB] Initialized (type={:?}, cap=0x{:02X})",
-            device_type,
-            cap.0
-        );
+        log::info!("[BDB] Initialized (type={:?}, cap=0x{:02X})", device_type, cap.0);
         Ok(())
     }
 
@@ -236,8 +206,7 @@ impl<M: MacDriver> BdbLayer<M> {
 
         if effective.is_empty() {
             log::warn!("[BDB] No commissioning methods available for this device type");
-            self.attributes.commissioning_status =
-                crate::attributes::BdbCommissioningStatus::NotPermitted;
+            self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::NotPermitted;
             return Err(BdbStatus::NotPermitted);
         }
 
@@ -252,11 +221,11 @@ impl<M: MacDriver> BdbLayer<M> {
                 Ok(()) => {
                     log::info!("[BDB] Touchlink succeeded");
                     any_success = true;
-                }
+                },
                 Err(e) => {
                     log::warn!("[BDB] Touchlink failed: {:?}", e);
                     last_error = Some(e);
-                }
+                },
             }
         }
 
@@ -272,11 +241,11 @@ impl<M: MacDriver> BdbLayer<M> {
                         self.state = BdbState::Idle;
                         return Ok(());
                     }
-                }
+                },
                 Err(e) => {
                     log::warn!("[BDB] Network Steering failed: {:?}", e);
                     last_error = Some(e);
-                }
+                },
             }
         }
 
@@ -292,11 +261,11 @@ impl<M: MacDriver> BdbLayer<M> {
                 Ok(()) => {
                     log::info!("[BDB] Network Formation succeeded");
                     any_success = true;
-                }
+                },
                 Err(e) => {
                     log::warn!("[BDB] Network Formation failed: {:?}", e);
                     last_error = Some(e);
-                }
+                },
             }
         }
 
@@ -308,21 +277,17 @@ impl<M: MacDriver> BdbLayer<M> {
                 Ok(()) => {
                     log::info!("[BDB] Finding & Binding succeeded");
                     any_success = true;
-                }
+                },
                 Err(e) => {
                     log::warn!("[BDB] Finding & Binding failed: {:?}", e);
                     last_error = Some(e);
-                }
+                },
             }
         }
 
         self.state = BdbState::Idle;
 
-        if any_success {
-            Ok(())
-        } else {
-            Err(last_error.unwrap_or(BdbStatus::SteeringFailure))
-        }
+        if any_success { Ok(()) } else { Err(last_error.unwrap_or(BdbStatus::SteeringFailure)) }
     }
 
     /// BDB factory reset procedure (BDB spec §9.5).
@@ -334,9 +299,7 @@ impl<M: MacDriver> BdbLayer<M> {
     ///
     /// After factory reset the device is in a "fresh out of box" state
     /// and must be commissioned again.
-    pub async fn factory_reset(&mut self) -> Result<(), BdbStatus> {
-        self.reset_to_factory_new(true).await
-    }
+    pub async fn factory_reset(&mut self) -> Result<(), BdbStatus> { self.reset_to_factory_new(true).await }
 
     /// [`Self::factory_reset`] without the NWK Leave: the same state is
     /// cleared, and nothing is transmitted.
@@ -346,15 +309,10 @@ impl<M: MacDriver> BdbLayer<M> {
     /// broadcasts makes the routers of its network drop it from their
     /// neighbour and routing tables, although the same network usually
     /// comes back at once from the restored state.
-    pub async fn factory_reset_locally(&mut self) -> Result<(), BdbStatus> {
-        self.reset_to_factory_new(false).await
-    }
+    pub async fn factory_reset_locally(&mut self) -> Result<(), BdbStatus> { self.reset_to_factory_new(false).await }
 
     async fn reset_to_factory_new(&mut self, announce_leave: bool) -> Result<(), BdbStatus> {
-        log::info!(
-            "[BDB] Factory reset{}…",
-            if announce_leave { "" } else { " (local)" }
-        );
+        log::info!("[BDB] Factory reset{}…", if announce_leave { "" } else { " (local)" });
         self.state = BdbState::Initializing;
 
         // Step 1: Leave the network if we are on one
@@ -478,8 +436,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// factory-new steering.
     pub async fn rejoin_previous_network(&mut self) -> Result<(), BdbStatus> {
         let mut volatile_commit = |_| true;
-        self.rejoin_previous_network_with_replay_commit(&mut volatile_commit)
-            .await?;
+        self.rejoin_previous_network_with_replay_commit(&mut volatile_commit).await?;
         let nwk_addr = self.zdo.nwk().nib().network_address;
         let ieee = self.zdo.nwk().nib().ieee_address;
         let _ = self.zdo.device_annce(nwk_addr, ieee).await;
@@ -495,8 +452,7 @@ impl<M: MacDriver> BdbLayer<M> {
     where
         F: FnMut(zigbee_nwk::security::NwkReplayCounter) -> bool,
     {
-        self.rejoin_previous_network_mode(replay_commit, false)
-            .await
+        self.rejoin_previous_network_mode(replay_commit, false).await
     }
 
     /// Perform an unsecured NWK rejoin on a centralized network, then wait
@@ -509,8 +465,7 @@ impl<M: MacDriver> BdbLayer<M> {
             return Err(BdbStatus::NotPermitted);
         }
         let mut volatile_commit = |_| true;
-        self.rejoin_previous_network_mode(&mut volatile_commit, true)
-            .await
+        self.rejoin_previous_network_mode(&mut volatile_commit, true).await
     }
 
     /// Shared secured / Trust Center rejoin body.
@@ -530,8 +485,7 @@ impl<M: MacDriver> BdbLayer<M> {
         }
 
         self.state = BdbState::NetworkSteering;
-        self.attributes.commissioning_status =
-            crate::attributes::BdbCommissioningStatus::InProgress;
+        self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::InProgress;
         // A restored network record is only authorization to attempt the
         // over-the-air rejoin. It must not remain visible as a live joined
         // relationship while the candidate parent and (for TC rejoin) current
@@ -553,10 +507,8 @@ impl<M: MacDriver> BdbLayer<M> {
         // channel scans every 2.4 GHz channel instead (R22 §3.6.1.4.2).
         let channel_mask = zigbee_types::ChannelMask(if self.rejoin_scan_widened {
             let all = zigbee_types::ChannelMask::ALL_2_4GHZ.0;
-            let sets = (self.attributes.primary_channel_set.0
-                | self.attributes.secondary_channel_set.0
-                | last_channel)
-                & all;
+            let sets =
+                (self.attributes.primary_channel_set.0 | self.attributes.secondary_channel_set.0 | last_channel) & all;
             if sets & !last_channel == 0 { all } else { sets }
         } else {
             last_channel
@@ -564,22 +516,13 @@ impl<M: MacDriver> BdbLayer<M> {
         self.rejoin_scan_widened = !self.rejoin_scan_widened;
 
         self.zdo.nwk_mut().reset_rejoin_diagnostics();
-        let mut networks = match self
-            .zdo
-            .nlme_network_discovery(channel_mask, self.attributes.scan_duration)
-            .await
-        {
+        let mut networks = match self.zdo.nlme_network_discovery(channel_mask, self.attributes.scan_duration).await {
             Ok(n) => n,
             Err(_) => {
-                log::warn!(
-                    "[BDB] Rejoin: no networks found on mask 0x{:08X}",
-                    channel_mask.0
-                );
-                self.rollback_failed_rejoin(
-                    crate::attributes::BdbCommissioningStatus::NoScanResponse,
-                );
+                log::warn!("[BDB] Rejoin: no networks found on mask 0x{:08X}", channel_mask.0);
+                self.rollback_failed_rejoin(crate::attributes::BdbCommissioningStatus::NoScanResponse);
                 return Err(BdbStatus::NoScanResponse);
-            }
+            },
         };
         // R22 §3.6.1.4.2 — keep only candidates on our network that advertise
         // capacity for our device type, are not stale, carry the most recent
@@ -608,13 +551,9 @@ impl<M: MacDriver> BdbLayer<M> {
             );
 
             let rejoin = if trust_center_rejoin {
-                self.zdo
-                    .nlme_trust_center_rejoin_with_replay_commit(network, &mut replay_commit)
-                    .await
+                self.zdo.nlme_trust_center_rejoin_with_replay_commit(network, &mut replay_commit).await
             } else {
-                self.zdo
-                    .nlme_rejoin_with_replay_commit(network, &mut replay_commit)
-                    .await
+                self.zdo.nlme_rejoin_with_replay_commit(network, &mut replay_commit).await
             };
             match rejoin {
                 Ok(nwk_addr) => {
@@ -629,12 +568,8 @@ impl<M: MacDriver> BdbLayer<M> {
                         nwk.nib_mut().security_enabled = false;
 
                         if !self.wait_for_transport_key().await {
-                            log::warn!(
-                                "[BDB] Trust Center rejoin accepted but no current network key arrived"
-                            );
-                            self.rollback_failed_rejoin(
-                                crate::attributes::BdbCommissioningStatus::NoNetwork,
-                            );
+                            log::warn!("[BDB] Trust Center rejoin accepted but no current network key arrived");
+                            self.rollback_failed_rejoin(crate::attributes::BdbCommissioningStatus::NoNetwork);
                             return Err(BdbStatus::SteeringFailure);
                         }
                         // Keep the persisted Table 6 regime authoritative.
@@ -646,18 +581,13 @@ impl<M: MacDriver> BdbLayer<M> {
                     log::info!("[BDB] Rejoin successful as 0x{:04X}", nwk_addr.0);
                     self.rejoin_scan_widened = false;
                     self.attributes.node_is_on_a_network = true;
-                    self.attributes.commissioning_status =
-                        crate::attributes::BdbCommissioningStatus::Success;
+                    self.attributes.commissioning_status = crate::attributes::BdbCommissioningStatus::Success;
                     self.state = BdbState::Idle;
                     return Ok(());
-                }
+                },
                 Err(e) => {
-                    log::warn!(
-                        "[BDB] Rejoin failed on PAN 0x{:04X}: {:?}",
-                        network.pan_id.0,
-                        e
-                    );
-                }
+                    log::warn!("[BDB] Rejoin failed on PAN 0x{:04X}: {:?}", network.pan_id.0, e);
+                },
             }
         }
 
@@ -666,10 +596,7 @@ impl<M: MacDriver> BdbLayer<M> {
         Err(BdbStatus::SteeringFailure)
     }
 
-    fn rollback_failed_rejoin(
-        &mut self,
-        commissioning_status: crate::attributes::BdbCommissioningStatus,
-    ) {
+    fn rollback_failed_rejoin(&mut self, commissioning_status: crate::attributes::BdbCommissioningStatus) {
         self.zdo.nwk_mut().set_joined(false);
         self.attributes.node_is_on_a_network = false;
         self.attributes.commissioning_status = commissioning_status;
@@ -682,10 +609,12 @@ mod tests {
     use super::*;
     use core::future::Future;
     use zigbee_aps::ApsLayer;
-    use zigbee_mac::mock::MockMac;
     #[cfg(feature = "centralized-tclk")]
     use zigbee_mac::primitives::McpsDataIndication;
-    use zigbee_mac::primitives::{PanDescriptor, SuperframeSpec, ZigbeeBeaconPayload};
+    use zigbee_mac::{
+        mock::MockMac,
+        primitives::{PanDescriptor, SuperframeSpec, ZigbeeBeaconPayload},
+    };
     use zigbee_nwk::NwkLayer;
     #[cfg(feature = "centralized-tclk")]
     use zigbee_nwk::frames::{NwkCommandId, NwkFrameControl, NwkFrameType, NwkHeader};
@@ -714,25 +643,21 @@ mod tests {
 
     fn rejoin_beacon() -> PanDescriptor {
         PanDescriptor {
-            channel: 15,
-            coord_address: MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
-            superframe_spec: SuperframeSpec {
-                association_permit: true,
-                pan_coordinator: true,
-                ..Default::default()
-            },
-            lqi: 250,
-            security_use: false,
-            zigbee_beacon: ZigbeeBeaconPayload {
-                protocol_id: 0,
-                stack_profile: 2,
-                protocol_version: 2,
-                router_capacity: true,
-                device_depth: 0,
+            channel:         15,
+            coord_address:   MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
+            superframe_spec: SuperframeSpec { association_permit: true, pan_coordinator: true, ..Default::default() },
+            lqi:             250,
+            security_use:    false,
+            zigbee_beacon:   ZigbeeBeaconPayload {
+                protocol_id:         0,
+                stack_profile:       2,
+                protocol_version:    2,
+                router_capacity:     true,
+                device_depth:        0,
                 end_device_capacity: true,
-                extended_pan_id: EPID,
-                tx_offset: [0xFF; 3],
-                update_id: 0,
+                extended_pan_id:     EPID,
+                tx_offset:           [0xFF; 3],
+                update_id:           0,
             },
         }
     }
@@ -740,32 +665,27 @@ mod tests {
     #[cfg(feature = "centralized-tclk")]
     fn unsecured_rejoin_response() -> zigbee_mac::MacFrame {
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type: NwkFrameType::Command as u8,
-                protocol_version: 2,
-                discover_route: 0,
-                multicast: false,
-                security: false,
-                source_route: false,
-                dst_ieee_present: true,
-                src_ieee_present: true,
+            frame_control:     NwkFrameControl {
+                frame_type:           NwkFrameType::Command as u8,
+                protocol_version:     2,
+                discover_route:       0,
+                multicast:            false,
+                security:             false,
+                source_route:         false,
+                dst_ieee_present:     true,
+                src_ieee_present:     true,
                 end_device_initiator: false,
             },
-            dst_addr: OLD_ADDRESS,
-            src_addr: ShortAddress::COORDINATOR,
-            radius: 1,
-            seq_number: 0x43,
-            dst_ieee: Some(DEVICE_IEEE),
-            src_ieee: Some(TC_IEEE),
+            dst_addr:          OLD_ADDRESS,
+            src_addr:          ShortAddress::COORDINATOR,
+            radius:            1,
+            seq_number:        0x43,
+            dst_ieee:          Some(DEVICE_IEEE),
+            src_ieee:          Some(TC_IEEE),
             multicast_control: None,
-            source_route: None,
+            source_route:      None,
         };
-        let payload = [
-            NwkCommandId::RejoinResponse as u8,
-            NEW_ADDRESS.0 as u8,
-            (NEW_ADDRESS.0 >> 8) as u8,
-            0,
-        ];
+        let payload = [NwkCommandId::RejoinResponse as u8, NEW_ADDRESS.0 as u8, (NEW_ADDRESS.0 >> 8) as u8, 0];
         let mut frame = [0u8; 64];
         let header_len = header.serialize(&mut frame);
         frame[header_len..header_len + payload.len()].copy_from_slice(&payload);
@@ -806,10 +726,7 @@ mod tests {
     fn failed_rejoin_scan_rolls_back_live_joined_flags() {
         let mut bdb = restored_bdb(false);
 
-        assert_eq!(
-            block_on(bdb.rejoin_previous_network()),
-            Err(BdbStatus::NoScanResponse)
-        );
+        assert_eq!(block_on(bdb.rejoin_previous_network()), Err(BdbStatus::NoScanResponse));
         assert!(!bdb.zdo().nwk().is_joined());
         assert!(!bdb.is_on_network());
         assert_eq!(bdb.state(), &BdbState::Idle);
@@ -821,38 +738,25 @@ mod tests {
         bdb.attributes_mut().node_commissioning_capability = CommissioningMode::FINDING_BINDING;
 
         assert_eq!(bdb.initialize(), Ok(()));
-        assert!(
-            bdb.attributes()
-                .node_commissioning_capability
-                .contains(CommissioningMode::FINDING_BINDING)
-        );
+        assert!(bdb.attributes().node_commissioning_capability.contains(CommissioningMode::FINDING_BINDING));
     }
 
     #[cfg(feature = "centralized-tclk")]
     #[test]
     fn trust_center_rejoin_without_transport_key_rolls_back_provisional_join() {
         let mut bdb = restored_bdb(true);
-        bdb.zdo_mut()
-            .nwk_mut()
-            .mac_mut()
-            .enqueue_rx(McpsDataIndication {
-                src_address: MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
-                dst_address: MacAddress::Short(PAN_ID, OLD_ADDRESS),
-                lqi: 250,
-                payload: unsecured_rejoin_response(),
-                security_use: false,
-            });
+        bdb.zdo_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication {
+            src_address:  MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PAN_ID, OLD_ADDRESS),
+            lqi:          250,
+            payload:      unsecured_rejoin_response(),
+            security_use: false,
+        });
 
-        assert_eq!(
-            block_on(bdb.trust_center_rejoin_previous_network()),
-            Err(BdbStatus::SteeringFailure)
-        );
+        assert_eq!(block_on(bdb.trust_center_rejoin_previous_network()), Err(BdbStatus::SteeringFailure));
         assert!(!bdb.zdo().nwk().is_joined());
         assert!(!bdb.is_on_network());
-        assert_eq!(
-            bdb.attributes().commissioning_status,
-            crate::attributes::BdbCommissioningStatus::NoNetwork
-        );
+        assert_eq!(bdb.attributes().commissioning_status, crate::attributes::BdbCommissioningStatus::NoNetwork);
         assert_eq!(bdb.state(), &BdbState::Idle);
     }
 
@@ -865,31 +769,22 @@ mod tests {
         let mut moved = rejoin_beacon();
         moved.channel = 20;
         bdb.zdo_mut().nwk_mut().mac_mut().add_beacon(moved);
-        assert_eq!(
-            block_on(bdb.trust_center_rejoin_previous_network()),
-            Err(BdbStatus::NoScanResponse)
-        );
+        assert_eq!(block_on(bdb.trust_center_rejoin_previous_network()), Err(BdbStatus::NoScanResponse));
         assert!(bdb.zdo().nwk().mac().tx_history().is_empty());
 
         // ...so the next attempt widens the scan to the BDB channel sets.
         bdb.attributes_mut().node_is_on_a_network = true;
-        bdb.zdo_mut()
-            .nwk_mut()
-            .mac_mut()
-            .enqueue_rx(McpsDataIndication {
-                src_address: MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
-                dst_address: MacAddress::Short(PAN_ID, OLD_ADDRESS),
-                lqi: 250,
-                payload: unsecured_rejoin_response(),
-                security_use: false,
-            });
+        bdb.zdo_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication {
+            src_address:  MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PAN_ID, OLD_ADDRESS),
+            lqi:          250,
+            payload:      unsecured_rejoin_response(),
+            security_use: false,
+        });
 
         // The rejoin request reached the parent on the new channel; only the
         // (absent) Transport-Key makes this attempt fail.
-        assert_eq!(
-            block_on(bdb.trust_center_rejoin_previous_network()),
-            Err(BdbStatus::SteeringFailure)
-        );
+        assert_eq!(block_on(bdb.trust_center_rejoin_previous_network()), Err(BdbStatus::SteeringFailure));
         assert!(!bdb.zdo().nwk().mac().tx_history().is_empty());
         assert_eq!(bdb.zdo().nwk().nib().logical_channel, 20);
     }
@@ -920,16 +815,8 @@ mod tests {
     fn a_local_factory_reset_transmits_nothing() {
         for announce in [true, false] {
             let mut bdb = restored_bdb(false);
-            bdb.zdo_mut()
-                .aps_mut()
-                .nwk_mut()
-                .mac_mut()
-                .clear_tx_history();
-            let result = if announce {
-                block_on(bdb.factory_reset())
-            } else {
-                block_on(bdb.factory_reset_locally())
-            };
+            bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().clear_tx_history();
+            let result = if announce { block_on(bdb.factory_reset()) } else { block_on(bdb.factory_reset_locally()) };
             assert_eq!(result, Ok(()));
             let mac = bdb.zdo().aps().nwk().mac();
             let sent = mac.tx_history_before_reset().len() + mac.tx_history().len();

@@ -1,9 +1,14 @@
 //! Basic cluster (0x0000) — mandatory for all Zigbee devices.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{MAX_STRING_LEN, ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{MAX_STRING_LEN, ZclDataType, ZclValue},
+};
 
 // Attribute IDs
 pub const ATTR_ZCL_VERSION: AttributeId = AttributeId(0x0000);
@@ -28,11 +33,11 @@ pub const CMD_RESET_TO_FACTORY_DEFAULTS: CommandId = CommandId(0x00);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PowerSource {
-    Unknown = 0x00,
+    Unknown          = 0x00,
     MainsSinglePhase = 0x01,
-    MainsThreePhase = 0x02,
-    Battery = 0x03,
-    DcSource = 0x04,
+    MainsThreePhase  = 0x02,
+    Battery          = 0x03,
+    DcSource         = 0x04,
     EmergencyMainsConstantlyPowered = 0x05,
     EmergencyMainsTransferSwitch = 0x06,
     UnknownWithBatteryBackup = 0x80,
@@ -54,21 +59,8 @@ impl BasicCluster {
     ///
     /// ZCL strings are limited to [`MAX_STRING_LEN`] bytes. Longer values are
     /// truncated at a UTF-8 character boundary.
-    pub fn new(
-        manufacturer: &str,
-        model: &str,
-        date_code: &str,
-        sw_build: &str,
-        power_source: PowerSource,
-    ) -> Self {
-        Self::new_with_application_version(
-            manufacturer,
-            model,
-            date_code,
-            sw_build,
-            1,
-            power_source,
-        )
+    pub fn new(manufacturer: &str, model: &str, date_code: &str, sw_build: &str, power_source: PowerSource) -> Self {
+        Self::new_with_application_version(manufacturer, model, date_code, sw_build, 1, power_source)
     }
 
     /// Create a Basic cluster with an explicit ApplicationVersion value.
@@ -83,91 +75,91 @@ impl BasicCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ZCL_VERSION,
+                id:        ATTR_ZCL_VERSION,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "ZCLVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ZCLVersion",
             },
             ZclValue::U8(8), // ZCL Rev 8
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_APPLICATION_VERSION,
+                id:        ATTR_APPLICATION_VERSION,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "ApplicationVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ApplicationVersion",
             },
             ZclValue::U8(application_version),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_STACK_VERSION,
+                id:        ATTR_STACK_VERSION,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "StackVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "StackVersion",
             },
             ZclValue::U8(1),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_HW_VERSION,
+                id:        ATTR_HW_VERSION,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "HWVersion",
+                access:    AttributeAccess::ReadOnly,
+                name:      "HWVersion",
             },
             ZclValue::U8(1),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MANUFACTURER_NAME,
+                id:        ATTR_MANUFACTURER_NAME,
                 data_type: ZclDataType::CharString,
-                access: AttributeAccess::ReadOnly,
-                name: "ManufacturerName",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ManufacturerName",
             },
             ZclValue::CharString(zcl_string(manufacturer)),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MODEL_IDENTIFIER,
+                id:        ATTR_MODEL_IDENTIFIER,
                 data_type: ZclDataType::CharString,
-                access: AttributeAccess::ReadOnly,
-                name: "ModelIdentifier",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ModelIdentifier",
             },
             ZclValue::CharString(zcl_string(model)),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_DATE_CODE,
+                id:        ATTR_DATE_CODE,
                 data_type: ZclDataType::CharString,
-                access: AttributeAccess::ReadOnly,
-                name: "DateCode",
+                access:    AttributeAccess::ReadOnly,
+                name:      "DateCode",
             },
             ZclValue::CharString(zcl_string(date_code)),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_POWER_SOURCE,
+                id:        ATTR_POWER_SOURCE,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadOnly,
-                name: "PowerSource",
+                access:    AttributeAccess::ReadOnly,
+                name:      "PowerSource",
             },
             ZclValue::Enum8(power_source as u8),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LOCATION_DESCRIPTION,
+                id:        ATTR_LOCATION_DESCRIPTION,
                 data_type: ZclDataType::CharString,
-                access: AttributeAccess::ReadWrite,
-                name: "LocationDescription",
+                access:    AttributeAccess::ReadWrite,
+                name:      "LocationDescription",
             },
             ZclValue::CharString(heapless::Vec::new()),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_SW_BUILD_ID,
+                id:        ATTR_SW_BUILD_ID,
                 data_type: ZclDataType::CharString,
-                access: AttributeAccess::ReadOnly,
-                name: "SWBuildID",
+                access:    AttributeAccess::ReadOnly,
+                name:      "SWBuildID",
             },
             ZclValue::CharString(zcl_string(sw_build)),
         );
@@ -176,41 +168,27 @@ impl BasicCluster {
 
     /// Set the power source enum value.
     pub fn set_power_source(&mut self, source: PowerSource) {
-        let _ = self
-            .store
-            .set_raw(ATTR_POWER_SOURCE, ZclValue::Enum8(source as u8));
+        let _ = self.store.set_raw(ATTR_POWER_SOURCE, ZclValue::Enum8(source as u8));
     }
 
     /// Reset writable Basic attributes while preserving configured identity.
     pub fn reset_to_factory_defaults(&mut self) {
-        let _ = self.store.set_raw(
-            ATTR_LOCATION_DESCRIPTION,
-            ZclValue::CharString(heapless::Vec::new()),
-        );
+        let _ = self.store.set_raw(ATTR_LOCATION_DESCRIPTION, ZclValue::CharString(heapless::Vec::new()));
     }
 
-    pub fn manufacturer_name(&self) -> &str {
-        self.string_attribute(ATTR_MANUFACTURER_NAME)
-    }
+    pub fn manufacturer_name(&self) -> &str { self.string_attribute(ATTR_MANUFACTURER_NAME) }
 
-    pub fn model_identifier(&self) -> &str {
-        self.string_attribute(ATTR_MODEL_IDENTIFIER)
-    }
+    pub fn model_identifier(&self) -> &str { self.string_attribute(ATTR_MODEL_IDENTIFIER) }
 
-    pub fn date_code(&self) -> &str {
-        self.string_attribute(ATTR_DATE_CODE)
-    }
+    pub fn date_code(&self) -> &str { self.string_attribute(ATTR_DATE_CODE) }
 
-    pub fn sw_build_id(&self) -> &str {
-        self.string_attribute(ATTR_SW_BUILD_ID)
-    }
+    pub fn sw_build_id(&self) -> &str { self.string_attribute(ATTR_SW_BUILD_ID) }
 
     fn string_attribute(&self, id: AttributeId) -> &str {
         let Some(ZclValue::CharString(value)) = self.store.get(id) else {
             unreachable!("Basic cluster string attribute is always registered");
         };
-        core::str::from_utf8(value.as_slice())
-            .expect("Basic cluster strings originate from valid UTF-8")
+        core::str::from_utf8(value.as_slice()).expect("Basic cluster strings originate from valid UTF-8")
     }
 }
 
@@ -219,44 +197,29 @@ fn zcl_string(value: &str) -> heapless::Vec<u8, MAX_STRING_LEN> {
     while !value.is_char_boundary(end) {
         end -= 1;
     }
-    heapless::Vec::from_slice(&value.as_bytes()[..end])
-        .expect("slice is bounded by the ZCL string capacity")
+    heapless::Vec::from_slice(&value.as_bytes()[..end]).expect("slice is bounded by the ZCL string capacity")
 }
 
 impl Cluster for BasicCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::BASIC
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId::BASIC }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        _payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_RESET_TO_FACTORY_DEFAULTS => {
                 self.reset_to_factory_defaults();
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
-    fn received_commands(&self) -> heapless::Vec<u8, 32> {
-        heapless::Vec::from_slice(&[0x00]).unwrap_or_default()
-    }
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::from_slice(&[0x00]).unwrap_or_default() }
 
-    fn reset_to_factory_defaults(&mut self) {
-        BasicCluster::reset_to_factory_defaults(self);
-    }
+    fn reset_to_factory_defaults(&mut self) { BasicCluster::reset_to_factory_defaults(self); }
 }
 
 #[cfg(test)]
@@ -265,19 +228,11 @@ mod tests {
 
     #[test]
     fn reset_preserves_identity_and_clears_location() {
-        let mut cluster = BasicCluster::new(
-            "Acme Corp",
-            "Widget-1000",
-            "20240101",
-            "1.2.3",
-            PowerSource::MainsSinglePhase,
-        );
+        let mut cluster =
+            BasicCluster::new("Acme Corp", "Widget-1000", "20240101", "1.2.3", PowerSource::MainsSinglePhase);
         cluster
             .attributes_mut()
-            .set(
-                ATTR_LOCATION_DESCRIPTION,
-                ZclValue::CharString(heapless::Vec::from_slice(b"Living Room").unwrap()),
-            )
+            .set(ATTR_LOCATION_DESCRIPTION, ZclValue::CharString(heapless::Vec::from_slice(b"Living Room").unwrap()))
             .unwrap();
 
         Cluster::reset_to_factory_defaults(&mut cluster);

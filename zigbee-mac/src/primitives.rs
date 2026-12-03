@@ -16,21 +16,21 @@ use zigbee_types::{ChannelMask, IeeeAddress, MacAddress, PanId, ShortAddress};
 #[repr(u8)]
 pub enum ScanType {
     /// Energy Detection — measure noise on each channel
-    Ed = 0x00,
+    Ed      = 0x00,
     /// Active — send beacon requests, collect responses
-    Active = 0x01,
+    Active  = 0x01,
     /// Passive — listen for beacons without transmitting
     Passive = 0x02,
     /// Orphan — search for coordinator after losing sync
-    Orphan = 0x03,
+    Orphan  = 0x03,
 }
 
 /// MLME-SCAN.request parameters
 #[derive(Debug, Clone)]
 pub struct MlmeScanRequest {
-    pub scan_type: ScanType,
+    pub scan_type:     ScanType,
     /// Bitmask of channels to scan (bits 11-26 for 2.4 GHz)
-    pub channel_mask: ChannelMask,
+    pub channel_mask:  ChannelMask,
     /// Scan duration exponent: scan time = aBaseSuperframeDuration * (2^n + 1)
     /// Range 0-14. Typical: 3 (~138ms/ch) for fast, 5 (~530ms/ch) for thorough
     pub scan_duration: u8,
@@ -40,9 +40,9 @@ pub struct MlmeScanRequest {
 #[derive(Debug, Clone)]
 pub struct PanDescriptor {
     /// Channel on which the beacon was received
-    pub channel: u8,
+    pub channel:         u8,
     /// Coordinator address (short or extended)
-    pub coord_address: MacAddress,
+    pub coord_address:   MacAddress,
     /// Superframe specification from the beacon
     pub superframe_spec: SuperframeSpec,
     /// IEEE 802.15.4 Link Quality Indicator, normalized to `0..=255` (larger
@@ -51,32 +51,32 @@ pub struct PanDescriptor {
     /// NWK link cost (R22 §3.6.3.1) and rejoin parent selection are derived
     /// from this value, so backends must normalize a raw hardware reading
     /// before it reaches here; see [`crate::lqi`].
-    pub lqi: u8,
+    pub lqi:             u8,
     /// Whether the beacon had security enabled
-    pub security_use: bool,
+    pub security_use:    bool,
     /// Zigbee-specific beacon payload
-    pub zigbee_beacon: ZigbeeBeaconPayload,
+    pub zigbee_beacon:   ZigbeeBeaconPayload,
 }
 
 /// IEEE 802.15.4 Superframe Specification (decoded from 16-bit field)
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SuperframeSpec {
-    pub beacon_order: u8,
-    pub superframe_order: u8,
-    pub final_cap_slot: u8,
-    pub battery_life_ext: bool,
-    pub pan_coordinator: bool,
+    pub beacon_order:       u8,
+    pub superframe_order:   u8,
+    pub final_cap_slot:     u8,
+    pub battery_life_ext:   bool,
+    pub pan_coordinator:    bool,
     pub association_permit: bool,
 }
 
 impl SuperframeSpec {
     pub fn from_raw(raw: u16) -> Self {
         Self {
-            beacon_order: (raw & 0x000F) as u8,
-            superframe_order: ((raw >> 4) & 0x000F) as u8,
-            final_cap_slot: ((raw >> 8) & 0x000F) as u8,
-            battery_life_ext: (raw >> 12) & 1 != 0,
-            pan_coordinator: (raw >> 14) & 1 != 0,
+            beacon_order:       (raw & 0x000F) as u8,
+            superframe_order:   ((raw >> 4) & 0x000F) as u8,
+            final_cap_slot:     ((raw >> 8) & 0x000F) as u8,
+            battery_life_ext:   (raw >> 12) & 1 != 0,
+            pan_coordinator:    (raw >> 14) & 1 != 0,
             association_permit: (raw >> 15) & 1 != 0,
         }
     }
@@ -86,23 +86,23 @@ impl SuperframeSpec {
 #[derive(Debug, Clone)]
 pub struct ZigbeeBeaconPayload {
     /// Must be 0x00 for Zigbee
-    pub protocol_id: u8,
+    pub protocol_id:         u8,
     /// Stack profile (1 = ZigBee, 2 = ZigBee PRO)
-    pub stack_profile: u8,
+    pub stack_profile:       u8,
     /// Protocol version
-    pub protocol_version: u8,
+    pub protocol_version:    u8,
     /// Router capacity available
-    pub router_capacity: bool,
+    pub router_capacity:     bool,
     /// Device depth in network tree
-    pub device_depth: u8,
+    pub device_depth:        u8,
     /// End device capacity available
     pub end_device_capacity: bool,
     /// Extended PAN ID (64-bit)
-    pub extended_pan_id: IeeeAddress,
+    pub extended_pan_id:     IeeeAddress,
     /// TX offset (24-bit, for beacon scheduling)
-    pub tx_offset: [u8; 3],
+    pub tx_offset:           [u8; 3],
     /// Network update ID
-    pub update_id: u8,
+    pub update_id:           u8,
 }
 
 /// Energy Detection result for a single channel
@@ -110,17 +110,17 @@ pub struct ZigbeeBeaconPayload {
 pub struct EdValue {
     pub channel: u8,
     /// Energy level (0-255, higher = more noise)
-    pub energy: u8,
+    pub energy:  u8,
 }
 
 /// MLME-SCAN.confirm — result of a scan operation
 #[derive(Debug)]
 pub struct MlmeScanConfirm {
-    pub scan_type: ScanType,
+    pub scan_type:       ScanType,
     /// Discovered PANs (Active/Passive scan) — max 27 entries
     pub pan_descriptors: PanDescriptorList,
     /// Energy measurements (ED scan) — one per scanned channel
-    pub energy_list: EdList,
+    pub energy_list:     EdList,
 }
 
 /// Fixed-capacity list of PAN descriptors (no heap allocation)
@@ -137,11 +137,11 @@ pub type EdList = heapless::Vec<EdValue, MAX_ED_VALUES>;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CapabilityInfo {
     /// Device is an FFD (Full Function Device)
-    pub device_type_ffd: bool,
+    pub device_type_ffd:  bool,
     /// Device is mains-powered
-    pub mains_powered: bool,
+    pub mains_powered:    bool,
     /// RX is on when idle (not sleepy)
-    pub rx_on_when_idle: bool,
+    pub rx_on_when_idle:  bool,
     /// Device can do MAC-level security
     pub security_capable: bool,
     /// Device wants a short address from coordinator
@@ -171,9 +171,9 @@ impl CapabilityInfo {
 
     pub fn from_byte(b: u8) -> Self {
         Self {
-            device_type_ffd: b & (1 << 1) != 0,
-            mains_powered: b & (1 << 2) != 0,
-            rx_on_when_idle: b & (1 << 3) != 0,
+            device_type_ffd:  b & (1 << 1) != 0,
+            mains_powered:    b & (1 << 2) != 0,
+            rx_on_when_idle:  b & (1 << 3) != 0,
             security_capable: b & (1 << 6) != 0,
             allocate_address: b & (1 << 7) != 0,
         }
@@ -184,9 +184,9 @@ impl CapabilityInfo {
 #[derive(Debug, Clone)]
 pub struct MlmeAssociateRequest {
     /// Channel to associate on
-    pub channel: u8,
+    pub channel:         u8,
     /// Coordinator address
-    pub coord_address: MacAddress,
+    pub coord_address:   MacAddress,
     /// Our capability information
     pub capability_info: CapabilityInfo,
 }
@@ -195,8 +195,8 @@ pub struct MlmeAssociateRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AssociationStatus {
-    Success = 0x00,
-    PanAtCapacity = 0x01,
+    Success         = 0x00,
+    PanAtCapacity   = 0x01,
     PanAccessDenied = 0x02,
 }
 
@@ -205,20 +205,20 @@ pub enum AssociationStatus {
 pub struct MlmeAssociateConfirm {
     /// Short address assigned by coordinator (0xFFFF/0xFFFE on failure)
     pub short_address: ShortAddress,
-    pub status: AssociationStatus,
+    pub status:        AssociationStatus,
 }
 
 /// MLME-ASSOCIATE.indication — coordinator received association request
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MlmeAssociateIndication {
     /// Extended address of the requesting device
-    pub device_address: IeeeAddress,
+    pub device_address:      IeeeAddress,
     /// Address of the coordinator/router targeted by the request.
     pub coordinator_address: MacAddress,
-    pub capability_info: CapabilityInfo,
-    pub lqi: u8,
+    pub capability_info:     CapabilityInfo,
+    pub lqi:                 u8,
     /// Whether MAC security was enabled on the received command.
-    pub security_use: bool,
+    pub security_use:        bool,
 }
 
 /// A coordinator/router received a Beacon Request command.
@@ -226,9 +226,9 @@ pub struct MlmeAssociateIndication {
 pub struct MlmeBeaconRequestIndication {
     /// Broadcast destination carried by the request.
     pub destination_address: MacAddress,
-    pub lqi: u8,
+    pub lqi:                 u8,
     /// Whether MAC security was enabled on the received command.
-    pub security_use: bool,
+    pub security_use:        bool,
 }
 
 /// A coordinator/router received a Data Request command.
@@ -266,10 +266,10 @@ pub struct MlmeDataRequestIndication {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MlmeAssociateResponseDelivery {
     pub device_address: IeeeAddress,
-    pub short_address: ShortAddress,
-    pub status: AssociationStatus,
+    pub short_address:  ShortAddress,
+    pub status:         AssociationStatus,
     /// `Ok(())` means the Association Response was acknowledged over the air.
-    pub result: Result<(), MacError>,
+    pub result:         Result<(), MacError>,
 }
 
 /// A coordinator/router received an Orphan Notification command.
@@ -280,12 +280,12 @@ pub struct MlmeAssociateResponseDelivery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MlmeOrphanIndication {
     /// Extended address of the orphaned device.
-    pub orphan_address: IeeeAddress,
+    pub orphan_address:      IeeeAddress,
     /// Broadcast destination carried by the notification.
     pub destination_address: MacAddress,
-    pub lqi: u8,
+    pub lqi:                 u8,
     /// Whether MAC security was enabled on the received command.
-    pub security_use: bool,
+    pub security_use:        bool,
 }
 
 /// MLME-ORPHAN.response — a parent's answer to an orphan notification.
@@ -297,10 +297,10 @@ pub struct MlmeOrphanIndication {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MlmeOrphanResponse {
     /// Extended address of the orphaned device.
-    pub orphan_address: IeeeAddress,
+    pub orphan_address:    IeeeAddress,
     /// Network address this parent already holds for the orphan; sent in the
     /// Coordinator Realignment `Short Address` field.
-    pub short_address: ShortAddress,
+    pub short_address:     ShortAddress,
     /// Whether the orphan is a child of this device.
     pub associated_member: bool,
 }
@@ -321,8 +321,8 @@ pub struct MlmeAssociateResponse {
     /// Extended address of the requesting device
     pub device_address: IeeeAddress,
     /// Short address to assign (or 0xFFFE to deny)
-    pub short_address: ShortAddress,
-    pub status: AssociationStatus,
+    pub short_address:  ShortAddress,
+    pub status:         AssociationStatus,
 }
 
 // ── Beacon response / indirect delivery ────────────────────────
@@ -339,11 +339,11 @@ pub type BeaconPendingExtendedList = heapless::Vec<IeeeAddress, MAX_BEACON_PENDI
 /// and the bounded pending-address lists are encoded in the MAC beacon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MlmeBeaconResponse {
-    pub pan_coordinator: bool,
-    pub association_permit: bool,
-    pub pending_short_addresses: BeaconPendingShortList,
+    pub pan_coordinator:            bool,
+    pub association_permit:         bool,
+    pub pending_short_addresses:    BeaconPendingShortList,
     pub pending_extended_addresses: BeaconPendingExtendedList,
-    pub beacon_payload: PibPayload,
+    pub beacon_payload:             PibPayload,
 }
 
 impl MlmeBeaconResponse {
@@ -367,16 +367,16 @@ pub enum DisassociateReason {
     /// Coordinator wishes device to leave
     CoordinatorLeave = 0x01,
     /// Device wishes to leave
-    DeviceLeave = 0x02,
+    DeviceLeave      = 0x02,
 }
 
 /// MLME-DISASSOCIATE.request
 #[derive(Debug, Clone)]
 pub struct MlmeDisassociateRequest {
     pub device_address: MacAddress,
-    pub reason: DisassociateReason,
+    pub reason:         DisassociateReason,
     /// If true, send via indirect transmission
-    pub tx_indirect: bool,
+    pub tx_indirect:    bool,
 }
 
 // ── Start ───────────────────────────────────────────────────────
@@ -384,12 +384,12 @@ pub struct MlmeDisassociateRequest {
 /// MLME-START.request — start or configure a PAN
 #[derive(Debug, Clone)]
 pub struct MlmeStartRequest {
-    pub pan_id: PanId,
-    pub channel: u8,
-    pub beacon_order: u8,
+    pub pan_id:           PanId,
+    pub channel:          u8,
+    pub beacon_order:     u8,
     pub superframe_order: u8,
     /// True if this device is the PAN coordinator
-    pub pan_coordinator: bool,
+    pub pan_coordinator:  bool,
     /// Whether to accept battery life extension
     pub battery_life_ext: bool,
 }
@@ -457,11 +457,11 @@ pub fn start_requires_parent_capability(req: &MlmeStartRequest) -> Result<(), Ma
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TxOptions {
     /// Request MAC-level acknowledgement
-    pub ack_tx: bool,
+    pub ack_tx:           bool,
     /// Advertise that another indirect transaction remains queued.
-    pub frame_pending: bool,
+    pub frame_pending:    bool,
     /// Use indirect transmission (coordinator → sleepy device)
-    pub indirect: bool,
+    pub indirect:         bool,
     /// Apply MAC-level security
     pub security_enabled: bool,
 }
@@ -473,10 +473,10 @@ pub const MAX_MAC_PAYLOAD: usize = 127;
 #[derive(Debug)]
 pub struct McpsDataRequest<'a> {
     pub src_addr_mode: AddressMode,
-    pub dst_address: MacAddress,
-    pub payload: &'a [u8],
-    pub msdu_handle: u8,
-    pub tx_options: TxOptions,
+    pub dst_address:   MacAddress,
+    pub payload:       &'a [u8],
+    pub msdu_handle:   u8,
+    pub tx_options:    TxOptions,
 }
 
 /// Address mode (how source/destination are encoded)
@@ -484,9 +484,9 @@ pub struct McpsDataRequest<'a> {
 #[repr(u8)]
 pub enum AddressMode {
     /// No address
-    None = 0x00,
+    None     = 0x00,
     /// 16-bit short address
-    Short = 0x02,
+    Short    = 0x02,
     /// 64-bit extended address
     Extended = 0x03,
 }
@@ -495,32 +495,32 @@ pub enum AddressMode {
 #[derive(Debug, Clone)]
 pub struct McpsDataConfirm {
     pub msdu_handle: u8,
-    pub timestamp: Option<u32>,
+    pub timestamp:   Option<u32>,
 }
 
 /// MCPS-DATA.indication — received frame
 #[derive(Debug)]
 pub struct McpsDataIndication {
-    pub src_address: MacAddress,
-    pub dst_address: MacAddress,
-    pub lqi: u8,
-    pub payload: MacFrame,
+    pub src_address:  MacAddress,
+    pub dst_address:  MacAddress,
+    pub lqi:          u8,
+    pub payload:      MacFrame,
     pub security_use: bool,
 }
 
 /// Received MAC frame data (fixed buffer, no heap)
 #[derive(Debug)]
 pub struct MacFrame {
-    buf: [u8; MAX_MAC_PAYLOAD],
-    len: usize,
+    buf:          [u8; MAX_MAC_PAYLOAD],
+    len:          usize,
     /// MAC sequence number: the unsecured-GPDF replay counter (GP A.3.6.1.3).
     #[cfg(feature = "green-power")]
     mac_sequence: u8,
     /// End-of-frame receive time (`timed-tx`), see `PhyRxFrame::rx_end_us`.
     #[cfg(feature = "timed-tx")]
-    rx_end_us: u32,
+    rx_end_us:    u32,
     #[cfg(feature = "rx-rssi")]
-    rssi_dbm: i8,
+    rssi_dbm:     i8,
 }
 
 impl MacFrame {
@@ -540,9 +540,7 @@ impl MacFrame {
     /// [`crate::PlatformServices::monotonic_micros`] at the end of the
     /// received frame; 0 when not time-stamped (`timed-tx`).
     #[cfg(feature = "timed-tx")]
-    pub fn rx_end_us(&self) -> u32 {
-        self.rx_end_us
-    }
+    pub fn rx_end_us(&self) -> u32 { self.rx_end_us }
 
     /// Record the end-of-frame receive time (`timed-tx`).
     #[cfg(feature = "timed-tx")]
@@ -553,9 +551,7 @@ impl MacFrame {
 
     /// MAC sequence number of the received frame (0 when not recorded).
     #[cfg(feature = "green-power")]
-    pub fn mac_sequence(&self) -> u8 {
-        self.mac_sequence
-    }
+    pub fn mac_sequence(&self) -> u8 { self.mac_sequence }
 
     /// Record the MAC sequence number of the received frame.
     #[cfg(feature = "green-power")]
@@ -574,23 +570,15 @@ impl MacFrame {
         Some(frame)
     }
 
-    pub fn as_slice(&self) -> &[u8] {
-        &self.buf[..self.len]
-    }
+    pub fn as_slice(&self) -> &[u8] { &self.buf[..self.len] }
 
-    pub fn len(&self) -> usize {
-        self.len
-    }
+    pub fn len(&self) -> usize { self.len }
 
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
 }
 
 impl Default for MacFrame {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 /// Received signal strength (`rx-rssi`).
@@ -598,9 +586,7 @@ impl Default for MacFrame {
 impl MacFrame {
     /// RSSI of the received frame in dBm (last hop), or
     /// [`crate::RSSI_UNKNOWN_DBM`] when the PHY does not measure it.
-    pub fn rssi_dbm(&self) -> i8 {
-        self.rssi_dbm
-    }
+    pub fn rssi_dbm(&self) -> i8 { self.rssi_dbm }
 
     /// Record the RSSI of the received frame.
     pub fn with_rssi_dbm(mut self, rssi_dbm: i8) -> Self {
@@ -608,9 +594,7 @@ impl MacFrame {
         self
     }
 
-    pub(crate) fn set_rssi_dbm(&mut self, rssi_dbm: i8) {
-        self.rssi_dbm = rssi_dbm;
-    }
+    pub(crate) fn set_rssi_dbm(&mut self, rssi_dbm: i8) { self.rssi_dbm = rssi_dbm; }
 }
 
 #[cfg(test)]
@@ -619,11 +603,11 @@ mod start_validation_tests {
 
     fn router_start() -> MlmeStartRequest {
         MlmeStartRequest {
-            pan_id: PanId(0x1A62),
-            channel: 15,
-            beacon_order: 15,
+            pan_id:           PanId(0x1A62),
+            channel:          15,
+            beacon_order:     15,
             superframe_order: 15,
-            pan_coordinator: false,
+            pan_coordinator:  false,
             battery_life_ext: false,
         }
     }
@@ -682,20 +666,14 @@ mod start_validation_tests {
     fn non_parent_backend_never_starts_a_pan() {
         // Even a perfectly well-formed router start must fail: the backend
         // cannot answer Beacon Requests or serve children.
-        assert_eq!(
-            start_requires_parent_capability(&router_start()),
-            Err(MacError::Unsupported)
-        );
+        assert_eq!(start_requires_parent_capability(&router_start()), Err(MacError::Unsupported));
     }
 
     #[test]
     fn non_parent_backend_rejects_coordinator_start() {
         let mut req = router_start();
         req.pan_coordinator = true;
-        assert_eq!(
-            start_requires_parent_capability(&req),
-            Err(MacError::Unsupported)
-        );
+        assert_eq!(start_requires_parent_capability(&req), Err(MacError::Unsupported));
     }
 
     #[test]
@@ -704,10 +682,7 @@ mod start_validation_tests {
         // distinguishable at the call site.
         let mut req = router_start();
         req.channel = 99;
-        assert_eq!(
-            start_requires_parent_capability(&req),
-            Err(MacError::InvalidParameter)
-        );
+        assert_eq!(start_requires_parent_capability(&req), Err(MacError::InvalidParameter));
     }
 }
 
@@ -735,18 +710,12 @@ mod parent_capability_tests {
 
         for (name, payload, min, max) in backends {
             let capabilities = MacCapabilities::non_parent(payload, min, max);
-            assert!(
-                !capabilities.router,
-                "{name} must not advertise router capability without ParentMacDriver"
-            );
+            assert!(!capabilities.router, "{name} must not advertise router capability without ParentMacDriver");
             assert!(
                 !capabilities.coordinator,
                 "{name} must not advertise coordinator capability without ParentMacDriver"
             );
-            assert!(
-                !capabilities.hardware_security,
-                "{name} performs Zigbee CCM* in the Rust stack"
-            );
+            assert!(!capabilities.hardware_security, "{name} performs Zigbee CCM* in the Rust stack");
             assert_eq!(capabilities.max_payload, payload);
             assert_eq!(capabilities.tx_power_min.0, min.0);
             assert_eq!(capabilities.tx_power_max.0, max.0);
@@ -763,9 +732,7 @@ mod parent_capability_tests {
         use crate::{ParentMacDriver, mock::MockMac};
 
         // Only type-checks because `MockMac` implements the sealed trait.
-        fn requires_parent_mac<M: ParentMacDriver>(mac: &M) -> crate::MacCapabilities {
-            mac.capabilities()
-        }
+        fn requires_parent_mac<M: ParentMacDriver>(mac: &M) -> crate::MacCapabilities { mac.capabilities() }
 
         let mac = MockMac::new([0x11; 8]);
         let capabilities = requires_parent_mac(&mac);
@@ -791,10 +758,7 @@ pub(crate) fn validate_parent_start(
         if short_address.0 != 0x0000 {
             return Err(MacError::InvalidParameter);
         }
-        return validate_router_start(&MlmeStartRequest {
-            pan_coordinator: false,
-            ..*req
-        });
+        return validate_router_start(&MlmeStartRequest { pan_coordinator: false, ..*req });
     }
     let _ = short_address;
     validate_router_start(req)
@@ -819,19 +783,10 @@ mod pan_coordinator_tests {
     #[test]
     fn coordinator_start_requires_short_address_zero() {
         assert_eq!(validate_parent_start(&start(true), ShortAddress(0)), Ok(()));
-        assert_eq!(
-            validate_parent_start(&start(true), ShortAddress(1)),
-            Err(MacError::InvalidParameter)
-        );
-        assert_eq!(
-            validate_parent_start(&start(false), ShortAddress(1)),
-            Ok(())
-        );
+        assert_eq!(validate_parent_start(&start(true), ShortAddress(1)), Err(MacError::InvalidParameter));
+        assert_eq!(validate_parent_start(&start(false), ShortAddress(1)), Ok(()));
         let mut beacon = start(true);
         beacon.beacon_order = 14;
-        assert_eq!(
-            validate_parent_start(&beacon, ShortAddress(0)),
-            Err(MacError::Unsupported)
-        );
+        assert_eq!(validate_parent_start(&beacon, ShortAddress(0)), Err(MacError::Unsupported));
     }
 }

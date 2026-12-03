@@ -1,49 +1,50 @@
 //! Typed lifecycle diagnostics with a statically selected backend.
 
-use zigbee_runtime::aps_table_store::ApsTableStoreError;
-use zigbee_runtime::child_store::ChildStoreError;
-use zigbee_runtime::event_loop::{StackEvent, StartError};
-
 use crate::{NodeArchetype, RouterAppError};
+use zigbee_runtime::{
+    aps_table_store::ApsTableStoreError,
+    child_store::ChildStoreError,
+    event_loop::{StackEvent, StartError},
+};
 
 /// Copyable application-facing summary of every current [`StackEvent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StackEventSummary {
     Joined {
         short_address: u16,
-        channel: u8,
-        pan_id: u16,
+        channel:       u8,
+        pan_id:        u16,
     },
     Left,
     AttributeReport {
-        src_addr: u16,
-        endpoint: u8,
+        src_addr:   u16,
+        endpoint:   u8,
         cluster_id: u16,
-        attr_id: u16,
+        attr_id:    u16,
     },
     CommandReceived {
-        src_addr: u16,
+        src_addr:        u16,
         source_endpoint: u8,
-        endpoint: u8,
-        cluster_id: u16,
-        command_id: u8,
-        seq_number: u8,
+        endpoint:        u8,
+        cluster_id:      u16,
+        command_id:      u8,
+        seq_number:      u8,
     },
     CommissioningComplete {
         success: bool,
     },
     DefaultResponse {
-        src_addr: u16,
-        endpoint: u8,
+        src_addr:   u16,
+        endpoint:   u8,
         cluster_id: u16,
         command_id: u8,
-        status: u8,
+        status:     u8,
     },
     ReportingConfigured {
-        src_addr: u16,
-        source_endpoint: u8,
-        endpoint: u8,
-        cluster_id: u16,
+        src_addr:            u16,
+        source_endpoint:     u8,
+        endpoint:            u8,
+        cluster_id:          u16,
         configured_clusters: usize,
     },
     PermitJoinChanged {
@@ -51,14 +52,14 @@ pub enum StackEventSummary {
     },
     ApsSecurityIndication,
     DeviceAnnounced {
-        address: [u8; 8],
+        address:       [u8; 8],
         short_address: u16,
-        capabilities: u8,
+        capabilities:  u8,
     },
     ReportSent,
     OtaImageAvailable {
         version: u32,
-        size: u32,
+        size:    u32,
     },
     OtaProgress {
         percent: u8,
@@ -79,98 +80,62 @@ pub enum StackEventSummary {
 /// explicit application decision.
 pub fn summarize_stack_event(event: &StackEvent) -> StackEventSummary {
     match event {
-        StackEvent::Joined {
-            short_address,
-            channel,
-            pan_id,
-        } => StackEventSummary::Joined {
-            short_address: *short_address,
-            channel: *channel,
-            pan_id: *pan_id,
+        StackEvent::Joined { short_address, channel, pan_id } => {
+            StackEventSummary::Joined { short_address: *short_address, channel: *channel, pan_id: *pan_id }
         },
         StackEvent::Left => StackEventSummary::Left,
-        StackEvent::AttributeReport {
-            src_addr,
-            endpoint,
-            cluster_id,
-            attr_id,
-        } => StackEventSummary::AttributeReport {
-            src_addr: *src_addr,
-            endpoint: *endpoint,
+        StackEvent::AttributeReport { src_addr, endpoint, cluster_id, attr_id } => StackEventSummary::AttributeReport {
+            src_addr:   *src_addr,
+            endpoint:   *endpoint,
             cluster_id: *cluster_id,
-            attr_id: *attr_id,
+            attr_id:    *attr_id,
         },
         StackEvent::CommandReceived {
-            src_addr,
-            source_endpoint,
-            endpoint,
-            cluster_id,
-            command_id,
-            seq_number,
-            ..
+            src_addr, source_endpoint, endpoint, cluster_id, command_id, seq_number, ..
         } => StackEventSummary::CommandReceived {
-            src_addr: *src_addr,
+            src_addr:        *src_addr,
             source_endpoint: *source_endpoint,
-            endpoint: *endpoint,
-            cluster_id: *cluster_id,
-            command_id: *command_id,
-            seq_number: *seq_number,
+            endpoint:        *endpoint,
+            cluster_id:      *cluster_id,
+            command_id:      *command_id,
+            seq_number:      *seq_number,
         },
-        StackEvent::CommissioningComplete { success } => {
-            StackEventSummary::CommissioningComplete { success: *success }
-        }
-        StackEvent::DefaultResponse {
-            src_addr,
-            endpoint,
-            cluster_id,
-            command_id,
-            status,
-        } => StackEventSummary::DefaultResponse {
-            src_addr: *src_addr,
-            endpoint: *endpoint,
-            cluster_id: *cluster_id,
-            command_id: *command_id,
-            status: *status,
+        StackEvent::CommissioningComplete { success } => StackEventSummary::CommissioningComplete { success: *success },
+        StackEvent::DefaultResponse { src_addr, endpoint, cluster_id, command_id, status } => {
+            StackEventSummary::DefaultResponse {
+                src_addr:   *src_addr,
+                endpoint:   *endpoint,
+                cluster_id: *cluster_id,
+                command_id: *command_id,
+                status:     *status,
+            }
         },
-        StackEvent::ReportingConfigured {
-            src_addr,
-            source_endpoint,
-            endpoint,
-            cluster_id,
-            configured_clusters,
-        } => StackEventSummary::ReportingConfigured {
-            src_addr: *src_addr,
-            source_endpoint: *source_endpoint,
-            endpoint: *endpoint,
-            cluster_id: *cluster_id,
-            configured_clusters: *configured_clusters,
+        StackEvent::ReportingConfigured { src_addr, source_endpoint, endpoint, cluster_id, configured_clusters } => {
+            StackEventSummary::ReportingConfigured {
+                src_addr:            *src_addr,
+                source_endpoint:     *source_endpoint,
+                endpoint:            *endpoint,
+                cluster_id:          *cluster_id,
+                configured_clusters: *configured_clusters,
+            }
         },
-        StackEvent::PermitJoinChanged { open } => {
-            StackEventSummary::PermitJoinChanged { open: *open }
-        }
+        StackEvent::PermitJoinChanged { open } => StackEventSummary::PermitJoinChanged { open: *open },
         StackEvent::ApsSecurityIndication(_) => StackEventSummary::ApsSecurityIndication,
-        StackEvent::DeviceAnnounced {
-            address,
-            short_address,
-            capabilities,
-        } => StackEventSummary::DeviceAnnounced {
-            address: *address,
+        StackEvent::DeviceAnnounced { address, short_address, capabilities } => StackEventSummary::DeviceAnnounced {
+            address:       *address,
             short_address: short_address.0,
-            capabilities: *capabilities,
+            capabilities:  *capabilities,
         },
         StackEvent::ReportSent => StackEventSummary::ReportSent,
-        StackEvent::OtaImageAvailable { version, size } => StackEventSummary::OtaImageAvailable {
-            version: *version,
-            size: *size,
+        StackEvent::OtaImageAvailable { version, size } => {
+            StackEventSummary::OtaImageAvailable { version: *version, size: *size }
         },
         StackEvent::OtaProgress { percent } => StackEventSummary::OtaProgress { percent: *percent },
         StackEvent::OtaComplete => StackEventSummary::OtaComplete,
         StackEvent::OtaFailed => StackEventSummary::OtaFailed,
         StackEvent::OtaDelayedActivation { delay_secs } => {
-            StackEventSummary::OtaDelayedActivation {
-                delay_secs: *delay_secs,
-            }
-        }
+            StackEventSummary::OtaDelayedActivation { delay_secs: *delay_secs }
+        },
         StackEvent::BasicResetToFactoryDefaults => StackEventSummary::BasicResetToFactoryDefaults,
         StackEvent::LeaveRequested => StackEventSummary::LeaveRequested,
         StackEvent::RejoinRequested => StackEventSummary::RejoinRequested,
@@ -186,20 +151,20 @@ pub enum DiagnosticEvent {
     DefaultReportingConfigured,
     CommissioningAttempt {
         archetype: NodeArchetype,
-        attempt: u32,
+        attempt:   u32,
     },
     StartFailed {
         error: StartError,
     },
     RetryScheduled {
-        attempt: u32,
+        attempt:  u32,
         delay_ms: u32,
     },
     NetworkReady {
-        archetype: NodeArchetype,
+        archetype:     NodeArchetype,
         short_address: u16,
-        channel: u8,
-        pan_id: u16,
+        channel:       u8,
+        pan_id:        u16,
     },
     SecurityCheckpoint {
         changed: bool,
@@ -218,14 +183,14 @@ pub enum DiagnosticEvent {
     ChildRemovalRetry {
         child_address: [u8; 8],
         short_address: u16,
-        attempts: u8,
-        error: zigbee_nwk::NwkStatus,
+        attempts:      u8,
+        error:         zigbee_nwk::NwkStatus,
     },
     ChildRemovalCompleted {
         child_address: [u8; 8],
         short_address: u16,
-        attempts: u8,
-        delivered: bool,
+        attempts:      u8,
+        delivered:     bool,
     },
     ApsTablesRestored {
         count: usize,
@@ -256,7 +221,7 @@ pub enum DiagnosticEvent {
         short_address: u16,
     },
     SecureRejoinFailed {
-        error: StartError,
+        error:    StartError,
         failures: u8,
     },
     SecureRejoinRetryFailed {

@@ -3,10 +3,15 @@
 //! Used by lighting ballast devices to expose configuration of the physical
 //! ballast (min/max levels, lamp burn hours, etc.).
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Ballast Information
 pub const ATTR_PHYSICAL_MIN_LEVEL: AttributeId = AttributeId(0x0000);
@@ -38,9 +43,7 @@ pub struct BallastConfigCluster {
 }
 
 impl Default for BallastConfigCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl BallastConfigCluster {
@@ -48,127 +51,127 @@ impl BallastConfigCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_PHYSICAL_MIN_LEVEL,
+                id:        ATTR_PHYSICAL_MIN_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "PhysicalMinLevel",
+                access:    AttributeAccess::ReadOnly,
+                name:      "PhysicalMinLevel",
             },
             ZclValue::U8(1),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_PHYSICAL_MAX_LEVEL,
+                id:        ATTR_PHYSICAL_MAX_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "PhysicalMaxLevel",
+                access:    AttributeAccess::ReadOnly,
+                name:      "PhysicalMaxLevel",
             },
             ZclValue::U8(254),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_BALLAST_STATUS,
+                id:        ATTR_BALLAST_STATUS,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "BallastStatus",
+                access:    AttributeAccess::ReadOnly,
+                name:      "BallastStatus",
             },
             ZclValue::U8(0x01), // ballast is operational
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MIN_LEVEL,
+                id:        ATTR_MIN_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "MinLevel",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MinLevel",
             },
             ZclValue::U8(1),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MAX_LEVEL,
+                id:        ATTR_MAX_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "MaxLevel",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MaxLevel",
             },
             ZclValue::U8(254),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_POWER_ON_LEVEL,
+                id:        ATTR_POWER_ON_LEVEL,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "PowerOnLevel",
+                access:    AttributeAccess::ReadWrite,
+                name:      "PowerOnLevel",
             },
             ZclValue::U8(254),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_POWER_ON_FADE_TIME,
+                id:        ATTR_POWER_ON_FADE_TIME,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadWrite,
-                name: "PowerOnFadeTime",
+                access:    AttributeAccess::ReadWrite,
+                name:      "PowerOnFadeTime",
             },
             ZclValue::U16(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_INTRINSIC_BALLAST_FACTOR,
+                id:        ATTR_INTRINSIC_BALLAST_FACTOR,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "IntrinsicBallastFactor",
+                access:    AttributeAccess::ReadWrite,
+                name:      "IntrinsicBallastFactor",
             },
             ZclValue::U8(0xFF), // unknown
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_BALLAST_FACTOR_ADJUSTMENT,
+                id:        ATTR_BALLAST_FACTOR_ADJUSTMENT,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "BallastFactorAdjustment",
+                access:    AttributeAccess::ReadWrite,
+                name:      "BallastFactorAdjustment",
             },
             ZclValue::U8(0xFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LAMP_QUANTITY,
+                id:        ATTR_LAMP_QUANTITY,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "LampQuantity",
+                access:    AttributeAccess::ReadOnly,
+                name:      "LampQuantity",
             },
             ZclValue::U8(1),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LAMP_RATED_HOURS,
+                id:        ATTR_LAMP_RATED_HOURS,
                 data_type: ZclDataType::U24,
-                access: AttributeAccess::ReadWrite,
-                name: "LampRatedHours",
+                access:    AttributeAccess::ReadWrite,
+                name:      "LampRatedHours",
             },
             ZclValue::U32(0x00FFFFFF), // unknown
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LAMP_BURN_HOURS,
+                id:        ATTR_LAMP_BURN_HOURS,
                 data_type: ZclDataType::U24,
-                access: AttributeAccess::ReadWrite,
-                name: "LampBurnHours",
+                access:    AttributeAccess::ReadWrite,
+                name:      "LampBurnHours",
             },
             ZclValue::U32(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LAMP_ALARM_MODE,
+                id:        ATTR_LAMP_ALARM_MODE,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "LampAlarmMode",
+                access:    AttributeAccess::ReadWrite,
+                name:      "LampAlarmMode",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LAMP_BURN_HOURS_TRIP_POINT,
+                id:        ATTR_LAMP_BURN_HOURS_TRIP_POINT,
                 data_type: ZclDataType::U24,
-                access: AttributeAccess::ReadWrite,
-                name: "LampBurnHoursTripPoint",
+                access:    AttributeAccess::ReadWrite,
+                name:      "LampBurnHoursTripPoint",
             },
             ZclValue::U32(0x00FFFFFF),
         );
@@ -177,29 +180,20 @@ impl BallastConfigCluster {
 
     /// Update lamp burn hours.
     pub fn set_lamp_burn_hours(&mut self, hours: u32) {
-        let _ = self
-            .store
-            .set_raw(ATTR_LAMP_BURN_HOURS, ZclValue::U32(hours & 0x00FFFFFF));
+        let _ = self.store.set_raw(ATTR_LAMP_BURN_HOURS, ZclValue::U32(hours & 0x00FFFFFF));
     }
 }
 
 impl Cluster for BallastConfigCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::BALLAST_CONFIG
-    }
-    fn handle_command(
-        &mut self,
-        _cmd_id: CommandId,
-        _payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn cluster_id(&self) -> ClusterId { ClusterId::BALLAST_CONFIG }
+
+    fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     fn reset_to_factory_defaults(&mut self) {
         // PhysicalMinLevel/PhysicalMaxLevel/BallastStatus/LampQuantity are
@@ -207,22 +201,12 @@ impl Cluster for BallastConfigCluster {
         let _ = self.store.set_raw(ATTR_MIN_LEVEL, ZclValue::U8(1));
         let _ = self.store.set_raw(ATTR_MAX_LEVEL, ZclValue::U8(254));
         let _ = self.store.set_raw(ATTR_POWER_ON_LEVEL, ZclValue::U8(254));
-        let _ = self
-            .store
-            .set_raw(ATTR_POWER_ON_FADE_TIME, ZclValue::U16(0));
-        let _ = self
-            .store
-            .set_raw(ATTR_INTRINSIC_BALLAST_FACTOR, ZclValue::U8(0xFF));
-        let _ = self
-            .store
-            .set_raw(ATTR_BALLAST_FACTOR_ADJUSTMENT, ZclValue::U8(0xFF));
-        let _ = self
-            .store
-            .set_raw(ATTR_LAMP_RATED_HOURS, ZclValue::U32(0x00FFFFFF));
+        let _ = self.store.set_raw(ATTR_POWER_ON_FADE_TIME, ZclValue::U16(0));
+        let _ = self.store.set_raw(ATTR_INTRINSIC_BALLAST_FACTOR, ZclValue::U8(0xFF));
+        let _ = self.store.set_raw(ATTR_BALLAST_FACTOR_ADJUSTMENT, ZclValue::U8(0xFF));
+        let _ = self.store.set_raw(ATTR_LAMP_RATED_HOURS, ZclValue::U32(0x00FFFFFF));
         let _ = self.store.set_raw(ATTR_LAMP_BURN_HOURS, ZclValue::U32(0));
         let _ = self.store.set_raw(ATTR_LAMP_ALARM_MODE, ZclValue::U8(0));
-        let _ = self
-            .store
-            .set_raw(ATTR_LAMP_BURN_HOURS_TRIP_POINT, ZclValue::U32(0x00FFFFFF));
+        let _ = self.store.set_raw(ATTR_LAMP_BURN_HOURS_TRIP_POINT, ZclValue::U32(0x00FFFFFF));
     }
 }

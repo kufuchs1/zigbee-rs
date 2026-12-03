@@ -68,7 +68,7 @@ pub struct Translation {
     /// ZCL cluster-specific command identifier.
     pub command_id: u8,
     /// ZCL command payload.
-    pub payload: heapless::Vec<u8, MAX_TRANSLATED_PAYLOAD>,
+    pub payload:    heapless::Vec<u8, MAX_TRANSLATED_PAYLOAD>,
 }
 
 fn level(command_id: u8, mode: u8, gpd_payload: &[u8], step: bool) -> Option<Translation> {
@@ -82,7 +82,7 @@ fn level(command_id: u8, mode: u8, gpd_payload: &[u8], step: bool) -> Option<Tra
             1 => {
                 payload.push(gpd_payload[0]).ok()?;
                 payload.extend_from_slice(&[0xFF, 0xFF]).ok()?;
-            }
+            },
             3 => payload.extend_from_slice(gpd_payload).ok()?,
             _ => return None,
         }
@@ -95,11 +95,7 @@ fn level(command_id: u8, mode: u8, gpd_payload: &[u8], step: bool) -> Option<Tra
             _ => return None,
         }
     }
-    Some(Translation {
-        cluster_id: LEVEL_CONTROL_CLUSTER,
-        command_id,
-        payload,
-    })
+    Some(Translation { cluster_id: LEVEL_CONTROL_CLUSTER, command_id, payload })
 }
 
 /// Translate a GPD command into the ZCL command for the sink's application
@@ -128,7 +124,7 @@ pub fn translate(gpd_command: u8, gpd_payload: &[u8]) -> Option<Translation> {
         RELEASE | LEVEL_CONTROL_STOP => gpd_payload.is_empty().then(|| Translation {
             cluster_id: LEVEL_CONTROL_CLUSTER,
             command_id: STOP,
-            payload: heapless::Vec::new(),
+            payload:    heapless::Vec::new(),
         }),
         MOVE_UP => level(MOVE, UP, gpd_payload, false),
         MOVE_DOWN => level(MOVE, DOWN, gpd_payload, false),
@@ -167,14 +163,8 @@ mod tests {
         assert_eq!(&payload[..], &[0x01, 0x20]);
         // Missing rate: default rate 0xFF.
         assert_eq!(&t(gpd_cmd::MOVE_UP, &[]).unwrap().2[..], &[0x00, 0xFF]);
-        assert_eq!(
-            &t(gpd_cmd::STEP_UP, &[0x10, 0x0A, 0x00]).unwrap().2[..],
-            &[0x00, 0x10, 0x0A, 0x00]
-        );
-        assert_eq!(
-            &t(gpd_cmd::STEP_DOWN_WITH_ON_OFF, &[0x10]).unwrap().2[..],
-            &[0x01, 0x10, 0xFF, 0xFF]
-        );
+        assert_eq!(&t(gpd_cmd::STEP_UP, &[0x10, 0x0A, 0x00]).unwrap().2[..], &[0x00, 0x10, 0x0A, 0x00]);
+        assert_eq!(&t(gpd_cmd::STEP_DOWN_WITH_ON_OFF, &[0x10]).unwrap().2[..], &[0x01, 0x10, 0xFF, 0xFF]);
         assert_eq!(t(gpd_cmd::STEP_UP_WITH_ON_OFF, &[0x10]).unwrap().1, 0x06);
         assert_eq!(t(gpd_cmd::MOVE_UP_WITH_ON_OFF, &[]).unwrap().1, 0x05);
         assert_eq!(t(gpd_cmd::LEVEL_CONTROL_STOP, &[]).unwrap().1, 0x03);

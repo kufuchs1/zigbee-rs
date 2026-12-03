@@ -17,9 +17,11 @@
 //! Requests per channel; one queued GP Response serves them all).
 
 use super::{Out, Sink, SinkDrop, SinkOutcome};
-use crate::cluster::ProxyInfo;
-use crate::frame::{FrameType, Gpdf};
-use crate::types::{GpdId, SecurityLevel, cmd};
+use crate::{
+    cluster::ProxyInfo,
+    frame::{FrameType, Gpdf},
+    types::{GpdId, SecurityLevel, cmd},
+};
 
 /// Repeated Channel Requests for the same TempMaster and channel within
 /// this window share one GP Response.
@@ -41,10 +43,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         if command_id != cmd::CHANNEL_REQUEST {
             return SinkOutcome::Dropped(SinkDrop::Unsupported);
         }
-        if self
-            .dup
-            .check_and_record(&GpdId::SrcId(0), u32::from(frame.mac_seq), now_ms)
-        {
+        if self.dup.check_and_record(&GpdId::SrcId(0), u32::from(frame.mac_seq), now_ms) {
             return SinkOutcome::Dropped(SinkDrop::Duplicate);
         }
         // This combo's own proxy is the TempMaster; it needs timed
@@ -73,11 +72,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             return SinkOutcome::Dropped(SinkDrop::Invalid);
         };
         let temp_master = match proxy_info {
-            ProxyInfo::Link { gpp_short, .. } | ProxyInfo::Distance { gpp_short, .. }
-                if rx_after_tx =>
-            {
-                Some(gpp_short)
-            }
+            ProxyInfo::Link { gpp_short, .. } | ProxyInfo::Distance { gpp_short, .. } if rx_after_tx => Some(gpp_short),
             _ => None,
         };
         if self.dup.check_and_record(gpd, counter, now_ms) {
@@ -88,12 +83,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     /// Queue the Channel Configuration for `temp_master` (gecko_sdk
     /// `handleChannelRequest`).
-    fn channel_request(
-        &mut self,
-        temp_master: Option<u16>,
-        payload: &[u8],
-        now_ms: u32,
-    ) -> SinkOutcome {
+    fn channel_request(&mut self, temp_master: Option<u16>, payload: &[u8], now_ms: u32) -> SinkOutcome {
         if self.commissioning.is_none() {
             return SinkOutcome::Dropped(SinkDrop::NotCommissioning);
         }
@@ -116,11 +106,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             return SinkOutcome::ChannelConfigurationSent;
         }
         let config = (self.operational_channel - 11) | BASIC;
-        if !self.queue(Out::ChannelConfiguration {
-            temp_master,
-            tx_channel,
-            config,
-        }) {
+        if !self.queue(Out::ChannelConfiguration { temp_master, tx_channel, config }) {
             return SinkOutcome::Dropped(SinkDrop::QueueFull);
         }
         self.last_channel_configuration = Some((temp_master, tx_channel, now_ms));
@@ -128,5 +114,4 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(test)] mod tests;

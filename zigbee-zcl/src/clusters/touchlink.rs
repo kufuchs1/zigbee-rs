@@ -4,10 +4,15 @@
 //! An initiator scans for nearby targets, identifies them, and can form
 //! or join a network without traditional Trust-Centre commissioning.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // ---------------------------------------------------------------------------
 // Attribute IDs (synthetic — Touchlink is mostly command-driven)
@@ -66,9 +71,7 @@ pub struct TouchlinkCluster {
 }
 
 impl Default for TouchlinkCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl TouchlinkCluster {
@@ -76,10 +79,10 @@ impl TouchlinkCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_TOUCHLINK_STATE,
+                id:        ATTR_TOUCHLINK_STATE,
                 data_type: ZclDataType::Enum8,
-                access: AttributeAccess::ReadOnly,
-                name: "TouchlinkState",
+                access:    AttributeAccess::ReadOnly,
+                name:      "TouchlinkState",
             },
             ZclValue::Enum8(STATE_IDLE),
         );
@@ -88,45 +91,34 @@ impl TouchlinkCluster {
 }
 
 impl Cluster for TouchlinkCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId(0x1000)
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId(0x1000) }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_SCAN_REQUEST => {
-                // inter_pan_transaction_id (u32) + zigbee_information (u8) + touchlink_information (u8)
+                // inter_pan_transaction_id (u32) + zigbee_information (u8) +
+                // touchlink_information (u8)
                 if payload.len() < 6 {
                     return Err(ZclStatus::MalformedCommand);
                 }
-                let _inter_pan_transaction_id =
-                    u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let _inter_pan_transaction_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
                 let _zigbee_information = payload[4];
                 let _touchlink_information = payload[5];
-                let _ = self
-                    .store
-                    .set_raw(ATTR_TOUCHLINK_STATE, ZclValue::Enum8(STATE_SCANNING));
+                let _ = self.store.set_raw(ATTR_TOUCHLINK_STATE, ZclValue::Enum8(STATE_SCANNING));
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_IDENTIFY_REQUEST => {
                 // inter_pan_transaction_id (u32) + identify_duration (u16)
                 if payload.len() < 6 {
                     return Err(ZclStatus::MalformedCommand);
                 }
-                let _inter_pan_transaction_id =
-                    u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                let _inter_pan_transaction_id = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
                 let _identify_duration = u16::from_le_bytes([payload[4], payload[5]]);
-                let _ = self
-                    .store
-                    .set_raw(ATTR_TOUCHLINK_STATE, ZclValue::Enum8(STATE_IDENTIFYING));
+                let _ = self.store.set_raw(ATTR_TOUCHLINK_STATE, ZclValue::Enum8(STATE_IDENTIFYING));
                 Ok(heapless::Vec::new())
-            }
-            // Remaining commands require inter-PAN transport not available through
-            // normal ZCL cluster command processing.
+            },
+            // Remaining commands require inter-PAN transport not available
+            // through normal ZCL cluster command processing.
             CMD_DEVICE_INFORMATION_REQUEST
             | CMD_RESET_TO_FACTORY_NEW_REQUEST
             | CMD_NETWORK_START_REQUEST
@@ -137,20 +129,14 @@ impl Cluster for TouchlinkCluster {
         }
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// `TouchlinkState` is driven exclusively by this cluster's own
     /// Scan/Identify request handlers (no external hardware feed), so a
     /// Basic cluster reset returns it to idle.
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self
-            .store
-            .set_raw(ATTR_TOUCHLINK_STATE, ZclValue::Enum8(STATE_IDLE));
+        let _ = self.store.set_raw(ATTR_TOUCHLINK_STATE, ZclValue::Enum8(STATE_IDLE));
     }
 }

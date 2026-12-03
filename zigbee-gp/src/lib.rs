@@ -4,8 +4,8 @@
 //!
 //! * [`types`] – GP identifiers, enumerations and alias derivation;
 //! * [`frame`] – GPDF (NWK protocol version 3) parsing and building;
-//! * [`security`] – GP CCM* nonce/header construction, level 2/3
-//!   protection and TC-LK key wrapping;
+//! * [`security`] – GP CCM* nonce/header construction, level 2/3 protection and
+//!   TC-LK key wrapping;
 //! * [`cluster`] – Green Power cluster (0x0021) command codecs used between
 //!   proxies and sinks over the Zigbee network (GP endpoint 242, profile
 //!   0xA1E0);
@@ -14,13 +14,13 @@
 //! * [`dup`] – the GP duplicate filter;
 //! * [`proxy`] (feature `proxy`) – the Proxy Basic state machine and proxy
 //!   table;
-//! * [`sink`] and [`translation`] (feature `sink`) – the GP sink / combo
-//!   state machine, Sink Table and GPD → ZCL command translation;
+//! * [`sink`] and [`translation`] (feature `sink`) – the GP sink / combo state
+//!   machine, Sink Table and GPD → ZCL command translation;
 //! * [`config`] (feature `sink`) – GP Pairing Configuration and Translation
 //!   Table command codecs, and Sink/Proxy Table Response decoders, for sinks
 //!   and commissioning tools;
-//! * [`translation_table`] (feature `translation-table`) – the sink's
-//!   per-GPD Translation Table and paired endpoints;
+//! * [`translation_table`] (feature `translation-table`) – the sink's per-GPD
+//!   Translation Table and paired endpoints;
 //! * [`gpd`] (feature `gpd`) – Green Power Device-side transmission helpers.
 //!
 //! The crate never touches a radio, a clock or flash directly. Callers feed
@@ -43,18 +43,12 @@ pub mod frame;
 pub mod security;
 pub mod types;
 
-#[cfg(feature = "sink")]
-pub mod config;
-#[cfg(feature = "proxy")]
-pub mod counter;
-#[cfg(feature = "gpd")]
-pub mod gpd;
-#[cfg(feature = "proxy")]
-pub mod proxy;
-#[cfg(feature = "sink")]
-pub mod sink;
-#[cfg(feature = "sink")]
-pub mod translation;
+#[cfg(feature = "sink")] pub mod config;
+#[cfg(feature = "proxy")] pub mod counter;
+#[cfg(feature = "gpd")] pub mod gpd;
+#[cfg(feature = "proxy")] pub mod proxy;
+#[cfg(feature = "sink")] pub mod sink;
+#[cfg(feature = "sink")] pub mod translation;
 #[cfg(feature = "translation-table")]
 pub mod translation_table;
 

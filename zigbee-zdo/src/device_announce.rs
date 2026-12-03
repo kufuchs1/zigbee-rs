@@ -3,10 +3,9 @@
 //! After a device joins a network it broadcasts a `Device_annce` so that
 //! other devices can update their address mappings.
 
+use crate::{DEVICE_ANNCE, ZdoError, ZdoLayer};
 use zigbee_mac::MacDriver;
 use zigbee_types::{IeeeAddress, ShortAddress};
-
-use crate::{DEVICE_ANNCE, ZdoError, ZdoLayer};
 
 // ── Device_annce payload ────────────────────────────────────────
 
@@ -17,8 +16,8 @@ use crate::{DEVICE_ANNCE, ZdoError, ZdoLayer};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceAnnounce {
-    pub nwk_addr: ShortAddress,
-    pub ieee_addr: IeeeAddress,
+    pub nwk_addr:   ShortAddress,
+    pub ieee_addr:  IeeeAddress,
     pub capability: u8,
 }
 
@@ -42,11 +41,7 @@ impl DeviceAnnounce {
         let nwk_addr = ShortAddress(u16::from_le_bytes([data[0], data[1]]));
         let mut ieee_addr = [0u8; 8];
         ieee_addr.copy_from_slice(&data[2..10]);
-        Ok(Self {
-            nwk_addr,
-            ieee_addr,
-            capability: data[10],
-        })
+        Ok(Self { nwk_addr, ieee_addr, capability: data[10] })
     }
 }
 
@@ -56,8 +51,8 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// Broadcast a `Device_annce` for this node (should be called after join).
     pub async fn send_device_annce(&mut self) -> Result<(), ZdoError> {
         let annce = DeviceAnnounce {
-            nwk_addr: self.local_nwk_addr(),
-            ieee_addr: self.local_ieee_addr(),
+            nwk_addr:   self.local_nwk_addr(),
+            ieee_addr:  self.local_ieee_addr(),
             capability: self.node_descriptor().mac_capabilities,
         };
 
@@ -71,10 +66,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// Process an incoming `Device_annce` (called by the handler).
     ///
     /// Updates the NWK neighbor table with the announced address mapping.
-    pub(crate) fn process_device_annce(
-        &mut self,
-        payload: &[u8],
-    ) -> Result<DeviceAnnounce, ZdoError> {
+    pub(crate) fn process_device_annce(&mut self, payload: &[u8]) -> Result<DeviceAnnounce, ZdoError> {
         let annce = DeviceAnnounce::parse(payload)?;
         log::info!(
             "Device_annce: NWK=0x{:04X} IEEE={:02X?} cap=0x{:02X}",
@@ -87,8 +79,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         // conflict is detected, so this goes through the NWK layer's conflict
         // check rather than overwriting the mapping unconditionally; a conflict
         // is parked as a NWK lifecycle outcome for the runtime.
-        self.nwk_mut()
-            .note_announced_address(annce.nwk_addr, annce.ieee_addr);
+        self.nwk_mut().note_announced_address(annce.nwk_addr, annce.ieee_addr);
         Ok(annce)
     }
 }

@@ -1,13 +1,14 @@
 #![cfg(not(feature = "router"))]
 
-use core::future::Future;
-use core::task::{Context, Poll, Waker};
-
+use core::{
+    future::Future,
+    task::{Context, Poll, Waker},
+};
 use zigbee_mac::mock::MockMac;
-use zigbee_runtime::ZigbeeDevice;
-use zigbee_runtime::event_loop::StartError;
-use zigbee_runtime::security_store::{
-    PersistentSecurityState, RamSecurityStateStore, SecurityStateStore, SecurityStoreError,
+use zigbee_runtime::{
+    ZigbeeDevice,
+    event_loop::StartError,
+    security_store::{PersistentSecurityState, RamSecurityStateStore, SecurityStateStore, SecurityStoreError},
 };
 use zigbee_types::ShortAddress;
 

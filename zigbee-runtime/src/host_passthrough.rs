@@ -23,11 +23,9 @@
 //! it.
 
 use core::cell::RefCell;
-
 use critical_section::Mutex;
 use heapless::{Deque, Vec};
-use zigbee_aps::apsde::ApsdeDataIndication;
-use zigbee_aps::{ApsAddress, ApsAddressMode, ApsRxSecurity};
+use zigbee_aps::{ApsAddress, ApsAddressMode, ApsRxSecurity, apsde::ApsdeDataIndication};
 use zigbee_types::{IeeeAddress, MacAddress};
 
 /// Largest ASDU forwarded; longer frames are dropped and counted.
@@ -41,59 +39,48 @@ const GP_ENDPOINT: u8 = 242;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostIndication {
     /// ZRHP `dst_mode`: `0x01` group, `0x02` unicast, `0x0F` broadcast.
-    pub dst_mode: u8,
-    pub dst: u16,
-    pub dst_ep: u8,
-    pub src_nwk: u16,
-    pub src_ieee: Option<IeeeAddress>,
-    pub src_ep: u8,
-    pub profile: u16,
-    pub cluster: u16,
-    pub nwk_secured: bool,
+    pub dst_mode:       u8,
+    pub dst:            u16,
+    pub dst_ep:         u8,
+    pub src_nwk:        u16,
+    pub src_ieee:       Option<IeeeAddress>,
+    pub src_ep:         u8,
+    pub profile:        u16,
+    pub cluster:        u16,
+    pub nwk_secured:    bool,
     /// APS-secured with a link key (independent of `nwk_secured`).
-    pub aps_secured: bool,
+    pub aps_secured:    bool,
     /// ZRHP `key_source` of an APS-secured frame: 0 n/a, 1 global Trust
     /// Center link key, 2 unique Trust Center link key, 3 application link
     /// key.
-    pub key_source: u8,
+    pub key_source:     u8,
     pub handled_by_ncp: bool,
-    pub lqi: u8,
+    pub lqi:            u8,
     /// Last hop RSSI in dBm; -128 when the PHY does not measure it.
-    pub rssi: i8,
-    pub last_hop_nwk: u16,
-    pub aps_counter: u8,
-    pub asdu: Vec<u8, MAX_HOST_ASDU>,
+    pub rssi:           i8,
+    pub last_hop_nwk:   u16,
+    pub aps_counter:    u8,
+    pub asdu:           Vec<u8, MAX_HOST_ASDU>,
 }
 
 struct State {
-    queue: Deque<HostIndication, HOST_QUEUE_LEN>,
+    queue:   Deque<HostIndication, HOST_QUEUE_LEN>,
     dropped: u32,
 }
 
-static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
-    queue: Deque::new(),
-    dropped: 0,
-}));
+static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State { queue: Deque::new(), dropped: 0 }));
 
 /// Oldest queued indication.
-pub fn take() -> Option<HostIndication> {
-    critical_section::with(|cs| STATE.borrow_ref_mut(cs).queue.pop_front())
-}
+pub fn take() -> Option<HostIndication> { critical_section::with(|cs| STATE.borrow_ref_mut(cs).queue.pop_front()) }
 
 /// Indications dropped since the last call (queue full or ASDU too long).
-pub fn take_dropped() -> u32 {
-    critical_section::with(|cs| core::mem::take(&mut STATE.borrow_ref_mut(cs).dropped))
-}
+pub fn take_dropped() -> u32 { critical_section::with(|cs| core::mem::take(&mut STATE.borrow_ref_mut(cs).dropped)) }
 
 /// Empty the queue (network left or reset).
-pub fn clear() {
-    critical_section::with(|cs| STATE.borrow_ref_mut(cs).queue.clear());
-}
+pub fn clear() { critical_section::with(|cs| STATE.borrow_ref_mut(cs).queue.clear()); }
 
 /// Whether `endpoint` belongs to the host.
-pub const fn is_host_endpoint(endpoint: u8) -> bool {
-    matches!(endpoint, 1..=240 | 0xFF)
-}
+pub const fn is_host_endpoint(endpoint: u8) -> bool { matches!(endpoint, 1..=240 | 0xFF) }
 
 /// Copy an indication for the host. Returns `true` when the frame belongs
 /// to the host only and the runtime must not dispatch it further.
@@ -109,14 +96,7 @@ pub(crate) fn capture(
     if dst_ep == GP_ENDPOINT {
         return false;
     }
-    copy(
-        indication,
-        mac_source,
-        rssi,
-        nwk_secured,
-        aps_security,
-        src_ieee,
-    );
+    copy(indication, mac_source, rssi, nwk_secured, aps_security, src_ieee);
     is_host_endpoint(dst_ep)
 }
 
@@ -248,16 +228,10 @@ impl<M: zigbee_mac::MacDriver, R: crate::role::DeviceRole> crate::ZigbeeDevice<M
             profile_id,
             device_id,
             device_version,
-            input_clusters: Vec::from_slice(input_clusters)
-                .map_err(|_| HostEndpointError::TooManyClusters)?,
-            output_clusters: Vec::from_slice(output_clusters)
-                .map_err(|_| HostEndpointError::TooManyClusters)?,
+            input_clusters: Vec::from_slice(input_clusters).map_err(|_| HostEndpointError::TooManyClusters)?,
+            output_clusters: Vec::from_slice(output_clusters).map_err(|_| HostEndpointError::TooManyClusters)?,
         };
-        self.bdb
-            .zdo_mut()
-            .upsert_endpoint(descriptor)
-            .map(|_| ())
-            .map_err(|_| HostEndpointError::RegistryFull)
+        self.bdb.zdo_mut().upsert_endpoint(descriptor).map(|_| ()).map_err(|_| HostEndpointError::RegistryFull)
     }
 
     /// Remove endpoint `endpoint` from the ZDO server's registry.
@@ -295,74 +269,24 @@ mod tests {
         let _ = take_dropped();
         let hop = MacAddress::Short(PanId(0x1A62), ShortAddress(0x5678));
         let plain = ApsRxSecurity::default();
-        let secured = ApsRxSecurity {
-            aps_secured: true,
-            key_source: zigbee_aps::ApsRxKeySource::UniqueTrustCenter,
-        };
-        assert!(capture(
-            &indication(1, 0x0006, &[1, 2]),
-            &hop,
-            -61,
-            true,
-            secured,
-            None
-        ));
-        assert!(!capture(
-            &indication(0, 0x0005, &[9]),
-            &hop,
-            -128,
-            true,
-            plain,
-            None
-        ));
-        assert!(!capture(
-            &indication(242, 0x0021, &[0]),
-            &hop,
-            -40,
-            true,
-            plain,
-            None
-        ));
+        let secured = ApsRxSecurity { aps_secured: true, key_source: zigbee_aps::ApsRxKeySource::UniqueTrustCenter };
+        assert!(capture(&indication(1, 0x0006, &[1, 2]), &hop, -61, true, secured, None));
+        assert!(!capture(&indication(0, 0x0005, &[9]), &hop, -128, true, plain, None));
+        assert!(!capture(&indication(242, 0x0021, &[0]), &hop, -40, true, plain, None));
         let first = take().unwrap();
-        assert_eq!(
-            (
-                first.dst_mode,
-                first.dst_ep,
-                first.src_nwk,
-                first.last_hop_nwk
-            ),
-            (0x02, 1, 0x1234, 0x5678)
-        );
+        assert_eq!((first.dst_mode, first.dst_ep, first.src_nwk, first.last_hop_nwk), (0x02, 1, 0x1234, 0x5678));
         assert_eq!(first.asdu.as_slice(), &[1, 2]);
         assert!(!first.handled_by_ncp);
-        assert_eq!(
-            (
-                first.rssi,
-                first.aps_secured,
-                first.key_source,
-                first.nwk_secured
-            ),
-            (-61, true, 2, true)
-        );
+        assert_eq!((first.rssi, first.aps_secured, first.key_source, first.nwk_secured), (-61, true, 2, true));
         let zdo = take().unwrap();
         assert!(zdo.handled_by_ncp);
-        assert_eq!(
-            (zdo.rssi, zdo.aps_secured, zdo.key_source),
-            (-128, false, 0)
-        );
+        assert_eq!((zdo.rssi, zdo.aps_secured, zdo.key_source), (-128, false, 0));
         assert_eq!(take(), None);
 
         for _ in 0..HOST_QUEUE_LEN + 2 {
             capture(&indication(1, 0x0006, &[0]), &hop, -50, true, plain, None);
         }
-        assert!(capture(
-            &indication(1, 0x0006, &[0; 200]),
-            &hop,
-            -50,
-            true,
-            plain,
-            None
-        ));
+        assert!(capture(&indication(1, 0x0006, &[0; 200]), &hop, -50, true, plain, None));
         assert_eq!(take_dropped(), 3);
         clear();
     }

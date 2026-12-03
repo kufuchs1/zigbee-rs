@@ -3,12 +3,12 @@
 //! Follows GSDK 4.5.0 `em_emu.c` `EMU_EnterEM2`:
 //!
 //! * Series 2 restores the HF oscillators on demand in hardware, so no CMU
-//!   save/restore is needed; the only `EMU_Save`/`EMU_Restore` work on
-//!   xG22 is the DPLL, which this HAL does not use (SYSCLK = HFXO).
-//! * xG22 (`_SILICON_LABS_GECKO_INTERNAL_SDID_205`) executes the `WFI`
-//!   from RAM inside a critical section and, with a debugger attached,
-//!   spins a few cycles after wake (`ramWFI`). This module does the same
-//!   on both dies: the RAM function is a few bytes and harmless on xG21.
+//!   save/restore is needed; the only `EMU_Save`/`EMU_Restore` work on xG22 is
+//!   the DPLL, which this HAL does not use (SYSCLK = HFXO).
+//! * xG22 (`_SILICON_LABS_GECKO_INTERNAL_SDID_205`) executes the `WFI` from RAM
+//!   inside a critical section and, with a debugger attached, spins a few
+//!   cycles after wake (`ramWFI`). This module does the same on both dies: the
+//!   RAM function is a few bytes and harmless on xG21.
 //!
 //! Wake sources in EM2 are the LF peripherals (RTCC here) and GPIO ports
 //! A/B. The radio, TIMER0 and USARTs are stopped; register contents are
@@ -17,9 +17,8 @@
 //! The DC-DC converter is left in its reset (bypass) state, so EM2 current
 //! is higher than the datasheet's DC-DC figure.
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use crate::rtcc::{self, Channel};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 const EMU_CTRL: u32 = crate::chip::base::EMU + 0x074;
 const EMU_CTRL_EM2DBGEN: u32 = 1 << 0;
@@ -40,9 +39,7 @@ pub const MAX_FOREIGN_WAKES: u32 = 10_000;
 static EM2_ENTRIES: AtomicU32 = AtomicU32::new(0);
 
 /// Number of EM2 entries so far (wrapping); lab and power diagnostics.
-pub fn em2_entries() -> u32 {
-    EM2_ENTRIES.load(Ordering::Relaxed)
-}
+pub fn em2_entries() -> u32 { EM2_ENTRIES.load(Ordering::Relaxed) }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SleepOutcome {
@@ -62,9 +59,7 @@ pub enum PowerError {
 ///
 /// Disable for representative current measurements; enable while
 /// debugging. GSDK enables it by default in debug builds.
-pub fn set_em2_debug(enable: bool) {
-    unsafe { write(EMU_CTRL + if enable { SET } else { CLR }, EMU_CTRL_EM2DBGEN) };
-}
+pub fn set_em2_debug(enable: bool) { unsafe { write(EMU_CTRL + if enable { SET } else { CLR }, EMU_CTRL_EM2DBGEN) }; }
 
 /// Enter EM2 once unless `abort()` is true with interrupts masked.
 ///
@@ -95,10 +90,7 @@ pub fn enter_em2_unless(abort: impl FnOnce() -> bool) -> bool {
 /// line must be enabled and its handler must clear the flags
 /// ([`rtcc::take_flags`]); the `time-driver` feature provides one.
 /// CC1 is disarmed on every return path.
-pub fn sleep_em2(
-    ticks: u32,
-    mut interrupted: impl FnMut() -> bool,
-) -> Result<SleepOutcome, PowerError> {
+pub fn sleep_em2(ticks: u32, mut interrupted: impl FnMut() -> bool) -> Result<SleepOutcome, PowerError> {
     let deadline = rtcc::arm(Channel::Cc1, ticks);
     let mut foreign = 0u32;
     let outcome = loop {
@@ -193,9 +185,7 @@ unsafe fn write_reg(address: u32, value: u32) {
     let _ = (address, value);
 }
 
-unsafe fn write(address: u32, value: u32) {
-    unsafe { write_reg(address, value) }
-}
+unsafe fn write(address: u32, value: u32) { unsafe { write_reg(address, value) } }
 
 /// Die temperature from the EMU sensor, in 0.01 °C.
 ///
@@ -207,9 +197,7 @@ pub fn die_temperature_centi_celsius() -> i16 {
     quarter_kelvin_to_centi_celsius(raw)
 }
 
-const fn quarter_kelvin_to_centi_celsius(raw: u32) -> i16 {
-    (raw as i32 * 25 - 27_315) as i16
-}
+const fn quarter_kelvin_to_centi_celsius(raw: u32) -> i16 { (raw as i32 * 25 - 27_315) as i16 }
 
 #[cfg(test)]
 mod tests {

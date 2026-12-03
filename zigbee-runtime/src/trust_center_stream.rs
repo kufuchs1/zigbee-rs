@@ -66,13 +66,20 @@
 //! with sustained Trust Center churn must budget erase cycles accordingly;
 //! delta records (spec 8.9 "appends") are not implemented.
 
-use embedded_storage::nor_flash::NorFlash;
-
 use crate::trust_center_store::{
-    MAX_ENCODED_TRUST_CENTER_STATE_LEN, NCP_COUNT_HIGH_RECORD_VERSION, PersistentTrustCenterState,
-    RECORD_MAGIC, RECORD_VERSION, SnapshotSink, SnapshotSource, TRUST_CENTER_JOURNAL_SLOT_SIZE,
-    TrustCenterDeviceJournal, TrustCenterDeviceStore, TrustCenterStoreError,
+    MAX_ENCODED_TRUST_CENTER_STATE_LEN,
+    NCP_COUNT_HIGH_RECORD_VERSION,
+    PersistentTrustCenterState,
+    RECORD_MAGIC,
+    RECORD_VERSION,
+    SnapshotSink,
+    SnapshotSource,
+    TRUST_CENTER_JOURNAL_SLOT_SIZE,
+    TrustCenterDeviceJournal,
+    TrustCenterDeviceStore,
+    TrustCenterStoreError,
 };
+use embedded_storage::nor_flash::NorFlash;
 
 /// Size of one chunk slot (also the single-slot journal's record size).
 pub const TRUST_CENTER_STREAM_SLOT_SIZE: usize = TRUST_CENTER_JOURNAL_SLOT_SIZE;
@@ -104,37 +111,37 @@ const _: () = assert!(MAX_ENCODED_TRUST_CENTER_STATE_LEN <= u32::MAX as usize);
 /// at least [`TRUST_CENTER_STREAM_MIN_SECTOR_SIZE`]). The journal caches only
 /// the location of the current snapshot, not the state itself.
 pub struct TrustCenterStreamJournal<S, const SECTOR_SIZE: usize> {
-    storage: S,
-    sectors: [u32; 2],
-    current: Option<Located>,
-    scanned: bool,
+    storage:  S,
+    sectors:  [u32; 2],
+    current:  Option<Located>,
+    scanned:  bool,
     /// `current` was decoded (load) or written and verified (store), not
     /// only framed: the other sector then holds only older generations.
     #[cfg(feature = "journal-pre-erase")]
     verified: bool,
     /// Pre-erase of the sector not holding `current`.
     #[cfg(feature = "journal-pre-erase")]
-    spare: crate::spare_erase::SpareErase,
+    spare:    crate::spare_erase::SpareErase,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Located {
     generation: u32,
-    sector: usize,
-    slot: usize,
+    sector:     usize,
+    slot:       usize,
     /// Slots the snapshot occupies (1 for a single-slot `ZBTC` record).
-    slots: usize,
+    slots:      usize,
 }
 
 /// Snapshot geometry shared by the writer, the verifier and the reader.
 #[derive(Debug, Clone, Copy)]
 struct Stream {
     /// Trust Center record version of the payload encoding.
-    version: u8,
+    version:    u8,
     generation: u32,
-    total_len: usize,
-    chunks: usize,
-    crc: u32,
+    total_len:  usize,
+    chunks:     usize,
+    crc:        u32,
 }
 
 impl Stream {
@@ -176,13 +183,9 @@ impl<S, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_SIZE> {
         }
     }
 
-    pub fn storage(&self) -> &S {
-        &self.storage
-    }
+    pub fn storage(&self) -> &S { &self.storage }
 
-    pub fn into_storage(self) -> S {
-        self.storage
-    }
+    pub fn into_storage(self) -> S { self.storage }
 }
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_SIZE> {
@@ -196,10 +199,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
         state.validate()?;
         let current = self.current()?;
         let generation = match current {
-            Some(located) => located
-                .generation
-                .checked_add(1)
-                .ok_or(TrustCenterStoreError::GenerationExhausted)?,
+            Some(located) => located.generation.checked_add(1).ok_or(TrustCenterStoreError::GenerationExhausted)?,
             None => 0,
         };
         let stream = Self::stream_for(state, generation)?;
@@ -224,32 +224,25 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
                     .erase_for_rollover(&mut self.storage, sector, start, SECTOR_SIZE as u32)
                     .map_err(|_| TrustCenterStoreError::Hardware)?;
                 #[cfg(not(feature = "journal-pre-erase"))]
-                self.storage
-                    .erase(start, start + SECTOR_SIZE as u32)
-                    .map_err(|_| TrustCenterStoreError::Hardware)?;
+                self.storage.erase(start, start + SECTOR_SIZE as u32).map_err(|_| TrustCenterStoreError::Hardware)?;
             }
             self.write_snapshot(sector, slot, stream, state)
         })();
         match result {
             Ok(()) => {
-                self.current = Some(Located {
-                    generation,
-                    sector,
-                    slot,
-                    slots: stream.chunks,
-                });
+                self.current = Some(Located { generation, sector, slot, slots: stream.chunks });
                 // Written and read back (`write_snapshot` verifies).
                 #[cfg(feature = "journal-pre-erase")]
                 self.set_verified(true);
                 Ok(())
-            }
+            },
             Err(error) => {
                 self.current = None;
                 self.scanned = false;
                 #[cfg(feature = "journal-pre-erase")]
                 self.set_verified(false);
                 Err(error)
-            }
+            },
         }
     }
 
@@ -264,40 +257,24 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
             && PREFIX_LEN.is_multiple_of(S::WRITE_SIZE)
             && COMMIT.len().is_multiple_of(S::WRITE_SIZE)
             && SECTOR_SIZE.is_multiple_of(S::ERASE_SIZE)
-            && self
-                .sectors
-                .iter()
-                .all(|sector| (*sector as usize).is_multiple_of(S::ERASE_SIZE))
+            && self.sectors.iter().all(|sector| (*sector as usize).is_multiple_of(S::ERASE_SIZE))
             && self.sectors.iter().all(|sector| {
-                (*sector as usize)
-                    .checked_add(SECTOR_SIZE)
-                    .is_some_and(|end| end <= self.storage.capacity())
+                (*sector as usize).checked_add(SECTOR_SIZE).is_some_and(|end| end <= self.storage.capacity())
             })
     }
 
-    fn slot_address(&self, sector: usize, slot: usize) -> u32 {
-        self.sectors[sector] + (slot * SLOT) as u32
-    }
+    fn slot_address(&self, sector: usize, slot: usize) -> u32 { self.sectors[sector] + (slot * SLOT) as u32 }
 
-    fn read_slot(
-        &mut self,
-        sector: usize,
-        slot: usize,
-        output: &mut [u8; SLOT],
-    ) -> Result<(), TrustCenterStoreError> {
+    fn read_slot(&mut self, sector: usize, slot: usize, output: &mut [u8; SLOT]) -> Result<(), TrustCenterStoreError> {
         let address = self.slot_address(sector, slot);
-        self.storage
-            .read(address, output)
-            .map_err(|_| TrustCenterStoreError::Hardware)
+        self.storage.read(address, output).map_err(|_| TrustCenterStoreError::Hardware)
     }
 
     fn slot_erased(&mut self, sector: usize, slot: usize) -> Result<bool, TrustCenterStoreError> {
         let base = self.slot_address(sector, slot);
         let mut chunk = [0u8; READBACK];
         for offset in (0..SLOT).step_by(READBACK) {
-            self.storage
-                .read(base + offset as u32, &mut chunk)
-                .map_err(|_| TrustCenterStoreError::Hardware)?;
+            self.storage.read(base + offset as u32, &mut chunk).map_err(|_| TrustCenterStoreError::Hardware)?;
             if chunk.iter().any(|byte| *byte != 0xFF) {
                 return Ok(false);
             }
@@ -321,22 +298,16 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
     /// the commit marker and the whole-snapshot CRC (a single-slot record:
     /// its framing and CRC). `Ok(None)` for anything that is not a complete,
     /// committed snapshot; `Err` only for a storage failure.
-    fn frame_snapshot(
-        &mut self,
-        sector: usize,
-        slot: usize,
-    ) -> Result<Option<Located>, TrustCenterStoreError> {
+    fn frame_snapshot(&mut self, sector: usize, slot: usize) -> Result<Option<Located>, TrustCenterStoreError> {
         let mut buffer = [0u8; SLOT];
         self.read_slot(sector, slot, &mut buffer)?;
         if buffer[0..4] == RECORD_MAGIC {
-            return Ok(
-                TrustCenterDeviceJournal::<S>::frame_record(&buffer).map(|generation| Located {
-                    generation,
-                    sector,
-                    slot,
-                    slots: 1,
-                }),
-            );
+            return Ok(TrustCenterDeviceJournal::<S>::frame_record(&buffer).map(|generation| Located {
+                generation,
+                sector,
+                slot,
+                slots: 1,
+            }));
         }
         let Some(stream) = chunk_header(&buffer, 0) else {
             return Ok(None);
@@ -352,20 +323,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
             if !chunk_matches(&buffer, &stream, chunk) {
                 return Ok(None);
             }
-            crc = crc32_update(
-                crc,
-                &buffer[HEADER_LEN..HEADER_LEN + stream.payload_len(chunk)],
-            );
+            crc = crc32_update(crc, &buffer[HEADER_LEN..HEADER_LEN + stream.payload_len(chunk)]);
         }
         if !crc != stream.crc {
             return Ok(None);
         }
-        Ok(Some(Located {
-            generation: stream.generation,
-            sector,
-            slot,
-            slots: stream.chunks,
-        }))
+        Ok(Some(Located { generation: stream.generation, sector, slot, slots: stream.chunks }))
     }
 
     /// Decode the framed snapshot at `located` into `state` in place,
@@ -380,8 +343,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
         self.read_slot(located.sector, located.slot, &mut buffer)?;
         if buffer[0..4] == RECORD_MAGIC {
             return Ok(located.slots == 1
-                && TrustCenterDeviceJournal::<S>::decode_record_into(&buffer, state)
-                    == Some(located.generation));
+                && TrustCenterDeviceJournal::<S>::decode_record_into(&buffer, state) == Some(located.generation));
         }
         let Some(stream) = chunk_header(&buffer, 0) else {
             return Ok(false);
@@ -410,19 +372,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
     /// Newest complete snapshot by framing and CRCs (no decode), with a
     /// generation below `below` when given. Only candidates newer than the
     /// best so far are validated; a slot's header alone selects candidates.
-    fn newest_framed(
-        &mut self,
-        below: Option<u32>,
-    ) -> Result<Option<Located>, TrustCenterStoreError> {
+    fn newest_framed(&mut self, below: Option<u32>) -> Result<Option<Located>, TrustCenterStoreError> {
         let mut best: Option<Located> = None;
         let mut header = [0u8; READBACK];
         for sector in 0..2 {
             let mut slot = 0;
             while slot < Self::SLOTS_PER_SECTOR {
                 let address = self.slot_address(sector, slot);
-                self.storage
-                    .read(address, &mut header)
-                    .map_err(|_| TrustCenterStoreError::Hardware)?;
+                self.storage.read(address, &mut header).map_err(|_| TrustCenterStoreError::Hardware)?;
                 let candidate = candidate_generation(&header).filter(|generation| {
                     below.is_none_or(|bound| *generation < bound)
                         && best.is_none_or(|current| *generation > current.generation)
@@ -458,10 +415,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
         Ok(self.current)
     }
 
-    fn stream_for(
-        state: &PersistentTrustCenterState,
-        generation: u32,
-    ) -> Result<Stream, TrustCenterStoreError> {
+    fn stream_for(state: &PersistentTrustCenterState, generation: u32) -> Result<Stream, TrustCenterStoreError> {
         // Version 6 while the state needs nothing newer: older firmware
         // keeps reading the table.
         let version = state.record_version();
@@ -474,13 +428,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
         if state.encode_as(&mut crc, version)? != total_len {
             return Err(TrustCenterStoreError::Corrupt);
         }
-        Ok(Stream {
-            version,
-            generation,
-            total_len,
-            chunks,
-            crc: !crc.0,
-        })
+        Ok(Stream { version, generation, total_len, chunks, crc: !crc.0 })
     }
 
     /// Program (`verify == false`) or byte-compare (`verify == true`) the
@@ -493,16 +441,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
         state: &PersistentTrustCenterState,
         verify: bool,
     ) -> Result<(), TrustCenterStoreError> {
-        let mut writer = ChunkWriter {
-            journal: self,
-            sector,
-            slot,
-            stream,
-            chunk: 0,
-            fill: 0,
-            verify,
-            buffer: [0xFF; SLOT],
-        };
+        let mut writer =
+            ChunkWriter { journal: self, sector, slot, stream, chunk: 0, fill: 0, verify, buffer: [0xFF; SLOT] };
         let written = state.encode_as(&mut writer, stream.version)?;
         if written != stream.total_len || writer.fill != 0 || writer.chunk != stream.chunks {
             return Err(TrustCenterStoreError::Hardware);
@@ -522,20 +462,13 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_S
         // flash can only program from SRAM; stage it on the stack.
         let marker = COMMIT;
         let last = self.slot_address(sector, slot + stream.chunks - 1);
-        self.storage
-            .write(last + COMMIT_OFFSET as u32, &marker)
-            .map_err(|_| TrustCenterStoreError::Hardware)?;
+        self.storage.write(last + COMMIT_OFFSET as u32, &marker).map_err(|_| TrustCenterStoreError::Hardware)?;
         self.run_chunks(sector, slot, stream, state, true)
     }
 }
 
-impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterDeviceStore
-    for TrustCenterStreamJournal<S, SECTOR_SIZE>
-{
-    fn load_into(
-        &mut self,
-        state: &mut PersistentTrustCenterState,
-    ) -> Result<bool, TrustCenterStoreError> {
+impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterDeviceStore for TrustCenterStreamJournal<S, SECTOR_SIZE> {
+    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
         if !self.geometry_ok() {
             return Err(TrustCenterStoreError::Hardware);
         }
@@ -596,9 +529,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterDeviceStore
         #[cfg(feature = "journal-pre-erase")]
         self.set_verified(false);
         for sector in self.sectors {
-            self.storage
-                .erase(sector, sector + SECTOR_SIZE as u32)
-                .map_err(|_| TrustCenterStoreError::Hardware)?;
+            self.storage.erase(sector, sector + SECTOR_SIZE as u32).map_err(|_| TrustCenterStoreError::Hardware)?;
         }
         self.scanned = true;
         Ok(())
@@ -626,24 +557,18 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterDeviceStore
     /// its sector). A join stores about ten snapshots; a sector holds eight.
     #[cfg(feature = "journal-pre-erase")]
     fn wants_compaction(&self) -> bool {
-        self.current
-            .filter(|_| self.scanned && self.verified)
-            .is_some_and(|current| {
-                current.slot > 0
-                    && (current.slot + current.slots) * 2 >= Self::SLOTS_PER_SECTOR
-                    && self
-                        .spare
-                        .is_complete(1 - current.sector, SECTOR_SIZE as u32)
-            })
+        self.current.filter(|_| self.scanned && self.verified).is_some_and(|current| {
+            current.slot > 0
+                && (current.slot + current.slots) * 2 >= Self::SLOTS_PER_SECTOR
+                && self.spare.is_complete(1 - current.sector, SECTOR_SIZE as u32)
+        })
     }
 }
 
 /// Generation of a slot that may start a snapshot (a legacy record or chunk
 /// 0), from its header only; full validation follows.
 fn candidate_generation(slot: &[u8]) -> Option<u32> {
-    if slot[0..4] == RECORD_MAGIC
-        || (slot[0..4] == CHUNK_MAGIC && readable_version(slot[4]) && slot[5] == 0)
-    {
+    if slot[0..4] == RECORD_MAGIC || (slot[0..4] == CHUNK_MAGIC && readable_version(slot[4]) && slot[5] == 0) {
         Some(u32::from_le_bytes([slot[8], slot[9], slot[10], slot[11]]))
     } else {
         None
@@ -690,28 +615,18 @@ fn chunk_matches(slot: &[u8; SLOT], stream: &Stream, index: usize) -> bool {
         && slot[7] == 0
         && usize::from(u16::from_le_bytes([slot[16], slot[17]])) == payload_len
         && slot[18..20] == [0, 0]
-        && slot[HEADER_LEN + payload_len..STREAM_CRC_OFFSET]
-            .iter()
-            .all(|byte| *byte == 0xFF)
-        && u32::from_le_bytes(word(slot, CHUNK_CRC_OFFSET))
-            == crate::security_journal::crc32(&slot[..CHUNK_CRC_OFFSET])
+        && slot[HEADER_LEN + payload_len..STREAM_CRC_OFFSET].iter().all(|byte| *byte == 0xFF)
+        && u32::from_le_bytes(word(slot, CHUNK_CRC_OFFSET)) == crate::security_journal::crc32(&slot[..CHUNK_CRC_OFFSET])
         && (!last || slot[COMMIT_OFFSET..COMMIT_OFFSET + 4] == COMMIT)
 }
 
 /// Chunk encodings this build reads: the current one, and version 6 (before
 /// the EZSP hashed link-key root), so an update keeps the Trust Center
 /// table; the next store writes the current version.
-fn readable_version(version: u8) -> bool {
-    version == RECORD_VERSION || version == NCP_COUNT_HIGH_RECORD_VERSION
-}
+fn readable_version(version: u8) -> bool { version == RECORD_VERSION || version == NCP_COUNT_HIGH_RECORD_VERSION }
 
 fn word(slot: &[u8; SLOT], offset: usize) -> [u8; 4] {
-    [
-        slot[offset],
-        slot[offset + 1],
-        slot[offset + 2],
-        slot[offset + 3],
-    ]
+    [slot[offset], slot[offset + 1], slot[offset + 2], slot[offset + 3]]
 }
 
 /// Incremental form of `security_journal::crc32` (same polynomial):
@@ -742,13 +657,13 @@ impl SnapshotSink for CrcSink {
 /// prefix or compares the whole slot with flash.
 struct ChunkWriter<'a, S, const SECTOR_SIZE: usize> {
     journal: &'a mut TrustCenterStreamJournal<S, SECTOR_SIZE>,
-    sector: usize,
-    slot: usize,
-    stream: Stream,
-    chunk: usize,
-    fill: usize,
-    verify: bool,
-    buffer: [u8; SLOT],
+    sector:  usize,
+    slot:    usize,
+    stream:  Stream,
+    chunk:   usize,
+    fill:    usize,
+    verify:  bool,
+    buffer:  [u8; SLOT],
 }
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkWriter<'_, S, SECTOR_SIZE> {
@@ -767,8 +682,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkWriter<'_, S, SECTOR_SIZE> {
         buffer[12..16].copy_from_slice(&(self.stream.total_len as u32).to_le_bytes());
         buffer[16..18].copy_from_slice(&(self.fill as u16).to_le_bytes());
         buffer[18..20].fill(0);
-        buffer[STREAM_CRC_OFFSET..STREAM_CRC_OFFSET + 4]
-            .copy_from_slice(&self.stream.crc.to_le_bytes());
+        buffer[STREAM_CRC_OFFSET..STREAM_CRC_OFFSET + 4].copy_from_slice(&self.stream.crc.to_le_bytes());
         let crc = crate::security_journal::crc32(&buffer[..CHUNK_CRC_OFFSET]);
         buffer[CHUNK_CRC_OFFSET..CHUNK_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         let address = self.journal.slot_address(self.sector, self.slot + index);
@@ -787,10 +701,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkWriter<'_, S, SECTOR_SIZE> {
                 }
             }
         } else {
-            self.journal
-                .storage
-                .write(address, &buffer[..PREFIX_LEN])
-                .map_err(|_| TrustCenterStoreError::Hardware)?;
+            self.journal.storage.write(address, &buffer[..PREFIX_LEN]).map_err(|_| TrustCenterStoreError::Hardware)?;
         }
         self.buffer = [0xFF; SLOT];
         self.fill = 0;
@@ -807,8 +718,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SnapshotSink for ChunkWriter<'_, S, 
             }
             let capacity = self.stream.payload_len(self.chunk);
             let take = bytes.len().min(capacity - self.fill);
-            self.buffer[HEADER_LEN + self.fill..HEADER_LEN + self.fill + take]
-                .copy_from_slice(&bytes[..take]);
+            self.buffer[HEADER_LEN + self.fill..HEADER_LEN + self.fill + take].copy_from_slice(&bytes[..take]);
             self.fill += take;
             bytes = &bytes[take..];
             if self.fill == capacity {
@@ -821,15 +731,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SnapshotSink for ChunkWriter<'_, S, 
 
 /// Reads a validated snapshot's payload chunk by chunk (one slot buffer).
 struct ChunkSource<'a, S, const SECTOR_SIZE: usize> {
-    journal: &'a mut TrustCenterStreamJournal<S, SECTOR_SIZE>,
-    sector: usize,
-    slot: usize,
-    stream: Stream,
+    journal:  &'a mut TrustCenterStreamJournal<S, SECTOR_SIZE>,
+    sector:   usize,
+    slot:     usize,
+    stream:   Stream,
     position: usize,
-    loaded: Option<usize>,
-    buffer: &'a mut [u8; SLOT],
+    loaded:   Option<usize>,
+    buffer:   &'a mut [u8; SLOT],
     /// A storage error is reported as `Hardware`, never as corruption.
-    error: Option<TrustCenterStoreError>,
+    error:    Option<TrustCenterStoreError>,
 }
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkSource<'_, S, SECTOR_SIZE> {
@@ -841,10 +751,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkSource<'_, S, SECTOR_SIZE> {
         let chunk = index / TRUST_CENTER_STREAM_PAYLOAD_PER_CHUNK;
         if self.loaded != Some(chunk) {
             self.loaded = None;
-            if let Err(error) = self
-                .journal
-                .read_slot(self.sector, self.slot + chunk, self.buffer)
-            {
+            if let Err(error) = self.journal.read_slot(self.sector, self.slot + chunk, self.buffer) {
                 self.error = Some(error);
                 return Err(error);
             }
@@ -859,9 +766,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkSource<'_, S, SECTOR_SIZE> {
 }
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> SnapshotSource for ChunkSource<'_, S, SECTOR_SIZE> {
-    fn remaining(&self) -> usize {
-        self.stream.total_len - self.position
-    }
+    fn remaining(&self) -> usize { self.stream.total_len - self.position }
 
     fn take(&mut self, out: &mut [u8]) -> Result<(), TrustCenterStoreError> {
         if out.len() > self.remaining() {
@@ -875,10 +780,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SnapshotSource for ChunkSource<'_, S
     }
 
     fn byte_at(&mut self, index: usize) -> Result<u8, TrustCenterStoreError> {
-        let absolute = self
-            .position
-            .checked_add(index)
-            .ok_or(TrustCenterStoreError::Corrupt)?;
+        let absolute = self.position.checked_add(index).ok_or(TrustCenterStoreError::Corrupt)?;
         self.at(absolute)
     }
 }
@@ -887,16 +789,21 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SnapshotSource for ChunkSource<'_, S
 mod tests {
     use super::*;
     use crate::trust_center_store::{
-        MAX_APPLICATION_KEY_REQUESTS, MAX_PENDING_UNKNOWN_REMOVALS, NetworkKeyRotation,
-        NetworkKeyRotationPhase, PendingApplicationLinkKey, PendingTrustCenterLinkKey,
-        PendingUnknownRemoval, PersistentTrustCenterDevice, TRUST_CENTER_JOURNAL_SECTOR_SIZE,
+        MAX_APPLICATION_KEY_REQUESTS,
+        MAX_PENDING_UNKNOWN_REMOVALS,
+        NetworkKeyRotation,
+        NetworkKeyRotationPhase,
+        PendingApplicationLinkKey,
+        PendingTrustCenterLinkKey,
+        PendingUnknownRemoval,
+        PersistentTrustCenterDevice,
+        TRUST_CENTER_JOURNAL_SECTOR_SIZE,
     };
     use embedded_storage::nor_flash::{ErrorType, NorFlashErrorKind, ReadNorFlash};
-    use std::vec;
-    use std::vec::Vec;
-    use zigbee_bdb::attributes::NetworkKeyUpdateMethod;
-    use zigbee_bdb::trust_center::{
-        MAX_TRUST_CENTER_DEVICES, TrustCenterDevice, TrustCenterKeyAttributes, TrustCenterKeyOrigin,
+    use std::{vec, vec::Vec};
+    use zigbee_bdb::{
+        attributes::NetworkKeyUpdateMethod,
+        trust_center::{MAX_TRUST_CENTER_DEVICES, TrustCenterDevice, TrustCenterKeyAttributes, TrustCenterKeyOrigin},
     };
     use zigbee_types::ShortAddress;
 
@@ -907,30 +814,21 @@ mod tests {
     struct MockError;
 
     impl embedded_storage::nor_flash::NorFlashError for MockError {
-        fn kind(&self) -> NorFlashErrorKind {
-            NorFlashErrorKind::Other
-        }
+        fn kind(&self) -> NorFlashErrorKind { NorFlashErrorKind::Other }
     }
 
     /// Two 32 KiB sectors. A power cut is simulated by `cut_after`: the
     /// operation that exhausts it programs/erases only its first half and
     /// fails, and every later operation fails.
     struct MockFlash {
-        bytes: Vec<u8>,
+        bytes:     Vec<u8>,
         cut_after: Option<usize>,
-        programs: usize,
-        erases: usize,
+        programs:  usize,
+        erases:    usize,
     }
 
     impl MockFlash {
-        fn new() -> Self {
-            Self {
-                bytes: vec![0xFF; 2 * SECTOR],
-                cut_after: None,
-                programs: 0,
-                erases: 0,
-            }
-        }
+        fn new() -> Self { Self { bytes: vec![0xFF; 2 * SECTOR], cut_after: None, programs: 0, erases: 0 } }
 
         /// Returns `true` when the operation may run completely.
         fn step(&mut self) -> Result<bool, MockError> {
@@ -940,7 +838,7 @@ mod tests {
                 Some(remaining) => {
                     *remaining -= 1;
                     Ok(*remaining != 0)
-                }
+                },
             }
         }
 
@@ -959,22 +857,17 @@ mod tests {
 
         fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
             let start = offset as usize;
-            let source = self
-                .bytes
-                .get(start..start + bytes.len())
-                .ok_or(MockError)?;
+            let source = self.bytes.get(start..start + bytes.len()).ok_or(MockError)?;
             bytes.copy_from_slice(source);
             Ok(())
         }
 
-        fn capacity(&self) -> usize {
-            self.bytes.len()
-        }
+        fn capacity(&self) -> usize { self.bytes.len() }
     }
 
     impl NorFlash for MockFlash {
-        const WRITE_SIZE: usize = 1;
         const ERASE_SIZE: usize = 4096;
+        const WRITE_SIZE: usize = 1;
 
         fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
             let complete = self.step()?;
@@ -989,11 +882,7 @@ mod tests {
             let complete = self.step()?;
             self.programs += 1;
             let start = offset as usize;
-            let len = if complete {
-                bytes.len()
-            } else {
-                bytes.len() / 2
-            };
+            let len = if complete { bytes.len() } else { bytes.len() / 2 };
             let destination = self.bytes.get_mut(start..start + len).ok_or(MockError)?;
             for (dst, src) in destination.iter_mut().zip(bytes) {
                 if (*dst & *src) != *src {
@@ -1031,14 +920,12 @@ mod tests {
             removal_pending: false,
             new_network_key_delivered: index.is_multiple_of(7),
             is_router: Some(index.is_multiple_of(3)),
-            pending_link_key: index
-                .is_multiple_of(11)
-                .then_some(PendingTrustCenterLinkKey {
-                    key: [0xC0 | tag; 16],
-                    outgoing_frame_counter: 1,
-                    outgoing_frame_counter_limit: 0x401,
-                    transported: index.is_multiple_of(2),
-                }),
+            pending_link_key: index.is_multiple_of(11).then_some(PendingTrustCenterLinkKey {
+                key: [0xC0 | tag; 16],
+                outgoing_frame_counter: 1,
+                outgoing_frame_counter_limit: 0x401,
+                transported: index.is_multiple_of(2),
+            }),
         }
     }
 
@@ -1047,8 +934,8 @@ mod tests {
         let mut state = PersistentTrustCenterState::new([0x11; 8]);
         state.set_rotation(Some(NetworkKeyRotation {
             target_sequence: tag,
-            phase: NetworkKeyRotationPhase::Distributing,
-            method: NetworkKeyUpdateMethod::Broadcast,
+            phase:           NetworkKeyRotationPhase::Distributing,
+            method:          NetworkKeyUpdateMethod::Broadcast,
         }));
         for index in 0..devices {
             state.upsert(device(index, tag)).unwrap();
@@ -1056,14 +943,12 @@ mod tests {
         assert!(state.set_global_aps_limit(0x0001_0000 + u32::from(tag)));
         if full {
             for index in 0..MAX_APPLICATION_KEY_REQUESTS {
-                state
-                    .allow_application_key_request(ieee(index), ieee(index + 1))
-                    .unwrap();
+                state.allow_application_key_request(ieee(index), ieee(index + 1)).unwrap();
             }
             state.set_pending_application_key(Some(PendingApplicationLinkKey {
-                initiator_address: ieee(0),
-                responder_address: ieee(1),
-                key: [0xAB; 16],
+                initiator_address:      ieee(0),
+                responder_address:      ieee(1),
+                key:                    [0xAB; 16],
                 delivered_to_initiator: true,
                 delivered_to_responder: false,
             }));
@@ -1071,10 +956,7 @@ mod tests {
                 let mut device_address = [0x99; 8];
                 device_address[0] = index as u8;
                 state
-                    .stage_unknown_removal(PendingUnknownRemoval {
-                        parent_address: [0x44; 8],
-                        device_address,
-                    })
+                    .stage_unknown_removal(PendingUnknownRemoval { parent_address: [0x44; 8], device_address })
                     .unwrap();
             }
         }
@@ -1082,18 +964,12 @@ mod tests {
         state
     }
 
-    fn journal(flash: MockFlash) -> Journal {
-        Journal::new(flash, 0, SECTOR as u32)
-    }
+    fn journal(flash: MockFlash) -> Journal { Journal::new(flash, 0, SECTOR as u32) }
 
-    fn reopen(journal: Journal) -> Journal {
-        self::journal(journal.into_storage().power_on())
-    }
+    fn reopen(journal: Journal) -> Journal { self::journal(journal.into_storage().power_on()) }
 
     impl Journal {
-        fn storage_mut_for_test(&mut self) -> &mut MockFlash {
-            &mut self.storage
-        }
+        fn storage_mut_for_test(&mut self) -> &mut MockFlash { &mut self.storage }
     }
 
     /// `journal-pre-erase`: once the current snapshot is validated, the
@@ -1117,11 +993,7 @@ mod tests {
             journal.store(&state(1, tag, false)).unwrap();
         }
         assert_eq!(journal.current.map(|located| located.sector), Some(1));
-        assert_eq!(
-            journal.storage().erases,
-            erases,
-            "rollover without an erase"
-        );
+        assert_eq!(journal.storage().erases, erases, "rollover without an erase");
 
         let mut journal = reopen(journal);
         assert_eq!(journal.load(), Ok(Some(state(1, 8, false))));
@@ -1195,11 +1067,7 @@ mod tests {
         for tag in 2..=9 {
             journal.store(&state(2, tag, false)).unwrap();
         }
-        assert_eq!(
-            journal.storage().erases,
-            erases + 1,
-            "after a reboot the rollover erases the whole sector"
-        );
+        assert_eq!(journal.storage().erases, erases + 1, "after a reboot the rollover erases the whole sector");
         let mut journal = reopen(journal);
         assert_eq!(journal.load(), Ok(Some(state(2, 9, false))));
     }
@@ -1207,11 +1075,7 @@ mod tests {
     #[test]
     fn a_full_256_device_snapshot_streams_across_five_chunks_and_round_trips() {
         // 256 devices in five chunks; `ncp-capacity-compact`: 128 in three.
-        let (devices, chunks) = if cfg!(feature = "ncp-capacity-compact") {
-            (128, 3)
-        } else {
-            (256, 5)
-        };
+        let (devices, chunks) = if cfg!(feature = "ncp-capacity-compact") { (128, 3) } else { (256, 5) };
         assert_eq!(MAX_TRUST_CENTER_DEVICES, devices);
         let full = state(MAX_TRUST_CENTER_DEVICES, 1, true);
         assert_eq!(full.encoded_len(), MAX_ENCODED_TRUST_CENTER_STATE_LEN);
@@ -1221,24 +1085,13 @@ mod tests {
         let mut journal = journal(MockFlash::new());
         assert_eq!(journal.load(), Ok(None), "erased flash holds no state");
         journal.store(&full).unwrap();
-        assert_eq!(
-            journal.current,
-            Some(Located {
-                generation: 0,
-                sector: 0,
-                slot: 0,
-                slots: chunks
-            })
-        );
+        assert_eq!(journal.current, Some(Located { generation: 0, sector: 0, slot: 0, slots: chunks }));
         let mut journal = reopen(journal);
         assert_eq!(journal.load(), Ok(Some(full.clone())));
         assert_eq!(journal.load().unwrap().unwrap().devices().len(), devices);
         // One more device than the table holds is refused before flash work.
         let mut too_many = full;
-        assert_eq!(
-            too_many.upsert(device(MAX_TRUST_CENTER_DEVICES, 1)),
-            Err(TrustCenterStoreError::Full)
-        );
+        assert_eq!(too_many.upsert(device(MAX_TRUST_CENTER_DEVICES, 1)), Err(TrustCenterStoreError::Full));
     }
 
     #[test]
@@ -1321,38 +1174,23 @@ mod tests {
         let slot = located.sector * (SECTOR / SLOT) + located.slot;
 
         // Payload bit error in a middle chunk.
-        let mut corrupted = MockFlash {
-            bytes: flash.bytes.clone(),
-            ..MockFlash::new()
-        };
+        let mut corrupted = MockFlash { bytes: flash.bytes.clone(), ..MockFlash::new() };
         chunk(&mut corrupted, slot, chunks / 2)[HEADER_LEN + 100] ^= 0x04;
         assert_eq!(journal_load(corrupted), Some(older.clone()));
         // Chunk CRC damaged.
-        let mut corrupted = MockFlash {
-            bytes: flash.bytes.clone(),
-            ..MockFlash::new()
-        };
+        let mut corrupted = MockFlash { bytes: flash.bytes.clone(), ..MockFlash::new() };
         chunk(&mut corrupted, slot, 0)[CHUNK_CRC_OFFSET] ^= 0x01;
         assert_eq!(journal_load(corrupted), Some(older.clone()));
         // No commit marker on the last chunk.
-        let mut uncommitted = MockFlash {
-            bytes: flash.bytes.clone(),
-            ..MockFlash::new()
-        };
+        let mut uncommitted = MockFlash { bytes: flash.bytes.clone(), ..MockFlash::new() };
         chunk(&mut uncommitted, slot, chunks - 1)[COMMIT_OFFSET..COMMIT_OFFSET + 4].fill(0xFF);
         assert_eq!(journal_load(uncommitted), Some(older.clone()));
         // A missing middle chunk (erased slot).
-        let mut missing = MockFlash {
-            bytes: flash.bytes.clone(),
-            ..MockFlash::new()
-        };
+        let mut missing = MockFlash { bytes: flash.bytes.clone(), ..MockFlash::new() };
         chunk(&mut missing, slot, chunks - 2).fill(0xFF);
         assert_eq!(journal_load(missing), Some(older.clone()));
         // A chunk from another generation spliced in.
-        let mut spliced = MockFlash {
-            bytes: flash.bytes.clone(),
-            ..MockFlash::new()
-        };
+        let mut spliced = MockFlash { bytes: flash.bytes.clone(), ..MockFlash::new() };
         let foreign = chunk(&mut spliced, slot, 1);
         foreign[8] ^= 0x01;
         let crc = crate::security_journal::crc32(&foreign[..CHUNK_CRC_OFFSET]);
@@ -1372,14 +1210,7 @@ mod tests {
         let invalid = PersistentTrustCenterState::new([0; 8]);
         let located = journal.current.unwrap();
         let stream = Journal::stream_for(&invalid, 1).unwrap();
-        journal
-            .write_snapshot(
-                located.sector,
-                located.slot + located.slots,
-                stream,
-                &invalid,
-            )
-            .unwrap();
+        journal.write_snapshot(located.sector, located.slot + located.slots, stream, &invalid).unwrap();
         // The load decodes in place into a non-empty destination and falls
         // back to the older snapshot.
         let mut journal = reopen(journal);
@@ -1402,9 +1233,7 @@ mod tests {
         assert_eq!(journal.load_into(&mut loaded), Ok(false));
     }
 
-    fn journal_load(flash: MockFlash) -> Option<PersistentTrustCenterState> {
-        journal(flash).load().unwrap()
-    }
+    fn journal_load(flash: MockFlash) -> Option<PersistentTrustCenterState> { journal(flash).load().unwrap() }
 
     #[test]
     fn generation_wraparound_is_refused_without_touching_flash() {
@@ -1416,10 +1245,7 @@ mod tests {
         let mut journal = reopen(journal);
         assert_eq!(journal.load(), Ok(Some(last.clone())));
         let before = journal.storage().bytes.clone();
-        assert_eq!(
-            journal.store(&state(3, 10, false)),
-            Err(TrustCenterStoreError::GenerationExhausted)
-        );
+        assert_eq!(journal.store(&state(3, 10, false)), Err(TrustCenterStoreError::GenerationExhausted));
         assert_eq!(journal.storage().bytes, before);
         assert_eq!(journal.load(), Ok(Some(last)));
     }
@@ -1443,11 +1269,7 @@ mod tests {
         let next = state(MAX_TRUST_CENTER_DEVICES, 4, true);
         journal.store(&next).unwrap();
         let located = journal.current.unwrap();
-        assert_eq!(
-            (located.generation, located.slot),
-            (2, 1),
-            "appended after the record"
-        );
+        assert_eq!((located.generation, located.slot), (2, 1), "appended after the record");
         assert_eq!(reopen(journal).load(), Ok(Some(next)));
         const { assert!(TRUST_CENTER_JOURNAL_SECTOR_SIZE == SLOT) };
     }

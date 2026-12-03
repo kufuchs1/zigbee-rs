@@ -12,7 +12,7 @@ pub const DUPLICATE_TIMEOUT_MS: u32 = 2_000;
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    gpd: GpdId,
+    gpd:     GpdId,
     counter: u32,
     seen_ms: u32,
 }
@@ -20,30 +20,20 @@ struct Entry {
 /// Fixed-capacity duplicate filter.
 #[derive(Debug)]
 pub struct DuplicateFilter<const N: usize> {
-    entries: [Option<Entry>; N],
-    next: usize,
+    entries:    [Option<Entry>; N],
+    next:       usize,
     timeout_ms: u32,
 }
 
 impl<const N: usize> Default for DuplicateFilter<N> {
-    fn default() -> Self {
-        Self::new(DUPLICATE_TIMEOUT_MS)
-    }
+    fn default() -> Self { Self::new(DUPLICATE_TIMEOUT_MS) }
 }
 
 impl<const N: usize> DuplicateFilter<N> {
     /// Create a filter with the given timeout.
-    pub const fn new(timeout_ms: u32) -> Self {
-        Self {
-            entries: [None; N],
-            next: 0,
-            timeout_ms,
-        }
-    }
+    pub const fn new(timeout_ms: u32) -> Self { Self { entries: [None; N], next: 0, timeout_ms } }
 
-    fn expired(&self, e: &Entry, now_ms: u32) -> bool {
-        now_ms.wrapping_sub(e.seen_ms) >= self.timeout_ms
-    }
+    fn expired(&self, e: &Entry, now_ms: u32) -> bool { now_ms.wrapping_sub(e.seen_ms) >= self.timeout_ms }
 
     /// Returns `true` if the frame is a duplicate; otherwise records it.
     ///
@@ -56,12 +46,12 @@ impl<const N: usize> DuplicateFilter<N> {
                 Some(e) if self.expired(&e, now_ms) => {
                     self.entries[i] = None;
                     free.get_or_insert(i);
-                }
+                },
                 Some(e) if e.gpd == *gpd && e.counter == counter => return true,
-                Some(_) => {}
+                Some(_) => {},
                 None => {
                     free.get_or_insert(i);
-                }
+                },
             }
         }
         if N == 0 {
@@ -72,11 +62,7 @@ impl<const N: usize> DuplicateFilter<N> {
             self.next = (self.next + 1) % N;
             s
         });
-        self.entries[slot] = Some(Entry {
-            gpd: *gpd,
-            counter,
-            seen_ms: now_ms,
-        });
+        self.entries[slot] = Some(Entry { gpd: *gpd, counter, seen_ms: now_ms });
         false
     }
 

@@ -1,13 +1,11 @@
 //! gpsSecurityLevel InvolveTC from how this node joined
 //! (`green-power-involve-tc`, gecko_sdk `writeInvolveTCBit`).
 
+use crate::{ZigbeeDevice, role::DeviceRole};
 use zigbee_bdb::attributes::NodeJoinLinkKeyType;
 use zigbee_gp::sink::JoinKind;
 use zigbee_mac::MacDriver;
 use zigbee_nwk::DeviceType;
-
-use crate::ZigbeeDevice;
-use crate::role::DeviceRole;
 
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// How this node joined its network, as InvolveTC needs it: the
@@ -19,16 +17,12 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let zdo = self.bdb.zdo();
         let nwk = zdo.nwk();
         let own_ieee = nwk.nib().ieee_address;
-        if nwk.device_type() == DeviceType::Coordinator
-            || zdo.aps().aib().aps_trust_center_address == own_ieee
-        {
+        if nwk.device_type() == DeviceType::Coordinator || zdo.aps().aib().aps_trust_center_address == own_ieee {
             return JoinKind::TrustCenter;
         }
         match self.bdb.attributes().node_join_link_key_type {
             t if t.is_distributed() => JoinKind::Distributed,
-            NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey => {
-                JoinKind::CentralizedPreconfiguredKey
-            }
+            NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey => JoinKind::CentralizedPreconfiguredKey,
             _ => JoinKind::CentralizedDefaultKey,
         }
     }
@@ -45,11 +39,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             "[GP] sink InvolveTC {} after {:?} join{}",
             set,
             join,
-            if blocks {
-                ": GPD commissioning refused"
-            } else {
-                ""
-            }
+            if blocks { ": GPD commissioning refused" } else { "" }
         );
         blocks
     }
@@ -57,13 +47,11 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 
 #[cfg(all(test, feature = "router"))]
 mod tests {
+    use crate::{ZigbeeDevice, role::Router};
     use zigbee_bdb::attributes::NodeJoinLinkKeyType;
     use zigbee_gp::sink::JoinKind;
     use zigbee_mac::mock::MockMac;
     use zigbee_nwk::DeviceType;
-
-    use crate::ZigbeeDevice;
-    use crate::role::Router;
 
     fn joined_router(key: NodeJoinLinkKeyType) -> ZigbeeDevice<MockMac, Router> {
         let mut device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
@@ -88,10 +76,7 @@ mod tests {
         let mut router = joined_router(NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey);
         assert_eq!(router.gp_join_kind(), JoinKind::CentralizedPreconfiguredKey);
         assert!(router.gp_sink_derive_involve_tc());
-        assert_eq!(
-            router.gp_sink_enter_commissioning(false),
-            Err(zigbee_gp::Error::Unsupported)
-        );
+        assert_eq!(router.gp_sink_enter_commissioning(false), Err(zigbee_gp::Error::Unsupported));
     }
 
     #[test]
@@ -105,12 +90,7 @@ mod tests {
     #[test]
     fn the_trust_center_is_never_stopped() {
         let mut router = joined_router(NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey);
-        router
-            .bdb_mut()
-            .zdo_mut()
-            .aps_mut()
-            .aib_mut()
-            .aps_trust_center_address = [1, 2, 3, 4, 5, 6, 7, 8];
+        router.bdb_mut().zdo_mut().aps_mut().aib_mut().aps_trust_center_address = [1, 2, 3, 4, 5, 6, 7, 8];
         assert_eq!(router.gp_join_kind(), JoinKind::TrustCenter);
         assert!(!router.gp_sink_derive_involve_tc());
         assert!(router.gp_sink().is_trust_center());

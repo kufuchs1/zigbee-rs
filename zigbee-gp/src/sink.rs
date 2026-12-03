@@ -5,16 +5,15 @@
 //! application endpoint ([`crate::translation`]). The caller (normally
 //! `zigbee-runtime`) feeds:
 //!
-//! * GPDFs it received directly ([`Sink::on_gpdf`]) – a combo device
-//!   processes them locally instead of tunnelling them to itself;
+//! * GPDFs it received directly ([`Sink::on_gpdf`]) – a combo device processes
+//!   them locally instead of tunnelling them to itself;
 //! * Green Power cluster commands addressed to the GP server
 //!   ([`Sink::on_server_command`]): GP Notification and GP Commissioning
-//!   Notification from proxies, GP Sink Commissioning Mode and GP Sink
-//!   Table Request;
+//!   Notification from proxies, GP Sink Commissioning Mode and GP Sink Table
+//!   Request;
 //! * GP server attribute reads and writes ([`Sink::read_attribute`],
 //!   [`Sink::write_attribute`]);
-//! * the product's local commissioning button
-//!   ([`Sink::enter_commissioning`]).
+//! * the product's local commissioning button ([`Sink::enter_commissioning`]).
 //!
 //! and drains the network frames ([`Sink::poll`]: GP Pairing, GP Proxy
 //! Commissioning Mode, GP Response, GP Notification Response, GP Sink Table
@@ -50,35 +49,53 @@
 //! `involve-tc` it is writable, derivable from the join (`involve_tc`) and
 //! does not stop a sink that is itself the Trust Center.
 
-use zigbee_crypto::{AesKey, ForwardAesProvider};
-
-use crate::cluster::{
-    CommissioningNotification, GP_CLUSTER_REVISION, Notification, NotificationResponse, Pairing,
-    PairingSink, ProxyCommissioningMode, ProxyInfo, Response, attr, client_cmd, exit_mode,
-    functionality, server_cmd, status,
-};
-use crate::codec::{Reader, Writer};
-use crate::commissioning::{CommissioningPayload, CommissioningReply};
-use crate::dup::DuplicateFilter;
-use crate::frame::{FrameType, Gpdf, GpdfHeader, GpdfParams, MIC_LEN, write_header};
-use crate::proxy::{
-    BROADCAST_RX_ON_WHEN_IDLE, DestAddr, GpTx, GroupChange, MAX_GP_COMMAND_LEN, MAX_SINK_GROUPS,
-    MAX_TX_PAYLOAD, SinkGroup, TxFrame,
-};
 #[cfg(not(feature = "key-provisioning"))]
 use crate::security::DEFAULT_TC_LINK_KEY;
-use crate::security::{self, Direction, GpdPayload, WrappedKey};
-use crate::translation::{self, Translation};
-use crate::types::{
-    ApplicationId, CommunicationMode, GpdId, IeeeAddress, KeyType, SecurityLevel, cmd, derive_alias,
+use crate::{
+    Error,
+    Result,
+    cluster::{
+        CommissioningNotification,
+        GP_CLUSTER_REVISION,
+        Notification,
+        NotificationResponse,
+        Pairing,
+        PairingSink,
+        ProxyCommissioningMode,
+        ProxyInfo,
+        Response,
+        attr,
+        client_cmd,
+        exit_mode,
+        functionality,
+        server_cmd,
+        status,
+    },
+    codec::{Reader, Writer},
+    commissioning::{CommissioningPayload, CommissioningReply},
+    dup::DuplicateFilter,
+    frame::{FrameType, Gpdf, GpdfHeader, GpdfParams, MIC_LEN, write_header},
+    proxy::{
+        BROADCAST_RX_ON_WHEN_IDLE,
+        DestAddr,
+        GpTx,
+        GroupChange,
+        MAX_GP_COMMAND_LEN,
+        MAX_SINK_GROUPS,
+        MAX_TX_PAYLOAD,
+        SinkGroup,
+        TxFrame,
+    },
+    security::{self, Direction, GpdPayload, WrappedKey},
+    translation::{self, Translation},
+    types::{ApplicationId, CommunicationMode, GpdId, IeeeAddress, KeyType, SecurityLevel, cmd, derive_alias},
 };
-use crate::{Error, Result};
+use zigbee_crypto::{AesKey, ForwardAesProvider};
 
 /// Maximum encoded length of one Sink Table entry (options, IEEE GPD ID,
 /// DeviceID, two commissioned groups, alias, radius, security options,
 /// counter, key).
-pub const MAX_SINK_ENTRY_ENCODED_LEN: usize =
-    2 + 9 + 1 + 1 + MAX_SINK_GROUPS * 4 + 2 + 1 + 1 + 4 + 16;
+pub const MAX_SINK_ENTRY_ENCODED_LEN: usize = 2 + 9 + 1 + 1 + MAX_SINK_GROUPS * 4 + 2 + 1 + 1 + 4 + 16;
 /// gpsCommissioningWindow default, s (gecko_sdk `green-power.xml`, 0x00B4).
 pub const DEFAULT_SINK_COMMISSIONING_WINDOW_S: u16 = 180;
 /// Default [`SinkConfig::counter_persist_stride`] (as the proxy).
@@ -213,31 +230,31 @@ pub const PROXIMITY_COMMISSIONING: u32 = 1 << 9;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SinkConfig {
     /// gpsCommunicationMode: the mode new pairings use.
-    pub communication_mode: CommunicationMode,
+    pub communication_mode:      CommunicationMode,
     /// Group of [`CommunicationMode::CommissionedGroupcast`] pairings. The
     /// mode cannot be used without one.
-    pub commissioned_group: Option<u16>,
+    pub commissioned_group:      Option<u16>,
     /// gpsCommissioningExitMode ([`exit_mode_attr`]).
-    pub exit_mode: u8,
+    pub exit_mode:               u8,
     /// gpsCommissioningWindow, s.
-    pub commissioning_window_s: u16,
+    pub commissioning_window_s:  u16,
     /// gpsSecurityLevel ([`security_level_attr`]).
-    pub security_level: u8,
+    pub security_level:          u8,
     /// Groupcast radius sent in GP Pairing (`None` = not sent, stack
     /// default).
-    pub groupcast_radius: Option<u8>,
+    pub groupcast_radius:        Option<u8>,
     /// Local application endpoint that receives translated commands
     /// (`None`: GPD commands are only reported as events).
-    pub endpoint: Option<u8>,
+    pub endpoint:                Option<u8>,
     /// Persist a protected GPD's frame counter after it advanced by this
     /// many values; restore skips ahead by `stride - 1` (as the proxy, see
     /// [`crate::proxy::ProxyConfig::counter_persist_stride`]). Batched
     /// persistence applies to reports; event commands are written exactly
     /// within the budget below ([`crate::counter`]).
-    pub counter_persist_stride: u32,
+    pub counter_persist_stride:  u32,
     /// Exact counter writes allowed in a burst ([`crate::counter`]); 0 keeps
     /// every entry batched.
-    pub exact_counter_burst: u8,
+    pub exact_counter_burst:     u8,
     /// One exact counter write is refilled per this many milliseconds.
     pub exact_counter_refill_ms: u32,
 }
@@ -248,15 +265,15 @@ impl Default for SinkConfig {
     /// level 0b01 (0x01: only levels 2 and 3 are commissioned).
     fn default() -> Self {
         Self {
-            communication_mode: CommunicationMode::DerivedGroupcast,
-            commissioned_group: None,
-            exit_mode: exit_mode_attr::ON_FIRST_PAIRING,
-            commissioning_window_s: DEFAULT_SINK_COMMISSIONING_WINDOW_S,
-            security_level: 0x01,
-            groupcast_radius: None,
-            endpoint: None,
-            counter_persist_stride: DEFAULT_SINK_COUNTER_PERSIST_STRIDE,
-            exact_counter_burst: crate::counter::DEFAULT_EXACT_COUNTER_BURST,
+            communication_mode:      CommunicationMode::DerivedGroupcast,
+            commissioned_group:      None,
+            exit_mode:               exit_mode_attr::ON_FIRST_PAIRING,
+            commissioning_window_s:  DEFAULT_SINK_COMMISSIONING_WINDOW_S,
+            security_level:          0x01,
+            groupcast_radius:        None,
+            endpoint:                None,
+            counter_persist_stride:  DEFAULT_SINK_COUNTER_PERSIST_STRIDE,
+            exact_counter_burst:     crate::counter::DEFAULT_EXACT_COUNTER_BURST,
             exact_counter_refill_ms: crate::counter::DEFAULT_EXACT_COUNTER_REFILL_MS,
         }
     }
@@ -266,38 +283,38 @@ impl Default for SinkConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SinkEntry {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:             GpdId,
     /// Communication mode of the pairing.
     pub communication_mode: CommunicationMode,
     /// GPD MAC sequence number is incremental.
-    pub mac_seq_cap: bool,
+    pub mac_seq_cap:        bool,
     /// GPD can receive (RxOnCapability).
-    pub rx_on_cap: bool,
+    pub rx_on_cap:          bool,
     /// GPD has a fixed location.
-    pub fixed_location: bool,
+    pub fixed_location:     bool,
     /// Assigned alias (`None` = derived alias).
-    pub assigned_alias: Option<u16>,
+    pub assigned_alias:     Option<u16>,
     /// Security level.
-    pub security_level: SecurityLevel,
+    pub security_level:     SecurityLevel,
     /// Key type.
-    pub key_type: KeyType,
+    pub key_type:           KeyType,
     /// GPD key.
-    pub key: Option<AesKey>,
+    pub key:                Option<AesKey>,
     /// Last accepted security frame counter.
-    pub frame_counter: u32,
+    pub frame_counter:      u32,
     /// GPD DeviceID.
-    pub device_id: u8,
+    pub device_id:          u8,
     /// Commissioned groups ([`CommunicationMode::CommissionedGroupcast`]).
-    pub groups: heapless::Vec<SinkGroup, MAX_SINK_GROUPS>,
+    pub groups:             heapless::Vec<SinkGroup, MAX_SINK_GROUPS>,
     /// Groupcast radius (0 = stack default).
-    pub groupcast_radius: u8,
+    pub groupcast_radius:   u8,
     /// Endpoints GP Pairing Configuration paired the GPD to (not part of
     /// the Sink Table attribute; persisted by the runtime's GP journal).
     #[cfg(feature = "translation-table")]
-    pub paired_endpoints: crate::translation_table::PairedEndpoints,
-    persisted_counter: u32,
+    pub paired_endpoints:   crate::translation_table::PairedEndpoints,
+    persisted_counter:      u32,
     /// The last write stored the counter exactly ([`crate::counter`]).
-    counter_exact: bool,
+    counter_exact:          bool,
 }
 
 impl SinkEntry {
@@ -326,9 +343,7 @@ impl SinkEntry {
 
     /// Whether the frame counter is stored exactly (see
     /// [`crate::proxy::ProxyEntry::counter_exact`]).
-    pub fn counter_exact(&self) -> bool {
-        self.counter_exact
-    }
+    pub fn counter_exact(&self) -> bool { self.counter_exact }
 
     /// The entry as restored from storage that recorded the counter mode
     /// `exact` (storage without the mode restores batched: `false`).
@@ -338,10 +353,7 @@ impl SinkEntry {
     }
 
     /// NWK alias of the GPD.
-    pub fn alias(&self) -> u16 {
-        self.assigned_alias
-            .unwrap_or_else(|| derive_alias(&self.gpd_id))
-    }
+    pub fn alias(&self) -> u16 { self.assigned_alias.unwrap_or_else(|| derive_alias(&self.gpd_id)) }
 
     /// GPEP groups this entry needs.
     fn group_ids(&self) -> heapless::Vec<u16, MAX_SINK_GROUPS> {
@@ -349,13 +361,13 @@ impl SinkEntry {
         match self.communication_mode {
             CommunicationMode::DerivedGroupcast => {
                 let _ = groups.push(derive_alias(&self.gpd_id));
-            }
+            },
             CommunicationMode::CommissionedGroupcast => {
                 for g in &self.groups {
                     let _ = groups.push(g.group);
                 }
-            }
-            _ => {}
+            },
+            _ => {},
         }
         groups
     }
@@ -384,7 +396,7 @@ impl SinkEntry {
             GpdId::Ieee { ieee, endpoint } => {
                 w.bytes(&ieee)?;
                 w.u8(endpoint)?;
-            }
+            },
         }
         w.u8(self.device_id)?;
         if self.communication_mode == CommunicationMode::CommissionedGroupcast {
@@ -419,11 +431,8 @@ impl SinkEntry {
             ApplicationId::SrcId => GpdId::SrcId(r.u32()?),
             ApplicationId::Ieee => {
                 let ieee = r.array::<8>()?;
-                GpdId::Ieee {
-                    ieee,
-                    endpoint: r.u8()?,
-                }
-            }
+                GpdId::Ieee { ieee, endpoint: r.u8()? }
+            },
             ApplicationId::Lped => return Err(Error::Unsupported),
         };
         let mut e = Self::new(gpd_id);
@@ -438,10 +447,7 @@ impl SinkEntry {
                 let group = r.u16()?;
                 let alias = r.u16()?;
                 e.groups
-                    .push(SinkGroup {
-                        group,
-                        alias: (alias != 0xFFFF).then_some(alias),
-                    })
+                    .push(SinkGroup { group, alias: (alias != 0xFFFF).then_some(alias) })
                     .map_err(|_| Error::BufferFull)?;
             }
         }
@@ -484,8 +490,7 @@ impl SinkEntry {
         };
         let id = 2..2 + id_len;
         r.bytes(id_len + 1)?;
-        if CommunicationMode::from_bits((o >> 3) as u8) == CommunicationMode::CommissionedGroupcast
-        {
+        if CommunicationMode::from_bits((o >> 3) as u8) == CommunicationMode::CommissionedGroupcast {
             let n = r.u8()? as usize;
             r.bytes(n * 4)?;
         }
@@ -506,20 +511,12 @@ impl SinkEntry {
     }
 
     fn same_except_counter(&mut self, other: &Self) -> bool {
-        let counters = (
-            self.frame_counter,
-            self.persisted_counter,
-            self.counter_exact,
-        );
+        let counters = (self.frame_counter, self.persisted_counter, self.counter_exact);
         self.frame_counter = other.frame_counter;
         self.persisted_counter = other.persisted_counter;
         self.counter_exact = other.counter_exact;
         let same = *self == *other;
-        (
-            self.frame_counter,
-            self.persisted_counter,
-            self.counter_exact,
-        ) = counters;
+        (self.frame_counter, self.persisted_counter, self.counter_exact) = counters;
         same
     }
 }
@@ -528,13 +525,13 @@ impl SinkEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SinkCommissioningMode {
     /// Options ([`sink_commissioning_options`]).
-    pub options: u8,
+    pub options:               u8,
     /// GPM address for security (0xFFFF = none).
     pub gpm_addr_for_security: u16,
     /// GPM address for pairing (0xFFFF = none).
-    pub gpm_addr_for_pairing: u16,
+    pub gpm_addr_for_pairing:  u16,
     /// Sink endpoint (0xFF = all).
-    pub sink_endpoint: u8,
+    pub sink_endpoint:         u8,
 }
 
 impl SinkCommissioningMode {
@@ -552,10 +549,10 @@ impl SinkCommissioningMode {
     pub fn decode(buf: &[u8]) -> Result<Self> {
         let mut r = Reader::new(buf);
         let s = Self {
-            options: r.u8()?,
+            options:               r.u8()?,
             gpm_addr_for_security: r.u16()?,
-            gpm_addr_for_pairing: r.u16()?,
-            sink_endpoint: r.u8()?,
+            gpm_addr_for_pairing:  r.u16()?,
+            sink_endpoint:         r.u8()?,
         };
         r.finish()?;
         Ok(s)
@@ -582,11 +579,8 @@ impl SinkTableRequest {
                 ApplicationId::SrcId => GpdId::SrcId(r.u32()?),
                 ApplicationId::Ieee => {
                     let ieee = r.array::<8>()?;
-                    GpdId::Ieee {
-                        ieee,
-                        endpoint: r.u8()?,
-                    }
-                }
+                    GpdId::Ieee { ieee, endpoint: r.u8()? }
+                },
                 ApplicationId::Lped => return Err(Error::Unsupported),
             }),
             1 => Self::ByIndex(r.u8()?),
@@ -607,13 +601,13 @@ impl SinkTableRequest {
                     GpdId::Ieee { ieee, endpoint } => {
                         w.bytes(&ieee)?;
                         w.u8(endpoint)?;
-                    }
+                    },
                 }
-            }
+            },
             Self::ByIndex(i) => {
                 w.u8(0x08)?;
                 w.u8(*i)?;
-            }
+            },
         }
         Ok(w.len())
     }
@@ -623,15 +617,15 @@ impl SinkTableRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerCommand<'a> {
     /// NWK source.
-    pub src_nwk: u16,
+    pub src_nwk:    u16,
     /// APS unicast to this node (not group or broadcast).
-    pub unicast: bool,
+    pub unicast:    bool,
     /// ZCL transaction sequence number.
-    pub tsn: u8,
+    pub tsn:        u8,
     /// ZCL command identifier ([`server_cmd`]).
     pub command_id: u8,
     /// ZCL payload.
-    pub payload: &'a [u8],
+    pub payload:    &'a [u8],
 }
 
 /// Why a frame did not change the sink.
@@ -713,7 +707,7 @@ pub enum SinkEvent {
     /// Sink commissioning mode entered.
     CommissioningEntered {
         /// Window, `None` when it ends only on pairing or explicit exit.
-        window_s: Option<u16>,
+        window_s:        Option<u16>,
         /// GP Proxy Commissioning Mode was broadcast to the proxies.
         involve_proxies: bool,
     },
@@ -722,7 +716,7 @@ pub enum SinkEvent {
     /// A GPD was commissioned.
     Commissioned {
         /// GPD identity.
-        gpd_id: GpdId,
+        gpd_id:    GpdId,
         /// GPD DeviceID.
         device_id: u8,
     },
@@ -741,13 +735,13 @@ pub enum SinkEvent {
     /// An authenticated, fresh GPD command without a built-in translation.
     GpdCommand {
         /// GPD identity.
-        gpd_id: GpdId,
+        gpd_id:     GpdId,
         /// GPD DeviceID from the Sink Table.
-        device_id: u8,
+        device_id:  u8,
         /// GPD CommandID.
         command_id: u8,
         /// GPD command payload.
-        payload: heapless::Vec<u8, { crate::frame::MAX_GPD_PAYLOAD }>,
+        payload:    heapless::Vec<u8, { crate::frame::MAX_GPD_PAYLOAD }>,
     },
     /// Report descriptors of a GPD's Application Description.
     #[cfg(feature = "app-description")]
@@ -758,19 +752,20 @@ pub enum SinkEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SinkCommand {
     /// GPD that sent it.
-    pub gpd_id: GpdId,
+    pub gpd_id:      GpdId,
     /// Local application endpoint.
-    pub endpoint: u8,
+    pub endpoint:    u8,
     /// ZCL command.
     pub translation: Translation,
 }
 
-/// A sink network frame; its GP cluster commands are server → client. `tsn` is the ZCL
-/// transaction sequence number of the request a response answers (`None`: caller picks).
+/// A sink network frame; its GP cluster commands are server → client. `tsn` is
+/// the ZCL transaction sequence number of the request a response answers
+/// (`None`: caller picks).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SinkTx {
     /// The frame.
-    pub tx: GpTx,
+    pub tx:  GpTx,
     /// ZCL TSN to reuse.
     pub tsn: Option<u8>,
 }
@@ -779,9 +774,9 @@ pub struct SinkTx {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SinkStats {
     /// Frames that could not be queued for transmission.
-    pub tx_dropped: u32,
+    pub tx_dropped:           u32,
     /// Events dropped because the application did not take them.
-    pub events_dropped: u32,
+    pub events_dropped:       u32,
     /// Explicit translations skipped (payload too long, or none to derive).
     #[cfg(feature = "translation-table")]
     pub translations_dropped: u32,
@@ -789,13 +784,14 @@ pub struct SinkStats {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CommissioningState {
-    deadline_ms: Option<u32>,
-    involve_proxies: bool,
+    deadline_ms:         Option<u32>,
+    involve_proxies:     bool,
     /// The GP Proxy Commissioning Mode (enter) carried the window.
     proxies_have_window: bool,
 }
 
-/// A queued network frame, encoded by [`Sink::poll`] (GP Pairing from the current entry).
+/// A queued network frame, encoded by [`Sink::poll`] (GP Pairing from the
+/// current entry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Out {
     ProxyCommissioningMode(ProxyCommissioningMode),
@@ -803,9 +799,9 @@ enum Out {
     PairingAdd(GpdId),
     /// GP Pairing with RemoveGPD.
     PairingRemove {
-        gpd_id: GpdId,
-        mode: CommunicationMode,
-        level: SecurityLevel,
+        gpd_id:   GpdId,
+        mode:     CommunicationMode,
+        level:    SecurityLevel,
         key_type: KeyType,
     },
     /// `Device_annce` for an alias.
@@ -813,33 +809,33 @@ enum Out {
     /// GP Pairing answering a GP Pairing Search, to the searching proxy.
     #[cfg(feature = "pairing-search")]
     PairingSearchResponse {
-        gpd_id: GpdId,
-        dst: u16,
+        gpd_id:        GpdId,
+        dst:           u16,
         frame_counter: bool,
-        key: bool,
+        key:           bool,
     },
     /// GP Response carrying a Commissioning Reply.
     Response {
-        gpd_id: GpdId,
+        gpd_id:      GpdId,
         temp_master: u16,
-        tx_channel: u8,
-        reply: [u8; MAX_REPLY_LEN],
-        reply_len: u8,
+        tx_channel:  u8,
+        reply:       [u8; MAX_REPLY_LEN],
+        reply_len:   u8,
     },
     NotificationResponse {
-        dst: u16,
-        tsn: u8,
+        dst:      u16,
+        tsn:      u8,
         response: NotificationResponse,
     },
     SinkTableResponse {
-        dst: u16,
-        tsn: u8,
+        dst:     u16,
+        tsn:     u8,
         request: SinkTableRequest,
     },
     #[cfg(feature = "translation-table")]
     TranslationTableResponse {
-        dst: u16,
-        tsn: u8,
+        dst:         u16,
+        tsn:         u8,
         start_index: u8,
     },
     /// GP Response carrying a Channel Configuration for SrcID 0.
@@ -847,16 +843,16 @@ enum Out {
     ChannelConfiguration {
         temp_master: u16,
         /// GPD receive channel - 11.
-        tx_channel: u8,
+        tx_channel:  u8,
         /// Channel Configuration payload byte.
-        config: u8,
+        config:      u8,
     },
     /// GP Pairing removing this sink's pairing (group or unicast).
     #[cfg(feature = "translation-table")]
     PairingRemoveSink {
         gpd_id: GpdId,
-        mode: CommunicationMode,
-        group: Option<u16>,
+        mode:   CommunicationMode,
+        group:  Option<u16>,
     },
 }
 
@@ -873,11 +869,11 @@ const MAX_REPLY_LEN: usize = 1 + 2 + 16 + 4 + 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ReplyParams {
     pan_id_request: bool,
-    level: SecurityLevel,
-    key_type: KeyType,
+    level:          SecurityLevel,
+    key_type:       KeyType,
     /// Key handed to the GPD and whether it is protected with gpLinkKey.
     #[cfg(feature = "key-provisioning")]
-    provided: Option<(AesKey, bool)>,
+    provided:       Option<(AesKey, bool)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -885,7 +881,8 @@ struct Pending {
     entry: SinkEntry,
 }
 
-/// Where a GPD command came from: this node, a GP Notification or a GP Commissioning Notification.
+/// Where a GPD command came from: this node, a GP Notification or a GP
+/// Commissioning Notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
     Direct,
@@ -895,23 +892,22 @@ enum Source {
 
 /// A received GPD command after security processing.
 struct Received<'a> {
-    gpd: GpdId,
-    level: SecurityLevel,
-    key_type: Option<KeyType>,
-    counter: u32,
+    gpd:         GpdId,
+    level:       SecurityLevel,
+    key_type:    Option<KeyType>,
+    counter:     u32,
     rx_after_tx: bool,
     temp_master: Option<u16>,
-    command_id: u8,
-    payload: &'a [u8],
-    source: Source,
-    now_ms: u32,
+    command_id:  u8,
+    payload:     &'a [u8],
+    source:      Source,
+    now_ms:      u32,
 }
 
-fn due(now: u32, deadline: u32) -> bool {
-    now.wrapping_sub(deadline) < 0x8000_0000
-}
+fn due(now: u32, deadline: u32) -> bool { now.wrapping_sub(deadline) < 0x8000_0000 }
 
-/// The Green Power sink: `N` Sink Table entries, `Q` queued network transmissions.
+/// The Green Power sink: `N` Sink Table entries, `Q` queued network
+/// transmissions.
 pub struct Sink<const N: usize, const Q: usize> {
     config: SinkConfig,
     own_nwk: u16,
@@ -984,19 +980,13 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// Active configuration.
-    pub fn config(&self) -> &SinkConfig {
-        &self.config
-    }
+    pub fn config(&self) -> &SinkConfig { &self.config }
 
     /// Replace the configuration (product policy).
-    pub fn set_config(&mut self, config: SinkConfig) {
-        self.config = config;
-    }
+    pub fn set_config(&mut self, config: SinkConfig) { self.config = config; }
 
     /// Choose the local application endpoint for translated commands.
-    pub fn set_endpoint(&mut self, endpoint: Option<u8>) {
-        self.config.endpoint = endpoint;
-    }
+    pub fn set_endpoint(&mut self, endpoint: Option<u8>) { self.config.endpoint = endpoint; }
 
     /// Update this node's addresses (after join / rejoin / conflict).
     pub fn set_own_address(&mut self, nwk: u16, ieee: IeeeAddress, pan_id: u16) {
@@ -1005,21 +995,16 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         self.pan_id = pan_id;
     }
 
-    /// Set the network channel (11..=26), the TempMaster channel of GP Responses.
-    pub fn set_operational_channel(&mut self, channel: u8) {
-        self.operational_channel = channel;
-    }
+    /// Set the network channel (11..=26), the TempMaster channel of GP
+    /// Responses.
+    pub fn set_operational_channel(&mut self, channel: u8) { self.operational_channel = channel; }
 
     /// Declare whether this node's own proxy can act as TempMaster for a GPD
     /// it hears directly (bidirectional proxy with timed transmission).
-    pub fn set_direct_bidirectional(&mut self, capable: bool) {
-        self.direct_bidirectional = capable;
-    }
+    pub fn set_direct_bidirectional(&mut self, capable: bool) { self.direct_bidirectional = capable; }
 
     /// Diagnostic counters.
-    pub fn stats(&self) -> SinkStats {
-        self.stats
-    }
+    pub fn stats(&self) -> SinkStats { self.stats }
 
     /// Drop the Sink Table and all volatile state (leave / factory reset).
     /// The emptied table is reported by [`take_dirty`](Self::take_dirty).
@@ -1040,16 +1025,14 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     fn counter_policy(&self) -> crate::counter::CounterPolicy {
         crate::counter::CounterPolicy {
-            stride: self.config.counter_persist_stride.max(1),
-            exact_burst: self.config.exact_counter_burst,
+            stride:          self.config.counter_persist_stride.max(1),
+            exact_burst:     self.config.exact_counter_burst,
             exact_refill_ms: self.config.exact_counter_refill_ms,
         }
     }
 
     /// Sink Table entries.
-    pub fn entries(&self) -> &[SinkEntry] {
-        &self.table
-    }
+    pub fn entries(&self) -> &[SinkEntry] { &self.table }
 
     /// Restore an entry from persistent storage: a protected entry's counter
     /// moves to the highest value accepted before the reboot (the stored
@@ -1057,9 +1040,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// `counter_persist_stride - 1`; see [`crate::proxy::Proxy::restore`]).
     pub fn restore(&mut self, mut entry: SinkEntry) -> Result<()> {
         if entry.security_level.is_protected() {
-            entry.frame_counter = self
-                .counter_policy()
-                .restore_floor(entry.persisted_counter, entry.counter_exact);
+            entry.frame_counter = self.counter_policy().restore_floor(entry.persisted_counter, entry.counter_exact);
         }
         if let Some(i) = self.find(&entry.gpd_id) {
             self.table[i] = entry;
@@ -1069,44 +1050,28 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// GPEP groups required by the Sink Table.
-    pub fn required_groups(&self) -> impl Iterator<Item = u16> + '_ {
-        self.table.iter().flat_map(|e| e.group_ids())
-    }
+    pub fn required_groups(&self) -> impl Iterator<Item = u16> + '_ { self.table.iter().flat_map(|e| e.group_ids()) }
 
     /// Returns and clears the "table changed, persist it" flag.
-    pub fn take_dirty(&mut self) -> bool {
-        core::mem::take(&mut self.dirty)
-    }
+    pub fn take_dirty(&mut self) -> bool { core::mem::take(&mut self.dirty) }
 
     /// Set the "table changed" flag again (failed persistence).
-    pub fn mark_dirty(&mut self) {
-        self.dirty = true;
-    }
+    pub fn mark_dirty(&mut self) { self.dirty = true; }
 
     /// Whether the sink is in commissioning mode.
-    pub fn in_commissioning_mode(&self) -> bool {
-        self.commissioning.is_some()
-    }
+    pub fn in_commissioning_mode(&self) -> bool { self.commissioning.is_some() }
 
     /// Next translated command for the application endpoint.
-    pub fn take_command(&mut self) -> Option<SinkCommand> {
-        self.commands.pop_front()
-    }
+    pub fn take_command(&mut self) -> Option<SinkCommand> { self.commands.pop_front() }
 
     /// Next application event.
-    pub fn take_event(&mut self) -> Option<SinkEvent> {
-        self.events.pop_front()
-    }
+    pub fn take_event(&mut self) -> Option<SinkEvent> { self.events.pop_front() }
 
     /// Next GPEP group membership change.
-    pub fn take_group_change(&mut self) -> Option<GroupChange> {
-        self.group_changes.pop_front()
-    }
+    pub fn take_group_change(&mut self) -> Option<GroupChange> { self.group_changes.pop_front() }
 
     /// Whether [`poll`](Self::poll) has a frame to send now.
-    pub fn has_tx(&self) -> bool {
-        !self.tx.is_empty()
-    }
+    pub fn has_tx(&self) -> bool { !self.tx.is_empty() }
 
     /// Next timer deadline (commissioning window), if any.
     pub fn next_deadline(&self) -> Option<u32> {
@@ -1138,45 +1103,22 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         let mut payload = heapless::Vec::<u8, MAX_GP_COMMAND_LEN>::new();
         payload.resize_default(MAX_TX_PAYLOAD).ok()?;
         let (dest, command_id, tsn, len) = match *out {
-            Out::ProxyCommissioningMode(m) => (
-                broadcast,
-                client_cmd::PROXY_COMMISSIONING_MODE,
-                None,
-                m.encode(&mut payload),
-            ),
+            Out::ProxyCommissioningMode(m) => {
+                (broadcast, client_cmd::PROXY_COMMISSIONING_MODE, None, m.encode(&mut payload))
+            },
             Out::PairingAdd(gpd_id) => {
                 let e = &self.table[self.find(&gpd_id)?];
-                (
-                    broadcast,
-                    client_cmd::PAIRING,
-                    None,
-                    self.pairing(e).encode(&mut payload),
-                )
-            }
+                (broadcast, client_cmd::PAIRING, None, self.pairing(e).encode(&mut payload))
+            },
             #[cfg(feature = "pairing-search")]
-            Out::PairingSearchResponse {
-                gpd_id,
-                dst,
-                frame_counter,
-                key,
-            } => {
+            Out::PairingSearchResponse { gpd_id, dst, frame_counter, key } => {
                 let e = &self.table[self.find(&gpd_id)?];
                 let mut pairing = self.pairing(e);
                 pairing.frame_counter = pairing.frame_counter.filter(|_| frame_counter);
                 pairing.key = pairing.key.filter(|_| key);
-                (
-                    unicast(dst),
-                    client_cmd::PAIRING,
-                    None,
-                    pairing.encode(&mut payload),
-                )
-            }
-            Out::PairingRemove {
-                gpd_id,
-                mode,
-                level,
-                key_type,
-            } => {
+                (unicast(dst), client_cmd::PAIRING, None, pairing.encode(&mut payload))
+            },
+            Out::PairingRemove { gpd_id, mode, level, key_type } => {
                 // gecko_sdk `decommissionGpd`: mode, level and key type in
                 // the options, no sink fields.
                 let p = Pairing {
@@ -1196,25 +1138,19 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                     groupcast_radius: None,
                 };
                 (broadcast, client_cmd::PAIRING, None, p.encode(&mut payload))
-            }
+            },
             Out::DeviceAnnce(alias) => {
                 return Some(SinkTx {
-                    tx: GpTx {
-                        dest: broadcast,
-                        alias: Some((alias, 0)),
+                    tx:  GpTx {
+                        dest:   broadcast,
+                        alias:  Some((alias, 0)),
                         radius: 0,
-                        frame: TxFrame::DeviceAnnce { alias },
+                        frame:  TxFrame::DeviceAnnce { alias },
                     },
                     tsn: None,
                 });
-            }
-            Out::Response {
-                gpd_id,
-                temp_master,
-                tx_channel,
-                reply,
-                reply_len,
-            } => {
+            },
+            Out::Response { gpd_id, temp_master, tx_channel, reply, reply_len } => {
                 let r = Response {
                     gpd_id,
                     transmit_on_endpoint_match: false,
@@ -1223,40 +1159,23 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                     command_id: cmd::COMMISSIONING_REPLY,
                     payload: &reply[..usize::from(reply_len)],
                 };
-                (
-                    broadcast,
-                    client_cmd::RESPONSE,
-                    None,
-                    r.encode(&mut payload),
-                )
-            }
+                (broadcast, client_cmd::RESPONSE, None, r.encode(&mut payload))
+            },
             #[cfg(feature = "channel-request")]
-            Out::ChannelConfiguration {
-                temp_master,
-                tx_channel,
-                config,
-            } => {
+            Out::ChannelConfiguration { temp_master, tx_channel, config } => {
                 let r = Response {
-                    gpd_id: GpdId::SrcId(0),
+                    gpd_id:                     GpdId::SrcId(0),
                     transmit_on_endpoint_match: false,
-                    temp_master_short: temp_master,
-                    temp_master_tx_channel: tx_channel,
-                    command_id: cmd::CHANNEL_CONFIGURATION,
-                    payload: &[config],
+                    temp_master_short:          temp_master,
+                    temp_master_tx_channel:     tx_channel,
+                    command_id:                 cmd::CHANNEL_CONFIGURATION,
+                    payload:                    &[config],
                 };
-                (
-                    broadcast,
-                    client_cmd::RESPONSE,
-                    None,
-                    r.encode(&mut payload),
-                )
-            }
-            Out::NotificationResponse { dst, tsn, response } => (
-                unicast(dst),
-                client_cmd::NOTIFICATION_RESPONSE,
-                Some(tsn),
-                response.encode(&mut payload),
-            ),
+                (broadcast, client_cmd::RESPONSE, None, r.encode(&mut payload))
+            },
+            Out::NotificationResponse { dst, tsn, response } => {
+                (unicast(dst), client_cmd::NOTIFICATION_RESPONSE, Some(tsn), response.encode(&mut payload))
+            },
             Out::SinkTableResponse { dst, tsn, request } => (
                 unicast(dst),
                 client_cmd::SINK_TABLE_RESPONSE,
@@ -1264,52 +1183,31 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                 self.sink_table_response(&request, &mut payload),
             ),
             #[cfg(feature = "translation-table")]
-            Out::TranslationTableResponse {
-                dst,
-                tsn,
-                start_index,
-            } => (
+            Out::TranslationTableResponse { dst, tsn, start_index } => (
                 unicast(dst),
                 client_cmd::TRANSLATION_TABLE_RESPONSE,
                 Some(tsn),
                 self.translation_table_response(start_index, &mut payload),
             ),
             #[cfg(feature = "translation-table")]
-            Out::PairingRemoveSink {
-                gpd_id,
-                mode,
-                group,
-            } => (
+            Out::PairingRemoveSink { gpd_id, mode, group } => (
                 broadcast,
                 client_cmd::PAIRING,
                 None,
-                self.pairing_remove_sink(gpd_id, mode, group)
-                    .encode(&mut payload),
+                self.pairing_remove_sink(gpd_id, mode, group).encode(&mut payload),
             ),
         };
         payload.truncate(len.ok()?);
         Some(SinkTx {
-            tx: GpTx {
-                dest,
-                alias: None,
-                radius: 0,
-                frame: TxFrame::GpCommand {
-                    command_id,
-                    payload,
-                },
-            },
+            tx: GpTx { dest, alias: None, radius: 0, frame: TxFrame::GpCommand { command_id, payload } },
             tsn,
         })
     }
 
-    fn find(&self, gpd: &GpdId) -> Option<usize> {
-        self.table.iter().position(|e| e.gpd_id.matches(gpd))
-    }
+    fn find(&self, gpd: &GpdId) -> Option<usize> { self.table.iter().position(|e| e.gpd_id.matches(gpd)) }
 
     fn pending_index(&self, gpd: &GpdId) -> Option<usize> {
-        self.pending
-            .iter()
-            .position(|p| p.entry.gpd_id.matches(gpd))
+        self.pending.iter().position(|p| p.entry.gpd_id.matches(gpd))
     }
 
     fn event(&mut self, event: SinkEvent) {
@@ -1384,10 +1282,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         if involve_proxies {
             self.queue(Out::ProxyCommissioningMode(pcm));
         }
-        self.event(SinkEvent::CommissioningEntered {
-            window_s: window,
-            involve_proxies,
-        });
+        self.event(SinkEvent::CommissioningEntered { window_s: window, involve_proxies });
         Ok(())
     }
 
@@ -1404,8 +1299,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         };
         self.pending.clear();
         // Proxies time out on their own when they were given the window.
-        if c.involve_proxies && !(reason == SinkCommissioningExit::Timeout && c.proxies_have_window)
-        {
+        if c.involve_proxies && !(reason == SinkCommissioningExit::Timeout && c.proxies_have_window) {
             let pcm = self.proxy_commissioning_mode(false);
             self.queue(Out::ProxyCommissioningMode(pcm));
         }
@@ -1424,7 +1318,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             attr::GPS_MAX_SINK_TABLE_ENTRIES => {
                 w.u8(N.min(u8::MAX as usize) as u8)?;
                 UINT8
-            }
+            },
             attr::SINK_TABLE => {
                 let mut tmp = [0u8; MAX_SINK_ENTRY_ENCODED_LEN];
                 let mut total = 0usize;
@@ -1437,29 +1331,25 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                     w.bytes(&tmp[..n])?;
                 }
                 LONG_OCTET_STRING
-            }
+            },
             attr::GPS_COMMUNICATION_MODE => {
                 w.u8(self.config.communication_mode as u8)?;
                 BITMAP8
-            }
+            },
             attr::GPS_COMMISSIONING_EXIT_MODE => {
                 w.u8(self.config.exit_mode)?;
                 BITMAP8
-            }
+            },
             attr::GPS_COMMISSIONING_WINDOW => {
                 w.u16(self.config.commissioning_window_s)?;
                 UINT16
-            }
+            },
             attr::GPS_SECURITY_LEVEL => {
                 w.u8(self.config.security_level)?;
                 BITMAP8
-            }
+            },
             attr::GPS_FUNCTIONALITY => {
-                let proximity_bidirectional = if self.direct_bidirectional {
-                    PROXIMITY_BIDIRECTIONAL
-                } else {
-                    0
-                };
+                let proximity_bidirectional = if self.direct_bidirectional { PROXIMITY_BIDIRECTIONAL } else { 0 };
                 w.u24(
                     SINK_FUNCTIONALITY
                         | CONFIGURATION_FUNCTIONALITY
@@ -1467,16 +1357,16 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                         | proximity_bidirectional,
                 )?;
                 BITMAP24
-            }
+            },
             attr::GPS_ACTIVE_FUNCTIONALITY => {
                 // gecko_sdk default 0xFFFFFF: every supported function on.
                 w.u24(0x00FF_FFFF)?;
                 BITMAP24
-            }
+            },
             attr::CLUSTER_REVISION => {
                 w.u16(GP_CLUSTER_REVISION)?;
                 UINT16
-            }
+            },
             #[cfg(feature = "key-provisioning")]
             _ => match self.read_key_attribute(id, &mut w)? {
                 Some(data_type) => data_type,
@@ -1502,9 +1392,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             return status;
         }
         let expected = match id {
-            attr::GPS_COMMUNICATION_MODE
-            | attr::GPS_COMMISSIONING_EXIT_MODE
-            | attr::GPS_SECURITY_LEVEL => BITMAP8,
+            attr::GPS_COMMUNICATION_MODE | attr::GPS_COMMISSIONING_EXIT_MODE | attr::GPS_SECURITY_LEVEL => BITMAP8,
             attr::GPS_COMMISSIONING_WINDOW => UINT16,
             attr::GPS_MAX_SINK_TABLE_ENTRIES
             | attr::SINK_TABLE
@@ -1522,25 +1410,24 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             attr::GPS_COMMUNICATION_MODE => {
                 let mode = CommunicationMode::from_bits(byte);
                 if byte & !0x03 != 0
-                    || (mode == CommunicationMode::CommissionedGroupcast
-                        && self.config.commissioned_group.is_none())
+                    || (mode == CommunicationMode::CommissionedGroupcast && self.config.commissioned_group.is_none())
                 {
                     return INVALID_VALUE;
                 }
                 self.config.communication_mode = mode;
-            }
+            },
             attr::GPS_COMMISSIONING_EXIT_MODE => {
                 if byte & !0x07 != 0 {
                     return INVALID_VALUE;
                 }
                 self.config.exit_mode = byte;
-            }
+            },
             attr::GPS_SECURITY_LEVEL => {
                 if byte & !WRITABLE_SECURITY_LEVEL_BITS != 0 {
                     return INVALID_VALUE;
                 }
                 self.config.security_level = byte;
-            }
+            },
             _ => self.config.commissioning_window_s = u16::from_le_bytes([value[0], value[1]]),
         }
         SUCCESS
@@ -1559,27 +1446,17 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// pending commissioning's, when level and key kind match.
     fn key_for(&self, gpd: &GpdId, level: SecurityLevel, individual: bool) -> Option<AesKey> {
         let matching = |e: &SinkEntry| {
-            (e.security_level == level && e.key_type.is_individual() == individual)
-                .then_some(e.key)
-                .flatten()
+            (e.security_level == level && e.key_type.is_individual() == individual).then_some(e.key).flatten()
         };
         self.find(gpd)
             .and_then(|i| matching(&self.table[i]))
-            .or_else(|| {
-                self.pending_index(gpd)
-                    .and_then(|i| matching(&self.pending[i].entry))
-            })
+            .or_else(|| self.pending_index(gpd).and_then(|i| matching(&self.pending[i].entry)))
     }
 
     /// Process a GPDF this node received directly (combo device). The GPDF
     /// is authenticated with the Sink Table (or pending commissioning) key
     /// and is never tunnelled to this node.
-    pub fn on_gpdf<P: ForwardAesProvider>(
-        &mut self,
-        aes: &mut P,
-        frame: &Gpdf<'_>,
-        now_ms: u32,
-    ) -> SinkOutcome {
+    pub fn on_gpdf<P: ForwardAesProvider>(&mut self, aes: &mut P, frame: &Gpdf<'_>, now_ms: u32) -> SinkOutcome {
         use SinkDrop::*;
         let h = &frame.header;
         if h.to_gpd {
@@ -1614,11 +1491,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         let Some((&command_id, payload)) = clear.split_first() else {
             return SinkOutcome::Dropped(Invalid);
         };
-        let counter = if protected {
-            h.frame_counter
-        } else {
-            u32::from(frame.mac_seq)
-        };
+        let counter = if protected { h.frame_counter } else { u32::from(frame.mac_seq) };
         if self.dup.check_and_record(&gpd, counter, now_ms) {
             return SinkOutcome::Dropped(Duplicate);
         }
@@ -1650,44 +1523,28 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         command: &ServerCommand<'_>,
         now_ms: u32,
     ) -> Result<(u8, Option<SinkOutcome>)> {
-        let ServerCommand {
-            src_nwk,
-            unicast,
-            tsn,
-            command_id,
-            payload,
-        } = *command;
+        let ServerCommand { src_nwk, unicast, tsn, command_id, payload } = *command;
         match command_id {
             server_cmd::NOTIFICATION => {
                 let n = Notification::decode(payload)?;
-                Ok((
-                    zcl_status::SUCCESS,
-                    Some(self.on_notification(aes, src_nwk, unicast, tsn, &n, now_ms)),
-                ))
-            }
+                Ok((zcl_status::SUCCESS, Some(self.on_notification(aes, src_nwk, unicast, tsn, &n, now_ms))))
+            },
             server_cmd::COMMISSIONING_NOTIFICATION => {
                 let n = CommissioningNotification::decode(payload)?;
-                Ok((
-                    zcl_status::SUCCESS,
-                    Some(self.on_commissioning_notification(aes, &n, now_ms)),
-                ))
-            }
+                Ok((zcl_status::SUCCESS, Some(self.on_commissioning_notification(aes, &n, now_ms))))
+            },
             server_cmd::SINK_COMMISSIONING_MODE => {
                 let m = SinkCommissioningMode::decode(payload)?;
                 Ok((self.on_sink_commissioning_mode(&m, now_ms), None))
-            }
+            },
             server_cmd::SINK_TABLE_REQUEST => {
                 let req = SinkTableRequest::decode(payload)?;
                 // gecko_sdk answers unicast requests only.
                 if unicast {
-                    self.queue(Out::SinkTableResponse {
-                        dst: src_nwk,
-                        tsn,
-                        request: req,
-                    });
+                    self.queue(Out::SinkTableResponse { dst: src_nwk, tsn, request: req });
                 }
                 Ok((zcl_status::SUCCESS, None))
-            }
+            },
             #[cfg(feature = "translation-table")]
             server_cmd::TRANSLATION_TABLE_UPDATE
             | server_cmd::TRANSLATION_TABLE_REQUEST
@@ -1708,19 +1565,14 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         if m.sink_endpoint != 0xFF && Some(m.sink_endpoint) != self.config.endpoint {
             return zcl_status::NOT_FOUND;
         }
-        if m.options & (INVOLVE_GPM_IN_SECURITY | INVOLVE_GPM_IN_PAIRING) != 0
-            || self.involve_tc_blocks()
-        {
+        if m.options & (INVOLVE_GPM_IN_SECURITY | INVOLVE_GPM_IN_PAIRING) != 0 || self.involve_tc_blocks() {
             return zcl_status::UNSUP_COMMAND;
         }
         if m.options & ACTION != 0 {
             if m.gpm_addr_for_security != 0xFFFF || m.gpm_addr_for_pairing != 0xFFFF {
                 return zcl_status::INVALID_FIELD;
             }
-            if self
-                .enter(now_ms, m.options & INVOLVE_PROXIES != 0, false)
-                .is_err()
-            {
+            if self.enter(now_ms, m.options & INVOLVE_PROXIES != 0, false).is_err() {
                 return zcl_status::UNSUP_COMMAND;
             }
         } else {
@@ -1731,11 +1583,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     /// Whether `src_nwk` was the first proxy to forward (`gpd`, `counter`).
     fn first_forwarder(&mut self, gpd: &GpdId, counter: u32, src_nwk: u16) -> bool {
-        if let Some(&(_, _, first)) = self
-            .first_forwarders
-            .iter()
-            .find(|(g, c, _)| g.matches(gpd) && *c == counter)
-        {
+        if let Some(&(_, _, first)) = self.first_forwarders.iter().find(|(g, c, _)| g.matches(gpd) && *c == counter) {
             return first == src_nwk;
         }
         if self.first_forwarders.is_full() {
@@ -1774,29 +1622,21 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         // unicast, and with NoPairing when this sink has no pairing, so the
         // proxy drops this sink. FirstToForward is set for the proxy whose
         // copy of the GPDF arrived first.
-        let full =
-            idx.is_some_and(|i| self.table[i].communication_mode == CommunicationMode::FullUnicast);
+        let full = idx.is_some_and(|i| self.table[i].communication_mode == CommunicationMode::FullUnicast);
         if unicast && (full || idx.is_none()) {
             let first = self.first_forwarder(&n.gpd_id, n.frame_counter, src_nwk);
             let r = NotificationResponse {
-                gpd_id: n.gpd_id,
+                gpd_id:           n.gpd_id,
                 first_to_forward: full && first,
-                no_pairing: idx.is_none(),
-                frame_counter: n.frame_counter,
+                no_pairing:       idx.is_none(),
+                frame_counter:    n.frame_counter,
             };
-            self.queue(Out::NotificationResponse {
-                dst: src_nwk,
-                tsn,
-                response: r,
-            });
+            self.queue(Out::NotificationResponse { dst: src_nwk, tsn, response: r });
         }
         let Some(payload) = n.payload else {
             return SinkOutcome::Dropped(Invalid);
         };
-        if self
-            .dup
-            .check_and_record(&n.gpd_id, n.frame_counter, now_ms)
-        {
+        if self.dup.check_and_record(&n.gpd_id, n.frame_counter, now_ms) {
             return SinkOutcome::Dropped(Duplicate);
         }
         let rx = Received {
@@ -1875,16 +1715,13 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         let Some((&command_id, payload)) = clear.split_first() else {
             return SinkOutcome::Dropped(Invalid);
         };
-        if self
-            .dup
-            .check_and_record(&n.gpd_id, n.frame_counter, now_ms)
-        {
+        if self.dup.check_and_record(&n.gpd_id, n.frame_counter, now_ms) {
             return SinkOutcome::Dropped(Duplicate);
         }
         let temp_master = match n.proxy_info {
             ProxyInfo::Link { gpp_short, .. } | ProxyInfo::Distance { gpp_short, .. } => {
                 n.rx_after_tx.then_some(gpp_short)
-            }
+            },
             ProxyInfo::None => None,
         };
         let rx = Received {
@@ -1911,7 +1748,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                     return SinkOutcome::Dropped(NotCommissioning);
                 }
                 self.commission(aes, rx)
-            }
+            },
             cmd::DECOMMISSIONING => {
                 let Some(i) = self.find(&rx.gpd) else {
                     return SinkOutcome::Dropped(NoEntry);
@@ -1921,16 +1758,12 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                 }
                 self.remove(&rx.gpd);
                 SinkOutcome::Decommissioned
-            }
+            },
             // A Channel Request comes from SrcID 0 and is answered before
             // this point (`channel-request`); with a real GPD ID it is
             // invalid.
-            cmd::CHANNEL_REQUEST | cmd::APPLICATION_DESCRIPTION => {
-                self.on_application_description(aes, rx)
-            }
-            _ if self.commissioning.is_some() && self.completable_index(&rx.gpd).is_some() => {
-                self.complete_pending(rx)
-            }
+            cmd::CHANNEL_REQUEST | cmd::APPLICATION_DESCRIPTION => self.on_application_description(aes, rx),
+            _ if self.commissioning.is_some() && self.completable_index(&rx.gpd).is_some() => self.complete_pending(rx),
             cmd::SUCCESS => SinkOutcome::Dropped(NoEntry),
             _ => self.operational(rx),
         }
@@ -2003,29 +1836,19 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         if let Some(outcome) = self.translate_configured(i, rx) {
             return outcome;
         }
-        if let (Some(endpoint), Some(translation)) = (
-            self.config.endpoint,
-            translation::translate(rx.command_id, rx.payload),
-        ) {
+        if let (Some(endpoint), Some(translation)) =
+            (self.config.endpoint, translation::translate(rx.command_id, rx.payload))
+        {
             if self.commands.is_full() {
                 self.commands.pop_front();
             }
-            let _ = self.commands.push_back(SinkCommand {
-                gpd_id: rx.gpd,
-                endpoint,
-                translation,
-            });
+            let _ = self.commands.push_back(SinkCommand { gpd_id: rx.gpd, endpoint, translation });
             return SinkOutcome::Translated;
         }
         let Ok(payload) = heapless::Vec::from_slice(rx.payload) else {
             return SinkOutcome::Dropped(SinkDrop::Invalid);
         };
-        self.event(SinkEvent::GpdCommand {
-            gpd_id: rx.gpd,
-            device_id,
-            command_id: rx.command_id,
-            payload,
-        });
+        self.event(SinkEvent::GpdCommand { gpd_id: rx.gpd, device_id, command_id: rx.command_id, payload });
         SinkOutcome::PassedThrough
     }
 
@@ -2058,20 +1881,16 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         }
         let key = match wrapped {
             Some((key, Some(mic))) => {
-                let wrapped = WrappedKey {
-                    key,
-                    mic: mic.to_le_bytes(),
-                };
+                let wrapped = WrappedKey { key, mic: mic.to_le_bytes() };
                 #[cfg(feature = "key-provisioning")]
                 let link_key = *self.gp_link_key();
                 #[cfg(not(feature = "key-provisioning"))]
                 let link_key = DEFAULT_TC_LINK_KEY;
-                match security::unwrap_key(aes, &link_key, &rx.gpd, Direction::FromGpd, 0, &wrapped)
-                {
+                match security::unwrap_key(aes, &link_key, &rx.gpd, Direction::FromGpd, 0, &wrapped) {
                     Ok(key) => Some(key),
                     Err(_) => return SinkOutcome::Dropped(AuthFailed),
                 }
-            }
+            },
             Some((key, None)) => Some(key),
             None => None,
         };
@@ -2088,10 +1907,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         // Description the GPD announced (`descriptions`).
         #[cfg(feature = "key-provisioning")]
         let replies = rx.rx_after_tx
-            || (cfg!(feature = "app-description")
-                && p.app_info
-                    .as_ref()
-                    .is_some_and(|a| a.app_description_follows));
+            || (cfg!(feature = "app-description") && p.app_info.as_ref().is_some_and(|a| a.app_description_follows));
         #[cfg(feature = "key-provisioning")]
         let provided = (protected && replies)
             .then(|| self.key_to_provide(aes, &rx.gpd, key_type, p.security_key_request))
@@ -2101,17 +1917,13 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             Some(pk) => {
                 key_type = pk.key_type;
                 Some(pk.key)
-            }
+            },
             None => key,
         };
         if protected && key.is_none() {
             return SinkOutcome::Dropped(NoKey);
         }
-        if rx.rx_after_tx
-            && p.app_info
-                .as_ref()
-                .is_some_and(|a| a.app_description_follows)
-        {
+        if rx.rx_after_tx && p.app_info.as_ref().is_some_and(|a| a.app_description_follows) {
             return SinkOutcome::Dropped(Unsupported);
         }
         let mode = self.config.communication_mode;
@@ -2179,21 +1991,20 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         #[cfg(feature = "key-provisioning")]
         let reply_key = match params.provided {
             Some((key, encrypt)) => {
-                let Some(k) = self.reply_key(aes, &rx.gpd, &key, encrypt, entry.frame_counter)
-                else {
+                let Some(k) = self.reply_key(aes, &rx.gpd, &key, encrypt, entry.frame_counter) else {
                     return SinkOutcome::Dropped(Invalid);
                 };
                 Some(k)
-            }
+            },
             None => None,
         };
         #[cfg(not(feature = "key-provisioning"))]
         let reply_key = None;
         let reply = CommissioningReply {
-            pan_id: params.pan_id_request.then_some(self.pan_id),
+            pan_id:         params.pan_id_request.then_some(self.pan_id),
             security_level: params.level,
-            key_type: params.key_type,
-            key: reply_key,
+            key_type:       params.key_type,
+            key:            reply_key,
         };
         let mut reply_buf = [0u8; MAX_REPLY_LEN];
         let Ok(reply_len) = reply.encode(&mut reply_buf) else {
@@ -2226,11 +2037,8 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             CommunicationMode::DerivedGroupcast => PairingSink::Group(derive_alias(&e.gpd_id)),
             CommunicationMode::CommissionedGroupcast => {
                 PairingSink::Group(e.groups.first().map_or(0xFFFF, |g| g.group))
-            }
-            _ => PairingSink::Unicast {
-                ieee: self.own_ieee,
-                nwk: self.own_nwk,
             },
+            _ => PairingSink::Unicast { ieee: self.own_ieee, nwk: self.own_nwk },
         };
         let groupcast = matches!(sink, PairingSink::Group(_));
         Pairing {
@@ -2245,9 +2053,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             sink,
             device_id: Some(e.device_id),
             frame_counter: (e.mac_seq_cap || protected).then_some(e.frame_counter),
-            key: (protected && e.key_type != KeyType::NoKey)
-                .then_some(e.key)
-                .flatten(),
+            key: (protected && e.key_type != KeyType::NoKey).then_some(e.key).flatten(),
             assigned_alias: e.assigned_alias,
             groupcast_radius: (groupcast && e.groupcast_radius != 0).then_some(e.groupcast_radius),
         }
@@ -2268,8 +2074,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         let gpd_id = entry.gpd_id;
         let device_id = entry.device_id;
         let new_groups = entry.group_ids();
-        let announce = (entry.communication_mode != CommunicationMode::LightweightUnicast)
-            .then(|| entry.alias());
+        let announce = (entry.communication_mode != CommunicationMode::LightweightUnicast).then(|| entry.alias());
         entry.persisted_counter = entry.frame_counter;
         // A new entry has accepted nothing yet: its counter is exact.
         entry.counter_exact = self.config.exact_counter_burst != 0;
@@ -2292,18 +2097,15 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                 let old_groups = old.group_ids();
                 *old = entry;
                 old_groups
-            }
+            },
             None => {
                 if self.table.push(entry).is_err() {
-                    self.event(SinkEvent::CommissioningFailed {
-                        gpd_id,
-                        reason: SinkDrop::TableFull,
-                    });
+                    self.event(SinkEvent::CommissioningFailed { gpd_id, reason: SinkDrop::TableFull });
                     return SinkOutcome::Dropped(SinkDrop::TableFull);
                 }
                 self.dirty = true;
                 heapless::Vec::new()
-            }
+            },
         };
         for g in &new_groups {
             if !old_groups.contains(g) {
@@ -2341,9 +2143,9 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         #[cfg(feature = "translation-table")]
         self.translations.remove_gpd(&e.gpd_id);
         self.queue(Out::PairingRemove {
-            gpd_id: e.gpd_id,
-            mode: e.communication_mode,
-            level: e.security_level,
+            gpd_id:   e.gpd_id,
+            mode:     e.communication_mode,
+            level:    e.security_level,
             key_type: e.key_type,
         });
         self.dirty = true;
@@ -2362,7 +2164,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             },
             SinkTableRequest::ByIndex(i) if (i as usize) < self.table.len() => {
                 (status::SUCCESS, i, &self.table[i as usize..])
-            }
+            },
             SinkTableRequest::ByIndex(i) => (status::NOT_FOUND, i, &[]),
         };
         let mut w = Writer::new(out);
@@ -2417,10 +2219,9 @@ fn open_tunnelled<P: ForwardAesProvider>(
     let header_len = write_header(&mut header, &params)?;
     let mut body = GpdPayload::new();
     body.push(command_id).map_err(|_| Error::BufferFull)?;
-    body.extend_from_slice(payload)
-        .map_err(|_| Error::BufferFull)?;
+    body.extend_from_slice(payload).map_err(|_| Error::BufferFull)?;
     let frame = Gpdf {
-        header: GpdfHeader {
+        header:     GpdfHeader {
             frame_type: FrameType::Data,
             auto_commissioning: false,
             ext_present: true,
@@ -2432,10 +2233,10 @@ fn open_tunnelled<P: ForwardAesProvider>(
             gpd_id: Some(GpdId::SrcId(src_id)),
             frame_counter,
         },
-        mac_seq: 0,
+        mac_seq:    0,
         raw_header: &header[..header_len],
-        payload: &body,
-        mic: Some(mic.to_le_bytes()),
+        payload:    &body,
+        mic:        Some(mic.to_le_bytes()),
     };
     const _: () = assert!(MIC_LEN == 4);
     security::open(aes, key, &frame, Direction::FromGpd)
@@ -2444,17 +2245,17 @@ fn open_tunnelled<P: ForwardAesProvider>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::GppGpdLink;
-    use crate::commissioning::{ApplicationInfo, CommissioningSecurity};
-    use crate::frame::{parse, parse_mac};
     #[cfg(feature = "key-provisioning")]
     use crate::security::DEFAULT_TC_LINK_KEY;
+    use crate::{
+        cluster::GppGpdLink,
+        commissioning::{ApplicationInfo, CommissioningSecurity},
+        frame::{parse, parse_mac},
+    };
     use zigbee_crypto::SoftwareAesProvider;
 
-    const KEY: AesKey = [
-        0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE,
-        0xCF,
-    ];
+    const KEY: AesKey =
+        [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF];
     const SRC: u32 = 0x1234_5678;
     const GPD: GpdId = GpdId::SrcId(SRC);
     const OWN: u16 = 0x5B1C;
@@ -2470,12 +2271,7 @@ mod tests {
         s
     }
 
-    fn default_sink() -> S {
-        sink(SinkConfig {
-            endpoint: Some(ENDPOINT),
-            ..SinkConfig::default()
-        })
-    }
+    fn default_sink() -> S { sink(SinkConfig { endpoint: Some(ENDPOINT), ..SinkConfig::default() }) }
 
     /// A GPDF as received: MAC frame built, then parsed like the runtime.
     struct Frame {
@@ -2490,13 +2286,7 @@ mod tests {
         }
     }
 
-    fn frame(
-        level: SecurityLevel,
-        counter: u32,
-        rx_after_tx: bool,
-        command: u8,
-        payload: &[u8],
-    ) -> Frame {
+    fn frame(level: SecurityLevel, counter: u32, rx_after_tx: bool, command: u8, payload: &[u8]) -> Frame {
         let mut raw = [0u8; 127];
         let params = GpdfParams {
             frame_type: FrameType::Data,
@@ -2523,33 +2313,27 @@ mod tests {
 
     fn commissioning_payload(counter: u32, wrapped: bool) -> heapless::Vec<u8, 64> {
         let key = if wrapped {
-            let w = security::wrap_key(
-                &mut SoftwareAesProvider,
-                &DEFAULT_TC_LINK_KEY,
-                &GPD,
-                Direction::FromGpd,
-                0,
-                &KEY,
-            )
-            .unwrap();
+            let w =
+                security::wrap_key(&mut SoftwareAesProvider, &DEFAULT_TC_LINK_KEY, &GPD, Direction::FromGpd, 0, &KEY)
+                    .unwrap();
             (w.key, Some(u32::from_le_bytes(w.mic)))
         } else {
             (KEY, None)
         };
         let p = CommissioningPayload {
-            device_id: 0x02,
+            device_id:              0x02,
             mac_seq_num_capability: true,
-            rx_on_capability: false,
-            pan_id_request: false,
-            security_key_request: false,
-            fixed_location: true,
-            security: Some(CommissioningSecurity {
-                level: SecurityLevel::Encrypted,
-                key_type: KeyType::IndividualKey,
-                key: Some(key),
+            rx_on_capability:       false,
+            pan_id_request:         false,
+            security_key_request:   false,
+            fixed_location:         true,
+            security:               Some(CommissioningSecurity {
+                level:            SecurityLevel::Encrypted,
+                key_type:         KeyType::IndividualKey,
+                key:              Some(key),
                 outgoing_counter: Some(counter),
             }),
-            app_info: Some(ApplicationInfo {
+            app_info:               Some(ApplicationInfo {
                 manufacturer_id: Some(0x6D6B),
                 model_id: Some(0xF400),
                 ..ApplicationInfo::default()
@@ -2562,10 +2346,7 @@ mod tests {
 
     fn command(tx: &GpTx) -> (u8, &[u8]) {
         match &tx.frame {
-            TxFrame::GpCommand {
-                command_id,
-                payload,
-            } => (*command_id, &payload[..]),
+            TxFrame::GpCommand { command_id, payload } => (*command_id, &payload[..]),
             other => panic!("unexpected frame {other:?}"),
         }
     }
@@ -2584,17 +2365,8 @@ mod tests {
         let mut s = default_sink();
         s.enter_commissioning(0, true).unwrap();
         drain(&mut s, 0);
-        let f = frame(
-            SecurityLevel::None,
-            1,
-            false,
-            cmd::COMMISSIONING,
-            &commissioning_payload(10, true),
-        );
-        assert_eq!(
-            s.on_gpdf(&mut SoftwareAesProvider, &f.gpdf(), 100),
-            SinkOutcome::Commissioned
-        );
+        let f = frame(SecurityLevel::None, 1, false, cmd::COMMISSIONING, &commissioning_payload(10, true));
+        assert_eq!(s.on_gpdf(&mut SoftwareAesProvider, &f.gpdf(), 100), SinkOutcome::Commissioned);
         s
     }
 
@@ -2608,25 +2380,10 @@ mod tests {
         protected.persisted_counter = protected.frame_counter;
         protected.device_id = 0x02;
         protected.mac_seq_cap = true;
-        let mut grouped = SinkEntry::new(GpdId::Ieee {
-            ieee: [9; 8],
-            endpoint: 3,
-        });
+        let mut grouped = SinkEntry::new(GpdId::Ieee { ieee: [9; 8], endpoint: 3 });
         grouped.communication_mode = CommunicationMode::CommissionedGroupcast;
-        grouped
-            .groups
-            .push(SinkGroup {
-                group: 0x0B84,
-                alias: None,
-            })
-            .unwrap();
-        grouped
-            .groups
-            .push(SinkGroup {
-                group: 0x1000,
-                alias: Some(0x2222),
-            })
-            .unwrap();
+        grouped.groups.push(SinkGroup { group: 0x0B84, alias: None }).unwrap();
+        grouped.groups.push(SinkGroup { group: 0x1000, alias: Some(0x2222) }).unwrap();
         grouped.assigned_alias = Some(0x3333);
         grouped.groupcast_radius = 7;
         grouped.mac_seq_cap = true;
@@ -2642,7 +2399,7 @@ mod tests {
                 Some(at) => {
                     assert!(e.security_level.is_protected());
                     assert_eq!(&b[at..at + 4], &e.frame_counter.to_le_bytes());
-                }
+                },
                 None => assert!(!e.security_level.is_protected()),
             }
         }
@@ -2653,12 +2410,7 @@ mod tests {
     fn sink_entry_matches_the_silabs_layout() {
         let mut e = SinkEntry::new(GPD);
         e.communication_mode = CommunicationMode::CommissionedGroupcast;
-        e.groups
-            .push(SinkGroup {
-                group: 0x0B84,
-                alias: None,
-            })
-            .unwrap();
+        e.groups.push(SinkGroup { group: 0x0B84, alias: None }).unwrap();
         e.security_level = SecurityLevel::Encrypted;
         e.key_type = KeyType::IndividualKey;
         e.key = Some(KEY);
@@ -2674,9 +2426,7 @@ mod tests {
         expected.extend_from_slice(&[0xB0, 0x02]).unwrap();
         expected.extend_from_slice(&SRC.to_le_bytes()).unwrap();
         expected.push(0xFE).unwrap(); // DeviceID
-        expected
-            .extend_from_slice(&[1, 0x84, 0x0B, 0xFF, 0xFF])
-            .unwrap();
+        expected.extend_from_slice(&[1, 0x84, 0x0B, 0xFF, 0xFF]).unwrap();
         expected.push(0).unwrap(); // groupcast radius
         expected.push(0x13).unwrap(); // level 3, key type 0b100
         expected.extend_from_slice(&16u32.to_le_bytes()).unwrap();
@@ -2685,9 +2435,7 @@ mod tests {
         // gecko_sdk sets SecurityUse for level 0 GPDs that sent extended
         // options: the frame counter (sequence number capability) follows,
         // no key.
-        let silabs_level0 = [
-            0x28, 0x02, 0x78, 0x56, 0x34, 0x12, 0x02, 0x00, 0x00, 9, 0, 0, 0,
-        ];
+        let silabs_level0 = [0x28, 0x02, 0x78, 0x56, 0x34, 0x12, 0x02, 0x00, 0x00, 9, 0, 0, 0];
         let (d, used) = SinkEntry::decode(&silabs_level0).unwrap();
         assert_eq!(used, silabs_level0.len());
         assert_eq!(d.security_level, SecurityLevel::None);
@@ -2706,10 +2454,7 @@ mod tests {
         assert_eq!(command(&tx[0]).0, client_cmd::PROXY_COMMISSIONING_MODE);
         assert_eq!(
             s.take_event(),
-            Some(SinkEvent::CommissioningEntered {
-                window_s: Some(180),
-                involve_proxies: true
-            })
+            Some(SinkEvent::CommissioningEntered { window_s: Some(180), involve_proxies: true })
         );
         assert_eq!(s.next_deadline(), Some(181_000));
         drain(&mut s, 180_999);
@@ -2718,10 +2463,7 @@ mod tests {
         // had no window of their own.
         let tx = drain(&mut s, 181_000);
         assert!(!s.in_commissioning_mode());
-        assert_eq!(
-            s.take_event(),
-            Some(SinkEvent::CommissioningLeft(SinkCommissioningExit::Timeout))
-        );
+        assert_eq!(s.take_event(), Some(SinkEvent::CommissioningLeft(SinkCommissioningExit::Timeout)));
         assert_eq!(tx.len(), 1);
         let (id, payload) = command(&tx[0]);
         assert_eq!(id, client_cmd::PROXY_COMMISSIONING_MODE);
@@ -2730,22 +2472,21 @@ mod tests {
         // no window.
         let mut aes = SoftwareAesProvider;
         let enter = SinkCommissioningMode {
-            options: sink_commissioning_options::ACTION
-                | sink_commissioning_options::INVOLVE_PROXIES,
+            options:               sink_commissioning_options::ACTION | sink_commissioning_options::INVOLVE_PROXIES,
             gpm_addr_for_security: 0xFFFF,
-            gpm_addr_for_pairing: 0xFFFF,
-            sink_endpoint: 0xFF,
+            gpm_addr_for_pairing:  0xFFFF,
+            sink_endpoint:         0xFF,
         };
         let mut b = [0u8; 8];
         let n = enter.encode(&mut b).unwrap();
         s.on_server_command(
             &mut aes,
             &ServerCommand {
-                src_nwk: 0,
-                unicast: true,
-                tsn: 1,
+                src_nwk:    0,
+                unicast:    true,
+                tsn:        1,
                 command_id: server_cmd::SINK_COMMISSIONING_MODE,
-                payload: &b[..n],
+                payload:    &b[..n],
             },
             200_000,
         )
@@ -2757,27 +2498,17 @@ mod tests {
     #[test]
     fn commissioning_mode_drives_the_proxies() {
         let mut s = sink(SinkConfig {
-            exit_mode: exit_mode_attr::ON_WINDOW_EXPIRATION
-                | exit_mode_attr::ON_PROXY_COMMISSIONING_MODE_EXIT,
+            exit_mode: exit_mode_attr::ON_WINDOW_EXPIRATION | exit_mode_attr::ON_PROXY_COMMISSIONING_MODE_EXIT,
             ..SinkConfig::default()
         });
         s.enter_commissioning(1000, true).unwrap();
         let tx = drain(&mut s, 1000);
         assert_eq!(tx.len(), 1);
         assert_eq!(tx[0].dest, DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE));
-        assert_eq!(
-            command(&tx[0]),
-            (
-                client_cmd::PROXY_COMMISSIONING_MODE,
-                &[0x0B, 0xB4, 0x00][..]
-            )
-        );
+        assert_eq!(command(&tx[0]), (client_cmd::PROXY_COMMISSIONING_MODE, &[0x0B, 0xB4, 0x00][..]));
         assert_eq!(
             s.take_event(),
-            Some(SinkEvent::CommissioningEntered {
-                window_s: Some(180),
-                involve_proxies: true
-            })
+            Some(SinkEvent::CommissioningEntered { window_s: Some(180), involve_proxies: true })
         );
         assert_eq!(s.next_deadline(), Some(181_000));
         // The window elapses; the proxies time out on their own window.
@@ -2785,19 +2516,13 @@ mod tests {
         assert!(s.in_commissioning_mode());
         assert!(s.poll(181_000).is_none());
         assert!(!s.in_commissioning_mode());
-        assert_eq!(
-            s.take_event(),
-            Some(SinkEvent::CommissioningLeft(SinkCommissioningExit::Timeout))
-        );
+        assert_eq!(s.take_event(), Some(SinkEvent::CommissioningLeft(SinkCommissioningExit::Timeout)));
         // An explicit exit tells the proxies.
         s.enter_commissioning(0, true).unwrap();
         drain(&mut s, 0);
         s.exit_commissioning();
         let tx = drain(&mut s, 1);
-        assert_eq!(
-            command(&tx[0]),
-            (client_cmd::PROXY_COMMISSIONING_MODE, &[0x08][..])
-        );
+        assert_eq!(command(&tx[0]), (client_cmd::PROXY_COMMISSIONING_MODE, &[0x08][..]));
         // Without involving proxies nothing is broadcast.
         s.enter_commissioning(0, false).unwrap();
         assert!(drain(&mut s, 0).is_empty());
@@ -2813,10 +2538,7 @@ mod tests {
         assert_eq!(e.device_id, 0x02);
         assert_eq!(e.communication_mode, CommunicationMode::DerivedGroupcast);
         assert!(s.take_dirty());
-        assert_eq!(
-            s.take_group_change(),
-            Some(GroupChange::Join(derive_alias(&GPD)))
-        );
+        assert_eq!(s.take_group_change(), Some(GroupChange::Join(derive_alias(&GPD))));
         // Exit on first pairing (default exit mode): PCM exit follows the
         // Pairing and the alias Device_annce.
         assert!(!s.in_commissioning_mode());
@@ -2833,25 +2555,11 @@ mod tests {
         assert_eq!(p.security_level, SecurityLevel::Encrypted);
         assert_eq!(p.key_type, KeyType::IndividualKey);
         assert!(p.gpd_fixed && p.mac_seq_cap);
-        assert_eq!(
-            tx[1].frame,
-            TxFrame::DeviceAnnce {
-                alias: derive_alias(&GPD)
-            }
-        );
+        assert_eq!(tx[1].frame, TxFrame::DeviceAnnce { alias: derive_alias(&GPD) });
         assert_eq!(tx[1].alias, Some((derive_alias(&GPD), 0)));
         assert_eq!(command(&tx[2]).0, client_cmd::PROXY_COMMISSIONING_MODE);
-        assert!(matches!(
-            s.take_event(),
-            Some(SinkEvent::CommissioningEntered { .. })
-        ));
-        assert_eq!(
-            s.take_event(),
-            Some(SinkEvent::Commissioned {
-                gpd_id: GPD,
-                device_id: 0x02
-            })
-        );
+        assert!(matches!(s.take_event(), Some(SinkEvent::CommissioningEntered { .. })));
+        assert_eq!(s.take_event(), Some(SinkEvent::Commissioned { gpd_id: GPD, device_id: 0x02 }));
     }
 
     #[test]
@@ -2859,55 +2567,27 @@ mod tests {
         let mut s = commissioned();
         let mut aes = SoftwareAesProvider;
         let toggle = frame(SecurityLevel::Encrypted, 11, false, 0x22, &[]);
-        assert_eq!(
-            s.on_gpdf(&mut aes, &toggle.gpdf(), 200),
-            SinkOutcome::Translated
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &toggle.gpdf(), 200), SinkOutcome::Translated);
         let c = s.take_command().unwrap();
         assert_eq!((c.gpd_id, c.endpoint), (GPD, ENDPOINT));
         assert_eq!(c.translation.cluster_id, translation::ON_OFF_CLUSTER);
         assert_eq!(c.translation.command_id, 0x02);
         // The second copy (GPDs send each frame twice) is a duplicate.
-        assert_eq!(
-            s.on_gpdf(&mut aes, &toggle.gpdf(), 300),
-            SinkOutcome::Dropped(SinkDrop::Duplicate)
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &toggle.gpdf(), 300), SinkOutcome::Dropped(SinkDrop::Duplicate));
         // After the duplicate window it is stale.
-        assert_eq!(
-            s.on_gpdf(&mut aes, &toggle.gpdf(), 5000),
-            SinkOutcome::Dropped(SinkDrop::Stale)
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &toggle.gpdf(), 5000), SinkOutcome::Dropped(SinkDrop::Stale));
         // A tampered frame fails the MIC.
         let mut bad = frame(SecurityLevel::Encrypted, 12, false, 0x22, &[]);
         bad.raw[bad.len - 1] ^= 1;
-        assert_eq!(
-            s.on_gpdf(&mut aes, &bad.gpdf(), 6000),
-            SinkOutcome::Dropped(SinkDrop::AuthFailed)
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &bad.gpdf(), 6000), SinkOutcome::Dropped(SinkDrop::AuthFailed));
         // An unprotected frame for a protected entry is refused.
         let clear = frame(SecurityLevel::None, 13, false, 0x22, &[]);
-        assert_eq!(
-            s.on_gpdf(&mut aes, &clear.gpdf(), 7000),
-            SinkOutcome::Dropped(SinkDrop::SecurityMismatch)
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &clear.gpdf(), 7000), SinkOutcome::Dropped(SinkDrop::SecurityMismatch));
         assert!(s.take_command().is_none());
         // Reports have no translation and reach the application.
-        let report = frame(
-            SecurityLevel::Encrypted,
-            14,
-            false,
-            0xA0,
-            &[0x02, 0x04, 0x00, 0x00, 0x29, 0x66, 0x08],
-        );
-        assert_eq!(
-            s.on_gpdf(&mut aes, &report.gpdf(), 8000),
-            SinkOutcome::PassedThrough
-        );
-        let Some(SinkEvent::GpdCommand {
-            command_id,
-            payload,
-            ..
-        }) = core::iter::from_fn(|| s.take_event()).last()
+        let report = frame(SecurityLevel::Encrypted, 14, false, 0xA0, &[0x02, 0x04, 0x00, 0x00, 0x29, 0x66, 0x08]);
+        assert_eq!(s.on_gpdf(&mut aes, &report.gpdf(), 8000), SinkOutcome::PassedThrough);
+        let Some(SinkEvent::GpdCommand { command_id, payload, .. }) = core::iter::from_fn(|| s.take_event()).last()
         else {
             panic!()
         };
@@ -2946,11 +2626,11 @@ mod tests {
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x1111,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x1111,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::NOTIFICATION,
-                    payload: &on
+                    payload:    &on,
                 },
                 1000
             ),
@@ -2962,40 +2642,31 @@ mod tests {
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x2222,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x2222,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::NOTIFICATION,
-                    payload: &on
+                    payload:    &on,
                 },
                 1010
             ),
-            Ok((
-                zcl_status::SUCCESS,
-                Some(SinkOutcome::Dropped(SinkDrop::Duplicate))
-            ))
+            Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::Duplicate))))
         );
         let direct = frame(SecurityLevel::Encrypted, 20, false, 0x21, &[]);
-        assert_eq!(
-            s.on_gpdf(&mut aes, &direct.gpdf(), 1020),
-            SinkOutcome::Dropped(SinkDrop::Duplicate)
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &direct.gpdf(), 1020), SinkOutcome::Dropped(SinkDrop::Duplicate));
         assert_eq!(
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x2222,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x2222,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::NOTIFICATION,
-                    payload: &on
+                    payload:    &on,
                 },
                 9000
             ),
-            Ok((
-                zcl_status::SUCCESS,
-                Some(SinkOutcome::Dropped(SinkDrop::Stale))
-            ))
+            Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::Stale))))
         );
         assert!(s.take_command().is_none());
         // Unknown GPDs and the counter floor.
@@ -3006,18 +2677,15 @@ mod tests {
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x1111,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x1111,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::NOTIFICATION,
-                    payload: &c
+                    payload:    &c,
                 },
                 9100
             ),
-            Ok((
-                zcl_status::SUCCESS,
-                Some(SinkOutcome::Dropped(SinkDrop::NotCommissioning))
-            ))
+            Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::NotCommissioning))))
         );
         assert!(drain(&mut s, 9100).is_empty());
     }
@@ -3032,11 +2700,11 @@ mod tests {
         s.on_server_command(
             &mut aes,
             &ServerCommand {
-                src_nwk: 0x1111,
-                unicast: true,
-                tsn: 0x42,
+                src_nwk:    0x1111,
+                unicast:    true,
+                tsn:        0x42,
                 command_id: server_cmd::NOTIFICATION,
-                payload: &n,
+                payload:    &n,
             },
             1000,
         )
@@ -3048,30 +2716,21 @@ mod tests {
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: proxy,
-                    unicast: true,
-                    tsn: 0x42,
+                    src_nwk:    proxy,
+                    unicast:    true,
+                    tsn:        0x42,
                     command_id: server_cmd::NOTIFICATION,
-                    payload: &n,
+                    payload:    &n,
                 },
                 2000,
             )
             .unwrap();
             let tx = drain(&mut s, 2000);
-            assert_eq!(
-                tx[0].dest,
-                DestAddr::Unicast {
-                    nwk: proxy,
-                    ieee: None
-                }
-            );
+            assert_eq!(tx[0].dest, DestAddr::Unicast { nwk: proxy, ieee: None });
             let (id, payload) = command(&tx[0]);
             assert_eq!(id, client_cmd::NOTIFICATION_RESPONSE);
             let r = NotificationResponse::decode(payload).unwrap();
-            assert_eq!(
-                (r.first_to_forward, r.no_pairing, r.frame_counter),
-                (first, false, 31)
-            );
+            assert_eq!((r.first_to_forward, r.no_pairing, r.frame_counter), (first, false, 31));
         }
         // A GPD this sink has no pairing for: NoPairing.
         s.remove(&GPD);
@@ -3081,18 +2740,15 @@ mod tests {
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x1111,
-                    unicast: true,
-                    tsn: 0x42,
+                    src_nwk:    0x1111,
+                    unicast:    true,
+                    tsn:        0x42,
                     command_id: server_cmd::NOTIFICATION,
-                    payload: &n
+                    payload:    &n,
                 },
                 3000
             ),
-            Ok((
-                zcl_status::SUCCESS,
-                Some(SinkOutcome::Dropped(SinkDrop::NoEntry))
-            ))
+            Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::NoEntry))))
         );
         let tx = drain(&mut s, 3000);
         let r = NotificationResponse::decode(command(&tx[0]).1).unwrap();
@@ -3109,25 +2765,14 @@ mod tests {
         let n = CommissioningNotification {
             gpd_id: GPD,
             rx_after_tx,
-            security_level: if security_failed.is_some() {
-                SecurityLevel::Encrypted
-            } else {
-                SecurityLevel::None
-            },
-            key_type: if security_failed.is_some() {
-                KeyType::IndividualKey
-            } else {
-                KeyType::NoKey
-            },
+            security_level: if security_failed.is_some() { SecurityLevel::Encrypted } else { SecurityLevel::None },
+            key_type: if security_failed.is_some() { KeyType::IndividualKey } else { KeyType::NoKey },
             security_failed,
             bidirectional_cap: true,
             frame_counter: counter,
             command_id: command,
             payload: Some(payload),
-            proxy_info: ProxyInfo::Link {
-                gpp_short: 0x1111,
-                link: GppGpdLink(0xC0),
-            },
+            proxy_info: ProxyInfo::Link { gpp_short: 0x1111, link: GppGpdLink(0xC0) },
         };
         let mut b = [0u8; 96];
         let len = n.encode(&mut b).unwrap();
@@ -3138,41 +2783,32 @@ mod tests {
     fn commissioning_notification_commissions_outside_radio_range() {
         let mut s = default_sink();
         let mut aes = SoftwareAesProvider;
-        let cn = commissioning_notification(
-            3,
-            false,
-            cmd::COMMISSIONING,
-            &commissioning_payload(10, false),
-            None,
-        );
+        let cn = commissioning_notification(3, false, cmd::COMMISSIONING, &commissioning_payload(10, false), None);
         // Outside commissioning mode nothing happens.
         assert_eq!(
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x1111,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x1111,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::COMMISSIONING_NOTIFICATION,
-                    payload: &cn
+                    payload:    &cn,
                 },
                 0
             ),
-            Ok((
-                zcl_status::SUCCESS,
-                Some(SinkOutcome::Dropped(SinkDrop::NotCommissioning))
-            ))
+            Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::NotCommissioning))))
         );
         s.enter_commissioning(0, false).unwrap();
         assert_eq!(
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x1111,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x1111,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::COMMISSIONING_NOTIFICATION,
-                    payload: &cn
+                    payload:    &cn,
                 },
                 10
             ),
@@ -3189,29 +2825,20 @@ mod tests {
         let mut s = default_sink();
         let mut aes = SoftwareAesProvider;
         s.enter_commissioning(0, false).unwrap();
-        let cn = commissioning_notification(
-            3,
-            true,
-            cmd::COMMISSIONING,
-            &commissioning_payload(10, true),
-            None,
-        );
+        let cn = commissioning_notification(3, true, cmd::COMMISSIONING, &commissioning_payload(10, true), None);
         assert_eq!(
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x1111,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x1111,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::COMMISSIONING_NOTIFICATION,
-                    payload: &cn
+                    payload:    &cn,
                 },
                 10
             ),
-            Ok((
-                zcl_status::SUCCESS,
-                Some(SinkOutcome::CommissioningReplySent)
-            ))
+            Ok((zcl_status::SUCCESS, Some(SinkOutcome::CommissioningReplySent)))
         );
         assert!(s.entries().is_empty());
         let tx = drain(&mut s, 10);
@@ -3230,35 +2857,31 @@ mod tests {
         let success = frame(SecurityLevel::Encrypted, 11, false, cmd::SUCCESS, &[]);
         let f = success.gpdf();
         let mic = u32::from_le_bytes(f.mic.unwrap());
-        let mut bad =
-            commissioning_notification(11, false, f.payload[0], &f.payload[1..], Some(mic ^ 1));
+        let mut bad = commissioning_notification(11, false, f.payload[0], &f.payload[1..], Some(mic ^ 1));
         assert_eq!(
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x1111,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x1111,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::COMMISSIONING_NOTIFICATION,
-                    payload: &bad
+                    payload:    &bad,
                 },
                 20
             ),
-            Ok((
-                zcl_status::SUCCESS,
-                Some(SinkOutcome::Dropped(SinkDrop::AuthFailed))
-            ))
+            Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::AuthFailed))))
         );
         bad = commissioning_notification(11, false, f.payload[0], &f.payload[1..], Some(mic));
         assert_eq!(
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0x1111,
-                    unicast: false,
-                    tsn: 0x42,
+                    src_nwk:    0x1111,
+                    unicast:    false,
+                    tsn:        0x42,
                     command_id: server_cmd::COMMISSIONING_NOTIFICATION,
-                    payload: &bad
+                    payload:    &bad,
                 },
                 30
             ),
@@ -3276,29 +2899,15 @@ mod tests {
         s.enter_commissioning(0, false).unwrap();
         let payload = commissioning_payload(10, true);
         let f = frame(SecurityLevel::None, 1, true, cmd::COMMISSIONING, &payload);
-        assert_eq!(
-            s.on_gpdf(&mut aes, &f.gpdf(), 10),
-            SinkOutcome::Dropped(SinkDrop::NoTempMaster)
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 10), SinkOutcome::Dropped(SinkDrop::NoTempMaster));
         s.set_direct_bidirectional(true);
         let f = frame(SecurityLevel::None, 2, true, cmd::COMMISSIONING, &payload);
-        assert_eq!(
-            s.on_gpdf(&mut aes, &f.gpdf(), 20),
-            SinkOutcome::CommissioningReplySent
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 20), SinkOutcome::CommissioningReplySent);
         let tx = drain(&mut s, 20);
-        assert_eq!(
-            Response::decode(command(&tx[0]).1)
-                .unwrap()
-                .temp_master_short,
-            OWN
-        );
+        assert_eq!(Response::decode(command(&tx[0]).1).unwrap().temp_master_short, OWN);
         // The GPD's Success, heard directly, is opened with the pending key.
         let success = frame(SecurityLevel::Encrypted, 11, false, cmd::SUCCESS, &[]);
-        assert_eq!(
-            s.on_gpdf(&mut aes, &success.gpdf(), 30),
-            SinkOutcome::Commissioned
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &success.gpdf(), 30), SinkOutcome::Commissioned);
     }
 
     #[test]
@@ -3306,14 +2915,14 @@ mod tests {
         let mut aes = SoftwareAesProvider;
         let unprotected = {
             let p = CommissioningPayload {
-                device_id: 0x02,
+                device_id:              0x02,
                 mac_seq_num_capability: true,
-                rx_on_capability: false,
-                pan_id_request: false,
-                security_key_request: false,
-                fixed_location: false,
-                security: None,
-                app_info: None,
+                rx_on_capability:       false,
+                pan_id_request:         false,
+                security_key_request:   false,
+                fixed_location:         false,
+                security:               None,
+                app_info:               None,
             };
             let mut b = [0u8; 8];
             let n = p.encode(&mut b).unwrap();
@@ -3322,67 +2931,30 @@ mod tests {
         // Default gpsSecurityLevel: minimal level 0b01, level 0 refused.
         let mut s = default_sink();
         s.enter_commissioning(0, false).unwrap();
-        let f = frame(
-            SecurityLevel::None,
-            1,
-            false,
-            cmd::COMMISSIONING,
-            &unprotected,
-        );
-        assert_eq!(
-            s.on_gpdf(&mut aes, &f.gpdf(), 0),
-            SinkOutcome::Dropped(SinkDrop::SecurityPolicy)
-        );
+        let f = frame(SecurityLevel::None, 1, false, cmd::COMMISSIONING, &unprotected);
+        assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 0), SinkOutcome::Dropped(SinkDrop::SecurityPolicy));
         // Minimal level 0 accepts it.
-        assert_eq!(
-            s.write_attribute(attr::GPS_SECURITY_LEVEL, BITMAP8, &[0x00]),
-            zcl_status::SUCCESS
-        );
-        let f = frame(
-            SecurityLevel::None,
-            2,
-            false,
-            cmd::COMMISSIONING,
-            &unprotected,
-        );
+        assert_eq!(s.write_attribute(attr::GPS_SECURITY_LEVEL, BITMAP8, &[0x00]), zcl_status::SUCCESS);
+        let f = frame(SecurityLevel::None, 2, false, cmd::COMMISSIONING, &unprotected);
         assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 0), SinkOutcome::Commissioned);
         // "Protection with gpLinkKey" refuses a key sent in the clear.
         let mut s = default_sink();
         s.write_attribute(attr::GPS_SECURITY_LEVEL, BITMAP8, &[0x04]);
         s.enter_commissioning(0, false).unwrap();
-        let f = frame(
-            SecurityLevel::None,
-            1,
-            false,
-            cmd::COMMISSIONING,
-            &commissioning_payload(10, false),
-        );
-        assert_eq!(
-            s.on_gpdf(&mut aes, &f.gpdf(), 0),
-            SinkOutcome::Dropped(SinkDrop::SecurityPolicy)
-        );
+        let f = frame(SecurityLevel::None, 1, false, cmd::COMMISSIONING, &commissioning_payload(10, false));
+        assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 0), SinkOutcome::Dropped(SinkDrop::SecurityPolicy));
         // A wrong key MIC is refused.
         let mut payload = commissioning_payload(10, true);
         payload[10] ^= 1;
         let f = frame(SecurityLevel::None, 2, false, cmd::COMMISSIONING, &payload);
-        assert_eq!(
-            s.on_gpdf(&mut aes, &f.gpdf(), 0),
-            SinkOutcome::Dropped(SinkDrop::AuthFailed)
-        );
+        assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 0), SinkOutcome::Dropped(SinkDrop::AuthFailed));
         // Involve-TC is not supported.
         assert_eq!(
             s.write_attribute(attr::GPS_SECURITY_LEVEL, BITMAP8, &[0x08]),
             // InvolveTC is writable with `involve-tc` (sink::involve_tc).
-            if cfg!(feature = "involve-tc") {
-                zcl_status::SUCCESS
-            } else {
-                zcl_status::INVALID_VALUE
-            }
+            if cfg!(feature = "involve-tc") { zcl_status::SUCCESS } else { zcl_status::INVALID_VALUE }
         );
-        s.set_config(SinkConfig {
-            security_level: security_level_attr::INVOLVE_TC,
-            ..*s.config()
-        });
+        s.set_config(SinkConfig { security_level: security_level_attr::INVOLVE_TC, ..*s.config() });
         assert_eq!(s.enter_commissioning(0, false), Err(Error::Unsupported));
     }
 
@@ -3393,23 +2965,11 @@ mod tests {
         while s.take_group_change().is_some() {}
         s.take_dirty();
         let mut aes = SoftwareAesProvider;
-        let f = frame(
-            SecurityLevel::Encrypted,
-            11,
-            false,
-            cmd::DECOMMISSIONING,
-            &[],
-        );
-        assert_eq!(
-            s.on_gpdf(&mut aes, &f.gpdf(), 200),
-            SinkOutcome::Decommissioned
-        );
+        let f = frame(SecurityLevel::Encrypted, 11, false, cmd::DECOMMISSIONING, &[]);
+        assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 200), SinkOutcome::Decommissioned);
         assert!(s.entries().is_empty());
         assert!(s.take_dirty());
-        assert_eq!(
-            s.take_group_change(),
-            Some(GroupChange::Leave(derive_alias(&GPD)))
-        );
+        assert_eq!(s.take_group_change(), Some(GroupChange::Leave(derive_alias(&GPD))));
         let tx = drain(&mut s, 200);
         let p = Pairing::decode(command(&tx[0]).1).unwrap();
         assert!(p.remove_gpd && !p.add_sink);
@@ -3417,17 +2977,8 @@ mod tests {
         // A replayed (stale) Decommissioning of another commissioning is
         // refused.
         let mut s = commissioned();
-        let f = frame(
-            SecurityLevel::Encrypted,
-            9,
-            false,
-            cmd::DECOMMISSIONING,
-            &[],
-        );
-        assert_eq!(
-            s.on_gpdf(&mut aes, &f.gpdf(), 200),
-            SinkOutcome::Dropped(SinkDrop::Stale)
-        );
+        let f = frame(SecurityLevel::Encrypted, 9, false, cmd::DECOMMISSIONING, &[]);
+        assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 200), SinkOutcome::Dropped(SinkDrop::Stale));
         assert_eq!(s.entries().len(), 1);
     }
 
@@ -3494,41 +3045,23 @@ mod tests {
         let mut s = commissioned();
         let mut out = [0u8; 128];
         let read = |s: &S, id, out: &mut [u8]| s.read_attribute(id, out).unwrap().unwrap();
-        assert_eq!(
-            read(&s, attr::GPS_MAX_SINK_TABLE_ENTRIES, &mut out),
-            (UINT8, 1)
-        );
+        assert_eq!(read(&s, attr::GPS_MAX_SINK_TABLE_ENTRIES, &mut out), (UINT8, 1));
         assert_eq!(out[0], 4);
-        assert_eq!(
-            read(&s, attr::GPS_COMMUNICATION_MODE, &mut out),
-            (BITMAP8, 1)
-        );
+        assert_eq!(read(&s, attr::GPS_COMMUNICATION_MODE, &mut out), (BITMAP8, 1));
         assert_eq!(out[0], 0x01);
-        assert_eq!(
-            read(&s, attr::GPS_COMMISSIONING_EXIT_MODE, &mut out),
-            (BITMAP8, 1)
-        );
+        assert_eq!(read(&s, attr::GPS_COMMISSIONING_EXIT_MODE, &mut out), (BITMAP8, 1));
         assert_eq!(out[0], 0x02);
-        assert_eq!(
-            read(&s, attr::GPS_COMMISSIONING_WINDOW, &mut out),
-            (UINT16, 2)
-        );
+        assert_eq!(read(&s, attr::GPS_COMMISSIONING_WINDOW, &mut out), (UINT16, 2));
         assert_eq!(&out[..2], &[0xB4, 0x00]);
         assert_eq!(read(&s, attr::GPS_SECURITY_LEVEL, &mut out), (BITMAP8, 1));
         assert_eq!(read(&s, attr::GPS_FUNCTIONALITY, &mut out), (BITMAP24, 3));
         let f = u32::from_le_bytes([out[0], out[1], out[2], 0]);
-        assert_eq!(
-            f,
-            SINK_FUNCTIONALITY | CONFIGURATION_FUNCTIONALITY | MAINTENANCE_FUNCTIONALITY
-        );
+        assert_eq!(f, SINK_FUNCTIONALITY | CONFIGURATION_FUNCTIONALITY | MAINTENANCE_FUNCTIONALITY);
         assert_eq!(f & PROXIMITY_BIDIRECTIONAL, 0);
         s.set_direct_bidirectional(true);
         read(&s, attr::GPS_FUNCTIONALITY, &mut out);
         assert_ne!(out[0] & PROXIMITY_BIDIRECTIONAL as u8, 0);
-        assert_eq!(
-            read(&s, attr::GPS_ACTIVE_FUNCTIONALITY, &mut out),
-            (BITMAP24, 3)
-        );
+        assert_eq!(read(&s, attr::GPS_ACTIVE_FUNCTIONALITY, &mut out), (BITMAP24, 3));
         let (t, n) = read(&s, attr::SINK_TABLE, &mut out);
         assert_eq!(t, LONG_OCTET_STRING);
         assert_eq!(u16::from_le_bytes([out[0], out[1]]) as usize, n - 2);
@@ -3536,40 +3069,16 @@ mod tests {
         assert_eq!(s.read_attribute(attr::PROXY_TABLE, &mut out), Ok(None));
 
         use zcl_status::*;
-        assert_eq!(
-            s.write_attribute(attr::GPS_FUNCTIONALITY, BITMAP24, &[0, 0, 0]),
-            READ_ONLY
-        );
-        assert_eq!(
-            s.write_attribute(0x0042, UINT8, &[0]),
-            UNSUPPORTED_ATTRIBUTE
-        );
-        assert_eq!(
-            s.write_attribute(attr::GPS_COMMISSIONING_WINDOW, UINT8, &[5]),
-            INVALID_DATA_TYPE
-        );
-        assert_eq!(
-            s.write_attribute(attr::GPS_COMMISSIONING_WINDOW, UINT16, &[0x3C, 0x00]),
-            SUCCESS
-        );
+        assert_eq!(s.write_attribute(attr::GPS_FUNCTIONALITY, BITMAP24, &[0, 0, 0]), READ_ONLY);
+        assert_eq!(s.write_attribute(0x0042, UINT8, &[0]), UNSUPPORTED_ATTRIBUTE);
+        assert_eq!(s.write_attribute(attr::GPS_COMMISSIONING_WINDOW, UINT8, &[5]), INVALID_DATA_TYPE);
+        assert_eq!(s.write_attribute(attr::GPS_COMMISSIONING_WINDOW, UINT16, &[0x3C, 0x00]), SUCCESS);
         assert_eq!(s.config().commissioning_window_s, 60);
         // Commissioned groupcast needs a configured group.
-        assert_eq!(
-            s.write_attribute(attr::GPS_COMMUNICATION_MODE, BITMAP8, &[0x02]),
-            INVALID_VALUE
-        );
-        assert_eq!(
-            s.write_attribute(attr::GPS_COMMUNICATION_MODE, BITMAP8, &[0x00]),
-            SUCCESS
-        );
-        assert_eq!(
-            s.config().communication_mode,
-            CommunicationMode::FullUnicast
-        );
-        assert_eq!(
-            s.write_attribute(attr::GPS_COMMISSIONING_EXIT_MODE, BITMAP8, &[0x08]),
-            INVALID_VALUE
-        );
+        assert_eq!(s.write_attribute(attr::GPS_COMMUNICATION_MODE, BITMAP8, &[0x02]), INVALID_VALUE);
+        assert_eq!(s.write_attribute(attr::GPS_COMMUNICATION_MODE, BITMAP8, &[0x00]), SUCCESS);
+        assert_eq!(s.config().communication_mode, CommunicationMode::FullUnicast);
+        assert_eq!(s.write_attribute(attr::GPS_COMMISSIONING_EXIT_MODE, BITMAP8, &[0x08]), INVALID_VALUE);
     }
 
     #[test]
@@ -3590,11 +3099,11 @@ mod tests {
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0,
-                    unicast: true,
-                    tsn: 0x42,
+                    src_nwk:    0,
+                    unicast:    true,
+                    tsn:        0x42,
                     command_id: server_cmd::SINK_COMMISSIONING_MODE,
-                    payload: &b[..n],
+                    payload:    &b[..n],
                 },
                 0,
             )
@@ -3602,24 +3111,12 @@ mod tests {
             .0
         };
         assert_eq!(send(&mut s, ACTION, 0xFFFF, 7), zcl_status::NOT_FOUND);
-        assert_eq!(
-            send(&mut s, ACTION | INVOLVE_GPM_IN_SECURITY, 0xFFFF, 0xFF),
-            zcl_status::UNSUP_COMMAND
-        );
-        assert_eq!(
-            send(&mut s, ACTION, 0x1234, ENDPOINT),
-            zcl_status::INVALID_FIELD
-        );
+        assert_eq!(send(&mut s, ACTION | INVOLVE_GPM_IN_SECURITY, 0xFFFF, 0xFF), zcl_status::UNSUP_COMMAND);
+        assert_eq!(send(&mut s, ACTION, 0x1234, ENDPOINT), zcl_status::INVALID_FIELD);
         assert!(!s.in_commissioning_mode());
-        assert_eq!(
-            send(&mut s, ACTION | INVOLVE_PROXIES, 0xFFFF, ENDPOINT),
-            zcl_status::SUCCESS
-        );
+        assert_eq!(send(&mut s, ACTION | INVOLVE_PROXIES, 0xFFFF, ENDPOINT), zcl_status::SUCCESS);
         assert!(s.in_commissioning_mode());
-        assert_eq!(
-            command(&drain(&mut s, 0)[0]).0,
-            client_cmd::PROXY_COMMISSIONING_MODE
-        );
+        assert_eq!(command(&drain(&mut s, 0)[0]).0, client_cmd::PROXY_COMMISSIONING_MODE);
         assert_eq!(send(&mut s, 0, 0xFFFF, 0xFF), zcl_status::SUCCESS);
         assert!(!s.in_commissioning_mode());
         // Translation Table and Pairing Configuration need
@@ -3629,11 +3126,11 @@ mod tests {
             s.on_server_command(
                 &mut aes,
                 &ServerCommand {
-                    src_nwk: 0,
-                    unicast: true,
-                    tsn: 0x42,
+                    src_nwk:    0,
+                    unicast:    true,
+                    tsn:        0x42,
                     command_id: server_cmd::TRANSLATION_TABLE_REQUEST,
-                    payload: &[0]
+                    payload:    &[0],
                 },
                 0
             ),
@@ -3650,27 +3147,12 @@ mod tests {
         let (stored, _) = SinkEntry::decode(&b[..n]).unwrap();
         let mut rebooted = default_sink();
         rebooted.restore(stored).unwrap();
-        assert_eq!(
-            rebooted.entries()[0].frame_counter,
-            10 + DEFAULT_SINK_COUNTER_PERSIST_STRIDE - 1
-        );
+        assert_eq!(rebooted.entries()[0].frame_counter, 10 + DEFAULT_SINK_COUNTER_PERSIST_STRIDE - 1);
         let mut aes = SoftwareAesProvider;
         let replay = frame(SecurityLevel::Encrypted, 11, false, 0x22, &[]);
-        assert_eq!(
-            rebooted.on_gpdf(&mut aes, &replay.gpdf(), 0),
-            SinkOutcome::Dropped(SinkDrop::Stale)
-        );
-        let next = frame(
-            SecurityLevel::Encrypted,
-            10 + DEFAULT_SINK_COUNTER_PERSIST_STRIDE,
-            false,
-            0x22,
-            &[],
-        );
-        assert_eq!(
-            rebooted.on_gpdf(&mut aes, &next.gpdf(), 0),
-            SinkOutcome::Translated
-        );
+        assert_eq!(rebooted.on_gpdf(&mut aes, &replay.gpdf(), 0), SinkOutcome::Dropped(SinkDrop::Stale));
+        let next = frame(SecurityLevel::Encrypted, 10 + DEFAULT_SINK_COUNTER_PERSIST_STRIDE, false, 0x22, &[]);
+        assert_eq!(rebooted.on_gpdf(&mut aes, &next.gpdf(), 0), SinkOutcome::Translated);
         // The first frame above the floor is persisted.
         assert!(rebooted.take_dirty());
         assert_eq!(rebooted.required_groups().next(), Some(derive_alias(&GPD)));
@@ -3681,10 +3163,7 @@ mod tests {
         let entry = &s.entries()[0];
         let mut b = [0u8; MAX_SINK_ENTRY_ENCODED_LEN];
         let n = entry.encode(&mut b).unwrap();
-        (
-            heapless::Vec::from_slice(&b[..n]).unwrap(),
-            entry.counter_exact(),
-        )
+        (heapless::Vec::from_slice(&b[..n]).unwrap(), entry.counter_exact())
     }
 
     fn reboot_from(stored: &(heapless::Vec<u8, MAX_SINK_ENTRY_ENCODED_LEN>, bool)) -> S {
@@ -3723,10 +3202,7 @@ mod tests {
                     now += 60_000;
                     let outcome = rx(&mut s, fc, now, &mut aes);
                     assert!(
-                        matches!(
-                            outcome,
-                            SinkOutcome::Translated | SinkOutcome::PassedThrough
-                        ),
+                        matches!(outcome, SinkOutcome::Translated | SinkOutcome::PassedThrough),
                         "n {n} fc {fc}: {outcome:?}"
                     );
                     if s.take_dirty() {
@@ -3761,27 +3237,13 @@ mod tests {
 
     #[test]
     fn repeated_commissioning_follows_the_counter_stride() {
-        let mut s = sink(SinkConfig {
-            exit_mode: exit_mode_attr::ON_WINDOW_EXPIRATION,
-            ..SinkConfig::default()
-        });
+        let mut s = sink(SinkConfig { exit_mode: exit_mode_attr::ON_WINDOW_EXPIRATION, ..SinkConfig::default() });
         let mut aes = SoftwareAesProvider;
         s.enter_commissioning(0, false).unwrap();
-        for (i, (fc, dirty)) in [(10, true), (11, false), (12, false), (5, true)]
-            .into_iter()
-            .enumerate()
-        {
-            let f = frame(
-                SecurityLevel::None,
-                i as u32 + 1,
-                false,
-                cmd::COMMISSIONING,
-                &commissioning_payload(fc, true),
-            );
-            assert_eq!(
-                s.on_gpdf(&mut aes, &f.gpdf(), 10 * i as u32),
-                SinkOutcome::Commissioned
-            );
+        for (i, (fc, dirty)) in [(10, true), (11, false), (12, false), (5, true)].into_iter().enumerate() {
+            let f =
+                frame(SecurityLevel::None, i as u32 + 1, false, cmd::COMMISSIONING, &commissioning_payload(fc, true));
+            assert_eq!(s.on_gpdf(&mut aes, &f.gpdf(), 10 * i as u32), SinkOutcome::Commissioned);
             assert_eq!(s.take_dirty(), dirty, "counter {fc}");
             // Every commissioning re-announces the pairing.
             assert_eq!(command(&drain(&mut s, 0)[0]).0, client_cmd::PAIRING);
@@ -3797,23 +3259,11 @@ mod tests {
             s.restore(SinkEntry::new(GpdId::SrcId(0x100 + i))).unwrap();
         }
         s.enter_commissioning(0, false).unwrap();
-        let f = frame(
-            SecurityLevel::None,
-            1,
-            false,
-            cmd::COMMISSIONING,
-            &commissioning_payload(10, true),
-        );
-        assert_eq!(
-            s.on_gpdf(&mut SoftwareAesProvider, &f.gpdf(), 0),
-            SinkOutcome::Dropped(SinkDrop::TableFull)
-        );
+        let f = frame(SecurityLevel::None, 1, false, cmd::COMMISSIONING, &commissioning_payload(10, true));
+        assert_eq!(s.on_gpdf(&mut SoftwareAesProvider, &f.gpdf(), 0), SinkOutcome::Dropped(SinkDrop::TableFull));
         assert_eq!(
             core::iter::from_fn(|| s.take_event()).last(),
-            Some(SinkEvent::CommissioningFailed {
-                gpd_id: GPD,
-                reason: SinkDrop::TableFull
-            })
+            Some(SinkEvent::CommissioningFailed { gpd_id: GPD, reason: SinkDrop::TableFull })
         );
     }
 }
@@ -3841,17 +3291,12 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// the entry; with `announce` a GP Pairing (AddSink) is broadcast, as
     /// after a commissioning, otherwise nothing is sent (the proxies are
     /// assumed to be paired already).
-    pub fn import(
-        &mut self,
-        mut entry: SinkEntry,
-        announce: bool,
-    ) -> core::result::Result<(), ImportError> {
+    pub fn import(&mut self, mut entry: SinkEntry, announce: bool) -> core::result::Result<(), ImportError> {
         let protected = entry.security_level.is_protected();
         if entry.gpd_id.is_reserved()
             || entry.security_level == SecurityLevel::Reserved
             || (protected && (entry.key.is_none() || entry.key_type == KeyType::NoKey))
-            || (entry.communication_mode == CommunicationMode::CommissionedGroupcast
-                && entry.groups.is_empty())
+            || (entry.communication_mode == CommunicationMode::CommissionedGroupcast && entry.groups.is_empty())
         {
             return Err(ImportError::Invalid);
         }
@@ -3901,9 +3346,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     /// Queued application events, oldest first, without taking them (the
     /// newest is the one the last processed frame produced).
-    pub fn events(&self) -> impl Iterator<Item = &SinkEvent> {
-        self.events.iter()
-    }
+    pub fn events(&self) -> impl Iterator<Item = &SinkEvent> { self.events.iter() }
 }
 
 #[cfg(test)]
@@ -3938,34 +3381,19 @@ mod import_tests {
         assert_eq!(s.take_group_change(), Some(GroupChange::Join(alias)));
         assert!(!s.has_tx(), "no GP Pairing without announce");
         let e = &s.entries()[0];
-        assert_eq!(
-            (e.frame_counter, e.key, e.counter_exact()),
-            (500, Some(KEY), true)
-        );
+        assert_eq!((e.frame_counter, e.key, e.counter_exact()), (500, Some(KEY), true));
         // A restored copy keeps the exact counter: nothing at or below it
         // is ever accepted again.
         let mut copy = sink();
         copy.restore(e.clone()).unwrap();
         assert_eq!(copy.entries()[0].frame_counter, 500);
 
-        assert_eq!(
-            s.import(protected(0x1111_2222, 9), false),
-            Err(ImportError::AlreadyExists)
-        );
+        assert_eq!(s.import(protected(0x1111_2222, 9), false), Err(ImportError::AlreadyExists));
         assert_eq!(s.import(protected(0x3333_4444, 1), true), Ok(()));
         assert!(s.has_tx(), "announce queues GP Pairing");
         let tx = s.poll(0).unwrap();
-        assert!(matches!(
-            tx.tx.frame,
-            TxFrame::GpCommand {
-                command_id: client_cmd::PAIRING,
-                ..
-            }
-        ));
-        assert_eq!(
-            s.import(protected(0x5555_6666, 1), false),
-            Err(ImportError::TableFull)
-        );
+        assert!(matches!(tx.tx.frame, TxFrame::GpCommand { command_id: client_cmd::PAIRING, .. }));
+        assert_eq!(s.import(protected(0x5555_6666, 1), false), Err(ImportError::TableFull));
     }
 
     #[test]
@@ -3977,11 +3405,7 @@ mod import_tests {
         let mut reserved = protected(0x1111_2222, 1);
         reserved.security_level = SecurityLevel::Reserved;
         assert_eq!(s.import(reserved, false), Err(ImportError::Invalid));
-        assert_eq!(
-            s.import(protected(0, 1), false),
-            Err(ImportError::Invalid),
-            "SrcID 0 is reserved"
-        );
+        assert_eq!(s.import(protected(0, 1), false), Err(ImportError::Invalid), "SrcID 0 is reserved");
         let mut group = protected(0x1111_2222, 1);
         group.communication_mode = CommunicationMode::CommissionedGroupcast;
         assert_eq!(s.import(group, false), Err(ImportError::Invalid));
@@ -3997,12 +3421,7 @@ mod import_tests {
         assert!(!s.remove_quietly(&GpdId::SrcId(0x1111_2222)));
         assert!(!s.has_tx());
         assert!(matches!(s.take_group_change(), Some(GroupChange::Leave(_))));
-        assert_eq!(
-            s.events().last(),
-            Some(&SinkEvent::Decommissioned {
-                gpd_id: GpdId::SrcId(0x1111_2222)
-            })
-        );
+        assert_eq!(s.events().last(), Some(&SinkEvent::Decommissioned { gpd_id: GpdId::SrcId(0x1111_2222) }));
         assert!(s.entries().is_empty());
     }
 }
@@ -4012,14 +3431,12 @@ mod configuration;
 #[cfg(feature = "translation-table")]
 pub use configuration::{SINK_TRANSLATION_ENTRIES, SinkTranslationTable};
 
-#[cfg(feature = "involve-tc")]
-mod involve_tc;
+#[cfg(feature = "involve-tc")] mod involve_tc;
 #[cfg(feature = "channel-request")]
 mod maintenance;
 #[cfg(feature = "involve-tc")]
 pub use involve_tc::JoinKind;
-#[cfg(feature = "key-provisioning")]
-mod keys;
+#[cfg(feature = "key-provisioning")] mod keys;
 #[cfg(feature = "key-provisioning")]
 pub use keys::{MAX_OOB_KEYS, derive_shared_key};
 mod descriptions;

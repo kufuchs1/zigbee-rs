@@ -1,8 +1,8 @@
 //! IEEE 802.15.4 MAC abstraction layer for zigbee-rs.
 //!
 //! This crate defines the `MacDriver` trait — the single abstraction boundary
-//! between platform-specific 802.15.4 radio hardware and the platform-independent
-//! Zigbee stack (NWK, APS, ZCL, BDB).
+//! between platform-specific 802.15.4 radio hardware and the
+//! platform-independent Zigbee stack (NWK, APS, ZCL, BDB).
 //!
 //! Each hardware platform implements `MacDriver` once (~500 lines). The entire
 //! upper stack is built against this trait and never touches hardware directly.
@@ -24,8 +24,7 @@
 
 pub mod ack_pending;
 pub mod frames;
-#[cfg(feature = "timed-tx")]
-pub mod gp_reply;
+#[cfg(feature = "timed-tx")] pub mod gp_reply;
 pub mod lqi;
 pub mod phy;
 pub mod pib;
@@ -40,21 +39,24 @@ pub mod soft_mac;
 #[cfg(feature = "efr32mg24")]
 pub mod efr32s2;
 
-#[cfg(any(test, feature = "mock"))]
-pub mod mock;
+#[cfg(any(test, feature = "mock"))] pub mod mock;
 
 // Re-exports for convenience
 pub use phy::{
-    AckResult, MAX_PHY_FRAME_LEN, PhyAddressFilter, PhyCapabilities, PhyError, PhyRxFrame,
-    PollAckReport, RadioPhy, TxParams,
+    AckResult,
+    MAX_PHY_FRAME_LEN,
+    PhyAddressFilter,
+    PhyCapabilities,
+    PhyError,
+    PhyRxFrame,
+    PollAckReport,
+    RadioPhy,
+    TxParams,
 };
 pub use pib::{MacPib, PibAttribute, PibError, PibValue};
 pub use platform::{ForwardAesProvider, PlatformServices, WrappingTickExtender};
 pub use primitives::*;
-pub use soft_mac::{
-    AckWaitTx, EndDevice, FullTx, MacRole, Parent, SoftMacCore, SoftwareTx, TxOffload,
-};
-
+pub use soft_mac::{AckWaitTx, EndDevice, FullTx, MacRole, Parent, SoftMacCore, SoftwareTx, TxOffload};
 use zigbee_types::{MacAddress, TxPower};
 
 // ── Error types ─────────────────────────────────────────────────
@@ -123,10 +125,7 @@ pub trait MacDriver: PlatformServices {
     ///
     /// Sends an Association Request command to `req.coord_address` on
     /// `req.channel`. Returns the assigned short address on success.
-    async fn mlme_associate(
-        &mut self,
-        req: MlmeAssociateRequest,
-    ) -> Result<MlmeAssociateConfirm, MacError>;
+    async fn mlme_associate(&mut self, req: MlmeAssociateRequest) -> Result<MlmeAssociateConfirm, MacError>;
 
     /// MLME-ASSOCIATE.response — respond to an association indication.
     ///
@@ -134,8 +133,7 @@ pub trait MacDriver: PlatformServices {
     /// bounded indirect transaction, sets ACK Frame Pending for the joining
     /// EUI-64, and transmits only after that device sends a matching extended
     /// address Data Request. `Ok(())` confirms queueing, not over-air delivery.
-    async fn mlme_associate_response(&mut self, rsp: MlmeAssociateResponse)
-    -> Result<(), MacError>;
+    async fn mlme_associate_response(&mut self, rsp: MlmeAssociateResponse) -> Result<(), MacError>;
 
     /// Transmit an on-demand beacon after a Beacon Request.
     ///
@@ -185,9 +183,7 @@ pub trait MacDriver: PlatformServices {
     /// Response, some parents' join Transport-Key — so join and rejoin keep
     /// [`Self::mlme_poll`]. Defaults to [`Self::mlme_poll`] (the same
     /// future, no extra state machine).
-    fn mlme_poll_joined(&mut self) -> impl Future<Output = Result<Option<MacFrame>, MacError>> {
-        self.mlme_poll()
-    }
+    fn mlme_poll_joined(&mut self) -> impl Future<Output = Result<Option<MacFrame>, MacError>> { self.mlme_poll() }
 
     /// MLME-ORPHAN.response — answer an orphan notification from a child.
     ///
@@ -209,11 +205,7 @@ pub trait MacDriver: PlatformServices {
     async fn mlme_poll_timeout(&mut self, timeout_us: u32) -> Result<Option<MacFrame>, MacError> {
         let started = self.monotonic_micros();
         let result = self.mlme_poll().await?;
-        if self.monotonic_micros().wrapping_sub(started) >= timeout_us {
-            Ok(None)
-        } else {
-            Ok(result)
-        }
+        if self.monotonic_micros().wrapping_sub(started) >= timeout_us { Ok(None) } else { Ok(result) }
     }
 
     // ── MCPS: Data service ──────────────────────────────────
@@ -235,10 +227,7 @@ pub trait MacDriver: PlatformServices {
     /// Unlike [`Self::mcps_data_indication`], this primitive must not block
     /// beyond the supplied timeout and returns [`MacError::NoData`] when the
     /// deadline expires.
-    async fn mcps_data_indication_timeout(
-        &mut self,
-        timeout_us: u32,
-    ) -> Result<McpsDataIndication, MacError>;
+    async fn mcps_data_indication_timeout(&mut self, timeout_us: u32) -> Result<McpsDataIndication, MacError>;
 
     /// Configure whether ACKs to Data Requests from `child` carry the Frame
     /// Pending bit.
@@ -246,11 +235,7 @@ pub trait MacDriver: PlatformServices {
     /// The caller owns the indirect transaction queue and must arm this
     /// before the child polls, then clear it after its last queued transaction
     /// is dequeued. Implementations must bound the remembered child set.
-    fn set_indirect_data_pending(
-        &mut self,
-        _child: MacAddress,
-        _pending: bool,
-    ) -> Result<(), MacError> {
+    fn set_indirect_data_pending(&mut self, _child: MacAddress, _pending: bool) -> Result<(), MacError> {
         Err(MacError::Unsupported)
     }
 
@@ -258,10 +243,7 @@ pub trait MacDriver: PlatformServices {
     ///
     /// This is called only after a matching Data Request event. It does not
     /// transfer queue ownership to the backend.
-    async fn mcps_indirect_data(
-        &mut self,
-        _req: McpsDataRequest<'_>,
-    ) -> Result<McpsDataConfirm, MacError> {
+    async fn mcps_indirect_data(&mut self, _req: McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
         Err(MacError::Unsupported)
     }
 
@@ -271,18 +253,13 @@ pub trait MacDriver: PlatformServices {
     ///
     /// Backends that do not expose command frames retain their existing
     /// behavior through this default no-event implementation.
-    async fn mac_command_event(&mut self) -> Result<MacCommandEvent, MacError> {
-        Err(MacError::NoData)
-    }
+    async fn mac_command_event(&mut self) -> Result<MacCommandEvent, MacError> { Err(MacError::NoData) }
 
     /// Receive a MAC command event before `timeout_us` expires.
     ///
     /// Implementations must retain any normal data frame observed while
     /// waiting so it remains available through `mcps_data_indication`.
-    async fn mac_command_event_timeout(
-        &mut self,
-        _timeout_us: u32,
-    ) -> Result<MacCommandEvent, MacError> {
+    async fn mac_command_event_timeout(&mut self, _timeout_us: u32) -> Result<MacCommandEvent, MacError> {
         self.mac_command_event().await
     }
 
@@ -291,9 +268,7 @@ pub trait MacDriver: PlatformServices {
     /// Whether [`Self::transmit_raw_at`] works and received payloads carry
     /// [`MacFrame::rx_end_us`].
     #[cfg(feature = "timed-tx")]
-    fn timed_tx_supported(&self) -> bool {
-        false
-    }
+    fn timed_tx_supported(&self) -> bool { false }
 
     /// Transmit a complete MAC frame (without FCS) starting at `at_us`
     /// ([`PlatformServices::monotonic_micros`] time), without CSMA-CA and
@@ -311,12 +286,7 @@ pub trait MacDriver: PlatformServices {
     /// reply. [`MacError::Unsupported`] when the radio cannot; the caller
     /// then relies on [`Self::transmit_raw_at`] from the task.
     #[cfg(feature = "timed-tx")]
-    fn arm_gp_reply(
-        &mut self,
-        _src_id: u32,
-        _frame: &[u8],
-        _offset_us: u32,
-    ) -> Result<(), MacError> {
+    fn arm_gp_reply(&mut self, _src_id: u32, _frame: &[u8], _offset_us: u32) -> Result<(), MacError> {
         Err(MacError::Unsupported)
     }
 
@@ -326,9 +296,7 @@ pub trait MacDriver: PlatformServices {
 
     /// What became of the last armed reply that was triggered, once.
     #[cfg(feature = "timed-tx")]
-    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::GpReplyOutcome> {
-        None
-    }
+    fn take_gp_reply_outcome(&mut self) -> Option<gp_reply::GpReplyOutcome> { None }
 
     // ── Diagnostics ─────────────────────────────────────────
 
@@ -337,9 +305,7 @@ pub trait MacDriver: PlatformServices {
     /// same source address and DSN shortly after (the sender missed the ACK),
     /// acknowledged again and dropped instead of being indicated twice.
     /// `None` when the backend does not detect them.
-    fn rx_retransmissions_rejected(&self) -> Option<u32> {
-        None
-    }
+    fn rx_retransmissions_rejected(&self) -> Option<u32> { None }
 
     // ── Capability queries ──────────────────────────────────
 
@@ -353,9 +319,9 @@ pub trait MacDriver: PlatformServices {
 #[derive(Debug, Clone, Copy)]
 pub struct MacCapabilities {
     /// Can act as PAN coordinator (start network, assign addresses)
-    pub coordinator: bool,
+    pub coordinator:       bool,
     /// Can act as router (relay frames)
-    pub router: bool,
+    pub router:            bool,
     /// Whether the backend performs autonomous MAC-level 802.15.4 security
     /// in hardware (frame encryption/authentication offloaded to the radio).
     ///
@@ -365,10 +331,10 @@ pub struct MacCapabilities {
     /// `ForwardAesProvider` — reports `false`.
     pub hardware_security: bool,
     /// Maximum frame payload size (typically 127 - overhead)
-    pub max_payload: u16,
+    pub max_payload:       u16,
     /// Supported TX power range
-    pub tx_power_min: TxPower,
-    pub tx_power_max: TxPower,
+    pub tx_power_min:      TxPower,
+    pub tx_power_max:      TxPower,
 }
 
 impl MacCapabilities {
@@ -395,11 +361,7 @@ impl MacCapabilities {
     /// `ParentMacDriver`) must stop using this constructor and state its
     /// capabilities explicitly, which is the point at which the claim is
     /// reviewed.
-    pub const fn non_parent(
-        max_payload: u16,
-        tx_power_min: TxPower,
-        tx_power_max: TxPower,
-    ) -> Self {
+    pub const fn non_parent(max_payload: u16, tx_power_min: TxPower, tx_power_max: TxPower) -> Self {
         Self {
             coordinator: false,
             router: false,
@@ -502,8 +464,6 @@ macro_rules! rx_rssi {
 macro_rules! rx_rssi {
     ($frame:expr, $rssi_dbm:expr) => {};
 }
-#[allow(unused_imports)]
-pub(crate) use rx_rssi;
-
 #[cfg(feature = "rx-rssi")]
 pub use phy::RSSI_UNKNOWN_DBM;
+#[allow(unused_imports)] pub(crate) use rx_rssi;

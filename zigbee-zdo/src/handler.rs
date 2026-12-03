@@ -3,18 +3,25 @@
 //! Routes incoming APS frames on endpoint 0 to the appropriate ZDP handler,
 //! builds the response, and sends it back through the APS layer.
 
-use zigbee_aps::apsde::ApsdeDataIndication;
-use zigbee_aps::binding::{BindingDst, BindingDstMode, BindingEntry};
-use zigbee_aps::{ApsAddress, ApsAddressMode};
+use crate::{
+    ZDO_ENDPOINT,
+    ZdoError,
+    ZdoLayer,
+    ZdpStatus,
+    binding_mgmt::{BindReq, BindTarget},
+    discovery::*,
+    network_mgmt::*,
+};
+use zigbee_aps::{
+    ApsAddress,
+    ApsAddressMode,
+    apsde::ApsdeDataIndication,
+    binding::{BindingDst, BindingDstMode, BindingEntry},
+};
 use zigbee_mac::MacDriver;
 #[cfg(any(not(feature = "end-device"), feature = "router", test))]
 use zigbee_nwk::nlme::nwk_update_id_is_newer;
 use zigbee_types::ShortAddress;
-
-use crate::binding_mgmt::{BindReq, BindTarget};
-use crate::discovery::*;
-use crate::network_mgmt::*;
-use crate::{ZDO_ENDPOINT, ZdoError, ZdoLayer, ZdpStatus};
 
 /// Bit 15 of a ZDP cluster identifier: set on responses, clear on requests.
 ///
@@ -25,7 +32,7 @@ const ZDP_RESPONSE_BIT: u16 = 0x8000;
 /// caller. Persist the binding table before releasing this response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparedBindingResponse {
-    source: ShortAddress,
+    source:  ShortAddress,
     cluster: u16,
     payload: [u8; 2],
 }
@@ -48,14 +55,10 @@ const MGMT_LIST_HEADER_LEN: usize = 4;
 /// (receiver on when idle), `0xFFFC` (routers and coordinator) and `0xFFFB`
 /// (low-power routers). `0xFFF8..=0xFFFA` are reserved and `0xFFFE` is the
 /// unassigned marker, so none of them name a real unicast destination either.
-const fn is_broadcast_short(addr: ShortAddress) -> bool {
-    matches!(addr.0, 0xFFFF | 0xFFFD | 0xFFFC | 0xFFFB)
-}
+const fn is_broadcast_short(addr: ShortAddress) -> bool { matches!(addr.0, 0xFFFF | 0xFFFD | 0xFFFC | 0xFFFB) }
 
 /// Whether `addr` can name an individual device (`0x0000..=0xFFF7`).
-pub(crate) const fn is_unicast_short(addr: ShortAddress) -> bool {
-    addr.0 < 0xFFF8
-}
+pub(crate) const fn is_unicast_short(addr: ShortAddress) -> bool { addr.0 < 0xFFF8 }
 
 /// Outcome of validating an incoming `nwkUpdateId` against the local one.
 #[cfg(any(not(feature = "end-device"), feature = "router", test))]
@@ -95,11 +98,7 @@ pub(crate) enum UpdateIdAdoption {
 /// This never mutates anything, so the caller can validate before touching the
 /// NIB or PIB.
 #[cfg(any(not(feature = "end-device"), feature = "router", test))]
-pub(crate) const fn nwk_update_id_adoption(
-    local: Option<u8>,
-    incoming: u8,
-    already_matches: bool,
-) -> UpdateIdAdoption {
+pub(crate) const fn nwk_update_id_adoption(local: Option<u8>, incoming: u8, already_matches: bool) -> UpdateIdAdoption {
     let Some(local) = local else {
         return UpdateIdAdoption::Adopt;
     };
@@ -160,12 +159,9 @@ impl<M: MacDriver> ZdoLayer<M> {
         let payload = [transaction_sequence, ZdpStatus::Success as u8];
         self.diagnostics.response_attempts = self.diagnostics.response_attempts.wrapping_add(1);
         self.diagnostics.last_response_cluster = crate::MGMT_LEAVE_RSP;
-        let result = self
-            .send_zdp_unicast(destination, crate::MGMT_LEAVE_RSP, &payload)
-            .await;
+        let result = self.send_zdp_unicast(destination, crate::MGMT_LEAVE_RSP, &payload).await;
         if result.is_ok() {
-            self.diagnostics.response_successes =
-                self.diagnostics.response_successes.wrapping_add(1);
+            self.diagnostics.response_successes = self.diagnostics.response_successes.wrapping_add(1);
         } else {
             self.diagnostics.response_failures = self.diagnostics.response_failures.wrapping_add(1);
         }
@@ -175,10 +171,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// Process an incoming APS indication addressed to the ZDO endpoint.
     ///
     /// Returns `Ok(())` if the frame was handled (or silently ignored).
-    pub async fn handle_indication(
-        &mut self,
-        ind: &ApsdeDataIndication<'_>,
-    ) -> Result<(), ZdoError> {
+    pub async fn handle_indication(&mut self, ind: &ApsdeDataIndication<'_>) -> Result<(), ZdoError> {
         // Only handle ZDO endpoint
         if ind.dst_endpoint != ZDO_ENDPOINT {
             return Ok(());
@@ -201,18 +194,15 @@ impl<M: MacDriver> ZdoLayer<M> {
         self.diagnostics.last_cluster = cluster;
         match cluster {
             crate::NODE_DESC_REQ => {
-                self.diagnostics.node_desc_requests =
-                    self.diagnostics.node_desc_requests.wrapping_add(1);
-            }
+                self.diagnostics.node_desc_requests = self.diagnostics.node_desc_requests.wrapping_add(1);
+            },
             crate::ACTIVE_EP_REQ => {
-                self.diagnostics.active_ep_requests =
-                    self.diagnostics.active_ep_requests.wrapping_add(1);
-            }
+                self.diagnostics.active_ep_requests = self.diagnostics.active_ep_requests.wrapping_add(1);
+            },
             crate::SIMPLE_DESC_REQ => {
-                self.diagnostics.simple_desc_requests =
-                    self.diagnostics.simple_desc_requests.wrapping_add(1);
-            }
-            _ => {}
+                self.diagnostics.simple_desc_requests = self.diagnostics.simple_desc_requests.wrapping_add(1);
+            },
+            _ => {},
         }
 
         log::info!(
@@ -235,10 +225,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         if cluster == crate::PARENT_ANNCE {
             let exact_destination = matches!(
                 (ind.dst_addr_mode, ind.dst_address),
-                (
-                    ApsAddressMode::Short,
-                    ApsAddress::Short(ShortAddress(crate::BROADCAST_ROUTERS))
-                )
+                (ApsAddressMode::Short, ApsAddress::Short(ShortAddress(crate::BROADCAST_ROUTERS)))
             );
             let announcer = match ind.src_address {
                 ApsAddress::Short(source) if is_unicast_short(source) => source,
@@ -250,9 +237,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                     .nwk()
                     .neighbor_table()
                     .find_by_short(announcer)
-                    .is_some_and(|entry| {
-                        entry.device_type == zigbee_nwk::neighbor::NeighborDeviceType::EndDevice
-                    })
+                    .is_some_and(|entry| entry.device_type == zigbee_nwk::neighbor::NeighborDeviceType::EndDevice)
             {
                 log_zdp_exception(cluster, "non-normative or unauthenticated Parent_annce");
                 return Ok(());
@@ -272,14 +257,9 @@ impl<M: MacDriver> ZdoLayer<M> {
                     .nwk()
                     .neighbor_table()
                     .find_by_short(responder)
-                    .is_some_and(|entry| {
-                        entry.device_type == zigbee_nwk::neighbor::NeighborDeviceType::EndDevice
-                    })
+                    .is_some_and(|entry| entry.device_type == zigbee_nwk::neighbor::NeighborDeviceType::EndDevice)
             {
-                log_zdp_exception(
-                    cluster,
-                    "non-unicast, unauthenticated or end-device Parent_annce_rsp",
-                );
+                log_zdp_exception(cluster, "non-unicast, unauthenticated or end-device Parent_annce_rsp");
                 return Ok(());
             }
             self.process_parent_annce_rsp(tsn, payload);
@@ -333,23 +313,11 @@ impl<M: MacDriver> ZdoLayer<M> {
                     return Ok(());
                 }
                 (cluster | ZDP_RESPONSE_BIT, result)
-            }
-            crate::NODE_DESC_REQ => (
-                crate::NODE_DESC_RSP,
-                self.handle_node_desc_req(payload, &mut rsp_buf[1..]),
-            ),
-            crate::POWER_DESC_REQ => (
-                crate::POWER_DESC_RSP,
-                self.handle_power_desc_req(payload, &mut rsp_buf[1..]),
-            ),
-            crate::SIMPLE_DESC_REQ => (
-                crate::SIMPLE_DESC_RSP,
-                self.handle_simple_desc_req(payload, &mut rsp_buf[1..]),
-            ),
-            crate::ACTIVE_EP_REQ => (
-                crate::ACTIVE_EP_RSP,
-                self.handle_active_ep_req(payload, &mut rsp_buf[1..]),
-            ),
+            },
+            crate::NODE_DESC_REQ => (crate::NODE_DESC_RSP, self.handle_node_desc_req(payload, &mut rsp_buf[1..])),
+            crate::POWER_DESC_REQ => (crate::POWER_DESC_RSP, self.handle_power_desc_req(payload, &mut rsp_buf[1..])),
+            crate::SIMPLE_DESC_REQ => (crate::SIMPLE_DESC_RSP, self.handle_simple_desc_req(payload, &mut rsp_buf[1..])),
+            crate::ACTIVE_EP_REQ => (crate::ACTIVE_EP_RSP, self.handle_active_ep_req(payload, &mut rsp_buf[1..])),
             crate::MATCH_DESC_REQ => {
                 match self.handle_match_desc_req(payload, unicast, &mut rsp_buf[1..]) {
                     // A broadcast Match_Desc_req that this node cannot satisfy
@@ -357,55 +325,37 @@ impl<M: MacDriver> ZdoLayer<M> {
                     Ok(None) => {
                         log_zdp_exception(cluster, "broadcast without match — silent");
                         return Ok(());
-                    }
+                    },
                     Ok(Some(n)) => (crate::MATCH_DESC_RSP, Ok(n)),
                     Err(e) => (crate::MATCH_DESC_RSP, Err(e)),
                 }
-            }
+            },
 
             // ── Binding management ──────────────────────────────
-            crate::BIND_REQ => (
-                crate::BIND_RSP,
-                self.handle_bind_req(payload, &mut rsp_buf[1..]),
-            ),
-            crate::UNBIND_REQ => (
-                crate::UNBIND_RSP,
-                self.handle_unbind_req(payload, &mut rsp_buf[1..]),
-            ),
+            crate::BIND_REQ => (crate::BIND_RSP, self.handle_bind_req(payload, &mut rsp_buf[1..])),
+            crate::UNBIND_REQ => (crate::UNBIND_RSP, self.handle_unbind_req(payload, &mut rsp_buf[1..])),
 
             // ── Network management ──────────────────────────────
             #[cfg(any(not(feature = "end-device"), feature = "router"))]
             crate::MGMT_LQI_REQ => {
                 let capacity = self.zdp_response_capacity();
-                (
-                    crate::MGMT_LQI_RSP,
-                    self.handle_mgmt_lqi_req(payload, &mut rsp_buf[1..1 + capacity]),
-                )
-            }
+                (crate::MGMT_LQI_RSP, self.handle_mgmt_lqi_req(payload, &mut rsp_buf[1..1 + capacity]))
+            },
             #[cfg(any(not(feature = "end-device"), feature = "router"))]
             crate::MGMT_RTG_REQ => {
                 let capacity = self.zdp_response_capacity();
-                (
-                    crate::MGMT_RTG_RSP,
-                    self.handle_mgmt_rtg_req(payload, &mut rsp_buf[1..1 + capacity]),
-                )
-            }
+                (crate::MGMT_RTG_RSP, self.handle_mgmt_rtg_req(payload, &mut rsp_buf[1..1 + capacity]))
+            },
             crate::MGMT_BIND_REQ => {
                 let capacity = self.zdp_response_capacity();
-                (
-                    crate::MGMT_BIND_RSP,
-                    self.handle_mgmt_bind_req(payload, &mut rsp_buf[1..1 + capacity]),
-                )
-            }
-            crate::MGMT_LEAVE_REQ => (
-                crate::MGMT_LEAVE_RSP,
-                self.handle_mgmt_leave_req(src_short, payload, &mut rsp_buf[1..]),
-            ),
+                (crate::MGMT_BIND_RSP, self.handle_mgmt_bind_req(payload, &mut rsp_buf[1..1 + capacity]))
+            },
+            crate::MGMT_LEAVE_REQ => {
+                (crate::MGMT_LEAVE_RSP, self.handle_mgmt_leave_req(src_short, payload, &mut rsp_buf[1..]))
+            },
             #[cfg(any(not(feature = "end-device"), feature = "router"))]
             crate::MGMT_PERMIT_JOINING_REQ => {
-                let result = self
-                    .handle_mgmt_permit_joining_req(payload, &mut rsp_buf[1..])
-                    .await;
+                let result = self.handle_mgmt_permit_joining_req(payload, &mut rsp_buf[1..]).await;
                 if !unicast {
                     return match result {
                         Ok(_) | Err(ZdoError::InvalidLength | ZdoError::InvalidData) => Ok(()),
@@ -413,13 +363,11 @@ impl<M: MacDriver> ZdoLayer<M> {
                     };
                 }
                 (crate::MGMT_PERMIT_JOINING_RSP, result)
-            }
+            },
             #[cfg(any(not(feature = "end-device"), feature = "router"))]
-            crate::MGMT_NWK_UPDATE_REQ => (
-                crate::MGMT_NWK_UPDATE_RSP,
-                self.handle_mgmt_nwk_update_req(payload, &mut rsp_buf[1..])
-                    .await,
-            ),
+            crate::MGMT_NWK_UPDATE_REQ => {
+                (crate::MGMT_NWK_UPDATE_RSP, self.handle_mgmt_nwk_update_req(payload, &mut rsp_buf[1..]).await)
+            },
 
             // ── Everything else ─────────────────────────────────
             //
@@ -435,7 +383,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 log_zdp_exception(cluster, "unsupported unicast — NOT_SUPPORTED");
                 rsp_buf[1] = ZdpStatus::NotSupported as u8;
                 (cluster | ZDP_RESPONSE_BIT, Ok(1))
-            }
+            },
         };
 
         let rsp_len = match result {
@@ -450,12 +398,11 @@ impl<M: MacDriver> ZdoLayer<M> {
                     return Ok(());
                 }
                 return Err(err);
-            }
+            },
             Err(err) => return Err(err),
         };
 
-        self.send_response(src_short, rsp_cluster, &rsp_buf[..rsp_len])
-            .await
+        self.send_response(src_short, rsp_cluster, &rsp_buf[..rsp_len]).await
     }
 
     /// Apply a Bind/Unbind request without sending its response. Parsing,
@@ -471,47 +418,31 @@ impl<M: MacDriver> ZdoLayer<M> {
         let (&tsn, payload) = ind.payload.split_first().ok_or(ZdoError::InvalidLength)?;
         let mut response = [tsn, 0];
         let (cluster, result) = match ind.cluster_id {
-            crate::BIND_REQ => (
-                crate::BIND_RSP,
-                self.handle_bind_req(payload, &mut response[1..]),
-            ),
-            crate::UNBIND_REQ => (
-                crate::UNBIND_RSP,
-                self.handle_unbind_req(payload, &mut response[1..]),
-            ),
+            crate::BIND_REQ => (crate::BIND_RSP, self.handle_bind_req(payload, &mut response[1..])),
+            crate::UNBIND_REQ => (crate::UNBIND_RSP, self.handle_unbind_req(payload, &mut response[1..])),
             _ => return Err(ZdoError::InvalidData),
         };
         self.diagnostics.indications = self.diagnostics.indications.wrapping_add(1);
         self.diagnostics.last_cluster = ind.cluster_id;
         match result {
-            Ok(_) => {}
-            Err(ZdoError::InvalidLength | ZdoError::InvalidData)
-                if !self.indication_is_unicast(ind) =>
-            {
+            Ok(_) => {},
+            Err(ZdoError::InvalidLength | ZdoError::InvalidData) if !self.indication_is_unicast(ind) => {
                 log_zdp_exception(ind.cluster_id, "malformed broadcast — dropped");
                 return Ok(None);
-            }
+            },
             Err(error) => return Err(error),
         }
         let source = match ind.src_address {
             ApsAddress::Short(address) => address,
             _ => ShortAddress::COORDINATOR,
         };
-        Ok(Some(PreparedBindingResponse {
-            source,
-            cluster,
-            payload: response,
-        }))
+        Ok(Some(PreparedBindingResponse { source, cluster, payload: response }))
     }
 
     /// Send an already-applied binding response without applying the request
     /// again. On failure the caller retains the response and may retry it.
-    pub async fn send_prepared_binding_response(
-        &mut self,
-        response: &PreparedBindingResponse,
-    ) -> Result<(), ZdoError> {
-        self.send_response(response.source, response.cluster, &response.payload)
-            .await
+    pub async fn send_prepared_binding_response(&mut self, response: &PreparedBindingResponse) -> Result<(), ZdoError> {
+        self.send_response(response.source, response.cluster, &response.payload).await
     }
 
     async fn send_response(
@@ -520,18 +451,12 @@ impl<M: MacDriver> ZdoLayer<M> {
         rsp_cluster: u16,
         payload: &[u8],
     ) -> Result<(), ZdoError> {
-        log::info!(
-            "[ZDO TX] rsp cluster=0x{:04X} to 0x{:04X} len={}",
-            rsp_cluster,
-            src_short.0,
-            payload.len()
-        );
+        log::info!("[ZDO TX] rsp cluster=0x{:04X} to 0x{:04X} len={}", rsp_cluster, src_short.0, payload.len());
         self.diagnostics.response_attempts = self.diagnostics.response_attempts.wrapping_add(1);
         self.diagnostics.last_response_cluster = rsp_cluster;
         let tx_result = self.send_zdp_unicast(src_short, rsp_cluster, payload).await;
         if tx_result.is_ok() {
-            self.diagnostics.response_successes =
-                self.diagnostics.response_successes.wrapping_add(1);
+            self.diagnostics.response_successes = self.diagnostics.response_successes.wrapping_add(1);
         } else {
             self.diagnostics.response_failures = self.diagnostics.response_failures.wrapping_add(1);
         }
@@ -544,11 +469,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// also tracks address changes, so it wins whenever it names a real device.
     fn local_short_address(&self) -> ShortAddress {
         let nib_addr = self.nwk().nib().network_address;
-        if is_unicast_short(nib_addr) {
-            nib_addr
-        } else {
-            self.local_nwk_addr()
-        }
+        if is_unicast_short(nib_addr) { nib_addr } else { self.local_nwk_addr() }
     }
 
     /// Bytes available for a ZDP response after the echoed TSN.
@@ -557,11 +478,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// frame; the budget is [`crate::ZDP_MAX_PAYLOAD`] minus the source-route
     /// subframe a concentrator may add to the unicast response.
     fn zdp_response_capacity(&self) -> usize {
-        let reserve = if self.nwk().is_concentrator() {
-            crate::ZDP_SOURCE_ROUTE_RESERVE
-        } else {
-            0
-        };
+        let reserve = if self.nwk().is_concentrator() { crate::ZDP_SOURCE_ROUTE_RESERVE } else { 0 };
         crate::ZDP_MAX_PAYLOAD - reserve - 1
     }
 
@@ -587,7 +504,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 // compare against, and the lower layers only deliver frames
                 // addressed to this node, so treat it as an individual frame.
                 !is_unicast_short(local) || dst == local
-            }
+            },
         }
     }
 }
@@ -628,20 +545,13 @@ impl<M: MacDriver> ZdoLayer<M> {
         let local_short = self.local_short_address();
         let local_ieee = self.local_ieee_addr();
         let (requested_ieee, requested_short) = if by_nwk_addr {
-            (
-                [0u8; 8],
-                ShortAddress(u16::from_le_bytes([payload[0], payload[1]])),
-            )
+            ([0u8; 8], ShortAddress(u16::from_le_bytes([payload[0], payload[1]])))
         } else {
             let mut ieee = [0u8; 8];
             ieee.copy_from_slice(&payload[..8]);
             (ieee, ShortAddress(0x0000))
         };
-        let local_match = if by_nwk_addr {
-            requested_short == local_short
-        } else {
-            requested_ieee == local_ieee
-        };
+        let local_match = if by_nwk_addr { requested_short == local_short } else { requested_ieee == local_ieee };
         let matched = if local_match {
             Some((local_ieee, local_short))
         } else {
@@ -649,13 +559,11 @@ impl<M: MacDriver> ZdoLayer<M> {
         };
 
         let (status, ieee, short) = match matched {
-            Some((ieee, short)) if request_type <= RequestType::Extended as u8 => {
-                (ZdpStatus::Success, ieee, short)
-            }
+            Some((ieee, short)) if request_type <= RequestType::Extended as u8 => (ZdpStatus::Success, ieee, short),
             Some((ieee, short)) => (ZdpStatus::InvRequestType, ieee, short),
             None if request_type > RequestType::Extended as u8 && unicast => {
                 (ZdpStatus::InvRequestType, requested_ieee, requested_short)
-            }
+            },
             None => (ZdpStatus::DeviceNotFound, requested_ieee, requested_short),
         };
         rsp[0] = status as u8;
@@ -717,11 +625,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         short: ShortAddress,
     ) -> Option<(zigbee_types::IeeeAddress, ShortAddress)> {
         let table = self.nwk().neighbor_table();
-        let entry = if by_nwk_addr {
-            table.find_by_short(short)
-        } else {
-            table.find_by_ieee(&ieee)
-        }?;
+        let entry = if by_nwk_addr { table.find_by_short(short) } else { table.find_by_ieee(&ieee) }?;
         (entry.relationship == zigbee_nwk::neighbor::Relationship::Child
             && entry.device_type == zigbee_nwk::neighbor::NeighborDeviceType::EndDevice)
             .then_some((entry.ieee_address, entry.network_address))
@@ -741,15 +645,15 @@ impl<M: MacDriver> ZdoLayer<M> {
         let req = NodeDescReq::parse(payload)?;
         let rsp_data = if req.nwk_addr_of_interest == self.local_short_address() {
             NodeDescRsp {
-                status: ZdpStatus::Success,
+                status:               ZdpStatus::Success,
                 nwk_addr_of_interest: self.local_short_address(),
-                node_descriptor: Some(*self.node_descriptor()),
+                node_descriptor:      Some(*self.node_descriptor()),
             }
         } else {
             NodeDescRsp {
-                status: ZdpStatus::DeviceNotFound,
+                status:               ZdpStatus::DeviceNotFound,
                 nwk_addr_of_interest: req.nwk_addr_of_interest,
-                node_descriptor: None,
+                node_descriptor:      None,
             }
         };
         rsp_data.serialize(rsp)
@@ -759,15 +663,15 @@ impl<M: MacDriver> ZdoLayer<M> {
         let req = NodeDescReq::parse(payload)?; // same layout as PowerDescReq
         let rsp_data = if req.nwk_addr_of_interest == self.local_short_address() {
             PowerDescRsp {
-                status: ZdpStatus::Success,
+                status:               ZdpStatus::Success,
                 nwk_addr_of_interest: self.local_short_address(),
-                power_descriptor: Some(*self.power_descriptor()),
+                power_descriptor:     Some(*self.power_descriptor()),
             }
         } else {
             PowerDescRsp {
-                status: ZdpStatus::DeviceNotFound,
+                status:               ZdpStatus::DeviceNotFound,
                 nwk_addr_of_interest: req.nwk_addr_of_interest,
-                power_descriptor: None,
+                power_descriptor:     None,
             }
         };
         rsp_data.serialize(rsp)
@@ -777,34 +681,28 @@ impl<M: MacDriver> ZdoLayer<M> {
         let req = SimpleDescReq::parse(payload)?;
         if req.nwk_addr_of_interest != self.local_short_address() {
             let rsp_data = SimpleDescRsp {
-                status: ZdpStatus::DeviceNotFound,
+                status:               ZdpStatus::DeviceNotFound,
                 nwk_addr_of_interest: req.nwk_addr_of_interest,
-                simple_descriptor: None,
+                simple_descriptor:    None,
             };
             return rsp_data.serialize(rsp);
         }
         match self.find_endpoint(req.endpoint) {
             Some(sd) => {
                 let rsp_data = SimpleDescRsp {
-                    status: ZdpStatus::Success,
+                    status:               ZdpStatus::Success,
                     nwk_addr_of_interest: self.local_short_address(),
-                    simple_descriptor: Some(sd.clone()),
+                    simple_descriptor:    Some(sd.clone()),
                 };
                 rsp_data.serialize(rsp)
-            }
+            },
             None => {
-                let status = if req.endpoint == 0 || req.endpoint > 240 {
-                    ZdpStatus::InvalidEp
-                } else {
-                    ZdpStatus::NotActive
-                };
-                let rsp_data = SimpleDescRsp {
-                    status,
-                    nwk_addr_of_interest: self.local_short_address(),
-                    simple_descriptor: None,
-                };
+                let status =
+                    if req.endpoint == 0 || req.endpoint > 240 { ZdpStatus::InvalidEp } else { ZdpStatus::NotActive };
+                let rsp_data =
+                    SimpleDescRsp { status, nwk_addr_of_interest: self.local_short_address(), simple_descriptor: None };
                 rsp_data.serialize(rsp)
-            }
+            },
         }
     }
 
@@ -812,9 +710,9 @@ impl<M: MacDriver> ZdoLayer<M> {
         let req = NodeDescReq::parse(payload)?; // same layout
         if req.nwk_addr_of_interest != self.local_short_address() {
             let rsp_data = ActiveEpRsp {
-                status: ZdpStatus::DeviceNotFound,
+                status:               ZdpStatus::DeviceNotFound,
                 nwk_addr_of_interest: req.nwk_addr_of_interest,
-                active_ep_list: heapless::Vec::new(),
+                active_ep_list:       heapless::Vec::new(),
             };
             return rsp_data.serialize(rsp);
         }
@@ -823,9 +721,9 @@ impl<M: MacDriver> ZdoLayer<M> {
             let _ = ep_list.push(sd.endpoint);
         }
         let rsp_data = ActiveEpRsp {
-            status: ZdpStatus::Success,
+            status:               ZdpStatus::Success,
             nwk_addr_of_interest: self.local_short_address(),
-            active_ep_list: ep_list,
+            active_ep_list:       ep_list,
         };
         rsp_data.serialize(rsp)
     }
@@ -837,12 +735,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// match (R22 2.4.3.1.7), so neither NO_MATCH nor DEVICE_NOT_FOUND may be
     /// unicast back to the requester in that case. Unicast requests keep their
     /// explicit status response.
-    fn handle_match_desc_req(
-        &self,
-        payload: &[u8],
-        unicast: bool,
-        rsp: &mut [u8],
-    ) -> Result<Option<usize>, ZdoError> {
+    fn handle_match_desc_req(&self, payload: &[u8], unicast: bool, rsp: &mut [u8]) -> Result<Option<usize>, ZdoError> {
         let req = MatchDescReq::parse(payload)?;
         if req.nwk_addr_of_interest != self.local_short_address()
             && req.nwk_addr_of_interest != self.local_nwk_addr()
@@ -852,9 +745,9 @@ impl<M: MacDriver> ZdoLayer<M> {
                 return Ok(None);
             }
             let rsp_data = MatchDescRsp {
-                status: ZdpStatus::DeviceNotFound,
+                status:               ZdpStatus::DeviceNotFound,
                 nwk_addr_of_interest: req.nwk_addr_of_interest,
-                match_list: heapless::Vec::new(),
+                match_list:           heapless::Vec::new(),
             };
             return rsp_data.serialize(rsp).map(Some);
         }
@@ -893,11 +786,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         } else {
             ZdpStatus::Success
         };
-        let rsp_data = MatchDescRsp {
-            status,
-            nwk_addr_of_interest: self.local_short_address(),
-            match_list: matches,
-        };
+        let rsp_data = MatchDescRsp { status, nwk_addr_of_interest: self.local_short_address(), match_list: matches };
         rsp_data.serialize(rsp).map(Some)
     }
 
@@ -913,10 +802,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// * a `SrcAddress` other than this node — this node only holds source
     ///   bindings for itself (no primary binding cache) — `NOT_SUPPORTED`;
     /// * a source or destination endpoint outside 0x01..=0xFE — `INVALID_EP`.
-    fn parse_binding_request(
-        &self,
-        payload: &[u8],
-    ) -> Result<Result<BindReq, ZdpStatus>, ZdoError> {
+    fn parse_binding_request(&self, payload: &[u8]) -> Result<Result<BindReq, ZdpStatus>, ZdoError> {
         if payload.len() >= 12 && !matches!(payload[11], 0x01 | 0x03) {
             return Ok(Err(ZdpStatus::NotSupported));
         }
@@ -950,7 +836,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                         Err(_) => ZdpStatus::TableFull,
                     }
                 }
-            }
+            },
             Err(status) => status,
         };
         if rsp.is_empty() {
@@ -964,17 +850,12 @@ impl<M: MacDriver> ZdoLayer<M> {
         let status = match self.parse_binding_request(payload)? {
             Ok(req) => {
                 let dst = bind_target_to_dst(&req.dst);
-                if self.aps_mut().binding_table_mut().remove(
-                    &req.src_addr,
-                    req.src_endpoint,
-                    req.cluster_id,
-                    &dst,
-                ) {
+                if self.aps_mut().binding_table_mut().remove(&req.src_addr, req.src_endpoint, req.cluster_id, &dst) {
                     ZdpStatus::Success
                 } else {
                     ZdpStatus::NoEntry
                 }
-            }
+            },
             Err(status) => status,
         };
         if rsp.is_empty() {
@@ -1103,37 +984,25 @@ impl<M: MacDriver> ZdoLayer<M> {
         Ok(off)
     }
 
-    fn handle_mgmt_leave_req(
-        &self,
-        src: ShortAddress,
-        payload: &[u8],
-        rsp: &mut [u8],
-    ) -> Result<usize, ZdoError> {
-        // Note: actual leave is triggered by setting a flag that the runtime polls.
-        // We can't call async nlme_leave from a sync context, and the leave needs
-        // to happen AFTER we've attempted the response. Validate here with the
-        // same classifier the runtime uses to decide whether the request was
-        // accepted independently of response delivery.
+    fn handle_mgmt_leave_req(&self, src: ShortAddress, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
+        // Note: actual leave is triggered by setting a flag that the runtime
+        // polls. We can't call async nlme_leave from a sync context, and the
+        // leave needs to happen AFTER we've attempted the response. Validate
+        // here with the same classifier the runtime uses to decide whether the
+        // request was accepted independently of response delivery.
         let targets_local_device = match self.classify_mgmt_leave_request(src, payload) {
             Ok(request) => request.is_some(),
             Err(error @ ZdoError::InvalidData) => {
-                log::warn!(
-                    "[ZDO] Ignoring Mgmt_Leave_req from unauthorized source 0x{:04X}",
-                    src.0
-                );
+                log::warn!("[ZDO] Ignoring Mgmt_Leave_req from unauthorized source 0x{:04X}", src.0);
                 return Err(error);
-            }
+            },
             Err(error) => return Err(error),
         };
         log::info!("[ZDO] Mgmt_Leave_req received — leave will be executed after response attempt");
         if rsp.is_empty() {
             return Err(ZdoError::BufferTooSmall);
         }
-        rsp[0] = if targets_local_device {
-            ZdpStatus::Success
-        } else {
-            ZdpStatus::NotSupported
-        } as u8;
+        rsp[0] = if targets_local_device { ZdpStatus::Success } else { ZdpStatus::NotSupported } as u8;
         Ok(1)
     }
 
@@ -1161,18 +1030,13 @@ impl<M: MacDriver> ZdoLayer<M> {
             return Err(ZdoError::InvalidData);
         }
         let local_ieee = self.nwk().nib().ieee_address;
-        let executed_here = (request.device_address == [0; 8]
-            || request.device_address == local_ieee)
+        let executed_here = (request.device_address == [0; 8] || request.device_address == local_ieee)
             && self.nwk().device_type() != zigbee_nwk::DeviceType::Coordinator;
         Ok(executed_here.then_some(request))
     }
 
     #[cfg(any(not(feature = "end-device"), feature = "router"))]
-    async fn handle_mgmt_permit_joining_req(
-        &mut self,
-        payload: &[u8],
-        rsp: &mut [u8],
-    ) -> Result<usize, ZdoError> {
+    async fn handle_mgmt_permit_joining_req(&mut self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
         let req = MgmtPermitJoiningReq::parse(payload)?;
         if rsp.is_empty() {
             return Err(ZdoError::BufferTooSmall);
@@ -1196,11 +1060,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 return Ok(1);
             }
         }
-        match self
-            .nwk_mut()
-            .nlme_permit_joining(req.permit_duration)
-            .await
-        {
+        match self.nwk_mut().nlme_permit_joining(req.permit_duration).await {
             Ok(()) => {
                 log::info!(
                     "[ZDO] Mgmt_Permit_Joining_req: duration={} tc_significance={}",
@@ -1211,37 +1071,26 @@ impl<M: MacDriver> ZdoLayer<M> {
                 if is_trust_center {
                     self.pending_trust_center_allow_joins = Some(req.permit_duration != 0);
                 }
-            }
+            },
             Err(e) => {
                 log::warn!("[ZDO] Mgmt_Permit_Joining_req failed: {:?}", e,);
                 rsp[0] = ZdpStatus::NotSupported as u8;
-            }
+            },
         }
         Ok(1)
     }
 
     #[cfg(any(not(feature = "end-device"), feature = "router"))]
-    async fn handle_mgmt_nwk_update_req(
-        &mut self,
-        payload: &[u8],
-        rsp: &mut [u8],
-    ) -> Result<usize, ZdoError> {
+    async fn handle_mgmt_nwk_update_req(&mut self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
         let req = MgmtNwkUpdateReq::parse(payload)?;
         match req {
-            MgmtNwkUpdateReq::EdScan {
-                scan_channels,
-                scan_duration,
-                scan_count,
-            } => {
+            MgmtNwkUpdateReq::EdScan { scan_channels, scan_duration, scan_count } => {
                 log::info!(
                     "[ZDO] Mgmt_NWK_Update: ED scan channels=0x{scan_channels:08X} duration={scan_duration} count={scan_count}"
                 );
-                // Perform ED scan (use first scan_count iteration, repeat is optional)
-                match self
-                    .nwk_mut()
-                    .nlme_ed_scan(zigbee_types::ChannelMask(scan_channels), scan_duration)
-                    .await
-                {
+                // Perform ED scan (use first scan_count iteration, repeat is
+                // optional)
+                match self.nwk_mut().nlme_ed_scan(zigbee_types::ChannelMask(scan_channels), scan_duration).await {
                     Ok(result) => {
                         let mut energy_values: heapless::Vec<u8, 16> = heapless::Vec::new();
                         for ed in &result.energy_list {
@@ -1255,24 +1104,21 @@ impl<M: MacDriver> ZdoLayer<M> {
                             energy_values,
                         };
                         rsp_data.serialize(rsp)
-                    }
+                    },
                     Err(e) => {
                         log::warn!("[ZDO] ED scan failed: {e:?}");
                         let rsp_data = MgmtNwkUpdateRsp {
-                            status: ZdpStatus::NotSupported,
-                            scanned_channels: scan_channels,
-                            total_transmissions: 0,
+                            status:                ZdpStatus::NotSupported,
+                            scanned_channels:      scan_channels,
+                            total_transmissions:   0,
                             transmission_failures: 0,
-                            energy_values: heapless::Vec::new(),
+                            energy_values:         heapless::Vec::new(),
                         };
                         rsp_data.serialize(rsp)
-                    }
+                    },
                 }
-            }
-            MgmtNwkUpdateReq::ChannelChange {
-                scan_channels,
-                nwk_update_id,
-            } => {
+            },
+            MgmtNwkUpdateReq::ChannelChange { scan_channels, nwk_update_id } => {
                 // Find the single channel bit set in scan_channels
                 let channel = (0u8..=26).find(|&ch| scan_channels & (1 << ch) != 0);
                 let Some(ch) = channel else {
@@ -1289,10 +1135,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 // change already accepted and waiting for its delivery timer
                 // counts as in effect (retransmissions are idempotent).
                 let current_channel = self.nwk().nib().logical_channel;
-                let effective_channel = self
-                    .nwk()
-                    .pending_channel_change()
-                    .unwrap_or(current_channel);
+                let effective_channel = self.nwk().pending_channel_change().unwrap_or(current_channel);
                 let status = match nwk_update_id_adoption(
                     self.nwk().nib().nwk_update_id(),
                     nwk_update_id,
@@ -1305,7 +1148,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                             self.nwk().nib().nwk_update_id(),
                         );
                         ZdpStatus::InvRequestType
-                    }
+                    },
                     UpdateIdAdoption::AlreadyApplied => {
                         // Same update state, already on (or moving to) the
                         // requested channel: a retransmission. Confirm
@@ -1315,7 +1158,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                              (update_id={nwk_update_id})"
                         );
                         ZdpStatus::Success
-                    }
+                    },
                     UpdateIdAdoption::Adopt => {
                         // R22 §2.4.3.3.9: the radio moves only after
                         // nwkNetworkBroadcastDeliveryTime, so this broadcast
@@ -1324,9 +1167,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                         // (as for a PAN identifier update, §3.6.1.13.3) and
                         // the pending channel is what the next security
                         // checkpoint persists.
-                        log::info!(
-                            "[ZDO] Mgmt_NWK_Update: channel change to {ch} (update_id={nwk_update_id})"
-                        );
+                        log::info!("[ZDO] Mgmt_NWK_Update: channel change to {ch} (update_id={nwk_update_id})");
                         let nwk = self.nwk_mut();
                         if ch == current_channel {
                             nwk.cancel_channel_change();
@@ -1335,19 +1176,15 @@ impl<M: MacDriver> ZdoLayer<M> {
                         }
                         nwk.nib_mut().set_nwk_update_id(nwk_update_id);
                         ZdpStatus::Success
-                    }
+                    },
                 };
                 if rsp.is_empty() {
                     return Err(ZdoError::BufferTooSmall);
                 }
                 rsp[0] = status as u8;
                 Ok(1)
-            }
-            MgmtNwkUpdateReq::ManagerChange {
-                nwk_update_id,
-                nwk_manager_addr,
-                ..
-            } => {
+            },
+            MgmtNwkUpdateReq::ManagerChange { nwk_update_id, nwk_manager_addr, .. } => {
                 let current_manager = self.nwk().nib().nwk_manager_addr;
                 match nwk_update_id_adoption(
                     self.nwk().nib().nwk_update_id(),
@@ -1367,7 +1204,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                         }
                         rsp[0] = ZdpStatus::InvRequestType as u8;
                         Ok(1)
-                    }
+                    },
                     UpdateIdAdoption::AlreadyApplied => {
                         log::debug!(
                             "[ZDO] Mgmt_NWK_Update: manager change to 0x{:04X} already applied \
@@ -1379,7 +1216,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                         }
                         rsp[0] = ZdpStatus::Success as u8;
                         Ok(1)
-                    }
+                    },
                     UpdateIdAdoption::Adopt => {
                         log::info!(
                             "[ZDO] Mgmt_NWK_Update: manager change to 0x{:04X} (update_id={nwk_update_id})",
@@ -1393,9 +1230,9 @@ impl<M: MacDriver> ZdoLayer<M> {
                         }
                         rsp[0] = ZdpStatus::Success as u8;
                         Ok(1)
-                    }
+                    },
                 }
-            }
+            },
         }
     }
 }
@@ -1405,19 +1242,10 @@ impl<M: MacDriver> ZdoLayer<M> {
 /// Convert a ZDP [`BindReq`] into an APS [`BindingEntry`].
 fn bind_req_to_entry(req: &BindReq) -> BindingEntry {
     match req.dst {
-        BindTarget::Group(group) => {
-            BindingEntry::group(req.src_addr, req.src_endpoint, req.cluster_id, group)
-        }
-        BindTarget::Unicast {
-            dst_addr,
-            dst_endpoint,
-        } => BindingEntry::unicast(
-            req.src_addr,
-            req.src_endpoint,
-            req.cluster_id,
-            dst_addr,
-            dst_endpoint,
-        ),
+        BindTarget::Group(group) => BindingEntry::group(req.src_addr, req.src_endpoint, req.cluster_id, group),
+        BindTarget::Unicast { dst_addr, dst_endpoint } => {
+            BindingEntry::unicast(req.src_addr, req.src_endpoint, req.cluster_id, dst_addr, dst_endpoint)
+        },
     }
 }
 
@@ -1425,13 +1253,7 @@ fn bind_req_to_entry(req: &BindReq) -> BindingEntry {
 fn bind_target_to_dst(target: &BindTarget) -> BindingDst {
     match *target {
         BindTarget::Group(g) => BindingDst::Group(g),
-        BindTarget::Unicast {
-            dst_addr,
-            dst_endpoint,
-        } => BindingDst::Unicast {
-            dst_addr,
-            dst_endpoint,
-        },
+        BindTarget::Unicast { dst_addr, dst_endpoint } => BindingDst::Unicast { dst_addr, dst_endpoint },
     }
 }
 
@@ -1439,16 +1261,9 @@ fn bind_target_to_dst(target: &BindTarget) -> BindingDst {
 fn aps_binding_to_record(entry: &BindingEntry) -> BindingTableRecord {
     let (dst_addr_mode, dst) = match entry.dst {
         BindingDst::Group(g) => (BindingDstMode::Group as u8, BindTarget::Group(g)),
-        BindingDst::Unicast {
-            dst_addr,
-            dst_endpoint,
-        } => (
-            BindingDstMode::Extended as u8,
-            BindTarget::Unicast {
-                dst_addr,
-                dst_endpoint,
-            },
-        ),
+        BindingDst::Unicast { dst_addr, dst_endpoint } => {
+            (BindingDstMode::Extended as u8, BindTarget::Unicast { dst_addr, dst_endpoint })
+        },
     };
     BindingTableRecord {
         src_addr: entry.src_addr,
@@ -1489,9 +1304,7 @@ mod tests {
     fn block_on<F: Future>(future: F) -> F::Output {
         use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn noop(_: *const ()) {}
-        fn clone(_: *const ()) -> RawWaker {
-            RawWaker::new(core::ptr::null(), &VTABLE)
-        }
+        fn clone(_: *const ()) -> RawWaker { RawWaker::new(core::ptr::null(), &VTABLE) }
         static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
         let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
         let mut context = Context::from_waker(&waker);
@@ -1505,9 +1318,7 @@ mod tests {
 
     /// A joined end device with one Home Automation endpoint, so ZDP responses
     /// have a next hop (the parent) and Match_Desc_req has something to match.
-    fn test_zdo() -> ZdoLayer<MockMac> {
-        test_zdo_for(DeviceType::EndDevice)
-    }
+    fn test_zdo() -> ZdoLayer<MockMac> { test_zdo_for(DeviceType::EndDevice) }
 
     fn test_zdo_for(device_type: DeviceType) -> ZdoLayer<MockMac> {
         let mac = MockMac::new(LOCAL_IEEE);
@@ -1564,31 +1375,16 @@ mod tests {
     }
 
     fn unicast(cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
-        indication(
-            cluster,
-            ApsAddressMode::Short,
-            ApsAddress::Short(LOCAL_SHORT),
-            payload,
-        )
+        indication(cluster, ApsAddressMode::Short, ApsAddress::Short(LOCAL_SHORT), payload)
     }
 
     fn broadcast(cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
-        indication(
-            cluster,
-            ApsAddressMode::Short,
-            ApsAddress::Short(ShortAddress::BROADCAST_RX_ON_WHEN_IDLE),
-            payload,
-        )
+        indication(cluster, ApsAddressMode::Short, ApsAddress::Short(ShortAddress::BROADCAST_RX_ON_WHEN_IDLE), payload)
     }
 
     #[cfg(feature = "router")]
     fn router_broadcast(cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
-        indication(
-            cluster,
-            ApsAddressMode::Short,
-            ApsAddress::Short(ShortAddress(crate::BROADCAST_ROUTERS)),
-            payload,
-        )
+        indication(cluster, ApsAddressMode::Short, ApsAddress::Short(ShortAddress(crate::BROADCAST_ROUTERS)), payload)
     }
 
     /// Decode the ZDP cluster and payload of the last frame the MAC sent.
@@ -1606,33 +1402,17 @@ mod tests {
         Some((aps.cluster_id?, out))
     }
 
-    fn tx_count(zdo: &ZdoLayer<MockMac>) -> usize {
-        zdo.nwk().mac().tx_history().len()
-    }
+    fn tx_count(zdo: &ZdoLayer<MockMac>) -> usize { zdo.nwk().mac().tx_history().len() }
 
     #[test]
     fn prepared_binding_response_defers_transmit_and_preserves_unbind_status_on_retry() {
-        for dst in [
-            BindTarget::Group(0x1234),
-            BindTarget::Unicast {
-                dst_addr: [0x42; 8],
-                dst_endpoint: 1,
-            },
-        ] {
+        for dst in [BindTarget::Group(0x1234), BindTarget::Unicast { dst_addr: [0x42; 8], dst_endpoint: 1 }] {
             let mut zdo = test_zdo();
-            let request = BindReq {
-                src_addr: LOCAL_IEEE,
-                src_endpoint: 1,
-                cluster_id: 0x0006,
-                dst,
-            };
+            let request = BindReq { src_addr: LOCAL_IEEE, src_endpoint: 1, cluster_id: 0x0006, dst };
             let mut payload = [0u8; 22];
             payload[0] = 0x79;
             let len = 1 + request.serialize(&mut payload[1..]).unwrap();
-            let prepared = zdo
-                .prepare_binding_response(&unicast(crate::BIND_REQ, &payload[..len]))
-                .unwrap()
-                .unwrap();
+            let prepared = zdo.prepare_binding_response(&unicast(crate::BIND_REQ, &payload[..len])).unwrap().unwrap();
             assert_eq!(zdo.aps().binding_table().len(), 1);
             assert_eq!(tx_count(&zdo), 0);
             block_on(zdo.send_prepared_binding_response(&prepared)).unwrap();
@@ -1640,17 +1420,11 @@ mod tests {
             assert_eq!(cluster, crate::BIND_RSP);
             assert_eq!(response.as_slice(), &[0x79, ZdpStatus::Success as u8]);
 
-            let prepared = zdo
-                .prepare_binding_response(&unicast(crate::UNBIND_REQ, &payload[..len]))
-                .unwrap()
-                .unwrap();
+            let prepared = zdo.prepare_binding_response(&unicast(crate::UNBIND_REQ, &payload[..len])).unwrap().unwrap();
             assert!(zdo.aps().binding_table().is_empty());
             assert_eq!(tx_count(&zdo), 1);
             zdo.nwk_mut().mac_mut().set_tx_failures(100);
-            assert!(matches!(
-                block_on(zdo.send_prepared_binding_response(&prepared)),
-                Err(ZdoError::ApsError(_))
-            ));
+            assert!(matches!(block_on(zdo.send_prepared_binding_response(&prepared)), Err(ZdoError::ApsError(_))));
             zdo.nwk_mut().mac_mut().set_tx_failures(0);
             block_on(zdo.send_prepared_binding_response(&prepared)).unwrap();
             let (cluster, response) = last_zdp_tx(&zdo).unwrap();
@@ -1663,14 +1437,8 @@ mod tests {
     fn prepared_binding_rejects_truncation_without_mutation_or_transmit() {
         let mut zdo = test_zdo();
         for cluster in [crate::BIND_REQ, crate::UNBIND_REQ] {
-            assert_eq!(
-                zdo.prepare_binding_response(&unicast(cluster, &[0x79, 0])),
-                Err(ZdoError::InvalidLength)
-            );
-            assert_eq!(
-                zdo.prepare_binding_response(&broadcast(cluster, &[0x79, 0])),
-                Ok(None)
-            );
+            assert_eq!(zdo.prepare_binding_response(&unicast(cluster, &[0x79, 0])), Err(ZdoError::InvalidLength));
+            assert_eq!(zdo.prepare_binding_response(&broadcast(cluster, &[0x79, 0])), Ok(None));
         }
         assert!(zdo.aps().binding_table().is_empty());
         assert_eq!(tx_count(&zdo), 0);
@@ -1681,8 +1449,7 @@ mod tests {
         let nwk = zdo.nwk_mut();
         assert!(nwk.restore_child(ieee, short, false, true, false, 8));
         assert_eq!(
-            block_on(nwk.service_child_data_request(MacAddress::Short(PanId(0xABCD), short)))
-                .unwrap(),
+            block_on(nwk.service_child_data_request(MacAddress::Short(PanId(0xABCD), short))).unwrap(),
             ChildPollOutcome::NoData
         );
     }
@@ -1739,37 +1506,25 @@ mod tests {
         unsecured.security_status = false;
         block_on(zdo.handle_indication(&unsecured)).unwrap();
         assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_some(),
+            zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_some(),
             "an unsecured frame cannot evict a restored child"
         );
 
         block_on(zdo.handle_indication(&broadcast(crate::PARENT_ANNCE, &payload))).unwrap();
         assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_some(),
+            zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_some(),
             "0xFFFD is not the normative Parent_annce destination"
         );
 
         block_on(zdo.handle_indication(&unicast(crate::PARENT_ANNCE, &payload))).unwrap();
         assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_some(),
+            zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_some(),
             "a unicast Parent_annce must be dropped"
         );
 
         block_on(zdo.handle_indication(&router_broadcast(crate::PARENT_ANNCE, &payload))).unwrap();
         assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_none(),
+            zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_none(),
             "the normative secured broadcast still reconciles an unconfirmed child"
         );
     }
@@ -1789,19 +1544,13 @@ mod tests {
         unsecured.security_status = false;
         block_on(zdo.handle_indication(&unsecured)).unwrap();
         assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_some(),
+            zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_some(),
             "an unsecured response cannot relinquish an active child"
         );
 
         block_on(zdo.handle_indication(&unicast(crate::PARENT_ANNCE_RSP, &response))).unwrap();
         assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_none(),
+            zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_none(),
             "a secured correlated response still relinquishes the child"
         );
     }
@@ -1815,12 +1564,7 @@ mod tests {
 
         let unsolicited = parent_annce_rsp(0xEE, ZdpStatus::Success as u8, CHILD_IEEE);
         block_on(zdo.handle_indication(&unicast(crate::PARENT_ANNCE_RSP, &unsolicited))).unwrap();
-        assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_some()
-        );
+        assert!(zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_some());
 
         block_on(zdo.send_parent_annce()).unwrap();
         let (_, announcement) = last_zdp_tx(&zdo).expect("Parent_annce");
@@ -1829,38 +1573,20 @@ mod tests {
 
         let failed = parent_annce_rsp(tsn, ZdpStatus::NotSupported as u8, CHILD_IEEE);
         block_on(zdo.handle_indication(&unicast(crate::PARENT_ANNCE_RSP, &failed))).unwrap();
-        assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_some()
-        );
+        assert!(zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_some());
 
         let wrong_tsn = parent_annce_rsp(tsn.wrapping_add(1), ZdpStatus::Success as u8, CHILD_IEEE);
         block_on(zdo.handle_indication(&unicast(crate::PARENT_ANNCE_RSP, &wrong_tsn))).unwrap();
-        assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_some()
-        );
+        assert!(zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_some());
 
         let first = parent_annce_rsp(tsn, ZdpStatus::Success as u8, CHILD_IEEE);
         block_on(zdo.handle_indication(&unicast(crate::PARENT_ANNCE_RSP, &first))).unwrap();
-        assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_none()
-        );
+        assert!(zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_none());
 
         let second = parent_annce_rsp(tsn, ZdpStatus::Success as u8, CHILD_2_IEEE);
         block_on(zdo.handle_indication(&unicast(crate::PARENT_ANNCE_RSP, &second))).unwrap();
         assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_2_IEEE)
-                .is_none(),
+            zdo.nwk().neighbor_table().find_by_ieee(&CHILD_2_IEEE).is_none(),
             "the transaction stays open for responses from multiple parents"
         );
     }
@@ -1878,12 +1604,7 @@ mod tests {
         let late = parent_annce_rsp(tsn, ZdpStatus::Success as u8, CHILD_IEEE);
         block_on(zdo.handle_indication(&unicast(crate::PARENT_ANNCE_RSP, &late))).unwrap();
 
-        assert!(
-            zdo.nwk()
-                .neighbor_table()
-                .find_by_ieee(&CHILD_IEEE)
-                .is_some()
-        );
+        assert!(zdo.nwk().neighbor_table().find_by_ieee(&CHILD_IEEE).is_some());
     }
 
     #[test]
@@ -1912,10 +1633,7 @@ mod tests {
             payload[0] = 0x42;
             payload[1..9].copy_from_slice(&device);
             payload[9] = flags;
-            assert!(matches!(
-                zdo.classify_mgmt_leave_request(ShortAddress(0x1234), &payload[1..]),
-                Ok(None)
-            ));
+            assert!(matches!(zdo.classify_mgmt_leave_request(ShortAddress(0x1234), &payload[1..]), Ok(None)));
             block_on(zdo.handle_indication(&unicast(crate::MGMT_LEAVE_REQ, &payload))).unwrap();
             let (cluster, body) = last_zdp_tx(&zdo).expect("Mgmt_Leave_rsp");
             assert_eq!(cluster, crate::MGMT_LEAVE_RSP);
@@ -1924,10 +1642,7 @@ mod tests {
         let router = test_zdo_for(DeviceType::Router);
         let mut payload = [0u8; 9];
         payload[8] = 0x80;
-        assert!(matches!(
-            router.classify_mgmt_leave_request(ShortAddress::COORDINATOR, &payload),
-            Ok(Some(_))
-        ));
+        assert!(matches!(router.classify_mgmt_leave_request(ShortAddress::COORDINATOR, &payload), Ok(Some(_))));
     }
 
     #[test]
@@ -1939,8 +1654,7 @@ mod tests {
 
         // R21+ treats the deprecated zero value as policy-significant too.
         let request = [0x42, 30, 0];
-        block_on(zdo.handle_indication(&unicast(crate::MGMT_PERMIT_JOINING_REQ, &request)))
-            .unwrap();
+        block_on(zdo.handle_indication(&unicast(crate::MGMT_PERMIT_JOINING_REQ, &request))).unwrap();
 
         let (cluster, body) = last_zdp_tx(&zdo).unwrap();
         assert_eq!(cluster, crate::MGMT_PERMIT_JOINING_RSP);
@@ -1957,8 +1671,7 @@ mod tests {
         zdo.set_trust_center_permit_joining_policy(true, false);
 
         let request = [0x43, 30, 1];
-        block_on(zdo.handle_indication(&unicast(crate::MGMT_PERMIT_JOINING_REQ, &request)))
-            .unwrap();
+        block_on(zdo.handle_indication(&unicast(crate::MGMT_PERMIT_JOINING_REQ, &request))).unwrap();
 
         let (cluster, body) = last_zdp_tx(&zdo).unwrap();
         assert_eq!(cluster, crate::MGMT_PERMIT_JOINING_RSP);
@@ -1981,8 +1694,7 @@ mod tests {
             zdo.set_trust_center_permit_joining_policy(false, true);
 
             let request = [0x44, 30, 1];
-            block_on(zdo.handle_indication(&unicast(crate::MGMT_PERMIT_JOINING_REQ, &request)))
-                .unwrap();
+            block_on(zdo.handle_indication(&unicast(crate::MGMT_PERMIT_JOINING_REQ, &request))).unwrap();
 
             let (cluster, body) = last_zdp_tx(&zdo).unwrap();
             assert_eq!(cluster, crate::MGMT_PERMIT_JOINING_RSP);
@@ -2000,8 +1712,7 @@ mod tests {
         zdo.set_trust_center_permit_joining_policy(true, true);
 
         let request = [0x45, 30, 1];
-        block_on(zdo.handle_indication(&unicast(crate::MGMT_PERMIT_JOINING_REQ, &request)))
-            .unwrap();
+        block_on(zdo.handle_indication(&unicast(crate::MGMT_PERMIT_JOINING_REQ, &request))).unwrap();
 
         let (_, body) = last_zdp_tx(&zdo).unwrap();
         assert_eq!(body.as_slice(), &[0x45, ZDP_STATUS_NOT_AUTHORIZED]);
@@ -2042,12 +1753,9 @@ mod tests {
     #[test]
     #[cfg(all(feature = "end-device", not(feature = "router")))]
     fn end_device_optional_management_unicasts_answer_not_supported() {
-        for cluster in [
-            crate::MGMT_LQI_REQ,
-            crate::MGMT_RTG_REQ,
-            crate::MGMT_PERMIT_JOINING_REQ,
-            crate::MGMT_NWK_UPDATE_REQ,
-        ] {
+        for cluster in
+            [crate::MGMT_LQI_REQ, crate::MGMT_RTG_REQ, crate::MGMT_PERMIT_JOINING_REQ, crate::MGMT_NWK_UPDATE_REQ]
+        {
             let mut zdo = test_zdo();
             let payload = [0x5Eu8];
             block_on(zdo.handle_indication(&unicast(cluster, &payload))).unwrap();
@@ -2061,12 +1769,9 @@ mod tests {
     #[test]
     #[cfg(all(feature = "end-device", not(feature = "router")))]
     fn end_device_optional_management_broadcasts_are_dropped() {
-        for cluster in [
-            crate::MGMT_LQI_REQ,
-            crate::MGMT_RTG_REQ,
-            crate::MGMT_PERMIT_JOINING_REQ,
-            crate::MGMT_NWK_UPDATE_REQ,
-        ] {
+        for cluster in
+            [crate::MGMT_LQI_REQ, crate::MGMT_RTG_REQ, crate::MGMT_PERMIT_JOINING_REQ, crate::MGMT_NWK_UPDATE_REQ]
+        {
             let mut zdo = test_zdo();
             let payload = [0x5Fu8];
             block_on(zdo.handle_indication(&broadcast(cluster, &payload))).unwrap();
@@ -2090,10 +1795,7 @@ mod tests {
         block_on(zdo.handle_indication(&unicast(crate::MGMT_BIND_REQ, &[0x60, 0x00]))).unwrap();
         let (cluster, body) = last_zdp_tx(&zdo).expect("Mgmt_Bind_rsp");
         assert_eq!(cluster, crate::MGMT_BIND_RSP);
-        assert_eq!(
-            body.as_slice(),
-            &[0x60, ZdpStatus::Success as u8, 0x00, 0x00, 0x00]
-        );
+        assert_eq!(body.as_slice(), &[0x60, ZdpStatus::Success as u8, 0x00, 0x00, 0x00]);
 
         zdo.nwk_mut().mac_mut().clear_tx_history();
         let mut leave = [0u8; 10];
@@ -2112,12 +1814,7 @@ mod tests {
     fn undefined_group_request_is_dropped() {
         let mut zdo = test_zdo();
         let payload = [0x5Au8];
-        let ind = indication(
-            0x0037,
-            ApsAddressMode::Group,
-            ApsAddress::Group(0x0007),
-            &payload,
-        );
+        let ind = indication(0x0037, ApsAddressMode::Group, ApsAddress::Group(0x0007), &payload);
         block_on(zdo.handle_indication(&ind)).unwrap();
 
         assert_eq!(tx_count(&zdo), 0);
@@ -2149,8 +1846,7 @@ mod tests {
     fn broadcast_permit_joining_is_applied_without_a_response() {
         let mut zdo = test_zdo_for(DeviceType::Router);
         let payload = [0x5D, 60, 1];
-        block_on(zdo.handle_indication(&broadcast(crate::MGMT_PERMIT_JOINING_REQ, &payload)))
-            .unwrap();
+        block_on(zdo.handle_indication(&broadcast(crate::MGMT_PERMIT_JOINING_REQ, &payload))).unwrap();
 
         assert!(zdo.nwk().nib().permit_joining);
         assert_eq!(zdo.nwk().nib().permit_joining_duration, 60);
@@ -2172,12 +1868,7 @@ mod tests {
 
     // ── Match_Desc_req ──────────────────────────────────────────
 
-    fn match_desc_payload(
-        tsn: u8,
-        addr_of_interest: ShortAddress,
-        profile: u16,
-        cluster: u16,
-    ) -> [u8; 9] {
+    fn match_desc_payload(tsn: u8, addr_of_interest: ShortAddress, profile: u16, cluster: u16) -> [u8; 9] {
         let mut payload = [0u8; 9];
         payload[0] = tsn;
         payload[1..3].copy_from_slice(&addr_of_interest.0.to_le_bytes());
@@ -2209,11 +1900,7 @@ mod tests {
         assert_eq!(cluster, crate::MATCH_DESC_RSP);
         assert_eq!(body[0], 0x22);
         assert_eq!(body[1], ZdpStatus::Success as u8);
-        assert_eq!(
-            u16::from_le_bytes([body[2], body[3]]),
-            LOCAL_SHORT.0,
-            "response reports this node's address"
-        );
+        assert_eq!(u16::from_le_bytes([body[2], body[3]]), LOCAL_SHORT.0, "response reports this node's address");
         assert_eq!(body[4], 1, "one matching endpoint");
         assert_eq!(body[5], 1, "endpoint 1 matched");
     }
@@ -2337,10 +2024,7 @@ mod tests {
         block_on(zdo.handle_indication(&unicast(crate::SIMPLE_DESC_REQ, &payload))).unwrap();
 
         let aps = last_aps_header(&zdo).expect("response frame");
-        assert!(
-            aps.frame_control.ack_request,
-            "a unicast ZDP response must request an APS acknowledgement"
-        );
+        assert!(aps.frame_control.ack_request, "a unicast ZDP response must request an APS acknowledgement");
         assert_eq!(aps.cluster_id, Some(crate::SIMPLE_DESC_RSP));
     }
 
@@ -2354,10 +2038,7 @@ mod tests {
 
         let aps = last_aps_header(&zdo).expect("Device_annce frame");
         assert_eq!(aps.cluster_id, Some(crate::DEVICE_ANNCE));
-        assert!(
-            !aps.frame_control.ack_request,
-            "a broadcast must not request an APS acknowledgement"
-        );
+        assert!(!aps.frame_control.ack_request, "a broadcast must not request an APS acknowledgement");
     }
 
     #[test]
@@ -2413,9 +2094,7 @@ mod tests {
         const DELIVERY: u32 = zigbee_nwk::conflict::NETWORK_BROADCAST_DELIVERY_TIME_US;
         assert_eq!(zdo.nwk().pending_channel_change(), Some(to));
         let start = zigbee_mac::PlatformServices::monotonic_micros(zdo.nwk().mac());
-        zdo.nwk_mut()
-            .mac_mut()
-            .set_time_micros(start + DELIVERY - 1);
+        zdo.nwk_mut().mac_mut().set_time_micros(start + DELIVERY - 1);
         block_on(zdo.nwk_mut().process_pending_end_device_lifecycle());
         assert_eq!(zdo.nwk().nib().logical_channel, from, "too early");
         zdo.nwk_mut().mac_mut().set_time_micros(start + DELIVERY);
@@ -2447,54 +2126,24 @@ mod tests {
     fn update_id_adoption_classification_is_wrap_aware() {
         // Unknown local state accepts anything, and never reports "already
         // applied" — there is no known state to be idempotent against.
-        assert_eq!(
-            nwk_update_id_adoption(None, 0x00, false),
-            UpdateIdAdoption::Adopt
-        );
-        assert_eq!(
-            nwk_update_id_adoption(None, 0xF0, true),
-            UpdateIdAdoption::Adopt
-        );
+        assert_eq!(nwk_update_id_adoption(None, 0x00, false), UpdateIdAdoption::Adopt);
+        assert_eq!(nwk_update_id_adoption(None, 0xF0, true), UpdateIdAdoption::Adopt);
 
         // Strictly newer, including across the wrap.
-        assert_eq!(
-            nwk_update_id_adoption(Some(5), 6, false),
-            UpdateIdAdoption::Adopt
-        );
-        assert_eq!(
-            nwk_update_id_adoption(Some(0xFF), 0x00, false),
-            UpdateIdAdoption::Adopt
-        );
+        assert_eq!(nwk_update_id_adoption(Some(5), 6, false), UpdateIdAdoption::Adopt);
+        assert_eq!(nwk_update_id_adoption(Some(0xFF), 0x00, false), UpdateIdAdoption::Adopt);
 
         // Equal: idempotent only when the requested configuration is already
         // in effect; equal-but-different is a conflict.
-        assert_eq!(
-            nwk_update_id_adoption(Some(7), 7, true),
-            UpdateIdAdoption::AlreadyApplied
-        );
-        assert_eq!(
-            nwk_update_id_adoption(Some(7), 7, false),
-            UpdateIdAdoption::Reject
-        );
+        assert_eq!(nwk_update_id_adoption(Some(7), 7, true), UpdateIdAdoption::AlreadyApplied);
+        assert_eq!(nwk_update_id_adoption(Some(7), 7, false), UpdateIdAdoption::Reject);
 
         // Older, and the unorderable half-window, are refused in both
         // directions even when the configuration happens to match.
-        assert_eq!(
-            nwk_update_id_adoption(Some(7), 6, true),
-            UpdateIdAdoption::Reject
-        );
-        assert_eq!(
-            nwk_update_id_adoption(Some(0x00), 0xFF, true),
-            UpdateIdAdoption::Reject
-        );
-        assert_eq!(
-            nwk_update_id_adoption(Some(0x00), 0x80, false),
-            UpdateIdAdoption::Reject
-        );
-        assert_eq!(
-            nwk_update_id_adoption(Some(0x80), 0x00, false),
-            UpdateIdAdoption::Reject
-        );
+        assert_eq!(nwk_update_id_adoption(Some(7), 6, true), UpdateIdAdoption::Reject);
+        assert_eq!(nwk_update_id_adoption(Some(0x00), 0xFF, true), UpdateIdAdoption::Reject);
+        assert_eq!(nwk_update_id_adoption(Some(0x00), 0x80, false), UpdateIdAdoption::Reject);
+        assert_eq!(nwk_update_id_adoption(Some(0x80), 0x00, false), UpdateIdAdoption::Reject);
     }
 
     #[test]
@@ -2656,8 +2305,7 @@ mod tests {
 
         // Equal but naming a different manager: refused.
         let conflicting = manager_change(0x74, ShortAddress(0x5555), 5);
-        block_on(zdo.handle_indication(&unicast(crate::MGMT_NWK_UPDATE_REQ, &conflicting)))
-            .unwrap();
+        block_on(zdo.handle_indication(&unicast(crate::MGMT_NWK_UPDATE_REQ, &conflicting))).unwrap();
         assert_eq!(zdp_status(&zdo), ZdpStatus::InvRequestType as u8);
         assert_eq!(zdo.nwk().nib().nwk_manager_addr, NEW_MANAGER);
         assert_eq!(zdo.nwk().nib().nwk_update_id(), Some(5));
@@ -2674,9 +2322,7 @@ mod tests {
 
     // ── Frame-size budget for Mgmt list responses (R22 2.4.4.3.2-4) ──
 
-    fn neighbor_ieee(index: u8) -> [u8; 8] {
-        [0xC0, index, 0, 0, 0, 0, 0, 0x01]
-    }
+    fn neighbor_ieee(index: u8) -> [u8; 8] { [0xC0, index, 0, 0, 0, 0, 0, 0x01] }
 
     #[test]
     #[cfg(any(not(feature = "end-device"), feature = "router"))]
@@ -2684,8 +2330,7 @@ mod tests {
         let mut zdo = test_zdo_for(DeviceType::Router);
         let neighbors = zigbee_nwk::neighbor::MAX_NEIGHBORS.min(16) as u8;
         for index in 0..neighbors {
-            zdo.nwk_mut()
-                .update_neighbor_address(ShortAddress(0x2000 + index as u16), neighbor_ieee(index));
+            zdo.nwk_mut().update_neighbor_address(ShortAddress(0x2000 + index as u16), neighbor_ieee(index));
         }
         let total = zdo.nwk().neighbor_table().len() as u8;
         assert!(total >= 4, "need more neighbors than one frame holds");
@@ -2702,23 +2347,14 @@ mod tests {
             assert_eq!(body[4] as usize, per_frame);
             assert_eq!(body.len(), 5 + per_frame * NeighborTableRecord::WIRE_SIZE);
             let first = NeighborTableRecord::parse(&body[5..]).unwrap();
-            let expected = zdo
-                .nwk()
-                .neighbor_table()
-                .iter()
-                .nth(start as usize)
-                .unwrap()
-                .network_address;
+            let expected = zdo.nwk().neighbor_table().iter().nth(start as usize).unwrap().network_address;
             assert_eq!(first.network_addr, expected);
         }
 
         // A start index past the end is an empty, well-formed list.
         block_on(zdo.handle_indication(&unicast(crate::MGMT_LQI_REQ, &[0x71, 0xF0]))).unwrap();
         let (_, body) = last_zdp_tx(&zdo).unwrap();
-        assert_eq!(
-            body.as_slice(),
-            &[0x71, ZdpStatus::Success as u8, total, 0xF0, 0]
-        );
+        assert_eq!(body.as_slice(), &[0x71, ZdpStatus::Success as u8, total, 0xF0, 0]);
     }
 
     #[test]
@@ -2727,21 +2363,12 @@ mod tests {
         for index in 0..6u8 {
             zdo.aps_mut()
                 .binding_table_mut()
-                .add(BindingEntry::unicast(
-                    LOCAL_IEEE,
-                    1,
-                    0x0006,
-                    neighbor_ieee(index),
-                    1,
-                ))
+                .add(BindingEntry::unicast(LOCAL_IEEE, 1, 0x0006, neighbor_ieee(index), 1))
                 .unwrap();
         }
         // Two short group records after the unicast ones.
         for group in [0x0101u16, 0x0102] {
-            zdo.aps_mut()
-                .binding_table_mut()
-                .add(BindingEntry::group(LOCAL_IEEE, 1, 0x0006, group))
-                .unwrap();
+            zdo.aps_mut().binding_table_mut().add(BindingEntry::group(LOCAL_IEEE, 1, 0x0006, group)).unwrap();
         }
 
         block_on(zdo.handle_indication(&unicast(crate::MGMT_BIND_REQ, &[0x72, 0]))).unwrap();
@@ -2796,10 +2423,7 @@ mod tests {
         block_on(zdo.handle_indication(&broadcast(crate::IEEE_ADDR_REQ, &other))).unwrap();
         assert_eq!(tx_count(&zdo), 0);
         block_on(zdo.handle_indication(&unicast(crate::IEEE_ADDR_REQ, &other))).unwrap();
-        assert_eq!(
-            last_zdp_tx(&zdo).unwrap().1[1],
-            ZdpStatus::InvRequestType as u8
-        );
+        assert_eq!(last_zdp_tx(&zdo).unwrap().1[1], ZdpStatus::InvRequestType as u8);
     }
 
     #[test]
@@ -2826,8 +2450,7 @@ mod tests {
         block_on(zdo.handle_indication(&unicast(crate::IEEE_ADDR_REQ, &req))).unwrap();
         let (_, body) = last_zdp_tx(&zdo).unwrap();
         assert_eq!(body.len(), 1 + NwkAddrRsp::MIN_SIZE + 1);
-        let rsp = crate::discovery::IeeeAddrRsp::parse(&body[1..])
-            .expect("our own Extended response must parse");
+        let rsp = crate::discovery::IeeeAddrRsp::parse(&body[1..]).expect("our own Extended response must parse");
         assert_eq!(rsp.status, ZdpStatus::Success);
         assert_eq!(rsp.nwk_addr, LOCAL_SHORT);
         assert_eq!(rsp.num_assoc_dev, 0);
@@ -2855,8 +2478,7 @@ mod tests {
                 "StartIndex={start}: NumAssocDev must equal the {listed} listed entries (frame {body:02X?})"
             );
             assert_eq!(body[13], start, "StartIndex echoes the requested offset");
-            let rsp = crate::discovery::IeeeAddrRsp::parse(&body[1..])
-                .expect("our own Extended response must parse");
+            let rsp = crate::discovery::IeeeAddrRsp::parse(&body[1..]).expect("our own Extended response must parse");
             assert_eq!(rsp.start_index, start);
             assert_eq!(&rsp.assoc_dev_list[..], &children[usize::from(start)..]);
         }
@@ -2875,27 +2497,11 @@ mod tests {
             ieee[7] = i as u8;
             // Restored children are already `Relationship::Child`; skipping the
             // keepalive poll keeps the mock MAC's 16-entry history in bounds.
-            assert!(zdo.nwk_mut().restore_child(
-                ieee,
-                ShortAddress(0x5000 + i),
-                false,
-                true,
-                false,
-                8
-            ));
+            assert!(zdo.nwk_mut().restore_child(ieee, ShortAddress(0x5000 + i), false, true, false, 8));
         }
-        zdo.nwk_mut()
-            .start_concentrator(zigbee_nwk::routing::ConcentratorType::LowRam, 0, 0);
-        let fits = (crate::ZDP_MAX_PAYLOAD
-            - crate::ZDP_SOURCE_ROUTE_RESERVE
-            - 1
-            - NwkAddrRsp::MIN_SIZE
-            - 2)
-            / 2;
-        assert!(
-            fits < usize::from(children),
-            "the table must overflow one frame"
-        );
+        zdo.nwk_mut().start_concentrator(zigbee_nwk::routing::ConcentratorType::LowRam, 0, 0);
+        let fits = (crate::ZDP_MAX_PAYLOAD - crate::ZDP_SOURCE_ROUTE_RESERVE - 1 - NwkAddrRsp::MIN_SIZE - 2) / 2;
+        assert!(fits < usize::from(children), "the table must overflow one frame");
 
         let short = LOCAL_SHORT.0.to_le_bytes();
         let mut start = 0u16;
@@ -2903,8 +2509,7 @@ mod tests {
             let req = [0x7F, short[0], short[1], 0x01, start as u8];
             block_on(zdo.handle_indication(&unicast(crate::IEEE_ADDR_REQ, &req))).unwrap();
             let (_, body) = last_zdp_tx(&zdo).unwrap();
-            let rsp = crate::discovery::IeeeAddrRsp::parse(&body[1..])
-                .expect("our own Extended response must parse");
+            let rsp = crate::discovery::IeeeAddrRsp::parse(&body[1..]).expect("our own Extended response must parse");
             let expected = fits.min(usize::from(children - start));
             assert_eq!(usize::from(rsp.num_assoc_dev), expected);
             assert_eq!(rsp.assoc_dev_list.len(), expected);
@@ -2928,8 +2533,7 @@ mod tests {
         // Address-conflict resolution changed the NIB address; the cached
         // ZDO copy is stale.
         zdo.nwk_mut().nib_mut().network_address = ShortAddress(0x2468);
-        block_on(zdo.handle_indication(&unicast(crate::NODE_DESC_REQ, &[0x79, 0x68, 0x24])))
-            .unwrap();
+        block_on(zdo.handle_indication(&unicast(crate::NODE_DESC_REQ, &[0x79, 0x68, 0x24]))).unwrap();
         let (_, body) = last_zdp_tx(&zdo).unwrap();
         assert_eq!(&body[..4], &[0x79, ZdpStatus::Success as u8, 0x68, 0x24]);
     }
@@ -2975,14 +2579,8 @@ mod tests {
     fn bind_payload(src: [u8; 8], src_ep: u8, dst: BindTarget) -> heapless::Vec<u8, 22> {
         let mut buf = [0u8; 22];
         buf[0] = 0x7C;
-        let len = BindReq {
-            src_addr: src,
-            src_endpoint: src_ep,
-            cluster_id: 0x0006,
-            dst,
-        }
-        .serialize(&mut buf[1..])
-        .unwrap();
+        let len =
+            BindReq { src_addr: src, src_endpoint: src_ep, cluster_id: 0x0006, dst }.serialize(&mut buf[1..]).unwrap();
         heapless::Vec::from_slice(&buf[..1 + len]).unwrap()
     }
 
@@ -2995,10 +2593,7 @@ mod tests {
         payload[9] = 1;
         payload[12] = 0x02; // reserved DstAddrMode
         for cluster in [crate::BIND_REQ, crate::UNBIND_REQ] {
-            assert_eq!(
-                bind_status(&mut zdo, cluster, &payload),
-                ZdpStatus::NotSupported as u8
-            );
+            assert_eq!(bind_status(&mut zdo, cluster, &payload), ZdpStatus::NotSupported as u8);
         }
         assert!(zdo.aps().binding_table().is_empty());
     }
@@ -3006,16 +2601,10 @@ mod tests {
     #[test]
     fn bind_rejects_foreign_source_and_invalid_endpoints() {
         let mut zdo = test_zdo();
-        let unicast_dst = |dst_endpoint| BindTarget::Unicast {
-            dst_addr: [0x42; 8],
-            dst_endpoint,
-        };
+        let unicast_dst = |dst_endpoint| BindTarget::Unicast { dst_addr: [0x42; 8], dst_endpoint };
         for cluster in [crate::BIND_REQ, crate::UNBIND_REQ] {
             let foreign = bind_payload([0x99; 8], 1, unicast_dst(1));
-            assert_eq!(
-                bind_status(&mut zdo, cluster, &foreign),
-                ZdpStatus::NotSupported as u8
-            );
+            assert_eq!(bind_status(&mut zdo, cluster, &foreign), ZdpStatus::NotSupported as u8);
             for (src_ep, dst) in [
                 (0x00, unicast_dst(1)),
                 (0xFF, BindTarget::Group(0x0001)),
@@ -3023,10 +2612,7 @@ mod tests {
                 (1, unicast_dst(0xFF)),
             ] {
                 let payload = bind_payload(LOCAL_IEEE, src_ep, dst);
-                assert_eq!(
-                    bind_status(&mut zdo, cluster, &payload),
-                    ZdpStatus::InvalidEp as u8
-                );
+                assert_eq!(bind_status(&mut zdo, cluster, &payload), ZdpStatus::InvalidEp as u8);
             }
         }
         assert!(zdo.aps().binding_table().is_empty());
@@ -3039,37 +2625,19 @@ mod tests {
         assert_eq!(ZdpStatus::from_u8(0x87), None);
         let mut zdo = test_zdo();
         let mut group = 0u16;
-        while zdo
-            .aps_mut()
-            .binding_table_mut()
-            .add(BindingEntry::group(LOCAL_IEEE, 1, 0x0006, group))
-            .is_ok()
-        {
+        while zdo.aps_mut().binding_table_mut().add(BindingEntry::group(LOCAL_IEEE, 1, 0x0006, group)).is_ok() {
             group += 1;
         }
         let payload = bind_payload(LOCAL_IEEE, 1, BindTarget::Group(0xFFF0));
-        assert_eq!(
-            bind_status(&mut zdo, crate::BIND_REQ, &payload),
-            ZdpStatus::TableFull as u8
-        );
+        assert_eq!(bind_status(&mut zdo, crate::BIND_REQ, &payload), ZdpStatus::TableFull as u8);
     }
 
     #[test]
     fn repeated_bind_req_succeeds_without_duplicating_the_entry() {
         let mut zdo = test_zdo();
-        let payload = bind_payload(
-            LOCAL_IEEE,
-            1,
-            BindTarget::Unicast {
-                dst_addr: [0x42; 8],
-                dst_endpoint: 1,
-            },
-        );
+        let payload = bind_payload(LOCAL_IEEE, 1, BindTarget::Unicast { dst_addr: [0x42; 8], dst_endpoint: 1 });
         for _ in 0..2 {
-            assert_eq!(
-                bind_status(&mut zdo, crate::BIND_REQ, &payload),
-                ZdpStatus::Success as u8
-            );
+            assert_eq!(bind_status(&mut zdo, crate::BIND_REQ, &payload), ZdpStatus::Success as u8);
         }
         assert_eq!(zdo.aps().binding_table().len(), 1);
     }
@@ -3085,10 +2653,7 @@ mod tests {
             block_on(zdo.bind_req(PARENT, &entry)).unwrap();
             block_on(zdo.unbind_req(PARENT, &entry)).unwrap();
             assert_eq!(block_on(zdo.active_ep_req(PARENT)), Err(ZdpStatus::Timeout));
-            assert_eq!(
-                block_on(zdo.match_desc_req(PARENT, 0x0104, &[0x0006], &[])),
-                Err(ZdpStatus::Timeout)
-            );
+            assert_eq!(block_on(zdo.match_desc_req(PARENT, 0x0104, &[0x0006], &[])), Err(ZdpStatus::Timeout));
         }
         assert_eq!(zdo.pending_count(), 0);
 
@@ -3109,27 +2674,14 @@ mod tests {
         assert_eq!(body.len(), 1 + 21);
         let parsed = BindReq::parse(&body[1..]).unwrap();
         assert_eq!(parsed.src_addr, LOCAL_IEEE);
-        assert_eq!(
-            parsed.dst,
-            BindTarget::Unicast {
-                dst_addr: [0x42; 8],
-                dst_endpoint: 2
-            }
-        );
+        assert_eq!(parsed.dst, BindTarget::Unicast { dst_addr: [0x42; 8], dst_endpoint: 2 });
 
         let (slot, tsn) = block_on(zdo.start_unbind_req(PARENT, &parsed)).unwrap();
         let (cluster, body) = last_zdp_tx(&zdo).unwrap();
         assert_eq!(cluster, crate::UNBIND_REQ);
         assert_eq!(body[0], tsn);
-        block_on(zdo.handle_indication(&unicast(
-            crate::UNBIND_RSP,
-            &[tsn, ZdpStatus::NoEntry as u8],
-        )))
-        .unwrap();
-        assert_eq!(
-            zdo.take_response(slot).unwrap().as_slice(),
-            &[ZdpStatus::NoEntry as u8]
-        );
+        block_on(zdo.handle_indication(&unicast(crate::UNBIND_RSP, &[tsn, ZdpStatus::NoEntry as u8]))).unwrap();
+        assert_eq!(zdo.take_response(slot).unwrap().as_slice(), &[ZdpStatus::NoEntry as u8]);
         assert_eq!(zdo.pending_count(), 0);
     }
 
@@ -3165,10 +2717,7 @@ mod tests {
             zdo.nwk_mut().nib_mut().ieee_address = ieee;
             zdo.next_seq()
         };
-        let seeds: heapless::Vec<u8, 4> = [[1u8; 8], [2; 8], [3; 8], [4; 8]]
-            .into_iter()
-            .map(seq_for)
-            .collect();
+        let seeds: heapless::Vec<u8, 4> = [[1u8; 8], [2; 8], [3; 8], [4; 8]].into_iter().map(seq_for).collect();
         assert!(seeds.iter().any(|&seq| seq != seeds[0]));
     }
 
@@ -3192,10 +2741,7 @@ mod tests {
         assert_eq!(zdo.upsert_endpoint(host), Ok(None));
 
         let local = LOCAL_SHORT.0.to_le_bytes();
-        block_on(
-            zdo.handle_indication(&unicast(crate::ACTIVE_EP_REQ, &[0x31, local[0], local[1]])),
-        )
-        .unwrap();
+        block_on(zdo.handle_indication(&unicast(crate::ACTIVE_EP_REQ, &[0x31, local[0], local[1]]))).unwrap();
         let (cluster, body) = last_zdp_tx(&zdo).expect("Active_EP_rsp");
         assert_eq!(cluster, crate::ACTIVE_EP_RSP);
         assert_eq!(&body[..], &[0x31, 0, local[0], local[1], 2, 1, 9]);

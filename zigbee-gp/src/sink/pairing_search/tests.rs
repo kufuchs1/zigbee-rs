@@ -20,12 +20,7 @@ fn paired(mode: CommunicationMode) -> S {
     e.key = Some(KEY);
     e.frame_counter = 0x07D0;
     if mode == CommunicationMode::CommissionedGroupcast {
-        e.groups
-            .push(SinkGroup {
-                group: 0x0B84,
-                alias: None,
-            })
-            .unwrap();
+        e.groups.push(SinkGroup { group: 0x0B84, alias: None }).unwrap();
     }
     s.import(e, false).unwrap();
     while s.poll(0).is_some() {}
@@ -34,21 +29,17 @@ fn paired(mode: CommunicationMode) -> S {
 
 fn search(s: &mut S, raw: &[u8]) -> Option<(DestAddr, Pairing)> {
     let command = ServerCommand {
-        src_nwk: PROXY,
-        unicast: false,
-        tsn: 0x10,
+        src_nwk:    PROXY,
+        unicast:    false,
+        tsn:        0x10,
         command_id: server_cmd::PAIRING_SEARCH,
-        payload: raw,
+        payload:    raw,
     };
     let result = s.on_server_command(&mut SoftwareAesProvider, &command, 0);
     assert_eq!(result, Ok((zcl_status::SUCCESS, None)));
     let tx = s.poll(0)?.tx;
     assert!(s.poll(0).is_none());
-    let TxFrame::GpCommand {
-        command_id,
-        payload,
-    } = &tx.frame
-    else {
+    let TxFrame::GpCommand { command_id, payload } = &tx.frame else {
         panic!("unexpected frame {:?}", tx.frame);
     };
     assert_eq!(*command_id, client_cmd::PAIRING);
@@ -61,13 +52,7 @@ fn answers_a_matching_search_to_the_proxy() {
     // gecko_sdk layout: options 0x00F8 (every sink kind, counter and key),
     // SrcID 0x7c1d3e41.
     let (dest, p) = search(&mut s, &[0xF8, 0x00, 0x41, 0x3E, 0x1D, 0x7C]).unwrap();
-    assert_eq!(
-        dest,
-        DestAddr::Unicast {
-            nwk: PROXY,
-            ieee: None
-        }
-    );
+    assert_eq!(dest, DestAddr::Unicast { nwk: PROXY, ieee: None });
     assert!(p.add_sink && !p.remove_gpd);
     assert_eq!(p.gpd_id, GPD);
     assert_eq!(p.communication_mode, CommunicationMode::DerivedGroupcast);
@@ -95,23 +80,14 @@ fn no_answer_without_a_matching_pairing() {
     assert!(search(&mut s, &[0xF8, 0x00, 0x01, 0x00, 0x00, 0x00]).is_none());
     // Unicast sinks: answered with this sink's address.
     let (_, p) = search(&mut s, &[0x08, 0x00, 0x41, 0x3E, 0x1D, 0x7C]).unwrap();
-    assert_eq!(
-        p.sink,
-        PairingSink::Unicast {
-            ieee: [1, 2, 3, 4, 5, 6, 7, 8],
-            nwk: 0x6A1D
-        }
-    );
+    assert_eq!(p.sink, PairingSink::Unicast { ieee: [1, 2, 3, 4, 5, 6, 7, 8], nwk: 0x6A1D });
     // Malformed.
     let command = ServerCommand {
-        src_nwk: PROXY,
-        unicast: false,
-        tsn: 0x10,
+        src_nwk:    PROXY,
+        unicast:    false,
+        tsn:        0x10,
         command_id: server_cmd::PAIRING_SEARCH,
-        payload: &[0x08, 0x00, 0x79],
+        payload:    &[0x08, 0x00, 0x79],
     };
-    assert!(
-        s.on_server_command(&mut SoftwareAesProvider, &command, 0)
-            .is_err()
-    );
+    assert!(s.on_server_command(&mut SoftwareAesProvider, &command, 0).is_err());
 }

@@ -39,17 +39,17 @@ enum PageState {
 
 /// Generic log-structured NV storage backed by raw flash.
 pub struct LogStructuredNv<F: NorFlash> {
-    flash: F,
+    flash:        F,
     /// Flash offset of page A.
-    page_a: u32,
+    page_a:       u32,
     /// Flash offset of page B.
-    page_b: u32,
+    page_b:       u32,
     /// Which page is currently active.
-    active_page: u32,
+    active_page:  u32,
     /// Current write cursor within the active page.
     write_offset: usize,
     /// Generation of the active committed page. Legacy pages use generation 0.
-    generation: u32,
+    generation:   u32,
 }
 
 impl<F: NorFlash> LogStructuredNv<F> {
@@ -69,29 +69,18 @@ impl<F: NorFlash> LogStructuredNv<F> {
             || page_a == page_b
             || !(page_a as usize).is_multiple_of(F::ERASE_SIZE)
             || !(page_b as usize).is_multiple_of(F::ERASE_SIZE)
-            || [page_a, page_b].iter().any(|page| {
-                (*page as usize)
-                    .checked_add(F::ERASE_SIZE)
-                    .is_none_or(|end| end > flash.capacity())
-            })
+            || [page_a, page_b]
+                .iter()
+                .any(|page| (*page as usize).checked_add(F::ERASE_SIZE).is_none_or(|end| end > flash.capacity()))
         {
             return Err(NvError::HardwareError);
         }
-        let mut s = Self {
-            flash,
-            page_a,
-            page_b,
-            active_page: page_a,
-            write_offset: 0,
-            generation: 0,
-        };
+        let mut s = Self { flash, page_a, page_b, active_page: page_a, write_offset: 0, generation: 0 };
         s.init()?;
         Ok(s)
     }
 
-    fn sector_size(&self) -> usize {
-        F::ERASE_SIZE
-    }
+    fn sector_size(&self) -> usize { F::ERASE_SIZE }
 
     fn init(&mut self) -> Result<(), NvError> {
         let a_state = self.page_state(self.page_a)?;
@@ -110,35 +99,31 @@ impl<F: NorFlash> LogStructuredNv<F> {
                     self.generation = a;
                     self.erase_page(self.page_b)?;
                 }
-            }
+            },
             (Some(a), None) => {
                 self.active_page = self.page_a;
                 self.generation = a;
                 if b_state == PageState::Invalid {
                     self.erase_page(self.page_b)?;
                 }
-            }
+            },
             (None, Some(b)) => {
                 self.active_page = self.page_b;
                 self.generation = b;
                 if a_state == PageState::Invalid {
                     self.erase_page(self.page_a)?;
                 }
-            }
+            },
             (None, None) if a_state == PageState::Empty && b_state == PageState::Empty => {
                 self.active_page = self.page_a;
                 self.generation = 0;
-            }
+            },
             (None, None) => return Err(NvError::Corrupt),
         }
 
         self.write_offset = self.find_write_offset(self.active_page)?;
 
-        log::debug!(
-            "[LogNV] Active=0x{:05X}, offset={}",
-            self.active_page,
-            self.write_offset
-        );
+        log::debug!("[LogNV] Active=0x{:05X}, offset={}", self.active_page, self.write_offset);
         Ok(())
     }
 
@@ -188,14 +173,10 @@ impl<F: NorFlash> LogStructuredNv<F> {
         header[..4].copy_from_slice(&PAGE_MAGIC);
         header[4..8].copy_from_slice(&generation.to_le_bytes());
         header[8..12].copy_from_slice(&(!generation).to_le_bytes());
-        self.flash
-            .write(page, &header[..12])
-            .map_err(|_| NvError::HardwareError)?;
+        self.flash.write(page, &header[..12]).map_err(|_| NvError::HardwareError)?;
         // TLSR8258 can only program from SRAM; stage the marker on the stack.
         header[12..].copy_from_slice(&PAGE_COMMIT);
-        self.flash
-            .write(page + 12, &header[12..])
-            .map_err(|_| NvError::HardwareError)
+        self.flash.write(page + 12, &header[12..]).map_err(|_| NvError::HardwareError)
     }
 
     fn find_write_offset(&mut self, page: u32) -> Result<usize, NvError> {
@@ -300,33 +281,20 @@ impl<F: NorFlash> LogStructuredNv<F> {
         }
 
         self.flash
-            .write(
-                self.active_page + self.write_offset as u32,
-                &write_buf[..total],
-            )
+            .write(self.active_page + self.write_offset as u32, &write_buf[..total])
             .map_err(|_| NvError::HardwareError)?;
         self.write_offset += total;
         Ok(())
     }
 
-    fn scratch_page(&self) -> u32 {
-        if self.active_page == self.page_a {
-            self.page_b
-        } else {
-            self.page_a
-        }
-    }
+    fn scratch_page(&self) -> u32 { if self.active_page == self.page_a { self.page_b } else { self.page_a } }
 
     fn read_flash(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), NvError> {
-        self.flash
-            .read(offset, bytes)
-            .map_err(|_| NvError::HardwareError)
+        self.flash.read(offset, bytes).map_err(|_| NvError::HardwareError)
     }
 
     fn erase_page(&mut self, page: u32) -> Result<(), NvError> {
-        self.flash
-            .erase(page, page + F::ERASE_SIZE as u32)
-            .map_err(|_| NvError::HardwareError)
+        self.flash.erase(page, page + F::ERASE_SIZE as u32).map_err(|_| NvError::HardwareError)
     }
 }
 
@@ -335,13 +303,9 @@ impl<F: NorFlash> NvStorage for LogStructuredNv<F> {
         self.find_latest(id, buf)?.ok_or(NvError::NotFound)
     }
 
-    fn write(&mut self, id: NvItemId, data: &[u8]) -> Result<(), NvError> {
-        self.append_item(id, data)
-    }
+    fn write(&mut self, id: NvItemId, data: &[u8]) -> Result<(), NvError> { self.append_item(id, data) }
 
-    fn delete(&mut self, id: NvItemId) -> Result<(), NvError> {
-        self.append_item(id, &[])
-    }
+    fn delete(&mut self, id: NvItemId) -> Result<(), NvError> { self.append_item(id, &[]) }
 
     fn exists(&mut self, id: NvItemId) -> Result<bool, NvError> {
         let mut buf = [0u8; 128];
@@ -349,9 +313,7 @@ impl<F: NorFlash> NvStorage for LogStructuredNv<F> {
     }
 
     fn item_length(&mut self, id: NvItemId) -> Result<usize, NvError> {
-        self.find_latest_entry(id)?
-            .and_then(|(_, len)| (len != 0).then_some(len))
-            .ok_or(NvError::NotFound)
+        self.find_latest_entry(id)?.and_then(|(_, len)| (len != 0).then_some(len)).ok_or(NvError::NotFound)
     }
 
     fn compact(&mut self) -> Result<(), NvError> {
@@ -429,19 +391,13 @@ impl<F: NorFlash> NvStorage for LogStructuredNv<F> {
             return Err(error);
         }
 
-        log::debug!(
-            "[LogNV] Compacted: {} items, offset={}",
-            seen_ids.len(),
-            self.write_offset
-        );
+        log::debug!("[LogNV] Compacted: {} items, offset={}", seen_ids.len(), self.write_offset);
 
         Ok(())
     }
 }
 
-const fn align4(n: usize) -> usize {
-    (n + 3) & !3
-}
+const fn align4(n: usize) -> usize { (n + 3) & !3 }
 
 fn raw_to_nv_item_id(raw: u16) -> Option<NvItemId> {
     match raw {
@@ -481,27 +437,18 @@ mod tests {
     const SECTOR_SIZE: usize = 256;
 
     struct MockFlash {
-        data: [u8; SECTOR_SIZE * 2],
-        fail_reads: bool,
+        data:        [u8; SECTOR_SIZE * 2],
+        fail_reads:  bool,
         fail_writes: bool,
         fail_erases: bool,
     }
 
     impl MockFlash {
         fn new() -> Self {
-            Self {
-                data: [0xFF; SECTOR_SIZE * 2],
-                fail_reads: false,
-                fail_writes: false,
-                fail_erases: false,
-            }
+            Self { data: [0xFF; SECTOR_SIZE * 2], fail_reads: false, fail_writes: false, fail_erases: false }
         }
 
-        fn range(
-            &self,
-            offset: u32,
-            length: usize,
-        ) -> Result<core::ops::Range<usize>, NorFlashErrorKind> {
+        fn range(&self, offset: u32, length: usize) -> Result<core::ops::Range<usize>, NorFlashErrorKind> {
             let start = offset as usize;
             let end = start
                 .checked_add(length)
@@ -522,9 +469,7 @@ mod tests {
             if self.fail_reads {
                 return Err(NorFlashErrorKind::Other);
             }
-            if !(offset as usize).is_multiple_of(Self::READ_SIZE)
-                || !bytes.len().is_multiple_of(Self::READ_SIZE)
-            {
+            if !(offset as usize).is_multiple_of(Self::READ_SIZE) || !bytes.len().is_multiple_of(Self::READ_SIZE) {
                 return Err(NorFlashErrorKind::NotAligned);
             }
             let range = self.range(offset, bytes.len())?;
@@ -532,14 +477,12 @@ mod tests {
             Ok(())
         }
 
-        fn capacity(&self) -> usize {
-            self.data.len()
-        }
+        fn capacity(&self) -> usize { self.data.len() }
     }
 
     impl NorFlash for MockFlash {
-        const WRITE_SIZE: usize = 1;
         const ERASE_SIZE: usize = SECTOR_SIZE;
+        const WRITE_SIZE: usize = 1;
 
         fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
             if self.fail_erases {
@@ -580,10 +523,7 @@ mod tests {
         assert_eq!(nv.exists(NvItemId::NwkChannel), Ok(true));
 
         nv.delete(NvItemId::NwkChannel).unwrap();
-        assert_eq!(
-            nv.read(NvItemId::NwkChannel, &mut channel),
-            Err(NvError::NotFound)
-        );
+        assert_eq!(nv.read(NvItemId::NwkChannel, &mut channel), Err(NvError::NotFound));
         assert_eq!(nv.exists(NvItemId::NwkChannel), Ok(false));
     }
 
@@ -602,8 +542,7 @@ mod tests {
     #[test]
     fn historical_large_value_does_not_block_small_replacement() {
         let mut nv = LogStructuredNv::new(MockFlash::new(), 0, SECTOR_SIZE as u32).unwrap();
-        nv.write(NvItemId::ApsBindingTable, &[0xAA; MAX_ITEM_SIZE])
-            .unwrap();
+        nv.write(NvItemId::ApsBindingTable, &[0xAA; MAX_ITEM_SIZE]).unwrap();
         nv.write(NvItemId::ApsBindingTable, &[0x42]).unwrap();
 
         let mut value = [0u8; 1];
@@ -621,8 +560,7 @@ mod tests {
         let mut flash = nv.flash;
         flash.data[..4].copy_from_slice(&PAGE_MAGIC);
         flash.data[4..6].copy_from_slice(b"CM");
-        flash.data[PAGE_HEADER_SIZE..PAGE_HEADER_SIZE + 2]
-            .copy_from_slice(&ITEM_MAGIC.to_le_bytes());
+        flash.data[PAGE_HEADER_SIZE..PAGE_HEADER_SIZE + 2].copy_from_slice(&ITEM_MAGIC.to_le_bytes());
 
         let mut restored = LogStructuredNv::new(flash, 0, SECTOR_SIZE as u32).unwrap();
         assert_eq!(restored.active_page, SECTOR_SIZE as u32);
@@ -655,10 +593,7 @@ mod tests {
         nv.write(NvItemId::ApsGroupTable, &[0x55; 100]).unwrap();
         nv.write(NvItemId::NwkChannel, &[20]).unwrap();
 
-        assert_eq!(
-            nv.write(NvItemId::NwkPanId, &[0x34, 0x12]),
-            Err(NvError::Full)
-        );
+        assert_eq!(nv.write(NvItemId::NwkPanId, &[0x34, 0x12]), Err(NvError::Full));
         let mut binding = [0u8; 128];
         let mut group = [0u8; 100];
         assert_eq!(nv.read(NvItemId::ApsBindingTable, &mut binding), Ok(128));
@@ -672,26 +607,17 @@ mod tests {
         let mut nv = LogStructuredNv::new(MockFlash::new(), 0, SECTOR_SIZE as u32).unwrap();
         nv.flash.fail_reads = true;
         let mut value = [0u8; 1];
-        assert_eq!(
-            nv.read(NvItemId::NwkChannel, &mut value),
-            Err(NvError::HardwareError)
-        );
+        assert_eq!(nv.read(NvItemId::NwkChannel, &mut value), Err(NvError::HardwareError));
     }
 
     #[test]
     fn invalid_layout_and_mutation_errors_are_reported() {
-        assert!(matches!(
-            LogStructuredNv::new(MockFlash::new(), 0, 0),
-            Err(NvError::HardwareError)
-        ));
+        assert!(matches!(LogStructuredNv::new(MockFlash::new(), 0, 0), Err(NvError::HardwareError)));
 
         let mut write_flash = MockFlash::new();
         write_flash.fail_writes = true;
         let mut nv = LogStructuredNv::new(write_flash, 0, SECTOR_SIZE as u32).unwrap();
-        assert_eq!(
-            nv.write(NvItemId::NwkChannel, &[15]),
-            Err(NvError::HardwareError)
-        );
+        assert_eq!(nv.write(NvItemId::NwkChannel, &[15]), Err(NvError::HardwareError));
 
         let mut erase_flash = MockFlash::new();
         erase_flash.fail_erases = true;
@@ -703,12 +629,8 @@ mod tests {
     fn hw03_page_commit_marker_is_not_programmed_from_static_constant() {
         use crate::flash_source_guard::StaticSourceGuard;
         static FORBIDDEN: [&[u8]; 1] = [&PAGE_COMMIT];
-        let mut nv = LogStructuredNv::new(
-            StaticSourceGuard::new(MockFlash::new(), &FORBIDDEN),
-            0,
-            SECTOR_SIZE as u32,
-        )
-        .unwrap();
+        let mut nv =
+            LogStructuredNv::new(StaticSourceGuard::new(MockFlash::new(), &FORBIDDEN), 0, SECTOR_SIZE as u32).unwrap();
         nv.write(NvItemId::NwkChannel, &[20]).unwrap();
         nv.compact().unwrap();
         assert_eq!(nv.flash.rejected, 0);

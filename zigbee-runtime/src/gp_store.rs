@@ -10,9 +10,9 @@
 //!   network;
 //! - [`GpProxyJournal`] is an atomic two-sector flash journal of those
 //!   snapshots (CRC, commit marker, read-back verification, generation
-//!   ordering; an interrupted write or erase leaves the previous snapshot).
-//!   A change confined to frame counters is appended as 32-byte counter
-//!   records after the last full 1 KiB record instead of a new full record;
+//!   ordering; an interrupted write or erase leaves the previous snapshot). A
+//!   change confined to frame counters is appended as 32-byte counter records
+//!   after the last full 1 KiB record instead of a new full record;
 //! - [`ZigbeeDevice::restore_gp_proxy_table`],
 //!   [`ZigbeeDevice::save_gp_proxy_table_if_dirty`] and
 //!   [`ZigbeeDevice::clear_persisted_gp_proxy_table`] are the lifecycle.
@@ -32,30 +32,24 @@
 //! after its write was triggered but before the journal write in the same
 //! router loop pass completed.
 
+#[cfg(feature = "green-power-sink")]
+use crate::green_power::GP_SINK_TABLE_ENTRIES;
+use crate::{ZigbeeDevice, green_power::GP_PROXY_TABLE_ENTRIES, role::DeviceRole, security_journal::crc32};
 use embedded_storage::nor_flash::NorFlash;
 use zigbee_gp::proxy::{MAX_ENTRY_ENCODED_LEN, ProxyEntry};
+#[cfg(feature = "green-power-sink")]
+use zigbee_gp::sink::{MAX_SINK_ENTRY_ENCODED_LEN, SinkEntry};
 use zigbee_mac::MacDriver;
 use zigbee_types::IeeeAddress;
 
-use crate::ZigbeeDevice;
-use crate::green_power::GP_PROXY_TABLE_ENTRIES;
-#[cfg(feature = "green-power-sink")]
-use crate::green_power::GP_SINK_TABLE_ENTRIES;
-use crate::role::DeviceRole;
-use crate::security_journal::crc32;
-#[cfg(feature = "green-power-sink")]
-use zigbee_gp::sink::{MAX_SINK_ENTRY_ENCODED_LEN, SinkEntry};
-
 /// Largest encoded snapshot payload: an entry count, then every entry as a
 /// length byte followed by its Proxy Table attribute encoding.
-pub const MAX_ENCODED_GP_PROXY_TABLE_LEN: usize =
-    1 + GP_PROXY_TABLE_ENTRIES * (1 + MAX_ENTRY_ENCODED_LEN);
+pub const MAX_ENCODED_GP_PROXY_TABLE_LEN: usize = 1 + GP_PROXY_TABLE_ENTRIES * (1 + MAX_ENTRY_ENCODED_LEN);
 
 /// Largest encoded Sink Table payload: an entry count, then every entry as a
 /// length byte followed by its Sink Table attribute encoding.
 #[cfg(feature = "green-power-sink")]
-pub const MAX_ENCODED_GP_SINK_TABLE_LEN: usize =
-    1 + GP_SINK_TABLE_ENTRIES * (1 + MAX_SINK_ENTRY_ENCODED_LEN);
+pub const MAX_ENCODED_GP_SINK_TABLE_LEN: usize = 1 + GP_SINK_TABLE_ENTRIES * (1 + MAX_SINK_ENTRY_ENCODED_LEN);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpStoreError {
@@ -75,28 +69,27 @@ pub enum GpStoreError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct PersistentGpProxyTable {
     extended_pan_id: IeeeAddress,
-    len: usize,
-    payload: [u8; MAX_ENCODED_GP_PROXY_TABLE_LEN],
+    len:             usize,
+    payload:         [u8; MAX_ENCODED_GP_PROXY_TABLE_LEN],
     /// Bit `i`: entry `i`'s frame counter was written exactly
     /// ([`zigbee_gp::counter`]); clear restores it batched.
-    exact: u32,
+    exact:           u32,
     /// The combo's Sink Table, same layout (count, then length-prefixed
     /// Sink Table attribute entries).
     #[cfg(feature = "green-power-sink")]
-    sink_len: usize,
+    sink_len:        usize,
     #[cfg(feature = "green-power-sink")]
-    sink_payload: [u8; SINK_PAYLOAD_CAPACITY],
+    sink_payload:    [u8; SINK_PAYLOAD_CAPACITY],
     /// Exact-counter bits of the Sink Table entries.
     #[cfg(feature = "green-power-sink")]
-    sink_exact: u32,
+    sink_exact:      u32,
 }
 
 impl core::fmt::Debug for PersistentGpProxyTable {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // The payload carries GPD keys: never print it.
         let mut f = f.debug_struct("PersistentGpProxyTable");
-        f.field("extended_pan_id", &self.extended_pan_id)
-            .field("entries", &self.payload[0]);
+        f.field("extended_pan_id", &self.extended_pan_id).field("entries", &self.payload[0]);
         #[cfg(feature = "green-power-sink")]
         f.field("sink_entries", &self.sink_payload[0]);
         f.finish_non_exhaustive()
@@ -104,9 +97,7 @@ impl core::fmt::Debug for PersistentGpProxyTable {
 }
 
 impl Default for PersistentGpProxyTable {
-    fn default() -> Self {
-        Self::empty([0; 8])
-    }
+    fn default() -> Self { Self::empty([0; 8]) }
 }
 
 impl PersistentGpProxyTable {
@@ -127,10 +118,7 @@ impl PersistentGpProxyTable {
     }
 
     /// Encode `entries` for the network `extended_pan_id`.
-    pub fn capture(
-        extended_pan_id: IeeeAddress,
-        entries: &[ProxyEntry],
-    ) -> Result<Self, GpStoreError> {
+    pub fn capture(extended_pan_id: IeeeAddress, entries: &[ProxyEntry]) -> Result<Self, GpStoreError> {
         let mut snapshot = Self::empty(extended_pan_id);
         if entries.len() > GP_PROXY_TABLE_ENTRIES {
             return Err(GpStoreError::Full);
@@ -182,9 +170,7 @@ impl PersistentGpProxyTable {
     }
 
     /// Exact-counter bits of the Proxy Table entries (bit `i`: entry `i`).
-    pub fn exact_counters(&self) -> u32 {
-        self.exact
-    }
+    pub fn exact_counters(&self) -> u32 { self.exact }
 
     /// Whether any Proxy Table (or Sink Table) entry has an exact counter.
     pub fn has_exact_counters(&self) -> bool {
@@ -195,14 +181,10 @@ impl PersistentGpProxyTable {
         self.exact != 0
     }
 
-    pub fn extended_pan_id(&self) -> IeeeAddress {
-        self.extended_pan_id
-    }
+    pub fn extended_pan_id(&self) -> IeeeAddress { self.extended_pan_id }
 
     /// Number of stored entries.
-    pub fn len(&self) -> usize {
-        self.payload[0] as usize
-    }
+    pub fn len(&self) -> usize { self.payload[0] as usize }
 
     /// Whether the snapshot holds no Proxy Table (and, with
     /// `green-power-sink`, no Sink Table) entry.
@@ -214,9 +196,7 @@ impl PersistentGpProxyTable {
         self.len() == 0
     }
 
-    pub fn payload(&self) -> &[u8] {
-        &self.payload[..self.len]
-    }
+    pub fn payload(&self) -> &[u8] { &self.payload[..self.len] }
 
     /// Decode the stored entries. Trailing bytes or a malformed entry yield
     /// [`GpStoreError::Corrupt`].
@@ -245,9 +225,7 @@ impl PersistentGpProxyTable {
             left -= 1;
             let decoded = (|| {
                 let n = *payload.get(at).ok_or(GpStoreError::Corrupt)? as usize;
-                let bytes = payload
-                    .get(at + 1..at + 1 + n)
-                    .ok_or(GpStoreError::Corrupt)?;
+                let bytes = payload.get(at + 1..at + 1 + n).ok_or(GpStoreError::Corrupt)?;
                 let (entry, used) = ProxyEntry::decode(bytes).map_err(|_| GpStoreError::Corrupt)?;
                 if used != n {
                     return Err(GpStoreError::Corrupt);
@@ -283,32 +261,22 @@ impl PersistentGpProxyTable {
     }
 
     /// Number of stored Sink Table entries.
-    pub fn sink_len(&self) -> usize {
-        self.sink_payload[0] as usize
-    }
+    pub fn sink_len(&self) -> usize { self.sink_payload[0] as usize }
 
-    pub fn sink_payload(&self) -> &[u8] {
-        &self.sink_payload[..self.sink_len]
-    }
+    pub fn sink_payload(&self) -> &[u8] { &self.sink_payload[..self.sink_len] }
 
     /// Decode the stored Sink Table entries.
     pub fn sink_entries(&self) -> impl Iterator<Item = Result<SinkEntry, GpStoreError>> + '_ {
         Self::sink_entries_in(self.sink_payload())
             .enumerate()
-            .map(|(index, entry)| {
-                entry.map(|e| e.with_counter_exact(self.sink_exact >> index & 1 != 0))
-            })
+            .map(|(index, entry)| entry.map(|e| e.with_counter_exact(self.sink_exact >> index & 1 != 0)))
     }
 
     /// Exact-counter bits of the Sink Table entries.
-    pub fn sink_exact_counters(&self) -> u32 {
-        self.sink_exact
-    }
+    pub fn sink_exact_counters(&self) -> u32 { self.sink_exact }
 
     /// Decode the entries of a non-empty encoded Sink Table payload.
-    fn sink_entries_in(
-        payload: &[u8],
-    ) -> impl Iterator<Item = Result<SinkEntry, GpStoreError>> + '_ {
+    fn sink_entries_in(payload: &[u8]) -> impl Iterator<Item = Result<SinkEntry, GpStoreError>> + '_ {
         let mut at = 1usize;
         let mut left = payload[0] as usize;
         let mut failed = false;
@@ -326,9 +294,7 @@ impl PersistentGpProxyTable {
             left -= 1;
             let decoded = (|| {
                 let n = *payload.get(at).ok_or(GpStoreError::Corrupt)? as usize;
-                let bytes = payload
-                    .get(at + 1..at + 1 + n)
-                    .ok_or(GpStoreError::Corrupt)?;
+                let bytes = payload.get(at + 1..at + 1 + n).ok_or(GpStoreError::Corrupt)?;
                 let (entry, used) = SinkEntry::decode(bytes).map_err(|_| GpStoreError::Corrupt)?;
                 if used != n {
                     return Err(GpStoreError::Corrupt);
@@ -375,17 +341,12 @@ pub trait GpProxyStore {
 /// Volatile store for tests and products without a GP partition.
 #[derive(Default)]
 pub struct RamGpProxyStore {
-    snapshot: Option<PersistentGpProxyTable>,
+    snapshot:   Option<PersistentGpProxyTable>,
     pub writes: usize,
 }
 
 impl RamGpProxyStore {
-    pub const fn new() -> Self {
-        Self {
-            snapshot: None,
-            writes: 0,
-        }
-    }
+    pub const fn new() -> Self { Self { snapshot: None, writes: 0 } }
 }
 
 impl GpProxyStore for RamGpProxyStore {
@@ -394,7 +355,7 @@ impl GpProxyStore for RamGpProxyStore {
             Some(stored) => {
                 snapshot.clone_from(stored);
                 Ok(true)
-            }
+            },
             None => Ok(false),
         }
     }
@@ -451,11 +412,7 @@ const COUNTER_CRC_OFFSET: usize = 20;
 
 /// `bits` with bit `index` set to `value`.
 const fn set_bit(bits: u32, index: usize, value: bool) -> u32 {
-    if value {
-        bits | 1 << index
-    } else {
-        bits & !(1 << index)
-    }
+    if value { bits | 1 << index } else { bits & !(1 << index) }
 }
 const COUNTER_COMMIT_OFFSET: usize = 24;
 
@@ -476,8 +433,8 @@ const _: () = assert!(GP_PROXY_TABLE_ENTRIES < SINK_COUNTER_INDEX as usize);
 /// payload. A zero counter offset means the entry carries no counter.
 #[cfg(not(feature = "green-power-sink"))]
 struct PayloadLayout {
-    entries: usize,
-    tags: [u32; GP_PROXY_TABLE_ENTRIES],
+    entries:    usize,
+    tags:       [u32; GP_PROXY_TABLE_ENTRIES],
     counter_at: [u16; GP_PROXY_TABLE_ENTRIES],
 }
 
@@ -487,8 +444,8 @@ impl PayloadLayout {
     /// accepted.
     fn of(payload: &[u8]) -> Result<Self, GpStoreError> {
         let mut layout = Self {
-            entries: payload[0] as usize,
-            tags: [0; GP_PROXY_TABLE_ENTRIES],
+            entries:    payload[0] as usize,
+            tags:       [0; GP_PROXY_TABLE_ENTRIES],
             counter_at: [0; GP_PROXY_TABLE_ENTRIES],
         };
         if layout.entries > GP_PROXY_TABLE_ENTRIES {
@@ -497,11 +454,8 @@ impl PayloadLayout {
         let mut at = 1usize;
         for index in 0..layout.entries {
             let n = *payload.get(at).ok_or(GpStoreError::Corrupt)? as usize;
-            let entry = payload
-                .get(at + 1..at + 1 + n)
-                .ok_or(GpStoreError::Corrupt)?;
-            let (id, counter) =
-                ProxyEntry::encoded_layout(entry).map_err(|_| GpStoreError::Corrupt)?;
+            let entry = payload.get(at + 1..at + 1 + n).ok_or(GpStoreError::Corrupt)?;
+            let (id, counter) = ProxyEntry::encoded_layout(entry).map_err(|_| GpStoreError::Corrupt)?;
             layout.tags[index] = crc32(&entry[id]);
             if let Some(counter) = counter {
                 layout.counter_at[index] = (at + 1 + counter) as u16;
@@ -513,21 +467,12 @@ impl PayloadLayout {
 
     fn counter(&self, payload: &[u8], index: usize) -> Option<u32> {
         let at = self.counter_at[index] as usize;
-        (at != 0).then(|| {
-            u32::from_le_bytes([
-                payload[at],
-                payload[at + 1],
-                payload[at + 2],
-                payload[at + 3],
-            ])
-        })
+        (at != 0).then(|| u32::from_le_bytes([payload[at], payload[at + 1], payload[at + 2], payload[at + 3]]))
     }
 
     /// Whether payload byte `at` belongs to a frame counter.
     fn in_counter(&self, at: usize) -> bool {
-        self.counter_at[..self.entries]
-            .iter()
-            .any(|&c| c != 0 && (c as usize..c as usize + 4).contains(&at))
+        self.counter_at[..self.entries].iter().any(|&c| c != 0 && (c as usize..c as usize + 4).contains(&at))
     }
 }
 
@@ -536,17 +481,14 @@ impl PayloadLayout {
 /// payload (zero counter offset: no counter).
 #[cfg(feature = "green-power-sink")]
 struct EntryLayout {
-    entries: usize,
-    tags: [u32; LAYOUT_ENTRIES],
+    entries:    usize,
+    tags:       [u32; LAYOUT_ENTRIES],
     counter_at: [u16; LAYOUT_ENTRIES],
 }
 
 #[cfg(feature = "green-power-sink")]
-const LAYOUT_ENTRIES: usize = if GP_PROXY_TABLE_ENTRIES > GP_SINK_TABLE_ENTRIES {
-    GP_PROXY_TABLE_ENTRIES
-} else {
-    GP_SINK_TABLE_ENTRIES
-};
+const LAYOUT_ENTRIES: usize =
+    if GP_PROXY_TABLE_ENTRIES > GP_SINK_TABLE_ENTRIES { GP_PROXY_TABLE_ENTRIES } else { GP_SINK_TABLE_ENTRIES };
 
 #[cfg(feature = "green-power-sink")]
 type PayloadLayout = EntryLayout;
@@ -570,8 +512,8 @@ impl EntryLayout {
     #[inline(never)]
     fn walk(payload: &[u8], max: usize, locate: LocateEntry) -> Result<Self, GpStoreError> {
         let mut layout = Self {
-            entries: *payload.first().ok_or(GpStoreError::Corrupt)? as usize,
-            tags: [0; LAYOUT_ENTRIES],
+            entries:    *payload.first().ok_or(GpStoreError::Corrupt)? as usize,
+            tags:       [0; LAYOUT_ENTRIES],
             counter_at: [0; LAYOUT_ENTRIES],
         };
         if layout.entries > max {
@@ -580,9 +522,7 @@ impl EntryLayout {
         let mut at = 1usize;
         for index in 0..layout.entries {
             let n = *payload.get(at).ok_or(GpStoreError::Corrupt)? as usize;
-            let entry = payload
-                .get(at + 1..at + 1 + n)
-                .ok_or(GpStoreError::Corrupt)?;
+            let entry = payload.get(at + 1..at + 1 + n).ok_or(GpStoreError::Corrupt)?;
             let (id, counter) = locate(entry).map_err(|_| GpStoreError::Corrupt)?;
             layout.tags[index] = crc32(&entry[id]);
             if let Some(counter) = counter {
@@ -595,21 +535,12 @@ impl EntryLayout {
 
     fn counter(&self, payload: &[u8], index: usize) -> Option<u32> {
         let at = self.counter_at[index] as usize;
-        (at != 0).then(|| {
-            u32::from_le_bytes([
-                payload[at],
-                payload[at + 1],
-                payload[at + 2],
-                payload[at + 3],
-            ])
-        })
+        (at != 0).then(|| u32::from_le_bytes([payload[at], payload[at + 1], payload[at + 2], payload[at + 3]]))
     }
 
     /// Whether payload byte `at` belongs to a frame counter.
     fn in_counter(&self, at: usize) -> bool {
-        self.counter_at[..self.entries]
-            .iter()
-            .any(|&c| c != 0 && (c as usize..c as usize + 4).contains(&at))
+        self.counter_at[..self.entries].iter().any(|&c| c != 0 && (c as usize..c as usize + 4).contains(&at))
     }
 }
 
@@ -618,33 +549,33 @@ impl EntryLayout {
 #[derive(Clone, Copy)]
 struct SinkBase {
     /// Slot of the sink record (the Proxy Table record's slot - 1).
-    slot: u8,
+    slot:     u8,
     /// Encoded Sink Table payload length.
-    len: u16,
+    len:      u16,
     /// Effective frame counter of each Sink Table entry.
     counters: [u32; GP_SINK_TABLE_ENTRIES],
     /// Effective exact-counter bit of each Sink Table entry.
-    exact: u32,
+    exact:    u32,
 }
 
 /// The newest full record and the counter records appended after it.
 #[derive(Clone, Copy)]
 struct Base {
     generation: u32,
-    sector: u8,
-    slot: u8,
+    sector:     u8,
+    slot:       u8,
     /// Encoded payload length of the full record.
-    len: u16,
+    len:        u16,
     /// Sector offset of the next erased counter record unit.
-    append: u16,
+    append:     u16,
     /// Effective frame counter of each entry: the full record's value
     /// overlaid by the newest counter record for that entry.
-    counters: [u32; GP_PROXY_TABLE_ENTRIES],
+    counters:   [u32; GP_PROXY_TABLE_ENTRIES],
     /// Effective exact-counter bit of each entry (a full record: none).
-    exact: u32,
+    exact:      u32,
     /// The Sink Table record paired with this full record, if any.
     #[cfg(feature = "green-power-sink")]
-    sink: Option<SinkBase>,
+    sink:       Option<SinkBase>,
 }
 
 /// Atomic two-sector journal of GP Proxy Table snapshots.
@@ -685,27 +616,20 @@ pub struct GpProxyJournal<S, const SECTOR_SIZE: usize = GP_PROXY_JOURNAL_SECTOR_
 }
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
-    const SLOTS_PER_SECTOR: usize = SECTOR_SIZE / GP_PROXY_JOURNAL_SLOT_SIZE;
     /// Whether the flash can program counter records (body, then commit).
     const COUNTER_RECORDS: bool = COUNTER_COMMIT_OFFSET.is_multiple_of(S::WRITE_SIZE)
         && RECORD_COMMIT.len().is_multiple_of(S::WRITE_SIZE)
         && GP_COUNTER_RECORD_SIZE.is_multiple_of(S::READ_SIZE);
+    const SLOTS_PER_SECTOR: usize = SECTOR_SIZE / GP_PROXY_JOURNAL_SLOT_SIZE;
 
     pub const fn new(storage: S, first_sector: u32, second_sector: u32) -> Self {
         assert!(SECTOR_SIZE >= GP_PROXY_JOURNAL_SLOT_SIZE);
         assert!(SECTOR_SIZE.is_multiple_of(GP_PROXY_JOURNAL_SLOT_SIZE));
         assert!(SECTOR_SIZE <= u16::MAX as usize);
-        Self {
-            storage,
-            sectors: [first_sector, second_sector],
-            current: None,
-            scanned: false,
-        }
+        Self { storage, sectors: [first_sector, second_sector], current: None, scanned: false }
     }
 
-    pub fn into_storage(self) -> S {
-        self.storage
-    }
+    pub fn into_storage(self) -> S { self.storage }
 
     fn geometry_ok(&self) -> bool {
         self.sectors[0].abs_diff(self.sectors[1]) >= SECTOR_SIZE as u32
@@ -718,9 +642,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             && SECTOR_SIZE.is_multiple_of(S::ERASE_SIZE)
             && self.sectors.iter().all(|sector| {
                 (*sector as usize).is_multiple_of(S::ERASE_SIZE)
-                    && (*sector as usize)
-                        .checked_add(SECTOR_SIZE)
-                        .is_some_and(|end| end <= self.storage.capacity())
+                    && (*sector as usize).checked_add(SECTOR_SIZE).is_some_and(|end| end <= self.storage.capacity())
             })
     }
 
@@ -735,9 +657,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         record: &mut [u8; GP_PROXY_JOURNAL_SLOT_SIZE],
     ) -> Result<(), GpStoreError> {
         let address = self.slot_address(sector, slot);
-        self.storage
-            .read(address, record)
-            .map_err(|_| GpStoreError::Hardware)
+        self.storage.read(address, record).map_err(|_| GpStoreError::Hardware)
     }
 
     /// Generation and payload length of a committed, CRC-valid record.
@@ -762,39 +682,25 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         if crc32(&record[..RECORD_CRC_OFFSET]) != crc {
             return None;
         }
-        Some((
-            u32::from_le_bytes([record[8], record[9], record[10], record[11]]),
-            len,
-        ))
+        Some((u32::from_le_bytes([record[8], record[9], record[10], record[11]]), len))
     }
 
     /// Entry index, GPD ID tag, frame counter and exact flag of a committed,
     /// CRC-valid counter record bound to the full record `generation`.
     fn counter_record(unit: &[u8], generation: u32) -> Option<(usize, u32, u32, bool)> {
-        let word =
-            |at: usize| u32::from_le_bytes([unit[at], unit[at + 1], unit[at + 2], unit[at + 3]]);
+        let word = |at: usize| u32::from_le_bytes([unit[at], unit[at + 1], unit[at + 2], unit[at + 3]]);
         (unit[0..4] == COUNTER_MAGIC
             && unit[4] == COUNTER_VERSION
             && unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4] == RECORD_COMMIT
             && crc32(&unit[..COUNTER_CRC_OFFSET]) == word(COUNTER_CRC_OFFSET)
             && word(8) == generation)
-            .then(|| {
-                (
-                    unit[5] as usize,
-                    word(12),
-                    word(16),
-                    unit[COUNTER_FLAGS_OFFSET] & COUNTER_FLAG_EXACT != 0,
-                )
-            })
+            .then(|| (unit[5] as usize, word(12), word(16), unit[COUNTER_FLAGS_OFFSET] & COUNTER_FLAG_EXACT != 0))
     }
 
     /// Scan both sectors, copying the newest valid snapshot, with the
     /// newest counter record of each entry applied, into `snapshot` (when
     /// given). Equal generations prefer scan order.
-    fn scan(
-        &mut self,
-        mut snapshot: Option<&mut PersistentGpProxyTable>,
-    ) -> Result<bool, GpStoreError> {
+    fn scan(&mut self, mut snapshot: Option<&mut PersistentGpProxyTable>) -> Result<bool, GpStoreError> {
         if !self.geometry_ok() {
             return Err(GpStoreError::Hardware);
         }
@@ -825,8 +731,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
 
         // The sink record of this generation sits in the slot before it.
         #[cfg(feature = "green-power-sink")]
-        let (mut sink, sink_layout) =
-            self.scan_sink(sector, slot, generation, &mut record, &mut snapshot)?;
+        let (mut sink, sink_layout) = self.scan_sink(sector, slot, generation, &mut record, &mut snapshot)?;
         self.read_slot(sector, slot, &mut record)?;
         let payload = &record[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + len];
         let layout = PayloadLayout::of(payload)?;
@@ -855,14 +760,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
                 self.read_slot(sector, unit_slot, &mut record)?;
                 for (unit_index, unit) in record.chunks_exact(GP_COUNTER_RECORD_SIZE).enumerate() {
                     if unit.iter().all(|byte| *byte == 0xFF) {
-                        base.append = (unit_slot * GP_PROXY_JOURNAL_SLOT_SIZE
-                            + unit_index * GP_COUNTER_RECORD_SIZE)
-                            as u16;
+                        base.append =
+                            (unit_slot * GP_PROXY_JOURNAL_SLOT_SIZE + unit_index * GP_COUNTER_RECORD_SIZE) as u16;
                         break 'walk;
                     }
                     // Torn or foreign units are skipped.
-                    if let Some((index, tag, counter, exact)) =
-                        Self::counter_record(unit, generation)
+                    if let Some((index, tag, counter, exact)) = Self::counter_record(unit, generation)
                         && index < layout.entries
                         && layout.counter_at[index] != 0
                         && layout.tags[index] == tag
@@ -891,8 +794,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
                 for index in 0..layout.entries {
                     let at = layout.counter_at[index] as usize;
                     if at != 0 {
-                        snapshot.payload[at..at + 4]
-                            .copy_from_slice(&base.counters[index].to_le_bytes());
+                        snapshot.payload[at..at + 4].copy_from_slice(&base.counters[index].to_le_bytes());
                     }
                 }
                 #[cfg(feature = "green-power-sink")]
@@ -901,8 +803,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
                     for index in 0..sink_layout.entries {
                         let at = sink_layout.counter_at[index] as usize;
                         if at != 0 {
-                            snapshot.sink_payload[at..at + 4]
-                                .copy_from_slice(&sink.counters[index].to_le_bytes());
+                            snapshot.sink_payload[at..at + 4].copy_from_slice(&sink.counters[index].to_le_bytes());
                         }
                     }
                 }
@@ -918,11 +819,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     }
 
     /// First fully erased slot of `sector` from slot `from`.
-    fn first_erased_slot(
-        &mut self,
-        sector: usize,
-        from: usize,
-    ) -> Result<Option<usize>, GpStoreError> {
+    fn first_erased_slot(&mut self, sector: usize, from: usize) -> Result<Option<usize>, GpStoreError> {
         let mut record = [0u8; GP_PROXY_JOURNAL_SLOT_SIZE];
         for slot in from..Self::SLOTS_PER_SECTOR {
             self.read_slot(sector, slot, &mut record)?;
@@ -948,23 +845,16 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         record[5..7].copy_from_slice(&(payload.len() as u16).to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
-        record[RECORD_EPID_OFFSET..RECORD_EPID_OFFSET + 8]
-            .copy_from_slice(&snapshot.extended_pan_id);
-        record[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + payload.len()]
-            .copy_from_slice(payload);
+        record[RECORD_EPID_OFFSET..RECORD_EPID_OFFSET + 8].copy_from_slice(&snapshot.extended_pan_id);
+        record[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + payload.len()].copy_from_slice(payload);
         let crc = crc32(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot);
-        self.storage
-            .write(address, &record[..RECORD_COMMIT_OFFSET])
-            .map_err(|_| GpStoreError::Hardware)?;
+        self.storage.write(address, &record[..RECORD_COMMIT_OFFSET]).map_err(|_| GpStoreError::Hardware)?;
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
-            .write(
-                address + RECORD_COMMIT_OFFSET as u32,
-                &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4],
-            )
+            .write(address + RECORD_COMMIT_OFFSET as u32, &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4])
             .map_err(|_| GpStoreError::Hardware)?;
 
         // Verify in place, reusing the record buffer's comparison window.
@@ -972,9 +862,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         for (index, expected) in record.chunks(chunk.len()).enumerate() {
             let at = address + (index * chunk.len()) as u32;
             let window = &mut chunk[..expected.len()];
-            self.storage
-                .read(at, window)
-                .map_err(|_| GpStoreError::Hardware)?;
+            self.storage.read(at, window).map_err(|_| GpStoreError::Hardware)?;
             if window != expected {
                 return Err(GpStoreError::Hardware);
             }
@@ -997,9 +885,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         }
         let address = self.slot_address(base.sector as usize, base.slot as usize);
         let mut epid = [0u8; 8];
-        self.storage
-            .read(address + RECORD_EPID_OFFSET as u32, &mut epid)
-            .map_err(|_| GpStoreError::Hardware)?;
+        self.storage.read(address + RECORD_EPID_OFFSET as u32, &mut epid).map_err(|_| GpStoreError::Hardware)?;
         if epid != snapshot.extended_pan_id {
             return Ok(false);
         }
@@ -1033,9 +919,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     ) -> Result<bool, GpStoreError> {
         let address = self.sectors[base.sector as usize] + base.append as u32;
         let mut unit = [0u8; GP_COUNTER_RECORD_SIZE];
-        self.storage
-            .read(address, &mut unit)
-            .map_err(|_| GpStoreError::Hardware)?;
+        self.storage.read(address, &mut unit).map_err(|_| GpStoreError::Hardware)?;
         if unit.iter().any(|byte| *byte != 0xFF) {
             return Ok(false);
         }
@@ -1049,20 +933,13 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         unit[16..20].copy_from_slice(&counter.to_le_bytes());
         let crc = crc32(&unit[..COUNTER_CRC_OFFSET]);
         unit[COUNTER_CRC_OFFSET..COUNTER_COMMIT_OFFSET].copy_from_slice(&crc.to_le_bytes());
-        self.storage
-            .write(address, &unit[..COUNTER_COMMIT_OFFSET])
-            .map_err(|_| GpStoreError::Hardware)?;
+        self.storage.write(address, &unit[..COUNTER_COMMIT_OFFSET]).map_err(|_| GpStoreError::Hardware)?;
         unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
-            .write(
-                address + COUNTER_COMMIT_OFFSET as u32,
-                &unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4],
-            )
+            .write(address + COUNTER_COMMIT_OFFSET as u32, &unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4])
             .map_err(|_| GpStoreError::Hardware)?;
         let mut check = [0u8; GP_COUNTER_RECORD_SIZE];
-        self.storage
-            .read(address, &mut check)
-            .map_err(|_| GpStoreError::Hardware)?;
+        self.storage.read(address, &mut check).map_err(|_| GpStoreError::Hardware)?;
         if check != unit {
             return Err(GpStoreError::Hardware);
         }
@@ -1100,21 +977,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
          -> Option<(u32, bool)> {
             let counter = layout.counter(payload, index)?;
             let flag = exact >> index & 1 != 0;
-            (counter != counters[index] || flag != (stored_exact >> index & 1 != 0))
-                .then_some((counter, flag))
+            (counter != counters[index] || flag != (stored_exact >> index & 1 != 0)).then_some((counter, flag))
         };
         let changed = (0..layout.entries)
-            .filter(|&index| {
-                changed_at(
-                    &layout,
-                    payload,
-                    snapshot.exact,
-                    index,
-                    &base.counters,
-                    base.exact,
-                )
-                .is_some()
-            })
+            .filter(|&index| changed_at(&layout, payload, snapshot.exact, index, &base.counters, base.exact).is_some())
             .count();
         #[cfg(feature = "green-power-sink")]
         let changed = changed
@@ -1137,14 +1003,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             return Ok(false);
         }
         for index in 0..layout.entries {
-            let Some(value) = changed_at(
-                &layout,
-                payload,
-                snapshot.exact,
-                index,
-                &base.counters,
-                base.exact,
-            ) else {
+            let Some(value) = changed_at(&layout, payload, snapshot.exact, index, &base.counters, base.exact) else {
                 continue;
             };
             if !self.write_counter_record(&base, index, layout.tags[index], value)? {
@@ -1159,14 +1018,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         if let Some(mut sink) = base.sink {
             let sink_payload = snapshot.sink_payload();
             for index in 0..sink_layout.entries {
-                let Some(value) = changed_at(
-                    &sink_layout,
-                    sink_payload,
-                    snapshot.sink_exact,
-                    index,
-                    &sink.counters,
-                    sink.exact,
-                ) else {
+                let Some(value) =
+                    changed_at(&sink_layout, sink_payload, snapshot.sink_exact, index, &sink.counters, sink.exact)
+                else {
                     continue;
                 };
                 let unit_index = SINK_COUNTER_INDEX as usize | index;
@@ -1185,9 +1039,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
 
     fn erase_sector(&mut self, sector: usize) -> Result<(), GpStoreError> {
         let start = self.sectors[sector];
-        self.storage
-            .erase(start, start + SECTOR_SIZE as u32)
-            .map_err(|_| GpStoreError::Hardware)
+        self.storage.erase(start, start + SECTOR_SIZE as u32).map_err(|_| GpStoreError::Hardware)
     }
 
     fn commit(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), GpStoreError> {
@@ -1209,37 +1061,28 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         Ok(())
     }
 
-    fn commit_full(
-        &mut self,
-        snapshot: &PersistentGpProxyTable,
-        reassert: bool,
-    ) -> Result<(), GpStoreError> {
+    fn commit_full(&mut self, snapshot: &PersistentGpProxyTable, reassert: bool) -> Result<(), GpStoreError> {
         #[cfg(feature = "green-power-sink")]
         if snapshot.sink_len() != 0 {
             return self.commit_with_sink(snapshot, reassert);
         }
         let (generation, sector, slot) = match self.current {
             Some(base) => {
-                let generation = base
-                    .generation
-                    .checked_add(1)
-                    .ok_or(GpStoreError::GenerationExhausted)?;
+                let generation = base.generation.checked_add(1).ok_or(GpStoreError::GenerationExhausted)?;
                 let sector = base.sector as usize;
                 match self.first_erased_slot(sector, base.slot as usize + 1)? {
-                    Some(slot) if !reassert || slot + 1 < Self::SLOTS_PER_SECTOR => {
-                        (generation, sector, slot)
-                    }
+                    Some(slot) if !reassert || slot + 1 < Self::SLOTS_PER_SECTOR => (generation, sector, slot),
                     _ => {
                         let target = 1 - sector;
                         self.erase_sector(target)?;
                         (generation, target, 0)
-                    }
+                    },
                 }
-            }
+            },
             None => {
                 self.erase_sector(0)?;
                 (0, 0, 0)
-            }
+            },
         };
         self.write_record(sector, slot, generation, snapshot)?;
         let payload = snapshot.payload();
@@ -1292,10 +1135,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         if crc32(&record[..RECORD_CRC_OFFSET]) != crc {
             return None;
         }
-        Some((
-            u32::from_le_bytes([record[8], record[9], record[10], record[11]]),
-            len,
-        ))
+        Some((u32::from_le_bytes([record[8], record[9], record[10], record[11]]), len))
     }
 
     /// Generation and payload length of a committed, CRC-valid Proxy Table
@@ -1318,14 +1158,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         snapshot: &PersistentGpProxyTable,
     ) -> Result<(), GpStoreError> {
         let epid = snapshot.extended_pan_id;
-        self.write_pair_record(
-            sector,
-            slot,
-            (RECORD_MAGIC, 0),
-            generation,
-            &epid,
-            (snapshot.payload(), &[]),
-        )
+        self.write_pair_record(sector, slot, (RECORD_MAGIC, 0), generation, &epid, (snapshot.payload(), &[]))
     }
 
     /// Whether the stored Proxy Table record equals `snapshot` in everything
@@ -1338,9 +1171,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     ) -> Result<bool, GpStoreError> {
         let address = self.slot_address(base.sector as usize, base.slot as usize);
         let mut epid = [0u8; 8];
-        self.storage
-            .read(address + RECORD_EPID_OFFSET as u32, &mut epid)
-            .map_err(|_| GpStoreError::Hardware)?;
+        self.storage.read(address + RECORD_EPID_OFFSET as u32, &mut epid).map_err(|_| GpStoreError::Hardware)?;
         if epid != snapshot.extended_pan_id {
             return Ok(false);
         }
@@ -1389,11 +1220,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         record: &mut [u8; GP_PROXY_JOURNAL_SLOT_SIZE],
         snapshot: &mut Option<&mut PersistentGpProxyTable>,
     ) -> Result<(Option<SinkBase>, EntryLayout), GpStoreError> {
-        let empty = EntryLayout {
-            entries: 0,
-            tags: [0; LAYOUT_ENTRIES],
-            counter_at: [0; LAYOUT_ENTRIES],
-        };
+        let empty = EntryLayout { entries: 0, tags: [0; LAYOUT_ENTRIES], counter_at: [0; LAYOUT_ENTRIES] };
         if let Some(snapshot) = snapshot.as_deref_mut() {
             snapshot.set_sink_validated(&[0]);
             #[cfg(feature = "green-power-translation-table")]
@@ -1411,17 +1238,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             return Ok((None, empty));
         };
         let payload = &record[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + len];
-        if sink_generation != generation
-            || PersistentGpProxyTable::validate_sink_payload(payload).is_err()
-        {
+        if sink_generation != generation || PersistentGpProxyTable::validate_sink_payload(payload).is_err() {
             return Ok((None, empty));
         }
         let layout = EntryLayout::of_sink(payload)?;
         let mut sink = SinkBase {
-            slot: (slot - 1) as u8,
-            len: len as u16,
+            slot:     (slot - 1) as u8,
+            len:      len as u16,
             counters: [0; GP_SINK_TABLE_ENTRIES],
-            exact: 0,
+            exact:    0,
         };
         for index in 0..layout.entries {
             sink.counters[index] = layout.counter(payload, index).unwrap_or(0);
@@ -1473,30 +1298,22 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         record[7] = flags;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
         record[RECORD_EPID_OFFSET..RECORD_EPID_OFFSET + 8].copy_from_slice(extended_pan_id);
-        record[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + payload.len()]
-            .copy_from_slice(payload);
+        record[RECORD_PAYLOAD_OFFSET..RECORD_PAYLOAD_OFFSET + payload.len()].copy_from_slice(payload);
         let tail_at = RECORD_PAYLOAD_OFFSET + payload.len();
         record[tail_at..tail_at + tail.len()].copy_from_slice(tail);
         let crc = crc32(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         let address = self.slot_address(sector, slot);
-        self.storage
-            .write(address, &record[..RECORD_COMMIT_OFFSET])
-            .map_err(|_| GpStoreError::Hardware)?;
+        self.storage.write(address, &record[..RECORD_COMMIT_OFFSET]).map_err(|_| GpStoreError::Hardware)?;
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
-            .write(
-                address + RECORD_COMMIT_OFFSET as u32,
-                &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4],
-            )
+            .write(address + RECORD_COMMIT_OFFSET as u32, &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4])
             .map_err(|_| GpStoreError::Hardware)?;
         let mut chunk = [0u8; 64];
         for (index, expected) in record.chunks(chunk.len()).enumerate() {
             let at = address + (index * chunk.len()) as u32;
             let window = &mut chunk[..expected.len()];
-            self.storage
-                .read(at, window)
-                .map_err(|_| GpStoreError::Hardware)?;
+            self.storage.read(at, window).map_err(|_| GpStoreError::Hardware)?;
             if window != expected {
                 return Err(GpStoreError::Hardware);
             }
@@ -1505,11 +1322,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     }
 
     /// First slot `s >= from` of `sector` with slots `s` and `s + 1` erased.
-    fn erased_slot_pair(
-        &mut self,
-        sector: usize,
-        from: usize,
-    ) -> Result<Option<usize>, GpStoreError> {
+    fn erased_slot_pair(&mut self, sector: usize, from: usize) -> Result<Option<usize>, GpStoreError> {
         let mut slot = from;
         while slot + 1 < Self::SLOTS_PER_SECTOR {
             let Some(first) = self.first_erased_slot(sector, slot)? else {
@@ -1528,36 +1341,27 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
 
     /// Full commit of a snapshot with Sink Table entries: sink record, then
     /// the Proxy Table record of the same generation in the next slot.
-    fn commit_with_sink(
-        &mut self,
-        snapshot: &PersistentGpProxyTable,
-        reassert: bool,
-    ) -> Result<(), GpStoreError> {
+    fn commit_with_sink(&mut self, snapshot: &PersistentGpProxyTable, reassert: bool) -> Result<(), GpStoreError> {
         if Self::SLOTS_PER_SECTOR < 2 {
             return Err(GpStoreError::Hardware);
         }
         let (generation, sector, slot) = match self.current {
             Some(base) => {
-                let generation = base
-                    .generation
-                    .checked_add(1)
-                    .ok_or(GpStoreError::GenerationExhausted)?;
+                let generation = base.generation.checked_add(1).ok_or(GpStoreError::GenerationExhausted)?;
                 let sector = base.sector as usize;
                 match self.erased_slot_pair(sector, base.slot as usize + 1)? {
-                    Some(slot) if !reassert || slot + 2 < Self::SLOTS_PER_SECTOR => {
-                        (generation, sector, slot)
-                    }
+                    Some(slot) if !reassert || slot + 2 < Self::SLOTS_PER_SECTOR => (generation, sector, slot),
                     _ => {
                         let target = 1 - sector;
                         self.erase_sector(target)?;
                         (generation, target, 0)
-                    }
+                    },
                 }
-            }
+            },
             None => {
                 self.erase_sector(0)?;
                 (0, 0, 0)
-            }
+            },
         };
         let epid = snapshot.extended_pan_id;
         self.write_pair_record(
@@ -1589,10 +1393,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             counters: [0; GP_PROXY_TABLE_ENTRIES],
             exact: 0,
             sink: Some(SinkBase {
-                slot: slot as u8,
-                len: sink_payload.len() as u16,
+                slot:     slot as u8,
+                len:      sink_payload.len() as u16,
                 counters: [0; GP_SINK_TABLE_ENTRIES],
-                exact: 0,
+                exact:    0,
             }),
         };
         for index in 0..layout.entries {
@@ -1618,41 +1422,25 @@ const SINK_RECORD_HAS_TRANSLATIONS: u8 = 0x02;
 /// behind it.
 #[cfg(feature = "green-power-sink")]
 const SINK_PAYLOAD_CAPACITY: usize = MAX_ENCODED_GP_SINK_TABLE_LEN + SINK_TAIL_CAPACITY;
-#[cfg(all(
-    feature = "green-power-sink",
-    not(feature = "green-power-translation-table")
-))]
+#[cfg(all(feature = "green-power-sink", not(feature = "green-power-translation-table")))]
 const SINK_TAIL_CAPACITY: usize = 0;
 #[cfg(feature = "green-power-translation-table")]
 const SINK_TAIL_CAPACITY: usize = translations::MAX_TAIL_LEN;
 #[cfg(feature = "green-power-translation-table")]
-const _: () = assert!(
-    RECORD_PAYLOAD_OFFSET + MAX_ENCODED_GP_SINK_TABLE_LEN + SINK_TAIL_CAPACITY <= RECORD_CRC_OFFSET
-);
+const _: () = assert!(RECORD_PAYLOAD_OFFSET + MAX_ENCODED_GP_SINK_TABLE_LEN + SINK_TAIL_CAPACITY <= RECORD_CRC_OFFSET);
 
 /// Byte 7 of a snapshot's sink record.
 #[cfg(feature = "green-power-sink")]
 fn sink_record_flags(snapshot: &PersistentGpProxyTable) -> u8 {
-    if sink_record_tail(snapshot).is_empty() {
-        0
-    } else {
-        SINK_RECORD_HAS_TRANSLATIONS
-    }
+    if sink_record_tail(snapshot).is_empty() { 0 } else { SINK_RECORD_HAS_TRANSLATIONS }
 }
 
 /// The translation section written after a snapshot's Sink Table payload.
-#[cfg(all(
-    feature = "green-power-sink",
-    not(feature = "green-power-translation-table")
-))]
-fn sink_record_tail(_: &PersistentGpProxyTable) -> &[u8] {
-    &[]
-}
+#[cfg(all(feature = "green-power-sink", not(feature = "green-power-translation-table")))]
+fn sink_record_tail(_: &PersistentGpProxyTable) -> &[u8] { &[] }
 
 #[cfg(feature = "green-power-translation-table")]
-fn sink_record_tail(snapshot: &PersistentGpProxyTable) -> &[u8] {
-    snapshot.translation_tail()
-}
+fn sink_record_tail(snapshot: &PersistentGpProxyTable) -> &[u8] { snapshot.translation_tail() }
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyStore for GpProxyJournal<S, SECTOR_SIZE> {
     fn load_into(&mut self, snapshot: &mut PersistentGpProxyTable) -> Result<bool, GpStoreError> {
@@ -1680,10 +1468,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// another extended PAN ID is rejected with
     /// [`GpStoreError::ForeignNetwork`]; the caller then clears it with
     /// [`clear_persisted_gp_proxy_table`](Self::clear_persisted_gp_proxy_table).
-    pub fn restore_gp_proxy_table<S: GpProxyStore + ?Sized>(
-        &mut self,
-        store: &mut S,
-    ) -> Result<usize, GpStoreError> {
+    pub fn restore_gp_proxy_table<S: GpProxyStore + ?Sized>(&mut self, store: &mut S) -> Result<usize, GpStoreError> {
         let mut snapshot = PersistentGpProxyTable::default();
         self.green_power.clear();
         if !store.load_into(&mut snapshot)? || snapshot.is_empty() {
@@ -1698,17 +1483,13 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let mut restored = 0;
         for entry in snapshot.entries() {
             let entry = entry?;
-            self.gp_proxy_mut()
-                .restore(entry)
-                .map_err(|_| GpStoreError::Full)?;
+            self.gp_proxy_mut().restore(entry).map_err(|_| GpStoreError::Full)?;
             restored += 1;
         }
         #[cfg(feature = "green-power-sink")]
         for entry in snapshot.sink_entries() {
             let entry = entry?;
-            self.gp_sink_mut()
-                .restore(entry)
-                .map_err(|_| GpStoreError::Full)?;
+            self.gp_sink_mut().restore(entry).map_err(|_| GpStoreError::Full)?;
             restored += 1;
         }
         #[cfg(feature = "green-power-translation-table")]
@@ -1733,10 +1514,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         #[cfg(not(feature = "green-power-sink"))]
         let result = PersistentGpProxyTable::capture(extended_pan_id, self.gp_proxy().entries())
             .and_then(|snapshot| store.store(&snapshot));
-        #[cfg(all(
-            feature = "green-power-sink",
-            not(feature = "green-power-translation-table")
-        ))]
+        #[cfg(all(feature = "green-power-sink", not(feature = "green-power-translation-table")))]
         let result = PersistentGpProxyTable::capture(extended_pan_id, self.gp_proxy().entries())
             .and_then(|snapshot| snapshot.with_sink(self.gp_sink().entries()))
             .and_then(|snapshot| store.store(&snapshot));
@@ -1800,26 +1578,18 @@ pub(crate) mod tests {
     pub(crate) struct FlashError;
 
     impl embedded_storage::nor_flash::NorFlashError for FlashError {
-        fn kind(&self) -> NorFlashErrorKind {
-            NorFlashErrorKind::Other
-        }
+        fn kind(&self) -> NorFlashErrorKind { NorFlashErrorKind::Other }
     }
 
     pub(crate) struct MockFlash {
-        data: [u8; 2 * SECTOR],
+        data:          [u8; 2 * SECTOR],
         /// Successful program operations left before every write fails.
         programs_left: Option<usize>,
-        erases: usize,
+        erases:        usize,
     }
 
     impl MockFlash {
-        pub(crate) fn new() -> Self {
-            Self {
-                data: [0xFF; 2 * SECTOR],
-                programs_left: None,
-                erases: 0,
-            }
-        }
+        pub(crate) fn new() -> Self { Self { data: [0xFF; 2 * SECTOR], programs_left: None, erases: 0 } }
     }
 
     impl ErrorType for MockFlash {
@@ -1831,29 +1601,20 @@ pub(crate) mod tests {
 
         fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), FlashError> {
             let start = offset as usize;
-            bytes.copy_from_slice(
-                self.data
-                    .get(start..start + bytes.len())
-                    .ok_or(FlashError)?,
-            );
+            bytes.copy_from_slice(self.data.get(start..start + bytes.len()).ok_or(FlashError)?);
             Ok(())
         }
 
-        fn capacity(&self) -> usize {
-            self.data.len()
-        }
+        fn capacity(&self) -> usize { self.data.len() }
     }
 
     impl NorFlash for MockFlash {
-        const WRITE_SIZE: usize = 4;
         const ERASE_SIZE: usize = SECTOR;
+        const WRITE_SIZE: usize = 4;
 
         fn erase(&mut self, from: u32, to: u32) -> Result<(), FlashError> {
             self.erases += 1;
-            self.data
-                .get_mut(from as usize..to as usize)
-                .ok_or(FlashError)?
-                .fill(0xFF);
+            self.data.get_mut(from as usize..to as usize).ok_or(FlashError)?.fill(0xFF);
             Ok(())
         }
 
@@ -1865,10 +1626,7 @@ pub(crate) mod tests {
                 *left -= 1;
             }
             let start = offset as usize;
-            let target = self
-                .data
-                .get_mut(start..start + bytes.len())
-                .ok_or(FlashError)?;
+            let target = self.data.get_mut(start..start + bytes.len()).ok_or(FlashError)?;
             for (cell, byte) in target.iter_mut().zip(bytes) {
                 // NOR programming only clears bits.
                 *cell &= *byte;
@@ -1877,34 +1635,21 @@ pub(crate) mod tests {
         }
     }
 
-    fn journal(flash: MockFlash) -> GpProxyJournal<MockFlash> {
-        GpProxyJournal::new(flash, 0, SECTOR as u32)
-    }
+    fn journal(flash: MockFlash) -> GpProxyJournal<MockFlash> { GpProxyJournal::new(flash, 0, SECTOR as u32) }
 
     fn load(journal: &mut GpProxyJournal<MockFlash>) -> Option<PersistentGpProxyTable> {
         let mut snapshot = PersistentGpProxyTable::default();
-        journal
-            .load_into(&mut snapshot)
-            .unwrap()
-            .then_some(snapshot)
+        journal.load_into(&mut snapshot).unwrap().then_some(snapshot)
     }
 
     fn counters(snapshot: &PersistentGpProxyTable) -> heapless::Vec<u32, 8> {
-        snapshot
-            .entries()
-            .map(|entry| entry.unwrap().frame_counter)
-            .collect()
+        snapshot.entries().map(|entry| entry.unwrap().frame_counter).collect()
     }
 
-    fn exact_entry(src_id: u32, counter: u32) -> ProxyEntry {
-        entry(src_id, counter).with_counter_exact(true)
-    }
+    fn exact_entry(src_id: u32, counter: u32) -> ProxyEntry { entry(src_id, counter).with_counter_exact(true) }
 
     fn exact_bits(snapshot: &PersistentGpProxyTable) -> heapless::Vec<bool, 8> {
-        snapshot
-            .entries()
-            .map(|entry| entry.unwrap().counter_exact())
-            .collect()
+        snapshot.entries().map(|entry| entry.unwrap().counter_exact()).collect()
     }
 
     /// The exact-counter flag survives a full record (re-asserted by a
@@ -1919,17 +1664,9 @@ pub(crate) mod tests {
         // Full record in slot 0, then one re-assert counter record.
         let slot = GP_PROXY_JOURNAL_SLOT_SIZE;
         assert_eq!(journal.storage.data[slot..slot + 4], *b"ZBGC");
-        assert_eq!(
-            journal.storage.data[slot + COUNTER_FLAGS_OFFSET],
-            COUNTER_FLAG_EXACT
-        );
-        assert!(
-            journal.storage.data[slot + GP_COUNTER_RECORD_SIZE..2 * slot]
-                .iter()
-                .all(|b| *b == 0xFF)
-        );
-        let mut rebooted =
-            GpProxyJournal::<_, SECTOR>::new(journal.into_storage(), 0, SECTOR as u32);
+        assert_eq!(journal.storage.data[slot + COUNTER_FLAGS_OFFSET], COUNTER_FLAG_EXACT);
+        assert!(journal.storage.data[slot + GP_COUNTER_RECORD_SIZE..2 * slot].iter().all(|b| *b == 0xFF));
+        let mut rebooted = GpProxyJournal::<_, SECTOR>::new(journal.into_storage(), 0, SECTOR as u32);
         let loaded = load(&mut rebooted).unwrap();
         assert_eq!(exact_bits(&loaded).as_slice(), &[true, false]);
         assert_eq!(counters(&loaded).as_slice(), &[10, 20]);
@@ -1937,18 +1674,11 @@ pub(crate) mod tests {
         // The switch is pressed (exact, counter record); the sensor leaves
         // nothing to write; then the switch falls back to batched: a
         // flag-only change is one more counter record.
-        rebooted
-            .store(&capture(&[exact_entry(1, 11), entry(2, 20)]))
-            .unwrap();
-        rebooted
-            .store(&capture(&[entry(1, 11), entry(2, 20)]))
-            .unwrap();
+        rebooted.store(&capture(&[exact_entry(1, 11), entry(2, 20)])).unwrap();
+        rebooted.store(&capture(&[entry(1, 11), entry(2, 20)])).unwrap();
         let data = &rebooted.storage.data;
         assert_eq!(data[slot + 2 * GP_COUNTER_RECORD_SIZE..][..4], *b"ZBGC");
-        assert_eq!(
-            data[slot + 2 * GP_COUNTER_RECORD_SIZE + COUNTER_FLAGS_OFFSET],
-            0
-        );
+        assert_eq!(data[slot + 2 * GP_COUNTER_RECORD_SIZE + COUNTER_FLAGS_OFFSET], 0);
         assert_eq!(rebooted.storage.erases, 1);
         let mut again = GpProxyJournal::<_, SECTOR>::new(rebooted.into_storage(), 0, SECTOR as u32);
         let loaded = load(&mut again).unwrap();
@@ -1956,9 +1686,7 @@ pub(crate) mod tests {
         assert_eq!(counters(&loaded).as_slice(), &[11, 20]);
         // Unchanged: nothing written.
         let before = again.storage.data;
-        again
-            .store(&capture(&[entry(1, 11), entry(2, 20)]))
-            .unwrap();
+        again.store(&capture(&[entry(1, 11), entry(2, 20)])).unwrap();
         assert_eq!(again.storage.data, before);
     }
 
@@ -1971,10 +1699,7 @@ pub(crate) mod tests {
         let mut flash = MockFlash::new();
         flash.data[..1024].copy_from_slice(&legacy_record(4, &legacy));
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
-        assert_eq!(
-            exact_bits(&load(&mut journal).unwrap()).as_slice(),
-            &[false]
-        );
+        assert_eq!(exact_bits(&load(&mut journal).unwrap()).as_slice(), &[false]);
 
         // Power fails after the full record's commit, before the re-assert
         // record's commit marker.
@@ -1998,27 +1723,19 @@ pub(crate) mod tests {
         let mut journal = journal(MockFlash::new());
         // Fill slots 0..=2 with structural changes of a batched table.
         for radius in 0..3 {
-            journal
-                .store(&capture(&[entry_radius(1, 10, radius)]))
-                .unwrap();
+            journal.store(&capture(&[entry_radius(1, 10, radius)])).unwrap();
         }
         assert_eq!(journal.current.unwrap().slot, 2);
         // Slot 3 is the last one: an exact entry rolls over to sector 1.
-        journal
-            .store(&capture(&[exact_entry(1, 10).clone()]).clone())
-            .unwrap();
+        journal.store(&capture(&[exact_entry(1, 10).clone()]).clone()).unwrap();
         let mut changed = exact_entry(1, 10);
         changed.groupcast_radius = 9;
         journal.store(&capture(&[changed])).unwrap();
         let base = journal.current.unwrap();
         assert_eq!(base.sector, 1);
         assert_eq!(base.exact, 0b1);
-        let mut rebooted =
-            GpProxyJournal::<_, SECTOR>::new(journal.into_storage(), 0, SECTOR as u32);
-        assert_eq!(
-            exact_bits(&load(&mut rebooted).unwrap()).as_slice(),
-            &[true]
-        );
+        let mut rebooted = GpProxyJournal::<_, SECTOR>::new(journal.into_storage(), 0, SECTOR as u32);
+        assert_eq!(exact_bits(&load(&mut rebooted).unwrap()).as_slice(), &[true]);
     }
 
     #[test]
@@ -2035,10 +1752,8 @@ pub(crate) mod tests {
 
     #[test]
     fn maximal_table_fits_one_slot() {
-        let entries: heapless::Vec<ProxyEntry, GP_PROXY_TABLE_ENTRIES> = (0
-            ..GP_PROXY_TABLE_ENTRIES as u32)
-            .map(|i| entry(0x1000 + i, i))
-            .collect();
+        let entries: heapless::Vec<ProxyEntry, GP_PROXY_TABLE_ENTRIES> =
+            (0..GP_PROXY_TABLE_ENTRIES as u32).map(|i| entry(0x1000 + i, i)).collect();
         let snapshot = PersistentGpProxyTable::capture(EPID, &entries).unwrap();
         assert_eq!(snapshot.len(), GP_PROXY_TABLE_ENTRIES);
         let mut journal = journal(MockFlash::new());
@@ -2054,22 +1769,13 @@ pub(crate) mod tests {
         bytes[..len].copy_from_slice(snapshot.payload());
         // Count claims a second entry that is not there.
         bytes[0] = 2;
-        assert_eq!(
-            PersistentGpProxyTable::from_parts(EPID, &bytes[..len]),
-            Err(GpStoreError::Corrupt)
-        );
+        assert_eq!(PersistentGpProxyTable::from_parts(EPID, &bytes[..len]), Err(GpStoreError::Corrupt));
         // Trailing garbage after the declared entries.
         bytes[0] = 1;
-        assert_eq!(
-            PersistentGpProxyTable::from_parts(EPID, &bytes[..len + 1]),
-            Err(GpStoreError::Corrupt)
-        );
+        assert_eq!(PersistentGpProxyTable::from_parts(EPID, &bytes[..len + 1]), Err(GpStoreError::Corrupt));
         // Entry length byte disagreeing with the entry encoding.
         bytes[1] -= 1;
-        assert_eq!(
-            PersistentGpProxyTable::from_parts(EPID, &bytes[..len]),
-            Err(GpStoreError::Corrupt)
-        );
+        assert_eq!(PersistentGpProxyTable::from_parts(EPID, &bytes[..len]), Err(GpStoreError::Corrupt));
     }
 
     #[test]
@@ -2084,9 +1790,7 @@ pub(crate) mod tests {
         let slots = 2 * (SECTOR / GP_PROXY_JOURNAL_SLOT_SIZE) + 3;
         for counter in 0..slots as u32 {
             // A structural change each time: one full record per store.
-            journal
-                .store(&capture(&[entry_radius(1, counter, counter as u8)]))
-                .unwrap();
+            journal.store(&capture(&[entry_radius(1, counter, counter as u8)])).unwrap();
         }
         // A fresh journal over the same flash finds the newest record.
         let flash = journal.into_storage();
@@ -2144,10 +1848,7 @@ pub(crate) mod tests {
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         flash.data[..GP_PROXY_JOURNAL_SLOT_SIZE].copy_from_slice(&record);
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
-        assert_eq!(
-            journal.store(&capture(&[entry_radius(1, 5, 7)])),
-            Err(GpStoreError::GenerationExhausted)
-        );
+        assert_eq!(journal.store(&capture(&[entry_radius(1, 5, 7)])), Err(GpStoreError::GenerationExhausted));
         // The stored record is still readable.
         assert_eq!(load(&mut journal).unwrap(), snapshot);
         // Counter records do not consume generations.
@@ -2156,9 +1857,7 @@ pub(crate) mod tests {
     }
 
     /// Byte offset of counter record `n` after a full record in slot 0.
-    const fn unit(n: usize) -> usize {
-        GP_PROXY_JOURNAL_SLOT_SIZE + n * GP_COUNTER_RECORD_SIZE
-    }
+    const fn unit(n: usize) -> usize { GP_PROXY_JOURNAL_SLOT_SIZE + n * GP_COUNTER_RECORD_SIZE }
 
     /// A full record exactly as the original (counter-record-less) journal
     /// wrote it, built from the format description rather than the code.
@@ -2181,17 +1880,13 @@ pub(crate) mod tests {
     #[test]
     fn counter_updates_append_compact_records_until_the_sector_is_full() {
         let mut journal = journal(MockFlash::new());
-        journal
-            .store(&capture(&[entry(1, 100), entry(2, 200)]))
-            .unwrap();
+        journal.store(&capture(&[entry(1, 100), entry(2, 200)])).unwrap();
         let mut full = [0u8; GP_PROXY_JOURNAL_SLOT_SIZE];
         full.copy_from_slice(&journal.storage.data[..GP_PROXY_JOURNAL_SLOT_SIZE]);
         let per_sector = (SECTOR - GP_PROXY_JOURNAL_SLOT_SIZE) / GP_COUNTER_RECORD_SIZE;
         assert_eq!(per_sector, 96);
         for step in 1..=per_sector as u32 {
-            journal
-                .store(&capture(&[entry(1, 100 + 64 * step), entry(2, 200)]))
-                .unwrap();
+            journal.store(&capture(&[entry(1, 100 + 64 * step), entry(2, 200)])).unwrap();
         }
         let flash = journal.into_storage();
         // No erase beyond the first, the full record is untouched and only
@@ -2203,22 +1898,14 @@ pub(crate) mod tests {
         assert!(flash.data[SECTOR..].iter().all(|b| *b == 0xFF));
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
         let last = 100 + 64 * per_sector as u32;
-        assert_eq!(
-            counters(&load(&mut journal).unwrap()).as_slice(),
-            &[last, 200]
-        );
+        assert_eq!(counters(&load(&mut journal).unwrap()).as_slice(), &[last, 200]);
         // The next update has no room: a full record in the other sector.
-        journal
-            .store(&capture(&[entry(1, last + 64), entry(2, 200)]))
-            .unwrap();
+        journal.store(&capture(&[entry(1, last + 64), entry(2, 200)])).unwrap();
         assert_eq!(journal.storage.erases, 2);
         assert_eq!(journal.storage.data[SECTOR..SECTOR + 4], *b"ZBGP");
         let flash = journal.into_storage();
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
-        assert_eq!(
-            counters(&load(&mut journal).unwrap()).as_slice(),
-            &[last + 64, 200]
-        );
+        assert_eq!(counters(&load(&mut journal).unwrap()).as_slice(), &[last + 64, 200]);
     }
 
     #[test]
@@ -2252,24 +1939,15 @@ pub(crate) mod tests {
         // A sink re-pairs the GPD with a lower counter and a new radius.
         journal.store(&capture(&[entry_radius(1, 150, 9)])).unwrap();
         // Counter records filled part of slot 1: the full record is in slot 2.
-        assert_eq!(
-            journal.storage.data[2 * GP_PROXY_JOURNAL_SLOT_SIZE..][..4],
-            *b"ZBGP"
-        );
+        assert_eq!(journal.storage.data[2 * GP_PROXY_JOURNAL_SLOT_SIZE..][..4], *b"ZBGP");
         let flash = journal.into_storage();
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
         let loaded = load(&mut journal).unwrap();
         assert_eq!(counters(&loaded).as_slice(), &[150]);
-        assert_eq!(
-            loaded.entries().next().unwrap().unwrap().groupcast_radius,
-            9
-        );
+        assert_eq!(loaded.entries().next().unwrap().unwrap().groupcast_radius, 9);
         // New counter records bind to the new full record.
         journal.store(&capture(&[entry_radius(1, 214, 9)])).unwrap();
-        assert_eq!(
-            journal.storage.data[3 * GP_PROXY_JOURNAL_SLOT_SIZE..][..4],
-            *b"ZBGC"
-        );
+        assert_eq!(journal.storage.data[3 * GP_PROXY_JOURNAL_SLOT_SIZE..][..4], *b"ZBGC");
         let flash = journal.into_storage();
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
         assert_eq!(counters(&load(&mut journal).unwrap()).as_slice(), &[214]);
@@ -2282,10 +1960,7 @@ pub(crate) mod tests {
         journal.store(&capture(&[entry(1, 164)])).unwrap();
         // Power loss after the body, before the commit marker.
         journal.storage.programs_left = Some(1);
-        assert_eq!(
-            journal.store(&capture(&[entry(1, 228)])),
-            Err(GpStoreError::Hardware)
-        );
+        assert_eq!(journal.store(&capture(&[entry(1, 228)])), Err(GpStoreError::Hardware));
         let mut flash = journal.into_storage();
         flash.programs_left = None;
         assert_ne!(flash.data[unit(1)], 0xFF, "torn record body programmed");
@@ -2307,46 +1982,25 @@ pub(crate) mod tests {
     #[test]
     fn counter_records_for_another_generation_index_or_gpd_are_ignored() {
         let mut journal = journal(MockFlash::new());
-        journal
-            .store(&capture(&[entry(1, 100), entry(2, 200)]))
-            .unwrap();
+        journal.store(&capture(&[entry(1, 100), entry(2, 200)])).unwrap();
         let mut base = journal.current.unwrap();
         // Wrong GPD tag for entry 0.
         let tag = crc32(&1u32.to_le_bytes());
-        assert!(
-            journal
-                .write_counter_record(&base, 0, tag ^ 1, (999, false))
-                .unwrap()
-        );
+        assert!(journal.write_counter_record(&base, 0, tag ^ 1, (999, false)).unwrap());
         base.append += GP_COUNTER_RECORD_SIZE as u16;
         // Entry index past the table.
-        assert!(
-            journal
-                .write_counter_record(&base, 2, tag, (999, false))
-                .unwrap()
-        );
+        assert!(journal.write_counter_record(&base, 2, tag, (999, false)).unwrap());
         base.append += GP_COUNTER_RECORD_SIZE as u16;
         // Older generation.
         base.generation = base.generation.wrapping_sub(1);
-        assert!(
-            journal
-                .write_counter_record(&base, 0, tag, (999, false))
-                .unwrap()
-        );
+        assert!(journal.write_counter_record(&base, 0, tag, (999, false)).unwrap());
         base.append += GP_COUNTER_RECORD_SIZE as u16;
         // The matching record still applies.
         base.generation = base.generation.wrapping_add(1);
-        assert!(
-            journal
-                .write_counter_record(&base, 0, tag, (333, false))
-                .unwrap()
-        );
+        assert!(journal.write_counter_record(&base, 0, tag, (333, false)).unwrap());
         let flash = journal.into_storage();
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
-        assert_eq!(
-            counters(&load(&mut journal).unwrap()).as_slice(),
-            &[333, 200]
-        );
+        assert_eq!(counters(&load(&mut journal).unwrap()).as_slice(), &[333, 200]);
     }
 
     #[test]
@@ -2363,18 +2017,13 @@ pub(crate) mod tests {
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
         assert_eq!(load(&mut journal).unwrap(), current);
         // A counter-only update appends a compact record after it.
-        journal
-            .store(&capture(&[entry(1, 138), entry_radius(2, 5, 3)]))
-            .unwrap();
+        journal.store(&capture(&[entry(1, 138), entry_radius(2, 5, 3)])).unwrap();
         let at = SECTOR + 2 * GP_PROXY_JOURNAL_SLOT_SIZE;
         assert_eq!(journal.storage.data[at..at + 4], *b"ZBGC");
         assert_eq!(journal.storage.erases, 0);
         // The full record is untouched, so older firmware still restores
         // it (with its counter), and its slot search skips the used slot.
-        assert_eq!(
-            journal.storage.data[SECTOR + 1024..SECTOR + 2048],
-            legacy_record(5, &current)
-        );
+        assert_eq!(journal.storage.data[SECTOR + 1024..SECTOR + 2048], legacy_record(5, &current));
         assert_eq!(journal.first_erased_slot(1, 0).unwrap(), Some(3));
         let flash = journal.into_storage();
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
@@ -2392,47 +2041,35 @@ pub(crate) mod tests {
     /// accepted before the reboot.
     #[test]
     fn reboot_from_counter_records_skips_ahead_and_rejects_replays() {
-        use zigbee_gp::cluster::{GppGpdLink, Pairing, PairingSink, client_cmd};
-        use zigbee_gp::frame::{FrameType, GpdfParams, parse, parse_mac};
-        use zigbee_gp::proxy::{
-            DEFAULT_COUNTER_PERSIST_STRIDE, DropReason, GpdfOutcome, Proxy, ProxyConfig,
+        use zigbee_gp::{
+            cluster::{GppGpdLink, Pairing, PairingSink, client_cmd},
+            frame::{FrameType, GpdfParams, parse, parse_mac},
+            proxy::{DEFAULT_COUNTER_PERSIST_STRIDE, DropReason, GpdfOutcome, Proxy, ProxyConfig},
+            security::build_gpdf,
+            types::{CommunicationMode, cmd},
         };
-        use zigbee_gp::security::build_gpdf;
-        use zigbee_gp::types::{CommunicationMode, cmd};
 
         type P = Proxy<GP_PROXY_TABLE_ENTRIES, 4>;
         const SRC: u32 = 0x6A2B_3E41;
         const KEY: [u8; 16] = [0x5C; 16];
         const S: u32 = DEFAULT_COUNTER_PERSIST_STRIDE;
         // Batched persistence only (exact writes are covered separately).
-        const BATCHED: ProxyConfig = ProxyConfig {
-            exact_counter_burst: 0,
-            ..ProxyConfig::DEFAULT
-        };
+        const BATCHED: ProxyConfig = ProxyConfig { exact_counter_burst: 0, ..ProxyConfig::DEFAULT };
         let mut aes = zigbee_mac::mock::MockMac::new([0; 8]);
 
         let mut gpdf = |p: &mut P, fc: u32, now_ms: u32| {
             let params = GpdfParams {
-                frame_type: FrameType::Data,
+                frame_type:         FrameType::Data,
                 auto_commissioning: false,
-                src_id: Some(SRC),
-                security_level: SecurityLevel::Encrypted,
-                individual_key: false,
-                rx_after_tx: false,
-                to_gpd: false,
-                frame_counter: fc,
+                src_id:             Some(SRC),
+                security_level:     SecurityLevel::Encrypted,
+                individual_key:     false,
+                rx_after_tx:        false,
+                to_gpd:             false,
+                frame_counter:      fc,
             };
             let mut out = [0u8; 64];
-            let n = build_gpdf(
-                &mut aes,
-                Some(&KEY),
-                &params,
-                fc as u8,
-                cmd::OFF,
-                &[],
-                &mut out,
-            )
-            .unwrap();
+            let n = build_gpdf(&mut aes, Some(&KEY), &params, fc as u8, cmd::OFF, &[], &mut out).unwrap();
             let mac = parse_mac(&out[..n]).unwrap();
             let frame = parse(&out[mac.payload_offset..n], fc as u8, None).unwrap();
             let outcome = p.on_gpdf(&mut aes, &frame, GppGpdLink(0), now_ms);
@@ -2450,25 +2087,24 @@ pub(crate) mod tests {
         let mut p = P::new(BATCHED);
         p.set_own_nwk(0x4E3D);
         let pairing = Pairing {
-            gpd_id: GpdId::SrcId(SRC),
-            add_sink: true,
-            remove_gpd: false,
+            gpd_id:             GpdId::SrcId(SRC),
+            add_sink:           true,
+            remove_gpd:         false,
             communication_mode: CommunicationMode::CommissionedGroupcast,
-            gpd_fixed: false,
-            mac_seq_cap: true,
-            security_level: SecurityLevel::Encrypted,
-            key_type: KeyType::GpdGroupKey,
-            sink: PairingSink::Group(0x0B84),
-            device_id: Some(0x02),
-            frame_counter: Some(1000),
-            key: Some(KEY),
-            assigned_alias: None,
-            groupcast_radius: None,
+            gpd_fixed:          false,
+            mac_seq_cap:        true,
+            security_level:     SecurityLevel::Encrypted,
+            key_type:           KeyType::GpdGroupKey,
+            sink:               PairingSink::Group(0x0B84),
+            device_id:          Some(0x02),
+            frame_counter:      Some(1000),
+            key:                Some(KEY),
+            assigned_alias:     None,
+            groupcast_radius:   None,
         };
         let mut buf = [0u8; 64];
         let n = pairing.encode(&mut buf).unwrap();
-        p.on_client_command(0, client_cmd::PAIRING, &buf[..n], 0, &mut None)
-            .unwrap();
+        p.on_client_command(0, client_cmd::PAIRING, &buf[..n], 0, &mut None).unwrap();
         persist(&mut p, &mut journal);
 
         let last = 1000 + 3 * S + 5;
@@ -2486,12 +2122,7 @@ pub(crate) mod tests {
         let slot = GP_PROXY_JOURNAL_SLOT_SIZE;
         assert_eq!(flash.data[slot..slot + 4], *b"ZBGP");
         let records = 2 * slot..2 * slot + 2 * GP_COUNTER_RECORD_SIZE;
-        assert!(
-            records
-                .clone()
-                .step_by(GP_COUNTER_RECORD_SIZE)
-                .all(|at| flash.data[at..at + 4] == *b"ZBGC")
-        );
+        assert!(records.clone().step_by(GP_COUNTER_RECORD_SIZE).all(|at| flash.data[at..at + 4] == *b"ZBGC"));
         assert!(flash.data[records.end..].iter().all(|b| *b == 0xFF));
         flash.programs_left = Some(0);
 
@@ -2507,11 +2138,7 @@ pub(crate) mod tests {
         assert_eq!(p.entries()[0].frame_counter, floor);
         for fc in [1000, 1001, 1000 + 3 * S, last, floor] {
             now += 10_000;
-            assert_eq!(
-                gpdf(&mut p, fc, now),
-                GpdfOutcome::Dropped(DropReason::Stale),
-                "replayed fc {fc}"
-            );
+            assert_eq!(gpdf(&mut p, fc, now), GpdfOutcome::Dropped(DropReason::Stale), "replayed fc {fc}");
         }
         assert!(!p.take_dirty());
         now += 10_000;
@@ -2522,10 +2149,7 @@ pub(crate) mod tests {
     fn unusable_geometry_is_a_hardware_error() {
         let mut journal = GpProxyJournal::<_, SECTOR>::new(MockFlash::new(), 0, 0);
         let mut snapshot = PersistentGpProxyTable::default();
-        assert_eq!(
-            journal.load_into(&mut snapshot),
-            Err(GpStoreError::Hardware)
-        );
+        assert_eq!(journal.load_into(&mut snapshot), Err(GpStoreError::Hardware));
     }
 
     /// A sink-less build ignores sink (`ZBGS`) records: the Proxy Table
@@ -2547,10 +2171,7 @@ pub(crate) mod tests {
         let flash = journal.into_storage();
         assert_eq!(flash.data[..1024], sink_like);
         let mut journal = GpProxyJournal::<_, SECTOR>::new(flash, 0, SECTOR as u32);
-        assert_eq!(
-            load(&mut journal).unwrap().payload(),
-            capture(&[entry_radius(1, 74, 3)]).payload()
-        );
+        assert_eq!(load(&mut journal).unwrap().payload(), capture(&[entry_radius(1, 74, 3)]).payload());
     }
 
     #[cfg(feature = "green-power-sink")]
@@ -2572,10 +2193,7 @@ pub(crate) mod tests {
         }
 
         fn sink_counters(snapshot: &PersistentGpProxyTable) -> heapless::Vec<u32, 8> {
-            snapshot
-                .sink_entries()
-                .map(|entry| entry.unwrap().frame_counter)
-                .collect()
+            snapshot.sink_entries().map(|entry| entry.unwrap().frame_counter).collect()
         }
 
         /// Sink entries carry their own exact flags (bit 7 index records).
@@ -2583,39 +2201,20 @@ pub(crate) mod tests {
         fn sink_exact_counter_flags_round_trip() {
             let mut journal = journal(MockFlash::new());
             let switch = sink_entry(2, 20).with_counter_exact(true);
-            journal
-                .store(&combo(
-                    &[entry(1, 10)],
-                    &[switch.clone(), sink_entry(3, 30)],
-                ))
-                .unwrap();
-            let mut rebooted =
-                GpProxyJournal::<_, SECTOR>::new(journal.into_storage(), 0, SECTOR as u32);
+            journal.store(&combo(&[entry(1, 10)], &[switch.clone(), sink_entry(3, 30)])).unwrap();
+            let mut rebooted = GpProxyJournal::<_, SECTOR>::new(journal.into_storage(), 0, SECTOR as u32);
             let loaded = load(&mut rebooted).unwrap();
-            let flags: heapless::Vec<bool, 8> = loaded
-                .sink_entries()
-                .map(|e| e.unwrap().counter_exact())
-                .collect();
+            let flags: heapless::Vec<bool, 8> = loaded.sink_entries().map(|e| e.unwrap().counter_exact()).collect();
             assert_eq!(flags.as_slice(), &[true, false]);
             assert_eq!(exact_bits(&loaded).as_slice(), &[false]);
             // A press: one sink counter record, still exact.
             let mut pressed = switch.clone();
             pressed.frame_counter = 21;
-            rebooted
-                .store(&combo(&[entry(1, 10)], &[pressed, sink_entry(3, 30)]))
-                .unwrap();
-            let mut again =
-                GpProxyJournal::<_, SECTOR>::new(rebooted.into_storage(), 0, SECTOR as u32);
+            rebooted.store(&combo(&[entry(1, 10)], &[pressed, sink_entry(3, 30)])).unwrap();
+            let mut again = GpProxyJournal::<_, SECTOR>::new(rebooted.into_storage(), 0, SECTOR as u32);
             let loaded = load(&mut again).unwrap();
             assert_eq!(sink_counters(&loaded).as_slice(), &[21, 30]);
-            assert!(
-                loaded
-                    .sink_entries()
-                    .next()
-                    .unwrap()
-                    .unwrap()
-                    .counter_exact()
-            );
+            assert!(loaded.sink_entries().next().unwrap().unwrap().counter_exact());
         }
 
         #[test]
@@ -2626,16 +2225,11 @@ pub(crate) mod tests {
             assert_eq!(snapshot.sink_len(), 2);
             assert_eq!(sink_counters(&snapshot).as_slice(), &[7, 9]);
             assert!(PersistentGpProxyTable::default().is_empty());
-            let full: heapless::Vec<SinkEntry, GP_SINK_TABLE_ENTRIES> = (0..GP_SINK_TABLE_ENTRIES
-                as u32)
-                .map(|i| sink_entry(i + 1, i))
-                .collect();
+            let full: heapless::Vec<SinkEntry, GP_SINK_TABLE_ENTRIES> =
+                (0..GP_SINK_TABLE_ENTRIES as u32).map(|i| sink_entry(i + 1, i)).collect();
             let over: heapless::Vec<SinkEntry, { GP_SINK_TABLE_ENTRIES + 1 }> =
                 full.iter().cloned().chain([sink_entry(0x99, 9)]).collect();
-            assert_eq!(
-                capture(&[]).with_sink(&over).err(),
-                Some(GpStoreError::Full)
-            );
+            assert_eq!(capture(&[]).with_sink(&over).err(), Some(GpStoreError::Full));
             let _ = capture(&[]).with_sink(&full).unwrap();
         }
 
@@ -2780,9 +2374,7 @@ pub(crate) mod tests {
         // Roll over into the second (foreign) sector.
         let slots = SECTOR / GP_PROXY_JOURNAL_SLOT_SIZE + 1;
         for radius in 0..slots as u8 {
-            journal
-                .store(&capture(&[entry_radius(7, 200, radius)]))
-                .unwrap();
+            journal.store(&capture(&[entry_radius(7, 200, radius)])).unwrap();
         }
         let last = capture(&[entry_radius(7, 200, slots as u8 - 1)]);
         let flash = journal.into_storage();

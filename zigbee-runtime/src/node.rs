@@ -1,11 +1,11 @@
 //! Composition wrapper for a device, durable security store, and profile.
 
-use crate::ZigbeeDevice;
-use crate::event_loop::{StackEvent, StartError, TickResult};
-use crate::profile::{ApplicationClusters, ApplicationProfile, ProfileError};
-use crate::role::{DeviceRole, EndDevice};
-use crate::security_store::{
-    PersistentSecurityState, ReplayCounterTombstone, SecurityStateStore, SecurityStoreError,
+use crate::{
+    ZigbeeDevice,
+    event_loop::{StackEvent, StartError, TickResult},
+    profile::{ApplicationClusters, ApplicationProfile, ProfileError},
+    role::{DeviceRole, EndDevice},
+    security_store::{PersistentSecurityState, ReplayCounterTombstone, SecurityStateStore, SecurityStoreError},
 };
 use zigbee_mac::{MacDriver, McpsDataIndication};
 
@@ -16,15 +16,11 @@ pub enum NodeError {
 }
 
 impl From<ProfileError> for NodeError {
-    fn from(error: ProfileError) -> Self {
-        Self::Profile(error)
-    }
+    fn from(error: ProfileError) -> Self { Self::Profile(error) }
 }
 
 impl From<SecurityStoreError> for NodeError {
-    fn from(error: SecurityStoreError) -> Self {
-        Self::Persistence(error)
-    }
+    fn from(error: SecurityStoreError) -> Self { Self::Persistence(error) }
 }
 
 /// Owns the three objects every persistent Zigbee application needs.
@@ -40,9 +36,9 @@ where
     P: ApplicationProfile,
     R: DeviceRole,
 {
-    device: &'a mut ZigbeeDevice<M, R>,
+    device:         &'a mut ZigbeeDevice<M, R>,
     security_store: &'a mut S,
-    profile: &'a mut P,
+    profile:        &'a mut P,
 }
 
 impl<'a, M, S, P, R> ZigbeeNode<'a, M, S, P, R>
@@ -52,33 +48,17 @@ where
     P: ApplicationProfile,
     R: DeviceRole,
 {
-    pub const fn new(
-        device: &'a mut ZigbeeDevice<M, R>,
-        security_store: &'a mut S,
-        profile: &'a mut P,
-    ) -> Self {
-        Self {
-            device,
-            security_store,
-            profile,
-        }
+    pub const fn new(device: &'a mut ZigbeeDevice<M, R>, security_store: &'a mut S, profile: &'a mut P) -> Self {
+        Self { device, security_store, profile }
     }
 
-    pub const fn device(&self) -> &ZigbeeDevice<M, R> {
-        self.device
-    }
+    pub const fn device(&self) -> &ZigbeeDevice<M, R> { self.device }
 
-    pub fn device_mut(&mut self) -> &mut ZigbeeDevice<M, R> {
-        self.device
-    }
+    pub fn device_mut(&mut self) -> &mut ZigbeeDevice<M, R> { self.device }
 
-    pub const fn profile(&self) -> &P {
-        self.profile
-    }
+    pub const fn profile(&self) -> &P { self.profile }
 
-    pub fn profile_mut(&mut self) -> &mut P {
-        self.profile
-    }
+    pub fn profile_mut(&mut self) -> &mut P { self.profile }
 
     /// Disjoint mutable access to the device and the profile.
     ///
@@ -87,9 +67,7 @@ where
     /// hands an OTA transport helper both the device and the profile's OTA
     /// backend in the same call) cannot call them in the same expression.
     /// This splits the two fields explicitly instead.
-    pub fn device_and_profile_mut(&mut self) -> (&mut ZigbeeDevice<M, R>, &mut P) {
-        (self.device, self.profile)
-    }
+    pub fn device_and_profile_mut(&mut self) -> (&mut ZigbeeDevice<M, R>, &mut P) { (self.device, self.profile) }
 
     /// Disjoint mutable access for lifecycle components that must commit an
     /// external key store and the security replay journal in one ordered
@@ -98,29 +76,20 @@ where
         (self.device, self.security_store)
     }
 
-    pub fn load_security_state(
-        &mut self,
-    ) -> Result<Option<PersistentSecurityState>, SecurityStoreError> {
+    pub fn load_security_state(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> {
         self.security_store.load()
     }
 
     pub fn checkpoint_security(&mut self) -> Result<bool, SecurityStoreError> {
-        self.device
-            .refresh_security_state(&mut *self.security_store)
+        self.device.refresh_security_state(&mut *self.security_store)
     }
 
     pub fn restore_replay_state(&mut self) -> Result<usize, SecurityStoreError> {
-        self.device
-            .restore_incoming_replay_state(&mut *self.security_store)
+        self.device.restore_incoming_replay_state(&mut *self.security_store)
     }
 
-    pub fn tombstone_replay_counters(
-        &mut self,
-        tombstone: ReplayCounterTombstone,
-    ) -> Result<(), NodeError> {
-        self.security_store
-            .tombstone_replay_counters(tombstone)
-            .map_err(NodeError::Persistence)
+    pub fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), NodeError> {
+        self.security_store.tombstone_replay_counters(tombstone).map_err(NodeError::Persistence)
     }
 
     pub fn tombstone_retired_network_key_replay_counters(&mut self) -> Result<usize, NodeError> {
@@ -129,17 +98,13 @@ where
             .map_err(NodeError::Persistence)
     }
 
-    pub fn tombstone_retired_trust_center_link_key_replay_counters(
-        &mut self,
-    ) -> Result<usize, NodeError> {
+    pub fn tombstone_retired_trust_center_link_key_replay_counters(&mut self) -> Result<usize, NodeError> {
         self.device
             .tombstone_retired_trust_center_link_key_replay_counters(&mut *self.security_store)
             .map_err(NodeError::Persistence)
     }
 
-    pub fn tombstone_retired_application_link_key_replay_counters(
-        &mut self,
-    ) -> Result<usize, NodeError> {
+    pub fn tombstone_retired_application_link_key_replay_counters(&mut self) -> Result<usize, NodeError> {
         self.device
             .tombstone_retired_application_link_key_replay_counters(&mut *self.security_store)
             .map_err(NodeError::Persistence)
@@ -167,9 +132,7 @@ where
     pub async fn complete_binding_persistence(
         &mut self,
     ) -> Result<(), crate::binding_persistence::BindingPersistenceError> {
-        self.device
-            .complete_binding_persistence(&mut *self.security_store)
-            .await
+        self.device.complete_binding_persistence(&mut *self.security_store).await
     }
 
     pub async fn complete_security_indication_persistence(&mut self) -> Result<(), NodeError> {
@@ -177,9 +140,7 @@ where
         {
             if let Some(replay) = self.device.pending_security_indication_replay() {
                 self.security_store
-                    .commit_replay_counter(crate::security_store::PersistentReplayCounter::Aps(
-                        replay,
-                    ))
+                    .commit_replay_counter(crate::security_store::PersistentReplayCounter::Aps(replay))
                     .map_err(NodeError::Persistence)?;
             }
             self.device.complete_security_indication_persistence().await;
@@ -198,27 +159,16 @@ where
             }
             // The child-state snapshot is the durable part; the NWK floor is
             // RAM-only.
-            self.device
-                .bdb_mut()
-                .zdo_mut()
-                .nwk_mut()
-                .complete_lifecycle_persistence()
-                .await;
+            self.device.bdb_mut().zdo_mut().nwk_mut().complete_lifecycle_persistence().await;
         }
         Ok(())
     }
 
-    pub fn start_or_resume(
-        &mut self,
-    ) -> impl core::future::Future<Output = Result<u16, StartError>> {
+    pub fn start_or_resume(&mut self) -> impl core::future::Future<Output = Result<u16, StartError>> {
         #[cfg(any(feature = "router", test))]
-        let future = self
-            .device
-            .start_or_resume_with_security_store(&mut *self.security_store);
+        let future = self.device.start_or_resume_with_security_store(&mut *self.security_store);
         #[cfg(not(any(feature = "router", test)))]
-        let future = self
-            .device
-            .start_or_resume_steering_with_security_store(&mut *self.security_store);
+        let future = self.device.start_or_resume_steering_with_security_store(&mut *self.security_store);
         future
     }
 
@@ -228,11 +178,8 @@ where
     /// Router and relay application frontends use this method instead of the
     /// legacy device-type-aware startup future so coordinator formation cannot
     /// become part of their async state machine.
-    pub fn start_or_resume_steering(
-        &mut self,
-    ) -> impl core::future::Future<Output = Result<u16, StartError>> {
-        self.device
-            .start_or_resume_steering_with_security_store(&mut *self.security_store)
+    pub fn start_or_resume_steering(&mut self) -> impl core::future::Future<Output = Result<u16, StartError>> {
+        self.device.start_or_resume_steering_with_security_store(&mut *self.security_store)
     }
 
     /// Resume or freshly form a coordinator PAN.
@@ -241,26 +188,20 @@ where
     /// rejects a [`Router`](crate::role::Router) configured as an ordinary
     /// router before touching coordinator startup state.
     #[cfg(any(feature = "router", test))]
-    pub fn start_or_resume_coordinator(
-        &mut self,
-    ) -> impl core::future::Future<Output = Result<u16, StartError>>
+    pub fn start_or_resume_coordinator(&mut self) -> impl core::future::Future<Output = Result<u16, StartError>>
     where
         R: crate::role::ParentRole,
     {
-        self.device
-            .start_or_resume_coordinator_with_security_store(&mut *self.security_store)
+        self.device.start_or_resume_coordinator_with_security_store(&mut *self.security_store)
     }
 
     /// Resume or freshly form a distributed-security PAN as a router.
     #[cfg(any(feature = "router", test))]
-    pub fn start_or_resume_distributed_network(
-        &mut self,
-    ) -> impl core::future::Future<Output = Result<u16, StartError>>
+    pub fn start_or_resume_distributed_network(&mut self) -> impl core::future::Future<Output = Result<u16, StartError>>
     where
         R: crate::role::ParentRole,
     {
-        self.device
-            .start_or_resume_distributed_network_with_security_store(&mut *self.security_store)
+        self.device.start_or_resume_distributed_network_with_security_store(&mut *self.security_store)
     }
 
     /// Recover the parent relationship of a commissioned device.
@@ -271,9 +212,7 @@ where
     /// network key rotated while it was away can still recover. Distributed
     /// and self-formed networks keep the secured attempt only.
     pub async fn secure_rejoin(&mut self) -> Result<u16, StartError> {
-        self.device
-            .secure_rejoin_with_fallback_with_security_store(&mut *self.security_store)
-            .await
+        self.device.secure_rejoin_with_fallback_with_security_store(&mut *self.security_store).await
     }
 
     /// Perform an unsecured Trust Center rejoin without a preceding secured
@@ -283,29 +222,21 @@ where
     /// [`ZigbeeDevice::trust_center_rejoin_only_with_security_store`]:
     ///     crate::ZigbeeDevice::trust_center_rejoin_only_with_security_store
     pub async fn trust_center_rejoin(&mut self) -> Result<u16, StartError> {
-        self.device
-            .trust_center_rejoin_only_with_security_store(&mut *self.security_store)
-            .await
+        self.device.trust_center_rejoin_only_with_security_store(&mut *self.security_store).await
     }
 
     pub async fn factory_reset(&mut self) -> Result<(), StartError> {
-        self.device
-            .factory_reset_with_security_store(&mut *self.security_store)
-            .await
+        self.device.factory_reset_with_security_store(&mut *self.security_store).await
     }
 
     /// [`Self::factory_reset`] without transmitting the NWK Leave (see
     /// [`crate::ZigbeeDevice::local_factory_reset_with_security_store`]).
     pub async fn local_factory_reset(&mut self) -> Result<(), StartError> {
-        self.device
-            .local_factory_reset_with_security_store(&mut *self.security_store)
-            .await
+        self.device.local_factory_reset_with_security_store(&mut *self.security_store).await
     }
 
     pub fn configure_default_reporting(&mut self) -> Result<(), ProfileError> {
-        let Self {
-            device, profile, ..
-        } = self;
+        let Self { device, profile, .. } = self;
         profile.configure_default_reporting(device)
     }
 
@@ -316,9 +247,7 @@ where
     /// [`remote_reporting_cluster_count`](Self::remote_reporting_cluster_count)
     /// without importing
     /// [`ApplicationProfile`].
-    pub fn expected_report_clusters(&self) -> usize {
-        self.profile.expected_report_clusters()
-    }
+    pub fn expected_report_clusters(&self) -> usize { self.profile.expected_report_clusters() }
 
     /// Number of this profile's expected reportable clusters a remote ZCL
     /// client has fully configured on the profile endpoint.
@@ -330,8 +259,7 @@ where
     pub fn remote_reporting_cluster_count(&self) -> usize {
         let mut expected = crate::profile::ExpectedReportClusters::new();
         self.profile.expected_report_cluster_ids(&mut expected);
-        self.device
-            .remote_reporting_coverage(self.profile.endpoint(), &expected)
+        self.device.remote_reporting_coverage(self.profile.endpoint(), &expected)
     }
 
     /// Whether a remote client has configured reporting for *exactly* the
@@ -351,29 +279,21 @@ where
     pub fn remote_reporting_is_complete(&self) -> bool {
         let mut expected = crate::profile::ExpectedReportClusters::new();
         self.profile.expected_report_cluster_ids(&mut expected);
-        self.device
-            .remote_reporting_covers(self.profile.endpoint(), &expected)
+        self.device.remote_reporting_covers(self.profile.endpoint(), &expected)
     }
 
     /// Whether a remote client fully configured reporting for `cluster_id` on
     /// this profile's endpoint.
     pub fn is_cluster_remotely_configured(&self, cluster_id: u16) -> bool {
-        self.device
-            .is_cluster_remotely_configured(self.profile.endpoint(), cluster_id)
+        self.device.is_cluster_remotely_configured(self.profile.endpoint(), cluster_id)
     }
 
     /// Forget the remote interview record for a new commissioning/rejoin
     /// lifecycle.
-    pub fn reset_remote_reporting(&mut self) {
-        self.device.reset_remote_reporting();
-    }
+    pub fn reset_remote_reporting(&mut self) { self.device.reset_remote_reporting(); }
 
     pub async fn tick(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError> {
-        let Self {
-            device,
-            security_store,
-            profile,
-        } = self;
+        let Self { device, security_store, profile } = self;
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters)?;
         device
@@ -384,34 +304,19 @@ where
 
     /// Tick a non-coordinator node with a steering-only pending-action path.
     pub async fn tick_steering(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError> {
-        let Self {
-            device,
-            security_store,
-            profile,
-        } = self;
+        let Self { device, security_store, profile } = self;
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters)?;
         device
-            .tick_with_steering_security_store(
-                elapsed_secs,
-                clusters.as_mut_slice(),
-                *security_store,
-            )
+            .tick_with_steering_security_store(elapsed_secs, clusters.as_mut_slice(), *security_store)
             .await
             .map_err(NodeError::Persistence)
     }
 
     /// Steering-only tick that leaves a requested durable reset for the
     /// application composition root to commit.
-    pub async fn tick_steering_deferred_reset(
-        &mut self,
-        elapsed_secs: u16,
-    ) -> Result<TickResult, NodeError> {
-        let Self {
-            device,
-            security_store,
-            profile,
-        } = self;
+    pub async fn tick_steering_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError> {
+        let Self { device, security_store, profile } = self;
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters)?;
         await_in_place!(device.tick_with_steering_security_store_deferred_reset(
@@ -428,19 +333,11 @@ where
     where
         R: crate::role::ParentRole,
     {
-        let Self {
-            device,
-            security_store,
-            profile,
-        } = self;
+        let Self { device, security_store, profile } = self;
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters)?;
         device
-            .tick_with_coordinator_security_store(
-                elapsed_secs,
-                clusters.as_mut_slice(),
-                *security_store,
-            )
+            .tick_with_coordinator_security_store(elapsed_secs, clusters.as_mut_slice(), *security_store)
             .await
             .map_err(NodeError::Persistence)
     }
@@ -448,26 +345,15 @@ where
     /// Coordinator tick that leaves a requested durable reset for the
     /// application composition root to commit.
     #[cfg(any(feature = "router", test))]
-    pub async fn tick_coordinator_deferred_reset(
-        &mut self,
-        elapsed_secs: u16,
-    ) -> Result<TickResult, NodeError>
+    pub async fn tick_coordinator_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError>
     where
         R: crate::role::ParentRole,
     {
-        let Self {
-            device,
-            security_store,
-            profile,
-        } = self;
+        let Self { device, security_store, profile } = self;
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters)?;
         device
-            .tick_with_coordinator_security_store_deferred_reset(
-                elapsed_secs,
-                clusters.as_mut_slice(),
-                *security_store,
-            )
+            .tick_with_coordinator_security_store_deferred_reset(elapsed_secs, clusters.as_mut_slice(), *security_store)
             .await
             .map_err(NodeError::Persistence)
     }
@@ -475,47 +361,25 @@ where
     /// Tick a distributed-network owner with a formation-only pending-action
     /// path.
     #[cfg(any(feature = "router", test))]
-    pub async fn tick_distributed_deferred_reset(
-        &mut self,
-        elapsed_secs: u16,
-    ) -> Result<TickResult, NodeError>
+    pub async fn tick_distributed_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError>
     where
         R: crate::role::ParentRole,
     {
-        let Self {
-            device,
-            security_store,
-            profile,
-        } = self;
+        let Self { device, security_store, profile } = self;
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters)?;
         device
-            .tick_with_distributed_security_store_deferred_reset(
-                elapsed_secs,
-                clusters.as_mut_slice(),
-                *security_store,
-            )
+            .tick_with_distributed_security_store_deferred_reset(elapsed_secs, clusters.as_mut_slice(), *security_store)
             .await
             .map_err(NodeError::Persistence)
     }
 
-    pub async fn process_incoming(
-        &mut self,
-        indication: &McpsDataIndication,
-    ) -> Result<Option<StackEvent>, NodeError> {
-        let Self {
-            device,
-            security_store,
-            profile,
-        } = self;
+    pub async fn process_incoming(&mut self, indication: &McpsDataIndication) -> Result<Option<StackEvent>, NodeError> {
+        let Self { device, security_store, profile } = self;
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters)?;
         device
-            .process_incoming_with_security_store(
-                indication,
-                clusters.as_mut_slice(),
-                *security_store,
-            )
+            .process_incoming_with_security_store(indication, clusters.as_mut_slice(), *security_store)
             .await
             .map_err(NodeError::Persistence)
     }
@@ -529,19 +393,11 @@ where
         &mut self,
         indication: &McpsDataIndication,
     ) -> Result<Option<StackEvent>, NodeError> {
-        let Self {
-            device,
-            security_store,
-            profile,
-        } = self;
+        let Self { device, security_store, profile } = self;
         let mut clusters = ApplicationClusters::new();
         profile.collect_clusters(&mut clusters)?;
         device
-            .process_incoming_with_security_store_deferred_reset(
-                indication,
-                clusters.as_mut_slice(),
-                *security_store,
-            )
+            .process_incoming_with_security_store_deferred_reset(indication, clusters.as_mut_slice(), *security_store)
             .await
             .map_err(NodeError::Persistence)
     }

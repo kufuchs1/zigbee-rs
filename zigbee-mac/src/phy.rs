@@ -30,8 +30,8 @@ pub enum PhyError {
 /// Address filter programmed into PHYs with hardware filtering or auto-ACK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhyAddressFilter {
-    pub pan_id: PanId,
-    pub short_address: ShortAddress,
+    pub pan_id:           PanId,
+    pub short_address:    ShortAddress,
     pub extended_address: IeeeAddress,
 }
 
@@ -39,13 +39,13 @@ pub struct PhyAddressFilter {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PhyCapabilities {
     /// Matching ACK-request frames are acknowledged by hardware.
-    pub hardware_auto_ack: bool,
+    pub hardware_auto_ack:       bool,
     /// The PHY can discard frames that do not match the configured addresses.
     pub hardware_address_filter: bool,
     /// Minimum supported transmit power in dBm.
-    pub tx_power_min: i8,
+    pub tx_power_min:            i8,
     /// Maximum supported transmit power in dBm.
-    pub tx_power_max: i8,
+    pub tx_power_max:            i8,
 }
 
 /// How a `hardware_auto_ack` parent PHY reports the Frame Pending decision
@@ -81,8 +81,8 @@ pub struct AckResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TxParams {
     pub max_csma_backoffs: u8,
-    pub min_be: u8,
-    pub max_be: u8,
+    pub min_be:            u8,
+    pub max_be:            u8,
     /// Retransmissions after the first attempt when an ACK is requested.
     pub max_frame_retries: u8,
 }
@@ -91,23 +91,24 @@ pub struct TxParams {
 /// MAC header and payload without the two-byte FCS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhyRxFrame {
-    data: [u8; MAX_PHY_FRAME_LEN],
+    data:          [u8; MAX_PHY_FRAME_LEN],
     /// Length (bits 6..0) and [`Self::acked_without_frame_pending`] (bit 7,
     /// [`ACKED_WITHOUT_FP`]): the flag costs no byte in every receive queue.
-    len: u8,
+    len:           u8,
     /// IEEE 802.15.4 LQI normalized to `0..=255` (larger is better); backends
     /// with another hardware scale convert first, see [`crate::lqi`].
-    pub lqi: u8,
+    pub lqi:       u8,
     /// [`crate::PlatformServices::monotonic_micros`] at the last octet
     /// (`timed-tx`, [`RadioPhy::TIMED_TX`] PHYs; 0 otherwise). [`Self::set`]
     /// and [`Self::set_len`] clear it, so the PHY records it after them.
     #[cfg(feature = "timed-tx")]
     pub rx_end_us: u32,
     #[cfg(feature = "rx-rssi")]
-    pub rssi_dbm: i8,
+    pub rssi_dbm:  i8,
 }
 
-/// Bit 7 of [`PhyRxFrame`]'s length byte: [`PhyRxFrame::acked_without_frame_pending`].
+/// Bit 7 of [`PhyRxFrame`]'s length byte:
+/// [`PhyRxFrame::acked_without_frame_pending`].
 const ACKED_WITHOUT_FP: u8 = 0x80;
 const _: () = assert!(MAX_PHY_FRAME_LEN < ACKED_WITHOUT_FP as usize);
 
@@ -163,9 +164,7 @@ impl PhyRxFrame {
     /// Writable storage for a PHY that copies its received bytes in pieces
     /// (for example word by word from a FIFO). Commit them with
     /// [`Self::set_len`].
-    pub fn buffer_mut(&mut self) -> &mut [u8; MAX_PHY_FRAME_LEN] {
-        &mut self.data
-    }
+    pub fn buffer_mut(&mut self) -> &mut [u8; MAX_PHY_FRAME_LEN] { &mut self.data }
 
     /// Commit `len` bytes previously written through [`Self::buffer_mut`].
     pub fn set_len(&mut self, len: usize, lqi: u8) -> Result<(), PhyError> {
@@ -181,17 +180,11 @@ impl PhyRxFrame {
         Ok(())
     }
 
-    pub fn as_slice(&self) -> &[u8] {
-        &self.data[..self.len()]
-    }
+    pub fn as_slice(&self) -> &[u8] { &self.data[..self.len()] }
 
-    pub fn len(&self) -> usize {
-        usize::from(self.len & !ACKED_WITHOUT_FP)
-    }
+    pub fn len(&self) -> usize { usize::from(self.len & !ACKED_WITHOUT_FP) }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     /// The frame is a MAC Data Request that the PHY's hardware or interrupt
     /// auto-ACK acknowledged with Frame Pending = 0 (`hardware_auto_ack`
@@ -199,9 +192,7 @@ impl PhyRxFrame {
     /// ACK (IEEE 802.15.4-2015 6.7.3), so this poll must not be answered
     /// with a frame queued since: it waits for the next poll, see
     /// [`crate::MlmeDataRequestIndication::acked_without_frame_pending`].
-    pub const fn acked_without_frame_pending(&self) -> bool {
-        self.len & ACKED_WITHOUT_FP != 0
-    }
+    pub const fn acked_without_frame_pending(&self) -> bool { self.len & ACKED_WITHOUT_FP != 0 }
 
     /// Record [`Self::acked_without_frame_pending`]. [`Self::set`] and
     /// [`Self::set_len`] clear it, so the PHY records it after them.
@@ -248,9 +239,7 @@ pub trait RadioPhy {
     ///
     /// Defaults to [`Self::POLL_RESPONSE_WAIT_US`]. A backend may expose a
     /// product-configured value; association polls keep the constant.
-    fn poll_response_wait_us(&self) -> u32 {
-        Self::POLL_RESPONSE_WAIT_US
-    }
+    fn poll_response_wait_us(&self) -> u32 { Self::POLL_RESPONSE_WAIT_US }
 
     /// After a short-source Data Request returns no frame, repeat the poll
     /// once with the extended source address.
@@ -325,10 +314,7 @@ pub trait RadioPhy {
     /// CCA. Non-ACK frames received inside the window must stay available to
     /// later [`Self::receive`] calls (and be acknowledged by the PHY when
     /// `hardware_auto_ack` is set).
-    async fn try_transmit_acknowledged(
-        &mut self,
-        _frame: &[u8],
-    ) -> Result<Option<AckResult>, PhyError> {
+    async fn try_transmit_acknowledged(&mut self, _frame: &[u8]) -> Result<Option<AckResult>, PhyError> {
         Err(PhyError::Unsupported)
     }
 
@@ -357,11 +343,7 @@ pub trait RadioPhy {
     /// `capabilities().hardware_auto_ack` is set; software-ACK PHYs receive
     /// the bit as the `frame_pending` argument of [`Self::send_ack`] instead.
     /// A PHY whose table is full returns [`PhyError::Hardware`].
-    fn set_ack_frame_pending(
-        &mut self,
-        _source: &MacAddress,
-        _pending: bool,
-    ) -> Result<(), PhyError> {
+    fn set_ack_frame_pending(&mut self, _source: &MacAddress, _pending: bool) -> Result<(), PhyError> {
         Err(PhyError::Unsupported)
     }
 
@@ -393,21 +375,14 @@ pub trait RadioPhy {
     /// [`PhyError::ChannelBusy`] when the radio itself refused until that
     /// tolerance passed.
     #[cfg(feature = "timed-tx")]
-    async fn transmit_at(&mut self, _frame: &[u8], _at_us: u32) -> Result<(), PhyError> {
-        Err(PhyError::Unsupported)
-    }
+    async fn transmit_at(&mut self, _frame: &[u8], _at_us: u32) -> Result<(), PhyError> { Err(PhyError::Unsupported) }
 
     /// Arm `frame` (a MAC frame without FCS) to start `offset_us` after the
     /// end of the next received frame [`crate::gp_reply::gpdf_triggers_reply`]
     /// accepts for `src_id`, from the radio's own interrupts (`timed-tx`).
     /// Replaces an armed frame.
     #[cfg(feature = "timed-tx")]
-    fn arm_gp_reply(
-        &mut self,
-        _src_id: u32,
-        _frame: &[u8],
-        _offset_us: u32,
-    ) -> Result<(), PhyError> {
+    fn arm_gp_reply(&mut self, _src_id: u32, _frame: &[u8], _offset_us: u32) -> Result<(), PhyError> {
         Err(PhyError::Unsupported)
     }
 
@@ -417,9 +392,7 @@ pub trait RadioPhy {
 
     /// Outcome of the last triggered reply, once (`timed-tx`).
     #[cfg(feature = "timed-tx")]
-    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::GpReplyOutcome> {
-        None
-    }
+    fn take_gp_reply_outcome(&mut self) -> Option<crate::gp_reply::GpReplyOutcome> { None }
 
     /// Follow `macRxOnWhenIdle`: keep the receiver (and its ISR receive /
     /// auto-ACK path) armed between MAC operations when `enabled`.
@@ -432,23 +405,17 @@ pub trait RadioPhy {
     /// Put the transceiver into its lowest-power idle state between
     /// sleepy-device poll windows. The next PHY operation, or
     /// [`Self::wake`], must make it usable again.
-    fn sleep(&mut self) -> Result<(), PhyError> {
-        Ok(())
-    }
+    fn sleep(&mut self) -> Result<(), PhyError> { Ok(()) }
 
     /// Restore clocks, calibration and radio state after [`Self::sleep`] or a
     /// retained low-power mode. The software MAC re-applies channel, TX
     /// power and address filter afterwards.
-    fn wake(&mut self) -> Result<(), PhyError> {
-        Ok(())
-    }
+    fn wake(&mut self) -> Result<(), PhyError> { Ok(()) }
 
     /// `phyTransmitPower` (dBm) that an `MLME-RESET` with default PIB
     /// restores on this instance: [`Self::DEFAULT_TX_POWER_DBM`] unless the
     /// PHY's runtime configuration (an RF front-end module) defines it.
-    fn default_tx_power_dbm(&self) -> i8 {
-        Self::DEFAULT_TX_POWER_DBM
-    }
+    fn default_tx_power_dbm(&self) -> i8 { Self::DEFAULT_TX_POWER_DBM }
 }
 
 /// RSSI reported for a received frame whose PHY does not measure it
@@ -466,8 +433,8 @@ mod tests {
 
     #[test]
     fn received_frame_owns_fcs_free_bytes() {
-        let frame = PhyRxFrame::from_slice(&[0x61, 0x88, 0x2a], 173).unwrap();
-        assert_eq!(frame.as_slice(), [0x61, 0x88, 0x2a]);
+        let frame = PhyRxFrame::from_slice(&[0x61, 0x88, 0x2A], 173).unwrap();
+        assert_eq!(frame.as_slice(), [0x61, 0x88, 0x2A]);
         assert_eq!(frame.len(), 3);
         assert_eq!(frame.lqi, 173);
     }
@@ -505,26 +472,17 @@ mod tests {
         let mut frame = PhyRxFrame::from_slice(&[1, 2, 3, 4], 9).unwrap();
         frame.set(&[0x61, 0x88], 200).unwrap();
         assert_eq!((frame.as_slice(), frame.lqi), (&[0x61, 0x88][..], 200));
-        assert_eq!(
-            frame.set(&[0; MAX_PHY_FRAME_LEN + 1], 0),
-            Err(PhyError::FrameTooLong)
-        );
+        assert_eq!(frame.set(&[0; MAX_PHY_FRAME_LEN + 1], 0), Err(PhyError::FrameTooLong));
         assert_eq!((frame.as_slice(), frame.lqi), (&[0x61, 0x88][..], 200));
 
         frame.buffer_mut()[..3].copy_from_slice(&[7, 8, 9]);
         frame.set_len(3, 50).unwrap();
         assert_eq!((frame.as_slice(), frame.lqi), (&[7, 8, 9][..], 50));
-        assert_eq!(
-            frame.set_len(MAX_PHY_FRAME_LEN + 1, 0),
-            Err(PhyError::FrameTooLong)
-        );
+        assert_eq!(frame.set_len(MAX_PHY_FRAME_LEN + 1, 0), Err(PhyError::FrameTooLong));
     }
 
     #[test]
     fn received_frame_rejects_psdu_larger_than_125_bytes() {
-        assert_eq!(
-            PhyRxFrame::from_slice(&[0; MAX_PHY_FRAME_LEN + 1], 0),
-            Err(PhyError::FrameTooLong)
-        );
+        assert_eq!(PhyRxFrame::from_slice(&[0; MAX_PHY_FRAME_LEN + 1], 0), Err(PhyError::FrameTooLong));
     }
 }

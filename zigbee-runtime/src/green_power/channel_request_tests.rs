@@ -4,19 +4,19 @@
 //! Response appointing this node's own proxy as TempMaster, and the GPD's
 //! next Channel Request gets the Channel Configuration by timed TX.
 
-use core::future::Future;
-use core::task::{Context, Poll, Waker};
-
-use zigbee_gp::frame::{FrameType, GpdfParams};
-use zigbee_gp::security;
-use zigbee_gp::types::{SecurityLevel, cmd};
-use zigbee_mac::mock::MockMac;
-use zigbee_mac::{MacFrame, McpsDataIndication};
+use crate::{ZigbeeDevice, role::Router};
+use core::{
+    future::Future,
+    task::{Context, Poll, Waker},
+};
+use zigbee_gp::{
+    frame::{FrameType, GpdfParams},
+    security,
+    types::{SecurityLevel, cmd},
+};
+use zigbee_mac::{MacFrame, McpsDataIndication, mock::MockMac};
 use zigbee_nwk::DeviceType;
 use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
-
-use crate::ZigbeeDevice;
-use crate::role::Router;
 
 const PAN: PanId = PanId(0x1234);
 const ROUTER: ShortAddress = ShortAddress(0x0001);
@@ -57,10 +57,7 @@ fn combo() -> ZigbeeDevice<MockMac, Router> {
     nib.logical_channel = 15;
     device
         .gp_sink_mut()
-        .set_config(zigbee_gp::sink::SinkConfig {
-            endpoint: Some(1),
-            ..zigbee_gp::sink::SinkConfig::default()
-        });
+        .set_config(zigbee_gp::sink::SinkConfig { endpoint: Some(1), ..zigbee_gp::sink::SinkConfig::default() });
     device
 }
 
@@ -72,14 +69,14 @@ fn channel_request(mac_seq: u8) -> McpsDataIndication {
         &mut MockMac::new([0; 8]),
         None,
         &GpdfParams {
-            frame_type: FrameType::Maintenance,
+            frame_type:         FrameType::Maintenance,
             auto_commissioning: false,
-            src_id: None,
-            security_level: SecurityLevel::None,
-            individual_key: false,
-            rx_after_tx: false,
-            to_gpd: false,
-            frame_counter: 0,
+            src_id:             None,
+            security_level:     SecurityLevel::None,
+            individual_key:     false,
+            rx_after_tx:        false,
+            to_gpd:             false,
+            frame_counter:      0,
         },
         mac_seq,
         cmd::CHANNEL_REQUEST,
@@ -88,13 +85,10 @@ fn channel_request(mac_seq: u8) -> McpsDataIndication {
     )
     .unwrap();
     McpsDataIndication {
-        src_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-        dst_address: MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-        lqi: 180,
-        payload: MacFrame::from_slice(&raw[7..len])
-            .unwrap()
-            .with_mac_sequence(mac_seq)
-            .with_rx_end_us(RX_END_US),
+        src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+        dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+        lqi:          180,
+        payload:      MacFrame::from_slice(&raw[7..len]).unwrap().with_mac_sequence(mac_seq).with_rx_end_us(RX_END_US),
         security_use: false,
     }
 }
@@ -119,10 +113,7 @@ fn a_combo_in_commissioning_mode_answers_a_channel_request_by_timed_tx() {
     block_on(router.process_incoming(&channel_request(2), &mut []));
     block_on(router.gp_poll());
     assert!(router.mac().timed_tx_history().is_empty());
-    assert!(
-        !router.mac().tx_history().is_empty(),
-        "the GP Response goes on the network"
-    );
+    assert!(!router.mac().tx_history().is_empty(), "the GP Response goes on the network");
 
     // The GPD's next request opens its window: Channel Configuration.
     router.mac_mut().set_time_micros(RX_END_US + 900);

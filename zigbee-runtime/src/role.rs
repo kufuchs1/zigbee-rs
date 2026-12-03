@@ -46,10 +46,9 @@
 //! [`MacDriver`]: zigbee_mac::MacDriver
 //! [`ParentMacDriver`]: zigbee_mac::ParentMacDriver
 
+use crate::ZigbeeDevice;
 use zigbee_mac::MacDriver;
 use zigbee_types::{IeeeAddress, ShortAddress};
-
-use crate::ZigbeeDevice;
 
 mod sealed {
     /// Prevents downstream crates from inventing new roles, keeping the role
@@ -65,8 +64,8 @@ mod sealed {
 /// a [`RelayRouter`] names the zero-sized [`NonParentState`] (its `role_state`
 /// field occupies no bytes); an [`EndDevice`] names [`EndDeviceState`], which
 /// owns the R22 End Device Timeout *client* lifecycle; and a [`Router`] names
-/// [`ParentState`], which owns the deferred Trust Center Update-Device queue and
-/// the pending Parent Announce flag.
+/// [`ParentState`], which owns the deferred Trust Center Update-Device queue
+/// and the pending Parent Announce flag.
 ///
 /// The trait is sealed (via [`DeviceRole`]'s sealed set — only the state types
 /// declared here implement it), so downstream crates cannot invent a state
@@ -90,9 +89,7 @@ pub struct NonParentState;
 impl sealed::Sealed for NonParentState {}
 impl RoleState for NonParentState {
     #[inline]
-    fn new() -> Self {
-        NonParentState
-    }
+    fn new() -> Self { NonParentState }
 }
 
 /// Runtime state owned exclusively by an [`EndDevice`] role: the R22 End Device
@@ -122,11 +119,7 @@ pub struct EndDeviceState {
 impl sealed::Sealed for EndDeviceState {}
 impl RoleState for EndDeviceState {
     #[inline]
-    fn new() -> Self {
-        EndDeviceState {
-            end_device_timeout: crate::EndDeviceTimeoutState::new(),
-        }
-    }
+    fn new() -> Self { EndDeviceState { end_device_timeout: crate::EndDeviceTimeoutState::new() } }
 }
 
 /// Runtime state owned exclusively by a [`Router`]/parent role.
@@ -146,10 +139,10 @@ impl RoleState for EndDeviceState {
 pub struct ParentState {
     /// Volatile progress reconstructed from the durable Network-Key snapshot.
     #[cfg(feature = "router")]
-    pub(crate) network_key_forwarding: crate::ParentNetworkKeyForwarding,
+    pub(crate) network_key_forwarding:           crate::ParentNetworkKeyForwarding,
     /// Trust Center notifications deferred until an indirect Rejoin Response is
     /// actually transmitted and acknowledged.
-    pub(crate) pending_child_updates: heapless::Vec<crate::PendingChildUpdate, 8>,
+    pub(crate) pending_child_updates:            heapless::Vec<crate::PendingChildUpdate, 8>,
     /// Fingerprint of the authenticated child table as last committed to the
     /// product's durable [`ChildTableStore`](crate::child_store::ChildTableStore),
     /// and whether any snapshot has been committed at all this power cycle.
@@ -158,37 +151,37 @@ pub struct ParentState {
     /// [`NwkLayer::child_table_fingerprint`](zigbee_nwk::NwkLayer::child_table_fingerprint)
     /// so admissions, evictions, address changes and restores all mark the
     /// table dirty without instrumenting each call site.
-    pub(crate) persisted_child_fingerprint: u32,
-    pub(crate) child_table_persisted: bool,
+    pub(crate) persisted_child_fingerprint:      u32,
+    pub(crate) child_table_persisted:            bool,
     /// At least one crash-safe Trust Center Remove-Device transaction is
     /// present in the durable child snapshot.
-    pub(crate) pending_child_removal: bool,
+    pub(crate) pending_child_removal:            bool,
     /// Child whose queued Leave request was acknowledged by the MAC but whose
     /// durable removal record has not yet been cleared.
-    pub(crate) delivered_child_leave: Option<IeeeAddress>,
+    pub(crate) delivered_child_leave:            Option<IeeeAddress>,
     /// Address-conflict intent selected by the NWK receive path but not yet
     /// committed to the child journal.
-    pub(crate) pending_child_reassignment: Option<crate::PendingChildReassignment>,
+    pub(crate) pending_child_reassignment:       Option<crate::PendingChildReassignment>,
     /// At least one committed child-address reassignment is waiting for its
     /// unsolicited Rejoin Response.
-    pub(crate) child_reassignment_pending: bool,
+    pub(crate) child_reassignment_pending:       bool,
     /// Old child address whose indirect Rejoin Response reached the MAC.
-    pub(crate) delivered_child_reassignment: Option<ShortAddress>,
+    pub(crate) delivered_child_reassignment:     Option<ShortAddress>,
     /// Child removed by an authenticated Leave frame but not yet committed as
     /// a durable DeviceLeft notification intent.
-    pub(crate) pending_child_departure: Option<crate::PendingChildDeparture>,
+    pub(crate) pending_child_departure:          Option<crate::PendingChildDeparture>,
     /// At least one committed departure record awaits Trust Center handling.
-    pub(crate) child_departure_pending: bool,
+    pub(crate) child_departure_pending:          bool,
     /// A local coordinator/Trust Center indication has been emitted for the
     /// current departure and is waiting for composition-root persistence.
-    pub(crate) child_departure_local_queued: bool,
+    pub(crate) child_departure_local_queued:     bool,
     /// Local submission whose child-journal completion still needs to commit.
     pub(crate) child_departure_remote_submitted: Option<IeeeAddress>,
     /// Parent-directed remove-children Leave accepted by NWK but not yet
     /// committed to the child journal. The value is the Leave rejoin bit.
-    pub(crate) pending_child_leave_cascade: Option<bool>,
+    pub(crate) pending_child_leave_cascade:      Option<bool>,
     /// A committed remove-children cascade is being serviced.
-    pub(crate) child_leave_cascade_pending: bool,
+    pub(crate) child_leave_cascade_pending:      bool,
 }
 
 impl sealed::Sealed for ParentState {}
@@ -267,8 +260,8 @@ pub trait DeviceRole: sealed::Sealed + Sized {
     /// Per-role runtime state stored inline in the device (see [`RoleState`]).
     ///
     /// Each role selects a distinct state: a [`RelayRouter`] the zero-sized
-    /// [`NonParentState`], an [`EndDevice`] the client [`EndDeviceState`], and a
-    /// [`Router`] the [`ParentState`]. This is what keeps each role's runtime
+    /// [`NonParentState`], an [`EndDevice`] the client [`EndDeviceState`], and
+    /// a [`Router`] the [`ParentState`]. This is what keeps each role's runtime
     /// RAM off the others instead of carrying every field on every
     /// monomorphization.
     type State: RoleState;
@@ -278,9 +271,10 @@ pub trait DeviceRole: sealed::Sealed + Sized {
     /// Common (role-independent) maintenance runs before this in the event
     /// loop; this hook adds only what the role owns:
     /// - [`EndDevice`]: nothing (the common path ages its neighbour cache).
-    /// - [`RelayRouter`]: permit-join expiry, router / link-status / route-table
-    ///   / concentrator maintenance and pending routing transmission — but
-    ///   **no** child aging, MAC parent-command servicing or Parent Announce.
+    /// - [`RelayRouter`]: permit-join expiry, router / link-status /
+    ///   route-table / concentrator maintenance and pending routing
+    ///   transmission — but **no** child aging, MAC parent-command servicing or
+    ///   Parent Announce.
     /// - [`Router`]: the full parent maintenance sequence in the pre-split
     ///   order, followed by a due Parent Announce.
     ///
@@ -344,16 +338,13 @@ pub trait DeviceRole: sealed::Sealed + Sized {
     /// rejoin. [`EndDevice`] sends exactly one initial request; the other roles
     /// are inert.
     #[doc(hidden)]
-    fn ed_begin_negotiation<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()>;
+    fn ed_begin_negotiation<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>)
+    -> impl core::future::Future<Output = ()>;
 
     /// Choose the first keepalive after a silent persisted resume. Inert on the
     /// non-end-device roles.
     #[doc(hidden)]
-    fn ed_resume<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()>;
+    fn ed_resume<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> impl core::future::Future<Output = ()>;
 
     /// Age the client lifecycle timers by one tick. Inert on the non-end-device
     /// roles (they hold no client timers).
@@ -363,9 +354,7 @@ pub trait DeviceRole: sealed::Sealed + Sized {
     /// Run the due client lifecycle work for this tick (response timeout /
     /// keepalive). Inert on the non-end-device roles.
     #[doc(hidden)]
-    fn ed_service<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()>;
+    fn ed_service<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> impl core::future::Future<Output = ()>;
 
     /// Run the joined tick's parent poll, if this role has a parent to poll.
     ///
@@ -419,10 +408,7 @@ pub trait DeviceRole: sealed::Sealed + Sized {
         clusters: &mut [crate::ClusterRef<'_>],
         store: &mut S,
     ) -> impl core::future::Future<
-        Output = Result<
-            Option<crate::event_loop::StackEvent>,
-            crate::security_store::SecurityStoreError,
-        >,
+        Output = Result<Option<crate::event_loop::StackEvent>, crate::security_store::SecurityStoreError>,
     >;
 
     /// Consume a client forced-poll request. Always `false` for the
@@ -435,8 +421,8 @@ pub trait DeviceRole: sealed::Sealed + Sized {
     #[doc(hidden)]
     fn ed_note_forced_poll_result<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, success: bool);
 
-    /// Note a completed MAC poll for the client keepalive deadline. Inert on the
-    /// non-end-device roles.
+    /// Note a completed MAC poll for the client keepalive deadline. Inert on
+    /// the non-end-device roles.
     #[doc(hidden)]
     fn ed_note_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>);
 
@@ -507,17 +493,15 @@ pub struct EndDevice;
 
 impl sealed::Sealed for EndDevice {}
 impl DeviceRole for EndDevice {
-    const IS_PARENT: bool = false;
-    const CAN_ROUTE: bool = false;
-    const POLLS_PARENT: bool = true;
-    const NAME: &'static str = "end-device";
     type State = EndDeviceState;
 
+    const CAN_ROUTE: bool = false;
+    const IS_PARENT: bool = false;
+    const NAME: &'static str = "end-device";
+    const POLLS_PARENT: bool = true;
+
     #[inline]
-    async fn run_role_nwk_maintenance<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-        elapsed_secs: u16,
-    ) {
+    async fn run_role_nwk_maintenance<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, elapsed_secs: u16) {
         // A leaf end device owns no router/parent maintenance; it only ages its
         // small neighbour cache so LRU eviction stays meaningful.
         device.run_end_device_nwk_maintenance(elapsed_secs);
@@ -549,8 +533,8 @@ impl DeviceRole for EndDevice {
 
     // The end device is the sole owner of the client lifecycle: each hook
     // forwards to the `EndDeviceRole`-bounded inherent method. The `async`
-    // hooks return the inner future *directly* (rather than `async { … .await }`)
-    // so no extra wrapper state machine is generated around the
+    // hooks return the inner future *directly* (rather than `async { … .await
+    // }`) so no extra wrapper state machine is generated around the
     // `#[inline(never)]` client helpers.
     #[inline]
     fn ed_begin_negotiation<M: MacDriver>(
@@ -560,9 +544,7 @@ impl DeviceRole for EndDevice {
     }
 
     #[inline]
-    fn ed_resume<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()> {
+    fn ed_resume<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> impl core::future::Future<Output = ()> {
         device.resume_end_device_timeout()
     }
 
@@ -572,9 +554,7 @@ impl DeviceRole for EndDevice {
     }
 
     #[inline]
-    fn ed_service<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()> {
+    fn ed_service<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> impl core::future::Future<Output = ()> {
         device.service_end_device_timeout()
     }
 
@@ -598,18 +578,13 @@ impl DeviceRole for EndDevice {
         clusters: &mut [crate::ClusterRef<'_>],
         store: &mut S,
     ) -> impl core::future::Future<
-        Output = Result<
-            Option<crate::event_loop::StackEvent>,
-            crate::security_store::SecurityStoreError,
-        >,
+        Output = Result<Option<crate::event_loop::StackEvent>, crate::security_store::SecurityStoreError>,
     > {
         device.run_sleepy_poll_with_security_store::<S, DEFER_RESET>(now_ms, clusters, store)
     }
 
     #[inline]
-    fn ed_take_forced_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> bool {
-        device.take_forced_poll()
-    }
+    fn ed_take_forced_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> bool { device.take_forced_poll() }
 
     #[inline]
     fn ed_note_forced_poll_result<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, success: bool) {
@@ -621,9 +596,7 @@ impl DeviceRole for EndDevice {
     }
 
     #[inline]
-    fn ed_note_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) {
-        device.note_end_device_poll();
-    }
+    fn ed_note_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) { device.note_end_device_poll(); }
 
     #[inline]
     fn ed_apply_timeout_change<M: MacDriver>(
@@ -634,20 +607,14 @@ impl DeviceRole for EndDevice {
     }
 
     #[inline]
-    fn ed_reset<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) {
-        device.reset_end_device_timeout_state();
-    }
+    fn ed_reset<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) { device.reset_end_device_timeout_state(); }
 }
 impl EndDeviceRole for EndDevice {
     #[inline]
-    fn ed_timeout(state: &Self::State) -> &crate::EndDeviceTimeoutState {
-        &state.end_device_timeout
-    }
+    fn ed_timeout(state: &Self::State) -> &crate::EndDeviceTimeoutState { &state.end_device_timeout }
 
     #[inline]
-    fn ed_timeout_mut(state: &mut Self::State) -> &mut crate::EndDeviceTimeoutState {
-        &mut state.end_device_timeout
-    }
+    fn ed_timeout_mut(state: &mut Self::State) -> &mut crate::EndDeviceTimeoutState { &mut state.end_device_timeout }
 }
 
 /// Forwarding-only router role: relays NWK traffic and runs router maintenance,
@@ -664,17 +631,15 @@ pub struct RelayRouter;
 
 impl sealed::Sealed for RelayRouter {}
 impl DeviceRole for RelayRouter {
-    const IS_PARENT: bool = false;
-    const CAN_ROUTE: bool = true;
-    const POLLS_PARENT: bool = false;
-    const NAME: &'static str = "relay-router";
     type State = NonParentState;
 
+    const CAN_ROUTE: bool = true;
+    const IS_PARENT: bool = false;
+    const NAME: &'static str = "relay-router";
+    const POLLS_PARENT: bool = false;
+
     #[inline]
-    async fn run_role_nwk_maintenance<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-        elapsed_secs: u16,
-    ) {
+    async fn run_role_nwk_maintenance<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, elapsed_secs: u16) {
         // Routing-only maintenance: permit-join expiry, router / link-status /
         // route-table / concentrator maintenance and pending routing TX. No
         // child aging, parent-command servicing or Parent Announce.
@@ -710,10 +675,10 @@ impl DeviceRole for RelayRouter {
         let _ = device;
     }
 
-    // A relay never negotiates the End Device Timeout client lifecycle: it holds
-    // no client state ([`NonParentState`]) and materializes no client future.
-    // The `async` hooks return a zero-sized ready future so no state machine is
-    // generated for a relay monomorphization.
+    // A relay never negotiates the End Device Timeout client lifecycle: it
+    // holds no client state ([`NonParentState`]) and materializes no client
+    // future. The `async` hooks return a zero-sized ready future so no state
+    // machine is generated for a relay monomorphization.
     #[inline]
     fn ed_begin_negotiation<M: MacDriver>(
         device: &mut ZigbeeDevice<M, Self>,
@@ -721,24 +686,24 @@ impl DeviceRole for RelayRouter {
         let _ = device;
         core::future::ready(())
     }
+
     #[inline]
-    fn ed_resume<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()> {
+    fn ed_resume<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> impl core::future::Future<Output = ()> {
         let _ = device;
         core::future::ready(())
     }
+
     #[inline]
     fn ed_advance_timers<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, elapsed_secs: u16) {
         let _ = (device, elapsed_secs);
     }
+
     #[inline]
-    fn ed_service<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()> {
+    fn ed_service<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> impl core::future::Future<Output = ()> {
         let _ = device;
         core::future::ready(())
     }
+
     #[inline]
     fn ed_run_poll<M: MacDriver>(
         device: &mut ZigbeeDevice<M, Self>,
@@ -760,27 +725,26 @@ impl DeviceRole for RelayRouter {
         clusters: &mut [crate::ClusterRef<'_>],
         store: &mut S,
     ) -> impl core::future::Future<
-        Output = Result<
-            Option<crate::event_loop::StackEvent>,
-            crate::security_store::SecurityStoreError,
-        >,
+        Output = Result<Option<crate::event_loop::StackEvent>, crate::security_store::SecurityStoreError>,
     > {
         let _ = (device, now_ms, clusters, store);
         core::future::ready(Ok(None))
     }
+
     #[inline]
     fn ed_take_forced_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> bool {
         let _ = device;
         false
     }
+
     #[inline]
     fn ed_note_forced_poll_result<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, success: bool) {
         let _ = (device, success);
     }
+
     #[inline]
-    fn ed_note_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) {
-        let _ = device;
-    }
+    fn ed_note_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) { let _ = device; }
+
     #[inline]
     fn ed_apply_timeout_change<M: MacDriver>(
         device: &mut ZigbeeDevice<M, Self>,
@@ -789,10 +753,9 @@ impl DeviceRole for RelayRouter {
         let _ = (device, before);
         core::future::ready(())
     }
+
     #[inline]
-    fn ed_reset<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) {
-        let _ = device;
-    }
+    fn ed_reset<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) { let _ = device; }
 }
 impl RoutingRole for RelayRouter {}
 
@@ -806,6 +769,13 @@ pub struct Router;
 
 impl sealed::Sealed for Router {}
 impl DeviceRole for Router {
+    type State = ParentState;
+
+    const CAN_ROUTE: bool = true;
+    const IS_PARENT: bool = true;
+    const NAME: &'static str = "router";
+    const POLLS_PARENT: bool = false;
+
     #[cfg(feature = "router")]
     fn record_network_key_snapshot<M: MacDriver>(
         device: &mut ZigbeeDevice<M, Self>,
@@ -813,17 +783,9 @@ impl DeviceRole for Router {
     ) {
         device.record_parent_network_key_snapshot(state);
     }
-    const IS_PARENT: bool = true;
-    const CAN_ROUTE: bool = true;
-    const POLLS_PARENT: bool = false;
-    const NAME: &'static str = "router";
-    type State = ParentState;
 
     #[inline]
-    async fn run_role_nwk_maintenance<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-        elapsed_secs: u16,
-    ) {
+    async fn run_role_nwk_maintenance<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, elapsed_secs: u16) {
         // Full parent maintenance in the pre-split order, then a due Parent
         // Announce — matching the historical sequence exactly.
         #[cfg(feature = "router")]
@@ -890,24 +852,24 @@ impl DeviceRole for Router {
         let _ = device;
         core::future::ready(())
     }
+
     #[inline]
-    fn ed_resume<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()> {
+    fn ed_resume<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> impl core::future::Future<Output = ()> {
         let _ = device;
         core::future::ready(())
     }
+
     #[inline]
     fn ed_advance_timers<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, elapsed_secs: u16) {
         let _ = (device, elapsed_secs);
     }
+
     #[inline]
-    fn ed_service<M: MacDriver>(
-        device: &mut ZigbeeDevice<M, Self>,
-    ) -> impl core::future::Future<Output = ()> {
+    fn ed_service<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> impl core::future::Future<Output = ()> {
         let _ = device;
         core::future::ready(())
     }
+
     #[inline]
     fn ed_run_poll<M: MacDriver>(
         device: &mut ZigbeeDevice<M, Self>,
@@ -929,27 +891,26 @@ impl DeviceRole for Router {
         clusters: &mut [crate::ClusterRef<'_>],
         store: &mut S,
     ) -> impl core::future::Future<
-        Output = Result<
-            Option<crate::event_loop::StackEvent>,
-            crate::security_store::SecurityStoreError,
-        >,
+        Output = Result<Option<crate::event_loop::StackEvent>, crate::security_store::SecurityStoreError>,
     > {
         let _ = (device, now_ms, clusters, store);
         core::future::ready(Ok(None))
     }
+
     #[inline]
     fn ed_take_forced_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) -> bool {
         let _ = device;
         false
     }
+
     #[inline]
     fn ed_note_forced_poll_result<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>, success: bool) {
         let _ = (device, success);
     }
+
     #[inline]
-    fn ed_note_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) {
-        let _ = device;
-    }
+    fn ed_note_poll<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) { let _ = device; }
+
     #[inline]
     fn ed_apply_timeout_change<M: MacDriver>(
         device: &mut ZigbeeDevice<M, Self>,
@@ -958,23 +919,18 @@ impl DeviceRole for Router {
         let _ = (device, before);
         core::future::ready(())
     }
+
     #[inline]
-    fn ed_reset<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) {
-        let _ = device;
-    }
+    fn ed_reset<M: MacDriver>(device: &mut ZigbeeDevice<M, Self>) { let _ = device; }
 }
 
 impl RoutingRole for Router {}
 impl ParentRole for Router {
     #[inline]
-    fn parent_state(state: &Self::State) -> &ParentState {
-        state
-    }
+    fn parent_state(state: &Self::State) -> &ParentState { state }
 
     #[inline]
-    fn parent_state_mut(state: &mut Self::State) -> &mut ParentState {
-        state
-    }
+    fn parent_state_mut(state: &mut Self::State) -> &mut ParentState { state }
 }
 
 /// Alias for the parent role, for products that speak of a "parent" rather than

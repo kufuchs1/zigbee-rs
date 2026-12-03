@@ -35,15 +35,18 @@ pub mod handler;
 pub mod network_mgmt;
 pub mod parent_annce;
 
-use zigbee_aps::ApsLayer;
-use zigbee_aps::binding::BindingEntry;
+use crate::{
+    binding_mgmt::{BindReq, BindTarget},
+    descriptors::{NodeDescriptor, PowerDescriptor, SimpleDescriptor},
+};
+use zigbee_aps::{ApsLayer, binding::BindingEntry};
 use zigbee_mac::MacDriver;
-use zigbee_nwk::nlme::{JoinMethod, NetworkDescriptor};
-use zigbee_nwk::{NwkLayer, NwkStatus};
+use zigbee_nwk::{
+    NwkLayer,
+    NwkStatus,
+    nlme::{JoinMethod, NetworkDescriptor},
+};
 use zigbee_types::{ChannelMask, IeeeAddress, ShortAddress};
-
-use crate::binding_mgmt::{BindReq, BindTarget};
-use crate::descriptors::{NodeDescriptor, PowerDescriptor, SimpleDescriptor};
 
 // ── Well-known ZDP constants ────────────────────────────────────
 
@@ -109,9 +112,20 @@ pub const PARENT_ANNCE_RSP: u16 = 0x801F;
 /// Legacy module re-exporting cluster IDs for backwards compatibility.
 pub mod cluster_id {
     pub use super::{
-        ACTIVE_EP_REQ, ACTIVE_EP_RSP, BIND_REQ, BIND_RSP, DEVICE_ANNCE, MATCH_DESC_REQ,
-        MATCH_DESC_RSP, MGMT_LEAVE_REQ, MGMT_PERMIT_JOINING_REQ, MGMT_PERMIT_JOINING_RSP,
-        SIMPLE_DESC_REQ, SIMPLE_DESC_RSP, UNBIND_REQ, UNBIND_RSP,
+        ACTIVE_EP_REQ,
+        ACTIVE_EP_RSP,
+        BIND_REQ,
+        BIND_RSP,
+        DEVICE_ANNCE,
+        MATCH_DESC_REQ,
+        MATCH_DESC_RSP,
+        MGMT_LEAVE_REQ,
+        MGMT_PERMIT_JOINING_REQ,
+        MGMT_PERMIT_JOINING_RSP,
+        SIMPLE_DESC_REQ,
+        SIMPLE_DESC_RSP,
+        UNBIND_REQ,
+        UNBIND_RSP,
     };
 }
 
@@ -121,21 +135,23 @@ pub mod cluster_id {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ZdpStatus {
-    Success = 0x00,
+    Success        = 0x00,
     InvRequestType = 0x80,
     DeviceNotFound = 0x81,
-    InvalidEp = 0x82,
-    NotActive = 0x83,
-    NotSupported = 0x84,
-    Timeout = 0x85,
-    NoMatch = 0x86,
+    InvalidEp      = 0x82,
+    NotActive      = 0x83,
+    NotSupported   = 0x84,
+    Timeout        = 0x85,
+    NoMatch        = 0x86,
     /// R22 Table 2-138 `TABLE_FULL` (0x8C). `0x87` is reserved.
-    TableFull = 0x8C,
-    NoEntry = 0x88,
-    NoDescriptor = 0x89,
-    /// APS status returned when remote Trust Center policy changes are disabled.
+    TableFull      = 0x8C,
+    NoEntry        = 0x88,
+    NoDescriptor   = 0x89,
+    /// APS status returned when remote Trust Center policy changes are
+    /// disabled.
     IllegalRequest = 0xA3,
-    /// R22 §4.7.3.2 status for a TC-significant request while whitelist mode is active.
+    /// R22 §4.7.3.2 status for a TC-significant request while whitelist mode is
+    /// active.
     TrustCenterPolicyNotSupported = 0xAA,
 }
 
@@ -180,14 +196,14 @@ impl From<NwkStatus> for ZdpStatus {
 /// Runtime counters for ZDO request handling and response transmission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ZdoDiagnostics {
-    pub indications: u32,
-    pub node_desc_requests: u32,
-    pub active_ep_requests: u32,
-    pub simple_desc_requests: u32,
-    pub response_attempts: u32,
-    pub response_successes: u32,
-    pub response_failures: u32,
-    pub last_cluster: u16,
+    pub indications:           u32,
+    pub node_desc_requests:    u32,
+    pub active_ep_requests:    u32,
+    pub simple_desc_requests:  u32,
+    pub response_attempts:     u32,
+    pub response_successes:    u32,
+    pub response_failures:     u32,
+    pub last_cluster:          u16,
     pub last_response_cluster: u16,
 }
 
@@ -216,15 +232,9 @@ pub enum ZdoError {
 /// it keeps room for the selected application endpoint plus one spare.
 #[cfg(feature = "compact-single-endpoint")]
 pub const MAX_LOCAL_ENDPOINTS: usize = 2;
-#[cfg(all(
-    not(feature = "compact-single-endpoint"),
-    feature = "constrained-memory"
-))]
+#[cfg(all(not(feature = "compact-single-endpoint"), feature = "constrained-memory"))]
 pub const MAX_LOCAL_ENDPOINTS: usize = 4;
-#[cfg(all(
-    not(feature = "compact-single-endpoint"),
-    not(feature = "constrained-memory")
-))]
+#[cfg(all(not(feature = "compact-single-endpoint"), not(feature = "constrained-memory")))]
 pub const MAX_LOCAL_ENDPOINTS: usize = 32;
 
 // ── ZDP frame budget ────────────────────────────────────────────
@@ -267,10 +277,8 @@ const _: () = assert!(ZDP_MAX_PAYLOAD == 82);
 /// frame (`nwkSecurityLevel = 0` networks are supported) has no auxiliary
 /// header or MIC, so `127 - 11 - 8 - 8 = 100`. Every secured frame, and every
 /// response this node transmits ([`ZDP_MAX_PAYLOAD`]), is smaller.
-pub const ZDP_MAX_RX_PAYLOAD: usize = PHY_MAX_PACKET_SIZE
-    - MAC_SHORT_DATA_OVERHEAD
-    - NWK_DATA_HEADER_LEN
-    - APS_UNICAST_DATA_HEADER_LEN;
+pub const ZDP_MAX_RX_PAYLOAD: usize =
+    PHY_MAX_PACKET_SIZE - MAC_SHORT_DATA_OVERHEAD - NWK_DATA_HEADER_LEN - APS_UNICAST_DATA_HEADER_LEN;
 
 const _: () = assert!(ZDP_MAX_RX_PAYLOAD == 100);
 
@@ -297,7 +305,8 @@ pub struct ZdoLayer<M: MacDriver> {
     local_ieee_addr: IeeeAddress,
     /// Pending ZDP request-response table for TSN correlation.
     pending_responses: [PendingZdpResponse; MAX_PENDING_ZDP],
-    /// Whether this Trust Center accepts remote TC-significant permit-join changes.
+    /// Whether this Trust Center accepts remote TC-significant permit-join
+    /// changes.
     trust_center_allow_remote_policy_change: bool,
     /// Whether the Trust Center currently restricts admission to its whitelist.
     trust_center_use_whitelist: bool,
@@ -323,17 +332,17 @@ const MAX_PENDING_ZDP: usize = 4;
 /// A pending ZDP request awaiting its response.
 #[derive(Clone)]
 struct PendingZdpResponse {
-    active: bool,
-    tsn: u8,
+    active:         bool,
+    tsn:            u8,
     /// Expected response cluster ID.
-    rsp_cluster: u16,
+    rsp_cluster:    u16,
     /// Destination the request was sent to. A unicast request only accepts
     /// a response from that node; a broadcast request accepts any responder.
-    peer: ShortAddress,
+    peer:           ShortAddress,
     /// Response payload (copied when received).
-    payload: heapless::Vec<u8, 128>,
+    payload:        heapless::Vec<u8, 128>,
     /// Whether the response has been received.
-    completed: bool,
+    completed:      bool,
     /// Collection window for one-to-many responses such as Parent Announce.
     ///
     /// Zero for the ordinary single-response requests managed by their caller.
@@ -343,12 +352,12 @@ struct PendingZdpResponse {
 impl Default for PendingZdpResponse {
     fn default() -> Self {
         Self {
-            active: false,
-            tsn: 0,
-            rsp_cluster: 0,
-            peer: ShortAddress::BROADCAST,
-            payload: heapless::Vec::new(),
-            completed: false,
+            active:         false,
+            tsn:            0,
+            rsp_cluster:    0,
+            peer:           ShortAddress::BROADCAST,
+            payload:        heapless::Vec::new(),
+            completed:      false,
             remaining_secs: 0,
         }
     }
@@ -382,7 +391,8 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// Construct a ZDO layer directly into caller-provided storage.
     ///
     /// # Safety
-    /// `slot` must point to valid, properly aligned, uninitialized storage for `Self`.
+    /// `slot` must point to valid, properly aligned, uninitialized storage for
+    /// `Self`.
     #[inline(never)]
     pub unsafe fn write_into(slot: *mut Self, mac: M, device_type: zigbee_nwk::DeviceType) {
         unsafe {
@@ -422,20 +432,16 @@ impl<M: MacDriver> ZdoLayer<M> {
             let ieee = &self.aps.nwk().nib().ieee_address;
             // Little-endian EUI-64: the low bytes are the device-specific
             // serial, the high bytes the (shared) OUI.
-            self.seq ^=
-                (micros ^ (micros >> 8) ^ (micros >> 16)) as u8 ^ ieee[0] ^ ieee[1].rotate_left(4);
+            self.seq ^= (micros ^ (micros >> 8) ^ (micros >> 16)) as u8 ^ ieee[0] ^ ieee[1].rotate_left(4);
         }
         let s = self.seq;
         self.seq = self.seq.wrapping_add(1);
         s
     }
 
-    /// Synchronize the Trust Center policy used by incoming Mgmt_Permit_Joining requests.
-    pub fn set_trust_center_permit_joining_policy(
-        &mut self,
-        allow_remote_policy_change: bool,
-        use_whitelist: bool,
-    ) {
+    /// Synchronize the Trust Center policy used by incoming Mgmt_Permit_Joining
+    /// requests.
+    pub fn set_trust_center_permit_joining_policy(&mut self, allow_remote_policy_change: bool, use_whitelist: bool) {
         self.trust_center_allow_remote_policy_change = allow_remote_policy_change;
         self.trust_center_use_whitelist = use_whitelist;
     }
@@ -490,12 +496,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 Some(source) => !crate::handler::is_unicast_short(slot.peer) || slot.peer == source,
                 None => true,
             };
-            if slot.active
-                && !slot.completed
-                && slot.rsp_cluster == cluster
-                && slot.tsn == tsn
-                && peer_matches
-            {
+            if slot.active && !slot.completed && slot.rsp_cluster == cluster && slot.tsn == tsn && peer_matches {
                 slot.payload.clear();
                 for &b in payload {
                     let _ = slot.payload.push(b);
@@ -507,7 +508,8 @@ impl<M: MacDriver> ZdoLayer<M> {
         false
     }
 
-    /// Check if a pending request at the given slot has completed and take the result.
+    /// Check if a pending request at the given slot has completed and take the
+    /// result.
     pub fn take_response(&mut self, slot: usize) -> Option<heapless::Vec<u8, 128>> {
         if slot < MAX_PENDING_ZDP && self.pending_responses[slot].completed {
             self.pending_responses[slot].active = false;
@@ -543,18 +545,10 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 
     /// Number of currently allocated pending request slots.
-    pub fn pending_count(&self) -> usize {
-        self.pending_responses
-            .iter()
-            .filter(|slot| slot.active)
-            .count()
-    }
+    pub fn pending_count(&self) -> usize { self.pending_responses.iter().filter(|slot| slot.active).count() }
 
     /// Route an incoming ZDP response into the pending client-request table.
-    pub fn deliver_client_response(
-        &mut self,
-        indication: &zigbee_aps::apsde::ApsdeDataIndication<'_>,
-    ) -> bool {
+    pub fn deliver_client_response(&mut self, indication: &zigbee_aps::apsde::ApsdeDataIndication<'_>) -> bool {
         if indication.dst_endpoint != ZDO_ENDPOINT
             || indication.profile_id != ZDP_PROFILE_ID
             || indication.payload.is_empty()
@@ -566,39 +560,24 @@ impl<M: MacDriver> ZdoLayer<M> {
             zigbee_aps::ApsAddress::Short(source) => Some(source),
             _ => None,
         };
-        self.deliver_response_from(
-            source,
-            indication.cluster_id,
-            indication.payload[0],
-            &indication.payload[1..],
-        )
+        self.deliver_response_from(source, indication.cluster_id, indication.payload[0], &indication.payload[1..])
     }
 
     // ── Layer access ────────────────────────────────────────
 
     /// Immutable reference to the underlying APS layer.
-    pub fn aps(&self) -> &ApsLayer<M> {
-        &self.aps
-    }
+    pub fn aps(&self) -> &ApsLayer<M> { &self.aps }
 
     /// Mutable reference to the underlying APS layer.
-    pub fn aps_mut(&mut self) -> &mut ApsLayer<M> {
-        &mut self.aps
-    }
+    pub fn aps_mut(&mut self) -> &mut ApsLayer<M> { &mut self.aps }
 
     /// Shortcut: immutable reference to the NWK layer.
-    pub fn nwk(&self) -> &NwkLayer<M> {
-        self.aps.nwk()
-    }
+    pub fn nwk(&self) -> &NwkLayer<M> { self.aps.nwk() }
 
     /// Shortcut: mutable reference to the NWK layer.
-    pub fn nwk_mut(&mut self) -> &mut NwkLayer<M> {
-        self.aps.nwk_mut()
-    }
+    pub fn nwk_mut(&mut self) -> &mut NwkLayer<M> { self.aps.nwk_mut() }
 
-    pub fn diagnostics(&self) -> ZdoDiagnostics {
-        self.diagnostics
-    }
+    pub fn diagnostics(&self) -> ZdoDiagnostics { self.diagnostics }
 
     // ── Endpoint registry ───────────────────────────────────
 
@@ -608,14 +587,10 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 
     /// Return the list of registered simple descriptors.
-    pub fn endpoints(&self) -> &[SimpleDescriptor] {
-        &self.endpoints
-    }
+    pub fn endpoints(&self) -> &[SimpleDescriptor] { &self.endpoints }
 
     /// Backwards-compatible alias for [`Self::endpoints`].
-    pub fn local_descriptors(&self) -> &[SimpleDescriptor] {
-        &self.endpoints
-    }
+    pub fn local_descriptors(&self) -> &[SimpleDescriptor] { &self.endpoints }
 
     /// Find a registered simple descriptor by endpoint number.
     pub fn find_endpoint(&self, ep: u8) -> Option<&SimpleDescriptor> {
@@ -623,41 +598,27 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 
     /// Backwards-compatible alias for [`Self::find_endpoint`].
-    pub fn get_local_descriptor(&self, endpoint: u8) -> Option<&SimpleDescriptor> {
-        self.find_endpoint(endpoint)
-    }
+    pub fn get_local_descriptor(&self, endpoint: u8) -> Option<&SimpleDescriptor> { self.find_endpoint(endpoint) }
 
     // ── Node / power descriptors ────────────────────────────
 
-    pub fn set_node_descriptor(&mut self, desc: NodeDescriptor) {
-        self.node_descriptor = desc;
-    }
-    pub fn node_descriptor(&self) -> &NodeDescriptor {
-        &self.node_descriptor
-    }
+    pub fn set_node_descriptor(&mut self, desc: NodeDescriptor) { self.node_descriptor = desc; }
 
-    pub fn set_power_descriptor(&mut self, desc: PowerDescriptor) {
-        self.power_descriptor = desc;
-    }
-    pub fn power_descriptor(&self) -> &PowerDescriptor {
-        &self.power_descriptor
-    }
+    pub fn node_descriptor(&self) -> &NodeDescriptor { &self.node_descriptor }
+
+    pub fn set_power_descriptor(&mut self, desc: PowerDescriptor) { self.power_descriptor = desc; }
+
+    pub fn power_descriptor(&self) -> &PowerDescriptor { &self.power_descriptor }
 
     // ── Local addresses ─────────────────────────────────────
 
-    pub fn set_local_nwk_addr(&mut self, addr: ShortAddress) {
-        self.local_nwk_addr = addr;
-    }
-    pub fn local_nwk_addr(&self) -> ShortAddress {
-        self.local_nwk_addr
-    }
+    pub fn set_local_nwk_addr(&mut self, addr: ShortAddress) { self.local_nwk_addr = addr; }
 
-    pub fn set_local_ieee_addr(&mut self, addr: IeeeAddress) {
-        self.local_ieee_addr = addr;
-    }
-    pub fn local_ieee_addr(&self) -> IeeeAddress {
-        self.local_ieee_addr
-    }
+    pub fn local_nwk_addr(&self) -> ShortAddress { self.local_nwk_addr }
+
+    pub fn set_local_ieee_addr(&mut self, addr: IeeeAddress) { self.local_ieee_addr = addr; }
+
+    pub fn local_ieee_addr(&self) -> IeeeAddress { self.local_ieee_addr }
 
     // ── Internal helpers used by handler / device_announce ───
 
@@ -669,14 +630,8 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// descriptor or management response through a transient route failure.
     /// Broadcasts are never acknowledged; `send_zdp_broadcast` routes through
     /// here with a broadcast address and must not set the bit.
-    async fn send_zdp_unicast(
-        &mut self,
-        dst: ShortAddress,
-        cluster_id: u16,
-        payload: &[u8],
-    ) -> Result<(), ZdoError> {
-        use zigbee_aps::apsde::ApsdeDataRequest;
-        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions};
+    async fn send_zdp_unicast(&mut self, dst: ShortAddress, cluster_id: u16, payload: &[u8]) -> Result<(), ZdoError> {
+        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
 
         let req = ApsdeDataRequest {
             dst_addr_mode: ApsAddressMode::Short,
@@ -695,21 +650,12 @@ impl<M: MacDriver> ZdoLayer<M> {
             alias_src_addr: None,
             alias_seq: None,
         };
-        self.aps
-            .apsde_data_request(&req)
-            .await
-            .map(|_| ())
-            .map_err(ZdoError::ApsError)
+        self.aps.apsde_data_request(&req).await.map(|_| ()).map_err(ZdoError::ApsError)
     }
 
     /// Send a ZDP broadcast frame (to 0xFFFD — RxOnWhenIdle devices).
-    async fn send_zdp_broadcast(
-        &mut self,
-        cluster_id: u16,
-        payload: &[u8],
-    ) -> Result<(), ZdoError> {
-        self.send_zdp_broadcast_to(BROADCAST_RX_ON_IDLE, cluster_id, payload)
-            .await
+    async fn send_zdp_broadcast(&mut self, cluster_id: u16, payload: &[u8]) -> Result<(), ZdoError> {
+        self.send_zdp_broadcast_to(BROADCAST_RX_ON_IDLE, cluster_id, payload).await
     }
 
     /// Send a ZDP broadcast frame to an explicit broadcast address.
@@ -723,8 +669,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         cluster_id: u16,
         payload: &[u8],
     ) -> Result<(), ZdoError> {
-        self.send_zdp_unicast(ShortAddress(destination), cluster_id, payload)
-            .await
+        self.send_zdp_unicast(ShortAddress(destination), cluster_id, payload).await
     }
 
     // ── ZDP outgoing request helpers (used by BDB / app) ────
@@ -733,24 +678,14 @@ impl<M: MacDriver> ZdoLayer<M> {
     ///
     /// Provided for backwards compatibility — prefer
     /// [`Self::send_device_annce`] for the full implementation.
-    pub async fn device_annce(
-        &mut self,
-        nwk_addr: ShortAddress,
-        ieee_addr: IeeeAddress,
-    ) -> Result<(), ZdpStatus> {
+    pub async fn device_annce(&mut self, nwk_addr: ShortAddress, ieee_addr: IeeeAddress) -> Result<(), ZdpStatus> {
         let mut buf = [0u8; 12]; // TSN(1) + NWK_addr(2) + IEEE_addr(8) + Cap(1)
         buf[0] = self.next_seq();
         buf[1..3].copy_from_slice(&nwk_addr.0.to_le_bytes());
         buf[3..11].copy_from_slice(&ieee_addr);
         buf[11] = self.node_descriptor.mac_capabilities;
-        log::debug!(
-            "[ZDO] Device_annce nwk=0x{:04X} ieee={:02X?}",
-            nwk_addr.0,
-            ieee_addr,
-        );
-        self.send_zdp_broadcast(DEVICE_ANNCE, &buf)
-            .await
-            .map_err(|_| ZdpStatus::NotActive)
+        log::debug!("[ZDO] Device_annce nwk=0x{:04X} ieee={:02X?}", nwk_addr.0, ieee_addr,);
+        self.send_zdp_broadcast(DEVICE_ANNCE, &buf).await.map_err(|_| ZdpStatus::NotActive)
     }
 
     /// Send a unicast ZDP request whose first byte is reserved for the TSN
@@ -767,20 +702,9 @@ impl<M: MacDriver> ZdoLayer<M> {
     ) -> Result<(usize, u8), ZdpStatus> {
         let tsn = self.next_seq();
         frame[0] = tsn;
-        let slot = self
-            .register_pending(tsn, response_cluster, dst)
-            .ok_or(ZdpStatus::TableFull)?;
-        log::debug!(
-            "[ZDO] request cluster=0x{:04X} dst=0x{:04X} tsn={}",
-            request_cluster,
-            dst.0,
-            tsn
-        );
-        if self
-            .send_zdp_unicast(dst, request_cluster, frame)
-            .await
-            .is_err()
-        {
+        let slot = self.register_pending(tsn, response_cluster, dst).ok_or(ZdpStatus::TableFull)?;
+        log::debug!("[ZDO] request cluster=0x{:04X} dst=0x{:04X} tsn={}", request_cluster, dst.0, tsn);
+        if self.send_zdp_unicast(dst, request_cluster, frame).await.is_err() {
             self.cancel_pending(slot);
             return Err(ZdpStatus::NotActive);
         }
@@ -791,9 +715,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     pub async fn start_node_desc_req(&mut self, dst: ShortAddress) -> Result<usize, ZdpStatus> {
         let mut buf = [0u8; 3];
         buf[1..3].copy_from_slice(&dst.0.to_le_bytes());
-        self.start_request(dst, NODE_DESC_REQ, NODE_DESC_RSP, &mut buf)
-            .await
-            .map(|(slot, _)| slot)
+        self.start_request(dst, NODE_DESC_REQ, NODE_DESC_RSP, &mut buf).await.map(|(slot, _)| slot)
     }
 
     /// Send Mgmt_Permit_Joining_req (ZDP cluster 0x0036).
@@ -807,15 +729,8 @@ impl<M: MacDriver> ZdoLayer<M> {
         buf[0] = self.next_seq();
         buf[1] = duration;
         buf[2] = if tc_significance { 1 } else { 0 };
-        log::debug!(
-            "[ZDO] Mgmt_Permit_Joining_req dst=0x{:04X} dur={} tc={}",
-            dst.0,
-            duration,
-            tc_significance,
-        );
-        self.send_zdp_unicast(dst, MGMT_PERMIT_JOINING_REQ, &buf[..3])
-            .await
-            .map_err(|_| ZdpStatus::NotActive)
+        log::debug!("[ZDO] Mgmt_Permit_Joining_req dst=0x{:04X} dur={} tc={}", dst.0, duration, tc_significance,);
+        self.send_zdp_unicast(dst, MGMT_PERMIT_JOINING_REQ, &buf[..3]).await.map_err(|_| ZdpStatus::NotActive)
     }
 
     /// Request a Simple_Desc from a remote node.
@@ -842,16 +757,11 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// (and must [`Self::cancel_pending`] it on timeout) from its own bounded
     /// tick/poll step, so normal ZDO/ZCL traffic keeps flowing while the
     /// asynchronous `Simple_Desc_rsp` is in flight.
-    pub async fn start_simple_desc_req(
-        &mut self,
-        dst: ShortAddress,
-        endpoint: u8,
-    ) -> Result<(usize, u8), ZdpStatus> {
+    pub async fn start_simple_desc_req(&mut self, dst: ShortAddress, endpoint: u8) -> Result<(usize, u8), ZdpStatus> {
         let mut buf = [0u8; 4]; // TSN(1) + NWK_addr(2) + endpoint(1)
         buf[1..3].copy_from_slice(&dst.0.to_le_bytes());
         buf[3] = endpoint;
-        self.start_request(dst, SIMPLE_DESC_REQ, SIMPLE_DESC_RSP, &mut buf)
-            .await
+        self.start_request(dst, SIMPLE_DESC_REQ, SIMPLE_DESC_RSP, &mut buf).await
     }
 
     /// Start an event-driven IEEE_addr_req (resolve NWK address → IEEE
@@ -861,17 +771,13 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// Always requests [`crate::discovery::RequestType::Single`] — Finding &
     /// Binding and other callers only need the address of the single queried
     /// device, never its associated-device list.
-    pub async fn start_ieee_addr_req(
-        &mut self,
-        dst: ShortAddress,
-    ) -> Result<(usize, u8), ZdpStatus> {
+    pub async fn start_ieee_addr_req(&mut self, dst: ShortAddress) -> Result<(usize, u8), ZdpStatus> {
         // TSN(1) + NWK_addr_of_interest(2) + request_type(1) + start_index(1)
         let mut buf = [0u8; 5];
         buf[1..3].copy_from_slice(&dst.0.to_le_bytes());
         buf[3] = crate::discovery::RequestType::Single as u8;
         buf[4] = 0; // start_index — unused for a Single request
-        self.start_request(dst, IEEE_ADDR_REQ, IEEE_ADDR_RSP, &mut buf)
-            .await
+        self.start_request(dst, IEEE_ADDR_REQ, IEEE_ADDR_RSP, &mut buf).await
     }
 
     /// Return the transaction-sequence number registered for a pending
@@ -887,14 +793,10 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// Start an event-driven Active_EP_req and return its pending-response
     /// slot and transaction-sequence number.
-    pub async fn start_active_ep_req(
-        &mut self,
-        dst: ShortAddress,
-    ) -> Result<(usize, u8), ZdpStatus> {
+    pub async fn start_active_ep_req(&mut self, dst: ShortAddress) -> Result<(usize, u8), ZdpStatus> {
         let mut buf = [0u8; 3]; // TSN(1) + NWK_addr_of_interest(2)
         buf[1..3].copy_from_slice(&dst.0.to_le_bytes());
-        self.start_request(dst, ACTIVE_EP_REQ, ACTIVE_EP_RSP, &mut buf)
-            .await
+        self.start_request(dst, ACTIVE_EP_REQ, ACTIVE_EP_RSP, &mut buf).await
     }
 
     /// Request active endpoints from a remote node.
@@ -904,10 +806,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// released and `Timeout` is returned. Use [`Self::start_active_ep_req`]
     /// plus [`Self::take_response`] instead.
     #[deprecated(note = "use start_active_ep_req plus take_response")]
-    pub async fn active_ep_req(
-        &mut self,
-        dst: ShortAddress,
-    ) -> Result<heapless::Vec<u8, 32>, ZdpStatus> {
+    pub async fn active_ep_req(&mut self, dst: ShortAddress) -> Result<heapless::Vec<u8, 32>, ZdpStatus> {
         let (slot, _) = self.start_active_ep_req(dst).await?;
         self.cancel_pending(slot);
         Err(ZdpStatus::Timeout)
@@ -916,24 +815,14 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// Start an event-driven Bind_req (0x0021) and return its pending-response
     /// slot and transaction-sequence number. The `Bind_rsp` status byte is
     /// returned by [`Self::take_response`].
-    pub async fn start_bind_req(
-        &mut self,
-        dst: ShortAddress,
-        request: &BindReq,
-    ) -> Result<(usize, u8), ZdpStatus> {
-        self.start_binding_req(dst, BIND_REQ, BIND_RSP, request)
-            .await
+    pub async fn start_bind_req(&mut self, dst: ShortAddress, request: &BindReq) -> Result<(usize, u8), ZdpStatus> {
+        self.start_binding_req(dst, BIND_REQ, BIND_RSP, request).await
     }
 
     /// Start an event-driven Unbind_req (0x0022) and return its
     /// pending-response slot and transaction-sequence number.
-    pub async fn start_unbind_req(
-        &mut self,
-        dst: ShortAddress,
-        request: &BindReq,
-    ) -> Result<(usize, u8), ZdpStatus> {
-        self.start_binding_req(dst, UNBIND_REQ, UNBIND_RSP, request)
-            .await
+    pub async fn start_unbind_req(&mut self, dst: ShortAddress, request: &BindReq) -> Result<(usize, u8), ZdpStatus> {
+        self.start_binding_req(dst, UNBIND_REQ, UNBIND_RSP, request).await
     }
 
     async fn start_binding_req(
@@ -944,11 +833,8 @@ impl<M: MacDriver> ZdoLayer<M> {
         request: &BindReq,
     ) -> Result<(usize, u8), ZdpStatus> {
         let mut buf = [0u8; 1 + 21]; // TSN(1) + largest Bind_req payload
-        let len = request
-            .serialize(&mut buf[1..])
-            .map_err(|_| ZdpStatus::InvRequestType)?;
-        self.start_request(dst, request_cluster, response_cluster, &mut buf[..1 + len])
-            .await
+        let len = request.serialize(&mut buf[1..]).map_err(|_| ZdpStatus::InvRequestType)?;
+        self.start_request(dst, request_cluster, response_cluster, &mut buf[..1 + len]).await
     }
 
     /// Create a binding on a remote device via Bind_req (0x0021).
@@ -957,14 +843,8 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// payload (including `DstAddrMode`, `DstAddress` and `DstEndp`) but no
     /// response slot is held, because this signature cannot hand one back.
     /// Use [`Self::start_bind_req`] to observe the `Bind_rsp` status.
-    pub async fn bind_req(
-        &mut self,
-        dst: ShortAddress,
-        entry: &BindingEntry,
-    ) -> Result<(), ZdpStatus> {
-        let (slot, _) = self
-            .start_bind_req(dst, &bind_req_from_entry(entry))
-            .await?;
+    pub async fn bind_req(&mut self, dst: ShortAddress, entry: &BindingEntry) -> Result<(), ZdpStatus> {
+        let (slot, _) = self.start_bind_req(dst, &bind_req_from_entry(entry)).await?;
         self.cancel_pending(slot);
         Ok(())
     }
@@ -973,14 +853,8 @@ impl<M: MacDriver> ZdoLayer<M> {
     ///
     /// Fire-and-forget like [`Self::bind_req`]; use
     /// [`Self::start_unbind_req`] to observe the `Unbind_rsp` status.
-    pub async fn unbind_req(
-        &mut self,
-        dst: ShortAddress,
-        entry: &BindingEntry,
-    ) -> Result<(), ZdpStatus> {
-        let (slot, _) = self
-            .start_unbind_req(dst, &bind_req_from_entry(entry))
-            .await?;
+    pub async fn unbind_req(&mut self, dst: ShortAddress, entry: &BindingEntry) -> Result<(), ZdpStatus> {
+        let (slot, _) = self.start_unbind_req(dst, &bind_req_from_entry(entry)).await?;
         self.cancel_pending(slot);
         Ok(())
     }
@@ -1014,8 +888,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 off += 2;
             }
         }
-        self.start_request(dst, MATCH_DESC_REQ, MATCH_DESC_RSP, &mut buf[..off])
-            .await
+        self.start_request(dst, MATCH_DESC_REQ, MATCH_DESC_RSP, &mut buf[..off]).await
     }
 
     /// Send Match_Desc_req to discover endpoints with matching clusters.
@@ -1030,9 +903,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         input_clusters: &[u16],
         output_clusters: &[u16],
     ) -> Result<heapless::Vec<u8, 32>, ZdpStatus> {
-        let (slot, _) = self
-            .start_match_desc_req(dst, profile_id, input_clusters, output_clusters)
-            .await?;
+        let (slot, _) = self.start_match_desc_req(dst, profile_id, input_clusters, output_clusters).await?;
         self.cancel_pending(slot);
         Err(ZdpStatus::Timeout)
     }
@@ -1045,32 +916,18 @@ impl<M: MacDriver> ZdoLayer<M> {
         channel_mask: ChannelMask,
         scan_duration: u8,
     ) -> Result<heapless::Vec<NetworkDescriptor, 16>, ZdpStatus> {
-        self.nwk_mut()
-            .nlme_network_discovery(channel_mask, scan_duration)
-            .await
-            .map_err(ZdpStatus::from)
+        self.nwk_mut().nlme_network_discovery(channel_mask, scan_duration).await.map_err(ZdpStatus::from)
     }
 
     /// Join a network (wraps NLME-JOIN with association method).
-    pub async fn nlme_join(
-        &mut self,
-        network: &NetworkDescriptor,
-    ) -> Result<ShortAddress, ZdpStatus> {
-        self.nwk_mut()
-            .nlme_join_association(network)
-            .await
-            .map_err(ZdpStatus::from)
+    pub async fn nlme_join(&mut self, network: &NetworkDescriptor) -> Result<ShortAddress, ZdpStatus> {
+        self.nwk_mut().nlme_join_association(network).await.map_err(ZdpStatus::from)
     }
 
-    /// Rejoin an existing network using the stored NWK key (wraps NLME-JOIN with Rejoin method).
-    pub async fn nlme_rejoin(
-        &mut self,
-        network: &NetworkDescriptor,
-    ) -> Result<ShortAddress, ZdpStatus> {
-        self.nwk_mut()
-            .nlme_join(network, JoinMethod::Rejoin)
-            .await
-            .map_err(ZdpStatus::from)
+    /// Rejoin an existing network using the stored NWK key (wraps NLME-JOIN
+    /// with Rejoin method).
+    pub async fn nlme_rejoin(&mut self, network: &NetworkDescriptor) -> Result<ShortAddress, ZdpStatus> {
+        self.nwk_mut().nlme_join(network, JoinMethod::Rejoin).await.map_err(ZdpStatus::from)
     }
 
     /// Rejoin with a durable incoming NWK replay commit hook.
@@ -1090,13 +947,9 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// Rejoin a centralized network without NWK security so the Trust Center
     /// can authorize the node and transport the current network key.
-    pub async fn nlme_trust_center_rejoin(
-        &mut self,
-        network: &NetworkDescriptor,
-    ) -> Result<ShortAddress, ZdpStatus> {
+    pub async fn nlme_trust_center_rejoin(&mut self, network: &NetworkDescriptor) -> Result<ShortAddress, ZdpStatus> {
         let mut volatile_commit = |_| true;
-        self.nlme_trust_center_rejoin_with_replay_commit(network, &mut volatile_commit)
-            .await
+        self.nlme_trust_center_rejoin_with_replay_commit(network, &mut volatile_commit).await
     }
 
     /// Trust Center rejoin with a durable incoming NWK replay commit hook.
@@ -1125,26 +978,17 @@ impl<M: MacDriver> ZdoLayer<M> {
         channel_mask: ChannelMask,
         scan_duration: u8,
     ) -> Result<(), ZdpStatus> {
-        self.nwk_mut()
-            .nlme_network_formation(channel_mask, scan_duration)
-            .await
-            .map_err(ZdpStatus::from)
+        self.nwk_mut().nlme_network_formation(channel_mask, scan_duration).await.map_err(ZdpStatus::from)
     }
 
     /// Open or close permit joining (wraps NLME-PERMIT-JOINING).
     pub async fn nlme_permit_joining(&mut self, duration: u8) -> Result<(), ZdpStatus> {
-        self.nwk_mut()
-            .nlme_permit_joining(duration)
-            .await
-            .map_err(ZdpStatus::from)
+        self.nwk_mut().nlme_permit_joining(duration).await.map_err(ZdpStatus::from)
     }
 
     /// Start router operation (wraps NLME-START-ROUTER).
     pub async fn nlme_start_router(&mut self) -> Result<(), ZdpStatus> {
-        self.nwk_mut()
-            .nlme_start_router()
-            .await
-            .map_err(ZdpStatus::from)
+        self.nwk_mut().nlme_start_router().await.map_err(ZdpStatus::from)
     }
 
     /// Leave the current network (wraps NLME-LEAVE).
@@ -1153,17 +997,12 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// whether the device intends to rejoin, which decides how much of the NIB
     /// survives the leave.
     pub async fn nlme_leave(&mut self, rejoin: bool) -> Result<(), ZdpStatus> {
-        self.nwk_mut()
-            .nlme_leave(rejoin)
-            .await
-            .map_err(ZdpStatus::from)
+        self.nwk_mut().nlme_leave(rejoin).await.map_err(ZdpStatus::from)
     }
 
     /// Reset the stack (wraps NLME-RESET).
     pub fn nlme_reset(&mut self, warm_start: bool) -> Result<(), ZdpStatus> {
-        self.nwk_mut()
-            .nlme_reset(warm_start)
-            .map_err(ZdpStatus::from)
+        self.nwk_mut().nlme_reset(warm_start).map_err(ZdpStatus::from)
     }
 }
 
@@ -1171,20 +1010,11 @@ impl<M: MacDriver> ZdoLayer<M> {
 fn bind_req_from_entry(entry: &BindingEntry) -> BindReq {
     let dst = match entry.dst {
         zigbee_aps::binding::BindingDst::Group(group) => BindTarget::Group(group),
-        zigbee_aps::binding::BindingDst::Unicast {
-            dst_addr,
-            dst_endpoint,
-        } => BindTarget::Unicast {
-            dst_addr,
-            dst_endpoint,
+        zigbee_aps::binding::BindingDst::Unicast { dst_addr, dst_endpoint } => {
+            BindTarget::Unicast { dst_addr, dst_endpoint }
         },
     };
-    BindReq {
-        src_addr: entry.src_addr,
-        src_endpoint: entry.src_endpoint,
-        cluster_id: entry.cluster_id,
-        dst,
-    }
+    BindReq { src_addr: entry.src_addr, src_endpoint: entry.src_endpoint, cluster_id: entry.cluster_id, dst }
 }
 
 /// Endpoints registered at run time by a network co-processor host
@@ -1196,15 +1026,8 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// Register `desc`, replacing the endpoint with the same number in place
     /// (its position in `Active_EP_rsp` is kept). Returns the replaced
     /// descriptor; `TableFull` when a new endpoint does not fit.
-    pub fn upsert_endpoint(
-        &mut self,
-        desc: SimpleDescriptor,
-    ) -> Result<Option<SimpleDescriptor>, ZdpStatus> {
-        match self
-            .endpoints
-            .iter_mut()
-            .find(|registered| registered.endpoint == desc.endpoint)
-        {
+    pub fn upsert_endpoint(&mut self, desc: SimpleDescriptor) -> Result<Option<SimpleDescriptor>, ZdpStatus> {
+        match self.endpoints.iter_mut().find(|registered| registered.endpoint == desc.endpoint) {
             Some(registered) => Ok(Some(core::mem::replace(registered, desc))),
             None => self.register_endpoint(desc).map(|()| None),
         }
@@ -1212,10 +1035,7 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// Remove endpoint `endpoint` from the registry; returns its descriptor.
     pub fn unregister_endpoint(&mut self, endpoint: u8) -> Option<SimpleDescriptor> {
-        let index = self
-            .endpoints
-            .iter()
-            .position(|registered| registered.endpoint == endpoint)?;
+        let index = self.endpoints.iter().position(|registered| registered.endpoint == endpoint)?;
         Some(self.endpoints.remove(index))
     }
 }
@@ -1260,10 +1080,7 @@ mod capacity_tests {
         for endpoint in 1..=MAX_LOCAL_ENDPOINTS {
             assert_eq!(zdo.register_endpoint(descriptor(endpoint as u8)), Ok(()));
         }
-        assert_eq!(
-            zdo.register_endpoint(descriptor(240)),
-            Err(ZdpStatus::TableFull)
-        );
+        assert_eq!(zdo.register_endpoint(descriptor(240)), Err(ZdpStatus::TableFull));
     }
 
     #[test]

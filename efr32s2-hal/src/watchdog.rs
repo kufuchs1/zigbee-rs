@@ -4,16 +4,16 @@
 //! `efr32mg2{1,2}_cmu.h`, `em_wdog.c`); identical on xG21 and xG22 apart
 //! from the xG22 bus-clock gate (`CMU_CLKEN0.WDOG0`):
 //!
-//! * `WDOG0` at `0x4A01_8000` (secure alias): `EN` `0x04`, `CFG` `0x08`,
-//!   `CMD` `0x0C`, `STATUS` `0x14` (bit 31 `LOCK`), `SYNCBUSY` `0x24`
-//!   (bit 0 `CMD`); set/clear aliases at `+0x1000`/`+0x2000`.
-//! * `CMU_WDOG0CLKCTRL` at `CMU + 0x200`, `CLKSEL` `ULFRCO = 3` (reset
-//!   value `LFRCO = 1`).
-//! * `CFG` may only change while `EN = 0`; the timeout is
-//!   `2^(3 + PERSEL) + 1` watchdog clock cycles. A `CMD.CLEAR` written while
-//!   a previous clear is still synchronizing is a bus fault, so
-//!   [`Watchdog::kick`] skips a kick while `SYNCBUSY.CMD` is set (as
-//!   `WDOGn_Feed` does): the previous clear is still on its way.
+//! * `WDOG0` at `0x4A01_8000` (secure alias): `EN` `0x04`, `CFG` `0x08`, `CMD`
+//!   `0x0C`, `STATUS` `0x14` (bit 31 `LOCK`), `SYNCBUSY` `0x24` (bit 0 `CMD`);
+//!   set/clear aliases at `+0x1000`/`+0x2000`.
+//! * `CMU_WDOG0CLKCTRL` at `CMU + 0x200`, `CLKSEL` `ULFRCO = 3` (reset value
+//!   `LFRCO = 1`).
+//! * `CFG` may only change while `EN = 0`; the timeout is `2^(3 + PERSEL) + 1`
+//!   watchdog clock cycles. A `CMD.CLEAR` written while a previous clear is
+//!   still synchronizing is a bus fault, so [`Watchdog::kick`] skips a kick
+//!   while `SYNCBUSY.CMD` is set (as `WDOGn_Feed` does): the previous clear is
+//!   still on its way.
 //!
 //! The ULFRCO (nominally 1 kHz) runs in every energy mode down to EM3, so
 //! the longest period is about 262 s. Its frequency is uncalibrated;
@@ -90,24 +90,16 @@ impl Period {
     }
 
     /// `CFG.PERSEL`.
-    pub const fn persel(self) -> u8 {
-        self.persel
-    }
+    pub const fn persel(self) -> u8 { self.persel }
 
     /// Watchdog clock cycles to a reset: `2^(3 + PERSEL) + 1`.
-    pub const fn cycles(self) -> u32 {
-        (1 << (3 + self.persel as u32)) + 1
-    }
+    pub const fn cycles(self) -> u32 { (1 << (3 + self.persel as u32)) + 1 }
 
     /// Shortest timeout, at [`ULFRCO_MAX_HZ`].
-    pub const fn min_ms(self) -> u32 {
-        self.cycles() * 1000 / ULFRCO_MAX_HZ
-    }
+    pub const fn min_ms(self) -> u32 { self.cycles() * 1000 / ULFRCO_MAX_HZ }
 
     /// Nominal timeout at 1 kHz.
-    pub const fn nominal_ms(self) -> u32 {
-        self.cycles()
-    }
+    pub const fn nominal_ms(self) -> u32 { self.cycles() }
 }
 
 /// Exclusive ownership of WDOG0.
@@ -116,9 +108,7 @@ pub struct WdogToken {
 }
 
 impl WdogToken {
-    pub(crate) const fn new() -> Self {
-        Self { _private: () }
-    }
+    pub(crate) const fn new() -> Self { Self { _private: () } }
 }
 
 /// Why [`Watchdog::arm`] refused.
@@ -152,10 +142,7 @@ impl Watchdog {
         hw::write(CMU_WDOG0CLKCTRL, CMU_WDOG0CLKCTRL_ULFRCO);
         // CLRSRC = software, EM2RUN = EM3RUN = 0, EM4BLOCK = 0,
         // DEBUGRUN = 0, no warning or window, reset enabled.
-        hw::write(
-            WDOG_CFG,
-            u32::from(period.persel()) << WDOG_CFG_PERSEL_SHIFT,
-        );
+        hw::write(WDOG_CFG, u32::from(period.persel()) << WDOG_CFG_PERSEL_SHIFT);
         hw::write(WDOG_EN + SET, WDOG_EN_EN);
         Ok(Self { token })
     }
@@ -208,23 +195,17 @@ mod hw {
         unsafe { core::ptr::write_volatile(address as *mut u32, value) }
     }
 
-    pub fn critical(f: impl FnOnce()) {
-        cortex_m::interrupt::free(|_| f());
-    }
+    pub fn critical(f: impl FnOnce()) { cortex_m::interrupt::free(|_| f()); }
 }
 
 /// Host builds: no registers (an idle, unlocked, disabled watchdog).
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
 mod hw {
-    pub fn read(_address: u32) -> u32 {
-        0
-    }
+    pub fn read(_address: u32) -> u32 { 0 }
 
     pub fn write(_address: u32, _value: u32) {}
 
-    pub fn critical(f: impl FnOnce()) {
-        f();
-    }
+    pub fn critical(f: impl FnOnce()) { f(); }
 }
 
 #[cfg(test)]
@@ -249,23 +230,13 @@ mod tests {
         assert!(eight.min_ms() >= 8_000);
         assert!(Period { persel: 10 }.min_ms() < 8_000);
         assert_eq!(eight.nominal_ms(), 16_385);
-        assert_eq!(
-            Period::from_ms(MAX_PERIOD_MS).map(Period::persel),
-            Some(PERSEL_MAX)
-        );
+        assert_eq!(Period::from_ms(MAX_PERIOD_MS).map(Period::persel), Some(PERSEL_MAX));
         assert_eq!(Period::from_ms(MAX_PERIOD_MS + 1), None);
         for ms in [1, 9, 10, 100, 999, 1_000, 30_000, 60_000, MAX_PERIOD_MS] {
             let period = Period::from_ms(ms).unwrap();
             assert!(period.min_ms() >= ms, "{ms}");
             if period.persel() > 0 {
-                assert!(
-                    Period {
-                        persel: period.persel() - 1
-                    }
-                    .min_ms()
-                        < ms,
-                    "{ms}"
-                );
+                assert!(Period { persel: period.persel() - 1 }.min_ms() < ms, "{ms}");
             }
         }
     }

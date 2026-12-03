@@ -1,8 +1,11 @@
 //! Write Attributes command (0x02) and Write Attributes Response (0x03).
 
-use crate::attribute::AttributeStore;
-use crate::data_types::{ZclDataType, ZclValue, data_type_size};
-use crate::{AttributeId, ZclStatus};
+use crate::{
+    AttributeId,
+    ZclStatus,
+    attribute::AttributeStore,
+    data_types::{ZclDataType, ZclValue, data_type_size},
+};
 
 /// Maximum number of attributes in a single write request / response.
 pub const MAX_WRITE_ATTRS: usize = 16;
@@ -10,9 +13,9 @@ pub const MAX_WRITE_ATTRS: usize = 16;
 /// A single write record: attribute to write, its data type, and the value.
 #[derive(Debug, Clone)]
 pub struct WriteAttributeRecord {
-    pub id: AttributeId,
+    pub id:        AttributeId,
     pub data_type: ZclDataType,
-    pub value: ZclValue,
+    pub value:     ZclValue,
 }
 
 /// Write Attributes request.
@@ -25,7 +28,7 @@ pub struct WriteAttributesRequest {
 #[derive(Debug, Clone, Copy)]
 pub struct WriteAttributeStatusRecord {
     pub status: ZclStatus,
-    pub id: AttributeId,
+    pub id:     AttributeId,
 }
 
 /// Write Attributes Response.
@@ -47,14 +50,14 @@ pub struct WriteAttributeParseFailure {
     /// Zero-based index of this record within the original request.
     pub ordinal: u8,
     /// Status to report for this record.
-    pub record: WriteAttributeStatusRecord,
+    pub record:  WriteAttributeStatusRecord,
 }
 
 /// Decoded records plus attribute-specific failures that do not invalidate
 /// other writes in the same command.
 #[derive(Debug, Clone)]
 pub struct WriteAttributesParseOutcome {
-    pub request: WriteAttributesRequest,
+    pub request:            WriteAttributesRequest,
     /// Per-record failures found while parsing (disabled/unsupported data
     /// type → INVALID_DATA_TYPE, string over capacity → INVALID_VALUE), each
     /// carrying its original request ordinal so the response can be
@@ -73,12 +76,10 @@ impl WriteAttributesParseOutcome {
     /// in order. Duplicate attribute IDs therefore stay unambiguous.
     ///
     /// `applied` is expected to hold exactly one status per supported record
-    /// (as produced by [`process_write_dyn`] / [`validate_write_undivided_dyn`]).
+    /// (as produced by [`process_write_dyn`] /
+    /// [`validate_write_undivided_dyn`]).
     #[inline(never)]
-    pub fn merge_in_request_order(
-        &self,
-        applied: &WriteAttributesResponse,
-    ) -> WriteAttributesResponse {
+    pub fn merge_in_request_order(&self, applied: &WriteAttributesResponse) -> WriteAttributesResponse {
         let mut records = heapless::Vec::new();
         let mut fails = self.invalid_data_types.iter().peekable();
         let mut applied = applied.records.iter().copied();
@@ -110,17 +111,11 @@ impl WriteAttributesRequest {
     /// Parse from ZCL payload bytes.
     pub fn parse(data: &[u8]) -> Option<Self> {
         let outcome = Self::parse_checked(data).ok()?;
-        if outcome.invalid_data_types.is_empty() {
-            Some(outcome.request)
-        } else {
-            None
-        }
+        if outcome.invalid_data_types.is_empty() { Some(outcome.request) } else { None }
     }
 
     /// Parse while preserving disabled data types for per-attribute ZCL errors.
-    pub fn parse_checked(
-        data: &[u8],
-    ) -> Result<WriteAttributesParseOutcome, WriteAttributesParseError> {
+    pub fn parse_checked(data: &[u8]) -> Result<WriteAttributesParseOutcome, WriteAttributesParseError> {
         // A ZCL Write Attributes command must carry at least one write record.
         // An empty payload is malformed; accepting it would serialize a
         // vacuous "all writes succeeded" response for a request that wrote
@@ -148,32 +143,21 @@ impl WriteAttributesRequest {
             if let Some((value, consumed)) = ZclValue::deserialize(dt, &data[i..]) {
                 i += consumed;
                 records
-                    .push(WriteAttributeRecord {
-                        id,
-                        data_type: dt,
-                        value,
-                    })
+                    .push(WriteAttributeRecord { id, data_type: dt, value })
                     .map_err(|_| WriteAttributesParseError::Malformed)?;
                 continue;
             }
             // The value cannot be stored (disabled type, or a string longer
             // than the inline capacity): if it is still well-delimited, skip
             // it and fail only this record.
-            let (skip, status) = if matches!(dt, ZclDataType::OctetString | ZclDataType::CharString)
-            {
+            let (skip, status) = if matches!(dt, ZclDataType::OctetString | ZclDataType::CharString) {
                 // 0xFF denotes an invalid string with no payload.
                 let n = *data.get(i).ok_or(WriteAttributesParseError::Malformed)?;
-                (
-                    1 + if n == 0xFF { 0 } else { n as usize },
-                    ZclStatus::InvalidValue,
-                )
+                (1 + if n == 0xFF { 0 } else { n as usize }, ZclStatus::InvalidValue)
             } else {
                 // Fixed-size value of a disabled type. Long (16-bit) strings
                 // have no fixed size and remain malformed.
-                (
-                    data_type_size(dt).ok_or(WriteAttributesParseError::Malformed)?,
-                    ZclStatus::InvalidDataType,
-                )
+                (data_type_size(dt).ok_or(WriteAttributesParseError::Malformed)?, ZclStatus::InvalidDataType)
             };
             if i + skip > data.len() {
                 return Err(WriteAttributesParseError::Malformed);
@@ -182,14 +166,11 @@ impl WriteAttributesRequest {
             invalid_data_types
                 .push(WriteAttributeParseFailure {
                     ordinal: (record_count - 1) as u8,
-                    record: WriteAttributeStatusRecord { status, id },
+                    record:  WriteAttributeStatusRecord { status, id },
                 })
                 .map_err(|_| WriteAttributesParseError::Malformed)?;
         }
-        Ok(WriteAttributesParseOutcome {
-            request: Self { records },
-            invalid_data_types,
-        })
+        Ok(WriteAttributesParseOutcome { request: Self { records }, invalid_data_types })
     }
 
     /// Serialize to ZCL payload bytes. Returns bytes written.
@@ -294,14 +275,9 @@ pub fn process_write_undivided<const N: usize>(
         // All success → single success status
         let mut ok_records = heapless::Vec::new();
         for rec in &request.records {
-            let _ = ok_records.push(WriteAttributeStatusRecord {
-                status: ZclStatus::Success,
-                id: rec.id,
-            });
+            let _ = ok_records.push(WriteAttributeStatusRecord { status: ZclStatus::Success, id: rec.id });
         }
-        return WriteAttributesResponse {
-            records: ok_records,
-        };
+        return WriteAttributesResponse { records: ok_records };
     }
 
     WriteAttributesResponse { records }
@@ -329,7 +305,8 @@ pub fn process_write_dyn(
     WriteAttributesResponse { records }
 }
 
-/// Process a Write Attributes No Response request (command 0x05) using type-erased store.
+/// Process a Write Attributes No Response request (command 0x05) using
+/// type-erased store.
 ///
 /// Applies every record through the shared [`process_write_dyn`] engine and
 /// discards the collected status, since command 0x05 must not emit a response.
@@ -340,19 +317,17 @@ pub fn process_write_no_response_dyn(
     let _ = process_write_dyn(store, request);
 }
 
-/// Process a Write Attributes Undivided request (command 0x03) using type-erased store.
+/// Process a Write Attributes Undivided request (command 0x03) using
+/// type-erased store.
 ///
-/// All-or-nothing: validates every write first; if any would fail, none are applied.
+/// All-or-nothing: validates every write first; if any would fail, none are
+/// applied.
 pub fn process_write_undivided_dyn(
     store: &mut dyn crate::clusters::AttributeStoreMutAccess,
     request: &WriteAttributesRequest,
 ) -> WriteAttributesResponse {
     let validation = validate_write_undivided_dyn(store, request);
-    if validation
-        .records
-        .iter()
-        .any(|record| record.status != ZclStatus::Success)
-    {
+    if validation.records.iter().any(|record| record.status != ZclStatus::Success) {
         return validation;
     }
 
@@ -390,17 +365,19 @@ mod tests {
     use super::WriteAttributesRequest;
     #[cfg(not(feature = "float32"))]
     use super::{
-        WriteAttributeRecord, process_write_dyn, process_write_no_response_dyn,
-        process_write_undivided_dyn, validate_write_undivided_dyn,
+        WriteAttributeRecord,
+        process_write_dyn,
+        process_write_no_response_dyn,
+        process_write_undivided_dyn,
+        validate_write_undivided_dyn,
     };
-    use crate::AttributeId;
     #[cfg(not(feature = "float32"))]
     use crate::ZclStatus;
     #[cfg(not(feature = "float32"))]
     use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-    use crate::data_types::ZclDataType;
     #[cfg(not(feature = "float32"))]
     use crate::data_types::ZclValue;
+    use crate::{AttributeId, data_types::ZclDataType};
 
     #[cfg(not(feature = "float32"))]
     const MIXED_FLOAT32_PAYLOAD: [u8; 16] = [
@@ -428,10 +405,10 @@ mod tests {
         store
             .register(
                 AttributeDefinition {
-                    id: AttributeId(0x0001),
+                    id:        AttributeId(0x0001),
                     data_type: ZclDataType::U8,
-                    access: AttributeAccess::ReadWrite,
-                    name: "first",
+                    access:    AttributeAccess::ReadWrite,
+                    name:      "first",
                 },
                 ZclValue::U8(0),
             )
@@ -439,10 +416,10 @@ mod tests {
         store
             .register(
                 AttributeDefinition {
-                    id: AttributeId(0x0002),
+                    id:        AttributeId(0x0002),
                     data_type: ZclDataType::U16,
-                    access: AttributeAccess::ReadWrite,
-                    name: "second",
+                    access:    AttributeAccess::ReadWrite,
+                    name:      "second",
                 },
                 ZclValue::U16(0),
             )
@@ -459,10 +436,10 @@ mod tests {
         store
             .register(
                 AttributeDefinition {
-                    id: AttributeId(0x0001),
+                    id:        AttributeId(0x0001),
                     data_type: ZclDataType::U8,
-                    access: AttributeAccess::ReadWrite,
-                    name: "writable",
+                    access:    AttributeAccess::ReadWrite,
+                    name:      "writable",
                 },
                 ZclValue::U8(0),
             )
@@ -470,10 +447,10 @@ mod tests {
         store
             .register(
                 AttributeDefinition {
-                    id: AttributeId(0x0003),
+                    id:        AttributeId(0x0003),
                     data_type: ZclDataType::U8,
-                    access: AttributeAccess::ReadOnly,
-                    name: "read-only",
+                    access:    AttributeAccess::ReadOnly,
+                    name:      "read-only",
                 },
                 ZclValue::U8(0x55),
             )
@@ -525,47 +502,44 @@ mod tests {
 
         let mut payload_out = [0u8; 16];
         let len = response.serialize(&mut payload_out);
-        assert_eq!(
-            &payload_out[..len],
-            &[
-                ZclStatus::UnsupportedAttribute as u8,
-                0x09,
-                0x00,
-                // The disabled type (ord1) lands *between* the processed
-                // failures, not appended after them.
-                ZclStatus::InvalidDataType as u8,
-                0x34,
-                0x12,
-                ZclStatus::ReadOnly as u8,
-                0x03,
-                0x00,
-                ZclStatus::UnsupportedAttribute as u8,
-                0x09,
-                0x00,
-            ]
-        );
+        assert_eq!(&payload_out[..len], &[
+            ZclStatus::UnsupportedAttribute as u8,
+            0x09,
+            0x00,
+            // The disabled type (ord1) lands *between* the processed
+            // failures, not appended after them.
+            ZclStatus::InvalidDataType as u8,
+            0x34,
+            0x12,
+            ZclStatus::ReadOnly as u8,
+            0x03,
+            0x00,
+            ZclStatus::UnsupportedAttribute as u8,
+            0x09,
+            0x00,
+        ]);
     }
 
     /// Undivided atomicity (finding 2): the second record's *declared*
     /// `data_type` matches the attribute (U16), but the carried `ZclValue` is
-    /// U8 — the exact case old prevalidation (comparing only `record.data_type`)
-    /// admitted, letting `set` fail after the first record had already
-    /// committed. `validate_set` now predicts the `set` failure, so nothing
-    /// applies.
+    /// U8 — the exact case old prevalidation (comparing only
+    /// `record.data_type`) admitted, letting `set` fail after the first record
+    /// had already committed. `validate_set` now predicts the `set` failure, so
+    /// nothing applies.
     #[cfg(not(feature = "float32"))]
     #[test]
     fn undivided_declared_type_ok_but_value_type_mismatch_applies_nothing() {
         let request = WriteAttributesRequest {
             records: heapless::Vec::from_slice(&[
                 WriteAttributeRecord {
-                    id: AttributeId(0x0001),
+                    id:        AttributeId(0x0001),
                     data_type: ZclDataType::U8,
-                    value: ZclValue::U8(0x2A),
+                    value:     ZclValue::U8(0x2A),
                 },
                 WriteAttributeRecord {
-                    id: AttributeId(0x0002),
-                    data_type: ZclDataType::U16, // declared U16 (matches def) …
-                    value: ZclValue::U8(0x99),   // … but value is U8 → set fails
+                    id:        AttributeId(0x0002),
+                    data_type: ZclDataType::U16,   // declared U16 (matches def) …
+                    value:     ZclValue::U8(0x99), // … but value is U8 → set fails
                 },
             ])
             .unwrap(),
@@ -574,7 +548,8 @@ mod tests {
         let mut store = writable_store();
         let response = process_write_undivided_dyn(&mut store, &request);
 
-        // Atomic: neither the valid first record nor the mismatched second wrote.
+        // Atomic: neither the valid first record nor the mismatched second
+        // wrote.
         assert_eq!(store.get(AttributeId(0x0001)), Some(&ZclValue::U8(0)));
         assert_eq!(store.get(AttributeId(0x0002)), Some(&ZclValue::U16(0)));
         assert_eq!(response.records.len(), 2);
@@ -594,10 +569,7 @@ mod tests {
         // so its recorded ordinal must be 1 (not appended at the end).
         assert_eq!(outcome.invalid_data_types[0].ordinal, 1);
         assert_eq!(outcome.invalid_data_types[0].record.id, AttributeId(0x1234));
-        assert_eq!(
-            outcome.invalid_data_types[0].record.status,
-            crate::ZclStatus::InvalidDataType
-        );
+        assert_eq!(outcome.invalid_data_types[0].record.status, crate::ZclStatus::InvalidDataType);
     }
 
     #[cfg(not(feature = "float32"))]
@@ -612,10 +584,7 @@ mod tests {
         assert_eq!(store.get(AttributeId(0x0002)), Some(&ZclValue::U16(0x5678)));
         let mut payload = [0u8; 8];
         let len = response.serialize(&mut payload);
-        assert_eq!(
-            &payload[..len],
-            &[ZclStatus::InvalidDataType as u8, 0x34, 0x12]
-        );
+        assert_eq!(&payload[..len], &[ZclStatus::InvalidDataType as u8, 0x34, 0x12]);
     }
 
     #[cfg(not(feature = "float32"))]
@@ -630,10 +599,7 @@ mod tests {
         assert_eq!(store.get(AttributeId(0x0002)), Some(&ZclValue::U16(0)));
         let mut payload = [0u8; 8];
         let len = response.serialize(&mut payload);
-        assert_eq!(
-            &payload[..len],
-            &[ZclStatus::InvalidDataType as u8, 0x34, 0x12]
-        );
+        assert_eq!(&payload[..len], &[ZclStatus::InvalidDataType as u8, 0x34, 0x12]);
     }
 
     #[cfg(not(feature = "float32"))]
@@ -657,14 +623,14 @@ mod tests {
         let request = WriteAttributesRequest {
             records: heapless::Vec::from_slice(&[
                 WriteAttributeRecord {
-                    id: AttributeId(0x0001),
+                    id:        AttributeId(0x0001),
                     data_type: ZclDataType::U8,
-                    value: ZclValue::U8(0x2A),
+                    value:     ZclValue::U8(0x2A),
                 },
                 WriteAttributeRecord {
-                    id: AttributeId(0x0002),
+                    id:        AttributeId(0x0002),
                     data_type: ZclDataType::U16,
-                    value: ZclValue::U16(0x5678),
+                    value:     ZclValue::U16(0x5678),
                 },
             ])
             .unwrap(),
@@ -675,21 +641,11 @@ mod tests {
         let mut regular_store = writable_store();
         let regular = process_write_dyn(&mut regular_store, &request);
 
-        // Both engines apply the same writes and produce the same status records.
-        assert_eq!(
-            undivided_store.get(AttributeId(0x0001)),
-            Some(&ZclValue::U8(0x2A))
-        );
-        assert_eq!(
-            undivided_store.get(AttributeId(0x0002)),
-            Some(&ZclValue::U16(0x5678))
-        );
-        assert!(
-            undivided
-                .records
-                .iter()
-                .all(|r| r.status == ZclStatus::Success)
-        );
+        // Both engines apply the same writes and produce the same status
+        // records.
+        assert_eq!(undivided_store.get(AttributeId(0x0001)), Some(&ZclValue::U8(0x2A)));
+        assert_eq!(undivided_store.get(AttributeId(0x0002)), Some(&ZclValue::U16(0x5678)));
+        assert!(undivided.records.iter().all(|r| r.status == ZclStatus::Success));
         let mut a = [0u8; 8];
         let mut b = [0u8; 8];
         let na = undivided.serialize(&mut a);
@@ -697,25 +653,26 @@ mod tests {
         assert_eq!(&a[..na], &b[..nb]);
     }
 
-    /// Undivided atomicity: if any record would fail, `process_write_undivided_dyn`
-    /// must apply *nothing* and return the validation statuses (not the apply
-    /// statuses). This guards the "all or nothing" contract preserved by the
-    /// refactor.
+    /// Undivided atomicity: if any record would fail,
+    /// `process_write_undivided_dyn` must apply *nothing* and return the
+    /// validation statuses (not the apply statuses). This guards the "all or
+    /// nothing" contract preserved by the refactor.
     #[cfg(not(feature = "float32"))]
     #[test]
     fn undivided_write_with_one_failing_record_applies_nothing() {
         let request = WriteAttributesRequest {
             records: heapless::Vec::from_slice(&[
                 WriteAttributeRecord {
-                    id: AttributeId(0x0001),
+                    id:        AttributeId(0x0001),
                     data_type: ZclDataType::U8,
-                    value: ZclValue::U8(0x2A),
+                    value:     ZclValue::U8(0x2A),
                 },
-                // 0x0003 is not registered → UnsupportedAttribute during validation.
+                // 0x0003 is not registered → UnsupportedAttribute during
+                // validation.
                 WriteAttributeRecord {
-                    id: AttributeId(0x0003),
+                    id:        AttributeId(0x0003),
                     data_type: ZclDataType::U8,
-                    value: ZclValue::U8(0x55),
+                    value:     ZclValue::U8(0x55),
                 },
             ])
             .unwrap(),
@@ -736,39 +693,22 @@ mod tests {
     #[test]
     fn no_response_write_applies_same_records_as_regular_write() {
         // The no-response path delegates to `process_write_dyn`; its observable
-        // effect on the store must match the regular write for the same request.
+        // effect on the store must match the regular write for the same
+        // request.
         let outcome = WriteAttributesRequest::parse_checked(&MIXED_FLOAT32_PAYLOAD).unwrap();
         let mut regular_store = writable_store();
         let _ = process_write_dyn(&mut regular_store, &outcome.request);
         let mut no_resp_store = writable_store();
         process_write_no_response_dyn(&mut no_resp_store, &outcome.request);
 
-        assert_eq!(
-            no_resp_store.get(AttributeId(0x0001)),
-            regular_store.get(AttributeId(0x0001))
-        );
-        assert_eq!(
-            no_resp_store.get(AttributeId(0x0002)),
-            regular_store.get(AttributeId(0x0002))
-        );
+        assert_eq!(no_resp_store.get(AttributeId(0x0001)), regular_store.get(AttributeId(0x0001)));
+        assert_eq!(no_resp_store.get(AttributeId(0x0002)), regular_store.get(AttributeId(0x0002)));
     }
 
     #[cfg(not(feature = "float64"))]
     #[test]
     fn disabled_float64_is_reported_as_an_invalid_data_type() {
-        let payload = [
-            0x78,
-            0x56,
-            ZclDataType::Float64 as u8,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ];
+        let payload = [0x78, 0x56, ZclDataType::Float64 as u8, 0, 0, 0, 0, 0, 0, 0, 0];
 
         let outcome = WriteAttributesRequest::parse_checked(&payload).unwrap();
         assert!(outcome.request.records.is_empty());
@@ -818,8 +758,7 @@ mod tests {
 #[cfg(test)]
 mod bounds_tests {
     use super::{MAX_WRITE_ATTRS, WriteAttributesRequest};
-    use crate::AttributeId;
-    use crate::data_types::ZclDataType;
+    use crate::{AttributeId, data_types::ZclDataType};
 
     #[test]
     fn empty_payload_is_malformed() {
@@ -846,9 +785,7 @@ mod bounds_tests {
 
         // A 17th record exceeds the cap and is rejected as Malformed.
         let seventeenth = MAX_WRITE_ATTRS as u16;
-        payload
-            .extend_from_slice(&seventeenth.to_le_bytes())
-            .unwrap();
+        payload.extend_from_slice(&seventeenth.to_le_bytes()).unwrap();
         payload.push(ZclDataType::U8 as u8).unwrap();
         payload.push(0).unwrap();
         assert!(WriteAttributesRequest::parse_checked(&payload).is_err());
@@ -859,34 +796,21 @@ mod bounds_tests {
         use crate::ZclStatus;
         let mut p: heapless::Vec<u8, 128> = heapless::Vec::new();
         // #0: CharString of 40 bytes (> inline capacity) → INVALID_VALUE
-        p.extend_from_slice(&[0x05, 0x00, ZclDataType::CharString as u8, 40])
-            .unwrap();
+        p.extend_from_slice(&[0x05, 0x00, ZclDataType::CharString as u8, 40]).unwrap();
         p.extend_from_slice(&[b'a'; 40]).unwrap();
         // #1: valid U8
-        p.extend_from_slice(&[0x06, 0x00, ZclDataType::U8 as u8, 7])
-            .unwrap();
+        p.extend_from_slice(&[0x06, 0x00, ZclDataType::U8 as u8, 7]).unwrap();
         // #2: another valid U8
-        p.extend_from_slice(&[0x07, 0x00, ZclDataType::U8 as u8, 9])
-            .unwrap();
+        p.extend_from_slice(&[0x07, 0x00, ZclDataType::U8 as u8, 9]).unwrap();
         // #3: invalid (0xFF length) CharString → INVALID_VALUE
-        p.extend_from_slice(&[0x08, 0x00, ZclDataType::CharString as u8, 0xFF])
-            .unwrap();
+        p.extend_from_slice(&[0x08, 0x00, ZclDataType::CharString as u8, 0xFF]).unwrap();
         let out = WriteAttributesRequest::parse_checked(&p).unwrap();
         assert_eq!(out.request.records.len(), 2);
         assert_eq!(out.request.records[0].id, AttributeId(6));
         assert_eq!(out.request.records[1].id, AttributeId(7));
-        let fails: heapless::Vec<(u8, u16, ZclStatus), 4> = out
-            .invalid_data_types
-            .iter()
-            .map(|f| (f.ordinal, f.record.id.0, f.record.status))
-            .collect();
-        assert_eq!(
-            &fails[..],
-            &[
-                (0, 5, ZclStatus::InvalidValue),
-                (3, 8, ZclStatus::InvalidValue),
-            ]
-        );
+        let fails: heapless::Vec<(u8, u16, ZclStatus), 4> =
+            out.invalid_data_types.iter().map(|f| (f.ordinal, f.record.id.0, f.record.status)).collect();
+        assert_eq!(&fails[..], &[(0, 5, ZclStatus::InvalidValue), (3, 8, ZclStatus::InvalidValue),]);
         // A string length running past the payload is still malformed.
         assert!(WriteAttributesRequest::parse_checked(&[0x05, 0x00, 0x42, 40, b'a']).is_err());
     }
@@ -900,9 +824,9 @@ mod bounds_tests {
         for id in 0..2u16 {
             records
                 .push(WriteAttributeRecord {
-                    id: AttributeId(id),
+                    id:        AttributeId(id),
                     data_type: ZclDataType::CharString,
-                    value: s.clone(),
+                    value:     s.clone(),
                 })
                 .unwrap();
         }

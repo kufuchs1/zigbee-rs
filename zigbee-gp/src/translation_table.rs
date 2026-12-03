@@ -8,12 +8,12 @@
 //!
 //! * the Index field of an update is ignored (GP 1.1 sends 0xFF);
 //! * Add appends the translations (an identical entry is not duplicated);
-//! * Replace removes every entry of the same (GPD ID, GPD CommandID,
-//!   endpoint, profile, cluster) quintuple and adds the supplied ones;
-//! * Remove removes every entry of the supplied quintuples (removing
-//!   nothing is not an error, as in gecko_sdk);
-//! * every GPD command with explicit entries is translated by all of them,
-//!   in table order (gecko_sdk
+//! * Replace removes every entry of the same (GPD ID, GPD CommandID, endpoint,
+//!   profile, cluster) quintuple and adds the supplied ones;
+//! * Remove removes every entry of the supplied quintuples (removing nothing is
+//!   not an error, as in gecko_sdk);
+//! * every GPD command with explicit entries is translated by all of them, in
+//!   table order (gecko_sdk
 //!   `sli_zigbee_af_gp_forward_gpd_command_based_on_translation_table`).
 //!
 //! Differences, all explicit: an update is validated completely before it
@@ -22,13 +22,22 @@
 //! reporting) are refused with FAILURE; a fixed payload is limited to
 //! [`MAX_TT_PAYLOAD`] bytes (INSUFFICIENT_SPACE).
 
-use crate::config::{
-    PASS_TO_APPLICATION, PAYLOAD_COPY_GPD, PAYLOAD_DERIVED, TranslationRecord,
-    TranslationTableResponse, TranslationTableUpdate, TtPayload, tt_action,
+use crate::{
+    Error,
+    Result,
+    config::{
+        PASS_TO_APPLICATION,
+        PAYLOAD_COPY_GPD,
+        PAYLOAD_DERIVED,
+        TranslationRecord,
+        TranslationTableResponse,
+        TranslationTableUpdate,
+        TtPayload,
+        tt_action,
+    },
+    sink::zcl_status,
+    types::{ApplicationId, GpdId},
 };
-use crate::sink::zcl_status;
-use crate::types::{ApplicationId, GpdId};
-use crate::{Error, Result};
 
 /// Largest fixed Zigbee payload of a translation entry (Move to Colour
 /// with options is 8 bytes).
@@ -58,21 +67,21 @@ pub enum ZclPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranslationEntry {
     /// GPD identity.
-    pub gpd_id: GpdId,
+    pub gpd_id:      GpdId,
     /// GPD CommandID.
     pub gpd_command: u8,
     /// Local endpoint ([`PASS_TO_APPLICATION`]: hand the GPD command to the
     /// application untranslated).
-    pub endpoint: u8,
+    pub endpoint:    u8,
     /// Zigbee profile (kept and reported; the local endpoint's profile is
     /// used for delivery).
-    pub profile: u16,
+    pub profile:     u16,
     /// ZCL cluster.
-    pub cluster: u16,
+    pub cluster:     u16,
     /// ZCL cluster-specific command (client → server).
     pub zcl_command: u8,
     /// Payload.
-    pub payload: ZclPayload,
+    pub payload:     ZclPayload,
 }
 
 impl TranslationEntry {
@@ -86,9 +95,7 @@ impl TranslationEntry {
             return Err(zcl_status::INVALID_FIELD);
         }
         let payload = match t.payload {
-            TtPayload::Fixed(p) => {
-                ZclPayload::Fixed(heapless::Vec::from_slice(p).map_err(|_| INSUFFICIENT_SPACE)?)
-            }
+            TtPayload::Fixed(p) => ZclPayload::Fixed(heapless::Vec::from_slice(p).map_err(|_| INSUFFICIENT_SPACE)?),
             TtPayload::Derived => ZclPayload::Derived,
             TtPayload::CopyGpd => ZclPayload::CopyGpd,
         };
@@ -106,13 +113,13 @@ impl TranslationEntry {
     /// The entry as a wire record (index 0xFF, no additional information).
     pub fn record(&self) -> TranslationRecord<'_> {
         TranslationRecord {
-            index: 0xFF,
-            gpd_command: self.gpd_command,
-            endpoint: self.endpoint,
-            profile: self.profile,
-            cluster: self.cluster,
-            zcl_command: self.zcl_command,
-            payload: match &self.payload {
+            index:           0xFF,
+            gpd_command:     self.gpd_command,
+            endpoint:        self.endpoint,
+            profile:         self.profile,
+            cluster:         self.cluster,
+            zcl_command:     self.zcl_command,
+            payload:         match &self.payload {
                 ZclPayload::Fixed(p) => TtPayload::Fixed(p),
                 ZclPayload::Derived => TtPayload::Derived,
                 ZclPayload::CopyGpd => TtPayload::CopyGpd,
@@ -122,8 +129,7 @@ impl TranslationEntry {
     }
 
     fn same_quintuple(&self, gpd_id: &GpdId, key: (u8, u8, u16, u16)) -> bool {
-        self.gpd_id.matches(gpd_id)
-            && (self.gpd_command, self.endpoint, self.profile, self.cluster) == key
+        self.gpd_id.matches(gpd_id) && (self.gpd_command, self.endpoint, self.profile, self.cluster) == key
     }
 
     /// Encode for storage: ApplicationID, then the GP Translation Table
@@ -178,21 +184,13 @@ pub struct TranslationTable<const T: usize> {
 
 impl<const T: usize> TranslationTable<T> {
     /// An empty table.
-    pub const fn new() -> Self {
-        Self {
-            entries: heapless::Vec::new(),
-        }
-    }
+    pub const fn new() -> Self { Self { entries: heapless::Vec::new() } }
 
     /// The entries, in table order.
-    pub fn entries(&self) -> &[TranslationEntry] {
-        &self.entries
-    }
+    pub fn entries(&self) -> &[TranslationEntry] { &self.entries }
 
     /// Drop every entry.
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
+    pub fn clear(&mut self) { self.entries.clear(); }
 
     /// Restore an entry from storage.
     pub fn restore(&mut self, entry: TranslationEntry) -> Result<()> {
@@ -200,14 +198,8 @@ impl<const T: usize> TranslationTable<T> {
     }
 
     /// Entries translating `gpd_command` of `gpd`.
-    pub fn matching<'s>(
-        &'s self,
-        gpd: &'s GpdId,
-        gpd_command: u8,
-    ) -> impl Iterator<Item = &'s TranslationEntry> + 's {
-        self.entries
-            .iter()
-            .filter(move |e| e.gpd_id.matches(gpd) && e.gpd_command == gpd_command)
+    pub fn matching<'s>(&'s self, gpd: &'s GpdId, gpd_command: u8) -> impl Iterator<Item = &'s TranslationEntry> + 's {
+        self.entries.iter().filter(move |e| e.gpd_id.matches(gpd) && e.gpd_command == gpd_command)
     }
 
     /// Remove every entry of `gpd`; returns whether one was removed.
@@ -227,14 +219,12 @@ impl<const T: usize> TranslationTable<T> {
         if update.additional_info {
             return (FAILURE, false);
         }
-        let mut new =
-            heapless::Vec::<TranslationEntry, { crate::config::MAX_TRANSLATIONS_PER_UPDATE }>::new(
-            );
+        let mut new = heapless::Vec::<TranslationEntry, { crate::config::MAX_TRANSLATIONS_PER_UPDATE }>::new();
         for t in update.translations() {
             match TranslationEntry::from_record(update.gpd_id, &t) {
                 Ok(e) => {
                     let _ = new.push(e);
-                }
+                },
                 Err(status) => return (status, false),
             }
         }
@@ -245,8 +235,7 @@ impl<const T: usize> TranslationTable<T> {
             tt_action::ADD => {
                 let mut added = 0;
                 for (i, n) in new.iter().enumerate() {
-                    let duplicate =
-                        self.entries.contains(n) || new[..i].iter().any(|earlier| earlier == n);
+                    let duplicate = self.entries.contains(n) || new[..i].iter().any(|earlier| earlier == n);
                     if !duplicate {
                         added += 1;
                     }
@@ -262,17 +251,13 @@ impl<const T: usize> TranslationTable<T> {
                     }
                 }
                 (zcl_status::SUCCESS, changed)
-            }
+            },
             tt_action::REPLACE => {
                 let kept = self.entries.iter().filter(|e| !replaced(e)).count();
                 if kept + new.len() > T {
                     return (INSUFFICIENT_SPACE, false);
                 }
-                let unchanged = self
-                    .entries
-                    .iter()
-                    .filter(|e| replaced(e))
-                    .all(|e| new.contains(e))
+                let unchanged = self.entries.iter().filter(|e| replaced(e)).all(|e| new.contains(e))
                     && new.iter().all(|n| self.entries.contains(n));
                 if unchanged {
                     return (zcl_status::SUCCESS, false);
@@ -284,12 +269,12 @@ impl<const T: usize> TranslationTable<T> {
                     }
                 }
                 (zcl_status::SUCCESS, true)
-            }
+            },
             tt_action::REMOVE => {
                 let before = self.entries.len();
                 self.entries.retain(|e| !replaced(e));
                 (zcl_status::SUCCESS, self.entries.len() != before)
-            }
+            },
             _ => (zcl_status::INVALID_FIELD, false),
         }
     }
@@ -324,10 +309,7 @@ impl<const T: usize> TranslationTable<T> {
             0,
         )?;
         let mut count = 0u8;
-        for e in self.entries[start..]
-            .iter()
-            .take_while(|e| e.gpd_id.application_id() == app)
-        {
+        for e in self.entries[start..].iter().take_while(|e| e.gpd_id.application_id() == app) {
             let mut tmp = [0u8; MAX_TT_ENTRY_ENCODED_LEN];
             let n = TranslationTableResponse::encode_entry(&e.gpd_id, &e.record(), &mut tmp)?;
             if len + n > limit {
@@ -338,14 +320,7 @@ impl<const T: usize> TranslationTable<T> {
             count += 1;
         }
         if count == 0 {
-            return TranslationTableResponse::encode_header(
-                out,
-                INSUFFICIENT_SPACE,
-                ApplicationId::SrcId,
-                total,
-                0,
-                0,
-            );
+            return TranslationTableResponse::encode_header(out, INSUFFICIENT_SPACE, ApplicationId::SrcId, total, 0, 0);
         }
         out[4] = count;
         Ok(len)
@@ -371,13 +346,7 @@ mod tests {
         TranslationTableUpdate::encode(&GPD, action, records, buf).unwrap()
     }
 
-    fn rec(
-        cmd: u8,
-        ep: u8,
-        cluster: u16,
-        zcl: u8,
-        payload: TtPayload<'static>,
-    ) -> TranslationRecord<'static> {
+    fn rec(cmd: u8, ep: u8, cluster: u16, zcl: u8, payload: TtPayload<'static>) -> TranslationRecord<'static> {
         TranslationRecord {
             index: 0xFF,
             gpd_command: cmd,
@@ -390,11 +359,7 @@ mod tests {
         }
     }
 
-    fn apply<const T: usize>(
-        t: &mut TranslationTable<T>,
-        action: u8,
-        r: &[TranslationRecord<'_>],
-    ) -> (u8, bool) {
+    fn apply<const T: usize>(t: &mut TranslationTable<T>, action: u8, r: &[TranslationRecord<'_>]) -> (u8, bool) {
         let mut buf = [0u8; 128];
         let n = update(action, r, &mut buf);
         t.apply(&TranslationTableUpdate::decode(&buf[..n]).unwrap())
@@ -434,32 +399,19 @@ mod tests {
         let a = rec(0x20, 1, 0x0006, 0x00, TtPayload::Fixed(&[]));
         let b = rec(0x21, 1, 0x0006, 0x01, TtPayload::Fixed(&[]));
         let c = rec(0x22, 1, 0x0006, 0x02, TtPayload::Fixed(&[]));
-        assert_eq!(
-            apply(&mut t, tt_action::ADD, &[a, b, c]),
-            (INSUFFICIENT_SPACE, false)
-        );
+        assert_eq!(apply(&mut t, tt_action::ADD, &[a, b, c]), (INSUFFICIENT_SPACE, false));
         assert!(t.entries().is_empty());
         let bad_ep = rec(0x20, 0, 0x0006, 0x00, TtPayload::Fixed(&[]));
-        assert_eq!(
-            apply(&mut t, tt_action::ADD, &[a, bad_ep]),
-            (zcl_status::INVALID_FIELD, false)
-        );
+        assert_eq!(apply(&mut t, tt_action::ADD, &[a, bad_ep]), (zcl_status::INVALID_FIELD, false));
         let long = rec(0x20, 1, 0x0300, 0x07, TtPayload::Fixed(&[0; 9]));
-        assert_eq!(
-            apply(&mut t, tt_action::ADD, &[long]),
-            (INSUFFICIENT_SPACE, false)
-        );
+        assert_eq!(apply(&mut t, tt_action::ADD, &[long]), (INSUFFICIENT_SPACE, false));
         assert!(t.entries().is_empty());
         let mut info = a;
         info.additional_info = Some(&[0x01]);
         assert_eq!(apply(&mut t, tt_action::ADD, &[info]), (FAILURE, false));
         let mut buf = [0u8; 64];
-        let n = TranslationTableUpdate::encode(&GpdId::SrcId(0), tt_action::ADD, &[a], &mut buf)
-            .unwrap();
-        assert_eq!(
-            t.apply(&TranslationTableUpdate::decode(&buf[..n]).unwrap()),
-            (zcl_status::INVALID_FIELD, false)
-        );
+        let n = TranslationTableUpdate::encode(&GpdId::SrcId(0), tt_action::ADD, &[a], &mut buf).unwrap();
+        assert_eq!(t.apply(&TranslationTableUpdate::decode(&buf[..n]).unwrap()), (zcl_status::INVALID_FIELD, false));
     }
 
     #[test]
@@ -474,10 +426,7 @@ mod tests {
         let mut out = [0u8; 64];
         let n = t.response(1, &mut out, 64).unwrap();
         let resp = TranslationTableResponse::decode(&out[..n]).unwrap();
-        assert_eq!(
-            (resp.status, resp.total, resp.start_index, resp.len()),
-            (0, 3, 1, 2)
-        );
+        assert_eq!((resp.status, resp.total, resp.start_index, resp.len()), (0, 3, 1, 2));
         let mut got = resp.entries().map(|(_, r)| r);
         assert_eq!(got.next(), Some(r[1]));
         assert_eq!(got.next(), Some(r[2]));
@@ -485,10 +434,7 @@ mod tests {
         drop(got);
         // A small budget pages: one entry.
         let n = t.response(0, &mut out, 5 + 13).unwrap();
-        assert_eq!(
-            TranslationTableResponse::decode(&out[..n]).unwrap().len(),
-            1
-        );
+        assert_eq!(TranslationTableResponse::decode(&out[..n]).unwrap().len(), 1);
         // Past the end.
         let n = t.response(3, &mut out, 64).unwrap();
         assert_eq!(&out[..n], &[zcl_status::NOT_FOUND, 0, 3, 0, 0]);

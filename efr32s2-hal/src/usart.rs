@@ -7,8 +7,10 @@
 //! [`crate::chip`]). xG24 has a single USART (USART0); its EUSARTs are a
 //! different block and not supported here.
 
-use crate::chip::{BusClock, base, route};
-use crate::gpio::{Pin, PushPull};
+use crate::{
+    chip::{BusClock, base, route},
+    gpio::{Pin, PushPull},
+};
 
 const EN: u32 = 0x04;
 const CTRL: u32 = 0x08;
@@ -46,12 +48,14 @@ impl Instance {
             Self::Usart0 => base::USART0,
         }
     }
+
     const fn routeen(self) -> u32 {
         base::GPIO
             + match self {
                 Self::Usart0 => route::USART0_ROUTEEN,
             }
     }
+
     const fn clock(self) -> BusClock {
         match self {
             Self::Usart0 => BusClock::USART0,
@@ -65,13 +69,9 @@ pub struct Usart {
 }
 
 impl Usart {
-    pub(crate) const fn new(instance: Instance) -> Self {
-        Self { instance }
-    }
+    pub(crate) const fn new(instance: Instance) -> Self { Self { instance } }
 
-    pub const fn instance(&self) -> Instance {
-        self.instance
-    }
+    pub const fn instance(&self) -> Instance { self.instance }
 
     /// Configure a TX-only 8N1 UART on `tx`.
     pub fn into_uart_tx(self, tx: Pin<PushPull>, baud: u32) -> UartTx {
@@ -89,17 +89,12 @@ impl Usart {
             write(routeen, read(routeen) | ROUTEEN_TXPEN);
             write(base + CMD, CMD_TXEN);
         }
-        UartTx {
-            usart: self,
-            _tx: tx,
-        }
+        UartTx { usart: self, _tx: tx }
     }
 }
 
 /// Route register value: `PORT` in bits 1:0, `PIN` in bits 19:16.
-pub(crate) fn route_value<M>(pin: &Pin<M>) -> u32 {
-    (pin.port() as u32) | ((pin.number() as u32) << 16)
-}
+pub(crate) fn route_value<M>(pin: &Pin<M>) -> u32 { (pin.port() as u32) | ((pin.number() as u32) << 16) }
 
 /// Register value of `CLKDIV` for 16x oversampling, computed exactly like
 /// GSDK `USART_BaudrateAsyncSet`: `(round(32 * fclk / (16 * baud)) - 32) * 8`.
@@ -113,7 +108,7 @@ pub const fn clkdiv(fclk: u32, baud: u32) -> u32 {
 /// Blocking UART transmitter.
 pub struct UartTx {
     usart: Usart,
-    _tx: Pin<PushPull>,
+    _tx:   Pin<PushPull>,
 }
 
 impl UartTx {
@@ -151,18 +146,13 @@ impl core::fmt::Write for UartTx {
     }
 }
 
-#[cfg(feature = "usart0-host")]
-pub mod host;
+#[cfg(feature = "usart0-host")] pub mod host;
 
 #[inline]
-unsafe fn read(address: u32) -> u32 {
-    unsafe { core::ptr::read_volatile(address as *const u32) }
-}
+unsafe fn read(address: u32) -> u32 { unsafe { core::ptr::read_volatile(address as *const u32) } }
 
 #[inline]
-unsafe fn write(address: u32, value: u32) {
-    unsafe { core::ptr::write_volatile(address as *mut u32, value) }
-}
+unsafe fn write(address: u32, value: u32) { unsafe { core::ptr::write_volatile(address as *mut u32, value) } }
 
 #[cfg(test)]
 mod tests {
@@ -180,10 +170,7 @@ mod tests {
         // GSDK 4.5.0 efr32mg24a410f1536im48.h / efr32mg24_gpio.h.
         assert_eq!(Instance::Usart0.base(), 0x4005_C000);
         assert_eq!(Instance::Usart0.routeen(), 0x4003_C720);
-        assert_eq!(
-            Instance::Usart0.routeen() + TXROUTE_FROM_ROUTEEN,
-            0x4003_C738
-        );
+        assert_eq!(Instance::Usart0.routeen() + TXROUTE_FROM_ROUTEEN, 0x4003_C738);
     }
 
     #[test]
@@ -194,5 +181,4 @@ mod tests {
         assert_eq!(clkdiv(39_000_000, 115_200), 5160);
         assert_eq!(clkdiv(39_000_000, 921_600), 424);
     }
-
 }

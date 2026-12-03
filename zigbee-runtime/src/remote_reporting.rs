@@ -21,20 +21,19 @@
 //! distinct `(endpoint, cluster_id)` pairs for which a **remote client**
 //! outbound-reporting command was accepted in full, and nothing else:
 //!
-//! - a cluster is recorded only after a non-empty, well-formed global
-//!   Configure Reporting command made entirely of Send-direction records has
-//!   been fully parsed *and* every one of its status records returned
+//! - a cluster is recorded only after a non-empty, well-formed global Configure
+//!   Reporting command made entirely of Send-direction records has been fully
+//!   parsed *and* every one of its status records returned
 //!   [`Success`](zigbee_zcl::ZclStatus::Success);
 //! - receive-only and mixed Send/Receive commands never advance outbound
 //!   reporting progress, even when each record is individually accepted;
-//! - an empty or malformed command, an unsupported attribute, an
-//!   unreportable attribute, an invalid or disabled data type, a
-//!   reporting-table capacity failure, or any other unsuccessful record
-//!   leaves the state untouched;
+//! - an empty or malformed command, an unsupported attribute, an unreportable
+//!   attribute, an invalid or disabled data type, a reporting-table capacity
+//!   failure, or any other unsuccessful record leaves the state untouched;
 //! - repeated commands for the same `(endpoint, cluster_id)` do not
 //!   double-count;
-//! - local defaults never appear here, because nothing but the incoming
-//!   command path writes to it.
+//! - local defaults never appear here, because nothing but the incoming command
+//!   path writes to it.
 //!
 //! The record counts *any* server cluster on the endpoint that a remote
 //! client configured in full — it does not filter against the product's
@@ -62,8 +61,7 @@
 /// remote tracker cannot fill before the command itself fails with
 /// `InsufficientSpace`. This also follows the `constrained-memory` feature
 /// automatically instead of tying reporting capacity to the Zigbee role.
-pub const MAX_REMOTE_REPORTING_CLUSTERS: usize =
-    zigbee_zcl::foundation::reporting::MAX_REPORT_CONFIGS;
+pub const MAX_REMOTE_REPORTING_CLUSTERS: usize = zigbee_zcl::foundation::reporting::MAX_REPORT_CONFIGS;
 
 /// Outcome of recording one fully successful outbound Configure Reporting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,11 +86,7 @@ pub struct RemoteReportingState {
 
 impl RemoteReportingState {
     /// Create an empty record — no remote client has configured anything.
-    pub const fn new() -> Self {
-        Self {
-            clusters: heapless::Vec::new(),
-        }
-    }
+    pub const fn new() -> Self { Self { clusters: heapless::Vec::new() } }
 
     /// Record a fully successful outbound Configure Reporting for one cluster.
     ///
@@ -111,38 +105,25 @@ impl RemoteReportingState {
 
     /// Whether a remote client has configured reporting for this cluster.
     pub fn contains(&self, endpoint: u8, cluster_id: u16) -> bool {
-        self.clusters
-            .iter()
-            .any(|&(ep, cluster)| ep == endpoint && cluster == cluster_id)
+        self.clusters.iter().any(|&(ep, cluster)| ep == endpoint && cluster == cluster_id)
     }
 
     /// Number of distinct clusters a remote client configured on `endpoint`.
     pub fn cluster_count(&self, endpoint: u8) -> usize {
-        self.clusters
-            .iter()
-            .filter(|&&(ep, _)| ep == endpoint)
-            .count()
+        self.clusters.iter().filter(|&&(ep, _)| ep == endpoint).count()
     }
 
     /// Number of distinct `(endpoint, cluster)` pairs across all endpoints.
-    pub fn total_cluster_count(&self) -> usize {
-        self.clusters.len()
-    }
+    pub fn total_cluster_count(&self) -> usize { self.clusters.len() }
 
     /// Whether no remote client has configured any reporting yet.
-    pub fn is_empty(&self) -> bool {
-        self.clusters.is_empty()
-    }
+    pub fn is_empty(&self) -> bool { self.clusters.is_empty() }
 
     /// Forget every recorded cluster for a new commissioning/rejoin cycle.
-    pub fn clear(&mut self) {
-        self.clusters.clear();
-    }
+    pub fn clear(&mut self) { self.clusters.clear(); }
 
     /// Iterate the recorded `(endpoint, cluster_id)` pairs.
-    pub fn iter(&self) -> impl Iterator<Item = (u8, u16)> + '_ {
-        self.clusters.iter().copied()
-    }
+    pub fn iter(&self) -> impl Iterator<Item = (u8, u16)> + '_ { self.clusters.iter().copied() }
 }
 
 #[cfg(test)]
@@ -196,10 +177,7 @@ mod tests {
         for n in 0..MAX_REMOTE_REPORTING_CLUSTERS {
             assert_eq!(state.record(1, n as u16), RecordOutcome::Added);
         }
-        assert_eq!(
-            state.record(1, MAX_REMOTE_REPORTING_CLUSTERS as u16),
-            RecordOutcome::Full
-        );
+        assert_eq!(state.record(1, MAX_REMOTE_REPORTING_CLUSTERS as u16), RecordOutcome::Full);
         assert_eq!(state.cluster_count(1), MAX_REMOTE_REPORTING_CLUSTERS);
         assert!(!state.contains(1, MAX_REMOTE_REPORTING_CLUSTERS as u16));
     }

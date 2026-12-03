@@ -9,7 +9,7 @@ use crate::{ClusterDirection, CommandId, ZclStatus};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZclFrameType {
     /// Global (foundation) command.
-    Global = 0x00,
+    Global          = 0x00,
     /// Cluster-specific command.
     ClusterSpecific = 0x01,
 }
@@ -28,21 +28,21 @@ impl ZclFrameType {
 #[derive(Debug, Clone)]
 pub struct ZclFrameHeader {
     /// Raw frame control byte.
-    pub frame_control: u8,
+    pub frame_control:     u8,
     /// Optional manufacturer code (present when bit 2 of frame_control is set).
     pub manufacturer_code: Option<u16>,
     /// Transaction sequence number.
-    pub seq_number: u8,
+    pub seq_number:        u8,
     /// Command identifier.
-    pub command_id: CommandId,
+    pub command_id:        CommandId,
 }
 
 impl ZclFrameHeader {
+    const FC_DIRECTION: u8 = 1 << 3;
+    const FC_DISABLE_DEFAULT_RESPONSE: u8 = 1 << 4;
     // Frame control bit positions.
     const FC_FRAME_TYPE_MASK: u8 = 0x03;
     const FC_MANUFACTURER_SPECIFIC: u8 = 1 << 2;
-    const FC_DIRECTION: u8 = 1 << 3;
-    const FC_DISABLE_DEFAULT_RESPONSE: u8 = 1 << 4;
 
     /// Frame type (global vs. cluster-specific).
     ///
@@ -50,10 +50,7 @@ impl ZclFrameHeader {
     /// for a hand-built header carrying reserved bits this returns
     /// `ClusterSpecific` so the frame is never treated as a foundation
     /// command. Use [`try_frame_type`](Self::try_frame_type) to detect them.
-    pub fn frame_type(&self) -> ZclFrameType {
-        self.try_frame_type()
-            .unwrap_or(ZclFrameType::ClusterSpecific)
-    }
+    pub fn frame_type(&self) -> ZclFrameType { self.try_frame_type().unwrap_or(ZclFrameType::ClusterSpecific) }
 
     /// Frame type, or `None` for the reserved values 0b10/0b11.
     pub fn try_frame_type(&self) -> Option<ZclFrameType> {
@@ -90,9 +87,7 @@ impl ZclFrameHeader {
     }
 
     /// Whether the manufacturer code field is present.
-    pub fn is_manufacturer_specific(&self) -> bool {
-        self.frame_control & Self::FC_MANUFACTURER_SPECIFIC != 0
-    }
+    pub fn is_manufacturer_specific(&self) -> bool { self.frame_control & Self::FC_MANUFACTURER_SPECIFIC != 0 }
 
     /// Command direction.
     pub fn direction(&self) -> ClusterDirection {
@@ -104,9 +99,7 @@ impl ZclFrameHeader {
     }
 
     /// Whether the default response is disabled.
-    pub fn disable_default_response(&self) -> bool {
-        self.frame_control & Self::FC_DISABLE_DEFAULT_RESPONSE != 0
-    }
+    pub fn disable_default_response(&self) -> bool { self.frame_control & Self::FC_DISABLE_DEFAULT_RESPONSE != 0 }
 
     /// Build a new frame-control byte from its components.
     pub fn build_frame_control(
@@ -135,7 +128,7 @@ pub const MAX_ZCL_PAYLOAD: usize = 128;
 /// A parsed ZCL frame.
 #[derive(Debug, Clone)]
 pub struct ZclFrame {
-    pub header: ZclFrameHeader,
+    pub header:  ZclFrameHeader,
     /// Payload bytes (excluding the header).
     pub payload: heapless::Vec<u8, MAX_ZCL_PAYLOAD>,
 }
@@ -184,29 +177,15 @@ impl ZclFrame {
 
         let mut payload = heapless::Vec::new();
         for &b in payload_data {
-            payload
-                .push(b)
-                .map_err(|_| ZclFrameError::PayloadTooLarge)?;
+            payload.push(b).map_err(|_| ZclFrameError::PayloadTooLarge)?;
         }
 
-        Ok(Self {
-            header: ZclFrameHeader {
-                frame_control,
-                manufacturer_code,
-                seq_number,
-                command_id,
-            },
-            payload,
-        })
+        Ok(Self { header: ZclFrameHeader { frame_control, manufacturer_code, seq_number, command_id }, payload })
     }
 
     /// Serialize this frame into `buf`, returning the number of bytes written.
     pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZclFrameError> {
-        let header_len = if self.header.manufacturer_code.is_some() {
-            5
-        } else {
-            3
-        };
+        let header_len = if self.header.manufacturer_code.is_some() { 5 } else { 3 };
         let total = header_len + self.payload.len();
         if buf.len() < total {
             return Err(ZclFrameError::TooShort);
@@ -240,7 +219,7 @@ impl ZclFrame {
         disable_default_response: bool,
     ) -> Self {
         Self {
-            header: ZclFrameHeader {
+            header:  ZclFrameHeader {
                 frame_control: ZclFrameHeader::build_frame_control(
                     ZclFrameType::Global,
                     false,
@@ -263,7 +242,7 @@ impl ZclFrame {
         disable_default_response: bool,
     ) -> Self {
         Self {
-            header: ZclFrameHeader {
+            header:  ZclFrameHeader {
                 frame_control: ZclFrameHeader::build_frame_control(
                     ZclFrameType::ClusterSpecific,
                     false,
@@ -286,18 +265,15 @@ mod tests {
     #[test]
     fn reserved_frame_types_are_rejected() {
         for fc in [0x02u8, 0x03, 0x12, 0x1B] {
-            assert_eq!(
-                ZclFrame::parse(&[fc, 1, 0x00]).err(),
-                Some(ZclFrameError::InvalidFrameType)
-            );
+            assert_eq!(ZclFrame::parse(&[fc, 1, 0x00]).err(), Some(ZclFrameError::InvalidFrameType));
         }
         let f = ZclFrame::parse(&[0x00, 1, 0x00]).unwrap();
         assert_eq!(f.header.try_frame_type(), Some(ZclFrameType::Global));
         let hand_built = ZclFrameHeader {
-            frame_control: 0x02,
+            frame_control:     0x02,
             manufacturer_code: None,
-            seq_number: 0,
-            command_id: CommandId(0),
+            seq_number:        0,
+            command_id:        CommandId(0),
         };
         assert_eq!(hand_built.try_frame_type(), None);
         assert_eq!(hand_built.frame_type(), ZclFrameType::ClusterSpecific);
@@ -328,9 +304,7 @@ mod tests {
         let plain = ZclFrame::parse(&[0x01, 1, 0x00]).unwrap().header;
         assert!(plain.default_response_required(ZclStatus::Success));
         // Never answer a Default Response with a Default Response.
-        let dr = ZclFrame::parse(&[0x00, 1, 0x0B, 0x00, 0x81])
-            .unwrap()
-            .header;
+        let dr = ZclFrame::parse(&[0x00, 1, 0x0B, 0x00, 0x81]).unwrap().header;
         assert!(!dr.default_response_required(ZclStatus::Failure));
     }
 }

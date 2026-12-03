@@ -1,9 +1,14 @@
 //! Analog Output cluster (0x000D).
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 pub const ATTR_DESCRIPTION: AttributeId = AttributeId(0x001C);
 pub const ATTR_MAX_PRESENT_VALUE: AttributeId = AttributeId(0x0041);
@@ -23,9 +28,7 @@ pub struct AnalogOutputCluster {
 }
 
 impl Default for AnalogOutputCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl AnalogOutputCluster {
@@ -33,91 +36,91 @@ impl AnalogOutputCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_OUT_OF_SERVICE,
+                id:        ATTR_OUT_OF_SERVICE,
                 data_type: ZclDataType::Bool,
-                access: AttributeAccess::ReadWrite,
-                name: "OutOfService",
+                access:    AttributeAccess::ReadWrite,
+                name:      "OutOfService",
             },
             ZclValue::Bool(false),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_PRESENT_VALUE,
+                id:        ATTR_PRESENT_VALUE,
                 data_type: ZclDataType::Float32,
-                access: AttributeAccess::ReadWrite,
-                name: "PresentValue",
+                access:    AttributeAccess::ReadWrite,
+                name:      "PresentValue",
             },
             ZclValue::Float32(0.0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_STATUS_FLAGS,
+                id:        ATTR_STATUS_FLAGS,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
-                name: "StatusFlags",
+                access:    AttributeAccess::ReadOnly,
+                name:      "StatusFlags",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MAX_PRESENT_VALUE,
+                id:        ATTR_MAX_PRESENT_VALUE,
                 data_type: ZclDataType::Float32,
-                access: AttributeAccess::ReadWrite,
-                name: "MaxPresentValue",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MaxPresentValue",
             },
             ZclValue::Float32(f32::MAX),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MIN_PRESENT_VALUE,
+                id:        ATTR_MIN_PRESENT_VALUE,
                 data_type: ZclDataType::Float32,
-                access: AttributeAccess::ReadWrite,
-                name: "MinPresentValue",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MinPresentValue",
             },
             ZclValue::Float32(f32::MIN),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_RELIABILITY,
+                id:        ATTR_RELIABILITY,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadWrite,
-                name: "Reliability",
+                access:    AttributeAccess::ReadWrite,
+                name:      "Reliability",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_RELINQUISH_DEFAULT,
+                id:        ATTR_RELINQUISH_DEFAULT,
                 data_type: ZclDataType::Float32,
-                access: AttributeAccess::ReadWrite,
-                name: "RelinquishDefault",
+                access:    AttributeAccess::ReadWrite,
+                name:      "RelinquishDefault",
             },
             ZclValue::Float32(0.0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_RESOLUTION,
+                id:        ATTR_RESOLUTION,
                 data_type: ZclDataType::Float32,
-                access: AttributeAccess::ReadOnly,
-                name: "Resolution",
+                access:    AttributeAccess::ReadOnly,
+                name:      "Resolution",
             },
             ZclValue::Float32(0.1),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_ENGINEERING_UNITS,
+                id:        ATTR_ENGINEERING_UNITS,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadWrite,
-                name: "EngineeringUnits",
+                access:    AttributeAccess::ReadWrite,
+                name:      "EngineeringUnits",
             },
             ZclValue::U16(95),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_APPLICATION_TYPE,
+                id:        ATTR_APPLICATION_TYPE,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadOnly,
-                name: "ApplicationType",
+                access:    AttributeAccess::ReadOnly,
+                name:      "ApplicationType",
             },
             ZclValue::U32(0),
         );
@@ -126,49 +129,28 @@ impl AnalogOutputCluster {
 
     /// Set the output value.
     pub fn set_present_value(&mut self, val: f32) {
-        let _ = self
-            .store
-            .set_raw(ATTR_PRESENT_VALUE, ZclValue::Float32(val));
+        let _ = self.store.set_raw(ATTR_PRESENT_VALUE, ZclValue::Float32(val));
     }
 }
 
 impl Cluster for AnalogOutputCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::ANALOG_OUTPUT
-    }
-    fn handle_command(
-        &mut self,
-        _cmd_id: CommandId,
-        _payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn cluster_id(&self) -> ClusterId { ClusterId::ANALOG_OUTPUT }
+
+    fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self
-            .store
-            .set_raw(ATTR_OUT_OF_SERVICE, ZclValue::Bool(false));
-        let _ = self
-            .store
-            .set_raw(ATTR_PRESENT_VALUE, ZclValue::Float32(0.0));
-        let _ = self
-            .store
-            .set_raw(ATTR_MAX_PRESENT_VALUE, ZclValue::Float32(f32::MAX));
-        let _ = self
-            .store
-            .set_raw(ATTR_MIN_PRESENT_VALUE, ZclValue::Float32(f32::MIN));
+        let _ = self.store.set_raw(ATTR_OUT_OF_SERVICE, ZclValue::Bool(false));
+        let _ = self.store.set_raw(ATTR_PRESENT_VALUE, ZclValue::Float32(0.0));
+        let _ = self.store.set_raw(ATTR_MAX_PRESENT_VALUE, ZclValue::Float32(f32::MAX));
+        let _ = self.store.set_raw(ATTR_MIN_PRESENT_VALUE, ZclValue::Float32(f32::MIN));
         let _ = self.store.set_raw(ATTR_RELIABILITY, ZclValue::U8(0));
-        let _ = self
-            .store
-            .set_raw(ATTR_RELINQUISH_DEFAULT, ZclValue::Float32(0.0));
-        let _ = self
-            .store
-            .set_raw(ATTR_ENGINEERING_UNITS, ZclValue::U16(95));
+        let _ = self.store.set_raw(ATTR_RELINQUISH_DEFAULT, ZclValue::Float32(0.0));
+        let _ = self.store.set_raw(ATTR_ENGINEERING_UNITS, ZclValue::U16(95));
     }
 }

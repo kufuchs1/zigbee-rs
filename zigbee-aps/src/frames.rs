@@ -30,11 +30,11 @@
 #[repr(u8)]
 pub enum ApsFrameType {
     /// Data frame — carries application data
-    Data = 0x00,
+    Data     = 0x00,
     /// APS command frame — carries APS commands (key transport, etc.)
-    Command = 0x01,
+    Command  = 0x01,
     /// Acknowledgement frame
-    Ack = 0x02,
+    Ack      = 0x02,
     /// Inter-PAN frame (Zigbee 3.0 touchlink)
     InterPan = 0x03,
 }
@@ -58,13 +58,13 @@ impl ApsFrameType {
 #[repr(u8)]
 pub enum ApsDeliveryMode {
     /// Normal unicast delivery
-    Unicast = 0x00,
+    Unicast   = 0x00,
     /// Indirect delivery (via binding table on coordinator)
-    Indirect = 0x01,
+    Indirect  = 0x01,
     /// Broadcast delivery
     Broadcast = 0x02,
     /// Group delivery (multicast)
-    Group = 0x03,
+    Group     = 0x03,
 }
 
 impl ApsDeliveryMode {
@@ -92,11 +92,11 @@ impl ApsDeliveryMode {
 /// - Bit 7:    Extended Header Present
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApsFrameControl {
-    pub frame_type: u8,
-    pub delivery_mode: u8,
-    pub ack_format: bool,
-    pub security: bool,
-    pub ack_request: bool,
+    pub frame_type:      u8,
+    pub delivery_mode:   u8,
+    pub ack_format:      bool,
+    pub security:        bool,
+    pub ack_request:     bool,
     pub extended_header: bool,
 }
 
@@ -104,11 +104,11 @@ impl ApsFrameControl {
     /// Parse from a single byte.
     pub fn parse(raw: u8) -> Self {
         Self {
-            frame_type: raw & 0x03,
-            delivery_mode: (raw >> 2) & 0x03,
-            ack_format: (raw >> 4) & 1 != 0,
-            security: (raw >> 5) & 1 != 0,
-            ack_request: (raw >> 6) & 1 != 0,
+            frame_type:      raw & 0x03,
+            delivery_mode:   (raw >> 2) & 0x03,
+            ack_format:      (raw >> 4) & 1 != 0,
+            security:        (raw >> 5) & 1 != 0,
+            ack_request:     (raw >> 6) & 1 != 0,
             extended_header: (raw >> 7) & 1 != 0,
         }
     }
@@ -146,11 +146,11 @@ pub struct ApsExtendedHeader {
     ///   Bits 0-1: Fragmentation (0=none, 1=first fragment, 2=subsequent)
     pub fragmentation: u8,
     /// Block number (fragment index), present when fragmentation != 0
-    pub block_number: u8,
+    pub block_number:  u8,
     /// Ack bitfield — present only in a fragmented APS *acknowledgement*
     /// (R22 §2.2.5.1.8). Data-frame fragments never carry it; it is ignored
     /// when serialising any other frame type.
-    pub ack_bitfield: Option<u8>,
+    pub ack_bitfield:  Option<u8>,
 }
 
 /// Fragmentation sub-field values
@@ -173,19 +173,19 @@ pub const FRAG_RESERVED: u8 = 0x03;
 /// - `aps_counter`: always present
 #[derive(Debug, Clone, Default)]
 pub struct ApsHeader {
-    pub frame_control: ApsFrameControl,
+    pub frame_control:   ApsFrameControl,
     /// Destination endpoint (0x00 = ZDO, 0x01-0xF0 = app, 0xFF = broadcast)
-    pub dst_endpoint: Option<u8>,
+    pub dst_endpoint:    Option<u8>,
     /// Group address (for group delivery mode)
-    pub group_address: Option<u16>,
+    pub group_address:   Option<u16>,
     /// Cluster identifier
-    pub cluster_id: Option<u16>,
+    pub cluster_id:      Option<u16>,
     /// Profile identifier
-    pub profile_id: Option<u16>,
+    pub profile_id:      Option<u16>,
     /// Source endpoint
-    pub src_endpoint: Option<u8>,
+    pub src_endpoint:    Option<u8>,
     /// APS counter (sequence number)
-    pub aps_counter: u8,
+    pub aps_counter:     u8,
     /// Extended header (fragmentation)
     pub extended_header: Option<ApsExtendedHeader>,
 }
@@ -214,7 +214,8 @@ impl ApsHeader {
             ApsFrameType::Command | ApsFrameType::InterPan => false,
         };
 
-        // Destination endpoint: present for unicast/broadcast data and ack frames
+        // Destination endpoint: present for unicast/broadcast data and ack
+        // frames
         let dst_endpoint = if addressed {
             match delivery_mode {
                 ApsDeliveryMode::Unicast | ApsDeliveryMode::Broadcast => {
@@ -224,7 +225,7 @@ impl ApsHeader {
                     let ep = data[offset];
                     offset += 1;
                     Some(ep)
-                }
+                },
                 _ => None,
             }
         } else {
@@ -326,11 +327,7 @@ impl ApsHeader {
             } else {
                 (0, None)
             };
-            Some(ApsExtendedHeader {
-                fragmentation,
-                block_number,
-                ack_bitfield,
-            })
+            Some(ApsExtendedHeader { fragmentation, block_number, ack_bitfield })
         } else {
             None
         };
@@ -419,12 +416,12 @@ pub enum ApsCommandId {
     TransportKey = 0x05,
     UpdateDevice = 0x06,
     RemoveDevice = 0x07,
-    RequestKey = 0x08,
-    SwitchKey = 0x09,
+    RequestKey   = 0x08,
+    SwitchKey    = 0x09,
     /// Tunnel command (for transporting frames across the network)
-    Tunnel = 0x0E,
-    VerifyKey = 0x0F,
-    ConfirmKey = 0x10,
+    Tunnel       = 0x0E,
+    VerifyKey    = 0x0F,
+    ConfirmKey   = 0x10,
 }
 
 impl ApsCommandId {
@@ -454,11 +451,11 @@ mod tests {
     fn a_command_format_ack_is_only_frame_control_and_counter() {
         let header = ApsHeader {
             frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Ack as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: true,
-                security: false,
-                ack_request: false,
+                frame_type:      ApsFrameType::Ack as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      true,
+                security:        false,
+                ack_request:     false,
                 extended_header: false,
             },
             aps_counter: 0x5A,
@@ -484,11 +481,11 @@ mod tests {
     fn a_data_format_ack_still_carries_its_addressing_fields() {
         let header = ApsHeader {
             frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Ack as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: false,
-                ack_request: false,
+                frame_type:      ApsFrameType::Ack as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        false,
+                ack_request:     false,
                 extended_header: false,
             },
             dst_endpoint: Some(0x01),
@@ -521,8 +518,8 @@ mod tests {
     /// - frame control is `0x32` — Ack frame type, unicast delivery,
     ///   `ack_format = 1`, `security = 1`;
     /// - the APS counter follows the frame control **immediately**, with no
-    ///   destination endpoint, cluster identifier, profile identifier or
-    ///   source endpoint in between; and
+    ///   destination endpoint, cluster identifier, profile identifier or source
+    ///   endpoint in between; and
     /// - the whole APS frame is 11 octets: 2 header + 5 auxiliary security
     ///   header (data key, no extended nonce) + 4 MIC, leaving a zero-length
     ///   encrypted payload.
@@ -545,23 +542,13 @@ mod tests {
             0xC3, 0x4D, 0xB8, 0xAD, // MIC-32 over a zero-length payload
         ];
 
-        let (parsed, consumed) =
-            ApsHeader::parse(&ZIGATE_COMMAND_ACK).expect("the ZiGate command ACK must parse");
+        let (parsed, consumed) = ApsHeader::parse(&ZIGATE_COMMAND_ACK).expect("the ZiGate command ACK must parse");
 
-        assert_eq!(
-            consumed, 2,
-            "a command-format ACK header is exactly frame control plus APS counter"
-        );
+        assert_eq!(consumed, 2, "a command-format ACK header is exactly frame control plus APS counter");
         assert_eq!(parsed.frame_control.frame_type, ApsFrameType::Ack as u8);
-        assert_eq!(
-            parsed.frame_control.delivery_mode,
-            ApsDeliveryMode::Unicast as u8
-        );
+        assert_eq!(parsed.frame_control.delivery_mode, ApsDeliveryMode::Unicast as u8);
         assert!(parsed.frame_control.ack_format);
-        assert!(
-            parsed.frame_control.security,
-            "the Trust Center secures its acknowledgement at the APS layer"
-        );
+        assert!(parsed.frame_control.security, "the Trust Center secures its acknowledgement at the APS layer");
         assert_eq!(parsed.aps_counter, 0x9A);
         assert_eq!(parsed.dst_endpoint, None);
         assert_eq!(parsed.src_endpoint, None);
@@ -603,39 +590,30 @@ mod tests {
 
     /// First block of a 3-block transmission: ext FC 0x01 + block count,
     /// then payload. No ACK bitfield.
-    const FIRST_FRAGMENT: [u8; 14] = [
-        0xC0, 0x01, 0x19, 0x00, 0x04, 0x01, 0x01, 0x42, 0x01, 0x03, 0x01, 0x02, 0x03, 0x04,
-    ];
+    const FIRST_FRAGMENT: [u8; 14] =
+        [0xC0, 0x01, 0x19, 0x00, 0x04, 0x01, 0x01, 0x42, 0x01, 0x03, 0x01, 0x02, 0x03, 0x04];
     /// Second block (block number 1): ext FC 0x02 + block number.
-    const SUBSEQUENT_FRAGMENT: [u8; 12] = [
-        0xC0, 0x01, 0x19, 0x00, 0x04, 0x01, 0x01, 0x42, 0x02, 0x01, 0x05, 0x06,
-    ];
+    const SUBSEQUENT_FRAGMENT: [u8; 12] = [0xC0, 0x01, 0x19, 0x00, 0x04, 0x01, 0x01, 0x42, 0x02, 0x01, 0x05, 0x06];
     /// Fragment ACK for the window starting at block 0, all bits set.
-    const FRAGMENT_ACK: [u8; 11] = [
-        0x82, 0x01, 0x19, 0x00, 0x04, 0x01, 0x01, 0x42, 0x01, 0x00, 0xFF,
-    ];
+    const FRAGMENT_ACK: [u8; 11] = [0x82, 0x01, 0x19, 0x00, 0x04, 0x01, 0x01, 0x42, 0x01, 0x00, 0xFF];
 
     fn data_fragment_header(fragmentation: u8, block_number: u8) -> ApsHeader {
         ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: ApsFrameType::Data as u8,
-                delivery_mode: ApsDeliveryMode::Unicast as u8,
-                ack_format: false,
-                security: false,
-                ack_request: true,
+            frame_control:   ApsFrameControl {
+                frame_type:      ApsFrameType::Data as u8,
+                delivery_mode:   ApsDeliveryMode::Unicast as u8,
+                ack_format:      false,
+                security:        false,
+                ack_request:     true,
                 extended_header: true,
             },
-            dst_endpoint: Some(0x01),
-            group_address: None,
-            cluster_id: Some(0x0019),
-            profile_id: Some(0x0104),
-            src_endpoint: Some(0x01),
-            aps_counter: 0x42,
-            extended_header: Some(ApsExtendedHeader {
-                fragmentation,
-                block_number,
-                ack_bitfield: None,
-            }),
+            dst_endpoint:    Some(0x01),
+            group_address:   None,
+            cluster_id:      Some(0x0019),
+            profile_id:      Some(0x0104),
+            src_endpoint:    Some(0x01),
+            aps_counter:     0x42,
+            extended_header: Some(ApsExtendedHeader { fragmentation, block_number, ack_bitfield: None }),
         }
     }
 

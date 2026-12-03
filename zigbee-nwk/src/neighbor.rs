@@ -184,9 +184,7 @@ impl NeighborEntry {
     /// the neighbor's own measurement and may only be written by Link Status
     /// receive processing (R22 §3.6.3.4.2) or cleared by router aging
     /// (§3.6.3.4.3).
-    pub fn update_incoming_cost_from_lqi(&mut self) {
-        self.incoming_cost = link_cost_from_lqi(self.lqi);
-    }
+    pub fn update_incoming_cost_from_lqi(&mut self) { self.incoming_cost = link_cost_from_lqi(self.lqi); }
 
     /// Fold a freshly received frame's LQI into the rolling average and
     /// refresh the incoming link cost.
@@ -195,21 +193,14 @@ impl NeighborEntry {
     /// frame received from that neighbor; §3.6.3.1 requires the initial cost
     /// estimate to be based on *average* LQI rather than a single sample.
     pub fn observe_frame(&mut self, lqi: u8) {
-        self.lqi = if self.lqi == 0 {
-            lqi
-        } else {
-            (((self.lqi as u16) * 3 + lqi as u16) / 4) as u8
-        };
+        self.lqi = if self.lqi == 0 { lqi } else { (((self.lqi as u16) * 3 + lqi as u16) / 4) as u8 };
         self.update_incoming_cost_from_lqi();
     }
 
     /// Whether this neighbor is a router or the coordinator, i.e. a device
     /// that participates in routing and exchanges Link Status frames.
     pub fn is_router(&self) -> bool {
-        matches!(
-            self.device_type,
-            NeighborDeviceType::Router | NeighborDeviceType::Coordinator
-        )
+        matches!(self.device_type, NeighborDeviceType::Router | NeighborDeviceType::Coordinator)
     }
 
     /// Whether a unicast addressed to this neighbor may be handed to it
@@ -219,25 +210,23 @@ impl NeighborEntry {
     ///   through us.
     /// * A router child is confirmed by its association or rejoin (a two-way
     ///   MAC exchange) only until its first Link Status covering us arrives,
-    ///   and only while that Link Status is not overdue (R22 §3.6.3.4.3).
-    ///   After that it is judged like every other router neighbor, so a NoAck
-    ///   penalty or a Link Status that omits us takes effect.
+    ///   and only while that Link Status is not overdue (R22 §3.6.3.4.3). After
+    ///   that it is judged like every other router neighbor, so a NoAck penalty
+    ///   or a Link Status that omits us takes effect.
     /// * Any other neighbor needs a known cost in *both* directions below the
-    ///   worst link cost 7: an outgoing cost reported in its Link Status
-    ///   (`0` = it does not hear us, or never told us; R22 §3.6.3.4.2) and our
-    ///   own LQI-based incoming cost (§3.6.3.1). Hearing a device — even a
+    ///   worst link cost 7: an outgoing cost reported in its Link Status (`0` =
+    ///   it does not hear us, or never told us; R22 §3.6.3.4.2) and our own
+    ///   LQI-based incoming cost (§3.6.3.1). Hearing a device — even a
     ///   coordinator that never ACKs us — does not make the link usable for
     ///   transmission (§3.6.3.4: links may be asymmetric).
     #[cfg(feature = "router")]
     pub fn is_confirmed_direct_hop(&self) -> bool {
-        let bidirectional =
-            (1..7).contains(&self.outgoing_cost) && (1..7).contains(&self.incoming_cost);
+        let bidirectional = (1..7).contains(&self.outgoing_cost) && (1..7).contains(&self.incoming_cost);
         match self.relationship {
             Relationship::Child | Relationship::UnauthenticatedChild if !self.is_router() => true,
             Relationship::Child | Relationship::UnauthenticatedChild => {
-                bidirectional
-                    || (self.awaiting_link_status && self.link_status_age <= ROUTER_AGE_LIMIT)
-            }
+                bidirectional || (self.awaiting_link_status && self.link_status_age <= ROUTER_AGE_LIMIT)
+            },
             _ => bidirectional,
         }
     }
@@ -246,9 +235,7 @@ impl NeighborEntry {
     /// Status periods: R22 §3.6.3.4.3 lets its table entry be reused.
     #[cfg(feature = "router")]
     pub fn is_stale_router_child(&self) -> bool {
-        self.relationship == Relationship::Child
-            && self.is_router()
-            && self.link_status_age > ROUTER_AGE_LIMIT
+        self.relationship == Relationship::Child && self.is_router() && self.link_status_age > ROUTER_AGE_LIMIT
     }
 
     /// Whether a full table may overwrite this entry: anything outside an
@@ -259,10 +246,7 @@ impl NeighborEntry {
         if self.is_stale_router_child() {
             return true;
         }
-        !matches!(
-            self.relationship,
-            Relationship::Parent | Relationship::Child | Relationship::UnauthenticatedChild
-        )
+        !matches!(self.relationship, Relationship::Parent | Relationship::Child | Relationship::UnauthenticatedChild)
     }
 
     /// Order among evictable entries: the largest rank is overwritten first.
@@ -270,15 +254,11 @@ impl NeighborEntry {
     /// A router build also evicts stale router children, but only after every
     /// non-child entry; within each class the longest-silent entry goes.
     #[cfg(feature = "router")]
-    fn eviction_rank(&self) -> (bool, u16) {
-        (self.relationship != Relationship::Child, self.age)
-    }
+    fn eviction_rank(&self) -> (bool, u16) { (self.relationship != Relationship::Child, self.age) }
 
     /// Order among evictable entries: the longest-silent entry goes first.
     #[cfg(not(feature = "router"))]
-    fn eviction_rank(&self) -> u16 {
-        self.age
-    }
+    fn eviction_rank(&self) -> u16 { self.age }
 
     /// Re-arm the R22 End Device Timeout deadline from the stored enumeration.
     ///
@@ -318,16 +298,11 @@ pub const ROUTER_AGE_LIMIT: u8 = 3;
 /// NWK neighbor table
 pub struct NeighborTable {
     entries: [NeighborEntry; MAX_NEIGHBORS],
-    count: usize,
+    count:   usize,
 }
 
 impl NeighborTable {
-    pub fn new() -> Self {
-        Self {
-            entries: core::array::from_fn(|_| NeighborEntry::empty()),
-            count: 0,
-        }
-    }
+    pub fn new() -> Self { Self { entries: core::array::from_fn(|_| NeighborEntry::empty()), count: 0 } }
 
     /// Construct an empty table in place, entry by entry, without a
     /// table-sized temporary on the stack (the layers are built in static
@@ -358,58 +333,41 @@ impl NeighborTable {
 
     /// Find neighbor by short address.
     pub fn find_by_short(&self, addr: ShortAddress) -> Option<&NeighborEntry> {
-        self.entries[..self.count]
-            .iter()
-            .find(|e| e.active && e.network_address == addr)
+        self.entries[..self.count].iter().find(|e| e.active && e.network_address == addr)
     }
 
     /// Find neighbor by IEEE address.
     pub fn find_by_ieee(&self, addr: &IeeeAddress) -> Option<&NeighborEntry> {
-        self.entries[..self.count]
-            .iter()
-            .find(|e| e.active && e.ieee_address == *addr)
+        self.entries[..self.count].iter().find(|e| e.active && e.ieee_address == *addr)
     }
 
     /// Find neighbor by IEEE address (mutable).
     pub fn find_by_ieee_mut(&mut self, addr: &IeeeAddress) -> Option<&mut NeighborEntry> {
-        self.entries[..self.count]
-            .iter_mut()
-            .find(|e| e.active && e.ieee_address == *addr)
+        self.entries[..self.count].iter_mut().find(|e| e.active && e.ieee_address == *addr)
     }
 
     /// Find neighbor by short address (mutable).
     pub fn find_by_short_mut(&mut self, addr: ShortAddress) -> Option<&mut NeighborEntry> {
-        self.entries[..self.count]
-            .iter_mut()
-            .find(|e| e.active && e.network_address == addr)
+        self.entries[..self.count].iter_mut().find(|e| e.active && e.network_address == addr)
     }
 
     /// Get our parent entry.
     pub fn parent(&self) -> Option<&NeighborEntry> {
-        self.entries[..self.count]
-            .iter()
-            .find(|e| e.active && e.relationship == Relationship::Parent)
+        self.entries[..self.count].iter().find(|e| e.active && e.relationship == Relationship::Parent)
     }
 
     /// Get all children.
     pub fn children(&self) -> impl Iterator<Item = &NeighborEntry> {
-        self.entries[..self.count].iter().filter(|e| {
-            e.active
-                && matches!(
-                    e.relationship,
-                    Relationship::Child | Relationship::UnauthenticatedChild
-                )
-        })
+        self.entries[..self.count]
+            .iter()
+            .filter(|e| e.active && matches!(e.relationship, Relationship::Child | Relationship::UnauthenticatedChild))
     }
 
     /// Whether a child can be inserted without evicting a parent or a live
     /// child.
     pub fn has_child_slot(&self) -> bool {
         self.entries.iter().any(|entry| !entry.active)
-            || self
-                .entries
-                .iter()
-                .any(|entry| entry.active && entry.is_evictable())
+            || self.entries.iter().any(|entry| entry.active && entry.is_evictable())
     }
 
     /// Add or update a neighbor entry. Returns Ok if added, Err if table full.
@@ -449,11 +407,8 @@ impl NeighborTable {
             // parent/child authorization relationship, or a router child
             // that stopped sending Link Status (R22 §3.6.3.4.3), in
             // `eviction_rank` order.
-            if let Some(victim) = self
-                .entries
-                .iter_mut()
-                .filter(|e| e.active && e.is_evictable())
-                .max_by_key(|e| e.eviction_rank())
+            if let Some(victim) =
+                self.entries.iter_mut().filter(|e| e.active && e.is_evictable()).max_by_key(|e| e.eviction_rank())
             {
                 *victim = entry;
                 victim.active = true;
@@ -466,11 +421,7 @@ impl NeighborTable {
 
     /// Remove a neighbor by short address.
     pub fn remove(&mut self, addr: ShortAddress) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.active && e.network_address == addr)
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.active && e.network_address == addr) {
             entry.active = false;
         }
     }
@@ -490,15 +441,8 @@ impl NeighborTable {
     /// keep feeding many-to-one or symmetric-link route decisions. End devices
     /// never issue Link Status frames and are therefore never aged this way.
     pub fn age_router_link_status(&mut self) {
-        for entry in self
-            .entries
-            .iter_mut()
-            .filter(|entry| entry.active && entry.is_router())
-        {
-            entry.link_status_age = entry
-                .link_status_age
-                .saturating_add(1)
-                .min(ROUTER_AGE_LIMIT.saturating_add(1));
+        for entry in self.entries.iter_mut().filter(|entry| entry.active && entry.is_router()) {
+            entry.link_status_age = entry.link_status_age.saturating_add(1).min(ROUTER_AGE_LIMIT.saturating_add(1));
             if entry.link_status_age > ROUTER_AGE_LIMIT && entry.outgoing_cost != 0 {
                 log::debug!(
                     "[NWK] Router neighbor 0x{:04X} stale after {} missed link status frames",
@@ -518,26 +462,18 @@ impl NeighborTable {
     /// quicksort, which costs several kilobytes of flash — far more than the
     /// whole link status path — for a list bounded by
     /// [`MAX_NEIGHBORS`] entries.
-    pub fn router_link_status_entries(
-        &self,
-    ) -> heapless::Vec<crate::frames::LinkStatusEntry, MAX_NEIGHBORS> {
-        let mut entries: heapless::Vec<crate::frames::LinkStatusEntry, MAX_NEIGHBORS> =
-            heapless::Vec::new();
-        for neighbor in self
-            .iter()
-            .filter(|neighbor| neighbor.is_router() && neighbor.network_address.0 < 0xFFF8)
-        {
+    pub fn router_link_status_entries(&self) -> heapless::Vec<crate::frames::LinkStatusEntry, MAX_NEIGHBORS> {
+        let mut entries: heapless::Vec<crate::frames::LinkStatusEntry, MAX_NEIGHBORS> = heapless::Vec::new();
+        for neighbor in self.iter().filter(|neighbor| neighbor.is_router() && neighbor.network_address.0 < 0xFFF8) {
             let entry = crate::frames::LinkStatusEntry {
-                address: neighbor.network_address,
+                address:       neighbor.network_address,
                 // R22 §3.4.8.3.2: our own estimate of the link from them, and
                 // the outgoing cost field straight out of the neighbor table.
                 incoming_cost: neighbor.incoming_cost.clamp(1, 7),
                 outgoing_cost: neighbor.outgoing_cost,
             };
-            let position = entries
-                .iter()
-                .position(|existing| existing.address.0 > entry.address.0)
-                .unwrap_or(entries.len());
+            let position =
+                entries.iter().position(|existing| existing.address.0 > entry.address.0).unwrap_or(entries.len());
             if entries.push(entry).is_err() {
                 break;
             }
@@ -552,15 +488,10 @@ impl NeighborTable {
     }
 
     /// Remove provisional children that did not prove network-key possession.
-    pub fn expire_unauthenticated(
-        &mut self,
-        max_age: u16,
-    ) -> heapless::Vec<ShortAddress, MAX_NEIGHBORS> {
+    pub fn expire_unauthenticated(&mut self, max_age: u16) -> heapless::Vec<ShortAddress, MAX_NEIGHBORS> {
         let mut expired = heapless::Vec::new();
         for entry in self.entries.iter_mut().filter(|entry| {
-            entry.active
-                && entry.relationship == Relationship::UnauthenticatedChild
-                && entry.age >= max_age
+            entry.active && entry.relationship == Relationship::UnauthenticatedChild && entry.age >= max_age
         }) {
             let _ = expired.push(entry.network_address);
             entry.active = false;
@@ -569,18 +500,12 @@ impl NeighborTable {
     }
 
     /// Number of active entries.
-    pub fn len(&self) -> usize {
-        self.entries.iter().filter(|e| e.active).count()
-    }
+    pub fn len(&self) -> usize { self.entries.iter().filter(|e| e.active).count() }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     /// Iterate all active neighbors.
-    pub fn iter(&self) -> impl Iterator<Item = &NeighborEntry> {
-        self.entries.iter().filter(|e| e.active)
-    }
+    pub fn iter(&self) -> impl Iterator<Item = &NeighborEntry> { self.entries.iter().filter(|e| e.active) }
 
     /// Iterate all active neighbors (mutable).
     pub fn iter_mut_all(&mut self) -> impl Iterator<Item = &mut NeighborEntry> {
@@ -589,9 +514,7 @@ impl NeighborTable {
 }
 
 impl Default for NeighborTable {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 #[cfg(all(test, feature = "router"))]
@@ -599,8 +522,7 @@ mod tests {
     use super::*;
 
     fn entry(index: usize, relationship: Relationship) -> NeighborEntry {
-        let mut entry =
-            NeighborEntry::new_from_annce(ShortAddress((index + 1) as u16), [(index + 1) as u8; 8]);
+        let mut entry = NeighborEntry::new_from_annce(ShortAddress((index + 1) as u16), [(index + 1) as u8; 8]);
         entry.relationship = relationship;
         entry.age = index as u16;
         entry
@@ -613,11 +535,7 @@ mod tests {
         let mut storage = std::boxed::Box::new(core::mem::MaybeUninit::<NeighborTable>::uninit());
         // Poisoned storage: a field `write_empty` skipped would keep 0xA5.
         let table = unsafe {
-            core::ptr::write_bytes(
-                storage.as_mut_ptr().cast::<u8>(),
-                0xA5,
-                core::mem::size_of::<NeighborTable>(),
-            );
+            core::ptr::write_bytes(storage.as_mut_ptr().cast::<u8>(), 0xA5, core::mem::size_of::<NeighborTable>());
             NeighborTable::write_empty(storage.as_mut_ptr());
             storage.assume_init_mut()
         };
@@ -625,9 +543,7 @@ mod tests {
         assert!(table.is_empty());
 
         for index in 0..4 {
-            table
-                .add_or_update(entry(index, Relationship::Child))
-                .unwrap();
+            table.add_or_update(entry(index, Relationship::Child)).unwrap();
         }
         assert_eq!(table.len(), 4);
         table.reset();
@@ -638,24 +554,13 @@ mod tests {
     #[test]
     fn provisional_child_is_not_evicted_from_a_full_table() {
         let mut table = NeighborTable::new();
-        table
-            .add_or_update(entry(0, Relationship::UnauthenticatedChild))
-            .unwrap();
+        table.add_or_update(entry(0, Relationship::UnauthenticatedChild)).unwrap();
         for index in 1..MAX_NEIGHBORS {
-            table
-                .add_or_update(entry(index, Relationship::Child))
-                .unwrap();
+            table.add_or_update(entry(index, Relationship::Child)).unwrap();
         }
 
-        assert!(
-            table
-                .add_or_update(entry(MAX_NEIGHBORS, Relationship::Sibling))
-                .is_err()
-        );
-        assert_eq!(
-            table.find_by_short(ShortAddress(1)).unwrap().relationship,
-            Relationship::UnauthenticatedChild
-        );
+        assert!(table.add_or_update(entry(MAX_NEIGHBORS, Relationship::Sibling)).is_err());
+        assert_eq!(table.find_by_short(ShortAddress(1)).unwrap().relationship, Relationship::UnauthenticatedChild);
     }
 
     #[test]

@@ -1,9 +1,14 @@
 //! Groups cluster (0x0004).
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs
 pub const ATTR_NAME_SUPPORT: AttributeId = AttributeId(0x0000);
@@ -42,23 +47,19 @@ pub enum GroupAction {
 /// Group IDs outside 0x0001..=0xFFF7 are invalid (ZCL r8 §3.6.2.3) and are
 /// answered with INVALID_VALUE.
 #[inline]
-pub fn valid_group_id(group_id: u16) -> bool {
-    (0x0001..=0xFFF7).contains(&group_id)
-}
+pub fn valid_group_id(group_id: u16) -> bool { (0x0001..=0xFFF7).contains(&group_id) }
 
 /// Groups cluster implementation.
 pub struct GroupsCluster {
-    store: AttributeStore<4>,
+    store:       AttributeStore<4>,
     /// List of group IDs this endpoint belongs to.
-    groups: heapless::Vec<u16, MAX_GROUPS>,
+    groups:      heapless::Vec<u16, MAX_GROUPS>,
     /// Last group action — consumed by runtime to sync APS group table.
     last_action: GroupAction,
 }
 
 impl Default for GroupsCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl GroupsCluster {
@@ -66,18 +67,14 @@ impl GroupsCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_NAME_SUPPORT,
+                id:        ATTR_NAME_SUPPORT,
                 data_type: ZclDataType::Bitmap8,
-                access: AttributeAccess::ReadOnly,
-                name: "NameSupport",
+                access:    AttributeAccess::ReadOnly,
+                name:      "NameSupport",
             },
             ZclValue::Bitmap8(0x00), // Group names not supported
         );
-        Self {
-            store,
-            groups: heapless::Vec::new(),
-            last_action: GroupAction::None,
-        }
+        Self { store, groups: heapless::Vec::new(), last_action: GroupAction::None }
     }
 
     fn add_group(&mut self, group_id: u16) -> u8 {
@@ -93,11 +90,11 @@ impl GroupsCluster {
             Ok(()) => {
                 self.last_action = GroupAction::Added(group_id);
                 ZclStatus::Success as u8
-            }
+            },
             Err(_) => {
                 self.last_action = GroupAction::None;
                 ZclStatus::InsufficientSpace as u8
-            }
+            },
         }
     }
 
@@ -132,21 +129,13 @@ impl GroupsCluster {
     }
 
     /// Take the last group action (consumed once).
-    pub fn take_action(&mut self) -> GroupAction {
-        core::mem::replace(&mut self.last_action, GroupAction::None)
-    }
+    pub fn take_action(&mut self) -> GroupAction { core::mem::replace(&mut self.last_action, GroupAction::None) }
 }
 
 impl Cluster for GroupsCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId::GROUPS
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId::GROUPS }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_ADD_GROUP => {
                 if payload.len() < 2 {
@@ -160,7 +149,7 @@ impl Cluster for GroupsCluster {
                 let _ = resp.push(b[0]);
                 let _ = resp.push(b[1]);
                 Ok(resp)
-            }
+            },
             CMD_VIEW_GROUP => {
                 if payload.len() < 2 {
                     return Err(ZclStatus::MalformedCommand);
@@ -180,7 +169,7 @@ impl Cluster for GroupsCluster {
                 let _ = resp.push(b[1]);
                 let _ = resp.push(0); // empty group name
                 Ok(resp)
-            }
+            },
             CMD_GET_GROUP_MEMBERSHIP => {
                 let mut resp = heapless::Vec::new();
                 // Capacity
@@ -214,7 +203,7 @@ impl Cluster for GroupsCluster {
                     }
                 }
                 Ok(resp)
-            }
+            },
             CMD_REMOVE_GROUP => {
                 if payload.len() < 2 {
                     return Err(ZclStatus::MalformedCommand);
@@ -227,12 +216,12 @@ impl Cluster for GroupsCluster {
                 let _ = resp.push(b[0]);
                 let _ = resp.push(b[1]);
                 Ok(resp)
-            }
+            },
             CMD_REMOVE_ALL_GROUPS => {
                 self.groups.clear();
                 self.last_action = GroupAction::RemovedAll;
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_ADD_GROUP_IF_IDENTIFYING => {
                 // Don't add to cluster's internal group list here.
                 // The runtime handles this: checks IdentifyTime > 0, then adds
@@ -245,18 +234,14 @@ impl Cluster for GroupsCluster {
                 // No response for this command per ZCL spec
                 self.last_action = GroupAction::None;
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     fn received_commands(&self) -> heapless::Vec<u8, 32> {
         heapless::Vec::from_slice(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05]).unwrap_or_default()
@@ -297,13 +282,7 @@ mod tests {
     #[test]
     fn name_support_is_a_bitmap8() {
         let g = GroupsCluster::new();
-        assert_eq!(
-            g.attributes().find(ATTR_NAME_SUPPORT).unwrap().data_type,
-            ZclDataType::Bitmap8
-        );
-        assert_eq!(
-            g.attributes().get(ATTR_NAME_SUPPORT),
-            Some(&ZclValue::Bitmap8(0))
-        );
+        assert_eq!(g.attributes().find(ATTR_NAME_SUPPORT).unwrap().data_type, ZclDataType::Bitmap8);
+        assert_eq!(g.attributes().get(ATTR_NAME_SUPPORT), Some(&ZclValue::Bitmap8(0)));
     }
 }

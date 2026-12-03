@@ -8,31 +8,24 @@
 //! - Neighbor table management
 
 use zigbee_mac::mock::MockMac;
-use zigbee_nwk::frames::*;
-use zigbee_nwk::neighbor::*;
-use zigbee_nwk::nib::*;
-use zigbee_nwk::routing::*;
-use zigbee_nwk::security::*;
-use zigbee_nwk::*;
+use zigbee_nwk::{frames::*, neighbor::*, nib::*, routing::*, security::*, *};
 use zigbee_types::*;
 
-fn make_mock_mac() -> MockMac {
-    MockMac::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
-}
+fn make_mock_mac() -> MockMac { MockMac::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]) }
 
 // ── NWK Frame Tests ──────────────────────────────────
 
 #[test]
 fn test_nwk_frame_control_data() {
     let fc = NwkFrameControl {
-        frame_type: NwkFrameType::Data as u8,
-        protocol_version: 0x02,
-        discover_route: 0,
-        multicast: false,
-        security: false,
-        source_route: false,
-        dst_ieee_present: false,
-        src_ieee_present: false,
+        frame_type:           NwkFrameType::Data as u8,
+        protocol_version:     0x02,
+        discover_route:       0,
+        multicast:            false,
+        security:             false,
+        source_route:         false,
+        dst_ieee_present:     false,
+        src_ieee_present:     false,
         end_device_initiator: false,
     };
     let word = fc.serialize();
@@ -46,14 +39,14 @@ fn test_nwk_frame_control_data() {
 #[test]
 fn test_nwk_frame_control_command_with_security() {
     let fc = NwkFrameControl {
-        frame_type: NwkFrameType::Command as u8,
-        protocol_version: 0x02,
-        discover_route: 1,
-        multicast: false,
-        security: true,
-        source_route: false,
-        dst_ieee_present: false,
-        src_ieee_present: true,
+        frame_type:           NwkFrameType::Command as u8,
+        protocol_version:     0x02,
+        discover_route:       1,
+        multicast:            false,
+        security:             true,
+        source_route:         false,
+        dst_ieee_present:     false,
+        src_ieee_present:     true,
         end_device_initiator: false,
     };
     let word = fc.serialize();
@@ -68,30 +61,31 @@ fn test_nwk_frame_control_command_with_security() {
 #[test]
 fn test_nwk_header_serialize_parse_roundtrip() {
     let header = NwkHeader {
-        frame_control: NwkFrameControl {
-            frame_type: NwkFrameType::Data as u8,
-            protocol_version: 0x02,
-            discover_route: 0,
-            multicast: false,
-            security: false,
-            source_route: false,
-            dst_ieee_present: false,
-            src_ieee_present: false,
+        frame_control:     NwkFrameControl {
+            frame_type:           NwkFrameType::Data as u8,
+            protocol_version:     0x02,
+            discover_route:       0,
+            multicast:            false,
+            security:             false,
+            source_route:         false,
+            dst_ieee_present:     false,
+            src_ieee_present:     false,
             end_device_initiator: false,
         },
-        dst_addr: ShortAddress(0x1234),
-        src_addr: ShortAddress(0x5678),
-        radius: 30,
-        seq_number: 42,
-        dst_ieee: None,
-        src_ieee: None,
+        dst_addr:          ShortAddress(0x1234),
+        src_addr:          ShortAddress(0x5678),
+        radius:            30,
+        seq_number:        42,
+        dst_ieee:          None,
+        src_ieee:          None,
         multicast_control: None,
-        source_route: None,
+        source_route:      None,
     };
 
     let mut buf = [0u8; 64];
     let len = header.serialize(&mut buf);
-    assert_eq!(len, 8); // Minimum NWK header: FC(2) + dst(2) + src(2) + radius(1) + seq(1)
+    assert_eq!(len, 8); // Minimum NWK header: FC(2) + dst(2) + src(2) +
+                        // radius(1) + seq(1)
 
     let (parsed, consumed) = NwkHeader::parse(&buf[..len]).unwrap();
     assert_eq!(consumed, 8);
@@ -105,25 +99,25 @@ fn test_nwk_header_serialize_parse_roundtrip() {
 fn test_nwk_header_with_ieee_addresses() {
     let src_ieee: IeeeAddress = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
     let header = NwkHeader {
-        frame_control: NwkFrameControl {
-            frame_type: NwkFrameType::Data as u8,
-            protocol_version: 0x02,
-            discover_route: 0,
-            multicast: false,
-            security: false,
-            source_route: false,
-            dst_ieee_present: false,
-            src_ieee_present: true,
+        frame_control:     NwkFrameControl {
+            frame_type:           NwkFrameType::Data as u8,
+            protocol_version:     0x02,
+            discover_route:       0,
+            multicast:            false,
+            security:             false,
+            source_route:         false,
+            dst_ieee_present:     false,
+            src_ieee_present:     true,
             end_device_initiator: false,
         },
-        dst_addr: ShortAddress(0x0000),
-        src_addr: ShortAddress(0x1234),
-        radius: 1,
-        seq_number: 1,
-        dst_ieee: None,
-        src_ieee: Some(src_ieee),
+        dst_addr:          ShortAddress(0x0000),
+        src_addr:          ShortAddress(0x1234),
+        radius:            1,
+        seq_number:        1,
+        dst_ieee:          None,
+        src_ieee:          Some(src_ieee),
         multicast_control: None,
-        source_route: None,
+        source_route:      None,
     };
 
     let mut buf = [0u8; 64];
@@ -210,13 +204,9 @@ fn test_neighbor_table_aging() {
 #[test]
 fn test_routing_table_add_and_lookup() {
     let mut rt = RoutingTable::new();
-    rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 3)
-        .unwrap();
+    rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 3).unwrap();
 
-    assert_eq!(
-        rt.next_hop(ShortAddress(0x1234)),
-        Some(ShortAddress(0x0001))
-    );
+    assert_eq!(rt.next_hop(ShortAddress(0x1234)), Some(ShortAddress(0x0001)));
     assert_eq!(rt.next_hop(ShortAddress(0x9999)), None);
     assert_eq!(rt.len(), 1);
 }
@@ -224,24 +214,18 @@ fn test_routing_table_add_and_lookup() {
 #[test]
 fn test_routing_table_update_existing() {
     let mut rt = RoutingTable::new();
-    rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 5)
-        .unwrap();
-    rt.update_route(ShortAddress(0x1234), ShortAddress(0x0002), 3)
-        .unwrap();
+    rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 5).unwrap();
+    rt.update_route(ShortAddress(0x1234), ShortAddress(0x0002), 3).unwrap();
 
     // Should have updated next_hop
-    assert_eq!(
-        rt.next_hop(ShortAddress(0x1234)),
-        Some(ShortAddress(0x0002))
-    );
+    assert_eq!(rt.next_hop(ShortAddress(0x1234)), Some(ShortAddress(0x0002)));
     assert_eq!(rt.len(), 1); // Still one entry
 }
 
 #[test]
 fn test_routing_table_remove() {
     let mut rt = RoutingTable::new();
-    rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 3)
-        .unwrap();
+    rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 3).unwrap();
     rt.remove(ShortAddress(0x1234));
     assert_eq!(rt.next_hop(ShortAddress(0x1234)), None);
     assert!(rt.is_empty());
@@ -253,9 +237,9 @@ fn test_routing_table_remove() {
 fn test_security_header_parse_serialize() {
     let hdr = NwkSecurityHeader {
         security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-        frame_counter: 0x12345678,
-        source_address: [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
-        key_seq_number: 1,
+        frame_counter:    0x12345678,
+        source_address:   [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
+        key_seq_number:   1,
     };
 
     let mut buf = [0u8; 32];
@@ -342,11 +326,7 @@ fn test_nwk_layer_creation() {
 
 #[test]
 fn test_leave_command_serialize() {
-    let cmd = LeaveCommand {
-        remove_children: true,
-        request: false,
-        rejoin: true,
-    };
+    let cmd = LeaveCommand { remove_children: true, request: false, rejoin: true };
     let byte = cmd.serialize();
     assert_eq!(byte & 0x20, 0x20); // Rejoin bit set
     assert_eq!(byte & 0x40, 0x00); // Request bit clear
@@ -393,11 +373,11 @@ fn rejoin_beacon_with_capacity(
         channel: 15,
         coord_address: MacAddress::Short(PanId(0x1A2B), ShortAddress(router)),
         superframe_spec: zigbee_mac::primitives::SuperframeSpec {
-            beacon_order: 15,
-            superframe_order: 15,
-            final_cap_slot: 15,
-            battery_life_ext: false,
-            pan_coordinator: router == 0x0000,
+            beacon_order:       15,
+            superframe_order:   15,
+            final_cap_slot:     15,
+            battery_life_ext:   false,
+            pan_coordinator:    router == 0x0000,
             association_permit: false,
         },
         lqi,
@@ -432,23 +412,18 @@ fn commissioned_device(update_id: u8, device_type: DeviceType) -> NwkLayer<MockM
         nib.active_key_seq_number = 0;
         nib.outgoing_frame_counter_limit = 0x400;
         // A commissioned device holds a *known-good* update state; setting the
-        // raw field alone would leave it unknown and disable the staleness gate.
+        // raw field alone would leave it unknown and disable the staleness
+        // gate.
         nib.set_nwk_update_id(update_id);
         nib.parent_address = ShortAddress(0x0001);
     }
     nwk
 }
 
-fn commissioned_end_device(update_id: u8) -> NwkLayer<MockMac> {
-    commissioned_device(update_id, DeviceType::EndDevice)
-}
+fn commissioned_end_device(update_id: u8) -> NwkLayer<MockMac> { commissioned_device(update_id, DeviceType::EndDevice) }
 
-async fn discover(
-    nwk: &mut NwkLayer<MockMac>,
-) -> heapless::Vec<zigbee_nwk::nlme::NetworkDescriptor, 16> {
-    nwk.nlme_network_discovery(ChannelMask(1 << 15), 3)
-        .await
-        .expect("discovery")
+async fn discover(nwk: &mut NwkLayer<MockMac>) -> heapless::Vec<zigbee_nwk::nlme::NetworkDescriptor, 16> {
+    nwk.nlme_network_discovery(ChannelMask(1 << 15), 3).await.expect("discovery")
 }
 
 #[tokio::test]
@@ -476,10 +451,7 @@ async fn rejoin_selection_retains_only_the_most_recent_update_id() {
     assert_eq!(networks[0].router_address, ShortAddress(0x0005));
     assert_eq!(networks[1].router_address, ShortAddress(0x0004));
     for network in &networks[suitable..] {
-        assert!(
-            !matches!(network.router_address.0, 0x0004 | 0x0005),
-            "suitable parent leaked into the rejected tail"
-        );
+        assert!(!matches!(network.router_address.0, 0x0004 | 0x0005), "suitable parent leaked into the rejected tail");
     }
 }
 
@@ -489,24 +461,8 @@ async fn rejoin_selection_requires_capacity_for_the_device_type() {
     let mut nwk = commissioned_end_device(4);
     {
         let mac = nwk.mac_mut();
-        mac.add_beacon(rejoin_beacon_with_capacity(
-            0x0001,
-            250,
-            4,
-            0,
-            REJOIN_EPID,
-            true,
-            false,
-        ));
-        mac.add_beacon(rejoin_beacon_with_capacity(
-            0x0002,
-            160,
-            4,
-            3,
-            REJOIN_EPID,
-            false,
-            true,
-        ));
+        mac.add_beacon(rejoin_beacon_with_capacity(0x0001, 250, 4, 0, REJOIN_EPID, true, false));
+        mac.add_beacon(rejoin_beacon_with_capacity(0x0002, 160, 4, 3, REJOIN_EPID, false, true));
     }
     let mut networks = discover(&mut nwk).await;
     assert_eq!(nwk.select_rejoin_parents(&mut networks), 1);
@@ -516,24 +472,8 @@ async fn rejoin_selection_requires_capacity_for_the_device_type() {
     let mut nwk = commissioned_device(4, DeviceType::Router);
     {
         let mac = nwk.mac_mut();
-        mac.add_beacon(rejoin_beacon_with_capacity(
-            0x0001,
-            250,
-            4,
-            0,
-            REJOIN_EPID,
-            true,
-            false,
-        ));
-        mac.add_beacon(rejoin_beacon_with_capacity(
-            0x0002,
-            160,
-            4,
-            3,
-            REJOIN_EPID,
-            false,
-            true,
-        ));
+        mac.add_beacon(rejoin_beacon_with_capacity(0x0001, 250, 4, 0, REJOIN_EPID, true, false));
+        mac.add_beacon(rejoin_beacon_with_capacity(0x0002, 160, 4, 3, REJOIN_EPID, false, true));
     }
     let mut networks = discover(&mut nwk).await;
     assert_eq!(nwk.select_rejoin_parents(&mut networks), 1);
@@ -552,58 +492,40 @@ async fn rejoin_selection_prefers_minimum_depth_over_link_cost() {
 
     let mut networks = discover(&mut nwk).await;
     assert_eq!(nwk.select_rejoin_parents(&mut networks), 3);
-    assert_eq!(
-        [
-            networks[0].router_address.0,
-            networks[1].router_address.0,
-            networks[2].router_address.0
-        ],
-        [0x0002, 0x0003, 0x0001]
-    );
+    assert_eq!([networks[0].router_address.0, networks[1].router_address.0, networks[2].router_address.0], [
+        0x0002, 0x0003, 0x0001
+    ]);
 }
 
 #[tokio::test]
 async fn rejoin_is_allowed_into_a_closed_network() {
     let mut nwk = commissioned_end_device(2);
-    nwk.mac_mut()
-        .add_beacon(rejoin_beacon(0x0001, 250, 2, 1, REJOIN_EPID));
+    nwk.mac_mut().add_beacon(rejoin_beacon(0x0001, 250, 2, 1, REJOIN_EPID));
 
     let mut networks = discover(&mut nwk).await;
-    assert!(
-        !networks[0].permit_joining,
-        "beacon must advertise joining as closed for this test to mean anything"
-    );
+    assert!(!networks[0].permit_joining, "beacon must advertise joining as closed for this test to mean anything");
     assert_eq!(nwk.select_rejoin_parents(&mut networks), 1);
 }
 
 #[tokio::test]
 async fn rejoin_refuses_a_stale_candidate_without_transmitting() {
     let mut nwk = commissioned_end_device(0x00);
-    nwk.mac_mut()
-        .add_beacon(rejoin_beacon(0x0001, 250, 0xFF, 1, REJOIN_EPID));
+    nwk.mac_mut().add_beacon(rejoin_beacon(0x0001, 250, 0xFF, 1, REJOIN_EPID));
 
     let networks = discover(&mut nwk).await;
-    let status = nwk
-        .nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin)
-        .await;
+    let status = nwk.nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin).await;
 
     assert_eq!(status, Err(NwkStatus::InvalidRequest));
-    assert!(
-        nwk.mac().tx_history().is_empty(),
-        "a stale-update-id parent must not receive a rejoin request"
-    );
+    assert!(nwk.mac().tx_history().is_empty(), "a stale-update-id parent must not receive a rejoin request");
 }
 
 #[tokio::test]
 async fn rejoin_refuses_an_unusable_link_cost_without_transmitting() {
     let mut nwk = commissioned_end_device(0x07);
-    nwk.mac_mut()
-        .add_beacon(rejoin_beacon(0x0001, 40, 0x07, 1, REJOIN_EPID));
+    nwk.mac_mut().add_beacon(rejoin_beacon(0x0001, 40, 0x07, 1, REJOIN_EPID));
 
     let networks = discover(&mut nwk).await;
-    let status = nwk
-        .nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin)
-        .await;
+    let status = nwk.nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin).await;
 
     assert_eq!(status, Err(NwkStatus::InvalidRequest));
     assert!(nwk.mac().tx_history().is_empty());
@@ -612,20 +534,10 @@ async fn rejoin_refuses_an_unusable_link_cost_without_transmitting() {
 #[tokio::test]
 async fn rejoin_refuses_a_candidate_without_capacity_without_transmitting() {
     let mut nwk = commissioned_end_device(0x07);
-    nwk.mac_mut().add_beacon(rejoin_beacon_with_capacity(
-        0x0001,
-        250,
-        0x07,
-        1,
-        REJOIN_EPID,
-        true,
-        false,
-    ));
+    nwk.mac_mut().add_beacon(rejoin_beacon_with_capacity(0x0001, 250, 0x07, 1, REJOIN_EPID, true, false));
 
     let networks = discover(&mut nwk).await;
-    let status = nwk
-        .nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin)
-        .await;
+    let status = nwk.nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin).await;
 
     assert_eq!(status, Err(NwkStatus::InvalidRequest));
     assert!(nwk.mac().tx_history().is_empty());
@@ -657,14 +569,9 @@ async fn rejoin_join_guard_accepts_a_base_eligible_but_not_freshest_candidate() 
         .find(|network| network.update_id == 4)
         .expect("older candidate retained for diagnostics")
         .clone();
-    let status = nwk
-        .nlme_join(&older, zigbee_nwk::nlme::JoinMethod::Rejoin)
-        .await;
+    let status = nwk.nlme_join(&older, zigbee_nwk::nlme::JoinMethod::Rejoin).await;
     assert_ne!(status, Err(NwkStatus::InvalidRequest));
-    assert!(
-        !nwk.mac().tx_history().is_empty(),
-        "a base-eligible candidate must be attempted by the direct join path"
-    );
+    assert!(!nwk.mac().tx_history().is_empty(), "a base-eligible candidate must be attempted by the direct join path");
 }
 
 /// A device whose stored record predates the `NwkUpdateId` item holds no
@@ -708,34 +615,23 @@ async fn rejoin_selection_with_an_unknown_update_id_accepts_high_update_ids() {
 async fn rejoin_join_guard_with_an_unknown_update_id_attempts_the_candidate() {
     let mut nwk = commissioned_end_device(0);
     nwk.nib_mut().clear_nwk_update_id();
-    nwk.mac_mut()
-        .add_beacon(rejoin_beacon(0x0001, 250, 0xFF, 1, REJOIN_EPID));
+    nwk.mac_mut().add_beacon(rejoin_beacon(0x0001, 250, 0xFF, 1, REJOIN_EPID));
 
     let networks = discover(&mut nwk).await;
-    let status = nwk
-        .nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin)
-        .await;
+    let status = nwk.nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin).await;
 
     assert_ne!(
         status,
         Err(NwkStatus::InvalidRequest),
         "an unknown local update state must not reject a candidate as stale"
     );
-    assert!(
-        !nwk.mac().tx_history().is_empty(),
-        "the candidate must actually be attempted"
-    );
+    assert!(!nwk.mac().tx_history().is_empty(), "the candidate must actually be attempted");
 
     // With a known local state one update ahead, the same candidate is stale.
     let mut nwk = commissioned_end_device(0x00);
-    nwk.mac_mut()
-        .add_beacon(rejoin_beacon(0x0001, 250, 0xFF, 1, REJOIN_EPID));
+    nwk.mac_mut().add_beacon(rejoin_beacon(0x0001, 250, 0xFF, 1, REJOIN_EPID));
     let networks = discover(&mut nwk).await;
-    assert_eq!(
-        nwk.nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin)
-            .await,
-        Err(NwkStatus::InvalidRequest)
-    );
+    assert_eq!(nwk.nlme_join(&networks[0], zigbee_nwk::nlme::JoinMethod::Rejoin).await, Err(NwkStatus::InvalidRequest));
     assert!(nwk.mac().tx_history().is_empty());
 }
 
@@ -761,8 +657,5 @@ async fn orphan_recovery_ignores_stale_and_foreign_parents() {
     mac.add_beacon(rejoin_beacon(0x0002, 250, 0x10, 0, FOREIGN_EPID));
 
     assert_eq!(nwk.nlme_orphan_recovery().await, Err(NwkStatus::NoNetworks));
-    assert!(
-        nwk.mac().tx_history().is_empty(),
-        "orphan recovery must not rejoin through a stale or foreign parent"
-    );
+    assert!(nwk.mac().tx_history().is_empty(), "orphan recovery must not rejoin through a stale or foreign parent");
 }

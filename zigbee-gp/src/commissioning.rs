@@ -2,11 +2,13 @@
 //!
 //! Layouts match zigpy's `zigpy.zgp.commands` schemas.
 
+use crate::{
+    Error,
+    Result,
+    codec::{Reader, Writer},
+    types::{KeyType, SecurityLevel},
+};
 use zigbee_crypto::AesKey;
-
-use crate::codec::{Reader, Writer};
-use crate::types::{KeyType, SecurityLevel};
-use crate::{Error, Result};
 
 /// Maximum number of GPD command IDs carried in a Commissioning command.
 pub const MAX_COMMISSIONING_COMMANDS: usize = 16;
@@ -17,12 +19,12 @@ pub const MAX_COMMISSIONING_CLUSTERS: usize = 15;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommissioningSecurity {
     /// Security level the GPD will use.
-    pub level: SecurityLevel,
+    pub level:            SecurityLevel,
     /// Key type of the advertised key.
-    pub key_type: KeyType,
+    pub key_type:         KeyType,
     /// The GPD key: `(key, Some(mic))` when TC-LK protected, `(key, None)`
     /// when sent in the clear.
-    pub key: Option<(AesKey, Option<u32>)>,
+    pub key:              Option<(AesKey, Option<u32>)>,
     /// GPD outgoing security frame counter.
     pub outgoing_counter: Option<u32>,
 }
@@ -31,9 +33,9 @@ pub struct CommissioningSecurity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchInformation {
     /// Number of contacts (0-15).
-    pub num_contacts: u8,
+    pub num_contacts:   u8,
     /// Switch type (0 button, 1 rocker).
-    pub switch_type: u8,
+    pub switch_type:    u8,
     /// Current contact status bitmap.
     pub contact_status: u8,
 }
@@ -42,18 +44,16 @@ pub struct SwitchInformation {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApplicationInfo {
     /// Manufacturer ID.
-    pub manufacturer_id: Option<u16>,
+    pub manufacturer_id:         Option<u16>,
     /// Model ID.
-    pub model_id: Option<u16>,
+    pub model_id:                Option<u16>,
     /// Supported GPD command IDs.
-    pub gpd_commands: Option<heapless::Vec<u8, MAX_COMMISSIONING_COMMANDS>>,
+    pub gpd_commands:            Option<heapless::Vec<u8, MAX_COMMISSIONING_COMMANDS>>,
     /// Server and client cluster lists.
-    pub clusters: Option<(
-        heapless::Vec<u16, MAX_COMMISSIONING_CLUSTERS>,
-        heapless::Vec<u16, MAX_COMMISSIONING_CLUSTERS>,
-    )>,
+    pub clusters:
+        Option<(heapless::Vec<u16, MAX_COMMISSIONING_CLUSTERS>, heapless::Vec<u16, MAX_COMMISSIONING_CLUSTERS>)>,
     /// Switch information.
-    pub switch_info: Option<SwitchInformation>,
+    pub switch_info:             Option<SwitchInformation>,
     /// An Application Description (0xE4) command follows.
     pub app_description_follows: bool,
 }
@@ -62,21 +62,21 @@ pub struct ApplicationInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommissioningPayload {
     /// GPD DeviceID.
-    pub device_id: u8,
+    pub device_id:              u8,
     /// GPD MAC sequence number is incremental.
     pub mac_seq_num_capability: bool,
     /// GPD can receive (bidirectional).
-    pub rx_on_capability: bool,
+    pub rx_on_capability:       bool,
     /// GPD requests a PAN ID.
-    pub pan_id_request: bool,
+    pub pan_id_request:         bool,
     /// GPD requests a GP security key.
-    pub security_key_request: bool,
+    pub security_key_request:   bool,
     /// GPD is not moving.
-    pub fixed_location: bool,
+    pub fixed_location:         bool,
     /// Security information (Extended Options).
-    pub security: Option<CommissioningSecurity>,
+    pub security:               Option<CommissioningSecurity>,
     /// Application information.
-    pub app_info: Option<ApplicationInfo>,
+    pub app_info:               Option<ApplicationInfo>,
 }
 
 impl CommissioningPayload {
@@ -164,35 +164,19 @@ impl CommissioningPayload {
             let key_type = KeyType::from_bits(ext >> 2)?;
             let key = if ext & 0x20 != 0 {
                 let k = r.array::<16>()?;
-                let mic = if ext & 0x40 != 0 {
-                    Some(r.u32()?)
-                } else {
-                    None
-                };
+                let mic = if ext & 0x40 != 0 { Some(r.u32()?) } else { None };
                 Some((k, mic))
             } else {
                 None
             };
-            let outgoing_counter = if ext & 0x80 != 0 {
-                Some(r.u32()?)
-            } else {
-                None
-            };
-            Some(CommissioningSecurity {
-                level,
-                key_type,
-                key,
-                outgoing_counter,
-            })
+            let outgoing_counter = if ext & 0x80 != 0 { Some(r.u32()?) } else { None };
+            Some(CommissioningSecurity { level, key_type, key, outgoing_counter })
         } else {
             None
         };
         let app_info = if opts & 0x04 != 0 {
             let ai = r.u8()?;
-            let mut info = ApplicationInfo {
-                app_description_follows: ai & 0x20 != 0,
-                ..ApplicationInfo::default()
-            };
+            let mut info = ApplicationInfo { app_description_follows: ai & 0x20 != 0, ..ApplicationInfo::default() };
             if ai & 0x01 != 0 {
                 info.manufacturer_id = Some(r.u16()?);
             }
@@ -253,13 +237,13 @@ impl CommissioningPayload {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommissioningReply {
     /// PAN ID.
-    pub pan_id: Option<u16>,
+    pub pan_id:         Option<u16>,
     /// Security level to use.
     pub security_level: SecurityLevel,
     /// Key type.
-    pub key_type: KeyType,
+    pub key_type:       KeyType,
     /// Key: `(key, Some((mic, frame_counter)))` when TC-LK protected.
-    pub key: Option<(AesKey, Option<(u32, u32)>)>,
+    pub key:            Option<(AesKey, Option<(u32, u32)>)>,
 }
 
 impl CommissioningReply {
@@ -301,11 +285,7 @@ impl CommissioningReply {
             let k = r.array::<16>()?;
             let enc = if o & 0x04 != 0 {
                 let mic = r.u32()?;
-                let fc = if security_level.is_protected() {
-                    r.u32()?
-                } else {
-                    0
-                };
+                let fc = if security_level.is_protected() { r.u32()? } else { 0 };
                 Some((mic, fc))
             } else {
                 None
@@ -315,12 +295,7 @@ impl CommissioningReply {
             None
         };
         r.finish()?;
-        Ok(Self {
-            pan_id,
-            security_level,
-            key_type,
-            key,
-        })
+        Ok(Self { pan_id, security_level, key_type, key })
     }
 }
 
@@ -334,9 +309,7 @@ pub fn channel_request(next_channel: u8, second_next_channel: u8) -> Result<u8> 
 
 /// Decode a GPD Channel Configuration (0xF3) payload byte into the
 /// IEEE 802.15.4 operational channel and the Basic flag.
-pub fn channel_configuration(byte: u8) -> (u8, bool) {
-    ((byte & 0x0F) + 11, byte & 0x10 != 0)
-}
+pub fn channel_configuration(byte: u8) -> (u8, bool) { ((byte & 0x0F) + 11, byte & 0x10 != 0) }
 
 /// Encode a GPD Channel Configuration (0xF3) payload byte.
 pub fn encode_channel_configuration(channel: u8, basic: bool) -> Result<u8> {
@@ -377,24 +350,16 @@ impl<'a> AttributeReport<'a> {
     }
 
     /// Append an `int16` attribute (ZCL type 0x29).
-    pub fn int16(self, attr_id: u16, value: i16) -> Result<Self> {
-        self.record(attr_id, 0x29, &value.to_le_bytes())
-    }
+    pub fn int16(self, attr_id: u16, value: i16) -> Result<Self> { self.record(attr_id, 0x29, &value.to_le_bytes()) }
 
     /// Append a `uint16` attribute (ZCL type 0x21).
-    pub fn uint16(self, attr_id: u16, value: u16) -> Result<Self> {
-        self.record(attr_id, 0x21, &value.to_le_bytes())
-    }
+    pub fn uint16(self, attr_id: u16, value: u16) -> Result<Self> { self.record(attr_id, 0x21, &value.to_le_bytes()) }
 
     /// Append a `uint8` attribute (ZCL type 0x20).
-    pub fn uint8(self, attr_id: u16, value: u8) -> Result<Self> {
-        self.record(attr_id, 0x20, &[value])
-    }
+    pub fn uint8(self, attr_id: u16, value: u8) -> Result<Self> { self.record(attr_id, 0x20, &[value]) }
 
     /// Finish, returning the payload length.
-    pub fn finish(self) -> usize {
-        self.w.len()
-    }
+    pub fn finish(self) -> usize { self.w.len() }
 }
 
 /// Builder for GPD Multi-Cluster Reporting (0xA2) / Manufacturer-specific
@@ -408,11 +373,7 @@ pub struct MultiClusterReport<'a> {
 
 impl<'a> MultiClusterReport<'a> {
     /// Start a 0xA2 payload.
-    pub fn new(out: &'a mut [u8]) -> Self {
-        Self {
-            w: Writer::new(out),
-        }
-    }
+    pub fn new(out: &'a mut [u8]) -> Self { Self { w: Writer::new(out) } }
 
     /// Start a 0xA3 payload.
     pub fn new_manufacturer(out: &'a mut [u8], manufacturer: u16) -> Result<Self> {
@@ -422,13 +383,7 @@ impl<'a> MultiClusterReport<'a> {
     }
 
     /// Append a raw record.
-    pub fn record(
-        mut self,
-        cluster_id: u16,
-        attr_id: u16,
-        data_type: u8,
-        value: &[u8],
-    ) -> Result<Self> {
+    pub fn record(mut self, cluster_id: u16, attr_id: u16, data_type: u8, value: &[u8]) -> Result<Self> {
         self.w.u16(cluster_id)?;
         self.w.u16(attr_id)?;
         self.w.u8(data_type)?;
@@ -452,9 +407,7 @@ impl<'a> MultiClusterReport<'a> {
     }
 
     /// Finish, returning the payload length.
-    pub fn finish(self) -> usize {
-        self.w.len()
-    }
+    pub fn finish(self) -> usize { self.w.len() }
 }
 
 #[cfg(test)]
@@ -470,19 +423,9 @@ mod tests {
             .uint16(0x0405, 0x0000, 4875)
             .unwrap()
             .finish();
-        assert_eq!(
-            &buf[..n],
-            &[
-                0x02, 0x04, 0x00, 0x00, 0x29, 0x83, 0xFF, 0x05, 0x04, 0x00, 0x00, 0x21, 0x0B, 0x13
-            ]
-        );
+        assert_eq!(&buf[..n], &[0x02, 0x04, 0x00, 0x00, 0x29, 0x83, 0xFF, 0x05, 0x04, 0x00, 0x00, 0x21, 0x0B, 0x13]);
         let mut small = [0u8; 6];
-        assert_eq!(
-            MultiClusterReport::new(&mut small)
-                .int16(0x0402, 0, 1)
-                .err(),
-            Some(Error::BufferFull)
-        );
+        assert_eq!(MultiClusterReport::new(&mut small).int16(0x0402, 0, 1).err(), Some(Error::BufferFull));
     }
 
     #[test]
@@ -490,19 +433,19 @@ mod tests {
         let mut cmds = heapless::Vec::new();
         cmds.extend_from_slice(&[0xA0, 0xA1]).unwrap();
         let p = CommissioningPayload {
-            device_id: 0xFE,
+            device_id:              0xFE,
             mac_seq_num_capability: true,
-            rx_on_capability: false,
-            pan_id_request: false,
-            security_key_request: false,
-            fixed_location: true,
-            security: Some(CommissioningSecurity {
-                level: SecurityLevel::Encrypted,
-                key_type: KeyType::IndividualKey,
-                key: Some(([0x11; 16], Some(0xDEAD_BEEF))),
+            rx_on_capability:       false,
+            pan_id_request:         false,
+            security_key_request:   false,
+            fixed_location:         true,
+            security:               Some(CommissioningSecurity {
+                level:            SecurityLevel::Encrypted,
+                key_type:         KeyType::IndividualKey,
+                key:              Some(([0x11; 16], Some(0xDEAD_BEEF))),
                 outgoing_counter: Some(5),
             }),
-            app_info: Some(ApplicationInfo {
+            app_info:               Some(ApplicationInfo {
                 manufacturer_id: Some(0x6D6B),
                 model_id: Some(0xF300),
                 gpd_commands: Some(cmds),
@@ -518,10 +461,10 @@ mod tests {
     #[test]
     fn reply_round_trip() {
         let r = CommissioningReply {
-            pan_id: None,
+            pan_id:         None,
             security_level: SecurityLevel::Encrypted,
-            key_type: KeyType::IndividualKey,
-            key: Some(([7; 16], Some((1, 2)))),
+            key_type:       KeyType::IndividualKey,
+            key:            Some(([7; 16], Some((1, 2)))),
         };
         let mut buf = [0u8; 32];
         let n = r.encode(&mut buf).unwrap();
@@ -532,11 +475,7 @@ mod tests {
     #[test]
     fn attribute_report_layout() {
         let mut buf = [0u8; 16];
-        let n = AttributeReport::new(&mut buf, 0x0402)
-            .unwrap()
-            .int16(0x0000, 2150)
-            .unwrap()
-            .finish();
+        let n = AttributeReport::new(&mut buf, 0x0402).unwrap().int16(0x0000, 2150).unwrap().finish();
         assert_eq!(&buf[..n], &[0x02, 0x04, 0x00, 0x00, 0x29, 0x66, 0x08]);
     }
 

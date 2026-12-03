@@ -18,7 +18,10 @@
 
 pub use zigbee_crypto::AesKey;
 use zigbee_crypto::{
-    ForwardAesProvider, SoftwareAesProvider, aes_mmo_hash_with, ccm_star_decrypt_with,
+    ForwardAesProvider,
+    SoftwareAesProvider,
+    aes_mmo_hash_with,
+    ccm_star_decrypt_with,
     ccm_star_encrypt_with,
 };
 use zigbee_types::IeeeAddress;
@@ -51,9 +54,8 @@ pub const DEFAULT_TC_LINK_KEY: [u8; 16] = [
 ///
 /// Production products must install the company-specific key received during
 /// certification instead of shipping this public test value.
-pub const DISTRIBUTED_SECURITY_TEST_LINK_KEY: [u8; 16] = [
-    0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF,
-];
+pub const DISTRIBUTED_SECURITY_TEST_LINK_KEY: [u8; 16] =
+    [0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF];
 
 // ── Key types ───────────────────────────────────────────────────
 
@@ -64,11 +66,11 @@ pub enum ApsKeyType {
     /// Trust Center Master Key (pre-installed)
     TrustCenterMasterKey = 0x00,
     /// Trust Center Link Key (derived from master or well-known)
-    TrustCenterLinkKey = 0x01,
+    TrustCenterLinkKey   = 0x01,
     /// Network Key (shared by all devices on the network)
-    NetworkKey = 0x02,
+    NetworkKey           = 0x02,
     /// Application Link Key (between two application devices)
-    ApplicationLinkKey = 0x03,
+    ApplicationLinkKey   = 0x03,
 }
 
 impl ApsKeyType {
@@ -105,11 +107,11 @@ pub struct ApsSecurityHeader {
     /// Security control field
     pub security_control: u8,
     /// Frame counter (for replay protection)
-    pub frame_counter: u32,
+    pub frame_counter:    u32,
     /// Source IEEE address (present if extended nonce bit set)
-    pub source_address: Option<IeeeAddress>,
+    pub source_address:   Option<IeeeAddress>,
     /// Key sequence number (present if key identifier = 0x01 Network Key)
-    pub key_seq_number: Option<u8>,
+    pub key_seq_number:   Option<u8>,
 }
 
 /// Security level values (Zigbee spec Table 4-28)
@@ -131,24 +133,17 @@ pub const KEY_ID_KEY_LOAD: u8 = 0x03; // Key-load key
 impl ApsSecurityHeader {
     /// APS security default: Security Level 5 (ENC-MIC-32), Key ID = Data Key
     pub const APS_DEFAULT: u8 = SEC_LEVEL_ENC_MIC_32 | (KEY_ID_DATA_KEY << 3);
-
     /// APS security with extended nonce
     pub const APS_DEFAULT_EXT_NONCE: u8 = SEC_LEVEL_ENC_MIC_32 | (KEY_ID_DATA_KEY << 3) | (1 << 5);
 
     /// Extract security level from security control byte.
-    pub fn security_level(sc: u8) -> u8 {
-        sc & 0x07
-    }
+    pub fn security_level(sc: u8) -> u8 { sc & 0x07 }
 
     /// Extract key identifier from security control byte.
-    pub fn key_identifier(sc: u8) -> u8 {
-        (sc >> 3) & 0x03
-    }
+    pub fn key_identifier(sc: u8) -> u8 { (sc >> 3) & 0x03 }
 
     /// Whether extended nonce is present.
-    pub fn extended_nonce(sc: u8) -> bool {
-        (sc >> 5) & 1 != 0
-    }
+    pub fn extended_nonce(sc: u8) -> bool { (sc >> 5) & 1 != 0 }
 
     /// Parse from raw bytes. Returns (header, bytes_consumed).
     pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
@@ -185,15 +180,7 @@ impl ApsSecurityHeader {
             None
         };
 
-        Some((
-            Self {
-                security_control,
-                frame_counter,
-                source_address,
-                key_seq_number,
-            },
-            offset,
-        ))
+        Some((Self { security_control, frame_counter, source_address, key_seq_number }, offset))
     }
 
     /// Serialize into a buffer. Returns bytes written.
@@ -237,7 +224,7 @@ pub enum ApsKeyOrigin {
     /// A key-table entry (`apsDeviceKeyPairSet`).
     KeyPair {
         /// Partner IEEE address of the entry.
-        partner: IeeeAddress,
+        partner:  IeeeAddress,
         /// Key type of the entry.
         key_type: ApsKeyType,
     },
@@ -251,33 +238,31 @@ pub enum ApsKeyOrigin {
 #[derive(Debug, Clone, Copy)]
 pub enum ApsReplayOrigin {
     KeyPair {
-        partner: IeeeAddress,
+        partner:  IeeeAddress,
         key_type: ApsKeyType,
     },
     /// Aggregate replay domain for the preconfigured global key.
     ///
     /// `source` records the authenticated sender for persistence transitions
     /// and diagnostics, but it is deliberately not part of domain equality.
-    PreconfiguredGlobal { source: IeeeAddress },
+    PreconfiguredGlobal {
+        source: IeeeAddress,
+    },
     /// Aggregate replay domain for the distributed-security global key.
     ///
     /// `source` records the authenticated sender for persistence transitions
     /// and diagnostics, but it is deliberately not part of domain equality.
-    DistributedGlobal { source: IeeeAddress },
+    DistributedGlobal {
+        source: IeeeAddress,
+    },
 }
 
 impl PartialEq for ApsReplayOrigin {
     fn eq(&self, other: &Self) -> bool {
         match (*self, *other) {
             (
-                Self::KeyPair {
-                    partner: left_partner,
-                    key_type: left_key_type,
-                },
-                Self::KeyPair {
-                    partner: right_partner,
-                    key_type: right_key_type,
-                },
+                Self::KeyPair { partner: left_partner, key_type: left_key_type },
+                Self::KeyPair { partner: right_partner, key_type: right_key_type },
             ) => left_partner == right_partner && left_key_type == right_key_type,
             (Self::PreconfiguredGlobal { .. }, Self::PreconfiguredGlobal { .. })
             | (Self::DistributedGlobal { .. }, Self::DistributedGlobal { .. }) => true,
@@ -291,30 +276,19 @@ impl Eq for ApsReplayOrigin {}
 /// Durable incoming APS replay floor bound to the key that authenticated it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApsReplayCounter {
-    pub origin: ApsReplayOrigin,
+    pub origin:          ApsReplayOrigin,
     pub key_fingerprint: u32,
-    pub counter: u32,
+    pub counter:         u32,
 }
 
 impl ApsReplayCounter {
-    pub fn from_verified(
-        origin: ApsKeyOrigin,
-        source: IeeeAddress,
-        key: &AesKey,
-        counter: u32,
-    ) -> Self {
+    pub fn from_verified(origin: ApsKeyOrigin, source: IeeeAddress, key: &AesKey, counter: u32) -> Self {
         let origin = match origin {
-            ApsKeyOrigin::KeyPair { partner, key_type } => {
-                ApsReplayOrigin::KeyPair { partner, key_type }
-            }
+            ApsKeyOrigin::KeyPair { partner, key_type } => ApsReplayOrigin::KeyPair { partner, key_type },
             ApsKeyOrigin::PreconfiguredGlobal => ApsReplayOrigin::PreconfiguredGlobal { source },
             ApsKeyOrigin::DistributedGlobal => ApsReplayOrigin::DistributedGlobal { source },
         };
-        Self {
-            origin,
-            key_fingerprint: zigbee_crypto::key_fingerprint(key),
-            counter,
-        }
+        Self { origin, key_fingerprint: zigbee_crypto::key_fingerprint(key), counter }
     }
 }
 
@@ -324,7 +298,7 @@ pub struct ApsKeyPair {
     /// Key type of the key-table entry.
     pub key_type: ApsKeyType,
     /// Key material held by the entry.
-    pub key: AesKey,
+    pub key:      AesKey,
 }
 
 /// APS link key table entry — stores a per-device key.
@@ -351,9 +325,9 @@ pub struct ApsLinkKeyEntry {
 /// APS security state — manages link keys and APS-level encryption.
 pub struct ApsSecurity {
     /// Link key table
-    key_table: heapless::Vec<ApsLinkKeyEntry, MAX_KEY_TABLE_ENTRIES>,
+    key_table:                     heapless::Vec<ApsLinkKeyEntry, MAX_KEY_TABLE_ENTRIES>,
     /// Pre-configured Trust Center link key (default: ZigBeeAlliance09)
-    default_tc_link_key: AesKey,
+    default_tc_link_key:           AesKey,
     /// Product-specific distributed-security global key.
     ///
     /// It is absent by default because the public BDB test key must never be
@@ -361,17 +335,21 @@ pub struct ApsSecurity {
     distributed_security_link_key: Option<AesKey>,
     /// Aggregate replay state for the two global commissioning keys.
     ///
-    /// One floor per global key regardless of sender (finding F15, kept by design): per-sender floors would let attacker-chosen IEEE addresses exhaust the table or evict the Trust Center's floor. The accepted
+    /// One floor per global key regardless of sender (finding F15, kept by
+    /// design): per-sender floors would let attacker-chosen IEEE addresses
+    /// exhaust the table or evict the Trust Center's floor. The accepted
     /// cost is that a *second* legitimate sender under the same global key
     /// (or a Trust Center whose APS counter restarted, e.g. after its own
     /// factory reset) is rejected until its counter passes the floor. The
     /// floor is dropped by [`Self::clear_keys`] (leave / factory reset) and
     /// whenever the global key value changes.
-    global_replay_table: heapless::Vec<ApsReplayCounter, MAX_ACTIVE_GLOBAL_REPLAY_DOMAINS>,
-    /// Key-pair entries whose key was replaced by [`Self::add_key`] while carrying a committed incoming floor: that floor was established under the previous key and no frame has yet been verified with the new one.
-    stale_incoming_floors: heapless::Vec<(IeeeAddress, ApsKeyType), MAX_KEY_TABLE_ENTRIES>,
+    global_replay_table:           heapless::Vec<ApsReplayCounter, MAX_ACTIVE_GLOBAL_REPLAY_DOMAINS>,
+    /// Key-pair entries whose key was replaced by [`Self::add_key`] while
+    /// carrying a committed incoming floor: that floor was established under
+    /// the previous key and no frame has yet been verified with the new one.
+    stale_incoming_floors:         heapless::Vec<(IeeeAddress, ApsKeyType), MAX_KEY_TABLE_ENTRIES>,
     #[cfg(feature = "global-aps-counter")]
-    global_outgoing: Option<GlobalApsCounter>,
+    global_outgoing:               Option<GlobalApsCounter>,
 }
 
 impl ApsSecurity {
@@ -387,21 +365,16 @@ impl ApsSecurity {
         }
     }
 
-    fn set_stale_incoming_floor(
-        &mut self,
-        partner: &IeeeAddress,
-        key_type: ApsKeyType,
-        stale: bool,
-    ) {
+    fn set_stale_incoming_floor(&mut self, partner: &IeeeAddress, key_type: ApsKeyType, stale: bool) {
         match (self.stale_floor_index(partner, key_type), stale) {
             (None, true) => {
                 // Capacity equals the key table, so this cannot overflow.
                 let _ = self.stale_incoming_floors.push((*partner, key_type));
-            }
+            },
             (Some(index), false) => {
                 self.stale_incoming_floors.swap_remove(index);
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 
@@ -414,20 +387,14 @@ impl ApsSecurity {
 
     #[inline(never)]
     fn stale_floor_index(&self, partner: &IeeeAddress, key_type: ApsKeyType) -> Option<usize> {
-        self.stale_incoming_floors
-            .iter()
-            .position(|(address, kind)| address == partner && *kind == key_type)
+        self.stale_incoming_floors.iter().position(|(address, kind)| address == partner && *kind == key_type)
     }
 
     /// Reset the incoming replay floor of a key-pair entry only if it belongs
     /// to a previous key value. A floor committed under the current key is
     /// never lowered: that would re-admit already-seen frames (R22 §4.4.1.2).
     /// Returns whether the floor was reset.
-    pub fn reset_stale_incoming_floor(
-        &mut self,
-        partner: &IeeeAddress,
-        key_type: ApsKeyType,
-    ) -> bool {
+    pub fn reset_stale_incoming_floor(&mut self, partner: &IeeeAddress, key_type: ApsKeyType) -> bool {
         if !self.incoming_floor_predates_key(partner, key_type) {
             return false;
         }
@@ -443,23 +410,19 @@ impl ApsSecurity {
     /// Set the default Trust Center link key.
     pub fn set_default_tc_link_key(&mut self, key: AesKey) {
         if self.default_tc_link_key != key {
-            self.global_replay_table.retain(|entry| {
-                !matches!(entry.origin, ApsReplayOrigin::PreconfiguredGlobal { .. })
-            });
+            self.global_replay_table
+                .retain(|entry| !matches!(entry.origin, ApsReplayOrigin::PreconfiguredGlobal { .. }));
         }
         self.default_tc_link_key = key;
     }
 
     /// Get the default Trust Center link key.
-    pub fn default_tc_link_key(&self) -> &AesKey {
-        &self.default_tc_link_key
-    }
+    pub fn default_tc_link_key(&self) -> &AesKey { &self.default_tc_link_key }
 
     /// Install the product's distributed-security global link key.
     pub fn set_distributed_security_link_key(&mut self, key: AesKey) {
         if self.distributed_security_link_key != Some(key) {
-            self.global_replay_table
-                .retain(|entry| !matches!(entry.origin, ApsReplayOrigin::DistributedGlobal { .. }));
+            self.global_replay_table.retain(|entry| !matches!(entry.origin, ApsReplayOrigin::DistributedGlobal { .. }));
         }
         self.distributed_security_link_key = Some(key);
     }
@@ -467,14 +430,11 @@ impl ApsSecurity {
     /// Remove the distributed-security global link key.
     pub fn clear_distributed_security_link_key(&mut self) {
         self.distributed_security_link_key = None;
-        self.global_replay_table
-            .retain(|entry| !matches!(entry.origin, ApsReplayOrigin::DistributedGlobal { .. }));
+        self.global_replay_table.retain(|entry| !matches!(entry.origin, ApsReplayOrigin::DistributedGlobal { .. }));
     }
 
     /// Return the configured distributed-security global link key.
-    pub fn distributed_security_link_key(&self) -> Option<&AesKey> {
-        self.distributed_security_link_key.as_ref()
-    }
+    pub fn distributed_security_link_key(&self) -> Option<&AesKey> { self.distributed_security_link_key.as_ref() }
 
     /// Whether any currently installed APS key uses `key_fingerprint`.
     ///
@@ -487,18 +447,13 @@ impl ApsSecurity {
                 .distributed_security_link_key
                 .as_ref()
                 .is_some_and(|key| zigbee_crypto::key_fingerprint(key) == key_fingerprint)
-            || self
-                .key_table
-                .iter()
-                .any(|entry| zigbee_crypto::key_fingerprint(&entry.key) == key_fingerprint)
+            || self.key_table.iter().any(|entry| zigbee_crypto::key_fingerprint(&entry.key) == key_fingerprint)
     }
 
     /// Whether `replay` still names the same live APS key domain.
     pub fn replay_counter_key_is_live(&self, replay: &ApsReplayCounter) -> bool {
         let key = match replay.origin {
-            ApsReplayOrigin::KeyPair { partner, key_type } => {
-                self.find_key(&partner, key_type).map(|entry| entry.key)
-            }
+            ApsReplayOrigin::KeyPair { partner, key_type } => self.find_key(&partner, key_type).map(|entry| entry.key),
             ApsReplayOrigin::PreconfiguredGlobal { .. } => Some(self.default_tc_link_key),
             ApsReplayOrigin::DistributedGlobal { .. } => self.distributed_security_link_key,
         };
@@ -551,7 +506,8 @@ impl ApsSecurity {
         }
     }
 
-    /// Remove all negotiated link keys while retaining the configured default Trust Center key. Key material is wiped before the slots are released.
+    /// Remove all negotiated link keys while retaining the configured default
+    /// Trust Center key. Key material is wiped before the slots are released.
     #[cfg(not(feature = "global-aps-counter"))]
     pub fn clear_keys(&mut self) {
         for entry in self.key_table.iter_mut() {
@@ -572,35 +528,24 @@ impl ApsSecurity {
                 index += 1;
             }
         }
-        self.stale_incoming_floors
-            .retain(|(_, kind)| *kind != ApsKeyType::ApplicationLinkKey);
+        self.stale_incoming_floors.retain(|(_, kind)| *kind != ApsKeyType::ApplicationLinkKey);
     }
 
     /// Index of the key-pair entry for `(partner, key_type)`. Every key-table
     /// lookup goes through this one out-of-line search.
     #[inline(never)]
     fn key_index(&self, partner: &IeeeAddress, key_type: ApsKeyType) -> Option<usize> {
-        self.key_table
-            .iter()
-            .position(|e| e.partner_address == *partner && e.key_type == key_type)
+        self.key_table.iter().position(|e| e.partner_address == *partner && e.key_type == key_type)
     }
 
     /// Find a link key for a partner device.
-    pub fn find_key(
-        &self,
-        partner: &IeeeAddress,
-        key_type: ApsKeyType,
-    ) -> Option<&ApsLinkKeyEntry> {
+    pub fn find_key(&self, partner: &IeeeAddress, key_type: ApsKeyType) -> Option<&ApsLinkKeyEntry> {
         let index = self.key_index(partner, key_type)?;
         self.key_table.get(index)
     }
 
     /// Find a mutable link-key entry for a partner device.
-    pub fn find_key_mut(
-        &mut self,
-        partner: &IeeeAddress,
-        key_type: ApsKeyType,
-    ) -> Option<&mut ApsLinkKeyEntry> {
+    pub fn find_key_mut(&mut self, partner: &IeeeAddress, key_type: ApsKeyType) -> Option<&mut ApsLinkKeyEntry> {
         let index = self.key_index(partner, key_type)?;
         self.key_table.get_mut(index)
     }
@@ -621,20 +566,11 @@ impl ApsSecurity {
     /// both a Trust Center and an application link key, the receiver must be
     /// able to try each entry and bind the replay counter to the one whose MIC
     /// actually verified, instead of assuming one of them.
-    pub fn key_pairs_for(
-        &self,
-        partner: &IeeeAddress,
-    ) -> heapless::Vec<ApsKeyPair, MAX_KEY_PAIRS_PER_PARTNER> {
+    pub fn key_pairs_for(&self, partner: &IeeeAddress) -> heapless::Vec<ApsKeyPair, MAX_KEY_PAIRS_PER_PARTNER> {
         let mut pairs = heapless::Vec::new();
-        for key_type in [
-            ApsKeyType::TrustCenterLinkKey,
-            ApsKeyType::ApplicationLinkKey,
-        ] {
+        for key_type in [ApsKeyType::TrustCenterLinkKey, ApsKeyType::ApplicationLinkKey] {
             if let Some(entry) = self.find_key(partner, key_type) {
-                let _ = pairs.push(ApsKeyPair {
-                    key_type,
-                    key: entry.key,
-                });
+                let _ = pairs.push(ApsKeyPair { key_type, key: entry.key });
             }
         }
         pairs
@@ -648,33 +584,23 @@ impl ApsSecurity {
     /// than falling back to another key.
     pub fn key_for_origin(&self, origin: &ApsKeyOrigin) -> Option<AesKey> {
         match origin {
-            ApsKeyOrigin::KeyPair { partner, key_type } => {
-                self.find_key(partner, *key_type).map(|entry| entry.key)
-            }
+            ApsKeyOrigin::KeyPair { partner, key_type } => self.find_key(partner, *key_type).map(|entry| entry.key),
             ApsKeyOrigin::PreconfiguredGlobal => Some(self.default_tc_link_key),
             ApsKeyOrigin::DistributedGlobal => self.distributed_security_link_key,
         }
     }
 
     /// Get the key table as a slice.
-    pub fn key_table(&self) -> &[ApsLinkKeyEntry] {
-        &self.key_table
-    }
+    pub fn key_table(&self) -> &[ApsLinkKeyEntry] { &self.key_table }
 
     /// Number of keys in the table.
-    pub fn key_count(&self) -> usize {
-        self.key_table.len()
-    }
+    pub fn key_count(&self) -> usize { self.key_table.len() }
 
-    /// Check incoming frame counter for replay (read-only — does NOT update state).
-    /// Returns true if the frame counter is valid (newer than last seen).
-    /// Call `commit_frame_counter()` only after successful MIC verification.
-    pub fn check_frame_counter(
-        &self,
-        partner: &IeeeAddress,
-        key_type: ApsKeyType,
-        counter: u32,
-    ) -> bool {
+    /// Check incoming frame counter for replay (read-only — does NOT update
+    /// state). Returns true if the frame counter is valid (newer than last
+    /// seen). Call `commit_frame_counter()` only after successful MIC
+    /// verification.
+    pub fn check_frame_counter(&self, partner: &IeeeAddress, key_type: ApsKeyType, counter: u32) -> bool {
         if let Some(entry) = self.find_key(partner, key_type) {
             !entry.incoming_frame_counter_valid || counter > entry.incoming_frame_counter
         } else {
@@ -685,12 +611,7 @@ impl ApsSecurity {
 
     /// Commit frame counter after successful decryption + MIC verification.
     /// This is the second phase of the two-phase replay protection.
-    pub fn commit_frame_counter(
-        &mut self,
-        partner: &IeeeAddress,
-        key_type: ApsKeyType,
-        counter: u32,
-    ) {
+    pub fn commit_frame_counter(&mut self, partner: &IeeeAddress, key_type: ApsKeyType, counter: u32) {
         if let Some(entry) = self
             .find_key_mut(partner, key_type)
             .filter(|e| !e.incoming_frame_counter_valid || counter > e.incoming_frame_counter)
@@ -713,9 +634,7 @@ impl ApsSecurity {
     /// they are used only for the initial authenticated key transport.
     pub fn check_frame_counter_for(&self, origin: &ApsKeyOrigin, counter: u32) -> bool {
         match origin {
-            ApsKeyOrigin::KeyPair { partner, key_type } => {
-                self.check_frame_counter(partner, *key_type, counter)
-            }
+            ApsKeyOrigin::KeyPair { partner, key_type } => self.check_frame_counter(partner, *key_type, counter),
             ApsKeyOrigin::PreconfiguredGlobal | ApsKeyOrigin::DistributedGlobal => true,
         }
     }
@@ -734,19 +653,14 @@ impl ApsSecurity {
         match replay.origin {
             ApsReplayOrigin::KeyPair { partner, key_type } => {
                 self.check_frame_counter(&partner, key_type, replay.counter)
-            }
-            ApsReplayOrigin::PreconfiguredGlobal { .. }
-            | ApsReplayOrigin::DistributedGlobal { .. } => {
-                if let Some(entry) = self
-                    .global_replay_table
-                    .iter()
-                    .find(|entry| entry.origin == replay.origin)
-                {
+            },
+            ApsReplayOrigin::PreconfiguredGlobal { .. } | ApsReplayOrigin::DistributedGlobal { .. } => {
+                if let Some(entry) = self.global_replay_table.iter().find(|entry| entry.origin == replay.origin) {
                     replay.counter > entry.counter
                 } else {
                     !self.global_replay_table.is_full()
                 }
-            }
+            },
         }
     }
 
@@ -755,21 +669,16 @@ impl ApsSecurity {
         match replay.origin {
             ApsReplayOrigin::KeyPair { partner, key_type } => {
                 self.commit_frame_counter(&partner, key_type, replay.counter);
-            }
-            ApsReplayOrigin::PreconfiguredGlobal { .. }
-            | ApsReplayOrigin::DistributedGlobal { .. } => {
-                if let Some(entry) = self
-                    .global_replay_table
-                    .iter_mut()
-                    .find(|entry| entry.origin == replay.origin)
-                {
+            },
+            ApsReplayOrigin::PreconfiguredGlobal { .. } | ApsReplayOrigin::DistributedGlobal { .. } => {
+                if let Some(entry) = self.global_replay_table.iter_mut().find(|entry| entry.origin == replay.origin) {
                     if replay.counter > entry.counter {
                         *entry = replay;
                     }
                 } else {
                     let _ = self.global_replay_table.push(replay);
                 }
-            }
+            },
         }
     }
 
@@ -777,9 +686,7 @@ impl ApsSecurity {
     /// matches live security material.
     pub fn restore_replay_counter(&mut self, replay: ApsReplayCounter) -> bool {
         let key = match replay.origin {
-            ApsReplayOrigin::KeyPair { partner, key_type } => {
-                self.find_key(&partner, key_type).map(|entry| entry.key)
-            }
+            ApsReplayOrigin::KeyPair { partner, key_type } => self.find_key(&partner, key_type).map(|entry| entry.key),
             ApsReplayOrigin::PreconfiguredGlobal { .. } => Some(self.default_tc_link_key),
             ApsReplayOrigin::DistributedGlobal { .. } => self.distributed_security_link_key,
         };
@@ -793,13 +700,10 @@ impl ApsSecurity {
         true
     }
 
-    /// Increment outgoing frame counter for a partner key. Returns the pre-increment value.
+    /// Increment outgoing frame counter for a partner key. Returns the
+    /// pre-increment value.
     #[cfg(not(feature = "global-aps-counter"))]
-    pub fn next_frame_counter(
-        &mut self,
-        partner: &IeeeAddress,
-        key_type: ApsKeyType,
-    ) -> Option<u32> {
+    pub fn next_frame_counter(&mut self, partner: &IeeeAddress, key_type: ApsKeyType) -> Option<u32> {
         if let Some(entry) = self.find_key_mut(partner, key_type) {
             if entry.outgoing_frame_counter >= entry.outgoing_frame_counter_limit {
                 log::error!("[APS] Link-key frame counter reservation exhausted");
@@ -833,13 +737,7 @@ impl ApsSecurity {
         key: &AesKey,
         security_header: &ApsSecurityHeader,
     ) -> Option<heapless::Vec<u8, 128>> {
-        self.encrypt_with(
-            &mut SoftwareAesProvider::new(),
-            aps_header,
-            payload,
-            key,
-            security_header,
-        )
+        self.encrypt_with(&mut SoftwareAesProvider::new(), aps_header, payload, key, security_header)
     }
 
     /// Encrypt an APS payload using CCM* keyed by `provider`.
@@ -861,7 +759,7 @@ impl ApsSecurity {
             Err(_hardware_error) => {
                 log::error!("[APS] Hardware AES encrypt failed; dropping frame");
                 None
-            }
+            },
         }
     }
 
@@ -874,13 +772,7 @@ impl ApsSecurity {
         key: &AesKey,
         security_header: &ApsSecurityHeader,
     ) -> Option<heapless::Vec<u8, 128>> {
-        self.decrypt_with(
-            &mut SoftwareAesProvider::new(),
-            aps_header,
-            ciphertext,
-            key,
-            security_header,
-        )
+        self.decrypt_with(&mut SoftwareAesProvider::new(), aps_header, ciphertext, key, security_header)
     }
 
     /// Decrypt and verify an APS payload using CCM* keyed by `provider`.
@@ -905,15 +797,17 @@ impl ApsSecurity {
             Err(_hardware_error) => {
                 log::error!("[APS] Hardware AES decrypt failed; dropping frame");
                 None
-            }
+            },
         }
     }
 
     /// Build CCM* nonce from APS security header.
-    /// Nonce (13 bytes) = source_address(8) || frame_counter(4) || security_control(1)
+    /// Nonce (13 bytes) = source_address(8) || frame_counter(4) ||
+    /// security_control(1)
     ///
-    /// Per Zigbee spec B.4.1: the SecurityLevel in the nonce must use the ACTUAL
-    /// security level (5 = ENC-MIC-32), not the OTA value (always 0 on the wire).
+    /// Per Zigbee spec B.4.1: the SecurityLevel in the nonce must use the
+    /// ACTUAL security level (5 = ENC-MIC-32), not the OTA value (always 0 on
+    /// the wire).
     fn build_nonce(&self, hdr: &ApsSecurityHeader) -> [u8; 13] {
         let mut nonce = [0u8; 13];
         if let Some(ref addr) = hdr.source_address {
@@ -928,9 +822,7 @@ impl ApsSecurity {
 }
 
 impl Default for ApsSecurity {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 #[cfg(test)]
@@ -967,30 +859,17 @@ mod ccm_tests {
     #[test]
     fn removed_link_keys_do_not_linger_in_released_slots() {
         let mut security = ApsSecurity::new();
-        security
-            .add_key(link_key_entry(1, 0xA1, ApsKeyType::TrustCenterLinkKey))
-            .unwrap();
-        security
-            .add_key(link_key_entry(2, 0xA2, ApsKeyType::ApplicationLinkKey))
-            .unwrap();
-        security
-            .add_key(link_key_entry(3, 0xA3, ApsKeyType::TrustCenterLinkKey))
-            .unwrap();
+        security.add_key(link_key_entry(1, 0xA1, ApsKeyType::TrustCenterLinkKey)).unwrap();
+        security.add_key(link_key_entry(2, 0xA2, ApsKeyType::ApplicationLinkKey)).unwrap();
+        security.add_key(link_key_entry(3, 0xA3, ApsKeyType::TrustCenterLinkKey)).unwrap();
 
         // swap_remove of the first entry moves entry 3 into slot 0.
         assert!(security.remove_key(&[1; 8], ApsKeyType::TrustCenterLinkKey));
-        assert!(
-            !raw_slot_keys(&security, 3).contains(&[0xA1; 16]),
-            "the removed key must be wiped"
-        );
+        assert!(!raw_slot_keys(&security, 3).contains(&[0xA1; 16]), "the removed key must be wiped");
 
         security.clear_application_link_keys();
         assert!(!raw_slot_keys(&security, 3).contains(&[0xA2; 16]));
-        assert!(
-            security
-                .find_key(&[3; 8], ApsKeyType::TrustCenterLinkKey)
-                .is_some()
-        );
+        assert!(security.find_key(&[3; 8], ApsKeyType::TrustCenterLinkKey).is_some());
 
         security.clear_keys();
         assert!(!raw_slot_keys(&security, 3).contains(&[0xA3; 16]));
@@ -1017,13 +896,7 @@ mod ccm_tests {
         security.commit_frame_counter(&partner, ApsKeyType::TrustCenterLinkKey, 51);
         assert!(!security.incoming_floor_predates_key(&partner, ApsKeyType::TrustCenterLinkKey));
         assert!(!security.reset_stale_incoming_floor(&partner, ApsKeyType::TrustCenterLinkKey));
-        assert_eq!(
-            security
-                .find_key(&partner, ApsKeyType::TrustCenterLinkKey)
-                .unwrap()
-                .incoming_frame_counter,
-            51
-        );
+        assert_eq!(security.find_key(&partner, ApsKeyType::TrustCenterLinkKey).unwrap().incoming_frame_counter, 51);
     }
 
     #[test]
@@ -1031,47 +904,36 @@ mod ccm_tests {
         let security = ApsSecurity::new();
         let header = ApsSecurityHeader {
             security_control: 0x30,
-            frame_counter: 0x000B_5053,
-            source_address: Some([0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84]),
-            key_seq_number: None,
+            frame_counter:    0x000B_5053,
+            source_address:   Some([0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84]),
+            key_seq_number:   None,
         };
-        let expected_nonce = [
-            0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35,
-        ];
+        let expected_nonce = [0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35];
 
         assert_eq!(security.build_nonce(&header), expected_nonce);
     }
 
     #[test]
     fn aps_security_matches_the_shared_ccm_golden_vector() {
-        let key = [
-            0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47,
-            0x87, 0x82,
-        ];
+        let key = [0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47, 0x87, 0x82];
         let header = ApsSecurityHeader {
             security_control: 0x30,
-            frame_counter: 0x000B_5053,
-            source_address: Some([0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84]),
-            key_seq_number: None,
+            frame_counter:    0x000B_5053,
+            source_address:   Some([0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84]),
+            key_seq_number:   None,
         };
-        let aad = [
-            0x21, 0x95, 0x35, 0x53, 0x50, 0x0B, 0x00, 0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71,
-            0x84,
-        ];
+        let aad = [0x21, 0x95, 0x35, 0x53, 0x50, 0x0B, 0x00, 0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84];
         let plaintext = [
-            0x05, 0x01, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55,
-            0x66, 0x77, 0x88, 0x99, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
-            0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+            0x05, 0x01, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
         ];
         let expected = [
-            0xB6, 0x78, 0x43, 0xD6, 0x39, 0xC1, 0x70, 0xF2, 0x0B, 0x53, 0x6F, 0xDA, 0x11, 0xB4,
-            0x67, 0xCA, 0xAF, 0xEC, 0xD6, 0xC2, 0x4C, 0xD8, 0x2D, 0xFB, 0xD1, 0xD8, 0x33, 0x8A,
-            0x1D, 0xBD, 0x15, 0xEE, 0x18, 0x92, 0xAE, 0x51, 0xAB, 0x41, 0xEB,
+            0xB6, 0x78, 0x43, 0xD6, 0x39, 0xC1, 0x70, 0xF2, 0x0B, 0x53, 0x6F, 0xDA, 0x11, 0xB4, 0x67, 0xCA, 0xAF, 0xEC,
+            0xD6, 0xC2, 0x4C, 0xD8, 0x2D, 0xFB, 0xD1, 0xD8, 0x33, 0x8A, 0x1D, 0xBD, 0x15, 0xEE, 0x18, 0x92, 0xAE, 0x51,
+            0xAB, 0x41, 0xEB,
         ];
 
-        let encrypted = ApsSecurity::new()
-            .encrypt(&aad, &plaintext, &key, &header)
-            .expect("encrypt");
+        let encrypted = ApsSecurity::new().encrypt(&aad, &plaintext, &key, &header).expect("encrypt");
         assert_eq!(encrypted.as_slice(), expected);
     }
 
@@ -1080,21 +942,15 @@ mod ccm_tests {
         let source = [0x33; 8];
         let other = [0x44; 8];
         let key = *ApsSecurity::new().default_tc_link_key();
-        let replay =
-            ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, source, &key, 17);
+        let replay = ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, source, &key, 17);
 
         let mut first = ApsSecurity::new();
         assert!(first.check_replay_counter(&replay));
         first.commit_replay_counter(replay);
         assert!(!first.check_replay_counter(&replay));
-        let other_source =
-            ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, other, &key, 1);
-        assert!(
-            !first.check_replay_counter(&other_source),
-            "all users of the global key share one replay floor"
-        );
-        let newer_other =
-            ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, other, &key, 18);
+        let other_source = ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, other, &key, 1);
+        assert!(!first.check_replay_counter(&other_source), "all users of the global key share one replay floor");
+        let newer_other = ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, other, &key, 18);
         assert!(first.check_replay_counter(&newer_other));
         first.commit_replay_counter(newer_other);
 
@@ -1131,21 +987,13 @@ mod ccm_tests {
             let mut source = [0xC0; 8];
             source[..4].copy_from_slice(&counter.to_le_bytes());
 
-            let preconfigured = ApsReplayCounter::from_verified(
-                ApsKeyOrigin::PreconfiguredGlobal,
-                source,
-                &default_key,
-                counter,
-            );
+            let preconfigured =
+                ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, source, &default_key, counter);
             assert!(security.check_replay_counter(&preconfigured));
             security.commit_replay_counter(preconfigured);
 
-            let distributed = ApsReplayCounter::from_verified(
-                ApsKeyOrigin::DistributedGlobal,
-                source,
-                &distributed_key,
-                counter,
-            );
+            let distributed =
+                ApsReplayCounter::from_verified(ApsKeyOrigin::DistributedGlobal, source, &distributed_key, counter);
             assert!(security.check_replay_counter(&distributed));
             security.commit_replay_counter(distributed);
         }
@@ -1153,26 +1001,15 @@ mod ccm_tests {
         assert_eq!(security.global_replay_table.len(), 2);
 
         let unseen_source = [0xE1; 8];
-        let default_replay = ApsReplayCounter::from_verified(
-            ApsKeyOrigin::PreconfiguredGlobal,
-            unseen_source,
-            &default_key,
-            64,
-        );
-        let distributed_replay = ApsReplayCounter::from_verified(
-            ApsKeyOrigin::DistributedGlobal,
-            unseen_source,
-            &distributed_key,
-            64,
-        );
+        let default_replay =
+            ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, unseen_source, &default_key, 64);
+        let distributed_replay =
+            ApsReplayCounter::from_verified(ApsKeyOrigin::DistributedGlobal, unseen_source, &distributed_key, 64);
         assert!(!security.check_replay_counter(&default_replay));
         assert!(!security.check_replay_counter(&distributed_replay));
 
         let established_replay = ApsReplayCounter::from_verified(
-            ApsKeyOrigin::KeyPair {
-                partner: established,
-                key_type: ApsKeyType::ApplicationLinkKey,
-            },
+            ApsKeyOrigin::KeyPair { partner: established, key_type: ApsKeyType::ApplicationLinkKey },
             established,
             &established_key,
             77,
@@ -1191,11 +1028,7 @@ mod ccm_tests {
 ///
 /// HMAC(Key, M) = Hash( (Key XOR opad) || Hash( (Key XOR ipad) || M ) ).
 /// Returns `None` on an AES backend failure.
-fn hmac_mmo_with<P: ForwardAesProvider>(
-    provider: &mut P,
-    key: &[u8; 16],
-    message: &[u8],
-) -> Option<[u8; 16]> {
+fn hmac_mmo_with<P: ForwardAesProvider>(provider: &mut P, key: &[u8; 16], message: &[u8]) -> Option<[u8; 16]> {
     let mut ipad_key = [0x36u8; 16];
     let mut opad_key = [0x5Cu8; 16];
     for i in 0..16 {
@@ -1233,16 +1066,12 @@ fn hmac_mmo_with<P: ForwardAesProvider>(
 /// Key-Transport Key = HMAC-MMO(Link Key, 0x00). Software-AES wrapper over
 /// [`derive_key_transport_key_with`].
 pub fn derive_key_transport_key(link_key: &AesKey) -> AesKey {
-    derive_key_transport_key_with(&mut SoftwareAesProvider::new(), link_key)
-        .expect("software AES is infallible")
+    derive_key_transport_key_with(&mut SoftwareAesProvider::new(), link_key).expect("software AES is infallible")
 }
 
 /// [`derive_key_transport_key`] keyed through `provider`; `None` on an AES
 /// backend failure.
-pub fn derive_key_transport_key_with<P: ForwardAesProvider>(
-    provider: &mut P,
-    link_key: &AesKey,
-) -> Option<AesKey> {
+pub fn derive_key_transport_key_with<P: ForwardAesProvider>(provider: &mut P, link_key: &AesKey) -> Option<AesKey> {
     hmac_mmo_with(provider, link_key, &[0x00])
 }
 
@@ -1251,16 +1080,12 @@ pub fn derive_key_transport_key_with<P: ForwardAesProvider>(
 /// Key-Load Key = HMAC-MMO(Link Key, 0x02). Software-AES wrapper over
 /// [`derive_key_load_key_with`].
 pub fn derive_key_load_key(link_key: &AesKey) -> AesKey {
-    derive_key_load_key_with(&mut SoftwareAesProvider::new(), link_key)
-        .expect("software AES is infallible")
+    derive_key_load_key_with(&mut SoftwareAesProvider::new(), link_key).expect("software AES is infallible")
 }
 
 /// [`derive_key_load_key`] keyed through `provider`; `None` on an AES backend
 /// failure.
-pub fn derive_key_load_key_with<P: ForwardAesProvider>(
-    provider: &mut P,
-    link_key: &AesKey,
-) -> Option<AesKey> {
+pub fn derive_key_load_key_with<P: ForwardAesProvider>(provider: &mut P, link_key: &AesKey) -> Option<AesKey> {
     hmac_mmo_with(provider, link_key, &[0x02])
 }
 
@@ -1270,16 +1095,12 @@ pub fn derive_key_load_key_with<P: ForwardAesProvider>(
 /// separate command field and is not part of the keyed-hash input.
 /// Software-AES wrapper over [`derive_verify_key_hash_with`].
 pub fn derive_verify_key_hash(link_key: &AesKey) -> AesKey {
-    derive_verify_key_hash_with(&mut SoftwareAesProvider::new(), link_key)
-        .expect("software AES is infallible")
+    derive_verify_key_hash_with(&mut SoftwareAesProvider::new(), link_key).expect("software AES is infallible")
 }
 
 /// [`derive_verify_key_hash`] keyed through `provider`; `None` on an AES
 /// backend failure.
-pub fn derive_verify_key_hash_with<P: ForwardAesProvider>(
-    provider: &mut P,
-    link_key: &AesKey,
-) -> Option<AesKey> {
+pub fn derive_verify_key_hash_with<P: ForwardAesProvider>(provider: &mut P, link_key: &AesKey) -> Option<AesKey> {
     hmac_mmo_with(provider, link_key, &[0x03])
 }
 
@@ -1297,8 +1118,7 @@ pub fn derive_verify_key_hash_with<P: ForwardAesProvider>(
 /// byte order, which is the order of [`IeeeAddress`] here.
 /// Software-AES wrapper over [`derive_ezsp_hashed_link_key_with`].
 pub fn derive_ezsp_hashed_link_key(root: &AesKey, device: &[u8; 8]) -> AesKey {
-    derive_ezsp_hashed_link_key_with(&mut SoftwareAesProvider::new(), root, device)
-        .expect("software AES is infallible")
+    derive_ezsp_hashed_link_key_with(&mut SoftwareAesProvider::new(), root, device).expect("software AES is infallible")
 }
 
 /// [`derive_ezsp_hashed_link_key`] keyed through `provider`; `None` on an
@@ -1316,35 +1136,25 @@ mod mmo_tests {
     use super::*;
 
     /// "ZigBeeAlliance09" default global TC link key.
-    const ZBA09: AesKey = [
-        0x5A, 0x69, 0x67, 0x42, 0x65, 0x65, 0x41, 0x6C, 0x6C, 0x69, 0x61, 0x6E, 0x63, 0x65, 0x30,
-        0x39,
-    ];
+    const ZBA09: AesKey =
+        [0x5A, 0x69, 0x67, 0x42, 0x65, 0x65, 0x41, 0x6C, 0x6C, 0x69, 0x61, 0x6E, 0x63, 0x65, 0x30, 0x39];
 
     /// Zigbee spec §B.6 reference: HMAC-MMO(ZBA09, 0x00) = Key-Transport Key.
     #[test]
     fn key_transport_key_zba09() {
         let kt = derive_key_transport_key(&ZBA09);
-        assert_eq!(
-            kt,
-            [
-                0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47,
-                0x87, 0x82,
-            ]
-        );
+        assert_eq!(kt, [
+            0x4B, 0xAB, 0x0F, 0x17, 0x3E, 0x14, 0x34, 0xA2, 0xD5, 0x72, 0xE1, 0xC1, 0xEF, 0x47, 0x87, 0x82,
+        ]);
     }
 
     /// HMAC-MMO(ZBA09, 0x02) = Key-Load Key (verified via pycryptodome).
     #[test]
     fn key_load_key_zba09() {
         let kl = derive_key_load_key(&ZBA09);
-        assert_eq!(
-            kl,
-            [
-                0xC5, 0xA4, 0x70, 0x35, 0xC3, 0x32, 0xCC, 0xBF, 0x25, 0x15, 0x71, 0xD8, 0xBA, 0xDE,
-                0xD1, 0x88,
-            ]
-        );
+        assert_eq!(kl, [
+            0xC5, 0xA4, 0x70, 0x35, 0xC3, 0x32, 0xCC, 0xBF, 0x25, 0x15, 0x71, 0xD8, 0xBA, 0xDE, 0xD1, 0x88,
+        ]);
     }
 
     /// Zigbee specification Annex C.6.1 (keyed hash function for message
@@ -1354,10 +1164,7 @@ mod mmo_tests {
         let key: AesKey = core::array::from_fn(|i| 0x40 + i as u8);
         assert_eq!(
             hmac_mmo_with(&mut SoftwareAesProvider::new(), &key, &[0xC0]),
-            Some([
-                0x45, 0x12, 0x80, 0x7B, 0xF9, 0x4C, 0xB3, 0x40, 0x0F, 0x0E, 0x2C, 0x25, 0xFB, 0x76,
-                0xE9, 0x99,
-            ])
+            Some([0x45, 0x12, 0x80, 0x7B, 0xF9, 0x4C, 0xB3, 0x40, 0x0F, 0x0E, 0x2C, 0x25, 0xFB, 0x76, 0xE9, 0x99,])
         );
     }
 
@@ -1371,47 +1178,25 @@ mod mmo_tests {
         let root: AesKey = core::array::from_fn(|i| 0x40 + i as u8);
         // EUI-64 60:55:F9:00:00:0A:0B:0C, stored least-significant first.
         let device = [0x0C, 0x0B, 0x0A, 0x00, 0x00, 0xF9, 0x55, 0x60];
-        assert_eq!(
-            derive_ezsp_hashed_link_key(&root, &device),
-            [
-                0x5E, 0x48, 0xA2, 0xD0, 0x01, 0xEB, 0x29, 0xD3, 0x2A, 0xE7, 0x43, 0x56, 0xDE, 0xDA,
-                0xDB, 0x0C,
-            ]
-        );
-        assert_eq!(
-            derive_ezsp_hashed_link_key(&ZBA09, &device),
-            [
-                0x85, 0x36, 0x30, 0xDA, 0x4E, 0xB9, 0x88, 0xA4, 0x54, 0x10, 0x1B, 0xC6, 0xE9, 0x65,
-                0xC8, 0xAF,
-            ]
-        );
+        assert_eq!(derive_ezsp_hashed_link_key(&root, &device), [
+            0x5E, 0x48, 0xA2, 0xD0, 0x01, 0xEB, 0x29, 0xD3, 0x2A, 0xE7, 0x43, 0x56, 0xDE, 0xDA, 0xDB, 0x0C,
+        ]);
+        assert_eq!(derive_ezsp_hashed_link_key(&ZBA09, &device), [
+            0x85, 0x36, 0x30, 0xDA, 0x4E, 0xB9, 0x88, 0xA4, 0x54, 0x10, 0x1B, 0xC6, 0xE9, 0x65, 0xC8, 0xAF,
+        ]);
         // The byte order matters, and every device gets its own key.
         let mut reversed = device;
         reversed.reverse();
-        assert_ne!(
-            derive_ezsp_hashed_link_key(&root, &device),
-            derive_ezsp_hashed_link_key(&root, &reversed)
-        );
+        assert_ne!(derive_ezsp_hashed_link_key(&root, &device), derive_ezsp_hashed_link_key(&root, &reversed));
         // host-protocol-vectors/ezsp_hashed_tclk.json (independent Python
         // implementation): IEEE 00:17:88:01:02:A1:B2:C3, on-air order.
-        let seed = [
-            0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0x87, 0x96, 0xA5, 0xB4, 0xC3, 0xD2,
-            0xE1, 0xF0,
-        ];
-        assert_eq!(
-            derive_ezsp_hashed_link_key(&seed, &[0xC3, 0xB2, 0xA1, 0x02, 0x01, 0x88, 0x17, 0x00]),
-            [
-                0x89, 0x4D, 0xB2, 0x3B, 0x28, 0xA4, 0x8C, 0x56, 0x63, 0x39, 0x1D, 0x7D, 0xFF, 0x11,
-                0x05, 0x5C,
-            ]
-        );
-        assert_eq!(
-            derive_ezsp_hashed_link_key(&seed, &[0x0C, 0x0B, 0x0A, 0xFE, 0xFF, 0x14, 0x2E, 0x84]),
-            [
-                0xFF, 0x5B, 0x23, 0x60, 0x29, 0x3D, 0x50, 0x1E, 0x7C, 0x14, 0x12, 0x64, 0x81, 0xC5,
-                0x0C, 0xBD,
-            ]
-        );
+        let seed = [0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0x87, 0x96, 0xA5, 0xB4, 0xC3, 0xD2, 0xE1, 0xF0];
+        assert_eq!(derive_ezsp_hashed_link_key(&seed, &[0xC3, 0xB2, 0xA1, 0x02, 0x01, 0x88, 0x17, 0x00]), [
+            0x89, 0x4D, 0xB2, 0x3B, 0x28, 0xA4, 0x8C, 0x56, 0x63, 0x39, 0x1D, 0x7D, 0xFF, 0x11, 0x05, 0x5C,
+        ]);
+        assert_eq!(derive_ezsp_hashed_link_key(&seed, &[0x0C, 0x0B, 0x0A, 0xFE, 0xFF, 0x14, 0x2E, 0x84]), [
+            0xFF, 0x5B, 0x23, 0x60, 0x29, 0x3D, 0x50, 0x1E, 0x7C, 0x14, 0x12, 0x64, 0x81, 0xC5, 0x0C, 0xBD,
+        ]);
     }
 
     /// HMAC-MMO(ZBA09, 0x03) = APSME-VERIFY-KEY hash.
@@ -1420,21 +1205,16 @@ mod mmo_tests {
     #[test]
     fn verify_key_hash_zba09() {
         let vk = derive_verify_key_hash(&ZBA09);
-        assert_eq!(
-            vk,
-            [
-                0x1A, 0xB1, 0x28, 0xDF, 0x16, 0x39, 0xA1, 0x24, 0x6A, 0xAB, 0xA7, 0x2A, 0x6A, 0x55,
-                0x91, 0x24,
-            ]
-        );
+        assert_eq!(vk, [
+            0x1A, 0xB1, 0x28, 0xDF, 0x16, 0x39, 0xA1, 0x24, 0x6A, 0xAB, 0xA7, 0x2A, 0x6A, 0x55, 0x91, 0x24,
+        ]);
     }
 }
 
 // Global outgoing APS counter (`global-aps-counter`). Kept in a submodule
 // at the end of the file so builds without the feature keep every line
 // number (panic locations) of this file.
-#[cfg(feature = "global-aps-counter")]
-mod global;
+#[cfg(feature = "global-aps-counter")] mod global;
 #[cfg(feature = "global-aps-counter")]
 pub use global::GlobalApsCounter;
 
@@ -1466,9 +1246,7 @@ mod ncp_capacity_tests {
         assert_eq!(security.key_count(), MAX_KEY_TABLE_ENTRIES);
         let last = entry(MAX_KEY_TABLE_ENTRIES as u16 - 1);
         assert_eq!(
-            security
-                .find_key(&last.partner_address, ApsKeyType::TrustCenterLinkKey)
-                .map(|found| found.key),
+            security.find_key(&last.partner_address, ApsKeyType::TrustCenterLinkKey).map(|found| found.key),
             Some(last.key)
         );
         // Fail closed: a full table refuses a new partner.

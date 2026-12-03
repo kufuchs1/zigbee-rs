@@ -6,15 +6,15 @@
 //!
 //! Key responsibilities:
 //! - Gates the download on application acceptance when `auto_accept` is off:
-//!   the offered image identity (manufacturer, image type, file version,
-//!   size) is reported with [`StackEvent::OtaImageAvailable`] and only that
-//!   exact image may be downloaded after [`OtaManager::accept_ota`].
+//!   the offered image identity (manufacturer, image type, file version, size)
+//!   is reported with [`StackEvent::OtaImageAvailable`] and only that exact
+//!   image may be downloaded after [`OtaManager::accept_ota`].
 //! - Erases the flash slot before the first block of an accepted download.
 //! - Streams the OTA file through a bounded parser: validates the header
 //!   against the offered image (manufacturer, image type, file version newer
 //!   than the running image, total size, hardware-version range), walks the
-//!   sub-elements with overflow-checked arithmetic, and writes only the
-//!   payload of the mandatory Upgrade Image (tag `0x0000`) sub-element.
+//!   sub-elements with overflow-checked arithmetic, and writes only the payload
+//!   of the mandatory Upgrade Image (tag `0x0000`) sub-element.
 //! - Verifies that exactly the declared payload length was written.
 //!
 //! # Image integrity
@@ -68,22 +68,23 @@
 //! ([`FirmwareWriter::checkpoint_interval`] non-zero); the default writer
 //! methods keep none (and compile away), and a reset then restarts the
 //! download at offset 0. The manager records progress each time the staged
-//! payload crosses a multiple of the writer's interval (never per block, to bound flash wear) and
-//! [`OtaManager::new`] restores the recorded download as a suspended one:
-//! the next session offering the same image continues at the offset the
-//! writer reports, which may be earlier than the last checkpoint.
+//! payload crosses a multiple of the writer's interval (never per block, to
+//! bound flash wear) and [`OtaManager::new`] restores the recorded download as
+//! a suspended one: the next session offering the same image continues at the
+//! offset the writer reports, which may be earlier than the last checkpoint.
 //!
 //! Enabled with the `ota` feature flag.
 
-use crate::event_loop::StackEvent;
-use crate::firmware_writer::FirmwareWriter;
-use zigbee_zcl::clusters::ota::{
-    self, ImageBlockRequest, OtaAction, OtaCluster, OtaState, QueryNextImageRequest,
-    UpgradeEndRequest,
+use crate::{event_loop::StackEvent, firmware_writer::FirmwareWriter};
+use zigbee_zcl::{
+    ClusterDirection,
+    CommandId,
+    clusters::{
+        ota::{self, ImageBlockRequest, OtaAction, OtaCluster, OtaState, QueryNextImageRequest, UpgradeEndRequest},
+        ota_image::OtaImageHeader,
+    },
+    frame::ZclFrame,
 };
-use zigbee_zcl::clusters::ota_image::OtaImageHeader;
-use zigbee_zcl::frame::ZclFrame;
-use zigbee_zcl::{ClusterDirection, CommandId};
 
 /// Silence after which an outstanding OTA request is given up.
 const OTA_RESPONSE_TIMEOUT_SECS: u32 = 120;
@@ -114,9 +115,9 @@ const OTA_SUB_ELEMENT_HEADER_LEN: u32 = 6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OtaImageOffer {
     pub manufacturer_code: u16,
-    pub image_type: u16,
-    pub file_version: u32,
-    pub image_size: u32,
+    pub image_type:        u16,
+    pub file_version:      u32,
+    pub image_size:        u32,
 }
 
 /// OTA configuration.
@@ -125,29 +126,29 @@ pub struct OtaConfig {
     /// Manufacturer code for this device.
     pub manufacturer_code: u16,
     /// Image type for this device.
-    pub image_type: u16,
+    pub image_type:        u16,
     /// Current firmware version.
-    pub current_version: u32,
+    pub current_version:   u32,
     /// Endpoint where OTA cluster lives.
-    pub endpoint: u8,
+    pub endpoint:          u8,
     /// Block size for image requests (default: 48).
-    pub block_size: u8,
+    pub block_size:        u8,
     /// Auto-accept OTA images (if false, app must call accept_ota()).
-    pub auto_accept: bool,
+    pub auto_accept:       bool,
     /// Hardware version (included in QueryNextImageRequest if set).
-    pub hardware_version: Option<u16>,
+    pub hardware_version:  Option<u16>,
 }
 
 impl Default for OtaConfig {
     fn default() -> Self {
         Self {
             manufacturer_code: 0x0000,
-            image_type: 0x0000,
-            current_version: 0x00000001,
-            endpoint: 1,
-            block_size: ota::DEFAULT_BLOCK_SIZE,
-            auto_accept: true,
-            hardware_version: None,
+            image_type:        0x0000,
+            current_version:   0x00000001,
+            endpoint:          1,
+            block_size:        ota::DEFAULT_BLOCK_SIZE,
+            auto_accept:       true,
+            hardware_version:  None,
         }
     }
 }
@@ -155,16 +156,16 @@ impl Default for OtaConfig {
 /// Pending OTA ZCL frame to be sent.
 pub struct PendingOtaFrame {
     /// Serialized ZCL frame bytes.
-    pub zcl_data: heapless::Vec<u8, 128>,
+    pub zcl_data:   heapless::Vec<u8, 128>,
     /// Source/destination endpoint.
-    pub endpoint: u8,
+    pub endpoint:   u8,
     /// Cluster ID (always 0x0019).
     pub cluster_id: u16,
 }
 
 struct BlockRetry {
-    request: ImageBlockRequest,
-    zcl_seq: u8,
+    request:      ImageBlockRequest,
+    zcl_seq:      u8,
     elapsed_secs: u32,
     retries_sent: u8,
 }
@@ -177,32 +178,33 @@ struct BlockRetry {
 /// to the flash slot.
 pub struct OtaManager<F: FirmwareWriter> {
     /// OTA ZCL cluster (state machine + attributes).
-    cluster: OtaCluster,
+    cluster:             OtaCluster,
     /// Platform firmware writer.
-    writer: F,
+    writer:              F,
     /// OTA configuration.
-    config: OtaConfig,
+    config:              OtaConfig,
     /// Pending outgoing frame queued for the transport.
-    pending_frame: Option<PendingOtaFrame>,
+    pending_frame:       Option<PendingOtaFrame>,
     /// ZCL sequence counter (borrowed from device).
-    zcl_seq: u8,
+    zcl_seq:             u8,
     /// Download context — tracks header parsing and payload offset.
-    download_ctx: OtaDownloadCtx,
+    download_ctx:        OtaDownloadCtx,
     /// Offer reported to the application and awaiting `accept_ota()`.
-    offered_image: Option<OtaImageOffer>,
+    offered_image:       Option<OtaImageOffer>,
     /// Offer the application accepted; only this exact image may download.
-    accepted_image: Option<OtaImageOffer>,
+    accepted_image:      Option<OtaImageOffer>,
     /// Upgrade End Request retransmissions sent for the verified image.
     end_request_retries: u8,
     /// Time spent waiting for the next OTA server response.
-    response_wait_secs: u32,
+    response_wait_secs:  u32,
     /// Logical retry state for the currently outstanding block request.
-    block_retry: Option<BlockRetry>,
-    /// Whether the verified image is waiting for application-controlled activation.
-    activation_pending: bool,
+    block_retry:         Option<BlockRetry>,
+    /// Whether the verified image is waiting for application-controlled
+    /// activation.
+    activation_pending:  bool,
     /// An interrupted download whose staged prefix is kept for resumption
     /// (`download_ctx` and the writer stay untouched while set).
-    suspended: bool,
+    suspended:           bool,
 }
 
 /// Position of the streaming OTA file parser.
@@ -220,43 +222,41 @@ enum OtaParsePhase {
 
 /// Tracks OTA file parsing and firmware write offset during download.
 struct OtaDownloadCtx {
-    phase: OtaParsePhase,
+    phase:            OtaParsePhase,
     /// Buffer for the file header, then for one 6-byte sub-element header.
-    header_buf: heapless::Vec<u8, OTA_HEADER_BUFFER>,
+    header_buf:       heapless::Vec<u8, OTA_HEADER_BUFFER>,
     /// OTA file offset of the next unconsumed byte.
-    file_offset: u32,
+    file_offset:      u32,
     /// OTA file offset of the next sub-element header.
-    next_element: u32,
+    next_element:     u32,
     /// OTA file offset of the Upgrade Image payload.
-    payload_start: u32,
+    payload_start:    u32,
     /// Upgrade Image payload length declared by its sub-element header.
-    firmware_size: u32,
+    firmware_size:    u32,
     /// Firmware bytes actually written to flash.
     firmware_written: u32,
     /// Whether erase_slot() has been called.
-    slot_erased: bool,
+    slot_erased:      bool,
     /// The offer this download must match.
-    offer: Option<OtaImageOffer>,
+    offer:            Option<OtaImageOffer>,
 }
 
 impl OtaDownloadCtx {
     fn new() -> Self {
         Self {
-            phase: OtaParsePhase::Header,
-            header_buf: heapless::Vec::new(),
-            file_offset: 0,
-            next_element: 0,
-            payload_start: 0,
-            firmware_size: 0,
+            phase:            OtaParsePhase::Header,
+            header_buf:       heapless::Vec::new(),
+            file_offset:      0,
+            next_element:     0,
+            payload_start:    0,
+            firmware_size:    0,
             firmware_written: 0,
-            slot_erased: false,
-            offer: None,
+            slot_erased:      false,
+            offer:            None,
         }
     }
 
-    fn reset(&mut self) {
-        *self = Self::new();
-    }
+    fn reset(&mut self) { *self = Self::new(); }
 
     /// Whether the complete Upgrade Image payload was written.
     fn payload_complete(&self) -> bool {
@@ -269,11 +269,7 @@ impl OtaDownloadCtx {
 impl<F: FirmwareWriter> OtaManager<F> {
     /// Create a new OTA manager.
     pub fn new(mut writer: F, config: OtaConfig) -> Self {
-        let mut cluster = OtaCluster::new(
-            config.manufacturer_code,
-            config.image_type,
-            config.current_version,
-        );
+        let mut cluster = OtaCluster::new(config.manufacturer_code, config.image_type, config.current_version);
         cluster.set_block_size(config.block_size);
         if let Some(hw) = config.hardware_version {
             cluster.set_hardware_version(hw);
@@ -300,9 +296,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
     }
 
     /// Give the firmware writer back (for example to rebuild the manager).
-    pub fn into_writer(self) -> F {
-        self.writer
-    }
+    pub fn into_writer(self) -> F { self.writer }
 
     /// The download context of a download that the writer recorded before a
     /// reset, if it matches this client and slot.
@@ -331,15 +325,11 @@ impl<F: FirmwareWriter> OtaManager<F> {
         ctx.slot_erased = true;
         ctx.offer = Some(OtaImageOffer {
             manufacturer_code: record.manufacturer_code,
-            image_type: record.image_type,
-            file_version: record.file_version,
-            image_size: record.image_size,
+            image_type:        record.image_type,
+            file_version:      record.file_version,
+            image_size:        record.image_size,
         });
-        log::info!(
-            "[OTA] Resumable download 0x{:08X} at offset {}",
-            record.file_version,
-            ctx.file_offset
-        );
+        log::info!("[OTA] Resumable download 0x{:08X} at offset {}", record.file_version, ctx.file_offset);
         Some(ctx)
     }
 
@@ -350,39 +340,25 @@ impl<F: FirmwareWriter> OtaManager<F> {
     }
 
     /// Get the current OTA state.
-    pub fn state(&self) -> OtaState {
-        self.cluster.state()
-    }
+    pub fn state(&self) -> OtaState { self.cluster.state() }
 
     /// Get download progress (0-100%).
-    pub fn progress(&self) -> u8 {
-        self.cluster.progress_percent()
-    }
+    pub fn progress(&self) -> u8 { self.cluster.progress_percent() }
 
     /// Get the OTA cluster (for attribute reads).
-    pub fn cluster(&self) -> &OtaCluster {
-        &self.cluster
-    }
+    pub fn cluster(&self) -> &OtaCluster { &self.cluster }
 
     /// Get mutable access to the OTA cluster for runtime attribute dispatch.
-    pub fn cluster_mut(&mut self) -> &mut OtaCluster {
-        &mut self.cluster
-    }
+    pub fn cluster_mut(&mut self) -> &mut OtaCluster { &mut self.cluster }
 
-    pub const fn endpoint(&self) -> u8 {
-        self.config.endpoint
-    }
+    pub const fn endpoint(&self) -> u8 { self.config.endpoint }
 
     /// Borrow the platform firmware writer (staging slot state, diagnostics).
-    pub fn writer(&self) -> &F {
-        &self.writer
-    }
+    pub fn writer(&self) -> &F { &self.writer }
 
     /// The firmware writer, mutably (for example to confirm the running
     /// image). Do not use it while a download is in progress.
-    pub fn writer_mut(&mut self) -> &mut F {
-        &mut self.writer
-    }
+    pub fn writer_mut(&mut self) -> &mut F { &mut self.writer }
 
     /// Initiate an OTA image query.
     pub fn start_query(&mut self) -> Option<StackEvent> {
@@ -396,12 +372,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
     /// Process an incoming OTA server→client command.
     ///
     /// `server_ieee` is the IEEE address of the sender (for UpgradeServerID).
-    pub fn handle_incoming(
-        &mut self,
-        cmd_id: u8,
-        payload: &[u8],
-        server_ieee: Option<u64>,
-    ) -> Option<StackEvent> {
+    pub fn handle_incoming(&mut self, cmd_id: u8, payload: &[u8], server_ieee: Option<u64>) -> Option<StackEvent> {
         self.handle_incoming_with_sequence(cmd_id, payload, None, server_ieee)
     }
 
@@ -424,9 +395,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
         // A server ABORT ends the transfer on the server side (for example a
         // stall timeout). It says nothing about the staged data, so keep it
         // for a later session offering the same image.
-        if cmd_id == ota::CMD_IMAGE_BLOCK_RESPONSE.0
-            && payload.first() == Some(&OTA_STATUS_ABORT)
-            && self.can_suspend()
+        if cmd_id == ota::CMD_IMAGE_BLOCK_RESPONSE.0 && payload.first() == Some(&OTA_STATUS_ABORT) && self.can_suspend()
         {
             log::warn!(
                 "[OTA] Server aborted the download at offset {}; keeping staged data",
@@ -436,9 +405,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
             return Some(StackEvent::OtaFailed);
         }
 
-        let outcome = self
-            .cluster
-            .process_server_command_with_outcome(cmd_id, payload);
+        let outcome = self.cluster.process_server_command_with_outcome(cmd_id, payload);
         if outcome.accepted {
             self.response_wait_secs = 0;
             // Only a matching response proves that the outstanding request
@@ -456,10 +423,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
     pub fn tick(&mut self, elapsed_secs: u16) -> Option<StackEvent> {
         if matches!(
             self.cluster.state(),
-            OtaState::QuerySent
-                | OtaState::Downloading { .. }
-                | OtaState::Verifying
-                | OtaState::WaitingActivate
+            OtaState::QuerySent | OtaState::Downloading { .. } | OtaState::Verifying | OtaState::WaitingActivate
         ) {
             self.response_wait_secs = self.response_wait_secs.saturating_add(elapsed_secs as u32);
             if self.response_wait_secs >= OTA_RESPONSE_TIMEOUT_SECS {
@@ -467,10 +431,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
                     return self.end_response_timeout();
                 }
                 if self.can_suspend() {
-                    log::warn!(
-                        "[OTA] Server silent; suspending download at offset {}",
-                        self.download_ctx.file_offset
-                    );
+                    log::warn!("[OTA] Server silent; suspending download at offset {}", self.download_ctx.file_offset);
                     self.suspend();
                 } else {
                     self.end_session();
@@ -514,9 +475,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
     }
 
     /// Take the pending outgoing frame (consumed by runtime to send via APS).
-    pub fn take_pending_frame(&mut self) -> Option<PendingOtaFrame> {
-        self.pending_frame.take()
-    }
+    pub fn take_pending_frame(&mut self) -> Option<PendingOtaFrame> { self.pending_frame.take() }
 
     /// Requeue a frame after a transient transport failure.
     ///
@@ -561,28 +520,22 @@ impl<F: FirmwareWriter> OtaManager<F> {
     }
 
     /// Whether an interrupted download is kept for resumption.
-    pub fn is_suspended(&self) -> bool {
-        self.suspended
-    }
+    pub fn is_suspended(&self) -> bool { self.suspended }
 
     /// The image and file offset of a suspended download, if any.
     pub fn suspended_download(&self) -> Option<(OtaImageOffer, u32)> {
         if !self.suspended {
             return None;
         }
-        self.download_ctx
-            .offer
-            .map(|offer| (offer, self.download_ctx.file_offset))
+        self.download_ctx.offer.map(|offer| (offer, self.download_ctx.file_offset))
     }
 
     /// Whether the running download staged data that a later session for
     /// the same image can continue.
     fn can_suspend(&self) -> bool {
         let ctx = &self.download_ctx;
-        matches!(
-            self.cluster.state(),
-            OtaState::Downloading { .. } | OtaState::WaitForData { .. }
-        ) && ctx.slot_erased
+        matches!(self.cluster.state(), OtaState::Downloading { .. } | OtaState::WaitForData { .. })
+            && ctx.slot_erased
             && ctx.offer.is_some()
             && ctx.file_offset > 0
     }
@@ -636,14 +589,10 @@ impl<F: FirmwareWriter> OtaManager<F> {
     }
 
     /// Image offered by the server and awaiting [`accept_ota`](Self::accept_ota).
-    pub fn offered_image(&self) -> Option<OtaImageOffer> {
-        self.offered_image
-    }
+    pub fn offered_image(&self) -> Option<OtaImageOffer> { self.offered_image }
 
     /// Image the application accepted for download, if any.
-    pub fn accepted_image(&self) -> Option<OtaImageOffer> {
-        self.accepted_image
-    }
+    pub fn accepted_image(&self) -> Option<OtaImageOffer> { self.accepted_image }
 
     /// Accept the pending OTA image (for `auto_accept = false` mode).
     ///
@@ -664,9 +613,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
     }
 
     /// Set the OTA server's IEEE address (UpgradeServerID attribute).
-    pub fn set_upgrade_server_id(&mut self, ieee: u64) {
-        self.cluster.set_upgrade_server_id(ieee);
-    }
+    pub fn set_upgrade_server_id(&mut self, ieee: u64) { self.cluster.set_upgrade_server_id(ieee); }
 
     /// Process an OtaAction into a StackEvent and/or queue an outgoing frame.
     fn process_action(&mut self, action: OtaAction) -> Option<StackEvent> {
@@ -680,15 +627,15 @@ impl<F: FirmwareWriter> OtaManager<F> {
                 self.block_retry = None;
                 self.build_and_queue_request(ota::CMD_QUERY_NEXT_IMAGE_REQUEST, &req);
                 None
-            }
+            },
             OtaAction::SendBlockRequest(mut req) => {
                 let mut announce = req.file_offset == 0;
                 if req.file_offset == 0 && (!self.download_ctx.slot_erased || self.suspended) {
                     let offer = OtaImageOffer {
                         manufacturer_code: req.manufacturer_code,
-                        image_type: req.image_type,
-                        file_version: req.file_version,
-                        image_size: self.cluster.state().download_total(),
+                        image_type:        req.image_type,
+                        file_version:      req.file_version,
+                        image_size:        self.cluster.state().download_total(),
                     };
                     if !self.config.auto_accept {
                         if self.accepted_image != Some(offer) {
@@ -699,7 +646,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
                             self.cluster.abort();
                             return Some(StackEvent::OtaImageAvailable {
                                 version: offer.file_version,
-                                size: offer.image_size,
+                                size:    offer.image_size,
                             });
                         }
                         // Already reported and accepted: start silently.
@@ -714,7 +661,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
                                     log::info!("[OTA] Resuming download at offset {}", saved);
                                     self.suspended = false;
                                     req = resumed;
-                                }
+                                },
                                 _ => self.discard_suspended(),
                             }
                         } else {
@@ -729,24 +676,19 @@ impl<F: FirmwareWriter> OtaManager<F> {
                                 log::info!("[OTA] Flash slot erased, ready for download");
                                 self.download_ctx.slot_erased = true;
                                 self.download_ctx.offer = Some(offer);
-                            }
+                            },
                             Err(e) => {
                                 log::warn!("[OTA] Erase slot failed: {:?}", e);
                                 let fail_action = self.cluster.mark_failed();
                                 return self.process_action(fail_action);
-                            }
+                            },
                         }
                     }
                 } else if !self.config.auto_accept {
                     announce = false;
                 }
                 let zcl_seq = self.next_seq();
-                self.block_retry = Some(BlockRetry {
-                    request: req.clone(),
-                    zcl_seq,
-                    elapsed_secs: 0,
-                    retries_sent: 0,
-                });
+                self.block_retry = Some(BlockRetry { request: req.clone(), zcl_seq, elapsed_secs: 0, retries_sent: 0 });
                 self.build_and_queue_block_request(&req, zcl_seq);
                 // Emit OtaImageAvailable on first block request (start of an
                 // auto-accepted download).
@@ -756,13 +698,10 @@ impl<F: FirmwareWriter> OtaManager<F> {
                         _ => 0,
                     };
                     let version = self.cluster.target_version();
-                    return Some(StackEvent::OtaImageAvailable {
-                        version,
-                        size: total,
-                    });
+                    return Some(StackEvent::OtaImageAvailable { version, size: total });
                 }
                 None
-            }
+            },
             OtaAction::WriteBlock { offset, data } => match self.write_ota_block(offset, &data) {
                 Ok(()) => {
                     let progress = self.cluster.progress_percent();
@@ -782,12 +721,12 @@ impl<F: FirmwareWriter> OtaManager<F> {
                                 if status.is_some() {
                                     return status;
                                 }
-                            }
+                            },
                             Err(e) => {
                                 log::warn!("[OTA] Verify failed: {:?}", e);
                                 let action = self.cluster.mark_failed();
                                 return self.process_action(action);
-                            }
+                            },
                         }
                     } else {
                         // Queue the next stop-and-wait request now. The
@@ -801,13 +740,13 @@ impl<F: FirmwareWriter> OtaManager<F> {
                         }
                     }
                     Some(StackEvent::OtaProgress { percent: progress })
-                }
+                },
                 Err(e) => {
                     log::warn!("[OTA] Write failed at offset {}: {:?}", offset, e);
                     let fail_action = self.cluster.mark_failed();
                     self.process_action(fail_action);
                     Some(StackEvent::OtaFailed)
-                }
+                },
             },
             OtaAction::SendEndRequest(req) => {
                 self.block_retry = None;
@@ -817,13 +756,13 @@ impl<F: FirmwareWriter> OtaManager<F> {
                 let failed = req.status != 0;
                 self.build_and_queue_end_request(&req);
                 failed.then_some(StackEvent::OtaFailed)
-            }
+            },
             OtaAction::ActivateImage => {
                 self.block_retry = None;
                 self.accepted_image = None;
                 self.activation_pending = true;
                 Some(StackEvent::OtaComplete)
-            }
+            },
             OtaAction::Wait(secs) => Some(StackEvent::OtaDelayedActivation { delay_secs: secs }),
             OtaAction::None => None,
         }
@@ -836,11 +775,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
     /// Upgrade Image sub-element (tag `0x0000`) is written to flash. All file
     /// offsets are overflow-checked and bounded by the offered image size, so
     /// a hostile image cannot wrap the cursor or loop forever.
-    fn write_ota_block(
-        &mut self,
-        ota_offset: u32,
-        data: &[u8],
-    ) -> Result<(), crate::firmware_writer::FirmwareError> {
+    fn write_ota_block(&mut self, ota_offset: u32, data: &[u8]) -> Result<(), crate::firmware_writer::FirmwareError> {
         use crate::firmware_writer::FirmwareError;
 
         let Some(offer) = self.download_ctx.offer else {
@@ -877,7 +812,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
                         }
                         n
                     }
-                }
+                },
                 // Sub-elements after the Upgrade Image (signature, integrity
                 // code, vendor data) are not verified — see module docs.
                 OtaParsePhase::Trailer => rest.len(),
@@ -901,21 +836,18 @@ impl<F: FirmwareWriter> OtaManager<F> {
         let ctx = &self.download_ctx;
         let record = crate::firmware_writer::ResumeRecord {
             manufacturer_code: offer.manufacturer_code,
-            image_type: offer.image_type,
-            file_version: offer.file_version,
-            image_size: offer.image_size,
-            payload_start: ctx.payload_start,
-            firmware_size: ctx.firmware_size,
-            staged: written,
+            image_type:        offer.image_type,
+            file_version:      offer.file_version,
+            image_size:        offer.image_size,
+            payload_start:     ctx.payload_start,
+            firmware_size:     ctx.firmware_size,
+            staged:            written,
         };
         let _ = self.writer.checkpoint(&record);
     }
 
     /// Buffer and validate the OTA file header. Returns bytes consumed.
-    fn consume_header(
-        &mut self,
-        data: &[u8],
-    ) -> Result<usize, crate::firmware_writer::FirmwareError> {
+    fn consume_header(&mut self, data: &[u8]) -> Result<usize, crate::firmware_writer::FirmwareError> {
         use crate::firmware_writer::FirmwareError;
         use zigbee_zcl::clusters::ota_image::OTA_HEADER_MIN_SIZE;
 
@@ -944,14 +876,12 @@ impl<F: FirmwareWriter> OtaManager<F> {
             Err(e) => {
                 log::warn!("[OTA] Header parse failed: {:?}", e);
                 return Err(FirmwareError::VerifyFailed);
-            }
+            },
         };
         // Identity, version and size against the Query Next Image Response
         // that started this download (which already required a newer
         // version), and the hardware-version range.
-        if !self.cluster.validate_image_header(&header)
-            || u32::from(header.header_length) > header.total_image_size
-        {
+        if !self.cluster.validate_image_header(&header) || u32::from(header.header_length) > header.total_image_size {
             log::warn!(
                 "[OTA] Header rejected: mfg=0x{:04X} type=0x{:04X} version=0x{:08X} size={}",
                 header.manufacturer_code,
@@ -1017,11 +947,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
                 return Err(FirmwareError::VerifyFailed);
             }
             if length > slot_size {
-                log::warn!(
-                    "[OTA] Firmware too large: {}B > slot {}B",
-                    length,
-                    slot_size
-                );
+                log::warn!("[OTA] Firmware too large: {}B > slot {}B", length, slot_size);
                 return Err(FirmwareError::ImageTooLarge);
             }
             ctx.payload_start = ctx.next_element + OTA_SUB_ELEMENT_HEADER_LEN;
@@ -1035,8 +961,7 @@ impl<F: FirmwareWriter> OtaManager<F> {
 
     fn build_and_queue_request(&mut self, cmd_id: CommandId, req: &QueryNextImageRequest) {
         let seq = self.next_seq();
-        let mut frame =
-            ZclFrame::new_cluster_specific(seq, cmd_id, ClusterDirection::ClientToServer, false);
+        let mut frame = ZclFrame::new_cluster_specific(seq, cmd_id, ClusterDirection::ClientToServer, false);
         let mut buf = [0u8; 16];
         let len = req.serialize(&mut buf);
         for &b in &buf[..len] {
@@ -1062,12 +987,8 @@ impl<F: FirmwareWriter> OtaManager<F> {
 
     fn build_and_queue_end_request(&mut self, req: &UpgradeEndRequest) {
         let seq = self.next_seq();
-        let mut frame = ZclFrame::new_cluster_specific(
-            seq,
-            ota::CMD_UPGRADE_END_REQUEST,
-            ClusterDirection::ClientToServer,
-            false,
-        );
+        let mut frame =
+            ZclFrame::new_cluster_specific(seq, ota::CMD_UPGRADE_END_REQUEST, ClusterDirection::ClientToServer, false);
         let mut buf = [0u8; 12];
         let len = req.serialize(&mut buf);
         for &b in &buf[..len] {
@@ -1084,8 +1005,8 @@ impl<F: FirmwareWriter> OtaManager<F> {
                 let _ = data.push(b);
             }
             self.pending_frame = Some(PendingOtaFrame {
-                zcl_data: data,
-                endpoint: self.config.endpoint,
+                zcl_data:   data,
+                endpoint:   self.config.endpoint,
                 cluster_id: zigbee_zcl::ClusterId::OTA_UPGRADE.0,
             });
         }

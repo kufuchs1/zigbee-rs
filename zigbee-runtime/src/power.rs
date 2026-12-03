@@ -38,19 +38,19 @@ pub enum SleepDecision {
 
 /// Power manager state.
 pub struct PowerManager {
-    mode: PowerMode,
+    mode:             PowerMode,
     last_activity_ms: u32,
-    last_poll_ms: u32,
+    last_poll_ms:     u32,
     /// Consecutive polls the parent did not acknowledge. While non-zero the
     /// next poll is due after a bounded exponential back-off instead of the
     /// full poll interval (see [`PowerManager::record_failed_poll`]).
-    failed_polls: u8,
-    pending_tx: bool,
-    pending_reports: bool,
+    failed_polls:     u8,
+    pending_tx:       bool,
+    pending_reports:  bool,
     /// A unicast APS data frame arrived since the application last took it
     /// ([`PowerManager::take_inbound_unicast`]). Fits the padding after the
     /// flags above, so the manager does not grow.
-    inbound_unicast: bool,
+    inbound_unicast:  bool,
 }
 
 /// First retry delay after a poll the parent did not acknowledge.
@@ -74,19 +74,13 @@ impl PowerManager {
     }
 
     /// Get the current power mode.
-    pub fn mode(&self) -> PowerMode {
-        self.mode
-    }
+    pub fn mode(&self) -> PowerMode { self.mode }
 
     /// Set a new power mode.
-    pub fn set_mode(&mut self, mode: PowerMode) {
-        self.mode = mode;
-    }
+    pub fn set_mode(&mut self, mode: PowerMode) { self.mode = mode; }
 
     /// Record that activity occurred (rx/tx, user input, sensor read).
-    pub fn record_activity(&mut self, now_ms: u32) {
-        self.last_activity_ms = now_ms;
-    }
+    pub fn record_activity(&mut self, now_ms: u32) { self.last_activity_ms = now_ms; }
 
     /// Record that a MAC poll was sent and acknowledged by the parent.
     pub fn record_poll(&mut self, now_ms: u32) {
@@ -108,9 +102,7 @@ impl PowerManager {
     }
 
     /// Consecutive unacknowledged polls since the last acknowledged one.
-    pub fn failed_polls(&self) -> u8 {
-        self.failed_polls
-    }
+    pub fn failed_polls(&self) -> u8 { self.failed_polls }
 
     /// Delay from the last poll attempt to the next due poll.
     fn effective_poll_interval(&self, poll_interval_ms: u32) -> u32 {
@@ -124,9 +116,7 @@ impl PowerManager {
     /// Record a unicast APS data frame addressed to this device: a request,
     /// a command or a response from a peer. APS acknowledgements,
     /// duplicates and broadcast or group frames are not recorded.
-    pub fn record_inbound_unicast(&mut self) {
-        self.inbound_unicast = true;
-    }
+    pub fn record_inbound_unicast(&mut self) { self.inbound_unicast = true; }
 
     /// Whether a unicast APS data frame arrived since the previous call.
     ///
@@ -134,19 +124,13 @@ impl PowerManager {
     /// polling fast while a peer — typically a hub interviewing or
     /// configuring the device — is exchanging frames with it, so each next
     /// request waits one fast poll instead of one long poll at the parent.
-    pub fn take_inbound_unicast(&mut self) -> bool {
-        core::mem::take(&mut self.inbound_unicast)
-    }
+    pub fn take_inbound_unicast(&mut self) -> bool { core::mem::take(&mut self.inbound_unicast) }
 
     /// Set whether there are pending transmissions.
-    pub fn set_pending_tx(&mut self, pending: bool) {
-        self.pending_tx = pending;
-    }
+    pub fn set_pending_tx(&mut self, pending: bool) { self.pending_tx = pending; }
 
     /// Set whether there are pending attribute reports.
-    pub fn set_pending_reports(&mut self, pending: bool) {
-        self.pending_reports = pending;
-    }
+    pub fn set_pending_reports(&mut self, pending: bool) { self.pending_reports = pending; }
 
     /// Decide whether to sleep based on current state.
     pub fn decide(&self, now_ms: u32) -> SleepDecision {
@@ -158,10 +142,7 @@ impl PowerManager {
         match self.mode {
             PowerMode::AlwaysOn => SleepDecision::StayAwake,
 
-            PowerMode::Sleepy {
-                poll_interval_ms,
-                wake_duration_ms,
-            } => {
+            PowerMode::Sleepy { poll_interval_ms, wake_duration_ms } => {
                 let since_activity = now_ms.wrapping_sub(self.last_activity_ms);
                 if since_activity < wake_duration_ms {
                     return SleepDecision::StayAwake;
@@ -176,7 +157,7 @@ impl PowerManager {
 
                 let sleep_until_poll = poll_interval_ms - since_poll;
                 SleepDecision::LightSleep(sleep_until_poll)
-            }
+            },
 
             PowerMode::DeepSleep { wake_interval_s } => {
                 let since_activity = now_ms.wrapping_sub(self.last_activity_ms);
@@ -184,28 +165,23 @@ impl PowerManager {
                     return SleepDecision::StayAwake;
                 }
                 SleepDecision::DeepSleep(wake_interval_s * 1000)
-            }
+            },
         }
     }
 
     /// Check if it's time to send a MAC poll (for SEDs).
     pub fn should_poll(&self, now_ms: u32) -> bool {
         match self.mode {
-            PowerMode::Sleepy {
-                poll_interval_ms, ..
-            } => {
-                now_ms.wrapping_sub(self.last_poll_ms)
-                    >= self.effective_poll_interval(poll_interval_ms)
-            }
+            PowerMode::Sleepy { poll_interval_ms, .. } => {
+                now_ms.wrapping_sub(self.last_poll_ms) >= self.effective_poll_interval(poll_interval_ms)
+            },
             _ => false,
         }
     }
 }
 
 impl Default for PowerManager {
-    fn default() -> Self {
-        Self::new(PowerMode::AlwaysOn)
-    }
+    fn default() -> Self { Self::new(PowerMode::AlwaysOn) }
 }
 
 #[cfg(test)]
@@ -214,10 +190,7 @@ mod tests {
 
     #[test]
     fn sleepy_poll_uses_monotonic_time() {
-        let mut power = PowerManager::new(PowerMode::Sleepy {
-            poll_interval_ms: 1_000,
-            wake_duration_ms: 300,
-        });
+        let mut power = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 300 });
 
         assert!(!power.should_poll(0));
         assert!(!power.should_poll(999));
@@ -237,28 +210,19 @@ mod tests {
         assert!(power.take_inbound_unicast());
         assert!(!power.take_inbound_unicast());
         // The flag lives in the padding after the other flags.
-        assert_eq!(
-            core::mem::size_of::<PowerManager>(),
-            core::mem::size_of::<PowerMode>() + 2 * 4 + 4
-        );
+        assert_eq!(core::mem::size_of::<PowerManager>(), core::mem::size_of::<PowerMode>() + 2 * 4 + 4);
     }
 
     #[test]
     fn failed_polls_back_off_exponentially_up_to_the_poll_interval() {
-        let mut power = PowerManager::new(PowerMode::Sleepy {
-            poll_interval_ms: 7_500,
-            wake_duration_ms: 300,
-        });
+        let mut power = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 7_500, wake_duration_ms: 300 });
 
         power.record_failed_poll(10_000);
         // Re-ticking at the same instant must not re-poll.
         assert!(!power.should_poll(10_000));
         assert!(!power.should_poll(10_999));
         assert!(power.should_poll(11_000));
-        assert!(matches!(
-            power.decide(10_500),
-            super::SleepDecision::LightSleep(500)
-        ));
+        assert!(matches!(power.decide(10_500), super::SleepDecision::LightSleep(500)));
 
         power.record_failed_poll(11_000);
         assert!(!power.should_poll(12_999));
@@ -289,10 +253,7 @@ mod tests {
 
     #[test]
     fn sleepy_poll_interval_survives_clock_wrap() {
-        let mut power = PowerManager::new(PowerMode::Sleepy {
-            poll_interval_ms: 1_000,
-            wake_duration_ms: 300,
-        });
+        let mut power = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 300 });
 
         power.record_poll(u32::MAX - 499);
         assert!(!power.should_poll(400));

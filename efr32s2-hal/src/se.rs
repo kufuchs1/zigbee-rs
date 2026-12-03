@@ -8,10 +8,9 @@
 //! 2. `TX_HEADER` = message size in bytes, `4 * (4 + parameters)`;
 //! 3. FIFO ← command word, input descriptor (0: none), output descriptor
 //!    address, parameters (here the byte count);
-//! 4. wait for `RX_STATUS.RXINT`; the result code is
-//!    `RX_HEADER & 0x000F_0000` (0 = OK). The SE has written the output
-//!    through the descriptor (`{data, next = STOP, length | REALIGN}`) by
-//!    DMA into our RAM.
+//! 4. wait for `RX_STATUS.RXINT`; the result code is `RX_HEADER & 0x000F_0000`
+//!    (0 = OK). The SE has written the output through the descriptor (`{data,
+//!    next = STOP, length | REALIGN}`) by DMA into our RAM.
 //!
 //! `SLI_SE_COMMAND_TRNG_GET_RANDOM` = `0x0700_0000`. The SE's TRNG passes
 //! its own health tests; a non-OK result is reported, never replaced by a
@@ -91,17 +90,12 @@ pub enum SeError {
 /// SE: one request at a time; a submitted command that was not answered
 /// poisons it for good.
 pub(crate) struct MailboxLock {
-    busy: AtomicBool,
+    busy:     AtomicBool,
     poisoned: AtomicBool,
 }
 
 impl MailboxLock {
-    pub(crate) const fn new() -> Self {
-        Self {
-            busy: AtomicBool::new(false),
-            poisoned: AtomicBool::new(false),
-        }
-    }
+    pub(crate) const fn new() -> Self { Self { busy: AtomicBool::new(false), poisoned: AtomicBool::new(false) } }
 
     /// Take the mailbox for one request.
     pub(crate) fn lock(&self) -> Result<(), SeError> {
@@ -115,18 +109,12 @@ impl MailboxLock {
     }
 
     /// Release the mailbox after [`Self::lock`].
-    pub(crate) fn unlock(&self) {
-        self.busy.store(false, Ordering::Release);
-    }
+    pub(crate) fn unlock(&self) { self.busy.store(false, Ordering::Release); }
 
     /// Refuse every later request of every client (until reset).
-    pub(crate) fn poison(&self) {
-        self.poisoned.store(true, Ordering::Release);
-    }
+    pub(crate) fn poison(&self) { self.poisoned.store(true, Ordering::Release); }
 
-    pub(crate) fn is_poisoned(&self) -> bool {
-        self.poisoned.load(Ordering::Acquire)
-    }
+    pub(crate) fn is_poisoned(&self) -> bool { self.poisoned.load(Ordering::Acquire) }
 }
 
 /// The image's only SE mailbox. Thread mode only.
@@ -137,8 +125,8 @@ static MAILBOX: MailboxLock = MailboxLock::new();
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct DataTransfer {
-    data: u32,
-    next: u32,
+    data:   u32,
+    next:   u32,
     length: u32,
 }
 
@@ -147,18 +135,12 @@ struct DataTransfer {
 #[repr(C, align(4))]
 pub(crate) struct TrngDma {
     descriptor: DataTransfer,
-    words: [u32; CHUNK / 4],
+    words:      [u32; CHUNK / 4],
 }
 
 impl TrngDma {
-    pub(crate) const ZERO: Self = Self {
-        descriptor: DataTransfer {
-            data: 0,
-            next: 0,
-            length: 0,
-        },
-        words: [0; CHUNK / 4],
-    };
+    pub(crate) const ZERO: Self =
+        Self { descriptor: DataTransfer { data: 0, next: 0, length: 0 }, words: [0; CHUNK / 4] };
 }
 
 /// DMA area of the TRNG. Accessed only by [`fill_random`] while it holds
@@ -186,24 +168,20 @@ impl SeBus for Mmio {
         // SAFETY: SEMAILBOX_HOST register; the caller holds the mailbox.
         unsafe { core::ptr::read_volatile((SEMAILBOX_HOST_BASE + offset) as *const u32) }
     }
+
     fn write(&mut self, offset: u32, value: u32) {
         // SAFETY: SEMAILBOX_HOST register; the caller holds the mailbox.
         unsafe { core::ptr::write_volatile((SEMAILBOX_HOST_BASE + offset) as *mut u32, value) }
     }
-    fn bus_address(&self, ptr: *const u8) -> u32 {
-        ptr as u32
-    }
-    fn enable_clock(&mut self) {
-        crate::clock::enable_bus_clock(crate::chip::BusClock::SEMAILBOXHOST);
-    }
+
+    fn bus_address(&self, ptr: *const u8) -> u32 { ptr as u32 }
+
+    fn enable_clock(&mut self) { crate::clock::enable_bus_clock(crate::chip::BusClock::SEMAILBOXHOST); }
 }
 
 /// The message words of one TRNG request, in FIFO order after the header.
 const fn trng_message(descriptor: u32, length: u32) -> (u32, [u32; 4]) {
-    (
-        4 * (4 + 1),
-        [COMMAND_TRNG_GET_RANDOM, 0, descriptor, length],
-    )
+    (4 * (4 + 1), [COMMAND_TRNG_GET_RANDOM, 0, descriptor, length])
 }
 
 /// Order the CPU's DMA-area stores before the MMIO write that starts the
@@ -230,15 +208,7 @@ fn poll(iterations: u32, mut done: impl FnMut() -> bool) -> Result<(), SeError> 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub fn fill_random(output: &mut [u8]) -> Result<(), SeError> {
     // SAFETY: `TRNG_DMA` is a static used only here, under `MAILBOX`.
-    unsafe {
-        fill_random_with(
-            &mut Mmio,
-            &MAILBOX,
-            &raw mut TRNG_DMA,
-            TIMEOUT_POLLS,
-            output,
-        )
-    }
+    unsafe { fill_random_with(&mut Mmio, &MAILBOX, &raw mut TRNG_DMA, TIMEOUT_POLLS, output) }
 }
 
 /// Host build: no Secure Engine; fails explicitly, never fakes entropy.
@@ -252,15 +222,11 @@ pub fn fill_random(output: &mut [u8]) -> Result<(), SeError> {
 /// mailbox: every later request fails with [`SeError::Poisoned`] until
 /// the chip resets. A cheap flag read, meant for the product's main loop.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-pub fn is_poisoned() -> bool {
-    MAILBOX.is_poisoned()
-}
+pub fn is_poisoned() -> bool { MAILBOX.is_poisoned() }
 
 /// Host build: there is no mailbox to poison.
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
-pub fn is_poisoned() -> bool {
-    false
-}
+pub fn is_poisoned() -> bool { false }
 
 /// # Safety
 ///
@@ -296,7 +262,7 @@ unsafe fn fill_random_with<B: SeBus>(
                     // SAFETY: as above; wipe the copy of the random bytes.
                     unsafe { core::ptr::write_volatile(&raw mut (*words)[index], 0) };
                 }
-            }
+            },
             Err(fault) => {
                 if fault.in_flight {
                     // The SE may still answer and write the DMA area: no
@@ -305,7 +271,7 @@ unsafe fn fill_random_with<B: SeBus>(
                 }
                 result = Err(fault.error);
                 break;
-            }
+            },
         }
     }
     if result.is_err() {
@@ -316,30 +282,17 @@ unsafe fn fill_random_with<B: SeBus>(
 }
 
 struct Fault {
-    error: SeError,
+    error:     SeError,
     /// The command was submitted and its completion is unknown.
     in_flight: bool,
 }
 
 impl Fault {
-    const fn before_submit(error: SeError) -> Self {
-        Self {
-            error,
-            in_flight: false,
-        }
-    }
-    const fn in_flight(error: SeError) -> Self {
-        Self {
-            error,
-            in_flight: true,
-        }
-    }
-    const fn completed(error: SeError) -> Self {
-        Self {
-            error,
-            in_flight: false,
-        }
-    }
+    const fn before_submit(error: SeError) -> Self { Self { error, in_flight: false } }
+
+    const fn in_flight(error: SeError) -> Self { Self { error, in_flight: true } }
+
+    const fn completed(error: SeError) -> Self { Self { error, in_flight: false } }
 }
 
 /// One TRNG command of `length` bytes into `(*dma).words`.
@@ -347,15 +300,9 @@ impl Fault {
 /// # Safety
 ///
 /// As [`fill_random_with`]; the caller holds the mailbox lock.
-unsafe fn request<B: SeBus>(
-    bus: &mut B,
-    dma: *mut TrngDma,
-    timeout: u32,
-    length: u32,
-) -> Result<(), Fault> {
+unsafe fn request<B: SeBus>(bus: &mut B, dma: *mut TrngDma, timeout: u32, length: u32) -> Result<(), Fault> {
     // Nothing is submitted yet: a busy mailbox is a plain timeout.
-    poll(timeout, || bus.read(reg::TX_STATUS) & TX_STATUS_TXINT != 0)
-        .map_err(Fault::before_submit)?;
+    poll(timeout, || bus.read(reg::TX_STATUS) & TX_STATUS_TXINT != 0).map_err(Fault::before_submit)?;
     // A response nobody read would be taken for ours: drain it. A foreign
     // command in flight cannot exist: clients are serialized by the lock and
     // an unanswered command poisons it.
@@ -370,14 +317,11 @@ unsafe fn request<B: SeBus>(
             core::ptr::write_volatile(&raw mut (*words)[index], 0);
         }
         let descriptor = &raw mut (*dma).descriptor;
-        core::ptr::write_volatile(
-            descriptor,
-            DataTransfer {
-                data: bus.bus_address(words.cast()),
-                next: DATATRANSFER_STOP,
-                length: length | DATATRANSFER_REALIGN,
-            },
-        );
+        core::ptr::write_volatile(descriptor, DataTransfer {
+            data:   bus.bus_address(words.cast()),
+            next:   DATATRANSFER_STOP,
+            length: length | DATATRANSFER_REALIGN,
+        });
         bus.bus_address(descriptor.cast())
     };
     let (header, message) = trng_message(descriptor, length);
@@ -408,14 +352,13 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use std::boxed::Box;
-    use std::vec::Vec;
+    use std::{boxed::Box, vec::Vec};
 
     /// Fake 32-bit bus addresses for the host DMA area: the model only sees
     /// `u32` words, as the SE does, and panics on any address outside it.
     struct AddressMap {
         base: usize,
-        len: usize,
+        len:  usize,
     }
 
     const FAKE_RAM: u32 = 0x2000_1000;
@@ -428,6 +371,7 @@ mod tests {
                 .expect("DMA pointer outside the TRNG DMA area");
             FAKE_RAM + offset as u32
         }
+
         fn to_host(&self, address: u32, len: usize) -> *mut u8 {
             let offset = address
                 .checked_sub(FAKE_RAM)
@@ -451,37 +395,34 @@ mod tests {
     /// the output descriptor through the fake bus addresses and writes a
     /// byte pattern by "DMA".
     struct Model {
-        map: AddressMap,
-        answer: Answer,
-        tx_busy: bool,
-        header: Option<u32>,
-        fifo: Vec<u32>,
-        pending: Option<(u32, u32)>,
-        rx_ready: bool,
-        rx_header: u32,
-        tx_error: bool,
-        commands: u32,
-        next_byte: u8,
+        map:           AddressMap,
+        answer:        Answer,
+        tx_busy:       bool,
+        header:        Option<u32>,
+        fifo:          Vec<u32>,
+        pending:       Option<(u32, u32)>,
+        rx_ready:      bool,
+        rx_header:     u32,
+        tx_error:      bool,
+        commands:      u32,
+        next_byte:     u8,
         clock_enables: u32,
     }
 
     impl Model {
         fn new(dma: *const TrngDma) -> Self {
             Self {
-                map: AddressMap {
-                    base: dma as usize,
-                    len: core::mem::size_of::<TrngDma>(),
-                },
-                answer: Answer::Now,
-                tx_busy: false,
-                header: None,
-                fifo: Vec::new(),
-                pending: None,
-                rx_ready: false,
-                rx_header: 0,
-                tx_error: false,
-                commands: 0,
-                next_byte: 1,
+                map:           AddressMap { base: dma as usize, len: core::mem::size_of::<TrngDma>() },
+                answer:        Answer::Now,
+                tx_busy:       false,
+                header:        None,
+                fifo:          Vec::new(),
+                pending:       None,
+                rx_ready:      false,
+                rx_header:     0,
+                tx_error:      false,
+                commands:      0,
+                next_byte:     1,
                 clock_enables: 0,
             }
         }
@@ -491,8 +432,7 @@ mod tests {
         fn complete(&mut self, response: u8) {
             let (descriptor, length) = self.pending.take().expect("no command in flight");
             // SAFETY: `to_host` checked the range against the DMA area.
-            let d =
-                unsafe { core::ptr::read(self.map.to_host(descriptor, 12) as *const DataTransfer) };
+            let d = unsafe { core::ptr::read(self.map.to_host(descriptor, 12) as *const DataTransfer) };
             assert_eq!(d.next, DATATRANSFER_STOP);
             assert_eq!(d.length, length | DATATRANSFER_REALIGN);
             let out = self.map.to_host(d.data, length as usize);
@@ -515,18 +455,18 @@ mod tests {
                         v |= TX_STATUS_TXERROR;
                     }
                     v
-                }
+                },
                 reg::RX_STATUS => {
                     let mut v = if self.rx_ready { RX_STATUS_RXINT } else { 0 };
                     if self.rx_ready && self.answer == Answer::RxError {
                         v |= RX_STATUS_RXERROR;
                     }
                     v
-                }
+                },
                 reg::RX_HEADER => {
                     self.rx_ready = false;
                     self.rx_header
-                }
+                },
                 _ => panic!("unexpected read {offset:#x}"),
             }
         }
@@ -537,7 +477,7 @@ mod tests {
                     assert!(self.pending.is_none(), "command while one is in flight");
                     self.header = Some(value);
                     self.fifo.clear();
-                }
+                },
                 reg::FIFO => {
                     self.fifo.push(value);
                     let words = self.header.expect("FIFO before TX_HEADER") / 4 - 1;
@@ -550,34 +490,23 @@ mod tests {
                             Answer::Now | Answer::RxError => self.complete(0),
                             Answer::Response(code) => self.complete(code),
                             Answer::TxError => self.tx_error = true,
-                            Answer::Never => {}
+                            Answer::Never => {},
                         }
                     }
-                }
+                },
                 _ => panic!("unexpected write {offset:#x}"),
             }
         }
 
-        fn bus_address(&self, ptr: *const u8) -> u32 {
-            self.map.to_bus(ptr)
-        }
+        fn bus_address(&self, ptr: *const u8) -> u32 { self.map.to_bus(ptr) }
 
-        fn enable_clock(&mut self) {
-            self.clock_enables += 1;
-        }
+        fn enable_clock(&mut self) { self.clock_enables += 1; }
     }
 
     /// A DMA area that, like the static one, outlives every command.
-    fn leaked_dma() -> *mut TrngDma {
-        Box::leak(Box::new(TrngDma::ZERO))
-    }
+    fn leaked_dma() -> *mut TrngDma { Box::leak(Box::new(TrngDma::ZERO)) }
 
-    fn fill(
-        model: &mut Model,
-        lock: &MailboxLock,
-        dma: *mut TrngDma,
-        out: &mut [u8],
-    ) -> Result<(), SeError> {
+    fn fill(model: &mut Model, lock: &MailboxLock, dma: *mut TrngDma, out: &mut [u8]) -> Result<(), SeError> {
         // SAFETY: `dma` is leaked (lives forever) and only used under `lock`.
         unsafe { fill_random_with(model, lock, dma, 50, out) }
     }
@@ -624,10 +553,7 @@ mod tests {
         let mut model = Model::new(dma);
         model.answer = Answer::Never;
         let mut out = [0xAAu8; 16];
-        assert_eq!(
-            fill(&mut model, &lock, dma, &mut out),
-            Err(SeError::Timeout)
-        );
+        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(SeError::Timeout));
         // Nothing published, the mailbox is poisoned and released.
         assert_eq!(out, [0; 16]);
         assert!(lock.is_poisoned());
@@ -638,20 +564,14 @@ mod tests {
         // area's address map, so the write provably stays inside it.
         model.complete(0);
         let words = dma_words(dma);
-        assert_eq!(
-            words[..4],
-            [0x0403_0201, 0x0807_0605, 0x0c0b_0a09, 0x100f_0e0d]
-        );
+        assert_eq!(words[..4], [0x0403_0201, 0x0807_0605, 0x0C0B_0A09, 0x100F_0E0D]);
         assert_eq!(out, [0; 16]);
 
         // Every later request is refused before it touches the mailbox or
         // the DMA area, and the stale response is never consumed.
         model.answer = Answer::Now;
         let mut again = [0x55u8; 8];
-        assert_eq!(
-            fill(&mut model, &lock, dma, &mut again),
-            Err(SeError::Poisoned)
-        );
+        assert_eq!(fill(&mut model, &lock, dma, &mut again), Err(SeError::Poisoned));
         assert_eq!(again, [0; 8]);
         assert_eq!(model.commands, 1);
         assert!(model.rx_ready);
@@ -666,10 +586,7 @@ mod tests {
         let mut model = Model::new(dma);
         model.answer = Answer::TxError;
         let mut out = [0xAAu8; 4];
-        assert_eq!(
-            fill(&mut model, &lock, dma, &mut out),
-            Err(SeError::MailboxError)
-        );
+        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(SeError::MailboxError));
         assert_eq!(out, [0; 4]);
         assert!(lock.is_poisoned());
     }
@@ -681,10 +598,7 @@ mod tests {
         let mut model = Model::new(dma);
         model.tx_busy = true;
         let mut out = [0xAAu8; 4];
-        assert_eq!(
-            fill(&mut model, &lock, dma, &mut out),
-            Err(SeError::Timeout)
-        );
+        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(SeError::Timeout));
         assert_eq!(out, [0; 4]);
         assert_eq!(model.commands, 0);
         // Nothing was submitted, so nothing can complete late.
@@ -695,10 +609,7 @@ mod tests {
 
     #[test]
     fn se_errors_publish_nothing_and_keep_the_mailbox_usable() {
-        for (answer, error) in [
-            (Answer::Response(5), SeError::Response(5)),
-            (Answer::RxError, SeError::MailboxError),
-        ] {
+        for (answer, error) in [(Answer::Response(5), SeError::Response(5)), (Answer::RxError, SeError::MailboxError)] {
             let dma = leaked_dma();
             let lock = MailboxLock::new();
             let mut model = Model::new(dma);

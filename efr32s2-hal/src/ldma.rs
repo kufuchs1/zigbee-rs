@@ -25,9 +25,7 @@ pub struct Ldma {
 }
 
 impl Ldma {
-    pub(crate) const fn new() -> Self {
-        Self { _private: () }
-    }
+    pub(crate) const fn new() -> Self { Self { _private: () } }
 }
 
 /// Secure-alias bases (`LDMA_S_BASE`, `LDMAXBAR_S_BASE`, all three dies).
@@ -50,9 +48,7 @@ pub(crate) const IEN: u32 = 0x054;
 pub(crate) const CLR: u32 = 0x2000;
 
 /// `CH[n]` register group: `0x05C + 0x30 * n`.
-pub(crate) const fn ch(n: u32) -> u32 {
-    0x05C + 0x30 * n
-}
+pub(crate) const fn ch(n: u32) -> u32 { 0x05C + 0x30 * n }
 pub(crate) const CH_CFG: u32 = 0x00;
 pub(crate) const CH_LOOP: u32 = 0x04;
 pub(crate) const CH_DST: u32 = 0x10;
@@ -60,9 +56,7 @@ pub(crate) const CH_LINK: u32 = 0x14;
 
 /// `LDMAXBAR CH[n].REQSEL` (after `IPVERSION` on xG24).
 #[cfg(feature = "efr32mg24")]
-pub(crate) const fn xbar_reqsel(n: u32) -> u32 {
-    0x4 + 4 * n
-}
+pub(crate) const fn xbar_reqsel(n: u32) -> u32 { 0x4 + 4 * n }
 
 /// `LDMAXBAR_CH_REQSEL`: USART0 (`SOURCESEL` 4) `RXDATAV` (`SIGSEL` 0),
 /// the same on the three dies.
@@ -89,12 +83,7 @@ pub(crate) type Descriptor = [u32; 4];
 /// load the descriptor at `link` (absolute).
 pub(crate) const fn p2m_bytes(src: u32, dst: u32, count: usize, link: u32) -> Descriptor {
     assert!(count >= 1 && count <= MAX_XFER);
-    [
-        ((count as u32 - 1) << CTRL_XFERCNT_SHIFT) | CTRL_SRCINC_NONE,
-        src,
-        dst,
-        (link & !3) | LINK_LINK,
-    ]
+    [((count as u32 - 1) << CTRL_XFERCNT_SHIFT) | CTRL_SRCINC_NONE, src, dst, (link & !3) | LINK_LINK]
 }
 
 /// SYNC descriptor (GSDK `LDMA_DESCRIPTOR_LINKABS_SYNC`): set `set` and
@@ -111,9 +100,7 @@ pub(crate) const fn sync(set: u8, clear: u8, match_val: u8, match_en: u8, link: 
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
-pub(crate) unsafe fn read(offset: u32) -> u32 {
-    unsafe { core::ptr::read_volatile((LDMA + offset) as *const u32) }
-}
+pub(crate) unsafe fn read(offset: u32) -> u32 { unsafe { core::ptr::read_volatile((LDMA + offset) as *const u32) } }
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
@@ -130,10 +117,7 @@ mod tests {
         // offsetof(LDMA_TypeDef, ...) in efr32mg2{1,2,4}_ldma.h.
         assert_eq!((EN, SYNCSWSET, SYNCSWCLR, SYNCHWEN), (4, 0x10, 0x14, 0x18));
         assert_eq!((CHDIS, CHBUSY, CHDONE), (0x28, 0x30, 0x34));
-        assert_eq!(
-            (DBGHALT, REQDIS, LINKLOAD, IF, IEN),
-            (0x38, 0x40, 0x48, 0x50, 0x54)
-        );
+        assert_eq!((DBGHALT, REQDIS, LINKLOAD, IF, IEN), (0x38, 0x40, 0x48, 0x50, 0x54));
         assert_eq!((ch(0), ch(1) - ch(0)), (0x5C, 0x30));
         assert_eq!(ch(0) + CH_DST, 0x6C);
         assert_eq!(ch(0) + CH_LINK, 0x70);

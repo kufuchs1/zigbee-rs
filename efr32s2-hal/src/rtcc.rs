@@ -22,9 +22,8 @@
 //! selected in `CMU_SYSRTC0CLKCTRL` (same offset `0x240`, `LFRCO = 1`). The
 //! xG24 path is built from those sources and not yet hardware-proven.
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
 use crate::chip::{BusClock, base};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// RTCC tick rate (LFRCO, prescaler DIV1).
 pub const RTCC_HZ: u32 = 32_768;
@@ -35,8 +34,7 @@ const CMU_LOCK_UNLOCK: u32 = 0x93F7;
 const CMU_RTCCCLKCTRL: u32 = base::CMU + 0x240;
 const CMU_RTCCCLKCTRL_LFRCO: u32 = 1;
 
-#[cfg(feature = "efr32mg24")]
-use sysrtc_regs::*;
+#[cfg(feature = "efr32mg24")] use sysrtc_regs::*;
 
 /// SYSRTC0 (xG24) under the RTCC names this module uses.
 #[cfg(feature = "efr32mg24")]
@@ -55,13 +53,9 @@ mod sysrtc_regs {
     pub const RTCC_IEN: u32 = base::SYSRTC0 + 0x44;
     pub const SYSRTC_GRP0_CTRL: u32 = base::SYSRTC0 + 0x48;
     /// `GRP0_CMP0VALUE` / `GRP0_CMP1VALUE`.
-    pub const fn rtcc_cc_ocvalue(channel: usize) -> u32 {
-        base::SYSRTC0 + 0x4C + 4 * channel as u32
-    }
+    pub const fn rtcc_cc_ocvalue(channel: usize) -> u32 { base::SYSRTC0 + 0x4C + 4 * channel as u32 }
     /// `GRP0_CTRL.CMPnEN`.
-    pub const fn grp0_ctrl_cmpen(channel: usize) -> u32 {
-        1 << channel
-    }
+    pub const fn grp0_ctrl_cmpen(channel: usize) -> u32 { 1 << channel }
     /// `EN.DISABLING`, `SWRST.RESETTING`.
     pub const SYSRTC_EN_DISABLING: u32 = 1 << 1;
     pub const SYSRTC_SWRST_RESETTING: u32 = 1 << 1;
@@ -132,30 +126,22 @@ impl Channel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RtccFlags {
     pub overflow: bool,
-    pub cc0: bool,
-    pub cc1: bool,
+    pub cc0:      bool,
+    pub cc1:      bool,
 }
 
 /// Decode a raw `RTCC_IF` value.
 pub const fn decode_flags(raw: u32) -> RtccFlags {
-    RtccFlags {
-        overflow: raw & IF_OF != 0,
-        cc0: raw & IF_CC0 != 0,
-        cc1: raw & IF_CC1 != 0,
-    }
+    RtccFlags { overflow: raw & IF_OF != 0, cc0: raw & IF_CC0 != 0, cc1: raw & IF_CC1 != 0 }
 }
 
 /// `OCVALUE` for a compare that should fire when the counter reaches
 /// `deadline`: GSDK programs `value - 1` (`sleeptimer_hal_set_compare`).
-pub const fn compare_value(deadline: u32) -> u32 {
-    deadline.wrapping_sub(1)
-}
+pub const fn compare_value(deadline: u32) -> u32 { deadline.wrapping_sub(1) }
 
 /// True once the wrapping counter `now` has reached `deadline`
 /// (deadlines are always armed less than half the range ahead).
-pub const fn reached(now: u32, deadline: u32) -> bool {
-    now.wrapping_sub(deadline) < 0x8000_0000
-}
+pub const fn reached(now: u32, deadline: u32) -> bool { now.wrapping_sub(deadline) < 0x8000_0000 }
 
 /// How far ahead a single compare must be armed for a 64-bit `deadline`:
 /// `None` if it already passed, otherwise clamped to
@@ -193,18 +179,12 @@ pub const fn extend(
 }
 
 /// Ticks to milliseconds (floor).
-pub const fn ticks_to_ms(ticks: u64) -> u64 {
-    ticks * 1000 / RTCC_HZ as u64
-}
+pub const fn ticks_to_ms(ticks: u64) -> u64 { ticks * 1000 / RTCC_HZ as u64 }
 
 /// Milliseconds to ticks (ceiling, saturating at `u32::MAX`).
 pub const fn ms_to_ticks(ms: u32) -> u32 {
     let ticks = (ms as u64 * RTCC_HZ as u64).div_ceil(1000);
-    if ticks > u32::MAX as u64 {
-        u32::MAX
-    } else {
-        ticks as u32
-    }
+    if ticks > u32::MAX as u64 { u32::MAX } else { ticks as u32 }
 }
 
 static WRAPS: AtomicU32 = AtomicU32::new(0);
@@ -215,9 +195,7 @@ pub struct RtccToken {
 }
 
 impl RtccToken {
-    pub(crate) const fn new() -> Self {
-        Self { _private: () }
-    }
+    pub(crate) const fn new() -> Self { Self { _private: () } }
 
     /// Clock SYSRTC0 from the LFRCO and start it at zero (xG24).
     ///
@@ -288,13 +266,9 @@ pub struct Rtcc {
 }
 
 impl Rtcc {
-    pub fn now(&self) -> u32 {
-        now()
-    }
+    pub fn now(&self) -> u32 { now() }
 
-    pub fn now64(&self) -> u64 {
-        now64()
-    }
+    pub fn now64(&self) -> u64 { now64() }
 }
 
 unsafe fn wait_sync() -> Result<(), RtccError> {
@@ -308,9 +282,7 @@ unsafe fn wait_sync() -> Result<(), RtccError> {
 
 /// Raw 32-bit counter.
 #[inline]
-pub fn now() -> u32 {
-    unsafe { read(RTCC_CNT) }
-}
+pub fn now() -> u32 { unsafe { read(RTCC_CNT) } }
 
 /// Counter extended to 64 bits with the overflow epoch.
 ///
@@ -331,9 +303,7 @@ pub fn now64() -> u64 {
 }
 
 /// Record one handled overflow (call once per `overflow` in [`take_flags`]).
-pub fn note_overflow() {
-    WRAPS.fetch_add(1, Ordering::AcqRel);
-}
+pub fn note_overflow() { WRAPS.fetch_add(1, Ordering::AcqRel); }
 
 /// Arm `channel` to fire `ticks` ahead (clamped to [`MIN_ARM_TICKS`]);
 /// returns the absolute deadline.
@@ -359,14 +329,10 @@ pub fn disarm(channel: Channel) {
 }
 
 /// Enable the overflow interrupt (needed for [`now64`] across wraps).
-pub fn enable_overflow_interrupt() {
-    unsafe { write(RTCC_IEN + SET, IF_OF) };
-}
+pub fn enable_overflow_interrupt() { unsafe { write(RTCC_IEN + SET, IF_OF) }; }
 
 /// Read without clearing.
-pub fn peek_flags() -> RtccFlags {
-    decode_flags(unsafe { read(RTCC_IF) })
-}
+pub fn peek_flags() -> RtccFlags { decode_flags(unsafe { read(RTCC_IF) }) }
 
 /// Read and clear the flags this crate owns.
 pub fn take_flags() -> RtccFlags {
@@ -425,14 +391,11 @@ mod tests {
 
     #[test]
     fn flags_decode() {
-        assert_eq!(
-            decode_flags(IF_OF | IF_CC1 | IF_CC2),
-            RtccFlags {
-                overflow: true,
-                cc0: false,
-                cc1: true
-            }
-        );
+        assert_eq!(decode_flags(IF_OF | IF_CC1 | IF_CC2), RtccFlags {
+            overflow: true,
+            cc0:      false,
+            cc1:      true,
+        });
     }
 
     #[test]

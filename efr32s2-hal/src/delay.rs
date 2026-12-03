@@ -90,18 +90,12 @@ pub fn cycles() -> u32 {
 #[inline]
 pub const fn us_to_cycles(us: u32) -> u32 {
     let cycles = (us as u64 * CYCLES_PER_10_US as u64).div_ceil(10);
-    if cycles > u32::MAX as u64 {
-        u32::MAX
-    } else {
-        cycles as u32
-    }
+    if cycles > u32::MAX as u64 { u32::MAX } else { cycles as u32 }
 }
 
 /// Time-base cycles to whole microseconds.
 #[inline]
-pub const fn cycles_to_us(cycles: u32) -> u32 {
-    ((cycles as u64 * 10) / CYCLES_PER_10_US as u64) as u32
-}
+pub const fn cycles_to_us(cycles: u32) -> u32 { ((cycles as u64 * 10) / CYCLES_PER_10_US as u64) as u32 }
 
 /// Busy-wait for at least `cycles_to_wait` cycles.
 #[inline]
@@ -115,29 +109,20 @@ pub fn spin_cycles(cycles_to_wait: u32) {
 /// Bounded deadline on the time base (at most ~55 s ahead).
 #[derive(Debug, Clone, Copy)]
 pub struct Deadline {
-    start: u32,
+    start:  u32,
     length: u32,
 }
 
 impl Deadline {
     #[inline]
-    pub fn after_us(us: u32) -> Self {
-        Self {
-            start: cycles(),
-            length: us_to_cycles(us).min(i32::MAX as u32),
-        }
-    }
+    pub fn after_us(us: u32) -> Self { Self { start: cycles(), length: us_to_cycles(us).min(i32::MAX as u32) } }
 
     #[inline]
-    pub fn expired(&self) -> bool {
-        cycles().wrapping_sub(self.start) >= self.length
-    }
+    pub fn expired(&self) -> bool { cycles().wrapping_sub(self.start) >= self.length }
 
     /// Cycles elapsed since the deadline was armed.
     #[inline]
-    pub fn elapsed_cycles(&self) -> u32 {
-        cycles().wrapping_sub(self.start)
-    }
+    pub fn elapsed_cycles(&self) -> u32 { cycles().wrapping_sub(self.start) }
 }
 
 /// `embedded-hal` delay provider on the TIMER0 time base.

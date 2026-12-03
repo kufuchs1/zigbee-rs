@@ -4,15 +4,11 @@
 //! tool's broadcast takes, e.g. a product provisioning step or a lab image
 //! that retargets a paired GPD without a remote tool.
 
-use zigbee_aps::apsde::ApsdeDataIndication;
-use zigbee_aps::{ApsAddress, ApsAddressMode};
-use zigbee_gp::cluster::server_cmd;
-use zigbee_gp::{GP_CLUSTER_ID, GP_ENDPOINT, GP_PROFILE_ID};
+use crate::{ZigbeeDevice, role::DeviceRole};
+use zigbee_aps::{ApsAddress, ApsAddressMode, apsde::ApsdeDataIndication};
+use zigbee_gp::{GP_CLUSTER_ID, GP_ENDPOINT, GP_PROFILE_ID, cluster::server_cmd};
 use zigbee_mac::MacDriver;
 use zigbee_types::ShortAddress;
-
-use crate::ZigbeeDevice;
-use crate::role::DeviceRole;
 
 /// ZCL frame control: cluster specific, client to server, Default Response
 /// disabled.
@@ -37,10 +33,8 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Returns `false` (nothing applied) for any other command, an
     /// oversized payload, or while the node is not a joined router.
     pub fn gp_sink_configure_locally(&mut self, command_id: u8, payload: &[u8]) -> bool {
-        if !matches!(
-            command_id,
-            server_cmd::TRANSLATION_TABLE_UPDATE | server_cmd::PAIRING_CONFIGURATION
-        ) || payload.len() > MAX_LOCAL_PAYLOAD
+        if !matches!(command_id, server_cmd::TRANSLATION_TABLE_UPDATE | server_cmd::PAIRING_CONFIGURATION)
+            || payload.len() > MAX_LOCAL_PAYLOAD
         {
             return false;
         }
@@ -49,26 +43,24 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             return false;
         }
         let mut frame = heapless::Vec::<u8, { MAX_LOCAL_PAYLOAD + 3 }>::new();
-        if frame
-            .extend_from_slice(&[ZCL_CLIENT_TO_SERVER_NO_RESPONSE, 0, command_id])
-            .is_err()
+        if frame.extend_from_slice(&[ZCL_CLIENT_TO_SERVER_NO_RESPONSE, 0, command_id]).is_err()
             || frame.extend_from_slice(payload).is_err()
         {
             return false;
         }
         let indication = ApsdeDataIndication {
-            dst_addr_mode: ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(ShortAddress(0xFFFD)),
-            dst_endpoint: GP_ENDPOINT,
-            src_addr_mode: ApsAddressMode::Short,
-            src_address: ApsAddress::Short(LOCAL_SOURCE),
-            src_endpoint: GP_ENDPOINT,
-            profile_id: GP_PROFILE_ID,
-            cluster_id: GP_CLUSTER_ID,
-            payload: &frame,
-            aps_counter: 0,
+            dst_addr_mode:   ApsAddressMode::Short,
+            dst_address:     ApsAddress::Short(ShortAddress(0xFFFD)),
+            dst_endpoint:    GP_ENDPOINT,
+            src_addr_mode:   ApsAddressMode::Short,
+            src_address:     ApsAddress::Short(LOCAL_SOURCE),
+            src_endpoint:    GP_ENDPOINT,
+            profile_id:      GP_PROFILE_ID,
+            cluster_id:      GP_CLUSTER_ID,
+            payload:         &frame,
+            aps_counter:     0,
             security_status: false,
-            lqi: 0xFF,
+            lqi:             0xFF,
         };
         self.green_power.set_rx_unicast(false);
         self.gp_handle_aps(&indication, LOCAL_SOURCE.0, true)

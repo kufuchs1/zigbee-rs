@@ -1,12 +1,12 @@
 //! Bounded completion of a ZDO binding mutation owned by an external APS store.
 
+use crate::{
+    ZigbeeDevice,
+    role::DeviceRole,
+    security_store::{PersistentReplayCounter, SecurityStateStore, SecurityStoreError},
+};
 use zigbee_mac::MacDriver;
-use zigbee_zdo::ZdoError;
-use zigbee_zdo::handler::PreparedBindingResponse;
-
-use crate::ZigbeeDevice;
-use crate::role::DeviceRole;
-use crate::security_store::{PersistentReplayCounter, SecurityStateStore, SecurityStoreError};
+use zigbee_zdo::{ZdoError, handler::PreparedBindingResponse};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingPersistenceError {
@@ -17,14 +17,12 @@ pub enum BindingPersistenceError {
 }
 
 impl From<SecurityStoreError> for BindingPersistenceError {
-    fn from(error: SecurityStoreError) -> Self {
-        Self::Security(error)
-    }
+    fn from(error: SecurityStoreError) -> Self { Self::Security(error) }
 }
 
 #[derive(Default)]
 pub(crate) struct BindingPersistence {
-    pub(crate) enabled: bool,
+    pub(crate) enabled:  bool,
     pub(crate) response: Option<PreparedBindingResponse>,
 }
 
@@ -34,10 +32,7 @@ pub(crate) fn is_binding_request(payload: &[u8]) -> bool {
     ApsHeader::parse(payload).is_some_and(|(header, _)| {
         header.frame_control.frame_type == ApsFrameType::Data as u8
             && header.dst_endpoint == Some(0)
-            && matches!(
-                header.cluster_id,
-                Some(zigbee_zdo::BIND_REQ | zigbee_zdo::UNBIND_REQ)
-            )
+            && matches!(header.cluster_id, Some(zigbee_zdo::BIND_REQ | zigbee_zdo::UNBIND_REQ))
     })
 }
 
@@ -46,13 +41,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Store-backed receive then retains one prepared Bind/Unbind response
     /// until that store and the security journal have committed. Compositions
     /// without this opt-in retain their existing volatile behavior.
-    pub fn set_binding_persistence_enabled(&mut self, enabled: bool) {
-        self.binding_persistence.enabled = enabled;
-    }
+    pub fn set_binding_persistence_enabled(&mut self, enabled: bool) { self.binding_persistence.enabled = enabled; }
 
-    pub fn binding_persistence_pending(&self) -> bool {
-        self.binding_persistence.response.is_some()
-    }
+    pub fn binding_persistence_pending(&self) -> bool { self.binding_persistence.response.is_some() }
 
     /// Complete after successfully saving the APS-table snapshot. No new
     /// receive may overwrite this single transaction before completion.
@@ -75,21 +66,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             store.commit_replay_counter(PersistentReplayCounter::Aps(replay))?;
         }
         self.bdb.zdo_mut().aps_mut().complete_data_persistence();
-        self.bdb
-            .zdo_mut()
-            .aps_mut()
-            .complete_network_key_persistence();
-        self.bdb
-            .zdo_mut()
-            .nwk_mut()
-            .complete_lifecycle_persistence()
-            .await;
-        self.bdb
-            .zdo_mut()
-            .aps_mut()
-            .send_pending_aps_ack()
-            .await
-            .map_err(BindingPersistenceError::Acknowledgement)?;
+        self.bdb.zdo_mut().aps_mut().complete_network_key_persistence();
+        self.bdb.zdo_mut().nwk_mut().complete_lifecycle_persistence().await;
+        self.bdb.zdo_mut().aps_mut().send_pending_aps_ack().await.map_err(BindingPersistenceError::Acknowledgement)?;
         self.bdb
             .zdo_mut()
             .send_prepared_binding_response(&response)

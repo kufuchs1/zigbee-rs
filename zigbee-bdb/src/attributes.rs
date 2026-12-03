@@ -3,29 +3,25 @@
 //! These attributes control the behavior of the BDB commissioning
 //! procedures and are persisted across resets via NV storage.
 
-use zigbee_types::{ChannelMask, IeeeAddress};
-
 use crate::state_machine::CommissioningMode;
+use zigbee_types::{ChannelMask, IeeeAddress};
 
 // ── BDB channel defaults ────────────────────────────────────
 
 /// BDB primary channel set: channels 11, 15, 20, 25.
 ///
 /// These are scanned first during network steering / formation.
-pub const BDB_PRIMARY_CHANNEL_SET: ChannelMask =
-    ChannelMask((1 << 11) | (1 << 15) | (1 << 20) | (1 << 25)); // 0x0210_8800
+pub const BDB_PRIMARY_CHANNEL_SET: ChannelMask = ChannelMask((1 << 11) | (1 << 15) | (1 << 20) | (1 << 25)); // 0x0210_8800
 
 /// BDB secondary channel set: all 2.4 GHz channels except the primary set.
-pub const BDB_SECONDARY_CHANNEL_SET: ChannelMask =
-    ChannelMask(ChannelMask::ALL_2_4GHZ.0 & !BDB_PRIMARY_CHANNEL_SET.0); // 0x05EF_7000
+pub const BDB_SECONDARY_CHANNEL_SET: ChannelMask = ChannelMask(ChannelMask::ALL_2_4GHZ.0 & !BDB_PRIMARY_CHANNEL_SET.0); // 0x05EF_7000
 
 /// Common low-interference Zigbee channels, including channel 15.
 ///
 /// Steering gives channel 15 its own first scan, then scans the remaining
 /// channels in this set before falling back to the rest of the 2.4 GHz band.
-pub const BDB_POPULAR_CHANNEL_SET: ChannelMask = ChannelMask(
-    (1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25) | (1 << 26),
-);
+pub const BDB_POPULAR_CHANNEL_SET: ChannelMask =
+    ChannelMask((1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25) | (1 << 26));
 
 /// All 2.4 GHz channels not included in [`BDB_POPULAR_CHANNEL_SET`].
 pub const BDB_POPULAR_CHANNEL_FALLBACK_SET: ChannelMask =
@@ -45,7 +41,8 @@ pub enum NodeJoinLinkKeyType {
     DefaultGlobalTrustCenterLinkKey = 0x00,
     /// Distributed network using the distributed-security global link key.
     DistributedSecurityGlobalLinkKey = 0x01,
-    /// Centralized network using an install-code-derived preconfigured link key.
+    /// Centralized network using an install-code-derived preconfigured link
+    /// key.
     InstallCodeDerivedPreconfiguredLinkKey = 0x02,
     /// Distributed network joined with the touchlink preconfigured link key.
     TouchlinkPreconfiguredLinkKey = 0x03,
@@ -63,10 +60,7 @@ impl NodeJoinLinkKeyType {
     }
 
     pub const fn is_distributed(self) -> bool {
-        matches!(
-            self,
-            Self::DistributedSecurityGlobalLinkKey | Self::TouchlinkPreconfiguredLinkKey
-        )
+        matches!(self, Self::DistributedSecurityGlobalLinkKey | Self::TouchlinkPreconfiguredLinkKey)
     }
 }
 
@@ -87,16 +81,16 @@ pub enum TcLinkKeyExchangeMethod {
 pub enum TrustCenterInstallCodePolicy {
     Unsupported = 0x00,
     #[default]
-    Supported = 0x01,
-    Required = 0x02,
+    Supported   = 0x01,
+    Required    = 0x02,
 }
 
 /// Trust Center policy for requests to replace a Trust Center link key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum TrustCenterLinkKeyRequestPolicy {
-    Never = 0x00,
-    AnyDevice = 0x01,
+    Never           = 0x00,
+    AnyDevice       = 0x01,
     #[default]
     ProvisionalOnly = 0x02,
 }
@@ -105,9 +99,9 @@ pub enum TrustCenterLinkKeyRequestPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum ApplicationLinkKeyRequestPolicy {
-    Never = 0x00,
+    Never         = 0x00,
     #[default]
-    AnyPair = 0x01,
+    AnyPair       = 0x01,
     AllowListOnly = 0x02,
 }
 
@@ -117,7 +111,7 @@ pub enum ApplicationLinkKeyRequestPolicy {
 pub enum NetworkKeyUpdateMethod {
     #[default]
     Broadcast = 0x00,
-    Unicast = 0x01,
+    Unicast   = 0x01,
 }
 
 impl NetworkKeyUpdateMethod {
@@ -137,19 +131,19 @@ impl NetworkKeyUpdateMethod {
 #[repr(u8)]
 pub enum BdbCommissioningStatus {
     #[default]
-    Success = 0x00,
-    InProgress = 0x01,
-    NotAaCapable = 0x02,
-    NoNetwork = 0x03,
-    TargetFailure = 0x04,
+    Success          = 0x00,
+    InProgress       = 0x01,
+    NotAaCapable     = 0x02,
+    NoNetwork        = 0x03,
+    TargetFailure    = 0x04,
     FormationFailure = 0x05,
     NoIdentifyQueryResponse = 0x06,
     BindingTableFull = 0x07,
-    NoScanResponse = 0x08,
-    NotPermitted = 0x09,
+    NoScanResponse   = 0x08,
+    NotPermitted     = 0x09,
     TcLinkKeyExchangeFailure = 0x0A,
-    NotOnANetwork = 0x0B,
-    OnANetwork = 0x0C,
+    NotOnANetwork    = 0x0B,
+    OnANetwork       = 0x0C,
 }
 
 // ── BDB attributes ──────────────────────────────────────────
@@ -181,7 +175,8 @@ pub struct BdbAttributes {
 
     /// `bdbJoinUsesInstallCodeKey` — Trust Center policy (BDB v3.0.1
     /// Table 5): whether the Trust Center admits only nodes provisioned with
-    /// install codes. When `true`, [`crate::TrustCenterPolicy::from_attributes`]
+    /// install codes. When `true`,
+    /// [`crate::TrustCenterPolicy::from_attributes`]
     /// forces [`TrustCenterInstallCodePolicy::Required`].
     ///
     /// This is *not* a joiner setting: a joiner reports the key it actually
@@ -234,7 +229,8 @@ pub struct BdbAttributes {
     /// Primary channel set — scanned first during steering/formation.
     pub primary_channel_set: ChannelMask,
 
-    /// IEEE 802.15.4 scan-duration exponent used by BDB discovery and formation.
+    /// IEEE 802.15.4 scan-duration exponent used by BDB discovery and
+    /// formation.
     pub scan_duration: u8,
 
     /// Secondary channel set — scanned if primary yields no results.

@@ -24,9 +24,7 @@ pub const RESET_CAUSE_ADDRESS: u32 = 0x2000_0000;
 
 /// `BootloaderResetCause_t { uint16_t reason; uint16_t signature; }` as one
 /// little-endian word.
-pub const fn reset_cause_word(reason: u16) -> u32 {
-    reason as u32 | (RESET_SIGNATURE_VALID as u32) << 16
-}
+pub const fn reset_cause_word(reason: u16) -> u32 { reason as u32 | (RESET_SIGNATURE_VALID as u32) << 16 }
 
 /// Ask the resident Gecko Bootloader to stay in bootload mode, then reset.
 ///
@@ -38,10 +36,7 @@ pub fn reboot_to_bootloader() -> ! {
     // bootloader's documented reset-cause mailbox and no code that could
     // observe the clobbered word runs afterwards.
     unsafe {
-        core::ptr::write_volatile(
-            RESET_CAUSE_ADDRESS as *mut u32,
-            reset_cause_word(RESET_REASON_BOOTLOAD),
-        );
+        core::ptr::write_volatile(RESET_CAUSE_ADDRESS as *mut u32, reset_cause_word(RESET_REASON_BOOTLOAD));
     }
     cortex_m::asm::dsb();
     cortex_m::peripheral::SCB::sys_reset()
@@ -51,18 +46,12 @@ pub fn reboot_to_bootloader() -> ! {
 /// software reset instead of starting the application (GSDK 4.5.0
 /// `btl_main.c` `enterBootloader`: `BOOTLOAD`, `FORCE`, `BADAPP`,
 /// `UPGRADE`).
-pub const fn reason_enters_bootloader(reason: u16) -> bool {
-    matches!(reason, 0x0202 | 0x0205 | 0x0208 | 0x0209)
-}
+pub const fn reason_enters_bootloader(reason: u16) -> bool { matches!(reason, 0x0202 | 0x0205 | 0x0208 | 0x0209) }
 
 /// The reason of a `BootloaderResetCause_t` word, if its signature is
 /// valid.
 pub const fn reset_cause_reason(word: u32) -> Option<u16> {
-    if (word >> 16) as u16 == RESET_SIGNATURE_VALID {
-        Some(word as u16)
-    } else {
-        None
-    }
+    if (word >> 16) as u16 == RESET_SIGNATURE_VALID { Some(word as u16) } else { None }
 }
 
 /// Software reset that leaves `reason` in the `BootloaderResetCause_t`
@@ -122,10 +111,7 @@ mod tests {
     #[test]
     fn only_a_validly_signed_word_carries_a_reason() {
         assert_eq!(reset_cause_reason(reset_cause_word(0x0980)), Some(0x0980));
-        assert_eq!(
-            reset_cause_reason(u32::from(RESET_SIGNATURE_INVALID) << 16 | 0x0980),
-            None
-        );
+        assert_eq!(reset_cause_reason(u32::from(RESET_SIGNATURE_INVALID) << 16 | 0x0980), None);
         assert_eq!(reset_cause_reason(0), None);
         assert_eq!(reset_cause_reason(0xFFFF_FFFF), None);
     }

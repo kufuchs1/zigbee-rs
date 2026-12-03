@@ -10,53 +10,51 @@
 //!
 //! - **State hand-shake.** The radio state machine (RSM) stops in every state
 //!   it enters (including the post-reset `SHUTDOWN`) until the matching
-//!   `RAC.SEQIF.STATE*` bit is cleared. Hardware-verified on xG22: with the
-//!   bit pending, `RXWARM` never reaches `RXSEARCH`, `RXSEARCH` detects no
-//!   frames and `RX2RX` never re-arms. [`service_sequencer`] clears those
-//!   bits; it runs from the `RAC_RSM` interrupt (`RAC.IF.STATECHANGE`, with
-//!   the `rt` feature) and from every busy-wait in this driver. `RXWARM` and
-//!   `TXWARM` are held instead: only there does the RSM power the LO path,
-//!   so the driver calibrates and locks the synthesizer while the RSM waits
-//!   and then releases the warm state itself.
-//! - **Analog state.** The CPU writes the per-state analog values itself
-//!   (see [`AnalogState`]) before commanding RX or TX.
+//!   `RAC.SEQIF.STATE*` bit is cleared. Hardware-verified on xG22: with the bit
+//!   pending, `RXWARM` never reaches `RXSEARCH`, `RXSEARCH` detects no frames
+//!   and `RX2RX` never re-arms. [`service_sequencer`] clears those bits; it
+//!   runs from the `RAC_RSM` interrupt (`RAC.IF.STATECHANGE`, with the `rt`
+//!   feature) and from every busy-wait in this driver. `RXWARM` and `TXWARM`
+//!   are held instead: only there does the RSM power the LO path, so the driver
+//!   calibrates and locks the synthesizer while the RSM waits and then releases
+//!   the warm state itself.
+//! - **Analog state.** The CPU writes the per-state analog values itself (see
+//!   [`AnalogState`]) before commanding RX or TX.
 //! - **VCO calibration.** The synthesizer's hardware capacitor calibration
-//!   (`SYNTH.CMD.CAPCALSTART`) does not converge without the sequencer
-//!   (it ends at `VCOTUNING = 0x400` with `IF.VCOLOW`). The driver instead
-//!   binary-searches `SYNTH.VCOTUNING` with the LO counter
-//!   (`SYNTH.LOCNT*`) against `(FREQ ± IFFREQ) >> 13`, which reproduces the
-//!   `LOCNTTARGET` the RAIL reference computes, then closes the loop with
-//!   `SYNTHSTART` and verifies lock by counting again. The search runs with
-//!   the VCDAC pinning the VCO control voltage (`VCDACCTRL.VCDACEN`) so the
-//!   result does not depend on the previous lock (see `search_vco`).
+//!   (`SYNTH.CMD.CAPCALSTART`) does not converge without the sequencer (it ends
+//!   at `VCOTUNING = 0x400` with `IF.VCOLOW`). The driver instead
+//!   binary-searches `SYNTH.VCOTUNING` with the LO counter (`SYNTH.LOCNT*`)
+//!   against `(FREQ ± IFFREQ) >> 13`, which reproduces the `LOCNTTARGET` the
+//!   RAIL reference computes, then closes the loop with `SYNTHSTART` and
+//!   verifies lock by counting again. The search runs with the VCDAC pinning
+//!   the VCO control voltage (`VCDACCTRL.VCDACEN`) so the result does not
+//!   depend on the previous lock (see `search_vco`).
 //!
 //! The hardware radio state machine (RSM), FRC framing, MODEM, AGC, RFCRC and
 //! BUFC still do all bit-level work.
 //!
-//! - TX: the PSDU is written to BUFC buffer 0 behind a PHR; FRC appends the
-//!   CRC (`FCD1.CALCCRC`).
-//! - RX: FRC drops frames with a bad CRC and stores `[PHR][PSDU - FCS]` in
-//!   BUFC buffer 1, followed by a one-byte RSSI trailer (`TRAILRXDATA`).
-//! - ACKs are generated and checked in software. By default
-//!   [`Radio::receive`] acknowledges matching frames, so turnaround depends
-//!   on the caller polling `receive`. With the `isr-ack` feature (parent
-//!   images) the `FRC` RX-done interrupt decides every Imm-Ack instead, with
-//!   a Frame Pending bit from a source-match table, and timer interrupts
-//!   send it at the turnaround time (see `isr_ack.rs`).
+//! - TX: the PSDU is written to BUFC buffer 0 behind a PHR; FRC appends the CRC
+//!   (`FCD1.CALCCRC`).
+//! - RX: FRC drops frames with a bad CRC and stores `[PHR][PSDU - FCS]` in BUFC
+//!   buffer 1, followed by a one-byte RSSI trailer (`TRAILRXDATA`).
+//! - ACKs are generated and checked in software. By default [`Radio::receive`]
+//!   acknowledges matching frames, so turnaround depends on the caller polling
+//!   `receive`. With the `isr-ack` feature (parent images) the `FRC` RX-done
+//!   interrupt decides every Imm-Ack instead, with a Frame Pending bit from a
+//!   source-match table, and timer interrupts send it at the turnaround time
+//!   (see `isr_ack.rs`).
 //!
 //! The per-chip tables and the radio state hand-shake live in one module per
 //! die, included as `chip` by its chip feature: `xg24.rs`. Another xG2x die
 //! adds its own (`xg21.rs`/`xg22.rs` at commit 09c8223 are templates).
 
-#[cfg(feature = "isr-ack")]
-mod isr_ack;
+#[cfg(feature = "isr-ack")] mod isr_ack;
 // The `FRC` handler only reaches the vector table through `rt`.
 #[cfg(all(feature = "isr-ack", not(feature = "rt"), target_os = "none"))]
 compile_error!("efr32s2-hal: `isr-ack` firmware needs the `rt` feature");
 
-use core::cell::UnsafeCell;
-
 use crate::delay::{Deadline, spin_cycles, us_to_cycles};
+use core::cell::UnsafeCell;
 
 /// Maximum PSDU length including the 2-byte FCS.
 pub const MAX_PSDU: usize = 127;
@@ -71,10 +69,7 @@ pub const TX_POWER_RANGE_DBM: (i8, i8) = {
     if table.is_empty() || !chip::SUPPORTED {
         (0, 0)
     } else {
-        (
-            (table[0].0 / 10) as i8,
-            (table[table.len() - 1].0 / 10) as i8,
-        )
+        ((table[0].0 / 10) as i8, (table[table.len() - 1].0 / 10) as i8)
     }
 };
 
@@ -103,11 +98,7 @@ pub const fn tx_power_step_dbm(dbm: i8) -> i8 {
         index += 1;
     }
     // Ceiling division by 10 (towards +infinity) for either sign.
-    let ceil = if chosen >= 0 {
-        (chosen + 9) / 10
-    } else {
-        chosen / 10
-    };
+    let ceil = if chosen >= 0 { (chosen + 9) / 10 } else { chosen / 10 };
     ceil as i8
 }
 
@@ -124,15 +115,15 @@ pub const ACK_WAIT_US: u32 = 54 * SYMBOL_US;
 
 /// Per-chip register placement that differs between xG21 and xG22.
 pub(crate) struct Layout {
-    frc: u32,
-    agc: u32,
-    modem: u32,
-    synth: u32,
-    rac: u32,
-    bufc: u32,
-    bufc_buf0: u32,
+    frc:             u32,
+    agc:             u32,
+    modem:           u32,
+    synth:           u32,
+    rac:             u32,
+    bufc:            u32,
+    bufc_buf0:       u32,
     bufc_buf_stride: u32,
-    agc_rssi: u32,
+    agc_rssi:        u32,
 }
 
 /// Transition state the driver holds: the warm states while it locks the
@@ -146,11 +137,11 @@ pub(crate) enum Warm {
 
 /// One analog state written by the CPU in place of sequencer microcode.
 pub(crate) struct AnalogState {
-    regs: &'static [u32; chip::STATE_REGS],
+    regs:   &'static [u32; chip::STATE_REGS],
     values: [u32; chip::STATE_REGS],
     /// Further `(address, value)` writes of the state (SYNTH VCO DAC/range,
     /// and on xG21 the AGC TX overrides), applied after `regs`.
-    extra: &'static [(u32, u32)],
+    extra:  &'static [(u32, u32)],
 }
 
 const L: Layout = chip::LAYOUT;
@@ -337,19 +328,13 @@ pub struct RxFrame {
 /// Unslotted CSMA-CA parameters (IEEE 802.15.4-2015 6.2.5.1).
 #[derive(Debug, Clone, Copy)]
 pub struct CsmaConfig {
-    pub min_be: u8,
-    pub max_be: u8,
+    pub min_be:       u8,
+    pub max_be:       u8,
     pub max_backoffs: u8,
 }
 
 impl Default for CsmaConfig {
-    fn default() -> Self {
-        Self {
-            min_be: 3,
-            max_be: 5,
-            max_backoffs: 4,
-        }
-    }
+    fn default() -> Self { Self { min_be: 3, max_be: 5, max_backoffs: 4 } }
 }
 
 /// Outcome of an acknowledged transmission.
@@ -362,8 +347,8 @@ pub struct TxOutcome {
 /// Local addressing used for software auto-ACK of received frames.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AckFilter {
-    pub pan_id: Option<u16>,
-    pub short_address: Option<u16>,
+    pub pan_id:           Option<u16>,
+    pub short_address:    Option<u16>,
     pub extended_address: Option<u64>,
 }
 
@@ -400,40 +385,40 @@ pub enum FpError {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AckStats {
     /// `FRC` interrupt runs (RX done, RX overflow or re-pended work).
-    pub isr_runs: u32,
+    pub isr_runs:           u32,
     /// Imm-Acks sent from the interrupt.
-    pub acks: u32,
+    pub acks:               u32,
     /// Of those, with Frame Pending set (Data Request from a pending child).
-    pub fp_acks: u32,
+    pub fp_acks:            u32,
     /// Frames that requested our ACK but were examined too late (or while
     /// the receiver was off): dropped unacknowledged so the sender retries.
-    pub late: u32,
+    pub late:               u32,
     /// Frames for another node or PAN, and ACKs, dropped by the interrupt.
-    pub filtered: u32,
+    pub filtered:           u32,
     /// BUFC RX overflows handled by the interrupt (frames lost in
     /// hardware: the interrupt could not run for a whole buffer's worth of
     /// traffic).
-    pub overflows: u32,
+    pub overflows:          u32,
     /// Frames without an ACK request (broadcasts, mostly relayed copies)
     /// dropped because the queue for the stack was full (the stack did not
     /// read for a whole queue's worth of frames).
-    pub queue_full: u32,
+    pub queue_full:         u32,
     /// Frames that requested our ACK but found the queue full: left
     /// unacknowledged, so the sender retries.
     pub queue_full_unacked: u32,
     /// Corrupt PHR lengths that made the interrupt clear BUFC.
-    pub resyncs: u32,
+    pub resyncs:            u32,
     /// Imm-Ack transmissions that failed (frame dropped like a late one).
-    pub ack_tx_fail: u32,
+    pub ack_tx_fail:        u32,
     /// Receiver restarts after an ACK that failed (RX off until the next
     /// radio call).
-    pub rx_restart_fail: u32,
+    pub rx_restart_fail:    u32,
     /// Longest frame-end-to-ACK-TX-start latency seen, in microseconds
     /// (measured from interrupt entry, so it excludes interrupt latency).
-    pub max_turnaround_us: u32,
+    pub max_turnaround_us:  u32,
     /// Longest run of a radio interrupt handler (`FRC` or the Imm-Ack step
     /// timer), in microseconds.
-    pub max_isr_us: u32,
+    pub max_isr_us:         u32,
 }
 
 #[repr(C, align(256))]
@@ -456,9 +441,7 @@ pub struct RadioToken {
 }
 
 impl RadioToken {
-    pub(crate) const fn new() -> Self {
-        Self { _private: () }
-    }
+    pub(crate) const fn new() -> Self { Self { _private: () } }
 
     /// Program the 802.15.4 PHY and return an idle radio on channel 11.
     ///
@@ -474,15 +457,15 @@ impl RadioToken {
         program_phy();
         leave_shutdown()?;
         let mut radio = Radio {
-            _token: self,
-            channel: 11,
-            power_ddbm: 0,
-            rx_enabled: false,
+            _token:            self,
+            channel:           11,
+            power_ddbm:        0,
+            rx_enabled:        false,
             cca_threshold_dbm: DEFAULT_CCA_THRESHOLD_DBM,
-            ack_filter: AckFilter::default(),
-            rng: seed(),
-            fcal: [[0; 2]; 16],
-            stats: RadioStats::default(),
+            ack_filter:        AckFilter::default(),
+            rng:               seed(),
+            fcal:              [[0; 2]; 16],
+            stats:             RadioStats::default(),
         };
         apply_state(&chip::IDLE);
         #[cfg(feature = "isr-ack")]
@@ -496,28 +479,28 @@ impl RadioToken {
 /// Debug counters.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RadioStats {
-    pub rx_frames: u32,
-    pub rx_overflows: u32,
+    pub rx_frames:      u32,
+    pub rx_overflows:   u32,
     /// RX buffer cleared after an implausible PHR.
-    pub rx_resyncs: u32,
-    pub tx_frames: u32,
-    pub tx_failures: u32,
-    pub acks_sent: u32,
+    pub rx_resyncs:     u32,
+    pub tx_frames:      u32,
+    pub tx_failures:    u32,
+    pub acks_sent:      u32,
     pub synth_failures: u32,
 }
 
 /// Initialized 802.15.4 radio.
 pub struct Radio {
-    _token: RadioToken,
-    channel: u8,
-    power_ddbm: i16,
-    rx_enabled: bool,
+    _token:            RadioToken,
+    channel:           u8,
+    power_ddbm:        i16,
+    rx_enabled:        bool,
     cca_threshold_dbm: i8,
-    ack_filter: AckFilter,
-    rng: u32,
+    ack_filter:        AckFilter,
+    rng:               u32,
     /// Last good `VCOTUNING` per channel, `[rx, tx]`; 0 = not calibrated.
-    fcal: [[u16; 2]; 16],
-    pub stats: RadioStats,
+    fcal:              [[u16; 2]; 16],
+    pub stats:         RadioStats,
 }
 
 /// Declare a public radio operation. With `isr-ack` the body runs with the
@@ -548,10 +531,6 @@ macro_rules! radio_op {
 }
 
 impl Radio {
-    pub fn channel(&self) -> u8 {
-        self.channel
-    }
-
     radio_op! {
         /// Tune to an O-QPSK channel 11..=26. Restarts RX if it was enabled.
         pub fn set_channel(&mut self, channel: u8) -> Result<(), RadioError> {
@@ -581,61 +560,10 @@ impl Radio {
         }
     }
 
-    pub fn tx_power_ddbm(&self) -> i16 {
-        self.power_ddbm
-    }
-
-    pub fn set_cca_threshold_dbm(&mut self, threshold: i8) {
-        self.cca_threshold_dbm = threshold;
-    }
-
     radio_op! {
         pub fn set_ack_filter(&mut self, filter: AckFilter) {
             self.ack_filter = filter;
         }
-    }
-
-    pub fn rac_state(&self) -> RacState {
-        rac_state_raw()
-    }
-
-    pub fn is_rx_on(&self) -> bool {
-        #[cfg(feature = "isr-ack")]
-        if isr_ack::rx_lost() {
-            return false;
-        }
-        self.rx_enabled
-    }
-
-    /// Arm (`pending = true`) or clear Frame Pending for Imm-Acks to Data
-    /// Requests from `address`. Idempotent; clearing an absent address is
-    /// not an error.
-    pub fn set_frame_pending(&mut self, address: FpAddress, pending: bool) -> Result<(), FpError> {
-        #[cfg(feature = "isr-ack")]
-        {
-            isr_ack::set_frame_pending(address, pending)
-        }
-        #[cfg(not(feature = "isr-ack"))]
-        {
-            let _ = (address, pending);
-            Err(FpError::Unsupported)
-        }
-    }
-
-    /// Empty the Frame Pending table (MLME-RESET).
-    pub fn clear_frame_pending(&mut self) {
-        #[cfg(feature = "isr-ack")]
-        isr_ack::clear_frame_pending();
-    }
-
-    /// Counters of the interrupt-driven Imm-Ack path.
-    pub fn ack_stats(&self) -> AckStats {
-        #[cfg(feature = "isr-ack")]
-        {
-            isr_ack::stats()
-        }
-        #[cfg(not(feature = "isr-ack"))]
-        AckStats::default()
     }
 
     radio_op! {
@@ -660,30 +588,6 @@ impl Radio {
         }
     }
 
-    /// Bring the RSM to `OFF` (bounded). `RXDIS` alone only takes effect at
-    /// the end of a frame being received, and `RXOVERFLOW` is only left
-    /// through `CLEARRXOVERFLOW`; a RSM left in either state ignores the
-    /// next `SWRXEN`/`TXEN` and the following warm-up stalls (hardware-
-    /// observed on xG22 as a permanent `SynthLock` after an RX overflow).
-    /// Frames already stored in the RX buffer are kept unless it overflowed.
-    fn force_off(&mut self) -> bool {
-        self.rx_enabled = false;
-        unsafe {
-            write(L.rac + RAC_RXENSRCEN, 0);
-            write(
-                L.rac + RAC_CMD,
-                RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN,
-            );
-        }
-        self.service_overflow();
-        if wait_off_releasing(200) {
-            return true;
-        }
-        unsafe { write(L.frc + FRC_CMD, FRC_CMD_RXABORT) };
-        self.service_overflow();
-        wait_off_releasing(200)
-    }
-
     radio_op! {
         /// Re-program the radio after EM2 before any other radio call.
         ///
@@ -701,28 +605,6 @@ impl Radio {
             self.set_tx_power_ddbm(power);
             self.set_channel(self.channel)
         }
-    }
-
-    fn start_rx(&mut self) -> Result<(), RadioError> {
-        if rac_state_raw() != RacState::Off && !self.force_off() {
-            self.stats.synth_failures += 1;
-            return Err(RadioError::SynthLock);
-        }
-        apply_state(&chip::RX);
-        chip::seq_arm(Warm::Rx);
-        unsafe { write(L.rac + RAC_RXENSRCEN, RAC_SWRXEN) };
-        let slot = &mut self.fcal[usize::from(self.channel - 11)][0];
-        let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot);
-        if result.is_err() {
-            self.stats.synth_failures += 1;
-            self.idle();
-        }
-        result
-    }
-
-    /// Instantaneous RSSI in dBm, `None` while the AGC has no valid value.
-    pub fn rssi_dbm(&self) -> Option<i8> {
-        rssi_from_reg(unsafe { read(L.agc + L.agc_rssi) })
     }
 
     radio_op! {
@@ -792,70 +674,6 @@ impl Radio {
             self.stats.acks_sent += 1;
             Ok(())
         }
-    }
-
-    fn transmit_raw(&mut self, frame: &[u8]) -> Result<(), RadioError> {
-        // Leave RX without discarding already stored frames; a frame
-        // still arriving is aborted since the caller decided to transmit.
-        if !self.force_off() {
-            self.idle();
-            self.stats.tx_failures += 1;
-            return Err(RadioError::TxTimeout);
-        }
-
-        let tx = buf(0);
-        unsafe {
-            write(tx + BUF_CMD, BUF_CMD_CLEAR);
-            write(tx + BUF_WRITEDATA, frame.len() as u32 + 2);
-            for &byte in frame {
-                write(tx + BUF_WRITEDATA, byte as u32);
-            }
-            write(
-                L.frc + FRC_IF + CLR,
-                FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF,
-            );
-        }
-        apply_state(&chip::TX);
-        chip::tx_state_power(self.power_ddbm);
-        chip::seq_arm(Warm::Tx);
-        chip::seq_arm(Warm::TxPd);
-        unsafe { write(L.rac + RAC_CMD, RAC_CMD_TXEN) };
-        let slot = &mut self.fcal[usize::from(self.channel - 11)][1];
-        if let Err(error) = warm_up(RacState::TxWarm, Warm::Tx, false, slot) {
-            self.stats.synth_failures += 1;
-            self.stats.tx_failures += 1;
-            unsafe { write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) };
-            self.idle();
-            return Err(error);
-        }
-        let deadline = Deadline::after_us(TX_TIMEOUT_US);
-        let result = loop {
-            service_sequencer();
-            let flags = unsafe { read(L.frc + FRC_IF) };
-            if flags & FRC_IF_TXDONE != 0 {
-                break Ok(());
-            }
-            if flags & (FRC_IF_TXABORTED | FRC_IF_TXUF) != 0 || deadline.expired() {
-                break Err(RadioError::TxTimeout);
-            }
-        };
-        tx_power_down();
-        unsafe {
-            write(
-                L.frc + FRC_IF + CLR,
-                FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF,
-            );
-            write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS);
-        }
-        let deadline = Deadline::after_us(200);
-        while self.rac_state() != RacState::Off && !deadline.expired() {
-            service_sequencer();
-        }
-        match result {
-            Ok(()) => self.stats.tx_frames += 1,
-            Err(_) => self.stats.tx_failures += 1,
-        }
-        result
     }
 
     radio_op! {
@@ -933,6 +751,152 @@ impl Radio {
                 be = (be + 1).min(csma.max_be);
             }
         }
+    }
+
+    pub fn channel(&self) -> u8 { self.channel }
+
+    pub fn tx_power_ddbm(&self) -> i16 { self.power_ddbm }
+
+    pub fn set_cca_threshold_dbm(&mut self, threshold: i8) { self.cca_threshold_dbm = threshold; }
+
+    pub fn rac_state(&self) -> RacState { rac_state_raw() }
+
+    pub fn is_rx_on(&self) -> bool {
+        #[cfg(feature = "isr-ack")]
+        if isr_ack::rx_lost() {
+            return false;
+        }
+        self.rx_enabled
+    }
+
+    /// Arm (`pending = true`) or clear Frame Pending for Imm-Acks to Data
+    /// Requests from `address`. Idempotent; clearing an absent address is
+    /// not an error.
+    pub fn set_frame_pending(&mut self, address: FpAddress, pending: bool) -> Result<(), FpError> {
+        #[cfg(feature = "isr-ack")]
+        {
+            isr_ack::set_frame_pending(address, pending)
+        }
+        #[cfg(not(feature = "isr-ack"))]
+        {
+            let _ = (address, pending);
+            Err(FpError::Unsupported)
+        }
+    }
+
+    /// Empty the Frame Pending table (MLME-RESET).
+    pub fn clear_frame_pending(&mut self) {
+        #[cfg(feature = "isr-ack")]
+        isr_ack::clear_frame_pending();
+    }
+
+    /// Counters of the interrupt-driven Imm-Ack path.
+    pub fn ack_stats(&self) -> AckStats {
+        #[cfg(feature = "isr-ack")]
+        {
+            isr_ack::stats()
+        }
+        #[cfg(not(feature = "isr-ack"))]
+        AckStats::default()
+    }
+
+    /// Bring the RSM to `OFF` (bounded). `RXDIS` alone only takes effect at
+    /// the end of a frame being received, and `RXOVERFLOW` is only left
+    /// through `CLEARRXOVERFLOW`; a RSM left in either state ignores the
+    /// next `SWRXEN`/`TXEN` and the following warm-up stalls (hardware-
+    /// observed on xG22 as a permanent `SynthLock` after an RX overflow).
+    /// Frames already stored in the RX buffer are kept unless it overflowed.
+    fn force_off(&mut self) -> bool {
+        self.rx_enabled = false;
+        unsafe {
+            write(L.rac + RAC_RXENSRCEN, 0);
+            write(L.rac + RAC_CMD, RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN);
+        }
+        self.service_overflow();
+        if wait_off_releasing(200) {
+            return true;
+        }
+        unsafe { write(L.frc + FRC_CMD, FRC_CMD_RXABORT) };
+        self.service_overflow();
+        wait_off_releasing(200)
+    }
+
+    fn start_rx(&mut self) -> Result<(), RadioError> {
+        if rac_state_raw() != RacState::Off && !self.force_off() {
+            self.stats.synth_failures += 1;
+            return Err(RadioError::SynthLock);
+        }
+        apply_state(&chip::RX);
+        chip::seq_arm(Warm::Rx);
+        unsafe { write(L.rac + RAC_RXENSRCEN, RAC_SWRXEN) };
+        let slot = &mut self.fcal[usize::from(self.channel - 11)][0];
+        let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot);
+        if result.is_err() {
+            self.stats.synth_failures += 1;
+            self.idle();
+        }
+        result
+    }
+
+    /// Instantaneous RSSI in dBm, `None` while the AGC has no valid value.
+    pub fn rssi_dbm(&self) -> Option<i8> { rssi_from_reg(unsafe { read(L.agc + L.agc_rssi) }) }
+
+    fn transmit_raw(&mut self, frame: &[u8]) -> Result<(), RadioError> {
+        // Leave RX without discarding already stored frames; a frame
+        // still arriving is aborted since the caller decided to transmit.
+        if !self.force_off() {
+            self.idle();
+            self.stats.tx_failures += 1;
+            return Err(RadioError::TxTimeout);
+        }
+
+        let tx = buf(0);
+        unsafe {
+            write(tx + BUF_CMD, BUF_CMD_CLEAR);
+            write(tx + BUF_WRITEDATA, frame.len() as u32 + 2);
+            for &byte in frame {
+                write(tx + BUF_WRITEDATA, byte as u32);
+            }
+            write(L.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF);
+        }
+        apply_state(&chip::TX);
+        chip::tx_state_power(self.power_ddbm);
+        chip::seq_arm(Warm::Tx);
+        chip::seq_arm(Warm::TxPd);
+        unsafe { write(L.rac + RAC_CMD, RAC_CMD_TXEN) };
+        let slot = &mut self.fcal[usize::from(self.channel - 11)][1];
+        if let Err(error) = warm_up(RacState::TxWarm, Warm::Tx, false, slot) {
+            self.stats.synth_failures += 1;
+            self.stats.tx_failures += 1;
+            unsafe { write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) };
+            self.idle();
+            return Err(error);
+        }
+        let deadline = Deadline::after_us(TX_TIMEOUT_US);
+        let result = loop {
+            service_sequencer();
+            let flags = unsafe { read(L.frc + FRC_IF) };
+            if flags & FRC_IF_TXDONE != 0 {
+                break Ok(());
+            }
+            if flags & (FRC_IF_TXABORTED | FRC_IF_TXUF) != 0 || deadline.expired() {
+                break Err(RadioError::TxTimeout);
+            }
+        };
+        tx_power_down();
+        unsafe {
+            write(L.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF);
+            write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS);
+        }
+        let deadline = Deadline::after_us(200);
+        while self.rac_state() != RacState::Off && !deadline.expired() {
+            service_sequencer();
+        }
+        match result {
+            Ok(()) => self.stats.tx_frames += 1,
+            Err(_) => self.stats.tx_failures += 1,
+        }
+        result
     }
 
     /// Look for a complete ACK with `sequence` among the queued frames
@@ -1067,33 +1031,20 @@ impl Radio {
     fn read_frame(&mut self, out: &mut [u8; MAX_FRAME], _skip_acks: bool) -> Option<RxFrame> {
         let (len, raw_rssi, acked_without_frame_pending) = isr_ack::pop(out)?;
         let rssi = rssi_adjust(raw_rssi as i32);
-        Some(RxFrame {
-            len,
-            rssi_dbm: rssi,
-            lqi: lqi_from_rssi(rssi),
-            acked_without_frame_pending,
-        })
+        Some(RxFrame { len, rssi_dbm: rssi, lqi: lqi_from_rssi(rssi), acked_without_frame_pending })
     }
 
     /// Debug counters since init.
-    pub fn stats(&self) -> RadioStats {
-        self.stats
-    }
+    pub fn stats(&self) -> RadioStats { self.stats }
 
     /// FRC status (debug).
-    pub fn frc_status(&self) -> u32 {
-        unsafe { read(L.frc + FRC_STATUS) }
-    }
+    pub fn frc_status(&self) -> u32 { unsafe { read(L.frc + FRC_STATUS) } }
 
     /// SYNTH status (debug).
-    pub fn synth_status(&self) -> u32 {
-        unsafe { read(L.synth + SYNTH_STATUS) }
-    }
+    pub fn synth_status(&self) -> u32 { unsafe { read(L.synth + SYNTH_STATUS) } }
 
     /// Bytes queued in the RX buffer (debug).
-    pub fn rx_buffered(&self) -> u32 {
-        unsafe { read(buf(1) + BUF_STATUS) & BUF_STATUS_BYTES }
-    }
+    pub fn rx_buffered(&self) -> u32 { unsafe { read(buf(1) + BUF_STATUS) & BUF_STATUS_BYTES } }
 
     /// Random 32-bit value (xorshift seeded from DEVINFO and RSSI noise;
     /// adequate for CSMA backoff, **not** for cryptography).
@@ -1107,9 +1058,7 @@ impl Radio {
     }
 }
 
-fn rac_state_raw() -> RacState {
-    RacState::from_raw(((unsafe { read(L.rac + RAC_STATUS) } >> 24) & 0xF) as u8)
-}
+fn rac_state_raw() -> RacState { RacState::from_raw(((unsafe { read(L.rac + RAC_STATUS) } >> 24) & 0xF) as u8) }
 
 fn seed() -> u32 {
     // EUI-64 low word from DEVINFO plus the free-running cycle counter.
@@ -1190,9 +1139,7 @@ fn apply_state(state: &AnalogState) {
 /// driver does not run); see the chip module. Warm states stay held until
 /// [`warm_up`] releases them. Bounded and idempotent: safe from the
 /// `RAC_RSM` interrupt and from thread context.
-pub fn service_sequencer() {
-    chip::seq_service();
-}
+pub fn service_sequencer() { chip::seq_service(); }
 
 /// Wait up to `us` for the RSM to reach `OFF`, servicing the sequencer and
 /// releasing the warm states [`service_sequencer`] holds, so a RSM parked
@@ -1283,24 +1230,18 @@ fn tx_power_down() {
 /// `RAC_RSM` interrupt: radio state change.
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
-extern "C" fn RAC_RSM() {
-    service_sequencer();
-}
+extern "C" fn RAC_RSM() { service_sequencer(); }
 
 /// `FRC` interrupt: RX done / RX overflow; starts Imm-Acks (`isr-ack`).
 #[cfg(all(feature = "isr-ack", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
-extern "C" fn FRC() {
-    isr_ack::on_frc_interrupt();
-}
+extern "C" fn FRC() { isr_ack::on_frc_interrupt(); }
 
 /// `TIMER0` interrupt: the next step of an Imm-Ack in flight (`isr-ack`,
 /// [`crate::delay::alarm`]).
 #[cfg(all(feature = "isr-ack", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
-extern "C" fn TIMER0() {
-    isr_ack::on_timer_interrupt();
-}
+extern "C" fn TIMER0() { isr_ack::on_timer_interrupt(); }
 
 /// LO-counter target for the programmed channel, matching the hardware's
 /// `SYNTH.LOCNTTARGET` at `NUMCYCLE = 4`: `(FREQ ± IFFREQ) >> 13`.
@@ -1332,12 +1273,7 @@ fn lo_count() -> Option<u32> {
     }
     // READ latches the count across the LO clock domain; it shows up in
     // LOCNTSTATUS a few reference cycles later.
-    unsafe {
-        write(
-            L.synth + SYNTH_LOCNTCTRL,
-            LOCNT_BASE | LOCNT_RUN | LOCNT_READ,
-        )
-    };
+    unsafe { write(L.synth + SYNTH_LOCNTCTRL, LOCNT_BASE | LOCNT_RUN | LOCNT_READ) };
     let deadline = Deadline::after_us(10);
     loop {
         let status = unsafe { read(L.synth + SYNTH_LOCNTSTATUS) };
@@ -1359,42 +1295,28 @@ pub struct SynthDiag {
     /// Selected `VCOTUNING` fine code.
     pub tuning: u32,
     /// Last LO count (open loop during search, closed loop after start).
-    pub count: u32,
+    pub count:  u32,
     /// 0 = ok, 1 = warm state not reached, 2 = counter timeout, 3 = no lock.
-    pub stage: u8,
+    pub stage:  u8,
     /// The cached tuning code was reused (no search).
     pub cached: bool,
 }
 
-static mut SYNTH_DIAG: SynthDiag = SynthDiag {
-    target: 0,
-    tuning: 0,
-    count: 0,
-    stage: 0,
-    cached: false,
-};
+static mut SYNTH_DIAG: SynthDiag = SynthDiag { target: 0, tuning: 0, count: 0, stage: 0, cached: false };
 
 /// Diagnostics of the most recent synthesizer calibration.
-pub fn synth_diag() -> SynthDiag {
-    unsafe { core::ptr::read_volatile(&raw const SYNTH_DIAG) }
-}
+pub fn synth_diag() -> SynthDiag { unsafe { core::ptr::read_volatile(&raw const SYNTH_DIAG) } }
 
 /// Number of PHY configuration registers written by [`RadioToken::init`].
-pub fn config_register_count() -> usize {
-    chip::INIT.len()
-}
+pub fn config_register_count() -> usize { chip::INIT.len() }
 
 /// Address and current value of PHY configuration register `index`, for
 /// lab retention checks across EM2. Reads have no side effects.
 pub fn config_register(index: usize) -> Option<(u32, u32)> {
-    chip::INIT
-        .get(index)
-        .map(|&(address, _)| (address, unsafe { read(address) }))
+    chip::INIT.get(index).map(|&(address, _)| (address, unsafe { read(address) }))
 }
 
-fn set_diag(diag: SynthDiag) {
-    unsafe { core::ptr::write_volatile(&raw mut SYNTH_DIAG, diag) };
-}
+fn set_diag(diag: SynthDiag) { unsafe { core::ptr::write_volatile(&raw mut SYNTH_DIAG, diag) }; }
 
 /// Calibrate the VCO for the programmed channel and lock the synthesizer.
 /// `rx_if` selects the RX IF offset (`ENABLEIF`) or direct TX tuning.
@@ -1407,26 +1329,10 @@ fn set_diag(diag: SynthDiag) {
 fn start_synth(rx_if: bool, cached: &mut u16) -> Result<(), RadioError> {
     unsafe {
         write(L.synth + SYNTH_CMD, SYNTH_CMD_STOP);
-        write(
-            L.synth + SYNTH_CMD,
-            if rx_if {
-                SYNTH_CMD_ENABLEIF
-            } else {
-                SYNTH_CMD_DISABLEIF
-            },
-        );
+        write(L.synth + SYNTH_CMD, if rx_if { SYNTH_CMD_ENABLEIF } else { SYNTH_CMD_DISABLEIF });
     }
-    let target = unsafe {
-        locnt_target(
-            read(L.synth + SYNTH_FREQ),
-            read(L.synth + SYNTH_IFFREQ),
-            rx_if,
-        )
-    };
-    let mut diag = SynthDiag {
-        target,
-        ..SynthDiag::default()
-    };
+    let target = unsafe { locnt_target(read(L.synth + SYNTH_FREQ), read(L.synth + SYNTH_IFFREQ), rx_if) };
+    let mut diag = SynthDiag { target, ..SynthDiag::default() };
     if *cached != 0 {
         diag.tuning = u32::from(*cached);
         if close_loop(target, diag.tuning, &mut diag, CACHED_LOCK_US) {
@@ -1585,12 +1491,12 @@ pub fn needs_ack(frame: &[u8], filter: &AckFilter) -> bool {
         2 if frame.len() >= 7 => {
             let short = u16::from_le_bytes([frame[5], frame[6]]);
             pan_ok && short != 0xFFFF && filter.short_address == Some(short)
-        }
+        },
         3 if frame.len() >= 13 => {
             let mut ext = [0u8; 8];
             ext.copy_from_slice(&frame[5..13]);
             pan_ok && filter.extended_address == Some(u64::from_le_bytes(ext))
-        }
+        },
         _ => false,
     }
 }
@@ -1614,29 +1520,18 @@ fn rx_ram_runs(offset: u32, len: usize) -> [&'static [u8]; 2] {
     // SAFETY: both runs lie inside the buffer. BUFC wrote these bytes
     // before STATUS reported them, and does not write them again before
     // READOFFSET has passed them, which the caller does after the copy.
-    unsafe {
-        [
-            core::slice::from_raw_parts(base.add(start), first),
-            core::slice::from_raw_parts(base, len - first),
-        ]
-    }
+    unsafe { [core::slice::from_raw_parts(base.add(start), first), core::slice::from_raw_parts(base, len - first)] }
 }
 
-fn buf(index: u32) -> u32 {
-    L.bufc + L.bufc_buf0 + index * L.bufc_buf_stride
-}
+fn buf(index: u32) -> u32 { L.bufc + L.bufc_buf0 + index * L.bufc_buf_stride }
 
 const CLR: u32 = 0x2000;
 
 #[inline]
-unsafe fn read(address: u32) -> u32 {
-    unsafe { core::ptr::read_volatile(address as *const u32) }
-}
+unsafe fn read(address: u32) -> u32 { unsafe { core::ptr::read_volatile(address as *const u32) } }
 
 #[inline]
-unsafe fn write(address: u32, value: u32) {
-    unsafe { core::ptr::write_volatile(address as *mut u32, value) }
-}
+unsafe fn write(address: u32, value: u32) { unsafe { core::ptr::write_volatile(address as *mut u32, value) } }
 
 #[cfg(test)]
 mod tests {
@@ -1653,20 +1548,11 @@ mod tests {
 
     #[test]
     fn tx_power_range_follows_the_pa_table() {
-        #[cfg(all(
-            feature = "efr32mg24-pa20",
-            any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")
-        ))]
+        #[cfg(all(feature = "efr32mg24-pa20", any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")))]
         assert_eq!(TX_POWER_RANGE_DBM, (-24, 20));
-        #[cfg(all(
-            feature = "efr32mg24-pa10",
-            any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")
-        ))]
+        #[cfg(all(feature = "efr32mg24-pa10", any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")))]
         assert_eq!(TX_POWER_RANGE_DBM, (-30, 10));
-        #[cfg(all(
-            feature = "efr32mg24",
-            not(any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz"))
-        ))]
+        #[cfg(all(feature = "efr32mg24", not(any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz"))))]
         assert_eq!(TX_POWER_RANGE_DBM, (0, 0));
     }
 
@@ -1687,10 +1573,7 @@ mod tests {
                 assert!(step <= dbm, "{dbm} -> {step}");
             }
             // The reported step selects the same PA entry again.
-            assert_eq!(
-                tx_power_entry(i16::from(step) * 10),
-                tx_power_entry(i16::from(dbm) * 10)
-            );
+            assert_eq!(tx_power_entry(i16::from(step) * 10), tx_power_entry(i16::from(dbm) * 10));
             assert_eq!(tx_power_step_dbm(step), step);
             if step == dbm {
                 steps += 1;
@@ -1701,10 +1584,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(
-        feature = "efr32mg24-pa20",
-        any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")
-    ))]
+    #[cfg(all(feature = "efr32mg24-pa20", any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")))]
     fn xg24_hp_tx_power_steps() {
         // 9.9 dBm is the +10 entry; 19.0 the +19.
         assert_eq!(tx_power_step_dbm(10), 10);
@@ -1721,10 +1601,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(
-        feature = "efr32mg24-pa10",
-        any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")
-    ))]
+    #[cfg(all(feature = "efr32mg24-pa10", any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")))]
     fn xg24_mp_tx_power_steps() {
         assert_eq!(tx_power_step_dbm(10), 10);
         assert_eq!(tx_power_step_dbm(12), 10);
@@ -1742,10 +1619,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(
-        feature = "efr32mg24",
-        not(any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz"))
-    ))]
+    #[cfg(all(feature = "efr32mg24", not(any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz"))))]
     fn xg24_without_a_crystal_feature_is_explicitly_unsupported() {
         // No board named the crystal: init must fail before any radio
         // access.
@@ -1821,18 +1695,15 @@ mod tests {
         // (BRD4187A, capture cap4); the expressions used for 38.4 MHz must
         // reproduce every one of them.
         const SRC: [u16; 16] = [
-            0x3C29, 0x3C49, 0x3C69, 0x3C89, 0x3CA9, 0x3CC9, 0x3CE9, 0x3D09, 0x3D29, 0x3D49, 0x3D69,
-            0x3D89, 0x3DA9, 0x3DC9, 0x3DE9, 0x3E09,
+            0x3C29, 0x3C49, 0x3C69, 0x3C89, 0x3CA9, 0x3CC9, 0x3CE9, 0x3D09, 0x3D29, 0x3D49, 0x3D69, 0x3D89, 0x3DA9,
+            0x3DC9, 0x3DE9, 0x3E09,
         ];
         const MIX: [u32; 16] = [
-            0x254F8, 0x253BB, 0x2527F, 0x25145, 0x2500C, 0x24ED4, 0x24D9E, 0x24C69, 0x24B35,
-            0x24A02, 0x248D1, 0x247A1, 0x24672, 0x24544, 0x24418, 0x242ED,
+            0x254F8, 0x253BB, 0x2527F, 0x25145, 0x2500C, 0x24ED4, 0x24D9E, 0x24C69, 0x24B35, 0x24A02, 0x248D1, 0x247A1,
+            0x24672, 0x24544, 0x24418, 0x242ED,
         ];
         // 39 MHz PHY: IFFREQ 0x47F1, src2Denominator 40 MHz, DEC0 = 2 (4).
-        assert_eq!(
-            chip::channel_words(39_000_000, 0x47F1, 40_000_000, 4),
-            (SRC, MIX)
-        );
+        assert_eq!(chip::channel_words(39_000_000, 0x47F1, 40_000_000, 4), (SRC, MIX));
         // 38.4 MHz PHY: GSDK's (and the stock Dongle-M image's) channel-11
         // words come back, and the columns move with the LO.
         let (src, mix) = chip::channel_words(38_400_000, 0x4911, 60_000_000, 3);
@@ -1875,8 +1746,8 @@ mod tests {
     #[test]
     fn ack_decision() {
         let filter = AckFilter {
-            pan_id: Some(0x5A3C),
-            short_address: Some(0x1234),
+            pan_id:           Some(0x5A3C),
+            short_address:    Some(0x1234),
             extended_address: Some(0x0102_0304_0506_0708),
         };
         // Data, ack-req, PAN-compressed, short dst/src.
@@ -1907,7 +1778,6 @@ mod tests {
         assert_eq!(locnt_target(freq, 0x0010_4911, true), 0xFCB);
         assert_eq!(locnt_target(freq, 0x0010_4911, false), 0xFC9);
     }
-
 }
 
 // The per-die tables.

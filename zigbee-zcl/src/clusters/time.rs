@@ -3,10 +3,15 @@
 //! Provides a common time reference for the Zigbee network.
 //! ZCL epoch = Jan 1, 2000 00:00:00 UTC.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs
 pub const ATTR_TIME: AttributeId = AttributeId(0x0000);
@@ -35,9 +40,7 @@ pub struct TimeCluster {
 }
 
 impl Default for TimeCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl TimeCluster {
@@ -45,91 +48,91 @@ impl TimeCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_TIME,
+                id:        ATTR_TIME,
                 data_type: ZclDataType::UtcTime,
-                access: AttributeAccess::ReadWrite,
-                name: "Time",
+                access:    AttributeAccess::ReadWrite,
+                name:      "Time",
             },
             ZclValue::UtcTime(0xFFFFFFFF), // invalid until set
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_TIME_STATUS,
+                id:        ATTR_TIME_STATUS,
                 data_type: ZclDataType::Bitmap8,
-                access: AttributeAccess::ReadWrite,
-                name: "TimeStatus",
+                access:    AttributeAccess::ReadWrite,
+                name:      "TimeStatus",
             },
             ZclValue::Bitmap8(0x00),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_TIME_ZONE,
+                id:        ATTR_TIME_ZONE,
                 data_type: ZclDataType::I32,
-                access: AttributeAccess::ReadWrite,
-                name: "TimeZone",
+                access:    AttributeAccess::ReadWrite,
+                name:      "TimeZone",
             },
             ZclValue::I32(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_DST_START,
+                id:        ATTR_DST_START,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadWrite,
-                name: "DstStart",
+                access:    AttributeAccess::ReadWrite,
+                name:      "DstStart",
             },
             ZclValue::U32(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_DST_END,
+                id:        ATTR_DST_END,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadWrite,
-                name: "DstEnd",
+                access:    AttributeAccess::ReadWrite,
+                name:      "DstEnd",
             },
             ZclValue::U32(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_DST_SHIFT,
+                id:        ATTR_DST_SHIFT,
                 data_type: ZclDataType::I32,
-                access: AttributeAccess::ReadWrite,
-                name: "DstShift",
+                access:    AttributeAccess::ReadWrite,
+                name:      "DstShift",
             },
             ZclValue::I32(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_STANDARD_TIME,
+                id:        ATTR_STANDARD_TIME,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadOnly,
-                name: "StandardTime",
+                access:    AttributeAccess::ReadOnly,
+                name:      "StandardTime",
             },
             ZclValue::U32(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LOCAL_TIME,
+                id:        ATTR_LOCAL_TIME,
                 data_type: ZclDataType::U32,
-                access: AttributeAccess::ReadOnly,
-                name: "LocalTime",
+                access:    AttributeAccess::ReadOnly,
+                name:      "LocalTime",
             },
             ZclValue::U32(0),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_LAST_SET_TIME,
+                id:        ATTR_LAST_SET_TIME,
                 data_type: ZclDataType::UtcTime,
-                access: AttributeAccess::ReadOnly,
-                name: "LastSetTime",
+                access:    AttributeAccess::ReadOnly,
+                name:      "LastSetTime",
             },
             ZclValue::UtcTime(0xFFFFFFFF),
         );
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_VALID_UNTIL_TIME,
+                id:        ATTR_VALID_UNTIL_TIME,
                 data_type: ZclDataType::UtcTime,
-                access: AttributeAccess::ReadWrite,
-                name: "ValidUntilTime",
+                access:    AttributeAccess::ReadWrite,
+                name:      "ValidUntilTime",
             },
             ZclValue::UtcTime(0xFFFFFFFF),
         );
@@ -139,9 +142,7 @@ impl TimeCluster {
     /// Set the current ZCL time and update LastSetTime.
     pub fn set_time(&mut self, zcl_utc: u32) {
         let _ = self.store.set_raw(ATTR_TIME, ZclValue::UtcTime(zcl_utc));
-        let _ = self
-            .store
-            .set_raw(ATTR_LAST_SET_TIME, ZclValue::UtcTime(zcl_utc));
+        let _ = self.store.set_raw(ATTR_LAST_SET_TIME, ZclValue::UtcTime(zcl_utc));
     }
 
     /// Get the current ZCL time value.
@@ -154,26 +155,16 @@ impl TimeCluster {
 }
 
 impl Cluster for TimeCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId(0x000A)
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId(0x000A) }
 
-    fn handle_command(
-        &mut self,
-        _cmd_id: CommandId,
-        _payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         // No cluster-specific commands defined for Time cluster.
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     /// `LastSetTime` is read-only but is fed exclusively by `set_time`
     /// alongside the writable `Time` attribute (no independent hardware
@@ -183,18 +174,12 @@ impl Cluster for TimeCluster {
     /// writer in this cluster and are left untouched.
     fn reset_to_factory_defaults(&mut self) {
         let _ = self.store.set_raw(ATTR_TIME, ZclValue::UtcTime(0xFFFFFFFF));
-        let _ = self
-            .store
-            .set_raw(ATTR_TIME_STATUS, ZclValue::Bitmap8(0x00));
+        let _ = self.store.set_raw(ATTR_TIME_STATUS, ZclValue::Bitmap8(0x00));
         let _ = self.store.set_raw(ATTR_TIME_ZONE, ZclValue::I32(0));
         let _ = self.store.set_raw(ATTR_DST_START, ZclValue::U32(0));
         let _ = self.store.set_raw(ATTR_DST_END, ZclValue::U32(0));
         let _ = self.store.set_raw(ATTR_DST_SHIFT, ZclValue::I32(0));
-        let _ = self
-            .store
-            .set_raw(ATTR_LAST_SET_TIME, ZclValue::UtcTime(0xFFFFFFFF));
-        let _ = self
-            .store
-            .set_raw(ATTR_VALID_UNTIL_TIME, ZclValue::UtcTime(0xFFFFFFFF));
+        let _ = self.store.set_raw(ATTR_LAST_SET_TIME, ZclValue::UtcTime(0xFFFFFFFF));
+        let _ = self.store.set_raw(ATTR_VALID_UNTIL_TIME, ZclValue::UtcTime(0xFFFFFFFF));
     }
 }

@@ -37,27 +37,18 @@ pub enum AckPendingError {
 #[derive(Debug, Clone)]
 pub struct AckPendingTable<const N: usize> {
     entries: [MacAddress; N],
-    len: usize,
+    len:     usize,
 }
 
 const EMPTY: MacAddress = MacAddress::Short(PanId(0), ShortAddress(0));
 
 impl<const N: usize> AckPendingTable<N> {
-    pub const fn new() -> Self {
-        Self {
-            entries: [EMPTY; N],
-            len: 0,
-        }
-    }
+    pub const fn new() -> Self { Self { entries: [EMPTY; N], len: 0 } }
 
     /// Number of armed sources.
-    pub const fn len(&self) -> usize {
-        self.len
-    }
+    pub const fn len(&self) -> usize { self.len }
 
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
+    pub const fn is_empty(&self) -> bool { self.len == 0 }
 
     /// Arm (`pending`) or disarm one source. Disarming an unknown source
     /// succeeds; arming an already armed source is idempotent.
@@ -72,23 +63,18 @@ impl<const N: usize> AckPendingTable<N> {
                 self.entries[index] = self.entries[self.len];
                 self.entries[self.len] = EMPTY;
                 Ok(())
-            }
+            },
             (None, true) => {
-                let slot = self
-                    .entries
-                    .get_mut(self.len)
-                    .ok_or(AckPendingError::TableFull)?;
+                let slot = self.entries.get_mut(self.len).ok_or(AckPendingError::TableFull)?;
                 *slot = address;
                 self.len += 1;
                 Ok(())
-            }
+            },
         }
     }
 
     /// Whether `address` is armed.
-    pub fn contains(&self, address: &MacAddress) -> bool {
-        self.position(address).is_some()
-    }
+    pub fn contains(&self, address: &MacAddress) -> bool { self.position(address).is_some() }
 
     /// Frame Pending for the ACK of `frame` (MHR + payload, no FCS): true
     /// only for a valid, unsecured Data Request from an armed source.
@@ -103,16 +89,12 @@ impl<const N: usize> AckPendingTable<N> {
     }
 
     fn position(&self, address: &MacAddress) -> Option<usize> {
-        self.entries[..self.len]
-            .iter()
-            .position(|entry| entry == address)
+        self.entries[..self.len].iter().position(|entry| entry == address)
     }
 }
 
 impl<const N: usize> Default for AckPendingTable<N> {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 fn valid_address(address: &MacAddress) -> bool {
@@ -184,18 +166,12 @@ pub fn data_request_source(frame: &[u8]) -> Option<MacAddress> {
 pub struct PollAckLog<const N: usize> {
     entries: [(MacAddress, u8, bool); N],
     /// Index of the oldest entry.
-    head: usize,
-    len: usize,
+    head:    usize,
+    len:     usize,
 }
 
 impl<const N: usize> PollAckLog<N> {
-    pub const fn new() -> Self {
-        Self {
-            entries: [(EMPTY, 0, false); N],
-            head: 0,
-            len: 0,
-        }
-    }
+    pub const fn new() -> Self { Self { entries: [(EMPTY, 0, false); N], head: 0, len: 0 } }
 
     /// The ACK to the Data Request `sequence` from `source` carried
     /// `frame_pending` (interrupt side).
@@ -223,8 +199,8 @@ impl<const N: usize> PollAckLog<N> {
         };
         let skip = (0..self.len).find(|&i| is_poll(i))?;
         let (_, _, frame_pending) = self.entries[(self.head + skip) % N];
-        let ambiguous = (skip + 1..self.len)
-            .any(|i| is_poll(i) && self.entries[(self.head + i) % N].2 != frame_pending);
+        let ambiguous =
+            (skip + 1..self.len).any(|i| is_poll(i) && self.entries[(self.head + i) % N].2 != frame_pending);
         self.head = (self.head + skip + 1) % N;
         self.len -= skip + 1;
         (!ambiguous).then_some(frame_pending)
@@ -238,16 +214,11 @@ impl<const N: usize> PollAckLog<N> {
 }
 
 impl<const N: usize> Default for PollAckLog<N> {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 fn read_u16(frame: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes([
-        *frame.get(offset)?,
-        *frame.get(offset + 1)?,
-    ]))
+    Some(u16::from_le_bytes([*frame.get(offset)?, *frame.get(offset + 1)?]))
 }
 
 #[cfg(test)]
@@ -257,9 +228,7 @@ mod tests {
     const PAN: u16 = 0x5A3C;
     const CHILD_EXT: [u8; 8] = [0x7C, 0xB9, 0x4C, 0x0D, 0x0E, 0x0F, 0x00, 0x00];
 
-    fn short(address: u16) -> MacAddress {
-        MacAddress::Short(PanId(PAN), ShortAddress(address))
-    }
+    fn short(address: u16) -> MacAddress { MacAddress::Short(PanId(PAN), ShortAddress(address)) }
 
     /// Data Request, PAN-ID compressed, dst short parent, src short child.
     fn request_short(seq: u8, parent: u16, child: u16) -> [u8; 10] {
@@ -301,9 +270,7 @@ mod tests {
     #[test]
     fn extended_source_and_pan_must_match() {
         let mut table = AckPendingTable::<4>::new();
-        table
-            .set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true)
-            .unwrap();
+        table.set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true).unwrap();
         assert!(table.frame_pending(&request_extended(0x0001, CHILD_EXT)));
 
         let mut other = CHILD_EXT;
@@ -349,14 +316,12 @@ mod tests {
         // Association Request from the BL702 -> TLSR8258 parent capture:
         // source PAN 0xFFFF and command ID 0x01.
         let association_request = [
-            0x23, 0xC8, 0x9F, 0x3C, 0x5A, 0x1F, 0x6E, 0xFF, 0xFF, 0x7C, 0xB9, 0x4C, 0x0D, 0x0E,
-            0x0F, 0x00, 0x00, 0x01, 0x80,
+            0x23, 0xC8, 0x9F, 0x3C, 0x5A, 0x1F, 0x6E, 0xFF, 0xFF, 0x7C, 0xB9, 0x4C, 0x0D, 0x0E, 0x0F, 0x00, 0x00, 0x01,
+            0x80,
         ];
         assert_eq!(data_request_source(&association_request), None);
         let mut table = AckPendingTable::<4>::new();
-        table
-            .set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true)
-            .unwrap();
+        table.set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true).unwrap();
         assert!(!table.frame_pending(&association_request));
     }
 
@@ -377,18 +342,12 @@ mod tests {
         assert!(!table.contains(&short(1)));
         table.set(short(9), true).unwrap();
 
-        assert_eq!(
-            table.set(short(0xFFFF), true),
-            Err(AckPendingError::InvalidAddress)
-        );
+        assert_eq!(table.set(short(0xFFFF), true), Err(AckPendingError::InvalidAddress));
         assert_eq!(
             table.set(MacAddress::Short(PanId::BROADCAST, ShortAddress(1)), true),
             Err(AckPendingError::InvalidAddress)
         );
-        assert_eq!(
-            table.set(MacAddress::Extended(PanId(PAN), [0xFF; 8]), true),
-            Err(AckPendingError::InvalidAddress)
-        );
+        assert_eq!(table.set(MacAddress::Extended(PanId(PAN), [0xFF; 8]), true), Err(AckPendingError::InvalidAddress));
 
         table.clear();
         assert!(table.is_empty());

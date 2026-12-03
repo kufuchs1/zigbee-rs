@@ -13,11 +13,11 @@ use zigbee_types::{ChannelMask, IeeeAddress, PanId, ShortAddress};
 pub enum PibAttribute {
     // ── Addressing (critical — set during join) ─────────────
     /// Own 16-bit short address. Default: 0xFFFF (unassigned)
-    MacShortAddress = 0x53,
+    MacShortAddress      = 0x53,
     /// PAN ID of the network we're in. Default: 0xFFFF (not associated)
-    MacPanId = 0x50,
+    MacPanId             = 0x50,
     /// Own 64-bit IEEE address (read from hardware, usually read-only)
-    MacExtendedAddress = 0x6F,
+    MacExtendedAddress   = 0x6F,
     /// Short address of our parent coordinator/router
     MacCoordShortAddress = 0x4B,
     /// Extended address of our parent coordinator/router
@@ -27,41 +27,41 @@ pub enum PibAttribute {
     /// True if this device is the PAN coordinator
     MacAssociatedPanCoord = 0x56,
     /// RX enabled during idle (true for ZC/ZR, false for sleepy ZED)
-    MacRxOnWhenIdle = 0x52,
+    MacRxOnWhenIdle      = 0x52,
     /// True = accepting association requests (join permit open)
     MacAssociationPermit = 0x41,
 
     // ── Beacon (always 15/15 for Zigbee non-beacon mode) ────
     /// Beacon order. ALWAYS 15 for Zigbee PRO (non-beacon mode)
-    MacBeaconOrder = 0x47,
+    MacBeaconOrder       = 0x47,
     /// Superframe order. ALWAYS 15 for Zigbee PRO
-    MacSuperframeOrder = 0x54,
+    MacSuperframeOrder   = 0x54,
     /// Beacon payload bytes (NWK beacon content for ZC/ZR)
-    MacBeaconPayload = 0x45,
+    MacBeaconPayload     = 0x45,
     /// Length of beacon payload
     MacBeaconPayloadLength = 0x46,
 
     // ── TX/RX tuning ────────────────────────────────────────
     /// Auto data-request after beacon with pending bit (ZED)
-    MacAutoRequest = 0x42,
+    MacAutoRequest       = 0x42,
     /// Max CSMA-CA backoffs (default 4)
-    MacMaxCsmaBackoffs = 0x4E,
+    MacMaxCsmaBackoffs   = 0x4E,
     /// Min backoff exponent (default 3 for 2.4 GHz)
-    MacMinBe = 0x4F,
+    MacMinBe             = 0x4F,
     /// Max backoff exponent (default 5)
-    MacMaxBe = 0x57,
+    MacMaxBe             = 0x57,
     /// Max frame retries after ACK failure (default 3)
-    MacMaxFrameRetries = 0x59,
+    MacMaxFrameRetries   = 0x59,
     /// Max wait for indirect TX frame (symbols)
     MacMaxFrameTotalWaitTime = 0x58,
     /// Response wait time for association etc
-    MacResponseWaitTime = 0x5A,
+    MacResponseWaitTime  = 0x5A,
 
     // ── Sequence numbers ────────────────────────────────────
     /// Data/command frame sequence number
-    MacDsn = 0x4C,
+    MacDsn               = 0x4C,
     /// Beacon sequence number
-    MacBsn = 0x49,
+    MacBsn               = 0x49,
 
     // ── Indirect TX (ZC/ZR) ─────────────────────────────────
     /// How long coordinator stores indirect frames (symbols)
@@ -69,19 +69,19 @@ pub enum PibAttribute {
 
     // ── Debug / special ─────────────────────────────────────
     /// Promiscuous mode (sniffer use)
-    MacPromiscuousMode = 0x51,
+    MacPromiscuousMode   = 0x51,
 
     // ── PHY attributes (accessed via MAC GET/SET) ───────────
     /// Current channel (11-26 for 2.4 GHz)
-    PhyCurrentChannel = 0x00,
+    PhyCurrentChannel    = 0x00,
     /// Supported channels bitmask (0x07FFF800 for 2.4 GHz)
     PhyChannelsSupported = 0x01,
     /// TX power in dBm
-    PhyTransmitPower = 0x02,
+    PhyTransmitPower     = 0x02,
     /// CCA mode
-    PhyCcaMode = 0x03,
+    PhyCcaMode           = 0x03,
     /// Channel page (always 0 for 2.4 GHz Zigbee)
-    PhyCurrentPage = 0x04,
+    PhyCurrentPage       = 0x04,
 }
 
 /// Value container for PIB GET/SET operations
@@ -107,12 +107,7 @@ pub struct PibPayload {
 }
 
 impl PibPayload {
-    pub fn new() -> Self {
-        Self {
-            buf: [0u8; 52],
-            len: 0,
-        }
-    }
+    pub fn new() -> Self { Self { buf: [0u8; 52], len: 0 } }
 
     pub fn from_slice(data: &[u8]) -> Option<Self> {
         if data.len() > 52 {
@@ -124,15 +119,11 @@ impl PibPayload {
         Some(p)
     }
 
-    pub fn as_slice(&self) -> &[u8] {
-        &self.buf[..self.len]
-    }
+    pub fn as_slice(&self) -> &[u8] { &self.buf[..self.len] }
 }
 
 impl Default for PibPayload {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 /// Invalid PIB update.
@@ -204,73 +195,39 @@ impl MacPib {
         }
     }
 
-    pub fn reset(&mut self, dsn: u8, bsn: u8) {
-        *self = Self::new(self.extended_address, dsn, bsn);
-    }
+    pub fn reset(&mut self, dsn: u8, bsn: u8) { *self = Self::new(self.extended_address, dsn, bsn); }
 
-    pub fn short_address(&self) -> ShortAddress {
-        self.short_address
-    }
+    pub fn short_address(&self) -> ShortAddress { self.short_address }
 
-    pub fn pan_id(&self) -> PanId {
-        self.pan_id
-    }
+    pub fn pan_id(&self) -> PanId { self.pan_id }
 
-    pub fn extended_address(&self) -> IeeeAddress {
-        self.extended_address
-    }
+    pub fn extended_address(&self) -> IeeeAddress { self.extended_address }
 
-    pub fn coord_short_address(&self) -> ShortAddress {
-        self.coord_short_address
-    }
+    pub fn coord_short_address(&self) -> ShortAddress { self.coord_short_address }
 
-    pub fn coord_extended_address(&self) -> IeeeAddress {
-        self.coord_extended_address
-    }
+    pub fn coord_extended_address(&self) -> IeeeAddress { self.coord_extended_address }
 
-    pub fn promiscuous(&self) -> bool {
-        self.promiscuous
-    }
+    pub fn promiscuous(&self) -> bool { self.promiscuous }
 
-    pub fn current_channel(&self) -> u8 {
-        self.current_channel
-    }
+    pub fn current_channel(&self) -> u8 { self.current_channel }
 
-    pub fn transmit_power(&self) -> i8 {
-        self.transmit_power
-    }
+    pub fn transmit_power(&self) -> i8 { self.transmit_power }
 
-    pub fn max_csma_backoffs(&self) -> u8 {
-        self.max_csma_backoffs
-    }
+    pub fn max_csma_backoffs(&self) -> u8 { self.max_csma_backoffs }
 
-    pub fn min_be(&self) -> u8 {
-        self.min_be
-    }
+    pub fn min_be(&self) -> u8 { self.min_be }
 
-    pub fn max_be(&self) -> u8 {
-        self.max_be
-    }
+    pub fn max_be(&self) -> u8 { self.max_be }
 
-    pub fn max_frame_retries(&self) -> u8 {
-        self.max_frame_retries
-    }
+    pub fn max_frame_retries(&self) -> u8 { self.max_frame_retries }
 
-    pub fn dsn(&self) -> u8 {
-        self.dsn
-    }
+    pub fn dsn(&self) -> u8 { self.dsn }
 
-    pub fn bsn(&self) -> u8 {
-        self.bsn
-    }
+    pub fn bsn(&self) -> u8 { self.bsn }
 
-    pub fn transaction_persistence_time(&self) -> u16 {
-        self.transaction_persistence_time
-    }
+    pub fn transaction_persistence_time(&self) -> u16 { self.transaction_persistence_time }
 
-    pub fn rx_on_when_idle(&self) -> bool {
-        self.rx_on_when_idle
-    }
+    pub fn rx_on_when_idle(&self) -> bool { self.rx_on_when_idle }
 
     pub fn get(&self, attr: PibAttribute) -> PibValue {
         use PibAttribute::*;
@@ -313,55 +270,54 @@ impl MacPib {
             (MacPanId, PibValue::PanId(value)) => self.pan_id = value,
             (MacExtendedAddress, PibValue::ExtendedAddress(value)) => {
                 self.extended_address = value;
-            }
+            },
             (MacCoordShortAddress, PibValue::ShortAddress(value)) => {
                 self.coord_short_address = value;
-            }
+            },
             (MacCoordExtendedAddress, PibValue::ExtendedAddress(value)) => {
                 self.coord_extended_address = value;
-            }
+            },
             (MacAssociatedPanCoord, PibValue::Bool(value)) => {
                 self.associated_pan_coord = value;
-            }
+            },
             (MacRxOnWhenIdle, PibValue::Bool(value)) => self.rx_on_when_idle = value,
             (MacAssociationPermit, PibValue::Bool(value)) => {
                 self.association_permit = value;
-            }
+            },
             (MacBeaconOrder, PibValue::U8(value)) if value <= 15 => self.beacon_order = value,
             (MacSuperframeOrder, PibValue::U8(value)) if value <= 15 => {
                 self.superframe_order = value;
-            }
+            },
             (MacBeaconPayload, PibValue::Payload(value)) => self.beacon_payload = value,
-            (MacBeaconPayloadLength, PibValue::U8(value))
-                if usize::from(value) == self.beacon_payload.len => {}
+            (MacBeaconPayloadLength, PibValue::U8(value)) if usize::from(value) == self.beacon_payload.len => {},
             (MacAutoRequest, PibValue::Bool(value)) => self.auto_request = value,
             (MacMaxCsmaBackoffs, PibValue::U8(value)) if value <= 5 => {
                 self.max_csma_backoffs = value;
-            }
+            },
             (MacMinBe, PibValue::U8(value)) if value <= self.max_be && value <= 8 => {
                 self.min_be = value;
-            }
+            },
             (MacMaxBe, PibValue::U8(value)) if value >= self.min_be && value <= 8 => {
                 self.max_be = value;
-            }
+            },
             (MacMaxFrameRetries, PibValue::U8(value)) if value <= 7 => {
                 self.max_frame_retries = value;
-            }
+            },
             (MacMaxFrameTotalWaitTime, PibValue::U32(value)) => {
                 self.max_frame_total_wait_time = value;
-            }
+            },
             (MacResponseWaitTime, PibValue::U8(value)) => self.response_wait_time = value,
             (MacDsn, PibValue::U8(value)) => self.dsn = value,
             (MacBsn, PibValue::U8(value)) => self.bsn = value,
             (MacTransactionPersistenceTime, PibValue::U16(value)) => {
                 self.transaction_persistence_time = value;
-            }
+            },
             (MacPromiscuousMode, PibValue::Bool(value)) => self.promiscuous = value,
             (PhyCurrentChannel, PibValue::U8(value)) if (11..=26).contains(&value) => {
                 self.current_channel = value;
-            }
+            },
             (PhyTransmitPower, PibValue::I8(value)) => self.transmit_power = value,
-            (PhyCcaMode, PibValue::U8(1)) | (PhyCurrentPage, PibValue::U8(0)) => {}
+            (PhyCcaMode, PibValue::U8(1)) | (PhyCurrentPage, PibValue::U8(0)) => {},
             (PhyChannelsSupported, _) => return Err(PibError::ReadOnly),
             _ => return Err(PibError::InvalidValue),
         }
@@ -455,17 +411,13 @@ pub const BASE_SUPERFRAME_DURATION_US: u32 = A_BASE_SUPERFRAME_DURATION * 16;
 pub const DEFAULT_TRANSACTION_PERSISTENCE_TIME: u16 = 0x01F4;
 
 /// `macTransactionPersistenceTime` in milliseconds (rounded down).
-pub const fn transaction_persistence_ms(units: u16) -> u32 {
-    (units as u32 * BASE_SUPERFRAME_DURATION_US) / 1_000
-}
+pub const fn transaction_persistence_ms(units: u16) -> u32 { (units as u32 * BASE_SUPERFRAME_DURATION_US) / 1_000 }
 
 /// Symbol rate at 2.4 GHz in symbols/second
 pub const SYMBOL_RATE_2_4GHZ: u32 = 62_500;
 
 /// Calculate scan duration per channel in symbols
-pub fn scan_duration_symbols(exponent: u8) -> u32 {
-    A_BASE_SUPERFRAME_DURATION * ((1u32 << exponent) + 1)
-}
+pub fn scan_duration_symbols(exponent: u8) -> u32 { A_BASE_SUPERFRAME_DURATION * ((1u32 << exponent) + 1) }
 
 /// Calculate scan duration per channel in microseconds
 pub fn scan_duration_us(exponent: u8) -> u64 {
@@ -483,18 +435,9 @@ mod tests {
     fn mac_pib_uses_zigbee_defaults() {
         let pib = MacPib::new(IEEE, 0x12, 0x34);
 
-        assert_eq!(
-            pib.get(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0xFFFF))
-        );
-        assert_eq!(
-            pib.get(PibAttribute::MacPanId),
-            PibValue::PanId(PanId(0xFFFF))
-        );
-        assert_eq!(
-            pib.get(PibAttribute::MacExtendedAddress),
-            PibValue::ExtendedAddress(IEEE)
-        );
+        assert_eq!(pib.get(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
+        assert_eq!(pib.get(PibAttribute::MacPanId), PibValue::PanId(PanId(0xFFFF)));
+        assert_eq!(pib.get(PibAttribute::MacExtendedAddress), PibValue::ExtendedAddress(IEEE));
         assert_eq!(pib.get(PibAttribute::MacBeaconOrder), PibValue::U8(15));
         assert_eq!(pib.get(PibAttribute::MacSuperframeOrder), PibValue::U8(15));
         assert_eq!(pib.get(PibAttribute::MacMaxCsmaBackoffs), PibValue::U8(4));
@@ -502,10 +445,7 @@ mod tests {
         assert_eq!(pib.get(PibAttribute::MacMaxBe), PibValue::U8(5));
         assert_eq!(pib.get(PibAttribute::MacMaxFrameRetries), PibValue::U8(3));
         assert_eq!(pib.get(PibAttribute::MacResponseWaitTime), PibValue::U8(32));
-        assert_eq!(
-            pib.get(PibAttribute::MacTransactionPersistenceTime),
-            PibValue::U16(0x01F4)
-        );
+        assert_eq!(pib.get(PibAttribute::MacTransactionPersistenceTime), PibValue::U16(0x01F4));
         assert_eq!(pib.get(PibAttribute::PhyCurrentChannel), PibValue::U8(11));
         assert_eq!(pib.get(PibAttribute::MacDsn), PibValue::U8(0x12));
         assert_eq!(pib.get(PibAttribute::MacBsn), PibValue::U8(0x34));
@@ -515,10 +455,7 @@ mod tests {
     fn mac_pib_round_trips_writable_values() {
         let mut pib = MacPib::new(IEEE, 0, 0);
         let updates = [
-            (
-                PibAttribute::MacShortAddress,
-                PibValue::ShortAddress(ShortAddress(0x1234)),
-            ),
+            (PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x1234))),
             (PibAttribute::MacPanId, PibValue::PanId(PanId(0x5678))),
             (PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true)),
             (PibAttribute::MacMaxCsmaBackoffs, PibValue::U8(5)),
@@ -538,19 +475,10 @@ mod tests {
     #[test]
     fn mac_pib_rejects_invalid_or_read_only_values() {
         let mut pib = MacPib::new(IEEE, 0, 0);
+        assert_eq!(pib.set(PibAttribute::PhyCurrentChannel, PibValue::U8(10)), Err(PibError::InvalidValue));
+        assert_eq!(pib.set(PibAttribute::MacMinBe, PibValue::U8(6)), Err(PibError::InvalidValue));
         assert_eq!(
-            pib.set(PibAttribute::PhyCurrentChannel, PibValue::U8(10)),
-            Err(PibError::InvalidValue)
-        );
-        assert_eq!(
-            pib.set(PibAttribute::MacMinBe, PibValue::U8(6)),
-            Err(PibError::InvalidValue)
-        );
-        assert_eq!(
-            pib.set(
-                PibAttribute::PhyChannelsSupported,
-                PibValue::U32(ChannelMask::ALL_2_4GHZ.0)
-            ),
+            pib.set(PibAttribute::PhyChannelsSupported, PibValue::U32(ChannelMask::ALL_2_4GHZ.0)),
             Err(PibError::ReadOnly)
         );
     }
@@ -558,24 +486,14 @@ mod tests {
     #[test]
     fn mac_pib_reset_preserves_ieee_and_reseeds_sequences() {
         let mut pib = MacPib::new(IEEE, u8::MAX, u8::MAX);
-        pib.set(
-            PibAttribute::MacShortAddress,
-            PibValue::ShortAddress(ShortAddress(0x1234)),
-        )
-        .unwrap();
+        pib.set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x1234))).unwrap();
         assert_eq!(pib.next_dsn(), u8::MAX);
         assert_eq!(pib.next_dsn(), 0);
 
         pib.reset(7, 9);
 
-        assert_eq!(
-            pib.get(PibAttribute::MacExtendedAddress),
-            PibValue::ExtendedAddress(IEEE)
-        );
-        assert_eq!(
-            pib.get(PibAttribute::MacShortAddress),
-            PibValue::ShortAddress(ShortAddress(0xFFFF))
-        );
+        assert_eq!(pib.get(PibAttribute::MacExtendedAddress), PibValue::ExtendedAddress(IEEE));
+        assert_eq!(pib.get(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
         assert_eq!(pib.next_dsn(), 7);
         assert_eq!(pib.next_bsn(), 9);
     }

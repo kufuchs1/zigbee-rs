@@ -20,9 +20,9 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpReplyOutcome {
     /// SrcID of the GPD the reply was armed for.
-    pub src_id: u32,
+    pub src_id:   u32,
     /// `Ok`: the reply started; `Err`: it did not (busy radio, late).
-    pub result: Result<(), crate::PhyError>,
+    pub result:   Result<(), crate::PhyError>,
     /// µs after the end of the triggering GPDF as the PHY time-stamps it:
     /// the estimated start on air (`Ok`) or give-up time (`ChannelBusy`),
     /// or, for `Missed`, when the interrupt handled the trigger.
@@ -99,8 +99,7 @@ mod tests {
         f.push(ext).unwrap();
         f.extend_from_slice(&src.to_le_bytes()).unwrap();
         // Commissioning command, then RSSI/LQI in place of the FCS.
-        f.extend_from_slice(&[0xE0, 0x33, 0x81, 0xC8, 0x99])
-            .unwrap();
+        f.extend_from_slice(&[0xE0, 0x33, 0x81, 0xC8, 0x99]).unwrap();
         f
     }
 
@@ -147,8 +146,7 @@ mod tests {
     fn mac_addressing_variants_are_skipped_correctly() {
         // Extended source, PAN ID compression, short destination.
         let mut f: heapless::Vec<u8, 40> = heapless::Vec::new();
-        f.extend_from_slice(&[0x41, 0xC8, 0x01, 0xFF, 0xFF, 0xFF, 0xFF])
-            .unwrap();
+        f.extend_from_slice(&[0x41, 0xC8, 0x01, 0xFF, 0xFF, 0xFF, 0xFF]).unwrap();
         f.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
         f.extend_from_slice(&[0x8C, 0x40]).unwrap();
         f.extend_from_slice(&SRC.to_le_bytes()).unwrap();
@@ -156,8 +154,7 @@ mod tests {
         assert!(gpdf_triggers_reply(&f, SRC));
         // Without PAN ID compression a source PAN ID precedes it.
         let mut g: heapless::Vec<u8, 40> = heapless::Vec::new();
-        g.extend_from_slice(&[0x01, 0xC8, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x34, 0x12])
-            .unwrap();
+        g.extend_from_slice(&[0x01, 0xC8, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x34, 0x12]).unwrap();
         g.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
         g.extend_from_slice(&[0x8C, 0x40]).unwrap();
         g.extend_from_slice(&SRC.to_le_bytes()).unwrap();

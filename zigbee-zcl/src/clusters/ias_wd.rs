@@ -3,10 +3,15 @@
 //! Controls sirens and strobes. Supports StartWarning (with duration
 //! clamped to MaxDuration) and Squawk commands.
 
-use crate::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
-use crate::clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster};
-use crate::data_types::{ZclDataType, ZclValue};
-use crate::{AttributeId, ClusterId, CommandId, ZclStatus};
+use crate::{
+    AttributeId,
+    ClusterId,
+    CommandId,
+    ZclStatus,
+    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    data_types::{ZclDataType, ZclValue},
+};
 
 // Attribute IDs
 pub const ATTR_MAX_DURATION: AttributeId = AttributeId(0x0000);
@@ -40,17 +45,15 @@ pub const SQUAWK_MODE_SYSTEM_DISARMED: u8 = 1;
 
 /// IAS WD cluster implementation.
 pub struct IasWdCluster {
-    store: AttributeStore<1>,
+    store:                AttributeStore<1>,
     /// Current warning mode (0 = stopped).
-    pub warning_mode: u8,
+    pub warning_mode:     u8,
     /// Current warning duration in seconds.
     pub warning_duration: u16,
 }
 
 impl Default for IasWdCluster {
-    fn default() -> Self {
-        Self::new()
-    }
+    fn default() -> Self { Self::new() }
 }
 
 impl IasWdCluster {
@@ -58,18 +61,14 @@ impl IasWdCluster {
         let mut store = AttributeStore::new();
         let _ = store.register(
             AttributeDefinition {
-                id: ATTR_MAX_DURATION,
+                id:        ATTR_MAX_DURATION,
                 data_type: ZclDataType::U16,
-                access: AttributeAccess::ReadWrite,
-                name: "MaxDuration",
+                access:    AttributeAccess::ReadWrite,
+                name:      "MaxDuration",
             },
             ZclValue::U16(240),
         );
-        Self {
-            store,
-            warning_mode: 0,
-            warning_duration: 0,
-        }
+        Self { store, warning_mode: 0, warning_duration: 0 }
     }
 
     fn get_max_duration(&self) -> u16 {
@@ -97,15 +96,9 @@ impl IasWdCluster {
 }
 
 impl Cluster for IasWdCluster {
-    fn cluster_id(&self) -> ClusterId {
-        ClusterId(0x0502)
-    }
+    fn cluster_id(&self) -> ClusterId { ClusterId(0x0502) }
 
-    fn handle_command(
-        &mut self,
-        cmd_id: CommandId,
-        payload: &[u8],
-    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+    fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_START_WARNING => {
                 if payload.len() < 5 {
@@ -116,10 +109,11 @@ impl Cluster for IasWdCluster {
                 let strobe = ((warning_info >> 2) & 0x03) != 0;
                 let level = warning_info & 0x03;
                 let duration = u16::from_le_bytes([payload[1], payload[2]]);
-                // payload[3] = strobe_duty_cycle, payload[4] = strobe_level (acknowledged)
+                // payload[3] = strobe_duty_cycle, payload[4] = strobe_level
+                // (acknowledged)
                 self.start_warning(mode, strobe, level, duration);
                 Ok(heapless::Vec::new())
-            }
+            },
             CMD_SQUAWK => {
                 if payload.is_empty() {
                     return Err(ZclStatus::MalformedCommand);
@@ -130,7 +124,7 @@ impl Cluster for IasWdCluster {
                 let level = squawk_info & 0x03;
                 self.squawk(mode, strobe, level);
                 Ok(heapless::Vec::new())
-            }
+            },
             _ => Err(ZclStatus::UnsupClusterCommand),
         }
     }
@@ -139,12 +133,9 @@ impl Cluster for IasWdCluster {
         heapless::Vec::from_slice(&[CMD_START_WARNING.0, CMD_SQUAWK.0]).unwrap_or_default()
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess {
-        &self.store
-    }
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess {
-        &mut self.store
-    }
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
 
     fn reset_to_factory_defaults(&mut self) {
         let _ = self.store.set_raw(ATTR_MAX_DURATION, ZclValue::U16(240));

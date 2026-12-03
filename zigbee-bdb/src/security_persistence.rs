@@ -1,9 +1,8 @@
 //! Crash-safe persistence hooks for commissioning security state.
 
+use crate::attributes::NodeJoinLinkKeyType;
 use zigbee_aps::security::{AesKey, ApsKeyType};
 use zigbee_types::IeeeAddress;
-
-use crate::attributes::NodeJoinLinkKeyType;
 
 /// Official Telink outgoing-security-counter reservation size.
 pub const FRAME_COUNTER_RESERVATION_SIZE: u32 = 0x400;
@@ -12,38 +11,36 @@ pub const FRAME_COUNTER_RESERVATION_SIZE: u32 = 0x400;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CounterReservation {
     pub current: u32,
-    pub limit: u32,
+    pub limit:   u32,
 }
 
 impl CounterReservation {
-    pub const fn is_valid(self) -> bool {
-        self.current < self.limit
-    }
+    pub const fn is_valid(self) -> bool { self.current < self.limit }
 }
 
 /// Network state available immediately after the Network-Key Transport-Key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetworkSecurityState {
-    pub extended_pan_id: IeeeAddress,
-    pub pan_id: u16,
-    pub short_address: u16,
-    pub ieee_address: IeeeAddress,
-    pub channel: u8,
-    pub depth: u8,
-    pub parent_address: u16,
+    pub extended_pan_id:         IeeeAddress,
+    pub pan_id:                  u16,
+    pub short_address:           u16,
+    pub ieee_address:            IeeeAddress,
+    pub channel:                 u8,
+    pub depth:                   u8,
+    pub parent_address:          u16,
     /// `nwkUpdateId` as the NIB holds it, or `0` when it is not known-good.
-    pub update_id: u8,
+    pub update_id:               u8,
     /// Whether [`Self::update_id`] is an authoritative network update state.
     ///
     /// Carried explicitly so persistence can never promote the placeholder of
     /// an unknown state into a known `0` (see
     /// [`Nib::nwk_update_id`](zigbee_nwk::nib::Nib::nwk_update_id)).
-    pub update_id_valid: bool,
-    pub network_key: AesKey,
-    pub key_sequence: u8,
-    pub outgoing_frame_counter: u32,
+    pub update_id_valid:         bool,
+    pub network_key:             AesKey,
+    pub key_sequence:            u8,
+    pub outgoing_frame_counter:  u32,
     /// Security model learned from the initial Network-Key Transport-Key.
-    pub trust_center_address: IeeeAddress,
+    pub trust_center_address:    IeeeAddress,
     /// Link-key regime that decrypted the initial network key.
     pub node_join_link_key_type: NodeJoinLinkKeyType,
 }
@@ -81,7 +78,8 @@ pub trait SecurityPersistence {
         state: &TrustCenterLinkKeyState,
     ) -> Result<CounterReservation, SecurityPersistenceError>;
 
-    /// Persist final TCLK counters and mark the network valid after Confirm-Key.
+    /// Persist final TCLK counters and mark the network valid after
+    /// Confirm-Key.
     fn commit_network(
         &mut self,
         trust_center_link_key: &TrustCenterLinkKeyState,
