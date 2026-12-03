@@ -1,200 +1,33 @@
 //! NWK routing table and route discovery (AODV mesh routing).
 
+#[cfg(feature = "router")]
+use crate::neighbor::MAX_NEIGHBORS;
+#[cfg(feature = "router")]
+use crate::nlde::MAX_NWK_FRAME;
+use core::array;
 use zigbee_types::ShortAddress;
-
-// ── Concentrator type ─────────────────────────────────────────
-
-/// Many-to-one concentrator type (Zigbee R22 §3.4.1.3.1.1, bits 3-4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConcentratorType {
-    /// Low-RAM concentrator (many-to-one value 2): it does not maintain a
-    /// complete Route Record table, so routers send a Route Record before
-    /// every data frame routed to it.
-    LowRam,
-    /// High-RAM concentrator (many-to-one value 1): it maintains a Route
-    /// Record table, so a new Route Record is needed only for a new or changed
-    /// path.
-    HighRam,
-}
-
-impl ConcentratorType {
-    /// Route Request command_options byte for MTOR RREQ.
-    ///
-    /// The two-bit many-to-one sub-field occupies bits 3-4:
-    /// value 1 (`0x08`) means a Route Record table is available, value 2
-    /// (`0x10`) means it is not, and value 3 (`0x18`) is reserved.
-    pub const fn rreq_options(self) -> u8 {
-        match self {
-            ConcentratorType::LowRam => 0x10,
-            ConcentratorType::HighRam => 0x08,
-        }
-    }
-
-    /// Decode the many-to-one sub-field from a Route Request command-options
-    /// byte. Zero is a normal Route Request and value three is reserved.
-    pub const fn from_rreq_options(options: u8) -> Option<Self> {
-        match (options >> 3) & 0x03 {
-            1 => Some(Self::HighRam),
-            2 => Some(Self::LowRam),
-            _ => None,
-        }
-    }
-}
-
-// ── Source Route Table ────────────────────────────────────────
 
 /// Maximum relay hops in a source route (Zigbee spec limit).
 pub const MAX_SOURCE_ROUTE_RELAYS: usize = 8;
 
-/// Mix local timing and routing state for protocol jitter/neighbor selection.
-///
-/// Zigbee requires pseudo-random routing choices, not cryptographic entropy.
-/// Keeping this mixer inside NWK avoids pulling a platform entropy harvester
-/// and DRBG into constrained router images solely for a millisecond backoff.
-///
-/// Public because R22 requires the same class of non-cryptographic jitter
-/// above NWK as well — `apsParentAnnounceTimer` (§2.4.3.1.12) is drawn from it
-/// by ZDO. It must never be used where unpredictability matters: keys, frame
-/// counters, nonces and address selection against an adversary all require
-/// `PlatformServices::fill_random`.
-pub const fn routing_random_sample(mut seed: u32) -> u32 {
-    seed ^= 0xA511_E9B3;
-    seed ^= seed << 13;
-    seed ^= seed >> 17;
-    seed ^ (seed << 5)
-}
-
 /// Maximum number of source route table entries.
 #[cfg(feature = "router")]
 pub const MAX_SOURCE_ROUTES: usize = crate::ncp_capacity_tier(32, 128, 64);
+
 #[cfg(not(feature = "router"))]
 pub const MAX_SOURCE_ROUTES: usize = 0;
 
-/// A source route table entry — stores the full relay path to a destination.
-/// Populated from incoming Route Record commands at the concentrator.
-#[derive(Debug, Clone)]
-pub struct SourceRouteEntry {
-    pub destination: ShortAddress,
-    pub relay_list:  heapless::Vec<ShortAddress, MAX_SOURCE_ROUTE_RELAYS>,
-    pub age:         u16,
-    pub active:      bool,
-}
-
-impl SourceRouteEntry {
-    fn empty() -> Self {
-        Self {
-            destination: ShortAddress(0xFFFF),
-            relay_list:  heapless::Vec::new(),
-            age:         0,
-            active:      false,
-        }
-    }
-}
-
-/// Source Route Table — used by concentrators to store relay paths learned
-/// from Route Record commands. When sending data to a device, the concentrator
-/// looks up the path here and attaches it as a source route subframe.
-pub struct SourceRouteTable {
-    entries: [SourceRouteEntry; MAX_SOURCE_ROUTES],
-}
-
-impl SourceRouteTable {
-    pub fn new() -> Self { Self { entries: core::array::from_fn(|_| SourceRouteEntry::empty()) } }
-
-    /// Insert or update a source route for a destination.
-    pub fn insert(&mut self, destination: ShortAddress, relay_list: &[ShortAddress]) {
-        // Update existing entry
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.active && e.destination == destination) {
-            entry.relay_list.clear();
-            for addr in relay_list.iter().take(MAX_SOURCE_ROUTE_RELAYS) {
-                let _ = entry.relay_list.push(*addr);
-            }
-            entry.age = 0;
-            return;
-        }
-
-        // Find empty slot
-        let slot = if let Some(slot) = self.entries.iter_mut().find(|e| !e.active) {
-            slot
-        } else {
-            // Evict oldest entry
-            match self.entries.iter_mut().filter(|e| e.active).max_by_key(|e| e.age) {
-                Some(victim) => victim,
-                None => return,
-            }
-        };
-
-        slot.destination = destination;
-        slot.relay_list.clear();
-        for addr in relay_list.iter().take(MAX_SOURCE_ROUTE_RELAYS) {
-            let _ = slot.relay_list.push(*addr);
-        }
-        slot.age = 0;
-        slot.active = true;
-    }
-
-    /// Look up the source route (relay list) for a destination.
-    pub fn lookup(&self, destination: ShortAddress) -> Option<&[ShortAddress]> {
-        self.entries.iter().find(|e| e.active && e.destination == destination).map(|e| e.relay_list.as_slice())
-    }
-
-    /// Current age of a stored source route, in seconds.
-    pub fn entry_age(&self, destination: ShortAddress) -> Option<u16> {
-        self.entries.iter().find(|entry| entry.active && entry.destination == destination).map(|entry| entry.age)
-    }
-
-    /// Remove a source route entry.
-    pub fn remove(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.active && e.destination == destination) {
-            entry.active = false;
-        }
-    }
-
-    /// Restart the idle age of a source route that just carried a frame.
-    pub fn note_used(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.active && e.destination == destination) {
-            entry.age = 0;
-        }
-    }
-
-    /// Age all entries by elapsed seconds and expire those exceeding max_age.
-    pub fn age_and_expire(&mut self, elapsed_secs: u16, max_age: u16) {
-        for entry in self.entries.iter_mut().filter(|e| e.active) {
-            entry.age = entry.age.saturating_add(elapsed_secs);
-            if entry.age > max_age {
-                entry.active = false;
-                log::debug!("[NWK] Source route to 0x{:04X} expired (age={})", entry.destination.0, entry.age,);
-            }
-        }
-    }
-
-    /// Age all entries by elapsed seconds without imposing an
-    /// implementation-specific expiry policy.
-    pub fn age_by(&mut self, elapsed_secs: u16) {
-        for entry in self.entries.iter_mut().filter(|entry| entry.active) {
-            entry.age = entry.age.saturating_add(elapsed_secs);
-        }
-    }
-
-    /// Number of active entries.
-    pub fn len(&self) -> usize { self.entries.iter().filter(|e| e.active).count() }
-
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
-}
-
-impl Default for SourceRouteTable {
-    fn default() -> Self { Self::new() }
-}
-
-/// Maximum routing table entries
+/// Maximum routing table entries.
 #[cfg(feature = "router")]
 pub const MAX_ROUTES: usize = 32;
+
 #[cfg(not(feature = "router"))]
 pub const MAX_ROUTES: usize = 0;
 
-/// Maximum pending route discoveries
+/// Maximum pending route discoveries.
 #[cfg(feature = "router")]
 pub const MAX_ROUTE_DISCOVERIES: usize = 8;
+
 #[cfg(not(feature = "router"))]
 pub const MAX_ROUTE_DISCOVERIES: usize = 0;
 
@@ -205,9 +38,10 @@ pub const MAX_ROUTE_DISCOVERIES: usize = 0;
 /// letting the table forget destinations that have left or moved.
 pub const ROUTE_EXPIRY_SECS: u16 = 600;
 
-/// Minimum idle time before an `Active` route may be displaced by a new one
-/// when the table is full: `nwkRouteDiscoveryTime` (10 s), so a route just
-/// installed by a discovery is not reclaimed before it carries its frame.
+/// Minimum idle time before a full table may displace an `Active` route.
+///
+/// `nwkRouteDiscoveryTime` (10 s), so a route just installed by a discovery
+/// is not reclaimed before it carries its frame.
 pub const ROUTE_EVICTION_MIN_AGE_SECS: u16 = 10;
 
 /// `nwkRouteDiscoveryTime` (spec default 10 s) expressed in microseconds.
@@ -216,52 +50,312 @@ pub const ROUTE_EVICTION_MIN_AGE_SECS: u16 = 10;
 /// for a fresh Route Request.
 pub const ROUTE_DISCOVERY_TIMEOUT_US: u32 = 10_000_000;
 
-/// Route table entry status
+/// Maximum BTR entries for broadcast deduplication.
+#[cfg(feature = "router")]
+pub const MAX_BTR: usize = 16;
+
+#[cfg(not(feature = "router"))]
+pub const MAX_BTR: usize = 0;
+
+/// Broadcasts this router still has to put on air: relays waiting out their
+/// jitter, and transmitted broadcasts kept for passive acknowledgement or
+/// Route Request retries.
+#[cfg(feature = "router")]
+pub const MAX_PENDING_BROADCASTS: usize = 4;
+
+/// Router neighbours remembered per broadcast as having relayed it.
+#[cfg(feature = "router")]
+pub const MAX_PASSIVE_ACK_NEIGHBORS: usize = 8;
+
+/// Maximum route-request forwarding records.
+///
+/// One entry per (originator, route request ID) pair currently being
+/// propagated. Sized like the route discovery table: a router only has to
+/// remember the discoveries that are still inside their lifetime.
+#[cfg(feature = "router")]
+pub(crate) const MAX_RREQ_RECORDS: usize = 8;
+
+/// Lifetime of a route-request forwarding record, in seconds.
+///
+/// `nwkRouteDiscoveryTime` is 10 s; the record has to outlive the discovery it
+/// describes so a late duplicate of the *same* request cannot restart the
+/// propagation after the broadcast transaction record has already expired
+/// (BTR entries live 9 s).
+#[cfg(feature = "router")]
+const RREQ_RECORD_LIFETIME_SECS: u8 = 12;
+
+/// Senders remembered per route request: at most one per neighbor.
+#[cfg(feature = "router")]
+const MAX_RREQ_SENDERS: usize = MAX_NEIGHBORS;
+
+/// Many-to-one concentrator type (Zigbee R22 §3.4.1.3.1.1, bits 3-4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConcentratorType {
+    /// High-RAM concentrator (many-to-one value 1): it maintains a Route
+    /// Record table, so a new Route Record is needed only for a new or changed
+    /// path.
+    HighRam,
+    /// Low-RAM concentrator (many-to-one value 2): it does not maintain a
+    /// complete Route Record table, so routers send a Route Record before
+    /// every data frame routed to it.
+    LowRam,
+}
+
+impl ConcentratorType {
+    /// Decode the many-to-one sub-field from a Route Request command-options
+    /// byte. Zero is a normal Route Request and value three is reserved.
+    #[inline]
+    #[must_use = "the concentrator type is only decoded"]
+    pub const fn from_rreq_options(options: u8) -> Option<Self> {
+        match (options >> 3_u32) & 0x03 {
+            1 => Some(Self::HighRam),
+            2 => Some(Self::LowRam),
+            _ => None,
+        }
+    }
+
+    /// Route Request `command_options` byte for MTOR RREQ.
+    ///
+    /// The two-bit many-to-one sub-field occupies bits 3-4:
+    /// value 1 (`0x08`) means a Route Record table is available, value 2
+    /// (`0x10`) means it is not, and value 3 (`0x18`) is reserved.
+    #[inline]
+    #[must_use = "the options byte is only encoded"]
+    pub const fn rreq_options(self) -> u8 {
+        match self {
+            Self::HighRam => 0x08,
+            Self::LowRam => 0x10,
+        }
+    }
+}
+
+/// A source route table entry — stores the full relay path to a destination.
+/// Populated from incoming Route Record commands at the concentrator.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct SourceRouteEntry {
+    /// Whether this entry is occupied.
+    pub active:      bool,
+    /// Seconds since the route was learned or last carried a frame.
+    pub age:         u16,
+    /// The device the route leads to.
+    pub destination: ShortAddress,
+    /// The relays from the destination's side towards the concentrator, as
+    /// the Route Record listed them.
+    pub relay_list:  heapless::Vec<ShortAddress, MAX_SOURCE_ROUTE_RELAYS>,
+}
+
+impl SourceRouteEntry {
+    /// A free entry.
+    const fn empty() -> Self {
+        Self {
+            active:      false,
+            age:         0,
+            destination: ShortAddress(0xFFFF),
+            relay_list:  heapless::Vec::new(),
+        }
+    }
+
+    /// Take `relay_list` (at most [`MAX_SOURCE_ROUTE_RELAYS`] relays) as the
+    /// route to `destination`, restarting its age.
+    fn learn(&mut self, destination: ShortAddress, relay_list: &[ShortAddress]) {
+        self.destination = destination;
+        self.relay_list.clear();
+        self.relay_list.extend(relay_list.iter().take(MAX_SOURCE_ROUTE_RELAYS).copied());
+        self.age = 0;
+        self.active = true;
+    }
+
+    /// Whether this entry holds the route to `destination`.
+    fn routes_to(&self, destination: ShortAddress) -> bool { self.active && self.destination == destination }
+}
+
+/// Source Route Table — the relay paths a concentrator learned.
+///
+/// The paths come from Route Record commands. When sending data to a device,
+/// the concentrator looks up the path here and attaches it as a source route
+/// subframe.
+///
+/// `repr(transparent)`: the table is its entries, a zero-length array in
+/// images without `router`.
+#[repr(transparent)]
+pub struct SourceRouteTable {
+    /// The entries, free ones included.
+    entries: [SourceRouteEntry; MAX_SOURCE_ROUTES],
+}
+
+impl SourceRouteTable {
+    /// Age all entries by elapsed seconds and expire those exceeding `max_age`.
+    #[inline]
+    pub fn age_and_expire(&mut self, elapsed_secs: u16, max_age: u16) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.active) {
+            entry.age = entry.age.saturating_add(elapsed_secs);
+            if entry.age > max_age {
+                entry.active = false;
+                log::debug!("[NWK] Source route to 0x{:04X} expired (age={})", entry.destination.0, entry.age);
+            }
+        }
+    }
+
+    /// Age all entries by elapsed seconds without imposing an
+    /// implementation-specific expiry policy.
+    #[inline]
+    pub fn age_by(&mut self, elapsed_secs: u16) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.active) {
+            entry.age = entry.age.saturating_add(elapsed_secs);
+        }
+    }
+
+    /// Current age of a stored source route, in seconds.
+    #[inline]
+    #[must_use = "the age is only looked up"]
+    pub fn entry_age(&self, destination: ShortAddress) -> Option<u16> {
+        self.entries.iter().find(|entry| entry.routes_to(destination)).map(|entry| entry.age)
+    }
+
+    /// Insert or update a source route for a destination.
+    #[inline]
+    pub fn insert(&mut self, destination: ShortAddress, relay_list: &[ShortAddress]) {
+        // An existing entry for the destination, else a free one, else the
+        // oldest one is evicted.
+        let target = if let Some(index) = self.entries.iter().position(|entry| entry.routes_to(destination)) {
+            self.entries.get_mut(index)
+        } else if let Some(index) = self.entries.iter().position(|entry| !entry.active) {
+            self.entries.get_mut(index)
+        } else {
+            self.entries.iter_mut().filter(|entry| entry.active).max_by_key(|entry| entry.age)
+        };
+        if let Some(slot) = target {
+            slot.learn(destination, relay_list);
+        }
+    }
+
+    /// Whether no source route is stored.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+
+    /// Number of active entries.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn len(&self) -> usize { self.entries.iter().filter(|entry| entry.active).count() }
+
+    /// Look up the source route (relay list) for a destination.
+    #[inline]
+    #[must_use = "the route is only looked up"]
+    pub fn lookup(&self, destination: ShortAddress) -> Option<&[ShortAddress]> {
+        self.entries.iter().find(|entry| entry.routes_to(destination)).map(|entry| entry.relay_list.as_slice())
+    }
+
+    /// An empty table.
+    #[inline]
+    #[must_use = "the table is only built"]
+    pub fn new() -> Self { Self { entries: array::from_fn(|_| SourceRouteEntry::empty()) } }
+
+    /// Restart the idle age of a source route that just carried a frame.
+    #[inline]
+    pub fn note_used(&mut self, destination: ShortAddress) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.routes_to(destination)) {
+            entry.age = 0;
+        }
+    }
+
+    /// Remove a source route entry.
+    #[inline]
+    pub fn remove(&mut self, destination: ShortAddress) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.routes_to(destination)) {
+            entry.active = false;
+        }
+    }
+}
+
+impl Default for SourceRouteTable {
+    #[inline]
+    fn default() -> Self { Self::new() }
+}
+
+/// Route table entry status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "zigbee-zdo and kufuchs1/pmg24_rust map every status to its Mgmt_Rtg_rsp code; the wildcard arm belongs \
+              to the integration step"
+)]
 pub enum RouteStatus {
+    /// The route is usable.
     Active,
-    DiscoveryUnderway,
+    /// The route discovery failed.
     DiscoveryFailed,
+    /// A route discovery for the destination is in progress.
+    DiscoveryUnderway,
+    /// The entry holds no route.
     Inactive,
+    /// The route is being validated.
     ValidationUnderway,
 }
 
-/// A single routing table entry (Zigbee spec Table 3-62)
+/// A single routing table entry (Zigbee spec Table 3-62).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per Table 3-62 flag, which kufuchs1/pmg24_rust reads field by field for its routing table \
+              diagnostics; flag accessors belong to the integration step"
+)]
 pub struct RouteEntry {
+    /// Whether this entry is occupied.
+    pub active: bool,
+    /// Age counter for expiration.
+    pub age: u16,
+    /// The destination's short address.
     pub destination: ShortAddress,
-    pub next_hop: ShortAddress,
-    pub status: RouteStatus,
-    /// Whether the destination is a concentrator (many-to-one)
+    /// Whether the destination is a group address.
+    pub group_id: bool,
+    /// Whether the destination is a concentrator (many-to-one).
     pub many_to_one: bool,
-    /// Whether a route record is required
-    pub route_record_required: bool,
+    /// The neighbor frames to the destination are sent to.
+    pub next_hop: ShortAddress,
+    /// Path cost (sum of link costs along the route).
+    pub path_cost: u8,
     /// Concentrators without a Route Record table require a Route Record
     /// before every data frame.
     pub route_record_every_frame: bool,
-    /// Whether the destination is a group address
-    pub group_id: bool,
-    /// Path cost (sum of link costs along the route)
-    pub path_cost: u8,
-    /// Age counter for expiration
-    pub age: u16,
-    pub active: bool,
+    /// Whether a route record is required.
+    pub route_record_required: bool,
+    /// The route's state.
+    pub status: RouteStatus,
 }
 
 impl RouteEntry {
-    fn empty() -> Self {
+    /// A free entry.
+    const fn empty() -> Self {
         Self {
-            destination: ShortAddress(0xFFFF),
-            next_hop: ShortAddress(0xFFFF),
-            status: RouteStatus::Inactive,
-            many_to_one: false,
-            route_record_required: false,
-            route_record_every_frame: false,
-            group_id: false,
-            path_cost: 0xFF,
-            age: 0,
             active: false,
+            age: 0,
+            destination: ShortAddress(0xFFFF),
+            group_id: false,
+            many_to_one: false,
+            next_hop: ShortAddress(0xFFFF),
+            path_cost: 0xFF,
+            route_record_every_frame: false,
+            route_record_required: false,
+            status: RouteStatus::Inactive,
         }
+    }
+
+    /// Whether this entry is occupied by `destination`, whatever its status.
+    fn holds(&self, destination: ShortAddress) -> bool { self.active && self.destination == destination }
+
+    /// Whether this entry holds a usable route to `destination`.
+    fn is_active_route_to(&self, destination: ShortAddress) -> bool {
+        self.holds(destination) && self.status == RouteStatus::Active
+    }
+
+    /// Whether this entry is the route to `destination` its discovery is
+    /// still underway for.
+    fn is_discovering(&self, destination: ShortAddress) -> bool {
+        self.destination == destination && self.status == RouteStatus::DiscoveryUnderway
     }
 }
 
@@ -272,87 +366,313 @@ impl RouteEntry {
 /// originator, so the ID alone is ambiguous on any router that relays
 /// discoveries for several devices.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RouteDiscovery {
-    pub request_id:    u8,
+    /// Whether this entry is occupied.
+    pub active:        bool,
+    /// The destination the route is discovered for.
+    pub destination:   ShortAddress,
+    /// Lowest accumulated cost from the originator to this device.
+    pub forward_cost:  u8,
     /// Network address of the device that initiated the route request.
     pub originator:    ShortAddress,
-    pub destination:   ShortAddress,
+    /// The originator's route request identifier.
+    pub request_id:    u8,
+    /// Lowest cost reported back from the destination to this device.
+    pub residual_cost: u8,
     /// Neighbour that sent the lowest-cost copy of the route request: the
     /// next hop a Route Reply is forwarded to on its way to the originator.
     pub sender:        ShortAddress,
-    /// Lowest accumulated cost from the originator to this device.
-    pub forward_cost:  u8,
-    /// Lowest cost reported back from the destination to this device.
-    pub residual_cost: u8,
+    /// When the discovery started (µs of the platform clock).
     pub timestamp:     u32,
-    pub active:        bool,
 }
 
 impl RouteDiscovery {
-    fn empty() -> Self {
+    /// A free entry.
+    const fn empty() -> Self {
         Self {
-            request_id:    0,
-            originator:    ShortAddress(0xFFFF),
-            destination:   ShortAddress(0xFFFF),
-            sender:        ShortAddress(0xFFFF),
-            forward_cost:  0xFF,
-            residual_cost: 0xFF,
-            timestamp:     0,
             active:        false,
+            destination:   ShortAddress(0xFFFF),
+            forward_cost:  0xFF,
+            originator:    ShortAddress(0xFFFF),
+            request_id:    0,
+            residual_cost: 0xFF,
+            sender:        ShortAddress(0xFFFF),
+            timestamp:     0,
         }
+    }
+
+    /// Whether this entry is a live discovery with request ID `request_id`,
+    /// whoever originated it.
+    const fn has_request_id(&self, request_id: u8) -> bool { self.active && self.request_id == request_id }
+
+    /// Whether this entry is the live discovery (`originator`, `request_id`).
+    const fn is(&self, originator: ShortAddress, request_id: u8) -> bool {
+        self.active && self.originator.0 == originator.0 && self.request_id == request_id
     }
 }
 
+/// The routing table or the route discovery table is full and no entry may
+/// be reclaimed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TableFull;
+
 /// NWK routing table — supports both tree and AODV mesh routing.
+///
+/// `repr(C)`: both tables are zero-length arrays in images without `router`.
+#[repr(C)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-tests names `routing::RoutingTable`; the rename belongs to the integration step"
+)]
 pub struct RoutingTable {
-    routes:      [RouteEntry; MAX_ROUTES],
+    /// The route discovery table, free entries included.
     discoveries: [RouteDiscovery; MAX_ROUTE_DISCOVERIES],
+    /// The routing table, free entries included.
+    routes:      [RouteEntry; MAX_ROUTES],
 }
 
 impl RoutingTable {
+    /// Add a pending route discovery.
+    ///
+    /// # Errors
+    ///
+    /// [`TableFull`] when the route discovery table has no free entry.
+    #[inline]
+    pub fn add_discovery(&mut self, discovery: RouteDiscovery) -> Result<(), TableFull> {
+        let slot = self.discoveries.iter_mut().find(|slot| !slot.active).ok_or(TableFull)?;
+        *slot = discovery;
+        slot.active = true;
+        Ok(())
+    }
+
+    /// Age all route entries by elapsed seconds.
+    #[inline]
+    pub fn age_by(&mut self, elapsed_secs: u16) {
+        for route in self.routes.iter_mut().filter(|route| route.active) {
+            route.age = route.age.saturating_add(elapsed_secs);
+        }
+    }
+
+    /// Clear a one-shot Route Record requirement after successful transmission.
+    ///
+    /// Low-RAM concentrators have no Route Record table and therefore require
+    /// a fresh Route Record before every data frame.
+    #[inline]
+    pub fn clear_route_record_required(&mut self, destination: ShortAddress) {
+        if let Some(entry) = self.routes.iter_mut().find(|route| route.holds(destination))
+            && !entry.route_record_every_frame
+        {
+            entry.route_record_required = false;
+        }
+    }
+
+    /// Complete a route discovery by request ID alone.
+    ///
+    /// Ambiguous on a router that relays discoveries for several
+    /// originators; prefer [`Self::complete_discovery_for`].
+    #[inline]
+    pub fn complete_discovery(&mut self, request_id: u8) {
+        if let Some(discovery) = self.discoveries.iter_mut().find(|discovery| discovery.has_request_id(request_id)) {
+            discovery.active = false;
+        }
+    }
+
+    /// Complete the route discovery identified by (`originator`,
+    /// `request_id`).
+    #[inline]
+    pub fn complete_discovery_for(&mut self, originator: ShortAddress, request_id: u8) {
+        if let Some(discovery) = self.find_discovery_for_mut(originator, request_id) {
+            discovery.active = false;
+        }
+    }
+
+    /// Active route discovery table entries.
+    #[inline]
+    pub fn discoveries(&self) -> impl Iterator<Item = &RouteDiscovery> {
+        self.discoveries.iter().filter(|discovery| discovery.active)
+    }
+
+    /// Fail discoveries that have been active longer than `max_age` ticks.
+    #[inline]
+    pub fn expire_discoveries(&mut self, max_age: u32, current_time: u32) {
+        for discovery in self.discoveries.iter_mut().filter(|discovery| discovery.active) {
+            let elapsed = current_time.wrapping_sub(discovery.timestamp);
+            if elapsed > max_age {
+                log::debug!(
+                    "[NWK] Route discovery for 0x{:04X} timed out (elapsed={})",
+                    discovery.destination.0,
+                    elapsed
+                );
+                Self::fail_discovery_entry(discovery, &mut self.routes);
+            }
+        }
+    }
+
+    /// Retire normal routes that have been idle for longer than `max_age`
+    /// seconds.
+    ///
+    /// Many-to-one routes are kept: they are refreshed by the concentrator's
+    /// periodic MTOR and must not be rediscovered on demand. A route whose
+    /// discovery is underway is left to [`Self::expire_discoveries`].
+    #[inline]
+    pub fn expire_stale(&mut self, max_age: u16) {
+        for route in self
+            .routes
+            .iter_mut()
+            .filter(|route| route.active && !route.many_to_one && route.status != RouteStatus::DiscoveryUnderway)
+        {
+            if route.age > max_age {
+                route.status = RouteStatus::Inactive;
+                route.active = false;
+                log::debug!("[NWK] Route to 0x{:04X} expired (age={})", route.destination.0, route.age);
+            }
+        }
+    }
+
+    /// Abandon a route discovery that never reached the air.
+    ///
+    /// Route discovery state is installed *before* the Route Request is
+    /// transmitted, so a burst of data requests for the same destination
+    /// cannot flood the mesh. When the transmission itself fails — no network
+    /// key, an exhausted frame-counter reservation, a MAC error — nothing was
+    /// broadcast, so the record must not keep suppressing the immediate retry
+    /// either. The route entry is left in [`RouteStatus::DiscoveryFailed`],
+    /// the same state [`RoutingTable::expire_discoveries`] leaves behind.
+    #[inline]
+    pub fn fail_discovery(&mut self, request_id: u8) {
+        let Some(discovery) = self.discoveries.iter_mut().find(|discovery| discovery.has_request_id(request_id)) else {
+            return;
+        };
+        Self::fail_discovery_entry(discovery, &mut self.routes);
+    }
+
+    /// End `discovery` and leave the route it was for in
+    /// [`RouteStatus::DiscoveryFailed`].
+    fn fail_discovery_entry(discovery: &mut RouteDiscovery, routes: &mut [RouteEntry]) {
+        discovery.active = false;
+        let destination = discovery.destination;
+        if let Some(route) = routes.iter_mut().find(|route| route.is_discovering(destination)) {
+            route.status = RouteStatus::DiscoveryFailed;
+        }
+    }
+
+    /// Abandon the route discovery identified by (`originator`,
+    /// `request_id`); see [`Self::fail_discovery`].
+    #[inline]
+    pub fn fail_discovery_for(&mut self, originator: ShortAddress, request_id: u8) {
+        let Some(discovery) = self.discoveries.iter_mut().find(|discovery| discovery.is(originator, request_id)) else {
+            return;
+        };
+        Self::fail_discovery_entry(discovery, &mut self.routes);
+    }
+
+    /// Find a pending route discovery by request ID alone.
+    ///
+    /// Ambiguous on a router that relays discoveries for several
+    /// originators; prefer [`Self::find_discovery_for`].
+    #[inline]
+    #[must_use = "the discovery is only looked up"]
+    pub fn find_discovery(&self, request_id: u8) -> Option<&RouteDiscovery> {
+        self.discoveries.iter().find(|discovery| discovery.has_request_id(request_id))
+    }
+
+    /// The route discovery identified by (`originator`, `request_id`).
+    #[inline]
+    #[must_use = "the discovery is only looked up"]
+    pub fn find_discovery_for(&self, originator: ShortAddress, request_id: u8) -> Option<&RouteDiscovery> {
+        self.discoveries.iter().find(|discovery| discovery.is(originator, request_id))
+    }
+
+    /// Mutable access to the route discovery identified by (`originator`,
+    /// `request_id`).
+    #[inline]
+    pub fn find_discovery_for_mut(&mut self, originator: ShortAddress, request_id: u8) -> Option<&mut RouteDiscovery> {
+        self.discoveries.iter_mut().find(|discovery| discovery.is(originator, request_id))
+    }
+
+    /// Look up a route entry for a destination (read-only).
+    #[inline]
+    #[must_use = "the route is only looked up"]
+    pub fn get_entry(&self, destination: ShortAddress) -> Option<&RouteEntry> {
+        self.routes.iter().find(|route| route.is_active_route_to(destination))
+    }
+
+    /// Whether a route discovery for `destination` is still outstanding.
+    ///
+    /// Used to suppress repeated Route Requests while an earlier discovery
+    /// for the same destination is still within its timeout window.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn has_active_discovery(&self, destination: ShortAddress) -> bool {
+        self.discoveries.iter().any(|discovery| discovery.active && discovery.destination == destination)
+    }
+
+    /// Whether a many-to-one route was retired after failure and has not yet
+    /// been replaced by a new MTOR discovery.
+    ///
+    /// R22 explicitly forbids automatic rediscovery of a failed many-to-one
+    /// route. Keeping this tombstone prevents tree/parent fallback from
+    /// silently reusing the destination until a new MTOR Route Request
+    /// installs an active entry.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn has_failed_many_to_one(&self, destination: ShortAddress) -> bool {
+        if self.get_entry(destination).is_some() {
+            return false;
+        }
+        self.routes.iter().any(|route| !route.active && route.destination == destination && route.many_to_one)
+    }
+
+    /// Whether no route is active.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+
+    /// Iterate over active route entries.
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = &RouteEntry> { self.routes.iter().filter(|route| route.active) }
+
+    /// Number of active routes.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn len(&self) -> usize { self.routes.iter().filter(|route| route.active).count() }
+
+    /// Mark a route as discovery underway.
+    #[inline]
+    pub fn mark_discovery(&mut self, destination: ShortAddress) {
+        if let Some(entry) = self.routes.iter_mut().find(|route| route.holds(destination)) {
+            entry.status = RouteStatus::DiscoveryUnderway;
+        }
+    }
+
+    /// An empty routing table and route discovery table.
+    #[inline]
+    #[must_use = "the table is only built"]
     pub fn new() -> Self {
         Self {
-            routes:      core::array::from_fn(|_| RouteEntry::empty()),
-            discoveries: core::array::from_fn(|_| RouteDiscovery::empty()),
+            discoveries: array::from_fn(|_| RouteDiscovery::empty()),
+            routes:      array::from_fn(|_| RouteEntry::empty()),
         }
     }
 
     /// Look up the next hop for a destination.
+    #[inline]
+    #[must_use = "the next hop is only looked up"]
     pub fn next_hop(&self, destination: ShortAddress) -> Option<ShortAddress> {
-        self.routes
-            .iter()
-            .find(|r| r.active && r.destination == destination && r.status == RouteStatus::Active)
-            .map(|r| r.next_hop)
+        self.get_entry(destination).map(|route| route.next_hop)
     }
 
-    /// Add or update a route entry.
-    #[allow(clippy::result_unit_err)]
-    pub fn update_route(&mut self, destination: ShortAddress, next_hop: ShortAddress, cost: u8) -> Result<(), ()> {
-        // Update existing
-        if let Some(entry) = self.routes.iter_mut().find(|r| r.active && r.destination == destination) {
-            entry.next_hop = next_hop;
-            entry.path_cost = cost;
-            entry.status = RouteStatus::Active;
+    /// A frame was delivered to `next_hop` on the route to `destination`:
+    /// the route is in use, so its idle age restarts.
+    #[inline]
+    pub fn note_used(&mut self, destination: ShortAddress, next_hop: ShortAddress) {
+        if let Some(entry) =
+            self.routes.iter_mut().find(|route| route.is_active_route_to(destination) && route.next_hop == next_hop)
+        {
             entry.age = 0;
-            return Ok(());
         }
-
-        let Some(slot) = self.reclaim_slot() else {
-            return Err(());
-        };
-        *slot = RouteEntry {
-            destination,
-            next_hop,
-            status: RouteStatus::Active,
-            many_to_one: false,
-            route_record_required: false,
-            route_record_every_frame: false,
-            group_id: false,
-            path_cost: cost,
-            age: 0,
-            active: true,
-        };
-        Ok(())
     }
 
     /// The slot a new route may take when no entry exists for its destination.
@@ -374,49 +694,34 @@ impl RoutingTable {
     /// MTOR, and R22 forbids rediscovering it on demand.
     fn reclaim_slot(&mut self) -> Option<&mut RouteEntry> {
         let routes = &self.routes;
+        let oldest = |reclaimable: fn(&RouteEntry) -> bool| {
+            routes
+                .iter()
+                .enumerate()
+                .filter(|&(_, route)| reclaimable(route))
+                .max_by_key(|&(_, route)| route.age)
+                .map(|(index, _)| index)
+        };
         let index = routes
             .iter()
-            .position(|r| !r.active && !r.many_to_one)
+            .position(|route| !route.active && !route.many_to_one)
+            .or_else(|| oldest(|route| route.active && route.status != RouteStatus::Active))
             .or_else(|| {
-                (0..routes.len())
-                    .filter(|&i| routes[i].active && routes[i].status != RouteStatus::Active)
-                    .max_by_key(|&i| routes[i].age)
+                oldest(|route| {
+                    route.active
+                        && route.status == RouteStatus::Active
+                        && !route.many_to_one
+                        && route.age >= ROUTE_EVICTION_MIN_AGE_SECS
+                })
             })
-            .or_else(|| {
-                (0..routes.len())
-                    .filter(|&i| {
-                        let r = &routes[i];
-                        r.active
-                            && r.status == RouteStatus::Active
-                            && !r.many_to_one
-                            && r.age >= ROUTE_EVICTION_MIN_AGE_SECS
-                    })
-                    .max_by_key(|&i| routes[i].age)
-            })
-            .or_else(|| routes.iter().position(|r| !r.active))?;
-        Some(&mut self.routes[index])
-    }
-
-    /// A frame was delivered to `next_hop` on the route to `destination`:
-    /// the route is in use, so its idle age restarts.
-    pub fn note_used(&mut self, destination: ShortAddress, next_hop: ShortAddress) {
-        if let Some(entry) = self.routes.iter_mut().find(|r| {
-            r.active && r.status == RouteStatus::Active && r.destination == destination && r.next_hop == next_hop
-        }) {
-            entry.age = 0;
-        }
-    }
-
-    /// Mark a route as discovery underway.
-    pub fn mark_discovery(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self.routes.iter_mut().find(|r| r.active && r.destination == destination) {
-            entry.status = RouteStatus::DiscoveryUnderway;
-        }
+            .or_else(|| routes.iter().position(|route| !route.active))?;
+        self.routes.get_mut(index)
     }
 
     /// Remove a route.
+    #[inline]
     pub fn remove(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self.routes.iter_mut().find(|r| r.active && r.destination == destination) {
+        if let Some(entry) = self.routes.iter_mut().find(|route| route.holds(destination)) {
             entry.active = false;
             entry.status = RouteStatus::Inactive;
         }
@@ -425,119 +730,25 @@ impl RoutingTable {
     /// Remove every normal route to `addr` or through `addr` as next hop: the
     /// address no longer names a device. Many-to-one routes keep their own
     /// failure path (R22 §3.6.3.7.1), so their tombstones stay meaningful.
+    #[inline]
     pub fn remove_through(&mut self, addr: ShortAddress) {
         for entry in self
             .routes
             .iter_mut()
-            .filter(|r| r.active && !r.many_to_one && (r.destination == addr || r.next_hop == addr))
+            .filter(|route| route.active && !route.many_to_one && (route.destination == addr || route.next_hop == addr))
         {
             entry.active = false;
             entry.status = RouteStatus::Inactive;
         }
     }
 
-    /// Add a pending route discovery.
-    #[allow(clippy::result_unit_err)]
-    pub fn add_discovery(&mut self, discovery: RouteDiscovery) -> Result<(), ()> {
-        if let Some(slot) = self.discoveries.iter_mut().find(|d| !d.active) {
-            *slot = discovery;
-            slot.active = true;
-            Ok(())
-        } else {
-            Err(())
-        }
-    }
-
-    /// Active route discovery table entries.
-    pub fn discoveries(&self) -> impl Iterator<Item = &RouteDiscovery> { self.discoveries.iter().filter(|d| d.active) }
-
-    /// The route discovery identified by (`originator`, `request_id`).
-    pub fn find_discovery_for(&self, originator: ShortAddress, request_id: u8) -> Option<&RouteDiscovery> {
-        self.discoveries.iter().find(|d| d.active && d.originator == originator && d.request_id == request_id)
-    }
-
-    /// Mutable access to the route discovery identified by (`originator`,
-    /// `request_id`).
-    pub fn find_discovery_for_mut(&mut self, originator: ShortAddress, request_id: u8) -> Option<&mut RouteDiscovery> {
-        self.discoveries.iter_mut().find(|d| d.active && d.originator == originator && d.request_id == request_id)
-    }
-
-    /// Complete the route discovery identified by (`originator`,
-    /// `request_id`).
-    pub fn complete_discovery_for(&mut self, originator: ShortAddress, request_id: u8) {
-        if let Some(d) = self.find_discovery_for_mut(originator, request_id) {
-            d.active = false;
-        }
-    }
-
-    /// Find a pending route discovery by request ID alone.
-    ///
-    /// Ambiguous on a router that relays discoveries for several
-    /// originators; prefer [`Self::find_discovery_for`].
-    pub fn find_discovery(&self, request_id: u8) -> Option<&RouteDiscovery> {
-        self.discoveries.iter().find(|d| d.active && d.request_id == request_id)
-    }
-
-    /// Whether a route discovery for `destination` is still outstanding.
-    ///
-    /// Used to suppress repeated Route Requests while an earlier discovery
-    /// for the same destination is still within its timeout window.
-    pub fn has_active_discovery(&self, destination: ShortAddress) -> bool {
-        self.discoveries.iter().any(|d| d.active && d.destination == destination)
-    }
-
-    /// Abandon a route discovery that never reached the air.
-    ///
-    /// Route discovery state is installed *before* the Route Request is
-    /// transmitted, so a burst of data requests for the same destination
-    /// cannot flood the mesh. When the transmission itself fails — no network
-    /// key, an exhausted frame-counter reservation, a MAC error — nothing was
-    /// broadcast, so the record must not keep suppressing the immediate retry
-    /// either. The route entry is left in [`RouteStatus::DiscoveryFailed`],
-    /// the same state [`RoutingTable::expire_discoveries`] leaves behind.
-    pub fn fail_discovery(&mut self, request_id: u8) {
-        let Some(disc) = self.discoveries.iter_mut().find(|d| d.active && d.request_id == request_id) else {
-            return;
-        };
-        Self::fail_discovery_entry(disc, &mut self.routes);
-    }
-
-    /// Abandon the route discovery identified by (`originator`,
-    /// `request_id`); see [`Self::fail_discovery`].
-    pub fn fail_discovery_for(&mut self, originator: ShortAddress, request_id: u8) {
-        let Some(disc) =
-            self.discoveries.iter_mut().find(|d| d.active && d.originator == originator && d.request_id == request_id)
-        else {
-            return;
-        };
-        Self::fail_discovery_entry(disc, &mut self.routes);
-    }
-
-    fn fail_discovery_entry(disc: &mut RouteDiscovery, routes: &mut [RouteEntry]) {
-        disc.active = false;
-        let destination = disc.destination;
-        if let Some(route) =
-            routes.iter_mut().find(|r| r.destination == destination && r.status == RouteStatus::DiscoveryUnderway)
-        {
-            route.status = RouteStatus::DiscoveryFailed;
-        }
-    }
-
-    /// Complete a route discovery by request ID alone.
-    ///
-    /// Ambiguous on a router that relays discoveries for several
-    /// originators; prefer [`Self::complete_discovery_for`].
-    pub fn complete_discovery(&mut self, request_id: u8) {
-        if let Some(d) = self.discoveries.iter_mut().find(|d| d.active && d.request_id == request_id) {
-            d.active = false;
-        }
-    }
-
-    /// Tree routing: calculate next hop using CSkip algorithm.
+    /// Tree routing: calculate next hop using `CSkip` algorithm.
     ///
     /// For tree topology, the next hop is either:
     /// - Parent (if destination is outside our subtree)
     /// - One of our children (if destination is in their subtree)
+    #[inline]
+    #[must_use = "the next hop is only computed"]
     pub fn tree_route(
         &self,
         our_addr: ShortAddress,
@@ -546,60 +757,64 @@ impl RoutingTable {
         max_routers: u8,
         max_depth: u8,
     ) -> Option<ShortAddress> {
-        let cskip = cskip_value(depth, max_routers, max_depth);
+        let cskip = u32::from(cskip_value(depth, max_routers, max_depth));
         if cskip == 0 {
             return None; // Leaf node, must route to parent
         }
 
-        let dst = dst_addr.0 as u32;
-        let our = our_addr.0 as u32;
+        let dst = u32::from(dst_addr.0);
+        let our = u32::from(our_addr.0);
 
-        // Is destination in our address space?
-        if dst > our && dst < our + cskip as u32 {
-            // Destination is one of our children
-            // Find which child subtree it belongs to
-            for i in 1..=max_routers as u32 {
-                let child_addr = our + (i - 1) * cskip as u32 + 1;
-                if dst >= child_addr && dst < child_addr + cskip as u32 {
-                    return Some(ShortAddress(child_addr as u16));
-                }
+        // Not in our address space: route to the parent. (The sums stay far
+        // below `u32::MAX`: addresses and `CSkip` are 16-bit.)
+        if dst <= our || dst >= our.saturating_add(cskip) {
+            return None;
+        }
+        // Destination is one of our children: find which child subtree it
+        // belongs to.
+        for child in 0..u32::from(max_routers) {
+            let child_addr = our.saturating_add(child.saturating_mul(cskip)).saturating_add(1);
+            if dst >= child_addr && dst < child_addr.saturating_add(cskip) {
+                // `child_addr <= dst`, so it is a 16-bit address.
+                return u16::try_from(child_addr).ok().map(ShortAddress);
             }
-            // Must be an end device child (address = our + Rm*Cskip + n)
-            Some(ShortAddress(dst as u16))
-        } else {
-            None // Not in our subtree, route to parent
         }
+        // Must be an end device child (address = our + Rm*Cskip + n)
+        Some(dst_addr)
     }
 
-    /// Age all route entries by elapsed seconds.
-    pub fn age_by(&mut self, elapsed_secs: u16) {
-        for route in self.routes.iter_mut().filter(|r| r.active) {
-            route.age = route.age.saturating_add(elapsed_secs);
-        }
-    }
-
-    /// Number of active routes.
-    pub fn len(&self) -> usize { self.routes.iter().filter(|r| r.active).count() }
-
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
-
-    /// Look up a route entry for a destination (read-only).
-    pub fn get_entry(&self, destination: ShortAddress) -> Option<&RouteEntry> {
-        self.routes.iter().find(|r| r.active && r.destination == destination && r.status == RouteStatus::Active)
-    }
-
-    /// Whether a many-to-one route was retired after failure and has not yet
-    /// been replaced by a new MTOR discovery.
+    /// Add or update a route entry.
     ///
-    /// R22 explicitly forbids automatic rediscovery of a failed many-to-one
-    /// route. Keeping this tombstone prevents tree/parent fallback from
-    /// silently reusing the destination until a new MTOR Route Request
-    /// installs an active entry.
-    pub fn has_failed_many_to_one(&self, destination: ShortAddress) -> bool {
-        if self.get_entry(destination).is_some() {
-            return false;
+    /// # Errors
+    ///
+    /// [`TableFull`] when the destination has no entry and none may be
+    /// reclaimed.
+    #[inline]
+    pub fn update_route(
+        &mut self,
+        destination: ShortAddress,
+        next_hop: ShortAddress,
+        cost: u8,
+    ) -> Result<(), TableFull> {
+        // Update existing
+        if let Some(entry) = self.routes.iter_mut().find(|route| route.holds(destination)) {
+            entry.next_hop = next_hop;
+            entry.path_cost = cost;
+            entry.status = RouteStatus::Active;
+            entry.age = 0;
+            return Ok(());
         }
-        self.routes.iter().any(|route| !route.active && route.destination == destination && route.many_to_one)
+
+        let slot = self.reclaim_slot().ok_or(TableFull)?;
+        *slot = RouteEntry {
+            active: true,
+            destination,
+            next_hop,
+            path_cost: cost,
+            status: RouteStatus::Active,
+            ..RouteEntry::empty()
+        };
+        Ok(())
     }
 
     /// Add or update a route to a many-to-one concentrator.
@@ -607,14 +822,19 @@ impl RoutingTable {
     /// `concentrator_type` controls the Route Record cadence:
     /// - `LowRam`: always set because the concentrator has no route cache.
     /// - `HighRam`: set on a new path or when the next hop changes.
-    #[allow(clippy::result_unit_err)]
+    ///
+    /// # Errors
+    ///
+    /// [`TableFull`] when the concentrator has no entry and none may be
+    /// reclaimed.
+    #[inline]
     pub fn update_route_many_to_one(
         &mut self,
         destination: ShortAddress,
         next_hop: ShortAddress,
         cost: u8,
         concentrator_type: ConcentratorType,
-    ) -> Result<(), ()> {
+    ) -> Result<(), TableFull> {
         let no_route_cache = concentrator_type == ConcentratorType::LowRam;
 
         // Update an existing or retired entry for this destination before
@@ -635,203 +855,109 @@ impl RoutingTable {
             return Ok(());
         }
 
-        // Find empty slot
-        let new_entry = RouteEntry {
-            destination,
-            next_hop,
-            status: RouteStatus::Active,
-            many_to_one: true,
-            route_record_required: true, // Always required on first install
-            route_record_every_frame: no_route_cache,
-            group_id: false,
-            path_cost: cost,
-            age: 0,
+        let slot = self.reclaim_slot().ok_or(TableFull)?;
+        *slot = RouteEntry {
             active: true,
+            destination,
+            many_to_one: true,
+            next_hop,
+            path_cost: cost,
+            route_record_every_frame: no_route_cache,
+            // Always required on first install.
+            route_record_required: true,
+            status: RouteStatus::Active,
+            ..RouteEntry::empty()
         };
-
-        let Some(slot) = self.reclaim_slot() else {
-            return Err(());
-        };
-        *slot = new_entry;
         Ok(())
     }
-
-    /// Clear a one-shot Route Record requirement after successful transmission.
-    ///
-    /// Low-RAM concentrators have no Route Record table and therefore require
-    /// a fresh Route Record before every data frame.
-    pub fn clear_route_record_required(&mut self, destination: ShortAddress) {
-        if let Some(entry) = self.routes.iter_mut().find(|r| r.active && r.destination == destination)
-            && !entry.route_record_every_frame
-        {
-            entry.route_record_required = false;
-        }
-    }
-
-    /// Iterate over active route entries.
-    pub fn iter(&self) -> impl Iterator<Item = &RouteEntry> { self.routes.iter().filter(|r| r.active) }
-
-    /// Retire normal routes that have been idle for longer than `max_age`
-    /// seconds.
-    ///
-    /// Many-to-one routes are kept: they are refreshed by the concentrator's
-    /// periodic MTOR and must not be rediscovered on demand. A route whose
-    /// discovery is underway is left to [`Self::expire_discoveries`].
-    pub fn expire_stale(&mut self, max_age: u16) {
-        for route in
-            self.routes.iter_mut().filter(|r| r.active && !r.many_to_one && r.status != RouteStatus::DiscoveryUnderway)
-        {
-            if route.age > max_age {
-                route.status = RouteStatus::Inactive;
-                route.active = false;
-                log::debug!("[NWK] Route to 0x{:04X} expired (age={})", route.destination.0, route.age,);
-            }
-        }
-    }
-
-    /// Fail discoveries that have been active longer than `max_age` ticks.
-    pub fn expire_discoveries(&mut self, max_age: u32, current_time: u32) {
-        for disc in self.discoveries.iter_mut().filter(|d| d.active) {
-            let elapsed = current_time.wrapping_sub(disc.timestamp);
-            if elapsed > max_age {
-                disc.active = false;
-                // Update the corresponding route entry to DiscoveryFailed
-                if let Some(route) = self
-                    .routes
-                    .iter_mut()
-                    .find(|r| r.destination == disc.destination && r.status == RouteStatus::DiscoveryUnderway)
-                {
-                    route.status = RouteStatus::DiscoveryFailed;
-                }
-                log::debug!("[NWK] Route discovery for 0x{:04X} timed out (elapsed={})", disc.destination.0, elapsed,);
-            }
-        }
-    }
-}
-
-/// CSkip value calculation for tree addressing.
-///
-/// Spec form: `CSkip(d) = (1 + Cm - Rm - Cm * Rm^(Lm-d-1)) / (1 - Rm)` for
-/// `Rm != 1`. Both the numerator and the denominator of that expression are
-/// negative, so it is evaluated here in the algebraically identical unsigned
-/// form `(Cm * Rm^(Lm-d-1) + Rm - Cm - 1) / (Rm - 1)`.
-///
-/// `Rm^(Lm-d-1)` overflows 32 bits for ordinary parameters (for example the
-/// NIB defaults `Rm = 5`, `Lm = 15`, `d = 0`), and the result may exceed the
-/// 16-bit address space. Every step is therefore checked, and a value that
-/// cannot be represented yields 0 — "no tree route from here", which makes
-/// [`RoutingTable::tree_route`] fall through to the parent instead of routing
-/// on a wrapped, meaningless CSkip.
-fn cskip_value(depth: u8, max_routers: u8, max_depth: u8) -> u16 {
-    if depth >= max_depth {
-        return 0;
-    }
-    let rm = max_routers as u32;
-    if rm == 0 {
-        return 0;
-    }
-    if rm == 1 {
-        return 1;
-    }
-    let cm = 20u32; // max_children default
-    let remaining = max_depth as u32 - depth as u32 - 1;
-    let Some(rm_pow) = rm.checked_pow(remaining) else {
-        return 0;
-    };
-    let Some(numerator) = cm.checked_mul(rm_pow).and_then(|v| v.checked_add(rm)).and_then(|v| v.checked_sub(cm + 1))
-    else {
-        return 0;
-    };
-    let cskip = numerator / (rm - 1);
-    u16::try_from(cskip).unwrap_or(0)
 }
 
 impl Default for RoutingTable {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
-
-// ── Broadcast Transaction Record ──────────────────────────────
-
-/// Maximum BTR entries for broadcast deduplication
-#[cfg(feature = "router")]
-pub const MAX_BTR: usize = 16;
-#[cfg(not(feature = "router"))]
-pub const MAX_BTR: usize = 0;
 
 /// Broadcast Transaction Record — tracks seen broadcasts to prevent storms.
 /// Spec: Table 3-68.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct BtrEntry {
-    pub src_addr:   ShortAddress,
-    pub seq_number: u8,
-    /// Remaining lifetime in seconds (spec default: 9s =
-    /// nwkNetworkBroadcastDeliveryTime)
-    pub expiry:     u8,
+    /// Whether this entry is occupied.
     pub active:     bool,
+    /// Remaining lifetime in seconds (spec default: 9s =
+    /// `nwkNetworkBroadcastDeliveryTime`).
+    pub expiry:     u8,
+    /// NWK sequence number of the broadcast.
+    pub seq_number: u8,
+    /// NWK source of the broadcast.
+    pub src_addr:   ShortAddress,
 }
 
 impl BtrEntry {
-    fn empty() -> Self { Self { src_addr: ShortAddress(0xFFFF), seq_number: 0, expiry: 0, active: false } }
+    /// A free entry.
+    const fn empty() -> Self { Self { active: false, expiry: 0, seq_number: 0, src_addr: ShortAddress(0xFFFF) } }
 }
 
 /// BTR table for broadcast relay deduplication.
+///
+/// `repr(transparent)`: the table is its entries, a zero-length array in
+/// images without `router`.
+#[repr(transparent)]
 pub struct BtrTable {
+    /// The entries, free ones included.
     entries: [BtrEntry; MAX_BTR],
 }
 
 impl BtrTable {
-    pub fn new() -> Self { Self { entries: core::array::from_fn(|_| BtrEntry::empty()) } }
+    /// Age entries. Call every second.
+    #[inline]
+    pub fn age(&mut self) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.active) {
+            entry.expiry = entry.expiry.saturating_sub(1);
+            if entry.expiry == 0 {
+                entry.active = false;
+            }
+        }
+    }
 
     /// Check if this broadcast was already seen. Returns true if duplicate.
+    #[inline]
+    #[must_use = "the table is only queried"]
     pub fn is_duplicate(&self, src: ShortAddress, seq: u8) -> bool {
-        self.entries.iter().any(|e| e.active && e.src_addr == src && e.seq_number == seq)
+        self.entries.iter().any(|entry| entry.active && entry.src_addr == src && entry.seq_number == seq)
     }
 
     /// Whether every entry is live, so a new broadcast cannot be recorded.
-    pub fn is_full(&self) -> bool { self.entries.iter().all(|e| e.active) }
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn is_full(&self) -> bool { self.entries.iter().all(|entry| entry.active) }
 
-    /// Record a broadcast (must call after is_duplicate check).
+    /// An empty table.
+    #[inline]
+    #[must_use = "the table is only built"]
+    pub fn new() -> Self { Self { entries: array::from_fn(|_| BtrEntry::empty()) } }
+
+    /// Record a broadcast (must call after `is_duplicate` check).
     ///
     /// Returns `false` when the table is full. A live entry is never evicted
     /// (R22 §3.6.5): forgetting a broadcast that is still circulating would
     /// make this router accept and relay it again when a neighbour's copy
     /// arrives, so the caller drops the *new* broadcast instead — see
     /// [`Self::is_full`].
+    #[inline]
     pub fn record(&mut self, src: ShortAddress, seq: u8) -> bool {
-        let Some(slot) = self.entries.iter_mut().find(|e| !e.active) else {
+        let Some(slot) = self.entries.iter_mut().find(|entry| !entry.active) else {
             return false;
         };
-        *slot = BtrEntry { src_addr: src, seq_number: seq, expiry: 9, active: true };
+        *slot = BtrEntry { active: true, expiry: 9, seq_number: seq, src_addr: src };
         true
-    }
-
-    /// Age entries. Call every second.
-    pub fn age(&mut self) {
-        for e in self.entries.iter_mut() {
-            if e.active {
-                e.expiry = e.expiry.saturating_sub(1);
-                if e.expiry == 0 {
-                    e.active = false;
-                }
-            }
-        }
     }
 }
 
 impl Default for BtrTable {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
-
-// ── Broadcast transmission schedule (R22 §3.6.5, §3.6.3.5.2) ──
-
-/// Broadcasts this router still has to put on air: relays waiting out their
-/// jitter, and transmitted broadcasts kept for passive acknowledgement or
-/// Route Request retries.
-#[cfg(feature = "router")]
-pub const MAX_PENDING_BROADCASTS: usize = 4;
-/// Router neighbours remembered per broadcast as having relayed it.
-#[cfg(feature = "router")]
-pub const MAX_PASSIVE_ACK_NEIGHBORS: usize = 8;
 
 /// A broadcast this router transmits on a deadline instead of waiting for it
 /// in line.
@@ -847,43 +973,40 @@ pub const MAX_PASSIVE_ACK_NEIGHBORS: usize = 8;
 /// keeps draining the radio while a broadcast waits.
 #[cfg(feature = "router")]
 pub(crate) struct PendingBroadcast {
-    pub src:          ShortAddress,
-    pub seq:          u8,
+    /// When the next transmission is due.
+    pub deadline_us:  u32,
     /// The exact NWK frame put on air. A retransmission repeats it verbatim:
     /// it is the same broadcast transaction, not a new one, so neighbours
     /// that already received it drop the copy as a duplicate/replay.
-    pub frame:        heapless::Vec<u8, { crate::nlde::MAX_NWK_FRAME }>,
-    /// Transmissions still owed after the next one goes on air.
-    pub retries_left: u8,
-    /// When the next transmission is due.
-    pub deadline_us:  u32,
-    /// Whether the frame has been put on air at least once.
-    pub sent:         bool,
-    /// A forwarded Route Request: fixed retries, passive acks ignored.
-    pub rreq:         bool,
+    pub frame:        heapless::Vec<u8, MAX_NWK_FRAME>,
     /// MAC handle reused for every copy of a Route Request.
     pub handle:       u8,
     /// Neighbours heard (re)transmitting this broadcast.
     pub heard:        heapless::Vec<ShortAddress, MAX_PASSIVE_ACK_NEIGHBORS>,
+    /// Transmissions still owed after the next one goes on air.
+    pub retries_left: u8,
+    /// A forwarded Route Request: fixed retries, passive acks ignored.
+    pub rreq:         bool,
+    /// Whether the frame has been put on air at least once.
+    pub sent:         bool,
+    /// NWK sequence number of the broadcast.
+    pub seq:          u8,
+    /// NWK source of the broadcast.
+    pub src:          ShortAddress,
 }
 
 /// Broadcasts waiting for their next transmission deadline.
 #[cfg(feature = "router")]
 pub(crate) struct BroadcastTxTable {
+    /// The broadcasts, in no particular order.
     pub entries: heapless::Vec<PendingBroadcast, MAX_PENDING_BROADCASTS>,
 }
 
 #[cfg(feature = "router")]
 impl BroadcastTxTable {
-    pub const fn new() -> Self { Self { entries: heapless::Vec::new() } }
-
     /// Whether a broadcast that has not been put on air yet would be
     /// accepted by [`Self::schedule`].
-    pub fn can_schedule(&self) -> bool { !self.entries.is_full() || self.entries.iter().any(|e| e.sent) }
-
-    /// Entries still waiting for their first transmission. Only these can
-    /// make the schedule refuse a new broadcast.
-    fn unsent(&self) -> usize { self.entries.iter().filter(|e| !e.sent).count() }
+    pub fn can_schedule(&self) -> bool { !self.entries.is_full() || self.entries.iter().any(|entry| entry.sent) }
 
     /// Whether a queued Route Request forward may take an entry now.
     ///
@@ -891,11 +1014,25 @@ impl BroadcastTxTable {
     /// an ordinary relay: Route Request forwards wait in their own queue,
     /// whereas a relay that finds the schedule full is lost. One discovery
     /// flood heard over many neighbours therefore cannot crowd out a
-    /// Device_annce or a ZDO request broadcast arriving at the same time.
-    pub fn can_schedule_route_request(&self) -> bool { self.unsent() + 1 < MAX_PENDING_BROADCASTS }
+    /// `Device_annce` or a ZDO request broadcast arriving at the same time.
+    pub fn can_schedule_route_request(&self) -> bool { self.unsent() < MAX_PENDING_BROADCASTS.saturating_sub(1) }
 
-    /// Unsent Route Request forwards, for the schedule-full diagnostic.
-    pub fn unsent_route_requests(&self) -> usize { self.entries.iter().filter(|e| e.rreq && !e.sent).count() }
+    /// Drop every broadcast.
+    pub fn clear(&mut self) { self.entries.clear(); }
+
+    /// An empty schedule.
+    pub const fn new() -> Self { Self { entries: heapless::Vec::new() } }
+
+    /// Note that `by` was heard transmitting broadcast (`src`, `seq`).
+    pub fn note_relay(&mut self, src: ShortAddress, seq: u8, by: ShortAddress) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.src == src && entry.seq == seq)
+            && !entry.heard.contains(&by)
+        {
+            // A full list keeps the neighbours heard first; the others are
+            // waited for until the retries run out.
+            entry.heard.push(by).unwrap_or_default();
+        }
+    }
 
     /// Hold a broadcast for its next transmission.
     ///
@@ -910,8 +1047,8 @@ impl BroadcastTxTable {
             let victim = self
                 .entries
                 .iter()
-                .position(|e| e.sent && !e.rreq)
-                .or_else(|| self.entries.iter().position(|e| e.sent));
+                .position(|entry| entry.sent && !entry.rreq)
+                .or_else(|| self.entries.iter().position(|entry| entry.sent));
             if let Some(index) = victim {
                 self.entries.swap_remove(index);
             }
@@ -919,38 +1056,15 @@ impl BroadcastTxTable {
         self.entries.push(pending).is_ok()
     }
 
-    /// Note that `by` was heard transmitting broadcast (`src`, `seq`).
-    pub fn note_relay(&mut self, src: ShortAddress, seq: u8, by: ShortAddress) {
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.src == src && e.seq == seq)
-            && !entry.heard.contains(&by)
-        {
-            let _ = entry.heard.push(by);
-        }
+    /// Entries still waiting for their first transmission. Only these can
+    /// make the schedule refuse a new broadcast.
+    fn unsent(&self) -> usize { self.entries.iter().filter(|entry| !entry.sent).count() }
+
+    /// Unsent Route Request forwards, for the schedule-full diagnostic.
+    pub fn unsent_route_requests(&self) -> usize {
+        self.entries.iter().filter(|entry| entry.rreq && !entry.sent).count()
     }
-
-    pub fn clear(&mut self) { self.entries.clear(); }
 }
-
-// ── Route Request forwarding records ──────────────────────────
-
-/// Maximum route-request forwarding records.
-///
-/// One entry per (originator, route request ID) pair currently being
-/// propagated. Sized like the route discovery table: a router only has to
-/// remember the discoveries that are still inside their lifetime.
-#[cfg(feature = "router")]
-pub(crate) const MAX_RREQ_RECORDS: usize = 8;
-
-/// Lifetime of a route-request forwarding record, in seconds.
-///
-/// `nwkRouteDiscoveryTime` is 10 s; the record has to outlive the discovery it
-/// describes so a late duplicate of the *same* request cannot restart the
-/// propagation after the broadcast transaction record has already expired
-/// (BTR entries live 9 s).
-#[cfg(feature = "router")]
-const RREQ_RECORD_LIFETIME_SECS: u8 = 12;
-#[cfg(feature = "router")]
-const MAX_RREQ_SENDERS: usize = crate::neighbor::MAX_NEIGHBORS;
 
 /// A route request this device has already acted upon.
 ///
@@ -960,32 +1074,40 @@ const MAX_RREQ_SENDERS: usize = crate::neighbor::MAX_NEIGHBORS;
 /// this: a retry from the originator carries a fresh sequence number, so the
 /// broadcast transaction record no longer suppresses it.
 #[cfg(feature = "router")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct RreqRecord {
+    /// Whether this record is live.
+    active:           bool,
+    /// Seconds the record stays live.
+    expiry:           u8,
+    /// Best (lowest) accumulated cost this request has arrived with.
+    forward_cost:     u8,
+    /// NWK address of the device that originated the request.
     originator:       ShortAddress,
+    /// The originator's route request identifier.
     route_request_id: u8,
     /// Immediate neighbors whose copies were accepted at the current best
     /// cost. Retained so their interleaved MAC retries stay suppressed.
-    senders:          [ShortAddress; MAX_RREQ_SENDERS],
-    sender_count:     u8,
-    /// Best (lowest) accumulated cost this request has arrived with.
-    forward_cost:     u8,
-    expiry:           u8,
-    active:           bool,
+    senders:          heapless::Vec<ShortAddress, MAX_RREQ_SENDERS>,
 }
 
 #[cfg(feature = "router")]
 impl RreqRecord {
+    /// A free record.
     const fn empty() -> Self {
         Self {
+            active:           false,
+            expiry:           0,
+            forward_cost:     0xFF,
             originator:       ShortAddress(0xFFFF),
             route_request_id: 0,
-            senders:          [ShortAddress(0xFFFF); MAX_RREQ_SENDERS],
-            sender_count:     0,
-            forward_cost:     0xFF,
-            expiry:           0,
-            active:           false,
+            senders:          heapless::Vec::new(),
         }
+    }
+
+    /// Whether this is the live record of (`originator`, `route_request_id`).
+    fn is(&self, originator: ShortAddress, route_request_id: u8) -> bool {
+        self.active && self.originator == originator && self.route_request_id == route_request_id
     }
 }
 
@@ -996,13 +1118,12 @@ impl RreqRecord {
 /// be forwarded in the first place.
 #[cfg(feature = "router")]
 pub(crate) struct RreqRecordTable {
+    /// The records, free ones included.
     entries: [RreqRecord; MAX_RREQ_RECORDS],
 }
 
 #[cfg(feature = "router")]
 impl RreqRecordTable {
-    pub(crate) const fn new() -> Self { Self { entries: [RreqRecord::empty(); MAX_RREQ_RECORDS] } }
-
     /// Decide whether a route request may be acted upon, recording it.
     ///
     /// Returns `true` for a request that has not been seen inside the record
@@ -1017,71 +1138,48 @@ impl RreqRecordTable {
         sender: ShortAddress,
         forward_cost: u8,
     ) -> bool {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.active && e.originator == originator && e.route_request_id == route_request_id)
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.is(originator, route_request_id)) {
             if forward_cost > entry.forward_cost {
                 return false;
             }
+            if forward_cost == entry.forward_cost && entry.senders.contains(&sender) {
+                return false;
+            }
             if forward_cost < entry.forward_cost {
-                entry.senders[0] = sender;
-                entry.sender_count = 1;
-            } else {
-                let sender_count = usize::from(entry.sender_count);
-                if entry.senders[..sender_count].contains(&sender) {
-                    return false;
-                }
-                if sender_count == entry.senders.len() {
-                    return false;
-                }
-                entry.senders[sender_count] = sender;
-                entry.sender_count += 1;
+                entry.senders.clear();
+            }
+            // A full sender set takes no other equal-cost copy.
+            if entry.senders.push(sender).is_err() {
+                return false;
             }
             entry.forward_cost = forward_cost;
             entry.expiry = RREQ_RECORD_LIFETIME_SECS;
             return true;
         }
 
-        let slot = match self.entries.iter_mut().find(|entry| !entry.active) {
-            Some(slot) => slot,
-            // A live route-discovery entry cannot be evicted: without a free
-            // entry this device has no routing capacity for another request.
-            None => return false,
+        // A live route-discovery entry cannot be evicted: without a free
+        // entry this device has no routing capacity for another request.
+        let Some(slot) = self.entries.iter_mut().find(|entry| !entry.active) else {
+            return false;
         };
+        let mut senders = heapless::Vec::new();
+        if senders.push(sender).is_err() {
+            return false;
+        }
         *slot = RreqRecord {
+            active: true,
+            expiry: RREQ_RECORD_LIFETIME_SECS,
+            forward_cost,
             originator,
             route_request_id,
-            senders: {
-                let mut senders = [ShortAddress(0xFFFF); MAX_RREQ_SENDERS];
-                senders[0] = sender;
-                senders
-            },
-            sender_count: 1,
-            forward_cost,
-            expiry: RREQ_RECORD_LIFETIME_SECS,
-            active: true,
+            senders,
         };
         true
     }
 
-    /// Forget a request that could not allocate its corresponding routing
-    /// state. A device without both table entries has no routing capacity and
-    /// must not retain a half-created discovery.
-    pub(crate) fn remove(&mut self, originator: ShortAddress, route_request_id: u8) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.active && entry.originator == originator && entry.route_request_id == route_request_id)
-        {
-            entry.active = false;
-        }
-    }
-
     /// Age entries. Call every second.
     pub(crate) fn age(&mut self) {
-        for entry in self.entries.iter_mut().filter(|e| e.active) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.active) {
             entry.expiry = entry.expiry.saturating_sub(1);
             if entry.expiry == 0 {
                 entry.active = false;
@@ -1089,16 +1187,87 @@ impl RreqRecordTable {
         }
     }
 
+    /// No records.
+    pub(crate) const fn new() -> Self { Self { entries: [const { RreqRecord::empty() }; MAX_RREQ_RECORDS] } }
+
     /// Best cost recorded for a route request, while the record is still live.
     pub(crate) fn recorded_cost(&self, originator: ShortAddress, route_request_id: u8) -> Option<u8> {
-        self.entries
-            .iter()
-            .find(|e| e.active && e.originator == originator && e.route_request_id == route_request_id)
-            .map(|e| e.forward_cost)
+        self.entries.iter().find(|entry| entry.is(originator, route_request_id)).map(|entry| entry.forward_cost)
+    }
+
+    /// Forget a request that could not allocate its corresponding routing
+    /// state. A device without both table entries has no routing capacity and
+    /// must not retain a half-created discovery.
+    pub(crate) fn remove(&mut self, originator: ShortAddress, route_request_id: u8) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.is(originator, route_request_id)) {
+            entry.active = false;
+        }
     }
 }
 
 #[cfg(feature = "router")]
 impl Default for RreqRecordTable {
     fn default() -> Self { Self::new() }
+}
+
+/// Mix local timing and routing state for protocol jitter/neighbor selection.
+///
+/// Zigbee requires pseudo-random routing choices, not cryptographic entropy.
+/// Keeping this mixer inside NWK avoids pulling a platform entropy harvester
+/// and DRBG into constrained router images solely for a millisecond backoff.
+///
+/// Public because R22 requires the same class of non-cryptographic jitter
+/// above NWK as well — `apsParentAnnounceTimer` (§2.4.3.1.12) is drawn from it
+/// by ZDO. It must never be used where unpredictability matters: keys, frame
+/// counters, nonces and address selection against an adversary all require
+/// `PlatformServices::fill_random`.
+#[inline]
+#[must_use = "the sample is only computed"]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-zdo and zigbee-runtime call `routing::routing_random_sample`; the rename belongs to the \
+              integration step"
+)]
+pub const fn routing_random_sample(mut seed: u32) -> u32 {
+    seed ^= 0xA511_E9B3;
+    seed ^= seed << 13_u32;
+    seed ^= seed >> 17_u32;
+    seed ^ (seed << 5_u32)
+}
+
+/// `CSkip` value calculation for tree addressing.
+///
+/// Spec form: `CSkip(d) = (1 + Cm - Rm - Cm * Rm^(Lm-d-1)) / (1 - Rm)` for
+/// `Rm != 1`. Both the numerator and the denominator of that expression are
+/// negative, so it is evaluated here in the algebraically identical unsigned
+/// form `(Cm * Rm^(Lm-d-1) + Rm - Cm - 1) / (Rm - 1)`.
+///
+/// `Rm^(Lm-d-1)` overflows 32 bits for ordinary parameters (for example the
+/// NIB defaults `Rm = 5`, `Lm = 15`, `d = 0`), and the result may exceed the
+/// 16-bit address space. Every step is therefore checked, and a value that
+/// cannot be represented yields 0 — "no tree route from here", which makes
+/// [`RoutingTable::tree_route`] fall through to the parent instead of routing
+/// on a wrapped, meaningless `CSkip`.
+fn cskip_value(depth: u8, max_routers: u8, max_depth: u8) -> u16 {
+    /// `Cm`: the NIB's default maximum number of children.
+    const MAX_CHILDREN: u32 = 20;
+    if depth >= max_depth {
+        return 0;
+    }
+    let rm = u32::from(max_routers);
+    if rm == 0 {
+        return 0;
+    }
+    if rm == 1 {
+        return 1;
+    }
+    // `depth < max_depth`, so this is `Lm - d - 1` exactly.
+    let remaining = u32::from(max_depth.saturating_sub(depth).saturating_sub(1));
+    rm.checked_pow(remaining)
+        .and_then(|rm_pow| MAX_CHILDREN.checked_mul(rm_pow))
+        .and_then(|product| product.checked_add(rm))
+        .and_then(|sum| sum.checked_sub(MAX_CHILDREN.saturating_add(1)))
+        .and_then(|numerator| numerator.checked_div(rm.saturating_sub(1)))
+        .and_then(|cskip| u16::try_from(cskip).ok())
+        .unwrap_or(0)
 }

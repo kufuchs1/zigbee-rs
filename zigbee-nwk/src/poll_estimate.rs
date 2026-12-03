@@ -38,15 +38,23 @@ pub const MAX_HOLD_SECS: u8 = 64;
 /// How long the largest observed interval stays authoritative (10 min).
 pub const WINDOW_US: u32 = 600_000_000;
 
+/// Seed interval of a restored child: holds of [`MAX_HOLD_SECS`], bounded
+/// by its End Device Timeout.
+const SEED_INTERVAL_MS: u32 = MAX_HOLD_SECS.widen::<u32>().saturating_mul(1_000);
+
 /// Children tracked at once (the NCP's `max_children`).
 pub const MAX_TRACKED: usize = crate::ncp_capacity(16, 64);
 
+/// The poll-interval estimate of one child.
 #[derive(Clone, Copy)]
 struct Estimate {
+    /// The child's short address.
     child:        ShortAddress,
-    last_poll_us: u32,
     /// Largest poll interval (ms) seen since `max_since_us` (0 = one poll).
     interval_ms:  u32,
+    /// Time of the child's last Data Request (or of the seeding).
+    last_poll_us: u32,
+    /// Start of the window in which `interval_ms` was the largest interval.
     max_since_us: u32,
     /// `last_poll_us` is a real poll (not the seeding time).
     polled:       bool,
@@ -55,58 +63,82 @@ struct Estimate {
     seeded:       bool,
 }
 
-/// Seed interval of a restored child: holds of [`MAX_HOLD_SECS`], bounded
-/// by its End Device Timeout.
-const SEED_INTERVAL_MS: u32 = MAX_HOLD_SECS as u32 * 1_000;
-
-/// Hold for a measured poll interval: the interval plus a quarter and one
-/// second (whole seconds), before the timeout/cap bounds.
-const fn wanted_hold_secs(interval_ms: u32) -> u32 { (interval_ms + interval_ms / 4) / 1_000 + 1 }
-
 /// Per-child poll-interval estimates.
 pub struct PollEstimates {
+    /// One estimate per tracked child.
     entries: heapless::Vec<Estimate, MAX_TRACKED>,
 }
 
 impl PollEstimates {
+    /// Forget a child (left or aged out).
+    #[inline]
+    pub fn forget(&mut self, child: ShortAddress) { self.entries.retain(|entry| entry.child != child); }
+
+    /// Seconds to hold an indirect frame for `child`: the estimated poll
+    /// interval plus a quarter and one second of margin, within
+    /// [`DEFAULT_HOLD_SECS`]..=[`MAX_HOLD_SECS`] and never longer than
+    /// `timeout_secs` (the child's End Device Timeout).
+    #[inline]
+    #[must_use = "the hold is only computed"]
+    pub fn hold_secs(&self, child: ShortAddress, timeout_secs: u32) -> u8 {
+        let interval_ms = self.entries.iter().find(|entry| entry.child == child).map_or(0, |entry| entry.interval_ms);
+        let wanted = wanted_hold_secs(interval_ms);
+        let hold = wanted.min(timeout_secs).clamp(u32::from(DEFAULT_HOLD_SECS), u32::from(MAX_HOLD_SECS));
+        u8::try_from(hold).unwrap_or(MAX_HOLD_SECS)
+    }
+
+    /// Track `estimate`, replacing the child heard from least recently when
+    /// the table is full.
+    fn insert(&mut self, estimate: Estimate) {
+        let now_us = estimate.last_poll_us;
+        if self.entries.push(estimate).is_err()
+            && let Some(oldest) = self.entries.iter_mut().max_by_key(|entry| now_us.wrapping_sub(entry.last_poll_us))
+        {
+            *oldest = estimate;
+        }
+    }
+
+    /// No estimates yet.
+    #[inline]
+    #[must_use = "the estimates are only built"]
     pub const fn new() -> Self { Self { entries: heapless::Vec::new() } }
 
     /// Record one Data Request from `child` at `now_us`.
+    #[inline]
     pub fn note_poll(&mut self, child: ShortAddress, now_us: u32) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.child == child) {
-            if !entry.polled {
-                // The first poll after seeding: no interval yet.
-                entry.last_poll_us = now_us;
-                entry.polled = true;
-                return;
-            }
-            let interval_ms = now_us.wrapping_sub(entry.last_poll_us) / 1_000;
-            if entry.seeded {
-                // A fast-poll burst does not replace the seed; the first
-                // long poll (one that needs more than the default hold) or
-                // a whole window without one does.
-                if wanted_hold_secs(interval_ms) > u32::from(DEFAULT_HOLD_SECS)
-                    || now_us.wrapping_sub(entry.max_since_us) >= WINDOW_US
-                {
-                    entry.seeded = false;
-                    entry.interval_ms = interval_ms;
-                    entry.max_since_us = now_us;
-                }
-            } else if interval_ms >= entry.interval_ms || now_us.wrapping_sub(entry.max_since_us) >= WINDOW_US {
-                entry.interval_ms = interval_ms;
-                entry.max_since_us = now_us;
-            }
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.child == child) else {
+            self.insert(Estimate {
+                child,
+                last_poll_us: now_us,
+                interval_ms: 0,
+                max_since_us: now_us,
+                polled: true,
+                seeded: false,
+            });
+            return;
+        };
+        if !entry.polled {
+            // The first poll after seeding: no interval yet.
             entry.last_poll_us = now_us;
+            entry.polled = true;
             return;
         }
-        self.insert(Estimate {
-            child,
-            last_poll_us: now_us,
-            interval_ms: 0,
-            max_since_us: now_us,
-            polled: true,
-            seeded: false,
-        });
+        let interval_ms = now_us.wrapping_sub(entry.last_poll_us).div_euclid(1_000);
+        let window_passed = now_us.wrapping_sub(entry.max_since_us) >= WINDOW_US;
+        let replace = if entry.seeded {
+            // A fast-poll burst does not replace the seed; the first long
+            // poll (one that needs more than the default hold) or a whole
+            // window without one does.
+            wanted_hold_secs(interval_ms) > u32::from(DEFAULT_HOLD_SECS) || window_passed
+        } else {
+            interval_ms >= entry.interval_ms || window_passed
+        };
+        if replace {
+            entry.seeded = false;
+            entry.interval_ms = interval_ms;
+            entry.max_since_us = now_us;
+        }
+        entry.last_poll_us = now_us;
     }
 
     /// Seed a child restored after a reboot (nothing learned this power
@@ -125,34 +157,17 @@ impl PollEstimates {
             seeded: true,
         });
     }
-
-    fn insert(&mut self, estimate: Estimate) {
-        let now_us = estimate.last_poll_us;
-        if self.entries.push(estimate).is_err() {
-            // Full: replace the child heard from least recently.
-            if let Some(oldest) = self.entries.iter_mut().max_by_key(|entry| now_us.wrapping_sub(entry.last_poll_us)) {
-                *oldest = estimate;
-            }
-        }
-    }
-
-    /// Forget a child (left or aged out).
-    pub fn forget(&mut self, child: ShortAddress) { self.entries.retain(|entry| entry.child != child); }
-
-    /// Seconds to hold an indirect frame for `child`: the estimated poll
-    /// interval plus a quarter and one second of margin, within
-    /// [`DEFAULT_HOLD_SECS`]..=[`MAX_HOLD_SECS`] and never longer than
-    /// `timeout_secs` (the child's End Device Timeout).
-    pub fn hold_secs(&self, child: ShortAddress, timeout_secs: u32) -> u8 {
-        let interval_ms = self.entries.iter().find(|entry| entry.child == child).map_or(0, |entry| entry.interval_ms);
-        let wanted = wanted_hold_secs(interval_ms);
-        let hold = wanted.min(timeout_secs).clamp(u32::from(DEFAULT_HOLD_SECS), u32::from(MAX_HOLD_SECS));
-        hold as u8
-    }
 }
 
 impl Default for PollEstimates {
+    #[inline]
     fn default() -> Self { Self::new() }
+}
+
+/// Hold for a measured poll interval: the interval plus a quarter and one
+/// second (whole seconds), before the timeout/cap bounds.
+const fn wanted_hold_secs(interval_ms: u32) -> u32 {
+    interval_ms.saturating_add(interval_ms.div_euclid(4)).div_euclid(1_000).saturating_add(1)
 }
 
 #[cfg(test)]
@@ -187,7 +202,7 @@ mod tests {
         estimates.note_poll(CHILD, 30_000_000);
         // A fast-poll burst (250 ms) after an exchange keeps the hold.
         let mut now = 30_000_000;
-        for _ in 0..200 {
+        for _ in 0_u32..200 {
             now += 250_000;
             estimates.note_poll(CHILD, now);
         }
@@ -216,7 +231,7 @@ mod tests {
         estimates.note_poll(CHILD, now);
         assert_eq!(estimates.hold_secs(CHILD, 60 << 14), MAX_HOLD_SECS);
         // A fast-poll burst keeps the seed.
-        for _ in 0..20 {
+        for _ in 0_u32..20 {
             now += 250_000;
             estimates.note_poll(CHILD, now);
         }
@@ -246,7 +261,7 @@ mod tests {
     #[test]
     fn a_full_table_replaces_the_least_recent_child() {
         let mut estimates = PollEstimates::new();
-        for index in 0..MAX_TRACKED as u16 {
+        for index in 0..u16::try_from(MAX_TRACKED).unwrap_or(u16::MAX) {
             estimates.note_poll(ShortAddress(index + 1), u32::from(index));
         }
         estimates.note_poll(CHILD, 1_000);

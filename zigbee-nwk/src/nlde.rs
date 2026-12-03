@@ -298,7 +298,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
         // This also fences queued routing responses and upper-layer sends
         // while receive-side activation is waiting for durable completion.
-        if self.security.activation_pending {
+        if self.security.activation_pending() {
             return Err(NwkStatus::NotPermitted);
         }
         // The key and the sequence number named in the auxiliary header come
@@ -644,7 +644,7 @@ impl<M: MacDriver> NwkLayer<M> {
         frame: &[u8],
         output: &mut [u8; MAX_NWK_FRAME],
     ) -> Result<usize, NwkStatus> {
-        if self.security.activation_pending {
+        if self.security.activation_pending() {
             return Err(NwkStatus::NotPermitted);
         }
         if frame.len() > output.len() {
@@ -1032,7 +1032,7 @@ impl<M: MacDriver> NwkLayer<M> {
         &self,
     ) -> Option<(crate::security::NwkReplayCounter, NwkLifecyclePersistence)> {
         match self.pending_lifecycle_replay {
-            Some((replay, NwkLifecyclePersistence::LocalData)) if self.security.activation_pending => {
+            Some((replay, NwkLifecyclePersistence::LocalData)) if self.security.activation_pending() => {
                 Some((replay, NwkLifecyclePersistence::SecurityState))
             },
             pending => pending,
@@ -1054,7 +1054,7 @@ impl<M: MacDriver> NwkLayer<M> {
         if let Some((replay, _)) = self.pending_lifecycle_replay.take() {
             // Admission reserved this domain's slot; a failure is logged.
             let _ = self.commit_replay_floor(replay, None);
-            self.security.activation_pending = false;
+            self.security.set_activation_pending(false);
         }
         if let Some((source, sequence)) = self.pending_lifecycle_btr.take() {
             let _ = self.btr.record(source, sequence);
@@ -1229,7 +1229,7 @@ impl<M: MacDriver> NwkLayer<M> {
             log::error!("[NWK] Dropping frame while a lifecycle commit is pending");
             return None;
         }
-        if self.security.activation_pending && !self.lifecycle_persistence_enabled {
+        if self.security.activation_pending() && !self.lifecycle_persistence_enabled {
             log::error!("[NWK] Key activation requires lifecycle persistence");
             return None;
         }
@@ -1525,7 +1525,7 @@ impl<M: MacDriver> NwkLayer<M> {
                         .flatten()
                 })
                 .or_else(|| (is_for_us && is_data).then_some(NwkLifecyclePersistence::LocalData))
-                .or_else(|| self.security.activation_pending.then_some(NwkLifecyclePersistence::SecurityState))
+                .or_else(|| self.security.activation_pending().then_some(NwkLifecyclePersistence::SecurityState))
         } else {
             None
         };
@@ -4395,14 +4395,14 @@ mod tests {
                     assert_eq!(receiver.security.secondary_key().unwrap().seq_number, active);
                     assert!(receiver.security.staged_key().is_none());
                     assert!(!receiver.security.check_frame_counter_for_key(&ORIGIN_IEEE, active, 100));
-                    assert_eq!(receiver.security.activation_pending, received_activation);
+                    assert_eq!(receiver.security.activation_pending(), received_activation);
                 }
 
                 if received_activation {
                     assert_eq!(receiver.pending_lifecycle_replay().unwrap().1, NwkLifecyclePersistence::SecurityState);
                     assert!(receiver.security.check_frame_counter_for_key(&ORIGIN_IEEE, newer, 10));
                     block_on(receiver.complete_lifecycle_persistence());
-                    assert!(!receiver.security.activation_pending);
+                    assert!(!receiver.security.activation_pending());
                     assert!(!receiver.security.check_frame_counter_for_key(&ORIGIN_IEEE, newer, 10));
                 }
             }
@@ -4485,7 +4485,7 @@ mod tests {
                     .is_none()
             );
             assert_eq!(receiver.nib.active_key_seq_number, KEY_SEQ);
-            assert!(!receiver.security.activation_pending);
+            assert!(!receiver.security.activation_pending());
             assert!(receiver.pending_lifecycle_replay().is_none());
             assert!(receiver.security.check_frame_counter_for_key(&ORIGIN_IEEE, KEY_SEQ + 1, 10));
         }
@@ -4529,7 +4529,7 @@ mod tests {
             // activation fence, nor can disabling durability for a retry.
             block_on(receiver.complete_lifecycle_persistence());
             receiver.set_lifecycle_persistence_enabled(false);
-            assert!(receiver.security.activation_pending);
+            assert!(receiver.security.activation_pending());
             assert!(receiver.pending_lifecycle_replay().is_none());
             assert!(receiver.security.check_frame_counter_for_key(&ORIGIN_IEEE, KEY_SEQ + 1, 10));
             assert!(block_on(receiver.process_incoming_nwk_frame(&on_air, 42)).is_none());
@@ -4542,7 +4542,7 @@ mod tests {
         receiver.set_lifecycle_persistence_enabled(true);
         assert!(block_on(receiver.process_incoming_nwk_frame(&on_air, 42)).is_some());
         block_on(receiver.complete_lifecycle_persistence());
-        assert!(!receiver.security.activation_pending);
+        assert!(!receiver.security.activation_pending());
         assert!(!receiver.security.check_frame_counter_for_key(&ORIGIN_IEEE, KEY_SEQ + 1, 10));
         assert!(block_on(receiver.nlde_data_request(ORIGIN, 5, &[0x01], true, false)).is_ok());
     }
@@ -4612,7 +4612,7 @@ mod tests {
             let _ = block_on(receiver.process_incoming_nwk_frame(&on_air, 42));
             send_scheduled_relays(&mut receiver);
             assert_eq!(receiver.nib.active_key_seq_number, KEY_SEQ + 1);
-            assert!(!receiver.security.activation_pending);
+            assert!(!receiver.security.activation_pending());
             assert!(receiver.pending_lifecycle_replay().is_none());
             assert_eq!(receiver.mac.tx_history().len(), 1);
             let (_, aux, payload) = decrypt_recorded_with_key(&recorded_frame(&receiver, 0), &[0x42; 16]);

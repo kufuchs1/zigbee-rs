@@ -707,7 +707,9 @@ impl<M: MacDriver> NwkLayer<M> {
     fn activate_received_network_key(&mut self, sequence: u8) {
         if self.security.activate_received_key(sequence) {
             self.nib.active_key_seq_number = sequence;
-            self.security.activation_pending |= self.lifecycle_persistence_enabled;
+            if self.lifecycle_persistence_enabled {
+                self.security.set_activation_pending(true);
+            }
         }
     }
 
