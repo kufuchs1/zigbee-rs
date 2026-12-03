@@ -1,15 +1,15 @@
 //! IAS WD (Warning Devices) cluster (0x0502).
 //!
-//! Controls sirens and strobes. Supports StartWarning (with duration
-//! clamped to MaxDuration) and Squawk commands.
+//! Controls sirens and strobes. Supports `StartWarning` (with duration
+//! clamped to `MaxDuration`) and `Squawk` commands.
 
 use crate::{
     AttributeId,
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -44,81 +44,105 @@ pub const SQUAWK_MODE_SYSTEM_ARMED: u8 = 0;
 pub const SQUAWK_MODE_SYSTEM_DISARMED: u8 = 1;
 
 /// IAS WD cluster implementation.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "every cluster server is named `<Cluster>Cluster` and other packages name most of them; the rename of the \
+              family belongs to the integration step"
+)]
 pub struct IasWdCluster {
-    store:                AttributeStore<1>,
-    /// Current warning mode (0 = stopped).
-    pub warning_mode:     u8,
+    /// The cluster's attributes.
+    store:            AttributeStore<1>,
     /// Current warning duration in seconds.
-    pub warning_duration: u16,
+    warning_duration: u16,
+    /// Current warning mode (0 = stopped).
+    warning_mode:     u8,
 }
 
 impl Default for IasWdCluster {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl IasWdCluster {
-    pub fn new() -> Self {
-        let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAX_DURATION,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "MaxDuration",
-            },
-            ZclValue::U16(240),
-        );
-        Self { store, warning_mode: 0, warning_duration: 0 }
-    }
-
+    /// `MaxDuration`, the longest warning in seconds.
     fn get_max_duration(&self) -> u16 {
         match self.store.get(ATTR_MAX_DURATION) {
-            Some(ZclValue::U16(v)) => *v,
+            Some(&ZclValue::U16(value)) => value,
             _ => 240,
         }
     }
 
-    /// Programmatically start a warning.
-    pub fn start_warning(&mut self, mode: u8, strobe: bool, level: u8, duration: u16) {
-        let max = self.get_max_duration();
-        self.warning_mode = mode;
-        self.warning_duration = duration.min(max);
-        let _ = strobe;
-        let _ = level;
+    #[inline]
+    #[must_use = "the cluster is only built"]
+    pub fn new() -> Self {
+        let mut store = AttributeStore::new();
+        register(
+            &mut store,
+            definition(ATTR_MAX_DURATION, ZclDataType::U16, AttributeAccess::ReadWrite, "MaxDuration"),
+            ZclValue::U16(240),
+        );
+        Self { store, warning_duration: 0, warning_mode: 0 }
     }
 
     /// Programmatically trigger a squawk.
-    pub fn squawk(&mut self, mode: u8, strobe: bool, level: u8) {
-        let _ = mode;
-        let _ = strobe;
-        let _ = level;
+    #[inline]
+    pub const fn squawk(&mut self, _mode: u8, _strobe: bool, _level: u8) {}
+
+    /// Programmatically start a warning.
+    #[inline]
+    pub fn start_warning(&mut self, mode: u8, _strobe: bool, _level: u8, duration: u16) {
+        let max = self.get_max_duration();
+        self.warning_mode = mode;
+        self.warning_duration = duration.min(max);
     }
+
+    /// Current warning duration in seconds.
+    #[inline]
+    #[must_use = "the state is only read"]
+    pub const fn warning_duration(&self) -> u16 { self.warning_duration }
+
+    /// Current warning mode (0 = stopped).
+    #[inline]
+    #[must_use = "the state is only read"]
+    pub const fn warning_mode(&self) -> u8 { self.warning_mode }
 }
 
 impl Cluster for IasWdCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId(0x0502) }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_START_WARNING => {
-                if payload.len() < 5 {
+                // payload[3] = strobe_duty_cycle, payload[4] = strobe_level
+                // (acknowledged)
+                let &[warning_info, duration_low, duration_high, _, _, ..] = payload else {
                     return Err(ZclStatus::MalformedCommand);
-                }
-                let warning_info = payload[0];
+                };
                 let mode = (warning_info >> 4) & 0x0F;
                 let strobe = ((warning_info >> 2) & 0x03) != 0;
                 let level = warning_info & 0x03;
-                let duration = u16::from_le_bytes([payload[1], payload[2]]);
-                // payload[3] = strobe_duty_cycle, payload[4] = strobe_level
-                // (acknowledged)
+                let duration = u16::from_le_bytes([duration_low, duration_high]);
                 self.start_warning(mode, strobe, level, duration);
                 Ok(heapless::Vec::new())
             },
             CMD_SQUAWK => {
-                if payload.is_empty() {
+                let Some(&squawk_info) = payload.first() else {
                     return Err(ZclStatus::MalformedCommand);
-                }
-                let squawk_info = payload[0];
+                };
                 let mode = (squawk_info >> 4) & 0x0F;
                 let strobe = ((squawk_info >> 3) & 0x01) != 0;
                 let level = squawk_info & 0x03;
@@ -129,16 +153,24 @@ impl Cluster for IasWdCluster {
         }
     }
 
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
+
+    #[inline]
     fn received_commands(&self) -> heapless::Vec<u8, 32> {
         heapless::Vec::from_slice(&[CMD_START_WARNING.0, CMD_SQUAWK.0]).unwrap_or_default()
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
-
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
-
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self.store.set_raw(ATTR_MAX_DURATION, ZclValue::U16(240));
+        update(&mut self.store, ATTR_MAX_DURATION, ZclValue::U16(240));
         self.warning_mode = 0;
         self.warning_duration = 0;
     }

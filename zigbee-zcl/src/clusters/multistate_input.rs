@@ -8,8 +8,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -29,107 +29,114 @@ pub const STATUS_FLAG_OVERRIDDEN: u8 = 0x04;
 pub const STATUS_FLAG_OUT_OF_SERVICE: u8 = 0x08;
 
 /// Multistate Input Basic cluster implementation.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "every cluster server is named `<Cluster>Cluster` and other packages name most of them; the rename of the \
+              family belongs to the integration step"
+)]
 pub struct MultistateInputCluster {
+    /// The cluster's attributes.
     store: AttributeStore<7>,
 }
 
 impl MultistateInputCluster {
+    /// Get the current present value.
+    #[inline]
+    #[must_use = "the attribute is only read"]
+    pub fn get_value(&self) -> u16 {
+        match self.store.get(ATTR_PRESENT_VALUE) {
+            Some(&ZclValue::U16(value)) => value,
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    #[must_use = "the cluster is only built"]
     pub fn new(number_of_states: u16) -> Self {
         let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_DESCRIPTION,
-                data_type: ZclDataType::CharString,
-                access:    AttributeAccess::ReadWrite,
-                name:      "Description",
-            },
+        register(
+            &mut store,
+            definition(ATTR_DESCRIPTION, ZclDataType::CharString, AttributeAccess::ReadWrite, "Description"),
             ZclValue::CharString(heapless::Vec::new()),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_NUMBER_OF_STATES,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "NumberOfStates",
-            },
+        register(
+            &mut store,
+            definition(ATTR_NUMBER_OF_STATES, ZclDataType::U16, AttributeAccess::ReadOnly, "NumberOfStates"),
             ZclValue::U16(number_of_states),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_OUT_OF_SERVICE,
-                data_type: ZclDataType::Bool,
-                access:    AttributeAccess::ReadWrite,
-                name:      "OutOfService",
-            },
+        register(
+            &mut store,
+            definition(ATTR_OUT_OF_SERVICE, ZclDataType::Bool, AttributeAccess::ReadWrite, "OutOfService"),
             ZclValue::Bool(false),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_PRESENT_VALUE,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::Reportable,
-                name:      "PresentValue",
-            },
+        register(
+            &mut store,
+            definition(ATTR_PRESENT_VALUE, ZclDataType::U16, AttributeAccess::Reportable, "PresentValue"),
             ZclValue::U16(0),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_RELIABILITY,
-                data_type: ZclDataType::Enum8,
-                access:    AttributeAccess::ReadWrite,
-                name:      "Reliability",
-            },
+        register(
+            &mut store,
+            definition(ATTR_RELIABILITY, ZclDataType::Enum8, AttributeAccess::ReadWrite, "Reliability"),
             ZclValue::Enum8(0x00),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_STATUS_FLAGS,
-                data_type: ZclDataType::Bitmap8,
-                access:    AttributeAccess::Reportable,
-                name:      "StatusFlags",
-            },
+        register(
+            &mut store,
+            definition(ATTR_STATUS_FLAGS, ZclDataType::Bitmap8, AttributeAccess::Reportable, "StatusFlags"),
             ZclValue::Bitmap8(0x00),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_APPLICATION_TYPE,
-                data_type: ZclDataType::U32,
-                access:    AttributeAccess::ReadOnly,
-                name:      "ApplicationType",
-            },
+        register(
+            &mut store,
+            definition(ATTR_APPLICATION_TYPE, ZclDataType::U32, AttributeAccess::ReadOnly, "ApplicationType"),
             ZclValue::U32(0),
         );
         Self { store }
     }
 
     /// Set the present value of the multistate input.
-    pub fn set_value(&mut self, value: u16) { let _ = self.store.set_raw(ATTR_PRESENT_VALUE, ZclValue::U16(value)); }
-
-    /// Get the current present value.
-    pub fn get_value(&self) -> u16 {
-        match self.store.get(ATTR_PRESENT_VALUE) {
-            Some(ZclValue::U16(v)) => *v,
-            _ => 0,
-        }
-    }
+    #[inline]
+    pub fn set_value(&mut self, value: u16) { update(&mut self.store, ATTR_PRESENT_VALUE, ZclValue::U16(value)); }
 }
 
 impl Cluster for MultistateInputCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId(0x0012) }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         // No cluster-specific commands defined for Multistate Input Basic.
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self.store.set_raw(ATTR_DESCRIPTION, ZclValue::CharString(heapless::Vec::new()));
-        let _ = self.store.set_raw(ATTR_OUT_OF_SERVICE, ZclValue::Bool(false));
-        let _ = self.store.set_raw(ATTR_RELIABILITY, ZclValue::Enum8(0x00));
+        update(&mut self.store, ATTR_DESCRIPTION, ZclValue::CharString(heapless::Vec::new()));
+        update(&mut self.store, ATTR_OUT_OF_SERVICE, ZclValue::Bool(false));
+        update(&mut self.store, ATTR_RELIABILITY, ZclValue::Enum8(0x00));
         // PresentValue is a live sensor reading fed by the driver via
         // `set_value`, and NumberOfStates is a physical-capability
         // constructor parameter — neither is reset here.

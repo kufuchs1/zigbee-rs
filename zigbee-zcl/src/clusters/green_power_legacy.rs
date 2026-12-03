@@ -9,8 +9,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -86,14 +86,22 @@ pub const GP_SECURITY_LEVEL_FC_MIC_ENC_32: u8 = 0x03;
 // ---------------------------------------------------------------------------
 
 /// Describes a paired Green Power Device.
+#[non_exhaustive]
 pub struct GpDeviceEntry {
-    pub gpd_id:         u32,
-    pub gpd_ieee:       [u8; 8],
-    pub endpoint:       u8,
-    pub security_level: u8,
-    pub security_key:   [u8; 16],
-    pub device_id:      u8,
+    /// Alias the sink assigned to the device.
     pub assigned_alias: u16,
+    /// The GPD's `DeviceID`.
+    pub device_id:      u8,
+    /// The GPD's endpoint (Application ID 0b010).
+    pub endpoint:       u8,
+    /// The GPD's source ID (Application ID 0b000).
+    pub gpd_id:         u32,
+    /// The GPD's IEEE address (Application ID 0b010).
+    pub gpd_ieee:       [u8; 8],
+    /// The GPD's security key.
+    pub security_key:   [u8; 16],
+    /// The GPD's security level.
+    pub security_level: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -102,13 +110,14 @@ pub struct GpDeviceEntry {
 
 /// Operational role of the Green Power cluster instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GpRole {
+    /// Device implementing both Proxy and Sink.
+    Combined,
     /// Router acting as a GP Proxy.
     Proxy,
     /// Coordinator acting as a GP Sink.
     Sink,
-    /// Device implementing both Proxy and Sink.
-    Combined,
 }
 
 // ---------------------------------------------------------------------------
@@ -121,168 +130,180 @@ pub enum GpRole {
 /// - `Proxy` registers only proxy-side attributes.
 /// - `Sink` registers only sink-side attributes.
 /// - `Combined` registers both.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "every cluster server is named `<Cluster>Cluster` and other packages name most of them; the rename of the \
+              family belongs to the integration step"
+)]
 pub struct GreenPowerCluster {
-    store: AttributeStore<16>,
+    /// The role whose attributes the store holds.
     role:  GpRole,
+    /// The cluster's attributes.
+    store: AttributeStore<16>,
 }
 
 impl GreenPowerCluster {
+    #[inline]
+    #[must_use = "the cluster is only built"]
     pub fn new(role: GpRole) -> Self {
         let mut store = AttributeStore::new();
 
-        // Proxy attributes
         if matches!(role, GpRole::Proxy | GpRole::Combined) {
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPP_MAX_PROXY_TABLE_ENTRIES,
-                    data_type: ZclDataType::U8,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GppMaxProxyTableEntries",
-                },
-                ZclValue::U8(5),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_PROXY_TABLE,
-                    data_type: ZclDataType::OctetString,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "ProxyTable",
-                },
-                ZclValue::OctetString(heapless::Vec::new()),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPP_NOTIFICATION_RETRY_NUMBER,
-                    data_type: ZclDataType::U8,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GppNotificationRetryNumber",
-                },
-                ZclValue::U8(2),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPP_NOTIFICATION_RETRY_TIMER,
-                    data_type: ZclDataType::U8,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GppNotificationRetryTimer",
-                },
-                ZclValue::U8(100),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPP_MAX_SEARCH_COUNTER,
-                    data_type: ZclDataType::U8,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GppMaxSearchCounter",
-                },
-                ZclValue::U8(10),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPP_BLOCKED_GPD_ID,
-                    data_type: ZclDataType::OctetString,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GppBlockedGPDID",
-                },
-                ZclValue::OctetString(heapless::Vec::new()),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPP_FUNCTIONALITY,
-                    data_type: ZclDataType::Bitmap32,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GppFunctionality",
-                },
-                ZclValue::Bitmap32(0x00FF_FFFF),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPP_ACTIVE_FUNCTIONALITY,
-                    data_type: ZclDataType::Bitmap32,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GppActiveFunctionality",
-                },
-                ZclValue::Bitmap32(0x00FF_FFFF),
-            );
+            Self::register_proxy_attributes(&mut store);
         }
-
-        // Sink attributes
         if matches!(role, GpRole::Sink | GpRole::Combined) {
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPS_SINK_TABLE,
-                    data_type: ZclDataType::OctetString,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GpsSinkTable",
-                },
-                ZclValue::OctetString(heapless::Vec::new()),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPS_COMMUNICATION_MODE,
-                    data_type: ZclDataType::Bitmap8,
-                    access:    AttributeAccess::ReadWrite,
-                    name:      "GpsCommunicationMode",
-                },
-                ZclValue::Bitmap8(0x01),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPS_COMMISSIONING_EXIT_MODE,
-                    data_type: ZclDataType::Bitmap8,
-                    access:    AttributeAccess::ReadWrite,
-                    name:      "GpsCommissioningExitMode",
-                },
-                ZclValue::Bitmap8(0x01),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPS_COMMISSIONING_WINDOW,
-                    data_type: ZclDataType::U16,
-                    access:    AttributeAccess::ReadWrite,
-                    name:      "GpsCommissioningWindow",
-                },
-                ZclValue::U16(180),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPS_SECURITY_LEVEL,
-                    data_type: ZclDataType::Bitmap8,
-                    access:    AttributeAccess::ReadWrite,
-                    name:      "GpsSecurityLevel",
-                },
-                ZclValue::Bitmap8(0x06),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPS_FUNCTIONALITY,
-                    data_type: ZclDataType::Bitmap32,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GpsFunctionality",
-                },
-                ZclValue::Bitmap32(0x00FF_FFFF),
-            );
-            let _ = store.register(
-                AttributeDefinition {
-                    id:        ATTR_GPS_ACTIVE_FUNCTIONALITY,
-                    data_type: ZclDataType::Bitmap32,
-                    access:    AttributeAccess::ReadOnly,
-                    name:      "GpsActiveFunctionality",
-                },
-                ZclValue::Bitmap32(0x00FF_FFFF),
-            );
+            Self::register_sink_attributes(&mut store);
         }
 
-        Self { store, role }
+        Self { role, store }
+    }
+
+    /// Register the Proxy attributes in `store`.
+    fn register_proxy_attributes(store: &mut AttributeStore<16>) {
+        register(
+            store,
+            definition(
+                ATTR_GPP_MAX_PROXY_TABLE_ENTRIES,
+                ZclDataType::U8,
+                AttributeAccess::ReadOnly,
+                "GppMaxProxyTableEntries",
+            ),
+            ZclValue::U8(5),
+        );
+        register(
+            store,
+            definition(ATTR_PROXY_TABLE, ZclDataType::OctetString, AttributeAccess::ReadOnly, "ProxyTable"),
+            ZclValue::OctetString(heapless::Vec::new()),
+        );
+        register(
+            store,
+            definition(
+                ATTR_GPP_NOTIFICATION_RETRY_NUMBER,
+                ZclDataType::U8,
+                AttributeAccess::ReadOnly,
+                "GppNotificationRetryNumber",
+            ),
+            ZclValue::U8(2),
+        );
+        register(
+            store,
+            definition(
+                ATTR_GPP_NOTIFICATION_RETRY_TIMER,
+                ZclDataType::U8,
+                AttributeAccess::ReadOnly,
+                "GppNotificationRetryTimer",
+            ),
+            ZclValue::U8(100),
+        );
+        register(
+            store,
+            definition(ATTR_GPP_MAX_SEARCH_COUNTER, ZclDataType::U8, AttributeAccess::ReadOnly, "GppMaxSearchCounter"),
+            ZclValue::U8(10),
+        );
+        register(
+            store,
+            definition(ATTR_GPP_BLOCKED_GPD_ID, ZclDataType::OctetString, AttributeAccess::ReadOnly, "GppBlockedGPDID"),
+            ZclValue::OctetString(heapless::Vec::new()),
+        );
+        register(
+            store,
+            definition(ATTR_GPP_FUNCTIONALITY, ZclDataType::Bitmap32, AttributeAccess::ReadOnly, "GppFunctionality"),
+            ZclValue::Bitmap32(0x00FF_FFFF),
+        );
+        register(
+            store,
+            definition(
+                ATTR_GPP_ACTIVE_FUNCTIONALITY,
+                ZclDataType::Bitmap32,
+                AttributeAccess::ReadOnly,
+                "GppActiveFunctionality",
+            ),
+            ZclValue::Bitmap32(0x00FF_FFFF),
+        );
+    }
+
+    /// Register the Sink attributes in `store`.
+    fn register_sink_attributes(store: &mut AttributeStore<16>) {
+        register(
+            store,
+            definition(ATTR_GPS_SINK_TABLE, ZclDataType::OctetString, AttributeAccess::ReadOnly, "GpsSinkTable"),
+            ZclValue::OctetString(heapless::Vec::new()),
+        );
+        register(
+            store,
+            definition(
+                ATTR_GPS_COMMUNICATION_MODE,
+                ZclDataType::Bitmap8,
+                AttributeAccess::ReadWrite,
+                "GpsCommunicationMode",
+            ),
+            ZclValue::Bitmap8(0x01),
+        );
+        register(
+            store,
+            definition(
+                ATTR_GPS_COMMISSIONING_EXIT_MODE,
+                ZclDataType::Bitmap8,
+                AttributeAccess::ReadWrite,
+                "GpsCommissioningExitMode",
+            ),
+            ZclValue::Bitmap8(0x01),
+        );
+        register(
+            store,
+            definition(
+                ATTR_GPS_COMMISSIONING_WINDOW,
+                ZclDataType::U16,
+                AttributeAccess::ReadWrite,
+                "GpsCommissioningWindow",
+            ),
+            ZclValue::U16(180),
+        );
+        register(
+            store,
+            definition(ATTR_GPS_SECURITY_LEVEL, ZclDataType::Bitmap8, AttributeAccess::ReadWrite, "GpsSecurityLevel"),
+            ZclValue::Bitmap8(0x06),
+        );
+        register(
+            store,
+            definition(ATTR_GPS_FUNCTIONALITY, ZclDataType::Bitmap32, AttributeAccess::ReadOnly, "GpsFunctionality"),
+            ZclValue::Bitmap32(0x00FF_FFFF),
+        );
+        register(
+            store,
+            definition(
+                ATTR_GPS_ACTIVE_FUNCTIONALITY,
+                ZclDataType::Bitmap32,
+                AttributeAccess::ReadOnly,
+                "GpsActiveFunctionality",
+            ),
+            ZclValue::Bitmap32(0x00FF_FFFF),
+        );
     }
 
     /// The role this instance was created with.
-    pub fn role(&self) -> GpRole { self.role }
+    #[inline]
+    #[must_use = "the role is only read"]
+    pub const fn role(&self) -> GpRole { self.role }
 }
 
 impl Cluster for GreenPowerCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::GREEN_POWER }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, cmd_id: CommandId, payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         match cmd_id {
             CMD_GP_NOTIFICATION => {
@@ -290,8 +311,6 @@ impl Cluster for GreenPowerCluster {
                 if payload.len() < 6 {
                     return Err(ZclStatus::MalformedCommand);
                 }
-                let _options = u16::from_le_bytes([payload[0], payload[1]]);
-                let _gpd_src_id = u32::from_le_bytes([payload[2], payload[3], payload[4], payload[5]]);
                 // Forwarded to sink processing (application layer).
                 Ok(heapless::Vec::new())
             },
@@ -301,9 +320,6 @@ impl Cluster for GreenPowerCluster {
                 if payload.len() < 10 {
                     return Err(ZclStatus::MalformedCommand);
                 }
-                let _options = u16::from_le_bytes([payload[0], payload[1]]);
-                let _gpd_src_id = u32::from_le_bytes([payload[2], payload[3], payload[4], payload[5]]);
-                let _security_frame_counter = u32::from_le_bytes([payload[6], payload[7], payload[8], payload[9]]);
                 Ok(heapless::Vec::new())
             },
             CMD_GP_PAIRING_SEARCH
@@ -321,21 +337,31 @@ impl Cluster for GreenPowerCluster {
         }
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
     /// Every Proxy-side attribute is read-only capability/statistics.
     /// Sink-side pairing/security-window configuration is reset to its
     /// spec defaults; the sink/proxy tables themselves hold no GPD pairing
     /// state in this implementation (always empty placeholders) so there is
     /// nothing security-sensitive to clear.
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
         if matches!(self.role, GpRole::Sink | GpRole::Combined) {
-            let _ = self.store.set_raw(ATTR_GPS_COMMUNICATION_MODE, ZclValue::Bitmap8(0x01));
-            let _ = self.store.set_raw(ATTR_GPS_COMMISSIONING_EXIT_MODE, ZclValue::Bitmap8(0x01));
-            let _ = self.store.set_raw(ATTR_GPS_COMMISSIONING_WINDOW, ZclValue::U16(180));
-            let _ = self.store.set_raw(ATTR_GPS_SECURITY_LEVEL, ZclValue::Bitmap8(0x06));
+            update(&mut self.store, ATTR_GPS_COMMUNICATION_MODE, ZclValue::Bitmap8(0x01));
+            update(&mut self.store, ATTR_GPS_COMMISSIONING_EXIT_MODE, ZclValue::Bitmap8(0x01));
+            update(&mut self.store, ATTR_GPS_COMMISSIONING_WINDOW, ZclValue::U16(180));
+            update(&mut self.store, ATTR_GPS_SECURITY_LEVEL, ZclValue::Bitmap8(0x06));
         }
     }
 }

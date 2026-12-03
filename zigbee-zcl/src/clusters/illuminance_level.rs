@@ -8,8 +8,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -23,66 +23,91 @@ pub const LEVEL_BELOW_TARGET: u8 = 0x01;
 pub const LEVEL_ABOVE_TARGET: u8 = 0x02;
 
 /// Illuminance Level Sensing cluster.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-tests names `illuminance_level::IlluminanceLevelCluster`; the rename of the cluster servers \
+              belongs to the integration step"
+)]
 pub struct IlluminanceLevelCluster {
+    /// The cluster's attributes.
     store: AttributeStore<3>,
 }
 
 impl Default for IlluminanceLevelCluster {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl IlluminanceLevelCluster {
+    #[inline]
+    #[must_use = "the cluster is only built"]
     pub fn new() -> Self {
         let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LEVEL_STATUS,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::Reportable,
-                name:      "LevelStatus",
-            },
+        register(
+            &mut store,
+            definition(ATTR_LEVEL_STATUS, ZclDataType::U8, AttributeAccess::Reportable, "LevelStatus"),
             ZclValue::U8(LEVEL_ON_TARGET),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_LIGHT_SENSOR_TYPE,
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "LightSensorType",
-            },
+        register(
+            &mut store,
+            definition(ATTR_LIGHT_SENSOR_TYPE, ZclDataType::U8, AttributeAccess::ReadOnly, "LightSensorType"),
             ZclValue::U8(0xFF), // unknown
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_ILLUMINANCE_TARGET_LEVEL,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadWrite,
-                name:      "IlluminanceTargetLevel",
-            },
+        register(
+            &mut store,
+            definition(
+                ATTR_ILLUMINANCE_TARGET_LEVEL,
+                ZclDataType::U16,
+                AttributeAccess::ReadWrite,
+                "IlluminanceTargetLevel",
+            ),
             ZclValue::U16(0),
         );
         Self { store }
     }
 
     /// Set the level status.
-    pub fn set_level_status(&mut self, status: u8) {
-        let _ = self.store.set_raw(ATTR_LEVEL_STATUS, ZclValue::U8(status));
-    }
+    #[inline]
+    pub fn set_level_status(&mut self, status: u8) { update(&mut self.store, ATTR_LEVEL_STATUS, ZclValue::U8(status)); }
 }
 
 impl Cluster for IlluminanceLevelCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::ILLUMINANCE_LEVEL_SENSING }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {
-        let _ = self.store.set_raw(ATTR_ILLUMINANCE_TARGET_LEVEL, ZclValue::U16(0));
+        update(&mut self.store, ATTR_ILLUMINANCE_TARGET_LEVEL, ZclValue::U16(0));
         // LevelStatus is a live threshold-comparison output fed by the
         // driver via `set_level_status`, not a client-writable attribute.
     }

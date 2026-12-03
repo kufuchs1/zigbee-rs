@@ -5,8 +5,8 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster},
+    attribute::{AttributeAccess, AttributeStore},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, definition, register, update},
     data_types::{ZclDataType, ZclValue},
 };
 
@@ -17,71 +17,88 @@ pub const ATTR_MAX_MEASURED_VALUE: AttributeId = AttributeId(0x0002);
 pub const ATTR_TOLERANCE: AttributeId = AttributeId(0x0003);
 
 /// Relative Humidity Measurement cluster.
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "zigbee-runtime and zigbee-tests name `humidity::HumidityCluster`; the rename of the cluster servers \
+              belongs to the integration step"
+)]
 pub struct HumidityCluster {
+    /// The cluster's attributes.
     store: AttributeStore<4>,
 }
 
 impl HumidityCluster {
+    #[inline]
+    #[must_use = "the cluster is only built"]
     pub fn new(min_hundredths: u16, max_hundredths: u16) -> Self {
         let mut store = AttributeStore::new();
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MEASURED_VALUE,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::Reportable,
-                name:      "MeasuredValue",
-            },
+        register(
+            &mut store,
+            definition(ATTR_MEASURED_VALUE, ZclDataType::U16, AttributeAccess::Reportable, "MeasuredValue"),
             ZclValue::U16(0),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MIN_MEASURED_VALUE,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MinMeasuredValue",
-            },
+        register(
+            &mut store,
+            definition(ATTR_MIN_MEASURED_VALUE, ZclDataType::U16, AttributeAccess::ReadOnly, "MinMeasuredValue"),
             ZclValue::U16(min_hundredths),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_MAX_MEASURED_VALUE,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "MaxMeasuredValue",
-            },
+        register(
+            &mut store,
+            definition(ATTR_MAX_MEASURED_VALUE, ZclDataType::U16, AttributeAccess::ReadOnly, "MaxMeasuredValue"),
             ZclValue::U16(max_hundredths),
         );
-        let _ = store.register(
-            AttributeDefinition {
-                id:        ATTR_TOLERANCE,
-                data_type: ZclDataType::U16,
-                access:    AttributeAccess::ReadOnly,
-                name:      "Tolerance",
-            },
+        register(
+            &mut store,
+            definition(ATTR_TOLERANCE, ZclDataType::U16, AttributeAccess::ReadOnly, "Tolerance"),
             ZclValue::U16(0),
         );
         Self { store }
     }
 
     /// Update the measured humidity (in 0.01% RH units).
+    #[inline]
     pub fn set_humidity(&mut self, hundredths: u16) {
-        let _ = self.store.set_raw(ATTR_MEASURED_VALUE, ZclValue::U16(hundredths));
+        update(&mut self.store, ATTR_MEASURED_VALUE, ZclValue::U16(hundredths));
     }
 }
 
 impl Cluster for HumidityCluster {
+    #[inline]
+    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+
+    #[inline]
+    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+
+    #[inline]
     fn cluster_id(&self) -> ClusterId { ClusterId::HUMIDITY }
 
+    #[inline]
+    fn cluster_role(&mut self) -> ClusterRole<'_> { ClusterRole::None }
+
+    #[inline]
+    fn generated_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
+
+    #[inline]
     fn handle_command(&mut self, _cmd_id: CommandId, _payload: &[u8]) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
         Err(ZclStatus::UnsupClusterCommand)
     }
 
-    fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
+    #[inline]
+    fn handle_command_from(
+        &mut self,
+        _src_ieee: Option<u64>,
+        cmd_id: CommandId,
+        payload: &[u8],
+    ) -> Result<heapless::Vec<u8, 64>, ZclStatus> {
+        self.handle_command(cmd_id, payload)
+    }
 
-    fn attributes_mut(&mut self) -> &mut dyn AttributeStoreMutAccess { &mut self.store }
+    #[inline]
+    fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::new() }
 
     /// No writable attributes: `MeasuredValue` is a live sensor reading fed
     /// by the driver, and `MinMeasuredValue`/`MaxMeasuredValue`/`Tolerance`
     /// are fixed physical-range configuration supplied at construction.
+    #[inline]
     fn reset_to_factory_defaults(&mut self) {}
 }
