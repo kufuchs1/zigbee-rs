@@ -9,6 +9,16 @@
 //! float type are rejected with `InvalidDataType`.
 
 #![no_std]
+// Integer conversions that cannot lose bits (`widen`) or keep the low bits on
+// purpose (`truncate`), and the wire codes of the enums (`From<_> for u8`),
+// also in constant contexts (`integer_widen_truncate`, `const_trait_impl`,
+// `const_convert`).
+#![feature(const_convert, const_trait_impl, integer_widen_truncate)]
+
+/// The assertions of the tests that hand back the value they check.
+#[cfg(test)]
+#[macro_use]
+mod test_assert;
 
 pub mod attribute;
 pub mod clusters;
@@ -19,6 +29,10 @@ pub mod reporting;
 
 /// A 16-bit Zigbee Cluster identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack crates build and destructure the identifier as `ClusterId(n)`"
+)]
 pub struct ClusterId(pub u16);
 
 impl ClusterId {
@@ -78,6 +92,7 @@ impl ClusterId {
 
 /// A 16-bit application device identifier from the endpoint's profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(clippy::exhaustive_structs, reason = "zigbee-runtime builds the identifier as `DeviceId(n)`")]
 pub struct DeviceId(pub u16);
 
 impl DeviceId {
@@ -98,14 +113,26 @@ impl DeviceId {
 
 /// A 16-bit ZCL attribute identifier, scoped to a cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack crates build and destructure the identifier as `AttributeId(n)`"
+)]
 pub struct AttributeId(pub u16);
 
 /// An 8-bit ZCL command identifier, scoped to a cluster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the stack crates build and destructure the identifier as `CommandId(n)`"
+)]
 pub struct CommandId(pub u8);
 
 /// Direction of a cluster command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a command goes one of two ways (ZCL r8 §2.4.1.1.3); zigbee-runtime matches both without a wildcard arm"
+)]
 pub enum ClusterDirection {
     /// Client-to-server (e.g. a remote sending On/Off to a light).
     ClientToServer,
@@ -116,6 +143,11 @@ pub enum ClusterDirection {
 /// Standard ZCL status codes (ZCL Rev 8, Table 2-12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "zigbee-runtime casts it to its wire code with `as`, which a non-exhaustive enum forbids; the switch to \
+              `u8::from` belongs to the integration step"
+)]
 pub enum ZclStatus {
     Success              = 0x00,
     Failure              = 0x01,
@@ -155,11 +187,13 @@ pub enum ZclStatus {
 }
 
 impl ZclStatus {
-    /// Create a `ZclStatus` from its wire value.
-    pub fn from_u8(val: u8) -> Self {
+    /// Create a `ZclStatus` from its wire value; an unknown value is a
+    /// `Failure`.
+    #[inline]
+    #[must_use = "the status is only decoded"]
+    pub const fn from_u8(val: u8) -> Self {
         match val {
             0x00 => Self::Success,
-            0x01 => Self::Failure,
             0x7E => Self::NotAuthorized,
             0x7F => Self::ReservedFieldNotZero,
             0x80 => Self::MalformedCommand,
@@ -194,6 +228,50 @@ impl ZclStatus {
             0xC2 => Self::CalibrationError,
             0xC3 => Self::UnsupportedCluster,
             _ => Self::Failure,
+        }
+    }
+}
+
+const impl From<ZclStatus> for u8 {
+    /// The status code on the wire (ZCL r8 Table 2-12).
+    #[inline]
+    fn from(status: ZclStatus) -> Self {
+        match status {
+            ZclStatus::Success => 0x00,
+            ZclStatus::Failure => 0x01,
+            ZclStatus::NotAuthorized => 0x7E,
+            ZclStatus::ReservedFieldNotZero => 0x7F,
+            ZclStatus::MalformedCommand => 0x80,
+            ZclStatus::UnsupClusterCommand => 0x81,
+            ZclStatus::UnsupGeneralCommand => 0x82,
+            ZclStatus::UnsupManufacturerClusterCommand => 0x83,
+            ZclStatus::UnsupManufacturerGeneralCommand => 0x84,
+            ZclStatus::InvalidField => 0x85,
+            ZclStatus::UnsupportedAttribute => 0x86,
+            ZclStatus::InvalidValue => 0x87,
+            ZclStatus::ReadOnly => 0x88,
+            ZclStatus::InsufficientSpace => 0x89,
+            ZclStatus::DuplicateExists => 0x8A,
+            ZclStatus::NotFound => 0x8B,
+            ZclStatus::UnreportableAttribute => 0x8C,
+            ZclStatus::InvalidDataType => 0x8D,
+            ZclStatus::InvalidSelector => 0x8E,
+            ZclStatus::WriteOnly => 0x8F,
+            ZclStatus::InconsistentStartupState => 0x90,
+            ZclStatus::DefinedOutOfBand => 0x91,
+            ZclStatus::Inconsistent => 0x92,
+            ZclStatus::ActionDenied => 0x93,
+            ZclStatus::Timeout => 0x94,
+            ZclStatus::Abort => 0x95,
+            ZclStatus::InvalidImage => 0x96,
+            ZclStatus::WaitForData => 0x97,
+            ZclStatus::NoImageAvailable => 0x98,
+            ZclStatus::RequireMoreImage => 0x99,
+            ZclStatus::NotificationPending => 0x9A,
+            ZclStatus::HardwareFailure => 0xC0,
+            ZclStatus::SoftwareFailure => 0xC1,
+            ZclStatus::CalibrationError => 0xC2,
+            ZclStatus::UnsupportedCluster => 0xC3,
         }
     }
 }

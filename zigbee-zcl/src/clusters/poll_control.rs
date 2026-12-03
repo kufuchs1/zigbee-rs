@@ -99,11 +99,6 @@ impl PollControlConfig {
     /// the cluster itself enforces on remote changes.
     #[inline]
     #[must_use = "the configuration is only checked"]
-    #[expect(
-        clippy::as_conversions,
-        reason = "`u32::from` is not const without the `const_convert` feature, which the crate root of zigbee-zcl \
-                  (outside this step) does not enable"
-    )]
     pub const fn is_valid(&self) -> bool {
         let long_max = if self.long_poll_interval_max == 0 { MAX_POLL_INTERVAL } else { self.long_poll_interval_max };
         self.long_poll_interval >= MIN_LONG_POLL_INTERVAL
@@ -111,7 +106,7 @@ impl PollControlConfig {
             && long_max <= MAX_POLL_INTERVAL
             && self.long_poll_interval >= self.long_poll_interval_min
             && self.short_poll_interval != 0
-            && self.short_poll_interval as u32 <= self.long_poll_interval
+            && u32::from(self.short_poll_interval) <= self.long_poll_interval
             && (self.check_in_interval == 0
                 || (self.check_in_interval <= MAX_POLL_INTERVAL
                     && self.check_in_interval >= self.check_in_interval_min

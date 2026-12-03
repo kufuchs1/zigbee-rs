@@ -9,9 +9,6 @@ use crate::{
 use heapless::vec::VecView;
 
 /// Attribute access mode.
-///
-/// The discriminants are the declaration order that the Discover Attributes
-/// Extended handler indexes its access-control bit table with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 #[non_exhaustive]
