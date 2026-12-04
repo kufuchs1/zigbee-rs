@@ -27,14 +27,8 @@ use embassy_time_queue_utils::Queue;
 #[cfg(feature = "efr32mg24")]
 const TIME_IRQ: Interrupt = Interrupt::SYSRTC_APP;
 
-// `u64::from` is not const yet: widen through the bytes.
-const _: () = {
-    let [b0, b1, b2, b3] = rtcc::RTCC_HZ.to_le_bytes();
-    assert!(
-        TICK_HZ == u64::from_le_bytes([b0, b1, b2, b3, 0, 0, 0, 0]),
-        "efr32s2-hal time-driver needs embassy-time-driver/tick-hz-32_768"
-    );
-};
+const _: () =
+    assert!(TICK_HZ == u64::from(rtcc::RTCC_HZ), "efr32s2-hal time-driver needs embassy-time-driver/tick-hz-32_768");
 
 /// The Embassy driver: the timer queue, whose earliest deadline sits in CC0.
 struct RtccDriver {

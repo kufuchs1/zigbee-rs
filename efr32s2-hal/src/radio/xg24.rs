@@ -884,27 +884,13 @@ pub(super) const fn channel_words(
     {
         let lo = lo_word(channel, hfxo_hz).strict_add(iffreq_word);
         // Rounded to nearest: (2 * a + b) / (2 * b).
-        *src_word = narrow_u16(lo.strict_mul(hfxo_hz).strict_mul(2).strict_add(den).strict_div(den.strict_mul(2)));
+        *src_word = lo.strict_mul(hfxo_hz).strict_mul(2).strict_add(den).strict_div(den.strict_mul(2)).truncate();
         let mix_num = iffreq_word.strict_mul(dec0).strict_shl(26).strict_mul(2).strict_add(lo);
-        *mix_word = narrow_u32(mix_num.strict_div(lo.strict_mul(2)));
+        *mix_word = mix_num.strict_div(lo.strict_mul(2)).truncate();
         (src_rest, mix_rest) = (src_tail, mix_tail);
         channel = channel.strict_add(1);
     }
     (src, mix)
-}
-
-/// `value` as `u16`, which the tests check it fits ([`channel_words`]).
-#[cfg_attr(all(feature = "hfxo-39mhz", not(test)), expect(dead_code, reason = "only `channel_words` uses it"))]
-const fn narrow_u16(value: u64) -> u16 {
-    let [b0, b1, ..] = value.to_le_bytes();
-    u16::from_le_bytes([b0, b1])
-}
-
-/// `value` as `u32`, which the tests check it fits ([`channel_words`]).
-#[cfg_attr(all(feature = "hfxo-39mhz", not(test)), expect(dead_code, reason = "only `channel_words` uses it"))]
-const fn narrow_u32(value: u64) -> u32 {
-    let [b0, b1, b2, b3, ..] = value.to_le_bytes();
-    u32::from_le_bytes([b0, b1, b2, b3])
 }
 
 /// `SYNTH.FREQ` word of an O-QPSK channel (same formula as `synth_freq`).

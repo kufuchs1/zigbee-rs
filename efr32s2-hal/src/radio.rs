@@ -106,7 +106,7 @@ pub const MAX_FRAME: usize = MAX_PSDU - 2;
 /// supported in this build (`RadioToken::init` returns `Unsupported`).
 pub const TX_POWER_RANGE_DBM: (i8, i8) = match (chip::TX_POWER.first(), chip::TX_POWER.last()) {
     (Some(first), Some(last)) if chip::SUPPORTED => {
-        (low_i8(i32_from_i16(first.0).strict_div(10)), low_i8(i32_from_i16(last.0).strict_div(10)))
+        (i32::from(first.0).strict_div(10).truncate(), i32::from(last.0).strict_div(10).truncate())
     },
     _ => (0, 0),
 };
@@ -358,7 +358,7 @@ const RX_TRAILER_BYTES: u32 = 1;
 
 /// [`RX_TRAILER_BYTES`] as a length.
 #[cfg(feature = "isr-ack")]
-const RX_TRAILER_LEN: usize = usize_from(RX_TRAILER_BYTES);
+const RX_TRAILER_LEN: usize = RX_TRAILER_BYTES.saturating_cast();
 
 /// Offset of a register's clear alias.
 const CLR: u32 = 0x2000;
@@ -1469,11 +1469,11 @@ pub const fn tx_power_step_dbm(dbm: i8) -> i8 {
     if !chip::SUPPORTED {
         return 0;
     }
-    let request = i32_from_i8(dbm).strict_mul(10);
-    let mut chosen = i32_from_i16(first.0);
+    let request = i32::from(dbm).strict_mul(10);
+    let mut chosen = i32::from(first.0);
     let mut rest = chip::TX_POWER;
     while let Some((entry, tail)) = rest.split_first() {
-        let level = i32_from_i16(entry.0);
+        let level = i32::from(entry.0);
         if level <= request {
             chosen = level;
         }
@@ -1481,7 +1481,7 @@ pub const fn tx_power_step_dbm(dbm: i8) -> i8 {
     }
     // Ceiling division by 10 (towards +infinity) for either sign.
     let ceil = if chosen >= 0_i32 { chosen.strict_add(9).strict_div(10_i32) } else { chosen.strict_div(10_i32) };
-    low_i8(ceil)
+    ceil.truncate()
 }
 
 /// The radio state machine's state code (`RAC.STATUS.STATE`, `[27:24]`).
@@ -1901,8 +1901,8 @@ pub const fn synth_freq(channel: u8) -> Option<u32> {
     if channel < 11 || channel > 26 {
         return None;
     }
-    let hz = u64_from_u32(u32_from_u8(channel.strict_sub(11))).strict_mul(5_000_000).strict_add(2_405_000_000);
-    Some(low_u32(hz.strict_shl(19).strict_div(u64_from_u32(HFXO_HZ))))
+    let hz = u64::from(channel.strict_sub(11)).strict_mul(5_000_000).strict_add(2_405_000_000);
+    Some(hz.strict_shl(19).strict_div(u64::from(HFXO_HZ)).truncate())
 }
 
 /// The highest PA table entry not above `ddbm` (the first entry below the
@@ -1929,13 +1929,13 @@ pub const fn rssi_from_reg(raw: u32) -> Option<i8> {
 #[inline]
 #[must_use = "the RSSI is only computed"]
 pub const fn rssi_adjust(raw_dbm: i32) -> i8 {
-    let dbm = raw_dbm.saturating_add(i32_from_i8(RSSI_ADJUST_DBM));
+    let dbm = raw_dbm.saturating_add(i32::from(RSSI_ADJUST_DBM));
     if dbm < -128 {
         i8::MIN
     } else if dbm > 127 {
         i8::MAX
     } else {
-        low_i8(dbm)
+        dbm.truncate()
     }
 }
 
@@ -1951,8 +1951,8 @@ pub const fn lqi_from_rssi(rssi: i8) -> u8 {
         rssi
     };
     // 0..=80 above the floor.
-    let above = u32_from_u8(clamped.strict_add(100).cast_unsigned());
-    low_u8(above.strict_mul(255).strict_div(80))
+    let above = u32::from(clamped.strict_add(100).cast_unsigned());
+    above.strict_mul(255).strict_div(80).truncate()
 }
 
 /// Whether a received MPDU (without FCS) requests an ACK from this node.
@@ -2018,11 +2018,11 @@ fn find_ack(sequence: u8) -> Option<bool> {
 
 /// Bytes FRC stores for a frame whose PHR is `phr` (at least 2): the PHR,
 /// the PSDU without its FCS and the trailer.
-fn buffered_len(phr: u8) -> u32 { u32::from(phr.strict_sub(2)).strict_add(1 + RX_TRAILER_BYTES) }
+const fn buffered_len(phr: u8) -> u32 { u32::from(phr.strict_sub(2)).strict_add(1 + RX_TRAILER_BYTES) }
 
 /// The index into `RX_RAM` of BUFC offset `offset`: offsets wrap at the
 /// buffer length.
-const fn rx_index(offset: u32) -> usize { usize_from(offset & (RX_BUF_LEN - 1)) }
+const fn rx_index(offset: u32) -> usize { (offset & (RX_BUF_LEN - 1)).saturating_cast() }
 
 /// The RX buffer byte at BUFC offset `offset`.
 fn rx_ram_byte(offset: u32) -> u8 {
@@ -2058,12 +2058,8 @@ fn run_scoped<R>(body: impl FnOnce() -> R) -> R { body() }
 /// The register block of BUFC buffer `index`.
 const fn buf(index: u32) -> u32 { L.bufc.strict_add(L.bufc_buf0).strict_add(index.strict_mul(L.bufc_buf_stride)) }
 
-/// The bus address BUFC uses for `buffer`: the low 32 bits of the pointer
-/// (all of it on the chip).
-fn bus_address<T>(buffer: *mut T) -> u32 {
-    let [b0, b1, b2, b3, ..] = buffer.expose_provenance().to_le_bytes();
-    u32::from_le_bytes([b0, b1, b2, b3])
-}
+/// The bus address BUFC uses for `buffer` (pointers are 32 bits on the chip).
+fn bus_address<T>(buffer: *mut T) -> u32 { buffer.expose_provenance().saturating_cast() }
 
 /// Read the 32-bit register at `address`.
 ///
@@ -2074,7 +2070,7 @@ fn bus_address<T>(buffer: *mut T) -> u32 {
 #[inline]
 unsafe fn read(address: u32) -> u32 {
     // SAFETY: the caller's contract.
-    unsafe { read_volatile(with_exposed_provenance::<u32>(usize_from(address))) }
+    unsafe { read_volatile(with_exposed_provenance::<u32>(address.saturating_cast())) }
 }
 
 /// Write `value` to the 32-bit register at `address`.
@@ -2086,53 +2082,7 @@ unsafe fn read(address: u32) -> u32 {
 #[inline]
 unsafe fn write(address: u32, value: u32) {
     // SAFETY: the caller's contract.
-    unsafe { write_volatile(with_exposed_provenance_mut::<u32>(usize_from(address)), value) }
-}
-
-/// `value` widened (`u32::from` is not const yet).
-const fn u32_from_u8(value: u8) -> u32 { u32::from_le_bytes([value, 0, 0, 0]) }
-
-/// `value` widened (`u64::from` is not const yet).
-const fn u64_from_u32(value: u32) -> u64 {
-    let [b0, b1, b2, b3] = value.to_le_bytes();
-    u64::from_le_bytes([b0, b1, b2, b3, 0, 0, 0, 0])
-}
-
-/// `value` widened (`usize::from(u32)` does not exist; every target of this
-/// crate has at least 32-bit pointers).
-const fn usize_from(value: u32) -> usize {
-    let mut bytes = [0_u8; size_of::<usize>()];
-    if let Some(low) = bytes.first_chunk_mut::<4>() {
-        *low = value.to_le_bytes();
-    }
-    usize::from_le_bytes(bytes)
-}
-
-/// `value` sign-extended (`i32::from` is not const yet).
-const fn i32_from_i8(value: i8) -> i32 { i32::from_le_bytes([0, 0, 0, value.cast_unsigned()]) >> 24_u32 }
-
-/// `value` sign-extended (`i32::from` is not const yet).
-const fn i32_from_i16(value: i16) -> i32 {
-    let [b0, b1] = value.to_le_bytes();
-    i32::from_le_bytes([0, 0, b0, b1]) >> 16_u32
-}
-
-/// The low byte of `value` (callers range-check first).
-const fn low_i8(value: i32) -> i8 {
-    let [b0, ..] = value.to_le_bytes();
-    b0.cast_signed()
-}
-
-/// The low byte of `value` (callers range-check first).
-const fn low_u8(value: u32) -> u8 {
-    let [b0, ..] = value.to_le_bytes();
-    b0
-}
-
-/// The low 32 bits of `value` (callers range-check first).
-const fn low_u32(value: u64) -> u32 {
-    let [b0, b1, b2, b3, ..] = value.to_le_bytes();
-    u32::from_le_bytes([b0, b1, b2, b3])
+    unsafe { write_volatile(with_exposed_provenance_mut::<u32>(address.saturating_cast()), value) }
 }
 
 #[cfg(test)]
