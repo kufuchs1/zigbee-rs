@@ -8,22 +8,42 @@
 use crate::{
     Error,
     Result,
+    codec::Writer,
     frame::{Gpdf, GpdfParams, MAX_GPD_PAYLOAD, MIC_LEN, write_header, write_mac_header},
     types::{GpdId, SecurityLevel},
 };
-use zigbee_crypto::{AesKey, ForwardAesProvider, ccm_star_decrypt_with, ccm_star_encrypt_with};
+use heapless::Vec;
+use zigbee_crypto::{
+    AesKey,
+    CCM_STAR_BUFFER_CAPACITY,
+    CCM_STAR_NONCE_LEN,
+    ForwardAesProvider,
+    ccm_star_decrypt_with,
+    ccm_star_encrypt_with,
+};
 
-/// The default Zigbee trust-centre link key "ZigBeeAlliance09", used by GP
+/// The default Zigbee trust-centre link key `ZigBeeAlliance09`, used by GP
 /// for over-the-air protection of GPD keys during commissioning.
 pub const DEFAULT_TC_LINK_KEY: AesKey = *b"ZigBeeAlliance09";
-
 /// CCM* nonce security-control byte for GP (A.1.5.4.1).
 pub const SECURITY_CONTROL: u8 = 0x05;
-/// Security-control byte for GPDFs sent to an ApplicationID 0b010 GPD.
+/// Security-control byte for GPDFs sent to an `ApplicationID` 0b010 GPD.
 pub const SECURITY_CONTROL_TO_IEEE_GPD: u8 = 0xC5;
+/// Length of a GPD key.
+const KEY_LEN: usize = 16;
+/// Longest GPDF NWK header (NWK FC .. frame counter) this module protects:
+/// NWK FC, Extended NWK FC, `SrcID` and frame counter.
+const MAX_HEADER_LEN: usize = 10;
+
+/// A CCM* output: the (encrypted) payload followed by the MIC.
+type Sealed = Vec<u8, CCM_STAR_BUFFER_CAPACITY>;
+
+/// Clear GPD `CommandID` + payload buffer.
+pub type GpdPayload = Vec<u8, MAX_GPD_PAYLOAD>;
 
 /// Frame direction relative to the GPD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Direction {
     /// Frame sent by the GPD.
     FromGpd,
@@ -31,166 +51,65 @@ pub enum Direction {
     ToGpd,
 }
 
-/// Build the 13-byte GP CCM* nonce.
-pub fn nonce(gpd: &GpdId, frame_counter: u32, direction: Direction) -> [u8; 13] {
-    let mut n = [0u8; 13];
-    match *gpd {
-        GpdId::SrcId(id) => {
-            let b = id.to_le_bytes();
-            if direction == Direction::FromGpd {
-                n[0..4].copy_from_slice(&b);
-            }
-            n[4..8].copy_from_slice(&b);
-            n[12] = SECURITY_CONTROL;
-        },
-        GpdId::Ieee { ieee, .. } => {
-            n[0..8].copy_from_slice(&ieee);
-            n[12] = if direction == Direction::ToGpd { SECURITY_CONTROL_TO_IEEE_GPD } else { SECURITY_CONTROL };
-        },
-    }
-    n[8..12].copy_from_slice(&frame_counter.to_le_bytes());
-    n
-}
-
-fn ccm_seal<P: ForwardAesProvider>(
-    provider: &mut P,
-    key: &AesKey,
-    nonce: &[u8; 13],
-    aad: &[u8],
-    plaintext: &[u8],
-) -> Result<heapless::Vec<u8, { zigbee_crypto::CCM_STAR_BUFFER_CAPACITY }>> {
-    let mut cipher = provider.forward_cipher(key);
-    ccm_star_encrypt_with(&mut cipher, nonce, aad, plaintext)
-        .map_err(|_| Error::CipherFailure)?
-        .ok_or(Error::BufferFull)
-}
-
-fn ccm_open<P: ForwardAesProvider>(
-    provider: &mut P,
-    key: &AesKey,
-    nonce: &[u8; 13],
-    aad: &[u8],
-    ciphertext_and_mic: &[u8],
-) -> Result<heapless::Vec<u8, { zigbee_crypto::CCM_STAR_BUFFER_CAPACITY }>> {
-    let mut cipher = provider.forward_cipher(key);
-    ccm_star_decrypt_with(&mut cipher, nonce, aad, ciphertext_and_mic)
-        .map_err(|_| Error::CipherFailure)?
-        .ok_or(Error::AuthFailed)
-}
-
-/// Clear GPD CommandID + payload buffer.
-pub type GpdPayload = heapless::Vec<u8, MAX_GPD_PAYLOAD>;
-
-/// Verify (and for level 0b11 decrypt) a received protected GPDF.
-///
-/// Returns the clear GPD CommandID + payload. Unprotected frames are
-/// returned unchanged. `direction` is the direction the frame was sent in
-/// (a proxy receiving from a GPD uses [`Direction::FromGpd`]).
-pub fn open<P: ForwardAesProvider>(
-    provider: &mut P,
-    key: &AesKey,
-    frame: &Gpdf<'_>,
-    direction: Direction,
-) -> Result<GpdPayload> {
-    let mut out = GpdPayload::new();
-    let level = frame.header.security_level;
-    if !level.is_protected() {
-        out.extend_from_slice(frame.payload).map_err(|_| Error::BufferFull)?;
-        return Ok(out);
-    }
-    let gpd = frame.header.gpd_id.ok_or(Error::Unsupported)?;
-    let mic = frame.mic.ok_or(Error::Truncated)?;
-    let n = nonce(&gpd, frame.header.frame_counter, direction);
-    if frame.payload.len() > MAX_GPD_PAYLOAD {
-        return Err(Error::BufferFull);
-    }
-    match level {
-        SecurityLevel::Encrypted => {
-            let mut ct = [0u8; MAX_GPD_PAYLOAD + MIC_LEN];
-            let len = frame.payload.len();
-            ct[..len].copy_from_slice(frame.payload);
-            ct[len..len + MIC_LEN].copy_from_slice(&mic);
-            let pt = ccm_open(provider, key, &n, frame.raw_header, &ct[..len + MIC_LEN])?;
-            out.extend_from_slice(&pt).map_err(|_| Error::BufferFull)?;
-        },
-        SecurityLevel::FullCounterMic => {
-            let mut aad = [0u8; 10 + MAX_GPD_PAYLOAD];
-            let hl = frame.raw_header.len();
-            let pl = frame.payload.len();
-            if hl > 10 {
-                return Err(Error::Unsupported);
-            }
-            aad[..hl].copy_from_slice(frame.raw_header);
-            aad[hl..hl + pl].copy_from_slice(frame.payload);
-            ccm_open(provider, key, &n, &aad[..hl + pl], &mic)?;
-            out.extend_from_slice(frame.payload).map_err(|_| Error::BufferFull)?;
-        },
-        _ => return Err(Error::Unsupported),
-    }
-    Ok(out)
-}
-
 /// Parameters of an outgoing protected GPDF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SealContext {
-    /// GPD the frame is sent by / to.
-    pub gpd:           GpdId,
-    /// Security frame counter carried in the header.
-    pub frame_counter: u32,
-    /// Security level (0b10 or 0b11).
-    pub level:         SecurityLevel,
     /// Direction of the frame.
     pub direction:     Direction,
+    /// Security frame counter carried in the header.
+    pub frame_counter: u32,
+    /// GPD the frame is sent by / to.
+    pub gpd:           GpdId,
+    /// Security level (0b10 or 0b11).
+    pub level:         SecurityLevel,
 }
 
-/// Protect an outgoing GPD CommandID + payload.
-///
-/// `header` is the GPDF NWK header (NWK FC .. frame counter) exactly as it
-/// will be transmitted. Writes the protected payload followed by the MIC
-/// into `out` and returns the written length.
-pub fn seal<P: ForwardAesProvider>(
-    provider: &mut P,
-    key: &AesKey,
-    ctx: &SealContext,
-    header: &[u8],
-    payload: &[u8],
-    out: &mut [u8],
-) -> Result<usize> {
-    let level = ctx.level;
-    if payload.len() > MAX_GPD_PAYLOAD || header.len() > 10 {
-        return Err(Error::BufferFull);
+impl SealContext {
+    /// The parameters of a frame of `gpd` with `frame_counter`, protected at
+    /// `level` and sent in `direction`.
+    #[inline]
+    #[must_use = "the parameters are only built"]
+    pub const fn new(gpd: GpdId, frame_counter: u32, level: SecurityLevel, direction: Direction) -> Self {
+        Self { direction, frame_counter, gpd, level }
     }
-    let needed = payload.len() + MIC_LEN;
-    if out.len() < needed {
-        return Err(Error::BufferFull);
-    }
-    let n = nonce(&ctx.gpd, ctx.frame_counter, ctx.direction);
-    match level {
-        SecurityLevel::Encrypted => {
-            let c = ccm_seal(provider, key, &n, header, payload)?;
-            out[..c.len()].copy_from_slice(&c);
-        },
-        SecurityLevel::FullCounterMic => {
-            let mut aad = [0u8; 10 + MAX_GPD_PAYLOAD];
-            aad[..header.len()].copy_from_slice(header);
-            aad[header.len()..header.len() + payload.len()].copy_from_slice(payload);
-            let mic = ccm_seal(provider, key, &n, &aad[..header.len() + payload.len()], &[])?;
-            out[..payload.len()].copy_from_slice(payload);
-            out[payload.len()..needed].copy_from_slice(&mic);
-        },
-        _ => return Err(Error::Unsupported),
-    }
-    Ok(needed)
 }
 
-/// Build a complete GPDF MAC frame without FCS: the minimal GP MAC header
-/// (A.1.4.1.1, destination PAN/address 0xFFFF, no source), the NWK header
-/// described by `params`, and `command_id` + `payload`, protected with `key`
-/// when `params.security_level` is 0b10/0b11.
+/// A TC-LK protected GPD key: 16 encrypted key bytes and a 4-byte MIC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WrappedKey {
+    /// Encrypted key.
+    pub key: [u8; KEY_LEN],
+    /// Key MIC.
+    pub mic: [u8; MIC_LEN],
+}
+
+impl WrappedKey {
+    /// The protected key `key` with its `mic`.
+    #[inline]
+    #[must_use = "the wrapped key is only built"]
+    pub const fn new(key: [u8; KEY_LEN], mic: [u8; MIC_LEN]) -> Self { Self { key, mic } }
+}
+
+/// Build a complete GPDF MAC frame without FCS and return its length.
 ///
-/// Shared by the GPD (frames to a GPP) and the proxy's TempMaster
-/// (frames to a GPD, `params.to_gpd`). Returns the frame length.
-pub fn build_gpdf<P: ForwardAesProvider>(
+/// The frame is the minimal GP MAC header (A.1.4.1.1, destination
+/// PAN/address 0xFFFF, no source), the NWK header described by `params`, and
+/// `command_id` + `payload`, protected with `key` when
+/// `params.security_level` is 0b10/0b11.
+///
+/// Shared by the GPD (frames to a GPP) and the proxy's `TempMaster`
+/// (frames to a GPD, `params.to_gpd`).
+///
+/// # Errors
+///
+/// [`Error::BufferFull`] when the command does not fit a GPDF or `out`,
+/// [`Error::AuthFailed`] for a protected frame without `key`,
+/// [`Error::Unsupported`] for a protected frame without `SrcID` and the
+/// errors of [`write_header`] and [`seal`].
+#[inline]
+pub fn build_gpdf<P>(
     provider: &mut P,
     key: Option<&AesKey>,
     params: &GpdfParams,
@@ -198,58 +117,227 @@ pub fn build_gpdf<P: ForwardAesProvider>(
     command_id: u8,
     payload: &[u8],
     out: &mut [u8],
-) -> Result<usize> {
-    if payload.len() + 1 > MAX_GPD_PAYLOAD {
+) -> Result<usize>
+where
+    P: ForwardAesProvider,
+{
+    if payload.len() >= MAX_GPD_PAYLOAD {
         return Err(Error::BufferFull);
     }
-    let mac = write_mac_header(out, mac_seq)?;
-    let hl = write_header(out.get_mut(mac..).ok_or(Error::BufferFull)?, params)?;
-    let body = mac + hl;
-    let mut clear = [0u8; MAX_GPD_PAYLOAD];
-    clear[0] = command_id;
-    clear[1..=payload.len()].copy_from_slice(payload);
-    let clear = &clear[..=payload.len()];
-    let n = if params.security_level.is_protected() {
-        let key = key.ok_or(Error::AuthFailed)?;
+    let mac_len = write_mac_header(out, mac_seq)?;
+    let after_mac = out.get_mut(mac_len..).ok_or(Error::BufferFull)?;
+    let header_len = write_header(after_mac, params)?;
+    let (header, body) = after_mac.split_at_mut_checked(header_len).ok_or(Error::BufferFull)?;
+    let mut clear_buf = [0_u8; MAX_GPD_PAYLOAD];
+    let clear = concat(&mut clear_buf, &[command_id], payload)?;
+    let body_len = if params.security_level.is_protected() {
+        let gpd_key = key.ok_or(Error::AuthFailed)?;
         let gpd = GpdId::SrcId(params.src_id.ok_or(Error::Unsupported)?);
-        let (head, tail) = out.split_at_mut(body);
-        seal(
-            provider,
-            key,
-            &SealContext {
-                gpd,
-                frame_counter: params.frame_counter,
-                level: params.security_level,
-                direction: if params.to_gpd { Direction::ToGpd } else { Direction::FromGpd },
-            },
-            &head[mac..],
-            clear,
-            tail,
-        )?
+        let direction = if params.to_gpd { Direction::ToGpd } else { Direction::FromGpd };
+        let context = SealContext::new(gpd, params.frame_counter, params.security_level, direction);
+        seal(provider, gpd_key, &context, header, clear, body)?
     } else {
-        let dst = out.get_mut(body..body + clear.len()).ok_or(Error::BufferFull)?;
-        dst.copy_from_slice(clear);
-        clear.len()
+        let mut writer = Writer::new(body);
+        writer.bytes(clear)?;
+        writer.len()
     };
-    Ok(body + n)
+    mac_len.checked_add(header_len).and_then(|len| len.checked_add(body_len)).ok_or(Error::BufferFull)
 }
 
-/// A TC-LK protected GPD key: 16 encrypted key bytes and a 4-byte MIC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WrappedKey {
-    /// Encrypted key.
-    pub key: [u8; 16],
-    /// Key MIC.
-    pub mic: [u8; 4],
+/// Open a CCM* `ciphertext_and_mic` with `key`.
+fn ccm_open<P>(
+    provider: &mut P,
+    key: &AesKey,
+    nonce: &[u8; CCM_STAR_NONCE_LEN],
+    aad: &[u8],
+    ciphertext_and_mic: &[u8],
+) -> Result<Sealed>
+where
+    P: ForwardAesProvider,
+{
+    let mut cipher = provider.forward_cipher(key);
+    ccm_star_decrypt_with(&mut cipher, nonce, aad, ciphertext_and_mic)
+        .or(Err(Error::CipherFailure))?
+        .ok_or(Error::AuthFailed)
 }
 
-fn key_wrap_params(gpd: &GpdId, direction: Direction, frame_counter: u32) -> ([u8; 13], [u8; 4]) {
+/// Seal `plaintext` with `key` under CCM*: the ciphertext and the MIC.
+fn ccm_seal<P>(
+    provider: &mut P,
+    key: &AesKey,
+    nonce: &[u8; CCM_STAR_NONCE_LEN],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Sealed>
+where
+    P: ForwardAesProvider,
+{
+    let mut cipher = provider.forward_cipher(key);
+    ccm_star_encrypt_with(&mut cipher, nonce, aad, plaintext).or(Err(Error::CipherFailure))?.ok_or(Error::BufferFull)
+}
+
+/// `first` followed by `second`, written to the start of `buf`.
+fn concat<'buf>(buf: &'buf mut [u8], first: &[u8], second: &[u8]) -> Result<&'buf [u8]> {
+    let mut writer = Writer::new(buf);
+    writer.bytes(first)?;
+    writer.bytes(second)?;
+    let len = writer.len();
+    buf.get(..len).ok_or(Error::BufferFull)
+}
+
+/// The nonce and the CCM* header of the TC-LK protection of a key of `gpd`
+/// (A.1.5.3.3.3).
+const fn key_wrap_params(gpd: &GpdId, direction: Direction, frame_counter: u32) -> ([u8; CCM_STAR_NONCE_LEN], [u8; 4]) {
     let header = gpd.low32().to_le_bytes();
-    let fc = match direction {
+    let counter = match direction {
         Direction::FromGpd => gpd.low32(),
         Direction::ToGpd => frame_counter,
     };
-    (nonce(gpd, fc, direction), header)
+    (nonce(gpd, counter, direction), header)
+}
+
+/// Build the 13-byte GP CCM* nonce.
+#[inline]
+#[must_use = "the nonce is only built"]
+pub const fn nonce(gpd: &GpdId, frame_counter: u32, direction: Direction) -> [u8; CCM_STAR_NONCE_LEN] {
+    let ([source0, source1, source2, source3, source4, source5, source6, source7], control) = match *gpd {
+        GpdId::Ieee { endpoint: _, ieee } => (ieee, match direction {
+            Direction::FromGpd => SECURITY_CONTROL,
+            Direction::ToGpd => SECURITY_CONTROL_TO_IEEE_GPD,
+        }),
+        GpdId::SrcId(src_id) => {
+            let [id0, id1, id2, id3] = src_id.to_le_bytes();
+            let [low0, low1, low2, low3] = match direction {
+                Direction::FromGpd => [id0, id1, id2, id3],
+                Direction::ToGpd => [0; 4],
+            };
+            ([low0, low1, low2, low3, id0, id1, id2, id3], SECURITY_CONTROL)
+        },
+    };
+    let [counter0, counter1, counter2, counter3] = frame_counter.to_le_bytes();
+    [
+        source0, source1, source2, source3, source4, source5, source6, source7, counter0, counter1, counter2, counter3,
+        control,
+    ]
+}
+
+/// Verify (and for level 0b11 decrypt) a received protected GPDF.
+///
+/// Returns the clear GPD `CommandID` + payload. Unprotected frames are
+/// returned unchanged. `direction` is the direction the frame was sent in
+/// (a proxy receiving from a GPD uses [`Direction::FromGpd`]).
+///
+/// # Errors
+///
+/// [`Error::Unsupported`] for a protected frame without GPD ID, with a
+/// header longer than a GPDF header or at security level 0b01,
+/// [`Error::Truncated`] for a protected frame without MIC,
+/// [`Error::BufferFull`] for a payload longer than [`MAX_GPD_PAYLOAD`],
+/// [`Error::AuthFailed`] when the MIC does not match and
+/// [`Error::CipherFailure`] when the AES backend fails.
+#[inline]
+pub fn open<P>(provider: &mut P, key: &AesKey, frame: &Gpdf<'_>, direction: Direction) -> Result<GpdPayload>
+where
+    P: ForwardAesProvider,
+{
+    let level = frame.header.security_level;
+    if !level.is_protected() {
+        return Ok(GpdPayload::from_slice(frame.payload)?);
+    }
+    let gpd = frame.header.gpd_id.ok_or(Error::Unsupported)?;
+    let mic = frame.mic.ok_or(Error::Truncated)?;
+    let frame_nonce = nonce(&gpd, frame.header.frame_counter, direction);
+    if frame.payload.len() > MAX_GPD_PAYLOAD {
+        return Err(Error::BufferFull);
+    }
+    match level {
+        SecurityLevel::Encrypted => {
+            let mut sealed_buf = [0_u8; MAX_GPD_PAYLOAD + MIC_LEN];
+            let sealed = concat(&mut sealed_buf, frame.payload, &mic)?;
+            let clear = ccm_open(provider, key, &frame_nonce, frame.raw_header, sealed)?;
+            Ok(GpdPayload::from_slice(&clear)?)
+        },
+        SecurityLevel::FullCounterMic => {
+            if frame.raw_header.len() > MAX_HEADER_LEN {
+                return Err(Error::Unsupported);
+            }
+            let mut aad_buf = [0_u8; MAX_HEADER_LEN + MAX_GPD_PAYLOAD];
+            let aad = concat(&mut aad_buf, frame.raw_header, frame.payload)?;
+            ccm_open(provider, key, &frame_nonce, aad, &mic)?;
+            Ok(GpdPayload::from_slice(frame.payload)?)
+        },
+        SecurityLevel::None | SecurityLevel::Reserved => Err(Error::Unsupported),
+    }
+}
+
+/// Protect an outgoing GPD `CommandID` + payload.
+///
+/// `header` is the GPDF NWK header (NWK FC .. frame counter) exactly as it
+/// will be transmitted. Writes the protected payload followed by the MIC
+/// into `out` and returns the written length.
+///
+/// # Errors
+///
+/// [`Error::BufferFull`] when `payload`, `header` or the protected payload
+/// does not fit, [`Error::Unsupported`] for security levels 0b00 and 0b01
+/// and [`Error::CipherFailure`] when the AES backend fails.
+#[inline]
+pub fn seal<P>(
+    provider: &mut P,
+    key: &AesKey,
+    ctx: &SealContext,
+    header: &[u8],
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize>
+where
+    P: ForwardAesProvider,
+{
+    if payload.len() > MAX_GPD_PAYLOAD || header.len() > MAX_HEADER_LEN {
+        return Err(Error::BufferFull);
+    }
+    if out.len() < payload.len().checked_add(MIC_LEN).ok_or(Error::BufferFull)? {
+        return Err(Error::BufferFull);
+    }
+    let frame_nonce = nonce(&ctx.gpd, ctx.frame_counter, ctx.direction);
+    let mut writer = Writer::new(out);
+    match ctx.level {
+        SecurityLevel::Encrypted => writer.bytes(&ccm_seal(provider, key, &frame_nonce, header, payload)?)?,
+        SecurityLevel::FullCounterMic => {
+            let mut aad_buf = [0_u8; MAX_HEADER_LEN + MAX_GPD_PAYLOAD];
+            let aad = concat(&mut aad_buf, header, payload)?;
+            let mic = ccm_seal(provider, key, &frame_nonce, aad, &[])?;
+            writer.bytes(payload)?;
+            writer.bytes(&mic)?;
+        },
+        SecurityLevel::None | SecurityLevel::Reserved => return Err(Error::Unsupported),
+    }
+    Ok(writer.len())
+}
+
+/// Recover a TC-LK protected GPD key (inverse of [`wrap_key`]).
+///
+/// # Errors
+///
+/// [`Error::AuthFailed`] when the MIC does not match and
+/// [`Error::CipherFailure`] when the AES backend fails.
+#[inline]
+pub fn unwrap_key<P>(
+    provider: &mut P,
+    tc_link_key: &AesKey,
+    gpd: &GpdId,
+    direction: Direction,
+    frame_counter: u32,
+    wrapped: &WrappedKey,
+) -> Result<AesKey>
+where
+    P: ForwardAesProvider,
+{
+    let (key_nonce, header) = key_wrap_params(gpd, direction, frame_counter);
+    let mut sealed_buf = [0_u8; KEY_LEN + MIC_LEN];
+    let sealed = concat(&mut sealed_buf, &wrapped.key, &wrapped.mic)?;
+    let clear = ccm_open(provider, tc_link_key, &key_nonce, &header, sealed)?;
+    clear.first_chunk().copied().ok_or(Error::CipherFailure)
 }
 
 /// Protect a GPD key with a TC link key (A.1.5.3.3.3).
@@ -257,45 +345,48 @@ fn key_wrap_params(gpd: &GpdId, direction: Direction, frame_counter: u32) -> ([u
 /// For [`Direction::FromGpd`] (key inside a Commissioning GPDF)
 /// `frame_counter` is ignored. For [`Direction::ToGpd`] (Commissioning
 /// Reply) it is the counter of the triggering GPDF + 1.
-pub fn wrap_key<P: ForwardAesProvider>(
+///
+/// # Errors
+///
+/// [`Error::CipherFailure`] when the AES backend fails.
+#[inline]
+pub fn wrap_key<P>(
     provider: &mut P,
     tc_link_key: &AesKey,
     gpd: &GpdId,
     direction: Direction,
     frame_counter: u32,
     key: &AesKey,
-) -> Result<WrappedKey> {
-    let (n, header) = key_wrap_params(gpd, direction, frame_counter);
-    let c = ccm_seal(provider, tc_link_key, &n, &header, key)?;
-    let mut w = WrappedKey { key: [0; 16], mic: [0; 4] };
-    w.key.copy_from_slice(&c[..16]);
-    w.mic.copy_from_slice(&c[16..20]);
-    Ok(w)
-}
-
-/// Recover a TC-LK protected GPD key (inverse of [`wrap_key`]).
-pub fn unwrap_key<P: ForwardAesProvider>(
-    provider: &mut P,
-    tc_link_key: &AesKey,
-    gpd: &GpdId,
-    direction: Direction,
-    frame_counter: u32,
-    wrapped: &WrappedKey,
-) -> Result<AesKey> {
-    let (n, header) = key_wrap_params(gpd, direction, frame_counter);
-    let mut ct = [0u8; 20];
-    ct[..16].copy_from_slice(&wrapped.key);
-    ct[16..].copy_from_slice(&wrapped.mic);
-    let pt = ccm_open(provider, tc_link_key, &n, &header, &ct)?;
-    let mut key = [0u8; 16];
-    key.copy_from_slice(&pt);
-    Ok(key)
+) -> Result<WrappedKey>
+where
+    P: ForwardAesProvider,
+{
+    let (key_nonce, header) = key_wrap_params(gpd, direction, frame_counter);
+    let sealed = ccm_seal(provider, tc_link_key, &key_nonce, &header, key)?;
+    let (encrypted, mic) = sealed.split_first_chunk().ok_or(Error::CipherFailure)?;
+    Ok(WrappedKey::new(*encrypted, *mic.first_chunk().ok_or(Error::CipherFailure)?))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::frame::{self, parse};
+    use super::{
+        AesKey,
+        DEFAULT_TC_LINK_KEY,
+        Direction,
+        Error,
+        GpdId,
+        SealContext,
+        SecurityLevel,
+        nonce,
+        open,
+        seal,
+        unwrap_key,
+        wrap_key,
+    };
+    use crate::{
+        frame::{FrameType, Gpdf, GpdfHeader, GpdfParams, MIC_LEN, parse, write_header},
+        types::{ApplicationId, cmd},
+    };
     use zigbee_crypto::SoftwareAesProvider;
 
     const KEY_C0: AesKey =
@@ -312,27 +403,48 @@ mod tests {
 
     /// The spec packets use NWK FC 0x8E (reserved frame type 0b10), which
     /// `frame::parse` correctly rejects, so build the parsed view directly
-    /// from the spec inputs: SrcID 0x87654321, FC 2, shared key C0..CF.
-    fn spec_gpdf(msdu: &[u8], level: SecurityLevel) -> frame::Gpdf<'_> {
-        let n = msdu.len();
-        frame::Gpdf {
-            header:     frame::GpdfHeader {
-                frame_type:         frame::FrameType::Data,
+    /// from the spec inputs: `SrcID` 0x87654321, FC 2, shared key C0..CF.
+    fn spec_gpdf(msdu: &[u8; 15], level: SecurityLevel) -> Option<Gpdf<'_>> {
+        let (raw_header, rest) = msdu.split_first_chunk::<10>()?;
+        let (payload, mic) = rest.split_last_chunk::<MIC_LEN>()?;
+        let [_, _, _, _, _, _, counter @ ..] = *raw_header;
+        Some(Gpdf {
+            header: GpdfHeader {
+                app_id:             ApplicationId::SrcId,
                 auto_commissioning: false,
                 ext_present:        true,
-                app_id:             crate::types::ApplicationId::SrcId,
-                security_level:     level,
+                frame_counter:      u32::from_le_bytes(counter),
+                frame_type:         FrameType::Data,
+                gpd_id:             Some(GpdId::SrcId(0x8765_4321)),
                 individual_key:     false,
                 rx_after_tx:        false,
+                security_level:     level,
                 to_gpd:             false,
-                gpd_id:             Some(GpdId::SrcId(0x8765_4321)),
-                frame_counter:      u32::from_le_bytes([msdu[6], msdu[7], msdu[8], msdu[9]]),
             },
-            mac_seq:    2,
-            raw_header: &msdu[..10],
-            payload:    &msdu[10..n - 4],
-            mic:        Some([msdu[n - 4], msdu[n - 3], msdu[n - 2], msdu[n - 1]]),
-        }
+            mac_seq: 2,
+            mic: Some(*mic),
+            payload,
+            raw_header,
+        })
+    }
+
+    /// Open the spec packet `msdu` at `level`, expecting command 0x20, and
+    /// seal command 0x20 again to the same protected payload and MIC.
+    fn spec_round_trip(msdu: &[u8; 15], level: SecurityLevel) {
+        let frame = assert_some!(spec_gpdf(msdu, level));
+        let mut provider = SoftwareAesProvider;
+        assert_eq!(assert_ok!(open(&mut provider, &KEY_C0, &frame, Direction::FromGpd)).as_slice(), &[0x20]);
+
+        let mut out = [0_u8; 8];
+        let len = assert_ok!(seal(
+            &mut provider,
+            &KEY_C0,
+            &SealContext::new(GpdId::SrcId(0x8765_4321), 2, level, Direction::FromGpd),
+            frame.raw_header,
+            &[0x20],
+            &mut out,
+        ));
+        assert_eq!(out.get(..len), msdu.get(10..));
     }
 
     #[test]
@@ -340,27 +452,7 @@ mod tests {
         // A.1.5.5.3 transmitted packet: 8E 10 21 43 65 87 02 00 00 00 20 | 0F
         // C0 B0 79
         let msdu = [0x8E, 0x10, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x20, 0x0F, 0xC0, 0xB0, 0x79];
-        let f = spec_gpdf(&msdu, SecurityLevel::FullCounterMic);
-        let mut p = SoftwareAesProvider;
-        let pt = open(&mut p, &KEY_C0, &f, Direction::FromGpd).unwrap();
-        assert_eq!(&pt[..], &[0x20]);
-
-        let mut out = [0u8; 8];
-        let n = seal(
-            &mut p,
-            &KEY_C0,
-            &SealContext {
-                gpd:           GpdId::SrcId(0x8765_4321),
-                frame_counter: 2,
-                level:         SecurityLevel::FullCounterMic,
-                direction:     Direction::FromGpd,
-            },
-            &msdu[..10],
-            &[0x20],
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(&out[..n], &msdu[10..]);
+        spec_round_trip(&msdu, SecurityLevel::FullCounterMic);
     }
 
     #[test]
@@ -370,27 +462,7 @@ mod tests {
         // plaintext to the AAD and yields D2 EC 4A B6; the transmitted
         // packet matches standard CCM*.)
         let msdu = [0x8E, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x83, 0x0F, 0x98, 0x8F, 0xC2];
-        let f = spec_gpdf(&msdu, SecurityLevel::Encrypted);
-        let mut p = SoftwareAesProvider;
-        let pt = open(&mut p, &KEY_C0, &f, Direction::FromGpd).unwrap();
-        assert_eq!(&pt[..], &[0x20]);
-
-        let mut out = [0u8; 8];
-        let n = seal(
-            &mut p,
-            &KEY_C0,
-            &SealContext {
-                gpd:           GpdId::SrcId(0x8765_4321),
-                frame_counter: 2,
-                level:         SecurityLevel::Encrypted,
-                direction:     Direction::FromGpd,
-            },
-            &msdu[..10],
-            &[0x20],
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(&out[..n], &msdu[10..]);
+        spec_round_trip(&msdu, SecurityLevel::Encrypted);
     }
 
     #[test]
@@ -401,39 +473,31 @@ mod tests {
 
         for level in [SecurityLevel::FullCounterMic, SecurityLevel::Encrypted] {
             let frame_counter = 0x1234_5678;
-            let header = [
-                0x8C,
-                0x02 | ((level as u8) << 3),
-                0x0B,
-                frame_counter as u8,
-                (frame_counter >> 8) as u8,
-                (frame_counter >> 16) as u8,
-                (frame_counter >> 24) as u8,
-            ];
-            let clear = [crate::types::cmd::TOGGLE, 0x5A];
-            let mut protected = [0u8; 16];
-            let protected_len = seal(
+            let [counter0, counter1, counter2, counter3] = u32::to_le_bytes(frame_counter);
+            let header = [0x8C, 0x02 | (u8::from(level) << 3_u8), 0x0B, counter0, counter1, counter2, counter3];
+            let clear = [cmd::TOGGLE, 0x5A];
+            let mut protected = [0_u8; 16];
+            let protected_len = assert_ok!(seal(
                 &mut provider,
                 &KEY_C0,
-                &SealContext { gpd, frame_counter, level, direction: Direction::FromGpd },
+                &SealContext::new(gpd, frame_counter, level, Direction::FromGpd),
                 &header,
                 &clear,
                 &mut protected,
-            )
-            .unwrap();
+            ));
             let mut msdu = heapless::Vec::<u8, 32>::new();
-            msdu.extend_from_slice(&header).unwrap();
-            msdu.extend_from_slice(&protected[..protected_len]).unwrap();
+            assert_ok!(msdu.extend_from_slice(&header));
+            assert_ok!(msdu.extend_from_slice(assert_some!(protected.get(..protected_len))));
 
-            let frame = parse(&msdu, 7, Some(ieee)).unwrap();
+            let frame = assert_ok!(parse(&msdu, 7, Some(ieee)));
             assert_eq!(frame.header.gpd_id, Some(gpd));
             assert_eq!(frame.header.security_level, level);
-            assert_eq!(&open(&mut provider, &KEY_C0, &frame, Direction::FromGpd).unwrap()[..], &clear);
+            assert_eq!(assert_ok!(open(&mut provider, &KEY_C0, &frame, Direction::FromGpd)).as_slice(), &clear);
 
             let mut forged = msdu.clone();
-            *forged.last_mut().unwrap() ^= 1;
-            let frame = parse(&forged, 7, Some(ieee)).unwrap();
-            assert_eq!(open(&mut provider, &KEY_C0, &frame, Direction::FromGpd), Err(Error::AuthFailed));
+            *assert_some!(forged.last_mut()) ^= 1;
+            let forged_frame = assert_ok!(parse(&forged, 7, Some(ieee)));
+            assert_eq!(open(&mut provider, &KEY_C0, &forged_frame, Direction::FromGpd), Err(Error::AuthFailed));
         }
     }
 
@@ -441,65 +505,59 @@ mod tests {
     fn tampered_frame_fails_auth() {
         // Frame counter changed from 2 to 3 in the authenticated header.
         let msdu = [0x8E, 0x18, 0x21, 0x43, 0x65, 0x87, 0x03, 0x00, 0x00, 0x00, 0x83, 0x0F, 0x98, 0x8F, 0xC2];
-        let f = spec_gpdf(&msdu, SecurityLevel::Encrypted);
-        let mut p = SoftwareAesProvider;
-        assert_eq!(open(&mut p, &KEY_C0, &f, Direction::FromGpd), Err(Error::AuthFailed));
+        let frame = assert_some!(spec_gpdf(&msdu, SecurityLevel::Encrypted));
+        let mut provider = SoftwareAesProvider;
+        assert_eq!(open(&mut provider, &KEY_C0, &frame, Direction::FromGpd), Err(Error::AuthFailed));
     }
 
     #[test]
     fn spec_tclk_key_protection_vectors() {
-        let mut p = SoftwareAesProvider;
+        let mut provider = SoftwareAesProvider;
         let gpd = GpdId::SrcId(0x1234_5678);
-        let w = wrap_key(&mut p, &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &KEY_C0).unwrap();
-        assert_eq!(w.key, [
+        let wrapped = assert_ok!(wrap_key(&mut provider, &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &KEY_C0));
+        assert_eq!(wrapped.key, [
             0x7D, 0x17, 0x7B, 0xD2, 0x9E, 0xA0, 0xFD, 0xA6, 0xB0, 0x17, 0x03, 0x65, 0x87, 0xDC, 0x26, 0x00
         ]);
-        assert_eq!(w.mic, [0x61, 0xF1, 0x63, 0xA9]);
-        let k = unwrap_key(&mut p, &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &w).unwrap();
-        assert_eq!(k, KEY_C0);
+        assert_eq!(wrapped.mic, [0x61, 0xF1, 0x63, 0xA9]);
+        let key = assert_ok!(unwrap_key(&mut provider, &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &wrapped));
+        assert_eq!(key, KEY_C0);
 
         let key2 = [0x16, 0x68, 0x16, 0x68, 0x16, 0x68, 0x16, 0x68, 0x16, 0x68, 0x16, 0x68, 0x16, 0x68, 0x16, 0x68];
-        let w = wrap_key(&mut p, &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &key2).unwrap();
-        assert_eq!(w.key, [
+        let wrapped2 = assert_ok!(wrap_key(&mut provider, &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &key2));
+        assert_eq!(wrapped2.key, [
             0xAB, 0xBE, 0xAF, 0x79, 0x4C, 0x0D, 0x2D, 0x09, 0x6E, 0xB6, 0xDF, 0xC6, 0x5D, 0x79, 0xFE, 0xA7
         ]);
-        assert_eq!(w.mic, [0x67, 0x31, 0x42, 0x6A]);
+        assert_eq!(wrapped2.mic, [0x67, 0x31, 0x42, 0x6A]);
     }
 
     #[test]
     fn seal_open_round_trip_to_gpd() {
-        let mut p = SoftwareAesProvider;
-        let params = frame::GpdfParams {
-            frame_type:         frame::FrameType::Data,
+        let mut provider = SoftwareAesProvider;
+        let params = GpdfParams {
             auto_commissioning: false,
-            src_id:             Some(0x1234_5678),
-            security_level:     SecurityLevel::Encrypted,
+            frame_counter:      77,
+            frame_type:         FrameType::Data,
             individual_key:     true,
             rx_after_tx:        false,
+            security_level:     SecurityLevel::Encrypted,
+            src_id:             Some(0x1234_5678),
             to_gpd:             true,
-            frame_counter:      77,
         };
-        let mut buf = [0u8; 40];
-        let hl = frame::write_header(&mut buf, &params).unwrap();
-        let (h, rest) = buf.split_at_mut(hl);
-        let n = seal(
-            &mut p,
+        let mut buf = [0_u8; 40];
+        let header_len = assert_ok!(write_header(&mut buf, &params));
+        let (header, rest) = assert_some!(buf.split_at_mut_checked(header_len));
+        let protected_len = assert_ok!(seal(
+            &mut provider,
             &KEY_C0,
-            &SealContext {
-                gpd:           GpdId::SrcId(0x1234_5678),
-                frame_counter: 77,
-                level:         SecurityLevel::Encrypted,
-                direction:     Direction::ToGpd,
-            },
-            h,
+            &SealContext::new(GpdId::SrcId(0x1234_5678), 77, SecurityLevel::Encrypted, Direction::ToGpd),
+            header,
             &[0xF0, 0x00],
             rest,
-        )
-        .unwrap();
-        let f = parse(&buf[..hl + n], 0, None).unwrap();
-        assert!(f.header.to_gpd);
-        let pt = open(&mut p, &KEY_C0, &f, Direction::ToGpd).unwrap();
-        assert_eq!(&pt[..], &[0xF0, 0x00]);
-        assert_eq!(open(&mut p, &KEY_C0, &f, Direction::FromGpd), Err(Error::AuthFailed));
+        ));
+        let frame_len = assert_some!(header_len.checked_add(protected_len));
+        let frame = assert_ok!(parse(assert_some!(buf.get(..frame_len)), 0, None));
+        assert!(frame.header.to_gpd);
+        assert_eq!(assert_ok!(open(&mut provider, &KEY_C0, &frame, Direction::ToGpd)).as_slice(), &[0xF0, 0x00]);
+        assert_eq!(open(&mut provider, &KEY_C0, &frame, Direction::FromGpd), Err(Error::AuthFailed));
     }
 }

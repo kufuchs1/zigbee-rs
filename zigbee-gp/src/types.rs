@@ -1,13 +1,35 @@
 //! Green Power identifiers, enumerations and alias derivation.
 
-use crate::{Error, Result};
-pub use zigbee_types::IeeeAddress;
+pub mod alias_seq;
+pub mod cmd;
+pub mod device_id;
 
-/// GPD ApplicationID (Extended NWK Frame Control bits 0-2).
+use crate::{Error, Result};
+
+/// `SrcID` value meaning "unspecified" (used e.g. by Channel Request).
+pub const SRC_ID_UNSPECIFIED: u32 = 0x0000_0000;
+/// `SrcID` value meaning "all".
+pub const SRC_ID_ALL: u32 = 0xFFFF_FFFF;
+/// The first of the reserved `SrcID`s 0xFFFFFFF9 to 0xFFFFFFFF.
+const SRC_ID_FIRST_RESERVED: u32 = 0xFFFF_FFF9;
+/// The largest alias NWK address that is not reserved (0xFFF8 to 0xFFFF
+/// are).
+const ALIAS_LAST_VALID: u16 = 0xFFF7;
+/// The alias of a GPD whose low `SrcID` half and its XOR with the high half
+/// are both 0.
+const ALIAS_OF_ZERO: u16 = 0x0007;
+/// How far a reserved alias is moved down.
+const ALIAS_RESERVED_STEP: u16 = 8;
+
+/// An IEEE (EUI-64) address, little-endian as on air.
+pub type IeeeAddress = zigbee_types::IeeeAddress;
+
+/// GPD `ApplicationID` (Extended NWK Frame Control bits 0-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u8)]
 pub enum ApplicationId {
-    /// GPD identified by a 32-bit SrcID.
+    /// GPD identified by a 32-bit `SrcID`.
     SrcId = 0b000,
     /// Low-power end device (LPED); not processed by this crate.
     Lped  = 0b001,
@@ -16,8 +38,13 @@ pub enum ApplicationId {
 }
 
 impl ApplicationId {
-    /// Decode a 3-bit ApplicationID.
-    pub fn from_bits(bits: u8) -> Result<Self> {
+    /// Decode a 3-bit `ApplicationID`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] for the reserved values 0b011 to 0b111.
+    #[inline]
+    pub const fn from_bits(bits: u8) -> Result<Self> {
         match bits & 0x07 {
             0b000 => Ok(Self::SrcId),
             0b001 => Ok(Self::Lped),
@@ -41,74 +68,90 @@ impl From<ApplicationId> for u8 {
 
 /// Identity of a Green Power Device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GpdId {
-    /// ApplicationID 0b000.
-    SrcId(u32),
-    /// ApplicationID 0b010.
+    /// `ApplicationID` 0b010.
     Ieee {
         /// GPD IEEE address (little-endian as on air).
         ieee:     IeeeAddress,
         /// GPD endpoint.
         endpoint: u8,
     },
+    /// `ApplicationID` 0b000.
+    SrcId(u32),
 }
 
-/// SrcID value meaning "unspecified" (used e.g. by Channel Request).
-pub const SRC_ID_UNSPECIFIED: u32 = 0x0000_0000;
-/// SrcID value meaning "all".
-pub const SRC_ID_ALL: u32 = 0xFFFF_FFFF;
-
 impl GpdId {
-    /// ApplicationID of this identifier.
-    pub fn application_id(&self) -> ApplicationId {
-        match self {
+    /// `ApplicationID` of this identifier.
+    #[inline]
+    #[must_use = "the application identifier is only read"]
+    pub const fn application_id(&self) -> ApplicationId {
+        match *self {
+            Self::Ieee { endpoint: _, ieee: _ } => ApplicationId::Ieee,
             Self::SrcId(_) => ApplicationId::SrcId,
-            Self::Ieee { .. } => ApplicationId::Ieee,
         }
     }
 
-    /// True for SrcIDs that are reserved and must not be commissioned
+    /// True for `SrcID`s that are reserved and must not be commissioned
     /// (0, 0xFFFFFFF9-0xFFFFFFFF).
+    #[inline]
+    #[must_use = "the identifier is only classified"]
     pub fn is_reserved(&self) -> bool {
         match *self {
-            Self::SrcId(id) => id == SRC_ID_UNSPECIFIED || id >= 0xFFFF_FFF9,
-            Self::Ieee { ieee, .. } => ieee == [0; 8] || ieee == [0xFF; 8],
+            Self::Ieee { endpoint: _, ieee } => ieee == [0; 8] || ieee == [0xFF; 8],
+            Self::SrcId(id) => id == SRC_ID_UNSPECIFIED || id >= SRC_ID_FIRST_RESERVED,
         }
     }
 
-    /// Lower 32 bits of the identifier (SrcID or the 4 LSB of the IEEE
+    /// Lower 32 bits of the identifier (`SrcID` or the 4 LSB of the IEEE
     /// address), used for alias derivation and TC-LK key wrapping.
-    pub fn low32(&self) -> u32 {
+    #[inline]
+    #[must_use = "the identifier bits are only read"]
+    pub const fn low32(&self) -> u32 {
         match *self {
+            Self::Ieee { endpoint: _, ieee: [byte0, byte1, byte2, byte3, ..] } => {
+                u32::from_le_bytes([byte0, byte1, byte2, byte3])
+            },
             Self::SrcId(id) => id,
-            Self::Ieee { ieee, .. } => u32::from_le_bytes([ieee[0], ieee[1], ieee[2], ieee[3]]),
         }
     }
 
     /// Identity match per GP spec: IEEE endpoints 0x00 and 0xFF are
     /// wildcards.
-    pub fn matches(&self, other: &GpdId) -> bool {
-        match (self, other) {
-            (Self::SrcId(a), Self::SrcId(b)) => a == b,
-            (Self::Ieee { ieee: a, endpoint: ea }, Self::Ieee { ieee: b, endpoint: eb }) => {
-                a == b && (ea == eb || matches!(*ea, 0x00 | 0xFF) || matches!(*eb, 0x00 | 0xFF))
+    #[inline]
+    #[must_use = "the identities are only compared"]
+    pub fn matches(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::SrcId(own), Self::SrcId(theirs)) => own == theirs,
+            (
+                Self::Ieee { endpoint: own_endpoint, ieee: own_ieee },
+                Self::Ieee { endpoint: other_endpoint, ieee: other_ieee },
+            ) => {
+                own_ieee == other_ieee
+                    && (own_endpoint == other_endpoint
+                        || matches!(own_endpoint, 0x00 | 0xFF)
+                        || matches!(other_endpoint, 0x00 | 0xFF))
             },
-            _ => false,
+            (Self::Ieee { endpoint: _, ieee: _ }, Self::SrcId(_))
+            | (Self::SrcId(_), Self::Ieee { endpoint: _, ieee: _ }) => false,
         }
     }
 
     /// Encoded length of the GPD ID field in GP cluster commands
-    /// (4 for SrcID, 9 for IEEE + endpoint).
-    pub fn wire_len(&self) -> usize {
-        match self {
+    /// (4 for `SrcID`, 9 for IEEE + endpoint).
+    #[inline]
+    #[must_use = "the length is only computed"]
+    pub const fn wire_len(&self) -> usize {
+        match *self {
+            Self::Ieee { endpoint: _, ieee: _ } => 9,
             Self::SrcId(_) => 4,
-            Self::Ieee { .. } => 9,
         }
     }
 }
 
 /// GP security level (Extended NWK Frame Control bits 3-4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 #[repr(u8)]
 pub enum SecurityLevel {
     /// No security.
@@ -123,7 +166,9 @@ pub enum SecurityLevel {
 
 impl SecurityLevel {
     /// Decode the 2-bit field.
-    pub fn from_bits(bits: u8) -> Self {
+    #[inline]
+    #[must_use = "the security level is only decoded"]
+    pub const fn from_bits(bits: u8) -> Self {
         match bits & 0x03 {
             0 => Self::None,
             1 => Self::Reserved,
@@ -133,7 +178,9 @@ impl SecurityLevel {
     }
 
     /// Whether frames at this level carry a 4-byte counter and MIC.
-    pub fn is_protected(self) -> bool { matches!(self, Self::FullCounterMic | Self::Encrypted) }
+    #[inline]
+    #[must_use = "the security level is only classified"]
+    pub const fn is_protected(self) -> bool { matches!(self, Self::FullCounterMic | Self::Encrypted) }
 }
 
 impl From<SecurityLevel> for u8 {
@@ -151,6 +198,7 @@ impl From<SecurityLevel> for u8 {
 
 /// GP security key type (3 bits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u8)]
 pub enum KeyType {
     /// No key.
@@ -169,7 +217,12 @@ pub enum KeyType {
 
 impl KeyType {
     /// Decode the 3-bit field; reserved values (0b101, 0b110) are rejected.
-    pub fn from_bits(bits: u8) -> Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] for the reserved values 0b101 and 0b110.
+    #[inline]
+    pub const fn from_bits(bits: u8) -> Result<Self> {
         match bits & 0x07 {
             0b000 => Ok(Self::NoKey),
             0b001 => Ok(Self::NwkKey),
@@ -181,9 +234,11 @@ impl KeyType {
         }
     }
 
-    /// Value of the 1-bit SecurityKey sub-field of the Extended NWK FC that
-    /// corresponds to this key type (1 = individual key).
-    pub fn is_individual(self) -> bool { matches!(self, Self::IndividualKey | Self::DerivedIndividualKey) }
+    /// Value of the 1-bit `SecurityKey` sub-field of the Extended NWK FC
+    /// that corresponds to this key type (1 = individual key).
+    #[inline]
+    #[must_use = "the key type is only classified"]
+    pub const fn is_individual(self) -> bool { matches!(self, Self::IndividualKey | Self::DerivedIndividualKey) }
 }
 
 impl From<KeyType> for u8 {
@@ -203,6 +258,7 @@ impl From<KeyType> for u8 {
 
 /// GP communication mode (Pairing options / sink tables).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u8)]
 pub enum CommunicationMode {
     /// Full unicast with GP Notification Response.
@@ -217,7 +273,9 @@ pub enum CommunicationMode {
 
 impl CommunicationMode {
     /// Decode the 2-bit field.
-    pub fn from_bits(bits: u8) -> Self {
+    #[inline]
+    #[must_use = "the communication mode is only decoded"]
+    pub const fn from_bits(bits: u8) -> Self {
         match bits & 0x03 {
             0 => Self::FullUnicast,
             1 => Self::DerivedGroupcast,
@@ -227,7 +285,9 @@ impl CommunicationMode {
     }
 
     /// Whether this is a unicast mode (carries sink IEEE + NWK).
-    pub fn is_unicast(self) -> bool { matches!(self, Self::FullUnicast | Self::LightweightUnicast) }
+    #[inline]
+    #[must_use = "the communication mode is only classified"]
+    pub const fn is_unicast(self) -> bool { matches!(self, Self::FullUnicast | Self::LightweightUnicast) }
 }
 
 impl From<CommunicationMode> for u8 {
@@ -243,134 +303,50 @@ impl From<CommunicationMode> for u8 {
     }
 }
 
-/// GPD command identifiers (GP spec Table 48/49).
-pub mod cmd {
-    /// Identify.
-    pub const IDENTIFY: u8 = 0x00;
-    /// Off.
-    pub const OFF: u8 = 0x20;
-    /// On.
-    pub const ON: u8 = 0x21;
-    /// Toggle.
-    pub const TOGGLE: u8 = 0x22;
-    /// Release.
-    pub const RELEASE: u8 = 0x23;
-    /// Press 1 of 1.
-    pub const PRESS_1_OF_1: u8 = 0x60;
-    /// Release 1 of 1.
-    pub const RELEASE_1_OF_1: u8 = 0x61;
-    /// Attribute reporting.
-    pub const ATTRIBUTE_REPORTING: u8 = 0xA0;
-    /// Manufacturer-specific attribute reporting.
-    pub const MFR_ATTRIBUTE_REPORTING: u8 = 0xA1;
-    /// Multi-cluster reporting.
-    pub const MULTI_CLUSTER_REPORTING: u8 = 0xA2;
-    /// Manufacturer-specific multi-cluster reporting.
-    pub const MFR_MULTI_CLUSTER_REPORTING: u8 = 0xA3;
-    /// Commissioning (GPD → GPP).
-    pub const COMMISSIONING: u8 = 0xE0;
-    /// Decommissioning (GPD → GPP).
-    pub const DECOMMISSIONING: u8 = 0xE1;
-    /// Success (GPD → GPP).
-    pub const SUCCESS: u8 = 0xE2;
-    /// Channel Request (GPD → GPP).
-    pub const CHANNEL_REQUEST: u8 = 0xE3;
-    /// Application Description (GPD → GPP).
-    pub const APPLICATION_DESCRIPTION: u8 = 0xE4;
-    /// Commissioning Reply (GPP → GPD).
-    pub const COMMISSIONING_REPLY: u8 = 0xF0;
-    /// Write Attributes (GPP → GPD).
-    pub const WRITE_ATTRIBUTES: u8 = 0xF1;
-    /// Read Attributes (GPP → GPD).
-    pub const READ_ATTRIBUTES: u8 = 0xF2;
-    /// Channel Configuration (GPP → GPD).
-    pub const CHANNEL_CONFIGURATION: u8 = 0xF3;
-    /// ZCL tunnelling to the GPD.
-    pub const ZCL_TUNNELING_TO_GPD: u8 = 0xF6;
-
-    /// Whether `id` is a commissioning-related command handled only in
-    /// commissioning mode (0xE0-0xE3).
-    pub fn is_commissioning(id: u8) -> bool {
-        matches!(id, COMMISSIONING | DECOMMISSIONING | SUCCESS | CHANNEL_REQUEST)
-    }
-
-    /// Whether `id` belongs to the GPP → GPD range (0xF0-0xFF).
-    pub fn is_to_gpd(id: u8) -> bool { id >= 0xF0 }
-}
-
-/// GPD device identifiers (GP spec Table 51).
-pub mod device_id {
-    /// Simple generic 1-state switch.
-    pub const SIMPLE_GENERIC_1_STATE_SWITCH: u8 = 0x00;
-    /// On/off switch.
-    pub const ON_OFF_SWITCH: u8 = 0x02;
-    /// Level control switch.
-    pub const LEVEL_CONTROL_SWITCH: u8 = 0x03;
-    /// Simple sensor.
-    pub const SIMPLE_SENSOR: u8 = 0x04;
-    /// Temperature sensor.
-    pub const TEMPERATURE_SENSOR: u8 = 0x30;
-    /// Indoor environment sensor (temperature + humidity …).
-    pub const INDOOR_ENVIRONMENT_SENSOR: u8 = 0x33;
-    /// Manufacturer specific / undefined.
-    pub const MANUFACTURER_SPECIFIC: u8 = 0xFE;
-}
-
 /// Derive the NWK alias source address for a GPD (GP spec A.3.6.3.3.1).
-pub fn derive_alias(gpd: &GpdId) -> u16 {
-    let id = gpd.low32();
-    let lo = (id & 0xFFFF) as u16;
-    if lo != 0 && lo <= 0xFFF7 {
-        return lo;
+#[inline]
+#[must_use = "the alias is only computed"]
+pub const fn derive_alias(gpd: &GpdId) -> u16 {
+    let [low0, low1, high0, high1] = gpd.low32().to_le_bytes();
+    let low = u16::from_le_bytes([low0, low1]);
+    if low != 0 && low <= ALIAS_LAST_VALID {
+        return low;
     }
-    let xored = lo ^ ((id >> 16) as u16);
-    if xored != 0 && xored <= 0xFFF7 {
+    let xored = low ^ u16::from_le_bytes([high0, high1]);
+    if xored != 0 && xored <= ALIAS_LAST_VALID {
         return xored;
     }
-    if lo == 0 { 0x0007 } else { lo.wrapping_sub(8) }
+    if low == 0 { ALIAS_OF_ZERO } else { low.wrapping_sub(ALIAS_RESERVED_STEP) }
 }
 
-/// Synthetic IEEE address used by sinks (zigpy) for SrcID GPDs: the SrcID
-/// little-endian followed by four zero bytes.
-pub fn src_id_ieee(src_id: u32) -> IeeeAddress {
-    let b = src_id.to_le_bytes();
-    [b[0], b[1], b[2], b[3], 0, 0, 0, 0]
-}
-
-/// Alias sequence-number offsets, subtracted (mod 256) from the triggering
-/// GPDF MAC sequence number. The result is used both as the alias NWK
-/// sequence number and as the APS counter.
-///
-/// Source: GP Basic 1.1.2 (CSA 14-0563-19) A.3.6.3.3.2. GP 1.0a (095499r26)
-/// had 13 for the commissioned groupcast GP Notification; 1.1 changed it to
-/// 9, which EmberZNet (`EMBER_GP_NOTIFICATION_COMMISSIONED_GROUPCAST_
-/// SEQUENCE_NUMBER_OFFSET`) also uses.
-pub mod alias_seq {
-    /// Derived groupcast GP Notification.
-    pub const DERIVED_GROUPCAST: u8 = 0;
-    /// GP Pairing Search.
-    pub const PAIRING_SEARCH: u8 = 10;
-    /// GP Tunneling Stop.
-    pub const TUNNELING_STOP: u8 = 11;
-    /// GP Commissioning Notification.
-    pub const COMMISSIONING_NOTIFICATION: u8 = 12;
-    /// Commissioned groupcast GP Notification.
-    pub const COMMISSIONED_GROUPCAST: u8 = 9;
-    /// Broadcast GP Notification.
-    pub const BROADCAST_NOTIFICATION: u8 = 14;
-
-    /// Alias sequence number for `offset` given the GPDF MAC sequence.
-    pub fn derive(mac_seq: u8, offset: u8) -> u8 { mac_seq.wrapping_sub(offset) }
+/// Synthetic IEEE address used by sinks (zigpy) for `SrcID` GPDs: the
+/// `SrcID` little-endian followed by four zero bytes.
+#[inline]
+#[must_use = "the address is only built"]
+pub const fn src_id_ieee(src_id: u32) -> IeeeAddress {
+    let [byte0, byte1, byte2, byte3] = src_id.to_le_bytes();
+    [byte0, byte1, byte2, byte3, 0, 0, 0, 0]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        GpdId,
+        alias_seq::{
+            BROADCAST_NOTIFICATION,
+            COMMISSIONED_GROUPCAST,
+            COMMISSIONING_NOTIFICATION,
+            DERIVED_GROUPCAST,
+            PAIRING_SEARCH,
+            TUNNELING_STOP,
+            derive,
+        },
+        derive_alias,
+    };
 
     /// GP Basic 1.1.2 A.3.6.3.3.2, one line per forwarded command type.
     #[test]
     fn alias_sequence_offsets_match_gp_1_1_2() {
-        use alias_seq::*;
         let mac_seq = 0x05;
         assert_eq!(derive(mac_seq, DERIVED_GROUPCAST), 0x05);
         assert_eq!(derive(mac_seq, PAIRING_SEARCH), 0xFB);
@@ -397,11 +373,11 @@ mod tests {
 
     #[test]
     fn ieee_endpoint_wildcards() {
-        let a = GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 1 };
+        let one = GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 1 };
         let any = GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 0xFF };
         let other = GpdId::Ieee { ieee: [1, 2, 3, 4, 5, 6, 7, 8], endpoint: 2 };
-        assert!(a.matches(&any));
-        assert!(!a.matches(&other));
-        assert!(!a.matches(&GpdId::SrcId(1)));
+        assert!(one.matches(&any));
+        assert!(!one.matches(&other));
+        assert!(!one.matches(&GpdId::SrcId(1)));
     }
 }

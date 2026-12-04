@@ -38,17 +38,21 @@ mod test_assert;
 
 mod codec;
 
+#[cfg(feature = "app-description")]
+pub mod app_description;
 pub mod cluster;
 pub mod commissioning;
+#[cfg(feature = "proxy")] pub mod counter;
 pub mod dup;
 pub mod frame;
-pub mod security;
-pub mod types;
-
-#[cfg(feature = "proxy")] pub mod counter;
 #[cfg(feature = "proxy")] pub mod proxy;
+pub mod security;
 #[cfg(feature = "sink")] pub mod sink;
 #[cfg(feature = "sink")] pub mod translation;
+pub mod types;
+
+use core::{num::TryFromIntError, result};
+use heapless::CapacityError;
 
 /// The Green Power endpoint (GPEP).
 pub const GP_ENDPOINT: u8 = 242;
@@ -59,25 +63,35 @@ pub const GP_CLUSTER_ID: u16 = 0x0021;
 
 /// Errors produced by the codecs in this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
-    /// The input ended before a mandatory field.
-    Truncated,
-    /// The input had bytes after the last field (strict parsers only).
-    TrailingBytes,
-    /// A field carried a value that is reserved or not supported.
-    Unsupported,
-    /// The frame is not a GPDF (e.g. NWK protocol version is not 3).
-    NotGpdf,
-    /// An output buffer was too small.
-    BufferFull,
     /// Security processing failed (bad MIC or invalid key material).
     AuthFailed,
+    /// An output buffer was too small.
+    BufferFull,
     /// The AES backend reported a failure.
     CipherFailure,
+    /// The frame is not a GPDF (e.g. NWK protocol version is not 3).
+    NotGpdf,
+    /// The input had bytes after the last field (strict parsers only).
+    TrailingBytes,
+    /// The input ended before a mandatory field.
+    Truncated,
+    /// A field carried a value that is reserved or not supported.
+    Unsupported,
+}
+
+impl From<CapacityError> for Error {
+    /// A bounded collection had no room left.
+    #[inline]
+    fn from(CapacityError { .. }: CapacityError) -> Self { Self::BufferFull }
+}
+
+impl From<TryFromIntError> for Error {
+    /// A count or length did not fit its wire field.
+    #[inline]
+    fn from(TryFromIntError { .. }: TryFromIntError) -> Self { Self::BufferFull }
 }
 
 /// Result type used throughout the crate.
-pub type Result<T> = core::result::Result<T, Error>;
-
-#[cfg(feature = "app-description")]
-pub mod app_description;
+pub type Result<T> = result::Result<T, Error>;

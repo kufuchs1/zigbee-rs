@@ -14,6 +14,7 @@
 /// NV storage item IDs — identifies what's being stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum NvItemId {
     // Network parameters
     NwkPanId             = 0x0001,
@@ -50,17 +51,18 @@ pub enum NvItemId {
 
 /// NV storage error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NvError {
-    /// Item not found.
-    NotFound,
-    /// Storage is full.
-    Full,
     /// Item too large for buffer.
     BufferTooSmall,
-    /// Hardware error during read/write.
-    HardwareError,
     /// Data corruption detected.
     Corrupt,
+    /// Storage is full.
+    Full,
+    /// Hardware error during read/write.
+    HardwareError,
+    /// Item not found.
+    NotFound,
 }
 
 /// Non-volatile storage trait — implement per platform.
@@ -71,85 +73,126 @@ pub enum NvError {
 /// - **STM32WB**: internal flash with wear leveling
 /// - **Generic**: `embedded-storage` trait bridge
 pub trait NvStorage {
-    /// Read an item from NV storage.
+    /// Compact/defragment the storage (if applicable).
     ///
-    /// Returns the number of bytes read into `buf`.
-    fn read(&mut self, id: NvItemId, buf: &mut [u8]) -> Result<usize, NvError>;
-
-    /// Write an item to NV storage.
-    fn write(&mut self, id: NvItemId, data: &[u8]) -> Result<(), NvError>;
+    /// # Errors
+    ///
+    /// The backend's error if the storage could not be compacted.
+    fn compact(&mut self) -> Result<(), NvError>;
 
     /// Delete an item from NV storage.
+    ///
+    /// # Errors
+    ///
+    /// [`NvError::NotFound`] if the item is not stored, or the backend's
+    /// error.
     fn delete(&mut self, id: NvItemId) -> Result<(), NvError>;
 
     /// Check if an item exists.
+    ///
+    /// # Errors
+    ///
+    /// The backend's error if the storage could not be read.
     fn exists(&mut self, id: NvItemId) -> Result<bool, NvError>;
 
     /// Get the length of a stored item.
+    ///
+    /// # Errors
+    ///
+    /// [`NvError::NotFound`] if the item is not stored, or the backend's
+    /// error.
     fn item_length(&mut self, id: NvItemId) -> Result<usize, NvError>;
 
-    /// Compact/defragment the storage (if applicable).
-    fn compact(&mut self) -> Result<(), NvError>;
+    /// Read an item from NV storage.
+    ///
+    /// Returns the number of bytes read into `buf`.
+    ///
+    /// # Errors
+    ///
+    /// [`NvError::NotFound`] if the item is not stored,
+    /// [`NvError::BufferTooSmall`] if it does not fit `buf`, or the backend's
+    /// error.
+    fn read(&mut self, id: NvItemId, buf: &mut [u8]) -> Result<usize, NvError>;
+
+    /// Write an item to NV storage.
+    ///
+    /// # Errors
+    ///
+    /// [`NvError::Full`] if there is no room for it, or the backend's error.
+    fn write(&mut self, id: NvItemId, data: &[u8]) -> Result<(), NvError>;
 }
 
 /// In-memory NV storage for testing (volatile — lost on reset).
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "public name of the RAM backend (the crate's own tests name `nv_storage::RamNvStorage`); the rename \
+              belongs to the integration step"
+)]
 pub struct RamNvStorage {
+    /// The stored items, in no particular order.
     items: heapless::Vec<NvItem, 64>,
 }
 
+/// One stored item.
 struct NvItem {
-    id:   NvItemId,
+    /// The item's contents.
     data: heapless::Vec<u8, 128>,
+    /// What the item is.
+    id:   NvItemId,
 }
 
 impl RamNvStorage {
-    pub fn new() -> Self { Self { items: heapless::Vec::new() } }
+    /// Empty storage.
+    #[inline]
+    #[must_use = "the storage is only built"]
+    pub const fn new() -> Self { Self { items: heapless::Vec::new() } }
 }
 
 impl Default for RamNvStorage {
+    #[inline]
     fn default() -> Self { Self::new() }
 }
 
 impl NvStorage for RamNvStorage {
+    #[inline]
+    fn compact(&mut self) -> Result<(), NvError> {
+        Ok(()) // RAM storage doesn't need compaction
+    }
+
+    #[inline]
+    fn delete(&mut self, id: NvItemId) -> Result<(), NvError> {
+        let pos = self.items.iter().position(|item| item.id == id).ok_or(NvError::NotFound)?;
+        self.items.swap_remove(pos);
+        Ok(())
+    }
+
+    #[inline]
+    fn exists(&mut self, id: NvItemId) -> Result<bool, NvError> { Ok(self.items.iter().any(|item| item.id == id)) }
+
+    #[inline]
+    fn item_length(&mut self, id: NvItemId) -> Result<usize, NvError> {
+        self.items.iter().find(|item| item.id == id).map(|item| item.data.len()).ok_or(NvError::NotFound)
+    }
+
+    #[inline]
     fn read(&mut self, id: NvItemId, buf: &mut [u8]) -> Result<usize, NvError> {
-        let item = self.items.iter().find(|i| i.id == id).ok_or(NvError::NotFound)?;
-        if buf.len() < item.data.len() {
-            return Err(NvError::BufferTooSmall);
-        }
-        buf[..item.data.len()].copy_from_slice(&item.data);
+        let item = self.items.iter().find(|stored| stored.id == id).ok_or(NvError::NotFound)?;
+        buf.get_mut(..item.data.len()).ok_or(NvError::BufferTooSmall)?.copy_from_slice(&item.data);
         Ok(item.data.len())
     }
 
+    #[inline]
     fn write(&mut self, id: NvItemId, data: &[u8]) -> Result<(), NvError> {
         // Update existing
-        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+        if let Some(item) = self.items.iter_mut().find(|stored| stored.id == id) {
             item.data.clear();
-            item.data.extend_from_slice(data).map_err(|_| NvError::Full)?;
+            item.data.extend_from_slice(data).map_err(|_full| NvError::Full)?;
             return Ok(());
         }
         // New item
         let mut nv_data = heapless::Vec::new();
-        nv_data.extend_from_slice(data).map_err(|_| NvError::Full)?;
-        self.items.push(NvItem { id, data: nv_data }).map_err(|_| NvError::Full)?;
+        nv_data.extend_from_slice(data).map_err(|_full| NvError::Full)?;
+        self.items.push(NvItem { data: nv_data, id }).map_err(|_full| NvError::Full)?;
         Ok(())
-    }
-
-    fn delete(&mut self, id: NvItemId) -> Result<(), NvError> {
-        if let Some(pos) = self.items.iter().position(|i| i.id == id) {
-            self.items.swap_remove(pos);
-            Ok(())
-        } else {
-            Err(NvError::NotFound)
-        }
-    }
-
-    fn exists(&mut self, id: NvItemId) -> Result<bool, NvError> { Ok(self.items.iter().any(|i| i.id == id)) }
-
-    fn item_length(&mut self, id: NvItemId) -> Result<usize, NvError> {
-        self.items.iter().find(|i| i.id == id).map(|i| i.data.len()).ok_or(NvError::NotFound)
-    }
-
-    fn compact(&mut self) -> Result<(), NvError> {
-        Ok(()) // RAM storage doesn't need compaction
     }
 }
