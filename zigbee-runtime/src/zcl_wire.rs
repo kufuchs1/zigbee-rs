@@ -157,6 +157,8 @@ const fn reporting_record_parts(record: &ReadReportingConfigResponseRecord) -> (
     match record.direction {
         ReportDirection::Send => (record.config.as_ref(), None),
         ReportDirection::Receive => (None, record.timeout),
+        // A direction of a later ZCL revision carries neither.
+        _unknown => (None, None),
     }
 }
 
@@ -233,16 +235,13 @@ pub fn parse_configure_reporting_record(payload: &[u8], cursor: &mut usize) -> O
                 reader.skip(data_types::data_type_size(data_type)?)?;
                 None
             };
-            ReportingConfig { attribute_id, data_type, direction, max_interval, min_interval, reportable_change }
+            ReportingConfig::new(attribute_id, data_type, direction, max_interval, min_interval, reportable_change)
         },
-        ReportDirection::Receive => ReportingConfig {
-            attribute_id,
-            data_type: ZclDataType::NoData,
-            direction,
-            max_interval: reader.u16()?,
-            min_interval: 0,
-            reportable_change: None,
+        ReportDirection::Receive => {
+            ReportingConfig::new(attribute_id, ZclDataType::NoData, direction, reader.u16()?, 0, None)
         },
+        // The direction byte decodes to the two above only.
+        _unknown => return None,
     };
     *cursor = payload.len().saturating_sub(reader.rest.len());
     Some(config)
@@ -325,7 +324,7 @@ mod tests {
 
     /// A character-string report of attribute `id`.
     const fn report(id: u16, value: ZclValue) -> AttributeReport {
-        AttributeReport { data_type: ZclDataType::CharString, id: AttributeId(id), value }
+        AttributeReport::new(ZclDataType::CharString, AttributeId(id), value)
     }
 
     #[test]
@@ -378,15 +377,15 @@ mod tests {
 
     #[test]
     fn read_attributes_response_keeps_only_whole_records_and_never_panics() {
-        let mut response = ReadAttributesResponse { records: Vec::new() };
+        let mut response = ReadAttributesResponse::new(Vec::new());
         while response.records.len() < response.records.capacity() {
             let id = assert_ok!(u16::try_from(response.records.len()));
-            let pushed = response.records.push(ReadAttributeRecord {
-                data_type: ZclDataType::CharString,
-                id:        AttributeId(id),
-                status:    ZclStatus::Success,
-                value:     Some(string(data_types::MAX_STRING_LEN)),
-            });
+            let pushed = response.records.push(ReadAttributeRecord::new(
+                ZclDataType::CharString,
+                AttributeId(id),
+                ZclStatus::Success,
+                Some(string(data_types::MAX_STRING_LEN)),
+            ));
             assert!(pushed.is_ok(), "the record fits");
         }
         // Each record is 2 + 1 + 1 + 33 = 37 bytes.
@@ -402,20 +401,20 @@ mod tests {
 
     #[test]
     fn read_attributes_response_mixes_error_and_value_records() {
-        let mut response = ReadAttributesResponse { records: Vec::new() };
-        let unsupported = response.records.push(ReadAttributeRecord {
-            data_type: ZclDataType::NoData,
-            id:        AttributeId(0x0001),
-            status:    ZclStatus::UnsupportedAttribute,
-            value:     None,
-        });
+        let mut response = ReadAttributesResponse::new(Vec::new());
+        let unsupported = response.records.push(ReadAttributeRecord::new(
+            ZclDataType::NoData,
+            AttributeId(0x0001),
+            ZclStatus::UnsupportedAttribute,
+            None,
+        ));
         assert!(unsupported.is_ok(), "the error record fits");
-        let read = response.records.push(ReadAttributeRecord {
-            data_type: ZclDataType::U16,
-            id:        AttributeId(0x0002),
-            status:    ZclStatus::Success,
-            value:     Some(ZclValue::U16(0x1234)),
-        });
+        let read = response.records.push(ReadAttributeRecord::new(
+            ZclDataType::U16,
+            AttributeId(0x0002),
+            ZclStatus::Success,
+            Some(ZclValue::U16(0x1234)),
+        ));
         assert!(read.is_ok(), "the value record fits");
         let mut buf = [0_u8; 16];
         let (len, records) = serialize_read_attributes_response(&response, &mut buf);

@@ -14,15 +14,11 @@ pub const MAX_READ_ATTRS: usize = 16;
 /// Read Attributes request — a list of attribute IDs to read.
 #[derive(Debug, Clone)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-tests builds requests with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `read_attributes::ReadAttributesRequest`; the rename belongs to a \
               follow-up change"
 )]
+#[non_exhaustive]
 pub struct ReadAttributesRequest {
     /// The attributes to read, in request order.
     pub attributes: heapless::Vec<AttributeId, MAX_READ_ATTRS>,
@@ -30,11 +26,7 @@ pub struct ReadAttributesRequest {
 
 /// A single record in the Read Attributes Response.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct ReadAttributeRecord {
     /// Present only when `status == Success`.
     pub data_type: ZclDataType,
@@ -49,21 +41,22 @@ pub struct ReadAttributeRecord {
 /// Read Attributes Response.
 #[derive(Debug, Clone)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime names `read_attributes::ReadAttributesResponse`; the rename belongs to a follow-up \
               change"
 )]
+#[non_exhaustive]
 pub struct ReadAttributesResponse {
     /// One record per attribute read, in request order.
     pub records: heapless::Vec<ReadAttributeRecord, MAX_READ_ATTRS>,
 }
 
 impl ReadAttributesRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(attributes: heapless::Vec<AttributeId, MAX_READ_ATTRS>) -> Self { Self { attributes } }
+
     /// Parse from ZCL payload bytes (list of little-endian u16 attribute IDs).
     /// Requests with more than [`MAX_READ_ATTRS`] IDs are truncated.
     #[inline]
@@ -94,6 +87,13 @@ impl ReadAttributesRequest {
 }
 
 impl ReadAttributeRecord {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(data_type: ZclDataType, id: AttributeId, status: ZclStatus, value: Option<ZclValue>) -> Self {
+        Self { data_type, id, status, value }
+    }
+
     /// Append one complete record to `out`, or return `None` without a
     /// partial record when it does not fit.
     fn serialize_into(&self, out: &mut PayloadWriter<'_>) -> Option<()> {
@@ -111,6 +111,11 @@ impl ReadAttributeRecord {
 }
 
 impl ReadAttributesResponse {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(records: heapless::Vec<ReadAttributeRecord, MAX_READ_ATTRS>) -> Self { Self { records } }
+
     /// Parse from ZCL payload bytes.
     #[inline]
     #[must_use = "the response is only parsed"]

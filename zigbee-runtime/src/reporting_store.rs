@@ -761,12 +761,7 @@ mod tests {
     /// Slots per sector.
     const SLOTS: usize = SECTOR.div_euclid(REPORTING_JOURNAL_SLOT_SIZE);
     /// Client-written Poll Control values.
-    const POLL: PollControlState = PollControlState {
-        check_in_interval:   13200,
-        fast_poll_timeout:   80,
-        long_poll_interval:  120,
-        short_poll_interval: 2,
-    };
+    const POLL: PollControlState = PollControlState::new(13200, 80, 120, 2);
 
     /// The journal over the mock flash.
     type Journal = ReportingJournal<MockFlash, SECTOR>;
@@ -840,14 +835,14 @@ mod tests {
 
     /// A temperature Send configuration.
     const fn temperature(min: u16, max: u16, change: i16) -> ReportingConfig {
-        ReportingConfig {
-            attribute_id:      AttributeId(0),
-            data_type:         ZclDataType::I16,
-            direction:         ReportDirection::Send,
-            max_interval:      max,
-            min_interval:      min,
-            reportable_change: Some(ZclValue::I16(change)),
-        }
+        ReportingConfig::new(
+            AttributeId(0),
+            ZclDataType::I16,
+            ReportDirection::Send,
+            max,
+            min,
+            Some(ZclValue::I16(change)),
+        )
     }
 
     /// An engine with a temperature Send configuration of maximum interval
@@ -855,14 +850,8 @@ mod tests {
     fn engine(max: u16) -> ReportingEngine {
         let mut engine = ReportingEngine::new();
         assert_eq!(engine.configure_for_cluster(1, 0x0402, temperature(30, max, 50)), Ok(()));
-        let receive = ReportingConfig {
-            attribute_id:      AttributeId(0x21),
-            data_type:         ZclDataType::NoData,
-            direction:         ReportDirection::Receive,
-            max_interval:      600,
-            min_interval:      0,
-            reportable_change: None,
-        };
+        let receive =
+            ReportingConfig::new(AttributeId(0x21), ZclDataType::NoData, ReportDirection::Receive, 600, 0, None);
         assert_eq!(engine.configure_for_cluster(1, 0x0001, receive), Ok(()));
         engine
     }

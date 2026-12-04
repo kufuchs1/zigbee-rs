@@ -18,15 +18,11 @@ pub const MAX_DISCOVER_COMMANDS: usize = 32;
 /// Discover Attributes request.
 #[derive(Debug, Clone)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and zigbee-tests build requests with struct literals; the switch to a constructor \
-              belongs to a follow-up change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `discover::DiscoverAttributesRequest`; the rename belongs to a \
               follow-up change"
 )]
+#[non_exhaustive]
 pub struct DiscoverAttributesRequest {
     /// Maximum number of attribute IDs to return.
     pub max_results: u8,
@@ -129,6 +125,11 @@ pub struct DiscoverAttributesExtendedResponse {
 }
 
 impl DiscoverAttributesRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(max_results: u8, start_id: AttributeId) -> Self { Self { max_results, start_id } }
+
     /// Parse from ZCL payload (2 bytes `start_id` + 1 byte max).
     #[inline]
     #[must_use = "the request is only parsed"]

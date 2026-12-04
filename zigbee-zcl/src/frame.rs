@@ -46,11 +46,7 @@ const impl From<ZclFrameType> for u8 {
 
 /// Parsed ZCL frame header.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-tests builds headers with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct ZclFrameHeader {
     /// Command identifier.
     pub command_id:        CommandId,
@@ -159,6 +155,13 @@ impl ZclFrameHeader {
         })
     }
 
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(command_id: CommandId, frame_control: u8, manufacturer_code: Option<u16>, seq_number: u8) -> Self {
+        Self { command_id, frame_control, manufacturer_code, seq_number }
+    }
+
     /// Frame type, or `None` for the reserved values 0b10/0b11.
     #[inline]
     #[must_use = "the header is only queried"]
@@ -170,14 +173,10 @@ impl ZclFrameHeader {
 /// A parsed ZCL frame.
 #[derive(Debug, Clone)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-tests builds frames with struct literals; the switch to a constructor belongs to a follow-up \
-              change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "the stack crates and zigbee-tests name `frame::ZclFrame`; the rename belongs to a follow-up change"
 )]
+#[non_exhaustive]
 pub struct ZclFrame {
     /// The frame header.
     pub header:  ZclFrameHeader,
@@ -198,6 +197,13 @@ pub enum ZclFrameError {
 }
 
 impl ZclFrame {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(header: ZclFrameHeader, payload: heapless::Vec<u8, MAX_ZCL_PAYLOAD>) -> Self {
+        Self { header, payload }
+    }
+
     /// Convenience constructor for a cluster-specific frame.
     #[inline]
     #[must_use = "the frame is only built"]

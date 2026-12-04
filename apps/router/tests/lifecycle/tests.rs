@@ -3505,7 +3505,7 @@ fn parent_restores_and_clears_durable_gp_proxy_table_with_network_lifecycle() {
     entry.key = Some([0x5A; 16]);
     entry.frame_counter = 7;
     entry.groupcast_radius = 0xFF;
-    assert_ok!(entry.groups.push(SinkGroup { group: GP_GROUP, alias: None }));
+    assert_ok!(entry.groups.push(SinkGroup::new(None, GP_GROUP)));
     let mut gp_store = RamGpProxyStore::new();
     assert_ok!(gp_store.store(&assert_ok!(PersistentGpProxyTable::capture(EXTENDED_PAN_ID, &[entry]))));
 

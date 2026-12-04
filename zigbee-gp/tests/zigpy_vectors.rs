@@ -32,7 +32,7 @@ mod tests {
         pub(super) fn gp_command(frame: TxFrame) -> Option<(u8, Vec<u8>)> {
             match frame {
                 TxFrame::GpCommand { command_id, payload } => Some((command_id, payload.to_vec())),
-                TxFrame::DeviceAnnce { alias: _ } => None,
+                TxFrame::DeviceAnnce { alias: _ } | _ => None,
             }
         }
 

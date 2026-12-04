@@ -11,11 +11,7 @@ pub const MAX_STRING_LEN: usize = 32;
 /// Standard ZCL data type identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime casts it to its wire tag with `as`, which a non-exhaustive enum forbids; the switch to \
-              `u8::from` belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum ZclDataType {
     NoData         = 0x00,
     Bool           = 0x10,

@@ -26,7 +26,7 @@ fn parse_too_short() {
 
 #[test]
 fn serialize_roundtrip() {
-    let response = DefaultResponse { command_id: 0x42, status: ZclStatus::MalformedCommand };
+    let response = DefaultResponse::new(0x42, ZclStatus::MalformedCommand);
     let mut buf = [0_u8; 4];
     let len = response.serialize(&mut buf);
     assert_eq!(len, 2);
@@ -38,7 +38,7 @@ fn serialize_roundtrip() {
 
 #[test]
 fn serialize_buffer_too_small() {
-    let response = DefaultResponse { command_id: 0, status: ZclStatus::Success };
+    let response = DefaultResponse::new(0, ZclStatus::Success);
     let mut buf = [0_u8; 1];
     assert_eq!(response.serialize(&mut buf), 0);
 }

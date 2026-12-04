@@ -10086,13 +10086,15 @@ mod resume_tests {
         use crate::reporting_store::{RamReportingStore, ReportingPersistence};
         use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
 
-        let temperature = |max_interval| ReportingConfig {
-            direction: ReportDirection::Send,
-            attribute_id: zigbee_zcl::AttributeId(0),
-            data_type: ZclDataType::I16,
-            min_interval: 30,
-            max_interval,
-            reportable_change: Some(ZclValue::I16(50)),
+        let temperature = |max_interval| {
+            ReportingConfig::new(
+                zigbee_zcl::AttributeId(0),
+                ZclDataType::I16,
+                ReportDirection::Send,
+                max_interval,
+                30,
+                Some(ZclValue::I16(50)),
+            )
         };
         let max_interval = |device: &ZigbeeDevice<mock::Mac>| {
             device
@@ -10162,17 +10164,16 @@ mod resume_tests {
             data_types::ZclValue,
         };
 
-        const PRODUCT: PollControlConfig = PollControlConfig {
-            check_in_interval:         14400,
-            long_poll_interval:        120,
-            short_poll_interval:       1,
-            fast_poll_timeout:         40,
-            check_in_interval_min:     480,
-            long_poll_interval_min:    120,
-            fast_poll_timeout_max:     240,
-            long_poll_interval_max:    240,
-            check_in_response_timeout: 32,
-        };
+        const PRODUCT: PollControlConfig = PollControlConfig::DEFAULT
+            .with_check_in_interval(14400)
+            .with_long_poll_interval(120)
+            .with_short_poll_interval(1)
+            .with_fast_poll_timeout(40)
+            .with_check_in_interval_min(480)
+            .with_long_poll_interval_min(120)
+            .with_fast_poll_timeout_max(240)
+            .with_long_poll_interval_max(240)
+            .with_check_in_response_timeout(32);
         let joined = |security: &mut RamSecurityStateStore| {
             let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
             block_on(device.start_or_resume_with_security_store(security)).map(|_short| device)
@@ -10203,7 +10204,7 @@ mod resume_tests {
         // A product with tighter limits refuses the stored state.
         let strict_store = mem::take(rebooted_persistence.store_mut());
         let mut strict_device = assert_ok!(joined(&mut security));
-        let mut strict = PollControlCluster::with_config(PollControlConfig { check_in_interval_min: 9600, ..PRODUCT });
+        let mut strict = PollControlCluster::with_config(PRODUCT.with_check_in_interval_min(9600));
         let mut strict_persistence = ReportingPersistence::new(strict_store);
         assert_ok!(strict_persistence.restore_with(&mut strict_device, Some(&mut strict)));
         assert_eq!(strict.state().check_in_interval, 14400);
@@ -10218,12 +10219,7 @@ mod resume_tests {
         let mut other = PollControlCluster::with_config(PRODUCT);
         let mut foreign_persistence = ReportingPersistence::new(foreign_store);
         assert_ok!(foreign_persistence.restore_with(&mut foreign, Some(&mut other)));
-        assert_eq!(other.state(), PollControlState {
-            check_in_interval:   14400,
-            long_poll_interval:  120,
-            short_poll_interval: 1,
-            fast_poll_timeout:   40,
-        });
+        assert_eq!(other.state(), PollControlState::new(14400, 40, 120, 1));
     }
 
     /// A device holding a prepared (not yet committed) Bind response.
@@ -12456,25 +12452,29 @@ mod resume_tests {
             }
             store
                 .register(
-                    AttributeDefinition {
-                        id:        zigbee_zcl::AttributeId(id),
-                        data_type: ZclDataType::CharString,
-                        access:    AttributeAccess::ReadOnly,
-                        name:      "wide",
-                    },
+                    AttributeDefinition::new(
+                        zigbee_zcl::AttributeId(id),
+                        ZclDataType::CharString,
+                        AttributeAccess::ReadOnly,
+                        "wide",
+                    ),
                     ZclValue::CharString(text),
                 )
                 .ok()?;
             device
                 .reporting
-                .configure_for_cluster(1, REPORT_TEST_CLUSTER, ReportingConfig {
-                    direction:         ReportDirection::Send,
-                    attribute_id:      zigbee_zcl::AttributeId(id),
-                    data_type:         ZclDataType::CharString,
-                    min_interval:      0,
-                    max_interval:      0,
-                    reportable_change: None,
-                })
+                .configure_for_cluster(
+                    1,
+                    REPORT_TEST_CLUSTER,
+                    ReportingConfig::new(
+                        zigbee_zcl::AttributeId(id),
+                        ZclDataType::CharString,
+                        ReportDirection::Send,
+                        0,
+                        0,
+                        None,
+                    ),
+                )
                 .ok()?;
         }
         Some(store)

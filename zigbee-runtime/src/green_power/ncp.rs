@@ -498,6 +498,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                     DestAddr::Group(group) => (0x01, group),
                     DestAddr::Broadcast(address) => (0x0F, address),
                     DestAddr::Unicast { nwk, ieee: _ } => (0x02, nwk),
+                    // No local copy of a frame to a destination kind the
+                    // host cannot be told about.
+                    _unknown => return Some(tx),
                 };
                 let tsn = self.green_power.next_tsn();
                 let mut asdu = Vec::new();

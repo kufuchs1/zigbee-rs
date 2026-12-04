@@ -143,11 +143,7 @@ pub enum ClusterDirection {
 /// Standard ZCL status codes (ZCL Rev 8, Table 2-12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime casts it to its wire code with `as`, which a non-exhaustive enum forbids; the switch to \
-              `u8::from` belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum ZclStatus {
     Success              = 0x00,
     Failure              = 0x01,

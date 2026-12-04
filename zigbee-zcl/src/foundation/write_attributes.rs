@@ -14,11 +14,7 @@ pub const MAX_WRITE_ATTRS: usize = 16;
 
 /// A single write record: attribute to write, its data type, and the value.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and zigbee-tests build records with struct literals; the switch to a constructor belongs \
-              to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct WriteAttributeRecord {
     /// The data type the record declares.
     pub data_type: ZclDataType,
@@ -28,18 +24,21 @@ pub struct WriteAttributeRecord {
     pub value:     ZclValue,
 }
 
+impl WriteAttributeRecord {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(data_type: ZclDataType, id: AttributeId, value: ZclValue) -> Self { Self { data_type, id, value } }
+}
+
 /// Write Attributes request.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and zigbee-tests build requests with struct literals; the switch to a constructor \
-              belongs to a follow-up change"
-)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `write_attributes::WriteAttributesRequest`; the rename belongs to \
               a follow-up change"
 )]
+#[non_exhaustive]
 pub struct WriteAttributesRequest {
     /// The write records, in request order.
     pub records: heapless::Vec<WriteAttributeRecord, MAX_WRITE_ATTRS>,
@@ -47,11 +46,7 @@ pub struct WriteAttributesRequest {
 
 /// A single status record in the Write Attributes Response.
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct WriteAttributeStatusRecord {
     /// The attribute written.
     pub id:     AttributeId,
@@ -59,18 +54,21 @@ pub struct WriteAttributeStatusRecord {
     pub status: ZclStatus,
 }
 
+impl WriteAttributeStatusRecord {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(id: AttributeId, status: ZclStatus) -> Self { Self { id, status } }
+}
+
 /// Write Attributes Response.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `write_attributes::WriteAttributesResponse`; the rename belongs to \
               a follow-up change"
 )]
+#[non_exhaustive]
 pub struct WriteAttributesResponse {
     /// One status record per write record, in request order.
     pub records: heapless::Vec<WriteAttributeStatusRecord, MAX_WRITE_ATTRS>,
@@ -152,14 +150,11 @@ impl WriteAttributesParseOutcome {
 /// Reason a Write Attributes payload could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches the error without a wildcard arm; the wildcard arm belongs to a follow-up change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime names `write_attributes::WriteAttributesParseError`; the rename belongs to a \
               follow-up change"
 )]
+#[non_exhaustive]
 pub enum WriteAttributesParseError {
     /// The payload is empty, ends inside a record or holds more than
     /// [`MAX_WRITE_ATTRS`] records.
@@ -167,6 +162,11 @@ pub enum WriteAttributesParseError {
 }
 
 impl WriteAttributesRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(records: heapless::Vec<WriteAttributeRecord, MAX_WRITE_ATTRS>) -> Self { Self { records } }
+
     /// Parse from ZCL payload bytes.
     #[inline]
     #[must_use = "the request is only parsed"]
@@ -252,6 +252,11 @@ impl WriteAttributesRequest {
 }
 
 impl WriteAttributesResponse {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(records: heapless::Vec<WriteAttributeStatusRecord, MAX_WRITE_ATTRS>) -> Self { Self { records } }
+
     /// Serialize the response to ZCL payload bytes.
     ///
     /// Per the spec, if all writes succeed a single Success status with no

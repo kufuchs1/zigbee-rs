@@ -125,11 +125,7 @@ const ATTRIBUTES: [AttributeValue; 10] = [
 /// Basic-cluster `PowerSource` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime casts it to its attribute value with `as`, which a non-exhaustive enum forbids outside \
-              this crate; the switch to `u8::from` belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum PowerSource {
     /// The power source is not known.
     Unknown          = 0x00,

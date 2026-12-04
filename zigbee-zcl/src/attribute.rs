@@ -48,15 +48,11 @@ impl AttributeAccess {
 /// Static metadata about an attribute (constant, lives in flash).
 #[derive(Debug, Clone, Copy)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and zigbee-tests build definitions with struct literals; the switch to \
-              `AttributeDefinition::new` belongs to a follow-up change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeDefinition`; the rename belongs to a \
               follow-up change"
 )]
+#[non_exhaustive]
 pub struct AttributeDefinition {
     /// Who may read, write and report the attribute.
     pub access:    AttributeAccess,

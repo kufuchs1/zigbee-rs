@@ -753,7 +753,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
         let Some(request) = ReadReportingConfigRequest::parse(rx.frame.payload.as_slice()) else {
             return;
         };
-        let mut response = ReadReportingConfigResponse { records: heapless::Vec::new() };
+        let mut response = ReadReportingConfigResponse::new(heapless::Vec::new());
         for record in &request.records {
             if response.records.push(self.reporting_config_record(rx.dst_ep, rx.cluster_id, record)).is_err() {
                 break;
@@ -794,6 +794,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
                     }
                 },
                 ClusterRole::None => {},
+                _unknown => log::debug!("[Runtime] Scenes: cluster role of ep {endpoint} not used"),
             }
         }
         let groups = self.group_table;
@@ -908,13 +909,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
             Some(cfg) => (ZclStatus::Success, None, Some(cfg.max_interval)),
             None => (ZclStatus::UnsupportedAttribute, None, None),
         };
-        ReadReportingConfigResponseRecord {
-            status,
-            direction: record.direction,
-            attribute_id: record.attribute_id,
-            config,
-            timeout,
-        }
+        ReadReportingConfigResponseRecord::new(record.attribute_id, config, record.direction, status, timeout)
     }
 
     /// Reset the Basic, Identify and application clusters to their factory
@@ -1602,12 +1597,12 @@ mod tests {
             let mut store = attribute::AttributeStore::new();
             store
                 .register(
-                    attribute::AttributeDefinition {
-                        id:        Self::ATTR,
-                        data_type: data_types::ZclDataType::I16,
-                        access:    attribute::AttributeAccess::WriteOnly,
-                        name:      "WriteOnly",
-                    },
+                    attribute::AttributeDefinition::new(
+                        Self::ATTR,
+                        data_types::ZclDataType::I16,
+                        attribute::AttributeAccess::WriteOnly,
+                        "WriteOnly",
+                    ),
                     ZclValue::I16(0),
                 )
                 .ok()?;
@@ -1765,22 +1760,22 @@ mod tests {
         // Build the largest response permitted by the active reporting
         // capacity. Every record is a Send record carrying a config with an
         // 8-byte reportable change.
-        let mut response = ReadReportingConfigResponse { records: heapless::Vec::new() };
+        let mut response = ReadReportingConfigResponse::new(heapless::Vec::new());
         for n in 0..assert_ok!(u16::try_from(response.records.capacity())) {
-            assert_ok!(response.records.push(ReadReportingConfigResponseRecord {
-                status:       ZclStatus::Success,
-                direction:    ReportDirection::Send,
-                attribute_id: AttributeId(n),
-                config:       Some(ReportingConfig {
-                    direction:         ReportDirection::Send,
-                    attribute_id:      AttributeId(n),
-                    data_type:         ZclDataType::U64,
-                    min_interval:      0x1111,
-                    max_interval:      0x2222,
-                    reportable_change: Some(ZclValue::U64(0x0102_0304_0506_0708)),
-                }),
-                timeout:      None,
-            }));
+            assert_ok!(response.records.push(ReadReportingConfigResponseRecord::new(
+                AttributeId(n),
+                Some(ReportingConfig::new(
+                    AttributeId(n),
+                    ZclDataType::U64,
+                    ReportDirection::Send,
+                    0x2222,
+                    0x1111,
+                    Some(ZclValue::U64(0x0102_0304_0506_0708))
+                )),
+                ReportDirection::Send,
+                ZclStatus::Success,
+                None
+            )));
         }
 
         let mut pending: heapless::Vec<PendingZclResponse, 4> = heapless::Vec::new();
@@ -1972,14 +1967,18 @@ mod tests {
         use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
 
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        assert_ok!(fx.reporting.configure_for_cluster(EP, ClusterId::TEMPERATURE.0, ReportingConfig {
-            direction:         ReportDirection::Send,
-            attribute_id:      AttributeId(0x0000),
-            data_type:         data_types::ZclDataType::I16,
-            min_interval:      10,
-            max_interval:      60,
-            reportable_change: None,
-        }));
+        assert_ok!(fx.reporting.configure_for_cluster(
+            EP,
+            ClusterId::TEMPERATURE.0,
+            ReportingConfig::new(
+                AttributeId(0x0000),
+                data_types::ZclDataType::I16,
+                ReportDirection::Send,
+                60,
+                10,
+                None
+            )
+        ));
 
         assert_eq!(fx.reporting.configured_cluster_count(EP), 1);
         assert_eq!(fx.remote_reporting.cluster_count(EP), 0);
@@ -2247,14 +2246,11 @@ mod tests {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
         // Fill the engine with unrelated configurations.
         for n in 0..assert_ok!(u16::try_from(MAX_REPORT_CONFIGS)) {
-            assert_ok!(fx.reporting.configure_for_cluster(EP, 0x1000 + n, ReportingConfig {
-                direction:         ReportDirection::Send,
-                attribute_id:      AttributeId(n),
-                data_type:         data_types::ZclDataType::I16,
-                min_interval:      10,
-                max_interval:      60,
-                reportable_change: None,
-            }));
+            assert_ok!(fx.reporting.configure_for_cluster(
+                EP,
+                0x1000 + n,
+                ReportingConfig::new(AttributeId(n), data_types::ZclDataType::I16, ReportDirection::Send, 60, 10, None)
+            ));
         }
 
         let mut temp = TemperatureCluster::new(-4000, 12500);

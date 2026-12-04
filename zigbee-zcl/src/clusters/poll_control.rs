@@ -48,15 +48,11 @@ const MIN_LONG_POLL_INTERVAL: u32 = 4;
 /// `SetLongPollInterval` above it is refused with `INVALID_VALUE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds product configurations with struct literals; a constructor belongs to a \
-              follow-up change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime names `clusters::poll_control::PollControlConfig`; the rename belongs to a follow-up \
               change"
 )]
+#[non_exhaustive]
 pub struct PollControlConfig {
     /// `CheckInInterval`; 0 disables check-ins.
     pub check_in_interval:         u32,
@@ -115,6 +111,78 @@ impl PollControlConfig {
             && (self.fast_poll_timeout_max == 0 || self.fast_poll_timeout <= self.fast_poll_timeout_max)
             && self.check_in_response_timeout != 0
     }
+
+    /// It with `check_in_interval` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_check_in_interval(mut self, value: u32) -> Self {
+        self.check_in_interval = value;
+        self
+    }
+
+    /// It with `check_in_interval_min` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_check_in_interval_min(mut self, value: u32) -> Self {
+        self.check_in_interval_min = value;
+        self
+    }
+
+    /// It with `check_in_response_timeout` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_check_in_response_timeout(mut self, value: u16) -> Self {
+        self.check_in_response_timeout = value;
+        self
+    }
+
+    /// It with `fast_poll_timeout` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_fast_poll_timeout(mut self, value: u16) -> Self {
+        self.fast_poll_timeout = value;
+        self
+    }
+
+    /// It with `fast_poll_timeout_max` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_fast_poll_timeout_max(mut self, value: u16) -> Self {
+        self.fast_poll_timeout_max = value;
+        self
+    }
+
+    /// It with `long_poll_interval` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_long_poll_interval(mut self, value: u32) -> Self {
+        self.long_poll_interval = value;
+        self
+    }
+
+    /// It with `long_poll_interval_max` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_long_poll_interval_max(mut self, value: u32) -> Self {
+        self.long_poll_interval_max = value;
+        self
+    }
+
+    /// It with `long_poll_interval_min` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_long_poll_interval_min(mut self, value: u32) -> Self {
+        self.long_poll_interval_min = value;
+        self
+    }
+
+    /// It with `short_poll_interval` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_short_poll_interval(mut self, value: u16) -> Self {
+        self.short_poll_interval = value;
+        self
+    }
 }
 
 impl Default for PollControlConfig {
@@ -129,15 +197,11 @@ impl Default for PollControlConfig {
 /// them across a reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds persisted states with struct literals; a constructor belongs to a follow-up \
-              change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime names `clusters::poll_control::PollControlState`; the rename belongs to a follow-up \
               change"
 )]
+#[non_exhaustive]
 pub struct PollControlState {
     /// `CheckInInterval`.
     pub check_in_interval:   u32,
@@ -178,6 +242,18 @@ impl PollControlState {
         let [sp0, sp1] = self.short_poll_interval.to_le_bytes();
         let [fp0, fp1] = self.fast_poll_timeout.to_le_bytes();
         [ci0, ci1, ci2, ci3, lp0, lp1, lp2, lp3, sp0, sp1, fp0, fp1]
+    }
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        check_in_interval: u32,
+        fast_poll_timeout: u16,
+        long_poll_interval: u32,
+        short_poll_interval: u16,
+    ) -> Self {
+        Self { check_in_interval, fast_poll_timeout, long_poll_interval, short_poll_interval }
     }
 }
 

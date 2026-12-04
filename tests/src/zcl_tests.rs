@@ -114,15 +114,8 @@ fn frame_manufacturer_specific() {
         ClusterDirection::ClientToServer,
         false,
     );
-    let frame = ZclFrame {
-        header:  ZclFrameHeader {
-            frame_control,
-            manufacturer_code: Some(0x1234),
-            seq_number: 0x05,
-            command_id: CommandId(0x00),
-        },
-        payload: heapless::Vec::new(),
-    };
+    let frame =
+        ZclFrame::new(ZclFrameHeader::new(CommandId(0x00), frame_control, Some(0x1234), 0x05), heapless::Vec::new());
 
     assert!(frame.header.is_manufacturer_specific());
     assert_eq!(frame.header.manufacturer_code, Some(0x1234));
@@ -149,12 +142,7 @@ fn attribute_store_register_and_get() {
     assert_eq!(store.len(), 0);
 
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::U8,
-            access:    AttributeAccess::ReadOnly,
-            name:      "TestAttr",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::U8, AttributeAccess::ReadOnly, "TestAttr"),
         ZclValue::U8(42),
     ));
 
@@ -173,12 +161,7 @@ fn attribute_store_get_nonexistent() {
 fn attribute_store_write_readwrite() {
     let mut store: AttributeStore<8> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0010),
-            data_type: ZclDataType::U16,
-            access:    AttributeAccess::ReadWrite,
-            name:      "RWAttr",
-        },
+        AttributeDefinition::new(AttributeId(0x0010), ZclDataType::U16, AttributeAccess::ReadWrite, "RWAttr"),
         ZclValue::U16(100),
     ));
 
@@ -190,12 +173,7 @@ fn attribute_store_write_readwrite() {
 fn attribute_store_write_readonly_rejected() {
     let mut store: AttributeStore<8> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::U8,
-            access:    AttributeAccess::ReadOnly,
-            name:      "ROAttr",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::U8, AttributeAccess::ReadOnly, "ROAttr"),
         ZclValue::U8(1),
     ));
 
@@ -209,12 +187,7 @@ fn attribute_store_write_readonly_rejected() {
 fn attribute_store_write_wrong_type_rejected() {
     let mut store: AttributeStore<8> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0010),
-            data_type: ZclDataType::U16,
-            access:    AttributeAccess::ReadWrite,
-            name:      "U16Attr",
-        },
+        AttributeDefinition::new(AttributeId(0x0010), ZclDataType::U16, AttributeAccess::ReadWrite, "U16Attr"),
         ZclValue::U16(0),
     ));
 
@@ -226,12 +199,7 @@ fn attribute_store_write_wrong_type_rejected() {
 fn attribute_store_set_raw_bypasses_access() {
     let mut store: AttributeStore<8> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::I16,
-            access:    AttributeAccess::Reportable,
-            name:      "Sensor",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::I16, AttributeAccess::Reportable, "Sensor"),
         ZclValue::I16(0),
     ));
 
@@ -244,12 +212,7 @@ fn attribute_store_set_raw_bypasses_access() {
 fn attribute_store_find_definition() {
     let mut store: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0001),
-            data_type: ZclDataType::Bool,
-            access:    AttributeAccess::ReadWrite,
-            name:      "TestBool",
-        },
+        AttributeDefinition::new(AttributeId(0x0001), ZclDataType::Bool, AttributeAccess::ReadWrite, "TestBool"),
         ZclValue::Bool(false),
     ));
 
@@ -419,7 +382,7 @@ fn temperature_cluster_id_and_update() {
 
 #[test]
 fn read_attributes_request_roundtrip() {
-    let mut req = ReadAttributesRequest { attributes: heapless::Vec::new() };
+    let mut req = ReadAttributesRequest::new(heapless::Vec::new());
     assert_ok!(req.attributes.push(AttributeId(0x0000)));
     assert_ok!(req.attributes.push(AttributeId(0x0005)));
 
@@ -435,16 +398,11 @@ fn read_attributes_request_roundtrip() {
 fn process_read_existing_attribute() {
     let mut store: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::U8,
-            access:    AttributeAccess::ReadOnly,
-            name:      "ZCLVersion",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::U8, AttributeAccess::ReadOnly, "ZCLVersion"),
         ZclValue::U8(8),
     ));
 
-    let mut req = ReadAttributesRequest { attributes: heapless::Vec::new() };
+    let mut req = ReadAttributesRequest::new(heapless::Vec::new());
     assert_ok!(req.attributes.push(AttributeId(0x0000)));
 
     let resp = read_attributes::process_read_dyn(&store, &req);
@@ -457,7 +415,7 @@ fn process_read_existing_attribute() {
 #[test]
 fn process_read_unsupported_attribute() {
     let store: AttributeStore<4> = AttributeStore::new();
-    let mut req = ReadAttributesRequest { attributes: heapless::Vec::new() };
+    let mut req = ReadAttributesRequest::new(heapless::Vec::new());
     assert_ok!(req.attributes.push(AttributeId(0xFFFF)));
 
     let resp = read_attributes::process_read_dyn(&store, &req);
@@ -471,16 +429,11 @@ fn process_read_unsupported_attribute() {
 fn read_attributes_response_serialize_parse_roundtrip() {
     let mut store: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::U8,
-            access:    AttributeAccess::ReadOnly,
-            name:      "ZCLVersion",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::U8, AttributeAccess::ReadOnly, "ZCLVersion"),
         ZclValue::U8(8),
     ));
 
-    let mut req = ReadAttributesRequest { attributes: heapless::Vec::new() };
+    let mut req = ReadAttributesRequest::new(heapless::Vec::new());
     assert_ok!(req.attributes.push(AttributeId(0x0000)));
     let resp = read_attributes::process_read_dyn(&store, &req);
 
@@ -495,12 +448,8 @@ fn read_attributes_response_serialize_parse_roundtrip() {
 
 #[test]
 fn write_attributes_request_roundtrip() {
-    let mut req = WriteAttributesRequest { records: heapless::Vec::new() };
-    assert_ok!(req.records.push(WriteAttributeRecord {
-        id:        AttributeId(0x0010),
-        data_type: ZclDataType::U16,
-        value:     ZclValue::U16(300),
-    }));
+    let mut req = WriteAttributesRequest::new(heapless::Vec::new());
+    assert_ok!(req.records.push(WriteAttributeRecord::new(ZclDataType::U16, AttributeId(0x0010), ZclValue::U16(300))));
 
     let mut buf = [0_u8; 64];
     let len = req.serialize(&mut buf);
@@ -518,22 +467,17 @@ fn write_attributes_request_roundtrip() {
 fn process_write_success() {
     let mut store: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0010),
-            data_type: ZclDataType::CharString,
-            access:    AttributeAccess::ReadWrite,
-            name:      "Location",
-        },
+        AttributeDefinition::new(AttributeId(0x0010), ZclDataType::CharString, AttributeAccess::ReadWrite, "Location"),
         ZclValue::CharString(heapless::Vec::new()),
     ));
 
-    let mut req = WriteAttributesRequest { records: heapless::Vec::new() };
+    let mut req = WriteAttributesRequest::new(heapless::Vec::new());
     let office = ZclValue::CharString(assert_ok!(heapless::Vec::from_slice(b"Office")));
-    assert_ok!(req.records.push(WriteAttributeRecord {
-        id:        AttributeId(0x0010),
-        data_type: ZclDataType::CharString,
-        value:     office.clone(),
-    }));
+    assert_ok!(req.records.push(WriteAttributeRecord::new(
+        ZclDataType::CharString,
+        AttributeId(0x0010),
+        office.clone()
+    )));
 
     let resp = write_attributes::process_write(&mut store, &req);
     assert_eq!(resp.records.len(), 1);
@@ -546,21 +490,12 @@ fn process_write_success() {
 fn process_write_readonly_fails() {
     let mut store: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::U8,
-            access:    AttributeAccess::ReadOnly,
-            name:      "ReadOnly",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::U8, AttributeAccess::ReadOnly, "ReadOnly"),
         ZclValue::U8(1),
     ));
 
-    let mut req = WriteAttributesRequest { records: heapless::Vec::new() };
-    assert_ok!(req.records.push(WriteAttributeRecord {
-        id:        AttributeId(0x0000),
-        data_type: ZclDataType::U8,
-        value:     ZclValue::U8(99),
-    }));
+    let mut req = WriteAttributesRequest::new(heapless::Vec::new());
+    assert_ok!(req.records.push(WriteAttributeRecord::new(ZclDataType::U8, AttributeId(0x0000), ZclValue::U8(99))));
 
     let resp = write_attributes::process_write(&mut store, &req);
     assert_eq!(resp.records.first().map(|record| record.status), Some(ZclStatus::ReadOnly));
@@ -576,25 +511,15 @@ fn process_write_readonly_fails() {
 fn discover_attributes_all() {
     let mut store: AttributeStore<8> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::U8,
-            access:    AttributeAccess::ReadOnly,
-            name:      "A",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::U8, AttributeAccess::ReadOnly, "A"),
         ZclValue::U8(0),
     ));
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0001),
-            data_type: ZclDataType::Bool,
-            access:    AttributeAccess::ReadOnly,
-            name:      "B",
-        },
+        AttributeDefinition::new(AttributeId(0x0001), ZclDataType::Bool, AttributeAccess::ReadOnly, "B"),
         ZclValue::Bool(false),
     ));
 
-    let req = DiscoverAttributesRequest { start_id: AttributeId(0x0000), max_results: 10 };
+    let req = DiscoverAttributesRequest::new(10, AttributeId(0x0000));
     let resp = discover::process_discover_dyn(&store, &req);
     assert!(resp.complete);
     assert_eq!(resp.attributes.len(), 2);
@@ -609,17 +534,12 @@ fn discover_attributes_partial() {
     let mut store: AttributeStore<8> = AttributeStore::new();
     for (id, value) in (0..5_u16).zip(0_u8..) {
         assert_ok!(store.register(
-            AttributeDefinition {
-                id:        AttributeId(id),
-                data_type: ZclDataType::U8,
-                access:    AttributeAccess::ReadOnly,
-                name:      "X",
-            },
+            AttributeDefinition::new(AttributeId(id), ZclDataType::U8, AttributeAccess::ReadOnly, "X"),
             ZclValue::U8(value),
         ));
     }
 
-    let req = DiscoverAttributesRequest { start_id: AttributeId(0x0000), max_results: 3 };
+    let req = DiscoverAttributesRequest::new(3, AttributeId(0x0000));
     let resp = discover::process_discover_dyn(&store, &req);
     assert!(!resp.complete); // more attributes remain
     assert_eq!(resp.attributes.len(), 3);
@@ -633,24 +553,19 @@ fn discover_attributes_partial() {
 fn reporting_engine_max_interval() {
     let mut store: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::I16,
-            access:    AttributeAccess::Reportable,
-            name:      "Temp",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::I16, AttributeAccess::Reportable, "Temp"),
         ZclValue::I16(2200),
     ));
 
     let mut engine = ReportingEngine::new();
-    assert_ok!(engine.configure(ReportingConfig {
-        direction:         ReportDirection::Send,
-        attribute_id:      AttributeId(0x0000),
-        data_type:         ZclDataType::I16,
-        min_interval:      0,
-        max_interval:      60,
-        reportable_change: None,
-    }));
+    assert_ok!(engine.configure(ReportingConfig::new(
+        AttributeId(0x0000),
+        ZclDataType::I16,
+        ReportDirection::Send,
+        60,
+        0,
+        None
+    )));
 
     // First check should trigger (no previous value, min_interval=0)
     let first = assert_some!(engine.check_and_report(&store));
@@ -669,24 +584,19 @@ fn reporting_engine_max_interval() {
 fn reporting_engine_force_all_due_bypasses_intervals_and_change_thresholds() {
     let mut store: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::I16,
-            access:    AttributeAccess::Reportable,
-            name:      "Temp",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::I16, AttributeAccess::Reportable, "Temp"),
         ZclValue::I16(2200),
     ));
 
     let mut engine = ReportingEngine::new();
-    assert_ok!(engine.configure(ReportingConfig {
-        direction:         ReportDirection::Send,
-        attribute_id:      AttributeId(0x0000),
-        data_type:         ZclDataType::I16,
-        min_interval:      300,
-        max_interval:      0,
-        reportable_change: Some(ZclValue::I16(100)),
-    }));
+    assert_ok!(engine.configure(ReportingConfig::new(
+        AttributeId(0x0000),
+        ZclDataType::I16,
+        ReportDirection::Send,
+        0,
+        300,
+        Some(ZclValue::I16(100))
+    )));
 
     engine.tick(300);
     assert!(engine.check_and_report(&store).is_some());
@@ -702,24 +612,19 @@ fn reporting_engine_force_all_due_bypasses_intervals_and_change_thresholds() {
 fn reporting_engine_value_change() {
     let mut store: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::Bool,
-            access:    AttributeAccess::Reportable,
-            name:      "OnOff",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::Bool, AttributeAccess::Reportable, "OnOff"),
         ZclValue::Bool(false),
     ));
 
     let mut engine = ReportingEngine::new();
-    assert_ok!(engine.configure(ReportingConfig {
-        direction:         ReportDirection::Send,
-        attribute_id:      AttributeId(0x0000),
-        data_type:         ZclDataType::Bool,
-        min_interval:      0,
-        max_interval:      300,
-        reportable_change: None,
-    }));
+    assert_ok!(engine.configure(ReportingConfig::new(
+        AttributeId(0x0000),
+        ZclDataType::Bool,
+        ReportDirection::Send,
+        300,
+        0,
+        None
+    )));
 
     // First report (initial, min_interval=0 so triggers immediately)
     assert!(engine.check_and_report(&store).is_some());
@@ -758,13 +663,9 @@ fn configure_reporting_parse() {
 #[test]
 fn report_attributes_serialize() {
     let mut reports_vec = heapless::Vec::new();
-    assert_ok!(reports_vec.push(AttributeReport {
-        id:        AttributeId(0x0000),
-        data_type: ZclDataType::Bool,
-        value:     ZclValue::Bool(true),
-    }));
+    assert_ok!(reports_vec.push(AttributeReport::new(ZclDataType::Bool, AttributeId(0x0000), ZclValue::Bool(true))));
 
-    let report = ReportAttributes { reports: reports_vec };
+    let report = ReportAttributes::new(reports_vec);
 
     let mut buf = [0_u8; 64];
     let len = report.serialize(&mut buf);
@@ -780,46 +681,30 @@ fn reporting_engine_cluster_aware() {
     // 0x0000)
     let mut store_temp: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store_temp.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::I16,
-            access:    AttributeAccess::Reportable,
-            name:      "TempValue",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::I16, AttributeAccess::Reportable, "TempValue"),
         ZclValue::I16(2200),
     ));
 
     let mut store_hum: AttributeStore<4> = AttributeStore::new();
     assert_ok!(store_hum.register(
-        AttributeDefinition {
-            id:        AttributeId(0x0000),
-            data_type: ZclDataType::U16,
-            access:    AttributeAccess::Reportable,
-            name:      "HumValue",
-        },
+        AttributeDefinition::new(AttributeId(0x0000), ZclDataType::U16, AttributeAccess::Reportable, "HumValue"),
         ZclValue::U16(5000),
     ));
 
     let mut engine = ReportingEngine::new();
 
     // Configure temp (ep=1, cluster=0x0402) and humidity (ep=1, cluster=0x0405)
-    assert_ok!(engine.configure_for_cluster(1, 0x0402, ReportingConfig {
-        direction:         ReportDirection::Send,
-        attribute_id:      AttributeId(0x0000),
-        data_type:         ZclDataType::I16,
-        min_interval:      0,
-        max_interval:      60,
-        reportable_change: None,
-    }));
+    assert_ok!(engine.configure_for_cluster(
+        1,
+        0x0402,
+        ReportingConfig::new(AttributeId(0x0000), ZclDataType::I16, ReportDirection::Send, 60, 0, None)
+    ));
 
-    assert_ok!(engine.configure_for_cluster(1, 0x0405, ReportingConfig {
-        direction:         ReportDirection::Send,
-        attribute_id:      AttributeId(0x0000),
-        data_type:         ZclDataType::U16,
-        min_interval:      0,
-        max_interval:      60,
-        reportable_change: None,
-    }));
+    assert_ok!(engine.configure_for_cluster(
+        1,
+        0x0405,
+        ReportingConfig::new(AttributeId(0x0000), ZclDataType::U16, ReportDirection::Send, 60, 0, None)
+    ));
 
     // Check temp cluster only — should get temp report
     let temperature = assert_some!(engine.check_and_report_cluster(1, 0x0402, &store_temp));
@@ -836,14 +721,11 @@ fn reporting_engine_cluster_aware() {
 #[test]
 fn reporting_engine_get_config() {
     let mut engine = ReportingEngine::new();
-    assert_ok!(engine.configure_for_cluster(1, 0x0402, ReportingConfig {
-        direction:         ReportDirection::Send,
-        attribute_id:      AttributeId(0x0000),
-        data_type:         ZclDataType::I16,
-        min_interval:      10,
-        max_interval:      300,
-        reportable_change: None,
-    }));
+    assert_ok!(engine.configure_for_cluster(
+        1,
+        0x0402,
+        ReportingConfig::new(AttributeId(0x0000), ZclDataType::I16, ReportDirection::Send, 300, 10, None)
+    ));
 
     // Should find it
     let config = assert_some!(engine.get_config(1, 0x0402, ReportDirection::Send, AttributeId(0x0000)));
@@ -859,16 +741,12 @@ fn reporting_engine_get_config() {
 
 #[test]
 fn configure_reporting_response_serialize() {
-    let success = ConfigureReportingStatusRecord {
-        status:       ZclStatus::Success,
-        direction:    ReportDirection::Send,
-        attribute_id: AttributeId(0x0000),
-    };
+    let success = ConfigureReportingStatusRecord::new(AttributeId(0x0000), ReportDirection::Send, ZclStatus::Success);
 
     // All success → single byte
     let mut all_success = heapless::Vec::new();
     assert_ok!(all_success.push(success.clone()));
-    let response = ConfigureReportingResponse { records: all_success };
+    let response = ConfigureReportingResponse::new(all_success);
     let mut buf = [0_u8; 64];
     let len = response.serialize(&mut buf);
     assert_eq!(len, 1);
@@ -877,12 +755,12 @@ fn configure_reporting_response_serialize() {
     // Mixed results → individual records
     let mut mixed = heapless::Vec::new();
     assert_ok!(mixed.push(success));
-    assert_ok!(mixed.push(ConfigureReportingStatusRecord {
-        status:       ZclStatus::UnsupportedAttribute,
-        direction:    ReportDirection::Send,
-        attribute_id: AttributeId(0x0001),
-    }));
-    let mixed_response = ConfigureReportingResponse { records: mixed };
+    assert_ok!(mixed.push(ConfigureReportingStatusRecord::new(
+        AttributeId(0x0001),
+        ReportDirection::Send,
+        ZclStatus::UnsupportedAttribute
+    )));
+    let mixed_response = ConfigureReportingResponse::new(mixed);
     let mixed_len = mixed_response.serialize(&mut buf);
     assert_eq!(mixed_len, 8, "2 records x (status + direction + attr_id) = 2x4");
 }

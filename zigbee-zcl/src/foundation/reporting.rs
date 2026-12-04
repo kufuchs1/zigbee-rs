@@ -15,11 +15,7 @@ pub const MAX_REPORT_CONFIGS: usize = 16;
 /// Direction field in a reporting configuration record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime casts it to its wire code with `as`, which a non-exhaustive enum forbids; the switch to \
-              `u8::from` belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum ReportDirection {
     /// Send reports (direction = 0x00).
     Send    = 0x00,
@@ -52,15 +48,11 @@ const impl From<ReportDirection> for u8 {
 /// Reporting configuration for a single attribute.
 #[derive(Debug, Clone)]
 #[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and zigbee-tests build configurations with struct literals; the switch to a constructor \
-              belongs to a follow-up change"
-)]
-#[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingConfig`; the rename belongs to a follow-up \
               change"
 )]
+#[non_exhaustive]
 pub struct ReportingConfig {
     /// The attribute reported.
     pub attribute_id:      AttributeId,
@@ -87,11 +79,7 @@ pub struct ConfigureReportingRequest {
 
 /// A single status record in the Configure Reporting Response.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct ConfigureReportingStatusRecord {
     /// The attribute configured.
     pub attribute_id: AttributeId,
@@ -101,13 +89,18 @@ pub struct ConfigureReportingStatusRecord {
     pub status:       ZclStatus,
 }
 
+impl ConfigureReportingStatusRecord {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(attribute_id: AttributeId, direction: ReportDirection, status: ZclStatus) -> Self {
+        Self { attribute_id, direction, status }
+    }
+}
+
 /// Configure Reporting response (command 0x07).
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct ConfigureReportingResponse {
     /// One status record per configuration record, in request order.
     pub records: heapless::Vec<ConfigureReportingStatusRecord, MAX_REPORT_CONFIGS>,
@@ -115,11 +108,7 @@ pub struct ConfigureReportingResponse {
 
 /// An attribute report record (used in Report Attributes command 0x0A).
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and zigbee-tests build reports with struct literals; the switch to a constructor belongs \
-              to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct AttributeReport {
     /// The attribute's data type.
     pub data_type: ZclDataType,
@@ -129,13 +118,16 @@ pub struct AttributeReport {
     pub value:     ZclValue,
 }
 
+impl AttributeReport {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(data_type: ZclDataType, id: AttributeId, value: ZclValue) -> Self { Self { data_type, id, value } }
+}
+
 /// Report Attributes payload (command 0x0A).
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds payloads with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct ReportAttributes {
     /// The reports, in payload order.
     pub reports: heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS>,
@@ -190,11 +182,7 @@ pub struct ReadReportingConfigRecord {
 
 /// Read Reporting Configuration Response (command 0x09).
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct ReadReportingConfigResponse {
     /// One record per configuration read, in request order.
     pub records: heapless::Vec<ReadReportingConfigResponseRecord, MAX_REPORT_CONFIGS>,
@@ -202,11 +190,7 @@ pub struct ReadReportingConfigResponse {
 
 /// A single record in the Read Reporting Configuration Response.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct ReadReportingConfigResponseRecord {
     /// The attribute whose configuration is read.
     pub attribute_id: AttributeId,
@@ -221,6 +205,13 @@ pub struct ReadReportingConfigResponseRecord {
 }
 
 impl ConfigureReportingResponse {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(records: heapless::Vec<ConfigureReportingStatusRecord, MAX_REPORT_CONFIGS>) -> Self {
+        Self { records }
+    }
+
     /// Serialize to ZCL payload bytes.
     ///
     /// Per ZCL spec: if all statuses are Success, send a single record with
@@ -242,6 +233,11 @@ impl ConfigureReportingResponse {
 }
 
 impl ReportAttributes {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(reports: heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS>) -> Self { Self { reports } }
+
     /// Number of leading reports that [`serialize`](Self::serialize) can fit
     /// in `capacity` bytes. Callers can use this to avoid marking reports
     /// as sent that were not transmitted.
@@ -318,6 +314,20 @@ impl ReportingConfig {
             out.put(&record)?;
         }
         Some(out.len())
+    }
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        attribute_id: AttributeId,
+        data_type: ZclDataType,
+        direction: ReportDirection,
+        max_interval: u16,
+        min_interval: u16,
+        reportable_change: Option<ZclValue>,
+    ) -> Self {
+        Self { attribute_id, data_type, direction, max_interval, min_interval, reportable_change }
     }
 
     /// Parse one Configure Reporting attribute record (ZCL wire format).
@@ -653,6 +663,13 @@ impl ReadReportingConfigRequest {
 }
 
 impl ReadReportingConfigResponse {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(records: heapless::Vec<ReadReportingConfigResponseRecord, MAX_REPORT_CONFIGS>) -> Self {
+        Self { records }
+    }
+
     /// Serialize the response to ZCL payload bytes.
     /// Direction-aware: Send records get `data_type`/min/max/change,
     /// Receive records get timeout only (per ZCL spec §2.5.7.1.6).
@@ -673,6 +690,19 @@ impl ReadReportingConfigResponse {
 }
 
 impl ReadReportingConfigResponseRecord {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        attribute_id: AttributeId,
+        config: Option<ReportingConfig>,
+        direction: ReportDirection,
+        status: ZclStatus,
+        timeout: Option<u16>,
+    ) -> Self {
+        Self { attribute_id, config, direction, status, timeout }
+    }
+
     /// Append one complete record to `out`, or `None` if it does not fit.
     fn serialize_into(&self, out: &mut PayloadWriter<'_>) -> Option<()> {
         let direction = u8::from(self.direction);

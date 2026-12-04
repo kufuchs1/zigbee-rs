@@ -24,10 +24,7 @@ use crate::{
 /// A cluster's part in behaviour that spans more than one cluster or needs
 /// context only the endpoint dispatcher has, reachable through a
 /// `dyn Cluster`.
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every role without a wildcard arm; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum ClusterRole<'cluster> {
     /// Nothing beyond its own commands and attributes.
     None,

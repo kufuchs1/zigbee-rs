@@ -173,11 +173,11 @@ const EXCELLENT: u32 = 3;
 /// Proxy configuration selected by the product.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
-    clippy::exhaustive_structs,
     clippy::module_name_repetitions,
     reason = "zigbee-runtime names `proxy::ProxyConfig` and builds it with struct update syntax from `DEFAULT`; the \
               rename and a builder belong to a follow-up change"
 )]
+#[non_exhaustive]
 pub struct ProxyConfig {
     /// Persist a protected GPD's frame counter only after it advanced by
     /// this many values since the last persisted value, and on
@@ -222,6 +222,65 @@ impl ProxyConfig {
         exact_counter_refill_ms:        DEFAULT_EXACT_COUNTER_REFILL_MS,
         tx_queue_lifetime_ms:           DEFAULT_TX_QUEUE_LIFETIME_MS,
     };
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        counter_persist_stride: u32,
+        default_commissioning_window_s: u16,
+        exact_counter_burst: u8,
+        exact_counter_refill_ms: u32,
+        tx_queue_lifetime_ms: u32,
+    ) -> Self {
+        Self {
+            counter_persist_stride,
+            default_commissioning_window_s,
+            exact_counter_burst,
+            exact_counter_refill_ms,
+            tx_queue_lifetime_ms,
+        }
+    }
+
+    /// It with `counter_persist_stride` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_counter_persist_stride(mut self, value: u32) -> Self {
+        self.counter_persist_stride = value;
+        self
+    }
+
+    /// It with `default_commissioning_window_s` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_default_commissioning_window_s(mut self, value: u16) -> Self {
+        self.default_commissioning_window_s = value;
+        self
+    }
+
+    /// It with `exact_counter_burst` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_exact_counter_burst(mut self, value: u8) -> Self {
+        self.exact_counter_burst = value;
+        self
+    }
+
+    /// It with `exact_counter_refill_ms` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_exact_counter_refill_ms(mut self, value: u32) -> Self {
+        self.exact_counter_refill_ms = value;
+        self
+    }
+
+    /// It with `tx_queue_lifetime_ms` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_tx_queue_lifetime_ms(mut self, value: u32) -> Self {
+        self.tx_queue_lifetime_ms = value;
+        self
+    }
 }
 
 /// A unicast sink of a Proxy Table entry.
@@ -238,16 +297,19 @@ pub struct UnicastSink {
 
 /// A commissioned group of a Proxy Table entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "router-app's and kufuchs1/pmg24_rust's tests build sink groups with struct literals; a constructor \
-              belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct SinkGroup {
     /// Group-specific alias (`None` = use the entry / derived alias).
     pub alias: Option<u16>,
     /// Group address.
     pub group: u16,
+}
+
+impl SinkGroup {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(alias: Option<u16>, group: u16) -> Self { Self { alias, group } }
 }
 
 /// One Proxy Table entry.
@@ -568,10 +630,7 @@ impl ProxyEntry {
 
 /// Destination address of a proxy transmission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every destination kind; the wildcard arm belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum DestAddr {
     /// NWK broadcast with APS unicast delivery to the GP endpoint.
     Broadcast(u16),
@@ -588,11 +647,7 @@ pub enum DestAddr {
 
 /// Payload of a proxy transmission.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime and the zigpy golden-vector tests match every frame kind; the wildcard arm belongs to \
-              a follow-up change"
-)]
+#[non_exhaustive]
 pub enum TxFrame {
     /// ZDO `Device_annce` for an alias (A.3.6.3.4.2): NWK address = alias,
     /// IEEE 0xFFFFFFFFFFFFFFFF, ZDO TSN 0.
@@ -612,11 +667,7 @@ pub enum TxFrame {
 
 /// One transmission requested by the proxy.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds the sink's transmissions with struct literals; a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct GpTx {
     /// NWK alias source address and sequence number, if aliasing is used.
     pub alias:  Option<(u16, u8)>,
@@ -626,6 +677,15 @@ pub struct GpTx {
     pub frame:  TxFrame,
     /// NWK radius (0 = stack default).
     pub radius: u8,
+}
+
+impl GpTx {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(alias: Option<(u16, u8)>, dest: DestAddr, frame: TxFrame, radius: u8) -> Self {
+        Self { alias, dest, frame, radius }
+    }
 }
 
 /// One destination of a scheduled transmission.
@@ -719,10 +779,7 @@ pub enum GpdfOutcome {
 
 /// Group membership change for the GP endpoint requested by the proxy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches both changes; the wildcard arm belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum GroupChange {
     /// Add GPEP (242) to the group.
     Join(u16),
@@ -745,10 +802,7 @@ pub enum CommissioningExit {
 
 /// Commissioning mode transition caused by a Green Power cluster command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every transition; the wildcard arm belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum CommissioningEvent {
     /// Commissioning mode entered. `window_s` is `None` when the window
     /// ends only on an explicit exit or the first pairing.

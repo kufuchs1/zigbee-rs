@@ -294,6 +294,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                     }
                     gp_leave_group(aps, group);
                 },
+                _unknown => log::warn!("[GP] unknown group change ignored"),
             }
         }
         match effects.commissioning {
@@ -306,6 +307,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             Some(CommissioningEvent::Left(reason)) => {
                 log::info!("[GP] proxy commissioning mode left: {reason:?}");
             },
+            Some(_unknown) => log::info!("[GP] proxy commissioning mode changed"),
             None => {},
         }
     }
@@ -568,12 +570,12 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     fn gp_reply(&mut self, src_addr: u16, tsn: u8, command_id: u8, payload: GpCommandPayload) {
         self.green_power.reply = Some(OutFrame {
             tsn:               Some(tsn),
-            tx:                GpTx {
-                dest:   DestAddr::Unicast { nwk: src_addr, ieee: None },
-                alias:  None,
-                radius: 0,
-                frame:  TxFrame::GpCommand { command_id, payload },
-            },
+            tx:                GpTx::new(
+                None,
+                DestAddr::Unicast { nwk: src_addr, ieee: None },
+                TxFrame::GpCommand { command_id, payload },
+                0,
+            ),
             zcl_frame_control: ZCL_SERVER_TO_CLIENT | ZCL_DISABLE_DEFAULT_RESPONSE,
         });
     }
@@ -612,6 +614,10 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             DestAddr::Broadcast(addr) | DestAddr::Unicast { nwk: addr, ieee: _ } => {
                 (ApsAddressMode::Short, ApsAddress::Short(ShortAddress::new(addr)))
             },
+            _unknown => {
+                log::warn!("[GP] frame to an unknown destination kind dropped");
+                return;
+            },
         };
         let mut buffer = [0_u8; 3 + MAX_TX_PAYLOAD];
         let (asdu, endpoint, profile_id, cluster_id) = match frame.tx.frame {
@@ -637,6 +643,10 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 buffer[3..11].copy_from_slice(&[0xFF; 8]);
                 buffer[11] = 0;
                 (&buffer[..12], 0, 0x0000, DEVICE_ANNCE)
+            },
+            _unknown => {
+                log::warn!("[GP] unknown frame kind dropped");
+                return;
             },
         };
         let request =
@@ -682,6 +692,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                     }
                     gp_leave_group(aps, group);
                 },
+                _unknown => log::warn!("[GP] unknown sink group change ignored"),
             }
         }
     }
@@ -1024,7 +1035,7 @@ fn gp_sink_write_attributes_response(sink: &mut GpSink, request: &[u8]) -> (u8, 
     let Ok(parsed) = WriteAttributesRequest::parse_checked(request) else {
         return malformed_write_attributes();
     };
-    let mut applied = WriteAttributesResponse { records: Vec::new() };
+    let mut applied = WriteAttributesResponse::new(Vec::new());
     for record in &parsed.request.records {
         let mut raw = [0_u8; 2];
         let value: &[u8] = if let ZclValue::Bitmap8(byte) | ZclValue::U8(byte) = record.value {
@@ -1037,11 +1048,7 @@ fn gp_sink_write_attributes_response(sink: &mut GpSink, request: &[u8]) -> (u8, 
             &[]
         };
         let status = sink.write_attribute(record.id.0, u8::from(record.data_type), value);
-        if applied
-            .records
-            .push(WriteAttributeStatusRecord { status: ZclStatus::from_u8(status), id: record.id })
-            .is_err()
-        {
+        if applied.records.push(WriteAttributeStatusRecord::new(record.id, ZclStatus::from_u8(status))).is_err() {
             log::warn!("[GP] write status of attribute 0x{:04X} dropped", record.id.0);
         }
     }
@@ -1057,7 +1064,7 @@ fn gp_write_attributes_response(proxy: &GpProxy, request: &[u8]) -> (u8, GpComma
         return malformed_write_attributes();
     };
 
-    let mut response = WriteAttributesResponse { records: Vec::new() };
+    let mut response = WriteAttributesResponse::new(Vec::new());
     let mut valid_records = parsed.request.records.iter();
     let mut invalid_records = parsed.invalid_data_types.iter().peekable();
     let record_count = parsed.request.records.len().saturating_add(parsed.invalid_data_types.len());
@@ -1077,7 +1084,7 @@ fn gp_write_attributes_response(proxy: &GpProxy, request: &[u8]) -> (u8, GpComma
                         ZclStatus::Failure
                     },
                 };
-                WriteAttributeStatusRecord { status, id: record.id }
+                WriteAttributeStatusRecord::new(record.id, status)
             })
         };
         if let Some(status) = record_status

@@ -2357,7 +2357,7 @@ pub(crate) mod tests {
         const KEY: [u8; 16] = [0x5C; 16];
         const STRIDE: u32 = DEFAULT_COUNTER_PERSIST_STRIDE;
         // Batched persistence only (exact writes are covered separately).
-        const BATCHED: ProxyConfig = ProxyConfig { exact_counter_burst: 0, ..ProxyConfig::DEFAULT };
+        const BATCHED: ProxyConfig = ProxyConfig::DEFAULT.with_exact_counter_burst(0);
         const LAST: u32 = 1000 + 3 * STRIDE + 5;
         const FLOOR: u32 = 1000 + 3 * STRIDE + STRIDE - 1;
         const REPLAYED: [u32; 5] = [1000, 1001, 1000 + 3 * STRIDE, LAST, FLOOR];
