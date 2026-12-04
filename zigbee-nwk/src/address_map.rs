@@ -161,17 +161,17 @@ mod tests {
     #[test]
     fn a_pairing_replaces_older_entries_for_either_address() {
         let mut map = AddressMap::new();
-        map.update(ShortAddress(1), [1; 8]);
-        map.update(ShortAddress(2), [2; 8]);
+        map.update(ShortAddress::new(1), [1; 8]);
+        map.update(ShortAddress::new(2), [2; 8]);
         // Device 1 moved to address 3; address 2 was reused by device 4.
-        map.update(ShortAddress(3), [1; 8]);
-        map.update(ShortAddress(2), [4; 8]);
+        map.update(ShortAddress::new(3), [1; 8]);
+        map.update(ShortAddress::new(2), [4; 8]);
         assert_eq!(map.len(), 2);
-        assert_eq!(map.short_of(&[1; 8]), Some(ShortAddress(3)));
-        assert_eq!(map.ieee_of(ShortAddress(1)), None);
-        assert_eq!(map.ieee_of(ShortAddress(2)), Some([4; 8]));
+        assert_eq!(map.short_of(&[1; 8]), Some(ShortAddress::new(3)));
+        assert_eq!(map.ieee_of(ShortAddress::new(1)), None);
+        assert_eq!(map.ieee_of(ShortAddress::new(2)), Some([4; 8]));
         assert_eq!(map.short_of(&[2; 8]), None);
-        map.remove(ShortAddress(3));
+        map.remove(ShortAddress::new(3));
         assert_eq!(map.short_of(&[1; 8]), None);
     }
 
@@ -184,15 +184,15 @@ mod tests {
             [lo, hi, 1, 1, 1, 1, 1, 1]
         };
         for index in (0_u16..).take(MAX_ADDRESS_MAP_ENTRIES) {
-            map.update(ShortAddress(index.wrapping_add(1)), ieee(index));
+            map.update(ShortAddress::new(index.wrapping_add(1)), ieee(index));
         }
         assert_eq!(map.len(), MAX_ADDRESS_MAP_ENTRIES);
         // Refresh the oldest pair so the second one becomes the oldest.
-        map.update(ShortAddress(1), ieee(0));
-        map.update(ShortAddress(0x7777), [0x77; 8]);
+        map.update(ShortAddress::new(1), ieee(0));
+        map.update(ShortAddress::new(0x7777), [0x77; 8]);
         assert_eq!(map.len(), MAX_ADDRESS_MAP_ENTRIES);
-        assert_eq!(map.ieee_of(ShortAddress(1)), Some(ieee(0)));
-        assert_eq!(map.ieee_of(ShortAddress(2)), None);
-        assert_eq!(map.ieee_of(ShortAddress(0x7777)), Some([0x77; 8]));
+        assert_eq!(map.ieee_of(ShortAddress::new(1)), Some(ieee(0)));
+        assert_eq!(map.ieee_of(ShortAddress::new(2)), None);
+        assert_eq!(map.ieee_of(ShortAddress::new(0x7777)), Some([0x77; 8]));
     }
 }

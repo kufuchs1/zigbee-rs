@@ -148,10 +148,7 @@ pub struct SoftwareAes128(Aes128);
 /// nothing and preserves the "one key expansion per frame" behaviour CCM*
 /// has always had.
 #[derive(Debug, Default, Clone, Copy)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack crates build the stateless provider as the unit expression `SoftwareAesProvider`"
-)]
+#[non_exhaustive]
 pub struct SoftwareAesProvider;
 
 /// Failure while hashing data with Zigbee's AES-MMO construction.

@@ -129,7 +129,7 @@ impl<P: RadioPhy + PlatformServices, const EVENTS: usize, const ASSOC: usize, co
     /// beacon that cannot be built; the transmit error.
     #[inline]
     pub async fn beacon_response(&mut self, response: MlmeBeaconResponse) -> Result<(), MacError> {
-        let source = if self.pib.short_address().0 < 0xFFF8 {
+        let source = if self.pib.short_address().get() < 0xFFF8 {
             MacAddress::Short(self.pib.pan_id(), self.pib.short_address())
         } else {
             MacAddress::Extended(self.pib.pan_id(), self.pib.extended_address())
@@ -298,6 +298,7 @@ impl<P: RadioPhy + PlatformServices, const EVENTS: usize, const ASSOC: usize, co
                 self.role.service_request = true;
                 Some(self.finish_association_delivery(child, Ok(())))
             },
+            _ => Some(MacCommandEvent::DataRequest(indication)),
         }
     }
 
@@ -581,7 +582,8 @@ const fn delivery(response: &MlmeAssociateResponse, result: Result<(), MacError>
 /// Whether `address` is a single device (no broadcast or reserved address).
 const fn is_unicast(address: &MacAddress) -> bool {
     match *address {
-        MacAddress::Short(_, short) => short.0 < 0xFFF8,
+        MacAddress::Short(_, short) => short.get() < 0xFFF8,
         MacAddress::Extended(_, extended) => u64::from_le_bytes(extended) != u64::MAX,
+        _ => false,
     }
 }

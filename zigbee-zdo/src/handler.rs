@@ -379,8 +379,11 @@ impl<M: MacDriver> ZdoLayer<M> {
         // IEEE_addr_req: NWKAddrOfInterest(2) | RequestType(1) | StartIndex(1)
         // NWK_addr_req:  IEEEAddr(8)          | RequestType(1) | StartIndex(1)
         let mut reader = Reader::new(payload);
-        let (requested_ieee, requested_short) =
-            if by_nwk_addr { ([0_u8; 8], reader.short_address()?) } else { (reader.array()?, ShortAddress(0x0000)) };
+        let (requested_ieee, requested_short) = if by_nwk_addr {
+            ([0_u8; 8], reader.short_address()?)
+        } else {
+            (reader.array()?, ShortAddress::new(0x0000))
+        };
         let [request_type, start_index] = reader.array()?;
         if rsp.len() < NwkAddrRsp::MIN_SIZE.saturating_add(2) {
             return Err(ZdoError::BufferTooSmall);
@@ -464,7 +467,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         let (&tsn, payload) = ind.payload.split_first().ok_or(ZdoError::InvalidLength)?;
         let cluster = ind.cluster_id;
         // Source short address for the reply
-        let src_short = short_address(ind.src_address).unwrap_or(ShortAddress(0x0000));
+        let src_short = short_address(ind.src_address).unwrap_or(ShortAddress::new(0x0000));
 
         self.count_indication(cluster);
         log::info!(
@@ -472,7 +475,7 @@ impl<M: MacDriver> ZdoLayer<M> {
             zdp_cluster_name(cluster),
             cluster,
             tsn,
-            src_short.0,
+            src_short.get(),
             ind.src_endpoint
         );
 
@@ -604,7 +607,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         let targets_local_device = match self.classify_mgmt_leave_request(src, payload) {
             Ok(request) => request.is_some(),
             Err(error @ ZdoError::InvalidData) => {
-                log::warn!("[ZDO] Ignoring Mgmt_Leave_req from unauthorized source 0x{:04X}", src.0);
+                log::warn!("[ZDO] Ignoring Mgmt_Leave_req from unauthorized source 0x{:04X}", src.get());
                 return Err(error);
             },
             Err(error) => return Err(error),
@@ -666,7 +669,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 // Perform ED scan (use first scan_count iteration, repeat is
                 // optional)
                 let (status, energy_values) =
-                    match self.nwk_mut().nlme_ed_scan(ChannelMask(scan_channels), scan_duration).await {
+                    match self.nwk_mut().nlme_ed_scan(ChannelMask::new(scan_channels), scan_duration).await {
                         Ok(result) => (
                             ZdpStatus::Success,
                             result.energy_list.iter().map(|scan| scan.energy).take(MAX_ENERGY_VALUES).collect(),
@@ -808,7 +811,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         let addressed = if announce {
             matches!(
                 (ind.dst_addr_mode, ind.dst_address),
-                (ApsAddressMode::Short, ApsAddress::Short(ShortAddress(BROADCAST_ROUTERS)))
+                (ApsAddressMode::Short, ApsAddress::Short(address)) if address.get() == BROADCAST_ROUTERS
             )
         } else {
             self.indication_is_unicast(ind)
@@ -1042,7 +1045,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         rsp_cluster: u16,
         payload: &[u8],
     ) -> Result<(), ZdoError> {
-        log::info!("[ZDO TX] rsp cluster=0x{:04X} to 0x{:04X} len={}", rsp_cluster, src_short.0, payload.len());
+        log::info!("[ZDO TX] rsp cluster=0x{:04X} to 0x{:04X} len={}", rsp_cluster, src_short.get(), payload.len());
         let tx_result = self.send_zdp_unicast(src_short, rsp_cluster, payload).await;
         self.count_response(rsp_cluster, tx_result.is_ok());
         tx_result
@@ -1117,23 +1120,23 @@ impl<M: MacDriver> ZdoLayer<M> {
                 log::warn!(
                     "[ZDO] Mgmt_NWK_Update: rejected manager change to 0x{:04X} (update_id={nwk_update_id}, local \
                      {:?}, current manager 0x{:04X})",
-                    nwk_manager_addr.0,
+                    nwk_manager_addr.get(),
                     self.nwk().nib().nwk_update_id(),
-                    current_manager.0,
+                    current_manager.get(),
                 );
                 ZdpStatus::InvRequestType
             },
             UpdateIdAdoption::AlreadyApplied => {
                 log::debug!(
                     "[ZDO] Mgmt_NWK_Update: manager change to 0x{:04X} already applied (update_id={nwk_update_id})",
-                    nwk_manager_addr.0,
+                    nwk_manager_addr.get(),
                 );
                 ZdpStatus::Success
             },
             UpdateIdAdoption::Adopt => {
                 log::info!(
                     "[ZDO] Mgmt_NWK_Update: manager change to 0x{:04X} (update_id={nwk_update_id})",
-                    nwk_manager_addr.0,
+                    nwk_manager_addr.get(),
                 );
                 let nib = self.nwk_mut().nib_mut();
                 nib.nwk_manager_addr = nwk_manager_addr;
@@ -1224,10 +1227,10 @@ const fn bind_target_to_dst(target: &BindTarget) -> BindingDst {
 /// (receiver on when idle), `0xFFFC` (routers and coordinator) and `0xFFFB`
 /// (low-power routers). `0xFFF8..=0xFFFA` are reserved and `0xFFFE` is the
 /// unassigned marker, so none of them name a real unicast destination either.
-const fn is_broadcast_short(addr: ShortAddress) -> bool { matches!(addr.0, 0xFFFF | 0xFFFD | 0xFFFC | 0xFFFB) }
+const fn is_broadcast_short(addr: ShortAddress) -> bool { matches!(addr.get(), 0xFFFF | 0xFFFD | 0xFFFC | 0xFFFB) }
 
 /// Whether `addr` can name an individual device (`0x0000..=0xFFF7`).
-pub(crate) const fn is_unicast_short(addr: ShortAddress) -> bool { addr.0 < 0xFFF8 }
+pub(crate) const fn is_unicast_short(addr: ShortAddress) -> bool { addr.get() < 0xFFF8 }
 
 /// Single formatting site for every ZDP frame the dispatcher does not answer
 /// normally. Kept out of line so all exceptional paths share one log site
@@ -1402,15 +1405,15 @@ mod tests {
     use zigbee_types::MacAddress;
     use zigbee_types::PanId;
 
-    const LOCAL_SHORT: ShortAddress = ShortAddress(0x1234);
+    const LOCAL_SHORT: ShortAddress = ShortAddress::new(0x1234);
     const LOCAL_IEEE: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
-    const PARENT: ShortAddress = ShortAddress(0x0000);
+    const PARENT: ShortAddress = ShortAddress::new(0x0000);
     #[cfg(feature = "router")]
-    const CHILD_SHORT: ShortAddress = ShortAddress(0x4567);
+    const CHILD_SHORT: ShortAddress = ShortAddress::new(0x4567);
     #[cfg(feature = "router")]
     const CHILD_IEEE: [u8; 8] = [0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97];
     #[cfg(feature = "router")]
-    const CHILD_2_SHORT: ShortAddress = ShortAddress(0x4568);
+    const CHILD_2_SHORT: ShortAddress = ShortAddress::new(0x4568);
     #[cfg(feature = "router")]
     const CHILD_2_IEEE: [u8; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7];
     /// The channel the `Mgmt_NWK_Update` tests start on.
@@ -1418,7 +1421,7 @@ mod tests {
     /// The channel the `Mgmt_NWK_Update` tests move to.
     const NEW_CHANNEL: u8 = 20;
     /// The network manager the `Mgmt_NWK_Update` tests appoint.
-    const NEW_MANAGER: ShortAddress = ShortAddress(0x1A2B);
+    const NEW_MANAGER: ShortAddress = ShortAddress::new(0x1A2B);
     /// Octets of an `NWK_addr_rsp`/`IEEE_addr_rsp` frame (TSN included)
     /// before the `NumAssocDev` field.
     const ADDR_RSP_FRAME_LEN: usize = 12;
@@ -1427,7 +1430,7 @@ mod tests {
     fn code(status: ZdpStatus) -> u8 { u8::from(status) }
 
     /// The little-endian octets of `address`.
-    const fn short_bytes(address: ShortAddress) -> [u8; 2] { address.0.to_le_bytes() }
+    const fn short_bytes(address: ShortAddress) -> [u8; 2] { address.get().to_le_bytes() }
 
     /// The octet of `body` at `index`, if there is one.
     fn octet(body: &[u8], index: usize) -> Option<u8> { body.get(index).copied() }
@@ -1459,7 +1462,7 @@ mod tests {
         let nwk = zdo.nwk_mut();
         nwk.set_joined(true);
         let nib = nwk.nib_mut();
-        nib.pan_id = PanId(0xABCD);
+        nib.pan_id = PanId::new(0xABCD);
         nib.network_address = LOCAL_SHORT;
         nib.parent_address = PARENT;
         nib.ieee_address = LOCAL_IEEE;
@@ -1515,7 +1518,12 @@ mod tests {
     /// A ZDP indication broadcast to all routers.
     #[cfg(feature = "router")]
     fn router_broadcast(cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
-        indication(cluster, ApsAddressMode::Short, ApsAddress::Short(ShortAddress(crate::BROADCAST_ROUTERS)), payload)
+        indication(
+            cluster,
+            ApsAddressMode::Short,
+            ApsAddress::Short(ShortAddress::new(crate::BROADCAST_ROUTERS)),
+            payload,
+        )
     }
 
     /// Hand `ind` to the dispatcher and assert that it was handled.
@@ -1551,7 +1559,7 @@ mod tests {
         let nwk = zdo.nwk_mut();
         assert!(nwk.restore_child(ieee, short, false, true, false, 8));
         assert_eq!(
-            block_on(nwk.service_child_data_request(MacAddress::Short(PanId(0xABCD), short))),
+            block_on(nwk.service_child_data_request(MacAddress::Short(PanId::new(0xABCD), short))),
             Ok(ChildPollOutcome::NoData)
         );
     }
@@ -1850,7 +1858,7 @@ mod tests {
         for (device, flags) in [([0_u8; 8], 0x80_u8), (LOCAL_IEEE, 0x00), (LOCAL_IEEE, 0xC0)] {
             let payload = mgmt_leave(0x42, device, flags);
             let request = assert_some!(payload.get(1..));
-            assert!(matches!(zdo.classify_mgmt_leave_request(ShortAddress(0x1234), request), Ok(None)));
+            assert!(matches!(zdo.classify_mgmt_leave_request(ShortAddress::new(0x1234), request), Ok(None)));
             handle(&mut zdo, &unicast(MGMT_LEAVE_REQ, &payload));
             let (cluster, body) = assert_some!(last_zdp_tx(&zdo), "Mgmt_Leave_rsp");
             assert_eq!(cluster, MGMT_LEAVE_RSP);
@@ -2069,7 +2077,7 @@ mod tests {
     #[test]
     fn broadcast_match_desc_for_another_device_stays_silent() {
         let mut zdo = test_zdo();
-        let payload = match_desc_payload(0x24, ShortAddress(0x4321), 0x0104, 0x0402);
+        let payload = match_desc_payload(0x24, ShortAddress::new(0x4321), 0x0104, 0x0402);
         handle(&mut zdo, &broadcast(MATCH_DESC_REQ, &payload));
 
         assert_eq!(tx_count(&zdo), 0);
@@ -2080,7 +2088,7 @@ mod tests {
     #[test]
     fn unicast_match_desc_for_another_device_answers_device_not_found() {
         let mut zdo = test_zdo();
-        let payload = match_desc_payload(0x25, ShortAddress(0x4321), 0x0104, 0x0402);
+        let payload = match_desc_payload(0x25, ShortAddress::new(0x4321), 0x0104, 0x0402);
         handle(&mut zdo, &unicast(MATCH_DESC_REQ, &payload));
 
         let (cluster, body) = assert_some!(last_zdp_tx(&zdo), "response frame");
@@ -2325,7 +2333,7 @@ mod tests {
         assert_eq!(zdo.nwk().nib().nwk_update_id(), Some(5));
 
         // Stale: refused, manager untouched.
-        let stale = manager_change(0x72, ShortAddress(0x4444), 4);
+        let stale = manager_change(0x72, ShortAddress::new(0x4444), 4);
         assert_eq!(nwk_update(&mut zdo, &stale), Some(code(ZdpStatus::InvRequestType)));
         assert_eq!(zdo.nwk().nib().nwk_manager_addr, NEW_MANAGER);
         assert_eq!(zdo.nwk().nib().nwk_update_id(), Some(5));
@@ -2336,7 +2344,7 @@ mod tests {
         assert_eq!(zdo.nwk().nib().nwk_manager_addr, NEW_MANAGER);
 
         // Equal but naming a different manager: refused.
-        let conflicting = manager_change(0x74, ShortAddress(0x5555), 5);
+        let conflicting = manager_change(0x74, ShortAddress::new(0x5555), 5);
         assert_eq!(nwk_update(&mut zdo, &conflicting), Some(code(ZdpStatus::InvRequestType)));
         assert_eq!(zdo.nwk().nib().nwk_manager_addr, NEW_MANAGER);
         assert_eq!(zdo.nwk().nib().nwk_update_id(), Some(5));
@@ -2358,7 +2366,7 @@ mod tests {
         let mut zdo = test_zdo_for(DeviceType::Router);
         let neighbors = assert_ok!(u8::try_from(MAX_NEIGHBORS.min(16)));
         for index in 0..neighbors {
-            let address = ShortAddress(0x2000_u16.strict_add(index.into()));
+            let address = ShortAddress::new(0x2000_u16.strict_add(index.into()));
             zdo.nwk_mut().update_neighbor_address(address, neighbor_ieee(index));
         }
         let total = assert_ok!(u8::try_from(zdo.nwk().neighbor_table().len()));
@@ -2525,7 +2533,7 @@ mod tests {
             }
             // Restored children are already `Relationship::Child`; skipping the
             // keepalive poll keeps the mock MAC's 16-entry history in bounds.
-            let short = ShortAddress(0x5000_u16.strict_add(index.into()));
+            let short = ShortAddress::new(0x5000_u16.strict_add(index.into()));
             assert!(zdo.nwk_mut().restore_child(ieee, short, false, true, false, 8));
         }
         zdo.nwk_mut().start_concentrator(ConcentratorType::LowRam, 0, 0);
@@ -2543,7 +2551,7 @@ mod tests {
             assert_eq!(usize::from(rsp.num_assoc_dev), expected);
             assert_eq!(rsp.assoc_dev_list.len(), expected);
             assert_eq!(body.len(), expected.strict_mul(2).strict_add(ADDR_RSP_FRAME_LEN + 2));
-            assert_eq!(rsp.assoc_dev_list.first(), Some(&ShortAddress(0x5000_u16.strict_add(start.into()))));
+            assert_eq!(rsp.assoc_dev_list.first(), Some(&ShortAddress::new(0x5000_u16.strict_add(start.into()))));
             start = start.strict_add(assert_ok!(u8::try_from(expected)));
         }
 
@@ -2562,7 +2570,7 @@ mod tests {
         let mut zdo = test_zdo();
         // Address-conflict resolution changed the NIB address; the cached
         // ZDO copy is stale.
-        zdo.nwk_mut().nib_mut().network_address = ShortAddress(0x2468);
+        zdo.nwk_mut().nib_mut().network_address = ShortAddress::new(0x2468);
         handle(&mut zdo, &unicast(NODE_DESC_REQ, &[0x79, 0x68, 0x24]));
         let (_, body) = assert_some!(last_zdp_tx(&zdo));
         assert_eq!(body.get(..4), Some([0x79, code(ZdpStatus::Success), 0x68, 0x24].as_slice()));
@@ -2712,7 +2720,7 @@ mod tests {
         let tsn = assert_some!(zdo.pending_tsn(slot));
         let payload = [tsn, 0x81, 0, 0];
         let mut spoofed = unicast(NODE_DESC_RSP, &payload);
-        spoofed.src_address = ApsAddress::Short(ShortAddress(0x5555));
+        spoofed.src_address = ApsAddress::Short(ShortAddress::new(0x5555));
         handle(&mut zdo, &spoofed);
         assert!(zdo.take_response(slot).is_none());
         assert!(!zdo.deliver_client_response(&spoofed));

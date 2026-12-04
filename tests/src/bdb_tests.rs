@@ -27,7 +27,7 @@ const REJOIN_NETWORK_KEY: [u8; 16] = [0x5A; 16];
 const REJOIN_DEVICE_IEEE: [u8; 8] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
 const REJOIN_EPID: IeeeAddress = [0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44];
 const FOREIGN_EPID: IeeeAddress = [0x99; 8];
-const REJOIN_PAN: PanId = PanId(0x1A2B);
+const REJOIN_PAN: PanId = PanId::new(0x1A2B);
 
 fn make_bdb(device_type: DeviceType) -> BdbLayer<MockMac> {
     let mac = MockMac::new(REJOIN_DEVICE_IEEE);
@@ -175,7 +175,7 @@ fn bdb_attributes_mutable_via_layer() {
 #[test]
 fn bdb_primary_channel_set_correct() {
     let expected = (1_u32 << 11_u32) | (1_u32 << 15_u32) | (1_u32 << 20_u32) | (1_u32 << 25_u32);
-    assert_eq!(BDB_PRIMARY_CHANNEL_SET.0, expected);
+    assert_eq!(BDB_PRIMARY_CHANNEL_SET.bits(), expected);
 
     let attrs = BdbAttributes::default();
     assert_eq!(attrs.primary_channel_set, BDB_PRIMARY_CHANNEL_SET);
@@ -184,9 +184,9 @@ fn bdb_primary_channel_set_correct() {
 #[test]
 fn bdb_secondary_channel_set_excludes_primary() {
     // Secondary = all 2.4 GHz minus primary
-    assert_eq!(BDB_SECONDARY_CHANNEL_SET.0, ChannelMask::ALL_2_4GHZ.0 & !BDB_PRIMARY_CHANNEL_SET.0);
+    assert_eq!(BDB_SECONDARY_CHANNEL_SET.bits(), ChannelMask::ALL_2_4GHZ.bits() & !BDB_PRIMARY_CHANNEL_SET.bits());
     // No overlap between primary and secondary
-    assert_eq!(BDB_PRIMARY_CHANNEL_SET.0 & BDB_SECONDARY_CHANNEL_SET.0, 0);
+    assert_eq!(BDB_PRIMARY_CHANNEL_SET.bits() & BDB_SECONDARY_CHANNEL_SET.bits(), 0);
 }
 
 // ── 5. BDB status codes ────────────────────────────────────
@@ -235,7 +235,7 @@ fn rejoin_beacon_with_capacity(
 ) -> PanDescriptor {
     PanDescriptor {
         channel: 15,
-        coord_address: MacAddress::Short(REJOIN_PAN, ShortAddress(router)),
+        coord_address: MacAddress::Short(REJOIN_PAN, ShortAddress::new(router)),
         superframe_spec: SuperframeSpec {
             beacon_order:       15,
             superframe_order:   15,
@@ -270,7 +270,7 @@ fn commissioned_bdb(device_type: DeviceType, update_id: u8, previous_parent: u16
     let nib = nwk.nib_mut();
     nib.extended_pan_id = REJOIN_EPID;
     nib.pan_id = REJOIN_PAN;
-    nib.network_address = ShortAddress(0x4321);
+    nib.network_address = ShortAddress::new(0x4321);
     nib.logical_channel = 15;
     nib.ieee_address = REJOIN_DEVICE_IEEE;
     nib.security_enabled = true;
@@ -280,7 +280,7 @@ fn commissioned_bdb(device_type: DeviceType, update_id: u8, previous_parent: u16
     // raw field alone would leave it unknown and disable the staleness
     // gate.
     nib.set_nwk_update_id(update_id);
-    nib.parent_address = ShortAddress(previous_parent);
+    nib.parent_address = ShortAddress::new(previous_parent);
     bdb
 }
 
@@ -291,10 +291,7 @@ fn rejoin_targets(bdb: &BdbLayer<MockMac>) -> Vec<u16> {
         .mac()
         .tx_history()
         .iter()
-        .map(|record| match record.dst {
-            MacAddress::Short(_, addr) => addr.0,
-            MacAddress::Extended(_, _) => 0xFFFF,
-        })
+        .map(|record| if let MacAddress::Short(_, addr) = record.dst { addr.get() } else { 0xFFFF })
         .collect()
 }
 

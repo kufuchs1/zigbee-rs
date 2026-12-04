@@ -51,7 +51,7 @@ struct Association {
     /// `macAssociatedPANCoord`.
     associated_pan_coord: bool = false,
     /// `macCoordShortAddress`.
-    coord_short_address:  ShortAddress = ShortAddress(0xFFFF),
+    coord_short_address:  ShortAddress = ShortAddress::new(0xFFFF),
     /// `macAssociationPermit`.
     permit:               bool = false,
 }
@@ -65,7 +65,7 @@ struct Association {
 /// // Pre-configure a beacon to be returned during scan
 /// mock.add_beacon(PanDescriptor {
 ///     channel: 15,
-///     coord_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+///     coord_address: MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
 ///     superframe_spec: SuperframeSpec::default(),
 ///     lqi: 200,
 ///     security_use: false,
@@ -110,7 +110,7 @@ pub struct MockMac {
     /// Recorded MLME-ORPHAN.responses.
     orphan_responses:            Vec<MlmeOrphanResponse, 8> = Vec::new(),
     /// `macPANId`.
-    pan_id:                      PanId = PanId(0xFFFF),
+    pan_id:                      PanId = PanId::new(0xFFFF),
     /// MLME-POLLs requested.
     poll_count:                  u32 = 0,
     /// Simulated delay before the next poll result.
@@ -136,7 +136,7 @@ pub struct MockMac {
     /// Energies an ED scan measures.
     scan_energy:                 EdList = Vec::new(),
     /// `macShortAddress`.
-    short_address:               ShortAddress = ShortAddress(0xFFFF),
+    short_address:               ShortAddress = ShortAddress::new(0xFFFF),
     /// The mock clock in µs.
     time_micros:                 u32 = 0,
     /// MCPS-DATA requests still to fail.
@@ -498,8 +498,8 @@ impl MacDriver for MockMac {
             hardware_security: false,
             max_payload:       102,
             router:            true,
-            tx_power_max:      TxPower(20),
-            tx_power_min:      TxPower(-20),
+            tx_power_max:      TxPower::new(20),
+            tx_power_min:      TxPower::new(-20),
         }
     }
 
@@ -582,9 +582,9 @@ impl MacDriver for MockMac {
 
     #[inline]
     fn mlme_disassociate(&mut self, _req: MlmeDisassociateRequest) -> impl Future<Output = Result<(), MacError>> {
-        self.short_address = ShortAddress(0xFFFF);
-        self.pan_id = PanId(0xFFFF);
-        self.association.coord_short_address = ShortAddress(0xFFFF);
+        self.short_address = ShortAddress::new(0xFFFF);
+        self.pan_id = PanId::new(0xFFFF);
+        self.association.coord_short_address = ShortAddress::new(0xFFFF);
         self.association.associated_pan_coord = false;
         future::ready(Ok(()))
     }
@@ -603,7 +603,7 @@ impl MacDriver for MockMac {
             PibAttribute::MacDsn => PibValue::U8(self.dsn),
             PibAttribute::PhyCurrentChannel => PibValue::U8(self.channel),
             PibAttribute::PhyTransmitPower => PibValue::I8(self.tx_power),
-            PibAttribute::PhyChannelsSupported => PibValue::U32(ChannelMask::ALL_2_4GHZ.0),
+            PibAttribute::PhyChannelsSupported => PibValue::U32(ChannelMask::ALL_2_4GHZ.bits()),
             PibAttribute::MacPromiscuousMode => PibValue::Bool(self.promiscuous),
             PibAttribute::MacBeaconPayload => PibValue::Payload(self.beacon_payload.clone()),
             // The attributes the mock does not keep read as 0.
@@ -663,8 +663,8 @@ impl MacDriver for MockMac {
     #[inline]
     fn mlme_reset(&mut self, set_default_pib: bool) -> Result<(), MacError> {
         if set_default_pib {
-            self.short_address = ShortAddress(0xFFFF);
-            self.pan_id = PanId(0xFFFF);
+            self.short_address = ShortAddress::new(0xFFFF);
+            self.pan_id = PanId::new(0xFFFF);
             self.association = Association { .. };
             self.channel = 11;
             self.rx_on_when_idle = false;

@@ -265,9 +265,9 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             (indication.src_address, parse_zcl(indication.payload))
             && zcl_control & 0x03 == ZCL_CLUSTER_SPECIFIC
         {
-            let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
+            let own_nwk = self.bdb.zdo().nwk().nib().network_address.get();
             self.green_power.proxy.set_own_nwk(own_nwk);
-            let _: Option<CancelledForward> = self.green_power.proxy.on_server_command(src.0, command, payload);
+            let _: Option<CancelledForward> = self.green_power.proxy.on_server_command(src.get(), command, payload);
         }
         host_passthrough::copy(
             indication,
@@ -307,7 +307,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         if !response {
             return None;
         }
-        if !with(|state| forget_remote(&mut state.remote, (src.0, tsn))) {
+        if !with(|state| forget_remote(&mut state.remote, (src.get(), tsn))) {
             return None;
         }
         let (kept, rest) = payload.split_at(payload.len().min(MAX_REMOTE_PAYLOAD));
@@ -315,7 +315,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             command_id: command,
             frame_control,
             payload: Vec::from_slice(kept).unwrap_or_default(),
-            src_nwk: src.0,
+            src_nwk: src.get(),
             truncated: !rest.is_empty(),
             tsn,
         }));
@@ -411,7 +411,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             return;
         }
         let now_ms = self.gp_now_ms();
-        let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
+        let own_nwk = self.bdb.zdo().nwk().nib().network_address.get();
         self.green_power.proxy.set_own_nwk(own_nwk);
         let mut reply = None;
         match self.green_power.proxy.on_client_command(own_nwk, command_id, payload, now_ms, &mut reply) {
@@ -491,7 +491,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             if !matches!(command, server_cmd::NOTIFICATION | server_cmd::COMMISSIONING_NOTIFICATION) {
                 return Some(tx);
             }
-            let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
+            let own_nwk = self.bdb.zdo().nwk().nib().network_address.get();
             let key = (command, crc32(payload));
             if with(|state| state.last_local.replace(key)) != Some(key) {
                 let (dst_mode, dst) = match tx.dest {

@@ -200,9 +200,9 @@ impl<M: MacDriver> NwkLayer<M> {
         for attempt in 0..16_u32 {
             let sample = routing_random_sample(
                 self.mac.monotonic_micros().wrapping_add(attempt.wrapping_mul(0x9E37_79B9))
-                    ^ (u32::from(previous.0) << 16_u32),
+                    ^ (u32::from(previous.get()) << 16_u32),
             );
-            let proposed = ShortAddress(sample.rem_euclid(0xFFF7).truncate());
+            let proposed = ShortAddress::new(sample.rem_euclid(0xFFF7).truncate());
             if proposed == previous
                 || proposed == ShortAddress::COORDINATOR
                 || !is_unicast_address(proposed)
@@ -239,7 +239,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 status:       NetworkStatusCommand::NETWORK_ADDRESS_UPDATE,
             });
         };
-        log::warn!("[NWK] Short address changed 0x{:04X} -> 0x{:04X} after conflict", previous.0, candidate.0);
+        log::warn!("[NWK] Short address changed 0x{:04X} -> 0x{:04X} after conflict", previous.get(), candidate.get());
         Ok(candidate)
     }
 
@@ -279,7 +279,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// must announce its previous short address before rejoining.
     pub(crate) fn detect_local_address_conflict(&mut self) -> NwkCommandOutcome {
         let previous = self.nib.network_address;
-        log::warn!("[NWK] Local address conflict on 0x{:04X}", previous.0);
+        log::warn!("[NWK] Local address conflict on 0x{:04X}", previous.get());
         self.queue_address_conflict_broadcast(previous);
         NwkCommandOutcome::AddressConflict { previous, resolution: self.local_conflict_resolution() }
     }
@@ -323,8 +323,8 @@ impl<M: MacDriver> NwkLayer<M> {
         self.arm_pan_id_update(new_pan_id);
         log::warn!(
             "[NWK] PAN ID conflict reported; moving 0x{:04X} -> 0x{:04X} (update_id={})",
-            self.nib.pan_id.0,
-            new_pan_id.0,
+            self.nib.pan_id.get(),
+            new_pan_id.get(),
             update_id,
         );
         Some(PanIdUpdate { epid: self.nib.extended_pan_id, update_id, new_pan_id })
@@ -355,8 +355,8 @@ impl<M: MacDriver> NwkLayer<M> {
         if self.address_conflict_reporter_is_end_device(reporter) {
             log::warn!(
                 "[NWK] Ignoring address conflict on 0x{:04X} reported by end device 0x{:04X}",
-                offending.0,
-                reporter.0,
+                offending.get(),
+                reporter.get(),
             );
             return None;
         }
@@ -366,7 +366,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
         if offending == self.nib.network_address {
             let previous = self.nib.network_address;
-            log::warn!("[NWK] Address conflict announced for our own address 0x{:04X}", previous.0);
+            log::warn!("[NWK] Address conflict announced for our own address 0x{:04X}", previous.get());
             // Learned *from* a network status command: R22 asks for a broadcast
             // only when the conflict was learned another way, so nothing is
             // queued here.
@@ -397,11 +397,11 @@ impl<M: MacDriver> NwkLayer<M> {
     /// that carries it can still cross the network on the old PAN identifier.
     pub(crate) fn handle_network_update(&mut self, src: ShortAddress, payload: &[u8]) {
         if src != self.nib.nwk_manager_addr {
-            log::warn!("[NWK] Network Update from non-manager 0x{:04X} ignored", src.0);
+            log::warn!("[NWK] Network Update from non-manager 0x{:04X} ignored", src.get());
             return;
         }
         let Some(update) = PanIdUpdate::parse(payload) else {
-            log::warn!("[NWK] Malformed Network Update from 0x{:04X}", src.0);
+            log::warn!("[NWK] Malformed Network Update from 0x{:04X}", src.get());
             return;
         };
         if update.epid != self.nib.extended_pan_id {
@@ -421,7 +421,7 @@ impl<M: MacDriver> NwkLayer<M> {
             Some(local) if !nwk_update_id_is_newer(update.update_id, local) => {
                 log::warn!(
                     "[NWK] Stale Network Update from 0x{:04X}: update_id={} (local {})",
-                    src.0,
+                    src.get(),
                     update.update_id,
                     local,
                 );
@@ -432,9 +432,9 @@ impl<M: MacDriver> NwkLayer<M> {
 
         log::warn!(
             "[NWK] Network Update from 0x{:04X}: PAN 0x{:04X} -> 0x{:04X} (update_id={})",
-            src.0,
-            self.nib.pan_id.0,
-            update.new_pan_id.0,
+            src.get(),
+            self.nib.pan_id.get(),
+            update.new_pan_id.get(),
             update.update_id,
         );
         // R22 §3.6.1.13.3: the update id is stored on receipt; only the PAN
@@ -523,7 +523,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 },
                 Some(existing) if existing == ieee => AddressCheck::Consistent,
                 Some(_) => {
-                    log::warn!("[NWK] Address conflict on 0x{:04X}", address.0);
+                    log::warn!("[NWK] Address conflict on 0x{:04X}", address.get());
                     AddressCheck::Conflict { outcome: self.report_foreign_address_conflict(address, ieee) }
                 },
             }
@@ -581,15 +581,16 @@ impl<M: MacDriver> NwkLayer<M> {
             return;
         }
         let now = self.mac.monotonic_micros();
-        let jitter =
-            routing_random_sample(now ^ (u32::from(self.nib.network_address.0) << 16_u32) ^ u32::from(address.0))
-                .rem_euclid(MAX_BROADCAST_JITTER_US);
+        let jitter = routing_random_sample(
+            now ^ (u32::from(self.nib.network_address.get()) << 16_u32) ^ u32::from(address.get()),
+        )
+        .rem_euclid(MAX_BROADCAST_JITTER_US);
         if self
             .pending_conflicts
             .push(PendingAddressConflict { address, send_after_us: now.wrapping_add(jitter) })
             .is_err()
         {
-            log::warn!("[NWK] Address conflict queue full; 0x{:04X} not announced", address.0);
+            log::warn!("[NWK] Address conflict queue full; 0x{:04X} not announced", address.get());
         }
     }
 
@@ -662,8 +663,8 @@ impl<M: MacDriver> NwkLayer<M> {
     pub fn restore_pending_pan_id_update(&mut self, new_pan_id: PanId, broadcast_pending: bool) -> bool {
         if self.nib.nwk_update_id().is_none()
             || new_pan_id == self.nib.pan_id
-            || new_pan_id.0 == 0
-            || new_pan_id.0 == 0xFFFF
+            || new_pan_id.get() == 0
+            || new_pan_id.get() == 0xFFFF
         {
             return false;
         }
@@ -682,11 +683,11 @@ impl<M: MacDriver> NwkLayer<M> {
         for attempt in 0..32_u32 {
             let sample = routing_random_sample(
                 self.mac.monotonic_micros().wrapping_add(attempt.wrapping_mul(0x85EB_CA6B))
-                    ^ (u32::from(self.nib.pan_id.0) << 8_u32),
+                    ^ (u32::from(self.nib.pan_id.get()) << 8_u32),
             );
             // 0xFFFF is the broadcast PAN identifier and 0x0000 is avoided so a
             // zeroed PIB can never look like a legitimate network.
-            let candidate = PanId(sample.rem_euclid(0xFFFE).truncate::<u16>().wrapping_add(1));
+            let candidate = PanId::new(sample.rem_euclid(0xFFFE).truncate::<u16>().wrapping_add(1));
             if candidate == self.nib.pan_id || reported.contains(&candidate) {
                 continue;
             }
@@ -732,14 +733,14 @@ mod tests {
     use zigbee_mac::{PlatformServices as _, mock::MockMac};
     use zigbee_types::PanId;
 
-    const OUR_ADDR: ShortAddress = ShortAddress(0x1111);
+    const OUR_ADDR: ShortAddress = ShortAddress::new(0x1111);
     const OUR_IEEE: IeeeAddress = [0x11; 8];
-    const PEER: ShortAddress = ShortAddress(0x2222);
+    const PEER: ShortAddress = ShortAddress::new(0x2222);
     const PEER_IEEE: IeeeAddress = [0x22; 8];
     const IMPOSTOR_IEEE: IeeeAddress = [0x99; 8];
-    const CHILD: ShortAddress = ShortAddress(0x3333);
+    const CHILD: ShortAddress = ShortAddress::new(0x3333);
     const CHILD_IEEE: IeeeAddress = [0x33; 8];
-    const PAN: PanId = PanId(0x1234);
+    const PAN: PanId = PanId::new(0x1234);
     const EPID: IeeeAddress = [0xE0; 8];
 
     fn block_on<F>(future: F) -> F::Output
@@ -826,13 +827,13 @@ mod tests {
     }
 
     fn address_conflict_body(offending: ShortAddress) -> [u8; 3] {
-        let [lo, hi] = offending.0.to_le_bytes();
+        let [lo, hi] = offending.get().to_le_bytes();
         [NetworkStatusCommand::ADDRESS_CONFLICT, lo, hi]
     }
 
     /// A one-entry Link Status naming `address` with `costs`.
     fn link_status_body(address: ShortAddress, costs: u8) -> [u8; 4] {
-        let [lo, hi] = address.0.to_le_bytes();
+        let [lo, hi] = address.get().to_le_bytes();
         [LINK_STATUS_FIRST_FRAME | LINK_STATUS_LAST_FRAME | 1, lo, hi, costs]
     }
 
@@ -860,7 +861,7 @@ mod tests {
         router_neighbour(&mut router, PEER, PEER_IEEE);
         assert_some!(router.neighbors.find_by_short_mut(PEER)).outgoing_cost = 3;
 
-        let body = link_status_body(ShortAddress(0x0001), 0x02);
+        let body = link_status_body(ShortAddress::new(0x0001), 0x02);
         deliver(&mut router, PEER, NwkCommandId::LinkStatus, &body);
         assert_eq!(assert_some!(router.neighbors.find_by_short(PEER)).outgoing_cost, 0);
     }
@@ -998,7 +999,7 @@ mod tests {
         // devices from resolving conflicts at all.
         let mut parent = node(DeviceType::Router);
         end_device_child(&mut parent, CHILD, CHILD_IEEE);
-        let other_child = ShortAddress(0x5555);
+        let other_child = ShortAddress::new(0x5555);
         end_device_child(&mut parent, other_child, [0x55; 8]);
 
         for offending in [OUR_ADDR, other_child, CHILD] {
@@ -1007,7 +1008,7 @@ mod tests {
                 parent.take_command_outcome(),
                 None,
                 "an end device report on 0x{:04X} is not acted on",
-                offending.0,
+                offending.get(),
             );
         }
         assert_eq!(parent.nib().network_address, OUR_ADDR);
@@ -1022,7 +1023,7 @@ mod tests {
         // The router that detects a conflict may be many hops from both
         // holders, so a reporter we cannot classify is not refused.
         let mut router = node(DeviceType::Router);
-        deliver(&mut router, ShortAddress(0x6666), NwkCommandId::NetworkStatus, &address_conflict_body(OUR_ADDR));
+        deliver(&mut router, ShortAddress::new(0x6666), NwkCommandId::NetworkStatus, &address_conflict_body(OUR_ADDR));
         assert_eq!(
             router.take_command_outcome(),
             Some(NwkCommandOutcome::AddressConflict {
@@ -1133,11 +1134,11 @@ mod tests {
     fn an_identical_announcement_cancels_our_own_pending_broadcast() {
         let mut router = node(DeviceType::Router);
         router_neighbour(&mut router, PEER, PEER_IEEE);
-        router_neighbour(&mut router, ShortAddress(0x4444), [0x44; 8]);
+        router_neighbour(&mut router, ShortAddress::new(0x4444), [0x44; 8]);
         router.note_announced_address(PEER, IMPOSTOR_IEEE);
 
         // Somebody else announced the same conflict first.
-        deliver(&mut router, ShortAddress(0x4444), NwkCommandId::NetworkStatus, &address_conflict_body(PEER));
+        deliver(&mut router, ShortAddress::new(0x4444), NwkCommandId::NetworkStatus, &address_conflict_body(PEER));
         block_on(router.mac_mut().delay_micros(MAX_BROADCAST_JITTER_US));
         block_on(router.process_pending_routing());
         assert!(router.mac().tx_history().is_empty(), "R22 3.6.1.9.3: an identical broadcast cancels ours");
@@ -1166,7 +1167,7 @@ mod tests {
         assert_ne!(assigned, OUR_ADDR);
         assert_ne!(assigned, PEER);
         assert_ne!(assigned, ShortAddress::COORDINATOR);
-        assert!(assigned.0 < 0xFFF8);
+        assert!(assigned.get() < 0xFFF8);
         assert_eq!(router.nib().network_address, assigned);
     }
 
@@ -1213,14 +1214,14 @@ mod tests {
         manager.nib_mut().set_nwk_update_id(4);
         router_neighbour(&mut manager, PEER, PEER_IEEE);
 
-        let report = assert_some!(pan_id_report(EPID, &[PAN, PanId(0x4321)]));
+        let report = assert_some!(pan_id_report(EPID, &[PAN, PanId::new(0x4321)]));
         deliver(&mut manager, PEER, NwkCommandId::NetworkReport, &report);
         block_on(manager.process_pending_routing());
 
         assert_eq!(manager.nib().nwk_update_id(), Some(5), "R22 3.6.1.13.2: the manager increments nwkUpdateId");
         let new_pan_id = assert_some!(manager.pending_pan_id(), "a switch is armed");
         assert_ne!(new_pan_id, PAN);
-        assert_ne!(new_pan_id, PanId(0x4321));
+        assert_ne!(new_pan_id, PanId::new(0x4321));
 
         let record = assert_some!(manager.mac().tx_history().first());
         let (header, id, payload) = assert_some!(parse_command(record.payload.as_slice()), "the frame parses");
@@ -1254,7 +1255,12 @@ mod tests {
         router.nib_mut().nwk_manager_addr = PEER;
         router_neighbour(&mut router, PEER, PEER_IEEE);
         router.note_announced_address(PEER, IMPOSTOR_IEEE);
-        deliver(&mut router, PEER, NwkCommandId::NetworkUpdate, &assert_some!(pan_id_update(EPID, 2, PanId(0xBEEF))));
+        deliver(
+            &mut router,
+            PEER,
+            NwkCommandId::NetworkUpdate,
+            &assert_some!(pan_id_update(EPID, 2, PanId::new(0xBEEF))),
+        );
         assert!(router.pending_pan_id().is_some());
 
         assert!(block_on(router.nlme_leave(false)).is_ok(), "the leave is sent");
@@ -1316,7 +1322,12 @@ mod tests {
         router.nib_mut().nwk_manager_addr = PEER;
         router_neighbour(&mut router, PEER, PEER_IEEE);
 
-        deliver(&mut router, PEER, NwkCommandId::NetworkUpdate, &assert_some!(pan_id_update(EPID, 8, PanId(0xBEEF))));
+        deliver(
+            &mut router,
+            PEER,
+            NwkCommandId::NetworkUpdate,
+            &assert_some!(pan_id_update(EPID, 8, PanId::new(0xBEEF))),
+        );
         // R22 §3.6.1.13.3: the update id is stored on receipt, the PAN ID
         // waits.
         assert_eq!(router.nib().nwk_update_id(), Some(8));
@@ -1326,7 +1337,7 @@ mod tests {
         assert_eq!(router.nib().pan_id, PAN);
         block_on(router.mac_mut().delay_micros(NETWORK_BROADCAST_DELIVERY_TIME_US));
         block_on(router.process_pending_routing());
-        assert_eq!(router.nib().pan_id, PanId(0xBEEF));
+        assert_eq!(router.nib().pan_id, PanId::new(0xBEEF));
     }
 
     #[test]
@@ -1339,17 +1350,17 @@ mod tests {
             &mut end_device,
             PEER,
             NwkCommandId::NetworkUpdate,
-            &assert_some!(pan_id_update(EPID, 0, PanId(0xBEEF))),
+            &assert_some!(pan_id_update(EPID, 0, PanId::new(0xBEEF))),
         );
         assert_eq!(end_device.nib().nwk_update_id(), Some(0), "0 follows 0xFF in the nwkUpdateId serial-number space");
         assert_eq!(end_device.nib().pan_id, PAN);
-        assert_eq!(end_device.pending_pan_id(), Some(PanId(0xBEEF)));
+        assert_eq!(end_device.pending_pan_id(), Some(PanId::new(0xBEEF)));
 
         block_on(end_device.process_pending_end_device_lifecycle());
         assert_eq!(end_device.nib().pan_id, PAN);
         block_on(end_device.mac_mut().delay_micros(NETWORK_BROADCAST_DELIVERY_TIME_US));
         block_on(end_device.process_pending_end_device_lifecycle());
-        assert_eq!(end_device.nib().pan_id, PanId(0xBEEF));
+        assert_eq!(end_device.nib().pan_id, PanId::new(0xBEEF));
     }
 
     #[test]
@@ -1361,7 +1372,12 @@ mod tests {
         router_neighbour(&mut router, PEER, PEER_IEEE);
 
         // Older update state.
-        deliver(&mut router, PEER, NwkCommandId::NetworkUpdate, &assert_some!(pan_id_update(EPID, 6, PanId(0xBEEF))));
+        deliver(
+            &mut router,
+            PEER,
+            NwkCommandId::NetworkUpdate,
+            &assert_some!(pan_id_update(EPID, 6, PanId::new(0xBEEF))),
+        );
         assert!(router.pending_pan_id().is_none());
         assert_eq!(router.nib().nwk_update_id(), Some(7));
 
@@ -1370,7 +1386,7 @@ mod tests {
             &mut router,
             PEER,
             NwkCommandId::NetworkUpdate,
-            &assert_some!(pan_id_update([0xAB; 8], 9, PanId(0xBEEF))),
+            &assert_some!(pan_id_update([0xAB; 8], 9, PanId::new(0xBEEF))),
         );
         assert!(router.pending_pan_id().is_none());
         assert_eq!(router.nib().nwk_update_id(), Some(7));
@@ -1402,6 +1418,6 @@ mod tests {
         // Our own network.
         assert!(!router.beacon_reveals_pan_id_conflict(PAN, Some(EPID)));
         // A different network on a different PAN ID.
-        assert!(!router.beacon_reveals_pan_id_conflict(PanId(0x4321), Some([0xAB; 8])));
+        assert!(!router.beacon_reveals_pan_id_conflict(PanId::new(0x4321), Some([0xAB; 8])));
     }
 }

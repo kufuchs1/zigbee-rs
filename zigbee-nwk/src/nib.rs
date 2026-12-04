@@ -229,8 +229,8 @@ impl Nib {
     pub const fn new() -> Self {
         Self {
             extended_pan_id: [0_u8; 8],
-            pan_id: PanId(0xFFFF),
-            network_address: ShortAddress(0xFFFF),
+            pan_id: PanId::new(0xFFFF),
+            network_address: ShortAddress::new(0xFFFF),
             logical_channel: 0,
             stack_profile: 0x02, // Zigbee PRO
             depth: 0,
@@ -244,7 +244,7 @@ impl Nib {
             device_announce_pending: false,
             parent_link_provisional: false,
             ieee_address: [0_u8; 8],
-            parent_address: ShortAddress(0xFFFF),
+            parent_address: ShortAddress::new(0xFFFF),
             address_assign: AddressAssignMethod::Stochastic,
             broadcast_delivery_time: 9,
             passive_ack_timeout: 500,

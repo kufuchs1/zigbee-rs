@@ -2045,7 +2045,7 @@ mod tests {
         };
         let mut out = [0_u8; 64];
         let len = security::build_gpdf(
-            &mut SoftwareAesProvider,
+            &mut SoftwareAesProvider::new(),
             Some(&KEY_C0),
             &params,
             counter.truncate(),
@@ -2116,7 +2116,7 @@ mod tests {
     fn gpdf(proxy: &mut TestProxy, counter: u32, now_ms: u32) -> Result<GpdfOutcome> {
         let raw = secure_off(counter, false)?;
         let frame = parse(&raw, counter.truncate(), None)?;
-        Ok(proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0), now_ms))
+        Ok(proxy.on_gpdf(&mut SoftwareAesProvider::new(), &frame, GppGpdLink(0), now_ms))
     }
 
     /// Send every due notification (keeps the forward queue empty).
@@ -2127,7 +2127,7 @@ mod tests {
     fn report(proxy: &mut TestProxy, counter: u32, now_ms: u32) -> Result<GpdfOutcome> {
         let raw = secure_command(counter, false, 0xA0, &[0x02, 0x04, 0x00, 0x00, 0x29, 0x10, 0x09])?;
         let frame = parse(&raw, counter.truncate(), None)?;
-        Ok(proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0), now_ms))
+        Ok(proxy.on_gpdf(&mut SoftwareAesProvider::new(), &frame, GppGpdLink(0), now_ms))
     }
 
     #[test]
@@ -2176,7 +2176,7 @@ mod tests {
     #[test]
     fn forwards_secured_gpdf_as_commissioned_groupcast_notification() {
         let mut proxy = assert_some!(paired_proxy(1));
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let frame = assert_ok!(parse(&L3_SHARED, 0x20, None));
         let outcome = proxy.on_gpdf(&mut aes, &frame, GppGpdLink(0xC0 | 0x28), 1000);
         assert_eq!(outcome, GpdfOutcome::Notification);
@@ -2201,14 +2201,14 @@ mod tests {
     #[test]
     fn rejects_frame_counter_not_above_paired_value() {
         let mut proxy = assert_some!(paired_proxy(2));
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let frame = assert_ok!(parse(&L3_SHARED, 0x20, None));
         assert_eq!(proxy.on_gpdf(&mut aes, &frame, GppGpdLink(0), 0), GpdfOutcome::Dropped(DropReason::Stale));
     }
 
     #[test]
     fn wrong_key_and_unpaired_are_dropped() {
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let frame = assert_ok!(parse(&L3_SHARED, 0x20, None));
         let mut unpaired = TestProxy::new(ProxyConfig::default());
         assert_eq!(unpaired.on_gpdf(&mut aes, &frame, GppGpdLink(0), 0), GpdfOutcome::Dropped(DropReason::NoEntry));
@@ -2225,7 +2225,7 @@ mod tests {
 
     #[test]
     fn commissioning_gpdf_needs_commissioning_mode() {
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         // Unprotected Commissioning GPDF: FC 0x0C, SrcID, 0xE0, dev 0x02, opts
         // 0x00.
         let msdu = [0x0C, 0x78, 0x56, 0x34, 0x12, 0xE0, 0x02, 0x00];
@@ -2338,7 +2338,7 @@ mod tests {
     #[test]
     fn other_proxy_notification_cancels_pending() {
         let mut proxy = assert_some!(paired_proxy(1));
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let frame = assert_ok!(parse(&L3_SHARED, 0x20, None));
         proxy.on_gpdf(&mut aes, &frame, GppGpdLink(0), 0);
         let notification = Notification {
@@ -2364,7 +2364,7 @@ mod tests {
     #[test]
     fn forward_stats_count_sent_and_cancelled_forwards() {
         let mut proxy = assert_some!(paired_proxy(1));
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let notify = server_cmd::NOTIFICATION;
         assert_eq!(proxy.forward_stats(), ForwardStats::default());
 
@@ -2399,7 +2399,7 @@ mod tests {
     #[test]
     fn rx_after_tx_forward_cancelled_only_by_a_better_proxy() {
         let mut proxy = assert_some!(paired_proxy(1));
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let notify = server_cmd::NOTIFICATION;
         let link = GppGpdLink(0x80 | 0x1E);
         let raw = assert_ok!(secure_off(2, true));
@@ -2429,7 +2429,7 @@ mod tests {
             let raw = assert_ok!(secure_off(2, true));
             let frame = assert_ok!(parse(&raw, 2, None));
             let link = GppGpdLink(0x80 | 0x1E);
-            proxy.on_gpdf(&mut SoftwareAesProvider, &frame, link, 0);
+            proxy.on_gpdf(&mut SoftwareAesProvider::new(), &frame, link, 0);
             let info = ProxyInfo::Link { gpp_short: other_short, link };
             let notification = assert_ok!(others_notification(2, true, info));
             assert_eq!(
@@ -2458,7 +2458,7 @@ mod tests {
         assert_ok!(pair(&mut proxy, &assert_ok!(zha_pairing(1000 + STRIDE + 1))));
         assert!(!proxy.take_dirty(), "stride restarts at the written value");
         // GPDFs and Pairings share the stride.
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let raw = assert_ok!(secure_off(1000 + 2 * STRIDE - 1, false));
         let frame = assert_ok!(parse(&raw, 0, None));
         proxy.on_gpdf(&mut aes, &frame, GppGpdLink(0), 0);
@@ -2777,7 +2777,7 @@ mod tests {
         let frame = assert_ok!(parse(&[0x8C, 0x02, 0x0B, cmd::TOGGLE], 7, Some(ieee)));
         let mut proxy = TestProxy::new(ProxyConfig::default());
         assert_eq!(
-            proxy.on_gpdf(&mut SoftwareAesProvider, &frame, GppGpdLink(0xC0), 0),
+            proxy.on_gpdf(&mut SoftwareAesProvider::new(), &frame, GppGpdLink(0xC0), 0),
             GpdfOutcome::Dropped(DropReason::UnsupportedApplicationId)
         );
     }

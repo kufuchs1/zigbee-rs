@@ -16,7 +16,7 @@ fn joined(index: usize) -> TrustCenterDevice {
         key_origin: TrustCenterKeyOrigin::GeneratedUnique,
         link_key: [index.truncate(); 16],
         parent_address: [0x11; 8],
-        short_address: ShortAddress(0x1000 | index.truncate::<u16>()),
+        short_address: ShortAddress::new(0x1000 | index.truncate::<u16>()),
     }
 }
 

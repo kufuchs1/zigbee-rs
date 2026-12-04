@@ -80,7 +80,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         let annce = DeviceAnnounce::parse(payload)?;
         log::info!(
             "Device_annce: NWK=0x{:04X} IEEE={:02X?} cap=0x{:02X}",
-            annce.nwk_addr.0,
+            annce.nwk_addr.get(),
             annce.ieee_addr,
             annce.capability,
         );

@@ -48,9 +48,9 @@ mod tests {
     /// The Trust Center's IEEE address.
     const TC: [u8; 8] = [0x22; 8];
     /// The network's PAN identifier.
-    const PAN: PanId = PanId(0x1234);
+    const PAN: PanId = PanId::new(0x1234);
     /// The short address the coordinator assigns.
-    const ADDRESS: ShortAddress = ShortAddress(0x3344);
+    const ADDRESS: ShortAddress = ShortAddress::new(0x3344);
 
     /// Poll `future` to completion on this thread.
     fn block_on<F>(future: F) -> F::Output
@@ -168,10 +168,10 @@ mod tests {
         let mut device = ZigbeeDevice::builder(mac)
             .device_type(DeviceType::EndDevice)
             .power_mode(PowerMode::AlwaysOn)
-            .channels(ChannelMask(1 << 15_u32))
+            .channels(ChannelMask::new(1 << 15_u32))
             .build();
         let mut store = RamSecurityStateStore::new();
-        assert_eq!(block_on(device.start_or_resume_steering_with_security_store(&mut store)), Ok(ADDRESS.0));
+        assert_eq!(block_on(device.start_or_resume_steering_with_security_store(&mut store)), Ok(ADDRESS.get()));
         assert!(device.bdb().tclk_exchange_active());
         assert!(matches!(store.load(), Ok(Some(state)) if !state.commissioned));
         let start = device.bdb().tclk_exchange_stage();

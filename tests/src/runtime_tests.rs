@@ -60,7 +60,7 @@ fn device_builder_with_endpoints() {
 
 #[test]
 fn device_builder_channel_mask() {
-    let mask = ChannelMask((1 << 15) | (1 << 20) | (1 << 25));
+    let mask = ChannelMask::new((1 << 15) | (1 << 20) | (1 << 25));
     let device = ZigbeeDevice::builder(make_mock()).channels(mask).build();
 
     assert_eq!(device.channel_mask(), mask);

@@ -330,7 +330,7 @@ impl MacDriver for MyRadioMac {
         // untruthful flag arms parent mode over primitives that can only
         // fail. Router construction is separately blocked by the sealed
         // `ParentMacDriver` bound described below.
-        MacCapabilities::non_parent(102, TxPower(-20), TxPower(8))
+        MacCapabilities::non_parent(102, TxPower::new(-20), TxPower::new(8))
     }
 }
 ```

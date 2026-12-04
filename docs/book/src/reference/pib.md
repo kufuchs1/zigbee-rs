@@ -13,7 +13,7 @@ let channel = mac.mlme_get(PibAttribute::PhyCurrentChannel).await?;
 // Set short address after joining
 mac.mlme_set(
     PibAttribute::MacShortAddress,
-    PibValue::ShortAddress(ShortAddress(0x1234)),
+    PibValue::ShortAddress(ShortAddress::new(0x1234)),
 ).await?;
 ```
 
@@ -102,8 +102,8 @@ The `PibValue` enum is the value container for all PIB GET/SET operations:
 | `U16(u16)` | `u16` | `MacTransactionPersistenceTime` |
 | `U32(u32)` | `u32` | `MacMaxFrameTotalWaitTime`, `PhyChannelsSupported` |
 | `I8(i8)` | `i8` | `PhyTransmitPower` |
-| `ShortAddress(ShortAddress)` | `ShortAddress` (newtype over `u16`) | `MacShortAddress`, `MacCoordShortAddress` |
-| `PanId(PanId)` | `PanId` (newtype over `u16`) | `MacPanId` |
+| `ShortAddress::new(ShortAddress)` | `ShortAddress` (newtype over `u16`) | `MacShortAddress`, `MacCoordShortAddress` |
+| `PanId::new(PanId)` | `PanId` (newtype over `u16`) | `MacPanId` |
 | `ExtendedAddress(IeeeAddress)` | `[u8; 8]` | `MacExtendedAddress`, `MacCoordExtendedAddress` |
 | `Payload(PibPayload)` | `PibPayload` (max 52 bytes) | `MacBeaconPayload` |
 

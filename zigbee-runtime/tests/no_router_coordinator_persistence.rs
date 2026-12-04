@@ -54,7 +54,7 @@ mod tests {
         state.commissioned = true;
         state.extended_pan_id = [0xCC; 8];
         state.pan_id = 0x2A2A;
-        state.short_address = ShortAddress::COORDINATOR.0;
+        state.short_address = ShortAddress::COORDINATOR.get();
         state.ieee_address = IEEE_ADDRESS;
         state.channel = 20;
         state.depth = 0;

@@ -254,7 +254,7 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
             for byte in child
                 .ieee_address
                 .into_iter()
-                .chain(child.network_address.0.to_le_bytes())
+                .chain(child.network_address.get().to_le_bytes())
                 .chain([u8::from(child.rx_on_when_idle)])
             {
                 fingerprint = (fingerprint ^ u32::from(byte)).wrapping_mul(0x0100_0193);

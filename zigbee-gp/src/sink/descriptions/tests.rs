@@ -37,7 +37,7 @@ fn sink() -> Result<TestSink> {
 /// wrapped), counter 10, "application description follows".
 fn commissioning() -> Result<heapless::Vec<u8, 64>> {
     let wrapped = security::wrap_key(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         &security::DEFAULT_TC_LINK_KEY,
         &GPD,
         Direction::FromGpd,
@@ -68,7 +68,7 @@ fn commissioning() -> Result<heapless::Vec<u8, 64>> {
 fn receive(sink: &mut TestSink, raw: &[u8], len: usize, now_ms: u32) -> Result<SinkOutcome> {
     let mac = parse_mac(raw.get(..len).ok_or(Error::Truncated)?)?;
     let gpdf = parse(raw.get(mac.payload_offset..len).ok_or(Error::Truncated)?, mac.seq, None)?;
-    Ok(sink.on_gpdf(&mut SoftwareAesProvider, &gpdf, now_ms))
+    Ok(sink.on_gpdf(&mut SoftwareAesProvider::new(), &gpdf, now_ms))
 }
 
 /// A GPDF from the test GPD as received directly.
@@ -85,7 +85,7 @@ fn direct(sink: &mut TestSink, level: SecurityLevel, counter: u32, command: u8, 
         frame_counter:      counter,
     };
     let len = security::build_gpdf(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         level.is_protected().then_some(&KEY),
         &params,
         counter.truncate(),
@@ -121,7 +121,7 @@ fn tunnelled(sink: &mut TestSink, counter: u32, rx_after_tx: bool, command: u8, 
         payload:    buf.get(..len)?,
     };
     let (status, outcome) =
-        sink.on_server_command(&mut SoftwareAesProvider, &server_command, counter.wrapping_mul(100)).ok()?;
+        sink.on_server_command(&mut SoftwareAesProvider::new(), &server_command, counter.wrapping_mul(100)).ok()?;
     assert_eq!(status, zcl_status::SUCCESS);
     outcome
 }
@@ -363,7 +363,7 @@ fn the_reply_after_the_last_report_provides_the_key() {
     let (mic, counter) = assert_some!(protection, "the key must be protected");
     assert_eq!(counter, 11);
     let clear = assert_ok!(security::unwrap_key(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         &security::DEFAULT_TC_LINK_KEY,
         &GPD,
         Direction::ToGpd,
@@ -384,7 +384,7 @@ fn the_reply_after_the_last_report_provides_the_key() {
         frame_counter:      11,
     };
     let raw_len = assert_ok!(security::build_gpdf(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         Some(&shared),
         &params,
         11,

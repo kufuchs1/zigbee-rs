@@ -43,7 +43,7 @@ struct Coordinator {
     /// `macCoordExtendedAddress`.
     extended_address:     IeeeAddress = [0; 8],
     /// `macCoordShortAddress` (0xFFFF: none).
-    short_address:        ShortAddress = ShortAddress(0xFFFF),
+    short_address:        ShortAddress = ShortAddress::new(0xFFFF),
 }
 
 /// Invalid PIB update.
@@ -263,7 +263,7 @@ pub struct State {
     /// `macMinBE`.
     min_be:                       u8 = 3,
     /// `macPANId` (0xFFFF: not associated).
-    pan_id:                       PanId = PanId(0xFFFF),
+    pan_id:                       PanId = PanId::new(0xFFFF),
     /// `macPromiscuousMode`.
     promiscuous:                  bool = false,
     /// `macResponseWaitTime`.
@@ -271,7 +271,7 @@ pub struct State {
     /// `macRxOnWhenIdle`.
     rx_on_when_idle:              bool = false,
     /// `macShortAddress` (0xFFFF: unassigned).
-    short_address:                ShortAddress = ShortAddress(0xFFFF),
+    short_address:                ShortAddress = ShortAddress::new(0xFFFF),
     /// `macTransactionPersistenceTime`.
     transaction_persistence_time: u16 = DEFAULT_TRANSACTION_PERSISTENCE_TIME,
     /// `phyTransmitPower` in dBm.
@@ -338,7 +338,7 @@ impl State {
             PibAttribute::MacSuperframeOrder => PibValue::U8(self.beacon.superframe_order),
             PibAttribute::MacTransactionPersistenceTime => PibValue::U16(self.transaction_persistence_time),
             PibAttribute::PhyCcaMode => PibValue::U8(1),
-            PibAttribute::PhyChannelsSupported => PibValue::U32(ChannelMask::ALL_2_4GHZ.0),
+            PibAttribute::PhyChannelsSupported => PibValue::U32(ChannelMask::ALL_2_4GHZ.bits()),
             PibAttribute::PhyCurrentChannel => PibValue::U8(self.current_channel),
             PibAttribute::PhyCurrentPage => PibValue::U8(0),
             PibAttribute::PhyTransmitPower => PibValue::I8(self.transmit_power),
@@ -550,8 +550,8 @@ mod tests {
     fn mac_pib_uses_zigbee_defaults() {
         let pib = State::new(IEEE, 0x12, 0x34);
 
-        assert_eq!(pib.get(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
-        assert_eq!(pib.get(PibAttribute::MacPanId), PibValue::PanId(PanId(0xFFFF)));
+        assert_eq!(pib.get(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0xFFFF)));
+        assert_eq!(pib.get(PibAttribute::MacPanId), PibValue::PanId(PanId::new(0xFFFF)));
         assert_eq!(pib.get(PibAttribute::MacExtendedAddress), PibValue::ExtendedAddress(IEEE));
         assert_eq!(pib.get(PibAttribute::MacBeaconOrder), PibValue::U8(15));
         assert_eq!(pib.get(PibAttribute::MacSuperframeOrder), PibValue::U8(15));
@@ -570,8 +570,8 @@ mod tests {
     fn mac_pib_round_trips_writable_values() {
         let mut pib = State::new(IEEE, 0, 0);
         let updates = [
-            (PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x1234))),
-            (PibAttribute::MacPanId, PibValue::PanId(PanId(0x5678))),
+            (PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x1234))),
+            (PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x5678))),
             (PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true)),
             (PibAttribute::MacMaxCsmaBackoffs, PibValue::U8(5)),
             (PibAttribute::MacMinBe, PibValue::U8(2)),
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(pib.set(PibAttribute::PhyCurrentChannel, PibValue::U8(10)), Err(Error::InvalidValue));
         assert_eq!(pib.set(PibAttribute::MacMinBe, PibValue::U8(6)), Err(Error::InvalidValue));
         assert_eq!(
-            pib.set(PibAttribute::PhyChannelsSupported, PibValue::U32(ChannelMask::ALL_2_4GHZ.0)),
+            pib.set(PibAttribute::PhyChannelsSupported, PibValue::U32(ChannelMask::ALL_2_4GHZ.bits())),
             Err(Error::ReadOnly)
         );
     }
@@ -601,14 +601,14 @@ mod tests {
     #[test]
     fn mac_pib_reset_preserves_ieee_and_reseeds_sequences() {
         let mut pib = State::new(IEEE, u8::MAX, u8::MAX);
-        assert_eq!(pib.set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x1234))), Ok(()));
+        assert_eq!(pib.set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x1234))), Ok(()));
         assert_eq!(pib.next_dsn(), u8::MAX);
         assert_eq!(pib.next_dsn(), 0);
 
         pib.reset(7, 9);
 
         assert_eq!(pib.get(PibAttribute::MacExtendedAddress), PibValue::ExtendedAddress(IEEE));
-        assert_eq!(pib.get(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
+        assert_eq!(pib.get(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0xFFFF)));
         assert_eq!(pib.next_dsn(), 7);
         assert_eq!(pib.next_bsn(), 9);
     }

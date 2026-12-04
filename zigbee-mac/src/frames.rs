@@ -162,8 +162,9 @@ fn assemble<const N: usize>(parts: &[&[u8]]) -> Result<heapless::Vec<u8, N>, Fra
 /// The address field of `address` without its PAN ID, in on-air order.
 const fn address_field(address: &MacAddress) -> heapless::Vec<u8, 8> {
     match *address {
-        MacAddress::Short(_, short) => heapless::Vec::from_array(short.0.to_le_bytes()),
+        MacAddress::Short(_, short) => heapless::Vec::from_array(short.get().to_le_bytes()),
         MacAddress::Extended(_, extended) => heapless::Vec::from_array(extended),
+        _ => heapless::Vec::new(),
     }
 }
 
@@ -172,6 +173,7 @@ const fn dst_mode_bits(address: &MacAddress) -> u16 {
     match *address {
         MacAddress::Short(_, _) => FC_DST_SHORT,
         MacAddress::Extended(_, _) => FC_DST_EXTENDED,
+        _ => 0,
     }
 }
 
@@ -194,9 +196,9 @@ pub fn build_association_request(
     assemble(&[
         &frame_control.to_le_bytes(),
         &[seq],
-        &coord.pan_id().0.to_le_bytes(),
+        &coord.pan_id().get().to_le_bytes(),
         &address_field(coord),
-        &PanId::BROADCAST.0.to_le_bytes(),
+        &PanId::BROADCAST.get().to_le_bytes(),
         own_extended,
         // Association Request command ID.
         &[0x01, cap.to_byte()],
@@ -217,7 +219,7 @@ pub fn build_data_request(seq: u8, coord: &MacAddress, own_extended: &IeeeAddres
     assemble(&[
         &frame_control.to_le_bytes(),
         &[seq],
-        &coord.pan_id().0.to_le_bytes(),
+        &coord.pan_id().get().to_le_bytes(),
         &address_field(coord),
         own_extended,
         // Data Request command ID.
@@ -239,9 +241,9 @@ pub fn build_data_request_short(seq: u8, coord: &MacAddress, own_short: ShortAdd
     assemble(&[
         &frame_control.to_le_bytes(),
         &[seq],
-        &coord.pan_id().0.to_le_bytes(),
+        &coord.pan_id().get().to_le_bytes(),
         &address_field(coord),
-        &own_short.0.to_le_bytes(),
+        &own_short.get().to_le_bytes(),
         // Data Request command ID.
         &[0x04],
     ])
@@ -274,7 +276,7 @@ pub fn build_nonbeacon_beacon(
         || pending_extended_addresses.len() > MAX_BEACON_PENDING_ADDRESSES
         || source.pan_id() == PanId::BROADCAST
         || !is_unicast_mac_address(source)
-        || pending_short_addresses.iter().any(|address| address.0 >= 0xFFF8)
+        || pending_short_addresses.iter().any(|address| address.get() >= 0xFFF8)
         || pending_extended_addresses.contains(&[0xFF; 8])
     {
         return Err(FrameBuildError::InvalidParameter);
@@ -284,6 +286,7 @@ pub fn build_nonbeacon_beacon(
     let frame_control = match *source {
         MacAddress::Short(_, _) => FC_SRC_SHORT,
         MacAddress::Extended(_, _) => FC_SRC_EXTENDED,
+        _ => return Err(FrameBuildError::InvalidParameter),
     };
     // BO = SO = final CAP slot = 15; PAN Coordinator (bit 14) and
     // Association Permit (bit 15).
@@ -302,14 +305,14 @@ pub fn build_nonbeacon_beacon(
     let mut frame = assemble(&[
         &frame_control.to_le_bytes(),
         &[sequence],
-        &source.pan_id().0.to_le_bytes(),
+        &source.pan_id().get().to_le_bytes(),
         &address_field(source),
         &superframe_spec.to_le_bytes(),
         // An empty GTS Specification.
         &[0, pending_spec],
     ])?;
     for address in pending_short_addresses {
-        frame.extend_from_slice(&address.0.to_le_bytes()).or(Err(FrameBuildError::FrameTooLong))?;
+        frame.extend_from_slice(&address.get().to_le_bytes()).or(Err(FrameBuildError::FrameTooLong))?;
     }
     for address in pending_extended_addresses {
         frame.extend_from_slice(address).or(Err(FrameBuildError::FrameTooLong))?;
@@ -348,7 +351,7 @@ pub fn build_association_response(
     if pan_id == PanId::BROADCAST
         || *coordinator_extended == [0xFF; 8]
         || response.device_address == [0xFF; 8]
-        || (response.status == AssociationStatus::Success && response.short_address.0 >= 0xFFF8)
+        || (response.status == AssociationStatus::Success && response.short_address.get() >= 0xFFF8)
     {
         return Err(FrameBuildError::InvalidParameter);
     }
@@ -358,12 +361,12 @@ pub fn build_association_response(
     assemble(&[
         &frame_control.to_le_bytes(),
         &[sequence],
-        &pan_id.0.to_le_bytes(),
+        &pan_id.get().to_le_bytes(),
         &response.device_address,
         coordinator_extended,
         // Association Response command ID.
         &[0x02],
-        &response.short_address.0.to_le_bytes(),
+        &response.short_address.get().to_le_bytes(),
         &[association_status_field(response.status)],
     ])
 }
@@ -387,10 +390,10 @@ pub fn build_disassociation_notification(
     reason: DisassociateReason,
 ) -> heapless::Vec<u8, 32> {
     // Without a short address the device names itself by its EUI-64.
-    let (source_mode, source): (u16, heapless::Vec<u8, 8>) = if matches!(own_short.0, 0xFFFE | 0xFFFF) {
+    let (source_mode, source): (u16, heapless::Vec<u8, 8>) = if matches!(own_short.get(), 0xFFFE | 0xFFFF) {
         (FC_SRC_EXTENDED, heapless::Vec::from_array(*own_extended))
     } else {
-        (FC_SRC_SHORT, heapless::Vec::from_array(own_short.0.to_le_bytes()))
+        (FC_SRC_SHORT, heapless::Vec::from_array(own_short.get().to_le_bytes()))
     };
     // Command, ACK request, PAN ID compression.
     let frame_control = 0x0063 | dst_mode_bits(destination) | source_mode;
@@ -398,7 +401,7 @@ pub fn build_disassociation_notification(
     assemble(&[
         &frame_control.to_le_bytes(),
         &[seq],
-        &destination.pan_id().0.to_le_bytes(),
+        &destination.pan_id().get().to_le_bytes(),
         &address_field(destination),
         &source,
         // Disassociation Notification command ID.
@@ -425,8 +428,8 @@ pub fn build_orphan_notification(seq: u8, own_extended: &IeeeAddress) -> heaples
     assemble(&[
         &frame_control.to_le_bytes(),
         &[seq],
-        &PanId::BROADCAST.0.to_le_bytes(),
-        &ShortAddress::BROADCAST.0.to_le_bytes(),
+        &PanId::BROADCAST.get().to_le_bytes(),
+        &ShortAddress::BROADCAST.get().to_le_bytes(),
         own_extended,
         &[MAC_CMD_ORPHAN_NOTIFICATION],
     ])
@@ -444,8 +447,8 @@ pub fn build_orphan_notification(seq: u8, own_extended: &IeeeAddress) -> heaples
 pub fn parse_orphan_notification(data: &[u8]) -> Option<IeeeAddress> {
     let [fc0, fc1, _sequence, pan0, pan1, dst0, dst1, orphan @ .., command] = *<&[u8; 16]>::try_from(data).ok()?;
     (u16::from_le_bytes([fc0, fc1]) == 0xC843
-        && u16::from_le_bytes([pan0, pan1]) == PanId::BROADCAST.0
-        && u16::from_le_bytes([dst0, dst1]) == ShortAddress::BROADCAST.0
+        && u16::from_le_bytes([pan0, pan1]) == PanId::BROADCAST.get()
+        && u16::from_le_bytes([dst0, dst1]) == ShortAddress::BROADCAST.get()
         && command == MAC_CMD_ORPHAN_NOTIFICATION
         && orphan != [0_u8; 8]
         && orphan != [0xFF; 8])
@@ -483,8 +486,8 @@ pub fn build_coordinator_realignment_orphan_response(
         || *coordinator_extended == [0xFF; 8]
         || *orphan_extended == [0xFF; 8]
         || *orphan_extended == [0x00; 8]
-        || !(0x0001..=0xFFF7).contains(&orphan_short.0)
-        || coordinator_short.0 >= 0xFFF8
+        || !(0x0001..=0xFFF7).contains(&orphan_short.get())
+        || coordinator_short.get() >= 0xFFF8
         || orphan_short == coordinator_short
         || !(11..=26).contains(&channel)
     {
@@ -497,15 +500,15 @@ pub fn build_coordinator_realignment_orphan_response(
     assemble(&[
         &frame_control.to_le_bytes(),
         &[seq],
-        &PanId::BROADCAST.0.to_le_bytes(),
+        &PanId::BROADCAST.get().to_le_bytes(),
         orphan_extended,
-        &pan_id.0.to_le_bytes(),
+        &pan_id.get().to_le_bytes(),
         coordinator_extended,
         &[MAC_CMD_COORDINATOR_REALIGNMENT],
-        &pan_id.0.to_le_bytes(),
-        &coordinator_short.0.to_le_bytes(),
+        &pan_id.get().to_le_bytes(),
+        &coordinator_short.get().to_le_bytes(),
         &[channel],
-        &orphan_short.0.to_le_bytes(),
+        &orphan_short.get().to_le_bytes(),
     ])
 }
 
@@ -527,22 +530,22 @@ pub fn parse_coordinator_realignment_orphan_response(
         return None;
     };
     if u16::from_le_bytes([fc0, fc1]) != 0xCC23
-        || u16::from_le_bytes([destination_pan0, destination_pan1]) != PanId::BROADCAST.0
+        || u16::from_le_bytes([destination_pan0, destination_pan1]) != PanId::BROADCAST.get()
         || command != MAC_CMD_COORDINATOR_REALIGNMENT
     {
         return None;
     }
-    let pan_id = PanId(u16::from_le_bytes([pan0, pan1]));
-    let coordinator_short = ShortAddress(u16::from_le_bytes([coordinator0, coordinator1]));
-    let short_address = ShortAddress(u16::from_le_bytes([short0, short1]));
-    if pan_id.0 != u16::from_le_bytes(source_pan)
+    let pan_id = PanId::new(u16::from_le_bytes([pan0, pan1]));
+    let coordinator_short = ShortAddress::new(u16::from_le_bytes([coordinator0, coordinator1]));
+    let short_address = ShortAddress::new(u16::from_le_bytes([short0, short1]));
+    if pan_id.get() != u16::from_le_bytes(source_pan)
         || pan_id == PanId::BROADCAST
         || source == [0_u8; 8]
         || source == [0xFF; 8]
         || destination == [0_u8; 8]
         || destination == [0xFF; 8]
-        || coordinator_short.0 >= 0xFFF8
-        || !(0x0001..=0xFFF7).contains(&short_address.0)
+        || coordinator_short.get() >= 0xFFF8
+        || !(0x0001..=0xFFF7).contains(&short_address.get())
         || short_address == coordinator_short
         || !(11..=26).contains(&channel)
     {
@@ -555,8 +558,9 @@ pub fn parse_coordinator_realignment_orphan_response(
 /// address nor the all-ones EUI-64.
 const fn is_unicast_mac_address(address: &MacAddress) -> bool {
     match *address {
-        MacAddress::Short(_, short) => short.0 < 0xFFF8,
+        MacAddress::Short(_, short) => short.get() < 0xFFF8,
         MacAddress::Extended(_, extended) => extended != [0xFF; 8],
+        _ => false,
     }
 }
 
@@ -686,7 +690,7 @@ pub fn build_data_frame(fields: &DataFrame<'_>) -> Result<heapless::Vec<u8, 125>
         AddressMode::None => &[],
         AddressMode::Short => {
             frame_control |= 0x0040 | FC_SRC_SHORT;
-            short = fields.own_short.0.to_le_bytes();
+            short = fields.own_short.get().to_le_bytes();
             &short
         },
         AddressMode::Extended => {
@@ -697,7 +701,7 @@ pub fn build_data_frame(fields: &DataFrame<'_>) -> Result<heapless::Vec<u8, 125>
     assemble(&[
         &frame_control.to_le_bytes(),
         &[fields.sequence],
-        &fields.dst_address.pan_id().0.to_le_bytes(),
+        &fields.dst_address.pan_id().get().to_le_bytes(),
         &address_field(fields.dst_address),
         source,
         fields.payload,
@@ -728,7 +732,7 @@ fn read_u16(data: &[u8], offset: usize) -> Option<u16> { read_bytes(data, offset
 /// and its length; `None` without an address or past the end.
 fn read_address(data: &[u8], offset: usize, mode: u16, pan: PanId) -> Option<(MacAddress, usize)> {
     match mode {
-        0x02 => Some((MacAddress::Short(pan, ShortAddress(read_u16(data, offset)?)), 2)),
+        0x02 => Some((MacAddress::Short(pan, ShortAddress::new(read_u16(data, offset)?)), 2)),
         0x03 => Some((MacAddress::Extended(pan, read_bytes(data, offset)?), 8)),
         _ => None,
     }
@@ -777,14 +781,14 @@ pub fn parse_source_address(data: &[u8], fc: u16) -> Option<MacAddress> {
         dst_pan.unwrap_or(0xFFFF)
     };
 
-    read_address(data, offset, src_mode, PanId(src_pan)).map(|(address, _)| address)
+    read_address(data, offset, src_mode, PanId::new(src_pan)).map(|(address, _)| address)
 }
 
 /// Parse destination address from raw MAC frame.
 #[inline]
 #[must_use = "the address is only parsed"]
 pub fn parse_dest_address(data: &[u8], fc: u16) -> Option<MacAddress> {
-    let pan = PanId(read_u16(data, 3)?);
+    let pan = PanId::new(read_u16(data, 3)?);
     read_address(data, 5, (fc >> 10_u8) & 0x03, pan).map(|(address, _)| address)
 }
 
@@ -862,7 +866,7 @@ pub fn parse_beacon(channel: u8, data: &[u8], lqi: u8) -> Option<PanDescriptor> 
 #[inline]
 #[must_use = "the addresses are only parsed"]
 pub fn parse_mac_addresses(data: &[u8]) -> (MacAddress, MacAddress, usize, bool) {
-    let default_addr = MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF));
+    let default_addr = MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF));
     let Some(fc) = data.get(..3).and_then(|header| read_u16(header, 0)) else {
         return (default_addr, default_addr, 0, false);
     };
@@ -877,9 +881,9 @@ pub fn parse_mac_addresses(data: &[u8]) -> (MacAddress, MacAddress, usize, bool)
         && let Some(pan) = read_u16(data, offset)
     {
         offset = offset.strict_add(2);
-        PanId(pan)
+        PanId::new(pan)
     } else {
-        PanId(0xFFFF)
+        PanId::new(0xFFFF)
     };
 
     let dst_address = if let Some((address, len)) = read_address(data, offset, dst_mode, dst_pan) {
@@ -894,7 +898,7 @@ pub fn parse_mac_addresses(data: &[u8]) -> (MacAddress, MacAddress, usize, bool)
         && let Some(pan) = read_u16(data, offset)
     {
         offset = offset.strict_add(2);
-        PanId(pan)
+        PanId::new(pan)
     } else {
         dst_pan
     };
@@ -903,7 +907,7 @@ pub fn parse_mac_addresses(data: &[u8]) -> (MacAddress, MacAddress, usize, bool)
         offset = offset.strict_add(len);
         address
     } else {
-        MacAddress::Short(src_pan, ShortAddress(0xFFFF))
+        MacAddress::Short(src_pan, ShortAddress::new(0xFFFF))
     };
 
     (src_address, dst_address, offset, security)
@@ -932,7 +936,7 @@ pub fn parse_association_response(data: &[u8]) -> Option<(ShortAddress, u8)> {
 
     let [command, short0, short1, status] = read_bytes(data, offset)?;
     // Association Response command ID.
-    (command == 0x02).then_some((ShortAddress(u16::from_le_bytes([short0, short1])), status))
+    (command == 0x02).then_some((ShortAddress::new(u16::from_le_bytes([short0, short1])), status))
 }
 
 /// Return the sequence number if `data` is an IEEE 802.15.4 ACK frame.
@@ -972,12 +976,13 @@ pub fn ack_info(data: &[u8]) -> Option<(u8, bool)> {
 #[inline]
 #[must_use = "the decision is only computed"]
 pub fn frame_is_for_us(dst: &MacAddress, our_pan: PanId, our_short: ShortAddress, our_extended: &IeeeAddress) -> bool {
-    let pan_ok = |pan: PanId| pan.0 == our_pan.0 || pan.0 == 0xFFFF || our_pan.0 == 0xFFFF;
+    let pan_ok = |pan: PanId| pan.get() == our_pan.get() || pan.get() == 0xFFFF || our_pan.get() == 0xFFFF;
     match *dst {
         MacAddress::Short(pan, addr) => {
-            pan_ok(pan) && (addr.0 == 0xFFFF || (our_short.0 != 0xFFFF && addr.0 == our_short.0))
+            pan_ok(pan) && (addr.get() == 0xFFFF || (our_short.get() != 0xFFFF && addr.get() == our_short.get()))
         },
         MacAddress::Extended(pan, addr) => pan_ok(pan) && addr == *our_extended,
+        _ => false,
     }
 }
 
@@ -998,8 +1003,13 @@ pub const fn is_exact_destination(
     our_extended: &IeeeAddress,
 ) -> bool {
     match *dst {
-        MacAddress::Short(pan, addr) => our_short.0 < 0xFFFE && addr.0 == our_short.0 && pan.0 == our_pan.0,
-        MacAddress::Extended(pan, addr) => addr == *our_extended && (pan.0 == our_pan.0 || our_pan.0 == 0xFFFF),
+        MacAddress::Short(pan, addr) => {
+            our_short.get() < 0xFFFE && addr.get() == our_short.get() && pan.get() == our_pan.get()
+        },
+        MacAddress::Extended(pan, addr) => {
+            addr == *our_extended && (pan.get() == our_pan.get() || our_pan.get() == 0xFFFF)
+        },
+        _ => false,
     }
 }
 
@@ -1060,8 +1070,9 @@ pub fn is_parent_poll_response(
         return false;
     }
     match src {
-        MacAddress::Short(pan, addr) => pan == our_pan && addr.0 < 0xFFF8 && addr == coord_short,
+        MacAddress::Short(pan, addr) => pan == our_pan && addr.get() < 0xFFF8 && addr == coord_short,
         MacAddress::Extended(_, addr) => *coord_extended != [0; 8] && addr == *coord_extended,
+        _ => false,
     }
 }
 
@@ -1105,13 +1116,13 @@ mod tests {
     const CHILD_EUI: IeeeAddress = [0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8];
     const ORPHAN_IEEE: IeeeAddress = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
     const PARENT_IEEE: IeeeAddress = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7];
-    const PARENT_PAN: PanId = PanId(0x1234);
+    const PARENT_PAN: PanId = PanId::new(0x1234);
 
     #[test]
     fn association_request_uses_unassociated_source_pan() {
         let frame = build_association_request(
             0x42,
-            &MacAddress::Short(PanId(0x5A3C), ShortAddress(0x0000)),
+            &MacAddress::Short(PanId::new(0x5A3C), ShortAddress::new(0x0000)),
             &[0x29, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55, 0x02],
             &CapabilityInfo { rx_on_when_idle: false, allocate_address: true, ..CapabilityInfo::default() },
         );
@@ -1126,10 +1137,10 @@ mod tests {
     fn nonbeacon_beacon_encodes_superframe_gts_and_pending_addresses() {
         let frame = assert_ok!(build_nonbeacon_beacon(
             0x21,
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x0001)),
+            &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0001)),
             false,
             true,
-            &[ShortAddress(0x3344)],
+            &[ShortAddress::new(0x3344)],
             &[[1, 2, 3, 4, 5, 6, 7, 8]],
             &[0xAA, 0xBB],
         ));
@@ -1145,12 +1156,12 @@ mod tests {
 
     #[test]
     fn nonbeacon_beacon_rejects_oversize_pending_payload() {
-        let pending = [ShortAddress(1); MAX_BEACON_PENDING_ADDRESSES];
+        let pending = [ShortAddress::new(1); MAX_BEACON_PENDING_ADDRESSES];
         let payload = [0_u8; 110];
         assert_eq!(
             build_nonbeacon_beacon(
                 0,
-                &MacAddress::Short(PanId(1), ShortAddress(1)),
+                &MacAddress::Short(PanId::new(1), ShortAddress::new(1)),
                 false,
                 false,
                 &pending,
@@ -1165,10 +1176,11 @@ mod tests {
     fn association_response_uses_extended_child_and_parent_addresses() {
         let response = MlmeAssociateResponse {
             device_address: [1, 2, 3, 4, 5, 6, 7, 8],
-            short_address:  ShortAddress(0x3344),
+            short_address:  ShortAddress::new(0x3344),
             status:         AssociationStatus::Success,
         };
-        let frame = assert_ok!(build_association_response(0x22, PanId(0x1234), &[8, 7, 6, 5, 4, 3, 2, 1], &response));
+        let frame =
+            assert_ok!(build_association_response(0x22, PanId::new(0x1234), &[8, 7, 6, 5, 4, 3, 2, 1], &response));
 
         assert_eq!(frame.as_slice(), [
             0x63, 0xCC, 0x22, 0x34, 0x12, // MHR
@@ -1176,16 +1188,17 @@ mod tests {
             8, 7, 6, 5, 4, 3, 2, 1, // the parent's EUI-64
             0x02, 0x44, 0x33, 0x00, // Association Response, 0x3344, success
         ]);
-        assert_eq!(parse_association_response(&frame), Some((ShortAddress(0x3344), 0)));
+        assert_eq!(parse_association_response(&frame), Some((ShortAddress::new(0x3344), 0)));
     }
 
     #[test]
     fn data_request_uses_coordinator_address_mode() {
         let own_ieee = [1, 2, 3, 4, 5, 6, 7, 8];
-        let short = build_data_request(0x22, &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)), &own_ieee);
+        let short =
+            build_data_request(0x22, &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)), &own_ieee);
         assert_eq!(short.first_chunk::<3>(), Some(&[0x63, 0xC8, 0x22]));
 
-        let extended = build_data_request(0x23, &MacAddress::Extended(PanId(0x1234), [9; 8]), &own_ieee);
+        let extended = build_data_request(0x23, &MacAddress::Extended(PanId::new(0x1234), [9; 8]), &own_ieee);
         assert_eq!(extended.first_chunk::<3>(), Some(&[0x63, 0xCC, 0x23]));
     }
 
@@ -1193,8 +1206,8 @@ mod tests {
     fn disassociation_notification_uses_assigned_short_source() {
         let frame = build_disassociation_notification(
             0x24,
-            &MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
-            ShortAddress(0x5678),
+            &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
+            ShortAddress::new(0x5678),
             &[1; 8],
             DisassociateReason::DeviceLeave,
         );
@@ -1205,10 +1218,10 @@ mod tests {
     fn builds_short_to_short_data_frame() {
         let frame = assert_ok!(build_data_frame(&DataFrame {
             ack_request:   true,
-            dst_address:   &MacAddress::Short(PanId(0xABCD), ShortAddress(0x1122)),
+            dst_address:   &MacAddress::Short(PanId::new(0xABCD), ShortAddress::new(0x1122)),
             frame_pending: false,
             own_extended:  &[0; 8],
-            own_short:     ShortAddress(0x3344),
+            own_short:     ShortAddress::new(0x3344),
             payload:       &[0xAA, 0xBB],
             sequence:      0x42,
             src_addr_mode: AddressMode::Short,
@@ -1221,10 +1234,10 @@ mod tests {
     fn data_frame_can_advertise_more_pending_data() {
         let frame = assert_ok!(build_data_frame(&DataFrame {
             ack_request:   true,
-            dst_address:   &MacAddress::Short(PanId(0xABCD), ShortAddress(0x1122)),
+            dst_address:   &MacAddress::Short(PanId::new(0xABCD), ShortAddress::new(0x1122)),
             frame_pending: true,
             own_extended:  &[0; 8],
-            own_short:     ShortAddress(0x3344),
+            own_short:     ShortAddress::new(0x3344),
             payload:       &[0xAA],
             sequence:      0x43,
             src_addr_mode: AddressMode::Short,
@@ -1239,10 +1252,10 @@ mod tests {
         assert_eq!(
             build_data_frame(&DataFrame {
                 ack_request:   false,
-                dst_address:   &MacAddress::Short(PanId(1), ShortAddress(2)),
+                dst_address:   &MacAddress::Short(PanId::new(1), ShortAddress::new(2)),
                 frame_pending: false,
                 own_extended:  &[0; 8],
-                own_short:     ShortAddress(1),
+                own_short:     ShortAddress::new(1),
                 payload:       &payload,
                 sequence:      0,
                 src_addr_mode: AddressMode::Short,
@@ -1272,7 +1285,7 @@ mod tests {
             0x09, // update ID
         ];
         let descriptor = assert_some!(parse_beacon(15, &frame, 200));
-        assert_eq!(descriptor.coord_address, MacAddress::Short(PanId(0x5A3C), ShortAddress(0x3C4B)));
+        assert_eq!(descriptor.coord_address, MacAddress::Short(PanId::new(0x5A3C), ShortAddress::new(0x3C4B)));
         assert_eq!(descriptor.zigbee_beacon.protocol_id, 0);
         assert_eq!(descriptor.zigbee_beacon.stack_profile, 2);
         assert_eq!(descriptor.zigbee_beacon.protocol_version, 2);
@@ -1302,14 +1315,14 @@ mod tests {
 
     #[test]
     fn address_filter_accepts_our_unicast_and_broadcasts() {
-        let our_pan = PanId(0x5A3C);
-        let our_short = ShortAddress(0x2E71);
+        let our_pan = PanId::new(0x5A3C);
+        let our_short = ShortAddress::new(0x2E71);
         let our_ieee: IeeeAddress = [0x62, 0x55, 0xF9, 0xFF, 0xFE, 0x0A, 0x0B, 0x0C];
 
         for accepted in [
             MacAddress::Short(our_pan, our_short),
-            MacAddress::Short(our_pan, ShortAddress(0xFFFF)),
-            MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+            MacAddress::Short(our_pan, ShortAddress::new(0xFFFF)),
+            MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
             // Transport-Key and Association Response are IEEE addressed —
             // these are the frames that used to require promiscuous mode.
             MacAddress::Extended(our_pan, our_ieee),
@@ -1318,11 +1331,11 @@ mod tests {
         }
 
         for rejected in [
-            MacAddress::Short(our_pan, ShortAddress(0x3F1A)),
+            MacAddress::Short(our_pan, ShortAddress::new(0x3F1A)),
             // These are Zigbee NWK broadcasts, not MAC broadcasts.
-            MacAddress::Short(our_pan, ShortAddress(0xFFFD)),
-            MacAddress::Short(our_pan, ShortAddress(0xFFFC)),
-            MacAddress::Short(PanId(0x1234), our_short),
+            MacAddress::Short(our_pan, ShortAddress::new(0xFFFD)),
+            MacAddress::Short(our_pan, ShortAddress::new(0xFFFC)),
+            MacAddress::Short(PanId::new(0x1234), our_short),
             MacAddress::Extended(our_pan, [0; 8]),
         ] {
             assert!(!frame_is_for_us(&rejected, our_pan, our_short, &our_ieee), "{rejected:?} must be rejected");
@@ -1336,15 +1349,15 @@ mod tests {
         // every 0xFFFF-addressed frame into a "unicast for us" match, and the
         // IEEE-addressed association response must still be accepted.
         assert!(frame_is_for_us(
-            &MacAddress::Extended(PanId(0x5A3C), our_ieee),
-            PanId(0xFFFF),
-            ShortAddress(0xFFFF),
+            &MacAddress::Extended(PanId::new(0x5A3C), our_ieee),
+            PanId::new(0xFFFF),
+            ShortAddress::new(0xFFFF),
             &our_ieee,
         ));
         assert!(!frame_is_for_us(
-            &MacAddress::Short(PanId(0x5A3C), ShortAddress(0x0001)),
-            PanId(0xFFFF),
-            ShortAddress(0xFFFF),
+            &MacAddress::Short(PanId::new(0x5A3C), ShortAddress::new(0x0001)),
+            PanId::new(0xFFFF),
+            ShortAddress::new(0xFFFF),
             &our_ieee,
         ));
     }
@@ -1359,7 +1372,7 @@ mod tests {
 
         let request = build_association_request(
             0x01,
-            &MacAddress::Short(PanId(0x5A3C), ShortAddress(0x0000)),
+            &MacAddress::Short(PanId::new(0x5A3C), ShortAddress::new(0x0000)),
             &ieee,
             &CapabilityInfo::default(),
         );
@@ -1435,12 +1448,12 @@ mod tests {
         // source PAN = macPANId with the parent's IEEE, then the payload.
         let frame = assert_ok!(build_coordinator_realignment_orphan_response(
             0x7E,
-            PanId(0x1A62),
-            ShortAddress(0x0000),
+            PanId::new(0x1A62),
+            ShortAddress::new(0x0000),
             &PARENT_IEEE,
             15,
             &ORPHAN_IEEE,
-            ShortAddress(0x89AB),
+            ShortAddress::new(0x89AB),
         ));
         assert_eq!(frame.as_slice(), &[
             0x23, 0xCC, // frame control
@@ -1459,10 +1472,10 @@ mod tests {
         assert_eq!((frame_control >> 12_u8) & 0x03, 0, "frame version must be 0");
 
         let (realignment, source, destination) = assert_some!(parse_coordinator_realignment_orphan_response(&frame));
-        assert_eq!(realignment.pan_id, PanId(0x1A62));
-        assert_eq!(realignment.coordinator_short, ShortAddress(0x0000));
+        assert_eq!(realignment.pan_id, PanId::new(0x1A62));
+        assert_eq!(realignment.coordinator_short, ShortAddress::new(0x0000));
         assert_eq!(realignment.channel, 15);
-        assert_eq!(realignment.short_address, ShortAddress(0x89AB));
+        assert_eq!(realignment.short_address, ShortAddress::new(0x89AB));
         assert_eq!(source, PARENT_IEEE);
         assert_eq!(destination, ORPHAN_IEEE);
     }
@@ -1474,25 +1487,25 @@ mod tests {
         };
         // Broadcast PAN is never a real network.
         assert_eq!(
-            build(PanId::BROADCAST, ShortAddress(0), 15, ShortAddress(2)),
+            build(PanId::BROADCAST, ShortAddress::new(0), 15, ShortAddress::new(2)),
             Err(FrameBuildError::InvalidParameter)
         );
         // A realigned device must get a usable unicast address.
         for short in [0x0000_u16, 0xFFFE, 0xFFFF] {
             assert_eq!(
-                build(PanId(1), ShortAddress(0), 15, ShortAddress(short)),
+                build(PanId::new(1), ShortAddress::new(0), 15, ShortAddress::new(short)),
                 Err(FrameBuildError::InvalidParameter)
             );
         }
         // The parent may not hand the orphan its own address.
         assert_eq!(
-            build(PanId(1), ShortAddress(0x1234), 15, ShortAddress(0x1234)),
+            build(PanId::new(1), ShortAddress::new(0x1234), 15, ShortAddress::new(0x1234)),
             Err(FrameBuildError::InvalidParameter)
         );
         // Channels outside the 2.4 GHz page-0 range are not operable.
         for channel in [0_u8, 10, 27] {
             assert_eq!(
-                build(PanId(1), ShortAddress(0), channel, ShortAddress(2)),
+                build(PanId::new(1), ShortAddress::new(0), channel, ShortAddress::new(2)),
                 Err(FrameBuildError::InvalidParameter)
             );
         }
@@ -1502,12 +1515,12 @@ mod tests {
     fn coordinator_realignment_parser_rejects_a_pan_id_mismatch() {
         let built = assert_ok!(build_coordinator_realignment_orphan_response(
             0,
-            PanId(0x1A62),
-            ShortAddress(0x0000),
+            PanId::new(0x1A62),
+            ShortAddress::new(0x0000),
             &PARENT_IEEE,
             15,
             &ORPHAN_IEEE,
-            ShortAddress(0x89AB),
+            ShortAddress::new(0x89AB),
         ));
         let mut frame: [u8; 31] = assert_ok!(built.as_slice().try_into());
         // Payload PAN identifier no longer matches the MHR source PAN.
@@ -1530,12 +1543,12 @@ mod tests {
 
         let built = assert_ok!(build_coordinator_realignment_orphan_response(
             0,
-            PanId(0x1A62),
-            ShortAddress(0),
+            PanId::new(0x1A62),
+            ShortAddress::new(0),
             &PARENT_IEEE,
             15,
             &ORPHAN_IEEE,
-            ShortAddress(0x89AB),
+            ShortAddress::new(0x89AB),
         ));
         let realignment: [u8; 31] = assert_ok!(built.as_slice().try_into());
         let mut versioned_realignment = realignment;
@@ -1553,8 +1566,8 @@ mod tests {
     #[test]
     fn software_ack_only_for_exact_unicast_ack_request() {
         let ext = [1, 2, 3, 4, 5, 6, 7, 8];
-        let pan = PanId(0x1234);
-        let short = ShortAddress(0x5678);
+        let pan = PanId::new(0x1234);
+        let short = ShortAddress::new(0x5678);
         // Data, AR, PAN compression, short dst/src.
         let unicast = [0x61, 0x88, 0x42, 0x34, 0x12, 0x78, 0x56, 0x00, 0x00, 0xAA];
         assert_eq!(software_ack_sequence(&unicast, pan, short, &ext), Some(0x42));
@@ -1581,7 +1594,7 @@ mod tests {
         assert_eq!(software_ack_sequence(&no_ar, pan, short, &ext), None);
 
         // Unassigned short address never matches.
-        assert_eq!(software_ack_sequence(&unicast, pan, ShortAddress(0xFFFF), &ext), None);
+        assert_eq!(software_ack_sequence(&unicast, pan, ShortAddress::new(0xFFFF), &ext), None);
 
         // ACK frames themselves are never acknowledged.
         assert_eq!(software_ack_sequence(&[0x02, 0x00, 0x42], pan, short, &ext), None);
@@ -1592,16 +1605,16 @@ mod tests {
         let ext = [1, 2, 3, 4, 5, 6, 7, 8];
         let response = assert_ok!(build_association_response(
             0x22,
-            PanId(0x1234),
+            PanId::new(0x1234),
             &[8, 7, 6, 5, 4, 3, 2, 1],
             &MlmeAssociateResponse {
                 device_address: ext,
-                short_address:  ShortAddress(0x3344),
+                short_address:  ShortAddress::new(0x3344),
                 status:         AssociationStatus::Success,
             }
         ));
-        assert_eq!(software_ack_sequence(&response, PanId(0xFFFF), ShortAddress(0xFFFF), &ext), Some(0x22));
-        assert_eq!(software_ack_sequence(&response, PanId(0xFFFF), ShortAddress(0xFFFF), &[9; 8]), None);
+        assert_eq!(software_ack_sequence(&response, PanId::new(0xFFFF), ShortAddress::new(0xFFFF), &ext), Some(0x22));
+        assert_eq!(software_ack_sequence(&response, PanId::new(0xFFFF), ShortAddress::new(0xFFFF), &[9; 8]), None);
     }
 
     #[test]
@@ -1639,9 +1652,9 @@ mod tests {
     #[test]
     fn parent_poll_response_requires_parent_source_and_exact_destination() {
         let ext = [1, 2, 3, 4, 5, 6, 7, 8];
-        let pan = PanId(0x1234);
-        let short = ShortAddress(0x5678);
-        let parent = ShortAddress(0x0000);
+        let pan = PanId::new(0x1234);
+        let short = ShortAddress::new(0x5678);
+        let parent = ShortAddress::new(0x0000);
         // Data, AR, PAN compression, short dst 0x5678, short src 0x0000.
         let from_parent = [0x61, 0x88, 0x42, 0x34, 0x12, 0x78, 0x56, 0x00, 0x00, 0xAA];
         assert!(is_parent_poll_response(&from_parent, pan, short, &ext, parent, &[0; 8]));
@@ -1684,7 +1697,7 @@ mod tests {
 
         let request = build_association_request(
             2,
-            &MacAddress::Short(PARENT_PAN, ShortAddress(0x0001)),
+            &MacAddress::Short(PARENT_PAN, ShortAddress::new(0x0001)),
             &CHILD_EUI,
             &CapabilityInfo { allocate_address: true, ..CapabilityInfo::default() },
         );
@@ -1696,8 +1709,8 @@ mod tests {
         assert_eq!(indication.device_address, CHILD_EUI);
         assert!(indication.capability_info.allocate_address);
 
-        let router = MacAddress::Short(PARENT_PAN, ShortAddress(0x0001));
-        let short_poll = build_data_request_short(3, &router, ShortAddress(0x4321));
+        let router = MacAddress::Short(PARENT_PAN, ShortAddress::new(0x0001));
+        let short_poll = build_data_request_short(3, &router, ShortAddress::new(0x4321));
         let poll_from = |source_address, lqi| {
             Some(MacCommandEvent::DataRequest(MlmeDataRequestIndication {
                 source_address,
@@ -1710,7 +1723,7 @@ mod tests {
         };
         assert_eq!(
             parse_parent_command(&short_poll, 30),
-            poll_from(MacAddress::Short(PARENT_PAN, ShortAddress(0x4321)), 30)
+            poll_from(MacAddress::Short(PARENT_PAN, ShortAddress::new(0x4321)), 30)
         );
         let extended_poll = build_data_request(4, &router, &CHILD_EUI);
         assert_eq!(
@@ -1731,9 +1744,9 @@ mod tests {
 
     #[test]
     fn parent_command_parser_rejects_malformed_or_secured_commands() {
-        let router = MacAddress::Short(PARENT_PAN, ShortAddress(0x0001));
+        let router = MacAddress::Short(PARENT_PAN, ShortAddress::new(0x0001));
         let poll: [u8; 10] =
-            assert_ok!(build_data_request_short(3, &router, ShortAddress(0x4321)).as_slice().try_into());
+            assert_ok!(build_data_request_short(3, &router, ShortAddress::new(0x4321)).as_slice().try_into());
 
         // Secured command.
         let mut secured = poll;
@@ -1750,7 +1763,7 @@ mod tests {
         // Truncated header.
         assert_eq!(parse_parent_command(&poll[..5], 0), None);
         // Broadcast source.
-        let broadcast = build_data_request_short(3, &router, ShortAddress(0xFFFF));
+        let broadcast = build_data_request_short(3, &router, ShortAddress::new(0xFFFF));
         assert_eq!(parse_parent_command(&broadcast, 0), None);
         // Data frames are not commands.
         let data = assert_ok!(build_data_frame(&DataFrame {
@@ -1758,7 +1771,7 @@ mod tests {
             dst_address:   &router,
             frame_pending: false,
             own_extended:  &[0; 8],
-            own_short:     ShortAddress(0x4321),
+            own_short:     ShortAddress::new(0x4321),
             payload:       &[0x04],
             sequence:      6,
             src_addr_mode: AddressMode::Short,

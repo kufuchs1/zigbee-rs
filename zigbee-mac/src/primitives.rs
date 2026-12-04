@@ -767,7 +767,7 @@ pub fn start_requires_parent_capability(req: &MlmeStartRequest) -> Result<(), Ma
 #[inline]
 pub(crate) fn validate_parent_start(req: &MlmeStartRequest, short_address: ShortAddress) -> Result<(), MacError> {
     if cfg!(feature = "pan-coordinator") && req.pan_coordinator {
-        if short_address.0 != 0x0000 {
+        if short_address.get() != 0x0000 {
             return Err(MacError::InvalidParameter);
         }
         return validate_router_start(&MlmeStartRequest { pan_coordinator: false, ..*req });
@@ -804,7 +804,7 @@ pub fn validate_router_start(req: &MlmeStartRequest) -> Result<(), MacError> {
     if !(11..=26).contains(&req.channel) {
         return Err(MacError::InvalidParameter);
     }
-    if req.pan_id.0 == 0xFFFF {
+    if req.pan_id.get() == 0xFFFF {
         return Err(MacError::InvalidParameter);
     }
     Ok(())
@@ -820,7 +820,7 @@ mod start_validation_tests {
             beacon_order:     15,
             channel:          15,
             pan_coordinator:  false,
-            pan_id:           PanId(0x1A62),
+            pan_id:           PanId::new(0x1A62),
             superframe_order: 15,
         }
     }
@@ -863,7 +863,7 @@ mod start_validation_tests {
 
     #[test]
     fn broadcast_pan_id_is_invalid() {
-        let req = MlmeStartRequest { pan_id: PanId(0xFFFF), ..router_start() };
+        let req = MlmeStartRequest { pan_id: PanId::new(0xFFFF), ..router_start() };
         assert_eq!(validate_router_start(&req), Err(MacError::InvalidParameter));
     }
 
@@ -895,19 +895,19 @@ mod start_validation_tests {
     /// A router start of a parent MAC is the plain router start.
     #[test]
     fn parent_router_start_is_the_router_start() {
-        assert_eq!(validate_parent_start(&router_start(), ShortAddress(1)), Ok(()));
+        assert_eq!(validate_parent_start(&router_start(), ShortAddress::new(1)), Ok(()));
         let req = MlmeStartRequest { channel: 27, ..router_start() };
-        assert_eq!(validate_parent_start(&req, ShortAddress(1)), Err(MacError::InvalidParameter));
+        assert_eq!(validate_parent_start(&req, ShortAddress::new(1)), Err(MacError::InvalidParameter));
     }
 
     #[cfg(feature = "pan-coordinator")]
     #[test]
     fn coordinator_start_requires_short_address_zero() {
         let coordinator = MlmeStartRequest { pan_coordinator: true, ..router_start() };
-        assert_eq!(validate_parent_start(&coordinator, ShortAddress(0)), Ok(()));
-        assert_eq!(validate_parent_start(&coordinator, ShortAddress(1)), Err(MacError::InvalidParameter));
+        assert_eq!(validate_parent_start(&coordinator, ShortAddress::new(0)), Ok(()));
+        assert_eq!(validate_parent_start(&coordinator, ShortAddress::new(1)), Err(MacError::InvalidParameter));
         let beacon = MlmeStartRequest { beacon_order: 14, ..coordinator };
-        assert_eq!(validate_parent_start(&beacon, ShortAddress(0)), Err(MacError::Unsupported));
+        assert_eq!(validate_parent_start(&beacon, ShortAddress::new(0)), Err(MacError::Unsupported));
     }
 
     /// Without `pan-coordinator` a parent MAC starts no PAN as coordinator.
@@ -915,7 +915,7 @@ mod start_validation_tests {
     #[test]
     fn coordinator_start_needs_the_feature() {
         let coordinator = MlmeStartRequest { pan_coordinator: true, ..router_start() };
-        assert_eq!(validate_parent_start(&coordinator, ShortAddress(0)), Err(MacError::Unsupported));
+        assert_eq!(validate_parent_start(&coordinator, ShortAddress::new(0)), Err(MacError::Unsupported));
     }
 
     #[test]
@@ -958,13 +958,13 @@ mod parent_capability_tests {
     #[test]
     fn non_parent_backends_never_claim_router_or_coordinator() {
         let backends = [
-            ("nrf", 102_u16, TxPower(-20), TxPower(8)),
-            ("esp", 102, TxPower(-24), TxPower(21)),
-            ("efr32", 102, TxPower(-20), TxPower(19)),
-            ("efr32s2", 102, TxPower(-20), TxPower(19)),
-            ("bl702", 102, TxPower(-21), TxPower(14)),
-            ("cc2340", 116, TxPower(-20), TxPower(8)),
-            ("phy6222", 102, TxPower(0), TxPower(10)),
+            ("nrf", 102_u16, TxPower::new(-20), TxPower::new(8)),
+            ("esp", 102, TxPower::new(-24), TxPower::new(21)),
+            ("efr32", 102, TxPower::new(-20), TxPower::new(19)),
+            ("efr32s2", 102, TxPower::new(-20), TxPower::new(19)),
+            ("bl702", 102, TxPower::new(-21), TxPower::new(14)),
+            ("cc2340", 116, TxPower::new(-20), TxPower::new(8)),
+            ("phy6222", 102, TxPower::new(0), TxPower::new(10)),
         ];
 
         for (name, payload, min, max) in backends {
@@ -976,8 +976,8 @@ mod parent_capability_tests {
             );
             assert!(!capabilities.hardware_security, "{name} performs Zigbee CCM* in the Rust stack");
             assert_eq!(capabilities.max_payload, payload);
-            assert_eq!(capabilities.tx_power_min.0, min.0);
-            assert_eq!(capabilities.tx_power_max.0, max.0);
+            assert_eq!(capabilities.tx_power_min.dbm(), min.dbm());
+            assert_eq!(capabilities.tx_power_max.dbm(), max.dbm());
         }
     }
 

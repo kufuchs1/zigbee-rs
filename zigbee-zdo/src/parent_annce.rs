@@ -501,8 +501,8 @@ mod tests {
         let mut zdo = ZdoLayer::new(ApsLayer::new(NwkLayer::new(mac, DeviceType::Router)));
         let nwk = zdo.nwk_mut();
         nwk.set_joined(true);
-        nwk.nib_mut().pan_id = PanId(0x1234);
-        nwk.nib_mut().network_address = ShortAddress(0x3344);
+        nwk.nib_mut().pan_id = PanId::new(0x1234);
+        nwk.nib_mut().network_address = ShortAddress::new(0x3344);
         zdo
     }
 
@@ -618,7 +618,7 @@ mod tests {
     #[cfg(feature = "router")]
     fn add_end_device_child(zdo: &mut ZdoLayer<MockMac>, short: u16, ieee: IeeeAddress) {
         assert!(
-            zdo.nwk_mut().restore_child(ieee, ShortAddress(short), false, true, false, ED_TIMEOUT_ENUM_DEFAULT),
+            zdo.nwk_mut().restore_child(ieee, ShortAddress::new(short), false, true, false, ED_TIMEOUT_ENUM_DEFAULT),
             "the child fits the neighbor table"
         );
     }
@@ -646,7 +646,7 @@ mod tests {
     fn last_nwk_destination(zdo: &ZdoLayer<MockMac>) -> Option<u16> {
         let record = zdo.nwk().mac().tx_history().last()?;
         let (header, _) = NwkHeader::parse(record.payload.as_slice())?;
-        Some(header.dst_addr.0)
+        Some(header.dst_addr.get())
     }
 
     #[test]
@@ -728,8 +728,10 @@ mod tests {
         assert_eq!(sent_parent_annce_payloads(&zdo).len(), 1);
 
         let last = assert_ok!(u16::try_from(MAX_PARENT_ANNCE_CHILDREN));
-        let remaining = ShortAddress(0x1000_u16.strict_add(last));
-        assert_ok!(block_on(zdo.nwk_mut().service_child_data_request(MacAddress::Short(PanId(0x1234), remaining))));
+        let remaining = ShortAddress::new(0x1000_u16.strict_add(last));
+        assert_ok!(block_on(
+            zdo.nwk_mut().service_child_data_request(MacAddress::Short(PanId::new(0x1234), remaining))
+        ));
 
         expire_parent_annce_timer(&mut zdo);
         assert_eq!(block_on(zdo.send_due_parent_annce()), Ok(()));
@@ -775,7 +777,7 @@ mod tests {
 
         let mut payload = [0_u8; 9];
         assert_eq!(serialize_child_list(&[CHILD_B], &mut payload), Ok(9));
-        assert_eq!(block_on(zdo.process_parent_annce(ShortAddress(0x0002), 7, &payload)), Ok(()));
+        assert_eq!(block_on(zdo.process_parent_annce(ShortAddress::new(0x0002), 7, &payload)), Ok(()));
 
         assert!(
             zdo.parent_annce_timer_secs() >= APS_PARENT_ANNOUNCE_BASE_TIMER_SECS,
@@ -792,7 +794,7 @@ mod tests {
 
         let mut payload = [0_u8; 9];
         assert_eq!(serialize_child_list(&[CHILD_B], &mut payload), Ok(9));
-        assert_eq!(block_on(zdo.process_parent_annce(ShortAddress(0x0002), 7, &payload)), Ok(()));
+        assert_eq!(block_on(zdo.process_parent_annce(ShortAddress::new(0x0002), 7, &payload)), Ok(()));
 
         assert_eq!(zdo.parent_annce_timer_secs(), 0, "receiving an announcement is not itself a generating condition");
     }

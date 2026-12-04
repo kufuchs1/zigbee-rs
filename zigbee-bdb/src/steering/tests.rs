@@ -117,12 +117,12 @@ impl DeviceAnnceTransmitter<MockMac> for ScriptedAnnce {
         let transmit_result = zdo.device_annce(nwk_addr, ieee).await;
         self.attempts = self.attempts.saturating_add(1);
         let observation = AnnounceObservation {
-            announced_address:      nwk_addr.0,
+            announced_address:      nwk_addr.get(),
             announced_ieee:         ieee,
             monotonic_micros:       zdo.nwk().mac().monotonic_micros(),
             network_key_installed:  zdo.nwk().security().active_key().is_some(),
             outgoing_frame_counter: zdo.nwk().nib().outgoing_frame_counter,
-            short_address:          zdo.nwk().nib().network_address.0,
+            short_address:          zdo.nwk().nib().network_address.get(),
         };
         assert!(self.observations.push(observation).is_ok(), "the observation log must hold every announce attempt");
         transmit_result?;
@@ -220,8 +220,8 @@ fn receiver_on_transport_key_wait_listens_between_polls_for_the_whole_window() {
 fn receiver_on_transport_key_wait_reads_a_frame_heard_after_an_empty_poll() {
     let mut bdb = test_bdb();
     bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(0x1A62), ShortAddress(0x1C2D)),
-        dst_address:  MacAddress::Short(PanId(0x1A62), ShortAddress(0x6A30)),
+        src_address:  MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x1C2D)),
+        dst_address:  MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x6A30)),
         lqi:          200,
         payload:      assert_some!(MacFrame::from_slice(&[0x08, 0x00])),
         security_use: false,
@@ -237,8 +237,8 @@ fn sleepy_transport_key_wait_only_polls() {
     let mut bdb = test_bdb();
     bdb.zdo_mut().aps_mut().nwk_mut().set_rx_on_when_idle(false);
     bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(0x1A62), ShortAddress(0x1C2D)),
-        dst_address:  MacAddress::Short(PanId(0x1A62), ShortAddress::BROADCAST),
+        src_address:  MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x1C2D)),
+        dst_address:  MacAddress::Short(PanId::new(0x1A62), ShortAddress::BROADCAST),
         lqi:          200,
         payload:      assert_some!(MacFrame::from_slice(&[0x08, 0x00])),
         security_use: false,
@@ -414,7 +414,7 @@ fn inject_authenticated_confirm_key(bdb: &mut BdbLayer<MockMac>, status: u8, fra
             .process_incoming_aps_frame(
                 &frame,
                 ShortAddress::COORDINATOR,
-                ShortAddress(TEST_SHORT_ADDR),
+                ShortAddress::new(TEST_SHORT_ADDR),
                 200,
                 IncomingNwkSecurity::new(true, Some(TEST_TC_IEEE)),
                 &mut decrypted,
@@ -465,8 +465,8 @@ fn joined_router_bdb() -> BdbLayer<MockMac> {
     nwk.security_mut().set_network_key(TEST_NETWORK_KEY, 0);
     {
         let nib = nwk.nib_mut();
-        nib.network_address = ShortAddress(0x3344);
-        nib.pan_id = PanId(TEST_PAN_ID);
+        nib.network_address = ShortAddress::new(0x3344);
+        nib.pan_id = PanId::new(TEST_PAN_ID);
         nib.extended_pan_id = [0xBB; 8];
         nib.logical_channel = TEST_CHANNEL;
         nib.security_enabled = true;
@@ -474,7 +474,7 @@ fn joined_router_bdb() -> BdbLayer<MockMac> {
     };
     let aps = ApsLayer::new(nwk);
     let mut zdo = ZdoLayer::new(aps);
-    zdo.set_local_nwk_addr(ShortAddress(0x3344));
+    zdo.set_local_nwk_addr(ShortAddress::new(0x3344));
     zdo.set_local_ieee_addr(ieee);
     let mut bdb = BdbLayer::new(zdo);
     bdb.attributes_mut().node_is_on_a_network = true;
@@ -872,7 +872,7 @@ fn inject_verify_key_ack(bdb: &mut BdbLayer<MockMac>) {
             .process_incoming_aps_frame(
                 &frame,
                 ShortAddress::COORDINATOR,
-                ShortAddress(TEST_SHORT_ADDR),
+                ShortAddress::new(TEST_SHORT_ADDR),
                 200,
                 IncomingNwkSecurity::new(true, Some(TEST_TC_IEEE)),
                 &mut decrypted,
@@ -909,7 +909,7 @@ fn inject_forged_confirm_key(bdb: &mut BdbLayer<MockMac>) {
             .process_incoming_aps_frame(
                 &frame,
                 ShortAddress::COORDINATOR,
-                ShortAddress(TEST_SHORT_ADDR),
+                ShortAddress::new(TEST_SHORT_ADDR),
                 200,
                 IncomingNwkSecurity::new(true, Some(TEST_TC_IEEE)),
                 &mut decrypted,
@@ -1045,7 +1045,7 @@ fn terminal_failure_leaves_the_network_before_local_cleanup() {
         "a failed initial authentication must send a NWK Leave"
     );
     assert!(leave.frame_control.security, "the Leave must be NWK-secured with the network key");
-    assert_eq!(leave.src_addr, ShortAddress(TEST_SHORT_ADDR));
+    assert_eq!(leave.src_addr, ShortAddress::new(TEST_SHORT_ADDR));
     assert!(!bdb.zdo().nwk().is_joined());
     assert!(!bdb.is_on_network());
     assert!(
@@ -1096,10 +1096,10 @@ fn completed_tclk_exchange_reannounces_authenticated_device() {
     let history = bdb.zdo().nwk().mac().tx_history();
     assert_eq!(history.len(), 1, "commissioning completion must emit one authenticated Device_annce");
     let announcement = assert_some!(history.first());
-    assert_eq!(announcement.dst, MacAddress::Short(PanId(TEST_PAN_ID), ShortAddress::COORDINATOR));
+    assert_eq!(announcement.dst, MacAddress::Short(PanId::new(TEST_PAN_ID), ShortAddress::COORDINATOR));
     assert!(announcement.ack_requested);
     let (header, _) = assert_some!(NwkHeader::parse(announcement.payload.as_slice()));
-    assert_eq!(header.src_addr, ShortAddress(TEST_SHORT_ADDR));
+    assert_eq!(header.src_addr, ShortAddress::new(TEST_SHORT_ADDR));
     assert_eq!(header.dst_addr, ShortAddress::BROADCAST_RX_ON_WHEN_IDLE);
 }
 
@@ -1122,7 +1122,7 @@ fn parent_relayed_frame() -> Option<heapless::Vec<u8, 32>> {
             src_ieee_present:     false,
             end_device_initiator: false,
         },
-        dst_addr:          ShortAddress(TEST_SHORT_ADDR),
+        dst_addr:          ShortAddress::new(TEST_SHORT_ADDR),
         src_addr:          ShortAddress::COORDINATOR,
         radius:            30,
         seq_number:        1,
@@ -1148,7 +1148,7 @@ fn steerable_bdb() -> Option<BdbLayer<MockMac>> {
         let mac = bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
         mac.add_beacon(PanDescriptor {
             channel:         TEST_CHANNEL,
-            coord_address:   MacAddress::Short(PanId(TEST_PAN_ID), ShortAddress::COORDINATOR),
+            coord_address:   MacAddress::Short(PanId::new(TEST_PAN_ID), ShortAddress::COORDINATOR),
             superframe_spec: SuperframeSpec { association_permit: true, pan_coordinator: true, ..Default::default() },
             lqi:             200,
             security_use:    false,
@@ -1165,7 +1165,7 @@ fn steerable_bdb() -> Option<BdbLayer<MockMac>> {
             },
         });
         mac.set_associate_response(MlmeAssociateConfirm {
-            short_address: ShortAddress(TEST_SHORT_ADDR),
+            short_address: ShortAddress::new(TEST_SHORT_ADDR),
             status:        AssociationStatus::Success,
         });
         let frame = parent_relayed_frame()?;
@@ -1202,7 +1202,7 @@ fn mac_short_address(bdb: &BdbLayer<MockMac>) -> Option<u16> {
     if let Ok(PibValue::ShortAddress(addr)) =
         block_on(bdb.zdo().aps().nwk().mac().mlme_get(PibAttribute::MacShortAddress))
     {
-        Some(addr.0)
+        Some(addr.get())
     } else {
         None
     }
@@ -1280,7 +1280,7 @@ fn device_annce_failures_retry_without_rescanning_or_reassociating() {
         Some(TEST_SHORT_ADDR),
         "the MAC association must be left untouched by announce retries"
     );
-    assert_eq!(bdb.zdo().nwk().nib().network_address.0, TEST_SHORT_ADDR, "the assigned identity must be retained");
+    assert_eq!(bdb.zdo().nwk().nib().network_address.get(), TEST_SHORT_ADDR, "the assigned identity must be retained");
     assert!(bdb.zdo().nwk().security().active_key().is_some());
 
     assert!(bdb.is_on_network(), "a successful announce brings the network up");
@@ -1341,7 +1341,7 @@ fn device_annce_budget_exhaustion_fails_commissioning_explicitly() {
         Some(TEST_SHORT_ADDR),
         "association must be preserved for the caller to decide the next step"
     );
-    assert_eq!(bdb.zdo().nwk().nib().network_address.0, TEST_SHORT_ADDR);
+    assert_eq!(bdb.zdo().nwk().nib().network_address.get(), TEST_SHORT_ADDR);
     let retained_key = bdb.zdo().nwk().security().active_key().map(|entry| entry.key);
     assert_eq!(
         retained_key,

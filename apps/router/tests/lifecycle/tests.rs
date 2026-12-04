@@ -161,7 +161,7 @@ const LOCAL_IEEE: [u8; 8] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77];
 /// The network key of the test network.
 const NETWORK_KEY: [u8; 16] = [0x42; 16];
 /// A neighbouring router that is not this router's parent.
-const OTHER_ROUTER: ShortAddress = ShortAddress(0x5555);
+const OTHER_ROUTER: ShortAddress = ShortAddress::new(0x5555);
 /// The IEEE address of [`OTHER_ROUTER`].
 const OTHER_ROUTER_IEEE: [u8; 8] = [0x02, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55];
 /// The PAN identifier of the test network.
@@ -962,7 +962,7 @@ fn application_transport_key_frame(partner: [u8; 8], application_key: [u8; 16], 
         NwkFrameType::Data,
         ShortAddress::COORDINATOR,
         COORDINATOR_IEEE,
-        ShortAddress(SHORT_ADDRESS),
+        ShortAddress::new(SHORT_ADDRESS),
         nwk_frame_counter.truncate(),
         nwk_frame_counter,
         &aps,
@@ -1004,7 +1004,7 @@ fn basic_reset_frame() -> MacFrame {
         NwkFrameType::Data,
         ShortAddress::COORDINATOR,
         COORDINATOR_IEEE,
-        ShortAddress(SHORT_ADDRESS),
+        ShortAddress::new(SHORT_ADDRESS),
         2,
         2,
         &aps,
@@ -1052,7 +1052,7 @@ fn binding_request_frame(unbind: bool, frame_counter: u32, aps_secured: bool) ->
         NwkFrameType::Data,
         ShortAddress::COORDINATOR,
         COORDINATOR_IEEE,
-        ShortAddress(SHORT_ADDRESS),
+        ShortAddress::new(SHORT_ADDRESS),
         frame_counter.truncate(),
         frame_counter,
         &aps,
@@ -1067,8 +1067,8 @@ fn binding_request_indication(unbind: bool, frame_counter: u32) -> McpsDataIndic
 /// A ZDO Bind (or Unbind) request from the coordinator, as received.
 fn binding_request_with_security(unbind: bool, frame_counter: u32, aps_secured: bool) -> McpsDataIndication {
     McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      binding_request_frame(unbind, frame_counter, aps_secured),
         security_use: false,
@@ -1125,7 +1125,7 @@ fn child_conflict_frame(child_short: u16, counter: u32) -> MacFrame {
         NwkFrameType::Command,
         ShortAddress::COORDINATOR,
         COORDINATOR_IEEE,
-        ShortAddress(SHORT_ADDRESS),
+        ShortAddress::new(SHORT_ADDRESS),
         counter.truncate(),
         counter,
         &command,
@@ -1135,7 +1135,7 @@ fn child_conflict_frame(child_short: u16, counter: u32) -> MacFrame {
 /// A child's own Leave indication to this router.
 #[cfg(not(feature = "global-aps-counter"))]
 fn child_leave_frame(child_short: u16, child_ieee: [u8; 8], counter: u32) -> MacFrame {
-    child_leave_frame_to(child_short, child_ieee, ShortAddress(SHORT_ADDRESS), counter)
+    child_leave_frame_to(child_short, child_ieee, ShortAddress::new(SHORT_ADDRESS), counter)
 }
 
 /// A child's own Leave indication to `destination`.
@@ -1146,7 +1146,7 @@ fn child_leave_frame_to(child_short: u16, child_ieee: [u8; 8], destination: Shor
     ];
     secured_nwk_frame(
         NwkFrameType::Command,
-        ShortAddress(child_short),
+        ShortAddress::new(child_short),
         child_ieee,
         destination,
         counter.truncate(),
@@ -1161,7 +1161,7 @@ const fn commissioned_coordinator_state() -> PersistentSecurityState {
     state.commissioned = true;
     state.extended_pan_id = EXTENDED_PAN_ID;
     state.pan_id = PAN_ID;
-    state.short_address = ShortAddress::COORDINATOR.0;
+    state.short_address = ShortAddress::COORDINATOR.get();
     state.ieee_address = LOCAL_IEEE;
     state.channel = CHANNEL;
     state.depth = 0;
@@ -1211,7 +1211,7 @@ fn coordinator_device(profile: &TestProfile) -> ZigbeeDevice<MockMac, Router> {
     mac.set_rx_delay_us(u32::MAX);
     mac.add_energy(EdValue { channel: 11, energy: 90 });
     mac.add_energy(EdValue { channel: 15, energy: 20 });
-    endpoint_builder(mac, profile).channels(ChannelMask((1_u32 << 11_u32) | (1_u32 << 15_u32))).build_coordinator()
+    endpoint_builder(mac, profile).channels(ChannelMask::new((1_u32 << 11_u32) | (1_u32 << 15_u32))).build_coordinator()
 }
 
 /// A Trust Center coordinator over `device`, `security` and
@@ -1240,8 +1240,8 @@ where
 /// A MAC Data Request (poll) from the child `child_short`.
 const fn data_request(child_short: u16) -> MacCommandEvent {
     MacCommandEvent::DataRequest(MlmeDataRequestIndication {
-        source_address: MacAddress::Short(PanId(PAN_ID), ShortAddress(child_short)),
-        destination_address: MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        source_address: MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(child_short)),
+        destination_address: MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi: 170,
         security_use: false,
         acked_without_frame_pending: false,
@@ -1270,8 +1270,8 @@ fn deliver(app: &mut LeaveTestApp<'_>, source: ShortAddress, frame: MacFrame) ->
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), source),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), source),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      frame,
         security_use: false,
@@ -1324,8 +1324,8 @@ fn deliver_groups_command(app: &mut GroupsApp<'_>, frame: MacFrame) {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      frame,
         security_use: false,
@@ -1340,7 +1340,7 @@ fn distributed_router_device(profile: &TestProfile) -> ZigbeeDevice<MockMac, Rou
     mac.set_rx_delay_us(u32::MAX);
     mac.add_energy(EdValue { channel: 11, energy: 90 });
     mac.add_energy(EdValue { channel: 15, energy: 20 });
-    endpoint_builder(mac, profile).channels(ChannelMask((1_u32 << 11_u32) | (1_u32 << 15_u32))).build_router()
+    endpoint_builder(mac, profile).channels(ChannelMask::new((1_u32 << 11_u32) | (1_u32 << 15_u32))).build_router()
 }
 
 /// An always-on device builder on `mac` with the endpoint of `profile`.
@@ -1386,7 +1386,7 @@ fn groups_command_frame(command: CommandId, payload: &[u8], sequence: u8, frame_
         NwkFrameType::Data,
         ShortAddress::COORDINATOR,
         COORDINATOR_IEEE,
-        ShortAddress(SHORT_ADDRESS),
+        ShortAddress::new(SHORT_ADDRESS),
         sequence,
         frame_counter,
         &aps,
@@ -1397,7 +1397,7 @@ fn groups_command_frame(command: CommandId, payload: &[u8], sequence: u8, frame_
 fn join_beacon() -> PanDescriptor {
     PanDescriptor {
         channel:         CHANNEL,
-        coord_address:   MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+        coord_address:   MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
         superframe_spec: SuperframeSpec { association_permit: true, pan_coordinator: true, ..Default::default() },
         lqi:             220,
         security_use:    false,
@@ -1435,7 +1435,7 @@ fn leave_request_frame(rejoin: bool, counter: u32) -> MacFrame {
         NwkFrameType::Command,
         ShortAddress::COORDINATOR,
         COORDINATOR_IEEE,
-        ShortAddress(SHORT_ADDRESS),
+        ShortAddress::new(SHORT_ADDRESS),
         counter.truncate(),
         counter,
         &command,
@@ -1613,7 +1613,7 @@ fn remove_children_frame(rejoin: bool, counter: u32) -> MacFrame {
         NwkFrameType::Command,
         ShortAddress::COORDINATOR,
         COORDINATOR_IEEE,
-        ShortAddress(SHORT_ADDRESS),
+        ShortAddress::new(SHORT_ADDRESS),
         counter.truncate(),
         counter,
         &command,
@@ -1627,7 +1627,7 @@ fn remove_device_frame(child: [u8; 8], aps_counter: u8, aps_frame_counter: u32, 
     secured_aps_command_frame(
         ShortAddress::COORDINATOR,
         COORDINATOR_IEEE,
-        ShortAddress(SHORT_ADDRESS),
+        ShortAddress::new(SHORT_ADDRESS),
         [0x5A; 16],
         (aps_counter, aps_frame_counter, nwk_frame_counter),
         &command,
@@ -1647,11 +1647,11 @@ fn replay_counters(store: &mut impl SecurityStateStore) -> Vec<PersistentReplayC
 #[cfg(feature = "trust-center")]
 fn request_key_indication(child: [u8; 8], child_key: [u8; 16], counters: (u8, u32, u32)) -> McpsDataIndication {
     McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(0x4480)),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(0x4480)),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
         lqi:          220,
         payload:      secured_aps_command_frame(
-            ShortAddress(0x4480),
+            ShortAddress::new(0x4480),
             child,
             ShortAddress::COORDINATOR,
             child_key,
@@ -1701,12 +1701,12 @@ fn script_fresh_router_join(device: &mut ZigbeeDevice<MockMac, Router>) {
     mac.set_rx_delay_us(0);
     mac.add_beacon(join_beacon());
     mac.set_associate_response(MlmeAssociateConfirm {
-        short_address: ShortAddress(SHORT_ADDRESS),
+        short_address: ShortAddress::new(SHORT_ADDRESS),
         status:        AssociationStatus::Success,
     });
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      transport_key_frame(),
         security_use: false,
@@ -1850,7 +1850,7 @@ fn transport_key_frame() -> MacFrame {
             protocol_version: 0x02,
             ..Default::default()
         },
-        dst_addr:          ShortAddress(SHORT_ADDRESS),
+        dst_addr:          ShortAddress::new(SHORT_ADDRESS),
         src_addr:          ShortAddress::COORDINATOR,
         radius:            30,
         seq_number:        1,
@@ -1880,7 +1880,7 @@ fn update_device_frame(
 ) -> MacFrame {
     let mut command = vec![u8::from(ApsCommandId::UpdateDevice)];
     command.extend_from_slice(&device_address);
-    command.extend_from_slice(&device_short_address.0.to_le_bytes());
+    command.extend_from_slice(&device_short_address.get().to_le_bytes());
     command.push(u8::from(status));
     secured_aps_command_frame(
         source_short,
@@ -2379,7 +2379,7 @@ fn distributed_frontend_forms_and_persists_a_router_owned_pan() {
     assert_ok!(block_on(app.initialize()));
 
     assert!(app.node().device().is_joined());
-    assert_eq!(app.node().device().short_address(), ShortAddress::COORDINATOR.0);
+    assert_eq!(app.node().device().short_address(), ShortAddress::COORDINATOR.get());
     assert!(app.parts().status.events.iter().any(|status| {
         matches!(status, RouterStatus::Online {
             archetype:     NodeArchetype::DistributedRouter,
@@ -2390,7 +2390,7 @@ fn distributed_frontend_forms_and_persists_a_router_owned_pan() {
     drop(app);
 
     let persisted = assert_some!(assert_ok!(security.load()));
-    assert_eq!(persisted.short_address, ShortAddress::COORDINATOR.0);
+    assert_eq!(persisted.short_address, ShortAddress::COORDINATOR.get());
     assert_eq!(persisted.depth, 0);
     assert_eq!(persisted.parent_address, 0xFFFF);
     assert!(persisted.node_join_link_key_type.is_distributed());
@@ -2422,7 +2422,7 @@ fn distributed_pending_join_action_cannot_fall_back_to_network_steering() {
     assert!(app.node().device().is_joined());
     drop(app);
     let persisted = assert_some!(assert_ok!(security.load()));
-    assert_eq!(persisted.short_address, ShortAddress::COORDINATOR.0);
+    assert_eq!(persisted.short_address, ShortAddress::COORDINATOR.get());
     assert_eq!(persisted.depth, 0);
     assert_eq!(persisted.parent_address, 0xFFFF);
     assert!(persisted.node_join_link_key_type.is_distributed());
@@ -2502,8 +2502,8 @@ fn basic_reset_preserves_parent_network_and_child_state() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      basic_reset_frame(),
         security_use: false,
@@ -2678,7 +2678,10 @@ fn parent_resumes_and_completes_a_durable_remove_device_transaction() {
     .with_test_gp_store();
 
     assert_ok!(block_on(app.initialize()));
-    assert_eq!(app.node().device().bdb().zdo().nwk().known_child_by_ieee(&CHILD_IEEE), Some(ShortAddress(CHILD_SHORT)));
+    assert_eq!(
+        app.node().device().bdb().zdo().nwk().known_child_by_ieee(&CHILD_IEEE),
+        Some(ShortAddress::new(CHILD_SHORT))
+    );
 
     assert_ok!(block_on(app.step()));
     assert!(app.parts().diagnostics.events.iter().any(|event| {
@@ -2731,8 +2734,8 @@ fn secured_remove_device_store_failure_reboots_before_ack_or_child_leave() {
         let mac = app.node_mut().device_mut().mac_mut();
         mac.set_rx_delay_us(0);
         mac.enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+            src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
             lqi:          220,
             payload:      remove_device_frame(CHILD_IEEE, 11, 11, 11),
             security_use: false,
@@ -2764,8 +2767,8 @@ fn secured_remove_device_store_failure_reboots_before_ack_or_child_leave() {
         let mac = app.node_mut().device_mut().mac_mut();
         mac.set_rx_delay_us(0);
         mac.enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+            src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
             lqi:          220,
             payload:      remove_device_frame(CHILD_IEEE, 11, 12, 12),
             security_use: false,
@@ -2820,8 +2823,8 @@ fn secured_remove_device_replay_failure_blocks_ack_and_child_leave_until_retry()
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      remove_device_frame(CHILD_IEEE, 41, 41, 41),
         security_use: false,
@@ -2872,8 +2875,8 @@ fn child_reassignment_store_failure_reboots_without_releasing_response() {
         let mac = app.node_mut().device_mut().mac_mut();
         mac.set_rx_delay_us(0);
         mac.enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+            src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
             lqi:          220,
             payload:      child_conflict_frame(CHILD_SHORT, 21),
             security_use: false,
@@ -2905,8 +2908,8 @@ fn child_reassignment_store_failure_reboots_without_releasing_response() {
     let mac = rebooted.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      child_conflict_frame(CHILD_SHORT, 22),
         security_use: false,
@@ -2949,8 +2952,8 @@ fn secured_reassignment_response_follows_durable_intent_with_a_ram_replay_floor(
 
     assert_ok!(block_on(app.initialize()));
     let conflict = || McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      child_conflict_frame(CHILD_SHORT, 31),
         security_use: false,
@@ -3005,8 +3008,8 @@ fn sleepy_child_reassignment_commits_only_after_poll_delivery() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      child_conflict_frame(CHILD_SHORT, 32),
         security_use: false,
@@ -3017,13 +3020,13 @@ fn sleepy_child_reassignment_commits_only_after_poll_delivery() {
     let staged = assert_some!(child_store.table());
     let replacement = assert_some!(staged.pending_reassignment().and_then(|child| child.reassignment_address));
     assert_eq!(assert_some!(staged.child(&CHILD_IEEE)).short_address, CHILD_SHORT);
-    assert_eq!(app.node().device().bdb().zdo().nwk().indirect_queue().pending_count(ShortAddress(CHILD_SHORT)), 1);
+    assert_eq!(app.node().device().bdb().zdo().nwk().indirect_queue().pending_count(ShortAddress::new(CHILD_SHORT)), 1);
     assert_eq!(outbound_nwk_command_count(app.node().device().mac(), NwkCommandId::RejoinResponse), 0);
 
     app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
     assert_ok!(block_on(app.step()));
     assert_eq!(
-        app.node().device().bdb().zdo().nwk().indirect_queue().pending_count(ShortAddress(CHILD_SHORT)),
+        app.node().device().bdb().zdo().nwk().indirect_queue().pending_count(ShortAddress::new(CHILD_SHORT)),
         1,
         "repeated service must not duplicate the queued Rejoin Response"
     );
@@ -3035,7 +3038,10 @@ fn sleepy_child_reassignment_commits_only_after_poll_delivery() {
     let committed = assert_some!(child_store.table());
     assert!(committed.pending_reassignment().is_none());
     assert_eq!(assert_some!(committed.child(&CHILD_IEEE)).short_address, replacement);
-    assert_eq!(app.node().device().bdb().zdo().nwk().known_child_by_ieee(&CHILD_IEEE), Some(ShortAddress(replacement)));
+    assert_eq!(
+        app.node().device().bdb().zdo().nwk().known_child_by_ieee(&CHILD_IEEE),
+        Some(ShortAddress::new(replacement))
+    );
 }
 
 #[test]
@@ -3062,8 +3068,8 @@ fn remove_device_cancels_a_sleepy_child_reassignment_response() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      child_conflict_frame(CHILD_SHORT, 33),
         security_use: false,
@@ -3077,15 +3083,15 @@ fn remove_device_cancels_a_sleepy_child_reassignment_response() {
             .bdb()
             .zdo()
             .nwk()
-            .has_pending_indirect_kind(ShortAddress(CHILD_SHORT), IndirectFrameKind::RejoinResponse)
+            .has_pending_indirect_kind(ShortAddress::new(CHILD_SHORT), IndirectFrameKind::RejoinResponse)
     );
     assert!(assert_some!(child_store.table()).pending_reassignment().is_some());
 
     let remove_mac = app.node_mut().device_mut().mac_mut();
     remove_mac.set_rx_delay_us(0);
     remove_mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      remove_device_frame(CHILD_IEEE, 34, 34, 34),
         security_use: false,
@@ -3098,7 +3104,7 @@ fn remove_device_cancels_a_sleepy_child_reassignment_response() {
             .bdb()
             .zdo()
             .nwk()
-            .has_pending_indirect_kind(ShortAddress(CHILD_SHORT), IndirectFrameKind::RejoinResponse)
+            .has_pending_indirect_kind(ShortAddress::new(CHILD_SHORT), IndirectFrameKind::RejoinResponse)
     );
     let staged = assert_some!(child_store.table());
     assert!(staged.pending_reassignment().is_none());
@@ -3136,8 +3142,8 @@ fn child_departure_store_failure_reboots_without_device_left_notification() {
         let mac = app.node_mut().device_mut().mac_mut();
         mac.set_rx_delay_us(0);
         mac.enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(CHILD_SHORT)),
-            dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+            src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(CHILD_SHORT)),
+            dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
             lqi:          190,
             payload:      child_leave_frame(CHILD_SHORT, CHILD_IEEE, 51),
             security_use: false,
@@ -3168,8 +3174,8 @@ fn child_departure_store_failure_reboots_without_device_left_notification() {
     let mac = rebooted.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(CHILD_SHORT)),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(CHILD_SHORT)),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          190,
         payload:      child_leave_frame(CHILD_SHORT, CHILD_IEEE, 52),
         security_use: false,
@@ -3224,8 +3230,8 @@ fn child_departure_releases_device_left_without_a_nwk_replay_write() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(CHILD_SHORT)),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(CHILD_SHORT)),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          190,
         payload:      child_leave_frame(CHILD_SHORT, CHILD_IEEE, 61),
         security_use: false,
@@ -3280,8 +3286,8 @@ fn remove_children_cascade_store_failure_reboots_before_child_or_parent_action()
         let mac = app.node_mut().device_mut().mac_mut();
         mac.set_rx_delay_us(0);
         mac.enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+            src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
             lqi:          220,
             payload:      remove_children_frame(true, 71),
             security_use: false,
@@ -3310,8 +3316,8 @@ fn remove_children_cascade_store_failure_reboots_before_child_or_parent_action()
     let mac = rebooted.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      remove_children_frame(true, 72),
         security_use: false,
@@ -3371,8 +3377,8 @@ fn remove_children_cascade_acts_after_durable_intent_without_a_nwk_replay_write(
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      remove_children_frame(true, 81),
         security_use: false,
@@ -3429,8 +3435,8 @@ fn remove_children_cascade_waits_for_two_sleepy_children_and_device_left_submiss
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      remove_children_frame(true, 91),
         security_use: false,
@@ -3442,7 +3448,7 @@ fn remove_children_cascade_waits_for_two_sleepy_children_and_device_left_submiss
     assert!(staged.leave_cascade_pending());
     assert!(assert_some!(staged.child(&CHILD1_IEEE)).removal_pending);
     assert!(assert_some!(staged.child(&CHILD2_IEEE)).removal_pending);
-    assert!(app.node().device().bdb().zdo().nwk().indirect_queue().has_pending(ShortAddress(CHILD1_SHORT)));
+    assert!(app.node().device().bdb().zdo().nwk().indirect_queue().has_pending(ShortAddress::new(CHILD1_SHORT)));
     assert_eq!(
         outbound_nwk_command_count(app.node().device().mac(), NwkCommandId::Leave),
         0,
@@ -3462,7 +3468,7 @@ fn remove_children_cascade_waits_for_two_sleepy_children_and_device_left_submiss
     assert!(after_first_poll.leave_cascade_pending());
     assert!(after_first_poll.child(&CHILD1_IEEE).is_none());
     assert!(assert_some!(after_first_poll.child(&CHILD2_IEEE)).removal_pending);
-    assert!(app.node().device().bdb().zdo().nwk().indirect_queue().has_pending(ShortAddress(CHILD2_SHORT)));
+    assert!(app.node().device().bdb().zdo().nwk().indirect_queue().has_pending(ShortAddress::new(CHILD2_SHORT)));
     assert!(app.node().device().is_joined());
 
     app.node_mut().device_mut().mac_mut().enqueue_command_event(data_request(CHILD2_SHORT));
@@ -3671,8 +3677,8 @@ fn application_transport_key_is_persisted_before_replay_commit_and_ack() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      application_transport_key_frame(partner, application_key, 3),
         security_use: false,
@@ -3721,8 +3727,8 @@ fn application_transport_key_retries_after_reboot_before_aps_table_commit() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      application_transport_key_frame(partner, application_key, 3),
         security_use: false,
@@ -3752,8 +3758,8 @@ fn application_transport_key_retries_after_reboot_before_aps_table_commit() {
     let rebooted_mac = rebooted.node_mut().device_mut().mac_mut();
     rebooted_mac.set_rx_delay_us(0);
     rebooted_mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      application_transport_key_frame(partner, application_key, 4),
         security_use: false,
@@ -3794,8 +3800,8 @@ fn application_transport_key_retries_after_reboot_before_replay_commit() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      application_transport_key_frame(partner, application_key, 3),
         security_use: false,
@@ -3830,8 +3836,8 @@ fn application_transport_key_retries_after_reboot_before_replay_commit() {
     let rebooted_mac = rebooted.node_mut().device_mut().mac_mut();
     rebooted_mac.set_rx_delay_us(0);
     rebooted_mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      application_transport_key_frame(partner, application_key, 4),
         security_use: false,
@@ -3886,8 +3892,8 @@ fn application_key_replacement_tombstone_failure_retries_after_reboot() {
     assert_ok!(block_on(app.initialize()));
     app.node_mut().device_mut().mac_mut().set_rx_delay_us(0);
     app.node_mut().device_mut().mac_mut().enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      application_transport_key_frame(partner, new_key, 3),
         security_use: false,
@@ -4318,8 +4324,8 @@ fn trust_center_local_device_left_store_failure_requeues_before_child_cleanup() 
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(CHILD_SHORT)),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(CHILD_SHORT)),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
         lqi:          190,
         payload:      child_leave_frame_to(CHILD_SHORT, CHILD_IEEE, ShortAddress::COORDINATOR, 81),
         security_use: false,
@@ -4392,15 +4398,15 @@ fn trust_center_device_left_replay_failure_retries_ack_after_tc_commit() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(PARENT_SHORT)),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(PARENT_SHORT)),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
         lqi:          210,
         payload:      update_device_frame(
-            ShortAddress(PARENT_SHORT),
+            ShortAddress::new(PARENT_SHORT),
             PARENT_IEEE,
             PARENT_KEY,
             DEPARTED_IEEE,
-            ShortAddress(DEPARTED_SHORT),
+            ShortAddress::new(DEPARTED_SHORT),
             82,
             ApsUpdateDeviceStatus::DeviceLeft,
         ),
@@ -4448,7 +4454,7 @@ fn trust_center_app_handles_repeated_device_left_and_denied_unknown_secured_rejo
     let mut snapshot = assert_some!(tc_store.state());
     let parent = &mut assert_some!(snapshot.device_mut(&PARENT)).device;
     parent.parent_address = LOCAL_IEEE;
-    parent.short_address = ShortAddress(PARENT_SHORT);
+    parent.short_address = ShortAddress::new(PARENT_SHORT);
     assert_ok!(tc_store.store(&snapshot));
     let mut children = PersistentChildTable::new(EXTENDED_PAN_ID);
     assert_ok!(children.push(persistent_child(PARENT, PARENT_SHORT, true)));
@@ -4477,15 +4483,15 @@ fn trust_center_app_handles_repeated_device_left_and_denied_unknown_secured_rejo
         let mac = app.node_mut().device_mut().mac_mut();
         mac.set_rx_delay_us(0);
         mac.enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(PARENT_SHORT)),
-            dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+            src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(PARENT_SHORT)),
+            dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
             lqi:          220,
             payload:      update_device_frame(
-                ShortAddress(PARENT_SHORT),
+                ShortAddress::new(PARENT_SHORT),
                 PARENT,
                 PARENT_KEY,
                 DEPARTED,
-                ShortAddress(0x4383),
+                ShortAddress::new(0x4383),
                 counter,
                 status,
             ),
@@ -4519,10 +4525,10 @@ fn remote_device_announce_closes_initial_key_intent_through_the_receive_path() {
     let mut snapshot = assert_some!(tc_store.state());
     let parent = &mut assert_some!(snapshot.device_mut(&PARENT)).device;
     parent.parent_address = LOCAL_IEEE;
-    parent.short_address = ShortAddress(PARENT_SHORT);
+    parent.short_address = ShortAddress::new(PARENT_SHORT);
     let child = assert_some!(snapshot.device_mut(&CHILD));
     child.device.parent_address = PARENT;
-    child.device.short_address = ShortAddress(CHILD_SHORT);
+    child.device.short_address = ShortAddress::new(CHILD_SHORT);
     child.network_key_pending = true;
     assert_ok!(tc_store.store(&snapshot));
     let mut children = PersistentChildTable::new(EXTENDED_PAN_ID);
@@ -4541,12 +4547,12 @@ fn remote_device_announce_closes_initial_key_intent_through_the_receive_path() {
     assert_ok!(block_on(app.initialize()));
 
     for (counter, announced_short) in (1_u32..).zip([PARENT_SHORT, CHILD_SHORT]) {
-        let frame = device_announce_frame(ShortAddress(CHILD_SHORT), PARENT, announced_short, CHILD, counter);
+        let frame = device_announce_frame(ShortAddress::new(CHILD_SHORT), PARENT, announced_short, CHILD, counter);
         let mac = app.node_mut().device_mut().mac_mut();
         mac.set_rx_delay_us(0);
         mac.enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(PARENT_SHORT)),
-            dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+            src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(PARENT_SHORT)),
+            dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
             lqi:          200,
             payload:      frame,
             security_use: false,
@@ -4555,7 +4561,7 @@ fn remote_device_announce_closes_initial_key_intent_through_the_receive_path() {
         assert_eq!(
             events.iter().any(|event| matches!(event,
                 StackEvent::DeviceAnnounced { address, short_address, capabilities: _ }
-                    if *address == CHILD && short_address.0 == CHILD_SHORT)),
+                    if *address == CHILD && short_address.get() == CHILD_SHORT)),
             counter == 2,
             "only the announcement at the child's own address is reported"
         );
@@ -4599,8 +4605,8 @@ fn trust_center_local_device_left_cleanup_store_failure_retries_cleanup_only() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(CHILD_SHORT)),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(CHILD_SHORT)),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
         lqi:          190,
         payload:      child_leave_frame_to(CHILD_SHORT, CHILD_IEEE, ShortAddress::COORDINATOR, 84),
         security_use: false,
@@ -4803,7 +4809,7 @@ fn network_key_rotation_rearms_own_sleepy_child_and_honors_profile_window() {
         assert_some!(app.trust_center().network_key_rotation()).phase,
         NetworkKeyRotationPhase::WaitingForPropagation
     );
-    assert!(app.node().device().aps().nwk().has_pending_indirect_kind(ShortAddress(SHORT), kind));
+    assert!(app.node().device().aps().nwk().has_pending_indirect_kind(ShortAddress::new(SHORT), kind));
     let tc_store = take(app.trust_center_mut().store_mut());
     drop(app);
 
@@ -4821,19 +4827,19 @@ fn network_key_rotation_rearms_own_sleepy_child_and_honors_profile_window() {
     .with_test_gp_store();
     assert_ok!(block_on(rebooted.initialize()));
     assert_ok!(block_on(rebooted.step()));
-    assert!(rebooted.node().device().aps().nwk().has_pending_indirect_kind(ShortAddress(SHORT), kind));
+    assert!(rebooted.node().device().aps().nwk().has_pending_indirect_kind(ShortAddress::new(SHORT), kind));
     let mac = rebooted.node_mut().device_mut().mac_mut();
     mac.clear_tx_history();
     mac.enqueue_command_event(MacCommandEvent::DataRequest(MlmeDataRequestIndication {
-        source_address: MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT)),
-        destination_address: MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+        source_address: MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT)),
+        destination_address: MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
         lqi: 180,
         security_use: false,
         acked_without_frame_pending: false,
         ack_frame_pending: None,
     }));
     assert_ok!(block_on(rebooted.step()));
-    assert!(!rebooted.node().device().aps().nwk().has_pending_indirect_kind(ShortAddress(SHORT), kind));
+    assert!(!rebooted.node().device().aps().nwk().has_pending_indirect_kind(ShortAddress::new(SHORT), kind));
     let record = assert_some!(
         rebooted
             .node()
@@ -4841,12 +4847,12 @@ fn network_key_rotation_rearms_own_sleepy_child_and_honors_profile_window() {
             .mac()
             .tx_history()
             .iter()
-            .find(|record| record.dst == MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT))),
+            .find(|record| record.dst == MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT))),
         "the restored TC must forward the key on its own child's poll"
     );
     let (nwk, payload) = assert_some!(decrypt_outbound_nwk(&record.payload));
     assert_eq!(nwk.src_addr, ShortAddress::COORDINATOR);
-    assert_eq!(nwk.dst_addr, ShortAddress(SHORT));
+    assert_eq!(nwk.dst_addr, ShortAddress::new(SHORT));
     let (aps, header_len) = assert_some!(ApsHeader::parse(&payload));
     assert!(!aps.frame_control.ack_request);
     let command = assert_some!(payload.get(header_len..));
@@ -5013,8 +5019,8 @@ fn leave_without_rejoin_stays_factory_new_until_commissioning_is_requested() {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT_ADDRESS)),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT_ADDRESS)),
         lqi:          220,
         payload:      leave_request_frame(false, 61),
         security_use: false,
@@ -5242,7 +5248,7 @@ fn trust_center_leave_without_rejoin_removes_a_router_behind_another_router() {
     let mut device = relay_device(&profile);
     let mut security = RamSecurityStateStore::new();
     let mut state = commissioned_router_state(false);
-    state.parent_address = OTHER_ROUTER.0;
+    state.parent_address = OTHER_ROUTER.get();
     state.depth = 2;
     assert_ok!(security.store(&state));
     let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
@@ -5277,7 +5283,13 @@ fn leave_request_from_an_unrelated_router_is_ignored() {
         let events = deliver(
             &mut app,
             OTHER_ROUTER,
-            leave_frame(OTHER_ROUTER, OTHER_ROUTER_IEEE, ShortAddress(SHORT_ADDRESS), leave, 61 + u32::from(rejoin)),
+            leave_frame(
+                OTHER_ROUTER,
+                OTHER_ROUTER_IEEE,
+                ShortAddress::new(SHORT_ADDRESS),
+                leave,
+                61 + u32::from(rejoin),
+            ),
         );
         assert!(events.incoming.is_none());
     }

@@ -376,7 +376,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             return true;
         }
         let now_ms = self.gp_now_ms();
-        let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
+        let own_nwk = self.bdb.zdo().nwk().nib().network_address.get();
         self.green_power.proxy.set_own_nwk(own_nwk);
         let to_client = fc & ZCL_SERVER_TO_CLIENT != 0;
         match (fc & ZCL_FRAME_TYPE, to_client) {
@@ -485,7 +485,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             self.green_power.reply = None;
             return;
         }
-        let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
+        let own_nwk = self.bdb.zdo().nwk().nib().network_address.get();
         self.green_power.proxy.set_own_nwk(own_nwk);
         for _ in 0..MAX_TX_PER_POLL {
             // The sink's frames share the reply slot (one transmit path).
@@ -533,10 +533,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             return;
         }
         let now_ms = self.gp_now_ms();
-        let mac_src_ieee = match indication.src_address {
-            MacAddress::Extended(_, ieee) => Some(ieee),
-            MacAddress::Short(..) => None,
-        };
+        let mac_src_ieee = if let MacAddress::Extended(_, ieee) = indication.src_address { Some(ieee) } else { None };
         let frame = match parse_gpdf(indication.payload.as_slice(), indication.payload.mac_sequence(), mac_src_ieee) {
             Ok(frame) => frame,
             Err(error) => {
@@ -544,7 +541,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 return;
             },
         };
-        let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
+        let own_nwk = self.bdb.zdo().nwk().nib().network_address.get();
         self.green_power.proxy.set_own_nwk(own_nwk);
         let link = link_from_lqi(indication.lqi);
         let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
@@ -613,7 +610,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let (dst_addr_mode, dst_address) = match frame.tx.dest {
             DestAddr::Group(group) => (ApsAddressMode::Group, ApsAddress::Group(group)),
             DestAddr::Broadcast(addr) | DestAddr::Unicast { nwk: addr, ieee: _ } => {
-                (ApsAddressMode::Short, ApsAddress::Short(ShortAddress(addr)))
+                (ApsAddressMode::Short, ApsAddress::Short(ShortAddress::new(addr)))
             },
         };
         let mut buffer = [0_u8; 3 + MAX_TX_PAYLOAD];
@@ -652,7 +649,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             payload: asdu,
             tx_options: ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
             radius: frame.tx.radius,
-            alias_src_addr: frame.tx.alias.map(|(addr, _)| ShortAddress(addr)),
+            alias_src_addr: frame.tx.alias.map(|(addr, _)| ShortAddress::new(addr)),
             alias_seq: frame.tx.alias.map(|(_, seq)| seq),
         };
         if let Err(status) = self.bdb.zdo_mut().aps_mut().apsde_data_request(&request).await {
@@ -702,7 +699,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// on air. Returns the first resulting event.
     #[inline(never)]
     pub(crate) fn gp_sink_deliver(&mut self, clusters: &mut [ClusterRef<'_>]) -> Option<StackEvent> {
-        let own_nwk = self.bdb.zdo().nwk().nib().network_address.0;
+        let own_nwk = self.bdb.zdo().nwk().nib().network_address.get();
         let mut event = None;
         while let Some(command) = self.green_power.sink.take_command() {
             let translation = &command.translation;
@@ -851,7 +848,8 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Give the sink this node's current addresses and channel.
     pub(crate) fn gp_sink_sync(&mut self) {
         let nib = self.bdb.zdo().nwk().nib();
-        let (nwk, ieee, pan_id, channel) = (nib.network_address.0, nib.ieee_address, nib.pan_id.0, nib.logical_channel);
+        let (nwk, ieee, pan_id, channel) =
+            (nib.network_address.get(), nib.ieee_address, nib.pan_id.get(), nib.logical_channel);
         let bidirectional = self.green_power.proxy.bidirectional();
         let sink = &mut self.green_power.sink;
         gp_sink_keys::sync(sink, &self.bdb, nwk, ieee, pan_id);

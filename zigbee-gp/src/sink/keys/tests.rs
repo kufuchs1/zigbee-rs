@@ -44,7 +44,7 @@ fn commissioning(sink: &mut TestSink) -> Result<()> {
 /// A.1.5.7.2, A.1.5.12.1).
 #[test]
 fn shared_key_derivation_matches_the_spec_vectors() {
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     let nwk = [0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F, 0x00, 0x02, 0x04, 0x06, 0x08, 0x0A, 0x0C, 0x0D];
     assert_eq!(
         derive_shared_key(&mut aes, KeyType::NwkKeyDerivedGroupKey, &KEY_C0, Some(&nwk), &GPD),
@@ -72,10 +72,10 @@ fn shared_key_derivation_matches_the_spec_vectors() {
 #[test]
 fn the_reply_key_is_protected_as_the_spec_vector() {
     let sink = sink();
-    let (key, protection) = assert_some!(sink.reply_key(&mut SoftwareAesProvider, &GPD, &KEY_C0, true, 3));
+    let (key, protection) = assert_some!(sink.reply_key(&mut SoftwareAesProvider::new(), &GPD, &KEY_C0, true, 3));
     assert_eq!(key, [0xE9, 0x00, 0x06, 0x63, 0x1D, 0x0D, 0xFD, 0xC6, 0x38, 0x06, 0x8E, 0x5E, 0x69, 0x67, 0xD3, 0x25]);
     assert_eq!(protection, Some((u32::from_le_bytes([0x27, 0x55, 0x9F, 0x75]), 4)));
-    assert_eq!(sink.reply_key(&mut SoftwareAesProvider, &GPD, &KEY_C0, false, 3), Some((KEY_C0, None)));
+    assert_eq!(sink.reply_key(&mut SoftwareAesProvider::new(), &GPD, &KEY_C0, false, 3), Some((KEY_C0, None)));
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn key_attributes_are_writable_and_the_keys_write_only() {
 fn receive(sink: &mut TestSink, raw: &[u8], len: usize, now_ms: u32) -> Result<SinkOutcome> {
     let mac = parse_mac(raw.get(..len).ok_or(Error::Truncated)?)?;
     let frame = parse(raw.get(mac.payload_offset..len).ok_or(Error::Truncated)?, mac.seq, None)?;
-    Ok(sink.on_gpdf(&mut SoftwareAesProvider, &frame, now_ms))
+    Ok(sink.on_gpdf(&mut SoftwareAesProvider::new(), &frame, now_ms))
 }
 
 /// A Commissioning GPDF heard directly.
@@ -113,7 +113,7 @@ fn commissioning_gpdf(
     let payload_len = payload.encode(&mut buf)?;
     let mut raw = [0_u8; 127];
     let len = security::build_gpdf(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         None,
         &GpdfParams {
             frame_type: FrameType::Data,
@@ -137,7 +137,7 @@ fn commissioning_gpdf(
 fn protected_gpdf(sink: &mut TestSink, key: &AesKey, counter: u32, command: u8) -> Result<SinkOutcome> {
     let mut raw = [0_u8; 127];
     let len = security::build_gpdf(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         Some(key),
         &GpdfParams {
             frame_type:         FrameType::Data,
@@ -194,11 +194,16 @@ fn a_gpd_asking_for_a_key_gets_the_derived_individual_key() {
     sink.set_direct_bidirectional(true);
     sink.set_shared_key(KeyType::DerivedIndividualKey, KEY_C0);
     assert_ok!(commissioning(&mut sink));
-    let expected =
-        assert_some!(derive_shared_key(&mut SoftwareAesProvider, KeyType::DerivedIndividualKey, &KEY_C0, None, &GPD));
+    let expected = assert_some!(derive_shared_key(
+        &mut SoftwareAesProvider::new(),
+        KeyType::DerivedIndividualKey,
+        &KEY_C0,
+        None,
+        &GPD
+    ));
     // The GPD proposes its own key, TC-LK protected, and asks for one.
     let wrapped = assert_ok!(security::wrap_key(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         &DEFAULT_TC_LINK_KEY,
         &GPD,
         Direction::FromGpd,
@@ -214,7 +219,7 @@ fn a_gpd_asking_for_a_key_gets_the_derived_individual_key() {
     let (mic, counter) = assert_some!(protection, "the key must be TC-LK protected");
     assert_eq!(counter, 21);
     let clear = assert_ok!(security::unwrap_key(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         &DEFAULT_TC_LINK_KEY,
         &GPD,
         Direction::ToGpd,

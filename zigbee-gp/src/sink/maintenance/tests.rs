@@ -68,8 +68,15 @@ fn channel_request_gpdf(seq: u8, next: u8, second: u8) -> Result<([u8; 127], usi
         frame_counter:      0,
     };
     let request = channel_request(next, second)?;
-    let len =
-        security::build_gpdf(&mut SoftwareAesProvider, None, &params, seq, cmd::CHANNEL_REQUEST, &[request], &mut raw)?;
+    let len = security::build_gpdf(
+        &mut SoftwareAesProvider::new(),
+        None,
+        &params,
+        seq,
+        cmd::CHANNEL_REQUEST,
+        &[request],
+        &mut raw,
+    )?;
     Ok((raw, len))
 }
 
@@ -78,7 +85,7 @@ fn direct(sink: &mut TestSink, seq: u8, next: u8, now: u32) -> Result<SinkOutcom
     let (raw, len) = channel_request_gpdf(seq, next, 26)?;
     let mac = parse_mac(raw.get(..len).ok_or(Error::Truncated)?)?;
     let frame = parse(raw.get(mac.payload_offset..len).ok_or(Error::Truncated)?, mac.seq, None)?;
-    Ok(sink.on_gpdf(&mut SoftwareAesProvider, &frame, now))
+    Ok(sink.on_gpdf(&mut SoftwareAesProvider::new(), &frame, now))
 }
 
 /// The GP Responses the sink sent.
@@ -154,7 +161,7 @@ fn commissioning_notification(gpd: GpdId, rx_after_tx: bool, counter: u32) -> Re
 /// The ZCL status and outcome of the GP command `command_id` from `PROXY`.
 fn server(sink: &mut TestSink, command_id: u8, payload: &[u8], now: u32) -> Result<(u8, Option<SinkOutcome>)> {
     let command = ServerCommand { src_nwk: PROXY, unicast: false, tsn: 7, command_id, payload };
-    sink.on_server_command(&mut SoftwareAesProvider, &command, now)
+    sink.on_server_command(&mut SoftwareAesProvider::new(), &command, now)
 }
 
 #[test]

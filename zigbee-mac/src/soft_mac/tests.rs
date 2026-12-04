@@ -31,13 +31,13 @@ use zigbee_types::{ChannelMask, PanId, ShortAddress};
 /// The child of the parent tests.
 const CHILD: [u8; 8] = [0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8];
 /// The short address the parent tests give `CHILD`.
-const CHILD_SHORT: ShortAddress = ShortAddress(0x4321);
+const CHILD_SHORT: ShortAddress = ShortAddress::new(0x4321);
 /// The extended address of every core under test.
 const IEEE: [u8; 8] = [0x02, 1, 2, 3, 4, 5, 6, 7];
 /// The PAN of the parent tests.
-const PAN: PanId = PanId(0x1234);
+const PAN: PanId = PanId::new(0x1234);
 /// The short address of the parent under test.
-const ROUTER: ShortAddress = ShortAddress(0x0001);
+const ROUTER: ShortAddress = ShortAddress::new(0x0001);
 /// `parent_core`'s own short address.
 #[cfg(feature = "rx-retransmission-filter")]
 const TO_ROUTER: u16 = 0x0001;
@@ -310,7 +310,7 @@ fn association_response(sequence: u8, assigned_address: ShortAddress, status: u8
     frame.extend_from_slice(&IEEE).ok()?;
     frame.extend_from_slice(&0x0000_u16.to_le_bytes()).ok()?;
     frame.push(0x02).ok()?;
-    frame.extend_from_slice(&assigned_address.0.to_le_bytes()).ok()?;
+    frame.extend_from_slice(&assigned_address.get().to_le_bytes()).ok()?;
     frame.push(status).ok()?;
     Some(frame)
 }
@@ -318,7 +318,7 @@ fn association_response(sequence: u8, assigned_address: ShortAddress, status: u8
 fn associate_request() -> MlmeAssociateRequest {
     MlmeAssociateRequest {
         channel:         15,
-        coord_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+        coord_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
         capability_info: CapabilityInfo { allocate_address: true, ..Default::default() },
     }
 }
@@ -330,9 +330,9 @@ where
     T: TxOffload + 'static,
 {
     let mut core = core_of()?;
-    core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))).ok()?;
-    core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))).ok()?;
-    core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))).ok()?;
+    core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))).ok()?;
+    core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))).ok()?;
+    core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress::new(0x0000))).ok()?;
     core.set_pib(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true)).ok()?;
     Some(core)
 }
@@ -362,8 +362,8 @@ fn constructor_applies_pib_to_phy() {
     assert_eq!(
         core.phy().filter,
         Some(PhyAddressFilter {
-            pan_id:           PanId(0xFFFF),
-            short_address:    ShortAddress(0xFFFF),
+            pan_id:           PanId::new(0xFFFF),
+            short_address:    ShortAddress::new(0xFFFF),
             extended_address: IEEE,
         })
     );
@@ -381,12 +381,12 @@ fn failed_phy_update_does_not_commit_pib_state() {
 #[test]
 fn destination_filter_accepts_exact_and_broadcast_addresses() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
 
-    let exact = MacAddress::Short(PanId(0x1234), ShortAddress(0x5678));
-    let broadcast = MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF));
-    let other = MacAddress::Short(PanId(0x1234), ShortAddress(0x9ABC));
+    let exact = MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678));
+    let broadcast = MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF));
+    let other = MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x9ABC));
 
     assert!(core.accepts_destination(&exact));
     assert!(core.is_exact_destination(&exact));
@@ -398,7 +398,7 @@ fn destination_filter_accepts_exact_and_broadcast_addresses() {
 #[test]
 fn unassociated_address_is_not_an_exact_broadcast_match() {
     let core = assert_some!(core());
-    let broadcast = MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF));
+    let broadcast = MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF));
 
     assert!(core.accepts_destination(&broadcast));
     assert!(!core.is_exact_destination(&broadcast));
@@ -410,7 +410,7 @@ fn promiscuous_mode_disables_hardware_and_software_filtering() {
     assert_ok!(core.set_pib(PibAttribute::MacPromiscuousMode, PibValue::Bool(true)));
 
     assert_eq!(core.phy().filter, None);
-    assert!(core.accepts_destination(&MacAddress::Short(PanId(0x1111), ShortAddress(0x2222))));
+    assert!(core.accepts_destination(&MacAddress::Short(PanId::new(0x1111), ShortAddress::new(0x2222))));
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn active_scan_collects_beacon_and_restores_radio_config() {
 
     let confirm = assert_ok!(block_on(core.scan(&MlmeScanRequest {
         scan_type:     ScanType::Active,
-        channel_mask:  ChannelMask(1 << 15),
+        channel_mask:  ChannelMask::new(1 << 15),
         scan_duration: 3,
     })));
 
@@ -503,7 +503,7 @@ fn ed_scan_uses_phy_measurement_and_restores_channel() {
 
     let confirm = assert_ok!(block_on(core.scan(&MlmeScanRequest {
         scan_type:     ScanType::Ed,
-        channel_mask:  ChannelMask(1 << 20),
+        channel_mask:  ChannelMask::new(1 << 20),
         scan_duration: 2,
     })));
 
@@ -520,7 +520,7 @@ fn scan_rejects_invalid_duration_without_changing_filter() {
     assert!(matches!(
         block_on(core.scan(&MlmeScanRequest {
             scan_type:     ScanType::Active,
-            channel_mask:  ChannelMask(1 << 15),
+            channel_mask:  ChannelMask::new(1 << 15),
             scan_duration: 15,
         })),
         Err(MacError::InvalidParameter)
@@ -532,15 +532,15 @@ fn scan_rejects_invalid_duration_without_changing_filter() {
 #[test]
 fn transmit_data_uses_shared_frame_builder_and_ack_engine() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
     assert_ok!(
         core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255)))))
     );
 
     let confirm = assert_ok!(block_on(core.transmit_data(&McpsDataRequest {
         src_addr_mode: AddressMode::Short,
-        dst_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+        dst_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
         payload:       &[0xAA, 0xBB],
         msdu_handle:   7,
         tx_options:    TxOptions { ack_tx: true, ..TxOptions::default() },
@@ -553,14 +553,14 @@ fn transmit_data_uses_shared_frame_builder_and_ack_engine() {
 #[test]
 fn receive_data_sends_software_ack_for_exact_unicast() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xCC],
         sequence:      0x2A,
         src_addr_mode: AddressMode::Short,
@@ -580,7 +580,7 @@ fn receive_data_sends_software_ack_for_exact_unicast() {
 #[cfg(feature = "rx-rssi")]
 fn received_frame_rssi_reaches_the_indication() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
     let gpdf = [
         0x01, 0x08, 0xA7, 0xFF, 0xFF, 0xFF, 0xFF, // MAC header, seq 0xA7
         0x8C, 0x10, 0x32, 0x54, 0x76, 0x98, 0x20, // NWK FC v3, SrcID, Off
@@ -608,7 +608,7 @@ fn received_frame_rssi_reaches_the_indication() {
 #[cfg(feature = "green-power")]
 fn gpdf_broadcast_is_delivered_with_its_mac_sequence() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
     let gpdf = [
         0x01, 0x08, 0xA7, 0xFF, 0xFF, 0xFF, 0xFF, // MAC header, seq 0xA7
         0x8C, 0x10, 0x32, 0x54, 0x76, 0x98, 0x20, // NWK FC v3, SrcID, Off
@@ -619,7 +619,7 @@ fn gpdf_broadcast_is_delivered_with_its_mac_sequence() {
 
     assert_eq!(indication.payload.as_slice(), &gpdf[7..]);
     assert_eq!(indication.payload.mac_sequence(), 0xA7);
-    assert!(matches!(indication.src_address, MacAddress::Short(_, ShortAddress(0xFFFF))));
+    assert!(matches!(indication.src_address, MacAddress::Short(_, ShortAddress::BROADCAST)));
 }
 
 #[test]
@@ -628,7 +628,7 @@ fn transmit_data_clears_ack_request_for_broadcast() {
 
     assert_ok!(block_on(core.transmit_data(&McpsDataRequest {
         src_addr_mode: AddressMode::Extended,
-        dst_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
+        dst_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0xFFFF)),
         payload:       &[0xAA],
         msdu_handle:   8,
         tx_options:    TxOptions { ack_tx: true, ..TxOptions::default() },
@@ -641,13 +641,13 @@ fn transmit_data_clears_ack_request_for_broadcast() {
 #[test]
 fn receive_data_never_acks_broadcast() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0xFFFF)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xDD],
         sequence:      0x2B,
         src_addr_mode: AddressMode::Short,
@@ -664,14 +664,14 @@ fn receive_data_never_acks_broadcast() {
 fn hardware_auto_ack_suppresses_software_ack() {
     let mut core = assert_some!(core());
     core.phy_mut().capabilities.hardware_auto_ack = true;
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xEE],
         sequence:      0x2C,
         src_addr_mode: AddressMode::Short,
@@ -736,10 +736,10 @@ fn the_same_dsn_from_another_sender_or_after_the_window_is_a_new_frame() {
 fn frames_without_an_ack_request_are_never_retransmissions() {
     let bytes = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   false,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(TO_ROUTER)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(TO_ROUTER)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0011),
+        own_short:     ShortAddress::new(0x0011),
         payload:       &[0xEE],
         sequence:      0x2A,
         src_addr_mode: AddressMode::Short,
@@ -817,8 +817,8 @@ fn without_the_filter_a_parent_leaves_repeats_to_the_nwk_layer() {
 #[test]
 fn an_end_device_leaves_repeats_to_the_nwk_layer() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
     for _ in 0..2_u8 {
         assert_ok!(
             core.phy_mut().rx_frames.push_back(Ok(Some(assert_some!(unicast_data(0x2A, 0x0000, 0x5678, 0xCC)))))
@@ -835,7 +835,7 @@ fn an_end_device_leaves_repeats_to_the_nwk_layer() {
 #[test]
 fn association_accepts_a_direct_response_and_commits_pib_state() {
     let mut core = assert_some!(core());
-    let response = assert_some!(association_response(0x44, ShortAddress(0x5678), 0));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0x5678), 0));
     assert_ok!(
         core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255)))))
     );
@@ -844,9 +844,9 @@ fn association_accepts_a_direct_response_and_commits_pib_state() {
     let confirm = assert_ok!(block_on(core.associate(&associate_request())));
 
     assert_eq!(confirm.status, AssociationStatus::Success);
-    assert_eq!(confirm.short_address, ShortAddress(0x5678));
-    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0x5678)));
-    assert_eq!(core.get_pib(PibAttribute::MacCoordShortAddress), PibValue::ShortAddress(ShortAddress(0x0000)));
+    assert_eq!(confirm.short_address, ShortAddress::new(0x5678));
+    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0x5678)));
+    assert_eq!(core.get_pib(PibAttribute::MacCoordShortAddress), PibValue::ShortAddress(ShortAddress::new(0x0000)));
     assert_eq!(core.get_pib(PibAttribute::MacAssociatedPanCoord), PibValue::Bool(true));
     assert_eq!(core.phy().channel, 15);
     assert_eq!(core.phy().sent_acks.as_slice(), [(0x44, false)]);
@@ -855,7 +855,7 @@ fn association_accepts_a_direct_response_and_commits_pib_state() {
 #[test]
 fn association_uses_a_response_retained_during_the_ack_window() {
     let mut core = assert_some!(core());
-    let response = assert_some!(association_response(0x44, ShortAddress(0x5678), 0));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0x5678), 0));
     assert_ok!(core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&response, 210))))));
     assert_ok!(
         core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255)))))
@@ -864,7 +864,7 @@ fn association_uses_a_response_retained_during_the_ack_window() {
     let confirm = assert_ok!(block_on(core.associate(&associate_request())));
 
     assert_eq!(confirm.status, AssociationStatus::Success);
-    assert_eq!(confirm.short_address, ShortAddress(0x5678));
+    assert_eq!(confirm.short_address, ShortAddress::new(0x5678));
     assert_eq!(core.phy().tx_attempts, 1);
     assert_eq!(core.phy().sent_acks.as_slice(), [(0x44, false)]);
 }
@@ -874,13 +874,13 @@ fn retained_association_response_is_taken_without_reordering() {
     let mut core = assert_some!(core());
     assert_ok!(core.prepare_association(&associate_request()));
     let data = |tag: u8| PhyRxFrame::from_slice(&[0x41, 0x88, tag], 200).ok();
-    let response = assert_some!(association_response(0x44, ShortAddress(0x5678), 0));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0x5678), 0));
     core.pending_rx.push_back(assert_some!(data(1)));
     core.pending_rx.push_back(assert_ok!(PhyRxFrame::from_slice(&response, 210)));
     core.pending_rx.push_back(assert_some!(data(2)));
     core.pending_rx.push_back(assert_some!(data(3)));
 
-    assert_eq!(core.take_pending_association_response(), Some((ShortAddress(0x5678), 0)));
+    assert_eq!(core.take_pending_association_response(), Some((ShortAddress::new(0x5678), 0)));
     assert_eq!(core.take_pending_association_response(), None);
     let mut order = heapless::Vec::<u8, 4>::new();
     while let Some(frame) = core.pending_rx.pop_front() {
@@ -892,7 +892,7 @@ fn retained_association_response_is_taken_without_reordering() {
 #[test]
 fn association_polls_for_an_indirect_response() {
     let mut core = assert_some!(core());
-    let response = assert_some!(association_response(0x44, ShortAddress(0x5678), 0));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0x5678), 0));
     for frame in [
         Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255))),
         None,
@@ -905,7 +905,7 @@ fn association_polls_for_an_indirect_response() {
     let confirm = assert_ok!(block_on(core.associate(&associate_request())));
 
     assert_eq!(confirm.status, AssociationStatus::Success);
-    assert_eq!(confirm.short_address, ShortAddress(0x5678));
+    assert_eq!(confirm.short_address, ShortAddress::new(0x5678));
     assert_eq!(core.phy().tx_attempts, 2);
 }
 
@@ -913,7 +913,7 @@ fn association_polls_for_an_indirect_response() {
 fn association_poll_keeps_the_backend_window_when_data_polls_are_shortened() {
     let mut core = assert_some!(core());
     core.phy_mut().poll_wait_us = Some(1_000);
-    let response = assert_some!(association_response(0x44, ShortAddress(0x5678), 0));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0x5678), 0));
     for frame in [
         Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255))),
         None,
@@ -935,13 +935,13 @@ fn association_poll_keeps_the_backend_window_when_data_polls_are_shortened() {
 #[test]
 fn association_captures_and_acks_post_response_data() {
     let mut core = assert_some!(core());
-    let response = assert_some!(association_response(0x44, ShortAddress(0x5678), 0));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0x5678), 0));
     let transport_key = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xA5, 0x5A],
         sequence:      0x55,
         src_addr_mode: AddressMode::Short,
@@ -967,14 +967,14 @@ fn association_captures_and_acks_post_response_data() {
 #[test]
 fn post_association_window_keeps_the_transport_key_ahead_of_a_broadcast_burst() {
     let mut core = assert_some!(core());
-    let response = assert_some!(association_response(0x44, ShortAddress(0x5678), 0));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0x5678), 0));
     let data = |sequence: u8, destination: u16, payload: u8, ack: bool| {
         build_data_frame(&DataFrame {
             ack_request: ack,
-            dst_address: &MacAddress::Short(PanId(0x1234), ShortAddress(destination)),
+            dst_address: &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(destination)),
             frame_pending: false,
             own_extended: &[0; 8],
-            own_short: ShortAddress(0x0000),
+            own_short: ShortAddress::new(0x0000),
             payload: &[payload],
             sequence,
             src_addr_mode: AddressMode::Short,
@@ -1005,7 +1005,7 @@ fn post_association_window_keeps_the_transport_key_ahead_of_a_broadcast_burst() 
 #[test]
 fn post_association_capture_error_is_reported_by_the_next_poll() {
     let mut core = assert_some!(core());
-    let response = assert_some!(association_response(0x44, ShortAddress(0x5678), 0));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0x5678), 0));
     assert_ok!(
         core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255)))))
     );
@@ -1023,7 +1023,7 @@ fn post_association_capture_error_is_reported_by_the_next_poll() {
 #[test]
 fn association_denial_does_not_assign_a_short_address() {
     let mut core = assert_some!(core());
-    let response = assert_some!(association_response(0x44, ShortAddress(0xFFFE), 1));
+    let response = assert_some!(association_response(0x44, ShortAddress::new(0xFFFE), 1));
     assert_ok!(
         core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255)))))
     );
@@ -1032,7 +1032,7 @@ fn association_denial_does_not_assign_a_short_address() {
     let confirm = assert_ok!(block_on(core.associate(&associate_request())));
 
     assert_eq!(confirm.status, AssociationStatus::PanAtCapacity);
-    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
+    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0xFFFF)));
     assert_eq!(core.get_pib(PibAttribute::MacAssociatedPanCoord), PibValue::Bool(false));
 }
 
@@ -1040,7 +1040,7 @@ fn association_denial_does_not_assign_a_short_address() {
 fn association_rejects_a_broadcast_coordinator() {
     let mut core = assert_some!(core());
     let mut request = associate_request();
-    request.coord_address = MacAddress::Short(PanId(0x1234), ShortAddress::BROADCAST);
+    request.coord_address = MacAddress::Short(PanId::new(0x1234), ShortAddress::BROADCAST);
 
     assert!(matches!(block_on(core.associate(&request)), Err(MacError::InvalidParameter)));
     assert_eq!(core.phy().tx_attempts, 0);
@@ -1055,15 +1055,15 @@ fn disassociation_notifies_the_parent_before_clearing_state() {
     );
 
     assert_ok!(block_on(core.disassociate(&MlmeDisassociateRequest {
-        device_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+        device_address: MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
         reason:         DisassociateReason::DeviceLeave,
         tx_indirect:    false,
     })));
 
     assert_eq!(core.phy().tx_attempts, 1);
     assert_eq!(core.phy().last_tx.last(), Some(&0x02));
-    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
-    assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId(0xFFFF)));
+    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0xFFFF)));
+    assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId::new(0xFFFF)));
     assert_eq!(core.get_pib(PibAttribute::MacAssociatedPanCoord), PibValue::Bool(false));
     assert_eq!(core.phy().channel, 11);
 }
@@ -1074,14 +1074,14 @@ fn indirect_disassociation_is_rejected_without_changing_state() {
 
     assert!(matches!(
         block_on(core.disassociate(&MlmeDisassociateRequest {
-            device_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+            device_address: MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
             reason:         DisassociateReason::DeviceLeave,
             tx_indirect:    true,
         })),
         Err(MacError::Unsupported)
     ));
     assert_eq!(core.phy().tx_attempts, 0);
-    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0x5678)));
+    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0x5678)));
 }
 
 #[test]
@@ -1090,14 +1090,14 @@ fn failed_disassociation_notification_still_clears_local_state() {
 
     assert!(matches!(
         block_on(core.disassociate(&MlmeDisassociateRequest {
-            device_address: MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+            device_address: MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
             reason:         DisassociateReason::DeviceLeave,
             tx_indirect:    false,
         })),
         Err(MacError::NoAck)
     ));
-    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
-    assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId(0xFFFF)));
+    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0xFFFF)));
+    assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId::new(0xFFFF)));
     assert_eq!(core.get_pib(PibAttribute::MacAssociatedPanCoord), PibValue::Bool(false));
 }
 
@@ -1109,8 +1109,8 @@ fn default_reset_preserves_eui_and_restores_portable_pib_defaults() {
     assert_ok!(core.reset(true));
 
     assert_eq!(core.get_pib(PibAttribute::MacExtendedAddress), PibValue::ExtendedAddress(IEEE));
-    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0xFFFF)));
-    assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId(0xFFFF)));
+    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0xFFFF)));
+    assert_eq!(core.get_pib(PibAttribute::MacPanId), PibValue::PanId(PanId::new(0xFFFF)));
     assert_eq!(core.get_pib(PibAttribute::PhyCurrentChannel), PibValue::U8(11));
     assert_eq!(core.phy().channel, 11);
 }
@@ -1123,7 +1123,7 @@ fn non_default_reset_preserves_pib_and_clears_transient_receive_state() {
 
     assert_ok!(core.reset(false));
 
-    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress(0x5678)));
+    assert_eq!(core.get_pib(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0x5678)));
     assert!(core.pending_rx.is_empty());
     assert_eq!(core.pending_error, None);
 }
@@ -1147,8 +1147,8 @@ fn soft_mac_core_implements_the_end_device_mac_driver_surface() {
     assert!(!capabilities.router);
     assert!(!capabilities.hardware_security);
     assert_eq!(capabilities.max_payload, 102);
-    assert_eq!(capabilities.tx_power_min, TxPower(-8));
-    assert_eq!(capabilities.tx_power_max, TxPower(4));
+    assert_eq!(capabilities.tx_power_min, TxPower::new(-8));
+    assert_eq!(capabilities.tx_power_max, TxPower::new(4));
     assert_eq!(
         assert_ok!(block_on(MacDriver::mlme_get(&core, PibAttribute::MacExtendedAddress))),
         PibValue::ExtendedAddress(IEEE)
@@ -1158,9 +1158,9 @@ fn soft_mac_core_implements_the_end_device_mac_driver_surface() {
 #[test]
 fn poll_returns_none_when_parent_ack_has_no_pending_data() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
-    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress::new(0x0000))));
     assert_ok!(core.set_pib(PibAttribute::MacExtendedAddress, PibValue::ExtendedAddress([0; 8])));
     assert_ok!(
         core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255)))))
@@ -1173,15 +1173,15 @@ fn poll_returns_none_when_parent_ack_has_no_pending_data() {
 #[test]
 fn poll_returns_indirect_data_when_frame_pending_is_set() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
-    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress::new(0x0000))));
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xA1, 0xB2],
         sequence:      0x33,
         src_addr_mode: AddressMode::Short,
@@ -1202,40 +1202,40 @@ fn poll_response_ignores_traffic_not_sent_by_parent_to_us() {
     let mut core = assert_some!(associated_core());
     let neighbour_broadcast = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   false,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0xFFFF)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x1111),
+        own_short:     ShortAddress::new(0x1111),
         payload:       &[0xBB],
         sequence:      0x40,
         src_addr_mode: AddressMode::Short,
     }));
     let neighbour_unicast = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x2222),
+        own_short:     ShortAddress::new(0x2222),
         payload:       &[0xCC],
         sequence:      0x41,
         src_addr_mode: AddressMode::Short,
     }));
     let parent_broadcast = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   false,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0xFFFF)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0xFFFF)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xDD],
         sequence:      0x42,
         src_addr_mode: AddressMode::Short,
     }));
     let parent_unicast = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xEE],
         sequence:      0x43,
         src_addr_mode: AddressMode::Short,
@@ -1263,15 +1263,15 @@ fn poll_response_ignores_traffic_not_sent_by_parent_to_us() {
 #[test]
 fn poll_consumes_data_queued_during_the_ack_window() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
-    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress::new(0x0000))));
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   false,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xC3],
         sequence:      0x33,
         src_addr_mode: AddressMode::Short,
@@ -1290,14 +1290,14 @@ fn poll_consumes_data_queued_during_the_ack_window() {
 #[test]
 fn ack_window_immediately_acknowledges_queued_unicast_data() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xD4],
         sequence:      0x34,
         src_addr_mode: AddressMode::Short,
@@ -1320,9 +1320,9 @@ fn ack_window_immediately_acknowledges_queued_unicast_data() {
 #[test]
 fn poll_uses_short_source_once_when_assigned() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x5678))));
-    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x5678))));
+    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress::new(0x0000))));
     assert_ok!(
         core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255)))))
     );
@@ -1335,8 +1335,8 @@ fn poll_uses_short_source_once_when_assigned() {
 #[test]
 fn poll_uses_extended_source_before_short_assignment() {
     let mut core = assert_some!(core());
-    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId(0x1234))));
-    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))));
+    assert_ok!(core.set_pib(PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x1234))));
+    assert_ok!(core.set_pib(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress::new(0x0000))));
     assert_ok!(
         core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x01], 255)))))
     );
@@ -1363,7 +1363,7 @@ fn short_source_data_requires_an_assigned_address() {
     assert!(matches!(
         block_on(core.transmit_data(&McpsDataRequest {
             src_addr_mode: AddressMode::Short,
-            dst_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0x0000)),
+            dst_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
             payload:       &[0xAA],
             msdu_handle:   9,
             tx_options:    TxOptions::default(),
@@ -1442,10 +1442,10 @@ fn busy_software_ack_is_not_fatal() {
     core.phy_mut().ack_result = Err(PhyError::ChannelBusy);
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xCC],
         sequence:      0x2A,
         src_addr_mode: AddressMode::Short,
@@ -1464,10 +1464,10 @@ fn hardware_ack_error_other_than_busy_is_reported() {
     core.phy_mut().ack_result = Err(PhyError::Hardware);
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   true,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0xCC],
         sequence:      0x2A,
         src_addr_mode: AddressMode::Short,
@@ -1486,10 +1486,10 @@ fn extended_fallback_repeats_an_empty_short_poll_with_the_eui64() {
     let second = first.wrapping_add(1);
     let incoming = assert_ok!(build_data_frame(&DataFrame {
         ack_request:   false,
-        dst_address:   &MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+        dst_address:   &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
         frame_pending: false,
         own_extended:  &[0; 8],
-        own_short:     ShortAddress(0x0000),
+        own_short:     ShortAddress::new(0x0000),
         payload:       &[0x5A],
         sequence:      0x50,
         src_addr_mode: AddressMode::Short,
@@ -1567,7 +1567,7 @@ fn active_scan_skips_a_busy_channel_and_continues() {
 
     let confirm = assert_ok!(block_on(core.scan(&MlmeScanRequest {
         scan_type:     ScanType::Active,
-        channel_mask:  ChannelMask((1 << 15) | (1 << 16)),
+        channel_mask:  ChannelMask::new((1 << 15) | (1 << 16)),
         scan_duration: 3,
     })));
 
@@ -1652,7 +1652,7 @@ fn parent_start_programs_the_radio_and_rejects_coordinator_starts() {
 #[test]
 fn pan_coordinator_start_with_short_address_zero() {
     let mut core = assert_ok!(ParentCore::new_custom(TestPhy::new(), MacPib::new(IEEE, 1, 2)));
-    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x0000))));
+    assert_ok!(core.set_pib(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x0000))));
     let mut coordinator = router_start(25);
     coordinator.pan_coordinator = true;
     assert_ok!(block_on(MacDriver::mlme_start(&mut core, coordinator)));
@@ -1765,17 +1765,17 @@ fn parent_software_frame_pending_follows_indirect_data_queue() {
 fn parent_frame_pending_table_rejects_invalid_and_overflowing_children() {
     let mut core = assert_some!(parent_core());
     assert_eq!(
-        core.set_frame_pending(MacAddress::Short(PanId(0x9999), CHILD_SHORT), true),
+        core.set_frame_pending(MacAddress::Short(PanId::new(0x9999), CHILD_SHORT), true),
         Err(MacError::InvalidParameter)
     );
     assert_eq!(
-        core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(0xFFFF)), true),
+        core.set_frame_pending(MacAddress::Short(PAN, ShortAddress::new(0xFFFF)), true),
         Err(MacError::InvalidParameter)
     );
-    assert_ok!(core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(1)), true));
-    assert_ok!(core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(2)), true));
+    assert_ok!(core.set_frame_pending(MacAddress::Short(PAN, ShortAddress::new(1)), true));
+    assert_ok!(core.set_frame_pending(MacAddress::Short(PAN, ShortAddress::new(2)), true));
     assert_eq!(
-        core.set_frame_pending(MacAddress::Short(PAN, ShortAddress(3)), true),
+        core.set_frame_pending(MacAddress::Short(PAN, ShortAddress::new(3)), true),
         Err(MacError::TransactionOverflow)
     );
 }
@@ -1996,7 +1996,7 @@ fn parent_indirect_data_requires_an_indirect_unicast_in_our_pan() {
     let child = MacAddress::Short(PAN, CHILD_SHORT);
     assert_eq!(block_on(core.indirect_data(&request(child, false))).map(|_| ()), Err(MacError::InvalidParameter));
     assert_eq!(
-        block_on(core.indirect_data(&request(MacAddress::Short(PAN, ShortAddress(0xFFFF)), true))).map(|_| ()),
+        block_on(core.indirect_data(&request(MacAddress::Short(PAN, ShortAddress::new(0xFFFF)), true))).map(|_| ()),
         Err(MacError::InvalidParameter)
     );
 
@@ -2010,10 +2010,10 @@ fn parent_indirect_data_requires_an_indirect_unicast_in_our_pan() {
 fn unicast_data(sequence: u8, source: u16, destination: u16, payload: u8) -> Option<PhyRxFrame> {
     let frame = build_data_frame(&DataFrame {
         ack_request: true,
-        dst_address: &MacAddress::Short(PanId(0x1234), ShortAddress(destination)),
+        dst_address: &MacAddress::Short(PanId::new(0x1234), ShortAddress::new(destination)),
         frame_pending: false,
         own_extended: &[0; 8],
-        own_short: ShortAddress(source),
+        own_short: ShortAddress::new(source),
         payload: &[payload],
         sequence,
         src_addr_mode: AddressMode::Short,

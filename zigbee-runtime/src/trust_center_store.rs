@@ -1778,7 +1778,7 @@ fn decode_device(
         device: TrustCenterDevice {
             ieee_address,
             parent_address,
-            short_address: ShortAddress(u16::from_le_bytes([encoded[16], encoded[17]])),
+            short_address: ShortAddress::new(u16::from_le_bytes([encoded[16], encoded[17]])),
             link_key,
             key_origin,
             key_attributes,
@@ -1894,9 +1894,10 @@ fn decode_trailer(
 /// Whether one device entry holds its invariants.
 fn device_is_valid(stored: &PersistentTrustCenterDevice) -> bool {
     let device = stored.device;
-    let provisioned = device.parent_address == [0_u8; 8] && device.short_address == ShortAddress(0xFFFF);
-    let joined =
-        device.parent_address != [0_u8; 8] && device.parent_address != [0xFF_u8; 8] && device.short_address.0 <= 0xFFF7;
+    let provisioned = device.parent_address == [0_u8; 8] && device.short_address == ShortAddress::new(0xFFFF);
+    let joined = device.parent_address != [0_u8; 8]
+        && device.parent_address != [0xFF_u8; 8]
+        && device.short_address.get() <= 0xFFF7;
     device.active
         && device.ieee_address != [0_u8; 8]
         && device.ieee_address != [0xFF_u8; 8]
@@ -1923,7 +1924,7 @@ fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LE
     let device = stored.device;
     output[0..8].copy_from_slice(&device.ieee_address);
     output[8..16].copy_from_slice(&device.parent_address);
-    output[16..18].copy_from_slice(&device.short_address.0.to_le_bytes());
+    output[16..18].copy_from_slice(&device.short_address.get().to_le_bytes());
     output[18..34].copy_from_slice(&device.link_key);
     output[34] = encode_origin(device.key_origin);
     output[35] = encode_attributes(device.key_attributes);
@@ -2105,7 +2106,7 @@ mod tests {
                 device: TrustCenterDevice {
                     ieee_address: DEVICE,
                     parent_address: PARENT,
-                    short_address: ShortAddress(0x1234),
+                    short_address: ShortAddress::new(0x1234),
                     link_key: [0x44; 16],
                     key_origin: TrustCenterKeyOrigin::GeneratedUnique,
                     key_attributes: TrustCenterKeyAttributes::Verified,

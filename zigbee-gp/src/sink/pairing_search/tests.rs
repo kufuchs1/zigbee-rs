@@ -52,7 +52,7 @@ fn search_command(raw: &[u8]) -> ServerCommand<'_> {
 /// The GP Pairing the sink answers the GP Pairing Search `raw` with, and
 /// where it goes.
 fn search(sink: &mut TestSink, raw: &[u8]) -> Option<(DestAddr, Pairing)> {
-    let result = sink.on_server_command(&mut SoftwareAesProvider, &search_command(raw), 0);
+    let result = sink.on_server_command(&mut SoftwareAesProvider::new(), &search_command(raw), 0);
     assert_eq!(result, Ok((zcl_status::SUCCESS, None)));
     let tx = sink.poll(0)?.tx;
     assert!(sink.poll(0).is_none());
@@ -100,6 +100,6 @@ fn no_answer_without_a_matching_pairing() {
     let (_, pairing) = assert_some!(search(&mut sink, &[0x08, 0x00, 0x41, 0x3E, 0x1D, 0x7C]));
     assert_eq!(pairing.sink, PairingSink::Unicast { ieee: [1, 2, 3, 4, 5, 6, 7, 8], nwk: 0x6A1D });
     // Malformed.
-    let malformed = sink.on_server_command(&mut SoftwareAesProvider, &search_command(&[0x08, 0x00, 0x79]), 0);
+    let malformed = sink.on_server_command(&mut SoftwareAesProvider::new(), &search_command(&[0x08, 0x00, 0x79]), 0);
     assert_eq!(malformed, Err(Error::Truncated));
 }

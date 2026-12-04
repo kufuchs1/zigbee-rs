@@ -71,7 +71,7 @@ fn frame(level: SecurityLevel, counter: u32, rx_after_tx: bool, command: u8, pay
         frame_counter: counter,
     };
     let len = security::build_gpdf(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         level.is_protected().then_some(&KEY),
         &params,
         counter.truncate(),
@@ -86,8 +86,14 @@ fn frame(level: SecurityLevel, counter: u32, rx_after_tx: bool, command: u8, pay
 /// TC-LK protected when `wrapped`, and outgoing counter `counter`.
 fn commissioning_payload(counter: u32, wrapped: bool) -> Result<heapless::Vec<u8, 64>> {
     let key = if wrapped {
-        let wrapped_key =
-            security::wrap_key(&mut SoftwareAesProvider, &DEFAULT_TC_LINK_KEY, &GPD, Direction::FromGpd, 0, &KEY)?;
+        let wrapped_key = security::wrap_key(
+            &mut SoftwareAesProvider::new(),
+            &DEFAULT_TC_LINK_KEY,
+            &GPD,
+            Direction::FromGpd,
+            0,
+            &KEY,
+        )?;
         (wrapped_key.key, Some(u32::from_le_bytes(wrapped_key.mic)))
     } else {
         (KEY, None)
@@ -147,7 +153,7 @@ fn commissioned() -> Option<TestSink> {
     discard_tx(&mut sink, 0);
     let commissioning =
         frame(SecurityLevel::None, 1, false, cmd::COMMISSIONING, &commissioning_payload(10, true).ok()?);
-    let outcome = sink.on_gpdf(&mut SoftwareAesProvider, &commissioning.ok()?.gpdf().ok()?, 100);
+    let outcome = sink.on_gpdf(&mut SoftwareAesProvider::new(), &commissioning.ok()?.gpdf().ok()?, 100);
     assert_eq!(outcome, SinkOutcome::Commissioned);
     Some(sink)
 }
@@ -251,7 +257,7 @@ fn a_local_window_times_out_even_when_exiting_on_first_pairing() {
     assert_eq!(payload.first().map(|options| options & 0x01), Some(0), "exit");
     // GP Sink Commissioning Mode from the network keeps the exit mode:
     // no window.
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     let enter = SinkCommissioningMode {
         options:               sink_commissioning_options::ACTION | sink_commissioning_options::INVOLVE_PROXIES,
         gpm_addr_for_security: 0xFFFF,
@@ -344,7 +350,7 @@ fn direct_commissioning_stores_entry_pairs_and_announces_the_alias() {
 #[test]
 fn secured_toggle_is_translated_and_replays_are_rejected() {
     let mut sink = assert_some!(commissioned());
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     let toggle = assert_ok!(frame(SecurityLevel::Encrypted, 11, false, 0x22, &[]));
     let toggle_gpdf = assert_ok!(toggle.gpdf());
     assert_eq!(sink.on_gpdf(&mut aes, &toggle_gpdf, 200), SinkOutcome::Translated);
@@ -414,7 +420,7 @@ fn notification(counter: u32, command: u8, proxy_info: ProxyInfo) -> Result<heap
 fn notifications_from_proxies_are_translated_once() {
     let mut sink = assert_some!(commissioned());
     discard_tx(&mut sink, 100);
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     let on = assert_ok!(notification(20, 0x21, ProxyInfo::None));
     assert_eq!(
         sink.on_server_command(&mut aes, &server_command(PROXY, false, server_cmd::NOTIFICATION, &on), 1000),
@@ -448,7 +454,7 @@ fn notifications_from_proxies_are_translated_once() {
 fn unicast_notifications_get_a_notification_response() {
     let mut sink = assert_some!(commissioned());
     discard_tx(&mut sink, 100);
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     // Not paired in full unicast: no response.
     let groupcast = assert_ok!(notification(30, 0x21, ProxyInfo::None));
     assert_ok!(sink.on_server_command(
@@ -516,7 +522,7 @@ fn commissioning_notification(
 #[test]
 fn commissioning_notification_commissions_outside_radio_range() {
     let mut sink = default_sink();
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     let payload = assert_ok!(commissioning_payload(10, false));
     let notification = assert_ok!(commissioning_notification(3, false, cmd::COMMISSIONING, &payload, None));
     let command = server_command(PROXY, false, server_cmd::COMMISSIONING_NOTIFICATION, &notification);
@@ -539,7 +545,7 @@ fn commissioning_notification_commissions_outside_radio_range() {
 #[test]
 fn bidirectional_commissioning_completes_on_tunnelled_success() {
     let mut sink = default_sink();
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     assert_ok!(sink.enter_commissioning(0, false));
     let payload = assert_ok!(commissioning_payload(10, true));
     let notification = assert_ok!(commissioning_notification(3, true, cmd::COMMISSIONING, &payload, None));
@@ -595,7 +601,7 @@ fn bidirectional_commissioning_completes_on_tunnelled_success() {
 #[test]
 fn direct_bidirectional_commissioning_needs_a_local_temp_master() {
     let mut sink = default_sink();
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     assert_ok!(sink.enter_commissioning(0, false));
     let payload = assert_ok!(commissioning_payload(10, true));
     let first = assert_ok!(frame(SecurityLevel::None, 1, true, cmd::COMMISSIONING, &payload));
@@ -612,7 +618,7 @@ fn direct_bidirectional_commissioning_needs_a_local_temp_master() {
 
 #[test]
 fn security_policy_is_enforced_at_commissioning() {
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     let unprotected = CommissioningPayload {
         device_id:              0x02,
         mac_seq_num_capability: true,
@@ -669,7 +675,7 @@ fn decommissioning_removes_the_gpd_everywhere() {
     discard_tx(&mut sink, 100);
     while sink.take_group_change().is_some() {}
     assert!(sink.take_dirty());
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     let decommissioning = assert_ok!(frame(SecurityLevel::Encrypted, 11, false, cmd::DECOMMISSIONING, &[]));
     assert_eq!(sink.on_gpdf(&mut aes, &assert_ok!(decommissioning.gpdf()), 200), SinkOutcome::Decommissioned);
     assert_eq!(sink.entries(), []);
@@ -698,7 +704,7 @@ fn send_table_request(sink: &mut TestSink, request: SinkTableRequest, unicast: b
     let encoded = buf.get(..len)?;
     assert_eq!(SinkTableRequest::decode(encoded), Ok(request));
     let command = server_command(0x0000, unicast, server_cmd::SINK_TABLE_REQUEST, encoded);
-    sink.on_server_command(&mut SoftwareAesProvider, &command, 0).ok()?;
+    sink.on_server_command(&mut SoftwareAesProvider::new(), &command, 0).ok()?;
     Some(())
 }
 
@@ -811,7 +817,9 @@ fn send_commissioning_mode(sink: &mut TestSink, options: u8, gpm: u16, endpoint:
     let encoded = buf.get(..len)?;
     assert_eq!(SinkCommissioningMode::decode(encoded), Ok(mode));
     let command = server_command(0, true, server_cmd::SINK_COMMISSIONING_MODE, encoded);
-    sink.on_server_command(&mut SoftwareAesProvider, &command, 0).ok().map(|(response_status, _)| response_status)
+    sink.on_server_command(&mut SoftwareAesProvider::new(), &command, 0)
+        .ok()
+        .map(|(response_status, _)| response_status)
 }
 
 #[test]
@@ -836,7 +844,7 @@ fn sink_commissioning_mode_command() {
     assert!(!sink.in_commissioning_mode());
     // Translation Table and Pairing Configuration are not supported.
     let command = server_command(0, true, server_cmd::TRANSLATION_TABLE_REQUEST, &[0]);
-    assert_eq!(sink.on_server_command(&mut SoftwareAesProvider, &command, 0), Err(Error::Unsupported));
+    assert_eq!(sink.on_server_command(&mut SoftwareAesProvider::new(), &command, 0), Err(Error::Unsupported));
 }
 
 #[test]
@@ -849,7 +857,7 @@ fn restore_skips_protected_counters_ahead() {
     let mut rebooted = default_sink();
     assert_ok!(rebooted.restore(stored));
     assert_eq!(assert_some!(rebooted.entries().first()).frame_counter, 10 + DEFAULT_SINK_COUNTER_PERSIST_STRIDE - 1);
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     let replay = assert_ok!(frame(SecurityLevel::Encrypted, 11, false, 0x22, &[]));
     assert_eq!(rebooted.on_gpdf(&mut aes, &assert_ok!(replay.gpdf()), 0), SinkOutcome::Dropped(SinkDrop::Stale));
     let next = assert_ok!(frame(SecurityLevel::Encrypted, 10 + DEFAULT_SINK_COUNTER_PERSIST_STRIDE, false, 0x22, &[]));
@@ -883,7 +891,7 @@ fn toggle_or_report(sink: &mut TestSink, toggle: bool, counter: u32, now: u32) -
     } else {
         frame(SecurityLevel::Encrypted, counter, false, 0xA0, &REPORT)
     }?;
-    let outcome = sink.on_gpdf(&mut SoftwareAesProvider, &received.gpdf()?, now);
+    let outcome = sink.on_gpdf(&mut SoftwareAesProvider::new(), &received.gpdf()?, now);
     while sink.take_command().is_some() {}
     while sink.take_event().is_some() {}
     Ok(outcome)
@@ -942,7 +950,7 @@ fn reboot_after_1_2_64_65_frames_in_both_modes() {
 #[test]
 fn repeated_commissioning_follows_the_counter_stride() {
     let mut sink = sink(SinkConfig { exit_mode: exit_mode_attr::ON_WINDOW_EXPIRATION, ..SinkConfig::default() });
-    let mut aes = SoftwareAesProvider;
+    let mut aes = SoftwareAesProvider::new();
     assert_ok!(sink.enter_commissioning(0, false));
     for (index, (counter, dirty)) in (0_u32..).zip([(10, true), (11, false), (12, false), (5, true)]) {
         let payload = assert_ok!(commissioning_payload(counter, true));
@@ -970,7 +978,7 @@ fn full_table_reports_a_failed_commissioning() {
     let payload = assert_ok!(commissioning_payload(10, true));
     let commissioning = assert_ok!(frame(SecurityLevel::None, 1, false, cmd::COMMISSIONING, &payload));
     assert_eq!(
-        sink.on_gpdf(&mut SoftwareAesProvider, &assert_ok!(commissioning.gpdf()), 0),
+        sink.on_gpdf(&mut SoftwareAesProvider::new(), &assert_ok!(commissioning.gpdf()), 0),
         SinkOutcome::Dropped(SinkDrop::TableFull)
     );
     assert_eq!(

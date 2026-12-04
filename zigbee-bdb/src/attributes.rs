@@ -11,21 +11,22 @@ use zigbee_types::{ChannelMask, IeeeAddress};
 /// BDB primary channel set: channels 11, 15, 20, 25.
 ///
 /// These are scanned first during network steering / formation.
-pub const BDB_PRIMARY_CHANNEL_SET: ChannelMask = ChannelMask((1 << 11) | (1 << 15) | (1 << 20) | (1 << 25)); // 0x0210_8800
+pub const BDB_PRIMARY_CHANNEL_SET: ChannelMask = ChannelMask::new((1 << 11) | (1 << 15) | (1 << 20) | (1 << 25)); // 0x0210_8800
 
 /// BDB secondary channel set: all 2.4 GHz channels except the primary set.
-pub const BDB_SECONDARY_CHANNEL_SET: ChannelMask = ChannelMask(ChannelMask::ALL_2_4GHZ.0 & !BDB_PRIMARY_CHANNEL_SET.0); // 0x05EF_7000
+pub const BDB_SECONDARY_CHANNEL_SET: ChannelMask =
+    ChannelMask::new(ChannelMask::ALL_2_4GHZ.bits() & !BDB_PRIMARY_CHANNEL_SET.bits()); // 0x05EF_7000
 
 /// Common low-interference Zigbee channels, including channel 15.
 ///
 /// Steering gives channel 15 its own first scan, then scans the remaining
 /// channels in this set before falling back to the rest of the 2.4 GHz band.
 pub const BDB_POPULAR_CHANNEL_SET: ChannelMask =
-    ChannelMask((1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25) | (1 << 26));
+    ChannelMask::new((1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25) | (1 << 26));
 
 /// All 2.4 GHz channels not included in [`BDB_POPULAR_CHANNEL_SET`].
 pub const BDB_POPULAR_CHANNEL_FALLBACK_SET: ChannelMask =
-    ChannelMask(ChannelMask::ALL_2_4GHZ.0 & !BDB_POPULAR_CHANNEL_SET.0);
+    ChannelMask::new(ChannelMask::ALL_2_4GHZ.bits() & !BDB_POPULAR_CHANNEL_SET.bits());
 
 /// BDB minimum commissioning time for Finding & Binding (seconds).
 pub const BDB_MIN_COMMISSIONING_TIME: u16 = 180;

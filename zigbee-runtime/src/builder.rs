@@ -271,7 +271,7 @@ impl<M: MacDriver> DeviceBuilder<M> {
 
         let mut bdb = BdbLayer::new(zdo);
         bdb.attributes_mut().primary_channel_set = self.channel_mask;
-        bdb.attributes_mut().secondary_channel_set = ChannelMask(0);
+        bdb.attributes_mut().secondary_channel_set = ChannelMask::new(0);
         let identify_clusters = build_identify_clusters(&self.endpoints);
         let basic_cluster = BasicCluster::new_with_application_version(
             self.manufacturer_name,
@@ -337,7 +337,7 @@ impl<M: MacDriver> DeviceBuilder<M> {
         // `bdb_slot`, and nothing else refers to it while `bdb` is used.
         let bdb = unsafe { &mut *bdb_slot };
         bdb.attributes_mut().primary_channel_set = channel_mask;
-        bdb.attributes_mut().secondary_channel_set = ChannelMask(0);
+        bdb.attributes_mut().secondary_channel_set = ChannelMask::new(0);
 
         let nwk = bdb.zdo_mut().aps_mut().nwk_mut();
         nwk.set_rx_on_when_idle(rx_on);

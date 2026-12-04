@@ -97,7 +97,7 @@ And `ApsAddress` carries the actual address value:
 
 ```rust
 pub enum ApsAddress {
-    Short(ShortAddress),    // e.g. ShortAddress(0x1A2B)
+    Short(ShortAddress),    // e.g. ShortAddress::new(0x1A2B)
     Extended(IeeeAddress),  // e.g. [0x00, 0x12, …, 0xFF]
     Group(u16),             // e.g. 0x0001
 }
@@ -118,7 +118,7 @@ let payload = [0x01, 0x00]; // ZCL frame bytes
 
 let req = ApsdeDataRequest {
     dst_addr_mode: ApsAddressMode::Short,
-    dst_address: ApsAddress::Short(ShortAddress(0x1A2B)),
+    dst_address: ApsAddress::Short(ShortAddress::new(0x1A2B)),
     dst_endpoint: 1,
     profile_id: 0x0104,        // Home Automation
     cluster_id: 0x0006,        // On/Off cluster
@@ -145,7 +145,7 @@ With indirect addressing you don't specify a destination at all; the
 ```rust
 let req = ApsdeDataRequest {
     dst_addr_mode: ApsAddressMode::Indirect,
-    dst_address: ApsAddress::Short(ShortAddress(0x0000)), // ignored
+    dst_address: ApsAddress::Short(ShortAddress::new(0x0000)), // ignored
     dst_endpoint: 0,  // ignored — determined by binding table
     profile_id: 0x0104,
     cluster_id: 0x0006,
@@ -837,7 +837,7 @@ aps.binding_table_mut().add(entry).unwrap();
 let report_payload = build_zcl_report(temperature);
 let req = ApsdeDataRequest {
     dst_addr_mode: ApsAddressMode::Indirect,
-    dst_address: ApsAddress::Short(ShortAddress(0)),
+    dst_address: ApsAddress::Short(ShortAddress::new(0)),
     dst_endpoint: 0,
     profile_id: 0x0104,
     cluster_id: 0x0402,

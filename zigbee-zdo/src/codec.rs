@@ -48,7 +48,7 @@ impl<'data> Reader<'data> {
     /// # Errors
     ///
     /// [`ZdoError::InvalidLength`] when fewer than two bytes are left.
-    pub fn short_address(&mut self) -> Result<ShortAddress, ZdoError> { self.u16().map(ShortAddress) }
+    pub fn short_address(&mut self) -> Result<ShortAddress, ZdoError> { self.u16().map(ShortAddress::new) }
 
     /// The next `len` bytes.
     ///
@@ -116,7 +116,7 @@ impl<'buf> Writer<'buf> {
     /// # Errors
     ///
     /// [`ZdoError::BufferTooSmall`] when it does not fit.
-    pub fn short_address(&mut self, address: ShortAddress) -> Result<(), ZdoError> { self.u16(address.0) }
+    pub fn short_address(&mut self, address: ShortAddress) -> Result<(), ZdoError> { self.u16(address.get()) }
 
     /// Count `len` bytes a nested serializer wrote into [`Self::tail`].
     ///

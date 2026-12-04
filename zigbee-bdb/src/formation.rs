@@ -159,12 +159,12 @@ impl<M: MacDriver> BdbLayer<M> {
         let channel_sets = [self.attributes.primary_channel_set, self.attributes.secondary_channel_set];
 
         for (idx, &channel_mask) in channel_sets.iter().enumerate() {
-            if channel_mask.0 == 0 {
+            if channel_mask.bits() == 0 {
                 continue;
             }
 
             let set_name = if idx == 0 { "primary" } else { "secondary" };
-            log::debug!("[BDB:Formation] Trying {set_name} channels: 0x{:08X}", channel_mask.0);
+            log::debug!("[BDB:Formation] Trying {set_name} channels: 0x{:08X}", channel_mask.bits());
 
             match self.zdo.nlme_network_formation(channel_mask, self.attributes.scan_duration).await {
                 Ok(()) => {
@@ -207,12 +207,12 @@ impl<M: MacDriver> BdbLayer<M> {
         let nib = self.zdo.nwk().nib();
         let state = NetworkSecurityState {
             extended_pan_id: nib.extended_pan_id,
-            pan_id: nib.pan_id.0,
-            short_address: nib.network_address.0,
+            pan_id: nib.pan_id.get(),
+            short_address: nib.network_address.get(),
             ieee_address: nib.ieee_address,
             channel: nib.logical_channel,
             depth: nib.depth,
-            parent_address: nib.parent_address.0,
+            parent_address: nib.parent_address.get(),
             update_id: nib.update_id,
             update_id_valid: nib.update_id_valid,
             network_key: nwk_key,
@@ -338,7 +338,7 @@ mod tests {
         let mut persist_calls = 0_u32;
         let mut persistence = |state: &NetworkSecurityState| {
             persist_calls += 1;
-            assert_eq!(state.short_address, ShortAddress::COORDINATOR.0);
+            assert_eq!(state.short_address, ShortAddress::COORDINATOR.get());
             assert_eq!(state.ieee_address, IEEE);
             assert_eq!(state.trust_center_address, IEEE);
             Err(SecurityPersistenceError::Storage)
@@ -371,7 +371,7 @@ mod tests {
         assert_eq!(block_on(bdb.network_formation_with_persistence(&mut persistence)), Ok(()));
 
         let formed = assert_some!(committed, "formed state must be committed");
-        assert_eq!(formed.short_address, ShortAddress::COORDINATOR.0);
+        assert_eq!(formed.short_address, ShortAddress::COORDINATOR.get());
         assert_eq!(formed.ieee_address, IEEE);
         assert_eq!(formed.trust_center_address, IEEE);
         assert!(bdb.zdo().nwk().is_joined());

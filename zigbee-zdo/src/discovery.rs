@@ -195,8 +195,13 @@ impl NwkAddrRsp {
         if count > NWK_ADDR_RSP_MAX_ASSOC_DEV {
             return Err(ZdoError::InvalidData);
         }
-        let assoc_dev_list =
-            list.as_chunks::<2>().0.iter().copied().map(|address| ShortAddress(u16::from_le_bytes(address))).collect();
+        let assoc_dev_list = list
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(|address| ShortAddress::new(u16::from_le_bytes(address)))
+            .collect();
         Ok(Self { assoc_dev_list, ieee_addr, num_assoc_dev, nwk_addr, start_index, status })
     }
 
@@ -913,7 +918,7 @@ mod addr_rsp_tests {
         let rsp = assert_ok!(NwkAddrRsp::parse(&data), "12-octet NumAssocDev=0 is an accepted structural form");
         assert_eq!(rsp.status, ZdpStatus::Success);
         assert_eq!(rsp.ieee_addr, IEEE);
-        assert_eq!(rsp.nwk_addr, ShortAddress(NWK));
+        assert_eq!(rsp.nwk_addr, ShortAddress::new(NWK));
         assert_eq!(rsp.num_assoc_dev, 0);
         assert!(rsp.assoc_dev_list.is_empty());
     }
@@ -931,7 +936,7 @@ mod addr_rsp_tests {
             assert_eq!(parsed.num_assoc_dev, count);
             assert_eq!(parsed.start_index, 7);
             assert_eq!(parsed.assoc_dev_list.len(), usize::from(count));
-            assert_eq!(parsed.assoc_dev_list.first(), Some(&ShortAddress(FIRST_ASSOC)));
+            assert_eq!(parsed.assoc_dev_list.first(), Some(&ShortAddress::new(FIRST_ASSOC)));
         }
     }
 
@@ -1002,7 +1007,7 @@ mod addr_rsp_tests {
             assert_eq!(rsp.assoc_dev_list.len(), entries);
             assert_eq!(
                 rsp.assoc_dev_list.last(),
-                Some(&ShortAddress(FIRST_ASSOC.strict_add(count.into()).strict_sub(1)))
+                Some(&ShortAddress::new(FIRST_ASSOC.strict_add(count.into()).strict_sub(1)))
             );
         }
         let over = assert_ok!(u8::try_from(NWK_ADDR_RSP_MAX_ASSOC_DEV.strict_add(1)));

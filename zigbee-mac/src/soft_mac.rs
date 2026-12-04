@@ -492,6 +492,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
             MacAddress::Extended(pan_id, address) => {
                 (pan_id == self.pib.pan_id() || pan_id == PanId::BROADCAST) && address == self.pib.extended_address()
             },
+            _ => false,
         }
     }
 
@@ -591,6 +592,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
             MacAddress::Extended(pan_id, address) => {
                 pan_id == self.pib.pan_id() && address == self.pib.extended_address()
             },
+            _ => false,
         }
     }
 
@@ -953,7 +955,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
         if request.tx_options.security_enabled {
             return Err(MacError::SecurityError);
         }
-        if request.src_addr_mode == AddressMode::Short && self.pib.short_address().0 >= 0xFFF8 {
+        if request.src_addr_mode == AddressMode::Short && self.pib.short_address().get() >= 0xFFF8 {
             return Err(MacError::InvalidParameter);
         }
 
@@ -1006,11 +1008,12 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
         if request.tx_indirect {
             return Err(MacError::Unsupported);
         }
-        if self.pib.short_address().0 >= 0xFFF8
+        if self.pib.short_address().get() >= 0xFFF8
             || request.device_address.pan_id() != self.pib.pan_id()
             || match request.device_address {
-                MacAddress::Short(_, address) => address.0 >= 0xFFF8,
+                MacAddress::Short(_, address) => address.get() >= 0xFFF8,
                 MacAddress::Extended(_, address) => is_zero(address) || address == [0xFF; 8],
+                _ => true,
             }
         {
             return Err(MacError::InvalidParameter);
@@ -1033,7 +1036,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
             _ => AssociationStatus::PanAccessDenied,
         };
         if status == AssociationStatus::Success {
-            if short_address.0 >= 0xFFF8 {
+            if short_address.get() >= 0xFFF8 {
                 return Err(MacError::AssociationDenied);
             }
             self.set_addresses(self.pib.pan_id(), short_address)?;
@@ -1072,9 +1075,10 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
         let coordinator_extended = self.pib.coord_extended_address();
         match *source {
             MacAddress::Short(pan_id, address) => {
-                coordinator_short.0 < 0xFFF8 && address == coordinator_short && pan_id == self.pib.pan_id()
+                coordinator_short.get() < 0xFFF8 && address == coordinator_short && pan_id == self.pib.pan_id()
             },
             MacAddress::Extended(_, address) => !is_zero(coordinator_extended) && address == coordinator_extended,
+            _ => false,
         }
     }
 
@@ -1154,9 +1158,9 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
         let own_short = self.pib.short_address();
         let coordinator_short = self.pib.coord_short_address();
         let coordinator_extended = self.pib.coord_extended_address();
-        let short_source = own_short.0 < 0xFFF8;
+        let short_source = own_short.get() < 0xFFF8;
         let extended_source = !is_zero(self.pib.extended_address());
-        let coordinator = if coordinator_short.0 < 0xFFF8 {
+        let coordinator = if coordinator_short.get() < 0xFFF8 {
             MacAddress::Short(self.pib.pan_id(), coordinator_short)
         } else if !is_zero(coordinator_extended) {
             MacAddress::Extended(self.pib.pan_id(), coordinator_extended)
@@ -1257,8 +1261,9 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
             || self.pib.extended_address() == [0xFF; 8]
             || request.coord_address.pan_id() == PanId::BROADCAST
             || match request.coord_address {
-                MacAddress::Short(_, address) => address.0 >= 0xFFF8,
+                MacAddress::Short(_, address) => address.get() >= 0xFFF8,
                 MacAddress::Extended(_, address) => is_zero(address) || address == [0xFF; 8],
+                _ => true,
             }
         {
             return Err(MacError::InvalidParameter);
@@ -1269,6 +1274,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
         let (coord_short, coord_extended) = match request.coord_address {
             MacAddress::Short(_, address) => (address, [0; 8]),
             MacAddress::Extended(_, address) => (ShortAddress::BROADCAST, address),
+            _ => return Err(MacError::InvalidParameter),
         };
         self.pib.set_coordinator(coord_short, coord_extended);
         self.pending_rx.clear();
@@ -1546,8 +1552,8 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
             hardware_security: false,
             max_payload:       102,
             router:            R::PARENT,
-            tx_power_max:      TxPower(phy.tx_power_max),
-            tx_power_min:      TxPower(phy.tx_power_min),
+            tx_power_max:      TxPower::new(phy.tx_power_max),
+            tx_power_min:      TxPower::new(phy.tx_power_min),
         }
     }
 
@@ -1959,8 +1965,9 @@ impl RxRetransmissions {
     /// sender takes the slots in turn.
     fn repeated(&mut self, source: &MacAddress, sequence: u8, now_us: u32) -> bool {
         let key = match *source {
-            MacAddress::Short(pan, short) => SHORT_SOURCE | (u64::from(pan.0) << 16_u32) | u64::from(short.0),
+            MacAddress::Short(pan, short) => SHORT_SOURCE | (u64::from(pan.get()) << 16_u32) | u64::from(short.get()),
             MacAddress::Extended(_, ieee) => u64::from_le_bytes(ieee),
+            _ => return false,
         };
         let heard = RxHeard { at_us: now_us, sequence, source: key };
         if let Some(known) = self.heard.iter_mut().find(|known| known.source == key) {

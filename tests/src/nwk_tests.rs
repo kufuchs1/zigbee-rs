@@ -88,8 +88,8 @@ fn nwk_header_serialize_parse_roundtrip() {
             src_ieee_present:     false,
             end_device_initiator: false,
         },
-        dst_addr:          ShortAddress(0x1234),
-        src_addr:          ShortAddress(0x5678),
+        dst_addr:          ShortAddress::new(0x1234),
+        src_addr:          ShortAddress::new(0x5678),
         radius:            30,
         seq_number:        42,
         dst_ieee:          None,
@@ -105,8 +105,8 @@ fn nwk_header_serialize_parse_roundtrip() {
 
     let (parsed, consumed) = assert_some!(NwkHeader::parse(assert_some!(buf.get(..len))));
     assert_eq!(consumed, 8);
-    assert_eq!(parsed.dst_addr, ShortAddress(0x1234));
-    assert_eq!(parsed.src_addr, ShortAddress(0x5678));
+    assert_eq!(parsed.dst_addr, ShortAddress::new(0x1234));
+    assert_eq!(parsed.src_addr, ShortAddress::new(0x5678));
     assert_eq!(parsed.radius, 30);
     assert_eq!(parsed.seq_number, 42);
 }
@@ -126,8 +126,8 @@ fn nwk_header_with_ieee_addresses() {
             src_ieee_present:     true,
             end_device_initiator: false,
         },
-        dst_addr:          ShortAddress(0x0000),
-        src_addr:          ShortAddress(0x1234),
+        dst_addr:          ShortAddress::new(0x0000),
+        src_addr:          ShortAddress::new(0x1234),
         radius:            1,
         seq_number:        1,
         dst_ieee:          None,
@@ -152,7 +152,7 @@ fn neighbor_table_add_and_find() {
     let mut table = NeighborTable::new();
     let entry = NeighborEntry {
         ieee_address: [1, 2, 3, 4, 5, 6, 7, 8],
-        network_address: ShortAddress(0x1234),
+        network_address: ShortAddress::new(0x1234),
         device_type: NeighborDeviceType::Router,
         rx_on_when_idle: true,
         relationship: Relationship::Parent,
@@ -177,7 +177,7 @@ fn neighbor_table_add_and_find() {
     assert_ok!(table.add_or_update(entry));
     assert_eq!(table.len(), 1);
 
-    let found = table.find_by_short(ShortAddress(0x1234));
+    let found = table.find_by_short(ShortAddress::new(0x1234));
     assert!(found.is_some());
     assert_eq!(assert_some!(found).lqi, 200);
 }
@@ -187,7 +187,7 @@ fn neighbor_table_aging() {
     let mut table = NeighborTable::new();
     let entry = NeighborEntry {
         ieee_address: [1; 8],
-        network_address: ShortAddress(0x0001),
+        network_address: ShortAddress::new(0x0001),
         device_type: NeighborDeviceType::EndDevice,
         rx_on_when_idle: false,
         relationship: Relationship::Child,
@@ -211,7 +211,7 @@ fn neighbor_table_aging() {
     };
     assert_ok!(table.add_or_update(entry));
     table.age_tick();
-    let found = assert_some!(table.find_by_short(ShortAddress(0x0001)));
+    let found = assert_some!(table.find_by_short(ShortAddress::new(0x0001)));
     assert_eq!(found.age, 1);
 }
 
@@ -220,30 +220,30 @@ fn neighbor_table_aging() {
 #[test]
 fn routing_table_add_and_lookup() {
     let mut rt = RoutingTable::new();
-    assert_ok!(rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 3));
+    assert_ok!(rt.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x0001), 3));
 
-    assert_eq!(rt.next_hop(ShortAddress(0x1234)), Some(ShortAddress(0x0001)));
-    assert_eq!(rt.next_hop(ShortAddress(0x9999)), None);
+    assert_eq!(rt.next_hop(ShortAddress::new(0x1234)), Some(ShortAddress::new(0x0001)));
+    assert_eq!(rt.next_hop(ShortAddress::new(0x9999)), None);
     assert_eq!(rt.len(), 1);
 }
 
 #[test]
 fn routing_table_update_existing() {
     let mut rt = RoutingTable::new();
-    assert_ok!(rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 5));
-    assert_ok!(rt.update_route(ShortAddress(0x1234), ShortAddress(0x0002), 3));
+    assert_ok!(rt.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x0001), 5));
+    assert_ok!(rt.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x0002), 3));
 
     // Should have updated next_hop
-    assert_eq!(rt.next_hop(ShortAddress(0x1234)), Some(ShortAddress(0x0002)));
+    assert_eq!(rt.next_hop(ShortAddress::new(0x1234)), Some(ShortAddress::new(0x0002)));
     assert_eq!(rt.len(), 1); // Still one entry
 }
 
 #[test]
 fn routing_table_remove() {
     let mut rt = RoutingTable::new();
-    assert_ok!(rt.update_route(ShortAddress(0x1234), ShortAddress(0x0001), 3));
-    rt.remove(ShortAddress(0x1234));
-    assert_eq!(rt.next_hop(ShortAddress(0x1234)), None);
+    assert_ok!(rt.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x0001), 3));
+    rt.remove(ShortAddress::new(0x1234));
+    assert_eq!(rt.next_hop(ShortAddress::new(0x1234)), None);
     assert!(rt.is_empty());
 }
 
@@ -313,8 +313,8 @@ fn frame_counter_replay_protection() {
 #[test]
 fn nib_defaults() {
     let nib = Nib::new();
-    assert_eq!(nib.network_address, ShortAddress(0xFFFF));
-    assert_eq!(nib.pan_id, PanId(0xFFFF));
+    assert_eq!(nib.network_address, ShortAddress::new(0xFFFF));
+    assert_eq!(nib.pan_id, PanId::new(0xFFFF));
     assert_eq!(nib.depth, 0);
     assert_eq!(nib.max_depth, 15);
     assert_eq!(nib.max_routers, 5);
@@ -376,7 +376,7 @@ fn rejoin_beacon_with_capacity(
 ) -> PanDescriptor {
     PanDescriptor {
         channel: 15,
-        coord_address: MacAddress::Short(PanId(0x1A2B), ShortAddress(router)),
+        coord_address: MacAddress::Short(PanId::new(0x1A2B), ShortAddress::new(router)),
         superframe_spec: SuperframeSpec {
             beacon_order:       15,
             superframe_order:   15,
@@ -408,8 +408,8 @@ fn commissioned_device(update_id: u8, device_type: DeviceType) -> NwkLayer<MockM
     nwk.security_mut().set_network_key(REJOIN_NETWORK_KEY, 0);
     let nib = nwk.nib_mut();
     nib.extended_pan_id = REJOIN_EPID;
-    nib.pan_id = PanId(0x1A2B);
-    nib.network_address = ShortAddress(0x1234);
+    nib.pan_id = PanId::new(0x1A2B);
+    nib.network_address = ShortAddress::new(0x1234);
     nib.logical_channel = 15;
     nib.ieee_address = REJOIN_DEVICE_IEEE;
     nib.security_enabled = true;
@@ -419,7 +419,7 @@ fn commissioned_device(update_id: u8, device_type: DeviceType) -> NwkLayer<MockM
     // raw field alone would leave it unknown and disable the staleness
     // gate.
     nib.set_nwk_update_id(update_id);
-    nib.parent_address = ShortAddress(0x0001);
+    nib.parent_address = ShortAddress::new(0x0001);
     nwk
 }
 
@@ -427,12 +427,12 @@ fn commissioned_end_device(update_id: u8) -> NwkLayer<MockMac> { commissioned_de
 
 /// The networks a discovery on channel 15 finds, `None` if it fails.
 async fn discover(nwk: &mut NwkLayer<MockMac>) -> Option<heapless::Vec<NetworkDescriptor, 16>> {
-    nwk.nlme_network_discovery(ChannelMask(1 << 15), 3).await.ok()
+    nwk.nlme_network_discovery(ChannelMask::new(1 << 15), 3).await.ok()
 }
 
 /// The router addresses of `networks`, in order.
 fn router_addresses(networks: &[NetworkDescriptor]) -> Vec<u16> {
-    networks.iter().map(|network| network.router_address.0).collect()
+    networks.iter().map(|network| network.router_address.get()).collect()
 }
 
 #[tokio::test]
@@ -460,7 +460,10 @@ async fn rejoin_selection_retains_only_the_most_recent_update_id() {
     let (chosen, rejected) = assert_some!(networks.split_at_checked(suitable));
     assert_eq!(router_addresses(chosen), [0x0005, 0x0004]);
     for network in rejected {
-        assert!(!matches!(network.router_address.0, 0x0004 | 0x0005), "suitable parent leaked into the rejected tail");
+        assert!(
+            !matches!(network.router_address.get(), 0x0004 | 0x0005),
+            "suitable parent leaked into the rejected tail"
+        );
     }
 }
 

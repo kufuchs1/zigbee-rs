@@ -12,8 +12,7 @@
 //! * [`commissioning`] – GPD commissioning-related command payloads
 //!   (Commissioning, Commissioning Reply, Channel Request/Configuration);
 //! * [`dup`] – the GP duplicate filter;
-//! * `proxy` (feature `proxy`) – the Proxy Basic state machine and proxy
-//!   table;
+//! * `proxy` (feature `proxy`) – the Proxy Basic state machine and proxy table;
 //! * `sink` and `translation` (feature `sink`) – the GP sink / combo state
 //!   machine, Sink Table and GPD → ZCL command translation.
 //!

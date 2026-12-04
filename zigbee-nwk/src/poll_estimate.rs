@@ -174,7 +174,7 @@ const fn wanted_hold_secs(interval_ms: u32) -> u32 {
 mod tests {
     use super::*;
 
-    const CHILD: ShortAddress = ShortAddress(0x3D7A);
+    const CHILD: ShortAddress = ShortAddress::new(0x3D7A);
 
     #[test]
     fn an_unknown_child_gets_the_default_hold() {
@@ -262,12 +262,12 @@ mod tests {
     fn a_full_table_replaces_the_least_recent_child() {
         let mut estimates = PollEstimates::new();
         for index in 0..u16::try_from(MAX_TRACKED).unwrap_or(u16::MAX) {
-            estimates.note_poll(ShortAddress(index + 1), u32::from(index));
+            estimates.note_poll(ShortAddress::new(index + 1), u32::from(index));
         }
         estimates.note_poll(CHILD, 1_000);
         estimates.note_poll(CHILD, 40_001_000);
         assert!(estimates.hold_secs(CHILD, 60 << 14) > DEFAULT_HOLD_SECS);
         // Child 1 (the least recent) was replaced.
-        assert_eq!(estimates.hold_secs(ShortAddress(1), 60 << 14), DEFAULT_HOLD_SECS);
+        assert_eq!(estimates.hold_secs(ShortAddress::new(1), 60 << 14), DEFAULT_HOLD_SECS);
     }
 }

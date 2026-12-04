@@ -260,18 +260,15 @@ pub(crate) fn copy(
     let dst_ep = indication.dst_endpoint;
     let (dst_mode, dst) = match (indication.dst_addr_mode, indication.dst_address) {
         (ApsAddressMode::Group, ApsAddress::Group(group)) => (DST_MODE_GROUP, group),
-        (_, ApsAddress::Short(address)) if address.0 >= 0xFFF8 => (DST_MODE_BROADCAST, address.0),
-        (_, ApsAddress::Short(address)) => (DST_MODE_UNICAST, address.0),
+        (_, ApsAddress::Short(address)) if address.get() >= 0xFFF8 => (DST_MODE_BROADCAST, address.get()),
+        (_, ApsAddress::Short(address)) => (DST_MODE_UNICAST, address.get()),
         _ => (DST_MODE_UNICAST, 0x0000),
     };
     let src_nwk = match indication.src_address {
-        ApsAddress::Short(address) => address.0,
+        ApsAddress::Short(address) => address.get(),
         ApsAddress::Extended(_) | ApsAddress::Group(_) => NO_SHORT_ADDRESS,
     };
-    let last_hop_nwk = match *mac_source {
-        MacAddress::Short(_, address) => address.0,
-        MacAddress::Extended(..) => NO_SHORT_ADDRESS,
-    };
+    let last_hop_nwk = if let MacAddress::Short(_, address) = *mac_source { address.get() } else { NO_SHORT_ADDRESS };
     // The ZDO server answers requests (cluster < 0x8000) addressed to it.
     let handled_by_ncp = dst_ep == 0 && indication.cluster_id < 0x8000 && dst_mode == DST_MODE_UNICAST;
     let Ok(asdu) = Vec::from_slice(indication.payload) else {
@@ -333,10 +330,10 @@ mod tests {
     fn indication(dst_ep: u8, cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
         ApsdeDataIndication {
             dst_addr_mode: ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(ShortAddress(0x0000)),
+            dst_address: ApsAddress::Short(ShortAddress::new(0x0000)),
             dst_endpoint: dst_ep,
             src_addr_mode: ApsAddressMode::Short,
-            src_address: ApsAddress::Short(ShortAddress(0x1234)),
+            src_address: ApsAddress::Short(ShortAddress::new(0x1234)),
             src_endpoint: 1,
             profile_id: 0x0104,
             cluster_id: cluster,
@@ -353,7 +350,7 @@ mod tests {
         clear();
         // Drops another test's frames may have counted.
         let _earlier_drops = take_dropped();
-        let hop = MacAddress::Short(PanId(0x1A62), ShortAddress(0x5678));
+        let hop = MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x5678));
         let plain = ApsRxSecurity::default();
         let secured = ApsRxSecurity { aps_secured: true, key_source: ApsRxKeySource::UniqueTrustCenter };
         assert!(capture(&indication(1, 0x0006, &[1, 2]), &hop, -61, true, secured, None));

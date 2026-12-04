@@ -21,7 +21,7 @@ use zigbee_types::{MacAddress, PanId, ShortAddress};
 const CMD_DATA_REQUEST: u8 = 0x04;
 
 /// The address of a free slot.
-const EMPTY: MacAddress = MacAddress::Short(PanId(0), ShortAddress(0));
+const EMPTY: MacAddress = MacAddress::Short(PanId::new(0), ShortAddress::new(0));
 
 /// Why an entry could not be armed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,10 +261,10 @@ pub fn data_request_source(frame: &[u8]) -> Option<MacAddress> {
     if *src_pan != dst_pan {
         return None;
     }
-    let pan = PanId(u16::from_le_bytes(dst_pan));
+    let pan = PanId::new(u16::from_le_bytes(dst_pan));
     let (source, payload) = if src_mode == 2 {
         let (&short, command) = src_address.split_first_chunk::<2>()?;
-        (MacAddress::Short(pan, ShortAddress(u16::from_le_bytes(short))), command)
+        (MacAddress::Short(pan, ShortAddress::new(u16::from_le_bytes(short))), command)
     } else {
         let (&ieee, command) = src_address.split_first_chunk::<8>()?;
         (MacAddress::Extended(pan, ieee), command)
@@ -276,8 +276,9 @@ pub fn data_request_source(frame: &[u8]) -> Option<MacAddress> {
 /// broadcast/reserved short address or the all-ones EUI-64.
 const fn valid_address(address: &MacAddress) -> bool {
     match *address {
-        MacAddress::Short(pan, short) => pan.0 != PanId::BROADCAST.0 && short.0 < 0xFFF8,
-        MacAddress::Extended(pan, ieee) => pan.0 != PanId::BROADCAST.0 && ieee != [0xFF; 8],
+        MacAddress::Short(pan, short) => pan.get() != PanId::BROADCAST.get() && short.get() < 0xFFF8,
+        MacAddress::Extended(pan, ieee) => pan.get() != PanId::BROADCAST.get() && ieee != [0xFF; 8],
+        _ => false,
     }
 }
 
@@ -288,7 +289,7 @@ mod tests {
     const PAN: u16 = 0x5A3C;
     const CHILD_EXT: [u8; 8] = [0x7C, 0xB9, 0x4C, 0x0D, 0x0E, 0x0F, 0x00, 0x00];
 
-    fn short(address: u16) -> MacAddress { MacAddress::Short(PanId(PAN), ShortAddress(address)) }
+    fn short(address: u16) -> MacAddress { MacAddress::Short(PanId::new(PAN), ShortAddress::new(address)) }
 
     /// Data Request, PAN-ID compressed, dst short parent, src short child.
     fn request_short(seq: u8, parent: u16, child: u16) -> [u8; 10] {
@@ -330,7 +331,7 @@ mod tests {
     #[test]
     fn extended_source_and_pan_must_match() {
         let mut table = Table::<4>::new();
-        assert_ok!(table.set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true));
+        assert_ok!(table.set(MacAddress::Extended(PanId::new(PAN), CHILD_EXT), true));
         assert!(table.frame_pending(&request_extended(0x0001, CHILD_EXT)));
 
         let mut other = CHILD_EXT;
@@ -381,7 +382,7 @@ mod tests {
         ];
         assert_eq!(data_request_source(&association_request), None);
         let mut table = Table::<4>::new();
-        assert_ok!(table.set(MacAddress::Extended(PanId(PAN), CHILD_EXT), true));
+        assert_ok!(table.set(MacAddress::Extended(PanId::new(PAN), CHILD_EXT), true));
         assert!(!table.frame_pending(&association_request));
     }
 
@@ -403,8 +404,11 @@ mod tests {
         assert_ok!(table.set(short(9), true));
 
         assert_eq!(table.set(short(0xFFFF), true), Err(Error::InvalidAddress));
-        assert_eq!(table.set(MacAddress::Short(PanId::BROADCAST, ShortAddress(1)), true), Err(Error::InvalidAddress));
-        assert_eq!(table.set(MacAddress::Extended(PanId(PAN), [0xFF; 8]), true), Err(Error::InvalidAddress));
+        assert_eq!(
+            table.set(MacAddress::Short(PanId::BROADCAST, ShortAddress::new(1)), true),
+            Err(Error::InvalidAddress)
+        );
+        assert_eq!(table.set(MacAddress::Extended(PanId::new(PAN), [0xFF; 8]), true), Err(Error::InvalidAddress));
 
         table.clear();
         assert!(table.is_empty());
@@ -461,7 +465,7 @@ mod tests {
     #[test]
     fn poll_ack_log_discards_polls_the_queue_dropped_and_bounds_itself() {
         let mut log = PollAckLog::<4>::new();
-        let ext = MacAddress::Extended(PanId(PAN), CHILD_EXT);
+        let ext = MacAddress::Extended(PanId::new(PAN), CHILD_EXT);
         log.record(short(0x0001), 1, false); // dropped by the radio queue
         log.record(ext, 2, false);
         log.record(short(0x0003), 3, true);

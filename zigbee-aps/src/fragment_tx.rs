@@ -222,7 +222,7 @@ impl<M: MacDriver> ApsLayer<M> {
             log::debug!(
                 "[APS frag] transaction counter={} to 0x{:04X} finished: {:?}",
                 confirm.aps_counter,
-                session.dst.0,
+                session.dst.get(),
                 status
             );
             self.fragment_tx_confirm = Some(confirm);
@@ -366,7 +366,7 @@ impl<M: MacDriver> ApsLayer<M> {
             };
             if let Err(error) = self.nwk.nlde_data_request(dst, radius, &frame, use_nwk_key, true).await {
                 // A lost block is recovered by the acknowledgement timer.
-                log::debug!("[APS frag] block to 0x{:04X} not sent: {error:?}", dst.0);
+                log::debug!("[APS frag] block to 0x{:04X} not sent: {error:?}", dst.get());
             }
         }
     }
@@ -538,8 +538,8 @@ mod tests {
 
     const LOCAL_IEEE: IeeeAddress = [0x10; 8];
     const PEER_IEEE: IeeeAddress = [0x60; 8];
-    const LOCAL: ShortAddress = ShortAddress(0x1111);
-    const PEER: ShortAddress = ShortAddress(0x0000);
+    const LOCAL: ShortAddress = ShortAddress::new(0x1111);
+    const PEER: ShortAddress = ShortAddress::new(0x0000);
     const NETWORK_KEY: [u8; 16] = [0x31; 16];
 
     fn block_on<F>(future: F) -> F::Output
@@ -569,7 +569,7 @@ mod tests {
         let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::Router);
         nwk.set_joined(true);
         let nib = nwk.nib_mut();
-        nib.pan_id = PanId(0x1234);
+        nib.pan_id = PanId::new(0x1234);
         nib.network_address = LOCAL;
         nib.parent_address = ShortAddress::COORDINATOR;
         nib.ieee_address = LOCAL_IEEE;
@@ -785,7 +785,7 @@ mod tests {
         let data = payload();
         for (dst, mode, ack) in [
             (ApsAddress::Group(0x1234), ApsAddressMode::Group, false),
-            (ApsAddress::Short(ShortAddress(0xFFFD)), ApsAddressMode::Short, false),
+            (ApsAddress::Short(ShortAddress::new(0xFFFD)), ApsAddressMode::Short, false),
             (ApsAddress::Short(PEER), ApsAddressMode::Short, false),
         ] {
             assert_eq!(

@@ -461,7 +461,7 @@ impl ReportDestination {
     const fn is_unicast(&self) -> bool {
         match (self.mode, self.address) {
             (ApsAddressMode::Extended, _) => true,
-            (ApsAddressMode::Short, ApsAddress::Short(address)) => address.0 < 0xFFF8,
+            (ApsAddressMode::Short, ApsAddress::Short(address)) => address.get() < 0xFFF8,
             (ApsAddressMode::Group | ApsAddressMode::Indirect | ApsAddressMode::Short, _) => false,
         }
     }
@@ -531,7 +531,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         while let Some(resp) = self.pending_responses.pop() {
             log::info!(
                 "[Runtime] Sending ZCL response: dst=0x{:04X} ep={} cluster=0x{:04X} len={}",
-                resp.dst_addr.0,
+                resp.dst_addr.get(),
                 resp.dst_endpoint,
                 resp.cluster_id,
                 resp.zcl_data.len(),
@@ -542,7 +542,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             {
                 log::warn!(
                     "[Runtime] ZCL response send failed: dst=0x{:04X} ep={} cluster=0x{:04X}",
-                    resp.dst_addr.0,
+                    resp.dst_addr.get(),
                     resp.dst_endpoint,
                     resp.cluster_id,
                 );
@@ -728,7 +728,10 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 .nlde_data_request(retransmission.dst_addr, radius, &retransmission.frame, true, true)
                 .await
             {
-                log::warn!("[Runtime] APS retransmission to 0x{:04X} failed: {status:?}", retransmission.dst_addr.0);
+                log::warn!(
+                    "[Runtime] APS retransmission to 0x{:04X} failed: {status:?}",
+                    retransmission.dst_addr.get()
+                );
             }
         }
         aps.age_dup_table();
@@ -1309,7 +1312,7 @@ mod commissioning_tick_tests {
                 src_ieee_present:     false,
                 end_device_initiator: false,
             },
-            dst_addr:          ShortAddress(SHORT),
+            dst_addr:          ShortAddress::new(SHORT),
             src_addr:          ShortAddress::COORDINATOR,
             radius:            30,
             seq_number:        1,
@@ -1340,7 +1343,7 @@ mod commissioning_tick_tests {
             let mac = nwk.mac_mut();
             mac.add_beacon(PanDescriptor {
                 channel:         CHANNEL,
-                coord_address:   MacAddress::Short(PanId(PAN), ShortAddress::COORDINATOR),
+                coord_address:   MacAddress::Short(PanId::new(PAN), ShortAddress::COORDINATOR),
                 superframe_spec: SuperframeSpec {
                     association_permit: true,
                     pan_coordinator: true,
@@ -1361,7 +1364,7 @@ mod commissioning_tick_tests {
                 },
             });
             mac.set_associate_response(MlmeAssociateConfirm {
-                short_address: ShortAddress(SHORT),
+                short_address: ShortAddress::new(SHORT),
                 status:        AssociationStatus::Success,
             });
             let frame = parent_relayed_frame()?;
@@ -1460,7 +1463,11 @@ mod commissioning_tick_tests {
         assert_eq!(history.len(), 1, "exactly one retransmission");
         let retransmission = assert_some!(history.first());
         let (nwk, _) = assert_some!(NwkHeader::parse(retransmission.payload.as_slice()), "a parsable NWK frame");
-        assert_eq!(nwk.dst_addr, ShortAddress(PEER), "the retry keeps the original unicast destination, never 0xFFFF");
+        assert_eq!(
+            nwk.dst_addr,
+            ShortAddress::new(PEER),
+            "the retry keeps the original unicast destination, never 0xFFFF"
+        );
         assert!(nwk.radius > 0, "a retransmission must carry a usable radius");
     }
 
@@ -1515,7 +1522,7 @@ mod commissioning_tick_tests {
                 src_ieee_present:     false,
                 end_device_initiator: false,
             },
-            dst_addr:          ShortAddress(dst),
+            dst_addr:          ShortAddress::new(dst),
             src_addr:          ShortAddress::COORDINATOR,
             radius:            5,
             seq_number:        frame_counter.to_le_bytes()[0],
@@ -1566,8 +1573,8 @@ mod commissioning_tick_tests {
         assert!(!assert_some!(assert_ok!(store.load())).commissioned, "the staged record is not commissioned");
 
         let indication = |frame, dst: u16| McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(PAN), ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PanId(PAN), ShortAddress(dst)),
+            src_address:  MacAddress::Short(PanId::new(PAN), ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PanId::new(PAN), ShortAddress::new(dst)),
             lqi:          200,
             payload:      frame,
             security_use: false,

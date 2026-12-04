@@ -313,8 +313,9 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
     #[inline]
     fn set_ack_frame_pending(&mut self, source: &MacAddress, pending: bool) -> Result<(), PhyError> {
         let address = match *source {
-            MacAddress::Short(_, short) => FpAddress::Short(short.0),
+            MacAddress::Short(_, short) => FpAddress::Short(short.get()),
             MacAddress::Extended(_, ieee) => FpAddress::Extended(u64::from_le_bytes(ieee)),
+            _ => return Err(PhyError::Unsupported),
         };
         self.radio.set_frame_pending(address, pending).map_err(|error| match error {
             FpError::TableFull => PhyError::Hardware,
@@ -449,9 +450,9 @@ impl<const D: i8> PlatformServices for Efr32s2RadioPhy<D> {
 /// nothing.
 fn ack_filter(filter: Option<PhyAddressFilter>) -> AckFilter {
     filter.map_or_else(AckFilter::default, |addresses| AckFilter {
-        pan_id:           Some(addresses.pan_id.0),
+        pan_id:           Some(addresses.pan_id.get()),
         // 0xFFFE: no short address yet; 0xFFFF: broadcast, never ACKed.
-        short_address:    (addresses.short_address.0 < 0xFFFE).then_some(addresses.short_address.0),
+        short_address:    (addresses.short_address.get() < 0xFFFE).then_some(addresses.short_address.get()),
         extended_address: Some(u64::from_le_bytes(addresses.extended_address)),
     })
 }
@@ -511,8 +512,8 @@ mod tests {
 
     fn filter(short: u16) -> AckFilter {
         ack_filter(Some(PhyAddressFilter {
-            pan_id:           PanId(0x5A3C),
-            short_address:    ShortAddress(short),
+            pan_id:           PanId::new(0x5A3C),
+            short_address:    ShortAddress::new(short),
             extended_address: [0x0F, 0x0E, 0x0D, 0xFE, 0xFF, 0x81, 0x8E, 0x58],
         }))
     }

@@ -342,7 +342,7 @@ impl<M: MacDriver> BdbLayer<M> {
         self.attributes.tc_link_key_exchange_attempts = 0;
         exchange.baseline_handshake_counters(&self.zdo.aps().security_handshake_stats());
         self.tclk_exchange = Some(exchange);
-        log::info!("[BDB:Steering] Network up as 0x{:04X} — unique TCLK exchange armed", nwk_addr.0);
+        log::info!("[BDB:Steering] Network up as 0x{:04X} — unique TCLK exchange armed", nwk_addr.get());
     }
 
     /// Mark the network up once `Device_annce` went out, and return the
@@ -510,7 +510,7 @@ impl<M: MacDriver> BdbLayer<M> {
         self.attributes.commissioning_status = BdbCommissioningStatus::Success;
         self.steering_diagnostics.stage = SteeringStage::Complete;
         self.steering_diagnostics.tclk_complete_us = self.steering_diagnostics.network_up_us;
-        log::info!("[BDB:Steering] Distributed-security commissioning complete as 0x{:04X}", nwk_addr.0);
+        log::info!("[BDB:Steering] Distributed-security commissioning complete as 0x{:04X}", nwk_addr.get());
         Ok(())
     }
 
@@ -706,7 +706,7 @@ impl<M: MacDriver> BdbLayer<M> {
             log::warn!(
                 "[BDB:Steering] Node_Desc_rsp rejected: status={:?} addr=0x{:04X}",
                 node_desc.status,
-                node_desc.nwk_addr_of_interest.0,
+                node_desc.nwk_addr_of_interest.get(),
             );
             ex.enter(TclkStage::SendNodeDesc, now);
             return TclkProgress::InProgress;
@@ -770,19 +770,19 @@ impl<M: MacDriver> BdbLayer<M> {
         self.steering_diagnostics.stage = SteeringStage::Joining;
         self.steering_diagnostics.join_attempts = self.steering_diagnostics.join_attempts.saturating_add(1);
         self.steering_diagnostics.channel = network.logical_channel;
-        self.steering_diagnostics.pan_id = network.pan_id.0;
-        self.steering_diagnostics.parent_address = network.router_address.0;
+        self.steering_diagnostics.pan_id = network.pan_id.get();
+        self.steering_diagnostics.parent_address = network.router_address.get();
         self.steering_diagnostics.parent_lqi = network.lqi;
         self.steering_diagnostics.parent_depth = network.depth;
         // One attempt per parent — avoid polluting TC state with repeated
         // join/leave
         log::info!(
             "[BDB:Steering] Joining PAN 0x{:04X} ch {} LQI {} depth {} via 0x{:04X}",
-            network.pan_id.0,
+            network.pan_id.get(),
             network.logical_channel,
             network.lqi,
             network.depth,
-            network.router_address.0,
+            network.router_address.get(),
         );
 
         // Step 3: Attempt join
@@ -797,7 +797,7 @@ impl<M: MacDriver> BdbLayer<M> {
         self.steering_diagnostics.association_complete_us = self.zdo.aps().nwk().mac().monotonic_micros();
         self.steering_diagnostics.join_successes = self.steering_diagnostics.join_successes.saturating_add(1);
         self.steering_diagnostics.last_join_status = 0;
-        self.steering_diagnostics.assigned_address = nwk_addr.0;
+        self.steering_diagnostics.assigned_address = nwk_addr.get();
         let ieee = self.zdo.nwk().nib().ieee_address;
 
         // Step 5b: TC link key exchange
@@ -813,7 +813,7 @@ impl<M: MacDriver> BdbLayer<M> {
             self.steering_diagnostics.stage = SteeringStage::TransportKeyMissing;
             log::warn!(
                 "[BDB:Steering] Transport-Key not received — resetting and trying next parent on PAN 0x{:04X}",
-                network.pan_id.0,
+                network.pan_id.get(),
             );
             // We cannot send a proper encrypted leave without the
             // network key. Clear local NWK/MAC state and try the
@@ -929,12 +929,12 @@ impl<M: MacDriver> BdbLayer<M> {
             log::info!(
                 "[BDB:Steering] net[{}] PAN=0x{:04X} ch={} d={} permit={} LQI={} via 0x{:04X}",
                 index,
-                network.pan_id.0,
+                network.pan_id.get(),
                 network.logical_channel,
                 network.depth,
                 network.permit_joining,
                 network.lqi,
-                network.router_address.0,
+                network.router_address.get(),
             );
         }
 
@@ -947,7 +947,7 @@ impl<M: MacDriver> BdbLayer<M> {
                 // Apply extended PAN ID filter
                 if has_epid_filter && network.extended_pan_id != use_epid {
                     epid_rejects = epid_rejects.saturating_add(1);
-                    log::debug!("[BDB:Steering] Skipping PAN 0x{:04X} — EPID mismatch", network.pan_id.0);
+                    log::debug!("[BDB:Steering] Skipping PAN 0x{:04X} — EPID mismatch", network.pan_id.get());
                     continue;
                 }
 
@@ -1195,12 +1195,12 @@ impl<M: MacDriver> BdbLayer<M> {
         let nib = self.zdo.nwk().nib();
         let state = NetworkSecurityState {
             extended_pan_id: nib.extended_pan_id,
-            pan_id: nib.pan_id.0,
-            short_address: nib.network_address.0,
+            pan_id: nib.pan_id.get(),
+            short_address: nib.network_address.get(),
             ieee_address: nib.ieee_address,
             channel: nib.logical_channel,
             depth: nib.depth,
-            parent_address: nib.parent_address.0,
+            parent_address: nib.parent_address.get(),
             update_id: nib.update_id,
             update_id_valid: nib.update_id_valid,
             network_key,
@@ -1295,10 +1295,10 @@ impl<M: MacDriver> BdbLayer<M> {
             ordered_steering_channel_sets(self.attributes.primary_channel_set, self.attributes.secondary_channel_set);
 
         for (channel_mask, set_name) in channel_sets.into_iter().zip(["channel 15", "preferred", "fallback"]) {
-            if channel_mask.0 == 0 {
+            if channel_mask.bits() == 0 {
                 continue;
             }
-            log::debug!("[BDB:Steering] Scanning {} channels: 0x{:08X}", set_name, channel_mask.0);
+            log::debug!("[BDB:Steering] Scanning {} channels: 0x{:08X}", set_name, channel_mask.bits());
 
             // Step 1: Network discovery
             self.steering_diagnostics.scan_requests = self.steering_diagnostics.scan_requests.saturating_add(1);
@@ -1681,14 +1681,14 @@ impl<M: MacDriver> BdbLayer<M> {
             log::info!(
                 "[BDB:Steering] NWK: type={} src=0x{:04X} dst=0x{:04X} sec={}",
                 nwk_hdr.frame_control.frame_type,
-                nwk_hdr.src_addr.0,
-                nwk_hdr.dst_addr.0,
+                nwk_hdr.src_addr.get(),
+                nwk_hdr.dst_addr.get(),
                 nwk_hdr.frame_control.security,
             );
             // Build the hex dump inside `log::info!` so its existing
             // compile-time level guard removes the formatter completely when
             // production selects `release_max_level_off`.
-            if nwk_hdr.src_addr.0 == 0x0000 {
+            if nwk_hdr.src_addr.get() == 0x0000 {
                 log::info!(
                     "[BDB:Steering] COORD hex: {}",
                     hex_prefix::<96>(mac_payload.iter().take(COORDINATOR_HEX_BYTES))
@@ -1881,9 +1881,9 @@ fn hex_prefix<'bytes, const N: usize>(bytes: impl Iterator<Item = &'bytes u8>) -
 /// are not primary.
 const fn ordered_steering_channel_sets(primary: ChannelMask, secondary: ChannelMask) -> [ChannelMask; 3] {
     let first_channel_bit = 1_u32 << FIRST_SCAN_CHANNEL;
-    let first = ChannelMask(primary.0 & first_channel_bit);
-    let preferred = ChannelMask(primary.0 & !first_channel_bit);
-    let fallback = ChannelMask(secondary.0 & !primary.0);
+    let first = ChannelMask::new(primary.bits() & first_channel_bit);
+    let preferred = ChannelMask::new(primary.bits() & !first_channel_bit);
+    let fallback = ChannelMask::new(secondary.bits() & !primary.bits());
     [first, preferred, fallback]
 }
 

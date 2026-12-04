@@ -52,7 +52,7 @@ impl Entry {
     const fn empty() -> Self {
         Self {
             active:   false,
-            dst_addr: ShortAddress(0xFFFF),
+            dst_addr: ShortAddress::new(0xFFFF),
             frame:    [0; MAX_FRAME_SIZE],
             kind:     IndirectFrameKind::Data,
             len:      0,
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn slot_reuse_does_not_reorder_frames_for_one_child() {
-        let child = ShortAddress(0x1234);
+        let child = ShortAddress::new(0x1234);
         let mut queue = Queue::new();
         assert!(queue.enqueue(child, &[1]));
         assert!(queue.enqueue(child, &[2]));
@@ -284,8 +284,8 @@ mod tests {
 
     #[test]
     fn pending_count_is_scoped_to_one_child() {
-        let child = ShortAddress(0x1234);
-        let other = ShortAddress(0x5678);
+        let child = ShortAddress::new(0x1234);
+        let other = ShortAddress::new(0x5678);
         let mut queue = Queue::new();
         assert!(queue.enqueue(child, &[1]));
         assert!(queue.enqueue(other, &[2]));
@@ -293,6 +293,6 @@ mod tests {
 
         assert_eq!(queue.pending_count(child), 2);
         assert_eq!(queue.pending_count(other), 1);
-        assert_eq!(queue.pending_count(ShortAddress(0x9ABC)), 0);
+        assert_eq!(queue.pending_count(ShortAddress::new(0x9ABC)), 0);
     }
 }

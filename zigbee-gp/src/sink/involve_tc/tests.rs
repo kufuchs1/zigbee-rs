@@ -59,7 +59,7 @@ fn commission(sink: &mut TestSink, seq: u8) -> Result<SinkOutcome> {
     let payload_len = payload.encode(&mut buf)?;
     let mut raw = [0_u8; 127];
     let len = security::build_gpdf(
-        &mut SoftwareAesProvider,
+        &mut SoftwareAesProvider::new(),
         None,
         &GpdfParams {
             frame_type:         FrameType::Data,
@@ -78,7 +78,7 @@ fn commission(sink: &mut TestSink, seq: u8) -> Result<SinkOutcome> {
     )?;
     let mac = parse_mac(raw.get(..len).ok_or(Error::Truncated)?)?;
     let frame = parse(raw.get(mac.payload_offset..len).ok_or(Error::Truncated)?, mac.seq, None)?;
-    Ok(sink.on_gpdf(&mut SoftwareAesProvider, &frame, u32::from(seq)))
+    Ok(sink.on_gpdf(&mut SoftwareAesProvider::new(), &frame, u32::from(seq)))
 }
 
 /// The ZCL status a GP Sink Commissioning Mode (enter) is answered with.
@@ -98,7 +98,7 @@ fn sink_commissioning_mode(sink: &mut TestSink) -> Result<u8> {
         command_id: server_cmd::SINK_COMMISSIONING_MODE,
         payload:    buf.get(..len).ok_or(Error::Truncated)?,
     };
-    let (status, _) = sink.on_server_command(&mut SoftwareAesProvider, &command, 0)?;
+    let (status, _) = sink.on_server_command(&mut SoftwareAesProvider::new(), &command, 0)?;
     Ok(status)
 }
 

@@ -80,7 +80,7 @@ mod tests {
         let nwk = aps.nwk_mut();
         nwk.set_joined(true);
         let nib = nwk.nib_mut();
-        nib.network_address = zigbee_types::ShortAddress(0x0001);
+        nib.network_address = zigbee_types::ShortAddress::new(0x0001);
         nib.ieee_address = [1, 2, 3, 4, 5, 6, 7, 8];
         nib.logical_channel = 15;
         device

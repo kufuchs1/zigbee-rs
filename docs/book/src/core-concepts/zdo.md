@@ -201,7 +201,7 @@ permanent IEEE address?"*
 ```rust
 use zigbee_zdo::discovery::IeeeAddrRsp;
 
-let (slot, _tsn) = zdo.start_ieee_addr_req(ShortAddress(0x1A2B)).await?;
+let (slot, _tsn) = zdo.start_ieee_addr_req(ShortAddress::new(0x1A2B)).await?;
 
 // ... later, from your poll step:
 if let Some(body) = zdo.take_response(slot) {
@@ -225,7 +225,7 @@ Device), frequency band, MAC capabilities, manufacturer code, and buffer sizes.
 ```rust
 use zigbee_zdo::discovery::NodeDescRsp;
 
-let slot = zdo.start_node_desc_req(ShortAddress(0x1A2B)).await?;
+let slot = zdo.start_node_desc_req(ShortAddress::new(0x1A2B)).await?;
 
 // ... later, from your poll step:
 if let Some(body) = zdo.take_response(slot) {
@@ -266,7 +266,7 @@ of input (server) and output (client) clusters on an endpoint.
 ```rust
 use zigbee_zdo::discovery::SimpleDescRsp;
 
-let (slot, _tsn) = zdo.start_simple_desc_req(ShortAddress(0x1A2B), 1).await?;
+let (slot, _tsn) = zdo.start_simple_desc_req(ShortAddress::new(0x1A2B), 1).await?;
 
 // ... later, from your poll step:
 if let Some(body) = zdo.take_response(slot) {
@@ -302,7 +302,7 @@ Before you can query simple descriptors, you need to know which endpoints exist:
 ```rust
 use zigbee_zdo::discovery::ActiveEpRsp;
 
-let (slot, _tsn) = zdo.start_active_ep_req(ShortAddress(0x1A2B)).await?;
+let (slot, _tsn) = zdo.start_active_ep_req(ShortAddress::new(0x1A2B)).await?;
 
 // ... later, from your poll step:
 if let Some(body) = zdo.take_response(slot) {
@@ -322,7 +322,7 @@ if let Some(body) = zdo.take_response(slot) {
 use zigbee_zdo::discovery::MatchDescRsp;
 
 let (slot, _tsn) = zdo.start_match_desc_req(
-    ShortAddress(0xFFFD), // broadcast
+    ShortAddress::new(0xFFFD), // broadcast
     0x0104,               // Home Automation
     &[0x0006],            // On/Off (server)
     &[],
@@ -547,14 +547,14 @@ network via broadcast):
 ```rust
 // Open the whole network for 180 seconds
 zdo.mgmt_permit_joining_req(
-    ShortAddress(0xFFFC),  // broadcast to all routers
+    ShortAddress::new(0xFFFC),  // broadcast to all routers
     180,                   // duration in seconds
     true,                  // TC significance
 ).await?;
 
 // Close the network
 zdo.mgmt_permit_joining_req(
-    ShortAddress(0xFFFC),
+    ShortAddress::new(0xFFFC),
     0,     // 0 = close
     true,
 ).await?;
@@ -637,7 +637,7 @@ network:
 // for your own poll loop around take_response() with a timeout.
 
 // 1. We received a Device_annce — we know the NWK addr and IEEE addr
-let device_nwk = ShortAddress(0x5E3F);
+let device_nwk = ShortAddress::new(0x5E3F);
 let device_ieee = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77];
 
 // 2. Get the node descriptor — what type of device is it?

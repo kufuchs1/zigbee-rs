@@ -103,7 +103,7 @@ impl<'data> Reader<'data> {
     const fn new(data: &'data [u8]) -> Self { Self { rest: data } }
 
     /// The next short address, `None` when the frame is truncated.
-    fn short(&mut self) -> Option<ShortAddress> { self.u16().map(ShortAddress) }
+    fn short(&mut self) -> Option<ShortAddress> { self.u16().map(ShortAddress::new) }
 
     /// The next little-endian 16-bit field, `None` when the frame is
     /// truncated.
@@ -432,8 +432,8 @@ impl NwkHeader {
     /// Write the header, `None` when it does not fit.
     fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
         writer.u16(self.frame_control.serialize())?;
-        writer.u16(self.dst_addr.0)?;
-        writer.u16(self.src_addr.0)?;
+        writer.u16(self.dst_addr.get())?;
+        writer.u16(self.src_addr.get())?;
         writer.byte(self.radius)?;
         writer.byte(self.seq_number)?;
         if let Some(ieee) = self.dst_ieee {
@@ -449,7 +449,7 @@ impl NwkHeader {
             writer.byte(route.relay_count)?;
             writer.byte(route.relay_index)?;
             for relay in &route.relay_list {
-                writer.u16(relay.0)?;
+                writer.u16(relay.get())?;
             }
         }
         Some(())
@@ -558,7 +558,7 @@ impl RejoinResponse {
         let Some(&[lo, hi, rejoin_status]) = data.first_chunk::<3>() else {
             return None;
         };
-        Some(Self { rejoin_status, short_address: ShortAddress(u16::from_le_bytes([lo, hi])) })
+        Some(Self { rejoin_status, short_address: ShortAddress::new(u16::from_le_bytes([lo, hi])) })
     }
 }
 
@@ -613,7 +613,7 @@ impl RouteRequest {
         let ieee_option = if self.dst_ieee.is_some() { Self::OPTION_DST_IEEE } else { 0 };
         writer.byte((self.command_options & !Self::OPTION_DST_IEEE) | ieee_option)?;
         writer.byte(self.route_request_id)?;
-        writer.u16(self.dst_addr.0)?;
+        writer.u16(self.dst_addr.get())?;
         writer.byte(self.path_cost)?;
         if let Some(ieee) = self.dst_ieee {
             writer.put(&ieee)?;
@@ -687,8 +687,8 @@ impl RouteReply {
     fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
         writer.byte(self.command_options)?;
         writer.byte(self.route_request_id)?;
-        writer.u16(self.originator.0)?;
-        writer.u16(self.responder.0)?;
+        writer.u16(self.originator.get())?;
+        writer.u16(self.responder.get())?;
         writer.byte(self.path_cost)?;
         if let Some(ieee) = self.originator_ieee {
             writer.put(&ieee)?;
@@ -758,14 +758,14 @@ impl NetworkStatusCommand {
         let Some(&[status_code, lo, hi]) = data.first_chunk::<3>() else {
             return None;
         };
-        Some(Self { destination: ShortAddress(u16::from_le_bytes([lo, hi])), status_code })
+        Some(Self { destination: ShortAddress::new(u16::from_le_bytes([lo, hi])), status_code })
     }
 
     /// Serialize to buffer. Returns bytes written, 0 when `buf` is too
     /// short.
     #[inline]
     pub const fn serialize(&self, buf: &mut [u8]) -> usize {
-        let [lo, hi] = self.destination.0.to_le_bytes();
+        let [lo, hi] = self.destination.get().to_le_bytes();
         let Some(out) = buf.first_chunk_mut::<3>() else {
             return 0;
         };
@@ -841,7 +841,7 @@ impl LinkStatusCommand {
         let mut writer = Writer::new(buf);
         writer.byte(options)?;
         for entry in &self.entries {
-            writer.u16(entry.address.0)?;
+            writer.u16(entry.address.get())?;
             // R22 Figure 3-23: incoming cost in bits 0-2, bit 3 reserved,
             // outgoing cost in bits 4-6, bit 7 reserved.
             writer.byte((entry.incoming_cost & 0x07) | ((entry.outgoing_cost & 0x07) << 4_u32))?;
@@ -890,9 +890,9 @@ impl<'frame> LinkStatusReport<'frame> {
             return self.first_frame && self.last_frame;
         };
         let last = entries.last().unwrap_or(first);
-        let lower = if self.first_frame { 0 } else { first.address.0 };
-        let upper = if self.last_frame { u16::MAX } else { last.address.0 };
-        (lower..=upper).contains(&address.0)
+        let lower = if self.first_frame { 0 } else { first.address.get() };
+        let upper = if self.last_frame { u16::MAX } else { last.address.get() };
+        (lower..=upper).contains(&address.get())
     }
 
     /// First frame of the sender's link status list.
@@ -917,7 +917,7 @@ impl<'frame> LinkStatusReport<'frame> {
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = LinkStatusEntry> + 'frame {
         self.entries.as_chunks::<3>().0.iter().map(|&[lo, hi, costs]| LinkStatusEntry {
-            address:       ShortAddress(u16::from_le_bytes([lo, hi])),
+            address:       ShortAddress::new(u16::from_le_bytes([lo, hi])),
             incoming_cost: costs & 0x07,
             outgoing_cost: (costs >> 4_u32) & 0x07,
         })
@@ -989,7 +989,7 @@ impl PanIdConflictReport {
         }
         let mut pan_ids = Vec::new();
         for _ in 0..options & NWK_REPORT_COUNT_MASK {
-            let pan_id = PanId(reader.u16()?);
+            let pan_id = PanId::new(reader.u16()?);
             // A report from a dense neighborhood may name more PAN IDs than
             // this build stores. The excess is dropped rather than rejecting
             // the report: every PAN ID that *is* kept still constrains the
@@ -1012,7 +1012,7 @@ impl PanIdConflictReport {
         writer.byte(count | (NWK_REPORT_PAN_ID_CONFLICT << NWK_REPORT_ID_SHIFT))?;
         writer.put(&self.epid)?;
         for pan_id in &self.pan_ids {
-            writer.u16(pan_id.0)?;
+            writer.u16(pan_id.get())?;
         }
         Some(size)
     }
@@ -1055,7 +1055,7 @@ impl PanIdUpdate {
         let options = reader.byte()?;
         let epid = reader.ieee()?;
         let update_id = reader.byte()?;
-        let new_pan_id = PanId(reader.u16()?);
+        let new_pan_id = PanId::new(reader.u16()?);
         if options >> NWK_REPORT_ID_SHIFT != NWK_UPDATE_PAN_ID_UPDATE || options & NWK_REPORT_COUNT_MASK != 1 {
             return None;
         }
@@ -1071,7 +1071,7 @@ impl PanIdUpdate {
         writer.byte(1 | (NWK_UPDATE_PAN_ID_UPDATE << NWK_REPORT_ID_SHIFT))?;
         writer.put(&self.epid)?;
         writer.byte(self.update_id)?;
-        writer.u16(self.new_pan_id.0)?;
+        writer.u16(self.new_pan_id.get())?;
         Some(writer.len)
     }
 }
@@ -1352,7 +1352,7 @@ mod tests {
         // carried. Many-to-one bits (3-4) and the multicast bit (6) pass.
         let with_ieee = RouteRequest {
             command_options:  0x08,
-            dst_addr:         ShortAddress(0x23D9),
+            dst_addr:         ShortAddress::new(0x23D9),
             dst_ieee:         Some([0x5D, 0x5C, 0x5B, 0x5A, 0x00, 0x4B, 0x12, 0x00]),
             path_cost:        0,
             route_request_id: 0x12,
@@ -1462,7 +1462,7 @@ mod tests {
         // bit 6. R22 Figure 3-23: incoming cost bits 0-2, bit 3 reserved,
         // outgoing cost bits 4-6, bit 7 reserved.
         let mut command = LinkStatusCommand::new(true, true);
-        assert_ok!(command.entries.push(LinkStatusEntry::new(ShortAddress(0x1234), 3, 5)));
+        assert_ok!(command.entries.push(LinkStatusEntry::new(ShortAddress::new(0x1234), 3, 5)));
 
         let mut buf = [0xAA_u8; 8];
         assert_eq!(command.serialize(&mut buf), Some(4));
@@ -1473,7 +1473,7 @@ mod tests {
         assert!(report.first_frame() && report.last_frame());
         assert_eq!(report.len(), 1);
         let entry = assert_some!(report.iter().next());
-        assert_eq!(entry.address, ShortAddress(0x1234));
+        assert_eq!(entry.address, ShortAddress::new(0x1234));
         assert_eq!(entry.incoming_cost, 3);
         assert_eq!(entry.outgoing_cost, 5);
     }
@@ -1501,22 +1501,22 @@ mod tests {
         let entries = [0x02_u8 | LINK_STATUS_FIRST_FRAME, 0x00, 0x10, 0x11, 0x00, 0x20, 0x11];
         let first = assert_some!(LinkStatusReport::parse(&entries), "the frame parses");
         // A first frame covers everything below its first entry ...
-        assert!(first.covers(ShortAddress(0x0001)));
-        assert!(first.covers(ShortAddress(0x2000)));
+        assert!(first.covers(ShortAddress::new(0x0001)));
+        assert!(first.covers(ShortAddress::new(0x2000)));
         // ... but nothing above its last entry, because a later frame does.
-        assert!(!first.covers(ShortAddress(0x2001)));
+        assert!(!first.covers(ShortAddress::new(0x2001)));
 
         let last_entries = [0x02_u8 | LINK_STATUS_LAST_FRAME, 0x00, 0x20, 0x11, 0x00, 0x30, 0x11];
         let last = assert_some!(LinkStatusReport::parse(&last_entries), "the frame parses");
-        assert!(!last.covers(ShortAddress(0x1FFF)));
-        assert!(last.covers(ShortAddress(0x3000)));
-        assert!(last.covers(ShortAddress(0xF000)));
+        assert!(!last.covers(ShortAddress::new(0x1FFF)));
+        assert!(last.covers(ShortAddress::new(0x3000)));
+        assert!(last.covers(ShortAddress::new(0xF000)));
 
         let middle_entries = [0x02_u8, 0x00, 0x20, 0x11, 0x00, 0x30, 0x11];
         let middle = assert_some!(LinkStatusReport::parse(&middle_entries), "the frame parses");
-        assert!(!middle.covers(ShortAddress(0x1000)));
-        assert!(middle.covers(ShortAddress(0x2500)));
-        assert!(!middle.covers(ShortAddress(0x4000)));
+        assert!(!middle.covers(ShortAddress::new(0x1000)));
+        assert!(middle.covers(ShortAddress::new(0x2500)));
+        assert!(!middle.covers(ShortAddress::new(0x4000)));
     }
 
     #[test]
@@ -1527,11 +1527,11 @@ mod tests {
             LinkStatusReport::parse(&[LINK_STATUS_FIRST_FRAME | LINK_STATUS_LAST_FRAME]),
             "the frame parses"
         );
-        assert!(whole.covers(ShortAddress(0x1234)));
-        assert_eq!(whole.incoming_cost_for(ShortAddress(0x1234)), None);
+        assert!(whole.covers(ShortAddress::new(0x1234)));
+        assert_eq!(whole.incoming_cost_for(ShortAddress::new(0x1234)), None);
 
         let fragment = assert_some!(LinkStatusReport::parse(&[0x00]), "the frame parses");
-        assert!(!fragment.covers(ShortAddress(0x1234)));
+        assert!(!fragment.covers(ShortAddress::new(0x1234)));
     }
 
     // ── R22 §3.4.9 / §3.4.10 Network Report and Network Update ──
@@ -1539,8 +1539,8 @@ mod tests {
     #[test]
     fn pan_id_conflict_report_round_trips_with_the_r22_field_order() {
         let mut report = PanIdConflictReport::new([0x11; 8]);
-        assert_ok!(report.pan_ids.push(PanId(0x1234)));
-        assert_ok!(report.pan_ids.push(PanId(0xABCD)));
+        assert_ok!(report.pan_ids.push(PanId::new(0x1234)));
+        assert_ok!(report.pan_ids.push(PanId::new(0xABCD)));
 
         let mut buf = [0xAA_u8; 16];
         assert_eq!(report.serialize(&mut buf), Some(13));
@@ -1566,7 +1566,7 @@ mod tests {
 
     #[test]
     fn pan_id_update_round_trips_with_the_r22_field_order() {
-        let update = PanIdUpdate { epid: [0x22; 8], new_pan_id: PanId(0xBEEF), update_id: 7 };
+        let update = PanIdUpdate { epid: [0x22; 8], new_pan_id: PanId::new(0xBEEF), update_id: 7 };
         let mut buf = [0xAA_u8; PanIdUpdate::WIRE_SIZE];
         assert_eq!(update.serialize(&mut buf), Some(12));
         // One record, update identifier 0 (PAN identifier update).

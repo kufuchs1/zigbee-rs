@@ -37,7 +37,7 @@ async fn mock_scan_with_beacon() {
 
     // Pre-configure a beacon response
     mac.add_beacon(PanDescriptor {
-        coord_address:   MacAddress::Short(PanId(0x1234), ShortAddress::COORDINATOR),
+        coord_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::COORDINATOR),
         channel:         15,
         lqi:             200,
         security_use:    false,
@@ -85,14 +85,14 @@ async fn mock_associate_default() {
 
     // Pre-configure a successful associate response
     mac.set_associate_response(MlmeAssociateConfirm {
-        short_address: ShortAddress(0x0001),
+        short_address: ShortAddress::new(0x0001),
         status:        AssociationStatus::Success,
     });
 
     let result = mac
         .mlme_associate(MlmeAssociateRequest {
             channel:         15,
-            coord_address:   MacAddress::Short(PanId(0x1234), ShortAddress::COORDINATOR),
+            coord_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::COORDINATOR),
             capability_info: CapabilityInfo {
                 device_type_ffd:  false,
                 mains_powered:    false,
@@ -105,7 +105,7 @@ async fn mock_associate_default() {
 
     let confirm = assert_ok!(result);
     assert_eq!(confirm.status, AssociationStatus::Success);
-    assert_ne!(confirm.short_address, ShortAddress(0xFFFF));
+    assert_ne!(confirm.short_address, ShortAddress::new(0xFFFF));
 }
 
 // ── MockMac Data TX/RX Tests ─────────────────────────
@@ -118,7 +118,7 @@ async fn mock_data_tx() {
     let result = mac
         .mcps_data(McpsDataRequest {
             src_addr_mode: AddressMode::Short,
-            dst_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
+            dst_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
             payload:       &payload,
             msdu_handle:   1,
             tx_options:    TxOptions::default(),
@@ -151,7 +151,7 @@ async fn mock_pib_get_set() {
     assert_eq!(extended, PibValue::ExtendedAddress([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]));
 
     // Set short address
-    assert_ok!(mac.mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x1234))).await);
+    assert_ok!(mac.mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x1234))).await);
 }
 
 // ── Capabilities Test ────────────────────────────────

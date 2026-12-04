@@ -24,7 +24,7 @@ fn update(status: ApsUpdateDeviceStatus) -> ApsmeUpdateDeviceIndication {
     ApsmeUpdateDeviceIndication {
         source_address: PARENT,
         device_address: DEVICE,
-        device_short_address: ShortAddress(0x1234),
+        device_short_address: ShortAddress::new(0x1234),
         status,
     }
 }
@@ -93,7 +93,7 @@ fn default_join_requires_unique_key_exchange_and_verification() {
         Some(&TrustCenterDevice {
             ieee_address: DEVICE,
             parent_address: PARENT,
-            short_address: ShortAddress(0x1234),
+            short_address: ShortAddress::new(0x1234),
             link_key: DEFAULT_TC_LINK_KEY,
             key_origin: TrustCenterKeyOrigin::DefaultGlobal,
             key_attributes: TrustCenterKeyAttributes::Provisional,
@@ -138,7 +138,7 @@ fn install_code_only_policy_never_falls_back_to_the_global_key() {
         TrustCenterAction::RemoveDevice {
             parent_address:       PARENT,
             device_address:       DEVICE,
-            device_short_address: ShortAddress(0x1234),
+            device_short_address: ShortAddress::new(0x1234),
         }
     );
     assert!(table.device(&DEVICE).is_none());
@@ -309,7 +309,7 @@ fn secured_rejoin_is_removed_without_verified_state_under_the_strict_policy() {
         TrustCenterAction::RemoveDevice {
             parent_address:       PARENT,
             device_address:       DEVICE,
-            device_short_address: ShortAddress(0x1234),
+            device_short_address: ShortAddress::new(0x1234),
         }
     );
 }
@@ -328,7 +328,7 @@ fn secured_rejoin_of_an_unknown_device_is_admitted_with_an_unknown_key() {
     assert_eq!(device.key_origin, TrustCenterKeyOrigin::Unknown);
     assert_eq!(device.key_attributes, TrustCenterKeyAttributes::Verified);
     assert!(!device.link_key_known());
-    assert_eq!((device.parent_address, device.short_address), (PARENT, ShortAddress(0x1234)));
+    assert_eq!((device.parent_address, device.short_address), (PARENT, ShortAddress::new(0x1234)));
     // No key exchange is demanded, so no deadline removes it.
     assert_eq!(device.join_timeout_remaining_secs, 0);
     assert!(device.has_completed_admission());
@@ -349,7 +349,7 @@ fn a_trust_center_rejoin_needing_an_unknown_key_is_refused_without_removal() {
         [0; 16],
         TrustCenterKeyOrigin::Unknown,
         TrustCenterKeyAttributes::Verified,
-        Some((PARENT, ShortAddress(0x1234))),
+        Some((PARENT, ShortAddress::new(0x1234))),
     ));
     let mut permissive = policy();
     permissive.allow_rejoins = true;
@@ -421,7 +421,7 @@ fn a_factory_new_association_of_an_unknown_or_hashed_device_uses_the_default_key
             [0x11; 16],
             origin,
             TrustCenterKeyAttributes::Verified,
-            Some((PARENT, ShortAddress(0x1234))),
+            Some((PARENT, ShortAddress::new(0x1234))),
         ));
         assert!(matches!(
             assert_ok!(table
@@ -495,7 +495,7 @@ fn a_legacy_join_without_a_required_exchange_has_no_deadline() {
         TrustCenterAction::TransportNetworkKey {
             parent_address:          PARENT,
             device_address:          DEVICE,
-            device_short_address:    ShortAddress(0x1234),
+            device_short_address:    ShortAddress::new(0x1234),
             link_key:                DEFAULT_TC_LINK_KEY,
             require_link_key_update: false,
         }
@@ -649,7 +649,7 @@ fn an_unknown_key_device_gets_no_key_and_verifies_nothing() {
     for key in [[0_u8; 16], DEFAULT_TC_LINK_KEY] {
         let hash = derive_verify_key_hash(&key);
         assert_eq!(
-            table.handle_verify_key(&mut SoftwareAesProvider, ApsmeVerifyKeyIndication {
+            table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
                 source_address: DEVICE,
                 key_type: 0x04,
                 hash,
@@ -871,7 +871,7 @@ fn a_restored_generated_key_keeps_its_rules() {
         unique,
         TrustCenterKeyOrigin::GeneratedUnique,
         TrustCenterKeyAttributes::Verified,
-        Some((parent, ShortAddress(0x3D7A))),
+        Some((parent, ShortAddress::new(0x3D7A))),
     ));
     let restored = assert_some!(table.device(&DEVICE));
     assert!(restored.has_verified_replacement_key());

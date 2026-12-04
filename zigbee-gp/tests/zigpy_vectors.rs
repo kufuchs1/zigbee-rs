@@ -47,7 +47,7 @@ mod tests {
             let mac = assert_ok!(parse_mac(vectors::GPDF_L3_TEMP_REPORT));
             let msdu = assert_some!(vectors::GPDF_L3_TEMP_REPORT.get(mac.payload_offset..));
             let frame = assert_ok!(parse(msdu, mac.seq, None));
-            let mut aes = SoftwareAesProvider;
+            let mut aes = SoftwareAesProvider::new();
             assert_eq!(proxy.on_gpdf(&mut aes, &frame, LINK, 1000), GpdfOutcome::Notification);
             let tx = assert_some!(proxy.poll(1000 + D_MIN_U_MS));
             assert_eq!(tx.dest, DestAddr::Group(0x0B84));
@@ -86,7 +86,7 @@ mod tests {
             msdu.push(cmd::COMMISSIONING);
             msdu.extend_from_slice(vectors::COMMISSIONING_SENSOR_L3);
             let frame = assert_ok!(parse(&msdu, 5, None));
-            let mut aes = SoftwareAesProvider;
+            let mut aes = SoftwareAesProvider::new();
             assert_eq!(proxy.on_gpdf(&mut aes, &frame, LINK, 1000), GpdfOutcome::CommissioningNotification);
             let tx = assert_some!((1000..1200).find_map(|now_ms| proxy.poll(now_ms)));
             assert_eq!(tx.dest, DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE));
@@ -156,7 +156,7 @@ mod tests {
 
         #[test]
         fn sink_commissioning_frames_match_zigpy() {
-            let mut aes = SoftwareAesProvider;
+            let mut aes = SoftwareAesProvider::new();
             let mut sink = zha_like_sink();
             assert_ok!(sink.enter_commissioning(0, true));
             let enter = assert_some!(sink.poll(0)).tx;
@@ -219,7 +219,7 @@ mod tests {
 
         #[test]
         fn sink_commissioning_reply_matches_zigpy() {
-            let mut aes = SoftwareAesProvider;
+            let mut aes = SoftwareAesProvider::new();
             let mut sink = zha_like_sink();
             assert_ok!(sink.enter_commissioning(0, false));
             let notification = CommissioningNotification {
@@ -336,7 +336,15 @@ mod tests {
     /// `payload`, MAC sequence number and frame counter `counter`.
     fn sensor_frame(params: &GpdfParams, mac_seq: u8, command_id: u8, payload: &[u8]) -> Option<Vec<u8>> {
         encode::<127, _>(|out| {
-            security::build_gpdf(&mut SoftwareAesProvider, Some(&GPD_KEY), params, mac_seq, command_id, payload, out)
+            security::build_gpdf(
+                &mut SoftwareAesProvider::new(),
+                Some(&GPD_KEY),
+                params,
+                mac_seq,
+                command_id,
+                payload,
+                out,
+            )
         })
     }
 
@@ -386,7 +394,7 @@ mod tests {
 
     #[test]
     fn tclk_wrapped_key_matches_zigpy_crypto() {
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let gpd = GpdId::SrcId(vectors::SRC_ID);
         let wrapped =
             assert_ok!(security::wrap_key(&mut aes, &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &GPD_KEY));
@@ -562,7 +570,7 @@ mod tests {
         assert_eq!(frame.header.gpd_id, Some(GpdId::SrcId(vectors::SRC_ID)));
         assert_eq!(frame.header.frame_counter, 0x11);
         assert!(frame.header.individual_key);
-        let mut aes = SoftwareAesProvider;
+        let mut aes = SoftwareAesProvider::new();
         let clear = assert_ok!(security::open(&mut aes, &GPD_KEY, &frame, Direction::FromGpd));
         assert_eq!(clear.split_first(), Some((&cmd::ATTRIBUTE_REPORTING, vectors::ATTR_REPORT_TEMP)));
     }

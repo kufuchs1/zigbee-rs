@@ -32,7 +32,7 @@ fn table_with_pending_key(pending: AesKey) -> TrustCenterTable {
             key_origin: TrustCenterKeyOrigin::GeneratedUnique,
             link_key: [0x33; 16],
             parent_address: [0x11; 8],
-            short_address: ShortAddress(0x1234),
+            short_address: ShortAddress::new(0x1234),
         }),
         Ok(())
     );

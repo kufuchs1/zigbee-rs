@@ -1120,7 +1120,7 @@ impl Received {
     const fn reply_route(&self) -> ResponseRoute {
         ResponseRoute {
             cluster_id:   self.cluster_id,
-            dst_addr:     ShortAddress(self.src_addr),
+            dst_addr:     ShortAddress::new(self.src_addr),
             dst_endpoint: self.src_endpoint,
             src_endpoint: self.dst_ep,
         }
@@ -1786,7 +1786,7 @@ mod tests {
         let mut pending: heapless::Vec<PendingZclResponse, 4> = heapless::Vec::new();
         let route = ResponseRoute {
             cluster_id:   ClusterId::TEMPERATURE.0,
-            dst_addr:     ShortAddress(SRC_ADDR),
+            dst_addr:     ShortAddress::new(SRC_ADDR),
             dst_endpoint: SRC_EP,
             src_endpoint: EP,
         };
@@ -1823,7 +1823,7 @@ mod tests {
             0x04, 0x00, 0x00, 0x42, 0x06, b'T', b'e', b's', b't', b'C', b'o'
         ]));
         assert_eq!(assert_some!(fx.pending.first()).zcl_data.as_slice(), expected.as_slice());
-        assert_eq!(assert_some!(fx.pending.first()).dst_addr.0, SRC_ADDR);
+        assert_eq!(assert_some!(fx.pending.first()).dst_addr.get(), SRC_ADDR);
         assert_eq!(assert_some!(fx.pending.first()).dst_endpoint, SRC_EP);
         assert_eq!(assert_some!(fx.pending.first()).src_endpoint, EP);
     }

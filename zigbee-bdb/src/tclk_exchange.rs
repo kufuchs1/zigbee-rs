@@ -358,7 +358,7 @@ impl TclkExchange {
 mod tests {
     use super::*;
 
-    const TC_ADDR: ShortAddress = ShortAddress(0x0000);
+    const TC_ADDR: ShortAddress = ShortAddress::new(0x0000);
     const TC_IEEE: IeeeAddress = [1, 2, 3, 4, 5, 6, 7, 8];
 
     fn armed(now: u32) -> TclkExchange { TclkExchange::new(TC_ADDR, TC_IEEE, now) }

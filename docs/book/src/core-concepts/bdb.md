@@ -433,10 +433,10 @@ BDB defines two channel sets for scanning:
 use zigbee_bdb::attributes::*;
 
 // Primary: channels 11, 15, 20, 25 (fastest discovery)
-BDB_PRIMARY_CHANNEL_SET   // ChannelMask(0x0210_8800)
+BDB_PRIMARY_CHANNEL_SET   // ChannelMask::new(0x0210_8800)
 
 // Secondary: all other 2.4 GHz channels
-BDB_SECONDARY_CHANNEL_SET // ChannelMask(0x05EF_7000)
+BDB_SECONDARY_CHANNEL_SET // ChannelMask::new(0x05EF_7000)
 
 // Minimum commissioning time for F&B (180 seconds)
 BDB_MIN_COMMISSIONING_TIME // 180

@@ -753,7 +753,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 self.neighbors.remove(short);
                 self.routing.remove_through(short);
                 self.source_route_table.remove(short);
-                log::warn!("[NWK] Router child 0x{:04X} aged out (no Link Status, R22 §3.6.3.4.3)", short.0);
+                log::warn!("[NWK] Router child 0x{:04X} aged out (no Link Status, R22 §3.6.3.4.3)", short.get());
             }
         }
         let elapsed = u32::from(elapsed_secs);
@@ -774,7 +774,7 @@ impl<M: MacDriver> NwkLayer<M> {
         for (short, ieee) in expired {
             self.evict_child(short, ieee);
             evicted.push(short).unwrap_or_else(drop);
-            log::warn!("[NWK] End-device child 0x{:04X} aged out (R22 End Device Timeout)", short.0);
+            log::warn!("[NWK] End-device child 0x{:04X} aged out (R22 End Device Timeout)", short.get());
         }
         host_event!(self.host_note_aged(&evicted));
         evicted
@@ -834,7 +834,7 @@ impl<M: MacDriver> NwkLayer<M> {
             } else {
                 self.evict_child(short, *ieee);
                 outcome.dropped.push(short).unwrap_or_else(drop);
-                log::info!("[NWK] Parent Announce: yielding unconfirmed child 0x{:04X}", short.0);
+                log::info!("[NWK] Parent Announce: yielding unconfirmed child 0x{:04X}", short.get());
             }
         }
         outcome
@@ -861,7 +861,7 @@ impl<M: MacDriver> NwkLayer<M> {
     pub fn assign_child_address(&mut self, child_ieee: &IeeeAddress) -> ShortAddress {
         let ieee_mix =
             child_ieee.iter().fold(0_u32, |acc, &byte| acc.rotate_left(5) ^ u32::from(byte).wrapping_mul(0x9E37_79B9));
-        let mut candidate = ShortAddress(0x0001);
+        let mut candidate = ShortAddress::new(0x0001);
         for _ in 0..16_u8 {
             let mixed = routing::routing_random_sample(
                 self.mac.monotonic_micros()
@@ -870,7 +870,7 @@ impl<M: MacDriver> NwkLayer<M> {
             );
             let sample: u16 = (mixed ^ (mixed >> 16_u32)).truncate();
             self.next_child_addr_offset = self.next_child_addr_offset.wrapping_add(1);
-            candidate = ShortAddress(sample.rem_euclid(0xFFF7).wrapping_add(1));
+            candidate = ShortAddress::new(sample.rem_euclid(0xFFF7).wrapping_add(1));
             if !self.child_address_in_use(candidate, *child_ieee) {
                 break;
             }
@@ -1107,7 +1107,7 @@ impl<M: MacDriver> NwkLayer<M> {
             for byte in entry.ieee_address {
                 mix(byte);
             }
-            for byte in entry.network_address.0.to_le_bytes() {
+            for byte in entry.network_address.get().to_le_bytes() {
                 mix(byte);
             }
             mix(u8::from(entry.rx_on_when_idle));
@@ -1348,7 +1348,7 @@ impl<M: MacDriver> NwkLayer<M> {
         log::info!(
             "[NWK] Child associated: IEEE={:02X?} → addr=0x{:04X} type={:?}",
             child_ieee,
-            assigned_addr.0,
+            assigned_addr.get(),
             dev_type,
         );
 
@@ -1463,7 +1463,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Whether `address` is a unicast device address other than this
     /// device's own, so a child may hold it.
     fn is_assignable_child_address(&self, address: ShortAddress) -> bool {
-        (0x0001..=0xFFF7).contains(&address.0) && address != self.nib.network_address
+        (0x0001..=0xFFF7).contains(&address.get()) && address != self.nib.network_address
     }
 
     /// Whether this device is operating as a concentrator.
@@ -1488,7 +1488,7 @@ impl<M: MacDriver> NwkLayer<M> {
         let &MacAddress::Short(pan_id, address) = source else {
             return None;
         };
-        if pan_id != self.nib.pan_id || address.0 >= 0xFFF8 {
+        if pan_id != self.nib.pan_id || address.get() >= 0xFFF8 {
             return None;
         }
         let entry = self.neighbors.find_by_short(address)?;
@@ -1734,7 +1734,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // this device cannot measure.
         let installed = self.routing.update_route(device, parent, link_cost.saturating_add(1)).is_ok();
         if installed {
-            log::info!("[NWK] 0x{:04X} joined through 0x{:04X}: routed through its parent", device.0, parent.0);
+            log::info!("[NWK] 0x{:04X} joined through 0x{:04X}: routed through its parent", device.get(), parent.get());
         }
         installed
     }
@@ -1787,7 +1787,7 @@ impl<M: MacDriver> NwkLayer<M> {
             return None;
         }
         let short = entry.network_address;
-        if !(0x0001..=0xFFF7).contains(&short.0) || short == self.nib.network_address {
+        if !(0x0001..=0xFFF7).contains(&short.get()) || short == self.nib.network_address {
             return None;
         }
         Some(short)
@@ -2052,7 +2052,7 @@ impl<M: MacDriver> NwkLayer<M> {
     ) -> bool {
         if !self.can_route()
             || end_device_timeout > frames::ED_TIMEOUT_ENUM_MAX
-            || !(0x0001..=0xFFF7).contains(&short.0)
+            || !(0x0001..=0xFFF7).contains(&short.get())
             || short == self.nib.network_address
             || ieee == [0_u8; 8]
         {
@@ -2397,7 +2397,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 self.indirect.remove_all(child);
                 self.routing.remove(child);
                 self.clear_frame_pending(child);
-                log::warn!("[NWK] Unauthenticated child 0x{:04X} expired", child.0);
+                log::warn!("[NWK] Unauthenticated child 0x{:04X} expired", child.get());
             }
         }
 
@@ -2702,7 +2702,7 @@ mod tests {
             let mut table = NeighborTable::new();
             for index in (0_u16..).take(neighbor::MAX_NEIGHBORS) {
                 let [lo, hi] = index.to_le_bytes();
-                let mut entry = NeighborEntry::new_from_annce(ShortAddress(0x1000 + index), [
+                let mut entry = NeighborEntry::new_from_annce(ShortAddress::new(0x1000 + index), [
                     lo, hi, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5,
                 ]);
                 entry.relationship = if index < 64 { Relationship::Child } else { Relationship::Sibling };
@@ -2710,17 +2710,17 @@ mod tests {
             }
             assert_eq!(table.len(), neighbor::MAX_NEIGHBORS);
             assert_eq!(table.children().count(), 64);
-            assert!(table.find_by_short(ShortAddress(0x1000 + 95)).is_some());
+            assert!(table.find_by_short(ShortAddress::new(0x1000 + 95)).is_some());
         }
 
         #[test]
         fn the_source_route_cache_keeps_128_destinations() {
             let mut table = routing::SourceRouteTable::new();
             for index in (0_u16..).take(routing::MAX_SOURCE_ROUTES) {
-                table.insert(ShortAddress(0x2000 + index), &[ShortAddress(index + 1)]);
+                table.insert(ShortAddress::new(0x2000 + index), &[ShortAddress::new(index + 1)]);
             }
             for index in (0_u16..).take(routing::MAX_SOURCE_ROUTES) {
-                assert_eq!(table.lookup(ShortAddress(0x2000 + index)), Some(&[ShortAddress(index + 1)][..]));
+                assert_eq!(table.lookup(ShortAddress::new(0x2000 + index)), Some(&[ShortAddress::new(index + 1)][..]));
             }
         }
 
@@ -2728,9 +2728,9 @@ mod tests {
         fn the_indirect_queue_buffers_16_frames() {
             let mut queue = indirect::Queue::new();
             for index in (0_u16..).take(indirect::MAX_INDIRECT) {
-                assert!(queue.enqueue(ShortAddress(0x3000 + index), &[0x41, 0x88]));
+                assert!(queue.enqueue(ShortAddress::new(0x3000 + index), &[0x41, 0x88]));
             }
-            assert!(!queue.enqueue(ShortAddress(0x4000), &[0x41, 0x88]));
+            assert!(!queue.enqueue(ShortAddress::new(0x4000), &[0x41, 0x88]));
         }
     }
 
@@ -2759,7 +2759,7 @@ mod tests {
             let mut table = NeighborTable::new();
             for index in (0_u16..).take(neighbor::MAX_NEIGHBORS) {
                 let [lo, hi] = index.to_le_bytes();
-                let mut entry = NeighborEntry::new_from_annce(ShortAddress(0x1000 + index), [
+                let mut entry = NeighborEntry::new_from_annce(ShortAddress::new(0x1000 + index), [
                     lo, hi, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5,
                 ]);
                 entry.relationship = if index < 32 { Relationship::Child } else { Relationship::Sibling };

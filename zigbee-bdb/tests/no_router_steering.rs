@@ -40,8 +40,8 @@ mod tests {
         nwk.security_mut().set_network_key([0x5A; 16], 0);
         {
             let nib = nwk.nib_mut();
-            nib.network_address = ShortAddress(0x1234);
-            nib.pan_id = PanId(0x5678);
+            nib.network_address = ShortAddress::new(0x1234);
+            nib.pan_id = PanId::new(0x5678);
             nib.ieee_address = ieee;
             nib.logical_channel = 15;
             nib.security_enabled = true;
@@ -49,7 +49,7 @@ mod tests {
         };
         let aps = ApsLayer::new(nwk);
         let mut zdo = ZdoLayer::new(aps);
-        zdo.set_local_nwk_addr(ShortAddress(0x1234));
+        zdo.set_local_nwk_addr(ShortAddress::new(0x1234));
         zdo.set_local_ieee_addr(ieee);
         let mut bdb = BdbLayer::new(zdo);
         bdb.attributes_mut().node_is_on_a_network = true;

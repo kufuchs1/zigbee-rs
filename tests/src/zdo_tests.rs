@@ -198,7 +198,7 @@ fn nwk_addr_req_roundtrip() {
 #[test]
 fn ieee_addr_req_roundtrip() {
     let req = IeeeAddrReq {
-        nwk_addr_of_interest: ShortAddress(0x1234),
+        nwk_addr_of_interest: ShortAddress::new(0x1234),
         request_type:         RequestType::Extended,
         start_index:          3,
     };
@@ -207,34 +207,34 @@ fn ieee_addr_req_roundtrip() {
     let len = assert_ok!(req.serialize(&mut buf));
 
     let parsed = assert_ok!(IeeeAddrReq::parse(assert_some!(buf.get(..len))));
-    assert_eq!(parsed.nwk_addr_of_interest, ShortAddress(0x1234));
+    assert_eq!(parsed.nwk_addr_of_interest, ShortAddress::new(0x1234));
     assert_eq!(parsed.request_type, RequestType::Extended);
     assert_eq!(parsed.start_index, 3);
 }
 
 #[test]
 fn simple_desc_req_roundtrip() {
-    let req = SimpleDescReq { nwk_addr_of_interest: ShortAddress(0x0001), endpoint: 8 };
+    let req = SimpleDescReq { nwk_addr_of_interest: ShortAddress::new(0x0001), endpoint: 8 };
 
     let mut buf = [0_u8; 8];
     let len = assert_ok!(req.serialize(&mut buf));
     assert_eq!(len, SimpleDescReq::SIZE);
 
     let parsed = assert_ok!(SimpleDescReq::parse(assert_some!(buf.get(..len))));
-    assert_eq!(parsed.nwk_addr_of_interest, ShortAddress(0x0001));
+    assert_eq!(parsed.nwk_addr_of_interest, ShortAddress::new(0x0001));
     assert_eq!(parsed.endpoint, 8);
 }
 
 #[test]
 fn node_desc_req_roundtrip() {
-    let req = NodeDescReq { nwk_addr_of_interest: ShortAddress(0xABCD) };
+    let req = NodeDescReq { nwk_addr_of_interest: ShortAddress::new(0xABCD) };
 
     let mut buf = [0_u8; 8];
     let len = assert_ok!(req.serialize(&mut buf));
     assert_eq!(len, NodeDescReq::SIZE);
 
     let parsed = assert_ok!(NodeDescReq::parse(assert_some!(buf.get(..len))));
-    assert_eq!(parsed.nwk_addr_of_interest, ShortAddress(0xABCD));
+    assert_eq!(parsed.nwk_addr_of_interest, ShortAddress::new(0xABCD));
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn node_desc_rsp_exposes_stack_revision() {
 #[test]
 fn match_desc_req_roundtrip() {
     let mut req = MatchDescReq {
-        nwk_addr_of_interest: ShortAddress(0xFFFF),
+        nwk_addr_of_interest: ShortAddress::new(0xFFFF),
         profile_id:           0x0104,
         input_clusters:       heapless::Vec::new(),
         output_clusters:      heapless::Vec::new(),
@@ -272,7 +272,7 @@ fn match_desc_req_roundtrip() {
     let len = assert_ok!(req.serialize(&mut buf));
 
     let parsed = assert_ok!(MatchDescReq::parse(assert_some!(buf.get(..len))));
-    assert_eq!(parsed.nwk_addr_of_interest, ShortAddress(0xFFFF));
+    assert_eq!(parsed.nwk_addr_of_interest, ShortAddress::new(0xFFFF));
     assert_eq!(parsed.profile_id, 0x0104);
     assert_eq!(parsed.input_clusters.len(), 2);
     assert_eq!(parsed.output_clusters.len(), 1);
@@ -422,7 +422,7 @@ fn zdp_status_from_u8() {
 #[test]
 fn device_announce_roundtrip() {
     let da = DeviceAnnounce {
-        nwk_addr:   ShortAddress(0x1234),
+        nwk_addr:   ShortAddress::new(0x1234),
         ieee_addr:  [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
         capability: 0x8E,
     };

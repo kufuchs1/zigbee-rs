@@ -402,8 +402,8 @@ fn pending(app: &mut CutApp<'_>) -> bool {
 fn poll_child(app: &mut CutApp<'_>) -> Result<(), RouterAppError> {
     app.node_mut().device_mut().mac_mut().enqueue_command_event(MacCommandEvent::DataRequest(
         MlmeDataRequestIndication {
-            source_address: MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT)),
-            destination_address: MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+            source_address: MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT)),
+            destination_address: MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
             lqi: 180,
             security_use: false,
             acked_without_frame_pending: false,
@@ -425,7 +425,7 @@ fn provision_pending_child(stores: &mut Stores) {
     let mut snapshot = assert_some!(assert_ok!(store.load()));
     let child = assert_some!(snapshot.device_mut(&CHILD));
     child.device.parent_address = LOCAL_IEEE;
-    child.device.short_address = ShortAddress(SHORT);
+    child.device.short_address = ShortAddress::new(SHORT);
     child.network_key_pending = true;
     assert_ok!(store.store(&snapshot));
     let tc = take(store);
@@ -439,10 +439,10 @@ fn receive_announce(app: &mut CutApp<'_>, counter: u32) -> Result<(), RouterAppE
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
     mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress(SHORT)),
-        dst_address:  MacAddress::Short(PanId(PAN_ID), ShortAddress::COORDINATOR),
+        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT)),
+        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
         lqi:          200,
-        payload:      device_announce_frame(ShortAddress(SHORT), CHILD, SHORT, CHILD, counter),
+        payload:      device_announce_frame(ShortAddress::new(SHORT), CHILD, SHORT, CHILD, counter),
         security_use: false,
     });
     let result = block_on(app.step()).map(|_| ());

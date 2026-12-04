@@ -637,7 +637,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
         if method == NetworkKeyUpdateMethod::Unicast
             && state.devices().iter().any(|stored| {
-                stored.device.short_address.0 < 0xFFF8
+                stored.device.short_address.get() < 0xFFF8
                     && !stored.removal_pending
                     && stored.device.link_key_known()
                     && stored.is_router.is_none()
@@ -2111,7 +2111,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // Both partners need a key shared with this Trust Center and an
         // address; otherwise the request can never complete.
         let reachable = |address: &IeeeAddress| {
-            self.table.device(address).is_some_and(|entry| entry.link_key_known() && entry.short_address.0 <= 0xFFF7)
+            self.table
+                .device(address)
+                .is_some_and(|entry| entry.link_key_known() && entry.short_address.get() <= 0xFFF7)
         };
         if !reachable(&pending.initiator_address) || !reachable(&pending.responder_address) {
             log::warn!("[TC] Application link key partner unreachable: dropped");
@@ -2337,7 +2339,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                                     && !stored.new_network_key_delivered
                                     && !stored.removal_pending
                                     && stored.device.link_key_known()
-                                    && stored.device.short_address.0 < 0xFFF8)
+                                    && stored.device.short_address.get() < 0xFFF8)
                                     .then_some(stored.device.ieee_address)
                             })
                         })
@@ -2379,7 +2381,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                             state
                                 .devices()
                                 .iter()
-                                .any(|stored| !stored.removal_pending && stored.device.short_address.0 < 0xFFF8)
+                                .any(|stored| !stored.removal_pending && stored.device.short_address.get() < 0xFFF8)
                         });
                     let grace_us = NETWORK_KEY_PROPAGATION_DELAY_US.max(device.network_key_forwarding_window_us());
                     if has_peers && now.wrapping_sub(started) < grace_us {
@@ -3243,7 +3245,7 @@ mod tests {
                 device: TrustCenterDevice {
                     ieee_address: CHILD_A,
                     parent_address: TC,
-                    short_address: ShortAddress(0x1234),
+                    short_address: ShortAddress::new(0x1234),
                     link_key: [0x5A; 16],
                     key_origin: TrustCenterKeyOrigin::GeneratedUnique,
                     key_attributes: TrustCenterKeyAttributes::Verified,
@@ -3446,8 +3448,9 @@ mod tests {
         let mut mac = MockMac::new(TC);
         mac.add_energy(EdValue { channel: 11, energy: 80 });
         mac.add_energy(EdValue { channel: 15, energy: 10 });
-        let mut device =
-            crate::ZigbeeDevice::builder(mac).channels(ChannelMask((1_u32 << 11) | (1_u32 << 15))).build_coordinator();
+        let mut device = crate::ZigbeeDevice::builder(mac)
+            .channels(ChannelMask::new((1_u32 << 11) | (1_u32 << 15)))
+            .build_coordinator();
         let mut security_store = RamSecurityStateStore::new();
         assert_eq!(block_on(device.start_or_resume_coordinator_with_security_store(&mut security_store)).err(), None);
         device.bdb_mut().attributes_mut().trust_center_allow_joins = true;
@@ -3783,7 +3786,7 @@ mod tests {
         assert_ok!(block_on(runtime.initialize(&mut device)));
         begin_join(&mut runtime, &mut device, CHILD_A, short);
         runtime.store_mut().fail_next_store = true;
-        assert_ok!(runtime.handle_device_announce(&device, CHILD_B, ShortAddress(0x1234), 0x8E));
+        assert_ok!(runtime.handle_device_announce(&device, CHILD_B, ShortAddress::new(0x1234), 0x8E));
         assert!(runtime.store().fail_next_store);
         assert!(assert_some!(runtime.live_state()).device(&CHILD_B).is_none());
         assert_eq!(
@@ -3806,7 +3809,7 @@ mod tests {
     fn remote_initial_key_waits_for_child_evidence_not_tunnel_delivery() {
         let (mut device, mut security_store) = coordinator_with_security_store();
         let parent = assert_some!(add_child(&mut device, CHILD_A));
-        let child = ShortAddress(0x3344);
+        let child = ShortAddress::new(0x3344);
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         assert_ok!(block_on(runtime.initialize(&mut device)));
         join(&mut runtime, &mut device, CHILD_A, parent);
@@ -3869,7 +3872,7 @@ mod tests {
     where
         S: TrustCenterDeviceStore,
     {
-        let child = ShortAddress(0x23D9);
+        let child = ShortAddress::new(0x23D9);
         device.mac_mut().clear_tx_history();
         assert_eq!(
             block_on(runtime.handle_indication(
@@ -4472,7 +4475,7 @@ mod tests {
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         assert_ok!(block_on(runtime.initialize(&mut device)));
         join(&mut runtime, &mut device, CHILD_A, parent_short);
-        let child_short = ShortAddress(0x3344);
+        let child_short = ShortAddress::new(0x3344);
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
@@ -5053,7 +5056,7 @@ mod tests {
                 ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
                     source_address:       TC,
                     device_address:       unknown,
-                    device_short_address: ShortAddress(0x4455),
+                    device_short_address: ShortAddress::new(0x4455),
                     status:               ApsUpdateDeviceStatus::DeviceLeft,
                 }),
             )));
@@ -5146,14 +5149,14 @@ mod tests {
         for (short, status) in [
             (0x5A5A, ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin),
             (0x5A5A, ApsUpdateDeviceStatus::DeviceLeft),
-            (victim_short.0, ApsUpdateDeviceStatus::DeviceLeft),
+            (victim_short.get(), ApsUpdateDeviceStatus::DeviceLeft),
         ] {
             assert_ok!(block_on(runtime.handle_indication(
                 &mut device,
                 ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
                     source_address: CHILD_A,
                     device_address: CHILD_B,
-                    device_short_address: ShortAddress(short),
+                    device_short_address: ShortAddress::new(short),
                     status,
                 }),
             )));
@@ -5388,7 +5391,7 @@ mod tests {
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
                 source_address:       CHILD_A,
                 device_address:       unknown,
-                device_short_address: ShortAddress(0x4455),
+                device_short_address: ShortAddress::new(0x4455),
                 status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         )));
@@ -5412,7 +5415,7 @@ mod tests {
         join(&mut runtime, &mut device, CHILD_A, old_short);
         join(&mut runtime, &mut device, CHILD_B, parent_short);
         device.aps_mut().nwk_mut().remove_neighbor(old_short);
-        let new_short = ShortAddress(0x4455);
+        let new_short = ShortAddress::new(0x4455);
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
@@ -5488,7 +5491,7 @@ mod tests {
         let indication = ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
             source_address:       CHILD_A,
             device_address:       unknown,
-            device_short_address: ShortAddress(0x4455),
+            device_short_address: ShortAddress::new(0x4455),
             status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
         });
         runtime.store_mut().fail_next_store = true;
@@ -5533,7 +5536,7 @@ mod tests {
             ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
                 source_address:       CHILD_A,
                 device_address:       unknown,
-                device_short_address: ShortAddress(0x4455),
+                device_short_address: ShortAddress::new(0x4455),
                 status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
             }),
         )));
@@ -5594,7 +5597,7 @@ mod tests {
         let update = ApsmeUpdateDeviceIndication {
             source_address:       CHILD_A,
             device_address:       unknown,
-            device_short_address: ShortAddress(0x4455),
+            device_short_address: ShortAddress::new(0x4455),
             status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
         };
         assert_ok!(block_on(runtime.handle_indication(&mut device, ApsmeSecurityIndication::UpdateDevice(update))));
@@ -5687,7 +5690,7 @@ mod tests {
         let rejoin = ApsmeUpdateDeviceIndication {
             source_address:       CHILD_A,
             device_address:       unknown,
-            device_short_address: ShortAddress(0x4455),
+            device_short_address: ShortAddress::new(0x4455),
             status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
         };
         assert_ok!(block_on(runtime.handle_indication(&mut device, ApsmeSecurityIndication::UpdateDevice(rejoin))));
@@ -5695,7 +5698,7 @@ mod tests {
             runtime.take_host_event(),
             Some(TrustCenterHostEvent::Joined {
                 device_address: unknown,
-                short_address:  ShortAddress(0x4455),
+                short_address:  ShortAddress::new(0x4455),
                 parent_address: CHILD_A,
                 status:         ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
                 admitted:       false,
@@ -5706,7 +5709,7 @@ mod tests {
 
         // A device that has not completed its admission and rejoins without
         // `allow_rejoins` is removed by the Trust Center.
-        let short_b = ShortAddress(0x5566);
+        let short_b = ShortAddress::new(0x5566);
         begin_join(&mut runtime, &mut device, CHILD_B, short_b);
         assert_eq!(joined(runtime.take_host_event()), Some((CHILD_B, true)));
         assert_ok!(block_on(runtime.handle_indication(

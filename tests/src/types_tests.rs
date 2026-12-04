@@ -4,23 +4,23 @@ use zigbee_types::*;
 
 #[test]
 fn short_address_constants() {
-    assert_eq!(ShortAddress::BROADCAST.0, 0xFFFF);
-    assert_eq!(ShortAddress::UNASSIGNED.0, 0xFFFE);
-    assert_eq!(ShortAddress::COORDINATOR.0, 0x0000);
+    assert_eq!(ShortAddress::BROADCAST.get(), 0xFFFF);
+    assert_eq!(ShortAddress::UNASSIGNED.get(), 0xFFFE);
+    assert_eq!(ShortAddress::COORDINATOR.get(), 0x0000);
 }
 
 #[test]
 fn pan_id_broadcast() {
-    assert_eq!(PanId::BROADCAST.0, 0xFFFF);
+    assert_eq!(PanId::BROADCAST.get(), 0xFFFF);
 }
 
 #[test]
 fn mac_address_pan_id() {
-    let short = MacAddress::Short(PanId(0x1234), ShortAddress(0x5678));
-    assert_eq!(short.pan_id(), PanId(0x1234));
+    let short = MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678));
+    assert_eq!(short.pan_id(), PanId::new(0x1234));
 
-    let ext = MacAddress::Extended(PanId(0xABCD), [1; 8]);
-    assert_eq!(ext.pan_id(), PanId(0xABCD));
+    let ext = MacAddress::Extended(PanId::new(0xABCD), [1; 8]);
+    assert_eq!(ext.pan_id(), PanId::new(0xABCD));
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn channel_mask_all_2_4ghz() {
 
 #[test]
 fn channel_mask_contains() {
-    let mask = ChannelMask((1 << 15) | (1 << 20));
+    let mask = ChannelMask::new((1 << 15) | (1 << 20));
     assert!(mask.contains(Channel::Ch15));
     assert!(mask.contains(Channel::Ch20));
     assert!(!mask.contains(Channel::Ch11));
@@ -56,14 +56,14 @@ fn channel_mask_contains() {
 
 #[test]
 fn channel_mask_iter() {
-    let mask = ChannelMask((1 << 11) | (1 << 15) | (1 << 26));
+    let mask = ChannelMask::new((1 << 11) | (1 << 15) | (1 << 26));
     let channels: heapless::Vec<u8, 16> = mask.iter().map(zigbee_types::Channel::number).collect();
     assert_eq!(channels.as_slice(), &[11, 15, 26]);
 }
 
 #[test]
 fn channel_mask_empty_iter() {
-    let mask = ChannelMask(0);
+    let mask = ChannelMask::new(0);
     assert_eq!(mask.iter().count(), 0);
 }
 

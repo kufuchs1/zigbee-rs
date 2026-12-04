@@ -100,10 +100,9 @@ pub struct NetworkDescriptor {
 impl From<&PanDescriptor> for NetworkDescriptor {
     #[inline]
     fn from(pd: &PanDescriptor) -> Self {
-        let router_address = match pd.coord_address {
-            MacAddress::Short(_, addr) => addr,
-            MacAddress::Extended(_, _) => ShortAddress(0xFFFF),
-        };
+        // An extended coordinator address leaves the router address unknown.
+        let router_address =
+            if let MacAddress::Short(_, addr) = pd.coord_address { addr } else { ShortAddress::BROADCAST };
         Self {
             beacon_order: pd.superframe_spec.beacon_order,
             depth: pd.zigbee_beacon.device_depth,
@@ -446,7 +445,7 @@ impl<M: MacDriver> NwkLayer<M> {
     fn admit_rejoin_candidate(&mut self, network: &NetworkDescriptor) -> Result<(), NwkStatus> {
         self.rejoin_diagnostics.stage = 1;
         self.rejoin_diagnostics.candidate_attempts = self.rejoin_diagnostics.candidate_attempts.saturating_add(1);
-        self.rejoin_diagnostics.last_parent = network.router_address.0;
+        self.rejoin_diagnostics.last_parent = network.router_address.get();
 
         // R22 §3.6.1.4.1/§3.6.1.4.2 — never rejoin through a candidate that is
         // on another network, does not advertise capacity for our device type,
@@ -468,7 +467,7 @@ impl<M: MacDriver> NwkLayer<M> {
         match criteria.nwk_update_id {
             Some(local) => log::warn!(
                 "[NWK] Rejoin candidate 0x{:04X} rejected: update_id={} (local {}) lqi={} router_cap={} ed_cap={}",
-                network.router_address.0,
+                network.router_address.get(),
                 network.update_id,
                 local,
                 network.lqi,
@@ -478,7 +477,7 @@ impl<M: MacDriver> NwkLayer<M> {
             None => log::warn!(
                 "[NWK] Rejoin candidate 0x{:04X} rejected: update_id={} (local unknown) lqi={} router_cap={} \
                  ed_cap={}",
-                network.router_address.0,
+                network.router_address.get(),
                 network.update_id,
                 network.lqi,
                 network.router_capacity,
@@ -517,7 +516,7 @@ impl<M: MacDriver> NwkLayer<M> {
         self.rejoin_diagnostics.stage = 5;
         self.rejoin_diagnostics.last_status = 0;
         log::info!("[NWK] Rejoin accepted, new addr=0x{new_addr:04X}");
-        self.nib.network_address = ShortAddress(new_addr);
+        self.nib.network_address = ShortAddress::new(new_addr);
         // Refresh parent address to the sender of the rejoin response
         self.nib.parent_address = parent;
         // Authoritative parent assignment — renegotiate the R22 End Device
@@ -533,13 +532,14 @@ impl<M: MacDriver> NwkLayer<M> {
         self.nib.set_nwk_update_id(network.update_id);
         // Update depth from beacon (parent depth + 1)
         self.nib.depth = network.depth.saturating_add(1);
-        self.set_pib_best_effort(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(new_addr))).await;
+        self.set_pib_best_effort(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(new_addr)))
+            .await;
         self.set_pib_best_effort(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(parent)).await;
         self.set_pib_best_effort(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true)).await;
         // Update parent neighbor entry
         self.record_parent(parent_entry(network, parent, parent_ieee));
         self.joined = true;
-        Some(Ok(ShortAddress(new_addr)))
+        Some(Ok(ShortAddress::new(new_addr)))
     }
 
     /// Decrypt and replay-check the secured Rejoin Response `data` (its NWK
@@ -631,9 +631,9 @@ impl<M: MacDriver> NwkLayer<M> {
         self.nib.device_announce_pending = false;
         self.nib.parent_link_provisional = false;
         if !rejoin {
-            self.nib.network_address = ShortAddress(0xFFFF);
-            self.nib.pan_id = PanId(0xFFFF);
-            self.nib.parent_address = ShortAddress(0xFFFF);
+            self.nib.network_address = ShortAddress::new(0xFFFF);
+            self.nib.pan_id = PanId::new(0xFFFF);
+            self.nib.parent_address = ShortAddress::new(0xFFFF);
             self.nib.logical_channel = 0;
             self.nib.depth = 0;
             self.nib.extended_pan_id = [0_u8; 8];
@@ -672,7 +672,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
         // Perform MAC association
         let join_target =
-            if network.router_address.0 == 0xFFFF { ShortAddress::COORDINATOR } else { network.router_address };
+            if network.router_address.get() == 0xFFFF { ShortAddress::COORDINATOR } else { network.router_address };
         let coord_addr = MacAddress::Short(network.pan_id, join_target);
         let result = self
             .mac
@@ -742,9 +742,9 @@ impl<M: MacDriver> NwkLayer<M> {
 
         log::info!(
             "[NWK] Joined PAN 0x{:04X} ch {} as 0x{:04X}",
-            network.pan_id.0,
+            network.pan_id.get(),
             network.logical_channel,
-            result.short_address.0
+            result.short_address.get()
         );
 
         Ok(result.short_address)
@@ -1109,7 +1109,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Generate a PAN ID from the platform entropy source.
         let mut pan_id_bytes = [0_u8; 2];
         self.mac.fill_random(&mut pan_id_bytes).map_err(|error| mac_refused(error, NwkStatus::StartupFailure))?;
-        let pan_id = PanId(u16::from_le_bytes(pan_id_bytes) & 0x3FFF);
+        let pan_id = PanId::new(u16::from_le_bytes(pan_id_bytes) & 0x3FFF);
 
         // Configure MAC
         self.mac
@@ -1155,7 +1155,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         self.joined = true;
-        log::info!("[NWK] Network formed: PAN 0x{:04X} ch {} addr 0x{:04X}", pan_id.0, best_channel, 0x0000_u16);
+        log::info!("[NWK] Network formed: PAN 0x{:04X} ch {} addr 0x{:04X}", pan_id.get(), best_channel, 0x0000_u16);
 
         Ok(())
     }
@@ -1180,13 +1180,13 @@ impl<M: MacDriver> NwkLayer<M> {
         // Helper closure-like search: try discovery on a channel mask and
         // rejoin the first network whose extended PAN ID matches.
         // Phase 1 — current channel only
-        let current_mask = ChannelMask(1_u32 << saved_channel);
+        let current_mask = ChannelMask::new(1_u32 << saved_channel);
         if let Ok(addr) = self.try_rejoin_on_mask(current_mask, &saved_ext_pan).await {
             return Ok(addr);
         }
 
         // Phase 2 — primary Touchlink channels (11, 15, 20, 25)
-        let primary_mask = ChannelMask((1_u32 << 11) | (1_u32 << 15) | (1_u32 << 20) | (1_u32 << 25));
+        let primary_mask = ChannelMask::new((1_u32 << 11) | (1_u32 << 15) | (1_u32 << 20) | (1_u32 << 25));
         if let Ok(addr) = self.try_rejoin_on_mask(primary_mask, &saved_ext_pan).await {
             return Ok(addr);
         }
@@ -1303,7 +1303,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Ensure RX on when idle
         self.set_pib_best_effort(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true)).await;
 
-        log::info!("[NWK] Router started on PAN 0x{:04X} ch {}", self.nib.pan_id.0, self.nib.logical_channel);
+        log::info!("[NWK] Router started on PAN 0x{:04X} ch {}", self.nib.pan_id.get(), self.nib.logical_channel);
         Ok(())
     }
 
@@ -1311,7 +1311,7 @@ impl<M: MacDriver> NwkLayer<M> {
     fn record_parent(&mut self, parent: NeighborEntry) {
         let address = parent.network_address;
         if let Err(error) = self.neighbors.add_or_update(parent) {
-            log::warn!("[NWK] Parent 0x{:04X} not recorded: {:?}", address.0, error);
+            log::warn!("[NWK] Parent 0x{:04X} not recorded: {:?}", address.get(), error);
         }
     }
 
@@ -1319,7 +1319,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// of this device, preferring the previous parent on ties.
     fn rejoin_criteria_for(&self, extended_pan_id: IeeeAddress) -> RejoinParentCriteria {
         let criteria = RejoinParentCriteria::new(extended_pan_id, self.nib.nwk_update_id(), self.device_type);
-        if self.nib.parent_address == ShortAddress(0xFFFF) {
+        if self.nib.parent_address == ShortAddress::new(0xFFFF) {
             criteria
         } else {
             criteria.with_previous_parent(self.nib.parent_address)
@@ -1358,8 +1358,8 @@ impl<M: MacDriver> NwkLayer<M> {
             "[NWK] Rejoin RX #{}: ft={} src=0x{:04X} dst=0x{:04X} sec={}",
             attempt,
             frame_type,
-            hdr.src_addr.0,
-            hdr.dst_addr.0,
+            hdr.src_addr.get(),
+            hdr.dst_addr.get(),
             hdr.frame_control.security
         );
 
@@ -1589,7 +1589,7 @@ impl<M: MacDriver> NwkLayer<M> {
         for net in networks.iter().take(suitable) {
             match self.nlme_join(net, JoinMethod::Rejoin).await {
                 Ok(addr) => {
-                    log::info!("[NWK] Orphan recovery succeeded — addr=0x{:04X}", addr.0);
+                    log::info!("[NWK] Orphan recovery succeeded — addr=0x{:04X}", addr.get());
                     return Ok(addr);
                 },
                 Err(error) => {
@@ -1640,7 +1640,7 @@ const fn parent_entry(
     ieee_address: IeeeAddress,
 ) -> NeighborEntry {
     // Determine the device type from the address.
-    let device_type = if network_address.0 == ShortAddress::COORDINATOR.0 {
+    let device_type = if network_address.get() == ShortAddress::COORDINATOR.get() {
         NeighborDeviceType::Coordinator
     } else {
         NeighborDeviceType::Router
@@ -1736,13 +1736,13 @@ mod tests {
     /// IEEE address of the prospective parent in the rejoin exchange tests.
     const REJOIN_PARENT_IEEE: IeeeAddress = [0x00, 0x12, 0x4B, 0x00, 0x01, 0xAA, 0xBB, 0xCC];
     /// Short address of the prospective parent in the rejoin exchange tests.
-    const REJOIN_PARENT_ADDRESS: ShortAddress = ShortAddress(0x6B2F);
+    const REJOIN_PARENT_ADDRESS: ShortAddress = ShortAddress::new(0x6B2F);
     /// PAN ID of the network rejoined in the rejoin exchange tests.
-    const REJOIN_PAN_ID: PanId = PanId(0x5A3C);
+    const REJOIN_PAN_ID: PanId = PanId::new(0x5A3C);
     /// Network address the device rejoins from.
-    const REJOINING_ADDRESS: ShortAddress = ShortAddress(0x07D6);
+    const REJOINING_ADDRESS: ShortAddress = ShortAddress::new(0x07D6);
     /// Network address the prospective parent assigns.
-    const REJOINED_ADDRESS: ShortAddress = ShortAddress(0x1234);
+    const REJOINED_ADDRESS: ShortAddress = ShortAddress::new(0x1234);
 
     fn block_on<F>(future: F) -> F::Output
     where
@@ -1826,7 +1826,7 @@ mod tests {
             multicast_control: None,
             source_route:      None,
         };
-        let [address_low, address_high] = address.0.to_le_bytes();
+        let [address_low, address_high] = address.get().to_le_bytes();
         let command = [u8::from(NwkCommandId::RejoinResponse), address_low, address_high, status];
         let mut buf = [0_u8; 128];
         let header_len = header.serialize(&mut buf);
@@ -1876,7 +1876,7 @@ mod tests {
     fn descriptor(router_address: u16, lqi: u8) -> NetworkDescriptor {
         NetworkDescriptor {
             extended_pan_id: [0; 8],
-            pan_id: PanId(0x1234),
+            pan_id: PanId::new(0x1234),
             logical_channel: 15,
             stack_profile: 2,
             zigbee_version: 2,
@@ -1887,7 +1887,7 @@ mod tests {
             end_device_capacity: true,
             update_id: 0,
             lqi,
-            router_address: ShortAddress(router_address),
+            router_address: ShortAddress::new(router_address),
             depth: 1,
         }
     }
@@ -1900,16 +1900,16 @@ mod tests {
         sort_network_descriptors_by(&mut networks, |candidate, current| candidate.lqi > current.lqi);
 
         assert_eq!(networks.map(|network| network.router_address), [
-            ShortAddress(0x0002),
-            ShortAddress(0x0003),
-            ShortAddress(0x0001),
-            ShortAddress(0x0004),
+            ShortAddress::new(0x0002),
+            ShortAddress::new(0x0003),
+            ShortAddress::new(0x0001),
+            ShortAddress::new(0x0004),
         ]);
     }
 
     #[test]
     fn bounded_descriptor_sort_supports_parent_preference() {
-        let previous_parent = ShortAddress(0x0001);
+        let previous_parent = ShortAddress::new(0x0001);
         let mut networks = [descriptor(0x0002, 220), descriptor(0x0001, 80), descriptor(0x0003, 180)];
 
         sort_network_descriptors_by(&mut networks, |candidate, current| {
@@ -1921,9 +1921,9 @@ mod tests {
         });
 
         assert_eq!(networks.map(|network| network.router_address), [
-            ShortAddress(0x0001),
-            ShortAddress(0x0002),
-            ShortAddress(0x0003),
+            ShortAddress::new(0x0001),
+            ShortAddress::new(0x0002),
+            ShortAddress::new(0x0003),
         ]);
     }
 
@@ -1936,7 +1936,7 @@ mod tests {
     ) -> NetworkDescriptor {
         NetworkDescriptor {
             extended_pan_id,
-            pan_id: PanId(0x1234),
+            pan_id: PanId::new(0x1234),
             logical_channel: 15,
             stack_profile: 2,
             zigbee_version: 2,
@@ -1949,7 +1949,7 @@ mod tests {
             end_device_capacity: true,
             update_id,
             lqi,
-            router_address: ShortAddress(router_address),
+            router_address: ShortAddress::new(router_address),
             depth,
         }
     }
@@ -1981,7 +1981,7 @@ mod tests {
     }
 
     fn addresses<const N: usize>(networks: &[NetworkDescriptor; N]) -> [u16; N] {
-        networks.each_ref().map(|network| network.router_address.0)
+        networks.each_ref().map(|network| network.router_address.get())
     }
 
     #[test]
@@ -2090,15 +2090,15 @@ mod tests {
         assert_eq!(criteria.with_poor_link_fallback(false).select(&mut poor.clone()), 0);
         // Fallback: other gates still apply, then depth, then link cost.
         assert_eq!(criteria.select(&mut poor), 2);
-        assert_eq!(poor[0].router_address, ShortAddress(0x0002));
-        assert_eq!(poor[1].router_address, ShortAddress(0x0001));
+        assert_eq!(poor[0].router_address, ShortAddress::new(0x0002));
+        assert_eq!(poor[1].router_address, ShortAddress::new(0x0001));
 
         // A single strictly usable parent wins outright; poor links are
         // not mixed in.
         let mut mixed =
             [candidate(0x0001, UNUSABLE_LQI, 5, 0, REJOIN_EPID), candidate(0x0002, WEAK_LQI, 5, 3, REJOIN_EPID)];
         assert_eq!(criteria.select(&mut mixed), 1);
-        assert_eq!(mixed[0].router_address, ShortAddress(0x0002));
+        assert_eq!(mixed[0].router_address, ShortAddress::new(0x0002));
     }
 
     #[test]
@@ -2147,7 +2147,7 @@ mod tests {
         // The poor-link fallback recovers only the unusable-cost candidate.
         let mut fallback = none;
         assert_eq!(criteria.select(&mut fallback), 1);
-        assert_eq!(fallback[0].router_address, ShortAddress(0x0002));
+        assert_eq!(fallback[0].router_address, ShortAddress::new(0x0002));
     }
 
     // ── Unknown local nwkUpdateId ───────────────────────────
@@ -2333,7 +2333,7 @@ mod tests {
 
         // Implementation tie-break 3: previous parent, ahead of scan order but
         // behind depth and cost.
-        let preferring_parent = criteria.with_previous_parent(ShortAddress(0x0002));
+        let preferring_parent = criteria.with_previous_parent(ShortAddress::new(0x0002));
         let mut with_parent = [identical(0x0003), identical(0x0001), identical(0x0002)];
         assert_eq!(preferring_parent.select(&mut with_parent), 3);
         assert_eq!(addresses(&with_parent), [0x0002, 0x0003, 0x0001]);
@@ -2377,8 +2377,11 @@ mod tests {
         assert_eq!(nwk.rejoin_parent_criteria(), end_device_criteria(9));
         assert_eq!(nwk.rejoin_parent_criteria().device_type, DeviceType::EndDevice);
 
-        nwk.nib.parent_address = ShortAddress(0x1234);
-        assert_eq!(nwk.rejoin_parent_criteria(), end_device_criteria(9).with_previous_parent(ShortAddress(0x1234)));
+        nwk.nib.parent_address = ShortAddress::new(0x1234);
+        assert_eq!(
+            nwk.rejoin_parent_criteria(),
+            end_device_criteria(9).with_previous_parent(ShortAddress::new(0x1234))
+        );
 
         // A router rejoins against the router capacity bit instead.
         let mut router = NwkLayer::new(MockMac::new([2; 8]), DeviceType::Router);
@@ -2401,18 +2404,18 @@ mod tests {
     fn rejoin_leave_preserves_previous_network_identity() {
         let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
         nwk.joined = true;
-        nwk.nib.network_address = ShortAddress(0x1234);
-        nwk.nib.pan_id = PanId(0xABCD);
-        nwk.nib.parent_address = ShortAddress(0x0000);
+        nwk.nib.network_address = ShortAddress::new(0x1234);
+        nwk.nib.pan_id = PanId::new(0xABCD);
+        nwk.nib.parent_address = ShortAddress::new(0x0000);
         nwk.nib.logical_channel = 15;
         nwk.nib.extended_pan_id = [8, 7, 6, 5, 4, 3, 2, 1];
 
         nwk.finish_leave(true);
 
         assert!(!nwk.joined);
-        assert_eq!(nwk.nib.network_address, ShortAddress(0x1234));
-        assert_eq!(nwk.nib.pan_id, PanId(0xABCD));
-        assert_eq!(nwk.nib.parent_address, ShortAddress(0x0000));
+        assert_eq!(nwk.nib.network_address, ShortAddress::new(0x1234));
+        assert_eq!(nwk.nib.pan_id, PanId::new(0xABCD));
+        assert_eq!(nwk.nib.parent_address, ShortAddress::new(0x0000));
         assert_eq!(nwk.nib.logical_channel, 15);
         assert_eq!(nwk.nib.extended_pan_id, [8, 7, 6, 5, 4, 3, 2, 1]);
     }
@@ -2421,18 +2424,18 @@ mod tests {
     fn final_leave_clears_previous_network_identity() {
         let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
         nwk.joined = true;
-        nwk.nib.network_address = ShortAddress(0x1234);
-        nwk.nib.pan_id = PanId(0xABCD);
-        nwk.nib.parent_address = ShortAddress(0x0000);
+        nwk.nib.network_address = ShortAddress::new(0x1234);
+        nwk.nib.pan_id = PanId::new(0xABCD);
+        nwk.nib.parent_address = ShortAddress::new(0x0000);
         nwk.nib.logical_channel = 15;
         nwk.nib.extended_pan_id = [8, 7, 6, 5, 4, 3, 2, 1];
 
         nwk.finish_leave(false);
 
         assert!(!nwk.joined);
-        assert_eq!(nwk.nib.network_address, ShortAddress(0xFFFF));
-        assert_eq!(nwk.nib.pan_id, PanId(0xFFFF));
-        assert_eq!(nwk.nib.parent_address, ShortAddress(0xFFFF));
+        assert_eq!(nwk.nib.network_address, ShortAddress::new(0xFFFF));
+        assert_eq!(nwk.nib.pan_id, PanId::new(0xFFFF));
+        assert_eq!(nwk.nib.parent_address, ShortAddress::new(0xFFFF));
         assert_eq!(nwk.nib.logical_channel, 0);
         assert_eq!(nwk.nib.extended_pan_id, [0; 8]);
     }
@@ -2441,17 +2444,17 @@ mod tests {
     fn sleepy_secure_rejoin_unicasts_and_polls_selected_parent() {
         const KEY: AesKey =
             [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
-        const DIRECT_ADDRESS: ShortAddress = ShortAddress(0x2345);
-        const LATE_ADDRESS: ShortAddress = ShortAddress(0x3456);
+        const DIRECT_ADDRESS: ShortAddress = ShortAddress::new(0x2345);
+        const LATE_ADDRESS: ShortAddress = ShortAddress::new(0x3456);
 
         // A secured response: destination, assigned address, status and frame
         // counter.
         let secured = |to, address, status, counter| rejoin_response(to, address, status, Some((&KEY, counter)));
         let network = rejoin_network(0, 200);
         let mut mac = MockMac::new(REJOIN_DEVICE_IEEE);
-        mac.enqueue_poll_response(assert_some!(secured(REJOINING_ADDRESS, ShortAddress(0x2222), 0x00, 4)));
+        mac.enqueue_poll_response(assert_some!(secured(REJOINING_ADDRESS, ShortAddress::new(0x2222), 0x00, 4)));
         mac.enqueue_poll_response(assert_some!(secured(REJOINING_ADDRESS, REJOINED_ADDRESS, 0x01, 6)));
-        let mut nwk = rejoining_end_device(mac, &network, PanId(0x1234), KEY);
+        let mut nwk = rejoining_end_device(mac, &network, PanId::new(0x1234), KEY);
         nwk.set_rx_on_when_idle(false);
         nwk.security_mut().commit_frame_counter(&REJOIN_PARENT_IEEE, 5);
 
@@ -2562,7 +2565,7 @@ mod tests {
     fn a_secure_rejoin_admits_a_new_parent_to_a_full_end_device_replay_table() {
         const OLD_PARENT_IEEE: IeeeAddress = [0x0A; 8];
         const KEY: AesKey = [0x5A; 16];
-        const OLD_PARENT_ADDRESS: ShortAddress = ShortAddress(0x0A0A);
+        const OLD_PARENT_ADDRESS: ShortAddress = ShortAddress::new(0x0A0A);
 
         let network = rejoin_network(0, 200);
         let mut mac = MockMac::new(REJOIN_DEVICE_IEEE);

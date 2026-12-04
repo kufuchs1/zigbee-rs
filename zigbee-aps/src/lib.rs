@@ -516,7 +516,7 @@ impl ApsAckHandle {
     /// NWK destination of the acknowledged unicast.
     #[inline]
     #[must_use = "the destination is only read"]
-    pub const fn destination(self) -> ShortAddress { ShortAddress(self.dst_addr) }
+    pub const fn destination(self) -> ShortAddress { ShortAddress::new(self.dst_addr) }
 
     /// The handle of the transaction to `dst_addr` with `aps_counter`,
     /// tracked by the ACK-table entry of `generation`.
@@ -930,7 +930,7 @@ impl<M: MacDriver> ApsLayer<M> {
     #[cfg(feature = "adaptive-indirect")]
     fn ack_wait_us(&mut self, dst_addr: u16) -> u32 {
         let extended = mem::take(&mut self.next_ack.extended_timeout);
-        let hold_us = match self.nwk.sleepy_child_hold_secs(ShortAddress(dst_addr)) {
+        let hold_us = match self.nwk.sleepy_child_hold_secs(ShortAddress::new(dst_addr)) {
             Some(hold_secs) => u32::from(hold_secs).saturating_mul(1_000_000),
             None if extended => REMOTE_INDIRECT_HOLD_US,
             None => 0,
@@ -1023,7 +1023,7 @@ impl<M: MacDriver> ApsLayer<M> {
             let Some(entry) = self.ack_table.get(index).filter(|_| is_due) else {
                 continue;
             };
-            let dst_addr = ShortAddress(entry.dst_addr);
+            let dst_addr = ShortAddress::new(entry.dst_addr);
             let Some(security) = entry.security else {
                 let frame = entry.original_frame.clone();
                 retransmit.push(ApsRetransmission { dst_addr, frame }).unwrap_or_else(drop);

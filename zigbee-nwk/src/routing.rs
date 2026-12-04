@@ -152,7 +152,7 @@ impl SourceRouteEntry {
         Self {
             active:      false,
             age:         0,
-            destination: ShortAddress(0xFFFF),
+            destination: ShortAddress::new(0xFFFF),
             relay_list:  heapless::Vec::new(),
         }
     }
@@ -193,7 +193,7 @@ impl SourceRouteTable {
             entry.age = entry.age.saturating_add(elapsed_secs);
             if entry.age > max_age {
                 entry.active = false;
-                log::debug!("[NWK] Source route to 0x{:04X} expired (age={})", entry.destination.0, entry.age);
+                log::debug!("[NWK] Source route to 0x{:04X} expired (age={})", entry.destination.get(), entry.age);
             }
         }
     }
@@ -333,10 +333,10 @@ impl RouteEntry {
         Self {
             active: false,
             age: 0,
-            destination: ShortAddress(0xFFFF),
+            destination: ShortAddress::new(0xFFFF),
             group_id: false,
             many_to_one: false,
-            next_hop: ShortAddress(0xFFFF),
+            next_hop: ShortAddress::new(0xFFFF),
             path_cost: 0xFF,
             route_record_every_frame: false,
             route_record_required: false,
@@ -392,12 +392,12 @@ impl RouteDiscovery {
     const fn empty() -> Self {
         Self {
             active:        false,
-            destination:   ShortAddress(0xFFFF),
+            destination:   ShortAddress::new(0xFFFF),
             forward_cost:  0xFF,
-            originator:    ShortAddress(0xFFFF),
+            originator:    ShortAddress::new(0xFFFF),
             request_id:    0,
             residual_cost: 0xFF,
-            sender:        ShortAddress(0xFFFF),
+            sender:        ShortAddress::new(0xFFFF),
             timestamp:     0,
         }
     }
@@ -408,7 +408,7 @@ impl RouteDiscovery {
 
     /// Whether this entry is the live discovery (`originator`, `request_id`).
     const fn is(&self, originator: ShortAddress, request_id: u8) -> bool {
-        self.active && self.originator.0 == originator.0 && self.request_id == request_id
+        self.active && self.originator.get() == originator.get() && self.request_id == request_id
     }
 }
 
@@ -502,7 +502,7 @@ impl RoutingTable {
             if elapsed > max_age {
                 log::debug!(
                     "[NWK] Route discovery for 0x{:04X} timed out (elapsed={})",
-                    discovery.destination.0,
+                    discovery.destination.get(),
                     elapsed
                 );
                 Self::fail_discovery_entry(discovery, &mut self.routes);
@@ -526,7 +526,7 @@ impl RoutingTable {
             if route.age > max_age {
                 route.status = RouteStatus::Inactive;
                 route.active = false;
-                log::debug!("[NWK] Route to 0x{:04X} expired (age={})", route.destination.0, route.age);
+                log::debug!("[NWK] Route to 0x{:04X} expired (age={})", route.destination.get(), route.age);
             }
         }
     }
@@ -762,8 +762,8 @@ impl RoutingTable {
             return None; // Leaf node, must route to parent
         }
 
-        let dst = u32::from(dst_addr.0);
-        let our = u32::from(our_addr.0);
+        let dst = u32::from(dst_addr.get());
+        let our = u32::from(our_addr.get());
 
         // Not in our address space: route to the parent. (The sums stay far
         // below `u32::MAX`: addresses and `CSkip` are 16-bit.)
@@ -776,7 +776,7 @@ impl RoutingTable {
             let child_addr = our.saturating_add(child.saturating_mul(cskip)).saturating_add(1);
             if dst >= child_addr && dst < child_addr.saturating_add(cskip) {
                 // `child_addr <= dst`, so it is a 16-bit address.
-                return u16::try_from(child_addr).ok().map(ShortAddress);
+                return u16::try_from(child_addr).ok().map(ShortAddress::new);
             }
         }
         // Must be an end device child (address = our + Rm*Cskip + n)
@@ -895,7 +895,7 @@ pub struct BtrEntry {
 
 impl BtrEntry {
     /// A free entry.
-    const fn empty() -> Self { Self { active: false, expiry: 0, seq_number: 0, src_addr: ShortAddress(0xFFFF) } }
+    const fn empty() -> Self { Self { active: false, expiry: 0, seq_number: 0, src_addr: ShortAddress::new(0xFFFF) } }
 }
 
 /// BTR table for broadcast relay deduplication.
@@ -1099,7 +1099,7 @@ impl RreqRecord {
             active:           false,
             expiry:           0,
             forward_cost:     0xFF,
-            originator:       ShortAddress(0xFFFF),
+            originator:       ShortAddress::new(0xFFFF),
             route_request_id: 0,
             senders:          heapless::Vec::new(),
         }

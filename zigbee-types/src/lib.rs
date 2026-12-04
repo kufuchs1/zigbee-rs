@@ -63,11 +63,7 @@ pub type IeeeAddress = [u8; 8];
 /// IEEE 802.15.4 short address (16-bit network address).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack crates and kufuchs1/pmg24_rust build and destructure the address as `ShortAddress(n)`"
-)]
-pub struct ShortAddress(pub u16);
+pub struct ShortAddress(u16);
 
 impl ShortAddress {
     /// Every device on the network (`0xFFFF`).
@@ -80,28 +76,41 @@ impl ShortAddress {
     pub const COORDINATOR: Self = Self(0x0000);
     /// No short address assigned yet (`0xFFFE`).
     pub const UNASSIGNED: Self = Self(0xFFFE);
+
+    /// The address as its 16-bit value.
+    #[inline]
+    #[must_use = "the address is only read"]
+    pub const fn get(self) -> u16 { self.0 }
+
+    /// The short address `raw`.
+    #[inline]
+    #[must_use = "the address is only built"]
+    pub const fn new(raw: u16) -> Self { Self(raw) }
 }
 
 /// PAN identifier (16-bit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack crates and kufuchs1/pmg24_rust build and destructure the identifier as `PanId(n)`"
-)]
-pub struct PanId(pub u16);
+pub struct PanId(u16);
 
 impl PanId {
     /// Every PAN (`0xFFFF`).
     pub const BROADCAST: Self = Self(0xFFFF);
+
+    /// The identifier as its 16-bit value.
+    #[inline]
+    #[must_use = "the identifier is only read"]
+    pub const fn get(self) -> u16 { self.0 }
+
+    /// The PAN identifier `raw`.
+    #[inline]
+    #[must_use = "the identifier is only built"]
+    pub const fn new(raw: u16) -> Self { Self(raw) }
 }
 
 /// MAC address — either short (16-bit) or extended (64-bit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "the stack crates and kufuchs1/pmg24_rust match both address modes without a wildcard arm"
-)]
+#[non_exhaustive]
 pub enum MacAddress {
     /// An extended address in a PAN.
     Extended(PanId, IeeeAddress),
@@ -123,10 +132,7 @@ impl MacAddress {
 /// 802.15.4 channel number (11-26 for 2.4 GHz Zigbee).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "the stack crates and kufuchs1/pmg24_rust name the 2.4 GHz channels and match them without a wildcard arm"
-)]
+#[non_exhaustive]
 pub enum Channel {
     /// Channel 11, 2405 MHz.
     Ch11 = 11,
@@ -235,17 +241,18 @@ impl Channel {
 
 /// Bitmask of channels (bits 11..26 for 2.4 GHz).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack crates and kufuchs1/pmg24_rust build and read the mask as `ChannelMask(bits)`"
-)]
-pub struct ChannelMask(pub u32);
+pub struct ChannelMask(u32);
 
 impl ChannelMask {
     /// All 2.4 GHz Zigbee channels (11-26).
     pub const ALL_2_4GHZ: Self = Self(0x07FF_F800);
     /// Zigbee preferred channels: 11, 14, 15, 19, 20, 24, 25.
     pub const PREFERRED: Self = Self((1 << 11) | (1 << 14) | (1 << 15) | (1 << 19) | (1 << 20) | (1 << 24) | (1 << 25));
+
+    /// The mask's bits: bit `n` stands for channel `n`.
+    #[inline]
+    #[must_use = "the bits are only read"]
+    pub const fn bits(self) -> u32 { self.0 }
 
     /// Whether the mask has `channel`'s bit set.
     #[inline]
@@ -257,15 +264,28 @@ impl ChannelMask {
     pub fn iter(self) -> impl Iterator<Item = Channel> {
         Channel::ALL.into_iter().filter(move |&channel| self.contains(channel))
     }
+
+    /// The mask with the bits `bits`: bit `n` stands for channel `n`.
+    #[inline]
+    #[must_use = "the mask is only built"]
+    pub const fn new(bits: u32) -> Self { Self(bits) }
 }
 
 /// Transmit power in dBm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack crates and kufuchs1/pmg24_rust build and read the power as `TxPower(dbm)`"
-)]
-pub struct TxPower(pub i8);
+pub struct TxPower(i8);
+
+impl TxPower {
+    /// The power in dBm.
+    #[inline]
+    #[must_use = "the power is only read"]
+    pub const fn dbm(self) -> i8 { self.0 }
+
+    /// A power of `dbm` dBm.
+    #[inline]
+    #[must_use = "the power is only built"]
+    pub const fn new(dbm: i8) -> Self { Self(dbm) }
+}
 
 /// Construct a future directly in its pinned slot; see [`await_in_place!`].
 #[doc(hidden)]

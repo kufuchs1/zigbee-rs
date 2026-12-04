@@ -246,7 +246,7 @@ pub const fn summarize_stack_event(event: &StackEvent) -> StackEventSummary {
         StackEvent::PermitJoinChanged { open } => StackEventSummary::PermitJoinChanged { open },
         StackEvent::ApsSecurityIndication(_) => StackEventSummary::ApsSecurityIndication,
         StackEvent::DeviceAnnounced { address, short_address, capabilities } => {
-            StackEventSummary::DeviceAnnounced { address, short_address: short_address.0, capabilities }
+            StackEventSummary::DeviceAnnounced { address, short_address: short_address.get(), capabilities }
         },
         StackEvent::ReportSent => StackEventSummary::ReportSent,
         StackEvent::OtaImageAvailable { version, size } => StackEventSummary::OtaImageAvailable { version, size },

@@ -15,22 +15,22 @@ use zigbee_zdo::ZdoLayer;
 
 #[test]
 fn steering_scans_channel_15_then_primary_then_secondary() {
-    let primary = ChannelMask((1 << 11) | (1 << 15) | (1 << 20));
-    let secondary = ChannelMask((1 << 12) | (1 << 20) | (1 << 25));
+    let primary = ChannelMask::new((1 << 11) | (1 << 15) | (1 << 20));
+    let secondary = ChannelMask::new((1 << 12) | (1 << 20) | (1 << 25));
 
     assert_eq!(ordered_steering_channel_sets(primary, secondary), [
-        ChannelMask(1 << 15),
-        ChannelMask((1 << 11) | (1 << 20)),
-        ChannelMask((1 << 12) | (1 << 25)),
+        ChannelMask::new(1 << 15),
+        ChannelMask::new((1 << 11) | (1 << 20)),
+        ChannelMask::new((1 << 12) | (1 << 25)),
     ]);
 }
 
 #[test]
 fn steering_preserves_primary_order_when_channel_15_is_not_primary() {
-    let primary = ChannelMask((1 << 20) | (1 << 25));
-    let secondary = ChannelMask((1 << 15) | (1 << 26));
+    let primary = ChannelMask::new((1 << 20) | (1 << 25));
+    let secondary = ChannelMask::new((1 << 15) | (1 << 26));
 
-    assert_eq!(ordered_steering_channel_sets(primary, secondary), [ChannelMask(0), primary, secondary]);
+    assert_eq!(ordered_steering_channel_sets(primary, secondary), [ChannelMask::new(0), primary, secondary]);
 }
 
 fn block_on_role_test<F>(future: F) -> F::Output
@@ -54,8 +54,8 @@ fn joined_distributed_end_device() -> BdbLayer<MockMac> {
     nwk.security_mut().set_network_key([0x5A; 16], 0);
     {
         let nib = nwk.nib_mut();
-        nib.network_address = ShortAddress(0x1234);
-        nib.pan_id = PanId(0x5678);
+        nib.network_address = ShortAddress::new(0x1234);
+        nib.pan_id = PanId::new(0x5678);
         nib.ieee_address = ieee;
         nib.logical_channel = 15;
         nib.security_enabled = true;
@@ -63,7 +63,7 @@ fn joined_distributed_end_device() -> BdbLayer<MockMac> {
     };
     let aps = ApsLayer::new(nwk);
     let mut zdo = ZdoLayer::new(aps);
-    zdo.set_local_nwk_addr(ShortAddress(0x1234));
+    zdo.set_local_nwk_addr(ShortAddress::new(0x1234));
     zdo.set_local_ieee_addr(ieee);
     let mut bdb = BdbLayer::new(zdo);
     bdb.attributes_mut().node_is_on_a_network = true;

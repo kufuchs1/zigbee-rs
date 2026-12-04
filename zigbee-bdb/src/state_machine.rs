@@ -330,7 +330,7 @@ impl<M: MacDriver> BdbLayer<M> {
         // Prefer the last-known channel for this one steering attempt only.
         let primary_channel_set = self.attributes.primary_channel_set;
         if channel != 0 {
-            self.attributes.primary_channel_set = ChannelMask(1_u32 << channel);
+            self.attributes.primary_channel_set = ChannelMask::new(1_u32 << channel);
         }
         let result = self.network_steering().await;
         self.attributes.primary_channel_set = primary_channel_set;
@@ -414,7 +414,7 @@ impl<M: MacDriver> BdbLayer<M> {
         self.zdo.nwk_mut().reset_rejoin_diagnostics();
         let Ok(mut networks) = self.zdo.nlme_network_discovery(channel_mask, self.attributes.scan_duration).await
         else {
-            log::warn!("[BDB] Rejoin: no networks found on mask 0x{:08X}", channel_mask.0);
+            log::warn!("[BDB] Rejoin: no networks found on mask 0x{:08X}", channel_mask.bits());
             self.rollback_failed_rejoin(BdbCommissioningStatus::NoScanResponse);
             return Err(BdbStatus::NoScanResponse);
         };
@@ -427,7 +427,7 @@ impl<M: MacDriver> BdbLayer<M> {
             log::warn!(
                 "[BDB] Rejoin: {} beacon(s) on mask 0x{:08X}, none suitable as parent",
                 networks.len(),
-                channel_mask.0
+                channel_mask.bits()
             );
             self.rollback_failed_rejoin(BdbCommissioningStatus::NoNetwork);
             return Err(BdbStatus::SteeringFailure);
@@ -436,9 +436,9 @@ impl<M: MacDriver> BdbLayer<M> {
         for network in networks.iter().take(suitable) {
             log::info!(
                 "[BDB] Rejoin: trying PAN 0x{:04X} ch {} via 0x{:04X} (update_id={} LQI={} depth={})",
-                network.pan_id.0,
+                network.pan_id.get(),
                 network.logical_channel,
-                network.router_address.0,
+                network.router_address.get(),
                 network.update_id,
                 network.lqi,
                 network.depth
@@ -457,7 +457,7 @@ impl<M: MacDriver> BdbLayer<M> {
                         return Err(BdbStatus::SteeringFailure);
                     }
 
-                    log::info!("[BDB] Rejoin successful as 0x{:04X}", nwk_addr.0);
+                    log::info!("[BDB] Rejoin successful as 0x{:04X}", nwk_addr.get());
                     self.rejoin_scan_widened = false;
                     self.attributes.node_is_on_a_network = true;
                     self.attributes.commissioning_status = BdbCommissioningStatus::Success;
@@ -465,7 +465,7 @@ impl<M: MacDriver> BdbLayer<M> {
                     return Ok(());
                 },
                 Err(error) => {
-                    log::warn!("[BDB] Rejoin failed on PAN 0x{:04X}: {error:?}", network.pan_id.0);
+                    log::warn!("[BDB] Rejoin failed on PAN 0x{:04X}: {error:?}", network.pan_id.get());
                 },
             }
         }
@@ -605,15 +605,16 @@ impl<M: MacDriver> BdbLayer<M> {
     const fn rejoin_channel_mask(&self) -> ChannelMask {
         let last_channel = 1_u32 << self.zdo.nwk().nib().logical_channel;
         if !self.rejoin_scan_widened {
-            return ChannelMask(last_channel);
+            return ChannelMask::new(last_channel);
         }
         // A product may narrow its BDB channel sets to its home channel to
         // speed up joining; a widened rejoin that would rescan only that
         // channel scans every 2.4 GHz channel instead (R22 §3.6.1.4.2).
-        let all = ChannelMask::ALL_2_4GHZ.0;
+        let all = ChannelMask::ALL_2_4GHZ.bits();
         let sets =
-            (self.attributes.primary_channel_set.0 | self.attributes.secondary_channel_set.0 | last_channel) & all;
-        ChannelMask(if sets & !last_channel == 0 { all } else { sets })
+            (self.attributes.primary_channel_set.bits() | self.attributes.secondary_channel_set.bits() | last_channel)
+                & all;
+        ChannelMask::new(if sets & !last_channel == 0 { all } else { sets })
     }
 
     /// After a Trust Center rejoin was accepted: drop the possibly stale
@@ -664,10 +665,10 @@ mod tests {
     const DEVICE_IEEE: [u8; 8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
     const TC_IEEE: [u8; 8] = [0xAA; 8];
     const EPID: [u8; 8] = [0xBB; 8];
-    const PAN_ID: PanId = PanId(0x1234);
-    const OLD_ADDRESS: ShortAddress = ShortAddress(0x2345);
+    const PAN_ID: PanId = PanId::new(0x1234);
+    const OLD_ADDRESS: ShortAddress = ShortAddress::new(0x2345);
     #[cfg(feature = "centralized-tclk")]
-    const NEW_ADDRESS: ShortAddress = ShortAddress(0x3456);
+    const NEW_ADDRESS: ShortAddress = ShortAddress::new(0x3456);
 
     fn block_on<F>(future: F) -> F::Output
     where
@@ -726,7 +727,7 @@ mod tests {
             multicast_control: None,
             source_route:      None,
         };
-        let [address_low, address_high] = NEW_ADDRESS.0.to_le_bytes();
+        let [address_low, address_high] = NEW_ADDRESS.get().to_le_bytes();
         let payload = [u8::from(NwkCommandId::RejoinResponse), address_low, address_high, 0];
         let mut frame = [0_u8; 64];
         let header_len = header.serialize(&mut frame);

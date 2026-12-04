@@ -618,7 +618,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     #[inline]
     pub async fn device_annce(&mut self, nwk_addr: ShortAddress, ieee_addr: IeeeAddress) -> Result<(), ZdpStatus> {
         let annce = DeviceAnnounce { capability: self.node_descriptor.mac_capabilities, ieee_addr, nwk_addr };
-        log::debug!("[ZDO] Device_annce nwk=0x{:04X} ieee={:02X?}", nwk_addr.0, ieee_addr);
+        log::debug!("[ZDO] Device_annce nwk=0x{:04X} ieee={:02X?}", nwk_addr.get(), ieee_addr);
         let frame = device_annce_frame(self.next_seq(), &annce).map_err(|_error| ZdpStatus::NotActive)?;
         self.send_zdp_broadcast(DEVICE_ANNCE, &frame).await.map_err(|_error| ZdpStatus::NotActive)
     }
@@ -690,7 +690,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     ) -> Result<(), ZdpStatus> {
         // TSN(1) + duration(1) + tc_significance(1)
         let frame = [self.next_seq(), duration, u8::from(tc_significance)];
-        log::debug!("[ZDO] Mgmt_Permit_Joining_req dst=0x{:04X} dur={} tc={}", dst.0, duration, tc_significance);
+        log::debug!("[ZDO] Mgmt_Permit_Joining_req dst=0x{:04X} dur={} tc={}", dst.get(), duration, tc_significance);
         self.send_zdp_unicast(dst, MGMT_PERMIT_JOINING_REQ, &frame).await.map_err(|_error| ZdpStatus::NotActive)
     }
 
@@ -958,7 +958,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         cluster_id: u16,
         payload: &[u8],
     ) -> Result<(), ZdoError> {
-        self.send_zdp_unicast(ShortAddress(destination), cluster_id, payload).await
+        self.send_zdp_unicast(ShortAddress::new(destination), cluster_id, payload).await
     }
 
     /// Send a ZDP frame (unicast to `dst`).
@@ -1045,7 +1045,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     #[inline]
     pub async fn start_active_ep_req(&mut self, dst: ShortAddress) -> Result<(usize, u8), ZdpStatus> {
         // NWK_addr_of_interest(2)
-        self.start_request(dst, ACTIVE_EP_REQ, ACTIVE_EP_RSP, &dst.0.to_le_bytes()).await
+        self.start_request(dst, ACTIVE_EP_REQ, ACTIVE_EP_RSP, &dst.get().to_le_bytes()).await
     }
 
     /// Start an event-driven `Bind_req` (0x0021) and return its
@@ -1096,7 +1096,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// [`ZdpStatus::NotActive`] when the request cannot be sent.
     #[inline]
     pub async fn start_ieee_addr_req(&mut self, dst: ShortAddress) -> Result<(usize, u8), ZdpStatus> {
-        let [addr_low, addr_high] = dst.0.to_le_bytes();
+        let [addr_low, addr_high] = dst.get().to_le_bytes();
         // NWK_addr_of_interest(2) + request_type(1) + start_index(1, unused
         // for a Single request)
         let body = [addr_low, addr_high, RequestType::Single.into(), 0];
@@ -1138,7 +1138,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     #[inline]
     pub async fn start_node_desc_req(&mut self, dst: ShortAddress) -> Result<usize, ZdpStatus> {
         // NWK_addr_of_interest(2)
-        self.start_request(dst, NODE_DESC_REQ, NODE_DESC_RSP, &dst.0.to_le_bytes()).await.map(|(slot, _)| slot)
+        self.start_request(dst, NODE_DESC_REQ, NODE_DESC_RSP, &dst.get().to_le_bytes()).await.map(|(slot, _)| slot)
     }
 
     /// Send the unicast ZDP request `TSN | body` and register it for
@@ -1163,7 +1163,7 @@ impl<M: MacDriver> ZdoLayer<M> {
         let mut buf = [0_u8; ZDP_MAX_PAYLOAD];
         let frame = zdp_frame(&mut buf, tsn, body).map_err(|_too_long| ZdpStatus::InvRequestType)?;
         let slot = self.register_pending(tsn, response_cluster, dst).ok_or(ZdpStatus::TableFull)?;
-        log::debug!("[ZDO] request cluster=0x{:04X} dst=0x{:04X} tsn={}", request_cluster, dst.0, tsn);
+        log::debug!("[ZDO] request cluster=0x{:04X} dst=0x{:04X} tsn={}", request_cluster, dst.get(), tsn);
         if self.send_zdp_unicast(dst, request_cluster, frame).await.is_err() {
             self.cancel_pending(slot);
             return Err(ZdpStatus::NotActive);
@@ -1186,7 +1186,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// [`ZdpStatus::NotActive`] when the request cannot be sent.
     #[inline]
     pub async fn start_simple_desc_req(&mut self, dst: ShortAddress, endpoint: u8) -> Result<(usize, u8), ZdpStatus> {
-        let [addr_low, addr_high] = dst.0.to_le_bytes();
+        let [addr_low, addr_high] = dst.get().to_le_bytes();
         // NWK_addr(2) + endpoint(1)
         self.start_request(dst, SIMPLE_DESC_REQ, SIMPLE_DESC_RSP, &[addr_low, addr_high, endpoint]).await
     }

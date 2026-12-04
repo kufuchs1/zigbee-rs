@@ -432,7 +432,7 @@ mod tests {
     /// seal command 0x20 again to the same protected payload and MIC.
     fn spec_round_trip(msdu: &[u8; 15], level: SecurityLevel) {
         let frame = assert_some!(spec_gpdf(msdu, level));
-        let mut provider = SoftwareAesProvider;
+        let mut provider = SoftwareAesProvider::new();
         assert_eq!(assert_ok!(open(&mut provider, &KEY_C0, &frame, Direction::FromGpd)).as_slice(), &[0x20]);
 
         let mut out = [0_u8; 8];
@@ -469,7 +469,7 @@ mod tests {
     fn protected_ieee_gpdf_round_trips_at_levels_2_and_3() {
         let ieee = [0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE];
         let gpd = GpdId::Ieee { ieee, endpoint: 0x0B };
-        let mut provider = SoftwareAesProvider;
+        let mut provider = SoftwareAesProvider::new();
 
         for level in [SecurityLevel::FullCounterMic, SecurityLevel::Encrypted] {
             let frame_counter = 0x1234_5678;
@@ -506,13 +506,13 @@ mod tests {
         // Frame counter changed from 2 to 3 in the authenticated header.
         let msdu = [0x8E, 0x18, 0x21, 0x43, 0x65, 0x87, 0x03, 0x00, 0x00, 0x00, 0x83, 0x0F, 0x98, 0x8F, 0xC2];
         let frame = assert_some!(spec_gpdf(&msdu, SecurityLevel::Encrypted));
-        let mut provider = SoftwareAesProvider;
+        let mut provider = SoftwareAesProvider::new();
         assert_eq!(open(&mut provider, &KEY_C0, &frame, Direction::FromGpd), Err(Error::AuthFailed));
     }
 
     #[test]
     fn spec_tclk_key_protection_vectors() {
-        let mut provider = SoftwareAesProvider;
+        let mut provider = SoftwareAesProvider::new();
         let gpd = GpdId::SrcId(0x1234_5678);
         let wrapped = assert_ok!(wrap_key(&mut provider, &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &KEY_C0));
         assert_eq!(wrapped.key, [
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn seal_open_round_trip_to_gpd() {
-        let mut provider = SoftwareAesProvider;
+        let mut provider = SoftwareAesProvider::new();
         let params = GpdfParams {
             auto_commissioning: false,
             frame_counter:      77,

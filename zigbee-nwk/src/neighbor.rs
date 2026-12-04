@@ -237,7 +237,7 @@ impl NeighborEntry {
             keepalive_remaining_secs: 0,
             link_status_age: 0,
             lqi: 0,
-            network_address: ShortAddress(0xFFFF),
+            network_address: ShortAddress::new(0xFFFF),
             outgoing_cost: 0,
             #[cfg(feature = "router")]
             parent_annce_pending: false,
@@ -442,7 +442,7 @@ impl NeighborTable {
             if entry.link_status_age > ROUTER_AGE_LIMIT && entry.outgoing_cost != 0 {
                 log::debug!(
                     "[NWK] Router neighbor 0x{:04X} stale after {} missed link status frames",
-                    entry.network_address.0,
+                    entry.network_address.get(),
                     entry.link_status_age,
                 );
                 entry.outgoing_cost = 0;
@@ -583,7 +583,7 @@ impl NeighborTable {
     #[must_use = "the list is only built"]
     pub fn router_link_status_entries(&self) -> Vec<LinkStatusEntry, MAX_NEIGHBORS> {
         let mut entries: Vec<LinkStatusEntry, MAX_NEIGHBORS> = Vec::new();
-        for neighbor in self.iter().filter(|neighbor| neighbor.is_router() && neighbor.network_address.0 < 0xFFF8) {
+        for neighbor in self.iter().filter(|neighbor| neighbor.is_router() && neighbor.network_address.get() < 0xFFF8) {
             let entry = LinkStatusEntry {
                 address:       neighbor.network_address,
                 // R22 §3.4.8.3.2: our own estimate of the link from them, and
@@ -591,8 +591,10 @@ impl NeighborTable {
                 incoming_cost: neighbor.incoming_cost.clamp(1, 7),
                 outgoing_cost: neighbor.outgoing_cost,
             };
-            let position =
-                entries.iter().position(|existing| existing.address.0 > entry.address.0).unwrap_or(entries.len());
+            let position = entries
+                .iter()
+                .position(|existing| existing.address.get() > entry.address.get())
+                .unwrap_or(entries.len());
             if entries.insert(position, entry).is_err() {
                 break;
             }
@@ -660,7 +662,7 @@ mod tests {
     /// silent for `index` seconds).
     fn entry(index: u8, relationship: Relationship) -> NeighborEntry {
         let number = index.wrapping_add(1);
-        let mut entry = NeighborEntry::new_from_annce(ShortAddress(number.widen()), [number; 8]);
+        let mut entry = NeighborEntry::new_from_annce(ShortAddress::new(number.widen()), [number; 8]);
         entry.relationship = relationship;
         entry.age = index.widen();
         entry
@@ -709,7 +711,7 @@ mod tests {
         }
 
         assert_eq!(table.add_or_update(entry(0xF0, Relationship::Sibling)), Err(TableFull));
-        let provisional = assert_some!(table.find_by_short(ShortAddress(1)));
+        let provisional = assert_some!(table.find_by_short(ShortAddress::new(1)));
         assert_eq!(provisional.relationship, Relationship::UnauthenticatedChild);
     }
 
@@ -725,9 +727,9 @@ mod tests {
         assert_ok!(table.add_or_update(child));
 
         assert_eq!(table.len(), 1);
-        assert!(table.find_by_short(ShortAddress(1)).is_none(), "the old address is gone");
+        assert!(table.find_by_short(ShortAddress::new(1)).is_none(), "the old address is gone");
         let found = assert_some!(table.find_by_ieee(&ieee));
-        assert_eq!(found.network_address, ShortAddress(2));
+        assert_eq!(found.network_address, ShortAddress::new(2));
         assert_eq!(found.relationship, Relationship::UnauthenticatedChild);
     }
 }

@@ -1096,7 +1096,7 @@ mod tests {
             device: TrustCenterDevice {
                 ieee_address: ieee(index),
                 parent_address: [0x33; 8],
-                short_address: ShortAddress(u16::try_from(index).unwrap_or(u16::MAX).wrapping_add(0x1000)),
+                short_address: ShortAddress::new(u16::try_from(index).unwrap_or(u16::MAX).wrapping_add(0x1000)),
                 link_key: [tag ^ low; 16],
                 key_origin: TrustCenterKeyOrigin::GeneratedUnique,
                 key_attributes: TrustCenterKeyAttributes::Verified,

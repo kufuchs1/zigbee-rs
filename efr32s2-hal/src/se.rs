@@ -36,6 +36,8 @@
 use crate::{chip::BusClock, clock};
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use core::ptr;
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+use core::sync::atomic::{AtomicBool as HostAtomicBool, Ordering as HostOrdering};
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 use core::{
     hint,
@@ -104,6 +106,10 @@ const TIMEOUT_POLLS: u32 = 2_000_000;
 /// The image's only SE mailbox. Thread mode only.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 static MAILBOX: MailboxLock = MailboxLock::new();
+
+/// The host's stand-in for the mailbox's poisoned flag: never set.
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+static HOST_POISONED: HostAtomicBool = HostAtomicBool::new(false);
 
 /// DMA area of the TRNG. Accessed only by [`fill_random`] while it holds
 /// [`MAILBOX`]; after a poisoning timeout never again, so a late SE write
@@ -349,11 +355,12 @@ pub fn fill_random(output: &mut [u8]) -> Result<(), SeError> {
 #[must_use = "the state is only read"]
 pub fn is_poisoned() -> bool { MAILBOX.is_poisoned() }
 
-/// Host build: there is no mailbox to poison.
+/// Host build: there is no mailbox to poison, so the flag stays clear. It is
+/// still read like the target's, so callers see one signature everywhere.
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[inline]
 #[must_use = "the state is only read"]
-pub const fn is_poisoned() -> bool { false }
+pub fn is_poisoned() -> bool { HOST_POISONED.load(HostOrdering::Acquire) }
 
 /// Fill `output` through `bus` and the DMA area `dma` under `lock`.
 ///
