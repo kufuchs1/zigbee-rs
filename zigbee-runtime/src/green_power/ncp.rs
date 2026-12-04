@@ -49,7 +49,7 @@ use super::{
     link_from_lqi,
     parse_zcl,
 };
-use crate::{ZigbeeDevice, host_passthrough, role::DeviceRole, security_journal::crc32};
+use crate::{ZigbeeDevice, host_passthrough, role, security_journal::crc32};
 use core::cell::RefCell;
 use critical_section::{CriticalSection, Mutex};
 use heapless::{Deque, Vec};
@@ -219,7 +219,7 @@ struct State {
     clippy::multiple_inherent_impl,
     reason = "the Green Power NCP seams are a feature module of the device (`green-power-ncp`)"
 )]
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// GP server frames for a host sink: `Some(true)` when the frame was
     /// handed to the host (or dropped as unauthenticated) and must not
     /// reach the runtime's sink; `None` to continue as usual.
@@ -431,7 +431,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         removed
     }
 
-    /// NCP defaults: `NCP_SINK`, [`ncp_sink_config`], no queued reports and
+    /// NCP defaults: `NCP_SINK`, [`sink_config`], no queued reports and
     /// zeroed counters. The Sink and Proxy Tables are kept.
     #[inline]
     pub fn gp_ncp_reset(&mut self) {
@@ -442,7 +442,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             state.last_local = None;
             state.remote.clear();
         });
-        self.green_power.sink.set_config(ncp_sink_config());
+        self.green_power.sink.set_config(sink_config());
         // The NCP is the Trust Center: InvolveTC does not stop it.
         #[cfg(feature = "green-power-involve-tc")]
         self.green_power.sink.set_trust_center(true);
@@ -694,11 +694,7 @@ pub const fn sink_drop_code(reason: sink::Discard) -> u8 {
 /// commissioned, ZRHP decision N1) and no translation endpoint.
 #[must_use = "the configuration is only built"]
 #[inline]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public zigbee-runtime API, kept stable in this step; a rename belongs to a follow-up change"
-)]
-pub fn ncp_sink_config() -> sink::Config {
+pub fn sink_config() -> sink::Config {
     sink::Config { security_level: 0x00, endpoint: None, ..sink::Config::default() }
 }
 
@@ -852,7 +848,7 @@ mod tests {
 
     #[test]
     fn ncp_defaults_commission_level_zero_without_translation() {
-        let config = ncp_sink_config();
+        let config = sink_config();
         assert_eq!(config.security_level, 0x00);
         assert_eq!(config.endpoint, None);
         assert_eq!(sink::Config::default().security_level, 0x01, "router combo");

@@ -22,7 +22,7 @@
 //! separately from its NWK security, with the kind of link key that secured
 //! it.
 
-use crate::{ZigbeeDevice, role::DeviceRole};
+use crate::{ZigbeeDevice, role};
 use core::{cell::RefCell, mem};
 use critical_section::{Mutex, with};
 use heapless::{Deque, Vec};
@@ -122,7 +122,7 @@ pub enum HostEndpointError {
 impl<M, R> ZigbeeDevice<M, R>
 where
     M: MacDriver,
-    R: DeviceRole,
+    R: role::Device,
 {
     /// Hand an APS data indication to the host queue; `true` = consumed.
     #[cfg_attr(

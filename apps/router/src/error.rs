@@ -4,17 +4,10 @@ use core::fmt;
 use zigbee_mac::MacError;
 use zigbee_nwk::DeviceType;
 #[cfg(feature = "green-power")]
-use zigbee_runtime::gp_store::GpStoreError;
+use zigbee_runtime::gp_store;
 #[cfg(feature = "trust-center")]
-use zigbee_runtime::trust_center_runtime::TrustCenterRuntimeError;
-use zigbee_runtime::{
-    aps_table_store::ApsTableStoreError,
-    binding_persistence::BindingPersistenceError,
-    child_store::ChildStoreError,
-    event_loop::StartError,
-    node::NodeError,
-    security_store::SecurityStoreError,
-};
+use zigbee_runtime::trust_center_runtime;
+use zigbee_runtime::{aps_table_store, binding_persistence, child_store, event_loop::StartError, node, security_store};
 
 /// Why a lifecycle operation of the router application failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,14 +19,14 @@ pub enum RouterAppError {
     /// keys, but this product did not select that optional capability.
     ApplicationLinkKeyInstallationUnavailable,
     /// The durable APS binding/group tables failed.
-    ApsTables(ApsTableStoreError),
+    ApsTables(aps_table_store::Error),
     /// Binding persistence failed.
-    Binding(BindingPersistenceError),
+    Binding(binding_persistence::Error),
     /// The durable child table failed.
-    ChildStore(ChildStoreError),
+    ChildStore(child_store::Error),
     /// Green Power Proxy Table persistence failed.
     #[cfg(feature = "green-power")]
-    GreenPower(GpStoreError),
+    GreenPower(gp_store::Error),
     /// `green-power` is enabled but the product gave no Proxy Table store;
     /// GP 1.1 requires the Proxy Table to survive a reboot.
     #[cfg(feature = "green-power")]
@@ -49,18 +42,18 @@ pub enum RouterAppError {
     /// The MAC failed.
     Mac(MacError),
     /// The runtime node failed.
-    Node(NodeError),
+    Node(node::Error),
     /// An always-on lifecycle was given a sleepy or receiver-off device.
     NotAlwaysOnDevice,
     /// The lifecycle was not initialized yet.
     NotInitialized,
     /// The durable security state failed.
-    Security(SecurityStoreError),
+    Security(security_store::Error),
     /// A commissioning attempt, rejoin or factory reset failed.
     Start(StartError),
     /// The Trust Center failed.
     #[cfg(feature = "trust-center")]
-    TrustCenter(TrustCenterRuntimeError),
+    TrustCenter(trust_center_runtime::Error),
     /// The node's device type does not match the frontend.
     WrongDeviceType {
         /// The frontend's device type.
@@ -106,35 +99,35 @@ impl fmt::Display for RouterAppError {
     }
 }
 
-impl From<NodeError> for RouterAppError {
+impl From<node::Error> for RouterAppError {
     #[inline]
-    fn from(error: NodeError) -> Self { Self::Node(error) }
+    fn from(error: node::Error) -> Self { Self::Node(error) }
 }
 
 #[cfg(feature = "green-power")]
-impl From<GpStoreError> for RouterAppError {
+impl From<gp_store::Error> for RouterAppError {
     #[inline]
-    fn from(error: GpStoreError) -> Self { Self::GreenPower(error) }
+    fn from(error: gp_store::Error) -> Self { Self::GreenPower(error) }
 }
 
-impl From<SecurityStoreError> for RouterAppError {
+impl From<security_store::Error> for RouterAppError {
     #[inline]
-    fn from(error: SecurityStoreError) -> Self { Self::Security(error) }
+    fn from(error: security_store::Error) -> Self { Self::Security(error) }
 }
 
-impl From<ChildStoreError> for RouterAppError {
+impl From<child_store::Error> for RouterAppError {
     #[inline]
-    fn from(error: ChildStoreError) -> Self { Self::ChildStore(error) }
+    fn from(error: child_store::Error) -> Self { Self::ChildStore(error) }
 }
 
-impl From<ApsTableStoreError> for RouterAppError {
+impl From<aps_table_store::Error> for RouterAppError {
     #[inline]
-    fn from(error: ApsTableStoreError) -> Self { Self::ApsTables(error) }
+    fn from(error: aps_table_store::Error) -> Self { Self::ApsTables(error) }
 }
 
-impl From<BindingPersistenceError> for RouterAppError {
+impl From<binding_persistence::Error> for RouterAppError {
     #[inline]
-    fn from(error: BindingPersistenceError) -> Self { Self::Binding(error) }
+    fn from(error: binding_persistence::Error) -> Self { Self::Binding(error) }
 }
 
 impl From<MacError> for RouterAppError {
@@ -143,7 +136,7 @@ impl From<MacError> for RouterAppError {
 }
 
 #[cfg(feature = "trust-center")]
-impl From<TrustCenterRuntimeError> for RouterAppError {
+impl From<trust_center_runtime::Error> for RouterAppError {
     #[inline]
-    fn from(error: TrustCenterRuntimeError) -> Self { Self::TrustCenter(error) }
+    fn from(error: trust_center_runtime::Error) -> Self { Self::TrustCenter(error) }
 }

@@ -41,7 +41,7 @@ ApplicationVersion (default 1). Strings longer than `MAX_STRING_LEN` are
 truncated at a UTF-8 boundary.
 
 Device applications normally configure this runtime-owned cluster through
-`DeviceBuilder` rather than constructing a second instance.
+`builder::Device` rather than constructing a second instance.
 
 ---
 

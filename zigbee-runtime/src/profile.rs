@@ -1,14 +1,14 @@
 //! Typed application profiles that own their ZCL cluster instances.
 //!
-//! The shared [`ProfileComponent`] / [`ApplicationProfile`] traits and
-//! [`DeviceProfile`], with one ready-made archetype:
+//! The shared [`Component`] / [`Application`] traits and
+//! [`Device`], with one ready-made archetype:
 //!
 //! - [`range_extender::RangeExtender`] — Basic + Identify for a router-only
 //!   Home Automation range extender (the endpoint of the coordinator NCP).
 
 pub mod range_extender;
 
-use crate::{ClusterRef, MAX_CLUSTERS_PER_ENDPOINT, ZigbeeDevice, builder::EndpointBuilder, role::DeviceRole};
+use crate::{ClusterRef, MAX_CLUSTERS_PER_ENDPOINT, ZigbeeDevice, builder, role};
 use heapless::Vec;
 pub use range_extender::RangeExtender;
 use zigbee_mac::MacDriver;
@@ -34,19 +34,14 @@ pub type ApplicationClusters<'clusters> = Vec<ClusterRef<'clusters>, MAX_APPLICA
 /// the remote-reporting record (see [`crate::remote_reporting`]); a
 /// coordinator that configures an unrelated cluster cannot substitute for a
 /// missing expected one. This is the shared profile/runtime contract behind
-/// [`crate::node::ZigbeeNode::remote_reporting_is_complete`] — the count is
+/// [`crate::node::Node::remote_reporting_is_complete`] — the count is
 /// derived from it, never hardcoded per platform.
 pub type ExpectedReportClusters = Vec<u16, MAX_EXPECTED_REPORT_CLUSTERS>;
 
 /// Why a profile could not be installed on its endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name carried by `node::NodeError::Profile` and returned by `ZigbeeNode::configure_default_reporting`, \
-              which apps/router converts; a rename belongs to a follow-up change"
-)]
-pub enum ProfileError {
+pub enum Error {
     /// A component was handed an endpoint other than the profile's.
     EndpointMismatch {
         /// The endpoint the component serves.
@@ -61,45 +56,36 @@ pub enum ProfileError {
 }
 
 /// Application-owned clusters and their measurement/reporting policy.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public trait implemented by the profile archetypes and used as a bound by `DeviceProfile`; a rename \
-              belongs to a follow-up change"
-)]
-pub trait ProfileComponent {
+pub trait Component {
     /// Lend the component's cluster instances for `endpoint` to the runtime.
     ///
     /// # Errors
     ///
-    /// [`ProfileError::TooManyClusters`] if `clusters` cannot take them all,
-    /// [`ProfileError::EndpointMismatch`] if the component does not serve
+    /// [`Error::TooManyClusters`] if `clusters` cannot take them all,
+    /// [`Error::EndpointMismatch`] if the component does not serve
     /// `endpoint`.
     fn collect_clusters<'clusters>(
         &'clusters mut self,
         endpoint: u8,
         clusters: &mut ApplicationClusters<'clusters>,
-    ) -> Result<(), ProfileError>;
+    ) -> Result<(), Error>;
 
     /// Install the component's default reporting configuration on `endpoint`.
     ///
     /// # Errors
     ///
-    /// [`ProfileError::Reporting`] if the reporting engine refuses one.
+    /// [`Error::Reporting`] if the reporting engine refuses one.
     #[inline]
-    fn configure_default_reporting<M, R>(
-        &self,
-        _endpoint: u8,
-        _device: &mut ZigbeeDevice<M, R>,
-    ) -> Result<(), ProfileError>
+    fn configure_default_reporting<M, R>(&self, _endpoint: u8, _device: &mut ZigbeeDevice<M, R>) -> Result<(), Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         Ok(())
     }
 
     /// Declare the component's clusters on the endpoint being built.
-    fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder;
+    fn configure_endpoint(&self, endpoint: builder::Endpoint) -> builder::Endpoint;
 
     /// Exact server cluster IDs this component expects a remote client to
     /// configure Send-direction reporting for on `endpoint`. Push each
@@ -118,37 +104,32 @@ pub trait ProfileComponent {
     }
 }
 
-/// Complete endpoint profile used by [`crate::node::ZigbeeNode`].
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "apps/router (app.rs) and kufuchs1/pmg24_rust (ncp-sim, ezsp-ncp, ncp-core) name \
-              `profile::ApplicationProfile`; a rename belongs to a follow-up change"
-)]
-pub trait ApplicationProfile {
+/// Complete endpoint profile used by [`crate::node::Node`].
+pub trait Application {
     /// Lend the profile's cluster instances to the runtime.
     ///
     /// # Errors
     ///
-    /// [`ProfileError::TooManyClusters`] if `clusters` cannot take them all,
-    /// [`ProfileError::EndpointMismatch`] if a component serves another
+    /// [`Error::TooManyClusters`] if `clusters` cannot take them all,
+    /// [`Error::EndpointMismatch`] if a component serves another
     /// endpoint.
     fn collect_clusters<'clusters>(
         &'clusters mut self,
         clusters: &mut ApplicationClusters<'clusters>,
-    ) -> Result<(), ProfileError>;
+    ) -> Result<(), Error>;
 
     /// Install the profile's default reporting configuration.
     ///
     /// # Errors
     ///
-    /// [`ProfileError::Reporting`] if the reporting engine refuses one.
-    fn configure_default_reporting<M, R>(&self, device: &mut ZigbeeDevice<M, R>) -> Result<(), ProfileError>
+    /// [`Error::Reporting`] if the reporting engine refuses one.
+    fn configure_default_reporting<M, R>(&self, device: &mut ZigbeeDevice<M, R>) -> Result<(), Error>
     where
         M: MacDriver,
-        R: DeviceRole;
+        R: role::Device;
 
     /// Declare the profile's clusters on the endpoint being built.
-    fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder;
+    fn configure_endpoint(&self, endpoint: builder::Endpoint) -> builder::Endpoint;
 
     /// The ZCL device ID the endpoint announces.
     fn device_id(&self) -> DeviceId;
@@ -160,7 +141,7 @@ pub trait ApplicationProfile {
     /// configure Send-direction reporting for on its endpoint. Interview
     /// completion checks exact membership of this set — see
     /// [`ExpectedReportClusters`] and
-    /// [`crate::node::ZigbeeNode::remote_reporting_is_complete`].
+    /// [`crate::node::Node::remote_reporting_is_complete`].
     fn expected_report_cluster_ids(&self, out: &mut ExpectedReportClusters);
 
     /// Number of reportable clusters, derived from
@@ -177,23 +158,18 @@ pub trait ApplicationProfile {
 }
 
 /// Endpoint identity plus a typed cluster component.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "kufuchs1/pmg24_rust (ncp-sim, ezsp-ncp, ncp-core tests) and apps/router's tests name \
-              `profile::DeviceProfile`; a rename belongs to a follow-up change"
-)]
-pub struct DeviceProfile<C> {
+pub struct Device<C> {
     /// The typed clusters and their policy.
     component:  C,
-    /// The ZCL device ID the endpoint announces.
-    device_id:  DeviceId,
     /// The endpoint served.
     endpoint:   u8,
+    /// The ZCL device ID the endpoint announces.
+    id:         DeviceId,
     /// The application profile ID the endpoint announces.
     profile_id: u16,
 }
 
-impl<C> DeviceProfile<C> {
+impl<C> Device<C> {
     /// The component.
     #[must_use = "the component is only borrowed"]
     #[inline]
@@ -208,38 +184,38 @@ impl<C> DeviceProfile<C> {
     #[must_use = "the profile is only built"]
     #[inline]
     pub const fn new(endpoint: u8, profile_id: u16, device_id: DeviceId, component: C) -> Self {
-        Self { component, device_id, endpoint, profile_id }
+        Self { component, endpoint, id: device_id, profile_id }
     }
 }
 
-impl<C> ApplicationProfile for DeviceProfile<C>
+impl<C> Application for Device<C>
 where
-    C: ProfileComponent,
+    C: Component,
 {
     #[inline]
     fn collect_clusters<'clusters>(
         &'clusters mut self,
         clusters: &mut ApplicationClusters<'clusters>,
-    ) -> Result<(), ProfileError> {
+    ) -> Result<(), Error> {
         self.component.collect_clusters(self.endpoint, clusters)
     }
 
     #[inline]
-    fn configure_default_reporting<M, R>(&self, device: &mut ZigbeeDevice<M, R>) -> Result<(), ProfileError>
+    fn configure_default_reporting<M, R>(&self, device: &mut ZigbeeDevice<M, R>) -> Result<(), Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         self.component.configure_default_reporting(self.endpoint, device)
     }
 
     #[inline]
-    fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
+    fn configure_endpoint(&self, endpoint: builder::Endpoint) -> builder::Endpoint {
         self.component.configure_endpoint(endpoint)
     }
 
     #[inline]
-    fn device_id(&self) -> DeviceId { self.device_id }
+    fn device_id(&self) -> DeviceId { self.id }
 
     #[inline]
     fn endpoint(&self) -> u8 { self.endpoint }
@@ -263,18 +239,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
+        Application as _,
         ApplicationClusters,
-        ApplicationProfile as _,
-        DeviceProfile,
-        DeviceRole,
-        EndpointBuilder,
+        Component,
+        Device,
+        Error,
         ExpectedReportClusters,
         MacDriver,
-        ProfileComponent,
-        ProfileError,
         ZigbeeDevice,
     };
-    use crate::remote_reporting::RecordOutcome;
+    use crate::{builder, remote_reporting::RecordOutcome, role};
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
     use zigbee_mac::mock;
     use zigbee_zcl::{ClusterId, DeviceId};
@@ -283,12 +257,12 @@ mod tests {
     /// configure reporting for three clusters.
     struct Reported;
 
-    impl ProfileComponent for Reported {
+    impl Component for Reported {
         fn collect_clusters<'clusters>(
             &'clusters mut self,
             _endpoint: u8,
             _clusters: &mut ApplicationClusters<'clusters>,
-        ) -> Result<(), ProfileError> {
+        ) -> Result<(), Error> {
             Ok(())
         }
 
@@ -296,15 +270,15 @@ mod tests {
             &self,
             _endpoint: u8,
             _device: &mut ZigbeeDevice<M, R>,
-        ) -> Result<(), ProfileError>
+        ) -> Result<(), Error>
         where
             M: MacDriver,
-            R: DeviceRole,
+            R: role::Device,
         {
             Ok(())
         }
 
-        fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder { endpoint }
+        fn configure_endpoint(&self, endpoint: builder::Endpoint) -> builder::Endpoint { endpoint }
 
         fn expected_report_cluster_ids(&self, out: &mut ExpectedReportClusters) {
             for id in [ClusterId::TEMPERATURE, ClusterId::HUMIDITY, ClusterId::POWER_CONFIG] {
@@ -321,7 +295,7 @@ mod tests {
 
     #[test]
     fn interview_completion_requires_exact_expected_clusters() {
-        let profile = DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::TEMPERATURE_SENSOR, Reported);
+        let profile = Device::new(1, PROFILE_HOME_AUTOMATION, DeviceId::TEMPERATURE_SENSOR, Reported);
         let mut expected = ExpectedReportClusters::new();
         profile.expected_report_cluster_ids(&mut expected);
         assert_eq!(expected.as_slice(), &[ClusterId::TEMPERATURE.0, ClusterId::HUMIDITY.0, ClusterId::POWER_CONFIG.0]);

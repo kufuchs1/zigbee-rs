@@ -6,7 +6,7 @@
 //! alone. The Cargo feature still gates table capacities and the additive
 //! routing/parent code paths during this migration; the role type adds a
 //! compile-time capability boundary on top of it and, via
-//! [`DeviceRole::run_role_nwk_maintenance`], selects the periodic maintenance a
+//! [`Device::run_role_nwk_maintenance`], selects the periodic maintenance a
 //! role runs by *static dispatch* so a leaf/relay monomorphization never
 //! materializes the child-serving futures.
 //!
@@ -38,9 +38,9 @@
 //! [`EndDevice`] is the default role parameter, so existing `ZigbeeDevice<M>`
 //! source keeps resolving to an end-device instance unchanged.
 //!
-//! [`CAN_ROUTE`]: DeviceRole::CAN_ROUTE
-//! [`IS_PARENT`]: DeviceRole::IS_PARENT
-//! [`build`]: crate::builder::DeviceBuilder::build
+//! [`CAN_ROUTE`]: Device::CAN_ROUTE
+//! [`IS_PARENT`]: Device::IS_PARENT
+//! [`build`]: crate::builder::Device::build
 //! [`MacDriver`]: zigbee_mac::MacDriver
 //! [`ParentMacDriver`]: zigbee_mac::ParentMacDriver
 
@@ -53,7 +53,7 @@ use crate::{
     ParentNwkOutcome,
     ZigbeeDevice,
     event_loop::StackEvent,
-    security_store::{SecurityStateStore, SecurityStoreError},
+    security_store::{self, SecurityStateStore},
 };
 pub use crate::{EndDeviceState, ParentState};
 #[cfg(feature = "router")]
@@ -66,7 +66,7 @@ use zigbee_mac::MacDriver;
 /// Per-role runtime state stored *inline* in a [`ZigbeeDevice`].
 ///
 /// This is the mechanism that keeps each role's runtime RAM (and code) off the
-/// other roles: each role names its own [`DeviceRole::State`], and the device
+/// other roles: each role names its own [`Device::State`], and the device
 /// holds exactly one value of it. The three roles select three distinct states:
 /// a [`RelayRouter`] names the zero-sized [`NonParentState`] (its `role_state`
 /// field occupies no bytes); an [`EndDevice`] names [`EndDeviceState`], which
@@ -74,15 +74,10 @@ use zigbee_mac::MacDriver;
 /// [`ParentState`], which owns the deferred Trust Center Update-Device queue
 /// and the pending Parent Announce flag.
 ///
-/// The trait is sealed (via [`DeviceRole`]'s sealed set — only the state types
+/// The trait is sealed (via [`Device`]'s sealed set — only the state types
 /// declared here implement it), so downstream crates cannot invent a state
 /// type and the RAM footprint of every role is fixed by this crate.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of the sealed role-state bound (`DeviceRole::State`); a rename belongs to a follow-up \
-              change"
-)]
-pub trait RoleState: Sealed + Sized {
+pub trait State: Sealed + Sized {
     /// Construct the role's fresh, unjoined runtime state.
     fn new() -> Self;
 }
@@ -100,19 +95,19 @@ pub trait RoleState: Sealed + Sized {
 pub struct NonParentState;
 
 impl Sealed for NonParentState {}
-impl RoleState for NonParentState {
+impl State for NonParentState {
     #[inline]
     fn new() -> Self { Self }
 }
 
 impl Sealed for EndDeviceState {}
-impl RoleState for EndDeviceState {
+impl State for EndDeviceState {
     #[inline]
     fn new() -> Self { Self { end_device_timeout: EndDeviceTimeoutState::new() } }
 }
 
 impl Sealed for ParentState {}
-impl RoleState for ParentState {
+impl State for ParentState {
     #[inline]
     fn new() -> Self {
         Self {
@@ -150,19 +145,14 @@ impl RoleState for ParentState {
 /// join/rejoin, persisted resume keepalive selection, forced polls, bounded
 /// response/retry/keepalive/rejoin recovery, and accepted/refused processing)
 /// is owned exclusively by an [`EndDevice`]: its state lives in
-/// [`EndDeviceState`] and its methods are bounded on [`EndDeviceRole`].
+/// [`EndDeviceState`] and its methods are bounded on [`Child`].
 /// Generic join/rejoin/resume/tick/receive call sites reach it *only* through
 /// the `ed_*` hooks, so a [`RelayRouter`] or [`Router`] monomorphization never
 /// materializes the client futures nor references the (absent) client state —
 /// the split is by static dispatch, exactly like the parent hooks.
 ///
-/// [`run_role_nwk_maintenance`]: DeviceRole::run_role_nwk_maintenance
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "apps/router (app.rs) and kufuchs1/pmg24_rust (ncp-core, ezsp-ncp) name `role::DeviceRole`; a rename \
-              belongs to a follow-up change"
-)]
-pub trait DeviceRole: Sealed + Sized {
+/// [`run_role_nwk_maintenance`]: Device::run_role_nwk_maintenance
+pub trait Device: Sealed + Sized {
     /// Whether this role relays NWK traffic and runs router maintenance.
     ///
     /// `true` for both [`RelayRouter`] and [`Router`]; a [`RelayRouter`] routes
@@ -193,14 +183,14 @@ pub trait DeviceRole: Sealed + Sized {
     /// security-store path instead.
     const POLLS_PARENT: bool;
 
-    /// Per-role runtime state stored inline in the device (see [`RoleState`]).
+    /// Per-role runtime state stored inline in the device (see [`State`]).
     ///
     /// Each role selects a distinct state: a [`RelayRouter`] the zero-sized
     /// [`NonParentState`], an [`EndDevice`] the client [`EndDeviceState`], and
     /// a [`Router`] the [`ParentState`]. This is what keeps each role's runtime
     /// RAM off the others instead of carrying every field on every
     /// monomorphization.
-    type State: RoleState;
+    type State: State;
 
     /// Age the client lifecycle timers by one tick. Inert on the non-end-device
     /// roles (they hold no client timers).
@@ -305,7 +295,7 @@ pub trait DeviceRole: Sealed + Sized {
         now_ms: u32,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<Option<StackEvent>, SecurityStoreError>>
+    ) -> impl Future<Output = Result<Option<StackEvent>, security_store::Error>>
     where
         M: MacDriver,
         S: SecurityStateStore;
@@ -393,11 +383,7 @@ pub trait DeviceRole: Sealed + Sized {
 /// A role that relays NWK traffic (an FFD). Implemented by [`RelayRouter`] and
 /// [`Router`]. Bounds routing-only operational APIs that a leaf end device must
 /// not expose.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public bound of the routing-only device APIs; a rename belongs to a follow-up change"
-)]
-pub trait RoutingRole: DeviceRole {}
+pub trait Routing: Device {}
 
 /// A role that accepts children and therefore requires parent MAC support.
 ///
@@ -405,15 +391,11 @@ pub trait RoutingRole: DeviceRole {}
 /// only present on a router-typed device. Implemented only by [`Router`].
 ///
 /// It also provides safe, `unsafe`-free access to the concrete
-/// [`ParentState`]: because [`Router::State`](DeviceRole::State) *is*
+/// [`ParentState`]: because [`Router::State`](Device::State) *is*
 /// [`ParentState`], the accessors are the identity function, letting
 /// parent-only helpers reach the parent runtime state through the role type
 /// without a downcast.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public bound of the parent-only device APIs; a rename belongs to a follow-up change"
-)]
-pub trait ParentRole: RoutingRole<State = ParentState> {
+pub trait Parenting: Routing<State = ParentState> {
     /// Shared access to the concrete parent runtime state.
     fn parent_state(state: &Self::State) -> &ParentState;
     /// Exclusive access to the concrete parent runtime state.
@@ -427,16 +409,12 @@ pub trait ParentRole: RoutingRole<State = ParentState> {
 /// for an end-device-typed device — a [`RelayRouter`] or [`Router`] neither
 /// exposes nor links them.
 ///
-/// Like [`ParentRole`], it provides safe, `unsafe`-free access to the concrete
-/// role state: because [`EndDevice::State`](DeviceRole::State) *is*
+/// Like [`Parenting`], it provides safe, `unsafe`-free access to the concrete
+/// role state: because [`EndDevice::State`](Device::State) *is*
 /// [`EndDeviceState`], the accessors are the identity projection onto the
 /// contained [`EndDeviceTimeoutState`], letting the client helpers reach the
 /// timeout state through the role type without a downcast or an `Option`.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public bound of the end-device client lifecycle APIs; a rename belongs to a follow-up change"
-)]
-pub trait EndDeviceRole: DeviceRole<State = EndDeviceState> {
+pub trait Child: Device<State = EndDeviceState> {
     /// Shared access to the client End Device Timeout state.
     fn ed_timeout(state: &Self::State) -> &EndDeviceTimeoutState;
     /// Exclusive access to the client End Device Timeout state.
@@ -447,14 +425,14 @@ pub trait EndDeviceRole: DeviceRole<State = EndDeviceState> {
 ///
 /// An end device never exposes parent operational APIs (permit-join, Parent
 /// Announce transmit, MAC parent-command servicing, child-table persistence) —
-/// those live behind [`ParentRole`].
+/// those live behind [`Parenting`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EndDevice;
 
 impl Sealed for EndDevice {}
 // The end device is the sole owner of the client lifecycle: each hook forwards
-// to the `EndDeviceRole`-bounded inherent method. The `async` hooks return the
+// to the `Child`-bounded inherent method. The `async` hooks return the
 // inner future *directly* (rather than `async { … .await }`) so no extra
 // wrapper state machine is generated around the `#[inline(never)]` client
 // helpers.
@@ -464,7 +442,7 @@ impl Sealed for EndDevice {}
 // Clippy reports the first constant against the impl block, so the
 // expectation can only live there.
 #[expect(clippy::arbitrary_source_item_ordering, reason = "rustfmt puts associated types first")]
-impl DeviceRole for EndDevice {
+impl Device for EndDevice {
     type State = EndDeviceState;
 
     const CAN_ROUTE: bool = false;
@@ -553,7 +531,7 @@ impl DeviceRole for EndDevice {
         now_ms: u32,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<Option<StackEvent>, SecurityStoreError>>
+    ) -> impl Future<Output = Result<Option<StackEvent>, security_store::Error>>
     where
         M: MacDriver,
         S: SecurityStateStore,
@@ -624,7 +602,7 @@ impl DeviceRole for EndDevice {
         future::ready(())
     }
 }
-impl EndDeviceRole for EndDevice {
+impl Child for EndDevice {
     #[inline]
     fn ed_timeout(state: &Self::State) -> &EndDeviceTimeoutState { &state.end_device_timeout }
 
@@ -640,7 +618,7 @@ impl EndDeviceRole for EndDevice {
 /// [`ParentMacDriver`](zigbee_mac::ParentMacDriver). A MAC lacking those
 /// parent primitives must use [`EndDevice`] and cannot advertise
 /// `DeviceType::Router`. Constructed with
-/// `DeviceBuilder::build_relay` (`router` builds).
+/// `builder::Device::build_relay` (`router` builds).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RelayRouter;
@@ -651,7 +629,7 @@ impl Sealed for RelayRouter {}
 // `async` hooks return a zero-sized ready future so no state machine is
 // generated for a relay monomorphization.
 #[expect(clippy::arbitrary_source_item_ordering, reason = "rustfmt puts associated types first")]
-impl DeviceRole for RelayRouter {
+impl Device for RelayRouter {
     type State = NonParentState;
 
     const CAN_ROUTE: bool = true;
@@ -732,7 +710,7 @@ impl DeviceRole for RelayRouter {
         _now_ms: u32,
         _clusters: &mut [ClusterRef<'_>],
         _store: &mut S,
-    ) -> impl Future<Output = Result<Option<StackEvent>, SecurityStoreError>>
+    ) -> impl Future<Output = Result<Option<StackEvent>, security_store::Error>>
     where
         M: MacDriver,
         S: SecurityStateStore,
@@ -818,7 +796,7 @@ impl DeviceRole for RelayRouter {
         future::ready(())
     }
 }
-impl RoutingRole for RelayRouter {}
+impl Routing for RelayRouter {}
 
 /// Router/parent role: accepts children and serves them.
 ///
@@ -836,7 +814,7 @@ impl Sealed for Router {}
 // `async` hooks return a zero-sized ready future so no state machine is
 // generated for a router monomorphization.
 #[expect(clippy::arbitrary_source_item_ordering, reason = "rustfmt puts associated types first")]
-impl DeviceRole for Router {
+impl Device for Router {
     type State = ParentState;
 
     const CAN_ROUTE: bool = true;
@@ -917,7 +895,7 @@ impl DeviceRole for Router {
         _now_ms: u32,
         _clusters: &mut [ClusterRef<'_>],
         _store: &mut S,
-    ) -> impl Future<Output = Result<Option<StackEvent>, SecurityStoreError>>
+    ) -> impl Future<Output = Result<Option<StackEvent>, security_store::Error>>
     where
         M: MacDriver,
         S: SecurityStateStore,
@@ -1034,8 +1012,8 @@ impl DeviceRole for Router {
         future::ready(())
     }
 }
-impl RoutingRole for Router {}
-impl ParentRole for Router {
+impl Routing for Router {}
+impl Parenting for Router {
     #[inline]
     fn parent_state(state: &Self::State) -> &ParentState { state }
 

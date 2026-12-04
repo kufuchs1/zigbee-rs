@@ -30,31 +30,31 @@ use zigbee_runtime::ZigbeeDevice;
 #[cfg(feature = "router")]
 use zigbee_runtime::child_store::ChildTableStore;
 #[cfg(feature = "green-power")]
-use zigbee_runtime::gp_store::{GpProxyStore, GpStoreError, PersistentGpProxyTable};
+use zigbee_runtime::gp_store::{self, GpProxyStore, PersistentGpProxyTable};
 #[cfg(feature = "router")]
 use zigbee_runtime::role::{RelayRouter, Router};
 #[cfg(feature = "trust-center")]
-use zigbee_runtime::trust_center_runtime::{NetworkKeyUpdateMethod, TrustCenterRuntime, TrustCenterRuntimeError};
+use zigbee_runtime::trust_center_runtime::{self, NetworkKeyUpdateMethod, TrustCenterRuntime};
 #[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_store::TrustCenterDeviceStore;
 use zigbee_runtime::{
-    aps_table_store::{ApsTableStore, ApsTableStoreError},
+    aps_table_store::{self, ApsTableStore},
     child_store::{
+        self,
         ChildDepartureOutcome,
         ChildLeaveCascadeOutcome,
         ChildReassignmentOutcome,
         ChildRemovalOutcome,
-        ChildStoreError,
     },
     event_loop::{StackEvent, StartError, TickResult},
-    node::{NodeError, ZigbeeNode},
-    profile::ApplicationProfile,
-    role::{DeviceRole, EndDevice},
+    node,
+    profile,
+    role::{self, EndDevice},
     security_store::{ReplayCounterTombstone, SecurityStateStore},
 };
 
 /// The runtime node every frontend drives, borrowed for `'node`.
-type RouterNode<'node, M, S, P, R> = ZigbeeNode<'node, M, S, P, R>;
+type RouterNode<'node, M, S, P, R> = node::Node<'node, M, S, P, R>;
 
 /// Compile-time absence of durable APS binding/group storage.
 #[derive(Debug, Default, Clone, Copy)]
@@ -108,7 +108,7 @@ impl StepEvents {
 }
 
 /// The compile-time identity of one public frontend.
-trait Archetype<R: DeviceRole> {
+trait Archetype<R: role::Device> {
     /// The NWK device type the frontend's node must have.
     const DEVICE_TYPE: DeviceType;
     /// The archetype reported in status and diagnostics.
@@ -121,7 +121,7 @@ trait Archetype<R: DeviceRole> {
 /// chooses only the first network transition. The shared steady-state loop
 /// remains in [`RouterCore`], while each concrete archetype returns the exact
 /// runtime future it is allowed to use.
-trait StartupPath<R: DeviceRole>: Archetype<R> {
+trait StartupPath<R: role::Device>: Archetype<R> {
     /// The first network transition: resume, steer or form.
     fn start<'node, M, S, P>(
         node: &'node mut RouterNode<'_, M, S, P, R>,
@@ -129,20 +129,20 @@ trait StartupPath<R: DeviceRole>: Archetype<R> {
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile;
+        P: profile::Application;
 }
 
 /// Statically selected pending-action tick path for one public frontend.
-trait TickPath<R: DeviceRole>: Archetype<R> {
+trait TickPath<R: role::Device>: Archetype<R> {
     /// The runtime tick of the frontend's role.
     fn tick<'node, M, S, P>(
         node: &'node mut RouterNode<'_, M, S, P, R>,
         elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>> + 'node
+    ) -> impl Future<Output = Result<TickResult, node::Error>> + 'node
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile;
+        P: profile::Application;
 }
 
 /// The archetype of [`AlwaysOnEndDeviceApp`].
@@ -201,7 +201,7 @@ impl StartupPath<EndDevice> for AlwaysOnEndDeviceArchetype {
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.start_or_resume_steering()
     }
@@ -220,7 +220,7 @@ impl StartupPath<Router> for DistributedArchetype {
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.start_or_resume_distributed_network()
     }
@@ -239,7 +239,7 @@ impl StartupPath<RelayRouter> for RelayArchetype {
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.start_or_resume_steering()
     }
@@ -258,7 +258,7 @@ impl StartupPath<Router> for ParentArchetype {
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.start_or_resume_steering()
     }
@@ -277,7 +277,7 @@ impl StartupPath<Router> for CoordinatorArchetype {
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.start_or_resume_coordinator()
     }
@@ -292,11 +292,11 @@ impl TickPath<EndDevice> for AlwaysOnEndDeviceArchetype {
     fn tick<'node, M, S, P>(
         node: &'node mut RouterNode<'_, M, S, P, EndDevice>,
         elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>> + 'node
+    ) -> impl Future<Output = Result<TickResult, node::Error>> + 'node
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.tick_steering_deferred_reset(elapsed_secs)
     }
@@ -312,11 +312,11 @@ impl TickPath<RelayRouter> for RelayArchetype {
     fn tick<'node, M, S, P>(
         node: &'node mut RouterNode<'_, M, S, P, RelayRouter>,
         elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>> + 'node
+    ) -> impl Future<Output = Result<TickResult, node::Error>> + 'node
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.tick_steering_deferred_reset(elapsed_secs)
     }
@@ -332,11 +332,11 @@ impl TickPath<Router> for ParentArchetype {
     fn tick<'node, M, S, P>(
         node: &'node mut RouterNode<'_, M, S, P, Router>,
         elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>> + 'node
+    ) -> impl Future<Output = Result<TickResult, node::Error>> + 'node
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.tick_steering_deferred_reset(elapsed_secs)
     }
@@ -352,11 +352,11 @@ impl TickPath<Router> for DistributedArchetype {
     fn tick<'node, M, S, P>(
         node: &'node mut RouterNode<'_, M, S, P, Router>,
         elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>> + 'node
+    ) -> impl Future<Output = Result<TickResult, node::Error>> + 'node
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.tick_distributed_deferred_reset(elapsed_secs)
     }
@@ -372,11 +372,11 @@ impl TickPath<Router> for CoordinatorArchetype {
     fn tick<'node, M, S, P>(
         node: &'node mut RouterNode<'_, M, S, P, Router>,
         elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>> + 'node
+    ) -> impl Future<Output = Result<TickResult, node::Error>> + 'node
     where
         M: MacDriver,
         S: SecurityStateStore,
-        P: ApplicationProfile,
+        P: profile::Application,
     {
         node.tick_coordinator_deferred_reset(elapsed_secs)
     }
@@ -386,7 +386,7 @@ impl TickPath<Router> for CoordinatorArchetype {
 enum ChildRestore {
     /// The stored table was unusable and has been cleared.
     #[cfg(feature = "router")]
-    Discarded(ChildStoreError),
+    Discarded(child_store::Error),
     /// The frontend keeps no child table.
     NotApplicable,
     /// This many children were restored.
@@ -399,7 +399,7 @@ enum ChildRestore {
 #[non_exhaustive]
 pub enum ApsRestore {
     /// The stored tables were unusable and have been cleared.
-    Discarded(ApsTableStoreError),
+    Discarded(aps_table_store::Error),
     /// The frontend keeps no durable APS tables.
     NotApplicable,
     /// This many entries were restored.
@@ -411,8 +411,8 @@ pub trait ApsTableLifecycle<M, S, P, R>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
-    R: DeviceRole,
+    P: profile::Application,
+    R: role::Device,
 {
     /// Whether application link keys and bindings are persisted, so the
     /// runtime may install them.
@@ -423,7 +423,7 @@ where
     /// # Errors
     ///
     /// Returns the store's error.
-    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError>;
+    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, aps_table_store::Error>;
 
     /// Before fresh steering or formation, clear stored tables that cannot
     /// belong to the next network; whether they were cleared.
@@ -431,47 +431,53 @@ where
     /// # Errors
     ///
     /// Returns the store's error other than a corrupt or foreign record.
-    fn clear_stale_before_fresh(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError>;
+    fn clear_stale_before_fresh(
+        &mut self,
+        node: &mut RouterNode<'_, M, S, P, R>,
+    ) -> Result<bool, aps_table_store::Error>;
 
     /// Save the tables if they changed; whether they were saved.
     ///
     /// # Errors
     ///
     /// Returns the store's error.
-    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError>;
+    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, aps_table_store::Error>;
 
     /// Restore the durable tables into the runtime, clearing unusable ones.
     ///
     /// # Errors
     ///
     /// Returns the store's error other than a corrupt or foreign record.
-    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, ApsTableStoreError>;
+    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, aps_table_store::Error>;
 }
 
 impl<M, S, P, R> ApsTableLifecycle<M, S, P, R> for NoApsTables
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
-    R: DeviceRole,
+    P: profile::Application,
+    R: role::Device,
 {
     const DURABLE_APPLICATION_KEYS: bool = false;
 
     #[inline]
-    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> { Ok(false) }
+    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, aps_table_store::Error> { Ok(false) }
 
     #[inline]
-    fn clear_stale_before_fresh(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
+    fn clear_stale_before_fresh(
+        &mut self,
+        _node: &mut RouterNode<'_, M, S, P, R>,
+    ) -> Result<bool, aps_table_store::Error> {
         Ok(false)
     }
 
     #[inline]
-    fn persist_if_dirty(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
+    fn persist_if_dirty(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, aps_table_store::Error> {
         Ok(false)
     }
 
     #[inline]
-    fn restore(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, ApsTableStoreError> {
+    fn restore(&mut self, _node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, aps_table_store::Error> {
         Ok(ApsRestore::NotApplicable)
     }
 }
@@ -480,23 +486,26 @@ impl<M, S, P, R, A> ApsTableLifecycle<M, S, P, R> for PersistentApsTables<A>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
-    R: DeviceRole,
+    P: profile::Application,
+    R: role::Device,
     A: ApsTableStore,
 {
     const DURABLE_APPLICATION_KEYS: bool = true;
 
     #[inline]
-    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
+    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, aps_table_store::Error> {
         node.device_mut().clear_persisted_aps_tables(&mut self.store)?;
         Ok(true)
     }
 
     #[inline]
-    fn clear_stale_before_fresh(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
+    fn clear_stale_before_fresh(
+        &mut self,
+        node: &mut RouterNode<'_, M, S, P, R>,
+    ) -> Result<bool, aps_table_store::Error> {
         let should_clear = match self.store.stored_is_nonempty() {
             Ok(nonempty) => nonempty,
-            Err(ApsTableStoreError::Corrupt | ApsTableStoreError::ForeignNetwork) => true,
+            Err(aps_table_store::Error::Corrupt | aps_table_store::Error::ForeignNetwork) => true,
             Err(error) => return Err(error),
         };
         if !should_clear {
@@ -507,15 +516,15 @@ where
     }
 
     #[inline]
-    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ApsTableStoreError> {
+    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, aps_table_store::Error> {
         node.device_mut().save_aps_tables_if_dirty(&mut self.store)
     }
 
     #[inline]
-    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, ApsTableStoreError> {
+    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ApsRestore, aps_table_store::Error> {
         match node.device_mut().restore_aps_tables(&mut self.store) {
             Ok(count) => Ok(ApsRestore::Restored(count)),
-            Err(error @ (ApsTableStoreError::Corrupt | ApsTableStoreError::ForeignNetwork)) => {
+            Err(error @ (aps_table_store::Error::Corrupt | aps_table_store::Error::ForeignNetwork)) => {
                 node.device_mut().clear_persisted_aps_tables(&mut self.store)?;
                 Ok(ApsRestore::Discarded(error))
             },
@@ -530,15 +539,15 @@ trait ChildLifecycle<M, S, P, R>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
-    R: DeviceRole,
+    P: profile::Application,
+    R: role::Device,
 {
     /// Clear the live and durable child table; whether anything was cleared.
-    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
+    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, child_store::Error>;
 
     /// Before fresh steering or formation, clear a stored child table that
     /// cannot belong to the next network; whether it was cleared.
-    fn clear_stale_before_fresh(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
+    fn clear_stale_before_fresh(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, child_store::Error>;
 
     /// Complete the departure of a child the Trust Center saw leave locally;
     /// whether a departure was completed.
@@ -547,64 +556,64 @@ where
         &mut self,
         node: &mut RouterNode<'_, M, S, P, R>,
         child_address: [u8; 8],
-    ) -> Result<bool, ChildStoreError>;
+    ) -> Result<bool, child_store::Error>;
 
     /// The children whose replay domains a pending removal or departure
     /// retires.
     fn pending_replay_tombstones(
         &mut self,
         node: &RouterNode<'_, M, S, P, R>,
-    ) -> Result<[Option<[u8; 8]>; 2], ChildStoreError>;
+    ) -> Result<[Option<[u8; 8]>; 2], child_store::Error>;
 
     /// Save the child table if it changed; whether it was saved.
-    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
+    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, child_store::Error>;
 
     /// Restore the durable child table into the runtime.
-    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ChildRestore, ChildStoreError>;
+    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<ChildRestore, child_store::Error>;
 
     /// Advance a staged child departure.
     fn service_pending_departure(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> impl Future<Output = Result<ChildDepartureOutcome, ChildStoreError>>;
+    ) -> impl Future<Output = Result<ChildDepartureOutcome, child_store::Error>>;
 
     /// Advance a staged leave cascade (the children told to leave before this
     /// router leaves).
     fn service_pending_leave_cascade(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> impl Future<Output = Result<ChildLeaveCascadeOutcome, ChildStoreError>>;
+    ) -> impl Future<Output = Result<ChildLeaveCascadeOutcome, child_store::Error>>;
 
     /// Advance a staged child reassignment.
     fn service_pending_reassignment(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> impl Future<Output = Result<ChildReassignmentOutcome, ChildStoreError>>;
+    ) -> impl Future<Output = Result<ChildReassignmentOutcome, child_store::Error>>;
 
     /// Advance a staged child removal.
     fn service_pending_removal(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, R>,
-    ) -> impl Future<Output = Result<ChildRemovalOutcome, ChildStoreError>>;
+    ) -> impl Future<Output = Result<ChildRemovalOutcome, child_store::Error>>;
 
     /// Durably stage a child departure the runtime requested; whether one was
     /// staged.
-    fn stage_departure(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
+    fn stage_departure(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, child_store::Error>;
 
     /// Durably stage a leave cascade the runtime requested; whether one was
     /// staged.
-    fn stage_leave_cascade(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
+    fn stage_leave_cascade(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, child_store::Error>;
 
     /// Durably stage a child reassignment the runtime requested; whether one
     /// was staged.
-    fn stage_reassignment(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, ChildStoreError>;
+    fn stage_reassignment(&mut self, node: &mut RouterNode<'_, M, S, P, R>) -> Result<bool, child_store::Error>;
 
     /// Durably stage the removal of `child_address`; whether it was staged.
     fn stage_removal(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, R>,
         child_address: [u8; 8],
-    ) -> Result<bool, ChildStoreError>;
+    ) -> Result<bool, child_store::Error>;
 }
 
 #[cfg(feature = "router")]
@@ -612,14 +621,16 @@ impl<M, S, P> ChildLifecycle<M, S, P, RelayRouter> for NoChildren
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
 {
-    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<bool, child_store::Error> {
+        Ok(false)
+    }
 
     fn clear_stale_before_fresh(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
@@ -628,68 +639,77 @@ where
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
         _child_address: [u8; 8],
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
     fn pending_replay_tombstones(
         &mut self,
         _node: &RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> Result<[Option<[u8; 8]>; 2], ChildStoreError> {
+    ) -> Result<[Option<[u8; 8]>; 2], child_store::Error> {
         Ok([None, None])
     }
 
-    fn persist_if_dirty(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<bool, ChildStoreError> {
+    fn persist_if_dirty(
+        &mut self,
+        _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
-    fn restore(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<ChildRestore, ChildStoreError> {
+    fn restore(
+        &mut self,
+        _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
+    ) -> Result<ChildRestore, child_store::Error> {
         Ok(ChildRestore::NotApplicable)
     }
 
     fn service_pending_departure(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> impl Future<Output = Result<ChildDepartureOutcome, ChildStoreError>> {
+    ) -> impl Future<Output = Result<ChildDepartureOutcome, child_store::Error>> {
         ready(Ok(ChildDepartureOutcome::None))
     }
 
     fn service_pending_leave_cascade(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> impl Future<Output = Result<ChildLeaveCascadeOutcome, ChildStoreError>> {
+    ) -> impl Future<Output = Result<ChildLeaveCascadeOutcome, child_store::Error>> {
         ready(Ok(ChildLeaveCascadeOutcome::None))
     }
 
     fn service_pending_reassignment(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> impl Future<Output = Result<ChildReassignmentOutcome, ChildStoreError>> {
+    ) -> impl Future<Output = Result<ChildReassignmentOutcome, child_store::Error>> {
         ready(Ok(ChildReassignmentOutcome::None))
     }
 
     fn service_pending_removal(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> impl Future<Output = Result<ChildRemovalOutcome, ChildStoreError>> {
+    ) -> impl Future<Output = Result<ChildRemovalOutcome, child_store::Error>> {
         ready(Ok(ChildRemovalOutcome::None))
     }
 
-    fn stage_departure(&mut self, _node: &mut RouterNode<'_, M, S, P, RelayRouter>) -> Result<bool, ChildStoreError> {
+    fn stage_departure(
+        &mut self,
+        _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
     fn stage_leave_cascade(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
     fn stage_reassignment(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
@@ -697,7 +717,7 @@ where
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, RelayRouter>,
         _child_address: [u8; 8],
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 }
@@ -706,14 +726,16 @@ impl<M, S, P> ChildLifecycle<M, S, P, EndDevice> for NoChildren
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
 {
-    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn clear(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, child_store::Error> {
+        Ok(false)
+    }
 
     fn clear_stale_before_fresh(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
@@ -722,62 +744,68 @@ where
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, EndDevice>,
         _child_address: [u8; 8],
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
     fn pending_replay_tombstones(
         &mut self,
         _node: &RouterNode<'_, M, S, P, EndDevice>,
-    ) -> Result<[Option<[u8; 8]>; 2], ChildStoreError> {
+    ) -> Result<[Option<[u8; 8]>; 2], child_store::Error> {
         Ok([None, None])
     }
 
-    fn persist_if_dirty(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> {
+    fn persist_if_dirty(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
-    fn restore(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<ChildRestore, ChildStoreError> {
+    fn restore(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<ChildRestore, child_store::Error> {
         Ok(ChildRestore::NotApplicable)
     }
 
     fn service_pending_departure(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> impl Future<Output = Result<ChildDepartureOutcome, ChildStoreError>> {
+    ) -> impl Future<Output = Result<ChildDepartureOutcome, child_store::Error>> {
         ready(Ok(ChildDepartureOutcome::None))
     }
 
     fn service_pending_leave_cascade(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> impl Future<Output = Result<ChildLeaveCascadeOutcome, ChildStoreError>> {
+    ) -> impl Future<Output = Result<ChildLeaveCascadeOutcome, child_store::Error>> {
         ready(Ok(ChildLeaveCascadeOutcome::None))
     }
 
     fn service_pending_reassignment(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> impl Future<Output = Result<ChildReassignmentOutcome, ChildStoreError>> {
+    ) -> impl Future<Output = Result<ChildReassignmentOutcome, child_store::Error>> {
         ready(Ok(ChildReassignmentOutcome::None))
     }
 
     fn service_pending_removal(
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, EndDevice>,
-    ) -> impl Future<Output = Result<ChildRemovalOutcome, ChildStoreError>> {
+    ) -> impl Future<Output = Result<ChildRemovalOutcome, child_store::Error>> {
         ready(Ok(ChildRemovalOutcome::None))
     }
 
-    fn stage_departure(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> {
+    fn stage_departure(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
-    fn stage_leave_cascade(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> {
+    fn stage_leave_cascade(
+        &mut self,
+        _node: &mut RouterNode<'_, M, S, P, EndDevice>,
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
-    fn stage_reassignment(&mut self, _node: &mut RouterNode<'_, M, S, P, EndDevice>) -> Result<bool, ChildStoreError> {
+    fn stage_reassignment(
+        &mut self,
+        _node: &mut RouterNode<'_, M, S, P, EndDevice>,
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 
@@ -785,7 +813,7 @@ where
         &mut self,
         _node: &mut RouterNode<'_, M, S, P, EndDevice>,
         _child_address: [u8; 8],
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         Ok(false)
     }
 }
@@ -795,10 +823,10 @@ impl<M, S, P, C> ChildLifecycle<M, S, P, Router> for PersistentChildren<C>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
 {
-    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+    fn clear(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, child_store::Error> {
         node.device_mut().clear_persisted_child_table(self.store_mut())?;
         Ok(true)
     }
@@ -806,13 +834,13 @@ where
     fn clear_stale_before_fresh(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         let should_clear = match self.store_mut().load() {
             Ok(None) => false,
             Ok(Some(table)) => !table.is_empty(),
             // A fresh network cannot trust a corrupt child record. Recover by
             // replacing it with the explicit empty snapshot.
-            Err(ChildStoreError::Corrupt | ChildStoreError::ForeignNetwork) => true,
+            Err(child_store::Error::Corrupt | child_store::Error::ForeignNetwork) => true,
             Err(error) => return Err(error),
         };
         if !should_clear {
@@ -827,14 +855,14 @@ where
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
         child_address: [u8; 8],
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         node.device_mut().complete_local_child_departure(self.store_mut(), &child_address)
     }
 
     fn pending_replay_tombstones(
         &mut self,
         node: &RouterNode<'_, M, S, P, Router>,
-    ) -> Result<[Option<[u8; 8]>; 2], ChildStoreError> {
+    ) -> Result<[Option<[u8; 8]>; 2], child_store::Error> {
         // Avoid touching flash on the steady-state path; restore/staging keeps
         // these role flags synchronized with the durable transactions.
         if !node.device().child_removal_pending() && !node.device().child_departure_pending() {
@@ -850,14 +878,14 @@ where
         ])
     }
 
-    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+    fn persist_if_dirty(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, child_store::Error> {
         node.device_mut().save_child_table_if_dirty(self.store_mut())
     }
 
-    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<ChildRestore, ChildStoreError> {
+    fn restore(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<ChildRestore, child_store::Error> {
         match node.device_mut().restore_child_table(self.store_mut()) {
             Ok(count) => Ok(ChildRestore::Restored(count)),
-            Err(error @ (ChildStoreError::Corrupt | ChildStoreError::ForeignNetwork)) => {
+            Err(error @ (child_store::Error::Corrupt | child_store::Error::ForeignNetwork)) => {
                 // A corrupt or foreign snapshot must not remain available for a
                 // later restart. Clearing through the runtime also drops any
                 // live child state and pending Parent Announce work.
@@ -871,40 +899,40 @@ where
     async fn service_pending_departure(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<ChildDepartureOutcome, ChildStoreError> {
+    ) -> Result<ChildDepartureOutcome, child_store::Error> {
         node.device_mut().service_pending_child_departure(self.store_mut()).await
     }
 
     async fn service_pending_leave_cascade(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<ChildLeaveCascadeOutcome, ChildStoreError> {
+    ) -> Result<ChildLeaveCascadeOutcome, child_store::Error> {
         node.device_mut().service_pending_child_leave_cascade(self.store_mut()).await
     }
 
     async fn service_pending_reassignment(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<ChildReassignmentOutcome, ChildStoreError> {
+    ) -> Result<ChildReassignmentOutcome, child_store::Error> {
         node.device_mut().service_pending_child_reassignment(self.store_mut()).await
     }
 
     async fn service_pending_removal(
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
-    ) -> Result<ChildRemovalOutcome, ChildStoreError> {
+    ) -> Result<ChildRemovalOutcome, child_store::Error> {
         node.device_mut().service_pending_child_removal(self.store_mut()).await
     }
 
-    fn stage_departure(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+    fn stage_departure(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, child_store::Error> {
         node.device_mut().stage_pending_child_departure(self.store_mut())
     }
 
-    fn stage_leave_cascade(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+    fn stage_leave_cascade(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, child_store::Error> {
         node.device_mut().stage_pending_child_leave_cascade(self.store_mut())
     }
 
-    fn stage_reassignment(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, ChildStoreError> {
+    fn stage_reassignment(&mut self, node: &mut RouterNode<'_, M, S, P, Router>) -> Result<bool, child_store::Error> {
         node.device_mut().stage_pending_child_reassignment(self.store_mut())
     }
 
@@ -912,7 +940,7 @@ where
         &mut self,
         node: &mut RouterNode<'_, M, S, P, Router>,
         child_address: [u8; 8],
-    ) -> Result<bool, ChildStoreError> {
+    ) -> Result<bool, child_store::Error> {
         node.device_mut().stage_child_removal(self.store_mut(), &child_address)
     }
 }
@@ -1000,8 +1028,8 @@ struct RouterCore<'node, M, S, P, R, C, A, K, St, Sv, D, O>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
-    R: DeviceRole,
+    P: profile::Application,
+    R: role::Device,
 {
     /// The statically selected frontend.
     _archetype: PhantomData<K>,
@@ -1054,8 +1082,8 @@ impl<'node, M, S, P, R, C, A, K, St, Sv, D, O> RouterCore<'node, M, S, P, R, C, 
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
-    R: DeviceRole,
+    P: profile::Application,
+    R: role::Device,
     C: ChildLifecycle<M, S, P, R>,
     A: ApsTableLifecycle<M, S, P, R>,
     K: StartupPath<R> + TickPath<R>,
@@ -1635,13 +1663,13 @@ where
         self.node.tombstone_retired_application_link_key_replay_counters()?;
         if self.node.device().application_key_persistence_pending() {
             if !A::DURABLE_APPLICATION_KEYS {
-                return Err(RouterAppError::ApsTables(ApsTableStoreError::PersistenceRequired));
+                return Err(RouterAppError::ApsTables(aps_table_store::Error::PersistenceRequired));
             }
             self.node.complete_application_key_persistence().await?;
         }
         if self.node.device().binding_persistence_pending() {
             if !A::DURABLE_APPLICATION_KEYS {
-                return Err(RouterAppError::ApsTables(ApsTableStoreError::PersistenceRequired));
+                return Err(RouterAppError::ApsTables(aps_table_store::Error::PersistenceRequired));
             }
             self.node.complete_binding_persistence().await?;
         }
@@ -1832,7 +1860,7 @@ where
         };
         let event = match self.node.device_mut().restore_gp_proxy_table(store) {
             Ok(count) => DiagnosticEvent::GpProxyTableRestored { count },
-            Err(error @ (GpStoreError::Corrupt | GpStoreError::ForeignNetwork | GpStoreError::Full)) => {
+            Err(error @ (gp_store::Error::Corrupt | gp_store::Error::ForeignNetwork | gp_store::Error::Full)) => {
                 self.node.device_mut().clear_persisted_gp_proxy_table(store)?;
                 DiagnosticEvent::GpProxyTableDiscarded { error }
             },
@@ -2158,7 +2186,7 @@ where
         let mut snapshot = PersistentGpProxyTable::default();
         match store.load_into(&mut snapshot) {
             Ok(loaded) => Ok(loaded && !snapshot.is_empty()),
-            Err(GpStoreError::Hardware) => Err(GpStoreError::Hardware.into()),
+            Err(gp_store::Error::Hardware) => Err(gp_store::Error::Hardware.into()),
             Err(_) => Ok(true),
         }
     }
@@ -2202,7 +2230,7 @@ where
     /// Complete an urgent product-requested reset before yielding to the
     /// normal receive/retry loop.
     ///
-    /// The security journal is reset first through [`ZigbeeNode`], then any
+    /// The security journal is reset first through [`node::Node`], then any
     /// persistent child table is cleared. Only after both operations succeed
     /// is fresh commissioning made immediately due. This ordering lets a
     /// composition root call the operation before [`Self::step`] even when an
@@ -2242,7 +2270,7 @@ pub struct AlwaysOnEndDeviceApp<'node, M, S, P, St, Sv, D, O = NoObserver>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     St: StatusSink,
     Sv: Supervisor,
     D: Diagnostics,
@@ -2256,7 +2284,7 @@ impl<'node, M, S, P, St, Sv, D, O> AlwaysOnEndDeviceApp<'node, M, S, P, St, Sv, 
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     St: StatusSink,
     Sv: Supervisor,
     D: Diagnostics,
@@ -2395,7 +2423,7 @@ impl<'node, M, S, P, St, Sv, D> AlwaysOnEndDeviceApp<'node, M, S, P, St, Sv, D, 
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     St: StatusSink,
     Sv: Supervisor,
     D: Diagnostics,
@@ -2427,7 +2455,7 @@ pub struct RelayRouterApp<'node, M, S, P, St, Sv, D, O = NoObserver>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     St: StatusSink,
     Sv: Supervisor,
     D: Diagnostics,
@@ -2442,7 +2470,7 @@ impl<'node, M, S, P, St, Sv, D, O> RelayRouterApp<'node, M, S, P, St, Sv, D, O>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     St: StatusSink,
     Sv: Supervisor,
     D: Diagnostics,
@@ -2596,7 +2624,7 @@ impl<'node, M, S, P, St, Sv, D> RelayRouterApp<'node, M, S, P, St, Sv, D, NoObse
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     St: StatusSink,
     Sv: Supervisor,
     D: Diagnostics,
@@ -2634,7 +2662,7 @@ pub struct ParentRouterApp<'node, M, S, P, C, St, Sv, D, O = NoObserver, A = NoA
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -2650,7 +2678,7 @@ impl<'node, M, S, P, C, St, Sv, D, O, A> ParentRouterApp<'node, M, S, P, C, St, 
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -2815,7 +2843,7 @@ impl<'node, M, S, P, C, St, Sv, D, O> ParentRouterApp<'node, M, S, P, C, St, Sv,
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -2849,7 +2877,7 @@ impl<'node, M, S, P, C, St, Sv, D> ParentRouterApp<'node, M, S, P, C, St, Sv, D,
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -2882,7 +2910,7 @@ impl<'node, M, S, P, C, St, Sv, D, A> ParentRouterApp<'node, M, S, P, C, St, Sv,
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -2918,7 +2946,7 @@ pub struct TrustCenterCoordinatorApp<'node, M, S, P, C, T, St, Sv, D, O = NoObse
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     T: TrustCenterDeviceStore,
     St: StatusSink,
@@ -2940,7 +2968,7 @@ impl<'node, M, S, P, C, T, St, Sv, D, O, A> TrustCenterCoordinatorApp<'node, M, 
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     T: TrustCenterDeviceStore,
     St: StatusSink,
@@ -3291,7 +3319,7 @@ where
         if method == NetworkKeyUpdateMethod::Broadcast {
             let (device, store) = self.coordinator.node_mut().device_and_security_store_mut();
             if !device.begin_network_key_forwarding(store)? {
-                return Err(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared.into());
+                return Err(trust_center_runtime::Error::NetworkKeyRotationNotPrepared.into());
             }
         }
         self.trust_center.commit_network_key_rotation(self.coordinator.node().device(), target_sequence, method)?;
@@ -3417,7 +3445,7 @@ impl<'node, M, S, P, C, T, St, Sv, D, O> TrustCenterCoordinatorApp<'node, M, S, 
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     T: TrustCenterDeviceStore,
     St: StatusSink,
@@ -3454,7 +3482,7 @@ impl<'node, M, S, P, C, T, St, Sv, D>
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     T: TrustCenterDeviceStore,
     St: StatusSink,
@@ -3489,7 +3517,7 @@ impl<'node, M, S, P, C, T, St, Sv, D, A> TrustCenterCoordinatorApp<'node, M, S, 
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     T: TrustCenterDeviceStore,
     St: StatusSink,
@@ -3561,7 +3589,7 @@ pub struct DistributedRouterApp<'node, M, S, P, C, St, Sv, D, O = NoObserver, A 
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -3577,7 +3605,7 @@ impl<'node, M, S, P, C, St, Sv, D, O, A> DistributedRouterApp<'node, M, S, P, C,
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -3738,7 +3766,7 @@ impl<'node, M, S, P, C, St, Sv, D, O> DistributedRouterApp<'node, M, S, P, C, St
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -3772,7 +3800,7 @@ impl<'node, M, S, P, C, St, Sv, D> DistributedRouterApp<'node, M, S, P, C, St, S
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -3805,7 +3833,7 @@ impl<'node, M, S, P, C, St, Sv, D, A> DistributedRouterApp<'node, M, S, P, C, St
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -3846,7 +3874,7 @@ pub struct CoordinatorApp<'node, M, S, P, C, St, Sv, D, O = NoObserver, A = NoAp
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -3862,7 +3890,7 @@ impl<'node, M, S, P, C, St, Sv, D, O, A> CoordinatorApp<'node, M, S, P, C, St, S
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -4047,7 +4075,7 @@ impl<'node, M, S, P, C, St, Sv, D, O> CoordinatorApp<'node, M, S, P, C, St, Sv, 
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -4081,7 +4109,7 @@ impl<'node, M, S, P, C, St, Sv, D> CoordinatorApp<'node, M, S, P, C, St, Sv, D, 
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -4114,7 +4142,7 @@ impl<'node, M, S, P, C, St, Sv, D, A> CoordinatorApp<'node, M, S, P, C, St, Sv, 
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     St: StatusSink,
     Sv: Supervisor,
@@ -4151,7 +4179,7 @@ impl<M, S, P, C, T, St, Sv, D, O, A> TrustCenterCoordinatorApp<'_, M, S, P, C, T
 where
     M: ParentMacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
+    P: profile::Application,
     C: ChildTableStore,
     T: TrustCenterDeviceStore,
     St: StatusSink,

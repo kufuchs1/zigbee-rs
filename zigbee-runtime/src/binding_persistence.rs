@@ -2,8 +2,8 @@
 
 use crate::{
     ZigbeeDevice,
-    role::DeviceRole,
-    security_store::{PersistentReplayCounter, SecurityStateStore, SecurityStoreError},
+    role,
+    security_store::{self, PersistentReplayCounter, SecurityStateStore},
 };
 use zigbee_aps::{
     ApsStatus,
@@ -17,26 +17,21 @@ use zigbee_zdo::{BIND_REQ, UNBIND_REQ, ZdoError, handler::PreparedBindingRespons
 /// never reapplies the binding mutation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the router application names `binding_persistence::BindingPersistenceError`; the rename belongs to a \
-              follow-up change"
-)]
-pub enum BindingPersistenceError {
+pub enum Error {
     /// Sending the pending APS acknowledgement failed.
     Acknowledgement(ApsStatus),
     /// Sending the prepared ZDO Bind/Unbind response failed.
     Response(ZdoError),
     /// Committing the security state failed.
-    Security(SecurityStoreError),
+    Security(security_store::Error),
     /// The live APS tables differ from the last stored snapshot: store the
     /// APS-table snapshot first.
     SnapshotRequired,
 }
 
-impl From<SecurityStoreError> for BindingPersistenceError {
+impl From<security_store::Error> for Error {
     #[inline]
-    fn from(error: SecurityStoreError) -> Self { Self::Security(error) }
+    fn from(error: security_store::Error) -> Self { Self::Security(error) }
 }
 
 /// The single Bind/Unbind transaction a store-backed receive keeps until the
@@ -50,7 +45,7 @@ pub(crate) struct BindingPersistence {
     pub response: Option<PreparedBindingResponse>,
 }
 
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// Whether a prepared Bind/Unbind response waits for
     /// [`Self::complete_binding_persistence`].
     #[inline]
@@ -66,14 +61,14 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// [`BindingPersistenceError::SnapshotRequired`] while the live APS tables
-    /// are not stored yet, [`BindingPersistenceError::Security`] when the
+    /// [`Error::SnapshotRequired`] while the live APS tables
+    /// are not stored yet, [`Error::Security`] when the
     /// security state cannot be committed, and
-    /// [`BindingPersistenceError::Acknowledgement`] or
-    /// [`BindingPersistenceError::Response`] when sending the APS
+    /// [`Error::Acknowledgement`] or
+    /// [`Error::Response`] when sending the APS
     /// acknowledgement or the ZDO response fails.
     #[inline]
-    pub async fn complete_binding_persistence<S>(&mut self, store: &mut S) -> Result<(), BindingPersistenceError>
+    pub async fn complete_binding_persistence<S>(&mut self, store: &mut S) -> Result<(), Error>
     where
         S: SecurityStateStore,
     {
@@ -81,7 +76,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             return Ok(());
         };
         if self.aps_tables_dirty() {
-            return Err(BindingPersistenceError::SnapshotRequired);
+            return Err(Error::SnapshotRequired);
         }
         self.refresh_security_state(store)?;
         if let Some(replay) = self.bdb.zdo().aps().pending_data_replay() {
@@ -90,12 +85,8 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         self.bdb.zdo_mut().aps_mut().complete_data_persistence();
         self.bdb.zdo_mut().aps_mut().complete_network_key_persistence();
         self.bdb.zdo_mut().nwk_mut().complete_lifecycle_persistence().await;
-        self.bdb.zdo_mut().aps_mut().send_pending_aps_ack().await.map_err(BindingPersistenceError::Acknowledgement)?;
-        self.bdb
-            .zdo_mut()
-            .send_prepared_binding_response(&response)
-            .await
-            .map_err(BindingPersistenceError::Response)?;
+        self.bdb.zdo_mut().aps_mut().send_pending_aps_ack().await.map_err(Error::Acknowledgement)?;
+        self.bdb.zdo_mut().send_prepared_binding_response(&response).await.map_err(Error::Response)?;
         self.binding_persistence.response = None;
         Ok(())
     }

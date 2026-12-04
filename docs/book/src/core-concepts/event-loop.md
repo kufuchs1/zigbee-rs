@@ -116,9 +116,9 @@ Shared applications match events explicitly. New event variants therefore
 produce compile errors in those handlers instead of silently falling through a
 wildcard.
 
-## Low-level `ZigbeeNode`
+## Low-level `node::Node`
 
-`ZigbeeNode` retains finite receive/tick/start APIs for new reusable
+`node::Node` retains finite receive/tick/start APIs for new reusable
 application frontends and diagnostics. It integrates the device, profile, and
 security store. Platform products should not call low-level methods merely to
 copy the existing sensor/router lifecycle.

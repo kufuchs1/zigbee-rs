@@ -63,10 +63,10 @@ PMG24 network co-processor (`kufuchs1/pmg24_rust`) enables.
 
 ## Sleepy-end-device polling
 
-`PowerMode::Sleepy` sets the association capability and base poll policy:
+`power::Mode::Sleepy` sets the association capability and base poll policy:
 
 ```rust,ignore
-.power_mode(PowerMode::Sleepy {
+.power_mode(power::Mode::Sleepy {
     poll_interval_ms: product::policy::SENSOR_POLICY.slow_poll_ms,
     wake_duration_ms: product::policy::SENSOR_POLICY.wake_duration_ms,
 })
@@ -107,8 +107,8 @@ Identity values belong in the product crate, not a board or generic HAL.
 })
 ```
 
-Prefer a reusable `ApplicationProfile` over duplicating cluster lists in each
-platform example. A custom profile can still configure an `EndpointBuilder`
+Prefer a reusable `profile::Application` over duplicating cluster lists in each
+platform example. A custom profile can still configure an `builder::Endpoint`
 directly with `cluster_server`, `cluster_client`, and `device_version`.
 
 ## Build into static storage
@@ -127,11 +127,11 @@ preserve the same capability bounds.
 
 ## Connect storage, profile, and application
 
-The builder result is not a complete product loop. Construct a `ZigbeeNode`
+The builder result is not a complete product loop. Construct a `node::Node`
 and select the shared application frontend:
 
 ```rust,ignore
-let node = ZigbeeNode::new(&mut device, &mut security_store, &mut profile);
+let node = node::Node::new(&mut device, &mut security_store, &mut profile);
 let mut app = SensorApp::new(
     node,
     &product::policy::SENSOR_POLICY,

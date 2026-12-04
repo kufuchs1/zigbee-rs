@@ -66,7 +66,7 @@ distributed product cannot accidentally fall back to centralized steering.
 
 ```rust,ignore
 let mut app = RelayRouterApp::new(
-    ZigbeeNode::new(&mut device, &mut security_store, &mut profile),
+    node::Node::new(&mut device, &mut security_store, &mut profile),
     NoChildren,
     &policy,
     RouterParts::new(status, supervisor, diagnostics),

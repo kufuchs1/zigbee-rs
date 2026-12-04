@@ -34,7 +34,7 @@
 
 #[cfg(feature = "green-power-sink")]
 use crate::green_power::GP_SINK_TABLE_ENTRIES;
-use crate::{ZigbeeDevice, green_power::GP_PROXY_TABLE_ENTRIES, role::DeviceRole, security_journal::crc32};
+use crate::{ZigbeeDevice, green_power::GP_PROXY_TABLE_ENTRIES, role, security_journal::crc32};
 use core::{fmt, iter, ops::Range};
 use embedded_storage::nor_flash::NorFlash;
 use zigbee_gp::proxy::{self, MAX_ENTRY_ENCODED_LEN};
@@ -172,11 +172,7 @@ type LocateEntry = fn(&[u8]) -> zigbee_gp::Result<(Range<usize>, Option<usize>)>
 /// Why a GP Proxy Table snapshot could not be stored or restored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "router-app (apps/router) and kufuchs1/pmg24_rust name `gp_store::GpStoreError`"
-)]
-pub enum GpStoreError {
+pub enum Error {
     /// A stored snapshot is malformed or the live table cannot be encoded.
     Corrupt,
     /// A non-empty snapshot belongs to another network.
@@ -226,16 +222,16 @@ pub trait GpProxyStore {
     ///
     /// # Errors
     ///
-    /// A [`GpStoreError`] if the storage could not be read.
-    fn load_into(&mut self, snapshot: &mut PersistentGpProxyTable) -> Result<bool, GpStoreError>;
+    /// A [`Error`] if the storage could not be read.
+    fn load_into(&mut self, snapshot: &mut PersistentGpProxyTable) -> Result<bool, Error>;
 
     /// Store `snapshot` in place of the stored one.
     ///
     /// # Errors
     ///
-    /// A [`GpStoreError`] if the snapshot could not be stored; the stored
+    /// A [`Error`] if the snapshot could not be stored; the stored
     /// one is then kept.
-    fn store(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), GpStoreError>;
+    fn store(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), Error>;
 }
 
 /// Volatile store for tests and products without a GP partition.
@@ -379,13 +375,13 @@ impl PersistentGpProxyTable {
     ///
     /// # Errors
     ///
-    /// [`GpStoreError::Full`] if there are more entries than the Proxy Table
-    /// holds, or [`GpStoreError::Corrupt`] if an entry cannot be encoded.
+    /// [`Error::Full`] if there are more entries than the Proxy Table
+    /// holds, or [`Error::Corrupt`] if an entry cannot be encoded.
     #[inline]
-    pub fn capture(extended_pan_id: IeeeAddress, entries: &[proxy::Entry]) -> Result<Self, GpStoreError> {
+    pub fn capture(extended_pan_id: IeeeAddress, entries: &[proxy::Entry]) -> Result<Self, Error> {
         let mut snapshot = Self::empty(extended_pan_id);
         if entries.len() > GP_PROXY_TABLE_ENTRIES {
-            return Err(GpStoreError::Full);
+            return Err(Error::Full);
         }
         (snapshot.len, snapshot.exact) = encode_entries(
             &mut snapshot.payload,
@@ -415,9 +411,9 @@ impl PersistentGpProxyTable {
     }
 
     /// Decode the stored entries. Trailing bytes or a malformed entry yield
-    /// [`GpStoreError::Corrupt`].
+    /// [`Error::Corrupt`].
     #[inline]
-    pub fn entries(&self) -> impl Iterator<Item = Result<proxy::Entry, GpStoreError>> + '_ {
+    pub fn entries(&self) -> impl Iterator<Item = Result<proxy::Entry, Error>> + '_ {
         decode_entries(self.payload(), proxy::Entry::decode)
             .enumerate()
             .map(|(index, entry)| entry.map(|decoded| decoded.with_counter_exact(bit_set(self.exact, index))))
@@ -437,10 +433,10 @@ impl PersistentGpProxyTable {
     ///
     /// # Errors
     ///
-    /// [`GpStoreError::Corrupt`] if `payload` is not a valid Proxy Table
+    /// [`Error::Corrupt`] if `payload` is not a valid Proxy Table
     /// encoding.
     #[inline]
-    pub fn from_parts(extended_pan_id: IeeeAddress, payload: &[u8]) -> Result<Self, GpStoreError> {
+    pub fn from_parts(extended_pan_id: IeeeAddress, payload: &[u8]) -> Result<Self, Error> {
         Self::validate_payload(payload)?;
         let mut snapshot = Self::empty(extended_pan_id);
         snapshot.set_validated(extended_pan_id, payload);
@@ -505,7 +501,7 @@ impl PersistentGpProxyTable {
     /// Decode the stored Sink Table entries.
     #[cfg(feature = "green-power-sink")]
     #[inline]
-    pub fn sink_entries(&self) -> impl Iterator<Item = Result<sink::Entry, GpStoreError>> + '_ {
+    pub fn sink_entries(&self) -> impl Iterator<Item = Result<sink::Entry, Error>> + '_ {
         decode_entries(self.sink_payload(), sink::Entry::decode)
             .enumerate()
             .map(|(index, entry)| entry.map(|decoded| decoded.with_counter_exact(bit_set(self.sink_exact, index))))
@@ -530,13 +526,13 @@ impl PersistentGpProxyTable {
     pub fn sink_payload(&self) -> &[u8] { self.sink_payload.get(..self.sink_len).unwrap_or_default() }
 
     /// Validate a stored payload in place, without a snapshot-sized copy.
-    fn validate_payload(payload: &[u8]) -> Result<(), GpStoreError> {
+    fn validate_payload(payload: &[u8]) -> Result<(), Error> {
         validate_entries(payload, (MAX_ENCODED_GP_PROXY_TABLE_LEN, GP_PROXY_TABLE_ENTRIES), proxy::Entry::decode)
     }
 
     /// Validate a stored Sink Table payload in place.
     #[cfg(feature = "green-power-sink")]
-    fn validate_sink_payload(payload: &[u8]) -> Result<(), GpStoreError> {
+    fn validate_sink_payload(payload: &[u8]) -> Result<(), Error> {
         validate_entries(payload, (MAX_ENCODED_GP_SINK_TABLE_LEN, GP_SINK_TABLE_ENTRIES), sink::Entry::decode)
     }
 
@@ -544,13 +540,13 @@ impl PersistentGpProxyTable {
     ///
     /// # Errors
     ///
-    /// [`GpStoreError::Full`] if there are more entries than the Sink Table
-    /// holds, or [`GpStoreError::Corrupt`] if an entry cannot be encoded.
+    /// [`Error::Full`] if there are more entries than the Sink Table
+    /// holds, or [`Error::Corrupt`] if an entry cannot be encoded.
     #[cfg(feature = "green-power-sink")]
     #[inline]
-    pub fn with_sink(mut self, entries: &[sink::Entry]) -> Result<Self, GpStoreError> {
+    pub fn with_sink(mut self, entries: &[sink::Entry]) -> Result<Self, Error> {
         if entries.len() > GP_SINK_TABLE_ENTRIES {
-            return Err(GpStoreError::Full);
+            return Err(Error::Full);
         }
         (self.sink_len, self.sink_exact) = encode_entries(
             &mut self.sink_payload,
@@ -571,7 +567,7 @@ impl RamGpProxyStore {
 
 impl GpProxyStore for RamGpProxyStore {
     #[inline]
-    fn load_into(&mut self, snapshot: &mut PersistentGpProxyTable) -> Result<bool, GpStoreError> {
+    fn load_into(&mut self, snapshot: &mut PersistentGpProxyTable) -> Result<bool, Error> {
         let Some(stored) = self.snapshot.as_ref() else {
             return Ok(false);
         };
@@ -580,7 +576,7 @@ impl GpProxyStore for RamGpProxyStore {
     }
 
     #[inline]
-    fn store(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), GpStoreError> {
+    fn store(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), Error> {
         self.snapshot = Some(snapshot.clone());
         self.writes = self.writes.saturating_add(1);
         Ok(())
@@ -633,36 +629,36 @@ impl EntryLayout {
     }
 
     /// Lay out a Proxy Table payload.
-    fn of(payload: &[u8]) -> Result<Self, GpStoreError> {
+    fn of(payload: &[u8]) -> Result<Self, Error> {
         Self::walk(payload, GP_PROXY_TABLE_ENTRIES, proxy::Entry::encoded_layout)
     }
 
     /// Lay out a Sink Table payload.
     #[cfg(feature = "green-power-sink")]
-    fn of_sink(payload: &[u8]) -> Result<Self, GpStoreError> {
+    fn of_sink(payload: &[u8]) -> Result<Self, Error> {
         Self::walk(payload, GP_SINK_TABLE_ENTRIES, sink::Entry::encoded_layout)
     }
 
     /// Lay out a payload of at most `max` entries, each located by `locate`.
     #[inline(never)]
-    fn walk(payload: &[u8], max: usize, locate: LocateEntry) -> Result<Self, GpStoreError> {
-        let entries = usize::from(*payload.first().ok_or(GpStoreError::Corrupt)?);
+    fn walk(payload: &[u8], max: usize, locate: LocateEntry) -> Result<Self, Error> {
+        let entries = usize::from(*payload.first().ok_or(Error::Corrupt)?);
         if entries > max {
-            return Err(GpStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         let mut layout = Self { counter_at: [0; LAYOUT_ENTRIES], entries, tags: [0; LAYOUT_ENTRIES] };
         let mut at = 1_usize;
         for (tag, counter_at) in layout.tags.iter_mut().zip(layout.counter_at.iter_mut()).take(entries) {
-            let (length, rest) = payload.get(at..).and_then(<[u8]>::split_first).ok_or(GpStoreError::Corrupt)?;
+            let (length, rest) = payload.get(at..).and_then(<[u8]>::split_first).ok_or(Error::Corrupt)?;
             let len = usize::from(*length);
-            let entry = rest.get(..len).ok_or(GpStoreError::Corrupt)?;
-            let (id, counter) = locate(entry).map_err(|_locate| GpStoreError::Corrupt)?;
-            *tag = crc32(entry.get(id).ok_or(GpStoreError::Corrupt)?);
+            let entry = rest.get(..len).ok_or(Error::Corrupt)?;
+            let (id, counter) = locate(entry).map_err(|_locate| Error::Corrupt)?;
+            *tag = crc32(entry.get(id).ok_or(Error::Corrupt)?);
             if let Some(offset) = counter {
-                let field = at.checked_add(1).and_then(|body| body.checked_add(offset)).ok_or(GpStoreError::Corrupt)?;
-                *counter_at = u16::try_from(field).map_err(|_overflow| GpStoreError::Corrupt)?;
+                let field = at.checked_add(1).and_then(|body| body.checked_add(offset)).ok_or(Error::Corrupt)?;
+                *counter_at = u16::try_from(field).map_err(|_overflow| Error::Corrupt)?;
             }
-            at = skip(at, len).ok_or(GpStoreError::Corrupt)?;
+            at = skip(at, len).ok_or(Error::Corrupt)?;
         }
         Ok(layout)
     }
@@ -693,7 +689,7 @@ impl SinkBase {
 
 impl Base {
     /// Advance [`append`](Self::append) past one counter record.
-    fn advance(&mut self) -> Result<(), GpStoreError> {
+    fn advance(&mut self) -> Result<(), Error> {
         self.append = narrow(usize::from(self.append).saturating_add(GP_COUNTER_RECORD_SIZE))?;
         Ok(())
     }
@@ -715,7 +711,7 @@ impl Base {
         payload: &[u8],
         layout: &EntryLayout,
         append: usize,
-    ) -> Result<Self, GpStoreError> {
+    ) -> Result<Self, Error> {
         Ok(Self {
             append: narrow(append)?,
             counters: layout.counters(payload),
@@ -748,7 +744,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
 
     /// Write the snapshot: as counter records when only frame counters
     /// changed, else as a full record.
-    fn commit(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), GpStoreError> {
+    fn commit(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), Error> {
         if !self.scanned {
             self.scan(None)?;
         }
@@ -770,7 +766,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     /// Persist a counter-only change (a counter or its exact flag) as
     /// counter records. `Ok(false)` when a full record is needed
     /// (structural change or no room).
-    fn commit_counters(&mut self, snapshot: &PersistentGpProxyTable) -> Result<bool, GpStoreError> {
+    fn commit_counters(&mut self, snapshot: &PersistentGpProxyTable) -> Result<bool, Error> {
         let Some(mut base) = self.current else {
             return Ok(false);
         };
@@ -811,7 +807,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             let Some(value) = layout.changed(payload, snapshot.exact, index, (&base.counters, base.exact)) else {
                 continue;
             };
-            let unit_index = u8::try_from(index).map_err(|_overflow| GpStoreError::Corrupt)?;
+            let unit_index = u8::try_from(index).map_err(|_overflow| Error::Corrupt)?;
             if !self.write_counter_record(&base, unit_index, *tag, value)? {
                 return Ok(false);
             }
@@ -828,7 +824,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
                 else {
                     continue;
                 };
-                let unit_index = SINK_COUNTER_INDEX | u8::try_from(index).map_err(|_overflow| GpStoreError::Corrupt)?;
+                let unit_index = SINK_COUNTER_INDEX | u8::try_from(index).map_err(|_overflow| Error::Corrupt)?;
                 if !self.write_counter_record(&base, unit_index, *tag, value)? {
                     return Ok(false);
                 }
@@ -844,13 +840,13 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     /// Write a full record (with `green-power-sink` and Sink Table entries,
     /// a record pair), leaving room for counter records behind it when
     /// `reassert`.
-    fn commit_full(&mut self, snapshot: &PersistentGpProxyTable, reassert: bool) -> Result<(), GpStoreError> {
+    fn commit_full(&mut self, snapshot: &PersistentGpProxyTable, reassert: bool) -> Result<(), Error> {
         #[cfg(feature = "green-power-sink")]
         if snapshot.sink_len() != 0 {
             return self.commit_with_sink(snapshot, reassert);
         }
         let (generation, sector, slot) = if let Some(base) = self.current {
-            let next = base.generation.checked_add(1).ok_or(GpStoreError::GenerationExhausted)?;
+            let next = base.generation.checked_add(1).ok_or(Error::GenerationExhausted)?;
             let current_sector = usize::from(base.sector);
             match self.first_erased_slot(current_sector, usize::from(base.slot).saturating_add(1))? {
                 Some(free) if !reassert || free.saturating_add(1) < Self::SLOTS_PER_SECTOR => {
@@ -877,12 +873,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     /// Full commit of a snapshot with Sink Table entries: sink record, then
     /// the Proxy Table record of the same generation in the next slot.
     #[cfg(feature = "green-power-sink")]
-    fn commit_with_sink(&mut self, snapshot: &PersistentGpProxyTable, reassert: bool) -> Result<(), GpStoreError> {
+    fn commit_with_sink(&mut self, snapshot: &PersistentGpProxyTable, reassert: bool) -> Result<(), Error> {
         if Self::SLOTS_PER_SECTOR < 2 {
-            return Err(GpStoreError::Hardware);
+            return Err(Error::Hardware);
         }
         let (generation, sector, slot) = if let Some(base) = self.current {
-            let next = base.generation.checked_add(1).ok_or(GpStoreError::GenerationExhausted)?;
+            let next = base.generation.checked_add(1).ok_or(Error::GenerationExhausted)?;
             let current_sector = usize::from(base.sector);
             match self.erased_slot_pair(current_sector, usize::from(base.slot).saturating_add(1))? {
                 Some(free) if !reassert || free.saturating_add(2) < Self::SLOTS_PER_SECTOR => {
@@ -952,15 +948,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     }
 
     /// Erase sector `sector` (0 or 1).
-    fn erase_sector(&mut self, sector: usize) -> Result<(), GpStoreError> {
-        let start = *self.sectors.get(sector).ok_or(GpStoreError::Hardware)?;
+    fn erase_sector(&mut self, sector: usize) -> Result<(), Error> {
+        let start = *self.sectors.get(sector).ok_or(Error::Hardware)?;
         let end = offset_address(start, SECTOR_SIZE)?;
-        self.storage.erase(start, end).map_err(|_flash| GpStoreError::Hardware)
+        self.storage.erase(start, end).map_err(|_flash| Error::Hardware)
     }
 
     /// First slot `s >= from` of `sector` with slots `s` and `s + 1` erased.
     #[cfg(feature = "green-power-sink")]
-    fn erased_slot_pair(&mut self, sector: usize, from: usize) -> Result<Option<usize>, GpStoreError> {
+    fn erased_slot_pair(&mut self, sector: usize, from: usize) -> Result<Option<usize>, Error> {
         let mut slot = from;
         while slot.saturating_add(1) < Self::SLOTS_PER_SECTOR {
             let Some(first) = self.first_erased_slot(sector, slot)? else {
@@ -979,7 +975,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     }
 
     /// First fully erased slot of `sector` from slot `from`.
-    fn first_erased_slot(&mut self, sector: usize, from: usize) -> Result<Option<usize>, GpStoreError> {
+    fn first_erased_slot(&mut self, sector: usize, from: usize) -> Result<Option<usize>, Error> {
         let mut record = [0_u8; GP_PROXY_JOURNAL_SLOT_SIZE];
         for slot in from..Self::SLOTS_PER_SECTOR {
             self.read_slot(sector, slot, &mut record)?;
@@ -1040,9 +1036,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         sector: usize,
         slot: usize,
         record: &mut [u8; GP_PROXY_JOURNAL_SLOT_SIZE],
-    ) -> Result<(), GpStoreError> {
+    ) -> Result<(), Error> {
         let address = self.slot_address(sector, slot)?;
-        self.storage.read(address, record).map_err(|_flash| GpStoreError::Hardware)
+        self.storage.read(address, record).map_err(|_flash| Error::Hardware)
     }
 
     /// Generation and payload length of a committed, CRC-valid record with
@@ -1084,17 +1080,17 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         stored_len: u16,
         payload: &[u8],
         layout: &EntryLayout,
-    ) -> Result<bool, GpStoreError> {
+    ) -> Result<bool, Error> {
         if usize::from(stored_len) != payload.len() {
             return Ok(false);
         }
         let mut chunk = [0_u8; VERIFY_CHUNK];
         for (index, expected) in payload.chunks(VERIFY_CHUNK).enumerate() {
             let start = index.saturating_mul(VERIFY_CHUNK);
-            let window = chunk.get_mut(..expected.len()).ok_or(GpStoreError::Hardware)?;
+            let window = chunk.get_mut(..expected.len()).ok_or(Error::Hardware)?;
             self.storage
                 .read(offset_address(address, RECORD_PAYLOAD_OFFSET.saturating_add(start))?, window)
-                .map_err(|_flash| GpStoreError::Hardware)?;
+                .map_err(|_flash| Error::Hardware)?;
             let differs = window
                 .iter()
                 .zip(expected)
@@ -1115,7 +1111,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         base: &Base,
         snapshot: &PersistentGpProxyTable,
         layout: &EntryLayout,
-    ) -> Result<bool, GpStoreError> {
+    ) -> Result<bool, Error> {
         let Some(sink) = base.sink else {
             return Ok(snapshot.sink_len() == 0);
         };
@@ -1130,12 +1126,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         base: &Base,
         snapshot: &PersistentGpProxyTable,
         layout: &EntryLayout,
-    ) -> Result<bool, GpStoreError> {
+    ) -> Result<bool, Error> {
         let address = self.slot_address(usize::from(base.sector), usize::from(base.slot))?;
         let mut epid = [0_u8; 8];
-        self.storage
-            .read(offset_address(address, RECORD_EPID_OFFSET)?, &mut epid)
-            .map_err(|_flash| GpStoreError::Hardware)?;
+        self.storage.read(offset_address(address, RECORD_EPID_OFFSET)?, &mut epid).map_err(|_flash| Error::Hardware)?;
         if epid != snapshot.extended_pan_id {
             return Ok(false);
         }
@@ -1145,9 +1139,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     /// Scan both sectors, copying the newest valid snapshot, with the
     /// newest counter record of each entry applied, into `snapshot` (when
     /// given). Equal generations prefer scan order.
-    fn scan(&mut self, mut snapshot: Option<&mut PersistentGpProxyTable>) -> Result<bool, GpStoreError> {
+    fn scan(&mut self, mut snapshot: Option<&mut PersistentGpProxyTable>) -> Result<bool, Error> {
         if !self.geometry_ok() {
-            return Err(GpStoreError::Hardware);
+            return Err(Error::Hardware);
         }
         let mut record = [0_u8; GP_PROXY_JOURNAL_SLOT_SIZE];
         let mut best: Option<(u32, usize, usize, usize)> = None;
@@ -1179,7 +1173,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         #[cfg(feature = "green-power-sink")]
         let (mut sink, sink_layout) = self.scan_sink(sector, slot, generation, &mut record, &mut snapshot)?;
         self.read_slot(sector, slot, &mut record)?;
-        let payload = record_payload(&record, len).ok_or(GpStoreError::Corrupt)?;
+        let payload = record_payload(&record, len).ok_or(Error::Corrupt)?;
         let layout = EntryLayout::of(payload)?;
         let mut base = Base::full_record(generation, (sector, slot), payload, &layout, SECTOR_SIZE)?;
         if let Some(target) = snapshot.as_deref_mut() {
@@ -1238,7 +1232,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         generation: u32,
         record: &mut [u8; GP_PROXY_JOURNAL_SLOT_SIZE],
         snapshot: &mut Option<&mut PersistentGpProxyTable>,
-    ) -> Result<(Option<SinkBase>, EntryLayout), GpStoreError> {
+    ) -> Result<(Option<SinkBase>, EntryLayout), Error> {
         if let Some(target) = snapshot.as_deref_mut() {
             target.set_sink_validated(&[0]);
         }
@@ -1279,20 +1273,20 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     }
 
     /// Flash address of slot `slot` of `sector`.
-    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, GpStoreError> {
-        let start = *self.sectors.get(sector).ok_or(GpStoreError::Hardware)?;
-        offset_address(start, slot.checked_mul(GP_PROXY_JOURNAL_SLOT_SIZE).ok_or(GpStoreError::Hardware)?)
+    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
+        let start = *self.sectors.get(sector).ok_or(Error::Hardware)?;
+        offset_address(start, slot.checked_mul(GP_PROXY_JOURNAL_SLOT_SIZE).ok_or(Error::Hardware)?)
     }
 
     /// Whether the flash at `address` reads back as `expected`.
-    fn verify(&mut self, address: u32, expected: &[u8]) -> Result<(), GpStoreError> {
+    fn verify(&mut self, address: u32, expected: &[u8]) -> Result<(), Error> {
         let mut chunk = [0_u8; VERIFY_CHUNK];
         for (index, part) in expected.chunks(VERIFY_CHUNK).enumerate() {
             let at = offset_address(address, index.saturating_mul(VERIFY_CHUNK))?;
-            let window = chunk.get_mut(..part.len()).ok_or(GpStoreError::Hardware)?;
-            self.storage.read(at, window).map_err(|_flash| GpStoreError::Hardware)?;
+            let window = chunk.get_mut(..part.len()).ok_or(Error::Hardware)?;
+            self.storage.read(at, window).map_err(|_flash| Error::Hardware)?;
             if window != part {
-                return Err(GpStoreError::Hardware);
+                return Err(Error::Hardware);
             }
         }
         Ok(())
@@ -1307,11 +1301,11 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         index: u8,
         tag: u32,
         (counter, exact): (u32, bool),
-    ) -> Result<bool, GpStoreError> {
-        let start = *self.sectors.get(usize::from(base.sector)).ok_or(GpStoreError::Hardware)?;
+    ) -> Result<bool, Error> {
+        let start = *self.sectors.get(usize::from(base.sector)).ok_or(Error::Hardware)?;
         let address = offset_address(start, usize::from(base.append))?;
         let mut unit = [0_u8; GP_COUNTER_RECORD_SIZE];
-        self.storage.read(address, &mut unit).map_err(|_flash| GpStoreError::Hardware)?;
+        self.storage.read(address, &mut unit).map_err(|_flash| Error::Hardware)?;
         if unit.iter().any(|byte| *byte != 0xFF) {
             return Ok(false);
         }
@@ -1325,18 +1319,18 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         unit[16..20].copy_from_slice(&counter.to_le_bytes());
         let crc = crc32(&unit[..COUNTER_CRC_OFFSET]);
         unit[COUNTER_CRC_OFFSET..COUNTER_COMMIT_OFFSET].copy_from_slice(&crc.to_le_bytes());
-        self.storage.write(address, &unit[..COUNTER_COMMIT_OFFSET]).map_err(|_flash| GpStoreError::Hardware)?;
+        self.storage.write(address, &unit[..COUNTER_COMMIT_OFFSET]).map_err(|_flash| Error::Hardware)?;
         unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
             .write(
                 offset_address(address, COUNTER_COMMIT_OFFSET)?,
                 &unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4],
             )
-            .map_err(|_flash| GpStoreError::Hardware)?;
+            .map_err(|_flash| Error::Hardware)?;
         let mut check = [0_u8; GP_COUNTER_RECORD_SIZE];
-        self.storage.read(address, &mut check).map_err(|_flash| GpStoreError::Hardware)?;
+        self.storage.read(address, &mut check).map_err(|_flash| Error::Hardware)?;
         if check != unit {
-            return Err(GpStoreError::Hardware);
+            return Err(Error::Hardware);
         }
         Ok(true)
     }
@@ -1353,7 +1347,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         generation: u32,
         extended_pan_id: IeeeAddress,
         (payload, tail): (&[u8], &[u8]),
-    ) -> Result<(), GpStoreError> {
+    ) -> Result<(), Error> {
         let mut record = [0xFF_u8; GP_PROXY_JOURNAL_SLOT_SIZE];
         record[0..4].copy_from_slice(&magic);
         record[4] = RECORD_VERSION;
@@ -1363,20 +1357,20 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         record[RECORD_EPID_OFFSET..RECORD_EPID_OFFSET + 8].copy_from_slice(&extended_pan_id);
         let (payload_area, tail_area) = record[RECORD_PAYLOAD_OFFSET..RECORD_CRC_OFFSET]
             .split_at_mut_checked(payload.len())
-            .ok_or(GpStoreError::Corrupt)?;
+            .ok_or(Error::Corrupt)?;
         payload_area.copy_from_slice(payload);
-        tail_area.get_mut(..tail.len()).ok_or(GpStoreError::Corrupt)?.copy_from_slice(tail);
+        tail_area.get_mut(..tail.len()).ok_or(Error::Corrupt)?.copy_from_slice(tail);
         let crc = crc32(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         let address = self.slot_address(sector, slot)?;
-        self.storage.write(address, &record[..RECORD_COMMIT_OFFSET]).map_err(|_flash| GpStoreError::Hardware)?;
+        self.storage.write(address, &record[..RECORD_COMMIT_OFFSET]).map_err(|_flash| Error::Hardware)?;
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
             .write(
                 offset_address(address, RECORD_COMMIT_OFFSET)?,
                 &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4],
             )
-            .map_err(|_flash| GpStoreError::Hardware)?;
+            .map_err(|_flash| Error::Hardware)?;
         self.verify(address, &record)
     }
 
@@ -1387,7 +1381,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         slot: usize,
         generation: u32,
         snapshot: &PersistentGpProxyTable,
-    ) -> Result<(), GpStoreError> {
+    ) -> Result<(), Error> {
         let epid = snapshot.extended_pan_id;
         self.write_pair_record(sector, slot, (RECORD_MAGIC, 0), generation, epid, (snapshot.payload(), &[]))
     }
@@ -1395,12 +1389,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyStore for GpProxyJournal<S, SECTOR_SIZE> {
     #[inline]
-    fn load_into(&mut self, snapshot: &mut PersistentGpProxyTable) -> Result<bool, GpStoreError> {
-        self.scan(Some(snapshot))
-    }
+    fn load_into(&mut self, snapshot: &mut PersistentGpProxyTable) -> Result<bool, Error> { self.scan(Some(snapshot)) }
 
     #[inline]
-    fn store(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), GpStoreError> {
+    fn store(&mut self, snapshot: &PersistentGpProxyTable) -> Result<(), Error> {
         let result = self.commit(snapshot);
         if result.is_err() {
             // Rescan before the next attempt instead of trusting the cache.
@@ -1415,14 +1407,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyStore for GpProxyJournal<S, S
     clippy::multiple_inherent_impl,
     reason = "the device's services live in one module each (event loop, persistence, Green Power, host passthrough)"
 )]
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// Clear both the live and the durable Proxy Table.
     ///
     /// # Errors
     ///
-    /// A [`GpStoreError`] if the empty snapshot could not be stored.
+    /// A [`Error`] if the empty snapshot could not be stored.
     #[inline]
-    pub fn clear_persisted_gp_proxy_table<S>(&mut self, store: &mut S) -> Result<(), GpStoreError>
+    pub fn clear_persisted_gp_proxy_table<S>(&mut self, store: &mut S) -> Result<(), Error>
     where
         S: GpProxyStore + ?Sized,
     {
@@ -1439,16 +1431,16 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Call once after the device restored its network state. An empty or
     /// missing snapshot leaves an empty table. A non-empty snapshot from
     /// another extended PAN ID is rejected with
-    /// [`GpStoreError::ForeignNetwork`]; the caller then clears it with
+    /// [`Error::ForeignNetwork`]; the caller then clears it with
     /// [`clear_persisted_gp_proxy_table`](Self::clear_persisted_gp_proxy_table).
     ///
     /// # Errors
     ///
-    /// [`GpStoreError::ForeignNetwork`] as above, [`GpStoreError::Corrupt`]
-    /// for an undecodable snapshot, [`GpStoreError::Full`] if it does not fit
+    /// [`Error::ForeignNetwork`] as above, [`Error::Corrupt`]
+    /// for an undecodable snapshot, [`Error::Full`] if it does not fit
     /// the live tables, or the store's error.
     #[inline]
-    pub fn restore_gp_proxy_table<S>(&mut self, store: &mut S) -> Result<usize, GpStoreError>
+    pub fn restore_gp_proxy_table<S>(&mut self, store: &mut S) -> Result<usize, Error>
     where
         S: GpProxyStore + ?Sized,
     {
@@ -1461,16 +1453,16 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let extended_pan_id = self.bdb.zdo().nwk().nib().extended_pan_id;
         if snapshot.extended_pan_id() != extended_pan_id {
             self.gp_take_dirty();
-            return Err(GpStoreError::ForeignNetwork);
+            return Err(Error::ForeignNetwork);
         }
         let mut restored = 0_usize;
         for entry in snapshot.entries() {
-            self.gp_proxy_mut().restore(entry?).map_err(|_full| GpStoreError::Full)?;
+            self.gp_proxy_mut().restore(entry?).map_err(|_full| Error::Full)?;
             restored = restored.saturating_add(1);
         }
         #[cfg(feature = "green-power-sink")]
         for entry in snapshot.sink_entries() {
-            self.gp_sink_mut().restore(entry?).map_err(|_full| GpStoreError::Full)?;
+            self.gp_sink_mut().restore(entry?).map_err(|_full| Error::Full)?;
             restored = restored.saturating_add(1);
         }
         self.gp_restore_groups();
@@ -1485,10 +1477,10 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// A [`GpStoreError`] if the live tables could not be encoded or the
+    /// A [`Error`] if the live tables could not be encoded or the
     /// snapshot could not be stored.
     #[inline]
-    pub fn save_gp_proxy_table_if_dirty<S>(&mut self, store: &mut S) -> Result<bool, GpStoreError>
+    pub fn save_gp_proxy_table_if_dirty<S>(&mut self, store: &mut S) -> Result<bool, Error>
     where
         S: GpProxyStore + ?Sized,
     {
@@ -1518,21 +1510,21 @@ fn bit_set(bits: u32, index: usize) -> bool { bits & bit(index) != 0 }
 
 /// Decode the entry at `at` of a payload: a length byte and an encoding
 /// `decode` reads whole. Returns it and the offset of the next entry.
-fn decode_at<T>(payload: &[u8], at: usize, decode: Decode<T>) -> Result<(T, usize), GpStoreError> {
-    let (length, rest) = payload.get(at..).and_then(<[u8]>::split_first).ok_or(GpStoreError::Corrupt)?;
+fn decode_at<T>(payload: &[u8], at: usize, decode: Decode<T>) -> Result<(T, usize), Error> {
+    let (length, rest) = payload.get(at..).and_then(<[u8]>::split_first).ok_or(Error::Corrupt)?;
     let len = usize::from(*length);
-    let bytes = rest.get(..len).ok_or(GpStoreError::Corrupt)?;
-    let (entry, used) = decode(bytes).map_err(|_decode| GpStoreError::Corrupt)?;
+    let bytes = rest.get(..len).ok_or(Error::Corrupt)?;
+    let (entry, used) = decode(bytes).map_err(|_decode| Error::Corrupt)?;
     if used != len {
-        return Err(GpStoreError::Corrupt);
+        return Err(Error::Corrupt);
     }
-    Ok((entry, skip(at, len).ok_or(GpStoreError::Corrupt)?))
+    Ok((entry, skip(at, len).ok_or(Error::Corrupt)?))
 }
 
 /// Decode the entries of a non-empty encoded payload with `decode`; after
-/// the declared count, trailing bytes yield [`GpStoreError::Corrupt`]. The
+/// the declared count, trailing bytes yield [`Error::Corrupt`]. The
 /// iterator ends after the first error.
-fn decode_entries<T>(payload: &[u8], decode: Decode<T>) -> impl Iterator<Item = Result<T, GpStoreError>> {
+fn decode_entries<T>(payload: &[u8], decode: Decode<T>) -> impl Iterator<Item = Result<T, Error>> {
     let mut at = 1_usize;
     let mut left = payload.first().map_or(0, |count| usize::from(*count));
     let mut failed = false;
@@ -1542,7 +1534,7 @@ fn decode_entries<T>(payload: &[u8], decode: Decode<T>) -> impl Iterator<Item = 
         }
         let Some(remaining) = left.checked_sub(1) else {
             failed = at != payload.len();
-            return failed.then_some(Err(GpStoreError::Corrupt));
+            return failed.then_some(Err(Error::Corrupt));
         };
         left = remaining;
         match decode_at(payload, at, decode) {
@@ -1567,18 +1559,17 @@ fn encode_entries<T>(
     entries: &[T],
     (encode, max_len): (Encode<T>, usize),
     exact: fn(&T) -> bool,
-) -> Result<(usize, u32), GpStoreError> {
-    let count = payload.first_mut().ok_or(GpStoreError::Corrupt)?;
-    *count = u8::try_from(entries.len()).map_err(|_overflow| GpStoreError::Full)?;
+) -> Result<(usize, u32), Error> {
+    let count = payload.first_mut().ok_or(Error::Corrupt)?;
+    *count = u8::try_from(entries.len()).map_err(|_overflow| Error::Full)?;
     let mut at = 1_usize;
     let mut bits = 0_u32;
     for (index, entry) in entries.iter().enumerate() {
-        let (length, rest) = payload.get_mut(at..).and_then(<[u8]>::split_first_mut).ok_or(GpStoreError::Corrupt)?;
-        let used = encode(entry, rest.get_mut(..max_len).ok_or(GpStoreError::Corrupt)?)
-            .map_err(|_encode| GpStoreError::Corrupt)?;
-        *length = u8::try_from(used).map_err(|_overflow| GpStoreError::Corrupt)?;
+        let (length, rest) = payload.get_mut(at..).and_then(<[u8]>::split_first_mut).ok_or(Error::Corrupt)?;
+        let used = encode(entry, rest.get_mut(..max_len).ok_or(Error::Corrupt)?).map_err(|_encode| Error::Corrupt)?;
+        *length = u8::try_from(used).map_err(|_overflow| Error::Corrupt)?;
         bits = set_bit(bits, index, exact(entry));
-        at = skip(at, used).ok_or(GpStoreError::Corrupt)?;
+        at = skip(at, used).ok_or(Error::Corrupt)?;
     }
     Ok((at, bits))
 }
@@ -1589,16 +1580,16 @@ fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 /// `value` in a narrower record field.
-fn narrow<T>(value: usize) -> Result<T, GpStoreError>
+fn narrow<T>(value: usize) -> Result<T, Error>
 where
     T: TryFrom<usize>,
 {
-    T::try_from(value).map_err(|_overflow| GpStoreError::Hardware)
+    T::try_from(value).map_err(|_overflow| Error::Hardware)
 }
 
 /// Flash address `offset` bytes after `start`.
-fn offset_address(start: u32, offset: usize) -> Result<u32, GpStoreError> {
-    u32::try_from(offset).ok().and_then(|delta| start.checked_add(delta)).ok_or(GpStoreError::Hardware)
+fn offset_address(start: u32, offset: usize) -> Result<u32, Error> {
+    u32::try_from(offset).ok().and_then(|delta| start.checked_add(delta)).ok_or(Error::Hardware)
 }
 
 /// Write each entry's effective frame counter into its field of `payload`.
@@ -1634,18 +1625,14 @@ fn skip(at: usize, len: usize) -> Option<usize> { at.checked_add(1)?.checked_add
 
 /// Validate an encoded payload of at most `max_len` bytes and `max_entries`
 /// entries, each decoded by `decode`, in place.
-fn validate_entries<T>(
-    payload: &[u8],
-    (max_len, max_entries): (usize, usize),
-    decode: Decode<T>,
-) -> Result<(), GpStoreError> {
+fn validate_entries<T>(payload: &[u8], (max_len, max_entries): (usize, usize), decode: Decode<T>) -> Result<(), Error> {
     if payload.is_empty() || payload.len() > max_len {
-        return Err(GpStoreError::Corrupt);
+        return Err(Error::Corrupt);
     }
     let count = decode_entries(payload, decode)
         .try_fold(0_usize, |decoded, entry| entry.map(|_ok| decoded.saturating_add(1)))?;
     if payload.first().map(|declared| usize::from(*declared)) != Some(count) || count > max_entries {
-        return Err(GpStoreError::Corrupt);
+        return Err(Error::Corrupt);
     }
     Ok(())
 }
@@ -1666,11 +1653,11 @@ pub(crate) mod tests {
             entry
         }
 
-        fn combo(proxy: &[proxy::Entry], sink: &[sink::Entry]) -> Result<PersistentGpProxyTable, GpStoreError> {
+        fn combo(proxy: &[proxy::Entry], sink: &[sink::Entry]) -> Result<PersistentGpProxyTable, Error> {
             capture(proxy)?.with_sink(sink)
         }
 
-        fn sink_counters(snapshot: &PersistentGpProxyTable) -> heapless::Vec<Result<u32, GpStoreError>, 8> {
+        fn sink_counters(snapshot: &PersistentGpProxyTable) -> heapless::Vec<Result<u32, Error>, 8> {
             snapshot.sink_entries().map(|stored| stored.map(|decoded| decoded.frame_counter)).collect()
         }
 
@@ -1682,7 +1669,7 @@ pub(crate) mod tests {
             assert_ok!(journal.store(&assert_ok!(combo(&[entry(1, 10)], &[switch.clone(), sink_entry(3, 30)]))));
             journal = assert_some!(reopen(journal));
             let loaded = assert_some!(load(&mut journal));
-            let flags: heapless::Vec<Result<bool, GpStoreError>, 8> =
+            let flags: heapless::Vec<Result<bool, Error>, 8> =
                 loaded.sink_entries().map(|stored| stored.map(|decoded| decoded.counter_exact())).collect();
             assert_eq!(flags, [Ok(true), Ok(false)]);
             assert_eq!(exact_bits(&loaded), [Ok(false)]);
@@ -1710,7 +1697,7 @@ pub(crate) mod tests {
                 .collect();
             let over: heapless::Vec<sink::Entry, { GP_SINK_TABLE_ENTRIES + 1 }> =
                 full.iter().cloned().chain([sink_entry(0x99, 9)]).collect();
-            assert_eq!(combo(&[], &over).err(), Some(GpStoreError::Full));
+            assert_eq!(combo(&[], &over).err(), Some(Error::Full));
             assert_ok!(combo(&[], &full));
         }
 
@@ -1761,7 +1748,7 @@ pub(crate) mod tests {
             // Power fails after the sink record, before the proxy record.
             let next = assert_ok!(combo(&[entry(1, 10)], &[sink_entry(2, 20), sink_entry(3, 1)]));
             journal.storage.programs_left = Some(2);
-            assert_eq!(journal.store(&next), Err(GpStoreError::Hardware));
+            assert_eq!(journal.store(&next), Err(Error::Hardware));
             journal.storage.programs_left = None;
             journal = assert_some!(reopen(journal));
             assert_eq!(load(&mut journal), Some(first));
@@ -1801,7 +1788,7 @@ pub(crate) mod tests {
             assert_ok!(journal.store(&first));
             journal.storage.programs_left = Some(2);
             let attempted = assert_ok!(combo(&[entry(1, 10)], &[sink_entry(2, 20), sink_entry(3, 1)]));
-            assert_eq!(journal.store(&attempted), Err(GpStoreError::Hardware));
+            assert_eq!(journal.store(&attempted), Err(Error::Hardware));
             journal.storage.programs_left = None;
             let proxy_only = assert_ok!(capture(&[entry(1, 10)]));
             assert_ok!(journal.store(&proxy_only));
@@ -1920,12 +1907,12 @@ pub(crate) mod tests {
 
     fn exact_entry(src_id: u32, counter: u32) -> proxy::Entry { entry(src_id, counter).with_counter_exact(true) }
 
-    fn capture(entries: &[proxy::Entry]) -> Result<PersistentGpProxyTable, GpStoreError> {
+    fn capture(entries: &[proxy::Entry]) -> Result<PersistentGpProxyTable, Error> {
         PersistentGpProxyTable::capture(EPID, entries)
     }
 
     /// Store a snapshot of `entries`.
-    fn store(journal: &mut GpProxyJournal<MockFlash>, entries: &[proxy::Entry]) -> Result<(), GpStoreError> {
+    fn store(journal: &mut GpProxyJournal<MockFlash>, entries: &[proxy::Entry]) -> Result<(), Error> {
         journal.store(&capture(entries)?)
     }
 
@@ -1944,11 +1931,11 @@ pub(crate) mod tests {
         journal.load_into(&mut snapshot).ok()?.then_some(snapshot)
     }
 
-    fn counters(snapshot: &PersistentGpProxyTable) -> heapless::Vec<Result<u32, GpStoreError>, 8> {
+    fn counters(snapshot: &PersistentGpProxyTable) -> heapless::Vec<Result<u32, Error>, 8> {
         snapshot.entries().map(|stored| stored.map(|decoded| decoded.frame_counter)).collect()
     }
 
-    fn exact_bits(snapshot: &PersistentGpProxyTable) -> heapless::Vec<Result<bool, GpStoreError>, 8> {
+    fn exact_bits(snapshot: &PersistentGpProxyTable) -> heapless::Vec<Result<bool, Error>, 8> {
         snapshot.entries().map(|stored| stored.map(|decoded| decoded.counter_exact())).collect()
     }
 
@@ -2033,7 +2020,7 @@ pub(crate) mod tests {
         journal = assert_some!(open(MockFlash::new()));
         // Erase, then: full record body + commit, re-assert body only.
         journal.storage.programs_left = Some(3);
-        assert_eq!(store(&mut journal, &[exact_entry(1, 10)]), Err(GpStoreError::Hardware));
+        assert_eq!(store(&mut journal, &[exact_entry(1, 10)]), Err(Error::Hardware));
         journal.storage.programs_left = None;
         journal = assert_some!(reopen(journal));
         let loaded = assert_some!(load(&mut journal));
@@ -2095,22 +2082,13 @@ pub(crate) mod tests {
         assert_some!(bytes.get_mut(..len)).copy_from_slice(snapshot.payload());
         // Count claims a second entry that is not there.
         bytes[0] = 2;
-        assert_eq!(
-            PersistentGpProxyTable::from_parts(EPID, assert_some!(bytes.get(..len))),
-            Err(GpStoreError::Corrupt)
-        );
+        assert_eq!(PersistentGpProxyTable::from_parts(EPID, assert_some!(bytes.get(..len))), Err(Error::Corrupt));
         // Trailing garbage after the declared entries.
         bytes[0] = 1;
-        assert_eq!(
-            PersistentGpProxyTable::from_parts(EPID, assert_some!(bytes.get(..=len))),
-            Err(GpStoreError::Corrupt)
-        );
+        assert_eq!(PersistentGpProxyTable::from_parts(EPID, assert_some!(bytes.get(..=len))), Err(Error::Corrupt));
         // Entry length byte disagreeing with the entry encoding.
         bytes[1] = bytes[1].wrapping_sub(1);
-        assert_eq!(
-            PersistentGpProxyTable::from_parts(EPID, assert_some!(bytes.get(..len))),
-            Err(GpStoreError::Corrupt)
-        );
+        assert_eq!(PersistentGpProxyTable::from_parts(EPID, assert_some!(bytes.get(..len))), Err(Error::Corrupt));
     }
 
     #[test]
@@ -2145,7 +2123,7 @@ pub(crate) mod tests {
         // The body is programmed, the commit marker is not.
         journal.storage.programs_left = Some(1);
         let second = assert_ok!(capture(&[entry_radius(1, 6, 7)]));
-        assert_eq!(journal.store(&second), Err(GpStoreError::Hardware));
+        assert_eq!(journal.store(&second), Err(Error::Hardware));
         journal.storage.programs_left = None;
         journal = assert_some!(reopen(journal));
         assert_eq!(load(&mut journal), Some(first));
@@ -2180,7 +2158,7 @@ pub(crate) mod tests {
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         journal.storage.data[..SLOT].copy_from_slice(&record);
         journal = assert_some!(reopen(journal));
-        assert_eq!(store(&mut journal, &[entry_radius(1, 5, 7)]), Err(GpStoreError::GenerationExhausted));
+        assert_eq!(store(&mut journal, &[entry_radius(1, 5, 7)]), Err(Error::GenerationExhausted));
         // The stored record is still readable.
         assert_eq!(load(&mut journal), Some(snapshot));
         // Counter records do not consume generations.
@@ -2267,7 +2245,7 @@ pub(crate) mod tests {
         assert_ok!(store(&mut journal, &[entry(1, 164)]));
         // Power loss after the body, before the commit marker.
         journal.storage.programs_left = Some(1);
-        assert_eq!(store(&mut journal, &[entry(1, 228)]), Err(GpStoreError::Hardware));
+        assert_eq!(store(&mut journal, &[entry(1, 228)]), Err(Error::Hardware));
         journal.storage.programs_left = None;
         assert_ne!(assert_some!(journal.storage.data.get(unit(1))), &0xFF, "torn record body programmed");
         journal = assert_some!(reopen(journal));
@@ -2385,7 +2363,7 @@ pub(crate) mod tests {
             Some(outcome)
         };
         let mut journal = assert_some!(open(MockFlash::new()));
-        let persist = |proxy: &mut TestProxy, target: &mut GpProxyJournal<MockFlash>| -> Result<(), GpStoreError> {
+        let persist = |proxy: &mut TestProxy, target: &mut GpProxyJournal<MockFlash>| -> Result<(), Error> {
             if proxy.take_dirty() {
                 store(target, proxy.entries())?;
             }
@@ -2458,7 +2436,7 @@ pub(crate) mod tests {
     fn unusable_geometry_is_a_hardware_error() {
         let mut journal = GpProxyJournal::<_, SECTOR>::new(MockFlash::new(), 0, 0);
         let mut snapshot = PersistentGpProxyTable::default();
-        assert_eq!(journal.load_into(&mut snapshot), Err(GpStoreError::Hardware));
+        assert_eq!(journal.load_into(&mut snapshot), Err(Error::Hardware));
     }
 
     /// A sink-less build ignores sink (`ZBGS`) records: the Proxy Table

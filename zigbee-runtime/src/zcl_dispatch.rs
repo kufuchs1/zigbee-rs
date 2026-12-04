@@ -28,7 +28,7 @@ use crate::{
     PENDING_ZCL_DATA_CAP,
     PendingZclResponse,
     event_loop::StackEvent,
-    remote_reporting::{RecordOutcome, RemoteReportingState},
+    remote_reporting::{self, RecordOutcome},
     zcl_wire,
 };
 #[cfg(any(feature = "groups", test))]
@@ -181,7 +181,7 @@ pub struct LocalZclCtx<'state, 'clusters, const N: usize> {
     ///
     /// Held next to, and kept strictly distinct from, `reporting`: the engine
     /// also contains the product's own default configurations.
-    remote_reporting:  &'state mut RemoteReportingState,
+    remote_reporting:  &'state mut remote_reporting::State,
     /// The reporting engine the Configure Reporting commands configure.
     reporting:         &'state mut reporting::Engine,
     /// IEEE address of the sender when known: a Zone Enroll Response is only
@@ -852,7 +852,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
         endpoints: &'state [EndpointConfig],
         clusters: LocalClusters<'state, 'clusters>,
         reporting: &'state mut reporting::Engine,
-        remote_reporting: &'state mut RemoteReportingState,
+        remote_reporting: &'state mut remote_reporting::State,
         pending_responses: &'state mut heapless::Vec<PendingZclResponse, N>,
         zcl_scratch: &'state mut [u8; 253],
     ) -> Self {
@@ -1372,7 +1372,7 @@ mod tests {
         EndpointIdentifyCluster,
         PendingZclResponse,
         event_loop::StackEvent,
-        remote_reporting::RemoteReportingState,
+        remote_reporting,
     };
     use zigbee_types::ShortAddress;
     use zigbee_zcl::{
@@ -1420,7 +1420,7 @@ mod tests {
         /// The queued responses.
         pending:          heapless::Vec<PendingZclResponse, 4>,
         /// The remote-reporting interview record.
-        remote_reporting: RemoteReportingState,
+        remote_reporting: remote_reporting::State,
         /// The reporting engine.
         reporting:        reporting::Engine,
         /// The serialization scratch.
@@ -1506,7 +1506,7 @@ mod tests {
                 endpoints,
                 identify,
                 pending: heapless::Vec::new(),
-                remote_reporting: RemoteReportingState::new(),
+                remote_reporting: remote_reporting::State::new(),
                 reporting: reporting::Engine::new(),
                 scratch: [0_u8; 253],
             })

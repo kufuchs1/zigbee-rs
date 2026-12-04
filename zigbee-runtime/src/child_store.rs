@@ -30,7 +30,7 @@
 //!
 //! Every record also stores the **extended PAN ID** the children belong to.
 //! A restore whose stored EPID does not match the network the device is
-//! currently on is rejected with [`ChildStoreError::ForeignNetwork`] rather
+//! currently on is rejected with [`Error::ForeignNetwork`] rather
 //! than being applied, so a child table left over from a previous network
 //! (after a factory reset and rejoin, or after moving a device between
 //! networks) can never re-admit devices that are not this parent's children,
@@ -170,12 +170,7 @@ const _: () = assert!(MAX_PERSISTED_CHILDREN <= 0xFF, "the child count fits its 
 /// Errors from the child-table store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "router-app and kufuchs1/pmg24_rust name `child_store::ChildStoreError`; the rename belongs to a \
-              follow-up change"
-)]
-pub enum ChildStoreError {
+pub enum Error {
     /// A decoded record failed structural validation.
     Corrupt,
     /// The stored table belongs to a different network than the one this
@@ -298,13 +293,13 @@ pub struct PersistentChild {
 
 impl PersistentChild {
     /// Decode a current (version 4 and 5) child record.
-    fn decode(bytes: &[u8; CHILD_ENTRY_LEN]) -> Result<Self, ChildStoreError> {
+    fn decode(bytes: &[u8; CHILD_ENTRY_LEN]) -> Result<Self, Error> {
         let flags = bytes[10];
         let reassignment_pending = flags & CHILD_FLAG_REASSIGNMENT_PENDING != 0;
         let departure_pending = flags & CHILD_FLAG_DEPARTURE_PENDING != 0;
         let reassignment_raw = u16::from_le_bytes([bytes[12], bytes[13]]);
         if reassignment_pending != (reassignment_raw != NO_REASSIGNMENT) {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         let mut legacy = [0_u8; LEGACY_CHILD_ENTRY_LEN];
         legacy.copy_from_slice(&bytes[..LEGACY_CHILD_ENTRY_LEN]);
@@ -321,11 +316,11 @@ impl PersistentChild {
         bytes: &[u8; LEGACY_CHILD_ENTRY_LEN],
         removal_state_supported: bool,
         reassignment_address: Option<u16>,
-    ) -> Result<Self, ChildStoreError> {
+    ) -> Result<Self, Error> {
         let flags = bytes[10];
         let allowed_flags = if removal_state_supported { CHILD_FLAG_V3_MASK } else { CHILD_FLAG_V2_MASK };
         if flags & !allowed_flags != 0 {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         let mut ieee_address = [0_u8; 8];
         ieee_address.copy_from_slice(&bytes[0..8]);
@@ -351,14 +346,12 @@ impl PersistentChild {
     }
 
     /// Decode a version-2 child record (no removal state).
-    fn decode_v2(bytes: &[u8; LEGACY_CHILD_ENTRY_LEN]) -> Result<Self, ChildStoreError> {
+    fn decode_v2(bytes: &[u8; LEGACY_CHILD_ENTRY_LEN]) -> Result<Self, Error> {
         Self::decode_fields(bytes, false, None)
     }
 
     /// Decode a version-3 child record (no reassignment intent).
-    fn decode_v3(bytes: &[u8; LEGACY_CHILD_ENTRY_LEN]) -> Result<Self, ChildStoreError> {
-        Self::decode_fields(bytes, true, None)
-    }
+    fn decode_v3(bytes: &[u8; LEGACY_CHILD_ENTRY_LEN]) -> Result<Self, Error> { Self::decode_fields(bytes, true, None) }
 
     /// Encode as a current child record.
     fn encode(&self, out: &mut [u8; CHILD_ENTRY_LEN]) {
@@ -398,23 +391,23 @@ impl PersistentChild {
     }
 
     /// Check the structural invariants of one child.
-    fn validate(&self) -> Result<(), ChildStoreError> {
+    fn validate(&self) -> Result<(), Error> {
         // A child that never negotiated is stored at the R22 default; anything
         // above the highest defined enumeration is a corrupt record rather
         // than a value to clamp.
         if self.end_device_timeout > ED_TIMEOUT_ENUM_MAX {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         // Only allocated unicast short addresses name a child.
         if !(0x0001..=0xFFF7).contains(&self.short_address) {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         // A child with no IEEE identity cannot be authenticated or announced.
         if self.ieee_address == [0_u8; 8] {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         if self.removal_attempts > MAX_CHILD_REMOVAL_ATTEMPTS || (!self.removal_pending && self.removal_attempts != 0) {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         if let Some(reassignment_address) = self.reassignment_address
             && (self.removal_pending
@@ -422,10 +415,10 @@ impl PersistentChild {
                 || reassignment_address == self.short_address
                 || !(0x0001..=0xFFF7).contains(&reassignment_address))
         {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         if self.departure_pending && self.removal_pending {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         Ok(())
     }
@@ -528,14 +521,14 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when the child has no pending departure.
+    /// [`Error::Corrupt`] when the child has no pending departure.
     #[inline]
-    pub fn complete_departure(&mut self, ieee_address: &IeeeAddress) -> Result<bool, ChildStoreError> {
+    pub fn complete_departure(&mut self, ieee_address: &IeeeAddress) -> Result<bool, Error> {
         let Some(index) = self.children.iter().position(|child| child.ieee_address == *ieee_address) else {
             return Ok(false);
         };
         if !self.children.get(index).is_some_and(|child| child.departure_pending) {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         self.children.remove(index);
         Ok(true)
@@ -545,14 +538,14 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] while child records remain.
+    /// [`Error::Corrupt`] while child records remain.
     #[inline]
-    pub const fn complete_leave_cascade(&mut self) -> Result<bool, ChildStoreError> {
+    pub const fn complete_leave_cascade(&mut self) -> Result<bool, Error> {
         if !self.leave_cascade_pending {
             return Ok(false);
         }
         if !self.children.is_empty() {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         self.leave_cascade_pending = false;
         self.leave_cascade_rejoin = false;
@@ -563,15 +556,15 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when the child has no pending
+    /// [`Error::Corrupt`] when the child has no pending
     /// reassignment or the committed table does not validate.
     #[inline]
-    pub fn complete_reassignment(&mut self, ieee_address: &IeeeAddress) -> Result<bool, ChildStoreError> {
+    pub fn complete_reassignment(&mut self, ieee_address: &IeeeAddress) -> Result<bool, Error> {
         let Some(child) = self.children.iter_mut().find(|child| child.ieee_address == *ieee_address) else {
             return Ok(false);
         };
         let Some(new_short_address) = child.reassignment_address.take() else {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         };
         child.short_address = new_short_address;
         self.validate()?;
@@ -582,14 +575,14 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when the child has no pending removal.
+    /// [`Error::Corrupt`] when the child has no pending removal.
     #[inline]
-    pub fn complete_removal(&mut self, ieee_address: &IeeeAddress) -> Result<bool, ChildStoreError> {
+    pub fn complete_removal(&mut self, ieee_address: &IeeeAddress) -> Result<bool, Error> {
         let Some(index) = self.children.iter().position(|child| child.ieee_address == *ieee_address) else {
             return Ok(false);
         };
         if !self.children.get(index).is_some_and(|child| child.removal_pending) {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         self.children.remove(index);
         Ok(true)
@@ -600,15 +593,15 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when the child has no pending removal or
+    /// [`Error::Corrupt`] when the child has no pending removal or
     /// the updated table does not validate.
     #[inline]
-    pub fn complete_removal_with_departure(&mut self, ieee_address: &IeeeAddress) -> Result<bool, ChildStoreError> {
+    pub fn complete_removal_with_departure(&mut self, ieee_address: &IeeeAddress) -> Result<bool, Error> {
         let Some(child) = self.children.iter_mut().find(|child| child.ieee_address == *ieee_address) else {
             return Ok(false);
         };
         if !child.removal_pending {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         child.removal_pending = false;
         child.removal_attempts = 0;
@@ -622,39 +615,39 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when `bytes` is not a valid table.
+    /// [`Error::Corrupt`] when `bytes` is not a valid table.
     #[inline]
-    pub fn decode(bytes: &[u8]) -> Result<Self, ChildStoreError> { Self::decode_version(bytes, 5) }
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> { Self::decode_version(bytes, 5) }
 
     /// Decode a version-2 encoded table.
-    fn decode_v2(bytes: &[u8]) -> Result<Self, ChildStoreError> { Self::decode_version(bytes, 2) }
+    fn decode_v2(bytes: &[u8]) -> Result<Self, Error> { Self::decode_version(bytes, 2) }
 
     /// Decode a version-3 encoded table.
-    fn decode_v3(bytes: &[u8]) -> Result<Self, ChildStoreError> { Self::decode_version(bytes, 3) }
+    fn decode_v3(bytes: &[u8]) -> Result<Self, Error> { Self::decode_version(bytes, 3) }
 
     /// Decode a version-4 encoded table.
-    fn decode_v4(bytes: &[u8]) -> Result<Self, ChildStoreError> { Self::decode_version(bytes, 4) }
+    fn decode_v4(bytes: &[u8]) -> Result<Self, Error> { Self::decode_version(bytes, 4) }
 
     /// Decode a table encoded in record `version` (2 to 5).
-    fn decode_version(bytes: &[u8], version: u8) -> Result<Self, ChildStoreError> {
-        let (extended_pan_id, after_binding) = bytes.split_first_chunk::<8>().ok_or(ChildStoreError::Corrupt)?;
+    fn decode_version(bytes: &[u8], version: u8) -> Result<Self, Error> {
+        let (extended_pan_id, after_binding) = bytes.split_first_chunk::<8>().ok_or(Error::Corrupt)?;
         let (table_flags, counted) = if version >= 5 {
-            let (&flags, after_flags) = after_binding.split_first().ok_or(ChildStoreError::Corrupt)?;
+            let (&flags, after_flags) = after_binding.split_first().ok_or(Error::Corrupt)?;
             if flags & !TABLE_FLAG_MASK != 0 {
-                return Err(ChildStoreError::Corrupt);
+                return Err(Error::Corrupt);
             }
             (flags, after_flags)
         } else {
             (0, after_binding)
         };
-        let (&count_byte, entries) = counted.split_first().ok_or(ChildStoreError::Corrupt)?;
+        let (&count_byte, entries) = counted.split_first().ok_or(Error::Corrupt)?;
         let count = usize::from(count_byte);
         if count > MAX_PERSISTED_CHILDREN {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         let entry_len = if version >= 4 { CHILD_ENTRY_LEN } else { LEGACY_CHILD_ENTRY_LEN };
         if count.checked_mul(entry_len) != Some(entries.len()) {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         let mut table = Self::new(*extended_pan_id);
         table.leave_cascade_pending = table_flags & TABLE_FLAG_LEAVE_CASCADE_PENDING != 0;
@@ -760,28 +753,24 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Full`] when the table holds
+    /// [`Error::Full`] when the table holds
     /// [`MAX_PERSISTED_CHILDREN`] children.
     #[inline]
-    pub fn push(&mut self, child: PersistentChild) -> Result<(), ChildStoreError> {
-        self.children.push(child).or(Err(ChildStoreError::Full))
+    pub fn push(&mut self, child: PersistentChild) -> Result<(), Error> {
+        self.children.push(child).or(Err(Error::Full))
     }
 
     /// Commit one failed NWK Leave attempt.
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when the child is unknown or has no
+    /// [`Error::Corrupt`] when the child is unknown or has no
     /// pending removal.
     #[inline]
-    pub fn record_removal_failure(&mut self, ieee_address: &IeeeAddress) -> Result<u8, ChildStoreError> {
-        let child = self
-            .children
-            .iter_mut()
-            .find(|child| child.ieee_address == *ieee_address)
-            .ok_or(ChildStoreError::Corrupt)?;
+    pub fn record_removal_failure(&mut self, ieee_address: &IeeeAddress) -> Result<u8, Error> {
+        let child = self.children.iter_mut().find(|child| child.ieee_address == *ieee_address).ok_or(Error::Corrupt)?;
         if !child.removal_pending {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         child.removal_attempts = child.removal_attempts.saturating_add(1).min(MAX_CHILD_REMOVAL_ATTEMPTS);
         Ok(child.removal_attempts)
@@ -792,17 +781,17 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when the child has a pending removal or
-    /// reassignment, [`ChildStoreError::Full`] when a new record does not
+    /// [`Error::Corrupt`] when the child has a pending removal or
+    /// reassignment, [`Error::Full`] when a new record does not
     /// fit.
     #[inline]
-    pub fn stage_departure(&mut self, mut departed: PersistentChild) -> Result<bool, ChildStoreError> {
+    pub fn stage_departure(&mut self, mut departed: PersistentChild) -> Result<bool, Error> {
         if let Some(child) = self.children.iter_mut().find(|child| child.ieee_address == departed.ieee_address) {
             if child.departure_pending {
                 return Ok(false);
             }
             if child.removal_pending || child.reassignment_address.is_some() {
-                return Err(ChildStoreError::Corrupt);
+                return Err(Error::Corrupt);
             }
             child.departure_pending = true;
             self.validate()?;
@@ -822,13 +811,13 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when a cascade with the other rejoin bit
+    /// [`Error::Corrupt`] when a cascade with the other rejoin bit
     /// is already pending or the updated table does not validate.
     #[inline]
-    pub fn stage_leave_cascade(&mut self, rejoin: bool) -> Result<bool, ChildStoreError> {
+    pub fn stage_leave_cascade(&mut self, rejoin: bool) -> Result<bool, Error> {
         if self.leave_cascade_pending {
             if self.leave_cascade_rejoin != rejoin {
-                return Err(ChildStoreError::Corrupt);
+                return Err(Error::Corrupt);
             }
             return Ok(false);
         }
@@ -851,14 +840,10 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when another reassignment or a removal is
+    /// [`Error::Corrupt`] when another reassignment or a removal is
     /// pending for the child, or the updated table does not validate.
     #[inline]
-    pub fn stage_reassignment(
-        &mut self,
-        ieee_address: &IeeeAddress,
-        new_short_address: u16,
-    ) -> Result<bool, ChildStoreError> {
+    pub fn stage_reassignment(&mut self, ieee_address: &IeeeAddress, new_short_address: u16) -> Result<bool, Error> {
         let Some(child) = self.children.iter_mut().find(|child| child.ieee_address == *ieee_address) else {
             return Ok(false);
         };
@@ -866,7 +851,7 @@ impl PersistentChildTable {
             return Ok(false);
         }
         if child.reassignment_address.is_some() || child.removal_pending {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         child.reassignment_address = Some(new_short_address);
         self.validate()?;
@@ -880,9 +865,9 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when the updated table does not validate.
+    /// [`Error::Corrupt`] when the updated table does not validate.
     #[inline]
-    pub fn stage_removal(&mut self, ieee_address: &IeeeAddress) -> Result<bool, ChildStoreError> {
+    pub fn stage_removal(&mut self, ieee_address: &IeeeAddress) -> Result<bool, Error> {
         let Some(child) = self.children.iter_mut().find(|child| child.ieee_address == *ieee_address) else {
             return Ok(false);
         };
@@ -907,11 +892,11 @@ impl PersistentChildTable {
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when any of these does not hold.
+    /// [`Error::Corrupt`] when any of these does not hold.
     #[inline]
-    pub fn validate(&self) -> Result<(), ChildStoreError> {
+    pub fn validate(&self) -> Result<(), Error> {
         if self.children.len() > MAX_PERSISTED_CHILDREN {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         // An all-zero or all-ones EPID is not a commissioned network, so a
         // record carrying one could never be validated against a live NIB.
@@ -919,10 +904,10 @@ impl PersistentChildTable {
         if (!self.children.is_empty() || self.leave_cascade_pending)
             && (self.extended_pan_id == [0_u8; 8] || self.extended_pan_id == [0xFF_u8; 8])
         {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         if self.leave_cascade_rejoin && !self.leave_cascade_pending {
-            return Err(ChildStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         let mut rest = self.children.as_slice();
         while let Some((child, others)) = rest.split_first() {
@@ -934,7 +919,7 @@ impl PersistentChildTable {
                     || other.reassignment_address.is_some_and(|address| address == child.short_address)
                     || child.reassignment_address.is_some() && child.reassignment_address == other.reassignment_address
                 {
-                    return Err(ChildStoreError::Corrupt);
+                    return Err(Error::Corrupt);
                 }
             }
             rest = others;
@@ -962,9 +947,9 @@ pub trait ChildTableStore {
     ///
     /// # Errors
     ///
-    /// The store's error, e.g. [`ChildStoreError::Hardware`] when the storage
+    /// The store's error, e.g. [`Error::Hardware`] when the storage
     /// cannot be read.
-    fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError>;
+    fn load(&mut self) -> Result<Option<PersistentChildTable>, Error>;
 
     /// Erase one more unit of the sector the next rollover will need, ahead
     /// of time (`journal-pre-erase`; see `ChildTableJournal`). Call it only
@@ -973,18 +958,18 @@ pub trait ChildTableStore {
     ///
     /// # Errors
     ///
-    /// The store's error, e.g. [`ChildStoreError::Hardware`] when the erase
+    /// The store's error, e.g. [`Error::Hardware`] when the erase
     /// fails.
     #[inline]
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, Error> { Ok(false) }
 
     /// Persist `table`, superseding any previous snapshot.
     ///
     /// # Errors
     ///
-    /// [`ChildStoreError::Corrupt`] when `table` does not validate, or the
-    /// store's error, e.g. [`ChildStoreError::Hardware`].
-    fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError>;
+    /// [`Error::Corrupt`] when `table` does not validate, or the
+    /// store's error, e.g. [`Error::Hardware`].
+    fn store(&mut self, table: &PersistentChildTable) -> Result<(), Error>;
 }
 
 /// Volatile child-table store: keeps a snapshot for the current power cycle
@@ -1007,14 +992,14 @@ impl RamChildTableStore {
 
 impl ChildTableStore for RamChildTableStore {
     #[inline]
-    fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError> { Ok(self.table.clone()) }
+    fn load(&mut self) -> Result<Option<PersistentChildTable>, Error> { Ok(self.table.clone()) }
 
     /// Nothing to erase: the store has no spare sector.
     #[inline]
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, Error> { Ok(false) }
 
     #[inline]
-    fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError> {
+    fn store(&mut self, table: &PersistentChildTable) -> Result<(), Error> {
         table.validate()?;
         self.table = Some(table.clone());
         Ok(())
@@ -1099,15 +1084,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
 
     /// Generation and sector of the newest committed record, without
     /// copying the table.
-    fn current_location(&mut self) -> Result<Option<(u32, usize)>, ChildStoreError> {
+    fn current_location(&mut self) -> Result<Option<(u32, usize)>, Error> {
         self.ensure_scanned()?;
         Ok(self.cached.as_ref().map(|located| (located.generation, located.sector)))
     }
 
     /// Scan once; any scan error leaves no cached state and forces a rescan.
-    fn ensure_scanned(&mut self) -> Result<(), ChildStoreError> {
+    fn ensure_scanned(&mut self) -> Result<(), Error> {
         if !self.geometry_ok() {
-            return Err(ChildStoreError::Hardware);
+            return Err(Error::Hardware);
         }
         if !self.scanned {
             if let Err(error) = self.scan_into_cache() {
@@ -1120,27 +1105,27 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
     }
 
     /// Erase the logical `target` sector before its first record.
-    fn erase_sector(&mut self, target: usize) -> Result<(), ChildStoreError> {
+    fn erase_sector(&mut self, target: usize) -> Result<(), Error> {
         let start = self.sector_start(target)?;
         #[cfg(feature = "journal-pre-erase")]
         {
-            let size = u32::try_from(SECTOR_SIZE).or(Err(ChildStoreError::Hardware))?;
-            self.spare.erase_for_rollover(&mut self.storage, target, start, size).or(Err(ChildStoreError::Hardware))
+            let size = u32::try_from(SECTOR_SIZE).or(Err(Error::Hardware))?;
+            self.spare.erase_for_rollover(&mut self.storage, target, start, size).or(Err(Error::Hardware))
         }
         #[cfg(not(feature = "journal-pre-erase"))]
         {
             let end = offset_address(start, SECTOR_SIZE)?;
-            self.storage.erase(start, end).or(Err(ChildStoreError::Hardware))
+            self.storage.erase(start, end).or(Err(Error::Hardware))
         }
     }
 
     /// The first slot of the logical `sector` that is still erased.
-    fn first_erased_slot(&mut self, sector: usize) -> Result<Option<usize>, ChildStoreError> {
+    fn first_erased_slot(&mut self, sector: usize) -> Result<Option<usize>, Error> {
         let mut chunk = [0_u8; READBACK_CHUNK];
         'slots: for slot in 0..Self::SLOTS_PER_SECTOR {
             let base = self.slot_address(sector, slot)?;
             for offset in (0..CHILD_JOURNAL_SLOT_SIZE).step_by(READBACK_CHUNK) {
-                self.storage.read(offset_address(base, offset)?, &mut chunk).or(Err(ChildStoreError::Hardware))?;
+                self.storage.read(offset_address(base, offset)?, &mut chunk).or(Err(Error::Hardware))?;
                 if chunk.iter().any(|byte| *byte != 0xFF) {
                     continue 'slots;
                 }
@@ -1204,9 +1189,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         sector: usize,
         slot: usize,
         output: &mut [u8; CHILD_JOURNAL_SLOT_SIZE],
-    ) -> Result<(), ChildStoreError> {
+    ) -> Result<(), Error> {
         let address = self.slot_address(sector, slot)?;
-        self.storage.read(address, output).or(Err(ChildStoreError::Hardware))
+        self.storage.read(address, output).or(Err(Error::Hardware))
     }
 
     /// Scan both sectors straight into `cached` with one reusable slot
@@ -1218,7 +1203,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
     /// equal or older record (decodable or not) can never be selected, and a
     /// malformed newer record is skipped exactly as before.
     #[inline(never)]
-    fn scan_into_cache(&mut self) -> Result<(), ChildStoreError> {
+    fn scan_into_cache(&mut self) -> Result<(), Error> {
         self.cached = None;
         let mut record = [0_u8; CHILD_JOURNAL_SLOT_SIZE];
         for sector in 0..2 {
@@ -1240,13 +1225,13 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
     }
 
     /// Start address of the logical `sector`.
-    fn sector_start(&self, sector: usize) -> Result<u32, ChildStoreError> {
-        self.sectors.get(sector).copied().ok_or(ChildStoreError::Hardware)
+    fn sector_start(&self, sector: usize) -> Result<u32, Error> {
+        self.sectors.get(sector).copied().ok_or(Error::Hardware)
     }
 
     /// Address of `slot` in the logical `sector`.
-    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, ChildStoreError> {
-        let offset = slot.checked_mul(CHILD_JOURNAL_SLOT_SIZE).ok_or(ChildStoreError::Hardware)?;
+    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
+        let offset = slot.checked_mul(CHILD_JOURNAL_SLOT_SIZE).ok_or(Error::Hardware)?;
         offset_address(self.sector_start(sector)?, offset)
     }
 
@@ -1263,7 +1248,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         slot: usize,
         generation: u32,
         table: &PersistentChildTable,
-    ) -> Result<(), ChildStoreError> {
+    ) -> Result<(), Error> {
         table.validate()?;
 
         let mut record = [0xFF_u8; CHILD_JOURNAL_SLOT_SIZE];
@@ -1273,8 +1258,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         // place leaves the unused payload erased exactly as before.
         let (payload, _) = record[RECORD_ENCODED_OFFSET..]
             .split_first_chunk_mut::<MAX_ENCODED_CHILD_TABLE_LEN>()
-            .ok_or(ChildStoreError::Corrupt)?;
-        let encoded_len = u16::try_from(table.encode(payload)).or(Err(ChildStoreError::Corrupt))?;
+            .ok_or(Error::Corrupt)?;
+        let encoded_len = u16::try_from(table.encode(payload)).or(Err(Error::Corrupt))?;
         record[5..7].copy_from_slice(&encoded_len.to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
@@ -1284,7 +1269,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         let address = self.slot_address(sector, slot)?;
         // The commit marker is written *after* the prefix, so a crash between
         // the two leaves an uncommitted record that the scan ignores.
-        self.storage.write(address, &record[..RECORD_PREFIX_LEN]).or(Err(ChildStoreError::Hardware))?;
+        self.storage.write(address, &record[..RECORD_PREFIX_LEN]).or(Err(Error::Hardware))?;
         // TLSR8258 can only program from SRAM; stage the marker on the stack.
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
@@ -1292,15 +1277,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
                 offset_address(address, RECORD_COMMIT_OFFSET)?,
                 &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4],
             )
-            .or(Err(ChildStoreError::Hardware))?;
+            .or(Err(Error::Hardware))?;
 
         // Byte-exact read-back of the whole committed slot against the staged
         // record (header, payload, erased tail, CRC and commit marker).
         let mut chunk = [0_u8; READBACK_CHUNK];
         for (expected, offset) in record.as_chunks::<READBACK_CHUNK>().0.iter().zip((0..).step_by(READBACK_CHUNK)) {
-            self.storage.read(offset_address(address, offset)?, &mut chunk).or(Err(ChildStoreError::Hardware))?;
+            self.storage.read(offset_address(address, offset)?, &mut chunk).or(Err(Error::Hardware))?;
             if chunk != *expected {
-                return Err(ChildStoreError::Hardware);
+                return Err(Error::Hardware);
             }
         }
         Ok(())
@@ -1309,7 +1294,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableStore for ChildTableJournal<S, SECTOR_SIZE> {
     #[inline]
-    fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError> {
+    fn load(&mut self) -> Result<Option<PersistentChildTable>, Error> {
         self.ensure_scanned()?;
         Ok(self.cached.as_ref().map(|located| located.table.clone()))
     }
@@ -1318,27 +1303,27 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableStore for ChildTableJourna
     /// (it only holds older generations), one erase unit per call.
     #[cfg(feature = "journal-pre-erase")]
     #[inline]
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> {
+    fn pre_erase_step(&mut self) -> Result<bool, Error> {
         let Some(current) = self.cached.as_ref().map(|located| located.sector) else {
             return Ok(false);
         };
         let spare = other_sector(current);
         let start = self.sector_start(spare)?;
-        let size = u32::try_from(SECTOR_SIZE).or(Err(ChildStoreError::Hardware))?;
-        self.spare.step(&mut self.storage, spare, start, size).or(Err(ChildStoreError::Hardware))
+        let size = u32::try_from(SECTOR_SIZE).or(Err(Error::Hardware))?;
+        self.spare.step(&mut self.storage, spare, start, size).or(Err(Error::Hardware))
     }
 
     /// Without `journal-pre-erase` the rollover erases the spare sector
     /// itself.
     #[cfg(not(feature = "journal-pre-erase"))]
     #[inline]
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, Error> { Ok(false) }
 
     #[inline]
-    fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError> {
+    fn store(&mut self, table: &PersistentChildTable) -> Result<(), Error> {
         let current = self.current_location()?;
         let generation = match current {
-            Some((generation, _)) => generation.checked_add(1).ok_or(ChildStoreError::GenerationExhausted)?,
+            Some((generation, _)) => generation.checked_add(1).ok_or(Error::GenerationExhausted)?,
             None => 0,
         };
 
@@ -1387,8 +1372,8 @@ const fn low_byte(value: usize) -> u8 {
 }
 
 /// `offset` bytes after the flash address `base`.
-fn offset_address(base: u32, offset: usize) -> Result<u32, ChildStoreError> {
-    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(ChildStoreError::Hardware)
+fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
+    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(Error::Hardware)
 }
 
 /// The logical sector (0 or 1) that is not `sector`.
@@ -1428,9 +1413,9 @@ mod tests {
         CHILD_ENTRY_LEN,
         CHILD_JOURNAL_SECTOR_SIZE,
         CHILD_JOURNAL_SLOT_SIZE,
-        ChildStoreError,
         ChildTableJournal,
         ChildTableStore as _,
+        Error,
         LEGACY_CHILD_ENTRY_LEN,
         MAX_ENCODED_CHILD_TABLE_LEN,
         MAX_PERSISTED_CHILDREN,
@@ -1674,7 +1659,7 @@ mod tests {
     fn a_misconfigured_geometry_is_reported_rather_than_silently_accepted() {
         // Overlapping sectors: no durable persistence is possible.
         let mut store = ChildTableJournal::new(MockFlash::new(), 0, 0);
-        assert_eq!(store.load(), Err(ChildStoreError::Hardware));
+        assert_eq!(store.load(), Err(Error::Hardware));
     }
 
     #[test]
@@ -1687,7 +1672,7 @@ mod tests {
         // Fail the *commit* write (the second program of the next store).
         flash.programs_before_failure = Some(1);
         let mut failing = journal(flash);
-        assert_eq!(failing.store(&table(&[child(9, 0x0009, 0)])), Err(ChildStoreError::Hardware));
+        assert_eq!(failing.store(&table(&[child(9, 0x0009, 0)])), Err(Error::Hardware));
         // Reopen: the interrupted record has no commit marker, so the last
         // good generation survives intact.
         let mut reopened = journal(failing.into_storage());
@@ -1738,7 +1723,7 @@ mod tests {
         undefined_timeout[21] = 15;
         assert_eq!(
             PersistentChildTable::decode(assert_some!(undefined_timeout.get(..undefined_len), "the table fits")),
-            Err(ChildStoreError::Corrupt),
+            Err(Error::Corrupt),
             "timeout enumeration 15 is undefined"
         );
 
@@ -1749,24 +1734,24 @@ mod tests {
         zero_short[19] = 0; // clear the short low/high bytes
         assert_eq!(
             PersistentChildTable::decode(assert_some!(zero_short.get(..zero_len), "the table fits")),
-            Err(ChildStoreError::Corrupt)
+            Err(Error::Corrupt)
         );
 
         // Truncated payload / wrong length.
         let mut good = [0_u8; MAX_ENCODED_CHILD_TABLE_LEN];
         let good_len = table(&[child(1, 0x0002, 8)]).encode(&mut good);
         let truncated = assert_some!(good_len.checked_sub(1).and_then(|end| good.get(..end)), "the table fits");
-        assert_eq!(PersistentChildTable::decode(truncated), Err(ChildStoreError::Corrupt));
+        assert_eq!(PersistentChildTable::decode(truncated), Err(Error::Corrupt));
 
         // Duplicate short address is rejected by table validation.
         let dup = table(&[child(1, 0x0002, 8), child(2, 0x0002, 8)]);
-        assert_eq!(dup.validate(), Err(ChildStoreError::Corrupt));
+        assert_eq!(dup.validate(), Err(Error::Corrupt));
     }
 
     #[test]
     fn default_journal_rejects_8k_erase_pages() {
         let mut store = ChildTableJournal::new(PageFlash8K::new(), 0, SECOND_PAGE);
-        assert_eq!(store.load(), Err(ChildStoreError::Hardware));
+        assert_eq!(store.load(), Err(Error::Hardware));
     }
 
     #[test]
@@ -1871,9 +1856,9 @@ mod tests {
         let mut flash = store.into_storage();
         flash.fail_reads = true;
         let mut reopened = journal(flash);
-        assert_eq!(reopened.load(), Err(ChildStoreError::Hardware));
+        assert_eq!(reopened.load(), Err(Error::Hardware));
         assert!(reopened.cached.is_none() && !reopened.scanned, "a failed scan caches nothing");
-        assert_eq!(reopened.store(&good), Err(ChildStoreError::Hardware));
+        assert_eq!(reopened.store(&good), Err(Error::Hardware));
         reopened.storage.fail_reads = false;
         assert_eq!(reopened.load(), Ok(Some(good)));
     }
@@ -1885,7 +1870,7 @@ mod tests {
         assert_ok!(store.store(&good));
         // Corrupt one payload byte of the next record (slot 1) silently.
         store.storage.drop_program_at = Some(CHILD_JOURNAL_SLOT_SIZE + RECORD_ENCODED_OFFSET);
-        assert_eq!(store.store(&table(&[child(2, 0x0003, 8)])), Err(ChildStoreError::Hardware));
+        assert_eq!(store.store(&table(&[child(2, 0x0003, 8)])), Err(Error::Hardware));
         assert!(store.cached.is_none() && !store.scanned, "a failed verification drops the cache");
         store.storage.drop_program_at = None;
         assert_eq!(store.load(), Ok(Some(good.clone())));
@@ -1919,7 +1904,7 @@ mod tests {
         let mut flash = store.into_storage();
         flash.programs_before_failure = Some(1);
         let mut failing = journal_8k(flash);
-        assert_eq!(failing.store(&table(&[child(9, 0x0009, 0)])), Err(ChildStoreError::Hardware));
+        assert_eq!(failing.store(&table(&[child(9, 0x0009, 0)])), Err(Error::Hardware));
         let mut recovered = failing.into_storage();
         recovered.programs_before_failure = None;
         let mut reopened = journal_8k(recovered);
@@ -2065,7 +2050,7 @@ mod tests {
         let mut overflow = full.clone();
         let mut extra = child(0xFE, 0x7FFE, 8);
         extra.ieee_address[7] = 0x5D;
-        assert_eq!(overflow.push(extra), Err(ChildStoreError::Full));
+        assert_eq!(overflow.push(extra), Err(Error::Full));
 
         let mut store = journal_8k(PageFlash8K::new());
         for _ in 0..=Journal8K::SLOTS_PER_SECTOR * 2 {
@@ -2190,10 +2175,10 @@ mod tests {
     }
 
     /// `table` encoded and decoded again.
-    fn reencode(table: &PersistentChildTable) -> Result<PersistentChildTable, ChildStoreError> {
+    fn reencode(table: &PersistentChildTable) -> Result<PersistentChildTable, Error> {
         let mut encoded = [0_u8; MAX_ENCODED_CHILD_TABLE_LEN];
         let len = table.encode(&mut encoded);
-        PersistentChildTable::decode(encoded.get(..len).ok_or(ChildStoreError::Corrupt)?)
+        PersistentChildTable::decode(encoded.get(..len).ok_or(Error::Corrupt)?)
     }
 
     /// The bytes of `slot` in the logical `sector` of `flash`.

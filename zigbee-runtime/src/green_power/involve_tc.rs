@@ -1,7 +1,7 @@
 //! gpsSecurityLevel InvolveTC from how this node joined
 //! (`green-power-involve-tc`, gecko_sdk `writeInvolveTCBit`).
 
-use crate::{ZigbeeDevice, role::DeviceRole};
+use crate::{ZigbeeDevice, role};
 use zigbee_bdb::attributes::NodeJoinLinkKeyType;
 use zigbee_gp::sink::JoinKind;
 use zigbee_mac::MacDriver;
@@ -14,7 +14,7 @@ use zigbee_nwk::DeviceType;
 impl<M, R> ZigbeeDevice<M, R>
 where
     M: MacDriver,
-    R: DeviceRole,
+    R: role::Device,
 {
     /// How this node joined its network, as `InvolveTC` needs it: the
     /// coordinator, or the node holding the Trust Center address, is the

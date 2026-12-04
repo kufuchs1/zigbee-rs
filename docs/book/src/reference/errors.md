@@ -405,7 +405,7 @@ High-level errors from device start / join / leave operations.
 |---------|---------|
 | `InitFailed` | BDB initialization failed |
 | `CommissioningFailed(BdbStatus)` | BDB commissioning failed with a specific `BdbStatus` cause |
-| `PersistenceFailed(SecurityStoreError)` | Durable security-state storage failed |
+| `PersistenceFailed(security_store::Error)` | Durable security-state storage failed |
 
 ### `SendError`
 
@@ -424,28 +424,28 @@ Errors while sending application ZCL traffic.
 
 **Crate:** `zigbee-runtime` · **File:** `builder.rs`
 
-Returned by the `DeviceBuilder::try_build*` methods (the plain `build*`
+Returned by the `builder::Device::try_build*` methods (the plain `build*`
 methods panic instead).
 
 | Variant | Meaning |
 |---------|---------|
 | `RoleRejectsDeviceType { role, device_type }` | The build role does not accept the configured `DeviceType` |
 
-### `NodeError` / `ProfileError`
+### `node::Error` / `profile::Error`
 
 **Crate:** `zigbee-runtime` · **Files:** `node.rs`, `profile/mod.rs`
 
-`NodeError` is returned by `ZigbeeNode` operations such as `process_incoming`; `ProfileError` comes from application profiles.
+`node::Error` is returned by `node::Node` operations such as `process_incoming`; `profile::Error` comes from application profiles.
 
 | Enum | Variant | Meaning |
 |------|---------|---------|
-| `NodeError` | `Profile(ProfileError)` | The application profile was rejected |
-| `NodeError` | `Persistence(SecurityStoreError)` | Durable security-state storage failed |
-| `ProfileError` | `TooManyClusters` | The profile's clusters do not fit the `ClusterRef` list |
-| `ProfileError` | `EndpointMismatch { profile_endpoint, component_endpoint }` | A wrapped component (e.g. `WithOta`) uses a different endpoint than the profile |
-| `ProfileError` | `Reporting(ZclStatus)` | Installing a default reporting configuration failed |
+| `node::Error` | `Profile(profile::Error)` | The application profile was rejected |
+| `node::Error` | `Persistence(security_store::Error)` | Durable security-state storage failed |
+| `profile::Error` | `TooManyClusters` | The profile's clusters do not fit the `ClusterRef` list |
+| `profile::Error` | `EndpointMismatch { profile_endpoint, component_endpoint }` | A wrapped component (e.g. `WithOta`) uses a different endpoint than the profile |
+| `profile::Error` | `Reporting(ZclStatus)` | Installing a default reporting configuration failed |
 
-### `SecurityStoreError`
+### `security_store::Error`
 
 **Crate:** `zigbee-runtime` · **File:** `security_store.rs`
 

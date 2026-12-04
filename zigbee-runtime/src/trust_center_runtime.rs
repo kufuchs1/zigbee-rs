@@ -4,8 +4,9 @@
 use crate::security_store::RamSecurityStateStore;
 use crate::{
     role::Router,
-    security_store::{SecurityStateStore, SecurityStoreError},
+    security_store::{self, SecurityStateStore},
     trust_center_store::{
+        self,
         NetworkKeyRotation,
         NetworkKeyRotationPhase,
         PendingApplicationLinkKey,
@@ -14,7 +15,6 @@ use crate::{
         PersistentTrustCenterDevice,
         PersistentTrustCenterState,
         TrustCenterDeviceStore,
-        TrustCenterStoreError,
     },
 };
 #[cfg(feature = "host-passthrough")]
@@ -112,12 +112,7 @@ enum DeliveryProgress {
 /// Why a Trust Center runtime operation failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "router-app (apps/router) and kufuchs1/pmg24_rust (crates/ncp-core) name \
-              `trust_center_runtime::TrustCenterRuntimeError`; the rename belongs to a follow-up change"
-)]
-pub enum TrustCenterRuntimeError {
+pub enum Error {
     /// The APS layer refused a frame.
     Aps(ApsStatus),
     /// A frame counter range is exhausted.
@@ -143,13 +138,13 @@ pub enum TrustCenterRuntimeError {
     /// The NWK layer refused a frame.
     Nwk(NwkStatus),
     /// The replay or security journal failed.
-    Persistence(SecurityStoreError),
+    Persistence(security_store::Error),
     /// The Trust Center policy refused the operation.
     Policy(trust_center::Error),
     /// A unicast key update needs every router known, and one is not.
     RouterListIncomplete,
     /// The Trust Center journal failed.
-    Store(TrustCenterStoreError),
+    Store(trust_center_store::Error),
 }
 
 /// Owns the authoritative per-device Trust Center state for one Coordinator.
@@ -171,7 +166,7 @@ pub struct TrustCenterRuntime<S> {
     /// Monotonic time of the previous poll.
     last_poll_us: u32,
     /// The last deferred transmission failure.
-    last_transport_error: Option<TrustCenterRuntimeError>,
+    last_transport_error: Option<Error>,
     /// `state` is the live, durably committed state.
     live: bool,
     /// When the last network key switch started, while its broadcasts may
@@ -268,19 +263,19 @@ struct HostEvents {
     queue:   Deque<TrustCenterHostEvent, TRUST_CENTER_HOST_EVENTS>,
 }
 
-impl From<TrustCenterStoreError> for TrustCenterRuntimeError {
+impl From<trust_center_store::Error> for Error {
     #[inline]
-    fn from(error: TrustCenterStoreError) -> Self { Self::Store(error) }
+    fn from(error: trust_center_store::Error) -> Self { Self::Store(error) }
 }
 
-impl From<trust_center::Error> for TrustCenterRuntimeError {
+impl From<trust_center::Error> for Error {
     #[inline]
     fn from(error: trust_center::Error) -> Self { Self::Policy(error) }
 }
 
-impl From<SecurityStoreError> for TrustCenterRuntimeError {
+impl From<security_store::Error> for Error {
     #[inline]
-    fn from(error: SecurityStoreError) -> Self { Self::Persistence(error) }
+    fn from(error: security_store::Error) -> Self { Self::Persistence(error) }
 }
 
 #[cfg(feature = "host-passthrough")]
@@ -345,23 +340,19 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization,
-    /// [`TrustCenterRuntimeError::NetworkKeyRotationNotPrepared`] without a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization,
+    /// [`Error::NetworkKeyRotationNotPrepared`] without a
     /// rotation to activate,
-    /// [`TrustCenterRuntimeError::NetworkKeyActivationFailed`] if the key
+    /// [`Error::NetworkKeyActivationFailed`] if the key
     /// cannot be switched to.
     #[inline]
-    pub fn activate_pending_network_key<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<bool, TrustCenterRuntimeError>
+    pub fn activate_pending_network_key<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<bool, Error>
     where
         M: MacDriver,
     {
         self.require_initialized_network(device)?;
-        let target_sequence =
-            self.pending_network_key_activation().ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
+        let target_sequence = self.pending_network_key_activation().ok_or(Error::NetworkKeyRotationNotPrepared)?;
         let nwk = device.aps_mut().nwk_mut();
         let already_active = nwk.security().active_key().is_some_and(|entry| entry.seq_number == target_sequence)
             && nwk.nib().active_key_seq_number == target_sequence;
@@ -369,7 +360,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Ok(false);
         }
         if !nwk.switch_active_network_key(target_sequence) {
-            return Err(TrustCenterRuntimeError::NetworkKeyActivationFailed);
+            return Err(Error::NetworkKeyActivationFailed);
         }
         Ok(true)
     }
@@ -379,8 +370,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, a
     /// refused pair, or a failed journal commit.
     #[inline]
     pub fn allow_application_key_request<M>(
@@ -388,7 +379,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &ZigbeeDevice<M>,
         initiator_address: IeeeAddress,
         responder_address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -406,7 +397,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     const fn cancel_delivery(&mut self) { self.pending_delivery = None; }
 
     /// Durably commit the APS counters of the live keys when they moved.
-    fn checkpoint_live_counters<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    fn checkpoint_live_counters<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -420,7 +411,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Durably commit the policy table's changes to the stored devices
     /// (only the location of a device in a link-key exchange) and the live
     /// APS counters.
-    fn checkpoint_table<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    fn checkpoint_table<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -460,9 +451,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::Store`] if the journal cannot be cleared.
+    /// [`Error::Store`] if the journal cannot be cleared.
     #[inline]
-    pub fn clear<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    pub fn clear<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -492,7 +483,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Durably commit the live state after an in-place mutation. A failed
     /// store re-synchronises the live state from the journal
     /// ([`Self::discard`]), so RAM never runs ahead of flash.
-    fn commit(&mut self) -> Result<(), TrustCenterRuntimeError> {
+    fn commit(&mut self) -> Result<(), Error> {
         if let Err(error) = self.store.store(&self.state) {
             self.discard();
             return Err(error.into());
@@ -507,7 +498,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         address: IeeeAddress,
         status: u8,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -518,7 +509,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         if status == 0 {
             if let Some(pending) = stored.pending_link_key {
                 if !pending.transported || table_device.link_key != pending.key {
-                    return Err(TrustCenterRuntimeError::Policy(trust_center::Error::RequestNotPermitted));
+                    return Err(Error::Policy(trust_center::Error::RequestNotPermitted));
                 }
                 stored.device = table_device;
                 stored.outgoing_frame_counter = pending.outgoing_frame_counter;
@@ -529,7 +520,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             } else if stored.device.link_key != table_device.link_key
                 || table_device.key_attributes != trust_center::KeyAttributes::Verified
             {
-                return Err(TrustCenterRuntimeError::Policy(trust_center::Error::RequestNotPermitted));
+                return Err(Error::Policy(trust_center::Error::RequestNotPermitted));
             } else {
                 stored.device = table_device;
             }
@@ -570,23 +561,18 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Durably commit `limit`, then install `start..limit` as the live
     /// reservation. Nothing is installed if the commit fails.
     #[cfg(feature = "global-aps-counter")]
-    fn commit_global_aps<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        start: u32,
-        limit: u32,
-    ) -> Result<(), TrustCenterRuntimeError>
+    fn commit_global_aps<M>(&mut self, device: &mut ZigbeeDevice<M>, start: u32, limit: u32) -> Result<(), Error>
     where
         M: MacDriver,
     {
         let state = live_mut(&mut self.state, self.live)?;
         if !state.set_global_aps_limit(limit) {
-            return Err(TrustCenterRuntimeError::CounterExhausted);
+            return Err(Error::CounterExhausted);
         }
         self.commit()?;
         self.global_aps_commits = self.global_aps_commits.wrapping_add(1);
         if !device.aps_mut().security_mut().set_global_outgoing_counter(start, limit) {
-            return Err(TrustCenterRuntimeError::CounterExhausted);
+            return Err(Error::CounterExhausted);
         }
         Ok(())
     }
@@ -596,13 +582,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization,
-    /// [`TrustCenterRuntimeError::NetworkKeyRotationInProgress`],
-    /// [`TrustCenterRuntimeError::RouterListIncomplete`] for a unicast
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization,
+    /// [`Error::NetworkKeyRotationInProgress`],
+    /// [`Error::RouterListIncomplete`] for a unicast
     /// update,
-    /// [`TrustCenterRuntimeError::MissingNetworkKey`],
-    /// [`TrustCenterRuntimeError::NetworkKeyRotationNotPrepared`] without the
+    /// [`Error::MissingNetworkKey`],
+    /// [`Error::NetworkKeyRotationNotPrepared`] without the
     /// staged next key, or a failed journal commit.
     #[inline]
     pub fn commit_network_key_rotation<M>(
@@ -610,14 +596,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &ZigbeeDevice<M>,
         target_sequence: u8,
         method: NetworkKeyUpdateMethod,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
         self.require_initialized_network(device)?;
         let state = live_mut(&mut self.state, self.live)?;
         if state.rotation().is_some() {
-            return Err(TrustCenterRuntimeError::NetworkKeyRotationInProgress);
+            return Err(Error::NetworkKeyRotationInProgress);
         }
         if method == NetworkKeyUpdateMethod::Unicast
             && state.devices().iter().any(|stored| {
@@ -627,15 +613,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     && stored.is_router.is_none()
             })
         {
-            return Err(TrustCenterRuntimeError::RouterListIncomplete);
+            return Err(Error::RouterListIncomplete);
         }
         let security = device.aps().nwk().security();
-        let active_sequence =
-            security.active_key().map(|entry| entry.seq_number).ok_or(TrustCenterRuntimeError::MissingNetworkKey)?;
+        let active_sequence = security.active_key().map(|entry| entry.seq_number).ok_or(Error::MissingNetworkKey)?;
         if target_sequence != active_sequence.wrapping_add(1)
             || security.staged_key().is_none_or(|entry| entry.seq_number != target_sequence)
         {
-            return Err(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared);
+            return Err(Error::NetworkKeyRotationNotPrepared);
         }
         state.set_rotation(Some(NetworkKeyRotation {
             phase: NetworkKeyRotationPhase::Distributing,
@@ -659,7 +644,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// A failed journal write.
     #[cfg(feature = "journal-pre-erase")]
     #[inline]
-    pub fn compact_journal(&mut self) -> Result<bool, TrustCenterRuntimeError> {
+    pub fn compact_journal(&mut self) -> Result<bool, Error> {
         if !self.is_initialized() || !self.store.wants_compaction() {
             return Ok(false);
         }
@@ -673,7 +658,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Queue acceptance (including a remote parent's Tunnel acceptance) is
     /// not delivery. Only authenticated child traffic closes the durable
     /// intent.
-    fn complete_initial_network_key(&mut self, address: IeeeAddress) -> Result<(), TrustCenterRuntimeError> {
+    fn complete_initial_network_key(&mut self, address: IeeeAddress) -> Result<(), Error> {
         let state = live_mut(&mut self.state, self.live)?;
         if let Some(stored) = state.device_mut(&address)
             && stored.network_key_pending
@@ -699,9 +684,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization,
-    /// [`TrustCenterRuntimeError::NetworkKeyActivationFailed`] before the
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization,
+    /// [`Error::NetworkKeyActivationFailed`] before the
     /// target key is active, a failed security-state refresh, or a failed
     /// journal commit.
     #[inline]
@@ -709,19 +694,18 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         replay_store: &mut R,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
         R: SecurityStateStore,
     {
         self.require_initialized_network(device)?;
-        let target_sequence =
-            self.pending_network_key_activation().ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
+        let target_sequence = self.pending_network_key_activation().ok_or(Error::NetworkKeyRotationNotPrepared)?;
         let nwk = device.aps().nwk();
         if nwk.security().active_key().is_none_or(|entry| entry.seq_number != target_sequence)
             || nwk.nib().active_key_seq_number != target_sequence
         {
-            return Err(TrustCenterRuntimeError::NetworkKeyActivationFailed);
+            return Err(Error::NetworkKeyActivationFailed);
         }
         // A sleepy peer may have stored the new key without seeing Switch-Key.
         // Retain the old key until the next staged update replaces its slot.
@@ -746,12 +730,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
         if self.pending_device_replay_tombstone != Some(address) {
-            return Err(TrustCenterRuntimeError::Policy(trust_center::Error::RequestNotPermitted));
+            return Err(Error::Policy(trust_center::Error::RequestNotPermitted));
         }
         self.revoke(device, address)?;
         self.pending_device_replay_tombstone = None;
@@ -760,13 +744,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Keep a transport failure for a later retry
     /// ([`Self::last_transport_error`]) and pass any other error on.
-    fn defer_transport_error(
-        &mut self,
-        result: Result<(), TrustCenterRuntimeError>,
-    ) -> Result<(), TrustCenterRuntimeError> {
+    fn defer_transport_error(&mut self, result: Result<(), Error>) -> Result<(), Error> {
         match result {
             Ok(()) => Ok(()),
-            Err(error @ (TrustCenterRuntimeError::Aps(_) | TrustCenterRuntimeError::Nwk(_))) => {
+            Err(error @ (Error::Aps(_) | Error::Nwk(_))) => {
                 log::warn!("Trust Center transaction deferred: {error:?}");
                 self.last_transport_error = Some(error);
                 Ok(())
@@ -790,8 +771,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, or a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, or a
     /// failed journal commit.
     #[inline]
     pub fn deny_application_key_request<M>(
@@ -799,7 +780,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &ZigbeeDevice<M>,
         initiator_address: &IeeeAddress,
         responder_address: &IeeeAddress,
-    ) -> Result<bool, TrustCenterRuntimeError>
+    ) -> Result<bool, Error>
     where
         M: MacDriver,
     {
@@ -829,11 +810,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Trust Center in hashed mode gave it, when a restore kept that Trust
     /// Center's root ([`Self::set_ezsp_hashed_link_key_root`]).
     #[cfg(feature = "ncp-capacity")]
-    fn derive_unknown_ezsp_key<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    fn derive_unknown_ezsp_key<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -860,7 +837,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// The stored short address of `address`.
-    fn device_short(&self, address: IeeeAddress) -> Result<ShortAddress, TrustCenterRuntimeError> {
+    fn device_short(&self, address: IeeeAddress) -> Result<ShortAddress, Error> {
         live_ref(&self.state, self.live)
             .and_then(|state| state.device(&address))
             .map(|stored| stored.device.short_address)
@@ -890,7 +867,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// `bdbTrustCenterRequireKeyExchange` is FALSE (the device keeps its
     /// admission key). Drop the persisted replacement as well so it is not
     /// resurrected on restore.
-    fn discard_abandoned_link_keys(&mut self) -> Result<(), TrustCenterRuntimeError> {
+    fn discard_abandoned_link_keys(&mut self) -> Result<(), Error> {
         let Some(state) = live_mut(&mut self.state, self.live).ok() else {
             return Ok(());
         };
@@ -917,7 +894,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// Durably drop the pending application link key and its delivery.
-    fn drop_application_link_key(&mut self) -> Result<(), TrustCenterRuntimeError> {
+    fn drop_application_link_key(&mut self) -> Result<(), Error> {
         let state = live_mut(&mut self.state, self.live)?;
         state.set_pending_application_key(None);
         self.commit()?;
@@ -935,11 +912,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// One global reservation covers every key: per-key counters are unused.
     #[cfg(feature = "global-aps-counter")]
-    fn ensure_counter_available<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        _address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    fn ensure_counter_available<M>(&mut self, device: &mut ZigbeeDevice<M>, _address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -949,11 +922,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Reserve a fresh counter range for the key of `address` when it is
     /// exhausted.
     #[cfg(not(feature = "global-aps-counter"))]
-    fn ensure_counter_available<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    fn ensure_counter_available<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -980,7 +949,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         action: trust_center::Action,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1050,7 +1019,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// both partners within [`APPLICATION_LINK_KEY_TIMEOUT_SECS`] (counted
     /// from its staging, or from the first poll after a reboot): it is the
     /// only one, and while it is pending every other pair is refused.
-    fn expire_application_link_key<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    fn expire_application_link_key<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1124,15 +1093,11 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, or a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, or a
     /// failed journal commit.
     #[inline]
-    pub fn forget_device<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        address: IeeeAddress,
-    ) -> Result<bool, TrustCenterRuntimeError>
+    pub fn forget_device<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<bool, Error>
     where
         M: MacDriver,
     {
@@ -1161,8 +1126,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, or a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, or a
     /// failed journal commit.
     #[inline]
     pub fn handle_device_announce<M>(
@@ -1171,7 +1136,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         address: IeeeAddress,
         short_address: ShortAddress,
         capabilities: u8,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1215,8 +1180,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, a
     /// failed journal commit or counter reservation. Transport failures are
     /// deferred ([`Self::last_transport_error`]).
     #[inline]
@@ -1224,7 +1189,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         indication: apsme::SecurityIndication,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1266,7 +1231,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         mut policy: trust_center::Policy,
         indication: apsme::RequestKeyIndication,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1348,7 +1313,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         mut policy: trust_center::Policy,
         indication: apsme::UpdateDeviceIndication,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1461,7 +1426,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         indication: apsme::VerifyKeyIndication,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1512,7 +1477,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// external replay log still use the very same initialization path; there
     /// is no journal-bypassing production API.
     #[cfg(test)]
-    async fn initialize<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    async fn initialize<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1525,15 +1490,15 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] off a coordinator network,
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] off a coordinator network,
     /// a journal or replay-log failure, an exhausted counter or key table.
     #[inline]
     pub async fn initialize_with_security_store<M, R>(
         &mut self,
         device: &mut ZigbeeDevice<M>,
         replay_store: &mut R,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
         R: SecurityStateStore,
@@ -1545,17 +1510,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 && rotation.phase != NetworkKeyRotationPhase::Activating
         }) && !device.begin_network_key_forwarding(replay_store)?
         {
-            return Err(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared);
+            return Err(Error::NetworkKeyRotationNotPrepared);
         }
         self.resume_after_replay_restore(device).await
     }
 
     /// Install the stored key of `address` in the APS key table.
-    fn install_live_key<M>(
-        &self,
-        device: &mut ZigbeeDevice<M>,
-        address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    fn install_live_key<M>(&self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1573,7 +1534,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// The transport failure that deferred a transaction during the last
     /// resumption, if any.
     #[inline]
-    pub const fn last_transport_error(&self) -> Option<TrustCenterRuntimeError> { self.last_transport_error }
+    pub const fn last_transport_error(&self) -> Option<Error> { self.last_transport_error }
 
     /// The live persistent state, if initialized.
     #[cfg(test)]
@@ -1583,14 +1544,11 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// one from the durable limit if it was dropped, extend it when fewer
     /// than [`GLOBAL_APS_LOW_WATER`] values remain.
     #[cfg(feature = "global-aps-counter")]
-    fn maintain_global_aps_reservation<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<(), TrustCenterRuntimeError>
+    fn maintain_global_aps_reservation<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
-        let state = live_ref(&self.state, self.live).ok_or(TrustCenterRuntimeError::NotJoined)?;
+        let state = live_ref(&self.state, self.live).ok_or(Error::NotJoined)?;
         match device.aps().security().global_outgoing_counter() {
             None => {
                 let start = global_aps_start(state, device);
@@ -1660,7 +1618,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// A failed journal read.
     #[cfg(feature = "global-aps-counter")]
     #[inline]
-    pub fn outgoing_aps_bound<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<u32, TrustCenterRuntimeError>
+    pub fn outgoing_aps_bound<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<u32, Error>
     where
         M: MacDriver,
     {
@@ -1723,12 +1681,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, a
     /// failed journal commit or counter reservation. Transport failures are
     /// deferred ([`Self::last_transport_error`]).
     #[inline]
-    pub async fn poll<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    pub async fn poll<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1770,34 +1728,26 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization,
-    /// [`TrustCenterRuntimeError::NetworkKeyRotationInProgress`],
-    /// [`TrustCenterRuntimeError::MissingNetworkKey`],
-    /// [`TrustCenterRuntimeError::NetworkKeyRotationCooldown`] while the
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization,
+    /// [`Error::NetworkKeyRotationInProgress`],
+    /// [`Error::MissingNetworkKey`],
+    /// [`Error::NetworkKeyRotationCooldown`] while the
     /// previous broadcasts may still be in flight,
-    /// [`TrustCenterRuntimeError::EntropyUnavailable`], or
-    /// [`TrustCenterRuntimeError::NetworkKeyActivationFailed`] if the key
+    /// [`Error::EntropyUnavailable`], or
+    /// [`Error::NetworkKeyActivationFailed`] if the key
     /// cannot be staged.
     #[inline]
-    pub fn prepare_network_key_rotation<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<u8, TrustCenterRuntimeError>
+    pub fn prepare_network_key_rotation<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<u8, Error>
     where
         M: MacDriver,
     {
         self.require_initialized_network(device)?;
         if live_ref(&self.state, self.live).is_some_and(|state| state.rotation().is_some()) {
-            return Err(TrustCenterRuntimeError::NetworkKeyRotationInProgress);
+            return Err(Error::NetworkKeyRotationInProgress);
         }
-        let active_sequence = device
-            .aps()
-            .nwk()
-            .security()
-            .active_key()
-            .map(|entry| entry.seq_number)
-            .ok_or(TrustCenterRuntimeError::MissingNetworkKey)?;
+        let active_sequence =
+            device.aps().nwk().security().active_key().map(|entry| entry.seq_number).ok_or(Error::MissingNetworkKey)?;
         let target_sequence = active_sequence.wrapping_add(1);
         if device.aps().nwk().security().staged_key().is_some_and(|entry| entry.seq_number == target_sequence) {
             return Ok(target_sequence);
@@ -1809,15 +1759,15 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         if let Some(started) = self.network_key_cooldown_started {
             let cooldown_us = u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000;
             if device.mac().monotonic_micros().wrapping_sub(started) < cooldown_us {
-                return Err(TrustCenterRuntimeError::NetworkKeyRotationCooldown);
+                return Err(Error::NetworkKeyRotationCooldown);
             }
             self.network_key_cooldown_started = None;
         }
 
         let mut key = [0_u8; 16];
-        device.mac_mut().fill_random(&mut key).map_err(|_entropy| TrustCenterRuntimeError::EntropyUnavailable)?;
+        device.mac_mut().fill_random(&mut key).map_err(|_entropy| Error::EntropyUnavailable)?;
         if !device.aps_mut().nwk_mut().security_mut().stage_network_key(key, target_sequence) {
-            return Err(TrustCenterRuntimeError::NetworkKeyActivationFailed);
+            return Err(Error::NetworkKeyActivationFailed);
         }
         Ok(target_sequence)
     }
@@ -1826,8 +1776,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, an
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, an
     /// invalid install code, a full table, or a failed journal commit.
     #[inline]
     pub fn provision_install_code<M>(
@@ -1835,7 +1785,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         address: IeeeAddress,
         install_code: &[u8],
-    ) -> Result<[u8; 16], TrustCenterRuntimeError>
+    ) -> Result<[u8; 16], Error>
     where
         M: MacDriver,
     {
@@ -1849,8 +1799,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, a
     /// full table, or a failed journal commit.
     #[inline]
     pub fn provision_link_key<M>(
@@ -1858,7 +1808,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         address: IeeeAddress,
         key: [u8; 16],
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1873,17 +1823,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization,
-    /// [`TrustCenterRuntimeError::CounterExhausted`], or a failed journal
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization,
+    /// [`Error::CounterExhausted`], or a failed journal
     /// commit.
     #[cfg(feature = "global-aps-counter")]
     #[inline]
-    pub fn raise_global_aps_floor<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        floor: u32,
-    ) -> Result<(), TrustCenterRuntimeError>
+    pub fn raise_global_aps_floor<M>(&mut self, device: &mut ZigbeeDevice<M>, floor: u32) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1893,7 +1839,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         if live.is_some() && floor <= current {
             return Ok(());
         }
-        let state = live_ref(&self.state, self.live).ok_or(TrustCenterRuntimeError::NotJoined)?;
+        let state = live_ref(&self.state, self.live).ok_or(Error::NotJoined)?;
         let start = floor.max(current).max(state.global_aps_limit());
         self.commit_global_aps(device, start, reserve_end(start)?)
     }
@@ -1928,7 +1874,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Refuse unless the runtime is initialized for the coordinator's
     /// current network.
-    fn require_initialized_network<M>(&self, device: &ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    fn require_initialized_network<M>(&self, device: &ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1938,7 +1884,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         {
             Ok(())
         } else {
-            Err(TrustCenterRuntimeError::NotJoined)
+            Err(Error::NotJoined)
         }
     }
 
@@ -1948,7 +1894,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// The caller must restore the durable replay journal and then call
     /// [`Self::resume_after_replay_restore`] before exposing the coordinator
     /// receive loop.
-    fn restore_before_replay<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    fn restore_before_replay<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -1990,7 +1936,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let global_start = {
             let start = global_aps_start(state, device);
             if !state.set_global_aps_limit(reserve_end(start)?) {
-                return Err(TrustCenterRuntimeError::CounterExhausted);
+                return Err(Error::CounterExhausted);
             }
             start
         };
@@ -2002,7 +1948,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         {
             self.global_aps_commits = self.global_aps_commits.wrapping_add(1);
             if !device.aps_mut().security_mut().set_global_outgoing_counter(global_start, state.global_aps_limit()) {
-                return Err(TrustCenterRuntimeError::CounterExhausted);
+                return Err(Error::CounterExhausted);
             }
         }
         self.live = true;
@@ -2021,9 +1967,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization,
-    /// [`TrustCenterRuntimeError::EntropyUnavailable`] for an unknown key, a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization,
+    /// [`Error::EntropyUnavailable`] for an unknown key, a
     /// full table, or a failed journal commit.
     #[inline]
     pub fn restore_link_key<M>(
@@ -2034,7 +1980,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         origin: trust_center::KeyOrigin,
         attributes: trust_center::KeyAttributes,
         location: Option<(IeeeAddress, ShortAddress)>,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2047,8 +1993,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// Realign the policy table entry of `address` with the durable state.
-    fn restore_policy_device_from_state(&mut self, address: IeeeAddress) -> Result<(), TrustCenterRuntimeError> {
-        let state = live_ref(&self.state, self.live).ok_or(TrustCenterRuntimeError::NotJoined)?;
+    fn restore_policy_device_from_state(&mut self, address: IeeeAddress) -> Result<(), Error> {
+        let state = live_ref(&self.state, self.live).ok_or(Error::NotJoined)?;
         if let Some(stored) = state.device(&address) {
             self.table.restore_device(stored.device)?;
             if let Some(pending) = stored.pending_link_key {
@@ -2066,15 +2012,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Resume durable Trust Center transactions after replay floors have been
     /// re-applied against the restored per-device keys.
-    async fn resume_after_replay_restore<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<(), TrustCenterRuntimeError>
+    async fn resume_after_replay_restore<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
         if !self.live {
-            return Err(TrustCenterRuntimeError::NotJoined);
+            return Err(Error::NotJoined);
         }
         if !self.initialization_pending {
             return Ok(());
@@ -2089,10 +2032,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// Deliver the pending application link key to each partner in turn.
-    async fn resume_application_link_key<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<(), TrustCenterRuntimeError>
+    async fn resume_application_link_key<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2135,7 +2075,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                             true,
                         )
                         .await
-                        .map_err(TrustCenterRuntimeError::Aps)?;
+                        .map_err(Error::Aps)?;
                     self.start_delivery(TrustCenterDeliveryKind::ApplicationKeyInitiator, pending.initiator_address);
                     self.checkpoint_live_counters(device)?;
                     return Ok(());
@@ -2165,7 +2105,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                             false,
                         )
                         .await
-                        .map_err(TrustCenterRuntimeError::Aps)?;
+                        .map_err(Error::Aps)?;
                     self.start_delivery(TrustCenterDeliveryKind::ApplicationKeyResponder, pending.responder_address);
                     self.checkpoint_live_counters(device)?;
                     return Ok(());
@@ -2180,11 +2120,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Send (or close after its submission) the Confirm-Key owed to
     /// `address`.
-    async fn resume_confirm_key<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    async fn resume_confirm_key<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2214,11 +2150,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             self.ensure_counter_available(device, address)?;
         }
         let destination_short = self.device_short(address)?;
-        device
-            .aps_mut()
-            .send_confirm_key_to(destination_short, &address, status, 0x04)
-            .await
-            .map_err(TrustCenterRuntimeError::Aps)?;
+        device.aps_mut().send_confirm_key_to(destination_short, &address, status, 0x04).await.map_err(Error::Aps)?;
         self.start_delivery(TrustCenterDeliveryKind::ConfirmKey, address);
         self.checkpoint_live_counters(device)?;
         Ok(())
@@ -2226,11 +2158,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Send the initial network key to `address` through its parent, paced
     /// by [`INITIAL_NETWORK_KEY_RETRY_US`].
-    async fn resume_network_key<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    async fn resume_network_key<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2252,8 +2180,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Ok(());
         }
         self.ensure_counter_available(device, address)?;
-        let network_key =
-            device.aps().nwk().security().active_key().cloned().ok_or(TrustCenterRuntimeError::MissingNetworkKey)?;
+        let network_key = device.aps().nwk().security().active_key().cloned().ok_or(Error::MissingNetworkKey)?;
         let local_ieee = device.aps().nwk().nib().ieee_address;
         let parent_short = if stored.device.parent_address == local_ieee {
             ShortAddress::COORDINATOR
@@ -2268,7 +2195,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         } else {
             self.initial_key_attempts
                 .push((address, now))
-                .map_err(|_full| TrustCenterRuntimeError::Store(TrustCenterStoreError::Full))?;
+                .map_err(|_full| Error::Store(trust_center_store::Error::Full))?;
         }
         device
             .aps_mut()
@@ -2281,16 +2208,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 network_key.seq_number,
             )
             .await
-            .map_err(TrustCenterRuntimeError::Aps)?;
+            .map_err(Error::Aps)?;
         self.checkpoint_live_counters(device)?;
         Ok(())
     }
 
     /// Advance the open network-key rotation as far as it can go now.
-    async fn resume_network_key_rotation<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-    ) -> Result<(), TrustCenterRuntimeError>
+    async fn resume_network_key_rotation<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2306,7 +2230,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                         .security()
                         .key_by_seq(rotation.target_sequence)
                         .map(|entry| entry.key)
-                        .ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
+                        .ok_or(Error::NetworkKeyRotationNotPrepared)?;
                     let local_ieee = device.aps().nwk().nib().ieee_address;
                     let unicast_target = if rotation.method == NetworkKeyUpdateMethod::Broadcast {
                         device
@@ -2320,7 +2244,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                                 &local_ieee,
                             )
                             .await
-                            .map_err(TrustCenterRuntimeError::Aps)?;
+                            .map_err(Error::Aps)?;
                         None
                     } else {
                         live_ref(&self.state, self.live).and_then(|state| {
@@ -2351,7 +2275,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                                 &local_ieee,
                             )
                             .await
-                            .map_err(TrustCenterRuntimeError::Aps)?;
+                            .map_err(Error::Aps)?;
                         self.checkpoint_live_counters(device)?;
                         let state = live_mut(&mut self.state, self.live)?;
                         // The flag is set before validation: drop it on a
@@ -2387,7 +2311,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                         .aps_mut()
                         .send_switch_key(ShortAddress::BROADCAST_RX_ON_WHEN_IDLE, &[0xFF; 8], rotation.target_sequence)
                         .await
-                        .map_err(TrustCenterRuntimeError::Aps)?;
+                        .map_err(Error::Aps)?;
                     self.set_network_key_rotation_phase(NetworkKeyRotationPhase::Activating)?;
                 },
                 NetworkKeyRotationPhase::Activating => return Ok(()),
@@ -2397,11 +2321,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Resume every durable transaction; Confirm-Key transmission only when
     /// `resume_confirm_key` is set. Transport failures are deferred.
-    async fn resume_pending<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        resume_confirm_key: bool,
-    ) -> Result<(), TrustCenterRuntimeError>
+    async fn resume_pending<M>(&mut self, device: &mut ZigbeeDevice<M>, resume_confirm_key: bool) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2462,11 +2382,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Advance the removal of `address`: send the Remove-Device to its
     /// parent, or hand the revocation to the caller.
-    async fn resume_removal<M>(
-        &mut self,
-        device: &mut ZigbeeDevice<M>,
-        address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    async fn resume_removal<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2521,7 +2437,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2540,7 +2456,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             .aps_mut()
             .send_transport_key(stored.device.short_address, &address, 0x04, &pending.key, 0, &local_ieee)
             .await
-            .map_err(TrustCenterRuntimeError::Aps)?;
+            .map_err(Error::Aps)?;
 
         let join_timeout = device.bdb().attributes().trust_center_node_join_timeout;
         self.table.install_generated_trust_center_link_key(address, pending.key, join_timeout)?;
@@ -2552,7 +2468,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// Advance the oldest rejection of an unadmitted device.
-    async fn resume_unknown_removal<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), TrustCenterRuntimeError>
+    async fn resume_unknown_removal<M>(&mut self, device: &mut ZigbeeDevice<M>) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2596,7 +2512,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Durably forget `address`: its record, key, pending application key,
     /// allowlist entries and deliveries.
-    fn revoke<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), TrustCenterRuntimeError>
+    fn revoke<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2648,21 +2564,17 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         parent_address: IeeeAddress,
         device_address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
         let local_ieee = device.aps().nwk().nib().ieee_address;
         if parent_address == local_ieee {
-            return Err(TrustCenterRuntimeError::Policy(trust_center::Error::RequestNotPermitted));
+            return Err(Error::Policy(trust_center::Error::RequestNotPermitted));
         }
         self.ensure_counter_available(device, parent_address)?;
         let parent_short = self.device_short(parent_address)?;
-        device
-            .aps_mut()
-            .send_remove_device_to(parent_short, &parent_address, &device_address)
-            .await
-            .map_err(TrustCenterRuntimeError::Aps)
+        device.aps_mut().send_remove_device_to(parent_short, &parent_address, &device_address).await.map_err(Error::Aps)
     }
 
     /// Keep (`Some`) or forget the root key of the `EmberZNet` Trust Center
@@ -2672,8 +2584,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterRuntimeError::NotJoined`] or
-    /// [`TrustCenterRuntimeError::NotCoordinator`] before initialization, or a
+    /// [`Error::NotJoined`] or
+    /// [`Error::NotCoordinator`] before initialization, or a
     /// failed journal commit.
     #[cfg(feature = "ncp-capacity")]
     #[inline]
@@ -2681,7 +2593,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &ZigbeeDevice<M>,
         root: Option<AesKey>,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2695,12 +2607,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// Durably move the open rotation to `phase`.
-    fn set_network_key_rotation_phase(
-        &mut self,
-        phase: NetworkKeyRotationPhase,
-    ) -> Result<(), TrustCenterRuntimeError> {
+    fn set_network_key_rotation_phase(&mut self, phase: NetworkKeyRotationPhase) -> Result<(), Error> {
         let state = live_mut(&mut self.state, self.live)?;
-        let rotation = state.rotation().ok_or(TrustCenterRuntimeError::NetworkKeyRotationNotPrepared)?;
+        let rotation = state.rotation().ok_or(Error::NetworkKeyRotationNotPrepared)?;
         state.set_rotation(Some(NetworkKeyRotation { phase, ..rotation }));
         self.commit()?;
         Ok(())
@@ -2712,19 +2621,19 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         initiator_address: IeeeAddress,
         responder_address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
         let state = live_mut(&mut self.state, self.live)?;
         if let Some(pending) = state.pending_application_key() {
             if pending.initiator_address != initiator_address || pending.responder_address != responder_address {
-                return Err(TrustCenterRuntimeError::Policy(trust_center::Error::RequestNotPermitted));
+                return Err(Error::Policy(trust_center::Error::RequestNotPermitted));
             }
             return Ok(());
         }
         let mut key = [0_u8; 16];
-        device.mac_mut().fill_random(&mut key).map_err(|_entropy| TrustCenterRuntimeError::EntropyUnavailable)?;
+        device.mac_mut().fill_random(&mut key).map_err(|_entropy| Error::EntropyUnavailable)?;
         state.set_pending_application_key(Some(PendingApplicationLinkKey {
             initiator_address,
             responder_address,
@@ -2745,7 +2654,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         address: IeeeAddress,
         parent_address: IeeeAddress,
         short_address: ShortAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2790,7 +2699,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2800,7 +2709,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             pending.transported = false;
         } else {
             let mut key = [0_u8; 16];
-            device.mac_mut().fill_random(&mut key).map_err(|_entropy| TrustCenterRuntimeError::EntropyUnavailable)?;
+            device.mac_mut().fill_random(&mut key).map_err(|_entropy| Error::EntropyUnavailable)?;
             let start = stored.outgoing_frame_counter_limit;
             let end = reserve_end(start)?;
             stored.pending_link_key = Some(PendingTrustCenterLinkKey {
@@ -2821,7 +2730,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         _device: &mut ZigbeeDevice<M>,
         parent_address: IeeeAddress,
         device_address: IeeeAddress,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -2872,7 +2781,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         device: &mut ZigbeeDevice<M>,
         address: IeeeAddress,
         network_key_pending: bool,
-    ) -> Result<(), TrustCenterRuntimeError>
+    ) -> Result<(), Error>
     where
         M: MacDriver,
     {
@@ -3009,8 +2918,8 @@ const fn live_ref(state: &PersistentTrustCenterState, live: bool) -> Option<&Per
 const fn live_mut(
     state: &mut PersistentTrustCenterState,
     live: bool,
-) -> Result<&mut PersistentTrustCenterState, TrustCenterRuntimeError> {
-    if live { Ok(state) } else { Err(TrustCenterRuntimeError::NotJoined) }
+) -> Result<&mut PersistentTrustCenterState, Error> {
+    if live { Ok(state) } else { Err(Error::NotJoined) }
 }
 
 /// Copy the live APS counters of every stored device into `state`;
@@ -3049,26 +2958,26 @@ where
 
 /// The extended PAN ID of the coordinator's network; an error when
 /// `device` is not a joined coordinator.
-fn validate_coordinator<M>(device: &ZigbeeDevice<M>) -> Result<IeeeAddress, TrustCenterRuntimeError>
+fn validate_coordinator<M>(device: &ZigbeeDevice<M>) -> Result<IeeeAddress, Error>
 where
     M: MacDriver,
 {
     if device.device_type() != DeviceType::Coordinator {
-        return Err(TrustCenterRuntimeError::NotCoordinator);
+        return Err(Error::NotCoordinator);
     }
     if !device.is_joined() {
-        return Err(TrustCenterRuntimeError::NotJoined);
+        return Err(Error::NotJoined);
     }
     let extended_pan_id = device.aps().nwk().nib().extended_pan_id;
     if extended_pan_id == [0_u8; 8] || extended_pan_id == [0xFF_u8; 8] {
-        return Err(TrustCenterRuntimeError::NotJoined);
+        return Err(Error::NotJoined);
     }
     Ok(extended_pan_id)
 }
 
 /// Move every restored per-key counter to a fresh reservation above
 /// the durable one.
-fn reserve_restored_ranges(state: &mut PersistentTrustCenterState) -> Result<(), TrustCenterRuntimeError> {
+fn reserve_restored_ranges(state: &mut PersistentTrustCenterState) -> Result<(), Error> {
     for stored in state.devices_mut() {
         let start = stored.outgoing_frame_counter_limit;
         stored.outgoing_frame_counter = start;
@@ -3109,8 +3018,8 @@ where
 }
 
 /// The end of a fresh reservation starting at `start`.
-fn reserve_end(start: u32) -> Result<u32, TrustCenterRuntimeError> {
-    start.checked_add(APS_COUNTER_RESERVATION).ok_or(TrustCenterRuntimeError::CounterExhausted)
+fn reserve_end(start: u32) -> Result<u32, Error> {
+    start.checked_add(APS_COUNTER_RESERVATION).ok_or(Error::CounterExhausted)
 }
 
 /// A device with an unknown key still gets an APS entry, under its private
@@ -3130,23 +3039,20 @@ fn holds_unique_link_key(entry: &trust_center::Device) -> bool {
 
 /// A key for a device whose real key is unknown: random, held by nobody
 /// else, never exported or transported (`trust_center::KeyOrigin::Unknown`).
-fn private_unknown_key<M>(device: &mut ZigbeeDevice<M>) -> Result<[u8; 16], TrustCenterRuntimeError>
+fn private_unknown_key<M>(device: &mut ZigbeeDevice<M>) -> Result<[u8; 16], Error>
 where
     M: MacDriver,
 {
     let mut key = [0_u8; 16];
-    device.mac_mut().fill_random(&mut key).map_err(|_entropy| TrustCenterRuntimeError::EntropyUnavailable)?;
+    device.mac_mut().fill_random(&mut key).map_err(|_entropy| Error::EntropyUnavailable)?;
     if key == [0; 16] || key == DEFAULT_TC_LINK_KEY {
-        return Err(TrustCenterRuntimeError::EntropyUnavailable);
+        return Err(Error::EntropyUnavailable);
     }
     Ok(key)
 }
 
 /// Install the stored key of a device in the APS key table.
-fn install_key<M>(
-    device: &mut ZigbeeDevice<M>,
-    stored: &PersistentTrustCenterDevice,
-) -> Result<(), TrustCenterRuntimeError>
+fn install_key<M>(device: &mut ZigbeeDevice<M>, stored: &PersistentTrustCenterDevice) -> Result<(), Error>
 where
     M: MacDriver,
 {
@@ -3159,7 +3065,7 @@ where
     };
     let reservation =
         ApsFrameCounterReservation::new(stored.outgoing_frame_counter, stored.outgoing_frame_counter_limit)
-            .ok_or(TrustCenterRuntimeError::CounterExhausted)?;
+            .ok_or(Error::CounterExhausted)?;
     let entry = ApsLinkKeyEntry::new(
         stored.incoming_frame_counter,
         stored.incoming_frame_counter_valid,
@@ -3169,7 +3075,7 @@ where
         reservation.limit(),
         stored.device.ieee_address,
     );
-    device.aps_mut().security_mut().add_key(entry).map_err(|_full| TrustCenterRuntimeError::KeyTableFull)
+    device.aps_mut().security_mut().add_key(entry).map_err(|_full| Error::KeyTableFull)
 }
 
 #[cfg(test)]
@@ -3345,24 +3251,24 @@ mod tests {
     }
 
     impl TrustCenterDeviceStore for CountingStore {
-        fn clear(&mut self) -> Result<(), TrustCenterStoreError> { self.inner.clear() }
+        fn clear(&mut self) -> Result<(), trust_center_store::Error> { self.inner.clear() }
 
-        fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
+        fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
             self.store(state)
         }
 
-        fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, TrustCenterStoreError> {
+        fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, trust_center_store::Error> {
             let mut state = PersistentTrustCenterState::new([0; 8]);
             Ok(self.load_into(&mut state)?.then_some(state))
         }
 
-        fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
+        fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, trust_center_store::Error> {
             self.inner.load_into(state)
         }
 
-        fn pre_erase_step(&mut self) -> Result<bool, TrustCenterStoreError> { Ok(false) }
+        fn pre_erase_step(&mut self) -> Result<bool, trust_center_store::Error> { Ok(false) }
 
-        fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
+        fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
             self.stores = self.stores.saturating_add(1);
             self.inner.store(state)
         }
@@ -3382,32 +3288,32 @@ mod tests {
     }
 
     impl TrustCenterDeviceStore for FailingStore {
-        fn clear(&mut self) -> Result<(), TrustCenterStoreError> { self.inner.clear() }
+        fn clear(&mut self) -> Result<(), trust_center_store::Error> { self.inner.clear() }
 
-        fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
+        fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
             self.store(state)
         }
 
-        fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, TrustCenterStoreError> {
+        fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, trust_center_store::Error> {
             let mut state = PersistentTrustCenterState::new([0; 8]);
             Ok(self.load_into(&mut state)?.then_some(state))
         }
 
-        fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
+        fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, trust_center_store::Error> {
             if self.fail_loads {
                 // A reload that fails half way leaves `state` garbled.
                 state.reset([0x5A; 8]);
-                return Err(TrustCenterStoreError::Hardware);
+                return Err(trust_center_store::Error::Hardware);
             }
             self.inner.load_into(state)
         }
 
-        fn pre_erase_step(&mut self) -> Result<bool, TrustCenterStoreError> { Ok(false) }
+        fn pre_erase_step(&mut self) -> Result<bool, trust_center_store::Error> { Ok(false) }
 
-        fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
+        fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
             if self.fail_next_store {
                 self.fail_next_store = false;
-                return Err(TrustCenterStoreError::Hardware);
+                return Err(trust_center_store::Error::Hardware);
             }
             self.inner.store(state)
         }
@@ -3620,7 +3526,7 @@ mod tests {
                     ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
                 )),
             )),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         block_on(device.mac_mut().delay_micros(1_000_000));
         assert_ok!(block_on(runtime.poll(&mut device)));
@@ -3649,16 +3555,13 @@ mod tests {
         runtime.store_mut().fail_loads = true;
         assert_eq!(
             runtime.handle_device_announce(&device, CHILD_A, short, 0x80),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         // The mutated live state could not be re-synchronised: the runtime
         // refuses everything instead of running ahead of flash.
         assert!(!runtime.is_initialized());
         assert!(runtime.live_state().is_none());
-        assert_eq!(
-            runtime.handle_device_announce(&device, CHILD_A, short, 0x80),
-            Err(TrustCenterRuntimeError::NotJoined)
-        );
+        assert_eq!(runtime.handle_device_announce(&device, CHILD_A, short, 0x80), Err(Error::NotJoined));
         // Re-initialization restores the durable (pre-failure) intent.
         runtime.store_mut().fail_loads = false;
         assert_ok!(block_on(runtime.initialize_with_security_store(&mut device, &mut security_store)));
@@ -3724,7 +3627,7 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             runtime.handle_device_announce(&device, CHILD_A, short, 0x80),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         assert!(assert_some!(assert_some!(runtime.live_state()).device(&CHILD_A)).network_key_pending);
         assert!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).network_key_pending);
@@ -3767,7 +3670,7 @@ mod tests {
         assert!(assert_some!(runtime.live_state()).device(&CHILD_B).is_none());
         assert_eq!(
             runtime.handle_device_announce(&device, CHILD_A, short, 0x8E),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         let live = assert_some!(assert_some!(runtime.live_state()).device(&CHILD_A));
         assert!(live.network_key_pending);
@@ -4369,7 +4272,7 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             block_on(runtime.handle_verify_key(&mut device, verification)),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).link_key, DEFAULT_TC_LINK_KEY);
         let unchanged = assert_some!(assert_some!(runtime.live_state()).device(&CHILD_A));
@@ -4386,7 +4289,7 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             block_on(runtime.resume_confirm_key(&mut device, CHILD_A)),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         assert!(runtime.pending_delivery.is_some());
         assert_eq!(
@@ -4402,7 +4305,7 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             block_on(runtime.resume_confirm_key(&mut device, CHILD_A)),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         assert!(runtime.pending_delivery.is_some());
         assert_eq!(
@@ -4540,7 +4443,7 @@ mod tests {
             runtime.store_mut().fail_next_store = true;
             assert_eq!(
                 block_on(runtime.resume_application_link_key(&mut device)),
-                Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+                Err(Error::Store(trust_center_store::Error::Hardware))
             );
             assert_eq!(device.mac().tx_history().len(), submitted);
             let durable = assert_some!(assert_ok!(runtime.store_mut().load()));
@@ -4634,10 +4537,7 @@ mod tests {
             &mut security_store,
             NetworkKeyUpdateMethod::Broadcast
         ));
-        assert_eq!(
-            runtime.prepare_network_key_rotation(&mut device),
-            Err(TrustCenterRuntimeError::NetworkKeyRotationInProgress)
-        );
+        assert_eq!(runtime.prepare_network_key_rotation(&mut device), Err(Error::NetworkKeyRotationInProgress));
 
         device.mac_mut().clear_tx_history();
         assert_ok!(block_on(runtime.poll(&mut device)));
@@ -4708,7 +4608,7 @@ mod tests {
         assert_ok!(device.refresh_security_state(&mut security_store));
         assert_eq!(
             runtime.commit_network_key_rotation(&device, target, NetworkKeyUpdateMethod::Unicast),
-            Err(TrustCenterRuntimeError::RouterListIncomplete)
+            Err(Error::RouterListIncomplete)
         );
         assert!(runtime.network_key_rotation().is_none());
         assert_ok!(runtime.handle_device_announce(&device, CHILD_A, short, 0x80));
@@ -4770,7 +4670,7 @@ mod tests {
         device.mac_mut().clear_tx_history();
         device.mac_mut().set_tx_failures(1);
         assert_ok!(block_on(runtime.poll(&mut device)));
-        assert!(matches!(runtime.last_transport_error(), Some(TrustCenterRuntimeError::Aps(_))));
+        assert!(matches!(runtime.last_transport_error(), Some(Error::Aps(_))));
         assert!(
             assert_some!(assert_ok!(runtime.store_mut().load()))
                 .devices()
@@ -4860,10 +4760,7 @@ mod tests {
 
         let cooldown_us = u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000;
         block_on(device.mac_mut().delay_micros(cooldown_us - 1));
-        assert_eq!(
-            runtime.prepare_network_key_rotation(&mut device),
-            Err(TrustCenterRuntimeError::NetworkKeyRotationCooldown)
-        );
+        assert_eq!(runtime.prepare_network_key_rotation(&mut device), Err(Error::NetworkKeyRotationCooldown));
         block_on(device.mac_mut().delay_micros(1));
         assert_ok!(runtime.prepare_network_key_rotation(&mut device));
     }
@@ -4893,7 +4790,7 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             runtime.commit_network_key_rotation(&device, target, NetworkKeyUpdateMethod::Broadcast),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         let durable = assert_some!(assert_ok!(runtime.store_mut().inner.load()));
         assert!(durable.rotation().is_none());
@@ -4962,7 +4859,7 @@ mod tests {
 
         assert_ok!(runtime.restore_before_replay(&mut device));
         assert!(!runtime.is_initialized());
-        assert_eq!(block_on(runtime.poll(&mut device)), Err(TrustCenterRuntimeError::NotJoined));
+        assert_eq!(block_on(runtime.poll(&mut device)), Err(Error::NotJoined));
         assert_eq!(
             block_on(runtime.handle_indication(
                 &mut device,
@@ -4973,7 +4870,7 @@ mod tests {
                     ApsUpdateDeviceStatus::DeviceLeft
                 )),
             )),
-            Err(TrustCenterRuntimeError::NotJoined)
+            Err(Error::NotJoined)
         );
         assert!(device.mac().tx_history().is_empty());
         assert!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).network_key_pending);
@@ -4991,13 +4888,10 @@ mod tests {
         assert_ok!(block_on(runtime.initialize(&mut device)));
         runtime.store_mut().fail_next_store = true;
         device.mac_mut().clear_tx_history();
-        assert_eq!(
-            runtime.restore_before_replay(&mut device),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
-        );
+        assert_eq!(runtime.restore_before_replay(&mut device), Err(Error::Store(trust_center_store::Error::Hardware)));
         assert!(!runtime.is_initialized());
-        assert_eq!(block_on(runtime.poll(&mut device)), Err(TrustCenterRuntimeError::NotJoined));
-        assert_eq!(block_on(runtime.resume_after_replay_restore(&mut device)), Err(TrustCenterRuntimeError::NotJoined));
+        assert_eq!(block_on(runtime.poll(&mut device)), Err(Error::NotJoined));
+        assert_eq!(block_on(runtime.resume_after_replay_restore(&mut device)), Err(Error::NotJoined));
         assert!(device.mac().tx_history().is_empty());
         assert_ok!(runtime.restore_before_replay(&mut device));
         assert_ok!(block_on(runtime.resume_after_replay_restore(&mut device)));
@@ -5459,7 +5353,7 @@ mod tests {
         device.mac_mut().clear_tx_history();
         assert_eq!(
             block_on(runtime.handle_indication(&mut device, indication)),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         assert_ok!(block_on(runtime.poll(&mut device)));
         assert!(device.mac().tx_history().is_empty());
@@ -5472,7 +5366,7 @@ mod tests {
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             runtime.complete_pending_device_revocation(&mut device, unknown),
-            Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
+            Err(Error::Store(trust_center_store::Error::Hardware))
         );
         assert_eq!(runtime.pending_device_replay_tombstone(), Some(unknown));
         assert_eq!(assert_some!(assert_ok!(runtime.store_mut().load())).pending_unknown_removals().len(), 1);

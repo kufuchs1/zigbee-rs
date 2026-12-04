@@ -6,20 +6,18 @@
 //! is `Send` exactly when they are. The deferred-reset ticks stay `async fn`s:
 //! apps/router (app.rs) expects their futures to be `!Send`.
 
-#[cfg(any(feature = "router", test))]
-use crate::role::ParentRole;
 use crate::{
     ZigbeeDevice,
-    binding_persistence::BindingPersistenceError,
+    binding_persistence,
     event_loop::{StackEvent, StartError, TickResult},
-    profile::{ApplicationClusters, ApplicationProfile, ExpectedReportClusters, ProfileError},
-    role::{DeviceRole, EndDevice},
+    profile::{self, ApplicationClusters, ExpectedReportClusters},
+    role::{self, EndDevice},
     security_store::{
+        self,
         PersistentReplayCounter,
         PersistentSecurityState,
         ReplayCounterTombstone,
         SecurityStateStore,
-        SecurityStoreError,
     },
 };
 use core::future::Future;
@@ -29,47 +27,38 @@ use zigbee_mac::{MacDriver, McpsDataIndication};
 #[cfg(feature = "router")]
 use zigbee_nwk::nlde::NwkLifecyclePersistence;
 
-/// Why a [`ZigbeeNode`] operation failed.
+/// Why a [`Node`] operation failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name used by apps/router (error.rs, tests/lifecycle.rs); a rename belongs to a follow-up change"
-)]
-pub enum NodeError {
+pub enum Error {
     /// The durable security store failed.
-    Persistence(SecurityStoreError),
+    Persistence(security_store::Error),
     /// The application profile could not provide its clusters.
-    Profile(ProfileError),
+    Profile(profile::Error),
 }
 
-impl From<ProfileError> for NodeError {
+impl From<profile::Error> for Error {
     #[inline]
-    fn from(error: ProfileError) -> Self { Self::Profile(error) }
+    fn from(error: profile::Error) -> Self { Self::Profile(error) }
 }
 
-impl From<SecurityStoreError> for NodeError {
+impl From<security_store::Error> for Error {
     #[inline]
-    fn from(error: SecurityStoreError) -> Self { Self::Persistence(error) }
+    fn from(error: security_store::Error) -> Self { Self::Persistence(error) }
 }
 
 /// Owns the three objects every persistent Zigbee application needs.
 ///
-/// Generic over the device's logical [`DeviceRole`] `R` (defaulting to
-/// [`EndDevice`] so existing `ZigbeeNode<'_, M, S, P>` source is unchanged), so
+/// Generic over the device's logical [`role::Device`] `R` (defaulting to
+/// [`EndDevice`] so existing `Node<'_, M, S, P>` source is unchanged), so
 /// a router product can compose a `ZigbeeDevice<M, Router>` without a bespoke
 /// wrapper.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name used by apps/router and kufuchs1/pmg24_rust (ncp-core, ezsp-ncp, ncp-sim); a rename belongs \
-              to a follow-up change"
-)]
-pub struct ZigbeeNode<'node, M, S, P, R = EndDevice>
+pub struct Node<'node, M, S, P, R = EndDevice>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
-    R: DeviceRole,
+    P: profile::Application,
+    R: role::Device,
 {
     /// The Zigbee device the node drives.
     device:         &'node mut ZigbeeDevice<M, R>,
@@ -79,12 +68,12 @@ where
     security_store: &'node mut S,
 }
 
-impl<'node, M, S, P, R> ZigbeeNode<'node, M, S, P, R>
+impl<'node, M, S, P, R> Node<'node, M, S, P, R>
 where
     M: MacDriver,
     S: SecurityStateStore,
-    P: ApplicationProfile,
-    R: DeviceRole,
+    P: profile::Application,
+    R: role::Device,
 {
     /// Persist the security state if it changed since the last checkpoint.
     ///
@@ -94,7 +83,7 @@ where
     ///
     /// The security store's error if the record cannot be written.
     #[inline]
-    pub fn checkpoint_security(&mut self) -> Result<bool, SecurityStoreError> {
+    pub fn checkpoint_security(&mut self) -> Result<bool, security_store::Error> {
         self.device.refresh_security_state(&mut *self.security_store)
     }
 
@@ -103,17 +92,17 @@ where
     ///
     /// # Errors
     ///
-    /// [`NodeError::Persistence`] if the replay counter cannot be committed;
+    /// [`Error::Persistence`] if the replay counter cannot be committed;
     /// the device's pending work is then left in place.
     #[inline]
-    pub fn complete_application_key_persistence(&mut self) -> impl Future<Output = Result<(), NodeError>> {
+    pub fn complete_application_key_persistence(&mut self) -> impl Future<Output = Result<(), Error>> {
         let device = &mut *self.device;
         let security_store = &mut *self.security_store;
         async move {
             if let Some(replay) = device.pending_application_key_replay() {
                 security_store
                     .commit_replay_counter(PersistentReplayCounter::Aps(replay))
-                    .map_err(NodeError::Persistence)?;
+                    .map_err(Error::Persistence)?;
             }
             device.complete_application_key_persistence().await;
             Ok(())
@@ -128,7 +117,7 @@ where
     ///
     /// As [`ZigbeeDevice::complete_binding_persistence`].
     #[inline]
-    pub fn complete_binding_persistence(&mut self) -> impl Future<Output = Result<(), BindingPersistenceError>> {
+    pub fn complete_binding_persistence(&mut self) -> impl Future<Output = Result<(), binding_persistence::Error>> {
         self.device.complete_binding_persistence(&mut *self.security_store)
     }
 
@@ -140,7 +129,7 @@ where
     /// None at present: the NWK replay floor is RAM-only. The `Result` keeps
     /// the signature of the other persistence steps.
     #[inline]
-    pub fn complete_child_nwk_lifecycle_persistence(&mut self) -> impl Future<Output = Result<(), NodeError>> {
+    pub fn complete_child_nwk_lifecycle_persistence(&mut self) -> impl Future<Output = Result<(), Error>> {
         core::cfg_select! {
             feature = "router" => {
                 let device = &mut *self.device;
@@ -167,10 +156,10 @@ where
     ///
     /// # Errors
     ///
-    /// [`NodeError::Persistence`] if the replay counter cannot be committed;
+    /// [`Error::Persistence`] if the replay counter cannot be committed;
     /// the device's pending work is then left in place.
     #[inline]
-    pub fn complete_security_indication_persistence(&mut self) -> impl Future<Output = Result<(), NodeError>> {
+    pub fn complete_security_indication_persistence(&mut self) -> impl Future<Output = Result<(), Error>> {
         core::cfg_select! {
             feature = "router" => {
                 let device = &mut *self.device;
@@ -179,7 +168,7 @@ where
                     if let Some(replay) = device.pending_security_indication_replay() {
                         security_store
                             .commit_replay_counter(PersistentReplayCounter::Aps(replay))
-                            .map_err(NodeError::Persistence)?;
+                            .map_err(Error::Persistence)?;
                     }
                     device.complete_security_indication_persistence().await;
                     Ok(())
@@ -195,7 +184,7 @@ where
     ///
     /// The profile's error if the reporting configuration is rejected.
     #[inline]
-    pub fn configure_default_reporting(&mut self) -> Result<(), ProfileError> {
+    pub fn configure_default_reporting(&mut self) -> Result<(), profile::Error> {
         self.profile.configure_default_reporting(self.device)
     }
 
@@ -232,7 +221,7 @@ where
     /// Forwarded from the profile so an application can compare it against
     /// [`remote_reporting_cluster_count`](Self::remote_reporting_cluster_count)
     /// without importing
-    /// [`ApplicationProfile`].
+    /// [`profile::Application`].
     #[must_use = "the count is only queried"]
     #[inline]
     pub fn expected_report_clusters(&self) -> usize { self.profile.expected_report_clusters() }
@@ -262,7 +251,7 @@ where
     ///
     /// The security store's error if the record cannot be read or decoded.
     #[inline]
-    pub fn load_security_state(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> {
+    pub fn load_security_state(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> {
         self.security_store.load()
     }
 
@@ -291,13 +280,13 @@ where
     ///
     /// # Errors
     ///
-    /// [`NodeError::Profile`] if the profile cannot provide its clusters,
-    /// [`NodeError::Persistence`] if the security store fails.
+    /// [`Error::Profile`] if the profile cannot provide its clusters,
+    /// [`Error::Persistence`] if the security store fails.
     #[inline]
     pub fn process_incoming(
         &mut self,
         indication: &McpsDataIndication,
-    ) -> impl Future<Output = Result<Option<StackEvent>, NodeError>> {
+    ) -> impl Future<Output = Result<Option<StackEvent>, Error>> {
         let device = &mut *self.device;
         let security_store = &mut *self.security_store;
         let profile = &mut *self.profile;
@@ -307,7 +296,7 @@ where
             device
                 .process_incoming_with_security_store(indication, clusters.as_mut_slice(), security_store)
                 .await
-                .map_err(NodeError::Persistence)
+                .map_err(Error::Persistence)
         }
     }
 
@@ -324,7 +313,7 @@ where
     pub fn process_incoming_deferred_reset(
         &mut self,
         indication: &McpsDataIndication,
-    ) -> impl Future<Output = Result<Option<StackEvent>, NodeError>> {
+    ) -> impl Future<Output = Result<Option<StackEvent>, Error>> {
         let device = &mut *self.device;
         let security_store = &mut *self.security_store;
         let profile = &mut *self.profile;
@@ -338,7 +327,7 @@ where
                     security_store,
                 )
                 .await
-                .map_err(NodeError::Persistence)
+                .map_err(Error::Persistence)
         }
     }
 
@@ -370,7 +359,7 @@ where
     /// set of clusters this profile expects during its interview.
     ///
     /// This checks exact membership of
-    /// [`ApplicationProfile::expected_report_cluster_ids`]
+    /// [`profile::Application::expected_report_cluster_ids`]
     /// against the remote-reporting record, not a bare count: a coordinator
     /// that configured an unrelated cluster (or fewer than every required one)
     /// cannot satisfy completion, and a missing required cluster cannot be
@@ -401,7 +390,7 @@ where
     ///
     /// The security store's error if the journal cannot be read.
     #[inline]
-    pub fn restore_replay_state(&mut self) -> Result<usize, SecurityStoreError> {
+    pub fn restore_replay_state(&mut self) -> Result<usize, security_store::Error> {
         self.device.restore_incoming_replay_state(&mut *self.security_store)
     }
 
@@ -452,7 +441,7 @@ where
     #[inline]
     pub fn start_or_resume_coordinator(&mut self) -> impl Future<Output = Result<u16, StartError>>
     where
-        R: ParentRole,
+        R: role::Parenting,
     {
         self.device.start_or_resume_coordinator_with_security_store(&mut *self.security_store)
     }
@@ -466,7 +455,7 @@ where
     #[inline]
     pub fn start_or_resume_distributed_network(&mut self) -> impl Future<Output = Result<u16, StartError>>
     where
-        R: ParentRole,
+        R: role::Parenting,
     {
         self.device.start_or_resume_distributed_network_with_security_store(&mut *self.security_store)
     }
@@ -490,10 +479,10 @@ where
     ///
     /// # Errors
     ///
-    /// [`NodeError::Profile`] if the profile cannot provide its clusters,
-    /// [`NodeError::Persistence`] if the security store fails.
+    /// [`Error::Profile`] if the profile cannot provide its clusters,
+    /// [`Error::Persistence`] if the security store fails.
     #[inline]
-    pub fn tick(&mut self, elapsed_secs: u16) -> impl Future<Output = Result<TickResult, NodeError>> {
+    pub fn tick(&mut self, elapsed_secs: u16) -> impl Future<Output = Result<TickResult, Error>> {
         let device = &mut *self.device;
         let security_store = &mut *self.security_store;
         let profile = &mut *self.profile;
@@ -503,7 +492,7 @@ where
             device
                 .tick_with_security_store(elapsed_secs, clusters.as_mut_slice(), security_store)
                 .await
-                .map_err(NodeError::Persistence)
+                .map_err(Error::Persistence)
         }
     }
 
@@ -514,9 +503,9 @@ where
     /// As [`Self::tick`].
     #[cfg(any(feature = "router", test))]
     #[inline]
-    pub fn tick_coordinator(&mut self, elapsed_secs: u16) -> impl Future<Output = Result<TickResult, NodeError>>
+    pub fn tick_coordinator(&mut self, elapsed_secs: u16) -> impl Future<Output = Result<TickResult, Error>>
     where
-        R: ParentRole,
+        R: role::Parenting,
     {
         let device = &mut *self.device;
         let security_store = &mut *self.security_store;
@@ -527,7 +516,7 @@ where
             device
                 .tick_with_coordinator_security_store(elapsed_secs, clusters.as_mut_slice(), security_store)
                 .await
-                .map_err(NodeError::Persistence)
+                .map_err(Error::Persistence)
         }
     }
 
@@ -539,9 +528,9 @@ where
     /// As [`Self::tick`].
     #[cfg(any(feature = "router", test))]
     #[inline]
-    pub async fn tick_coordinator_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError>
+    pub async fn tick_coordinator_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, Error>
     where
-        R: ParentRole,
+        R: role::Parenting,
     {
         let mut clusters = ApplicationClusters::new();
         self.profile.collect_clusters(&mut clusters)?;
@@ -552,7 +541,7 @@ where
                 &mut *self.security_store,
             )
             .await
-            .map_err(NodeError::Persistence)
+            .map_err(Error::Persistence)
     }
 
     /// Tick a distributed-network owner with a formation-only pending-action
@@ -563,9 +552,9 @@ where
     /// As [`Self::tick`].
     #[cfg(any(feature = "router", test))]
     #[inline]
-    pub async fn tick_distributed_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError>
+    pub async fn tick_distributed_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, Error>
     where
-        R: ParentRole,
+        R: role::Parenting,
     {
         let mut clusters = ApplicationClusters::new();
         self.profile.collect_clusters(&mut clusters)?;
@@ -576,7 +565,7 @@ where
                 &mut *self.security_store,
             )
             .await
-            .map_err(NodeError::Persistence)
+            .map_err(Error::Persistence)
     }
 
     /// Tick a non-coordinator node with a steering-only pending-action path.
@@ -585,7 +574,7 @@ where
     ///
     /// As [`Self::tick`].
     #[inline]
-    pub fn tick_steering(&mut self, elapsed_secs: u16) -> impl Future<Output = Result<TickResult, NodeError>> {
+    pub fn tick_steering(&mut self, elapsed_secs: u16) -> impl Future<Output = Result<TickResult, Error>> {
         let device = &mut *self.device;
         let security_store = &mut *self.security_store;
         let profile = &mut *self.profile;
@@ -595,7 +584,7 @@ where
             device
                 .tick_with_steering_security_store(elapsed_secs, clusters.as_mut_slice(), security_store)
                 .await
-                .map_err(NodeError::Persistence)
+                .map_err(Error::Persistence)
         }
     }
 
@@ -606,7 +595,7 @@ where
     ///
     /// As [`Self::tick`].
     #[inline]
-    pub async fn tick_steering_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError> {
+    pub async fn tick_steering_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, Error> {
         let mut clusters = ApplicationClusters::new();
         self.profile.collect_clusters(&mut clusters)?;
         await_in_place!(self.device.tick_with_steering_security_store_deferred_reset(
@@ -614,17 +603,17 @@ where
             clusters.as_mut_slice(),
             &mut *self.security_store,
         ))
-        .map_err(NodeError::Persistence)
+        .map_err(Error::Persistence)
     }
 
     /// Tombstone the replay counters `tombstone` selects in the journal.
     ///
     /// # Errors
     ///
-    /// [`NodeError::Persistence`] if the journal cannot be updated.
+    /// [`Error::Persistence`] if the journal cannot be updated.
     #[inline]
-    pub fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), NodeError> {
-        self.security_store.tombstone_replay_counters(tombstone).map_err(NodeError::Persistence)
+    pub fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), Error> {
+        self.security_store.tombstone_replay_counters(tombstone).map_err(Error::Persistence)
     }
 
     /// Tombstone the replay counters of retired application link keys.
@@ -633,12 +622,12 @@ where
     ///
     /// # Errors
     ///
-    /// [`NodeError::Persistence`] if the journal cannot be updated.
+    /// [`Error::Persistence`] if the journal cannot be updated.
     #[inline]
-    pub fn tombstone_retired_application_link_key_replay_counters(&mut self) -> Result<usize, NodeError> {
+    pub fn tombstone_retired_application_link_key_replay_counters(&mut self) -> Result<usize, Error> {
         self.device
             .tombstone_retired_application_link_key_replay_counters(&mut *self.security_store)
-            .map_err(NodeError::Persistence)
+            .map_err(Error::Persistence)
     }
 
     /// Tombstone the replay counters of retired global APS keys.
@@ -647,12 +636,12 @@ where
     ///
     /// # Errors
     ///
-    /// [`NodeError::Persistence`] if the journal cannot be updated.
+    /// [`Error::Persistence`] if the journal cannot be updated.
     #[inline]
-    pub fn tombstone_retired_global_aps_key_replay_counters(&mut self) -> Result<usize, NodeError> {
+    pub fn tombstone_retired_global_aps_key_replay_counters(&mut self) -> Result<usize, Error> {
         self.device
             .tombstone_retired_global_aps_key_replay_counters(&mut *self.security_store)
-            .map_err(NodeError::Persistence)
+            .map_err(Error::Persistence)
     }
 
     /// Tombstone the replay counters of retired network keys.
@@ -661,12 +650,10 @@ where
     ///
     /// # Errors
     ///
-    /// [`NodeError::Persistence`] if the journal cannot be updated.
+    /// [`Error::Persistence`] if the journal cannot be updated.
     #[inline]
-    pub fn tombstone_retired_network_key_replay_counters(&mut self) -> Result<usize, NodeError> {
-        self.device
-            .tombstone_retired_network_key_replay_counters(&mut *self.security_store)
-            .map_err(NodeError::Persistence)
+    pub fn tombstone_retired_network_key_replay_counters(&mut self) -> Result<usize, Error> {
+        self.device.tombstone_retired_network_key_replay_counters(&mut *self.security_store).map_err(Error::Persistence)
     }
 
     /// Tombstone the replay counters of retired Trust Center link keys.
@@ -675,12 +662,12 @@ where
     ///
     /// # Errors
     ///
-    /// [`NodeError::Persistence`] if the journal cannot be updated.
+    /// [`Error::Persistence`] if the journal cannot be updated.
     #[inline]
-    pub fn tombstone_retired_trust_center_link_key_replay_counters(&mut self) -> Result<usize, NodeError> {
+    pub fn tombstone_retired_trust_center_link_key_replay_counters(&mut self) -> Result<usize, Error> {
         self.device
             .tombstone_retired_trust_center_link_key_replay_counters(&mut *self.security_store)
-            .map_err(NodeError::Persistence)
+            .map_err(Error::Persistence)
     }
 
     /// Perform an unsecured Trust Center rejoin without a preceding secured

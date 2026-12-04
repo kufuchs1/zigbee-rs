@@ -323,7 +323,7 @@ erased a whole half when it rolled over. That is eight 4 KiB erases
 ten stores.
 
 With the `zigbee-runtime` feature `journal-pre-erase`,
-`TrustCenterStreamJournal` and `ChildTableJournal` implement
+`trust_center_stream::Journal` and `ChildTableJournal` implement
 `pre_erase_step()`. Each call erases at most one 4 KiB unit of the half that
 does not hold the current record. The rollover then skips the units already
 erased. Safety rules:
@@ -436,7 +436,7 @@ in the history at `09c8223`.
 3. Bound it to product partitions.
 4. reserve the same regions in the product linker layout;
 5. construct the correct journal in the product;
-6. pass the store to `ZigbeeNode`/the shared application.
+6. pass the store to `node::Node`/the shared application.
 
 Return controller failures. Never turn a failed erase/program/read-back into
 success.

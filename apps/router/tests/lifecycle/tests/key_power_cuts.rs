@@ -81,13 +81,13 @@ impl<S> ChildTableStore for CutStore<S>
 where
     S: ChildTableStore,
 {
-    fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError> { self.inner.load() }
+    fn load(&mut self) -> Result<Option<PersistentChildTable>, child_store::Error> { self.inner.load() }
 
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, child_store::Error> { Ok(false) }
 
-    fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError> {
+    fn store(&mut self, table: &PersistentChildTable) -> Result<(), child_store::Error> {
         if self.cuts.borrow_mut().before_commit(Journal::Children) {
-            return Err(ChildStoreError::Hardware);
+            return Err(child_store::Error::Hardware);
         }
         self.inner.store(table)
     }
@@ -97,32 +97,32 @@ impl<S> SecurityStateStore for CutStore<S>
 where
     S: SecurityStateStore,
 {
-    fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
+    fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         if self.cuts.borrow_mut().before_commit(Journal::Replay) {
-            return Err(SecurityStoreError::Hardware);
+            return Err(security_store::Error::Hardware);
         }
         self.inner.commit_replay_counter(replay)
     }
 
-    fn load(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> { self.inner.load() }
+    fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
 
     fn retain_replay_counters(
         &mut self,
         retain: &dyn Fn(PersistentReplayCounter) -> bool,
-    ) -> Result<usize, SecurityStoreError> {
+    ) -> Result<usize, security_store::Error> {
         retain_through_tombstones(self, retain)
     }
 
-    fn store(&mut self, state: &PersistentSecurityState) -> Result<(), SecurityStoreError> {
+    fn store(&mut self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
         if self.cuts.borrow_mut().before_commit(Journal::Security) {
-            return Err(SecurityStoreError::Hardware);
+            return Err(security_store::Error::Hardware);
         }
         self.inner.store(state)
     }
 
-    fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), SecurityStoreError> {
+    fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), security_store::Error> {
         if self.cuts.borrow_mut().before_commit(Journal::Tombstone) {
-            return Err(SecurityStoreError::Hardware);
+            return Err(security_store::Error::Hardware);
         }
         self.inner.tombstone_replay_counters(tombstone)
     }
@@ -130,7 +130,7 @@ where
     fn visit_replay_counters(
         &mut self,
         visitor: &mut dyn FnMut(PersistentReplayCounter),
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         self.inner.visit_replay_counters(visitor)
     }
 }
@@ -139,24 +139,26 @@ impl<S> TrustCenterDeviceStore for CutStore<S>
 where
     S: TrustCenterDeviceStore,
 {
-    fn clear(&mut self) -> Result<(), TrustCenterStoreError> { self.inner.clear() }
+    fn clear(&mut self) -> Result<(), trust_center_store::Error> { self.inner.clear() }
 
-    fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> { self.store(state) }
+    fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
+        self.store(state)
+    }
 
-    fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, TrustCenterStoreError> {
+    fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, trust_center_store::Error> {
         let mut state = PersistentTrustCenterState::new([0; 8]);
         Ok(self.load_into(&mut state)?.then_some(state))
     }
 
-    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
+    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, trust_center_store::Error> {
         self.inner.load_into(state)
     }
 
-    fn pre_erase_step(&mut self) -> Result<bool, TrustCenterStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, trust_center_store::Error> { Ok(false) }
 
-    fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
+    fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
         if self.cuts.borrow_mut().before_commit(Journal::TrustCenter) {
-            return Err(TrustCenterStoreError::Hardware);
+            return Err(trust_center_store::Error::Hardware);
         }
         self.inner.store(state)
     }
@@ -230,7 +232,7 @@ fn app<'app>(
 ) -> Option<CutApp<'app>> {
     assert_ok!(device.set_network_key_forwarding_max_poll_interval_us(MAX_POLL_US));
     let app = assert_ok!(TrustCenterCoordinatorApp::new(
-        ZigbeeNode::new(device, &mut stores.security, profile),
+        node::Node::new(device, &mut stores.security, profile),
         PersistentChildren::new(stores.children.clone()),
         take(&mut stores.tc),
         &POLICY,

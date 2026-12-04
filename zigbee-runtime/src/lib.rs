@@ -126,13 +126,11 @@ pub(crate) mod zcl_wire;
 
 use crate::{
     nv_storage::{NvItemId, NvStorage},
-    power::PowerManager,
     security_store::{
         CommissioningSecurityPersistence,
         PersistentReplayCounter,
         PersistentSecurityState,
         SecurityStateStore,
-        SecurityStoreError,
     },
 };
 use core::{cell::UnsafeCell, cmp, future::Future, marker::PhantomData, mem};
@@ -401,17 +399,17 @@ pub struct ParentCommandStep {
 /// outstanding-response wait, the retransmission budget, the bounded failure
 /// counter and the forced-poll flag — lives inside this state, and *only* an
 /// [`EndDevice`](role::EndDevice) names it as its
-/// [`DeviceRole::State`](role::DeviceRole::State). A
+/// [`role::Device::State`]. A
 /// [`RelayRouter`](role::RelayRouter) selects the zero-sized
 /// [`NonParentState`](role::NonParentState) and a [`Router`](role::Router)
 /// selects [`ParentState`], so neither carries the client timeout state, and —
 /// because the client lifecycle methods are bounded on
-/// [`EndDeviceRole`](role::EndDeviceRole) and dispatched statically — neither
+/// [`role::Child`] and dispatched statically — neither
 /// links the client lifecycle code either.
 ///
 /// Reached only through
-/// [`EndDeviceRole::ed_timeout`](role::EndDeviceRole::ed_timeout)/
-/// [`EndDeviceRole::ed_timeout_mut`](role::EndDeviceRole::ed_timeout_mut),
+/// [`role::Child::ed_timeout`]/
+/// [`role::Child::ed_timeout_mut`],
 /// giving the client helpers safe, `unsafe`-free access to the concrete state
 /// through the role type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,11 +428,11 @@ pub struct EndDeviceState {
 ///   which is what makes child-table persistence self-tracking.
 ///
 /// A non-parent role never allocates any of this because its
-/// [`DeviceRole::State`](role::DeviceRole::State) is
+/// [`role::Device::State`] is
 /// [`NonParentState`](role::NonParentState) (relay) or [`EndDeviceState`] (end
 /// device) instead. Only reachable through
-/// [`ParentRole::parent_state`](role::ParentRole::parent_state)/
-/// [`ParentRole::parent_state_mut`](role::ParentRole::parent_state_mut), so
+/// [`role::Parenting::parent_state`]/
+/// [`role::Parenting::parent_state_mut`], so
 /// parent helpers get safe, `unsafe`-free access to the concrete state.
 #[expect(
     clippy::struct_excessive_bools,
@@ -534,7 +532,7 @@ pub(crate) struct PendingChildDeparture {
 ///
 /// Only a [`Router`](crate::role::Router) acts on these; [`EndDevice`] and
 /// [`RelayRouter`] ignore them (see
-/// [`DeviceRole::service_parent_nwk_outcome`](crate::role::DeviceRole::service_parent_nwk_outcome)),
+/// [`role::Device::service_parent_nwk_outcome`]),
 /// which is what stops a relay — whose `NwkLayer::can_route` is `true` — from
 /// answering a child Rejoin Request or serving End Device Timeout.
 ///
@@ -614,11 +612,11 @@ enum KeepaliveMethod {
 /// [`EndDeviceState`](crate::role::EndDeviceState) role state — a
 /// [`RelayRouter`](crate::role::RelayRouter) or [`Router`](crate::role::Router)
 /// carries none of it (see [`crate::role`]). Reached through the
-/// [`EndDeviceRole`](crate::role::EndDeviceRole) accessors so only an
+/// [`role::Child`] accessors so only an
 /// end-device monomorphization can name it.
 ///
 /// Exposed as `pub` (opaque — its fields are private) only so it can name
-/// the return type of the sealed [`EndDeviceRole`](crate::role::EndDeviceRole)
+/// the return type of the sealed [`role::Child`]
 /// accessors, exactly as [`ParentState`](crate::role::ParentState) is; it is
 /// hidden from the public docs and carries no externally usable surface.
 #[doc(hidden)]
@@ -690,7 +688,7 @@ impl EndDeviceTimeoutState {
 ///
 /// Exposed as `pub` (opaque — its fields are private) only so it can name the
 /// argument of the sealed, `#[doc(hidden)]`
-/// [`DeviceRole::ed_apply_timeout_change`](crate::role::DeviceRole) hook; it is
+/// [`role::Device::ed_apply_timeout_change`](crate::role::Device) hook; it is
 /// hidden from the public docs and carries no externally usable surface.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -713,7 +711,7 @@ pub struct EndDeviceTimeoutSnapshot {
 /// parent-only operational APIs.
 ///
 /// The parent operational surface is bounded on
-/// [`ParentRole`](crate::role::ParentRole), so a leaf end device cannot even
+/// [`role::Parenting`], so a leaf end device cannot even
 /// name it — the following does not compile:
 ///
 /// ```compile_fail
@@ -721,7 +719,7 @@ pub struct EndDeviceTimeoutSnapshot {
 /// use zigbee_mac::mock::Mac;
 ///
 /// let mut device = ZigbeeDevice::builder(mock::Mac::new([0x11; 8])).build();
-/// // `permit_joining` lives behind `ParentRole`; an `EndDevice` has no such
+/// // `permit_joining` lives behind `role::Parenting`; an `EndDevice` has no such
 /// // method, so this is a compile error rather than a silent no-op.
 /// let _ = device.permit_joining(0);
 /// ```
@@ -759,7 +757,7 @@ pub struct EndDeviceTimeoutSnapshot {
 /// ```
 ///
 /// Symmetrically, the R22 End Device Timeout **client** API is bounded on
-/// [`EndDeviceRole`](crate::role::EndDeviceRole), so a router-typed device
+/// [`role::Child`], so a router-typed device
 /// cannot name it — the following does not compile (rather than being a
 /// success-shaped no-op on a router):
 ///
@@ -793,7 +791,7 @@ struct DeferredMgmtLeave {
     reason = "independent flags of unrelated services (APS tables, polling, APS acknowledgements, reports, state \
               persistence, Trust Center removal) that no single state machine covers"
 )]
-pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
+pub struct ZigbeeDevice<M: MacDriver, R: role::Device = role::EndDevice> {
     /// Zero-sized compile-time logical role marker.
     _role: PhantomData<R>,
     /// Whether an APS table snapshot has been loaded or stored this power
@@ -801,7 +799,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     aps_tables_persisted: bool,
     /// Whether `tick()` owns sleepy-end-device parent polling.
     automatic_polling: bool,
-    /// Standard clusters owned and configured by `DeviceBuilder`.
+    /// Standard clusters owned and configured by `builder::Device`.
     basic_cluster: basic::Server,
     /// BDB layer (transitively owns ZDO → APS → NWK → MAC).
     bdb: BdbLayer<M>,
@@ -825,7 +823,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     fragmented_send_confirm: Option<apsde::DataConfirm>,
     /// Green Power proxy state (GP 1.1 Proxy Basic).
     #[cfg(feature = "green-power")]
-    green_power: green_power::GreenPowerState,
+    green_power: green_power::State,
     /// The Identify cluster of each application endpoint that has one.
     identify_clusters: heapless::Vec<EndpointIdentifyCluster, MAX_ENDPOINTS>,
     /// Pending user action (set by button press, consumed by tick).
@@ -845,7 +843,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     /// checkpoint.
     persisted_aps_table_fingerprint: u32,
     /// Power management.
-    power: PowerManager,
+    power: power::Manager,
     /// Monotonic millisecond clock accumulated from `tick()` deltas.
     power_now_ms: u32,
     /// Clusters a remote ZCL client successfully configured reporting for.
@@ -853,7 +851,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     /// See [`remote_reporting`](crate::remote_reporting) — deliberately
     /// distinct from `reporting` so a locally installed default can never be
     /// mistaken for a completed coordinator interview.
-    remote_reporting: remote_reporting::RemoteReportingState,
+    remote_reporting: remote_reporting::State,
     /// Request an APS acknowledgement on unicast attribute reports.
     report_aps_ack: bool,
     /// ZCL attribute reporting engine.
@@ -862,7 +860,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     /// well as anything a remote client configured. Interview completion is
     /// therefore tracked separately in `remote_reporting`.
     reporting: reporting::Engine,
-    /// Per-role runtime state (see [`crate::role::RoleState`]).
+    /// Per-role runtime state (see [`crate::role::State`]).
     ///
     /// This is where every role-specific runtime field now lives, keeping each
     /// role's RAM off the others: a [`RelayRouter`](crate::role::RelayRouter)
@@ -874,8 +872,8 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     /// child-update queue and Parent Announce flag). So a relay carries no role
     /// RAM at all, an end device carries only the client timeout state, and a
     /// router carries only the parent/server state. Role-only helpers reach the
-    /// concrete state through [`ParentRole`](crate::role::ParentRole) /
-    /// [`EndDeviceRole`](crate::role::EndDeviceRole).
+    /// concrete state through [`role::Parenting`] /
+    /// [`role::Child`].
     role_state: R::State,
     /// Per-instance receive/decrypt/serialize scratch storage.
     scratch: RuntimeScratch,
@@ -895,30 +893,30 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
 /// Pinned to the default [`EndDevice`](crate::role::EndDevice) role so
 /// `ZigbeeDevice::builder(mac)` resolves without a role annotation; the actual
 /// role is chosen when the returned builder is finalized with
-/// [`build`](crate::builder::DeviceBuilder::build) (end device) or
+/// [`build`](crate::builder::Device::build) (end device) or
 /// `build_router` (router, in `router` builds).
 impl<M: MacDriver> ZigbeeDevice<M, role::EndDevice> {
     /// Create a new device builder.
     #[inline]
-    pub const fn builder(mac: M) -> builder::DeviceBuilder<M> { builder::DeviceBuilder::new(mac) }
+    pub const fn builder(mac: M) -> builder::Device<M> { builder::Device::new(mac) }
 }
 
 /// Parent-only operational API, available only on a router/parent-role device.
 ///
 /// These operations are meaningless on a leaf end device, so they live behind
-/// the [`ParentRole`](crate::role::ParentRole) bound instead of being exposed
+/// the [`role::Parenting`] bound instead of being exposed
 /// as success-shaped no-ops on every device. A router-role device can only be
 /// constructed from a [`ParentMacDriver`](zigbee_mac::ParentMacDriver) backend
-/// (see `DeviceBuilder::build_router`),
+/// (see `builder::Device::build_router`),
 /// so reaching this API already implies genuine parent capability.
 #[cfg_attr(
     feature = "router",
     expect(
         clippy::multiple_inherent_impl,
-        reason = "the parent-only operations sit behind their own `ParentRole` bound, as the key forwarding does"
+        reason = "the parent-only operations sit behind their own `role::Parenting` bound, as the key forwarding does"
     )
 )]
-impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Parenting> ZigbeeDevice<M, R> {
     /// Schedule the R22 Parent Announce for this router/coordinator's
     /// end-device children.
     ///
@@ -964,11 +962,11 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
 
     /// Validates a loaded child table and checks that it belongs to the
     /// network this device is on.
-    fn check_child_table(&self, table: &child_store::PersistentChildTable) -> Result<(), child_store::ChildStoreError> {
+    fn check_child_table(&self, table: &child_store::PersistentChildTable) -> Result<(), child_store::Error> {
         table.validate()?;
         let extended_pan_id = self.bdb.zdo().nwk().nib().extended_pan_id;
         if !table.is_empty() && !table.matches_network(&extended_pan_id) {
-            return Err(child_store::ChildStoreError::ForeignNetwork);
+            return Err(child_store::Error::ForeignNetwork);
         }
         Ok(())
     }
@@ -1017,10 +1015,10 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of the store when the empty snapshot
+    /// Returns the `child_store::Error` of the store when the empty snapshot
     /// cannot be written.
     #[inline]
-    pub fn clear_persisted_child_table<S>(&mut self, store: &mut S) -> Result<(), child_store::ChildStoreError>
+    pub fn clear_persisted_child_table<S>(&mut self, store: &mut S) -> Result<(), child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1055,7 +1053,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
         table: &mut child_store::PersistentChildTable,
         child_address: IeeeAddress,
         notify_departure: bool,
-    ) -> Result<(), child_store::ChildStoreError>
+    ) -> Result<(), child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1079,7 +1077,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
         store: &mut S,
         table: &mut child_store::PersistentChildTable,
         pending: &child_store::PersistentChild,
-    ) -> Result<child_store::ChildDepartureOutcome, child_store::ChildStoreError>
+    ) -> Result<child_store::ChildDepartureOutcome, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1101,16 +1099,16 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a stored table that is corrupt or belongs to another
     /// network. A departure record for another child, or one completed while a
-    /// security indication is still pending, is `ChildStoreError::Corrupt`.
+    /// security indication is still pending, is `child_store::Error::Corrupt`.
     #[inline]
     pub fn complete_local_child_departure<S>(
         &mut self,
         store: &mut S,
         child_address: &IeeeAddress,
-    ) -> Result<bool, child_store::ChildStoreError>
+    ) -> Result<bool, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1119,7 +1117,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
         }
         #[cfg(feature = "router")]
         if self.pending_security_indication.is_some() {
-            return Err(child_store::ChildStoreError::Corrupt);
+            return Err(child_store::Error::Corrupt);
         }
         let Some(mut table) = store.load()? else {
             let state = R::parent_state_mut(&mut self.role_state);
@@ -1137,7 +1135,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
             return Ok(false);
         };
         if pending.ieee_address != *child_address {
-            return Err(child_store::ChildStoreError::Corrupt);
+            return Err(child_store::Error::Corrupt);
         }
         table.complete_departure(child_address)?;
         store.store(&table)?;
@@ -1196,11 +1194,11 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of an unreadable or corrupt store, or
-    /// `ChildStoreError::ForeignNetwork` for a table taken on another network.
-    /// A store that holds no table yet restores nothing (`Ok(0)`).
+    /// Returns the `child_store::Error` of an unreadable or corrupt store, or
+    /// `child_store::Error::ForeignNetwork` for a table taken on another
+    /// network. A store that holds no table yet restores nothing (`Ok(0)`).
     #[inline]
-    pub fn restore_child_table<S>(&mut self, store: &mut S) -> Result<usize, child_store::ChildStoreError>
+    pub fn restore_child_table<S>(&mut self, store: &mut S) -> Result<usize, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1209,7 +1207,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
 
     /// Restore a distributed-security PAN formed by this router.
     #[cfg(any(feature = "router", test))]
-    fn restore_distributed_network_security_state<S>(&mut self, store: &mut S) -> Result<bool, SecurityStoreError>
+    fn restore_distributed_network_security_state<S>(&mut self, store: &mut S) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -1218,14 +1216,14 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
         };
         if self.bdb.zdo().nwk().device_type() != zigbee_nwk::DeviceType::Router || !state.is_distributed_network_owner()
         {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         self.check_restored_ieee(&state)?;
 
         let global_current = state.global_counter_limit;
         let global_limit = global_current
             .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-            .ok_or(SecurityStoreError::CounterExhausted)?;
+            .ok_or(security_store::Error::CounterExhausted)?;
         state.global_counter_limit = global_limit;
         store.store(&state)?;
 
@@ -1246,10 +1244,10 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a previous table that is corrupt.
     #[inline]
-    pub fn save_child_table<S>(&mut self, store: &mut S) -> Result<(), child_store::ChildStoreError>
+    pub fn save_child_table<S>(&mut self, store: &mut S) -> Result<(), child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1267,10 +1265,10 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a previous table that is corrupt.
     #[inline]
-    pub fn save_child_table_if_dirty<S>(&mut self, store: &mut S) -> Result<bool, child_store::ChildStoreError>
+    pub fn save_child_table_if_dirty<S>(&mut self, store: &mut S) -> Result<bool, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1308,7 +1306,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a stored table that is corrupt or belongs to another
     /// network. A departure that could not be delivered is an `Ok` retry
     /// outcome, not an error.
@@ -1316,7 +1314,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     pub async fn service_pending_child_departure<S>(
         &mut self,
         store: &mut S,
-    ) -> Result<child_store::ChildDepartureOutcome, child_store::ChildStoreError>
+    ) -> Result<child_store::ChildDepartureOutcome, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1429,13 +1427,13 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     /// # Errors
     ///
     /// Returns the errors of the removal and departure passes it drives, and
-    /// `ChildStoreError::Corrupt` when the cascade's child table is missing or
-    /// inconsistent.
+    /// `child_store::Error::Corrupt` when the cascade's child table is missing
+    /// or inconsistent.
     #[inline]
     pub async fn service_pending_child_leave_cascade<S>(
         &mut self,
         store: &mut S,
-    ) -> Result<child_store::ChildLeaveCascadeOutcome, child_store::ChildStoreError>
+    ) -> Result<child_store::ChildLeaveCascadeOutcome, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1445,7 +1443,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
         self.service_pending_child_removal(store).await?;
         self.service_pending_child_departure(store).await?;
         let Some(mut table) = store.load()? else {
-            return Err(child_store::ChildStoreError::Corrupt);
+            return Err(child_store::Error::Corrupt);
         };
         if !table.leave_cascade_pending() {
             R::parent_state_mut(&mut self.role_state).child_leave_cascade_pending = false;
@@ -1472,15 +1470,15 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a stored table that is corrupt or belongs to another
     /// network. A reassignment record without its replacement address is
-    /// `ChildStoreError::Corrupt`.
+    /// `child_store::Error::Corrupt`.
     #[inline]
     pub async fn service_pending_child_reassignment<S>(
         &mut self,
         store: &mut S,
-    ) -> Result<child_store::ChildReassignmentOutcome, child_store::ChildStoreError>
+    ) -> Result<child_store::ChildReassignmentOutcome, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1501,7 +1499,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
             return Ok(child_store::ChildReassignmentOutcome::None);
         };
         let Some(new_address) = pending.reassignment_address else {
-            return Err(child_store::ChildStoreError::Corrupt);
+            return Err(child_store::Error::Corrupt);
         };
         let old_short_address = ShortAddress::new(pending.short_address);
         let new_short_address = ShortAddress::new(new_address);
@@ -1563,7 +1561,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
             if nwk.known_child_by_ieee(&pending.ieee_address) != Some(new_short_address)
                 && !nwk.reassign_child_address(old_short_address, new_short_address, pending.ieee_address)
             {
-                return Err(child_store::ChildStoreError::Corrupt);
+                return Err(child_store::Error::Corrupt);
             }
         }
         table.complete_reassignment(&pending.ieee_address)?;
@@ -1588,7 +1586,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a stored table that is corrupt or belongs to another
     /// network. A Leave that could not be delivered is an `Ok` retry outcome,
     /// not an error.
@@ -1596,7 +1594,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     pub async fn service_pending_child_removal<S>(
         &mut self,
         store: &mut S,
-    ) -> Result<child_store::ChildRemovalOutcome, child_store::ChildStoreError>
+    ) -> Result<child_store::ChildRemovalOutcome, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1713,16 +1711,16 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a stored table that is corrupt or belongs to another
-    /// network. `ChildStoreError::Hardware` reports a pending Rejoin Response
-    /// for the child that could not be cancelled.
+    /// network. `child_store::Error::Hardware` reports a pending Rejoin
+    /// Response for the child that could not be cancelled.
     #[inline]
     pub fn stage_child_removal<S>(
         &mut self,
         store: &mut S,
         child_address: &IeeeAddress,
-    ) -> Result<bool, child_store::ChildStoreError>
+    ) -> Result<bool, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1742,7 +1740,7 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
                     ShortAddress::new(reassignment.short_address),
                     zigbee_nwk::IndirectFrameKind::RejoinResponse,
                 )
-                .map_err(|_error| child_store::ChildStoreError::Hardware)?;
+                .map_err(|_error| child_store::Error::Hardware)?;
         }
         let staged = table.stage_removal(child_address)?;
         if staged {
@@ -1763,12 +1761,12 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a stored table that is corrupt or belongs to another
     /// network. A table that cannot record the departure returns its
-    /// `ChildStoreError` as well.
+    /// `child_store::Error` as well.
     #[inline]
-    pub fn stage_pending_child_departure<S>(&mut self, store: &mut S) -> Result<bool, child_store::ChildStoreError>
+    pub fn stage_pending_child_departure<S>(&mut self, store: &mut S) -> Result<bool, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1818,12 +1816,12 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a stored table that is corrupt or belongs to another
     /// network. A table that cannot record the cascade returns its
-    /// `ChildStoreError` as well.
+    /// `child_store::Error` as well.
     #[inline]
-    pub fn stage_pending_child_leave_cascade<S>(&mut self, store: &mut S) -> Result<bool, child_store::ChildStoreError>
+    pub fn stage_pending_child_leave_cascade<S>(&mut self, store: &mut S) -> Result<bool, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1889,12 +1887,12 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ChildStoreError` of a failed load or store of the child
+    /// Returns the `child_store::Error` of a failed load or store of the child
     /// table, or of a stored table that is corrupt or belongs to another
     /// network. A table that cannot record the reassignment returns its
-    /// `ChildStoreError` as well.
+    /// `child_store::Error` as well.
     #[inline]
-    pub fn stage_pending_child_reassignment<S>(&mut self, store: &mut S) -> Result<bool, child_store::ChildStoreError>
+    pub fn stage_pending_child_reassignment<S>(&mut self, store: &mut S) -> Result<bool, child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -1924,11 +1922,11 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
 
 /// Test-only accessors for the parent runtime state, so parent tests reach the
 /// role-specific [`ParentState`](crate::role::ParentState) through the
-/// [`ParentRole`](crate::role::ParentRole) accessors rather than a common
+/// [`role::Parenting`] accessors rather than a common
 /// field (which no longer exists on a leaf/relay device).
 #[cfg(test)]
 #[cfg(all(feature = "router", not(feature = "global-aps-counter")))]
-impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Parenting> ZigbeeDevice<M, R> {
     /// Whether a R22 Parent Announce is currently scheduled
     /// (`apsParentAnnounceTimer` running).
     fn parent_annce_due(&self) -> bool { self.bdb.zdo().parent_annce_timer_secs() != 0 }
@@ -1950,10 +1948,10 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
 /// state.
 ///
 /// The client state lives in [`EndDeviceState`](crate::role::EndDeviceState),
-/// reached through the [`EndDeviceRole`](crate::role::EndDeviceRole) accessors,
+/// reached through the [`role::Child`] accessors,
 /// so a leaf `EndDevice` is the only role that can name it — a relay/router
 /// carries neither the state nor these helpers.
-impl<M: MacDriver, R: role::EndDeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Child> ZigbeeDevice<M, R> {
     /// Shared access to the client End Device Timeout state.
     #[inline]
     pub(crate) fn ed_timeout(&self) -> &EndDeviceTimeoutState { R::ed_timeout(&self.role_state) }
@@ -1964,8 +1962,8 @@ impl<M: MacDriver, R: role::EndDeviceRole> ZigbeeDevice<M, R> {
 
     /// Reset the client lifecycle to its fresh, unjoined state.
     ///
-    /// Used by Leave / factory reset via the [`DeviceRole::ed_reset`] hook and
-    /// at the start of a fresh negotiation / resume.
+    /// Used by Leave / factory reset via the [`role::Device::ed_reset`] hook
+    /// and at the start of a fresh negotiation / resume.
     #[inline]
     pub(crate) fn reset_end_device_timeout_state(&mut self) { *self.ed_timeout_mut() = EndDeviceTimeoutState::new(); }
 }
@@ -1974,7 +1972,7 @@ impl<M: MacDriver, R: role::EndDeviceRole> ZigbeeDevice<M, R> {
     clippy::multiple_inherent_impl,
     reason = "the device's services live in one module each (event loop, persistence, Green Power, host passthrough)"
 )]
-impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// Poll cadence hint while the event-driven commissioning security
     /// handshake is still running after network-up.
     ///
@@ -2038,7 +2036,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Out of line so the loaded record stays out of the rejoin chain's
     /// async frames (stack-gated on BL702).
     #[inline(never)]
-    fn abandon_uncommitted_rejoin_retry<S>(&mut self, store: &mut S) -> Result<bool, SecurityStoreError>
+    fn abandon_uncommitted_rejoin_retry<S>(&mut self, store: &mut S) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -2074,7 +2072,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     async fn advance_commissioning_with_security_store<S>(
         &mut self,
         store: &mut S,
-    ) -> Result<Option<event_loop::StackEvent>, SecurityStoreError>
+    ) -> Result<Option<event_loop::StackEvent>, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -2113,7 +2111,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// the same tick can still cancel an expired wait.
     fn advance_end_device_timeout(&mut self, elapsed_secs: u16)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         self.ed_timeout_mut().advance(elapsed_secs);
     }
@@ -2132,7 +2130,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     async fn apply_end_device_timeout_change(&mut self, before: EndDeviceTimeoutSnapshot)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         let after = self.end_device_timeout_snapshot();
         if after == before {
@@ -2205,7 +2203,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// Applications that drain a bounded parent-poll window themselves must
     /// disable this through
-    /// [`DeviceBuilder::automatic_polling`](crate::builder::DeviceBuilder::automatic_polling)
+    /// [`builder::Device::automatic_polling`]
     /// so each indirect frame has exactly one poll owner.
     #[inline]
     pub const fn automatic_polling_enabled(&self) -> bool { self.automatic_polling }
@@ -2255,7 +2253,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     async fn begin_end_device_timeout_negotiation(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         self.reset_end_device_timeout_state();
         if !self.negotiates_end_device_timeout() {
@@ -2289,12 +2287,12 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// This is the private implementation. The public
     /// [`save_child_table`](Self::save_child_table) lives behind
-    /// [`ParentRole`](crate::role::ParentRole) so a leaf device never exposes
+    /// [`role::Parenting`] so a leaf device never exposes
     /// child-table persistence.
     fn capture_child_table(
         &self,
         previous: Option<&child_store::PersistentChildTable>,
-    ) -> Result<child_store::PersistentChildTable, child_store::ChildStoreError> {
+    ) -> Result<child_store::PersistentChildTable, child_store::Error> {
         use zigbee_nwk::neighbor::{self, Relationship};
 
         // The snapshot is bound to the network these children belong to, so a
@@ -2336,7 +2334,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 // The neighbour table cannot hold more children than the
                 // persisted table, so this is unreachable, but never silently
                 // drop children — report the overflow.
-                return Err(child_store::ChildStoreError::Full);
+                return Err(child_store::Error::Full);
             }
         }
         if let Some(same_network) = previous.filter(|snapshot| snapshot.matches_network(&extended_pan_id)) {
@@ -2413,10 +2411,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Checks that a persisted record belongs to the configured IEEE address;
     /// an unconfigured (all-zeroes) address accepts any record.
-    fn check_restored_ieee(&self, state: &PersistentSecurityState) -> Result<(), SecurityStoreError> {
+    fn check_restored_ieee(&self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
         let configured_ieee = self.bdb.zdo().nwk().nib().ieee_address;
         if configured_ieee != [0; 8] && configured_ieee != state.ieee_address {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         Ok(())
     }
@@ -2424,7 +2422,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Refreshes the persisted security state and tombstones the replay
     /// floors of retired keys: the checkpoint taken around every
     /// store-backed receive and tick.
-    fn checkpoint_security_state<S>(&mut self, store: &mut S) -> Result<(), SecurityStoreError>
+    fn checkpoint_security_state<S>(&mut self, store: &mut S) -> Result<(), security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -2498,10 +2496,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ApsTableStoreError` of the store when the empty snapshot
-    /// cannot be written.
+    /// Returns the `aps_table_store::Error` of the store when the empty
+    /// snapshot cannot be written.
     #[inline]
-    pub fn clear_persisted_aps_tables<S>(&mut self, store: &mut S) -> Result<(), aps_table_store::ApsTableStoreError>
+    pub fn clear_persisted_aps_tables<S>(&mut self, store: &mut S) -> Result<(), aps_table_store::Error>
     where
         S: aps_table_store::ApsTableStore,
     {
@@ -2586,7 +2584,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// polled for its Rejoin Response, if its membership is still current.
     async fn complete_pending_child_update(&mut self, poll_address: ShortAddress) -> Result<(), MacError>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         self.prune_pending_child_updates();
         let Some(index) = R::parent_state(&self.role_state)
@@ -2626,7 +2624,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         trust_center_removal: bool,
         commissioning_abandoned: bool,
         deferred_mgmt_leave: Option<DeferredMgmtLeave>,
-    ) -> Result<Option<event_loop::StackEvent>, SecurityStoreError>
+    ) -> Result<Option<event_loop::StackEvent>, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -2754,7 +2752,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         };
         let restored_ieee = self.bdb.zdo().nwk().nib().ieee_address;
         if restored_ieee != [0; 8] && restored_ieee != hw_ieee {
-            return Err(event_loop::StartError::PersistenceFailed(SecurityStoreError::Corrupt));
+            return Err(event_loop::StartError::PersistenceFailed(security_store::Error::Corrupt));
         }
         self.bdb.zdo_mut().nwk_mut().nib_mut().ieee_address = hw_ieee;
         self.bdb.zdo_mut().set_local_nwk_addr(ShortAddress::new(addr));
@@ -2767,7 +2765,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// an endpoint.
     ///
     /// This includes the product's own defaults installed through
-    /// [`ApplicationProfile::configure_default_reporting`](crate::profile::ApplicationProfile::configure_default_reporting),
+    /// [`profile::Application::configure_default_reporting`],
     /// so it answers "will this device send reports?", **not** "has a remote
     /// client finished configuring us?". Use
     /// [`remote_reporting_cluster_count`](Self::remote_reporting_cluster_count)
@@ -2905,15 +2903,15 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Perform a router's response to a parent-only NWK command outcome.
     ///
-    /// Bounded on [`ParentRole`](crate::role::ParentRole) and reached only from
+    /// Bounded on [`role::Parenting`] and reached only from
     /// [`Router`](crate::role::Router)'s
-    /// [`service_parent_nwk_outcome`](crate::role::DeviceRole::service_parent_nwk_outcome)
+    /// [`service_parent_nwk_outcome`](crate::role::Device::service_parent_nwk_outcome)
     /// hook, so a relay/end device build neither observes nor links the child
     /// rejoin / Update-Device / End Device Timeout server subgraph.
     #[cfg(feature = "router")]
     pub(crate) async fn dispatch_parent_nwk_outcome(&mut self, outcome: ParentNwkOutcome)
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         match outcome {
             ParentNwkOutcome::ChildRejoinRequest { src, ieee, capability_info, secured } => {
@@ -2979,7 +2977,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// [`ED_TIMEOUT_TCLK_DEFER_MAX_SECS`](Self::ED_TIMEOUT_TCLK_DEFER_MAX_SECS).
     fn end_device_security_ready(&self) -> bool
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         let nwk = self.bdb.zdo().nwk();
         let key_ready = !nwk.nib().security_enabled || nwk.security().active_key().is_some();
@@ -3137,11 +3135,11 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `SecurityStoreError` of a failed load or store of the
+    /// Returns the `security_store::Error` of a failed load or store of the
     /// security state, or of a stored record that is corrupt or does not match
     /// the live network.
     #[inline]
-    pub fn factory_reset_security_state<S>(&mut self, store: &mut S) -> Result<(), SecurityStoreError>
+    pub fn factory_reset_security_state<S>(&mut self, store: &mut S) -> Result<(), security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -3307,7 +3305,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     async fn flush_pending_device_announce_with_security_store<S>(
         &mut self,
         store: &mut S,
-    ) -> Result<(), SecurityStoreError>
+    ) -> Result<(), security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -3330,7 +3328,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// gates, so an indirect response or command can be retrieved.
     fn force_end_device_poll(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         self.ed_timeout_mut().forced_poll = true;
     }
@@ -3348,7 +3346,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[cfg(feature = "router")]
     fn forget_evicted_child(&mut self, child: ShortAddress)
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         R::parent_state_mut(&mut self.role_state)
             .pending_child_updates
@@ -3393,7 +3391,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         &mut self,
         action: UserAction,
         store: &mut S,
-    ) -> Result<event_loop::TickResult, SecurityStoreError>
+    ) -> Result<event_loop::TickResult, security_store::Error>
     where
         A: event_loop::ActionStartup<R>,
         S: SecurityStateStore,
@@ -3445,7 +3443,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Answer a child's Rejoin Request and notify the Trust Center.
     ///
     /// Only a parent accepts children, so this is bounded on
-    /// [`ParentRole`](crate::role::ParentRole) and compiled only in `router`
+    /// [`role::Parenting`] and compiled only in `router`
     /// builds. It is reached through the static role dispatch of
     /// [`ParentNwkOutcome::ChildRejoinRequest`], so a sensor/relay build
     /// neither observes it nor links this rejoin / Update-Device path.
@@ -3457,7 +3455,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         capability_info: u8,
         secured: bool,
     ) where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         let capability = CapabilityInfo::from_byte(capability_info);
         let trust_center_mode = self.trust_center_mode();
@@ -3664,7 +3662,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// request or an orphan notification.
     async fn handle_parent_command(&mut self, event: MacCommandEvent) -> Result<(), MacError>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         match event {
             MacCommandEvent::BeaconRequest(_) => {
@@ -3786,7 +3784,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         state: &PersistentSecurityState,
         global_current: u32,
         global_limit: u32,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         {
             let nwk = self.bdb.zdo_mut().nwk_mut();
             nwk.security_mut().set_network_key(state.network_key, state.key_sequence);
@@ -3797,7 +3795,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                     nwk.security_mut().stage_network_key(state.staged_network_key, state.staged_key_sequence)
                 };
                 if !restored {
-                    return Err(SecurityStoreError::Corrupt);
+                    return Err(security_store::Error::Corrupt);
                 }
             }
             let nib = nwk.nib_mut();
@@ -3828,10 +3826,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 state.parent_information_valid,
                 state.end_device_timeout,
             ) {
-                return Err(SecurityStoreError::Corrupt);
+                return Err(security_store::Error::Corrupt);
             }
             if !nib.set_frame_counter_reservation(global_current, global_limit) {
-                return Err(SecurityStoreError::Corrupt);
+                return Err(security_store::Error::Corrupt);
             }
         }
         if let Some(pending_pan_id) = state.pending_pan_id
@@ -3841,7 +3839,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 .nwk_mut()
                 .restore_pending_pan_id_update(PanId::new(pending_pan_id), state.pending_pan_id_broadcast)
         {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         Ok(())
     }
@@ -3853,7 +3851,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         state: &PersistentSecurityState,
         tclk_current: u32,
         tclk_limit: u32,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         if state.tclk_present {
             let aps = self.bdb.zdo_mut().aps_mut();
             aps.aib_mut().aps_trust_center_address = state.trust_center_address;
@@ -3867,7 +3865,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                     tclk_limit,
                     state.trust_center_address,
                 ))
-                .map_err(|_error| SecurityStoreError::Full)?;
+                .map_err(|_error| security_store::Error::Full)?;
         } else if cfg!(any(feature = "distributed-security", test)) && state.node_join_link_key_type.is_distributed() {
             let aps = self.bdb.zdo_mut().aps_mut();
             aps.aib_mut().aps_trust_center_address = [0xFF; 8];
@@ -3923,14 +3921,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Whether this device is configured as a sleepy end device.
     #[inline]
-    pub const fn is_sleepy(&self) -> bool { !matches!(self.power.mode(), power::PowerMode::AlwaysOn) }
+    pub const fn is_sleepy(&self) -> bool { !matches!(self.power.mode(), power::Mode::AlwaysOn) }
 
     /// The tick result of a user-requested join: the joined network, or a
     /// failed commissioning. Only a persistence failure is an error.
     const fn join_tick_result(
         &self,
         joined: Result<u16, event_loop::StartError>,
-    ) -> Result<event_loop::TickResult, SecurityStoreError> {
+    ) -> Result<event_loop::TickResult, security_store::Error> {
         match joined {
             Ok(addr) => Ok(event_loop::TickResult::Event(event_loop::StackEvent::Joined {
                 short_address: addr,
@@ -3978,7 +3976,9 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Loads and validates the persisted security record; `None` when nothing
     /// is stored or the record is not commissioned.
-    fn load_commissioned_security_state<S>(store: &mut S) -> Result<Option<PersistentSecurityState>, SecurityStoreError>
+    fn load_commissioned_security_state<S>(
+        store: &mut S,
+    ) -> Result<Option<PersistentSecurityState>, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -3997,11 +3997,11 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Shared by every rejoin step so the store read, presence check and
     /// validation exist once per store type.
     #[inline(never)]
-    fn load_valid_security_state<S>(store: &mut S) -> Result<PersistentSecurityState, SecurityStoreError>
+    fn load_valid_security_state<S>(store: &mut S) -> Result<PersistentSecurityState, security_store::Error>
     where
         S: SecurityStateStore,
     {
-        let state = store.load()?.ok_or(SecurityStoreError::NotFound)?;
+        let state = store.load()?.ok_or(security_store::Error::NotFound)?;
         state.validate()?;
         Ok(state)
     }
@@ -4085,7 +4085,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Note a completed MAC poll for the End Device Timeout lifecycle.
     pub(crate) fn note_end_device_poll(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         if !self.negotiates_end_device_timeout() || !self.mac_poll_refreshes_parent_timer() {
             return;
@@ -4243,7 +4243,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         reset: bool,
         checkpoint: bool,
         durable_replay: bool,
-    ) -> Result<(), SecurityStoreError>
+    ) -> Result<(), security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -4278,13 +4278,13 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Persists whether a rejoin is pending in the commissioned security
     /// record.
-    fn persist_rejoin_pending<S>(store: &mut S, pending: bool) -> Result<(), SecurityStoreError>
+    fn persist_rejoin_pending<S>(store: &mut S, pending: bool) -> Result<(), security_store::Error>
     where
         S: SecurityStateStore,
     {
         let mut state = Self::load_valid_security_state(store)?;
         if !state.commissioned {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         if state.rejoin_pending != pending {
             state.rejoin_pending = pending;
@@ -4299,7 +4299,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         &mut self,
         store: &mut S,
         replay: ApsReplayCounter,
-    ) -> Result<(), SecurityStoreError>
+    ) -> Result<(), security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -4307,7 +4307,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         if Self::classify_rejoin_fallback(&state) != RejoinFallback::TrustCenterRejoin
             || (!state.tclk_present && !state.legacy_default_tclk)
         {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
 
         let (network_key, key_sequence) = self
@@ -4317,12 +4317,12 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             .security()
             .active_key()
             .map(|entry| (entry.key, entry.seq_number))
-            .ok_or(SecurityStoreError::Corrupt)?;
+            .ok_or(security_store::Error::Corrupt)?;
         let nib = self.bdb.zdo().nwk().nib();
         let current = cmp::max(nib.outgoing_frame_counter, state.global_counter_limit);
         let limit = current
             .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-            .ok_or(SecurityStoreError::CounterExhausted)?;
+            .ok_or(security_store::Error::CounterExhausted)?;
 
         Self::copy_rejoined_location(&mut state, nib);
         state.ieee_address = nib.ieee_address;
@@ -4343,10 +4343,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         state.validate()?;
         if let Some(entry) = legacy_tclk_install {
             if self.bdb.zdo().aps().security().key_count() >= MAX_KEY_TABLE_ENTRIES {
-                return Err(SecurityStoreError::Full);
+                return Err(security_store::Error::Full);
             }
             store.store(&state)?;
-            self.bdb.zdo_mut().aps_mut().security_mut().add_key(entry).map_err(|_error| SecurityStoreError::Full)?;
+            self.bdb.zdo_mut().aps_mut().security_mut().add_key(entry).map_err(|_error| security_store::Error::Full)?;
         } else {
             store.store(&state)?;
         }
@@ -4436,11 +4436,11 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Access the power manager (for sleep decisions).
     #[inline]
-    pub const fn power(&self) -> &PowerManager { &self.power }
+    pub const fn power(&self) -> &power::Manager { &self.power }
 
     /// Access the power manager mutably.
     #[inline]
-    pub const fn power_mut(&mut self) -> &mut PowerManager { &mut self.power }
+    pub const fn power_mut(&mut self) -> &mut power::Manager { &mut self.power }
 
     /// Adopts the short and IEEE address of the joined network for the ZDO and
     /// returns the short address.
@@ -4662,10 +4662,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `SecurityStoreError` of a security-state checkpoint or
+    /// Returns the `security_store::Error` of a security-state checkpoint or
     /// replay floor that could not be committed; the frame's effects are then
     /// rolled back and its acknowledgement is not sent.
-    /// `SecurityStoreError::Full` reports a binding transaction that has to
+    /// `security_store::Error::Full` reports a binding transaction that has to
     /// complete first.
     #[inline]
     pub async fn process_incoming_with_security_store<S>(
@@ -4673,7 +4673,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         indication: &McpsDataIndication,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> Result<Option<event_loop::StackEvent>, SecurityStoreError>
+    ) -> Result<Option<event_loop::StackEvent>, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -4687,13 +4687,13 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// before the APS ACK and `Mgmt_Leave_rsp`; only the later cross-journal
     /// child/APS/application cleanup remains deferred.
     ///
-    /// An occupied binding transaction returns `SecurityStoreError::Full`
+    /// An occupied binding transaction returns `security_store::Error::Full`
     /// without processing the new frame. Save the APS tables and complete the
     /// pending binding transaction before receiving another frame.
     ///
     /// # Errors
     ///
-    /// Returns the `SecurityStoreError` of a security-state checkpoint or
+    /// Returns the `security_store::Error` of a security-state checkpoint or
     /// replay floor that could not be committed; the frame's effects are then
     /// rolled back and its acknowledgement is not sent.
     #[inline]
@@ -4702,7 +4702,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         indication: &McpsDataIndication,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> Result<Option<event_loop::StackEvent>, SecurityStoreError>
+    ) -> Result<Option<event_loop::StackEvent>, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -4716,13 +4716,13 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         indication: &McpsDataIndication,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> Result<Option<event_loop::StackEvent>, SecurityStoreError>
+    ) -> Result<Option<event_loop::StackEvent>, security_store::Error>
     where
         S: SecurityStateStore,
     {
         if self.binding_persistence_pending() {
             log::error!("[Runtime] Binding transaction must complete before another receive");
-            return Err(SecurityStoreError::Full);
+            return Err(security_store::Error::Full);
         }
         self.checkpoint_security_state(store)?;
         let durable_replay = self.replay_floors_can_be_durable(store)?;
@@ -4910,7 +4910,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Drops the deferred child Update-Device notifications that expired.
     fn prune_pending_child_updates(&mut self)
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         let now = self.bdb.zdo().nwk().mac().monotonic_micros();
         R::parent_state_mut(&mut self.role_state)
@@ -4985,7 +4985,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         status: ApsUpdateDeviceStatus,
     ) -> Result<(), MacError>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         self.prune_pending_child_updates();
         let expires_at_us =
@@ -5035,7 +5035,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[cfg(feature = "router")]
     fn reassign_conflicting_child(&mut self, child: ShortAddress, ieee: IeeeAddress)
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         if R::parent_state(&self.role_state).pending_child_reassignment.is_some() {
             log::warn!("[Runtime] Child-address reassignment already pending");
@@ -5182,7 +5182,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// the scheduled rejoin actually fire.
     pub(crate) fn record_end_device_keepalive_failure(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         if self.secure_rejoin_pending() {
             return;
@@ -5204,7 +5204,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// the secured rejoin that the failures armed.
     pub(crate) fn record_end_device_keepalive_success(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         let state = self.ed_timeout_mut();
         state.failures = 0;
@@ -5380,12 +5380,12 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `SecurityStoreError` of a failed load or store of the
+    /// Returns the `security_store::Error` of a failed load or store of the
     /// security state, or of a stored record that is corrupt or does not match
-    /// the live network. `SecurityStoreError::CounterExhausted` reports an
+    /// the live network. `security_store::Error::CounterExhausted` reports an
     /// outgoing frame counter that cannot be reserved any further.
     #[inline]
-    pub fn refresh_security_state<S>(&mut self, store: &mut S) -> Result<bool, SecurityStoreError>
+    pub fn refresh_security_state<S>(&mut self, store: &mut S) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -5402,11 +5402,11 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         let device_coordinator = self.bdb.zdo().nwk().device_type() == zigbee_nwk::DeviceType::Coordinator;
         // Without coordinator support a coordinator record never restores.
         if coordinator != device_coordinator || (coordinator && !cfg!(any(feature = "router", test))) {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
 
         let nib = self.bdb.zdo().nwk().nib();
-        let active_network_key = self.bdb.zdo().nwk().security().active_key().ok_or(SecurityStoreError::Corrupt)?;
+        let active_network_key = self.bdb.zdo().nwk().security().active_key().ok_or(security_store::Error::Corrupt)?;
         let counter_beyond_reservation = nib.outgoing_frame_counter > nib.outgoing_frame_counter_limit;
         let reservation_not_persisted = nib.outgoing_frame_counter_limit != state.global_counter_limit;
         if nib.ieee_address != state.ieee_address
@@ -5415,7 +5415,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             || reservation_not_persisted
             || nib.active_key_seq_number != active_network_key.seq_number
         {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         let keys_changed = self.refresh_network_key_state(&mut state, active_network_key);
         let location_changed = self.refresh_network_location(&mut state);
@@ -5428,7 +5428,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             new_global_limit = nib
                 .outgoing_frame_counter_limit
                 .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-                .ok_or(SecurityStoreError::CounterExhausted)?;
+                .ok_or(security_store::Error::CounterExhausted)?;
             state.global_counter_limit = new_global_limit;
             changed = true;
         }
@@ -5439,7 +5439,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 new_tclk_limit = tclk_counter
                     .limit
                     .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-                    .ok_or(SecurityStoreError::CounterExhausted)?;
+                    .ok_or(security_store::Error::CounterExhausted)?;
                 state.tclk_counter_limit = new_tclk_limit;
                 changed = true;
             }
@@ -5469,7 +5469,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 .aps_mut()
                 .security_mut()
                 .find_key_mut(&state.trust_center_address, ApsKeyType::TrustCenterLinkKey)
-                .ok_or(SecurityStoreError::Corrupt)?;
+                .ok_or(security_store::Error::Corrupt)?;
             entry.outgoing_frame_counter_limit = new_tclk_limit;
             if tclk_counter.adopted {
                 entry.outgoing_frame_counter = tclk_counter.outgoing;
@@ -5489,7 +5489,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         &self,
         state: &mut PersistentSecurityState,
         coordinator: bool,
-    ) -> Result<Option<TclkCounters>, SecurityStoreError> {
+    ) -> Result<Option<TclkCounters>, security_store::Error> {
         Ok(if coordinator {
             // The coordinator is the Trust Center and never adopts one of its
             // per-device child keys as a fictitious self-TCLK.
@@ -5501,12 +5501,12 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 .aps()
                 .security()
                 .find_key(&state.trust_center_address, ApsKeyType::TrustCenterLinkKey)
-                .ok_or(SecurityStoreError::Corrupt)?;
+                .ok_or(security_store::Error::Corrupt)?;
             if tclk.key == state.trust_center_link_key {
                 let tclk_beyond_reservation = tclk.outgoing_frame_counter > tclk.outgoing_frame_counter_limit;
                 let tclk_reservation_not_persisted = tclk.outgoing_frame_counter_limit != state.tclk_counter_limit;
                 if tclk_beyond_reservation || tclk_reservation_not_persisted {
-                    return Err(SecurityStoreError::Corrupt);
+                    return Err(security_store::Error::Corrupt);
                 }
                 Some(TclkCounters {
                     adopted:        false,
@@ -5519,7 +5519,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 let current = tclk.outgoing_frame_counter.max(state.tclk_counter_limit);
                 let limit = current
                     .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-                    .ok_or(SecurityStoreError::CounterExhausted)?;
+                    .ok_or(security_store::Error::CounterExhausted)?;
                 state.trust_center_link_key = tclk.key;
                 state.tclk_counter_limit = limit;
                 state.tclk_incoming_counter = tclk.incoming_frame_counter;
@@ -5565,7 +5565,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                     let current = outgoing.max(state.tclk_counter_limit);
                     let limit = current
                         .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-                        .ok_or(SecurityStoreError::CounterExhausted)?;
+                        .ok_or(security_store::Error::CounterExhausted)?;
                     state.tclk_present = true;
                     state.legacy_default_tclk = false;
                     state.trust_center_address = partner;
@@ -5600,8 +5600,8 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// Returns `StartError::InitFailed` when the restored network cannot be
     /// configured (or a router cannot resume routing), and
-    /// `StartError::PersistenceFailed` with `SecurityStoreError::Corrupt` when
-    /// the restored network state is inconsistent.
+    /// `StartError::PersistenceFailed` with `security_store::Error::Corrupt`
+    /// when the restored network state is inconsistent.
     #[inline(never)]
     pub async fn rejoin(&mut self) -> Result<u16, event_loop::StartError> { self.rejoin_mode(true).await }
 
@@ -5665,7 +5665,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         &self,
         state: &mut PersistentSecurityState,
         replay: ApsReplayCounter,
-    ) -> Result<Option<ApsLinkKeyEntry>, SecurityStoreError> {
+    ) -> Result<Option<ApsLinkKeyEntry>, security_store::Error> {
         if state.tclk_present {
             let tclk = self
                 .bdb
@@ -5673,9 +5673,9 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 .aps()
                 .security()
                 .find_key(&state.trust_center_address, ApsKeyType::TrustCenterLinkKey)
-                .ok_or(SecurityStoreError::Corrupt)?;
+                .ok_or(security_store::Error::Corrupt)?;
             if tclk.key != state.trust_center_link_key || tclk.outgoing_frame_counter > state.tclk_counter_limit {
-                return Err(SecurityStoreError::Corrupt);
+                return Err(security_store::Error::Corrupt);
             }
             if !matches!(
                 replay.origin,
@@ -5684,7 +5684,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                     key_type: ApsKeyType::TrustCenterLinkKey,
                 } if partner == state.trust_center_address
             ) {
-                return Err(SecurityStoreError::Corrupt);
+                return Err(security_store::Error::Corrupt);
             }
             state.tclk_incoming_counter = cmp::max(tclk.incoming_frame_counter, replay.counter);
             state.tclk_incoming_counter_valid = true;
@@ -5700,12 +5700,12 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                         if source == trust_center_address
                 )
             {
-                return Err(SecurityStoreError::Corrupt);
+                return Err(security_store::Error::Corrupt);
             }
             let tclk_current = state.tclk_counter_limit;
             let tclk_limit = tclk_current
                 .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-                .ok_or(SecurityStoreError::CounterExhausted)?;
+                .ok_or(security_store::Error::CounterExhausted)?;
             state.tclk_present = true;
             state.legacy_default_tclk = false;
             state.trust_center_address = trust_center_address;
@@ -5743,7 +5743,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     {
         match Self::rejoin_fallback_policy(store)? {
             RejoinFallback::NotRejoinable => {
-                Err(event_loop::StartError::PersistenceFailed(SecurityStoreError::Corrupt))
+                Err(event_loop::StartError::PersistenceFailed(security_store::Error::Corrupt))
             },
             RejoinFallback::SecureOnly => {
                 await_in_place!(self.staged_secure_rejoin_with_security_store(store))
@@ -5759,7 +5759,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// See [`crate::remote_reporting`] for the exact recording rule.
     #[inline]
-    pub const fn remote_reporting(&self) -> &remote_reporting::RemoteReportingState { &self.remote_reporting }
+    pub const fn remote_reporting(&self) -> &remote_reporting::State { &self.remote_reporting }
 
     /// Number of distinct clusters a remote client configured on `endpoint`.
     ///
@@ -5767,7 +5767,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// clusters. Do not use a bare count comparison for profile interview
     /// completion; use [`remote_reporting_covers`](Self::remote_reporting_covers)
     /// with the profile's exact expected cluster IDs, or use
-    /// [`ZigbeeNode::remote_reporting_is_complete`](crate::node::ZigbeeNode::remote_reporting_is_complete).
+    /// [`node::Node::remote_reporting_is_complete`].
     #[inline]
     pub fn remote_reporting_cluster_count(&self, endpoint: u8) -> usize {
         self.remote_reporting.cluster_count(endpoint)
@@ -5792,7 +5792,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// comparison, a coordinator that configured an unrelated cluster cannot
     /// substitute for a missing expected one. Applications built on the
     /// profile/node contract get this via
-    /// [`ZigbeeNode::remote_reporting_is_complete`](crate::node::ZigbeeNode::remote_reporting_is_complete);
+    /// [`node::Node::remote_reporting_is_complete`];
     /// this device-level entry point serves products that compose clusters
     /// directly and pass their own expected cluster-ID list.
     #[inline]
@@ -5859,7 +5859,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// re-delivered the join Transport-Key or relayed a broadcast while the
     /// exchange was still running. Every other state keeps the fail-closed
     /// durable requirement.
-    fn replay_floors_can_be_durable<S>(&self, store: &mut S) -> Result<bool, SecurityStoreError>
+    fn replay_floors_can_be_durable<S>(&self, store: &mut S) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -5880,7 +5880,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Restarts the keepalive interval of an end device.
     fn reset_end_device_keepalive(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         let interval = self.end_device_keepalive_interval_secs();
         self.ed_timeout_mut().keepalive_remaining_secs = Some(interval);
@@ -5909,7 +5909,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `SecurityStoreError` of a failed load or store of the
+    /// Returns the `security_store::Error` of a failed load or store of the
     /// security state, or of a stored record that is corrupt or does not match
     /// the live network.
     #[inline]
@@ -5917,7 +5917,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         &mut self,
         store: &mut S,
         configured_ieee: IeeeAddress,
-    ) -> Result<bool, SecurityStoreError>
+    ) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -6001,10 +6001,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ApsTableStoreError` of an unreadable or corrupt store, or
-    /// of a snapshot taken on another network.
+    /// Returns the `aps_table_store::Error` of an unreadable or corrupt store,
+    /// or of a snapshot taken on another network.
     #[inline]
-    pub fn restore_aps_tables<S>(&mut self, store: &mut S) -> Result<usize, aps_table_store::ApsTableStoreError>
+    pub fn restore_aps_tables<S>(&mut self, store: &mut S) -> Result<usize, aps_table_store::Error>
     where
         S: aps_table_store::ApsTableStore,
     {
@@ -6020,14 +6020,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         snapshot.validate()?;
         let extended_pan_id = self.bdb.zdo().nwk().nib().extended_pan_id;
         if !snapshot.is_empty() && !snapshot.matches_network(&extended_pan_id) {
-            return Err(aps_table_store::ApsTableStoreError::ForeignNetwork);
+            return Err(aps_table_store::Error::ForeignNetwork);
         }
 
         for key in snapshot.application_keys_mut() {
             key.outgoing_frame_counter_limit = key
                 .outgoing_frame_counter_limit
                 .checked_add(aps_table_store::APPLICATION_KEY_RESERVATION)
-                .ok_or(aps_table_store::ApsTableStoreError::CounterExhausted)?;
+                .ok_or(aps_table_store::Error::CounterExhausted)?;
         }
         if !snapshot.application_keys().is_empty() {
             store.store(&snapshot)?;
@@ -6054,11 +6054,11 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                     stored
                         .outgoing_frame_counter_limit
                         .checked_sub(aps_table_store::APPLICATION_KEY_RESERVATION)
-                        .ok_or(aps_table_store::ApsTableStoreError::Corrupt)?,
+                        .ok_or(aps_table_store::Error::Corrupt)?,
                     stored.outgoing_frame_counter_limit,
                     stored.partner_address,
                 ))
-                .map_err(|_error| aps_table_store::ApsTableStoreError::Full)?;
+                .map_err(|_error| aps_table_store::Error::Full)?;
         }
         self.mark_aps_tables_persisted();
         Ok(restored)
@@ -6078,10 +6078,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// This is the private implementation. The public
     /// [`restore_child_table`](Self::restore_child_table) lives behind
-    /// [`ParentRole`](crate::role::ParentRole).
-    fn restore_child_table_inner<S>(&mut self, store: &mut S) -> Result<usize, child_store::ChildStoreError>
+    /// [`role::Parenting`].
+    fn restore_child_table_inner<S>(&mut self, store: &mut S) -> Result<usize, child_store::Error>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
         S: child_store::ChildTableStore,
     {
         let Some(table) = store.load()? else {
@@ -6099,7 +6099,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         let extended_pan_id = self.bdb.zdo().nwk().nib().extended_pan_id;
         if !table.is_empty() && !table.matches_network(&extended_pan_id) {
             log::warn!("[Runtime] Persisted child table belongs to another network \u{2014} discarded");
-            return Err(child_store::ChildStoreError::ForeignNetwork);
+            return Err(child_store::Error::ForeignNetwork);
         }
         let mut restored = 0_usize;
         let nwk = self.bdb.zdo_mut().aps_mut().nwk_mut();
@@ -6146,7 +6146,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Restore only a commissioned coordinator PAN.
     #[cfg(any(feature = "router", test))]
-    fn restore_coordinator_security_state<S>(&mut self, store: &mut S) -> Result<bool, SecurityStoreError>
+    fn restore_coordinator_security_state<S>(&mut self, store: &mut S) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -6155,14 +6155,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         };
         if self.bdb.zdo().nwk().device_type() != zigbee_nwk::DeviceType::Coordinator || !state.is_coordinator_network()
         {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         self.check_restored_ieee(&state)?;
 
         let global_current = state.global_counter_limit;
         let global_limit = global_current
             .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-            .ok_or(SecurityStoreError::CounterExhausted)?;
+            .ok_or(security_store::Error::CounterExhausted)?;
         // A coordinator has no self-TCLK counter space. Preserve any
         // historical floor (for a later role change/factory reset) but do not
         // consume a fresh range on every coordinator reboot.
@@ -6184,10 +6184,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `SecurityStoreError` of a store whose replay floors cannot
-    /// be read.
+    /// Returns the `security_store::Error` of a store whose replay floors
+    /// cannot be read.
     #[inline]
-    pub fn restore_incoming_replay_state<S>(&mut self, store: &mut S) -> Result<usize, SecurityStoreError>
+    pub fn restore_incoming_replay_state<S>(&mut self, store: &mut S) -> Result<usize, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -6252,19 +6252,19 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `SecurityStoreError` of a failed load or store of the
+    /// Returns the `security_store::Error` of a failed load or store of the
     /// security state, or of a stored record that is corrupt or does not match
-    /// the live network. `SecurityStoreError::CounterExhausted` reports an
+    /// the live network. `security_store::Error::CounterExhausted` reports an
     /// outgoing frame counter that cannot be reserved any further.
     #[inline]
-    pub fn restore_security_state<S>(&mut self, store: &mut S) -> Result<bool, SecurityStoreError>
+    pub fn restore_security_state<S>(&mut self, store: &mut S) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
         if self.bdb.zdo().nwk().device_type() == zigbee_nwk::DeviceType::Coordinator {
             return cfg_select! {
                 any(feature = "router", test) => self.restore_coordinator_security_state(store),
-                _ => Err(SecurityStoreError::Corrupt),
+                _ => Err(security_store::Error::Corrupt),
             };
         }
         self.restore_steering_security_state(store)
@@ -6279,7 +6279,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Kept out of line so the decoded `PersistentSecurityState` lives in this
     /// short synchronous frame instead of the caller's async poll frame, which
     /// stays live under the whole steering/rejoin chain (HW-04).
-    fn restore_steering_security_state<S>(&mut self, store: &mut S) -> Result<bool, SecurityStoreError>
+    fn restore_steering_security_state<S>(&mut self, store: &mut S) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -6287,17 +6287,17 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             return Ok(false);
         };
         if self.bdb.zdo().nwk().device_type() == zigbee_nwk::DeviceType::Coordinator || state.is_formed_network() {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         if !cfg!(any(feature = "distributed-security", test)) && state.node_join_link_key_type.is_distributed() {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         self.check_restored_ieee(&state)?;
 
         let global_current = state.global_counter_limit;
         let global_limit = global_current
             .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-            .ok_or(SecurityStoreError::CounterExhausted)?;
+            .ok_or(security_store::Error::CounterExhausted)?;
         // Only a distributed-security join can lack a TCLK.
         let reserve_tclk =
             !cfg!(any(feature = "distributed-security", test)) || state.tclk_present || state.legacy_default_tclk;
@@ -6305,7 +6305,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         let tclk_limit = if reserve_tclk {
             tclk_current
                 .checked_add(zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE)
-                .ok_or(SecurityStoreError::CounterExhausted)?
+                .ok_or(security_store::Error::CounterExhausted)?
         } else {
             0
         };
@@ -6335,7 +6335,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     async fn resume_end_device_timeout(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         self.reset_end_device_timeout_state();
         if !self.negotiates_end_device_timeout() {
@@ -6367,7 +6367,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         let pan_id = nib.pan_id;
         let parent = nib.parent_address;
         if addr != ShortAddress::COORDINATOR || nib.depth != 0 || parent != ShortAddress::new(0xFFFF) {
-            return Err(event_loop::StartError::PersistenceFailed(SecurityStoreError::Corrupt));
+            return Err(event_loop::StartError::PersistenceFailed(security_store::Error::Corrupt));
         }
 
         log::info!("[Runtime] Resuming formed PAN=0x{:04X} ch={}", pan_id.get(), channel);
@@ -6379,7 +6379,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         };
         let restored_ieee = self.bdb.zdo().nwk().nib().ieee_address;
         if restored_ieee != [0; 8] && restored_ieee != hw_ieee {
-            return Err(event_loop::StartError::PersistenceFailed(SecurityStoreError::Corrupt));
+            return Err(event_loop::StartError::PersistenceFailed(security_store::Error::Corrupt));
         }
 
         let mac = self.bdb.zdo_mut().nwk_mut().mac_mut();
@@ -6430,7 +6430,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     async fn retry_secure_rejoin_with_security_store<S>(
         &mut self,
         store: &mut S,
-    ) -> Result<event_loop::TickResult, SecurityStoreError>
+    ) -> Result<event_loop::TickResult, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -6463,14 +6463,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// on both paths.
     ///
     /// Routing roles never reach here — see
-    /// [`DeviceRole::ed_run_poll_with_security_store`].
+    /// [`role::Device::ed_run_poll_with_security_store`].
     #[inline(never)]
     pub(crate) async fn run_sleepy_poll_with_security_store<S, const DEFER_RESET: bool>(
         &mut self,
         now_ms: u32,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> Result<Option<event_loop::StackEvent>, SecurityStoreError>
+    ) -> Result<Option<event_loop::StackEvent>, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -6501,7 +6501,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Whether the NWK/MAC association capability keeps the receiver on when
     /// idle.
     ///
-    /// The builder couples [`power::PowerMode::AlwaysOn`] to this setting, so
+    /// The builder couples [`power::Mode::AlwaysOn`] to this setting, so
     /// a mains-powered [`role::EndDevice`] is an
     /// always-on end device rather than a sleepy child. Exposed for
     /// composition frontends to validate that invariant before commissioning.
@@ -6512,12 +6512,12 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ApsTableStoreError` of the store when the snapshot cannot
-    /// be written.
+    /// Returns the `aps_table_store::Error` of the store when the snapshot
+    /// cannot be written.
     // Out of line so the snapshot stays one frame-local instead of being
     // merged into the calling async state machine's poll frame (HW-04).
     #[inline]
-    pub fn save_aps_tables<S>(&mut self, store: &mut S) -> Result<(), aps_table_store::ApsTableStoreError>
+    pub fn save_aps_tables<S>(&mut self, store: &mut S) -> Result<(), aps_table_store::Error>
     where
         S: aps_table_store::ApsTableStore,
     {
@@ -6535,15 +6535,15 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             let entry = aps_mut
                 .security_mut()
                 .find_key_mut(&stored.partner_address, ApsKeyType::ApplicationLinkKey)
-                .ok_or(aps_table_store::ApsTableStoreError::Corrupt)?;
+                .ok_or(aps_table_store::Error::Corrupt)?;
             if entry.key != stored.key {
-                return Err(aps_table_store::ApsTableStoreError::Corrupt);
+                return Err(aps_table_store::Error::Corrupt);
             }
             if entry.outgoing_frame_counter_limit != stored.outgoing_frame_counter_limit {
                 entry.outgoing_frame_counter = stored
                     .outgoing_frame_counter_limit
                     .checked_sub(aps_table_store::APPLICATION_KEY_RESERVATION)
-                    .ok_or(aps_table_store::ApsTableStoreError::Corrupt)?;
+                    .ok_or(aps_table_store::Error::Corrupt)?;
                 entry.outgoing_frame_counter_limit = stored.outgoing_frame_counter_limit;
             }
         }
@@ -6558,10 +6558,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// Returns the `ApsTableStoreError` of the store when the snapshot cannot
-    /// be written.
+    /// Returns the `aps_table_store::Error` of the store when the snapshot
+    /// cannot be written.
     #[inline]
-    pub fn save_aps_tables_if_dirty<S>(&mut self, store: &mut S) -> Result<bool, aps_table_store::ApsTableStoreError>
+    pub fn save_aps_tables_if_dirty<S>(&mut self, store: &mut S) -> Result<bool, aps_table_store::Error>
     where
         S: aps_table_store::ApsTableStore,
     {
@@ -6574,7 +6574,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Snapshots the child table into `store`, keeping the durable transactions
     /// of the previous snapshot.
-    fn save_child_table_inner<S>(&self, store: &mut S) -> Result<(), child_store::ChildStoreError>
+    fn save_child_table_inner<S>(&self, store: &mut S) -> Result<(), child_store::Error>
     where
         S: child_store::ChildTableStore,
     {
@@ -6867,14 +6867,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Never fails a join, resume or tick: a transmission failure only feeds
     /// the bounded keepalive-failure counter.
     ///
-    /// Bounded on [`EndDeviceRole`](crate::role::EndDeviceRole): the End Device
+    /// Bounded on [`role::Child`]: the End Device
     /// Timeout *client* is a leaf-only obligation, so this API exists only on
     /// an end-device-typed device rather than as a success-shaped no-op on a
     /// router/relay.
     #[inline]
     pub async fn send_ed_timeout_request(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         self.send_ed_timeout_request_tracked().await;
     }
@@ -6884,7 +6884,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     async fn send_ed_timeout_request_tracked(&mut self) -> bool
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         if !self.negotiates_end_device_timeout() {
             return false;
@@ -6915,11 +6915,11 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// end-device children immediately, bypassing `apsParentAnnounceTimer`.
     ///
     /// Private implementation of the un-jittered transmit. Bounded on
-    /// [`ParentRole`](crate::role::ParentRole), so a leaf device never links
+    /// [`role::Parenting`], so a leaf device never links
     /// it.
     async fn send_parent_annce_inner(&mut self) -> Result<(), zigbee_zdo::ZdoError>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         #[cfg(feature = "router")]
         self.bdb.zdo_mut().cancel_parent_annce();
@@ -6996,7 +6996,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// Dispatched from the joined tick only for a
     /// [`Router`](crate::role::Router) role (see
-    /// [`DeviceRole::run_role_nwk_maintenance`](crate::role::DeviceRole::run_role_nwk_maintenance)),
+    /// [`role::Device::run_role_nwk_maintenance`]),
     /// so a non-parent role never links the Parent Announce transmit code.
     ///
     /// The timer only advances once the network is actually up, so the R22
@@ -7005,7 +7005,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[cfg(feature = "router")]
     pub(crate) async fn service_due_parent_annce(&mut self, elapsed_secs: u16)
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         if !self.is_joined() || !self.bdb.zdo().nwk().can_route() {
             return;
@@ -7029,7 +7029,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     async fn service_end_device_timeout(&mut self)
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         if !self.negotiates_end_device_timeout() || !self.is_joined() {
             return;
@@ -7112,14 +7112,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// Private implementation. The public
     /// [`service_parent_commands`](Self::service_parent_commands) is bounded on
-    /// [`ParentRole`](crate::role::ParentRole); this inert helper is likewise
+    /// [`role::Parenting`]; this inert helper is likewise
     /// parent-only and is dispatched into a router monomorphization by the
     /// static role hooks, so a non-parent role never links it. It is also a
     /// structural no-op whenever [`parent_mode_active`](Self::parent_mode_active)
     /// is false.
     pub(crate) async fn service_parent_commands_inner(&mut self) -> ParentCommandStep
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         let mut outcome = ParentCommandStep::default();
         if !self.parent_mode_active() {
@@ -7279,7 +7279,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     pub async fn start_coordinator(&mut self) -> Result<u16, event_loop::StartError>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         self.start_coordinator_inner().await
     }
@@ -7311,7 +7311,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     pub async fn start_distributed_network(&mut self) -> Result<u16, event_loop::StartError>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
     {
         self.remote_reporting.clear();
         if self.bdb.zdo().nwk().device_type() != zigbee_nwk::DeviceType::Router {
@@ -7454,7 +7454,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         store: &mut S,
     ) -> Result<u16, event_loop::StartError>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
         S: SecurityStateStore,
     {
         self.start_or_resume_coordinator_inner(store).await
@@ -7473,7 +7473,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         store: &mut S,
     ) -> Result<u16, event_loop::StartError>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
         S: SecurityStateStore,
     {
         self.remote_reporting.clear();
@@ -7644,7 +7644,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Consume the forced-poll request, if one is scheduled.
     pub(crate) fn take_forced_poll(&mut self) -> bool
     where
-        R: role::EndDeviceRole,
+        R: role::Child,
     {
         mem::take(&mut self.ed_timeout_mut().forced_poll)
     }
@@ -7692,9 +7692,9 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         elapsed_secs: u16,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<event_loop::TickResult, SecurityStoreError>>
+    ) -> impl Future<Output = Result<event_loop::TickResult, security_store::Error>>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
         S: SecurityStateStore,
     {
         self.tick_with_security_store_mode::<S, event_loop::CoordinatorActionStartup, false>(
@@ -7713,9 +7713,9 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         elapsed_secs: u16,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<event_loop::TickResult, SecurityStoreError>>
+    ) -> impl Future<Output = Result<event_loop::TickResult, security_store::Error>>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
         S: SecurityStateStore,
     {
         self.tick_with_security_store_mode::<S, event_loop::CoordinatorActionStartup, true>(
@@ -7734,9 +7734,9 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         elapsed_secs: u16,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<event_loop::TickResult, SecurityStoreError>>
+    ) -> impl Future<Output = Result<event_loop::TickResult, security_store::Error>>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
         S: SecurityStateStore,
     {
         self.tick_with_security_store_mode::<S, event_loop::DistributedActionStartup, false>(
@@ -7755,9 +7755,9 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         elapsed_secs: u16,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<event_loop::TickResult, SecurityStoreError>>
+    ) -> impl Future<Output = Result<event_loop::TickResult, security_store::Error>>
     where
-        R: role::ParentRole,
+        R: role::Parenting,
         S: SecurityStateStore,
     {
         self.tick_with_security_store_mode::<S, event_loop::DistributedActionStartup, true>(
@@ -7775,7 +7775,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         elapsed_secs: u16,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<event_loop::TickResult, SecurityStoreError>>
+    ) -> impl Future<Output = Result<event_loop::TickResult, security_store::Error>>
     where
         S: SecurityStateStore,
     {
@@ -7804,14 +7804,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         elapsed_secs: u16,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> Result<event_loop::TickResult, SecurityStoreError>
+    ) -> Result<event_loop::TickResult, security_store::Error>
     where
         S: SecurityStateStore,
         A: event_loop::ActionStartup<R>,
     {
         if self.binding_persistence_pending() {
             log::error!("[Runtime] Binding transaction must complete before ticking");
-            return Err(SecurityStoreError::Full);
+            return Err(security_store::Error::Full);
         }
         self.checkpoint_security_state(store)?;
         self.flush_pending_device_announce_with_security_store(store).await?;
@@ -7912,7 +7912,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         elapsed_secs: u16,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<event_loop::TickResult, SecurityStoreError>>
+    ) -> impl Future<Output = Result<event_loop::TickResult, security_store::Error>>
     where
         S: SecurityStateStore,
     {
@@ -7927,7 +7927,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         elapsed_secs: u16,
         clusters: &mut [ClusterRef<'_>],
         store: &mut S,
-    ) -> impl Future<Output = Result<event_loop::TickResult, SecurityStoreError>>
+    ) -> impl Future<Output = Result<event_loop::TickResult, security_store::Error>>
     where
         S: SecurityStateStore,
     {
@@ -7939,7 +7939,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     pub(crate) fn tombstone_retired_application_link_key_replay_counters<S>(
         &self,
         store: &mut S,
-    ) -> Result<usize, SecurityStoreError>
+    ) -> Result<usize, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -7951,7 +7951,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     pub(crate) fn tombstone_retired_global_aps_key_replay_counters<S>(
         &self,
         store: &mut S,
-    ) -> Result<usize, SecurityStoreError>
+    ) -> Result<usize, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -7963,7 +7963,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     pub(crate) fn tombstone_retired_network_key_replay_counters<S>(
         &self,
         store: &mut S,
-    ) -> Result<usize, SecurityStoreError>
+    ) -> Result<usize, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -7976,7 +7976,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         &self,
         store: &mut S,
         scope: ReplayRetirementScope,
-    ) -> Result<usize, SecurityStoreError>
+    ) -> Result<usize, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -7987,7 +7987,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Removes from `store` the replay floors of the network and link keys that
     /// the security state no longer holds.
-    fn tombstone_retired_security_state_replay_counters<S>(&self, store: &mut S) -> Result<(), SecurityStoreError>
+    fn tombstone_retired_security_state_replay_counters<S>(&self, store: &mut S) -> Result<(), security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -8036,7 +8036,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     pub(crate) fn tombstone_retired_trust_center_link_key_replay_counters<S>(
         &self,
         store: &mut S,
-    ) -> Result<usize, SecurityStoreError>
+    ) -> Result<usize, security_store::Error>
     where
         S: SecurityStateStore,
     {
@@ -8068,7 +8068,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         // stored counters, and the record is only needed from here on.
         let state = Self::load_valid_security_state(store).map_err(event_loop::StartError::PersistenceFailed)?;
         if Self::classify_rejoin_fallback(&state) != RejoinFallback::TrustCenterRejoin {
-            return Err(event_loop::StartError::PersistenceFailed(SecurityStoreError::Corrupt));
+            return Err(event_loop::StartError::PersistenceFailed(security_store::Error::Corrupt));
         }
         // The secured attempt may have moved the MAC to a candidate channel.
         // Restore the persisted parent-facing PIB values before starting the
@@ -8132,7 +8132,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         let accepted = match self.bdb.trust_center_rejoin_previous_network().await {
             Err(status) => Err(event_loop::StartError::CommissioningFailed(status)),
             Ok(()) => self.pending_network_key_replay().map_or(
-                Err(event_loop::StartError::PersistenceFailed(SecurityStoreError::Corrupt)),
+                Err(event_loop::StartError::PersistenceFailed(security_store::Error::Corrupt)),
                 |replay| {
                     self.persist_trust_center_rejoin_network(store, replay)
                         .map_err(event_loop::StartError::PersistenceFailed)
@@ -8282,11 +8282,11 @@ fn copy_into_scratch(scratch_nwk: &mut [u8; 128], payload: &[u8]) -> Option<usiz
 
 /// The storage error behind a failed factory reset; a reset that failed
 /// for any other reason is reported as a hardware failure.
-const fn reset_store_error(error: event_loop::StartError) -> SecurityStoreError {
+const fn reset_store_error(error: event_loop::StartError) -> security_store::Error {
     match error {
         event_loop::StartError::PersistenceFailed(store_error) => store_error,
         event_loop::StartError::CommissioningFailed(_) | event_loop::StartError::InitFailed => {
-            SecurityStoreError::Hardware
+            security_store::Error::Hardware
         },
     }
 }
@@ -8478,11 +8478,10 @@ mod receive_stage_helper_tests {
 #[cfg(test)]
 mod builder_cluster_tests {
     use super::{ClusterRef, MAX_ENDPOINTS, ZigbeeDevice};
-    #[cfg(feature = "router")]
-    use crate::builder::DeviceBuilder;
+    #[cfg(feature = "router")] use crate::builder;
     use crate::{
-        power::PowerMode,
-        role::DeviceRole,
+        power,
+        role,
         zcl_dispatch::{ResponseRoute, queue_default_response},
     };
     use core::mem::MaybeUninit;
@@ -8594,7 +8593,7 @@ mod builder_cluster_tests {
     fn sleepy_battery_end_device_does_not_claim_ffd_mains_or_idle_rx() {
         let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .device_type(DeviceType::EndDevice)
-            .power_mode(PowerMode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 100 })
+            .power_mode(power::Mode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 100 })
             .power_source(PowerSource::Battery)
             .build();
 
@@ -8651,7 +8650,7 @@ mod builder_cluster_tests {
 
     fn assert_runtime_fields_match<R>(built: &ZigbeeDevice<mock::Mac, R>, built_into: &ZigbeeDevice<mock::Mac, R>)
     where
-        R: DeviceRole,
+        R: role::Device,
     {
         assert_persistence_fields_match(built, built_into);
         #[cfg(feature = "router")]
@@ -8675,7 +8674,7 @@ mod builder_cluster_tests {
     /// and start clear.
     fn assert_persistence_fields_match<R>(built: &ZigbeeDevice<mock::Mac, R>, built_into: &ZigbeeDevice<mock::Mac, R>)
     where
-        R: DeviceRole,
+        R: role::Device,
     {
         assert_eq!(built.defer_aps_ack, built_into.defer_aps_ack);
         assert!(!built_into.defer_aps_ack);
@@ -8732,13 +8731,13 @@ mod builder_cluster_tests {
         // The role and its device type are now chosen together by the terminal
         // build method, so exercise each role's `build`/`build_into` pair.
         fn assert_agrees<R>(
-            build: impl FnOnce(DeviceBuilder<mock::Mac>) -> ZigbeeDevice<mock::Mac, R>,
+            build: impl FnOnce(builder::Device<mock::Mac>) -> ZigbeeDevice<mock::Mac, R>,
             build_into: impl FnOnce(
-                DeviceBuilder<mock::Mac>,
+                builder::Device<mock::Mac>,
                 &mut MaybeUninit<ZigbeeDevice<mock::Mac, R>>,
             ) -> &mut ZigbeeDevice<mock::Mac, R>,
         ) where
-            R: DeviceRole,
+            R: role::Device,
         {
             let direct = build(ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8])));
             let mut storage = MaybeUninit::uninit();
@@ -8755,12 +8754,10 @@ mod builder_cluster_tests {
             );
         }
 
-        assert_agrees(super::builder::DeviceBuilder::build, |builder, slot| builder.build_into(slot));
-        assert_agrees(super::builder::DeviceBuilder::build_relay, |builder, slot| builder.build_relay_into(slot));
-        assert_agrees(super::builder::DeviceBuilder::build_router, |builder, slot| builder.build_router_into(slot));
-        assert_agrees(super::builder::DeviceBuilder::build_coordinator, |builder, slot| {
-            builder.build_coordinator_into(slot)
-        });
+        assert_agrees(super::builder::Device::build, |builder, slot| builder.build_into(slot));
+        assert_agrees(super::builder::Device::build_relay, |builder, slot| builder.build_relay_into(slot));
+        assert_agrees(super::builder::Device::build_router, |builder, slot| builder.build_router_into(slot));
+        assert_agrees(super::builder::Device::build_coordinator, |builder, slot| builder.build_coordinator_into(slot));
     }
 
     #[test]
@@ -8806,16 +8803,16 @@ mod resume_tests {
     use crate::{
         child_store::{ChildTableStore as _, PersistentChild, PersistentChildTable, RamChildTableStore},
         event_loop::{StackEvent, StartError, TickResult},
-        nv_storage::RamNvStorage,
-        power::PowerMode,
-        role::{DeviceRole, EndDevice, Router},
+        nv_storage,
+        power,
+        role::{self, EndDevice, Router},
         security_store::{
+            self,
             PersistentReplayCounter,
             PersistentSecurityState,
             RamSecurityStateStore,
             ReplayCounterTombstone,
             SecurityStateStore,
-            SecurityStoreError,
         },
     };
     use alloc::vec::Vec;
@@ -8929,17 +8926,21 @@ mod resume_tests {
     }
 
     impl SecurityStateStore for FailingReplayStore {
-        fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
+        fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
             self.replay_calls = self.replay_calls.saturating_add(1);
-            if self.fail_replay { Err(SecurityStoreError::Hardware) } else { self.inner.commit_replay_counter(replay) }
+            if self.fail_replay {
+                Err(security_store::Error::Hardware)
+            } else {
+                self.inner.commit_replay_counter(replay)
+            }
         }
 
-        fn load(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> { self.inner.load() }
+        fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
 
         fn retain_replay_counters(
             &mut self,
             retain: &dyn Fn(PersistentReplayCounter) -> bool,
-        ) -> Result<usize, SecurityStoreError> {
+        ) -> Result<usize, security_store::Error> {
             // The trait's own loop, through this store's failing tombstone.
             let mut removed = 0_usize;
             loop {
@@ -8957,7 +8958,7 @@ mod resume_tests {
             }
         }
 
-        fn store(&mut self, state: &PersistentSecurityState) -> Result<(), SecurityStoreError> {
+        fn store(&mut self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
             self.store_calls = self.store_calls.saturating_add(1);
             if self.fail_network_key.is_some_and(|network_key| state.network_key == network_key)
                 || self.fail_staged_network_key.is_some_and(|network_key| {
@@ -8966,24 +8967,27 @@ mod resume_tests {
                 || self.fail_pending_pan_id.is_some_and(|pan_id| state.pending_pan_id == Some(pan_id))
                 || (self.fail_factory_new && !state.commissioned)
             {
-                return Err(SecurityStoreError::Hardware);
+                return Err(security_store::Error::Hardware);
             }
             self.inner.store(state)?;
             if self.persist_then_fail_network_key == Some(state.network_key) {
                 self.persist_then_fail_network_key = None;
-                return Err(SecurityStoreError::Hardware);
+                return Err(security_store::Error::Hardware);
             }
             if self.persist_then_fail_pending_pan_id.is_some_and(|pan_id| state.pending_pan_id == Some(pan_id)) {
                 self.persist_then_fail_pending_pan_id = None;
-                return Err(SecurityStoreError::Hardware);
+                return Err(security_store::Error::Hardware);
             }
             Ok(())
         }
 
-        fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), SecurityStoreError> {
+        fn tombstone_replay_counters(
+            &mut self,
+            tombstone: ReplayCounterTombstone,
+        ) -> Result<(), security_store::Error> {
             if self.fail_tombstone {
                 self.fail_tombstone = false;
-                Err(SecurityStoreError::Hardware)
+                Err(security_store::Error::Hardware)
             } else {
                 self.inner.tombstone_replay_counters(tombstone)
             }
@@ -8992,7 +8996,7 @@ mod resume_tests {
         fn visit_replay_counters(
             &mut self,
             visitor: &mut dyn FnMut(PersistentReplayCounter),
-        ) -> Result<(), SecurityStoreError> {
+        ) -> Result<(), security_store::Error> {
             self.inner.visit_replay_counters(visitor)
         }
     }
@@ -9079,7 +9083,7 @@ mod resume_tests {
         store.fail_tombstone = true;
         assert_eq!(
             device.tombstone_retired_trust_center_link_key_replay_counters(&mut store),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         );
         let mut retained = heapless::Vec::<PersistentReplayCounter, 4>::new();
         assert_ok!(store.visit_replay_counters(&mut |replay| assert_ok!(retained.push(replay))));
@@ -9164,7 +9168,7 @@ mod resume_tests {
         rejoin_record.rejoin_pending = true;
         assert_eq!(
             rejoin_record.validate(),
-            Err(SecurityStoreError::Corrupt),
+            Err(security_store::Error::Corrupt),
             "a coordinator record never carries a pending rejoin"
         );
 
@@ -9355,7 +9359,7 @@ mod resume_tests {
         let mut router = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build_router();
         assert_eq!(
             block_on(router.start_or_resume_steering_with_security_store(&mut coordinator_store)),
-            Err(StartError::PersistenceFailed(SecurityStoreError::Corrupt))
+            Err(StartError::PersistenceFailed(security_store::Error::Corrupt))
         );
         assert_eq!(
             assert_some!(assert_ok!(coordinator_store.load())),
@@ -9376,7 +9380,7 @@ mod resume_tests {
         let mut coordinator = ZigbeeDevice::builder(coordinator_mac(IEEE_ADDRESS)).build_coordinator();
         assert_eq!(
             block_on(coordinator.start_or_resume_coordinator_with_security_store(&mut router_store)),
-            Err(StartError::PersistenceFailed(SecurityStoreError::Corrupt))
+            Err(StartError::PersistenceFailed(security_store::Error::Corrupt))
         );
         assert_eq!(
             assert_some!(assert_ok!(router_store.load())),
@@ -9425,11 +9429,11 @@ mod resume_tests {
     fn a_sensor_role_never_acts_as_a_parent() {
         // The parent operational surface (announce_parent, save/restore child
         // table, permit_joining, service_parent_commands) is now bounded on the
-        // typed `ParentRole`, so a leaf `EndDevice` cannot even *name* it — the
-        // calls that previously had to be proven inert at runtime no longer
-        // compile on a sensor. The `compile_fail` doctest on `ZigbeeDevice`
-        // covers that; here we confirm the sensor still builds and its joined
-        // tick emits no parent traffic.
+        // typed `role::Parenting`, so a leaf `EndDevice` cannot even *name* it
+        // — the calls that previously had to be proven inert at runtime no
+        // longer compile on a sensor. The `compile_fail` doctest on
+        // `ZigbeeDevice` covers that; here we confirm the sensor still builds
+        // and its joined tick emits no parent traffic.
         let mut sensor = ZigbeeDevice::builder(mock::Mac::new([9; 8])).device_type(DeviceType::EndDevice).build();
 
         // A populated store is irrelevant to a sensor: it owns no child table
@@ -9452,8 +9456,8 @@ mod resume_tests {
         assert!(assert_ok!(store.load()).is_some());
 
         // The sensor is not a parent: the Parent Announce and child-table
-        // persistence helpers are bounded on `ParentRole`, so it cannot even
-        // name them, and its tick transmits nothing.
+        // persistence helpers are bounded on `role::Parenting`, so it cannot
+        // even name them, and its tick transmits nothing.
         block_on(sensor.tick(1, &mut []));
         assert!(sensor.mac().tx_history().is_empty());
     }
@@ -10085,7 +10089,7 @@ mod resume_tests {
     /// writes only when the engine configuration changed.
     #[test]
     fn reporting_persistence_restores_matching_network_and_writes_on_change() {
-        use crate::reporting_store::{RamReportingStore, ReportingPersistence};
+        use crate::reporting_store::{self, ReportingPersistence};
         use zigbee_zcl::foundation::reporting::{self, ReportDirection};
 
         let temperature = |max_interval| {
@@ -10106,7 +10110,7 @@ mod resume_tests {
         };
 
         let mut unjoined = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
-        let mut persistence = ReportingPersistence::new(RamReportingStore::new());
+        let mut persistence = ReportingPersistence::new(reporting_store::Ram::new());
         assert_eq!(persistence.restore(&mut unjoined), Ok(0));
         assert_eq!(persistence.sync(&unjoined), Ok(false));
         assert_eq!(unjoined.joined_extended_pan_id(), None);
@@ -10157,7 +10161,7 @@ mod resume_tests {
     /// outside the product's limits.
     #[test]
     fn reporting_persistence_carries_poll_control_values() {
-        use crate::reporting_store::{RamReportingStore, ReportingPersistence};
+        use crate::reporting_store::{self, ReportingPersistence};
         use zigbee_zcl::{
             clusters::{
                 Cluster as _,
@@ -10185,7 +10189,7 @@ mod resume_tests {
 
         let mut device = assert_ok!(joined(&mut security));
         let mut poll = poll_control::Server::with_config(PRODUCT);
-        let mut persistence = ReportingPersistence::new(RamReportingStore::new());
+        let mut persistence = ReportingPersistence::new(reporting_store::Ram::new());
         assert_eq!(persistence.restore_with(&mut device, Some(&mut poll)), Ok(0));
         // Defaults are not written; a coordinator write is, once.
         assert_eq!(persistence.sync_with(&device, Some(&poll)), Ok(false));
@@ -10281,7 +10285,7 @@ mod resume_tests {
     #[test]
     fn legacy_nv_factory_reset_keeps_the_frame_counter_floor() {
         use crate::nv_storage::{NvItemId, NvStorage as _};
-        let mut nv = RamNvStorage::new();
+        let mut nv = nv_storage::Ram::new();
         assert_ok!(nv.write(NvItemId::NwkFrameCounter, &0x1234_u32.to_le_bytes()));
         assert_ok!(nv.write(NvItemId::BdbNodeIsOnNetwork, &[1]));
         assert_ok!(nv.write(NvItemId::NwkKey, &NETWORK_KEY));
@@ -10616,7 +10620,7 @@ mod resume_tests {
 
         assert!(matches!(
             block_on(device.process_incoming_with_security_store(&indication(frame), &mut clusters, &mut store,)),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
         assert!(on_off.is_on(), "ZCL dispatch must wait for replay commit");
         assert!(
@@ -10690,7 +10694,7 @@ mod resume_tests {
                 &mut [],
                 &mut store,
             )),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
         assert!(!assert_some!(assert_ok!(store.load())).staged_network_key_present);
         // Further receive stays fenced until the snapshot commits.
@@ -10700,7 +10704,7 @@ mod resume_tests {
                 &mut [],
                 &mut store,
             )),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
         assert!(!device.bdb().zdo().nwk().security().check_frame_counter_for_key(
             &COORDINATOR_IEEE,
@@ -10806,13 +10810,13 @@ mod resume_tests {
 
     #[test]
     fn application_secure_rejoin_falls_back_to_trust_center_rejoin() {
-        // `ZigbeeNode::secure_rejoin()` is what applications call after a
+        // `node::Node::secure_rejoin()` is what applications call after a
         // Leave-with-rejoin or a lost parent. It used to stop after the
         // secured attempt, so a device that missed a key rotation could only
         // recover through the runtime's own retry timer.
         use crate::{
-            node::ZigbeeNode,
-            profile::{DeviceProfile, RangeExtender},
+            node,
+            profile::{self, RangeExtender},
         };
 
         const CURRENT_KEY: [u8; 16] = [0x9C; 16];
@@ -10847,13 +10851,13 @@ mod resume_tests {
             ShortAddress::new(OUR_SHORT),
         ));
 
-        let mut profile = DeviceProfile::new(
+        let mut profile = profile::Device::new(
             1,
             zigbee_aps::PROFILE_HOME_AUTOMATION,
             zigbee_zcl::DeviceId::RANGE_EXTENDER,
             RangeExtender,
         );
-        let mut node = ZigbeeNode::new(&mut device, &mut store, &mut profile);
+        let mut node = node::Node::new(&mut device, &mut store, &mut profile);
         assert_eq!(block_on(node.secure_rejoin()), Ok(NEW_SHORT.get()));
 
         assert!(device.is_joined());
@@ -10875,8 +10879,8 @@ mod resume_tests {
     #[test]
     fn application_secure_rejoin_never_falls_back_on_distributed_networks() {
         use crate::{
-            node::ZigbeeNode,
-            profile::{DeviceProfile, RangeExtender},
+            node,
+            profile::{self, RangeExtender},
         };
 
         let mut state = commissioned_state();
@@ -10896,13 +10900,13 @@ mod resume_tests {
             ShortAddress::new(OUR_SHORT),
         ));
 
-        let mut profile = DeviceProfile::new(
+        let mut profile = profile::Device::new(
             1,
             zigbee_aps::PROFILE_HOME_AUTOMATION,
             zigbee_zcl::DeviceId::RANGE_EXTENDER,
             RangeExtender,
         );
-        let mut node = ZigbeeNode::new(&mut device, &mut store, &mut profile);
+        let mut node = node::Node::new(&mut device, &mut store, &mut profile);
         assert!(matches!(block_on(node.secure_rejoin()), Err(StartError::CommissioningFailed(_))));
         assert_eq!(device.mac().tx_history().len(), 1);
     }
@@ -10910,8 +10914,8 @@ mod resume_tests {
     #[test]
     fn requested_trust_center_rejoin_skips_the_secured_attempt() {
         use crate::{
-            node::ZigbeeNode,
-            profile::{DeviceProfile, RangeExtender},
+            node,
+            profile::{self, RangeExtender},
         };
         const CURRENT_KEY: [u8; 16] = [0x9A; 16];
         const CURRENT_SEQUENCE: u8 = 5;
@@ -10934,13 +10938,13 @@ mod resume_tests {
             NEW_SHORT,
         ));
 
-        let mut profile = DeviceProfile::new(
+        let mut profile = profile::Device::new(
             1,
             zigbee_aps::PROFILE_HOME_AUTOMATION,
             zigbee_zcl::DeviceId::RANGE_EXTENDER,
             RangeExtender,
         );
-        let mut node = ZigbeeNode::new(&mut device, &mut store, &mut profile);
+        let mut node = node::Node::new(&mut device, &mut store, &mut profile);
         assert_eq!(block_on(node.trust_center_rejoin()), Ok(NEW_SHORT.get()));
 
         let history = device.mac().tx_history();
@@ -11112,7 +11116,7 @@ mod resume_tests {
 
         assert_eq!(
             block_on(device.start_or_resume_with_security_store(&mut store)),
-            Err(StartError::PersistenceFailed(SecurityStoreError::Hardware))
+            Err(StartError::PersistenceFailed(security_store::Error::Hardware))
         );
         assert_eq!(
             device.mac().tx_history().len(),
@@ -11187,7 +11191,7 @@ mod resume_tests {
 
         assert_eq!(
             block_on(device.start_or_resume_with_security_store(&mut store)),
-            Err(StartError::PersistenceFailed(SecurityStoreError::Hardware))
+            Err(StartError::PersistenceFailed(security_store::Error::Hardware))
         );
         assert!(!device.is_joined());
 
@@ -12220,7 +12224,7 @@ mod resume_tests {
                 &mut [],
                 &mut store,
             )),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
 
         assert!(device.mac().tx_history().is_empty());
@@ -12287,7 +12291,7 @@ mod resume_tests {
                 &mut [],
                 &mut store,
             )),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
 
         assert!(device.mac().tx_history().is_empty());
@@ -13169,7 +13173,7 @@ mod resume_tests {
             assert_some!(nwk_frame(NwkFrameType::Command, ShortAddress::BROADCAST_RX_ON_WHEN_IDLE, &command, 1, true,));
         assert!(matches!(
             block_on(device.process_incoming_with_security_store(&indication(frame), &mut [], &mut store,)),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
         assert_eq!(assert_some!(assert_ok!(store.load())).pending_pan_id, None);
         assert_eq!(
@@ -13212,7 +13216,7 @@ mod resume_tests {
             assert_some!(nwk_frame(NwkFrameType::Command, ShortAddress::BROADCAST_RX_ON_WHEN_IDLE, &command, 2, true,));
         assert!(matches!(
             block_on(device.process_incoming_with_security_store(&indication(frame), &mut [], &mut store,)),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
         let persisted = assert_some!(assert_ok!(store.load()));
         assert_eq!(persisted.pending_pan_id, Some(NEW_PAN_ID));
@@ -13981,7 +13985,7 @@ mod resume_tests {
     /// command body is inspected.
     fn ed_timeout_requests<R>(device: &ZigbeeDevice<mock::Mac, R>) -> Vec<[u8; 2]>
     where
-        R: DeviceRole,
+        R: role::Device,
     {
         device
             .mac()
@@ -14043,7 +14047,7 @@ mod resume_tests {
     ) -> Option<(ZigbeeDevice<mock::Mac>, RamSecurityStateStore)> {
         let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .device_type(DeviceType::EndDevice)
-            .power_mode(PowerMode::Sleepy { poll_interval_ms, wake_duration_ms: 0 })
+            .power_mode(power::Mode::Sleepy { poll_interval_ms, wake_duration_ms: 0 })
             .build();
         let mut store = RamSecurityStateStore::new();
         store.store(&state).ok()?;
@@ -14589,7 +14593,7 @@ mod resume_tests {
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
 
-        // A `Router` is not an `EndDeviceRole`, so it carries no End Device
+        // A `Router` is not an `role::Child`, so it carries no End Device
         // Timeout *client* state at all — `ed_timeout()`/`take_forced_poll()`
         // do not even exist on it (see `role_split_removes_ed_client_from_*`).
         // The observable guarantee here is behavioural: resuming a router
@@ -14608,9 +14612,10 @@ mod parent_router_tests {
     use super::{
         ClusterRef,
         ZigbeeDevice,
-        child_store::{ChildStoreError, ChildTableStore, PersistentChildTable, RamChildTableStore},
+        child_store::{self, ChildTableStore, PersistentChildTable, RamChildTableStore},
         role::Router,
         security_store::{
+            self,
             PersistentReplayCounter,
             PersistentSecurityState,
             RamSecurityStateStore,
@@ -14706,13 +14711,13 @@ mod parent_router_tests {
     }
 
     impl ChildTableStore for FailingChildStore {
-        fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError> { self.inner.load() }
+        fn load(&mut self) -> Result<Option<PersistentChildTable>, child_store::Error> { self.inner.load() }
 
-        fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+        fn pre_erase_step(&mut self) -> Result<bool, child_store::Error> { Ok(false) }
 
-        fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError> {
+        fn store(&mut self, table: &PersistentChildTable) -> Result<(), child_store::Error> {
             if self.fail_writes {
-                return Err(ChildStoreError::Hardware);
+                return Err(child_store::Error::Hardware);
             }
             self.inner.store(table)
         }
@@ -14726,24 +14731,24 @@ mod parent_router_tests {
     }
 
     impl SecurityStateStore for KeyForwardingStore {
-        fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), super::SecurityStoreError> {
+        fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
             let snapshot_committed = self.inner.load()?.is_some_and(|state| state.staged_network_key_present);
             check_replay_order(replay, snapshot_committed);
             if matches!(replay, PersistentReplayCounter::Aps(_)) {
                 self.aps_replay_attempts = self.aps_replay_attempts.saturating_add(1);
                 if self.fail_aps_replay {
-                    return Err(super::SecurityStoreError::Hardware);
+                    return Err(security_store::Error::Hardware);
                 }
             }
             self.inner.commit_replay_counter(replay)
         }
 
-        fn load(&mut self) -> Result<Option<PersistentSecurityState>, super::SecurityStoreError> { self.inner.load() }
+        fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
 
         fn retain_replay_counters(
             &mut self,
             retain: &dyn Fn(PersistentReplayCounter) -> bool,
-        ) -> Result<usize, super::SecurityStoreError> {
+        ) -> Result<usize, security_store::Error> {
             // The trait's own loop, through the trait's own tombstone.
             let mut removed = 0_usize;
             loop {
@@ -14761,9 +14766,9 @@ mod parent_router_tests {
             }
         }
 
-        fn store(&mut self, state: &PersistentSecurityState) -> Result<(), super::SecurityStoreError> {
+        fn store(&mut self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
             if self.fail_snapshot && state.staged_network_key_present {
-                return Err(super::SecurityStoreError::Hardware);
+                return Err(security_store::Error::Hardware);
             }
             self.inner.store(state)
         }
@@ -14771,15 +14776,15 @@ mod parent_router_tests {
         fn tombstone_replay_counters(
             &mut self,
             _tombstone: ReplayCounterTombstone,
-        ) -> Result<(), super::SecurityStoreError> {
+        ) -> Result<(), security_store::Error> {
             // The trait's own answer: this store keeps no durable tombstones.
-            Err(super::SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         }
 
         fn visit_replay_counters(
             &mut self,
             visitor: &mut dyn FnMut(PersistentReplayCounter),
-        ) -> Result<(), super::SecurityStoreError> {
+        ) -> Result<(), security_store::Error> {
             self.inner.visit_replay_counters(visitor)
         }
     }
@@ -15124,7 +15129,7 @@ mod parent_router_tests {
         assert!(device.bdb.zdo().nwk().has_pending_indirect_kind(child, kind));
 
         store.fail_snapshot = true;
-        assert_eq!(device.refresh_security_state(&mut store), Err(super::SecurityStoreError::Hardware));
+        assert_eq!(device.refresh_security_state(&mut store), Err(security_store::Error::Hardware));
         assert_eq!(assert_some!(assert_ok!(store.load())).global_counter_limit, old_limit);
         assert_eq!(device.bdb.zdo().nwk().nib().outgoing_frame_counter_limit, old_limit);
         device.mac_mut().enqueue_command_event(data_request(MacAddress::Short(PAN, child)));
@@ -15272,7 +15277,7 @@ mod parent_router_tests {
     #[cfg(feature = "green-power")]
     #[test]
     fn gp_proxy_tunnels_paired_gpdf_and_restores_its_table() {
-        use crate::gp_store::{GpStoreError, RamGpProxyStore};
+        use crate::gp_store::{self, RamGpProxyStore};
 
         const SRC: u32 = 0x8765_4321;
         const GROUP: u16 = 0x0B84;
@@ -15345,7 +15350,7 @@ mod parent_router_tests {
         // A snapshot from another network is refused.
         let mut foreign = assert_some!(centralized_router());
         foreign.bdb.zdo_mut().aps_mut().nwk_mut().nib_mut().extended_pan_id = [0x5A; 8];
-        assert_eq!(foreign.restore_gp_proxy_table(&mut store), Err(GpStoreError::ForeignNetwork));
+        assert_eq!(foreign.restore_gp_proxy_table(&mut store), Err(gp_store::Error::ForeignNetwork));
         assert_eq!(foreign.gp_proxy().entries(), []);
     }
 
@@ -15838,7 +15843,7 @@ mod parent_router_tests {
         store.fail_snapshot = true;
         assert!(matches!(
             block_on(device.process_incoming_with_security_store(&relayed, &mut [], &mut store,)),
-            Err(super::SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
         assert_eq!(device.bdb.zdo().nwk().nib().active_key_seq_number, 1);
         assert_eq!(assert_some!(assert_ok!(store.load())).key_sequence, 0);
@@ -15911,7 +15916,7 @@ mod parent_router_tests {
         store.fail_snapshot = true;
         assert!(matches!(
             block_on(device.process_incoming_with_security_store(&relayed, &mut [], &mut store)),
-            Err(super::SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         ));
         // Even a failed supersession checkpoint must stop the live old queue.
         block_on(device.service_parent_commands());
@@ -15943,7 +15948,7 @@ mod parent_router_tests {
             let incoming = assert_some!(remote_network_key_update([0; 8]));
             assert!(matches!(
                 block_on(device.process_incoming_with_security_store(&incoming, &mut [], &mut store,)),
-                Err(super::SecurityStoreError::Hardware)
+                Err(security_store::Error::Hardware)
             ));
             assert_eq!(store.aps_replay_attempts, usize::from(!fail_snapshot));
             assert_eq!(assert_some!(assert_ok!(store.inner.load())).staged_network_key_present, !fail_snapshot);
@@ -16015,8 +16020,8 @@ mod parent_router_tests {
         relay.mac_mut().enqueue_command_event(beacon_request());
         // A relay's role state is the zero-sized `NonParentState`, and the
         // Parent Announce schedule/transmit helpers are bounded on
-        // `ParentRole`, so the type system already forbids a relay from ever
-        // scheduling (or servicing) a Parent Announce.
+        // `role::Parenting`, so the type system already forbids a relay from
+        // ever scheduling (or servicing) a Parent Announce.
         relay.mac_mut().clear_tx_history();
 
         let mut clusters: [ClusterRef<'_>; 0] = [];
@@ -16477,11 +16482,11 @@ mod parent_router_tests {
 
     #[test]
     fn aps_tables_are_network_bound_and_persisted_only_when_dirty() {
-        use crate::aps_table_store::{ApsTableStore as _, ApsTableStoreError, RamApsTableStore};
+        use crate::aps_table_store::{self, ApsTableStore as _};
         use zigbee_aps::binding;
 
         let mut device = assert_some!(centralized_router());
-        let mut store = RamApsTableStore::new();
+        let mut store = aps_table_store::Ram::new();
 
         assert!(device.aps_tables_dirty());
         assert!(assert_ok!(device.save_aps_tables_if_dirty(&mut store)));
@@ -16503,7 +16508,7 @@ mod parent_router_tests {
 
         let mut foreign = assert_some!(centralized_router());
         foreign.bdb_mut().zdo_mut().aps_mut().nwk_mut().nib_mut().extended_pan_id = [0x5C; 8];
-        assert_eq!(foreign.restore_aps_tables(&mut store), Err(ApsTableStoreError::ForeignNetwork));
+        assert_eq!(foreign.restore_aps_tables(&mut store), Err(aps_table_store::Error::ForeignNetwork));
         assert!(foreign.bdb().zdo().aps().binding_table().is_empty());
 
         assert_ok!(rebooted.clear_persisted_aps_tables(&mut store));
@@ -16515,7 +16520,7 @@ mod parent_router_tests {
 
     #[test]
     fn application_link_keys_reserve_before_use_and_skip_old_ranges_on_restore() {
-        use crate::aps_table_store::{ApsTableStore as _, RamApsTableStore};
+        use crate::aps_table_store::{self, ApsTableStore as _};
         use zigbee_aps::security::{ApsKeyOrigin, ApsKeyType, ApsLinkKeyEntry, ApsReplayCounter};
 
         let partner = [0xA6; 8];
@@ -16530,7 +16535,7 @@ mod parent_router_tests {
             0,
             partner
         )));
-        let mut store = RamApsTableStore::new();
+        let mut store = aps_table_store::Ram::new();
 
         assert_ok!(device.save_aps_tables(&mut store));
         let live = assert_some!(device.aps().security().find_key(&partner, ApsKeyType::ApplicationLinkKey));
@@ -16881,7 +16886,7 @@ mod parent_router_tests {
 
         let (mut device, mut store) = assert_some!(staged_remote_departure());
         store.fail_writes = true;
-        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(ChildStoreError::Hardware));
+        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(child_store::Error::Hardware));
         assert!(!device.mac().tx_history().is_empty());
         assert!(assert_some!(assert_ok!(store.load())).pending_departure().is_some());
         drop(device);
@@ -16931,11 +16936,11 @@ mod parent_router_tests {
 
         let (mut device, mut store) = assert_some!(staged_remote_departure());
         store.fail_writes = true;
-        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(ChildStoreError::Hardware));
+        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(child_store::Error::Hardware));
         let sent = device.mac().tx_history().len();
         assert!(sent > 0);
         assert_eq!(device.role_state.child_departure_remote_submitted, Some(CHILD_IEEE));
-        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(ChildStoreError::Hardware));
+        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(child_store::Error::Hardware));
         assert_eq!(device.mac().tx_history().len(), sent);
         store.fail_writes = false;
         assert_eq!(
@@ -16952,7 +16957,7 @@ mod parent_router_tests {
     fn another_departure_preserves_an_already_submitted_head() {
         let (mut device, mut store) = assert_some!(staged_remote_departure());
         store.fail_writes = true;
-        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(ChildStoreError::Hardware));
+        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(child_store::Error::Hardware));
         let sent = device.mac().tx_history().len();
         store.fail_writes = false;
         block_on(device.dispatch_parent_nwk_outcome(super::ParentNwkOutcome::DeviceLeft {
@@ -17000,7 +17005,7 @@ mod parent_router_tests {
 
         let (mut device, mut store) = assert_some!(staged_remote_departure());
         store.fail_writes = true;
-        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(ChildStoreError::Hardware));
+        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(child_store::Error::Hardware));
         store.fail_writes = false;
         assert_ok!(block_on(device.bdb_mut().factory_reset()));
         assert_ok!(device.clear_persisted_child_table(&mut store));
@@ -17019,7 +17024,7 @@ mod parent_router_tests {
 
         let (mut device, mut store) = assert_some!(staged_remote_departure());
         store.fail_writes = true;
-        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(ChildStoreError::Hardware));
+        assert_eq!(block_on(device.service_pending_child_departure(&mut store)), Err(child_store::Error::Hardware));
         store.fail_writes = false;
         let mut table = assert_some!(assert_ok!(store.load()));
         assert!(assert_ok!(table.complete_departure(&CHILD_IEEE)));
@@ -17086,7 +17091,7 @@ mod parent_router_tests {
         assert!(rebooted.take_pending_security_indication().is_some());
         assert_eq!(
             rebooted.complete_local_child_departure(&mut store, &[0x55; 8]),
-            Err(ChildStoreError::Corrupt),
+            Err(child_store::Error::Corrupt),
             "a completion for another address must not delete the journal"
         );
         assert!(assert_some!(assert_ok!(store.load())).pending_departure().is_some());
@@ -17098,7 +17103,7 @@ mod parent_router_tests {
     fn remove_children_leave_cascade_resumes_after_reboot_without_device_left_ack() {
         use crate::{
             child_store::{ChildLeaveCascadeOutcome, ChildTableStore as _, RamChildTableStore},
-            role::DeviceRole,
+            role,
         };
 
         const CHILD: ShortAddress = ShortAddress::new(0x89AB);
@@ -17106,7 +17111,7 @@ mod parent_router_tests {
         authenticated_sleepy_child(&mut device, CHILD);
         let mut store = RamChildTableStore::new();
         assert_ok!(device.save_child_table(&mut store));
-        <super::role::Router as DeviceRole>::record_child_leave_cascade(&mut device, true, true);
+        <super::role::Router as role::Device>::record_child_leave_cascade(&mut device, true, true);
 
         assert!(assert_ok!(device.stage_pending_child_leave_cascade(&mut store)));
         let staged = assert_some!(assert_ok!(store.load()));
@@ -17245,7 +17250,7 @@ mod parent_router_tests {
         let mut rejoined = assert_some!(centralized_router());
         rejoined.bdb_mut().zdo_mut().aps_mut().nwk_mut().nib_mut().extended_pan_id = [0x5C; 8];
 
-        assert_eq!(rejoined.restore_child_table(&mut store), Err(ChildStoreError::ForeignNetwork));
+        assert_eq!(rejoined.restore_child_table(&mut store), Err(child_store::Error::ForeignNetwork));
         assert!(
             rejoined.bdb().zdo().nwk().known_child_by_ieee(&CHILD_IEEE).is_none(),
             "no stale child is admitted from a foreign network record"
@@ -17287,7 +17292,7 @@ mod parent_router_tests {
         }
         assert_eq!(
             corrupt.validate(),
-            Err(ChildStoreError::Corrupt),
+            Err(child_store::Error::Corrupt),
             "a duplicate short address can never describe a real child table"
         );
 
@@ -17595,12 +17600,11 @@ mod parent_router_tests {
 mod role_tests {
     use super::{
         ZigbeeDevice,
-        role::{DeviceRole as _, EndDevice, ParentRole, RelayRouter, Router},
+        role::{self, Device as _, EndDevice, RelayRouter, Router},
     };
     use crate::{
-        builder::{BuildError, DeviceBuilder},
+        builder::{self, BuildError},
         child_store::RamChildTableStore,
-        profile::ApplicationProfile,
         security_store::SecurityStateStore,
     };
     use std::thread;
@@ -17665,7 +17669,7 @@ mod role_tests {
         fn assert_parent_role<M, R>(_d: &ZigbeeDevice<M, R>)
         where
             M: MacDriver,
-            R: ParentRole,
+            R: role::Parenting,
         {
         }
         let mac = mock::Mac::new(IEEE);
@@ -17678,13 +17682,13 @@ mod role_tests {
 
     #[test]
     fn parent_mac_builds_a_relay_router_only_in_router_tests() {
-        // A relay is *not* a `ParentRole`, so parent-only APIs are not present;
-        // that absence is enforced by the type system (see the `compile_fail`
-        // doctests on `ZigbeeDevice`).
+        // A relay is *not* a `role::Parenting`, so parent-only APIs are not
+        // present; that absence is enforced by the type system (see the
+        // `compile_fail` doctests on `ZigbeeDevice`).
         fn is_routing<M, R>(_d: &ZigbeeDevice<M, R>)
         where
             M: MacDriver,
-            R: super::role::RoutingRole,
+            R: super::role::Routing,
         {
         }
         // A relay does not retain child lifecycle state, but Router advertising
@@ -17703,7 +17707,7 @@ mod role_tests {
         fn assert_parent_role<M, R>(_d: &ZigbeeDevice<M, R>)
         where
             M: MacDriver,
-            R: ParentRole,
+            R: role::Parenting,
         {
         }
         let device = ZigbeeDevice::builder(mock::Mac::new(IEEE)).build_coordinator();
@@ -17723,7 +17727,7 @@ mod role_tests {
         // a misconfiguration surfaced explicitly (not a success-shaped
         // fallback).
         let error = assert_some!(
-            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).try_build().err(),
+            builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).try_build().err(),
             "router device_type must be rejected by build()"
         );
         assert_eq!(error, BuildError::RoleRejectsDeviceType {
@@ -17731,11 +17735,11 @@ mod role_tests {
             device_type: DeviceType::Router,
         });
         assert!(matches!(
-            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build(),
+            builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build(),
             Err(BuildError::RoleRejectsDeviceType { role: _, device_type: _ })
         ));
         // The matching device type builds cleanly.
-        assert_ok!(DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build());
+        assert_ok!(builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build());
     }
 
     #[test]
@@ -17743,24 +17747,24 @@ mod role_tests {
         // A relay is only ever a router; an end-device or coordinator type is a
         // misconfiguration.
         assert!(matches!(
-            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build_relay(),
+            builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build_relay(),
             Err(BuildError::RoleRejectsDeviceType { role: _, device_type: _ })
         ));
         assert!(matches!(
-            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build_relay(),
+            builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build_relay(),
             Err(BuildError::RoleRejectsDeviceType { role: _, device_type: _ })
         ));
-        assert_ok!(DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).try_build_relay());
+        assert_ok!(builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).try_build_relay());
     }
 
     #[test]
     fn router_rejects_an_end_device_type() {
         // `build_router` accepts router or coordinator, but not end device.
         assert!(matches!(
-            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build_router(),
+            builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build_router(),
             Err(BuildError::RoleRejectsDeviceType { role: _, device_type: _ })
         ));
-        assert_ok!(DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build_router());
+        assert_ok!(builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build_router());
     }
 
     #[test]
@@ -17768,20 +17772,20 @@ mod role_tests {
     fn ergonomic_build_panics_on_a_mismatch() {
         // The ergonomic `build()` turns the misconfiguration into an explicit
         // panic rather than silently producing a role/device-type mismatch.
-        DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).build();
+        builder::Device::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).build();
     }
 
     #[test]
     fn typed_node_composes_a_router_device() {
-        fn assert_router_node<S, P>(_n: &ZigbeeNode<'_, mock::Mac, S, P, Router>)
+        fn assert_router_node<S, P>(_n: &node::Node<'_, mock::Mac, S, P, Router>)
         where
             S: SecurityStateStore,
-            P: ApplicationProfile,
+            P: profile::Application,
         {
         }
         use crate::{
-            node::ZigbeeNode,
-            profile::{DeviceProfile, RangeExtender},
+            node,
+            profile::{self, RangeExtender},
             security_store::RamSecurityStateStore,
         };
         use zigbee_aps::PROFILE_HOME_AUTOMATION;
@@ -17791,10 +17795,10 @@ mod role_tests {
             ZigbeeDevice::builder(mock::Mac::new(IEEE)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         let mut profile =
-            DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new());
-        // `ZigbeeNode` infers and carries the `Router` role type parameter, so
+            profile::Device::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new());
+        // `node::Node` infers and carries the `Router` role type parameter, so
         // a router product needs no bespoke wrapper.
-        let node = ZigbeeNode::new(&mut device, &mut store, &mut profile);
+        let node = node::Node::new(&mut device, &mut store, &mut profile);
         assert_router_node(&node);
     }
 
@@ -17820,8 +17824,8 @@ mod role_tests {
         }
 
         // Parent-only APIs (`permit_joining`, `announce_parent`,
-        // `save_child_table`) live behind `ParentRole`; that they resolve here
-        // on a router-role device (and not on an end-device- or relay-role
+        // `save_child_table`) live behind `role::Parenting`; that they resolve
+        // here on a router-role device (and not on an end-device- or relay-role
         // device) is the capability boundary. On a not-yet-joined router they
         // are structurally successful no-ops.
         let mut device: ZigbeeDevice<mock::Mac, Router> =
@@ -17897,18 +17901,18 @@ mod role_tests {
 
     /// Compile-time proof that the R22 End Device Timeout **client** lifecycle
     /// belongs to the end-device role alone: only [`EndDevice`] implements
-    /// [`EndDeviceRole`](super::role::EndDeviceRole), so only an
+    /// [`role::Child`](super::role::Child), so only an
     /// end-device-typed device can name the client state or its helpers. A
     /// [`RelayRouter`] or [`Router`] carries neither the state nor the client
     /// code.
     #[test]
     fn only_the_end_device_role_owns_the_ed_timeout_client() {
-        use super::role::EndDeviceRole;
+        use super::role;
 
         fn assert_end_device_role<M, R>(_d: &ZigbeeDevice<M, R>)
         where
             M: MacDriver,
-            R: EndDeviceRole,
+            R: role::Child,
         {
         }
 
@@ -17916,7 +17920,7 @@ mod role_tests {
         assert_end_device_role(&end_device);
 
         // The negative side is enforced at compile time by the `compile_fail`
-        // doctests on `ZigbeeDevice` and by `EndDeviceRole` being implemented
+        // doctests on `ZigbeeDevice` and by `role::Child` being implemented
         // for `EndDevice` only; a relay/router simply has no `ed_timeout()` or
         // `send_ed_timeout_request` method to call.
     }

@@ -31,15 +31,13 @@
 //! }
 //! ```
 
-#[cfg(any(feature = "router", test))]
-use crate::role::ParentRole;
 use crate::{
     ClusterRef,
     UserAction,
     ZigbeeDevice,
     power::SleepDecision,
-    role::DeviceRole,
-    security_store::{SecurityStateStore, SecurityStoreError},
+    role,
+    security_store::{self, SecurityStateStore},
     zcl_wire,
 };
 #[cfg(any(feature = "router", test))]
@@ -205,7 +203,7 @@ pub enum StartError {
     /// BDB initialization failed.
     InitFailed,
     /// Durable security-state storage failed.
-    PersistenceFailed(SecurityStoreError),
+    PersistenceFailed(security_store::Error),
 }
 
 /// Errors returned while sending application ZCL traffic.
@@ -227,7 +225,7 @@ pub enum SendError {
 /// The marker is consumed by the store-backed tick before async lowering.
 /// Typed router application frontends therefore materialize only their allowed
 /// join future even though the legacy generic tick remains device-type aware.
-pub(crate) trait ActionStartup<R: DeviceRole> {
+pub(crate) trait ActionStartup<R: role::Device> {
     /// Whether this startup path can recover by a secured NWK rejoin. A
     /// PAN coordinator has no parent to rejoin through: its tick never
     /// awaits the rejoin sequence, so that future (the deepest stack chain
@@ -250,7 +248,7 @@ pub(crate) trait ActionStartup<R: DeviceRole> {
     fn retry_rejoin_with_security_store<'device, M, S>(
         device: &'device mut ZigbeeDevice<M, R>,
         store: &'device mut S,
-    ) -> impl Future<Output = Result<TickResult, SecurityStoreError>> + 'device
+    ) -> impl Future<Output = Result<TickResult, security_store::Error>> + 'device
     where
         M: MacDriver,
         S: SecurityStateStore,
@@ -286,7 +284,7 @@ pub(crate) struct CoordinatorActionStartup;
 #[cfg(any(feature = "router", test))]
 pub(crate) struct DistributedActionStartup;
 
-impl<R: DeviceRole> ActionStartup<R> for DynamicActionStartup {
+impl<R: role::Device> ActionStartup<R> for DynamicActionStartup {
     fn retry_rejoin<M>(device: &mut ZigbeeDevice<M, R>) -> impl Future<Output = TickResult>
     where
         M: MacDriver,
@@ -297,7 +295,7 @@ impl<R: DeviceRole> ActionStartup<R> for DynamicActionStartup {
     fn retry_rejoin_with_security_store<'device, M, S>(
         device: &'device mut ZigbeeDevice<M, R>,
         store: &'device mut S,
-    ) -> impl Future<Output = Result<TickResult, SecurityStoreError>> + 'device
+    ) -> impl Future<Output = Result<TickResult, security_store::Error>> + 'device
     where
         M: MacDriver,
         S: SecurityStateStore,
@@ -324,7 +322,7 @@ impl<R: DeviceRole> ActionStartup<R> for DynamicActionStartup {
     }
 }
 
-impl<R: DeviceRole> ActionStartup<R> for SteeringActionStartup {
+impl<R: role::Device> ActionStartup<R> for SteeringActionStartup {
     fn retry_rejoin<M>(device: &mut ZigbeeDevice<M, R>) -> impl Future<Output = TickResult>
     where
         M: MacDriver,
@@ -335,7 +333,7 @@ impl<R: DeviceRole> ActionStartup<R> for SteeringActionStartup {
     fn retry_rejoin_with_security_store<'device, M, S>(
         device: &'device mut ZigbeeDevice<M, R>,
         store: &'device mut S,
-    ) -> impl Future<Output = Result<TickResult, SecurityStoreError>> + 'device
+    ) -> impl Future<Output = Result<TickResult, security_store::Error>> + 'device
     where
         M: MacDriver,
         S: SecurityStateStore,
@@ -363,7 +361,7 @@ impl<R: DeviceRole> ActionStartup<R> for SteeringActionStartup {
 }
 
 #[cfg(any(feature = "router", test))]
-impl<R: ParentRole> ActionStartup<R> for CoordinatorActionStartup {
+impl<R: role::Parenting> ActionStartup<R> for CoordinatorActionStartup {
     const REJOIN: bool = false;
 
     /// Never awaited (the callers check [`ActionStartup::REJOIN`] first);
@@ -378,7 +376,7 @@ impl<R: ParentRole> ActionStartup<R> for CoordinatorActionStartup {
     fn retry_rejoin_with_security_store<'device, M, S>(
         _device: &'device mut ZigbeeDevice<M, R>,
         _store: &'device mut S,
-    ) -> impl Future<Output = Result<TickResult, SecurityStoreError>> + 'device
+    ) -> impl Future<Output = Result<TickResult, security_store::Error>> + 'device
     where
         M: MacDriver,
         S: SecurityStateStore,
@@ -406,7 +404,7 @@ impl<R: ParentRole> ActionStartup<R> for CoordinatorActionStartup {
 }
 
 #[cfg(any(feature = "router", test))]
-impl<R: ParentRole> ActionStartup<R> for DistributedActionStartup {
+impl<R: role::Parenting> ActionStartup<R> for DistributedActionStartup {
     fn retry_rejoin<M>(device: &mut ZigbeeDevice<M, R>) -> impl Future<Output = TickResult>
     where
         M: MacDriver,
@@ -417,7 +415,7 @@ impl<R: ParentRole> ActionStartup<R> for DistributedActionStartup {
     fn retry_rejoin_with_security_store<'device, M, S>(
         device: &'device mut ZigbeeDevice<M, R>,
         store: &'device mut S,
-    ) -> impl Future<Output = Result<TickResult, SecurityStoreError>> + 'device
+    ) -> impl Future<Output = Result<TickResult, security_store::Error>> + 'device
     where
         M: MacDriver,
         S: SecurityStateStore,
@@ -483,7 +481,7 @@ pub(crate) struct ReportSendOutcome {
     clippy::multiple_inherent_impl,
     reason = "the device's services live in one module each (event loop, persistence, Green Power, host passthrough)"
 )]
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// Advance post-network commissioning without a durable security store.
     ///
     /// This is the platform-independent equivalent of GSDK's scheduled
@@ -750,7 +748,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// A routing device ages the same table inside
     /// [`NwkLayer::tick_router_maintenance`], so this runs *only* for the
     /// [`EndDevice`](crate::role::EndDevice) role (dispatched from
-    /// [`DeviceRole::run_role_nwk_maintenance`](crate::role::DeviceRole::run_role_nwk_maintenance))
+    /// [`role::Device::run_role_nwk_maintenance`])
     /// to preserve the LRU eviction ordering of its small neighbour cache
     /// without linking the routing / BTR / indirect / link-status subgraph.
     ///
@@ -763,7 +761,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Drive periodic NWK maintenance for this device's role.
     ///
     /// All maintenance is now selected by *static dispatch* through
-    /// [`DeviceRole::run_role_nwk_maintenance`](crate::role::DeviceRole::run_role_nwk_maintenance):
+    /// [`role::Device::run_role_nwk_maintenance`]:
     /// - a leaf [`EndDevice`](crate::role::EndDevice) ages only its small
     ///   neighbour cache (no router/parent subgraph),
     /// - a [`RelayRouter`](crate::role::RelayRouter) runs routing-only
@@ -794,7 +792,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     #[cfg(feature = "router")]
     pub(crate) async fn run_parent_nwk_maintenance(&mut self, elapsed_secs: u16)
     where
-        R: ParentRole,
+        R: role::Parenting,
     {
         let evicted = {
             let nwk = self.bdb.zdo_mut().aps_mut().nwk_mut();
@@ -828,7 +826,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// child End Device Timeout aging, MAC parent-command servicing or Parent
     /// Announce — a relay cannot accept or serve children. Present only in
     /// `router` builds; dispatched from
-    /// [`DeviceRole::run_role_nwk_maintenance`](crate::role::DeviceRole::run_role_nwk_maintenance)
+    /// [`role::Device::run_role_nwk_maintenance`]
     /// for the [`RelayRouter`](crate::role::RelayRouter) role.
     #[cfg(feature = "router")]
     pub(crate) async fn run_relay_nwk_maintenance(&mut self, elapsed_secs: u16) {
@@ -1188,7 +1186,7 @@ pub async fn stack_tick<M, R>(
 ) -> TickResult
 where
     M: MacDriver,
-    R: DeviceRole,
+    R: role::Device,
 {
     device.tick(elapsed_secs, clusters).await
 }
@@ -1245,7 +1243,7 @@ mod commissioning_tick_tests {
         UserAction,
         ZigbeeDevice,
         role::EndDevice,
-        security_store::{RamSecurityStateStore, SecurityStateStore as _, SecurityStoreError},
+        security_store::{self, RamSecurityStateStore, SecurityStateStore as _},
     };
     use core::{
         future::Future,
@@ -1624,7 +1622,7 @@ mod commissioning_tick_tests {
         device.user_action(UserAction::Rejoin);
         assert_eq!(
             block_on(device.tick_with_security_store(1, &mut [], &mut store)).err(),
-            Some(SecurityStoreError::Corrupt)
+            Some(security_store::Error::Corrupt)
         );
     }
 

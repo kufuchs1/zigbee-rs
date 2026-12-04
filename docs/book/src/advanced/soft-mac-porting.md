@@ -94,7 +94,7 @@ Even then, the constructor's `Result`, the unwrapped MAC and the
 stays live under every later call. Build the MAC and the device in a
 non-inlined `build_device` function that returns the `ZigbeeDevice` (about
 1 KB of `stack` per image on upstream's chips). Prefer
-`DeviceBuilder::build_into(slot)` inside that function: `build()` returns the
+`builder::Device::build_into(slot)` inside that function: `build()` returns the
 device by value through a device-sized assembly frame (24 KB on one upstream
 image). The slot can be a `StaticCell` or a `MaybeUninit` local of the task
 future, which adds no static RAM when the future already holds the device.

@@ -44,7 +44,7 @@ use crate::{
     gp_sink_keys,
     zcl_dispatch::{LocalClusters, LocalZclCtx},
 };
-use crate::{ZigbeeDevice, role::DeviceRole};
+use crate::{ZigbeeDevice, role};
 use heapless::Vec;
 use zigbee_aps::{
     ApsAddress,
@@ -194,11 +194,7 @@ struct OutFrame {
 }
 
 /// Green Power runtime state of a router (`green-power` feature).
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "named by the device builder (builder.rs) and the device (lib.rs), which belong to other chunks"
-)]
-pub struct GreenPowerState {
+pub struct State {
     /// The millisecond clock of the proxy and the sink.
     clock:      GpClock,
     /// The Green Power proxy.
@@ -216,7 +212,7 @@ pub struct GreenPowerState {
     tsn:        u8,
 }
 
-impl GreenPowerState {
+impl State {
     /// Drop all network-bound GP state (leave / factory reset). The emptied
     /// table is reported dirty so the product persists the reset.
     pub(crate) fn clear(&mut self) {
@@ -273,7 +269,7 @@ impl GreenPowerState {
     clippy::multiple_inherent_impl,
     reason = "the device's services live in one module each (event loop, persistence, Green Power, host passthrough)"
 )]
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// Whether this node currently acts as a GP proxy: a joined router.
     fn gp_active(&self) -> bool {
         let nwk = self.bdb.zdo().nwk();
@@ -673,7 +669,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     clippy::multiple_inherent_impl,
     reason = "the Green Power sink is a feature of the Green Power module (`green-power-sink`)"
 )]
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// The combo's Green Power sink (Sink Table inspection).
     #[must_use = "the sink is only borrowed"]
     #[inline]
@@ -882,7 +878,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     clippy::multiple_inherent_impl,
     reason = "the network co-processor seams have one implementation per build (`green-power-ncp`)"
 )]
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// The proxy's next due frame.
     #[inline]
     fn gp_proxy_poll(&mut self, now_ms: u32) -> Option<GpTx> { self.green_power.proxy.poll(now_ms) }
@@ -893,7 +889,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     clippy::multiple_inherent_impl,
     reason = "the network co-processor seams have one implementation per build (`green-power-ncp`)"
 )]
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// What the sink made of a GP server command.
     #[inline]
     #[expect(

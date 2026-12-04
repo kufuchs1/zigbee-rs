@@ -9,7 +9,7 @@ use zigbee_runtime::trust_center_store::TrustCenterDeviceStore;
 use zigbee_runtime::{
     child_store::ChildTableStore,
     gp_store::RamGpProxyStore,
-    profile::ApplicationProfile,
+    profile,
     role::{RelayRouter, Router},
     security_store::SecurityStateStore,
 };
@@ -31,23 +31,23 @@ macro_rules! impl_with_test_gp_store {
 }
 
 impl_with_test_gp_store!(RelayRouterApp<M, S, P, St, Sv, D, O> where
-    M: MacDriver, S: SecurityStateStore, P: ApplicationProfile, St: StatusSink,
+    M: MacDriver, S: SecurityStateStore, P: profile::Application, St: StatusSink,
     Sv: Supervisor, D: Diagnostics, O: RouterObserver<M, RelayRouter>,);
 impl_with_test_gp_store!(ParentRouterApp<M, S, P, C, St, Sv, D, O, A> where
-    M: ParentMacDriver, S: SecurityStateStore, P: ApplicationProfile, C: ChildTableStore,
+    M: ParentMacDriver, S: SecurityStateStore, P: profile::Application, C: ChildTableStore,
     St: StatusSink, Sv: Supervisor, D: Diagnostics, O: RouterObserver<M, Router>,
     A: ApsTableLifecycle<M, S, P, Router>,);
 impl_with_test_gp_store!(DistributedRouterApp<M, S, P, C, St, Sv, D, O, A> where
-    M: ParentMacDriver, S: SecurityStateStore, P: ApplicationProfile, C: ChildTableStore,
+    M: ParentMacDriver, S: SecurityStateStore, P: profile::Application, C: ChildTableStore,
     St: StatusSink, Sv: Supervisor, D: Diagnostics, O: RouterObserver<M, Router>,
     A: ApsTableLifecycle<M, S, P, Router>,);
 impl_with_test_gp_store!(CoordinatorApp<M, S, P, C, St, Sv, D, O, A> where
-    M: ParentMacDriver, S: SecurityStateStore, P: ApplicationProfile, C: ChildTableStore,
+    M: ParentMacDriver, S: SecurityStateStore, P: profile::Application, C: ChildTableStore,
     St: StatusSink, Sv: Supervisor, D: Diagnostics, O: RouterObserver<M, Router>,
     A: ApsTableLifecycle<M, S, P, Router>,);
 #[cfg(feature = "trust-center")]
 impl_with_test_gp_store!(TrustCenterCoordinatorApp<M, S, P, C, T, St, Sv, D, O, A> where
-    M: ParentMacDriver, S: SecurityStateStore, P: ApplicationProfile, C: ChildTableStore,
+    M: ParentMacDriver, S: SecurityStateStore, P: profile::Application, C: ChildTableStore,
     T: TrustCenterDeviceStore, St: StatusSink, Sv: Supervisor, D: Diagnostics,
     O: RouterObserver<M, Router>, A: ApsTableLifecycle<M, S, P, Router>,);
 

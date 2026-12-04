@@ -15,7 +15,7 @@ mod tests {
     use zigbee_runtime::{
         ZigbeeDevice,
         event_loop::StartError,
-        security_store::{PersistentSecurityState, RamSecurityStateStore, SecurityStateStore as _, SecurityStoreError},
+        security_store::{self, PersistentSecurityState, RamSecurityStateStore, SecurityStateStore as _},
     };
     use zigbee_types::ShortAddress;
 
@@ -42,7 +42,7 @@ mod tests {
     }
 
     /// The frame-counter floors of the record in `store`, if one is stored.
-    fn stored_floors(store: &mut RamSecurityStateStore) -> Result<Option<(u32, u32)>, SecurityStoreError> {
+    fn stored_floors(store: &mut RamSecurityStateStore) -> Result<Option<(u32, u32)>, security_store::Error> {
         store
             .load()
             .map(|loaded| loaded.map(|persisted| (persisted.global_counter_limit, persisted.tclk_counter_limit)))
@@ -73,14 +73,14 @@ mod tests {
 
         assert_eq!(
             block_on(device.start_or_resume_with_security_store(&mut store)),
-            Err(StartError::PersistenceFailed(SecurityStoreError::Corrupt))
+            Err(StartError::PersistenceFailed(security_store::Error::Corrupt))
         );
         assert_eq!(stored_floors(&mut store), Ok(Some((GLOBAL_FLOOR, TCLK_FLOOR))));
 
         let mut steering_device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_eq!(
             block_on(steering_device.start_or_resume_steering_with_security_store(&mut store)),
-            Err(StartError::PersistenceFailed(SecurityStoreError::Corrupt))
+            Err(StartError::PersistenceFailed(security_store::Error::Corrupt))
         );
         assert_eq!(stored_floors(&mut store), Ok(Some((GLOBAL_FLOOR, TCLK_FLOOR))));
     }

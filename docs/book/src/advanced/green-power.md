@@ -776,14 +776,14 @@ nor zigpy implements a behaviour; this one is ours:
   `SEARCH_GAP_MS` (60 s) from this node, the same GPD again after
   `SEARCH_REPEAT_MS` (15 min), the last `RECENT` (4) GPDs remembered. The
   GP Pairing answer is processed as any GP Pairing; the GPD's next GPDF is
-  tunnelled. The state is per device (`GreenPowerState`), not persisted.
+  tunnelled. The state is per device (`green_power::State`), not persisted.
 - The sink side is in the PMG24 network co-processor. The proxy side is in
   no image: our proxies persist their tables, the search is a recovery
   path, and a router image should not broadcast for foreign GPDs unless a
   product chooses to.
 
 **Images.** The proxy hooks (`pairing_search::on_gpdf` / `poll`, the
-`GreenPowerState` field) are line-neutral and compile to the previous code
+`green_power::State` field) are line-neutral and compile to the previous code
 without the feature: upstream's router images were byte-identical (§4.11 in
 the history).
 

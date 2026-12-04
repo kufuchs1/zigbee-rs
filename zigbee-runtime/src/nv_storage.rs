@@ -156,12 +156,7 @@ pub trait NvStorage {
 }
 
 /// In-memory NV storage for testing (volatile — lost on reset).
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of the RAM backend (the crate's own tests name `nv_storage::RamNvStorage`); the rename \
-              belongs to a follow-up change"
-)]
-pub struct RamNvStorage {
+pub struct Ram {
     /// The stored items, in no particular order.
     items: heapless::Vec<NvItem, 64>,
 }
@@ -174,19 +169,19 @@ struct NvItem {
     id:   NvItemId,
 }
 
-impl RamNvStorage {
+impl Ram {
     /// Empty storage.
     #[inline]
     #[must_use = "the storage is only built"]
     pub const fn new() -> Self { Self { items: heapless::Vec::new() } }
 }
 
-impl Default for RamNvStorage {
+impl Default for Ram {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
-impl NvStorage for RamNvStorage {
+impl NvStorage for Ram {
     #[inline]
     fn compact(&mut self) -> Result<(), NvError> {
         Ok(()) // RAM storage doesn't need compaction

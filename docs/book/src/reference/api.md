@@ -109,12 +109,12 @@ Role-selecting terminal builders:
 
 Role-specific methods are not exposed to incompatible roles.
 
-### `ZigbeeNode`
+### `node::Node`
 
 Borrows a device, security store, and application profile:
 
 ```rust,ignore
-let node = ZigbeeNode::new(&mut device, &mut security_store, &mut profile);
+let node = node::Node::new(&mut device, &mut security_store, &mut profile);
 ```
 
 The application frontends use it for commissioning/resume, receive/tick

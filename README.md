@@ -37,7 +37,7 @@ zigbee-zdo       ZDO/ZDP
 zigbee-bdb       BDB commissioning (formation, steering, TCLK exchange)
 zigbee-zcl       ZCL foundation, reporting and the clusters the NCP serves
 zigbee-gp        Green Power proxy (Basic) and sink
-zigbee-runtime   ZigbeeNode: event loop, Trust Center, persistent stores
+zigbee-runtime   node::Node: event loop, Trust Center, persistent stores
 apps/router      router-app: always-on ED, router and coordinator lifecycles
 tests            cross-layer host tests
 efr32s2-hal      EFR32 Series 2 HAL (EFR32MG24 variant), pure-Rust radio
@@ -48,7 +48,7 @@ The protocol path:
 ```text
 router-app (or your own application)
         |
-zigbee-runtime::ZigbeeNode
+zigbee-runtime::node::Node
         |
 BDB -> ZCL/ZDO -> APS -> NWK -> MAC
         |
@@ -72,7 +72,7 @@ The shared router application exposes role-safe frontends:
 | `TrustCenterCoordinatorApp` | `Router` | `PersistentChildren` plus durable TC devices | centralized formation/restart and TC transaction recovery |
 
 ```rust,ignore
-let node = ZigbeeNode::new(&mut device, &mut security_store, &mut profile);
+let node = node::Node::new(&mut device, &mut security_store, &mut profile);
 let mut end_device = AlwaysOnEndDeviceApp::new(
     node,
     &product::policy::ALWAYS_ON_END_DEVICE_POLICY,

@@ -98,43 +98,35 @@ use zigbee_nwk::{
     security::{self as nwk_security, NwkSecurityHeader},
 };
 #[cfg(feature = "trust-center")]
-use zigbee_runtime::trust_center_runtime::TrustCenterRuntimeError;
+use zigbee_runtime::trust_center_runtime;
 #[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_store::{
+    self,
     NetworkKeyRotationPhase,
     PersistentTrustCenterState,
     RamTrustCenterDeviceStore,
     TrustCenterDeviceStore,
-    TrustCenterStoreError,
 };
 use zigbee_runtime::{
     ClusterRef,
     UserAction,
     ZigbeeDevice,
-    aps_table_store::{ApsTableStore, ApsTableStoreError, PersistentApsTables as ApsTableSnapshot, RamApsTableStore},
-    binding_persistence::BindingPersistenceError,
-    builder::{DeviceBuilder, EndpointBuilder},
-    child_store::{ChildStoreError, ChildTableStore, PersistentChild, PersistentChildTable},
+    aps_table_store::{self, ApsTableStore, PersistentApsTables as ApsTableSnapshot},
+    binding_persistence,
+    builder,
+    child_store::{self, ChildTableStore, PersistentChild, PersistentChildTable},
     event_loop::{StackEvent, StartError, TickResult},
-    node::{NodeError, ZigbeeNode},
-    power::PowerMode,
-    profile::{
-        ApplicationClusters,
-        ApplicationProfile as _,
-        DeviceProfile,
-        ExpectedReportClusters,
-        ProfileComponent,
-        ProfileError,
-        RangeExtender,
-    },
-    role::{DeviceRole, EndDevice, RelayRouter, Router},
+    node,
+    power,
+    profile::{self, Application as _, ApplicationClusters, ExpectedReportClusters, RangeExtender},
+    role::{self, EndDevice, RelayRouter, Router},
     security_store::{
+        self,
         PersistentReplayCounter,
         PersistentSecurityState,
         RamSecurityStateStore,
         ReplayCounterTombstone,
         SecurityStateStore,
-        SecurityStoreError,
     },
 };
 use zigbee_types::{ChannelMask, MacAddress, PanId, ShortAddress};
@@ -241,25 +233,27 @@ struct ArmReplayFailure {
 
 #[cfg(feature = "trust-center")]
 impl TrustCenterDeviceStore for ArmReplayFailure {
-    fn clear(&mut self) -> Result<(), TrustCenterStoreError> { self.inner.clear() }
+    fn clear(&mut self) -> Result<(), trust_center_store::Error> { self.inner.clear() }
 
-    fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> { self.store(state) }
+    fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
+        self.store(state)
+    }
 
-    fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, TrustCenterStoreError> {
+    fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, trust_center_store::Error> {
         let mut state = PersistentTrustCenterState::new([0; 8]);
         Ok(self.load_into(&mut state)?.then_some(state))
     }
 
-    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
+    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, trust_center_store::Error> {
         if self.armed {
             self.fail.set(true);
         }
         self.inner.load_into(state)
     }
 
-    fn pre_erase_step(&mut self) -> Result<bool, TrustCenterStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, trust_center_store::Error> { Ok(false) }
 
-    fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
+    fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
         self.inner.store(state)
     }
 
@@ -297,14 +291,14 @@ impl CountingChildStore {
 }
 
 impl ChildTableStore for CountingChildStore {
-    fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError> {
+    fn load(&mut self) -> Result<Option<PersistentChildTable>, child_store::Error> {
         self.loads = self.loads.wrapping_add(1);
         Ok(self.table.clone())
     }
 
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, child_store::Error> { Ok(false) }
 
-    fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError> {
+    fn store(&mut self, table: &PersistentChildTable) -> Result<(), child_store::Error> {
         self.stores = self.stores.wrapping_add(1);
         self.table = Some(table.clone());
         Ok(())
@@ -317,13 +311,13 @@ struct FailingApsStore {
     /// Fail the next store.
     fail_next_store: bool,
     /// The backing store.
-    inner:           RamApsTableStore,
+    inner:           aps_table_store::Ram,
 }
 
 impl ApsTableStore for FailingApsStore {
-    fn load(&mut self) -> Result<Option<ApsTableSnapshot>, ApsTableStoreError> { self.inner.load() }
+    fn load(&mut self) -> Result<Option<ApsTableSnapshot>, aps_table_store::Error> { self.inner.load() }
 
-    fn load_into(&mut self, tables: &mut ApsTableSnapshot) -> Result<bool, ApsTableStoreError> {
+    fn load_into(&mut self, tables: &mut ApsTableSnapshot) -> Result<bool, aps_table_store::Error> {
         let Some(loaded) = self.load()? else {
             return Ok(false);
         };
@@ -331,15 +325,15 @@ impl ApsTableStore for FailingApsStore {
         Ok(true)
     }
 
-    fn store(&mut self, tables: &ApsTableSnapshot) -> Result<(), ApsTableStoreError> {
+    fn store(&mut self, tables: &ApsTableSnapshot) -> Result<(), aps_table_store::Error> {
         if self.fail_next_store {
             self.fail_next_store = false;
-            return Err(ApsTableStoreError::Hardware);
+            return Err(aps_table_store::Error::Hardware);
         }
         self.inner.store(tables)
     }
 
-    fn stored_is_nonempty(&mut self) -> Result<bool, ApsTableStoreError> {
+    fn stored_is_nonempty(&mut self) -> Result<bool, aps_table_store::Error> {
         Ok(self.load()?.is_some_and(|tables| !tables.is_empty()))
     }
 }
@@ -359,29 +353,31 @@ struct FailingApsReplayStore {
 }
 
 impl SecurityStateStore for FailingApsReplayStore {
-    fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
+    fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         if self.fail_next_aps_replay && matches!(replay, PersistentReplayCounter::Aps(_)) {
             self.fail_next_aps_replay = false;
-            return Err(SecurityStoreError::Hardware);
+            return Err(security_store::Error::Hardware);
         }
         self.inner.commit_replay_counter(replay)
     }
 
-    fn load(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> { self.inner.load() }
+    fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
 
     fn retain_replay_counters(
         &mut self,
         retain: &dyn Fn(PersistentReplayCounter) -> bool,
-    ) -> Result<usize, SecurityStoreError> {
+    ) -> Result<usize, security_store::Error> {
         retain_through_tombstones(self, retain)
     }
 
-    fn store(&mut self, state: &PersistentSecurityState) -> Result<(), SecurityStoreError> { self.inner.store(state) }
+    fn store(&mut self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
+        self.inner.store(state)
+    }
 
-    fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), SecurityStoreError> {
+    fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), security_store::Error> {
         if self.fail_next_tombstone {
             self.fail_next_tombstone = false;
-            return Err(SecurityStoreError::Hardware);
+            return Err(security_store::Error::Hardware);
         }
         self.inner.tombstone_replay_counters(tombstone)
     }
@@ -389,9 +385,9 @@ impl SecurityStateStore for FailingApsReplayStore {
     fn visit_replay_counters(
         &mut self,
         visitor: &mut dyn FnMut(PersistentReplayCounter),
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         if self.fail_replay_visit.as_ref().is_some_and(|fail| fail.get()) {
-            return Err(SecurityStoreError::Hardware);
+            return Err(security_store::Error::Hardware);
         }
         self.inner.visit_replay_counters(visitor)
     }
@@ -433,19 +429,19 @@ impl FaultChildStore {
 }
 
 impl ChildTableStore for FaultChildStore {
-    fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError> {
+    fn load(&mut self) -> Result<Option<PersistentChildTable>, child_store::Error> {
         Ok(self.state.borrow().table.clone())
     }
 
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, child_store::Error> { Ok(false) }
 
-    fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError> {
+    fn store(&mut self, table: &PersistentChildTable) -> Result<(), child_store::Error> {
         let mut state = self.state.borrow_mut();
         state.store_attempts = state.store_attempts.wrapping_add(1);
         if state.fail_next_store || state.fail_store_attempt == Some(state.store_attempts) {
             state.fail_next_store = false;
             state.fail_store_attempt = None;
-            return Err(ChildStoreError::Hardware);
+            return Err(child_store::Error::Hardware);
         }
         state.successful_stores = state.successful_stores.wrapping_add(1);
         state.table = Some(table.clone());
@@ -491,34 +487,36 @@ impl FaultTrustCenterStore {
 
 #[cfg(feature = "trust-center")]
 impl TrustCenterDeviceStore for FaultTrustCenterStore {
-    fn clear(&mut self) -> Result<(), TrustCenterStoreError> {
+    fn clear(&mut self) -> Result<(), trust_center_store::Error> {
         self.state.borrow_mut().state = None;
         Ok(())
     }
 
-    fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> { self.store(state) }
+    fn compact(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
+        self.store(state)
+    }
 
-    fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, TrustCenterStoreError> {
+    fn load(&mut self) -> Result<Option<PersistentTrustCenterState>, trust_center_store::Error> {
         let mut state = PersistentTrustCenterState::new([0; 8]);
         Ok(self.load_into(&mut state)?.then_some(state))
     }
 
-    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, TrustCenterStoreError> {
+    fn load_into(&mut self, state: &mut PersistentTrustCenterState) -> Result<bool, trust_center_store::Error> {
         Ok(self.state.borrow().state.as_ref().is_some_and(|stored| {
             state.copy_from(stored);
             true
         }))
     }
 
-    fn pre_erase_step(&mut self) -> Result<bool, TrustCenterStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, trust_center_store::Error> { Ok(false) }
 
-    fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), TrustCenterStoreError> {
+    fn store(&mut self, state: &PersistentTrustCenterState) -> Result<(), trust_center_store::Error> {
         state.validate()?;
         let mut fault = self.state.borrow_mut();
         fault.store_attempts = fault.store_attempts.wrapping_add(1);
         if fault.fail_next_store {
             fault.fail_next_store = false;
-            return Err(TrustCenterStoreError::Hardware);
+            return Err(trust_center_store::Error::Hardware);
         }
         fault.state = Some(state.clone());
         Ok(())
@@ -544,13 +542,13 @@ type GroupsApp<'app> = ParentRouterApp<
     'app,
     mock::Mac,
     RamSecurityStateStore,
-    DeviceProfile<GroupsRangeExtender>,
+    profile::Device<GroupsRangeExtender>,
     CountingChildStore,
     NoStatus,
     TestSupervisor,
     NoDiagnostics,
     NoObserver,
-    PersistentApsTables<RamApsTableStore>,
+    PersistentApsTables<aps_table_store::Ram>,
 >;
 
 /// Range extender plus a Groups server: the minimal endpoint on which a
@@ -561,28 +559,30 @@ struct GroupsRangeExtender {
     groups: groups::Server,
 }
 
-impl ProfileComponent for GroupsRangeExtender {
+impl profile::Component for GroupsRangeExtender {
     fn collect_clusters<'cluster>(
         &'cluster mut self,
         endpoint: u8,
         clusters: &mut ApplicationClusters<'cluster>,
-    ) -> Result<(), ProfileError> {
-        clusters.push(ClusterRef { endpoint, cluster: &mut self.groups }).map_err(|_full| ProfileError::TooManyClusters)
+    ) -> Result<(), profile::Error> {
+        clusters
+            .push(ClusterRef { endpoint, cluster: &mut self.groups })
+            .map_err(|_full| profile::Error::TooManyClusters)
     }
 
     fn configure_default_reporting<M, R>(
         &self,
         _endpoint: u8,
         _device: &mut ZigbeeDevice<M, R>,
-    ) -> Result<(), ProfileError>
+    ) -> Result<(), profile::Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         Ok(())
     }
 
-    fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
+    fn configure_endpoint(&self, endpoint: builder::Endpoint) -> builder::Endpoint {
         RangeExtender::new().configure_endpoint(endpoint).cluster_server(ClusterId::GROUPS)
     }
 
@@ -603,14 +603,14 @@ struct OrderedChildStore {
 }
 
 impl ChildTableStore for OrderedChildStore {
-    fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError> {
+    fn load(&mut self) -> Result<Option<PersistentChildTable>, child_store::Error> {
         record(&PARENT_ORDER, "restore");
         self.inner.load()
     }
 
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, child_store::Error> { Ok(false) }
 
-    fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError> { self.inner.store(table) }
+    fn store(&mut self, table: &PersistentChildTable) -> Result<(), child_store::Error> { self.inner.store(table) }
 }
 
 /// A child table store that records its clear in [`URGENT_RESET_ORDER`].
@@ -621,11 +621,11 @@ struct OrderedResetChildStore {
 }
 
 impl ChildTableStore for OrderedResetChildStore {
-    fn load(&mut self) -> Result<Option<PersistentChildTable>, ChildStoreError> { Ok(self.table.clone()) }
+    fn load(&mut self) -> Result<Option<PersistentChildTable>, child_store::Error> { Ok(self.table.clone()) }
 
-    fn pre_erase_step(&mut self) -> Result<bool, ChildStoreError> { Ok(false) }
+    fn pre_erase_step(&mut self) -> Result<bool, child_store::Error> { Ok(false) }
 
-    fn store(&mut self, table: &PersistentChildTable) -> Result<(), ChildStoreError> {
+    fn store(&mut self, table: &PersistentChildTable) -> Result<(), child_store::Error> {
         if table.is_empty() {
             record(&URGENT_RESET_ORDER, "child-clear");
         }
@@ -643,21 +643,21 @@ struct OrderedResetSecurityStore {
 }
 
 impl SecurityStateStore for OrderedResetSecurityStore {
-    fn commit_replay_counter(&mut self, _replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
+    fn commit_replay_counter(&mut self, _replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         // Snapshot-only, as the trait's own default.
-        Err(SecurityStoreError::Hardware)
+        Err(security_store::Error::Hardware)
     }
 
-    fn load(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> { Ok(self.state) }
+    fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { Ok(self.state) }
 
     fn retain_replay_counters(
         &mut self,
         retain: &dyn Fn(PersistentReplayCounter) -> bool,
-    ) -> Result<usize, SecurityStoreError> {
+    ) -> Result<usize, security_store::Error> {
         retain_through_tombstones(self, retain)
     }
 
-    fn store(&mut self, state: &PersistentSecurityState) -> Result<(), SecurityStoreError> {
+    fn store(&mut self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
         if !state.commissioned {
             record(&URGENT_RESET_ORDER, "security-reset");
         }
@@ -665,15 +665,15 @@ impl SecurityStateStore for OrderedResetSecurityStore {
         Ok(())
     }
 
-    fn tombstone_replay_counters(&mut self, _tombstone: ReplayCounterTombstone) -> Result<(), SecurityStoreError> {
+    fn tombstone_replay_counters(&mut self, _tombstone: ReplayCounterTombstone) -> Result<(), security_store::Error> {
         // Snapshot-only, as the trait's own default.
-        Err(SecurityStoreError::Hardware)
+        Err(security_store::Error::Hardware)
     }
 
     fn visit_replay_counters(
         &mut self,
         _visitor: &mut dyn FnMut(PersistentReplayCounter),
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         Ok(())
     }
 }
@@ -716,18 +716,18 @@ struct ReadFailApsStore {
     /// Fail the next load.
     fail_read: bool,
     /// The backing store.
-    inner:     RamApsTableStore,
+    inner:     aps_table_store::Ram,
 }
 
 impl ApsTableStore for ReadFailApsStore {
-    fn load(&mut self) -> Result<Option<ApsTableSnapshot>, ApsTableStoreError> {
+    fn load(&mut self) -> Result<Option<ApsTableSnapshot>, aps_table_store::Error> {
         if take(&mut self.fail_read) {
-            return Err(ApsTableStoreError::Hardware);
+            return Err(aps_table_store::Error::Hardware);
         }
         self.inner.load()
     }
 
-    fn load_into(&mut self, tables: &mut ApsTableSnapshot) -> Result<bool, ApsTableStoreError> {
+    fn load_into(&mut self, tables: &mut ApsTableSnapshot) -> Result<bool, aps_table_store::Error> {
         let Some(loaded) = self.load()? else {
             return Ok(false);
         };
@@ -735,9 +735,9 @@ impl ApsTableStore for ReadFailApsStore {
         Ok(true)
     }
 
-    fn store(&mut self, tables: &ApsTableSnapshot) -> Result<(), ApsTableStoreError> { self.inner.store(tables) }
+    fn store(&mut self, tables: &ApsTableSnapshot) -> Result<(), aps_table_store::Error> { self.inner.store(tables) }
 
-    fn stored_is_nonempty(&mut self) -> Result<bool, ApsTableStoreError> {
+    fn stored_is_nonempty(&mut self) -> Result<bool, aps_table_store::Error> {
         Ok(self.load()?.is_some_and(|tables| !tables.is_empty()))
     }
 }
@@ -888,7 +888,7 @@ type LeaveTestApp<'app> = RelayRouterApp<
 >;
 
 /// The application profile of the tests: a range extender.
-type TestProfile = DeviceProfile<RangeExtender>;
+type TestProfile = profile::Device<RangeExtender>;
 
 /// The node under test as an always-on End Device.
 fn always_on_end_device(profile: &TestProfile) -> ZigbeeDevice<mock::Mac, EndDevice> {
@@ -913,7 +913,7 @@ fn aps_frame(header: &ApsHeader, payload: &[u8]) -> Vec<u8> {
 
 /// An APS table store holding the application link keys `keys` (partner,
 /// key).
-fn application_key_store(keys: &[([u8; 8], [u8; 16])]) -> RamApsTableStore {
+fn application_key_store(keys: &[([u8; 8], [u8; 16])]) -> aps_table_store::Ram {
     let mut aps_security = security::Context::new();
     for &(partner_address, key) in keys {
         assert_ok!(aps_security.add_key(ApsLinkKeyEntry::new(
@@ -932,7 +932,7 @@ fn application_key_store(keys: &[([u8; 8], [u8; 16])]) -> RamApsTableStore {
         &group::Table::new(),
         &aps_security,
     ));
-    let mut aps_store = RamApsTableStore::new();
+    let mut aps_store = aps_table_store::Ram::new();
     assert_ok!(aps_store.store(&snapshot));
     aps_store
 }
@@ -1081,13 +1081,13 @@ fn binding_responses(mac: &mock::Mac, unbind: bool) -> Vec<Vec<u8>> {
 }
 
 /// A RAM APS table store holding one binding if `present`, else none.
-fn binding_store(present: bool) -> RamApsTableStore {
+fn binding_store(present: bool) -> aps_table_store::Ram {
     let mut bindings = binding::Table::new();
     if present {
         assert_ok!(bindings.add(binding::Entry::unicast(LOCAL_IEEE, 1, 6, COORDINATOR_IEEE, 1)));
     }
     let snapshot = assert_ok!(ApsTableSnapshot::capture(EXTENDED_PAN_ID, &bindings, &group::Table::new()));
-    let mut store = RamApsTableStore::new();
+    let mut store = aps_table_store::Ram::new();
     assert_ok!(store.store(&snapshot));
     store
 }
@@ -1215,7 +1215,7 @@ where
     T: TrustCenterDeviceStore,
 {
     TrustCenterCoordinatorApp::new(
-        ZigbeeNode::new(device, security, test_profile),
+        node::Node::new(device, security, test_profile),
         PersistentChildren::new(CountingChildStore::default()),
         trust_center_store,
         &POLICY,
@@ -1328,11 +1328,11 @@ fn distributed_router_device(profile: &TestProfile) -> ZigbeeDevice<mock::Mac, R
 }
 
 /// An always-on device builder on `mac` with the endpoint of `profile`.
-fn endpoint_builder<M>(mac: M, profile: &TestProfile) -> DeviceBuilder<M>
+fn endpoint_builder<M>(mac: M, profile: &TestProfile) -> builder::Device<M>
 where
     M: MacDriver,
 {
-    ZigbeeDevice::builder(mac).power_mode(PowerMode::AlwaysOn).endpoint(
+    ZigbeeDevice::builder(mac).power_mode(power::Mode::AlwaysOn).endpoint(
         profile.endpoint(),
         profile.profile_id(),
         profile.device_id(),
@@ -1541,7 +1541,7 @@ fn poisoned<T>(slot: &mut MaybeUninit<T>) -> &mut MaybeUninit<T> {
 
 /// The application profile of the tests.
 const fn profile() -> TestProfile {
-    DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new())
+    profile::Device::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new())
 }
 
 /// Commission a Trust Center over `security` and `trust_center_store`, and
@@ -1554,7 +1554,7 @@ fn provision_trust_center_keys(
 ) {
     let mut test_profile = profile();
     let mut device = coordinator_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, security, &mut test_profile);
+    let node = node::Node::new(&mut device, security, &mut test_profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -1637,7 +1637,7 @@ fn request_key_indication(child: [u8; 8], child_key: [u8; 16], counters: (u8, u3
 fn retain_through_tombstones(
     store: &mut impl SecurityStateStore,
     retain: &dyn Fn(PersistentReplayCounter) -> bool,
-) -> Result<usize, SecurityStoreError> {
+) -> Result<usize, security_store::Error> {
     let mut removed = 0_usize;
     loop {
         let mut stale = None;
@@ -1858,7 +1858,7 @@ fn assert_ack_before_binding_response(mac: &mock::Mac, unbind: bool) {
 #[cfg(not(feature = "global-aps-counter"))]
 fn assert_bind_request_accepted_after_reboot(
     security: &mut RamSecurityStateStore,
-    aps_store: RamApsTableStore,
+    aps_store: aps_table_store::Ram,
     aps_secured: bool,
 ) {
     // Power loss before persistence: exactly the same authenticated request
@@ -1866,7 +1866,7 @@ fn assert_bind_request_accepted_after_reboot(
     let mut reboot_profile = profile();
     let mut reboot_device = parent_device(&reboot_profile);
     let mut reboot = assert_ok!(ParentRouterApp::new_with_aps_tables(
-        ZigbeeNode::new(&mut reboot_device, security, &mut reboot_profile),
+        node::Node::new(&mut reboot_device, security, &mut reboot_profile),
         PersistentChildren::new(CountingChildStore::default()),
         PersistentApsTables::new(aps_store),
         &POLICY,
@@ -1899,9 +1899,12 @@ fn assert_bind_store_failure_recovers_after_reboot(aps_secured: bool) {
     let mut device = parent_device(&test_profile);
     let mut security = security_store(false);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
-        ZigbeeNode::new(&mut device, &mut security, &mut test_profile),
+        node::Node::new(&mut device, &mut security, &mut test_profile),
         PersistentChildren::new(CountingChildStore::default()),
-        PersistentApsTables::new(FailingApsStore { inner: RamApsTableStore::new(), fail_next_store: true }),
+        PersistentApsTables::new(FailingApsStore {
+            inner:           aps_table_store::Ram::new(),
+            fail_next_store: true,
+        }),
         &POLICY,
         RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
     ))
@@ -1933,13 +1936,13 @@ fn failed_initial_aps_restore_blocks_step_and_can_be_retried() {
     let mut bindings = binding::Table::new();
     assert_ok!(bindings.add(binding::Entry::unicast(LOCAL_IEEE, 1, 6, COORDINATOR_IEEE, 1)));
     let snapshot = assert_ok!(ApsTableSnapshot::capture(EXTENDED_PAN_ID, &bindings, &group::Table::new()));
-    let mut stored = RamApsTableStore::new();
+    let mut stored = aps_table_store::Ram::new();
     assert_ok!(stored.store(&snapshot));
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
     let mut security = security_store(false);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
-        ZigbeeNode::new(&mut device, &mut security, &mut test_profile),
+        node::Node::new(&mut device, &mut security, &mut test_profile),
         PersistentChildren::new(CountingChildStore::default()),
         PersistentApsTables::new(ReadFailApsStore { inner: stored, fail_read: true }),
         &POLICY,
@@ -1974,7 +1977,7 @@ fn secured_bind_and_unbind_retry_each_durable_boundary_without_reapplying() {
                 ..Default::default()
             };
             let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
-                ZigbeeNode::new(&mut device, &mut security, &mut test_profile),
+                node::Node::new(&mut device, &mut security, &mut test_profile),
                 PersistentChildren::new(CountingChildStore::default()),
                 PersistentApsTables::new(FailingApsStore {
                     inner:           binding_store(unbind),
@@ -1996,7 +1999,9 @@ fn secured_bind_and_unbind_retry_each_durable_boundary_without_reapplying() {
                 assert!(
                     matches!(
                         result,
-                        Err(RouterAppError::Binding(BindingPersistenceError::Security(SecurityStoreError::Hardware)))
+                        Err(RouterAppError::Binding(binding_persistence::Error::Security(
+                            security_store::Error::Hardware
+                        )))
                     ),
                     "{result:?}"
                 );
@@ -2006,7 +2011,7 @@ fn secured_bind_and_unbind_retry_each_durable_boundary_without_reapplying() {
             if failure == 0 {
                 assert_eq!(
                     block_on(app.node_mut().complete_binding_persistence()),
-                    Err(BindingPersistenceError::SnapshotRequired)
+                    Err(binding_persistence::Error::SnapshotRequired)
                 );
             }
             assert_eq!(outbound_aps_ack_count(app.node().device().mac()), 0);
@@ -2023,11 +2028,11 @@ fn secured_bind_and_unbind_retry_each_durable_boundary_without_reapplying() {
             let next = binding_request_with_security(!unbind, 101, true);
             assert!(matches!(
                 block_on(app.node_mut().process_incoming_deferred_reset(&next)),
-                Err(NodeError::Persistence(SecurityStoreError::Full))
+                Err(node::Error::Persistence(security_store::Error::Full))
             ));
             assert!(matches!(
                 block_on(app.node_mut().tick_steering(1)),
-                Err(NodeError::Persistence(SecurityStoreError::Full))
+                Err(node::Error::Persistence(security_store::Error::Full))
             ));
             app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
             assert_ok!(block_on(app.step()));
@@ -2053,7 +2058,7 @@ fn binding_ack_transport_failure_retains_ack_and_prepared_response() {
     let mut device = parent_device(&test_profile);
     let mut security = security_store(false);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
-        ZigbeeNode::new(&mut device, &mut security, &mut test_profile),
+        node::Node::new(&mut device, &mut security, &mut test_profile),
         PersistentChildren::new(CountingChildStore::default()),
         PersistentApsTables::new(binding_store(true)),
         &POLICY,
@@ -2068,7 +2073,7 @@ fn binding_ack_transport_failure_retains_ack_and_prepared_response() {
     mac.enqueue_rx(binding_request_indication(true, 100));
     assert!(matches!(
         block_on(app.step()),
-        Err(RouterAppError::Binding(BindingPersistenceError::Acknowledgement(ApsStatus::NoAck)))
+        Err(RouterAppError::Binding(binding_persistence::Error::Acknowledgement(ApsStatus::NoAck)))
     ));
     assert!(app.node().device().binding_persistence_pending());
     assert!(assert_some!(assert_ok!(app.aps_tables_mut().store_mut().load())).bindings().is_empty());
@@ -2089,7 +2094,7 @@ fn relay_is_zero_child_forwarding_frontend_with_bounded_receive_and_static_obser
     let mut profile = profile();
     let mut device = relay_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts =
         RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(RelayRouterApp::<_, _, _, _, _, _, RelayMetricsObserver>::new_observed(
@@ -2124,10 +2129,10 @@ fn always_on_end_device_is_a_non_routing_rx_on_leaf_with_reset_and_rejoin_lifecy
     let mut device = always_on_end_device(&profile);
     assert_eq!(device.device_type(), DeviceType::EndDevice);
     assert!(!device.is_sleepy());
-    assert!(device.rx_on_when_idle(), "PowerMode::AlwaysOn must advertise macRxOnWhenIdle");
+    assert!(device.rx_on_when_idle(), "power::Mode::AlwaysOn must advertise macRxOnWhenIdle");
 
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts =
         RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(AlwaysOnEndDeviceApp::new(node, &POLICY, parts));
@@ -2164,7 +2169,7 @@ fn always_on_end_device_keeps_a_persisted_secure_rejoin_pending() {
     let mut profile = profile();
     let mut device = always_on_end_device(&profile);
     let mut security = security_store(true);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(AlwaysOnEndDeviceApp::new(node, &REJOIN_POLICY, parts));
 
@@ -2186,7 +2191,7 @@ fn public_frontends_reject_role_mismatches_and_sleepy_routing_devices() {
         let mut profile = profile();
         let mut device = coordinator_device(&profile);
         let mut security = RamSecurityStateStore::new();
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+        let node = node::Node::new(&mut device, &mut security, &mut profile);
         let result = ParentRouterApp::<_, _, _, _, _, _, _, NoObserver>::new(
             node,
             PersistentChildren::new(CountingChildStore::default()),
@@ -2203,13 +2208,13 @@ fn public_frontends_reject_role_mismatches_and_sleepy_routing_devices() {
         let mut profile = profile();
         let mac = mock::Mac::new(LOCAL_IEEE);
         let mut device = ZigbeeDevice::builder(mac)
-            .power_mode(PowerMode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 100 })
+            .power_mode(power::Mode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 100 })
             .endpoint(profile.endpoint(), profile.profile_id(), profile.device_id(), |endpoint| {
                 profile.configure_endpoint(endpoint)
             })
             .build_relay();
         let mut security = RamSecurityStateStore::new();
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+        let node = node::Node::new(&mut device, &mut security, &mut profile);
         let result = RelayRouterApp::<_, _, _, _, _, _, NoObserver>::new(
             node,
             NoChildren,
@@ -2224,14 +2229,14 @@ fn public_frontends_reject_role_mismatches_and_sleepy_routing_devices() {
 fn always_on_end_device_rejects_sleepy_leaf_construction() {
     let mut profile = profile();
     let mut device = ZigbeeDevice::builder(mock::Mac::new(LOCAL_IEEE))
-        .power_mode(PowerMode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 100 })
+        .power_mode(power::Mode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 100 })
         .device_type(DeviceType::EndDevice)
         .endpoint(profile.endpoint(), profile.profile_id(), profile.device_id(), |endpoint| {
             profile.configure_endpoint(endpoint)
         })
         .build();
     let mut security = RamSecurityStateStore::new();
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let result =
         AlwaysOnEndDeviceApp::new(node, &POLICY, RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics));
     assert!(matches!(result, Err(RouterAppError::NotAlwaysOnDevice)));
@@ -2245,7 +2250,7 @@ fn parent_frontend_rejects_coordinator_persistence_without_consuming_counters() 
     assert_ok!(security.store(&original));
     let mut profile = profile();
     let mut device = parent_device(&profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -2256,7 +2261,7 @@ fn parent_frontend_rejects_coordinator_persistence_without_consuming_counters() 
 
     assert_eq!(
         block_on(app.initialize()),
-        Err(RouterAppError::Start(StartError::PersistenceFailed(SecurityStoreError::Corrupt)))
+        Err(RouterAppError::Start(StartError::PersistenceFailed(security_store::Error::Corrupt)))
     );
     drop(app);
     assert_eq!(
@@ -2271,7 +2276,7 @@ fn distributed_frontend_fails_closed_without_a_provisioned_global_key() {
     let mut profile = profile();
     let mut device = distributed_router_device(&profile);
     let mut security = RamSecurityStateStore::new();
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(DistributedRouterApp::new(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -2298,7 +2303,7 @@ fn distributed_frontend_forms_and_persists_a_router_owned_pan() {
     let mut device = distributed_router_device(&profile);
     device.set_distributed_security_link_key(DISTRIBUTED_SECURITY_TEST_LINK_KEY);
     let mut security = RamSecurityStateStore::new();
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(DistributedRouterApp::new(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -2333,7 +2338,7 @@ fn distributed_pending_join_action_cannot_fall_back_to_network_steering() {
     let mut profile = profile();
     let mut device = distributed_router_device(&profile);
     let mut security = RamSecurityStateStore::new();
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(DistributedRouterApp::new(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -2364,7 +2369,7 @@ fn failed_fresh_commissioning_retries_with_bounded_exponential_delay() {
     let mut profile = profile();
     let mut device = relay_device(&profile);
     let mut security = RamSecurityStateStore::new();
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(RelayRouterApp::new(node, NoChildren, &FAST_RETRY_POLICY, parts)).with_test_gp_store();
 
@@ -2420,7 +2425,7 @@ fn basic_reset_preserves_parent_network_and_child_state() {
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::<_, _, _, _, _, _, _, NoObserver>::new(
         node,
         PersistentChildren::new(CountingChildStore::with_table(child_table)),
@@ -2457,7 +2462,7 @@ fn urgent_parent_reset_preempts_due_retry_and_clears_journals_before_steering() 
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
     let mut security = OrderedResetSecurityStore::default();
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let parts =
         RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(ParentRouterApp::<_, _, _, _, _, _, _, UrgentResetObserver>::new_observed(
@@ -2525,7 +2530,7 @@ fn parent_restores_children_before_receive_and_does_not_rewrite_clean_table() {
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let child_store = OrderedChildStore { inner: CountingChildStore::with_table(table) };
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(ParentRouterApp::<_, _, _, _, _, _, _, ParentOrderingObserver>::new_observed(
@@ -2556,7 +2561,7 @@ fn parent_persists_only_when_dirty_and_clears_children_before_recommission() {
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics);
     let mut app =
         assert_ok!(ParentRouterApp::new(node, PersistentChildren::new(CountingChildStore::default()), &POLICY, parts))
@@ -2602,7 +2607,7 @@ fn parent_resumes_and_completes_a_durable_remove_device_transaction() {
     let mut device = parent_device(&profile);
     device.mac_mut().set_tx_failures(1);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(CountingChildStore::with_table(child_table)),
@@ -2655,7 +2660,7 @@ fn secured_remove_device_store_failure_reboots_before_ack_or_child_leave() {
     {
         let mut test_profile = profile();
         let mut device = parent_device(&test_profile);
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+        let node = node::Node::new(&mut device, &mut security, &mut test_profile);
         let mut app = assert_ok!(ParentRouterApp::new(
             node,
             PersistentChildren::new(child_store.clone()),
@@ -2675,7 +2680,7 @@ fn secured_remove_device_store_failure_reboots_before_ack_or_child_leave() {
             MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
         ));
 
-        assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(ChildStoreError::Hardware))));
+        assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(child_store::Error::Hardware))));
         assert!(
             app.node().device().mac().tx_history().is_empty(),
             "neither the APS ACK nor the child Leave may escape before the intent commit"
@@ -2688,7 +2693,7 @@ fn secured_remove_device_store_failure_reboots_before_ack_or_child_leave() {
     {
         let mut test_profile = profile();
         let mut device = parent_device(&test_profile);
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+        let node = node::Node::new(&mut device, &mut security, &mut test_profile);
         let mut app = assert_ok!(ParentRouterApp::new(
             node,
             PersistentChildren::new(child_store.clone()),
@@ -2744,7 +2749,7 @@ fn secured_remove_device_replay_failure_blocks_ack_and_child_leave_until_retry()
     assert_ok!(security.store(&commissioned_router_state(false)));
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -2767,7 +2772,7 @@ fn secured_remove_device_replay_failure_blocks_ack_and_child_leave_until_retry()
 
     assert!(matches!(
         block_on(app.step()),
-        Err(RouterAppError::Node(NodeError::Persistence(SecurityStoreError::Hardware)))
+        Err(RouterAppError::Node(node::Error::Persistence(security_store::Error::Hardware)))
     ));
     assert!(assert_some!(assert_some!(child_store.table()).child(&CHILD_IEEE)).removal_pending);
     assert_eq!(outbound_aps_ack_count(app.node().device().mac()), 0);
@@ -2795,7 +2800,7 @@ fn child_reassignment_store_failure_reboots_without_releasing_response() {
     {
         let mut test_profile = profile();
         let mut device = parent_device(&test_profile);
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+        let node = node::Node::new(&mut device, &mut security, &mut test_profile);
         let mut app = assert_ok!(ParentRouterApp::new(
             node,
             PersistentChildren::new(child_store.clone()),
@@ -2817,7 +2822,7 @@ fn child_reassignment_store_failure_reboots_without_releasing_response() {
         ));
         mac.clear_tx_history();
 
-        assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(ChildStoreError::Hardware))));
+        assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(child_store::Error::Hardware))));
         assert_eq!(
             outbound_nwk_command_count(app.node().device().mac(), NwkCommandId::RejoinResponse),
             0,
@@ -2829,7 +2834,7 @@ fn child_reassignment_store_failure_reboots_without_releasing_response() {
     assert_eq!(nwk_replay_count(&mut security), 0);
     let mut rebooted_profile = profile();
     let mut rebooted_device = parent_device(&rebooted_profile);
-    let rebooted_node = ZigbeeNode::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
+    let rebooted_node = node::Node::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
     let mut rebooted = assert_ok!(ParentRouterApp::new(
         rebooted_node,
         PersistentChildren::new(child_store.clone()),
@@ -2875,7 +2880,7 @@ fn secured_reassignment_response_follows_durable_intent_with_a_ram_replay_floor(
     assert_ok!(security.store(&commissioned_router_state(false)));
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -2931,7 +2936,7 @@ fn sleepy_child_reassignment_commits_only_after_poll_delivery() {
     let mut security = security_store(false);
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -2991,7 +2996,7 @@ fn remove_device_cancels_a_sleepy_child_reassignment_response() {
     let mut security = security_store(false);
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -3064,7 +3069,7 @@ fn child_departure_store_failure_reboots_without_device_left_notification() {
     {
         let mut test_profile = profile();
         let mut device = parent_device(&test_profile);
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+        let node = node::Node::new(&mut device, &mut security, &mut test_profile);
         let mut app = assert_ok!(ParentRouterApp::new(
             node,
             PersistentChildren::new(child_store.clone()),
@@ -3086,7 +3091,7 @@ fn child_departure_store_failure_reboots_without_device_left_notification() {
         ));
         mac.clear_tx_history();
 
-        assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(ChildStoreError::Hardware))));
+        assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(child_store::Error::Hardware))));
         assert!(assert_some!(child_store.table()).pending_departure().is_none());
         assert_eq!(
             outbound_unacked_aps_command_counters(app.node().device().mac(), ApsCommandId::UpdateDevice),
@@ -3097,7 +3102,7 @@ fn child_departure_store_failure_reboots_without_device_left_notification() {
     assert_eq!(nwk_replay_count(&mut security), 0);
     let mut rebooted_profile = profile();
     let mut rebooted_device = parent_device(&rebooted_profile);
-    let rebooted_node = ZigbeeNode::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
+    let rebooted_node = node::Node::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
     let mut rebooted = assert_ok!(ParentRouterApp::new(
         rebooted_node,
         PersistentChildren::new(child_store.clone()),
@@ -3153,7 +3158,7 @@ fn child_departure_releases_device_left_without_a_nwk_replay_write() {
     assert_ok!(security.store(&commissioned_router_state(false)));
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -3208,7 +3213,7 @@ fn remove_children_cascade_store_failure_reboots_before_child_or_parent_action()
     {
         let mut test_profile = profile();
         let mut device = parent_device(&test_profile);
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+        let node = node::Node::new(&mut device, &mut security, &mut test_profile);
         let mut app = assert_ok!(ParentRouterApp::new(
             node,
             PersistentChildren::new(child_store.clone()),
@@ -3230,7 +3235,7 @@ fn remove_children_cascade_store_failure_reboots_before_child_or_parent_action()
         ));
         mac.clear_tx_history();
 
-        assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(ChildStoreError::Hardware))));
+        assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(child_store::Error::Hardware))));
         assert_eq!(outbound_nwk_command_count(app.node().device().mac(), NwkCommandId::Leave), 0);
         assert!(app.node().device().is_joined());
         assert!(!assert_some!(child_store.table()).leave_cascade_pending());
@@ -3239,7 +3244,7 @@ fn remove_children_cascade_store_failure_reboots_before_child_or_parent_action()
     assert_eq!(nwk_replay_count(&mut security), 0);
     let mut rebooted_profile = profile();
     let mut rebooted_device = parent_device(&rebooted_profile);
-    let rebooted_node = ZigbeeNode::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
+    let rebooted_node = node::Node::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
     let mut rebooted = assert_ok!(ParentRouterApp::new(
         rebooted_node,
         PersistentChildren::new(child_store.clone()),
@@ -3300,7 +3305,7 @@ fn remove_children_cascade_acts_after_durable_intent_without_a_nwk_replay_write(
     assert_ok!(security.store(&commissioned_router_state(false)));
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -3358,7 +3363,7 @@ fn remove_children_cascade_waits_for_two_sleepy_children_and_device_left_submiss
     let mut security = security_store(false);
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -3434,13 +3439,13 @@ fn parent_restores_and_clears_durable_aps_tables_with_network_lifecycle() {
     let mut groups = group::Table::new();
     assert!(groups.add_group(0x1234, 1));
     let snapshot = assert_ok!(ApsTableSnapshot::capture(EXTENDED_PAN_ID, &bindings, &groups));
-    let mut aps_store = RamApsTableStore::new();
+    let mut aps_store = aps_table_store::Ram::new();
     assert_ok!(aps_store.store(&snapshot));
 
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -3488,11 +3493,11 @@ fn parent_restores_and_clears_durable_gp_proxy_table_with_network_lifecycle() {
         let mut profile = profile();
         let mut device = parent_device(&profile);
         let mut security = security_store(false);
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+        let node = node::Node::new(&mut device, &mut security, &mut profile);
         let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
             node,
             PersistentChildren::new(CountingChildStore::default()),
-            PersistentApsTables::new(RamApsTableStore::new()),
+            PersistentApsTables::new(aps_table_store::Ram::new()),
             &POLICY,
             RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default()),
         ));
@@ -3512,11 +3517,11 @@ fn parent_restores_and_clears_durable_gp_proxy_table_with_network_lifecycle() {
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
         node,
         PersistentChildren::new(CountingChildStore::default()),
-        PersistentApsTables::new(RamApsTableStore::new()),
+        PersistentApsTables::new(aps_table_store::Ram::new()),
         &POLICY,
         RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default()),
     ));
@@ -3556,20 +3561,20 @@ fn received_groups_commands_persist_the_aps_group_table() {
     const GROUP: u16 = 0x2345;
 
     let mut profile =
-        DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, GroupsRangeExtender::default());
+        profile::Device::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, GroupsRangeExtender::default());
     let mut mac = mock::Mac::new(LOCAL_IEEE);
     mac.set_rx_delay_us(u32::MAX);
     let mut device = ZigbeeDevice::builder(mac)
-        .power_mode(PowerMode::AlwaysOn)
+        .power_mode(power::Mode::AlwaysOn)
         .endpoint(profile.endpoint(), profile.profile_id(), profile.device_id(), |endpoint| {
             profile.configure_endpoint(endpoint)
         })
         .build_router();
     let mut security = security_store(false);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
-        ZigbeeNode::new(&mut device, &mut security, &mut profile),
+        node::Node::new(&mut device, &mut security, &mut profile),
         PersistentChildren::new(CountingChildStore::default()),
-        PersistentApsTables::new(RamApsTableStore::new()),
+        PersistentApsTables::new(aps_table_store::Ram::new()),
         &POLICY,
         RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
     ))
@@ -3599,11 +3604,14 @@ fn application_transport_key_is_persisted_before_replay_commit_and_ack() {
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
         node,
         PersistentChildren::new(CountingChildStore::default()),
-        PersistentApsTables::new(FailingApsStore { inner: RamApsTableStore::new(), fail_next_store: true }),
+        PersistentApsTables::new(FailingApsStore {
+            inner:           aps_table_store::Ram::new(),
+            fail_next_store: true,
+        }),
         &POLICY,
         RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
     ))
@@ -3623,7 +3631,7 @@ fn application_transport_key_is_persisted_before_replay_commit_and_ack() {
 
     let first_step = block_on(app.step());
     assert!(
-        matches!(first_step, Err(RouterAppError::ApsTables(ApsTableStoreError::Hardware))),
+        matches!(first_step, Err(RouterAppError::ApsTables(aps_table_store::Error::Hardware))),
         "unexpected first step: {first_step:?}"
     );
     assert!(app.node().device().mac().tx_history().is_empty());
@@ -3649,11 +3657,14 @@ fn application_transport_key_retries_after_reboot_before_aps_table_commit() {
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
         node,
         PersistentChildren::new(CountingChildStore::default()),
-        PersistentApsTables::new(FailingApsStore { inner: RamApsTableStore::new(), fail_next_store: true }),
+        PersistentApsTables::new(FailingApsStore {
+            inner:           aps_table_store::Ram::new(),
+            fail_next_store: true,
+        }),
         &POLICY,
         RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
     ))
@@ -3671,7 +3682,7 @@ fn application_transport_key_retries_after_reboot_before_aps_table_commit() {
     ));
     app.node_mut().device_mut().mac_mut().clear_tx_history();
 
-    assert!(matches!(block_on(app.step()), Err(RouterAppError::ApsTables(ApsTableStoreError::Hardware))));
+    assert!(matches!(block_on(app.step()), Err(RouterAppError::ApsTables(aps_table_store::Error::Hardware))));
     assert!(app.node().device().mac().tx_history().is_empty());
     let mut aps_store = take(&mut app.aps_tables_mut().store_mut().inner);
     assert!(assert_ok!(aps_store.load()).is_none());
@@ -3680,7 +3691,7 @@ fn application_transport_key_retries_after_reboot_before_aps_table_commit() {
 
     let mut rebooted_profile = profile();
     let mut rebooted_device = parent_device(&rebooted_profile);
-    let rebooted_node = ZigbeeNode::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
+    let rebooted_node = node::Node::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
     let mut rebooted = assert_ok!(ParentRouterApp::new_with_aps_tables(
         rebooted_node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -3722,11 +3733,11 @@ fn application_transport_key_retries_after_reboot_before_replay_commit() {
     let mut security =
         FailingApsReplayStore { inner: RamSecurityStateStore::new(), fail_next_aps_replay: true, ..Default::default() };
     assert_ok!(security.store(&commissioned_router_state(false)));
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
         node,
         PersistentChildren::new(CountingChildStore::default()),
-        PersistentApsTables::new(RamApsTableStore::new()),
+        PersistentApsTables::new(aps_table_store::Ram::new()),
         &POLICY,
         RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
     ))
@@ -3746,7 +3757,7 @@ fn application_transport_key_retries_after_reboot_before_replay_commit() {
 
     assert!(matches!(
         block_on(app.step()),
-        Err(RouterAppError::Node(NodeError::Persistence(SecurityStoreError::Hardware)))
+        Err(RouterAppError::Node(node::Error::Persistence(security_store::Error::Hardware)))
     ));
     assert!(app.node().device().mac().tx_history().is_empty());
     let mut aps_store = take(app.aps_tables_mut().store_mut());
@@ -3757,7 +3768,7 @@ fn application_transport_key_retries_after_reboot_before_replay_commit() {
 
     let mut rebooted_profile = profile();
     let mut rebooted_device = parent_device(&rebooted_profile);
-    let rebooted_node = ZigbeeNode::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
+    let rebooted_node = node::Node::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
     let mut rebooted = assert_ok!(ParentRouterApp::new_with_aps_tables(
         rebooted_node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -3816,7 +3827,7 @@ fn application_key_replacement_tombstone_failure_retries_after_reboot() {
 
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(ParentRouterApp::new_with_aps_tables(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -3839,7 +3850,7 @@ fn application_key_replacement_tombstone_failure_retries_after_reboot() {
 
     assert!(matches!(
         block_on(app.step()),
-        Err(RouterAppError::Node(NodeError::Persistence(SecurityStoreError::Hardware)))
+        Err(RouterAppError::Node(node::Error::Persistence(security_store::Error::Hardware)))
     ));
     assert!(app.node().device().mac().tx_history().is_empty());
     assert!(app.node().device().application_key_persistence_pending());
@@ -3863,7 +3874,7 @@ fn application_key_replacement_tombstone_failure_retries_after_reboot() {
 
     let mut rebooted_profile = profile();
     let mut rebooted_device = parent_device(&rebooted_profile);
-    let rebooted_node = ZigbeeNode::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
+    let rebooted_node = node::Node::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
     let mut rebooted = assert_ok!(ParentRouterApp::new_with_aps_tables(
         rebooted_node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -3902,7 +3913,7 @@ fn deferred_parent_reset_preserves_journals_until_the_caller_commits() {
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics);
     let mut app = assert_ok!(ParentRouterApp::new(
         node,
@@ -3935,7 +3946,7 @@ fn runtime_run_again_shortens_the_next_monotonic_receive_window() {
     let mut device = parent_device(&profile);
     script_fresh_router_join(&mut device);
     let mut security = RamSecurityStateStore::new();
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(ParentRouterApp::<_, _, _, _, _, _, _, NoObserver>::new(
         node,
@@ -3976,7 +3987,7 @@ fn coordinator_clears_the_gp_proxy_table_on_request() {
     let mut gp_store = RamGpProxyStore::new();
     let mut profile = profile();
     let mut device = coordinator_device(&profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(CoordinatorApp::<_, _, _, _, _, _, _, NoObserver>::new(
         node,
@@ -4019,7 +4030,7 @@ fn coordinator_frontend_forms_then_restarts_the_same_persisted_pan() {
         );
         let mut test_profile = profile();
         let mut device = coordinator_device(&test_profile);
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+        let node = node::Node::new(&mut device, &mut security, &mut test_profile);
         let parts =
             RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
         let mut app = assert_ok!(CoordinatorApp::<_, _, _, _, _, _, _, NoObserver>::new(
@@ -4054,7 +4065,7 @@ fn coordinator_frontend_forms_then_restarts_the_same_persisted_pan() {
     {
         let mut profile = profile();
         let mut device = coordinator_device(&profile);
-        let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+        let node = node::Node::new(&mut device, &mut security, &mut profile);
         let parts = RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics);
         let mut app = assert_ok!(CoordinatorApp::<_, _, _, _, _, _, _, NoObserver>::new(
             node,
@@ -4083,7 +4094,7 @@ fn trust_center_coordinator_constructed_in_place_initializes_and_persists() {
     let mut security = RamSecurityStateStore::new();
     let mut profile = profile();
     let mut device = coordinator_device(&profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut storage = Box::new(MaybeUninit::uninit());
     let app = assert_ok!(TrustCenterCoordinatorApp::new_with_aps_tables_into(
         poisoned(&mut storage),
@@ -4123,7 +4134,7 @@ fn trust_center_factory_reset_is_cross_journal_crash_safe() {
     assert_ok!(trust_center_store.store(&stale_trust_center));
     let mut profile = profile();
     let mut device = coordinator_device(&profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -4195,7 +4206,7 @@ fn trust_center_replay_floor_is_reapplied_after_restoring_device_keys() {
         FailingApsReplayStore { inner: security, fail_replay_visit: Some(Rc::clone(&fail)), ..Default::default() };
     let mut rebooted_profile = profile();
     let mut rebooted_device = coordinator_device(&rebooted_profile);
-    let rebooted_node = ZigbeeNode::new(&mut rebooted_device, &mut failing_security, &mut rebooted_profile);
+    let rebooted_node = node::Node::new(&mut rebooted_device, &mut failing_security, &mut rebooted_profile);
     let mut rebooted = assert_ok!(TrustCenterCoordinatorApp::new(
         rebooted_node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -4208,7 +4219,7 @@ fn trust_center_replay_floor_is_reapplied_after_restoring_device_keys() {
     assert!(
         matches!(
             initialized,
-            Err(RouterAppError::TrustCenter(TrustCenterRuntimeError::Persistence(SecurityStoreError::Hardware)))
+            Err(RouterAppError::TrustCenter(trust_center_runtime::Error::Persistence(security_store::Error::Hardware)))
         ),
         "the replay restore failure is not reported: {initialized:?}"
     );
@@ -4221,7 +4232,7 @@ fn trust_center_replay_floor_is_reapplied_after_restoring_device_keys() {
     assert!(
         matches!(
             blocked,
-            Err(RouterAppError::TrustCenter(TrustCenterRuntimeError::Persistence(SecurityStoreError::Hardware)))
+            Err(RouterAppError::TrustCenter(trust_center_runtime::Error::Persistence(security_store::Error::Hardware)))
         ),
         "the step does not retry the failed replay restore: {blocked:?}"
     );
@@ -4280,7 +4291,7 @@ fn trust_center_local_device_left_store_failure_requeues_before_child_cleanup() 
     assert_ok!(security.store(&commissioned_coordinator_state()));
     let mut test_profile = profile();
     let mut device = coordinator_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -4306,7 +4317,7 @@ fn trust_center_local_device_left_store_failure_requeues_before_child_cleanup() 
 
     assert!(matches!(
         block_on(app.step()),
-        Err(RouterAppError::TrustCenter(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware)))
+        Err(RouterAppError::TrustCenter(trust_center_runtime::Error::Store(trust_center_store::Error::Hardware)))
     ));
     assert!(
         assert_some!(child_store.table()).pending_departure().is_some(),
@@ -4354,7 +4365,7 @@ fn trust_center_device_left_replay_failure_retries_ack_after_tc_commit() {
     assert_ok!(security.store(&commissioned_coordinator_state()));
     let mut test_profile = profile();
     let mut device = coordinator_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(CountingChildStore::with_table(children)),
@@ -4388,7 +4399,7 @@ fn trust_center_device_left_replay_failure_retries_ack_after_tc_commit() {
 
     assert!(matches!(
         block_on(app.step()),
-        Err(RouterAppError::Node(NodeError::Persistence(SecurityStoreError::Hardware)))
+        Err(RouterAppError::Node(node::Error::Persistence(security_store::Error::Hardware)))
     ));
     assert!(
         assert_some!(trust_center_store.state()).device(&DEPARTED_IEEE).is_none(),
@@ -4433,7 +4444,7 @@ fn trust_center_app_handles_repeated_device_left_and_denied_unknown_secured_rejo
 
     let mut profile = profile();
     let mut device = coordinator_device(&profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(CountingChildStore::with_table(children)),
@@ -4507,7 +4518,7 @@ fn remote_device_announce_closes_initial_key_intent_through_the_receive_path() {
     assert_ok!(children.push(persistent_child(PARENT, PARENT_SHORT, true)));
     let mut profile = profile();
     let mut device = coordinator_device(&profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(CountingChildStore::with_table(children)),
@@ -4561,7 +4572,7 @@ fn trust_center_local_device_left_cleanup_store_failure_retries_cleanup_only() {
     assert_ok!(security.store(&commissioned_coordinator_state()));
     let mut test_profile = profile();
     let mut device = coordinator_device(&test_profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -4585,7 +4596,7 @@ fn trust_center_local_device_left_cleanup_store_failure_retries_cleanup_only() {
     ));
     mac.clear_tx_history();
 
-    assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(ChildStoreError::Hardware))));
+    assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(child_store::Error::Hardware))));
     assert!(
         assert_some!(trust_center_store.state()).device(&CHILD_IEEE).is_none(),
         "child cleanup may fail only after the TC DeviceLeft state is durable"
@@ -4615,7 +4626,7 @@ fn trust_center_app_commits_and_completes_network_key_rotation_in_order() {
     let mut security = RamSecurityStateStore::new();
     let mut profile = profile();
     let mut device = coordinator_device(&profile);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(CountingChildStore::default()),
@@ -4759,7 +4770,7 @@ fn network_key_rotation_rearms_own_sleepy_child_and_honors_profile_window() {
     let mut test_profile = profile();
     let mut device = coordinator_device(&test_profile);
     assert_ok!(device.set_network_key_forwarding_max_poll_interval_us(MAX_POLL_US));
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
     let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
         node,
         PersistentChildren::new(child_store.clone()),
@@ -4788,7 +4799,7 @@ fn network_key_rotation_rearms_own_sleepy_child_and_honors_profile_window() {
     let mut rebooted_profile = profile();
     let mut rebooted_device = coordinator_device(&rebooted_profile);
     assert_ok!(rebooted_device.set_network_key_forwarding_max_poll_interval_us(MAX_POLL_US));
-    let rebooted_node = ZigbeeNode::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
+    let rebooted_node = node::Node::new(&mut rebooted_device, &mut security, &mut rebooted_profile);
     let mut rebooted = assert_ok!(TrustCenterCoordinatorApp::new(
         rebooted_node,
         PersistentChildren::new(child_store),
@@ -4864,7 +4875,7 @@ fn repeated_secure_rejoin_failure_resets_and_clears_parent_state() {
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(true);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(ParentRouterApp::<_, _, _, _, _, _, _, NoObserver>::new(
         node,
@@ -4933,7 +4944,7 @@ fn unlimited_secure_rejoin_backs_off_and_keeps_parent_state() {
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(true);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(ParentRouterApp::<_, _, _, _, _, _, _, NoObserver>::new(
         node,
@@ -4979,7 +4990,7 @@ fn leave_without_rejoin_stays_factory_new_until_commissioning_is_requested() {
     let mut profile = profile();
     let mut device = relay_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts =
         RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(RelayRouterApp::new(node, NoChildren, &FAST_RETRY_POLICY, parts)).with_test_gp_store();
@@ -5045,7 +5056,7 @@ fn local_leave_on_an_always_on_end_device_waits_for_a_commissioning_request() {
     let mut profile = profile();
     let mut device = always_on_end_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(AlwaysOnEndDeviceApp::new(node, &FAST_RETRY_POLICY, parts));
 
@@ -5072,7 +5083,7 @@ fn product_requested_reset_still_recommissions_immediately() {
     let mut profile = profile();
     let mut device = relay_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(RelayRouterApp::new(node, NoChildren, &FAST_RETRY_POLICY, parts)).with_test_gp_store();
 
@@ -5092,7 +5103,7 @@ fn exhausted_device_annce_backs_off_instead_of_resetting_in_a_tight_loop() {
     // Association and Transport Key succeed; every Device_annce transmit fails.
     device.mac_mut().set_tx_failures(u32::MAX);
     let mut security = RamSecurityStateStore::new();
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app =
         assert_ok!(ParentRouterApp::new(node, PersistentChildren::new(CountingChildStore::default()), &POLICY, parts))
@@ -5140,7 +5151,7 @@ fn router_keeps_its_network_when_its_parent_leaves() {
     let mut profile = profile();
     let mut device = relay_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts =
         RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(RelayRouterApp::new(node, NoChildren, &RouterPolicy::DEFAULT, parts)).with_test_gp_store();
@@ -5186,7 +5197,7 @@ fn leave_with_rejoin_keeps_network_state_while_the_rejoin_fails() {
     let mut profile = profile();
     let mut device = relay_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts =
         RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(RelayRouterApp::new(node, NoChildren, &PATIENT_REJOIN_POLICY, parts)).with_test_gp_store();
@@ -5225,7 +5236,7 @@ fn trust_center_leave_without_rejoin_removes_a_router_behind_another_router() {
     state.parent_address = OTHER_ROUTER.get();
     state.depth = 2;
     assert_ok!(security.store(&state));
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts =
         RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(RelayRouterApp::new(node, NoChildren, &FAST_RETRY_POLICY, parts)).with_test_gp_store();
@@ -5246,7 +5257,7 @@ fn leave_request_from_an_unrelated_router_is_ignored() {
     let mut profile = profile();
     let mut device = relay_device(&profile);
     let mut security = security_store(false);
-    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
     let parts =
         RouterParts::new(RecordingStatus::default(), TestSupervisor::default(), RecordingDiagnostics::default());
     let mut app = assert_ok!(RelayRouterApp::new(node, NoChildren, &RouterPolicy::DEFAULT, parts)).with_test_gp_store();
@@ -5280,7 +5291,7 @@ fn leave_request_from_an_unrelated_router_is_ignored() {
 fn router_app_errors_describe_themselves() {
     assert_eq!(RouterAppError::NotInitialized.to_string(), "the lifecycle was not initialized yet");
     assert_eq!(
-        RouterAppError::Security(SecurityStoreError::Full).to_string(),
+        RouterAppError::Security(security_store::Error::Full).to_string(),
         "the durable security state failed: the security store is full"
     );
     assert_eq!(

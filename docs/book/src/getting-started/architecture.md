@@ -31,7 +31,7 @@ The protocol path remains shared:
 ```text
 application profile
         |
-zigbee-runtime::ZigbeeNode
+zigbee-runtime::node::Node
         |
 BDB -> ZCL/ZDO -> APS -> NWK -> MAC
         |
@@ -61,7 +61,7 @@ paths in `docs/PORTING.md` (backends at `09c8223`, stack features at
 
 ```rust,ignore
 let mut relay = RelayRouterApp::new(
-    ZigbeeNode::new(&mut device, &mut security_store, &mut profile),
+    node::Node::new(&mut device, &mut security_store, &mut profile),
     NoChildren,
     &product::policy::ROUTER_POLICY,
     RouterParts::new(status, supervisor, diagnostics),
@@ -78,14 +78,14 @@ the `router` feature and `ParentMacDriver`.
 This makes unsupported parent/coordinator operations unconstructible rather
 than success-shaped no-ops.
 
-`AlwaysOnEndDeviceApp` accepts only a `ZigbeeNode<..., EndDevice>` built with
-`PowerMode::AlwaysOn`; it verifies `DeviceType::EndDevice` and
+`AlwaysOnEndDeviceApp` accepts only a `node::Node<..., EndDevice>` built with
+`power::Mode::AlwaysOn`; it verifies `DeviceType::EndDevice` and
 `macRxOnWhenIdle`. It owns steering, rejoin, reset, bounded receive/tick, and
 security checkpoints, but compiles out routing and child lifecycle.
 
 ```rust,ignore
 let mut plug = AlwaysOnEndDeviceApp::new(
-    ZigbeeNode::new(&mut device, &mut security_store, &mut profile),
+    node::Node::new(&mut device, &mut security_store, &mut profile),
     &product::policy::ALWAYS_ON_END_DEVICE_POLICY,
     RouterParts::new(status, supervisor, diagnostics),
 )?;
@@ -165,4 +165,4 @@ For the same product behavior on a new MCU:
    interview/reporting, reset/rejoin, power, and OTA gates.
 
 Only the board/platform adapters and product selections should change. The
-profile, shared application, `ZigbeeNode`, and protocol crates stay the same.
+profile, shared application, `node::Node`, and protocol crates stay the same.

@@ -23,7 +23,7 @@
 //! Reporting timers and last reported values are not persisted: a restored
 //! configuration starts a fresh minimum/maximum interval.
 
-use crate::{ZigbeeDevice, role::DeviceRole, security_journal::crc32};
+use crate::{ZigbeeDevice, role, security_journal::crc32};
 use core::fmt::{self, Debug, Formatter};
 use embedded_storage::nor_flash::NorFlash;
 use zigbee_mac::MacDriver;
@@ -76,11 +76,7 @@ const _: () = assert!(
 /// Reporting persistence failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public error of the `ReportingStore` trait; a rename belongs to a follow-up change"
-)]
-pub enum ReportingStoreError {
+pub enum Error {
     /// A configuration cannot be represented or a stored payload is invalid.
     Corrupt,
     /// The 32-bit journal generation is exhausted.
@@ -117,10 +113,10 @@ impl PersistentReporting {
     ///
     /// # Errors
     ///
-    /// [`ReportingStoreError::Corrupt`] if the snapshot is malformed or the
+    /// [`Error::Corrupt`] if the snapshot is malformed or the
     /// engine refuses a configuration.
     #[inline]
-    pub fn apply(&self, engine: &mut reporting::Engine) -> Result<usize, ReportingStoreError> {
+    pub fn apply(&self, engine: &mut reporting::Engine) -> Result<usize, Error> {
         self.for_each_record(|_, _, _| {})?;
         let mut applied = 0_usize;
         let mut result = Ok(());
@@ -129,7 +125,7 @@ impl PersistentReporting {
                 result = engine
                     .configure_for_cluster(endpoint, cluster_id, config)
                     .map(|()| applied = applied.saturating_add(1))
-                    .or(Err(ReportingStoreError::Corrupt));
+                    .or(Err(Error::Corrupt));
             }
         })?;
         result.map(|()| applied)
@@ -139,25 +135,22 @@ impl PersistentReporting {
     ///
     /// # Errors
     ///
-    /// [`ReportingStoreError::Corrupt`] if a configuration cannot be encoded
+    /// [`Error::Corrupt`] if a configuration cannot be encoded
     /// (an analog configuration without a reportable change).
     #[inline]
-    pub fn capture(engine: &reporting::Engine, extended_pan_id: IeeeAddress) -> Result<Self, ReportingStoreError> {
+    pub fn capture(engine: &reporting::Engine, extended_pan_id: IeeeAddress) -> Result<Self, Error> {
         let mut bytes = [0_u8; MAX_ENCODED_REPORTING_LEN];
         let mut count = 0_u8;
         let mut pos = 1_usize;
         for (endpoint, cluster_id, config) in engine.configs() {
-            let window_end = pos.checked_add(MAX_ENCODED_REPORTING_RECORD_LEN).ok_or(ReportingStoreError::Corrupt)?;
-            let window = bytes.get_mut(pos..window_end).ok_or(ReportingStoreError::Corrupt)?;
-            let (head, record) = window.split_first_chunk_mut::<3>().ok_or(ReportingStoreError::Corrupt)?;
+            let window_end = pos.checked_add(MAX_ENCODED_REPORTING_RECORD_LEN).ok_or(Error::Corrupt)?;
+            let window = bytes.get_mut(pos..window_end).ok_or(Error::Corrupt)?;
+            let (head, record) = window.split_first_chunk_mut::<3>().ok_or(Error::Corrupt)?;
             let [cluster_low, cluster_high] = cluster_id.to_le_bytes();
             *head = [endpoint, cluster_low, cluster_high];
-            let record_len = config.encode_record(record).ok_or(ReportingStoreError::Corrupt)?;
-            pos = pos
-                .checked_add(3)
-                .and_then(|after_head| after_head.checked_add(record_len))
-                .ok_or(ReportingStoreError::Corrupt)?;
-            count = count.checked_add(1).ok_or(ReportingStoreError::Corrupt)?;
+            let record_len = config.encode_record(record).ok_or(Error::Corrupt)?;
+            pos = pos.checked_add(3).and_then(|after_head| after_head.checked_add(record_len)).ok_or(Error::Corrupt)?;
+            count = count.checked_add(1).ok_or(Error::Corrupt)?;
         }
         bytes[0] = count;
         Ok(Self { bytes, extended_pan_id, len: pos })
@@ -184,37 +177,37 @@ impl PersistentReporting {
 
     /// Decode every record, failing on any malformed or trailing byte other
     /// than a complete Poll Control section. Returns where the records end.
-    fn for_each_record<V>(&self, mut visit: V) -> Result<usize, ReportingStoreError>
+    fn for_each_record<V>(&self, mut visit: V) -> Result<usize, Error>
     where
         V: FnMut(u8, u16, reporting::Config),
     {
         let count = self.len();
         if count > MAX_REPORT_CONFIGS || self.extended_pan_id == [0; 8] {
-            return Err(ReportingStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         let payload = self.payload();
-        let mut rest = payload.get(1..).ok_or(ReportingStoreError::Corrupt)?;
+        let mut rest = payload.get(1..).ok_or(Error::Corrupt)?;
         for _ in 0..count {
             let (&[endpoint, cluster_low, cluster_high], record) =
-                rest.split_first_chunk::<3>().ok_or(ReportingStoreError::Corrupt)?;
-            let (config, consumed) = reporting::Config::parse_record(record).ok_or(ReportingStoreError::Corrupt)?;
-            rest = record.get(consumed..).ok_or(ReportingStoreError::Corrupt)?;
+                rest.split_first_chunk::<3>().ok_or(Error::Corrupt)?;
+            let (config, consumed) = reporting::Config::parse_record(record).ok_or(Error::Corrupt)?;
+            rest = record.get(consumed..).ok_or(Error::Corrupt)?;
             visit(endpoint, u16::from_le_bytes([cluster_low, cluster_high]), config);
         }
         // Nothing but an optional, complete Poll Control section may follow.
         if !rest.is_empty() && (rest.len() != POLL_CONTROL_SECTION_LEN || rest.first() != Some(&POLL_CONTROL_TAG)) {
-            return Err(ReportingStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         Ok(payload.len().saturating_sub(rest.len()))
     }
 
     /// The snapshot of `payload` for `extended_pan_id`, validated.
-    fn from_parts(extended_pan_id: IeeeAddress, payload: &[u8]) -> Result<Self, ReportingStoreError> {
+    fn from_parts(extended_pan_id: IeeeAddress, payload: &[u8]) -> Result<Self, Error> {
         if payload.is_empty() {
-            return Err(ReportingStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
         let mut bytes = [0_u8; MAX_ENCODED_REPORTING_LEN];
-        bytes.get_mut(..payload.len()).ok_or(ReportingStoreError::Corrupt)?.copy_from_slice(payload);
+        bytes.get_mut(..payload.len()).ok_or(Error::Corrupt)?.copy_from_slice(payload);
         let snapshot = Self { bytes, extended_pan_id, len: payload.len() };
         snapshot.for_each_record(|_, _, _| {})?;
         Ok(snapshot)
@@ -253,16 +246,16 @@ impl PersistentReporting {
     ///
     /// # Errors
     ///
-    /// [`ReportingStoreError::Corrupt`] if the snapshot already carries them
+    /// [`Error::Corrupt`] if the snapshot already carries them
     /// or is malformed.
     #[inline]
-    pub fn with_poll_control(mut self, state: poll_control::State) -> Result<Self, ReportingStoreError> {
+    pub fn with_poll_control(mut self, state: poll_control::State) -> Result<Self, Error> {
         if self.poll_control_offset().is_some() {
-            return Err(ReportingStoreError::Corrupt);
+            return Err(Error::Corrupt);
         }
-        let end = self.len.checked_add(POLL_CONTROL_SECTION_LEN).ok_or(ReportingStoreError::Corrupt)?;
-        let section = self.bytes.get_mut(self.len..end).ok_or(ReportingStoreError::Corrupt)?;
-        let (tag, encoded) = section.split_first_mut().ok_or(ReportingStoreError::Corrupt)?;
+        let end = self.len.checked_add(POLL_CONTROL_SECTION_LEN).ok_or(Error::Corrupt)?;
+        let section = self.bytes.get_mut(self.len..end).ok_or(Error::Corrupt)?;
+        let (tag, encoded) = section.split_first_mut().ok_or(Error::Corrupt)?;
         *tag = POLL_CONTROL_TAG;
         encoded.copy_from_slice(&state.encode());
         self.len = end;
@@ -276,32 +269,28 @@ pub trait ReportingStore {
     ///
     /// # Errors
     ///
-    /// [`ReportingStoreError::Hardware`] if the storage cannot be read.
-    fn load(&mut self) -> Result<Option<PersistentReporting>, ReportingStoreError>;
+    /// [`Error::Hardware`] if the storage cannot be read.
+    fn load(&mut self) -> Result<Option<PersistentReporting>, Error>;
     /// Replace the stored snapshot.
     ///
     /// # Errors
     ///
-    /// [`ReportingStoreError::Hardware`] if the snapshot cannot be written and
-    /// verified, [`ReportingStoreError::GenerationExhausted`] if the journal
+    /// [`Error::Hardware`] if the snapshot cannot be written and
+    /// verified, [`Error::GenerationExhausted`] if the journal
     /// is full for good.
-    fn store(&mut self, snapshot: &PersistentReporting) -> Result<(), ReportingStoreError>;
+    fn store(&mut self, snapshot: &PersistentReporting) -> Result<(), Error>;
 }
 
 /// Volatile store for tests and products without reporting persistence.
 #[derive(Default)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of the RAM `ReportingStore`; a rename belongs to a follow-up change"
-)]
-pub struct RamReportingStore {
+pub struct Ram {
     /// The stored snapshot.
     snapshot: Option<PersistentReporting>,
     /// Successful stores so far.
     writes:   usize,
 }
 
-impl RamReportingStore {
+impl Ram {
     /// An empty store.
     #[must_use = "the store is only created"]
     #[inline]
@@ -313,12 +302,12 @@ impl RamReportingStore {
     pub const fn writes(&self) -> usize { self.writes }
 }
 
-impl ReportingStore for RamReportingStore {
+impl ReportingStore for Ram {
     #[inline]
-    fn load(&mut self) -> Result<Option<PersistentReporting>, ReportingStoreError> { Ok(self.snapshot.clone()) }
+    fn load(&mut self) -> Result<Option<PersistentReporting>, Error> { Ok(self.snapshot.clone()) }
 
     #[inline]
-    fn store(&mut self, snapshot: &PersistentReporting) -> Result<(), ReportingStoreError> {
+    fn store(&mut self, snapshot: &PersistentReporting) -> Result<(), Error> {
         self.snapshot = Some(snapshot.clone());
         self.writes = self.writes.saturating_add(1);
         Ok(())
@@ -351,12 +340,12 @@ where
 
     /// Append `snapshot` with the next generation, rolling over to the other
     /// sector when the current one is full.
-    fn commit(&mut self, snapshot: &PersistentReporting) -> Result<(), ReportingStoreError> {
+    fn commit(&mut self, snapshot: &PersistentReporting) -> Result<(), Error> {
         if !self.scanned {
             self.scan()?;
         }
         let (generation, sector, slot) = if let Some((newest, sector)) = self.current {
-            let generation = newest.checked_add(1).ok_or(ReportingStoreError::GenerationExhausted)?;
+            let generation = newest.checked_add(1).ok_or(Error::GenerationExhausted)?;
             if let Some(slot) = self.first_erased_slot(sector)? {
                 (generation, sector, slot)
             } else {
@@ -374,26 +363,22 @@ where
     }
 
     /// The snapshot of a committed record whose payload is `len` bytes.
-    fn decode(
-        record: &[u8; REPORTING_JOURNAL_SLOT_SIZE],
-        len: usize,
-    ) -> Result<PersistentReporting, ReportingStoreError> {
+    fn decode(record: &[u8; REPORTING_JOURNAL_SLOT_SIZE], len: usize) -> Result<PersistentReporting, Error> {
         let mut extended_pan_id = [0_u8; 8];
         extended_pan_id.copy_from_slice(&record[RECORD_EPID_OFFSET..RECORD_PAYLOAD_OFFSET]);
-        let payload =
-            record[RECORD_PAYLOAD_OFFSET..RECORD_CRC_OFFSET].get(..len).ok_or(ReportingStoreError::Corrupt)?;
+        let payload = record[RECORD_PAYLOAD_OFFSET..RECORD_CRC_OFFSET].get(..len).ok_or(Error::Corrupt)?;
         PersistentReporting::from_parts(extended_pan_id, payload)
     }
 
     /// Erase the logical `sector`.
-    fn erase_sector(&mut self, sector: usize) -> Result<(), ReportingStoreError> {
+    fn erase_sector(&mut self, sector: usize) -> Result<(), Error> {
         let start = self.sector_start(sector)?;
         let end = offset_address(start, SECTOR_SIZE)?;
-        self.storage.erase(start, end).or(Err(ReportingStoreError::Hardware))
+        self.storage.erase(start, end).or(Err(Error::Hardware))
     }
 
     /// The first slot of the logical `sector` that is still erased.
-    fn first_erased_slot(&mut self, sector: usize) -> Result<Option<usize>, ReportingStoreError> {
+    fn first_erased_slot(&mut self, sector: usize) -> Result<Option<usize>, Error> {
         let mut record = [0_u8; REPORTING_JOURNAL_SLOT_SIZE];
         for slot in 0..Self::SLOTS_PER_SECTOR {
             self.read_slot(sector, slot, &mut record)?;
@@ -471,15 +456,15 @@ where
         sector: usize,
         slot: usize,
         record: &mut [u8; REPORTING_JOURNAL_SLOT_SIZE],
-    ) -> Result<(), ReportingStoreError> {
+    ) -> Result<(), Error> {
         let address = self.slot_address(sector, slot)?;
-        self.storage.read(address, record).or(Err(ReportingStoreError::Hardware))
+        self.storage.read(address, record).or(Err(Error::Hardware))
     }
 
     /// Newest decodable record; equal generations prefer scan order.
-    fn scan(&mut self) -> Result<Option<PersistentReporting>, ReportingStoreError> {
+    fn scan(&mut self) -> Result<Option<PersistentReporting>, Error> {
         if !self.geometry_ok() {
-            return Err(ReportingStoreError::Hardware);
+            return Err(Error::Hardware);
         }
         let mut record = [0_u8; REPORTING_JOURNAL_SLOT_SIZE];
         let mut best: Option<(u32, usize, PersistentReporting)> = None;
@@ -503,13 +488,13 @@ where
     }
 
     /// Start address of the logical `sector`.
-    fn sector_start(&self, sector: usize) -> Result<u32, ReportingStoreError> {
-        self.sectors.get(sector).copied().ok_or(ReportingStoreError::Hardware)
+    fn sector_start(&self, sector: usize) -> Result<u32, Error> {
+        self.sectors.get(sector).copied().ok_or(Error::Hardware)
     }
 
     /// Address of `slot` in the logical `sector`.
-    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, ReportingStoreError> {
-        let offset = slot.checked_mul(REPORTING_JOURNAL_SLOT_SIZE).ok_or(ReportingStoreError::Hardware)?;
+    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
+        let offset = slot.checked_mul(REPORTING_JOURNAL_SLOT_SIZE).ok_or(Error::Hardware)?;
         offset_address(self.sector_start(sector)?, offset)
     }
 
@@ -521,9 +506,9 @@ where
         slot: usize,
         generation: u32,
         snapshot: &PersistentReporting,
-    ) -> Result<(), ReportingStoreError> {
+    ) -> Result<(), Error> {
         let payload = snapshot.payload();
-        let payload_len = u16::try_from(payload.len()).or(Err(ReportingStoreError::Corrupt))?;
+        let payload_len = u16::try_from(payload.len()).or(Err(Error::Corrupt))?;
         let mut record = [0xFF_u8; REPORTING_JOURNAL_SLOT_SIZE];
         record[0..4].copy_from_slice(&RECORD_MAGIC);
         record[4] = RECORD_VERSION;
@@ -533,25 +518,25 @@ where
         record[RECORD_EPID_OFFSET..RECORD_PAYLOAD_OFFSET].copy_from_slice(&snapshot.extended_pan_id);
         record[RECORD_PAYLOAD_OFFSET..RECORD_CRC_OFFSET]
             .get_mut(..payload.len())
-            .ok_or(ReportingStoreError::Corrupt)?
+            .ok_or(Error::Corrupt)?
             .copy_from_slice(payload);
         let crc = crc32(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot)?;
-        self.storage.write(address, &record[..RECORD_COMMIT_OFFSET]).or(Err(ReportingStoreError::Hardware))?;
+        self.storage.write(address, &record[..RECORD_COMMIT_OFFSET]).or(Err(Error::Hardware))?;
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         self.storage
             .write(
                 offset_address(address, RECORD_COMMIT_OFFSET)?,
                 &record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4],
             )
-            .or(Err(ReportingStoreError::Hardware))?;
+            .or(Err(Error::Hardware))?;
 
         let mut readback = [0_u8; REPORTING_JOURNAL_SLOT_SIZE];
         self.read_slot(sector, slot, &mut readback)?;
         if readback != record {
-            return Err(ReportingStoreError::Hardware);
+            return Err(Error::Hardware);
         }
         Ok(())
     }
@@ -562,10 +547,10 @@ where
     S: NorFlash,
 {
     #[inline]
-    fn load(&mut self) -> Result<Option<PersistentReporting>, ReportingStoreError> { self.scan() }
+    fn load(&mut self) -> Result<Option<PersistentReporting>, Error> { self.scan() }
 
     #[inline]
-    fn store(&mut self, snapshot: &PersistentReporting) -> Result<(), ReportingStoreError> {
+    fn store(&mut self, snapshot: &PersistentReporting) -> Result<(), Error> {
         let result = self.commit(snapshot);
         if result.is_err() {
             // Rescan before the next attempt instead of trusting the cache.
@@ -593,10 +578,10 @@ where
         device: &ZigbeeDevice<M, R>,
         epid: IeeeAddress,
         poll_control: Option<poll_control::State>,
-    ) -> Result<PersistentReporting, ReportingStoreError>
+    ) -> Result<PersistentReporting, Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         let snapshot = PersistentReporting::capture(device.reporting(), epid)?;
         match poll_control {
@@ -618,13 +603,13 @@ where
     ///
     /// # Errors
     ///
-    /// The store's failure, or [`ReportingStoreError::Corrupt`] if the stored
+    /// The store's failure, or [`Error::Corrupt`] if the stored
     /// or the current configuration cannot be decoded or encoded.
     #[inline]
-    pub fn restore<M, R>(&mut self, device: &mut ZigbeeDevice<M, R>) -> Result<usize, ReportingStoreError>
+    pub fn restore<M, R>(&mut self, device: &mut ZigbeeDevice<M, R>) -> Result<usize, Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         self.restore_with(device, None)
     }
@@ -640,10 +625,10 @@ where
         &mut self,
         device: &mut ZigbeeDevice<M, R>,
         mut poll_control: Option<&mut poll_control::Server>,
-    ) -> Result<usize, ReportingStoreError>
+    ) -> Result<usize, Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         let restored = match (device.joined_extended_pan_id(), self.store.load()?) {
             (Some(epid), Some(snapshot)) if snapshot.extended_pan_id() == epid => {
@@ -674,13 +659,13 @@ where
     ///
     /// # Errors
     ///
-    /// The store's failure, or [`ReportingStoreError::Corrupt`] if the
+    /// The store's failure, or [`Error::Corrupt`] if the
     /// configuration cannot be encoded.
     #[inline]
-    pub fn sync<M, R>(&mut self, device: &ZigbeeDevice<M, R>) -> Result<bool, ReportingStoreError>
+    pub fn sync<M, R>(&mut self, device: &ZigbeeDevice<M, R>) -> Result<bool, Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         self.sync_with(device, None)
     }
@@ -696,10 +681,10 @@ where
         &mut self,
         device: &ZigbeeDevice<M, R>,
         poll_control: Option<&poll_control::Server>,
-    ) -> Result<bool, ReportingStoreError>
+    ) -> Result<bool, Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         let Some(epid) = device.joined_extended_pan_id() else {
             return Ok(false);
@@ -722,7 +707,7 @@ where
 impl<M, R> ZigbeeDevice<M, R>
 where
     M: MacDriver,
-    R: DeviceRole,
+    R: role::Device,
 {
     /// Extended PAN ID of the joined network, `None` while not joined.
     #[must_use = "the network is only read"]
@@ -733,8 +718,8 @@ where
 }
 
 /// `base` advanced by `offset` bytes.
-fn offset_address(base: u32, offset: usize) -> Result<u32, ReportingStoreError> {
-    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(ReportingStoreError::Hardware)
+fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
+    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(Error::Hardware)
 }
 
 /// The logical sector (0 or 1) that is not `sector`.
@@ -894,17 +879,14 @@ mod tests {
         let captured = assert_some!(snapshot(900));
         let payload = captured.payload();
         for len in 1..payload.len() {
-            assert_eq!(
-                PersistentReporting::from_parts(EPID, assert_some!(payload.get(..len))),
-                Err(ReportingStoreError::Corrupt)
-            );
+            assert_eq!(PersistentReporting::from_parts(EPID, assert_some!(payload.get(..len))), Err(Error::Corrupt));
         }
         let mut trailing = [0_u8; MAX_ENCODED_REPORTING_LEN];
         assert_some!(trailing.get_mut(..payload.len())).copy_from_slice(payload);
         let with_trailing_byte = assert_some!(trailing.get(..=payload.len()));
-        assert_eq!(PersistentReporting::from_parts(EPID, with_trailing_byte), Err(ReportingStoreError::Corrupt));
-        assert_eq!(PersistentReporting::from_parts([0; 8], payload), Err(ReportingStoreError::Corrupt));
-        assert_eq!(PersistentReporting::from_parts(EPID, &[]), Err(ReportingStoreError::Corrupt));
+        assert_eq!(PersistentReporting::from_parts(EPID, with_trailing_byte), Err(Error::Corrupt));
+        assert_eq!(PersistentReporting::from_parts([0; 8], payload), Err(Error::Corrupt));
+        assert_eq!(PersistentReporting::from_parts(EPID, &[]), Err(Error::Corrupt));
     }
 
     #[test]
@@ -916,7 +898,7 @@ mod tests {
         assert_eq!(with_poll.poll_control(), Some(POLL));
         assert_ne!(with_poll.fingerprint(), plain.fingerprint());
         // Only one section.
-        assert_eq!(with_poll.clone().with_poll_control(POLL), Err(ReportingStoreError::Corrupt));
+        assert_eq!(with_poll.clone().with_poll_control(POLL), Err(Error::Corrupt));
         // Records still apply with the section present.
         let mut restored = reporting::Engine::new();
         assert_eq!(with_poll.apply(&mut restored), Ok(2));
@@ -948,10 +930,7 @@ mod tests {
         let records_end = assert_some!(payload.len().checked_sub(13));
         // Truncated section.
         for len in records_end.saturating_add(1)..payload.len() {
-            assert_eq!(
-                PersistentReporting::from_parts(EPID, assert_some!(payload.get(..len))),
-                Err(ReportingStoreError::Corrupt)
-            );
+            assert_eq!(PersistentReporting::from_parts(EPID, assert_some!(payload.get(..len))), Err(Error::Corrupt));
         }
         // Wrong tag.
         let mut bytes = [0_u8; MAX_ENCODED_REPORTING_LEN];
@@ -959,13 +938,13 @@ mod tests {
         *assert_some!(bytes.get_mut(records_end)) = 0x21;
         assert_eq!(
             PersistentReporting::from_parts(EPID, assert_some!(bytes.get(..payload.len()))),
-            Err(ReportingStoreError::Corrupt)
+            Err(Error::Corrupt)
         );
         // Extra byte after the section.
         *assert_some!(bytes.get_mut(records_end)) = POLL_CONTROL_TAG;
         assert_eq!(
             PersistentReporting::from_parts(EPID, assert_some!(bytes.get(..=payload.len()))),
-            Err(ReportingStoreError::Corrupt)
+            Err(Error::Corrupt)
         );
     }
 
@@ -975,7 +954,7 @@ mod tests {
         let mut config = temperature(1, 2, 3);
         config.reportable_change = None;
         assert_eq!(changeless.configure_for_cluster(1, 0x0402, config), Ok(()));
-        assert_eq!(PersistentReporting::capture(&changeless, EPID), Err(ReportingStoreError::Corrupt));
+        assert_eq!(PersistentReporting::capture(&changeless, EPID), Err(Error::Corrupt));
     }
 
     #[test]
@@ -1016,7 +995,7 @@ mod tests {
                 let mut failing_flash = flash_journal.into_storage();
                 failing_flash.programs_left = Some(programs_left);
                 let mut failing = journal(failing_flash);
-                assert_eq!(failing.store(&assert_some!(snapshot(999))), Err(ReportingStoreError::Hardware));
+                assert_eq!(failing.store(&assert_some!(snapshot(999))), Err(Error::Hardware));
                 let mut flash = failing.into_storage();
                 flash.programs_left = None;
                 let mut reopened = journal(flash);
@@ -1046,14 +1025,14 @@ mod tests {
         let stored = assert_some!(snapshot(300));
         assert_eq!(flash_journal.store(&stored), Ok(()));
         flash_journal.current = Some((u32::MAX, 0));
-        assert_eq!(flash_journal.store(&stored), Err(ReportingStoreError::GenerationExhausted));
+        assert_eq!(flash_journal.store(&stored), Err(Error::GenerationExhausted));
     }
 
     #[test]
     fn invalid_geometry_is_a_hardware_error() {
         let mut overlapping: Journal = ReportingJournal::new(MockFlash::new(), 0, 0);
-        assert_eq!(overlapping.load(), Err(ReportingStoreError::Hardware));
+        assert_eq!(overlapping.load(), Err(Error::Hardware));
         let mut outside: Journal = ReportingJournal::new(MockFlash::new(), 0, OUTSIDE_SECTOR);
-        assert_eq!(outside.load(), Err(ReportingStoreError::Hardware));
+        assert_eq!(outside.load(), Err(Error::Hardware));
     }
 }

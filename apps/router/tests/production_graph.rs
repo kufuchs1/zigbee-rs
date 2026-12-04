@@ -32,7 +32,7 @@ mod tests {
     };
     use zigbee_runtime::{
         ZigbeeDevice,
-        power::PowerMode,
+        power,
         security_store::{RamSecurityStateStore, SecurityStateStore as _},
     };
     use zigbee_types::{ChannelMask, MacAddress, PanId, ShortAddress};
@@ -138,7 +138,7 @@ mod tests {
         ));
         let mut device = ZigbeeDevice::builder(mac)
             .device_type(DeviceType::EndDevice)
-            .power_mode(PowerMode::AlwaysOn)
+            .power_mode(power::Mode::AlwaysOn)
             .channels(ChannelMask::new(1 << 15_u32))
             .build();
         let mut store = RamSecurityStateStore::new();

@@ -135,7 +135,7 @@ let mut device = ZigbeeDevice::builder(mac)
 let mut security_store = product::storage::security_store(flash)?;
 device.reset_security_state_if_identity_changed(&mut security_store, ieee)?;
 
-let node = ZigbeeNode::new(&mut device, &mut security_store, &mut profile);
+let node = node::Node::new(&mut device, &mut security_store, &mut profile);
 let mut app = SensorApp::new(node, &product::policy::SENSOR_POLICY, parts)?;
 app.run().await
 ```
@@ -147,7 +147,7 @@ then `step()` explicitly.
 
 ```rust,ignore
 let mut app = RelayRouterApp::new(
-    ZigbeeNode::new(&mut relay_device, &mut security_store, &mut profile),
+    node::Node::new(&mut relay_device, &mut security_store, &mut profile),
     NoChildren,
     &product::policy::ROUTER_POLICY,
     RouterParts::new(status, supervisor, diagnostics),

@@ -3,10 +3,10 @@
 use crate::{NodeArchetype, RouterAppError};
 use zigbee_nwk::NwkStatus;
 #[cfg(feature = "green-power")]
-use zigbee_runtime::gp_store::GpStoreError;
+use zigbee_runtime::gp_store;
 use zigbee_runtime::{
-    aps_table_store::ApsTableStoreError,
-    child_store::ChildStoreError,
+    aps_table_store,
+    child_store,
     event_loop::{StackEvent, StartError},
 };
 
@@ -84,7 +84,7 @@ pub enum StackEventSummary {
 pub enum DiagnosticEvent {
     ApsTablesCleared,
     ApsTablesDiscarded {
-        error: ApsTableStoreError,
+        error: aps_table_store::Error,
     },
     ApsTablesRestored {
         count: usize,
@@ -110,7 +110,7 @@ pub enum DiagnosticEvent {
     },
     ChildTableCleared,
     ChildTableDiscarded {
-        error: ChildStoreError,
+        error: child_store::Error,
     },
     ChildTableSaved,
     ChildrenRestored {
@@ -130,7 +130,7 @@ pub enum DiagnosticEvent {
     GpProxyTableCleared,
     #[cfg(feature = "green-power")]
     GpProxyTableDiscarded {
-        error: GpStoreError,
+        error: gp_store::Error,
     },
     #[cfg(feature = "green-power")]
     GpProxyTableRestored {

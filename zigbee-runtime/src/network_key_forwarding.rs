@@ -10,8 +10,8 @@
 use crate::{
     TrustCenterMode,
     ZigbeeDevice,
-    role::ParentRole,
-    security_store::{PersistentSecurityState, SecurityStateStore, SecurityStoreError},
+    role,
+    security_store::{self, PersistentSecurityState, SecurityStateStore},
 };
 use zigbee_mac::MacDriver;
 use zigbee_nwk::{IndirectFrameKind, neighbor::MAX_NEIGHBORS};
@@ -83,7 +83,7 @@ impl ParentNetworkKeyForwarding {
     }
 }
 
-impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
+impl<M: MacDriver, R: role::Parenting> ZigbeeDevice<M, R> {
     /// Checkpoint the staged update and initiate this parent's Rx-off fanout.
     ///
     /// The TC calls this for an originating all-zero-destination descriptor,
@@ -99,30 +99,30 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// [`SecurityStoreError::Corrupt`] on a network without a centralized
+    /// [`security_store::Error::Corrupt`] on a network without a centralized
     /// Trust Center or when APS refuses the request,
-    /// [`SecurityStoreError::NotFound`] without a commissioned snapshot, and
+    /// [`security_store::Error::NotFound`] without a commissioned snapshot, and
     /// the store's error if the snapshot cannot be read or written.
     #[inline]
-    pub fn begin_network_key_forwarding<S>(&mut self, store: &mut S) -> Result<bool, SecurityStoreError>
+    pub fn begin_network_key_forwarding<S>(&mut self, store: &mut S) -> Result<bool, security_store::Error>
     where
         S: SecurityStateStore,
     {
         if self.trust_center_mode() != TrustCenterMode::Centralized {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         let Some(sequence) = self.bdb.zdo().nwk().security().staged_key().map(|key| key.seq_number) else {
             return Ok(false);
         };
-        let state = store.load()?.ok_or(SecurityStoreError::NotFound)?;
+        let state = store.load()?.ok_or(security_store::Error::NotFound)?;
         if !state.commissioned {
-            return Err(SecurityStoreError::NotFound);
+            return Err(security_store::Error::NotFound);
         }
         self.bdb
             .zdo_mut()
             .aps_mut()
             .request_network_key_forwarding(sequence)
-            .map_err(|_refused| SecurityStoreError::Corrupt)?;
+            .map_err(|_refused| security_store::Error::Corrupt)?;
         self.refresh_security_state(store)?;
         Ok(R::parent_state(&self.role_state).network_key_forwarding.armed)
     }
@@ -313,13 +313,13 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
     ///
     /// # Errors
     ///
-    /// [`SecurityStoreError::Corrupt`] for a rejected interval or an armed
+    /// [`security_store::Error::Corrupt`] for a rejected interval or an armed
     /// window.
     #[inline]
     pub fn set_network_key_forwarding_max_poll_interval_us(
         &mut self,
         max_poll_us: u32,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         let state = &mut R::parent_state_mut(&mut self.role_state).network_key_forwarding;
         let window_us = max_poll_us.checked_mul(2).filter(|window| *window != 0 && *window <= i32::MAX.cast_unsigned());
         match window_us {
@@ -327,7 +327,7 @@ impl<M: MacDriver, R: ParentRole> ZigbeeDevice<M, R> {
                 state.window_us = window;
                 Ok(())
             },
-            _ => Err(SecurityStoreError::Corrupt),
+            _ => Err(security_store::Error::Corrupt),
         }
     }
 }

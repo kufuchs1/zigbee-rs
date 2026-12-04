@@ -70,7 +70,7 @@ fn device_builder_channel_mask() {
 
 #[test]
 fn ram_nv_write_read() {
-    let mut nv = RamNvStorage::new();
+    let mut nv = nv_storage::Ram::new();
 
     let data = [0x12, 0x34, 0x56, 0x78];
     assert_ok!(nv.write(NvItemId::NwkPanId, &data));
@@ -83,14 +83,14 @@ fn ram_nv_write_read() {
 
 #[test]
 fn ram_nv_not_found() {
-    let mut nv = RamNvStorage::new();
+    let mut nv = nv_storage::Ram::new();
     let mut buf = [0_u8; 8];
     assert_eq!(nv.read(NvItemId::NwkChannel, &mut buf), Err(NvError::NotFound));
 }
 
 #[test]
 fn ram_nv_overwrite() {
-    let mut nv = RamNvStorage::new();
+    let mut nv = nv_storage::Ram::new();
     assert_ok!(nv.write(NvItemId::NwkChannel, &[15]));
     assert_ok!(nv.write(NvItemId::NwkChannel, &[20]));
 
@@ -101,7 +101,7 @@ fn ram_nv_overwrite() {
 
 #[test]
 fn ram_nv_delete() {
-    let mut nv = RamNvStorage::new();
+    let mut nv = nv_storage::Ram::new();
     assert_ok!(nv.write(NvItemId::NwkKey, &[0xAA; 16]));
     assert_eq!(nv.exists(NvItemId::NwkKey), Ok(true));
 
@@ -111,7 +111,7 @@ fn ram_nv_delete() {
 
 #[test]
 fn ram_nv_item_length() {
-    let mut nv = RamNvStorage::new();
+    let mut nv = nv_storage::Ram::new();
     assert_ok!(nv.write(NvItemId::NwkIeeeAddress, &[1, 2, 3, 4, 5, 6, 7, 8]));
     assert_eq!(nv.item_length(NvItemId::NwkIeeeAddress), Ok(8));
 }
@@ -120,14 +120,14 @@ fn ram_nv_item_length() {
 
 #[test]
 fn always_on_never_sleeps() {
-    let pm = PowerManager::new(PowerMode::AlwaysOn);
+    let pm = power::Manager::new(power::Mode::AlwaysOn);
     let decision = pm.decide(1000);
     assert!(matches!(decision, SleepDecision::StayAwake), "Expected StayAwake, got {decision:?}");
 }
 
 #[test]
 fn sleepy_device_sleeps_after_wake() {
-    let mut pm = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 5000, wake_duration_ms: 100 });
+    let mut pm = power::Manager::new(power::Mode::Sleepy { poll_interval_ms: 5000, wake_duration_ms: 100 });
     pm.record_activity(0);
     pm.record_poll(0);
 
@@ -145,7 +145,7 @@ fn sleepy_device_sleeps_after_wake() {
 
 #[test]
 fn pending_tx_prevents_sleep() {
-    let mut pm = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 5000, wake_duration_ms: 100 });
+    let mut pm = power::Manager::new(power::Mode::Sleepy { poll_interval_ms: 5000, wake_duration_ms: 100 });
     pm.record_activity(0);
     pm.record_poll(0);
     pm.set_pending_tx(true);
@@ -156,7 +156,7 @@ fn pending_tx_prevents_sleep() {
 
 #[test]
 fn should_poll_timing() {
-    let mut pm = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 1000, wake_duration_ms: 100 });
+    let mut pm = power::Manager::new(power::Mode::Sleepy { poll_interval_ms: 1000, wake_duration_ms: 100 });
     pm.record_poll(0);
 
     assert!(!pm.should_poll(500)); // Too early

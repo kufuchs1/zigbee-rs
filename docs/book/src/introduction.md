@@ -23,7 +23,7 @@ application profile
         |
 router-app
         |
-zigbee-runtime::ZigbeeNode
+zigbee-runtime::node::Node
         |
 BDB -> ZCL/ZDO -> APS -> NWK -> MAC
         |

@@ -83,6 +83,7 @@
 //! instead of downgrading.
 
 use crate::security_store::{
+    self,
     ENCODED_SECURITY_STATE_LEN,
     LEGACY_ENCODED_SECURITY_STATE_LEN,
     MAX_PERSISTENT_REPLAY_COUNTERS,
@@ -90,7 +91,6 @@ use crate::security_store::{
     PersistentSecurityState,
     ReplayCounterTombstone,
     SecurityStateStore,
-    SecurityStoreError,
     StateFormat,
     V2_ENCODED_SECURITY_STATE_LEN,
     V4_ENCODED_SECURITY_STATE_LEN,
@@ -184,7 +184,7 @@ const DEFAULT_SECTOR_REPLAY_CAPACITY: usize =
 /// more replay domains than a default 4 KiB sector holds, so it must select
 /// larger logical sectors; [`SecurityStateJournal::NCP_SECTOR_FITS`] is the
 /// product's compile-time check. A snapshot that does not fit a sector is
-/// still refused at run time (`SecurityStoreError::Full`), never truncated.
+/// still refused at run time (`security_store::Error::Full`), never truncated.
 const NCP_CAPACITY_NEEDS_LARGER_SECTORS: bool = cfg!(feature = "ncp-capacity");
 
 const _: () = assert!(SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT == 4, "a replay slot holds four entries");
@@ -289,8 +289,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         generation: u32,
         state: &PersistentSecurityState,
         tag: u16,
-    ) -> Result<(), SecurityStoreError> {
-        let first_replay_slot = state_slot.checked_add(1).ok_or(SecurityStoreError::Hardware)?;
+    ) -> Result<(), security_store::Error> {
+        let first_replay_slot = state_slot.checked_add(1).ok_or(security_store::Error::Hardware)?;
         self.write_replay_snapshot(sector, first_replay_slot, generation)?;
         self.write_record(sector, state_slot, generation, state, tag)
     }
@@ -300,12 +300,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     /// Kept out of line so the RAM-only NWK early return does not change the
     /// append path's code generation or stack frame.
     #[inline(never)]
-    fn append_durable_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
+    fn append_durable_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         let Some(located) = self.current()? else {
-            return Err(SecurityStoreError::NotFound);
+            return Err(security_store::Error::NotFound);
         };
         if !located.state.commissioned {
-            return Err(SecurityStoreError::Corrupt);
+            return Err(security_store::Error::Corrupt);
         }
         self.ensure_replay_cache(&located)?;
         if self
@@ -333,7 +333,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             return result;
         }
 
-        let generation = located.generation.checked_add(1).ok_or(SecurityStoreError::GenerationExhausted)?;
+        let generation = located.generation.checked_add(1).ok_or(security_store::Error::GenerationExhausted)?;
         // `merge_replay` leaves the cache untouched when it fails.
         Self::merge_replay(&mut self.cached_replay, replay)?;
         self.commit_generation(Some(located.sector), true, generation, &located.state)
@@ -356,7 +356,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         rollover: bool,
         generation: u32,
         state: &PersistentSecurityState,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         let tag = self.tag_for_commit();
         match self.write_generation(current_sector, rollover, generation, state, tag) {
             Ok(target) => {
@@ -373,9 +373,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
 
     /// The newest committed record, scanned once and cached; an error if
     /// the journal geometry does not fit the flash.
-    fn current(&mut self) -> Result<Option<LocatedState>, SecurityStoreError> {
+    fn current(&mut self) -> Result<Option<LocatedState>, security_store::Error> {
         if !self.geometry_is_valid() {
-            return Err(SecurityStoreError::Hardware);
+            return Err(security_store::Error::Hardware);
         }
         if !self.scanned {
             self.cached = self.newest()?;
@@ -502,7 +502,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     }
 
     /// Rebuild `cached_replay` for `located` unless it already describes it.
-    fn ensure_replay_cache(&mut self, located: &LocatedState) -> Result<(), SecurityStoreError> {
+    fn ensure_replay_cache(&mut self, located: &LocatedState) -> Result<(), security_store::Error> {
         if self.replay_generation != Some(located.generation) {
             // The cache is rebuilt in place; a failed scan leaves no
             // generation claiming the partially rebuilt view.
@@ -517,7 +517,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     }
 
     /// The first slot of a run of `needed` erased slots in `sector`.
-    fn find_erased_run(&mut self, sector: usize, needed: usize) -> Result<Option<usize>, SecurityStoreError> {
+    fn find_erased_run(&mut self, sector: usize, needed: usize) -> Result<Option<usize>, security_store::Error> {
         if needed == 0 || needed > Self::SLOTS_PER_SECTOR {
             return Ok(None);
         }
@@ -542,7 +542,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         &mut self,
         sector: usize,
         generation: u32,
-    ) -> Result<Option<(usize, usize, bool)>, SecurityStoreError> {
+    ) -> Result<Option<(usize, usize, bool)>, security_store::Error> {
         let mut record = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
         for slot in 0..Self::SLOTS_PER_SECTOR {
             self.read_slot(sector, slot, &mut record)?;
@@ -613,14 +613,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     fn merge_replay(
         replay: &mut Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
         update: PersistentReplayCounter,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         if let Some(stored) = replay.iter_mut().find(|stored| stored.same_domain(&update)) {
             if update.counter() > stored.counter() {
                 *stored = update;
             }
             return Ok(());
         }
-        replay.push(update).map_err(|_full| SecurityStoreError::Full)
+        replay.push(update).map_err(|_full| security_store::Error::Full)
     }
 
     /// Construct a journal whose two logical sectors are `SECTOR_SIZE` bytes.
@@ -648,7 +648,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     }
 
     /// The newest committed state record of both sectors.
-    fn newest(&mut self) -> Result<Option<LocatedState>, SecurityStoreError> {
+    fn newest(&mut self) -> Result<Option<LocatedState>, security_store::Error> {
         let mut newest: Option<LocatedState> = None;
         let mut record = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
         for sector in 0..2 {
@@ -675,10 +675,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     ///
     /// # Errors
     ///
-    /// [`SecurityStoreError::Hardware`] if the journal does not fit the flash
-    /// or the flash cannot be read.
+    /// [`security_store::Error::Hardware`] if the journal does not fit the
+    /// flash or the flash cannot be read.
     #[inline]
-    pub fn product_tag(&mut self) -> Result<Option<u16>, SecurityStoreError> {
+    pub fn product_tag(&mut self) -> Result<Option<u16>, security_store::Error> {
         Ok(self.current()?.map(|located| located.tag))
     }
 
@@ -688,9 +688,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         sector: usize,
         slot: usize,
         output: &mut [u8; SECURITY_JOURNAL_SLOT_SIZE],
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         let address = self.slot_address(sector, slot)?;
-        self.storage.read(address, output).map_err(|_flash| SecurityStoreError::Hardware)
+        self.storage.read(address, output).map_err(|_flash| security_store::Error::Hardware)
     }
 
     /// The product tag of a state record.
@@ -769,7 +769,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
 
     /// Rebuild `cached_replay` for `generation` directly in place (HW-04: no
     /// by-value replay vector is returned through the stack).
-    fn scan_replay_into_cache(&mut self, sector: usize, generation: u32) -> Result<(), SecurityStoreError> {
+    fn scan_replay_into_cache(&mut self, sector: usize, generation: u32) -> Result<(), security_store::Error> {
         self.cached_replay.clear();
         let mut record = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
         for slot in 0..Self::SLOTS_PER_SECTOR {
@@ -819,7 +819,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     /// The journal's error if it cannot be read, or if the reset record
     /// cannot be committed.
     #[inline]
-    pub fn select_role_tag(&mut self, tag: u16) -> Result<bool, SecurityStoreError> {
+    pub fn select_role_tag(&mut self, tag: u16) -> Result<bool, security_store::Error> {
         let Some(located) = self.current()? else {
             self.product_tag = Some(tag);
             return Ok(false);
@@ -843,13 +843,13 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     pub const fn set_product_tag(&mut self, tag: u16) { self.product_tag = Some(tag); }
 
     /// Flash address of slot `slot` of `sector`.
-    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, SecurityStoreError> {
-        let start = self.sectors.get(sector).copied().ok_or(SecurityStoreError::Hardware)?;
-        offset_address(start, slot.checked_mul(SECURITY_JOURNAL_SLOT_SIZE).ok_or(SecurityStoreError::Hardware)?)
+    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, security_store::Error> {
+        let start = self.sectors.get(sector).copied().ok_or(security_store::Error::Hardware)?;
+        offset_address(start, slot.checked_mul(SECURITY_JOURNAL_SLOT_SIZE).ok_or(security_store::Error::Hardware)?)
     }
 
     /// Whether every byte of slot `slot` of `sector` is erased.
-    fn slot_is_erased(&mut self, sector: usize, slot: usize) -> Result<bool, SecurityStoreError> {
+    fn slot_is_erased(&mut self, sector: usize, slot: usize) -> Result<bool, security_store::Error> {
         let mut record = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
         self.read_slot(sector, slot, &mut record)?;
         Ok(record.iter().all(|byte| *byte == 0xFF))
@@ -881,11 +881,11 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         generation: u32,
         state: &PersistentSecurityState,
         tag: u16,
-    ) -> Result<usize, SecurityStoreError> {
+    ) -> Result<usize, security_store::Error> {
         let needed = Self::replay_snapshot_slots(self.cached_replay.len())
             .checked_add(1)
             .filter(|needed| *needed <= Self::SLOTS_PER_SECTOR)
-            .ok_or(SecurityStoreError::Full)?;
+            .ok_or(security_store::Error::Full)?;
         let (target, state_slot, erase) = match current_sector {
             Some(sector) => {
                 let run = if rollover { None } else { self.find_erased_run(sector, needed)? };
@@ -896,7 +896,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         if erase {
             let start = self.slot_address(target, 0)?;
             let end = offset_address(start, SECTOR_SIZE)?;
-            self.storage.erase(start, end).map_err(|_flash| SecurityStoreError::Hardware)?;
+            self.storage.erase(start, end).map_err(|_flash| security_store::Error::Hardware)?;
         }
         self.activate_generation(target, state_slot, generation, state, tag)?;
         Ok(target)
@@ -911,13 +911,13 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         generation: u32,
         state: &PersistentSecurityState,
         tag: u16,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         state.validate()?;
 
         let mut record = [0xFF_u8; SECURITY_JOURNAL_SLOT_SIZE];
         record[0..4].copy_from_slice(&RECORD_MAGIC);
         record[4] = RECORD_VERSION;
-        record[5] = u8::try_from(ENCODED_SECURITY_STATE_LEN).map_err(|_overflow| SecurityStoreError::Corrupt)?;
+        record[5] = u8::try_from(ENCODED_SECURITY_STATE_LEN).map_err(|_overflow| security_store::Error::Corrupt)?;
         record[RECORD_TAG_OFFSET..RECORD_TAG_OFFSET + 2].copy_from_slice(&tag.to_le_bytes());
         record[GENERATION_OFFSET..GENERATION_OFFSET + 4].copy_from_slice(&generation.to_le_bytes());
         let mut encoded_state = [0_u8; ENCODED_SECURITY_STATE_LEN];
@@ -927,11 +927,11 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot)?;
-        self.storage.write(address, &record[..RECORD_PREFIX_LEN]).map_err(|_flash| SecurityStoreError::Hardware)?;
+        self.storage.write(address, &record[..RECORD_PREFIX_LEN]).map_err(|_flash| security_store::Error::Hardware)?;
         let commit = RECORD_COMMIT;
         self.storage
             .write(offset_address(address, RECORD_COMMIT_OFFSET)?, &commit)
-            .map_err(|_flash| SecurityStoreError::Hardware)?;
+            .map_err(|_flash| security_store::Error::Hardware)?;
 
         let mut verify = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
         self.read_slot(sector, slot, &mut verify)?;
@@ -941,7 +941,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             {
                 Ok(())
             },
-            _ => Err(SecurityStoreError::Hardware),
+            _ => Err(security_store::Error::Hardware),
         }
     }
 
@@ -953,50 +953,55 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         slot: usize,
         index: usize,
         replay: PersistentReplayCounter,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         let mut entry = Self::encode_replay_entry(replay);
         let offset = index
             .checked_mul(REPLAY_ENTRY_LEN)
             .and_then(|start| start.checked_add(REPLAY_HEADER_LEN))
-            .ok_or(SecurityStoreError::Hardware)?;
+            .ok_or(security_store::Error::Hardware)?;
         let address = offset_address(self.slot_address(sector, slot)?, offset)?;
         self.storage
             .write(address, &entry[..REPLAY_ENTRY_PREFIX_LEN])
-            .map_err(|_flash| SecurityStoreError::Hardware)?;
+            .map_err(|_flash| security_store::Error::Hardware)?;
         // TLSR8258 can only program from SRAM; stage the marker on the stack.
         entry[REPLAY_ENTRY_COMMIT_OFFSET..].copy_from_slice(&REPLAY_ENTRY_COMMIT);
         self.storage
             .write(offset_address(address, REPLAY_ENTRY_COMMIT_OFFSET)?, &entry[REPLAY_ENTRY_COMMIT_OFFSET..])
-            .map_err(|_flash| SecurityStoreError::Hardware)?;
+            .map_err(|_flash| security_store::Error::Hardware)?;
         let mut verify = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
         self.read_slot(sector, slot, &mut verify)?;
         if replay_entries(&verify).get(index).and_then(Self::decode_replay_entry) == Some(replay) {
             Ok(())
         } else {
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         }
     }
 
     /// Write and verify the replay header of `generation` into slot `slot`
     /// of `sector`.
-    fn write_replay_header(&mut self, sector: usize, slot: usize, generation: u32) -> Result<(), SecurityStoreError> {
+    fn write_replay_header(
+        &mut self,
+        sector: usize,
+        slot: usize,
+        generation: u32,
+    ) -> Result<(), security_store::Error> {
         let mut header = [0xFF_u8; REPLAY_HEADER_LEN];
         header[..4].copy_from_slice(&REPLAY_RECORD_MAGIC);
         header[4] = REPLAY_RECORD_VERSION;
-        header[5] = u8::try_from(REPLAY_ENTRY_LEN).map_err(|_overflow| SecurityStoreError::Corrupt)?;
-        header[6] = u8::try_from(REPLAY_ENTRIES_PER_SLOT).map_err(|_overflow| SecurityStoreError::Corrupt)?;
+        header[5] = u8::try_from(REPLAY_ENTRY_LEN).map_err(|_overflow| security_store::Error::Corrupt)?;
+        header[6] = u8::try_from(REPLAY_ENTRIES_PER_SLOT).map_err(|_overflow| security_store::Error::Corrupt)?;
         header[7] = 0;
         header[GENERATION_OFFSET..GENERATION_OFFSET + 4].copy_from_slice(&generation.to_le_bytes());
         let crc = crc32(&header[..12]);
         header[12..16].copy_from_slice(&crc.to_le_bytes());
         let address = self.slot_address(sector, slot)?;
-        self.storage.write(address, &header).map_err(|_flash| SecurityStoreError::Hardware)?;
+        self.storage.write(address, &header).map_err(|_flash| security_store::Error::Hardware)?;
         let mut verify = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
         self.read_slot(sector, slot, &mut verify)?;
         if Self::replay_header_generation(&verify) == Some(generation) {
             Ok(())
         } else {
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         }
     }
 
@@ -1007,14 +1012,14 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         sector: usize,
         first_slot: usize,
         generation: u32,
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         for position in 0..self.cached_replay.len() {
             let Some(update) = self.cached_replay.get(position).copied() else {
                 break;
             };
             let slot = first_slot
                 .checked_add(position.div_euclid(REPLAY_ENTRIES_PER_SLOT))
-                .ok_or(SecurityStoreError::Hardware)?;
+                .ok_or(security_store::Error::Hardware)?;
             let index = position.rem_euclid(REPLAY_ENTRIES_PER_SLOT);
             if index == 0 {
                 self.write_replay_header(sector, slot, generation)?;
@@ -1027,7 +1032,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityStateJournal<S, SECTOR_SIZE> {
     #[inline]
-    fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), SecurityStoreError> {
+    fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         // Incoming NWK floors are RAM-only (the live NWK replay table is
         // their authority); persisting them wore out the journal.
         if matches!(replay, PersistentReplayCounter::Nwk(_)) {
@@ -1037,7 +1042,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
     }
 
     #[inline]
-    fn load(&mut self) -> Result<Option<PersistentSecurityState>, SecurityStoreError> {
+    fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> {
         Ok(self.current()?.map(|located| located.state))
     }
 
@@ -1045,7 +1050,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
     fn retain_replay_counters(
         &mut self,
         retain: &dyn Fn(PersistentReplayCounter) -> bool,
-    ) -> Result<usize, SecurityStoreError> {
+    ) -> Result<usize, security_store::Error> {
         let Some(located) = self.current()? else {
             return Ok(0);
         };
@@ -1060,16 +1065,16 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
         }
         let Some(generation) = located.generation.checked_add(1) else {
             self.invalidate();
-            return Err(SecurityStoreError::GenerationExhausted);
+            return Err(security_store::Error::GenerationExhausted);
         };
         self.commit_generation(Some(located.sector), false, generation, &located.state).map(|()| removed)
     }
 
     #[inline]
-    fn store(&mut self, state: &PersistentSecurityState) -> Result<(), SecurityStoreError> {
+    fn store(&mut self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
         let current = self.current()?;
         let generation = match current {
-            Some(located) => located.generation.checked_add(1).ok_or(SecurityStoreError::GenerationExhausted)?,
+            Some(located) => located.generation.checked_add(1).ok_or(security_store::Error::GenerationExhausted)?,
             None => 0,
         };
 
@@ -1090,7 +1095,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
     }
 
     #[inline]
-    fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), SecurityStoreError> {
+    fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), security_store::Error> {
         let Some(located) = self.current()? else {
             return Ok(());
         };
@@ -1104,7 +1109,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
         }
         let Some(generation) = located.generation.checked_add(1) else {
             self.invalidate();
-            return Err(SecurityStoreError::GenerationExhausted);
+            return Err(security_store::Error::GenerationExhausted);
         };
         self.commit_generation(Some(located.sector), false, generation, &located.state)
     }
@@ -1113,7 +1118,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
     fn visit_replay_counters(
         &mut self,
         visitor: &mut dyn FnMut(PersistentReplayCounter),
-    ) -> Result<(), SecurityStoreError> {
+    ) -> Result<(), security_store::Error> {
         let Some(located) = self.current()? else {
             return Ok(());
         };
@@ -1147,8 +1152,8 @@ fn encoded_state<const N: usize>(record: &[u8; SECURITY_JOURNAL_SLOT_SIZE]) -> O
 fn key_type_code(key_type: ApsKeyType) -> u8 { u8::from(key_type) }
 
 /// `base + offset` as a flash address.
-fn offset_address(base: u32, offset: usize) -> Result<u32, SecurityStoreError> {
-    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(SecurityStoreError::Hardware)
+fn offset_address(base: u32, offset: usize) -> Result<u32, security_store::Error> {
+    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(security_store::Error::Hardware)
 }
 
 /// The logical sector (0 or 1) that is not `sector`.
@@ -1412,13 +1417,13 @@ mod tests {
 
         let mut encoded = [0; ENCODED_SECURITY_STATE_LEN];
         expected.encode(&mut encoded);
-        assert_eq!(PersistentSecurityState::decode_v7(&encoded), Err(SecurityStoreError::Corrupt));
+        assert_eq!(PersistentSecurityState::decode_v7(&encoded), Err(security_store::Error::Corrupt));
         encoded[100] |= 0x80;
-        assert_eq!(PersistentSecurityState::decode(&encoded), Err(SecurityStoreError::Corrupt));
+        assert_eq!(PersistentSecurityState::decode(&encoded), Err(security_store::Error::Corrupt));
         expected.staged_network_key_present = false;
         expected.staged_network_key = [0; 16];
         expected.staged_key_sequence = 0;
-        assert_eq!(expected.validate(), Err(SecurityStoreError::Corrupt));
+        assert_eq!(expected.validate(), Err(security_store::Error::Corrupt));
     }
 
     #[test]
@@ -1929,7 +1934,7 @@ mod tests {
         assert_eq!(journal.commit_replay_counter(retained), Ok(()));
 
         journal.storage_mut().programs_before_failure = Some(4);
-        assert_eq!(journal.retain_replay_counters(&|replay| replay == retained), Err(SecurityStoreError::Hardware));
+        assert_eq!(journal.retain_replay_counters(&|replay| replay == retained), Err(security_store::Error::Hardware));
         journal.storage_mut().programs_before_failure = None;
 
         let mut rebooted = test_journal(journal.into_storage());
@@ -1953,7 +1958,7 @@ mod tests {
         journal.storage_mut().programs_before_failure = Some(4);
         assert_eq!(
             journal.tombstone_replay_counters(ReplayCounterTombstone::Device(removed)),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         );
         journal.storage_mut().programs_before_failure = None;
 
@@ -1972,7 +1977,7 @@ mod tests {
         assert_eq!(journal.commit_replay_counter(durable_replay(7)), Ok(()));
 
         journal.storage_mut().programs_before_failure = Some(1);
-        assert_eq!(journal.commit_replay_counter(durable_replay(8)), Err(SecurityStoreError::Hardware));
+        assert_eq!(journal.commit_replay_counter(durable_replay(8)), Err(security_store::Error::Hardware));
         journal.storage_mut().programs_before_failure = None;
         let mut restored = Vec::<PersistentReplayCounter, 2>::new();
         assert_eq!(journal.visit_replay_counters(&mut |entry| assert_eq!(restored.push(entry), Ok(()))), Ok(()));
@@ -1991,7 +1996,7 @@ mod tests {
         journal.storage_mut().programs_before_failure = Some(3);
         assert_eq!(
             journal.commit_replay_counter(durable_replay(capacity.saturating_add(1))),
-            Err(SecurityStoreError::Hardware)
+            Err(security_store::Error::Hardware)
         );
         journal.storage_mut().programs_before_failure = None;
         let mut restored = Vec::<PersistentReplayCounter, 2>::new();
@@ -2021,7 +2026,7 @@ mod tests {
         let previous = assert_some!(assert_ok!(journal.load()));
 
         journal.storage_mut().programs_before_failure = Some(1);
-        assert_eq!(journal.store(&state(previous.global_counter_limit + 0x400)), Err(SecurityStoreError::Hardware));
+        assert_eq!(journal.store(&state(previous.global_counter_limit + 0x400)), Err(security_store::Error::Hardware));
         assert_eq!(journal.load(), Ok(Some(previous)));
     }
 
@@ -2127,7 +2132,7 @@ mod tests {
         for attempt in 0..2 {
             journal.set_product_tag(0x0002);
             journal.storage_mut().programs_before_failure = Some(attempt);
-            assert_eq!(journal.store(&state(0x800)), Err(SecurityStoreError::Hardware));
+            assert_eq!(journal.store(&state(0x800)), Err(security_store::Error::Hardware));
             journal.storage_mut().programs_before_failure = None;
             journal.storage_mut();
             assert_eq!(journal.product_tag(), Ok(Some(0x0001)));
@@ -2250,7 +2255,7 @@ mod tests {
         let other = aps_key_pair_replay([0x52; 8], key_fingerprint(&[6; 16]), 3);
         for failure_after in 0..6 {
             journal.storage_mut().programs_before_failure = Some(failure_after);
-            assert_eq!(journal.commit_replay_counter(other), Err(SecurityStoreError::Hardware));
+            assert_eq!(journal.commit_replay_counter(other), Err(security_store::Error::Hardware));
             journal.storage_mut().programs_before_failure = None;
             assert_eq!(restored_replay(&mut journal).as_slice(), &[durable_replay(capacity)]);
         }

@@ -10,9 +10,9 @@ use crate::{
     RuntimeScratch,
     ZigbeeDevice,
     binding_persistence::BindingPersistence,
-    power::{PowerManager, PowerMode},
-    remote_reporting::RemoteReportingState,
-    role::{DeviceRole, EndDevice, RoleState as _},
+    power,
+    remote_reporting,
+    role::{self, EndDevice, State as _},
 };
 use core::{
     marker::PhantomData,
@@ -63,8 +63,8 @@ macro_rules! zigbee_device_fields {
         $emit!($($ctx)*;
             endpoints: $endpoints,
             reporting: reporting::Engine::new(),
-            remote_reporting: RemoteReportingState::new(),
-            power: PowerManager::new($power_mode),
+            remote_reporting: remote_reporting::State::new(),
+            power: power::Manager::new($power_mode),
             power_now_ms: 0,
             automatic_polling: $automatic_polling,
             pending_action: None,
@@ -87,7 +87,7 @@ macro_rules! zigbee_device_fields {
             persisted_aps_table_fingerprint: 0,
             aps_tables_persisted: false,
             secure_rejoin_retry_at: None,
-            role_state: <$role as DeviceRole>::State::new(),
+            role_state: <$role as role::Device>::State::new(),
             _role: PhantomData,
         )
     };
@@ -99,7 +99,7 @@ macro_rules! emit_device_literal {
         ZigbeeDevice {
             bdb: $bdb,
             #[cfg(feature = "green-power")]
-            green_power: crate::green_power::GreenPowerState::new(),
+            green_power: crate::green_power::State::new(),
             $($(#[$attr])* $field: $value,)*
         }
     };
@@ -115,7 +115,7 @@ macro_rules! emit_device_writes {
         fn _every_field_is_written<M, R>(device: ZigbeeDevice<M, R>)
         where
             M: MacDriver,
-            R: DeviceRole,
+            R: role::Device,
         {
             let ZigbeeDevice {
                 bdb: _,
@@ -148,7 +148,7 @@ macro_rules! emit_device_writes {
                 |stored: &ZigbeeDevice<M, R>| &stored.green_power,
             );
             // SAFETY: as above, for the Green Power state.
-            unsafe { crate::green_power::GreenPowerState::write_into(green_power) }
+            unsafe { crate::green_power::State::write_into(green_power) }
         }
     }};
 }
@@ -157,8 +157,8 @@ macro_rules! emit_device_writes {
 /// configured [`DeviceType`] disagree.
 ///
 /// This makes an otherwise silent misconfiguration explicit: e.g. asking for an
-/// end-device build ([`build`](DeviceBuilder::build)) while
-/// [`device_type`](DeviceBuilder::device_type) is set to
+/// end-device build ([`build`](Device::build)) while
+/// [`device_type`](Device::device_type) is set to
 /// [`DeviceType::Router`], or a relay build while it is set to
 /// [`DeviceType::Coordinator`]. The ergonomic `build*` methods panic on this;
 /// the `try_build*` methods return it so a caller can handle it.
@@ -172,7 +172,7 @@ pub enum BuildError {
     /// - a router/parent accepts [`DeviceType::Router`] or
     ///   [`DeviceType::Coordinator`].
     RoleRejectsDeviceType {
-        /// The name of the logical role ([`DeviceRole::NAME`]).
+        /// The name of the logical role ([`role::Device::NAME`]).
         role:        &'static str,
         /// The device type that was configured.
         device_type: DeviceType,
@@ -180,12 +180,7 @@ pub enum BuildError {
 }
 
 /// Fluent builder for creating a `ZigbeeDevice`.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the device templates and the crate root name `builder::DeviceBuilder`; the rename belongs to a \
-              follow-up change"
-)]
-pub struct DeviceBuilder<M: MacDriver> {
+pub struct Device<M: MacDriver> {
     /// The Basic-cluster application version.
     application_version: u8,
     /// Whether `tick()` polls the parent automatically.
@@ -197,12 +192,12 @@ pub struct DeviceBuilder<M: MacDriver> {
     concentrator:        Option<(ConcentratorType, u16, u8)>,
     /// The Basic-cluster date code.
     date_code:           &'static str,
+    /// The application endpoints.
+    endpoints:           Vec<EndpointConfig, MAX_ENDPOINTS>,
     /// Explicitly requested device type, if any. `None` lets each terminal
     /// `build*` method choose the role's canonical type, so a caller need not
     /// repeat it; a set value is validated against the role.
-    device_type:         Option<DeviceType>,
-    /// The application endpoints.
-    endpoints:           Vec<EndpointConfig, MAX_ENDPOINTS>,
+    logical_type:        Option<DeviceType>,
     /// The MAC driver the stack is built on.
     mac:                 M,
     /// The Basic-cluster manufacturer name.
@@ -210,14 +205,14 @@ pub struct DeviceBuilder<M: MacDriver> {
     /// The Basic-cluster model identifier.
     model_identifier:    &'static str,
     /// The power mode.
-    power_mode:          PowerMode,
+    power_mode:          power::Mode,
     /// The Basic-cluster power source.
     power_source:        PowerSource,
     /// The Basic-cluster software build ID.
     sw_build_id:         &'static str,
 }
 
-impl<M: MacDriver> DeviceBuilder<M> {
+impl<M: MacDriver> Device<M> {
     /// Set the Basic-cluster application version.
     #[inline]
     #[must_use = "the builder is returned by value"]
@@ -236,7 +231,7 @@ impl<M: MacDriver> DeviceBuilder<M> {
     #[inline(never)]
     fn assemble<R>(self, device_type: DeviceType) -> ZigbeeDevice<M, R>
     where
-        R: DeviceRole,
+        R: role::Device,
     {
         // Construct the layer stack: MAC → NWK → APS → ZDO → BDB
         let mut nwk = NwkLayer::new(self.mac, device_type);
@@ -305,7 +300,7 @@ impl<M: MacDriver> DeviceBuilder<M> {
         slot: &mut MaybeUninit<ZigbeeDevice<M, R>>,
     ) -> &mut ZigbeeDevice<M, R>
     where
-        R: DeviceRole,
+        R: role::Device,
     {
         let Self {
             application_version,
@@ -313,7 +308,7 @@ impl<M: MacDriver> DeviceBuilder<M> {
             channel_mask,
             concentrator,
             date_code,
-            device_type: _,
+            logical_type: _,
             endpoints,
             mac,
             manufacturer_name,
@@ -413,7 +408,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     )]
     #[inline]
     pub fn build(self) -> ZigbeeDevice<M, EndDevice> {
-        let Some(device_type) = ergonomic_device_type::<EndDevice>(self.device_type) else { build_panic() };
+        let Some(device_type) = ergonomic_device_type::<EndDevice>(self.logical_type) else { build_panic() };
         self.assemble::<EndDevice>(device_type)
     }
 
@@ -432,12 +427,12 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
         M: ParentMacDriver,
     {
         if matches!(
-            self.device_type,
+            self.logical_type,
             Some(device_type) if device_type != DeviceType::Coordinator
         ) {
             build_panic();
         }
-        self.device_type = Some(DeviceType::Coordinator);
+        self.logical_type = Some(DeviceType::Coordinator);
         self.build_router()
     }
 
@@ -457,12 +452,12 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
         M: ParentMacDriver,
     {
         if matches!(
-            self.device_type,
+            self.logical_type,
             Some(device_type) if device_type != DeviceType::Coordinator
         ) {
             build_panic();
         }
-        self.device_type = Some(DeviceType::Coordinator);
+        self.logical_type = Some(DeviceType::Coordinator);
         self.build_router_into(dst)
     }
 
@@ -479,7 +474,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     /// [`try_build_into`](Self::try_build_into) for a non-panicking result.
     #[inline]
     pub fn build_into(self, dst: &mut MaybeUninit<ZigbeeDevice<M, EndDevice>>) -> &mut ZigbeeDevice<M, EndDevice> {
-        let Some(device_type) = ergonomic_device_type::<EndDevice>(self.device_type) else { build_panic() };
+        let Some(device_type) = ergonomic_device_type::<EndDevice>(self.logical_type) else { build_panic() };
         self.assemble_into::<EndDevice>(device_type, dst)
     }
 
@@ -501,7 +496,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     where
         M: ParentMacDriver,
     {
-        let Some(device_type) = ergonomic_device_type::<RelayRouter>(self.device_type) else { build_panic() };
+        let Some(device_type) = ergonomic_device_type::<RelayRouter>(self.logical_type) else { build_panic() };
         self.assemble::<RelayRouter>(device_type)
     }
 
@@ -520,7 +515,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     where
         M: ParentMacDriver,
     {
-        let Some(device_type) = ergonomic_device_type::<RelayRouter>(self.device_type) else { build_panic() };
+        let Some(device_type) = ergonomic_device_type::<RelayRouter>(self.logical_type) else { build_panic() };
         self.assemble_into::<RelayRouter>(device_type, dst)
     }
 
@@ -543,7 +538,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     where
         M: ParentMacDriver,
     {
-        let Some(device_type) = ergonomic_device_type::<Router>(self.device_type) else { build_panic() };
+        let Some(device_type) = ergonomic_device_type::<Router>(self.logical_type) else { build_panic() };
         self.assemble::<Router>(device_type)
     }
 
@@ -560,7 +555,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     where
         M: ParentMacDriver,
     {
-        let Some(device_type) = ergonomic_device_type::<Router>(self.device_type) else { build_panic() };
+        let Some(device_type) = ergonomic_device_type::<Router>(self.logical_type) else { build_panic() };
         self.assemble_into::<Router>(device_type, dst)
     }
 
@@ -605,7 +600,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     #[inline]
     #[must_use = "the builder is returned by value"]
     pub const fn device_type(mut self, dt: DeviceType) -> Self {
-        self.device_type = Some(dt);
+        self.logical_type = Some(dt);
         self
     }
 
@@ -615,9 +610,9 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     #[must_use = "the builder is returned by value"]
     pub fn endpoint<F>(mut self, endpoint: u8, profile_id: u16, device_id: DeviceId, configure: F) -> Self
     where
-        F: FnOnce(EndpointBuilder) -> EndpointBuilder,
+        F: FnOnce(Endpoint) -> Endpoint,
     {
-        let ep_builder = EndpointBuilder {
+        let ep_builder = Endpoint {
             client_clusters: Vec::new(),
             device_id,
             device_version: 1,
@@ -667,12 +662,12 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
             channel_mask: ChannelMask::ALL_2_4GHZ,
             concentrator: None,
             date_code: "",
-            device_type: None,
+            logical_type: None,
             endpoints: Vec::new(),
             mac,
             manufacturer_name: "zigbee-rs",
             model_identifier: "Generic",
-            power_mode: PowerMode::AlwaysOn,
+            power_mode: power::Mode::AlwaysOn,
             power_source: PowerSource::Unknown,
             sw_build_id: "0.1.0",
         }
@@ -681,7 +676,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     /// Set the power mode (`AlwaysOn`, Sleepy, `DeepSleep`).
     #[inline]
     #[must_use = "the builder is returned by value"]
-    pub const fn power_mode(mut self, mode: PowerMode) -> Self {
+    pub const fn power_mode(mut self, mode: power::Mode) -> Self {
         self.power_mode = mode;
         self
     }
@@ -699,9 +694,9 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
     #[inline]
     const fn resolve_device_type<R>(&self) -> Result<DeviceType, BuildError>
     where
-        R: DeviceRole,
+        R: role::Device,
     {
-        match self.device_type {
+        match self.logical_type {
             Some(dt) if role_accepts::<R>(dt) => Ok(dt),
             Some(dt) => Err(BuildError::RoleRejectsDeviceType { role: R::NAME, device_type: dt }),
             None => Ok(default_device_type::<R>()),
@@ -817,11 +812,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
 
 /// Builder for configuring a single endpoint's clusters.
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the device profiles name `builder::EndpointBuilder`; the rename belongs to a follow-up change"
-)]
-pub struct EndpointBuilder {
+pub struct Endpoint {
     /// The client (output) clusters.
     pub client_clusters: Vec<ClusterId, MAX_CLUSTERS_PER_ENDPOINT>,
     /// The device identifier of the endpoint.
@@ -836,13 +827,13 @@ pub struct EndpointBuilder {
     pub server_clusters: Vec<ClusterId, MAX_CLUSTERS_PER_ENDPOINT>,
 }
 
-impl EndpointBuilder {
+impl Endpoint {
     /// Add a client-side cluster.
     #[inline]
     #[must_use = "the builder is returned by value"]
     pub fn cluster_client(mut self, cluster_id: ClusterId) -> Self {
         if self.client_clusters.push(cluster_id).is_err() {
-            log::warn!("EndpointBuilder: client cluster table full, dropping cluster 0x{:04X}", cluster_id.0);
+            log::warn!("Endpoint: client cluster table full, dropping cluster 0x{:04X}", cluster_id.0);
         }
         self
     }
@@ -850,7 +841,7 @@ impl EndpointBuilder {
     /// Add a server-side cluster to the endpoint descriptor.
     ///
     /// Basic and Identify use the runtime-owned instances configured by
-    /// `DeviceBuilder`; other clusters must also be supplied as `ClusterRef`s.
+    /// `Device`; other clusters must also be supplied as `ClusterRef`s.
     ///
     /// Without the `groups` feature the runtime has no Groups cluster → APS
     /// group table bridge, so APS would drop every group-addressed frame
@@ -865,11 +856,11 @@ impl EndpointBuilder {
     pub fn cluster_server(mut self, cluster_id: ClusterId) -> Self {
         #[cfg(not(feature = "groups"))]
         if matches!(cluster_id, ClusterId::GROUPS | ClusterId::SCENES) {
-            log::warn!("EndpointBuilder: Groups/Scenes server needs the `groups` feature; not added");
+            log::warn!("Endpoint: Groups/Scenes server needs the `groups` feature; not added");
             return self;
         }
         if self.server_clusters.push(cluster_id).is_err() {
-            log::warn!("EndpointBuilder: server cluster table full, dropping cluster 0x{:04X}", cluster_id.0);
+            log::warn!("Endpoint: server cluster table full, dropping cluster 0x{:04X}", cluster_id.0);
         }
         self
     }
@@ -914,7 +905,7 @@ fn build_panic() -> ! { panic!("build(): device_type conflicts with the build me
 /// The canonical [`DeviceType`] a role runs as when none was set explicitly.
 const fn default_device_type<R>() -> DeviceType
 where
-    R: DeviceRole,
+    R: role::Device,
 {
     if R::CAN_ROUTE { DeviceType::Router } else { DeviceType::EndDevice }
 }
@@ -928,7 +919,7 @@ where
 #[inline]
 const fn ergonomic_device_type<R>(device_type: Option<DeviceType>) -> Option<DeviceType>
 where
-    R: DeviceRole,
+    R: role::Device,
 {
     match device_type {
         Some(dt) if role_accepts::<R>(dt) => Some(dt),
@@ -1021,7 +1012,7 @@ const fn node_server_mask(device_type: DeviceType) -> u16 {
 /// (relay) may only be a router; a leaf end device may only be an end device.
 const fn role_accepts<R>(device_type: DeviceType) -> bool
 where
-    R: DeviceRole,
+    R: role::Device,
 {
     if R::IS_PARENT {
         matches!(device_type, DeviceType::Router | DeviceType::Coordinator)
@@ -1035,11 +1026,11 @@ where
 /// Whether the receiver stays on when idle in `power_mode`: only an
 /// always-on device; a sleepy or deep-sleeping end device turns it off, so
 /// its association capability information tells the parent it is a SED.
-const fn rx_on_when_idle(power_mode: PowerMode) -> bool {
+const fn rx_on_when_idle(power_mode: power::Mode) -> bool {
     match power_mode {
-        PowerMode::AlwaysOn => true,
-        PowerMode::Sleepy { poll_interval_ms: _, wake_duration_ms: _ }
-        | PowerMode::DeepSleep { wake_interval_s: _ } => false,
+        power::Mode::AlwaysOn => true,
+        power::Mode::Sleepy { poll_interval_ms: _, wake_duration_ms: _ }
+        | power::Mode::DeepSleep { wake_interval_s: _ } => false,
     }
 }
 

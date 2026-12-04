@@ -1,7 +1,7 @@
 //! Home Automation range-extender profile.
 
-use super::{ApplicationClusters, ExpectedReportClusters, ProfileComponent, ProfileError};
-use crate::{ZigbeeDevice, builder::EndpointBuilder, role::DeviceRole};
+use super::{ApplicationClusters, Component, Error, ExpectedReportClusters};
+use crate::{ZigbeeDevice, builder, role};
 use zigbee_mac::MacDriver;
 use zigbee_zcl::ClusterId;
 
@@ -17,31 +17,27 @@ impl RangeExtender {
     pub const fn new() -> Self { Self }
 }
 
-impl ProfileComponent for RangeExtender {
+impl Component for RangeExtender {
     #[inline]
     fn collect_clusters<'clusters>(
         &'clusters mut self,
         _endpoint: u8,
         _clusters: &mut ApplicationClusters<'clusters>,
-    ) -> Result<(), ProfileError> {
+    ) -> Result<(), Error> {
         Ok(())
     }
 
     #[inline]
-    fn configure_default_reporting<M, R>(
-        &self,
-        _endpoint: u8,
-        _device: &mut ZigbeeDevice<M, R>,
-    ) -> Result<(), ProfileError>
+    fn configure_default_reporting<M, R>(&self, _endpoint: u8, _device: &mut ZigbeeDevice<M, R>) -> Result<(), Error>
     where
         M: MacDriver,
-        R: DeviceRole,
+        R: role::Device,
     {
         Ok(())
     }
 
     #[inline]
-    fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
+    fn configure_endpoint(&self, endpoint: builder::Endpoint) -> builder::Endpoint {
         endpoint.cluster_server(ClusterId::BASIC).cluster_server(ClusterId::IDENTIFY)
     }
 
@@ -59,14 +55,14 @@ impl ProfileComponent for RangeExtender {
 #[cfg(test)]
 mod tests {
     use super::{RangeExtender, ZigbeeDevice};
-    use crate::profile::{ApplicationProfile as _, DeviceProfile};
+    use crate::profile::{Application as _, Device};
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
     use zigbee_mac::mock;
     use zigbee_zcl::DeviceId;
 
     #[test]
     fn profile_declares_only_basic_and_identify() {
-        let profile = DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new());
+        let profile = Device::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new());
         let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .endpoint(profile.endpoint(), profile.profile_id(), profile.device_id(), |endpoint| {
                 profile.configure_endpoint(endpoint)

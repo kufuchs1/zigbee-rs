@@ -5,7 +5,7 @@ use zigbee_mac::MacDriver;
 use zigbee_runtime::{
     ZigbeeDevice,
     event_loop::{StackEvent, StartError, TickResult},
-    role::DeviceRole,
+    role,
 };
 
 /// Static metrics observer.
@@ -21,7 +21,7 @@ use zigbee_runtime::{
 pub trait RouterObserver<M, R>
 where
     M: MacDriver,
-    R: DeviceRole,
+    R: role::Device,
 {
     /// Called immediately before the bounded receive primitive.
     #[inline]
@@ -83,7 +83,7 @@ pub struct NoObserver;
 impl<M, R> RouterObserver<M, R> for NoObserver
 where
     M: MacDriver,
-    R: DeviceRole,
+    R: role::Device,
 {
     #[inline]
     fn on_before_receive(_device: &ZigbeeDevice<M, R>, _timeout_us: u32) {}

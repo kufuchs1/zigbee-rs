@@ -11,13 +11,13 @@
 //! [`reporting::Engine`](zigbee_zcl::foundation::reporting::Engine):
 //! the engine holds *every* configuration, including the local defaults a
 //! product installs itself through
-//! [`ApplicationProfile::configure_default_reporting`](crate::profile::ApplicationProfile::configure_default_reporting)
+//! [`profile::Application::configure_default_reporting`](crate::profile::Application::configure_default_reporting)
 //! (and through an interview-timeout fallback). Counting engine entries
 //! therefore reports "the interview finished" for a device that has merely
 //! configured itself, which is exactly the failure mode this module exists to
 //! remove.
 //!
-//! [`RemoteReportingState`] is that separate, heap-free record. It tracks the
+//! [`State`] is that separate, heap-free record. It tracks the
 //! distinct `(endpoint, cluster_id)` pairs for which a **remote client**
 //! outbound-reporting command was accepted in full, and nothing else:
 //!
@@ -39,14 +39,14 @@
 //! client configured in full — it does not filter against the product's
 //! expected cluster set, because the runtime does not own the product's
 //! interview expectations. A profile-aware application must therefore count
-//! only its expected IDs (via `ZigbeeNode::remote_reporting_cluster_count` or
+//! only its expected IDs (via `node::Node::remote_reporting_cluster_count` or
 //! `ZigbeeDevice::remote_reporting_coverage`) and check exact coverage rather
 //! than comparing this generic state's
-//! [`cluster_count`](RemoteReportingState::cluster_count) with a target count.
+//! [`cluster_count`](State::cluster_count) with a target count.
 //! An application that must know a *specific* cluster was configured can ask
-//! [`contains`](RemoteReportingState::contains) (exposed as
+//! [`contains`](State::contains) (exposed as
 //! `ZigbeeDevice::is_cluster_remotely_configured` /
-//! `ZigbeeNode::is_cluster_remotely_configured`).
+//! `node::Node::is_cluster_remotely_configured`).
 //!
 //! The record is live network state, not durable state: it is cleared on a
 //! fresh commissioning/rejoin lifecycle (see
@@ -82,16 +82,12 @@ pub(crate) enum RecordOutcome {
 
 /// Distinct `(endpoint, cluster_id)` pairs configured by a remote ZCL client.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public type returned by `ZigbeeDevice::remote_reporting`; a rename belongs to a follow-up change"
-)]
-pub struct RemoteReportingState {
+pub struct State {
     /// The recorded `(endpoint, cluster_id)` pairs, each at most once.
     clusters: Vec<(u8, u16), MAX_REMOTE_REPORTING_CLUSTERS>,
 }
 
-impl RemoteReportingState {
+impl State {
     /// Forget every recorded cluster for a new commissioning/rejoin cycle.
     #[inline]
     pub fn clear(&mut self) { self.clusters.clear(); }
@@ -149,7 +145,7 @@ mod tests {
 
     #[test]
     fn a_fresh_record_is_empty() {
-        let state = RemoteReportingState::new();
+        let state = State::new();
         assert!(state.is_empty());
         assert_eq!(state.cluster_count(1), 0);
         assert_eq!(state.total_cluster_count(), 0);
@@ -158,7 +154,7 @@ mod tests {
 
     #[test]
     fn duplicate_clusters_do_not_double_count() {
-        let mut state = RemoteReportingState::new();
+        let mut state = State::new();
         assert_eq!(state.record(1, 0x0402), RecordOutcome::Added);
         assert_eq!(state.record(1, 0x0402), RecordOutcome::AlreadyRecorded);
         assert_eq!(state.cluster_count(1), 1);
@@ -166,7 +162,7 @@ mod tests {
 
     #[test]
     fn endpoints_are_tracked_separately() {
-        let mut state = RemoteReportingState::new();
+        let mut state = State::new();
         assert_eq!(state.record(1, 0x0402), RecordOutcome::Added);
         assert_eq!(state.record(2, 0x0402), RecordOutcome::Added);
         assert_eq!(state.cluster_count(1), 1);
@@ -178,7 +174,7 @@ mod tests {
 
     #[test]
     fn clear_resets_the_interview_record() {
-        let mut state = RemoteReportingState::new();
+        let mut state = State::new();
         assert_eq!(state.record(1, 0x0001), RecordOutcome::Added);
         assert_eq!(state.record(1, 0x0402), RecordOutcome::Added);
         assert_eq!(state.cluster_count(1), 2);
@@ -190,7 +186,7 @@ mod tests {
     /// Overflow is reported, not silently treated as recorded.
     #[test]
     fn a_full_table_reports_capacity_failure() {
-        let mut state = RemoteReportingState::new();
+        let mut state = State::new();
         let capacity = assert_ok!(u16::try_from(MAX_REMOTE_REPORTING_CLUSTERS));
         for cluster_id in 0..capacity {
             assert_eq!(state.record(1, cluster_id), RecordOutcome::Added);
