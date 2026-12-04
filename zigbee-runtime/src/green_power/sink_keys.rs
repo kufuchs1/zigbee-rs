@@ -9,6 +9,14 @@ use zigbee_mac::MacDriver;
 
 /// Give `sink` this node's addresses (and the active network key).
 #[inline]
+#[cfg_attr(
+    not(feature = "green-power-key-provisioning"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "one signature for every build: with `green-power-key-provisioning` it also reads the active \
+                  network key, which is not const"
+    )
+)]
 pub fn sync<M>(sink: &mut GpSink, bdb: &BdbLayer<M>, nwk: u16, ieee: [u8; 8], pan_id: u16)
 where
     M: MacDriver,

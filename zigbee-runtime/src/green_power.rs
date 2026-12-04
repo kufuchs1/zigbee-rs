@@ -598,15 +598,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Whether the Proxy Table (or, with `green-power-sink`, the Sink Table)
     /// changed since the last call (persist it).
     #[inline]
-    #[cfg_attr(
-        not(feature = "green-power-sink"),
-        expect(
-            clippy::missing_const_for_fn,
-            reason = "one signature for every build: with `green-power-sink` it also takes the Sink Table's flag, \
-                      which is not const"
-        )
-    )]
-    pub fn gp_take_dirty(&mut self) -> bool {
+    pub const fn gp_take_dirty(&mut self) -> bool {
         #[cfg(feature = "green-power-sink")]
         if self.green_power.sink.take_dirty() {
             self.green_power.proxy.take_dirty();
@@ -854,7 +846,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Choose the local application endpoint that receives translated GPD
     /// commands (`None`: GPD commands are only reported as events).
     #[inline]
-    pub fn gp_sink_set_endpoint(&mut self, endpoint: Option<u8>) { self.green_power.sink.set_endpoint(endpoint); }
+    pub const fn gp_sink_set_endpoint(&mut self, endpoint: Option<u8>) { self.green_power.sink.set_endpoint(endpoint); }
 
     /// Give the sink this node's current addresses and channel.
     pub(crate) fn gp_sink_sync(&mut self) {
