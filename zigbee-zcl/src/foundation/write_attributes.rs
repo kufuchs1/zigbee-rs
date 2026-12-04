@@ -389,6 +389,7 @@ mod tests {
         AttributeId,
         ZclStatus,
         attribute,
+        clusters::AttributeStoreAccess as _,
         data_types::{ZclDataType, ZclValue},
     };
 

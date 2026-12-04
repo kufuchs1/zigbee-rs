@@ -152,7 +152,7 @@ pub trait AttributeStoreMutAccess {
     /// commit.
     ///
     /// The default reproduces the documented store contract enforced by
-    /// [`attribute::Store::set`]: the attribute must exist
+    /// [`attribute::Store`]: the attribute must exist
     /// (`UnsupportedAttribute`), be writable (`ReadOnly`), and the supplied
     /// value's data type must match the attribute's declared type
     /// (`InvalidDataType`). A store whose `set` can fail for any additional
@@ -175,46 +175,6 @@ pub trait AttributeStoreMutAccess {
         } else {
             Ok(())
         }
-    }
-}
-
-impl<const N: usize> AttributeStoreAccess for attribute::Store<N> {
-    #[inline]
-    fn all_ids(&self) -> heapless::Vec<AttributeId, 32> {
-        // Discovery lists at most 32 attributes; a larger store is cut short
-        // as before.
-        self.iter().map(|attr| attr.definition.id).take(32).collect()
-    }
-
-    #[inline]
-    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { self.find(id) }
-
-    #[inline]
-    fn get(&self, id: AttributeId) -> Option<&ZclValue> { self.get(id) }
-
-    #[inline]
-    fn is_empty(&self) -> bool { self.is_empty() }
-
-    #[inline]
-    fn len(&self) -> usize { self.len() }
-}
-
-impl<const N: usize> AttributeStoreMutAccess for attribute::Store<N> {
-    #[inline]
-    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { self.find(id) }
-
-    #[inline]
-    fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> { self.set(id, value) }
-
-    #[inline]
-    fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> { self.set_raw(id, value) }
-
-    #[inline]
-    fn validate_set(&self, id: AttributeId, value: &ZclValue) -> Result<(), ZclStatus> {
-        // Exact preflight for the in-tree store: delegates to the same
-        // `writable_slot` resolver used by `set`, so validation and the write
-        // it guards can never diverge.
-        self.validate_set(id, value)
     }
 }
 

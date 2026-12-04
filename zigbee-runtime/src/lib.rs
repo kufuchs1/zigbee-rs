@@ -4562,11 +4562,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
             let aps = self.bdb.zdo_mut().aps_mut();
             let mut commit = |counter| replay_commit(security_store::PersistentReplayCounter::Aps(counter));
             let processed = aps.process_incoming_aps_frame_with_data_persistence(
-                aps_frame,
-                src,
-                dst,
-                indication.lqi,
-                incoming_nwk_security,
+                apsde::IncomingNwkFrame::new(aps_frame, src, dst, indication.lqi, incoming_nwk_security),
                 aps_decrypt_buf,
                 defer_binding,
                 &mut commit,

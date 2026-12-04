@@ -736,7 +736,7 @@ impl ReadReportingConfigResponseRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attribute;
+    use crate::{attribute, clusters::AttributeStoreMutAccess as _};
 
     /// A Send configuration of U16 attribute `attribute_id`: 1 s minimum,
     /// 60 s maximum, a change of 1.

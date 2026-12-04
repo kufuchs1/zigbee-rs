@@ -4,6 +4,7 @@
 use crate::{
     AttributeId,
     ZclStatus,
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess},
     data_types::{ZclDataType, ZclValue},
 };
 use heapless::vec::VecView;
@@ -89,16 +90,12 @@ impl<const N: usize> Default for Store<N> {
 }
 
 impl<const N: usize> Store<N> {
-    /// Find the definition for an attribute.
-    #[inline]
-    #[must_use = "the store is only queried"]
-    #[expect(
-        clippy::same_name_method,
-        reason = "the `AttributeStoreAccess` and `AttributeStoreMutAccess` impls in `clusters` forward to it and other \
-                  packages call it without the traits in scope; merging them belongs to a follow-up change"
-    )]
-    pub fn find(&self, id: AttributeId) -> Option<&Definition> {
-        self.attrs.iter().find(|attr| attr.definition.id == id).map(|attr| &attr.definition)
+    /// The registered attribute `id`.
+    fn entry(&self, id: AttributeId) -> Option<&Value> { self.attrs.iter().find(|attr| attr.definition.id == id) }
+
+    /// The registered attribute `id`, for a write.
+    fn entry_mut(&mut self, id: AttributeId) -> Option<&mut Value> {
+        self.attrs.iter_mut().find(|attr| attr.definition.id == id)
     }
 
     /// A store holding `attrs`, in this order.
@@ -112,41 +109,9 @@ impl<const N: usize> Store<N> {
         Self { attrs: heapless::Vec::from_array(attrs) }
     }
 
-    /// Look up the current value by attribute ID.
-    #[inline]
-    #[must_use = "the store is only queried"]
-    #[expect(
-        clippy::same_name_method,
-        reason = "the `AttributeStoreAccess` impl in `clusters` forwards to it and other packages call it without the \
-                  trait in scope; merging them belongs to a follow-up change"
-    )]
-    pub fn get(&self, id: AttributeId) -> Option<&ZclValue> {
-        self.attrs.iter().find(|attr| attr.definition.id == id).map(|attr| &attr.value)
-    }
-
-    /// Whether the store has no attributes.
-    #[inline]
-    #[must_use = "the store is only queried"]
-    #[expect(
-        clippy::same_name_method,
-        reason = "the `AttributeStoreAccess` impl in `clusters` forwards to it and other packages call it without the \
-                  trait in scope; merging them belongs to a follow-up change"
-    )]
-    pub const fn is_empty(&self) -> bool { self.attrs.is_empty() }
-
     /// Iterate over all stored attribute values.
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = &Value> { self.attrs.iter() }
-
-    /// Number of registered attributes.
-    #[inline]
-    #[must_use = "the store is only queried"]
-    #[expect(
-        clippy::same_name_method,
-        reason = "the `AttributeStoreAccess` impl in `clusters` forwards to it and other packages call it without the \
-                  trait in scope; merging them belongs to a follow-up change"
-    )]
-    pub const fn len(&self) -> usize { self.attrs.len() }
 
     /// Create an empty store.
     #[inline]
@@ -164,25 +129,50 @@ impl<const N: usize> Store<N> {
         push_attr(self.attrs.as_mut_view(), Value { definition: def, value: initial })
     }
 
+    /// Set attribute `id` to `value`, bypassing access control like
+    /// [`AttributeStoreMutAccess::set_raw`], for a cluster that updates one of
+    /// its own attributes: an `id` that is not registered is left out, as the
+    /// cluster registered every attribute it updates.
+    #[inline]
+    pub fn update(&mut self, id: AttributeId, value: ZclValue) {
+        if let Some(entry) = self.entry_mut(id) {
+            entry.value = value;
+        }
+    }
+}
+
+impl<const N: usize> AttributeStoreAccess for Store<N> {
+    #[inline]
+    fn all_ids(&self) -> heapless::Vec<AttributeId, 32> {
+        // Discovery lists at most 32 attributes; a larger store is cut short.
+        self.attrs.iter().map(|attr| attr.definition.id).take(32).collect()
+    }
+
+    #[inline]
+    fn find(&self, id: AttributeId) -> Option<&Definition> { self.entry(id).map(|attr| &attr.definition) }
+
+    #[inline]
+    fn get(&self, id: AttributeId) -> Option<&ZclValue> { self.entry(id).map(|attr| &attr.value) }
+
+    #[inline]
+    fn is_empty(&self) -> bool { self.attrs.is_empty() }
+
+    #[inline]
+    fn len(&self) -> usize { self.attrs.len() }
+}
+
+impl<const N: usize> AttributeStoreMutAccess for Store<N> {
+    #[inline]
+    fn find(&self, id: AttributeId) -> Option<&Definition> { self.entry(id).map(|attr| &attr.definition) }
+
     /// Write a value to an attribute, respecting access control and type.
     ///
-    /// # Errors
-    ///
-    /// [`ZclStatus::UnsupportedAttribute`] when `id` is not registered,
-    /// [`ZclStatus::ReadOnly`] when it is not writable and
-    /// [`ZclStatus::InvalidDataType`] when `value` is not of its type.
+    /// `set` and [`Self::validate_set`] share the capacity-independent check,
+    /// so a preflight validation can never disagree with the write it guards —
+    /// the guarantee Write Attributes Undivided relies on for atomicity.
     #[inline]
-    #[expect(
-        clippy::same_name_method,
-        reason = "the `AttributeStoreMutAccess` impl in `clusters` forwards to it and other packages call it without \
-                  the trait in scope; merging them belongs to a follow-up change"
-    )]
-    pub fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
-        // `set` and `validate_set` share the capacity-independent check so a
-        // preflight validation can never disagree with the write it guards —
-        // the guarantee Write Attributes Undivided relies on for atomicity.
-        let slot =
-            self.attrs.iter_mut().find(|attr| attr.definition.id == id).ok_or(ZclStatus::UnsupportedAttribute)?;
+    fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
+        let slot = self.entry_mut(id).ok_or(ZclStatus::UnsupportedAttribute)?;
         check_writable(&slot.definition, &value)?;
         slot.value = value;
         Ok(())
@@ -190,57 +180,24 @@ impl<const N: usize> Store<N> {
 
     /// Unconditionally set a value (for internal / server-side updates that
     /// bypass access control, e.g. updating a `MeasuredValue` sensor reading).
-    ///
-    /// # Errors
-    ///
-    /// [`ZclStatus::UnsupportedAttribute`] when `id` is not registered.
     #[inline]
-    #[expect(
-        clippy::same_name_method,
-        reason = "the `AttributeStoreMutAccess` impl in `clusters` forwards to it and other packages call it without \
-                  the trait in scope; merging them belongs to a follow-up change"
-    )]
-    pub fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
-        let entry =
-            self.attrs.iter_mut().find(|attr| attr.definition.id == id).ok_or(ZclStatus::UnsupportedAttribute)?;
+    fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
+        let entry = self.entry_mut(id).ok_or(ZclStatus::UnsupportedAttribute)?;
         entry.value = value;
         Ok(())
     }
 
-    /// Set attribute `id` to `value`, bypassing access control like
-    /// [`Self::set_raw`], for a cluster that updates one of its own
-    /// attributes: an `id` that is not registered is left out, as the cluster
-    /// registered every attribute it updates.
+    /// The exact error [`Self::set`] would return, through the same check.
     #[inline]
-    pub fn update(&mut self, id: AttributeId, value: ZclValue) {
-        if let Some(entry) = self.attrs.iter_mut().find(|attr| attr.definition.id == id) {
-            entry.value = value;
-        }
-    }
-
-    /// Report whether [`Self::set`] would succeed for `value` without mutating
-    /// the store.
-    ///
-    /// # Errors
-    ///
-    /// The identical [`ZclStatus`] error `set` would return
-    /// (`UnsupportedAttribute`, `ReadOnly`, or `InvalidDataType`), covering
-    /// every way `set` can fail. Undivided writes preflight with this so a
-    /// validated batch can be applied without any record failing part-way.
-    #[inline]
-    #[expect(
-        clippy::same_name_method,
-        reason = "the `AttributeStoreMutAccess` impl in `clusters` forwards to it and other packages call it without \
-                  the trait in scope; merging them belongs to a follow-up change"
-    )]
-    pub fn validate_set(&self, id: AttributeId, value: &ZclValue) -> Result<(), ZclStatus> {
-        check_writable(self.find(id).ok_or(ZclStatus::UnsupportedAttribute)?, value)
+    fn validate_set(&self, id: AttributeId, value: &ZclValue) -> Result<(), ZclStatus> {
+        let definition = &self.entry(id).ok_or(ZclStatus::UnsupportedAttribute)?.definition;
+        check_writable(definition, value)
     }
 }
 
-/// Fail with the exact [`ZclStatus`] that [`Store::set`] produces
-/// when the registered attribute `definition` does not accept a write of
-/// `value`: `ReadOnly` or `InvalidDataType` (a missing attribute is
+/// Fail with the exact [`ZclStatus`] that [`AttributeStoreMutAccess::set`]
+/// produces when the registered attribute `definition` does not accept a write
+/// of `value`: `ReadOnly` or `InvalidDataType` (a missing attribute is
 /// `UnsupportedAttribute`).
 ///
 /// Free function over the definition (not the capacity-generic store), so

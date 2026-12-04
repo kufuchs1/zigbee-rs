@@ -2527,7 +2527,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 let mut changed = cancel;
                 changed |= state.remove_application_key_requests_for(&address);
                 changed |= state.remove(&address);
-                changed |= state.remove_unknown_removal(&address);
+                changed |= state.remove_unknown_removal(address);
                 if changed {
                     self.commit()?;
                 }

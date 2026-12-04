@@ -28,7 +28,9 @@
 use crate::Secret;
 use core::iter;
 use zigbee_crypto::{
+    Aes128Forward as _,
     ForwardAesProvider,
+    SoftwareAes128,
     SoftwareAesProvider,
     aes_mmo_hash_with,
     ccm_star_decrypt_with,
@@ -1211,16 +1213,63 @@ where
     aes_mmo_hash_with(provider, &*outer_input).ok()
 }
 
+/// One AES-MMO compression on the software AES: `hash = E_hash(block) ^ block`
+/// (Core R22 Annex B.1.3).
+fn software_mmo_compress(hash: &mut AesKey, block: &[u8; 16]) {
+    let mut encrypted = Secret::new(*block);
+    match SoftwareAes128::new(hash).encrypt_block(&mut encrypted) {
+        Ok(()) => {},
+        Err(never) => match never {},
+    }
+    for ((hash_byte, encrypted_byte), block_byte) in hash.iter_mut().zip(encrypted.iter()).zip(block) {
+        *hash_byte = encrypted_byte ^ block_byte;
+    }
+}
+
 /// [`hmac_mmo_with`] on the software AES, for the derivations whose public
 /// signature returns the key itself.
-#[expect(
-    clippy::expect_used,
-    reason = "the software AES never fails and every caller hashes at most 8 bytes, so the HMAC always yields a key; \
-              zigbee-bdb calls the derivations that return the key itself, and an `Option` there belongs to a \
-              follow-up change"
-)]
-fn software_hmac_mmo(key: &AesKey, message: &[u8]) -> AesKey {
-    hmac_mmo_with(&mut SoftwareAesProvider::new(), key, message).expect("software AES is infallible")
+///
+/// The message is at most 8 bytes (checked at compile time), so the inner
+/// hash input (the 16-byte pad and the message) and the outer one (the pad
+/// and the inner hash) are hashed block by block with their fixed AES-MMO
+/// padding, and no step can fail: the software AES is infallible.
+fn software_hmac_mmo<const N: usize>(key: &AesKey, message: &[u8; N]) -> AesKey {
+    const { assert!(N <= 8, "the inner AES-MMO padding must fit the message's block") };
+    let mut ipad_key = Secret::new([0x36_u8; 16]);
+    let mut opad_key = Secret::new([0x5C_u8; 16]);
+    for ((ipad, opad), &key_byte) in ipad_key.iter_mut().zip(opad_key.iter_mut()).zip(key) {
+        *ipad ^= key_byte;
+        *opad ^= key_byte;
+    }
+
+    // Inner hash: the pad block, then the message, the 0x80 end mark and the
+    // 16-bit bit length (128 + 8 * N, below 256) in one final block.
+    let mut inner_hash = Secret::new([0_u8; 16]);
+    software_mmo_compress(&mut inner_hash, &ipad_key);
+    let mut final_block = Secret::new([0_u8; 16]);
+    let mut bit_length = 0x80_u8;
+    for (slot, &byte) in final_block.iter_mut().zip(message) {
+        *slot = byte;
+        bit_length = bit_length.wrapping_add(8);
+    }
+    if let Some(end_mark) = final_block.get_mut(N) {
+        *end_mark = 0x80;
+    }
+    if let Some(length_low) = final_block.last_mut() {
+        *length_low = bit_length;
+    }
+    software_mmo_compress(&mut inner_hash, &final_block);
+
+    // Outer hash: the pad block, the inner hash, then the padding block of a
+    // 256-bit message.
+    let mut outer_hash = [0_u8; 16];
+    software_mmo_compress(&mut outer_hash, &opad_key);
+    software_mmo_compress(&mut outer_hash, &inner_hash);
+    let mut padding = [0_u8; 16];
+    padding[0] = 0x80;
+    padding[14] = 0x01;
+    software_mmo_compress(&mut outer_hash, &padding);
+    outer_hash
 }
 
 #[cfg(test)]
@@ -1482,6 +1531,33 @@ mod mmo_tests {
             hmac_mmo_with(&mut SoftwareAesProvider::new(), &KEY_40_4F, &[0xC0]),
             Some([0x45, 0x12, 0x80, 0x7B, 0xF9, 0x4C, 0xB3, 0x40, 0x0F, 0x0E, 0x2C, 0x25, 0xFB, 0x76, 0xE9, 0x99])
         );
+    }
+
+    /// The infallible software keyed hash agrees with the provider-generic
+    /// one for every message length the derivations use, and for the
+    /// specification vector.
+    #[test]
+    fn software_keyed_hash_matches_generic() {
+        assert_eq!(software_hmac_mmo(&KEY_40_4F, &[0xC0]), [
+            0x45, 0x12, 0x80, 0x7B, 0xF9, 0x4C, 0xB3, 0x40, 0x0F, 0x0E, 0x2C, 0x25, 0xFB, 0x76, 0xE9, 0x99,
+        ]);
+        let message = [0x0C, 0x0B, 0x0A, 0x00, 0x00, 0xF9, 0x55, 0x60];
+        for len in 0..=message.len() {
+            let generic =
+                hmac_mmo_with(&mut SoftwareAesProvider::new(), &ZBA09, message.get(..len).unwrap_or_default());
+            let software = match len {
+                0 => software_hmac_mmo(&ZBA09, &[]),
+                1 => software_hmac_mmo(&ZBA09, &[0x0C]),
+                2 => software_hmac_mmo(&ZBA09, &[0x0C, 0x0B]),
+                3 => software_hmac_mmo(&ZBA09, &[0x0C, 0x0B, 0x0A]),
+                4 => software_hmac_mmo(&ZBA09, &[0x0C, 0x0B, 0x0A, 0x00]),
+                5 => software_hmac_mmo(&ZBA09, &[0x0C, 0x0B, 0x0A, 0x00, 0x00]),
+                6 => software_hmac_mmo(&ZBA09, &[0x0C, 0x0B, 0x0A, 0x00, 0x00, 0xF9]),
+                7 => software_hmac_mmo(&ZBA09, &[0x0C, 0x0B, 0x0A, 0x00, 0x00, 0xF9, 0x55]),
+                _ => software_hmac_mmo(&ZBA09, &message),
+            };
+            assert_eq!(Some(software), generic, "message length {len}");
+        }
     }
 
     /// `EmberZNet` hashed link key: the keyed hash of the EUI-64 bytes in

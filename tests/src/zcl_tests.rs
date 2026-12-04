@@ -7,7 +7,7 @@ use zigbee_zcl::{
     CommandId,
     ZclStatus,
     attribute,
-    clusters::{Cluster as _, basic, on_off, temperature},
+    clusters::{AttributeStoreAccess, AttributeStoreMutAccess as _, Cluster as _, basic, on_off, temperature},
     data_types::{self, ZclDataType, ZclValue},
     foundation::{
         self,
@@ -212,10 +212,10 @@ fn attribute_store_find_definition() {
         ZclValue::Bool(false),
     ));
 
-    let def = assert_some!(store.find(AttributeId(0x0001)));
+    let def = assert_some!(AttributeStoreAccess::find(&store, AttributeId(0x0001)));
     assert_eq!(def.data_type, ZclDataType::Bool);
     assert_eq!(def.name, "TestBool");
-    assert!(store.find(AttributeId(0x9999)).is_none());
+    assert!(AttributeStoreAccess::find(&store, AttributeId(0x9999)).is_none());
 }
 
 // ---------------------------------------------------------------------------

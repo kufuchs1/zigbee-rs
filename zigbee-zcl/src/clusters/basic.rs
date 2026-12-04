@@ -238,17 +238,6 @@ impl Server {
         Self { store }
     }
 
-    /// Reset writable Basic attributes while preserving configured identity.
-    #[inline]
-    #[expect(
-        clippy::same_name_method,
-        reason = "zigbee-runtime calls it on the Basic cluster it owns; folding it into the `Cluster` impl belongs to \
-                  a follow-up change"
-    )]
-    pub fn reset_to_factory_defaults(&mut self) {
-        self.store.update(ATTR_LOCATION_DESCRIPTION, ZclValue::CharString(heapless::Vec::new()));
-    }
-
     /// Set the power source enum value.
     #[inline]
     pub fn set_power_source(&mut self, source: PowerSource) {
@@ -317,8 +306,11 @@ impl Cluster for Server {
     #[inline]
     fn received_commands(&self) -> heapless::Vec<u8, 32> { heapless::Vec::from_array([0x00]) }
 
+    /// Reset writable Basic attributes while preserving configured identity.
     #[inline]
-    fn reset_to_factory_defaults(&mut self) { Self::reset_to_factory_defaults(self); }
+    fn reset_to_factory_defaults(&mut self) {
+        self.store.update(ATTR_LOCATION_DESCRIPTION, ZclValue::CharString(heapless::Vec::new()));
+    }
 }
 
 /// `value` as a ZCL string: its longest prefix of whole UTF-8 characters

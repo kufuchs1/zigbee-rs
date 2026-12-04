@@ -223,7 +223,7 @@ impl Server {
 
 impl AttributeStoreMutAccess for Server {
     #[inline]
-    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { self.store.find(id) }
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { AttributeStoreAccess::find(&self.store, id) }
 
     #[inline]
     fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {

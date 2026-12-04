@@ -999,16 +999,8 @@ impl PersistentTrustCenterState {
     }
 
     /// Withdraw the removal intent of `address`; whether there was one.
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::trivially_copy_pass_by_ref,
-            reason = "trust_center_runtime passes the address by reference; taking it by value belongs to a \
-                      follow-up change (an 8-byte address is no trivial copy for 32-bit targets)"
-        )
-    )]
-    pub(crate) fn remove_unknown_removal(&mut self, address: &IeeeAddress) -> bool {
-        let Some(index) = self.pending_unknown_removals.iter().position(|pending| pending.device_address == *address)
+    pub(crate) fn remove_unknown_removal(&mut self, address: IeeeAddress) -> bool {
+        let Some(index) = self.pending_unknown_removals.iter().position(|pending| pending.device_address == address)
         else {
             return false;
         };

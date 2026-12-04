@@ -548,6 +548,40 @@ impl IncomingNwkSecurity {
     }
 }
 
+/// One NWK data indication handed to APS: the NWK payload (the APS frame),
+/// the NWK source and destination, the link quality and the NWK security the
+/// frame arrived with.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct IncomingNwkFrame<'frame> {
+    /// Link quality of the received frame.
+    pub lqi:          u8,
+    /// NWK destination address.
+    pub nwk_dst:      ShortAddress,
+    /// The NWK payload: the APS frame.
+    pub nwk_payload:  &'frame [u8],
+    /// NWK authentication metadata of the frame.
+    pub nwk_security: IncomingNwkSecurity,
+    /// NWK source address.
+    pub nwk_src:      ShortAddress,
+}
+
+impl<'frame> IncomingNwkFrame<'frame> {
+    /// The APS frame `nwk_payload` received from `nwk_src` for `nwk_dst` at
+    /// link quality `lqi`, with `nwk_security`.
+    #[inline]
+    #[must_use = "the frame is only described"]
+    pub const fn new(
+        nwk_payload: &'frame [u8],
+        nwk_src: ShortAddress,
+        nwk_dst: ShortAddress,
+        lqi: u8,
+        nwk_security: IncomingNwkSecurity,
+    ) -> Self {
+        Self { lqi, nwk_dst, nwk_payload, nwk_security, nwk_src }
+    }
+}
+
 /// A secured incoming APS frame and what the NWK layer knows about it.
 #[derive(Debug, Clone, Copy)]
 struct IncomingSecuredFrame<'frame> {
@@ -2066,11 +2100,7 @@ impl<M: MacDriver> ApsLayer<M> {
     ) -> Option<DataIndication<'frame>> {
         let mut volatile_commit = |_replay: ApsReplayCounter| true;
         self.process_incoming_aps_frame_with_replay_commit(
-            nwk_payload,
-            nwk_src,
-            nwk_dst,
-            lqi,
-            nwk_security,
+            IncomingNwkFrame::new(nwk_payload, nwk_src, nwk_dst, lqi, nwk_security),
             decrypted_buf,
             &mut volatile_commit,
         )
@@ -2081,23 +2111,15 @@ impl<M: MacDriver> ApsLayer<M> {
     ///
     /// The caller must complete or abort data persistence before processing
     /// another frame and must not release the pending ACK before completion.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "zigbee-runtime calls this receive entry point with its positional parameter list; grouping the \
-                  parameters into a struct belongs to a follow-up change"
-    )]
     #[inline]
     pub fn process_incoming_aps_frame_with_data_persistence<'frame>(
         &mut self,
-        nwk_payload: &'frame [u8],
-        nwk_src: ShortAddress,
-        nwk_dst: ShortAddress,
-        lqi: u8,
-        nwk_security: IncomingNwkSecurity,
+        received: IncomingNwkFrame<'frame>,
         decrypted_buf: &'frame mut ApsFrameBuffer,
         defer_data_replay: bool,
         replay_commit: &mut dyn FnMut(ApsReplayCounter) -> bool,
     ) -> Option<DataIndication<'frame>> {
+        let IncomingNwkFrame { lqi, nwk_dst, nwk_payload, nwk_security, nwk_src } = received;
         if self.durable_commit_pending() {
             return None;
         }
@@ -2152,33 +2174,14 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// Process one APS frame while committing verified replay state before
     /// command dispatch, acknowledgement generation, or data delivery.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "public receive entry point that mirrors the parameter list of \
-                  `process_incoming_aps_frame_with_data_persistence`, which zigbee-runtime calls; both change together \
-                  in a follow-up change"
-    )]
     #[inline]
     pub fn process_incoming_aps_frame_with_replay_commit<'frame>(
         &mut self,
-        nwk_payload: &'frame [u8],
-        nwk_src: ShortAddress,
-        nwk_dst: ShortAddress,
-        lqi: u8,
-        nwk_security: IncomingNwkSecurity,
+        received: IncomingNwkFrame<'frame>,
         decrypted_buf: &'frame mut ApsFrameBuffer,
         replay_commit: &mut dyn FnMut(ApsReplayCounter) -> bool,
     ) -> Option<DataIndication<'frame>> {
-        self.process_incoming_aps_frame_with_data_persistence(
-            nwk_payload,
-            nwk_src,
-            nwk_dst,
-            lqi,
-            nwk_security,
-            decrypted_buf,
-            false,
-            replay_commit,
-        )
+        self.process_incoming_aps_frame_with_data_persistence(received, decrypted_buf, false, replay_commit)
     }
 
     /// Queue the data-format acknowledgement an incoming data frame asked for.
