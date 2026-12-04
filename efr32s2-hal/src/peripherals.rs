@@ -2,10 +2,12 @@
 //! BSP.
 
 use crate::{
-    clock::ClockControl,
+    chip::BASE_BUS_CLOCKS,
+    clock::{ClockControl, enable_bus_clock},
     flash::Efr32s2Flash,
     gpio::Gpio,
     i2c::I2c0Token,
+    ldma::Ldma,
     radio::RadioToken,
     rtcc::RtccToken,
     usart::{Instance, Usart},
@@ -13,6 +15,7 @@ use crate::{
 };
 use core::sync::atomic::{AtomicBool, Ordering};
 
+/// Set by the first [`Peripherals::take`]; never cleared.
 static TAKEN: AtomicBool = AtomicBool::new(false);
 
 /// Uniquely owned chip resources.
@@ -20,17 +23,26 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 /// The board support crate consumes this value and turns it into narrower
 /// board-level resources. In particular, there is only one internal-flash
 /// owner, so the two persistence formats cannot alias the MSC concurrently.
+#[non_exhaustive]
 pub struct Peripherals {
+    /// The clock tree (HFXO, HCLK).
     pub clocks: ClockControl,
-    pub gpio:   Gpio,
+    /// The internal flash (MSC).
     pub flash:  Efr32s2Flash,
-    pub usart0: Usart,
+    /// The GPIO pins.
+    pub gpio:   Gpio,
+    /// I2C0.
     pub i2c0:   I2c0Token,
-    pub radio:  RadioToken,
-    pub rtcc:   RtccToken,
-    pub wdog:   WdogToken,
     /// LDMA controller and crossbar (the host UART receiver's).
-    pub ldma:   crate::ldma::Ldma,
+    pub ldma:   Ldma,
+    /// The 2.4 GHz radio.
+    pub radio:  RadioToken,
+    /// The RTCC (SYSRTC0 on xG24), the low-power time base.
+    pub rtcc:   RtccToken,
+    /// USART0.
+    pub usart0: Usart,
+    /// The watchdog WDOG0.
+    pub wdog:   WdogToken,
 }
 
 impl Peripherals {
@@ -38,26 +50,23 @@ impl Peripherals {
     ///
     /// On xG22 and xG24 this also opens the GPIO, HFXO, SYSCFG and MSC bus
     /// clocks (all gated at reset) so the returned tokens are usable.
+    #[inline]
     pub fn take() -> Option<Self> {
-        TAKEN
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| {
-                for clock in crate::chip::BASE_BUS_CLOCKS {
-                    crate::clock::enable_bus_clock(clock);
-                }
-            })
-            .map(|_| Self {
-                clocks: ClockControl::new(),
-                gpio:   Gpio::new(),
-                flash:  Efr32s2Flash::new(),
-                usart0: Usart::new(Instance::Usart0),
-                i2c0:   I2c0Token::new(),
-                radio:  RadioToken::new(),
-                rtcc:   RtccToken::new(),
-                wdog:   WdogToken::new(),
-                ldma:   crate::ldma::Ldma::new(),
-            })
+        TAKEN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        for clock in BASE_BUS_CLOCKS {
+            enable_bus_clock(clock);
+        }
+        Some(Self {
+            clocks: ClockControl::new(),
+            flash:  Efr32s2Flash::new(),
+            gpio:   Gpio::new(),
+            i2c0:   I2c0Token::new(),
+            ldma:   Ldma::new(),
+            radio:  RadioToken::new(),
+            rtcc:   RtccToken::new(),
+            usart0: Usart::new(Instance::Usart0),
+            wdog:   WdogToken::new(),
+        })
     }
 }
 
@@ -68,8 +77,9 @@ mod tests {
 
     #[test]
     fn singleton_and_tokens_are_zero_sized() {
-        let _peripherals = Peripherals::take().expect("first take");
-        assert!(Peripherals::take().is_none());
+        let first = Peripherals::take();
+        assert!(first.is_some(), "the first take gets the peripherals");
+        assert!(Peripherals::take().is_none(), "a second take gets nothing");
         assert_eq!(size_of::<ClockControl>(), 0);
         assert_eq!(size_of::<Gpio>(), 0);
         assert_eq!(size_of::<Efr32s2Flash>(), 0);
@@ -77,6 +87,6 @@ mod tests {
         assert_eq!(size_of::<I2c0Token>(), 0);
         assert_eq!(size_of::<RtccToken>(), 0);
         assert_eq!(size_of::<WdogToken>(), 0);
-        assert_eq!(size_of::<crate::ldma::Ldma>(), 0);
+        assert_eq!(size_of::<Ldma>(), 0);
     }
 }

@@ -3,8 +3,10 @@
 //! Runs at 32,768 Hz from the LFRCO and keeps counting in EM2, so Embassy
 //! timers stay valid across [`crate::power`] sleeps. A software queue
 //! multiplexes timers onto RTCC CC0; the overflow interrupt extends the
-//! counter to 64 bits. This module defines the `RTCC` interrupt handler,
-//! which also clears the CC1 flag used by [`crate::power::sleep_em2`].
+//! counter to 64 bits. This module defines the time base's interrupt handler
+//! (`SYSRTC_APP` on xG24; a die with an RTCC adds an `RTCC` handler that calls
+//! `service`), which also clears the CC1 flag used by
+//! [`crate::power::sleep_em2`].
 //!
 //! The application must select `embassy-time-driver/tick-hz-32_768` and
 //! call [`init`] with the started [`Rtcc`] before using Embassy time.
@@ -14,36 +16,37 @@ use crate::{
     vectors::Interrupt,
 };
 use core::{cell::RefCell, task::Waker};
-use cortex_m::interrupt::Mutex;
+use cortex_m::{
+    interrupt::{self, Mutex},
+    peripheral::NVIC,
+};
+use embassy_time_driver::{Driver, TICK_HZ};
 use embassy_time_queue_utils::Queue;
 
-const _: () = assert!(
-    embassy_time_driver::TICK_HZ == rtcc::RTCC_HZ as u64,
-    "efr32s2-hal time-driver needs embassy-time-driver/tick-hz-32_768"
-);
+/// The time base's interrupt line: SYSRTC0's application interrupt on xG24.
+#[cfg(feature = "efr32mg24")]
+const TIME_IRQ: Interrupt = Interrupt::SYSRTC_APP;
 
+// `u64::from` is not const yet: widen through the bytes.
+const _: () = {
+    let [b0, b1, b2, b3] = rtcc::RTCC_HZ.to_le_bytes();
+    assert!(
+        TICK_HZ == u64::from_le_bytes([b0, b1, b2, b3, 0, 0, 0, 0]),
+        "efr32s2-hal time-driver needs embassy-time-driver/tick-hz-32_768"
+    );
+};
+
+/// The Embassy driver: the timer queue, whose earliest deadline sits in CC0.
 struct RtccDriver {
+    /// The timers waiting, shared with the interrupt handler.
     queue: Mutex<RefCell<Queue>>,
 }
 
 impl RtccDriver {
-    /// Arm CC0 for `deadline`; `false` if it already passed.
-    fn set_alarm(deadline: u64) -> bool {
-        if deadline == u64::MAX {
-            rtcc::disarm(Channel::Cc0);
-            return true;
-        }
-        match rtcc::ticks_until(rtcc::now64(), deadline) {
-            None => false,
-            Some(ticks) => {
-                rtcc::arm(Channel::Cc0, ticks);
-                true
-            },
-        }
-    }
-
+    /// Arm CC0 for the earliest deadline in the queue, again until one is
+    /// armed that has not passed yet.
     fn rearm(&self) {
-        cortex_m::interrupt::free(|cs| {
+        interrupt::free(|cs| {
             let mut queue = self.queue.borrow(cs).borrow_mut();
             let mut next = queue.next_expiration(rtcc::now64());
             while !Self::set_alarm(next) {
@@ -51,13 +54,24 @@ impl RtccDriver {
             }
         });
     }
+
+    /// Arm CC0 for `deadline`; `false` if it already passed.
+    fn set_alarm(deadline: u64) -> bool {
+        if deadline == u64::MAX {
+            rtcc::disarm(Channel::Cc0);
+            return true;
+        }
+        let Some(ticks) = rtcc::ticks_until(rtcc::now64(), deadline) else { return false };
+        rtcc::arm(Channel::Cc0, ticks);
+        true
+    }
 }
 
-impl embassy_time_driver::Driver for RtccDriver {
+impl Driver for RtccDriver {
     fn now(&self) -> u64 { rtcc::now64() }
 
     fn schedule_wake(&self, at: u64, waker: &Waker) {
-        let changed = cortex_m::interrupt::free(|cs| self.queue.borrow(cs).borrow_mut().schedule_wake(at, waker));
+        let changed = interrupt::free(|cs| self.queue.borrow(cs).borrow_mut().schedule_wake(at, waker));
         if changed {
             self.rearm();
         }
@@ -71,19 +85,22 @@ embassy_time_driver::time_driver_impl!(
 );
 
 /// Hand the running RTCC to Embassy and unmask its interrupt.
-pub fn init(rtcc: Rtcc) {
-    // The handle only proves initialization; the driver uses the
-    // module-level register functions from interrupt context.
-    let _started = rtcc;
+///
+/// The handle only proves initialization: the driver uses the module-level
+/// register functions from interrupt context.
+#[inline]
+pub fn init(_rtcc: Rtcc) {
     rtcc::enable_overflow_interrupt();
-    cortex_m::peripheral::NVIC::unpend(TIME_IRQ);
-    unsafe { cortex_m::peripheral::NVIC::unmask(TIME_IRQ) };
+    NVIC::unpend(TIME_IRQ);
+    // SAFETY: the handler of `TIME_IRQ` is this module's, and the driver's
+    // state is behind a critical-section mutex, so unmasking cannot break a
+    // critical section of the caller's.
+    unsafe { NVIC::unmask(TIME_IRQ) }
 }
 
-/// RTCC interrupt: overflow epoch, Embassy CC0 alarm, CC1 sleep wake.
-#[cfg_attr(not(feature = "efr32mg24"), unsafe(no_mangle))]
-#[cfg_attr(feature = "efr32mg24", allow(non_snake_case))]
-extern "C" fn RTCC() {
+/// The time base's interrupt: overflow epoch, Embassy CC0 alarm, CC1 sleep
+/// wake.
+fn service() {
     let flags = rtcc::take_flags();
     if flags.overflow {
         rtcc::note_overflow();
@@ -93,13 +110,7 @@ extern "C" fn RTCC() {
     }
 }
 
-// ---- Per-die interrupt line (appended: keeps the lines above stable) ----
-
-#[cfg(feature = "efr32mg24")]
-const TIME_IRQ: Interrupt = Interrupt::SYSRTC_APP;
-
-/// SYSRTC0 application interrupt (xG24): the RTCC handler's duties. The
-/// `RTCC` function above is then an ordinary (unexported) function.
+/// SYSRTC0 application interrupt (xG24).
 #[cfg(feature = "efr32mg24")]
 #[unsafe(no_mangle)]
-extern "C" fn SYSRTC_APP() { RTCC(); }
+extern "C" fn SYSRTC_APP() { service(); }

@@ -2,7 +2,7 @@
 //!
 //! Provenance: SWD register snapshots of an EFR32MG24B220F1536IM48
 //! (BRD4187A Rev A01 on a BRD4001A WSTK, DEVINFO PRODREV 0x19, 39 MHz HFXO,
-//! CTUNE 95, DC-DC in bypass) running GSDK 4.5.0 RAILtest 2.16.7 with
+//! CTUNE 95, DC-DC in bypass) running GSDK 4.5.0 `RAILtest` 2.16.7 with
 //! `RAIL_IEEE802154_Config2p4GHzRadio()` (lab-only instrument, not shipped),
 //! taken in idle, RX search and TX (CW tone and 127-byte frames) on every
 //! channel and at every HP-PA level RAIL selects for -25..+20 dBm, plus an
@@ -45,7 +45,7 @@
 //! the 21 registers in which GSDK's `sl_rail_ieee802154_config_38M4Hz.c`
 //! differs from the 39 MHz file ([`XTAL`]). That GSDK configuration is
 //! byte-identical (304 of 304 configuration words, plus the `phyInfo`
-//! words) to the one inside the stock Dongle-M EmberZNet 7.4.5 image. The
+//! words) to the one inside the stock Dongle-M `EmberZNet` 7.4.5 image. The
 //! per-channel `SRCRATIO2`/`DIGMIXFREQ` are not stored in either: RAIL
 //! computes them per channel, and [`channel_words`] reproduces that
 //! computation (exact on all 16 channels of the 39 MHz silicon). The
@@ -61,7 +61,7 @@
 //! blocks and the PA power-up order are the same.
 //!
 //! Deviations from the snapshot:
-//! - `RAC.CTRL` sets `SEQCLKDIS` and clears `CPUWAITDIS` (RAIL: `0x04000380`).
+//! - `RAC.CTRL` sets `SEQCLKDIS` and clears `CPUWAITDIS` (RAIL: `0x0400_0380`).
 //! - Sequencer scratch (`RAC.SRn`, `SCRATCHn`), interrupt enables/flags,
 //!   `FRC.SNIFFCTRL` (PTI, left at reset), `FRC.WCNTCMP2` (RAIL keeps the
 //!   channel index there) and `SYNTH.CHSP`/`FREQ` (programmed by the driver)
@@ -86,12 +86,14 @@ use super::{
     write,
 };
 use crate::delay::{cycles, us_to_cycles};
+#[cfg(not(feature = "efr32mg24-pa10"))]
+use core::ptr::{read_volatile, with_exposed_provenance};
 
 /// The radio runs only when the board names its crystal:
 ///
 /// - `hfxo-39mhz`: tables captured on the silicon and hardware-verified, the 20
 ///   dBm (HP) PA on the BRD4187A and the 10 dBm (MP) PA on the EK2703A;
-/// - `hfxo-38m4hz` (Dongle-M): the GSDK/stock-EmberZNet 38.4 MHz PHY with
+/// - `hfxo-38m4hz` (Dongle-M): the GSDK/stock-`EmberZNet` 38.4 MHz PHY with
 ///   RAIL's per-channel words ([`channel_words`]) and the 39 MHz B220 die's
 ///   runtime trims. **First HIL pending**: raw TX/RX, ACK, output and CTUNE
 ///   offset against the stock image on a real unit (platform guide, hardware
@@ -104,13 +106,16 @@ pub(super) const SUPPORTED: bool = cfg!(all(
     any(feature = "hfxo-39mhz", feature = "hfxo-38m4hz")
 ));
 
-/// `FRC_IRQn`, `TIMER0_IRQn` and `RAC_RSM_IRQn` (GSDK 4.5.0
-/// `efr32mg24*.h`).
-#[cfg_attr(not(feature = "isr-ack"), allow(dead_code))]
+/// `FRC_IRQn` (GSDK 4.5.0 `efr32mg24*.h`): the `isr-ack` RX-done interrupt.
+#[cfg_attr(not(feature = "isr-ack"), expect(dead_code, reason = "only the `isr-ack` interrupt uses it"))]
 pub(super) const FRC_IRQN: u32 = 33;
-#[cfg_attr(not(feature = "isr-ack"), allow(dead_code))]
+
+/// `TIMER0_IRQn`: the `isr-ack` turnaround timer.
+#[cfg_attr(not(feature = "isr-ack"), expect(dead_code, reason = "only the `isr-ack` interrupt uses it"))]
 pub(super) const TIMER0_IRQN: u32 = 4;
-#[cfg_attr(not(feature = "rt"), allow(dead_code))]
+
+/// `RAC_RSM_IRQn`: the radio state machine's state change interrupt.
+#[cfg_attr(not(feature = "rt"), expect(dead_code, reason = "only the `rt` interrupt handler uses it"))]
 pub(super) const RAC_RSM_IRQN: u32 = 36;
 
 /// Radio block bases; BUFC base, first buffer and stride as read from the
@@ -138,53 +143,38 @@ pub(super) const DEVINFO_IRCAL: u32 = 0x0FE0_8248;
 /// RAIL reported -56 dBm; the idle `AGC.RSSI` of -47.5 raw read -97.5 dBm
 /// through `RAIL_GetRssi`. GSDK's xG24 `SL_RAIL_UTIL_RSSI_OFFSET` is 0.
 pub(super) const RSSI_ADJUST_DBM: i8 = -50;
+
+/// `MODEM.IRCALCOEFWR0`, the first IR-calibration coefficient word.
 pub(super) const MODEM_IRCALCOEFWR0: u32 = 0xB801_4278;
+
+/// `MODEM.IRCALCOEFWR1`, the second IR-calibration coefficient word.
 pub(super) const MODEM_IRCALCOEFWR1: u32 = 0xB801_427C;
 
 /// `SYNTH.LOCNTCTRL.FCALRUNCLKEN` (bit 11, as on xG22).
 pub(super) const LOCNT_FCALRUNCLKEN: u32 = 1 << 11;
-
-// ---- Crystal-dependent PHY values ----------------------------------------
-
-/// Registers of the 802.15.4 PHY that depend on the HFXO frequency (GSDK
-/// 4.5.0 `rail_util_built_in_phys/efr32xg24`: the 38.4 and 39 MHz tables
-/// differ in exactly these).
-pub(super) struct XtalPhy {
-    agc_gainsteplim0: u32,
-    txbr:             u32,
-    cf:               u32,
-    antswctrl1:       u32,
-    /// `MODEM.CHFCOE0n` (= `CHFCOE1n`).
-    chfcoe:           [u32; 7],
-    iffreq:           u32,
-    /// `MODEM.SRCCHF.SRCRATIO2` and `DIGMIXCTRL.DIGMIXFREQ` per channel
-    /// 11..=26.
-    srcratio:         [u16; 16],
-    digmixfreq:       [u32; 16],
-}
 
 /// 39 MHz (BRD4187A, RF-BM-MG24B1): silicon values; the per-channel
 /// columns are the RAIL values read on every channel.
 #[cfg(feature = "hfxo-39mhz")]
 pub(super) const XTAL: XtalPhy = XtalPhy {
     agc_gainsteplim0: 0x0000_06C0,
-    txbr:             0x00F0_0249,
-    cf:               0x0000_0002,
     antswctrl1:       0x0006_9069,
+    cf:               0x0000_0002,
     chfcoe:           [0x365E_63DE, 0x0007_6FBF, 0x0016_EA6F, 0x00CE_30E5, 0x0ED9_B9B2, 0x0494_844B, 0x24A9_1F5A],
+    digmixfreq:       [
+        0x254F8, 0x253BB, 0x2527F, 0x25145, 0x2500C, 0x24ED4, 0x24D9E, 0x24C69, 0x24B35, 0x24A02, 0x248D1, 0x247A1,
+        0x24672, 0x24544, 0x24418, 0x242ED,
+    ],
     iffreq:           0x0010_47F1,
     srcratio:         [
         0x3C29, 0x3C49, 0x3C69, 0x3C89, 0x3CA9, 0x3CC9, 0x3CE9, 0x3D09, 0x3D29, 0x3D49, 0x3D69, 0x3D89, 0x3DA9, 0x3DC9,
         0x3DE9, 0x3E09,
     ],
-    digmixfreq:       [
-        0x254F8, 0x253BB, 0x2527F, 0x25145, 0x2500C, 0x24ED4, 0x24D9E, 0x24C69, 0x24B35, 0x24A02, 0x248D1, 0x247A1,
-        0x24672, 0x24544, 0x24418, 0x242ED,
-    ],
+    txbr:             0x00F0_0249,
 };
 
 /// 38.4 MHz (SONOFF Dongle Max, Dongle-M): GSDK 4.5.0 `config_38M4Hz`
-/// values, equal to the RAIL configuration of the stock Dongle-M EmberZNet
+/// values, equal to the RAIL configuration of the stock Dongle-M `EmberZNet`
 /// 7.4.5 image; per-channel columns from [`channel_words`] with that
 /// configuration's `phyInfo` (`src2Denominator` 60 MHz) and `MODEM.CF`
 /// (`DEC0` = 0: decimation 3). Not run on our stack yet.
@@ -193,77 +183,38 @@ pub(super) const XTAL: XtalPhy = {
     let (srcratio, digmixfreq) = channel_words(38_400_000, 0x4911, 60_000_000, 3);
     XtalPhy {
         agc_gainsteplim0: 0x0000_0740,
-        txbr: 0x00FF_0264,
-        cf: 0x0000_0008,
         antswctrl1: 0x0006_AAAA,
+        cf: 0x0000_0008,
         chfcoe: [0x0BFF_E7E6, 0x000A_A1CD, 0x006A_06BD, 0x004D_B05E, 0x0E42_027D, 0x0222_B6A5, 0x34B2_25FF],
+        digmixfreq,
         iffreq: 0x0010_4911,
         srcratio,
-        digmixfreq,
+        txbr: 0x00FF_0264,
     }
 };
 
-const X: XtalPhy = XTAL;
-
-// ---- PA-variant and die values ----------------------------------------------
-
-/// Registers that differ between the two captures besides the PA power
-/// programming: the PA variant (and with it the RF path: RAIL drives path 0
-/// on the 20 dBm B220 and path 1 on the 10 dBm B210, which bond out one RF
-/// pin each), and runtime calibrations RAIL wrote on each die. One die per
-/// variant was captured (BRD4187A, EK2703A), so the "die" values are that
-/// die's.
-pub(super) struct PaPhy {
-    /// `MODEM.IRCALCOEFWR0/1`. HP: RAIL's value is the DEVINFO word
-    /// ([`DEVINFO_IRCAL_APPLIES`]); MP: RAIL leaves all-ones (no IR
-    /// correction) although DEVINFO holds a word.
-    ircal:            u32,
-    vcogain:          u32,
-    lpfctrl2rx:       u32,
-    lpfctrl2tx:       u32,
-    vcoctrl:          u32,
-    auxadctrim:       u32,
-    ifadccal:         u32,
-    lnamixtrim0:      u32,
-    lnamixtrim3:      u32,
-    lnamixtrim4:      u32,
-    patrim2:          u32,
-    patrim3:          u32,
-    patrim5:          u32,
-    pgatrim:          u32,
-    pgacal:           u32,
-    sytrim1:          u32,
-    /// `RAC.RFPATHENn` of the bonded RF path (switched per state).
-    rfpathen:         u32,
-    /// `RAC.PATRIM4` in TX (idle and RX: 0x4020).
-    tx_patrim4:       u32,
-    /// `RAC.AGCOVERWRITE1` in TX: maximum manual LNA attenuation of the
-    /// active path (`MANLNAMIXRFATT0` or `MANLNAMIXRFATT1`).
-    tx_agcoverwrite1: u32,
-}
-
 /// 20 dBm (HP) PA, RF path 0: EFR32MG24B220 on the BRD4187A.
 #[cfg(not(feature = "efr32mg24-pa10"))]
-const P: PaPhy = PaPhy {
-    ircal:            0x80FB_FFEF,
-    vcogain:          0x0000_00CA,
-    lpfctrl2rx:       0x01CB_43A5,
-    lpfctrl2tx:       0x008D_23A5,
-    vcoctrl:          0x0000_0A4C,
+const PA: PaPhy = PaPhy {
     auxadctrim:       0x16D5_55A2,
     ifadccal:         0x0000_1A00,
+    ircal:            0x80FB_FFEF,
     lnamixtrim0:      0x0000_0150,
     lnamixtrim3:      0x0000_020A,
     lnamixtrim4:      0x3109_E702,
+    lpfctrl2rx:       0x01CB_43A5,
+    lpfctrl2tx:       0x008D_23A5,
     patrim2:          0x0000_0600,
     patrim3:          0x008D_13EA,
     patrim5:          0x001B_1500,
-    pgatrim:          0x0000_0F1D,
     pgacal:           0x0000_1F22,
-    sytrim1:          0xCFF8_0410,
+    pgatrim:          0x0000_0F1D,
     rfpathen:         0xB802_0160,
-    tx_patrim4:       0x00FF_4420,
+    sytrim1:          0xCFF8_0410,
     tx_agcoverwrite1: 0x0000_007F,
+    tx_patrim4:       0x00FF_4420,
+    vcoctrl:          0x0000_0A4C,
+    vcogain:          0x0000_00CA,
 };
 
 /// 10 dBm (MP) PA, RF path 1: EFR32MG24B210 on the EK2703A (BRD2703A).
@@ -271,249 +222,202 @@ const P: PaPhy = PaPhy {
 /// transmission (`SYLODIVLDOTRIMNDIOTX` 1 instead of 4, no 20 dBm LO
 /// delay); `LNAMIXTRIM0` is the reset value (inactive path).
 #[cfg(feature = "efr32mg24-pa10")]
-const P: PaPhy = PaPhy {
-    ircal:            0xFFFF_FFFF,
-    vcogain:          0x0000_00A9,
-    lpfctrl2rx:       0x01CB_4325,
-    lpfctrl2tx:       0x008D_2325,
-    vcoctrl:          0x0000_044C,
+const PA: PaPhy = PaPhy {
     auxadctrim:       0x16D5_5522,
     ifadccal:         0x0000_1200,
+    ircal:            0xFFFF_FFFF,
     lnamixtrim0:      0x0000_0110,
     lnamixtrim3:      0x0000_0288,
     lnamixtrim4:      0x3109_2402,
+    lpfctrl2rx:       0x01CB_4325,
+    lpfctrl2tx:       0x008D_2325,
     patrim2:          0x0000_4011,
     patrim3:          0x003A_10AA,
     patrim5:          0x0017_1900,
-    pgatrim:          0x0000_0F19,
     pgacal:           0x0000_2121,
-    sytrim1:          0xCFE0_0110,
+    pgatrim:          0x0000_0F19,
     rfpathen:         0xB802_0164,
-    tx_patrim4:       0x0000_4020,
+    sytrim1:          0xCFE0_0110,
     tx_agcoverwrite1: 0x007F_0000,
+    tx_patrim4:       0x0000_4020,
+    vcoctrl:          0x0000_044C,
+    vcogain:          0x0000_00A9,
 };
 
 /// Whether the shared driver writes the DEVINFO IR-calibration word over
 /// [`PaPhy::ircal`] (RAIL does on the HP part only).
 pub(super) const DEVINFO_IRCAL_APPLIES: bool = cfg!(not(feature = "efr32mg24-pa10"));
 
-/// RAIL's per-channel `SRCRATIO2`/`DIGMIXFREQ` for channels 11..=26.
-///
-/// The IF ADC clock follows the LO (`f_LO = (FREQ + IFFREQ) * hfxo / 2^19`,
-/// high-side injection), so RAIL recomputes both on every channel from the
-/// PHY's `phyInfo`:
-///
-/// - `SRCRATIO2 = round(2^11 * (f_LO / 8) / src2_denominator)`
-///   (`src2Denominator`: 40 MHz in the 39 MHz PHY, 60 MHz in the 38.4 MHz one);
-/// - `DIGMIXFREQ = round(IF * dec0 * 2^20 / (f_LO / 64))`, i.e. `IFFREQ * dec0
-///   * 2^26 / (FREQ + IFFREQ)` (GSDK radio configurator, `lynx`
-///   `calc_digmixfreq_reg` / `calc_fxo_or_fdec8`; `dec0` = 4 for
-///   `MODEM.CF.DEC0` = 2 at 39 MHz, 3 for `DEC0` = 0 at 38.4 MHz).
-///
-/// The `SRCRATIO2` expression is fitted, not taken from a source: with
-/// round-to-nearest both reproduce RAIL's words on all 16 channels of the
-/// 39 MHz silicon exactly, and GSDK's channel-11 words at both crystals
-/// (test `xg24_channel_words_match_rail`).
-#[cfg_attr(feature = "hfxo-39mhz", allow(dead_code))]
-pub(super) const fn channel_words(
-    hfxo_hz: u64,
-    iffreq_word: u64,
-    src2_denominator: u64,
-    dec0: u64,
-) -> ([u16; 16], [u32; 16]) {
-    let mut src = [0u16; 16];
-    let mut mix = [0u32; 16];
-    let mut i = 0;
-    while i < 16 {
-        let lo = lo_word(11 + i as u64, hfxo_hz) + iffreq_word;
-        let den = 2048 * src2_denominator;
-        src[i] = ((2 * lo * hfxo_hz + den) / (2 * den)) as u16;
-        mix[i] = ((2 * ((iffreq_word * dec0) << 26) + lo) / (2 * lo)) as u32;
-        i += 1;
-    }
-    (src, mix)
-}
-
-/// `SYNTH.FREQ` word of an O-QPSK channel (same formula as `synth_freq`).
-#[cfg_attr(feature = "hfxo-39mhz", allow(dead_code))]
-const fn lo_word(channel: u64, hfxo_hz: u64) -> u64 { ((2_405_000_000 + 5_000_000 * (channel - 11)) << 19) / hfxo_hz }
-
+/// `MODEM.SRCCHF`: the sample rate converter of the channel filter.
 const MODEM_SRCCHF: u32 = 0xB801_411C;
+
 /// `SRCCHF`: `INTOSR` | `SRCENABLE2`, ratio in `[26:12]`.
 const SRCCHF_FIXED: u32 = 0x8800_0000;
+
+/// `MODEM.DIGMIXCTRL`: the digital mixer.
 const MODEM_DIGMIXCTRL: u32 = 0xB801_413C;
+
 /// `DIGMIXCTRL`: `DIGMIXFB` | `DIGMIXMODE`, frequency in `[19:0]`.
 const DIGMIXCTRL_FIXED: u32 = 0x0050_0000;
-
-/// Channel-dependent PHY registers (called with the RSM off, before
-/// `SYNTH.FREQ` is written).
-pub(super) fn select_channel(channel: u8) {
-    let i = usize::from(channel.clamp(11, 26) - 11);
-    unsafe {
-        write(L.synth + SYNTH_CHCTRL, 0);
-        write(MODEM_SRCCHF, SRCCHF_FIXED | (u32::from(X.srcratio[i]) << 12));
-        write(MODEM_DIGMIXCTRL, DIGMIXCTRL_FIXED | X.digmixfreq[i]);
-    }
-}
 
 /// Static PHY + MAC-framing configuration, in ascending address order.
 /// `MODEM.SRCCHF`/`DIGMIXCTRL` are per channel ([`select_channel`]).
 pub(super) const INIT: &[(u32, u32)] = &[
-    (0xB8004004, 0x00000001),         // FRC.EN
-    (0xB800400C, 0x00148001),         // FRC.DFLCTRL
-    (0xB8004010, 0x0000407F),         // FRC.MAXLENGTH
-    (0xB8004020, 0x000000FF),         // FRC.WCNTCMP0
-    (0xB8004040, 0x00000000),         // FRC.BLOCKRAMADDR
-    (0xB8004048, 0x030407A0),         // FRC.CTRL
-    (0xB800404C, 0x00000060),         // FRC.RXCTRL
-    (0xB8004054, 0x0000001B),         // FRC.TRAILRXDATA
-    (0xB8004060, 0x00000000),         // FRC.PUNCTCTRL
-    (0xB80040A8, 0x00000007),         // FRC.AUTOCG
-    (0xB8004108, 0x00004000),         // FRC.FCD0
-    (0xB800410C, 0x00004CFF),         // FRC.FCD1
-    (0xB8004110, 0x00004100),         // FRC.FCD2
-    (0xB8004114, 0x00004DFF),         // FRC.FCD3
-    (0xB800C004, 0x00000001),         // AGC.EN
-    (0xB800C020, 0x01293214),         // AGC.CTRL0
-    (0xB800C024, 0x00004300),         // AGC.CTRL1
-    (0xB800C028, 0x03B380EC),         // AGC.CTRL2
-    (0xB800C02C, 0x51407543),         // AGC.CTRL3
-    (0xB800C030, 0xF8000FA0),         // AGC.CTRL4
-    (0xB800C034, 0x00004000),         // AGC.CTRL5
-    (0xB800C038, 0x0007AAA8),         // AGC.CTRL6
-    (0xB800C044, 0x0000022E),         // AGC.MANGAIN
-    (0xB800C054, 0x00303151),         // AGC.GAINRANGE
-    (0xB800C058, 0xE60D000E),         // AGC.AGCPERIOD0
-    (0xB800C05C, 0x0000002A),         // AGC.AGCPERIOD1
-    (0xB800C060, 0x0D0C0B08),         // AGC.HICNTREGION0
-    (0xB800C064, 0x0000000D),         // AGC.HICNTREGION1
-    (0xB800C068, 0x0002B6D1),         // AGC.STEPDWN
-    (0xB800C06C, X.agc_gainsteplim0), // AGC.GAINSTEPLIM0 (crystal)
-    (0xB800C070, 0x000010BA),         // AGC.GAINSTEPLIM1
-    (0xB800C088, 0x0000007F),         // AGC.PNRFATT5
-    (0xB800C08C, 0x00000000),         // AGC.PNRFATT6
-    (0xB800C090, 0x00000000),         // AGC.PNRFATT7
-    (0xB800C0BC, 0x00000003),         // AGC.MIRRORIF
-    (0xB800C0CC, 0x00000001),         // AGC.LNABOOST
-    (0xB8010004, 0x00000001),         // RFCRC.EN
-    (0xB8010020, 0x00008408),         // RFCRC.POLY
-    (0xB8014004, 0x00000001),         // MODEM.EN
-    (0xB8014048, 0x00000010),         // MODEM.MIXCTRL
-    (0xB801404C, 0x0413F920),         // MODEM.CTRL0
-    (0xB8014050, 0x00620007),         // MODEM.CTRL1
-    (0xB8014054, 0x00007038),         // MODEM.CTRL2
-    (0xB8014058, 0x00000000),         // MODEM.CTRL3
-    (0xB8014060, 0x0F016800),         // MODEM.CTRL5
-    (0xB8014064, 0x4024B840),         // MODEM.CTRL6
-    (0xB8014068, X.txbr),             // MODEM.TXBR (crystal)
-    (0xB801406C, 0x00000841),         // MODEM.RXBR
-    (0xB8014070, X.cf),               // MODEM.CF (crystal)
-    (0xB8014074, 0x000807B0),         // MODEM.PRE
-    (0xB8014078, 0x000000A7),         // MODEM.SYNC0
-    (0xB8014080, 0x00006323),         // MODEM.TIMING
-    (0xB8014084, 0x744AC39B),         // MODEM.DSSS0
-    (0xB8014088, 0x000F03F0),         // MODEM.MODINDEX
-    (0xB801408C, 0x60008000),         // MODEM.AFC
-    (0xB8014090, 0x00000ABE),         // MODEM.AFCADJLIM
-    (0xB8014094, 0x30100101),         // MODEM.SHAPING0
-    (0xB8014098, 0x7F7F7050),         // MODEM.SHAPING1
-    (0xB80140E0, 0x00000200),         // MODEM.ANARAMPCTRL
-    (0xB8014110, 0x00051E33),         // MODEM.DCCOMP
-    (0xB8014120, 0x00000B59),         // MODEM.INTAFC
-    (0xB8014124, 0x078304FF),         // MODEM.DSATHD0
-    (0xB801412C, 0x0C6606FF),         // MODEM.DSATHD2
-    (0xB8014130, 0x078304FF),         // MODEM.DSATHD3
-    (0xB8014134, 0x03FF1388),         // MODEM.DSATHD4
-    (0xB8014138, 0xF00A2090),         // MODEM.DSACTRL
-    (0xB8014140, 0x00000000),         // MODEM.VITERBIDEMOD
-    (0xB8014148, 0x50000000),         // MODEM.VTCORRCFG1
-    (0xB801414C, 0x00003B80),         // MODEM.VTTRACK
-    (0xB801415C, 0x00001E00),         // MODEM.CGCLKSTOP
-    (0xB801416C, 0xC00C1400),         // MODEM.LONGRANGE1
-    (0xB8014170, 0x28211A14),         // MODEM.LONGRANGE2
-    (0xB8014174, 0x423B342E),         // MODEM.LONGRANGE3
-    (0xB8014178, 0x55435049),         // MODEM.LONGRANGE4
-    (0xB801417C, 0x0CBA9876),         // MODEM.LONGRANGE5
-    (0xB8014180, 0x00007323),         // MODEM.LONGRANGE6
-    (0xB8014188, 0x64282117),         // MODEM.COH0
-    (0xB801418C, 0x001A1714),         // MODEM.COH1
-    (0xB8014190, 0x7DC80420),         // MODEM.COH2
-    (0xB8014194, 0x093A20A1),         // MODEM.COH3
-    (0xB80141A8, 0x00000029),         // MODEM.DIGIGAINCTRL
-    (0xB80141B4, 0x00200000),         // MODEM.REALTIMCFE
-    (0xB80141C4, X.antswctrl1),       // MODEM.ANTSWCTRL1 (crystal)
-    (0xB80141D0, 0x00000000),         // MODEM.TRECPMPATT
-    (0xB80141D4, 0x000000D0),         // MODEM.TRECPMDET
-    (0xB80141D8, 0x00020000),         // MODEM.TRECSCFG
-    (0xB80141E4, X.chfcoe[0]),        // MODEM.CHFCOE00 (crystal)
-    (0xB80141E8, X.chfcoe[1]),        // MODEM.CHFCOE01 (crystal)
-    (0xB80141EC, X.chfcoe[2]),        // MODEM.CHFCOE02 (crystal)
-    (0xB80141F0, X.chfcoe[3]),        // MODEM.CHFCOE03 (crystal)
-    (0xB80141F4, X.chfcoe[4]),        // MODEM.CHFCOE04 (crystal)
-    (0xB80141F8, X.chfcoe[5]),        // MODEM.CHFCOE05 (crystal)
-    (0xB80141FC, X.chfcoe[6]),        // MODEM.CHFCOE06 (crystal)
-    (0xB8014200, X.chfcoe[0]),        // MODEM.CHFCOE10 (crystal)
-    (0xB8014204, X.chfcoe[1]),        // MODEM.CHFCOE11 (crystal)
-    (0xB8014208, X.chfcoe[2]),        // MODEM.CHFCOE12 (crystal)
-    (0xB801420C, X.chfcoe[3]),        // MODEM.CHFCOE13 (crystal)
-    (0xB8014210, X.chfcoe[4]),        // MODEM.CHFCOE14 (crystal)
-    (0xB8014214, X.chfcoe[5]),        // MODEM.CHFCOE15 (crystal)
-    (0xB8014218, X.chfcoe[6]),        // MODEM.CHFCOE16 (crystal)
-    (0xB8014224, 0x0000002C),         // MODEM.FRMSCHTIME
-    (0xB8014228, 0x3675EE07),         // MODEM.PREFILTCOEFF
-    (0xB801422C, 0x40001860),         // MODEM.RXRESTART
-    (0xB8014238, 0x00000001),         // MODEM.SQI
-    (0xB8014244, 0x00000014),         // MODEM.PHDMODANTDIV
-    (0xB801424C, 0x04000008),         // MODEM.PHDMODCTRL
-    (0xB8014278, P.ircal),            // MODEM.IRCALCOEFWR0 (PA; HP: DEVINFO overrides)
-    (0xB801427C, P.ircal),            // MODEM.IRCALCOEFWR1 (PA; HP: DEVINFO overrides)
-    (0xB8014280, 0x00000000),         // MODEM.ADCTRL1
-    (0xB8014284, 0x00000081),         // MODEM.ADCTRL2
-    (0xB8014308, 0x00000100),         // MODEM.ADFSM21
-    (0xB8014400, 0x00000001),         // MODEM.SPARE
-    (0xB8018004, 0x00000001),         // SYNTH.EN
-    (0xB8018038, X.iffreq),           // SYNTH.IFFREQ (crystal)
-    (0xB8018058, P.vcogain),          // SYNTH.VCOGAIN (die)
-    (0xB801809C, 0x000240EB),         // SYNTH.LPFCTRL1CAL
-    (0xB80180A0, 0x00037870),         // SYNTH.LPFCTRL1RX
-    (0xB80180A4, 0x0000C0D5),         // SYNTH.LPFCTRL1TX
-    (0xB80180A8, P.lpfctrl2rx),       // SYNTH.LPFCTRL2RX (die)
-    (0xB80180AC, P.lpfctrl2tx),       // SYNTH.LPFCTRL2TX (die)
-    (0xB80180B0, 0x02000300),         // SYNTH.DSMCTRLRX
-    (0xB80180B4, 0x01000037),         // SYNTH.DSMCTRLTX
-    (0xB8020004, 0x00000001),         // RAC.EN
-    (0xB8020014, 0x08000380),         // RAC.CTRL (SEQCLKDIS, CPUWAITDIS=0)
-    (0xB802003C, 0x00000011),         // RAC.SEQCTRL
-    (0xB8020054, 0x01061A7F),         // RAC.STCTRL
-    (0xB802009C, 0x02000C00),         // RAC.SYNTHREGCTRL
-    (0xB80200A0, P.vcoctrl),          // RAC.VCOCTRL (die)
-    (0xB80200A4, 0x00004000),         // RAC.CHPCTRL
-    (0xB80200B4, 0x0E200000),         // RAC.IFPGACTRL
-    (0xB80200C0, 0x00000400),         // RAC.ANTDIV
-    (0xB80200C4, P.auxadctrim),       // RAC.AUXADCTRIM (die)
-    (0xB80200EC, 0x11512F2C),         // RAC.IFADCTRIM0
-    (0xB80200F0, 0x0000012B),         // RAC.IFADCTRIM1
-    (0xB80200F4, P.ifadccal),         // RAC.IFADCCAL (die)
-    (0xB8020100, P.lnamixtrim0),      // RAC.LNAMIXTRIM0 (RF path)
+    (0xB800_4004, 0x0000_0001),           // FRC.EN
+    (0xB800_400C, 0x0014_8001),           // FRC.DFLCTRL
+    (0xB800_4010, 0x0000_407F),           // FRC.MAXLENGTH
+    (0xB800_4020, 0x0000_00FF),           // FRC.WCNTCMP0
+    (0xB800_4040, 0x0000_0000),           // FRC.BLOCKRAMADDR
+    (0xB800_4048, 0x0304_07A0),           // FRC.CTRL
+    (0xB800_404C, 0x0000_0060),           // FRC.RXCTRL
+    (0xB800_4054, 0x0000_001B),           // FRC.TRAILRXDATA
+    (0xB800_4060, 0x0000_0000),           // FRC.PUNCTCTRL
+    (0xB800_40A8, 0x0000_0007),           // FRC.AUTOCG
+    (0xB800_4108, 0x0000_4000),           // FRC.FCD0
+    (0xB800_410C, 0x0000_4CFF),           // FRC.FCD1
+    (0xB800_4110, 0x0000_4100),           // FRC.FCD2
+    (0xB800_4114, 0x0000_4DFF),           // FRC.FCD3
+    (0xB800_C004, 0x0000_0001),           // AGC.EN
+    (0xB800_C020, 0x0129_3214),           // AGC.CTRL0
+    (0xB800_C024, 0x0000_4300),           // AGC.CTRL1
+    (0xB800_C028, 0x03B3_80EC),           // AGC.CTRL2
+    (0xB800_C02C, 0x5140_7543),           // AGC.CTRL3
+    (0xB800_C030, 0xF800_0FA0),           // AGC.CTRL4
+    (0xB800_C034, 0x0000_4000),           // AGC.CTRL5
+    (0xB800_C038, 0x0007_AAA8),           // AGC.CTRL6
+    (0xB800_C044, 0x0000_022E),           // AGC.MANGAIN
+    (0xB800_C054, 0x0030_3151),           // AGC.GAINRANGE
+    (0xB800_C058, 0xE60D_000E),           // AGC.AGCPERIOD0
+    (0xB800_C05C, 0x0000_002A),           // AGC.AGCPERIOD1
+    (0xB800_C060, 0x0D0C_0B08),           // AGC.HICNTREGION0
+    (0xB800_C064, 0x0000_000D),           // AGC.HICNTREGION1
+    (0xB800_C068, 0x0002_B6D1),           // AGC.STEPDWN
+    (0xB800_C06C, XTAL.agc_gainsteplim0), // AGC.GAINSTEPLIM0 (crystal)
+    (0xB800_C070, 0x0000_10BA),           // AGC.GAINSTEPLIM1
+    (0xB800_C088, 0x0000_007F),           // AGC.PNRFATT5
+    (0xB800_C08C, 0x0000_0000),           // AGC.PNRFATT6
+    (0xB800_C090, 0x0000_0000),           // AGC.PNRFATT7
+    (0xB800_C0BC, 0x0000_0003),           // AGC.MIRRORIF
+    (0xB800_C0CC, 0x0000_0001),           // AGC.LNABOOST
+    (0xB801_0004, 0x0000_0001),           // RFCRC.EN
+    (0xB801_0020, 0x0000_8408),           // RFCRC.POLY
+    (0xB801_4004, 0x0000_0001),           // MODEM.EN
+    (0xB801_4048, 0x0000_0010),           // MODEM.MIXCTRL
+    (0xB801_404C, 0x0413_F920),           // MODEM.CTRL0
+    (0xB801_4050, 0x0062_0007),           // MODEM.CTRL1
+    (0xB801_4054, 0x0000_7038),           // MODEM.CTRL2
+    (0xB801_4058, 0x0000_0000),           // MODEM.CTRL3
+    (0xB801_4060, 0x0F01_6800),           // MODEM.CTRL5
+    (0xB801_4064, 0x4024_B840),           // MODEM.CTRL6
+    (0xB801_4068, XTAL.txbr),             // MODEM.TXBR (crystal)
+    (0xB801_406C, 0x0000_0841),           // MODEM.RXBR
+    (0xB801_4070, XTAL.cf),               // MODEM.CF (crystal)
+    (0xB801_4074, 0x0008_07B0),           // MODEM.PRE
+    (0xB801_4078, 0x0000_00A7),           // MODEM.SYNC0
+    (0xB801_4080, 0x0000_6323),           // MODEM.TIMING
+    (0xB801_4084, 0x744A_C39B),           // MODEM.DSSS0
+    (0xB801_4088, 0x000F_03F0),           // MODEM.MODINDEX
+    (0xB801_408C, 0x6000_8000),           // MODEM.AFC
+    (0xB801_4090, 0x0000_0ABE),           // MODEM.AFCADJLIM
+    (0xB801_4094, 0x3010_0101),           // MODEM.SHAPING0
+    (0xB801_4098, 0x7F7F_7050),           // MODEM.SHAPING1
+    (0xB801_40E0, 0x0000_0200),           // MODEM.ANARAMPCTRL
+    (0xB801_4110, 0x0005_1E33),           // MODEM.DCCOMP
+    (0xB801_4120, 0x0000_0B59),           // MODEM.INTAFC
+    (0xB801_4124, 0x0783_04FF),           // MODEM.DSATHD0
+    (0xB801_412C, 0x0C66_06FF),           // MODEM.DSATHD2
+    (0xB801_4130, 0x0783_04FF),           // MODEM.DSATHD3
+    (0xB801_4134, 0x03FF_1388),           // MODEM.DSATHD4
+    (0xB801_4138, 0xF00A_2090),           // MODEM.DSACTRL
+    (0xB801_4140, 0x0000_0000),           // MODEM.VITERBIDEMOD
+    (0xB801_4148, 0x5000_0000),           // MODEM.VTCORRCFG1
+    (0xB801_414C, 0x0000_3B80),           // MODEM.VTTRACK
+    (0xB801_415C, 0x0000_1E00),           // MODEM.CGCLKSTOP
+    (0xB801_416C, 0xC00C_1400),           // MODEM.LONGRANGE1
+    (0xB801_4170, 0x2821_1A14),           // MODEM.LONGRANGE2
+    (0xB801_4174, 0x423B_342E),           // MODEM.LONGRANGE3
+    (0xB801_4178, 0x5543_5049),           // MODEM.LONGRANGE4
+    (0xB801_417C, 0x0CBA_9876),           // MODEM.LONGRANGE5
+    (0xB801_4180, 0x0000_7323),           // MODEM.LONGRANGE6
+    (0xB801_4188, 0x6428_2117),           // MODEM.COH0
+    (0xB801_418C, 0x001A_1714),           // MODEM.COH1
+    (0xB801_4190, 0x7DC8_0420),           // MODEM.COH2
+    (0xB801_4194, 0x093A_20A1),           // MODEM.COH3
+    (0xB801_41A8, 0x0000_0029),           // MODEM.DIGIGAINCTRL
+    (0xB801_41B4, 0x0020_0000),           // MODEM.REALTIMCFE
+    (0xB801_41C4, XTAL.antswctrl1),       // MODEM.ANTSWCTRL1 (crystal)
+    (0xB801_41D0, 0x0000_0000),           // MODEM.TRECPMPATT
+    (0xB801_41D4, 0x0000_00D0),           // MODEM.TRECPMDET
+    (0xB801_41D8, 0x0002_0000),           // MODEM.TRECSCFG
+    (0xB801_41E4, XTAL.chfcoe[0]),        // MODEM.CHFCOE00 (crystal)
+    (0xB801_41E8, XTAL.chfcoe[1]),        // MODEM.CHFCOE01 (crystal)
+    (0xB801_41EC, XTAL.chfcoe[2]),        // MODEM.CHFCOE02 (crystal)
+    (0xB801_41F0, XTAL.chfcoe[3]),        // MODEM.CHFCOE03 (crystal)
+    (0xB801_41F4, XTAL.chfcoe[4]),        // MODEM.CHFCOE04 (crystal)
+    (0xB801_41F8, XTAL.chfcoe[5]),        // MODEM.CHFCOE05 (crystal)
+    (0xB801_41FC, XTAL.chfcoe[6]),        // MODEM.CHFCOE06 (crystal)
+    (0xB801_4200, XTAL.chfcoe[0]),        // MODEM.CHFCOE10 (crystal)
+    (0xB801_4204, XTAL.chfcoe[1]),        // MODEM.CHFCOE11 (crystal)
+    (0xB801_4208, XTAL.chfcoe[2]),        // MODEM.CHFCOE12 (crystal)
+    (0xB801_420C, XTAL.chfcoe[3]),        // MODEM.CHFCOE13 (crystal)
+    (0xB801_4210, XTAL.chfcoe[4]),        // MODEM.CHFCOE14 (crystal)
+    (0xB801_4214, XTAL.chfcoe[5]),        // MODEM.CHFCOE15 (crystal)
+    (0xB801_4218, XTAL.chfcoe[6]),        // MODEM.CHFCOE16 (crystal)
+    (0xB801_4224, 0x0000_002C),           // MODEM.FRMSCHTIME
+    (0xB801_4228, 0x3675_EE07),           // MODEM.PREFILTCOEFF
+    (0xB801_422C, 0x4000_1860),           // MODEM.RXRESTART
+    (0xB801_4238, 0x0000_0001),           // MODEM.SQI
+    (0xB801_4244, 0x0000_0014),           // MODEM.PHDMODANTDIV
+    (0xB801_424C, 0x0400_0008),           // MODEM.PHDMODCTRL
+    (0xB801_4278, PA.ircal),              // MODEM.IRCALCOEFWR0 (PA; HP: DEVINFO overrides)
+    (0xB801_427C, PA.ircal),              // MODEM.IRCALCOEFWR1 (PA; HP: DEVINFO overrides)
+    (0xB801_4280, 0x0000_0000),           // MODEM.ADCTRL1
+    (0xB801_4284, 0x0000_0081),           // MODEM.ADCTRL2
+    (0xB801_4308, 0x0000_0100),           // MODEM.ADFSM21
+    (0xB801_4400, 0x0000_0001),           // MODEM.SPARE
+    (0xB801_8004, 0x0000_0001),           // SYNTH.EN
+    (0xB801_8038, XTAL.iffreq),           // SYNTH.IFFREQ (crystal)
+    (0xB801_8058, PA.vcogain),            // SYNTH.VCOGAIN (die)
+    (0xB801_809C, 0x0002_40EB),           // SYNTH.LPFCTRL1CAL
+    (0xB801_80A0, 0x0003_7870),           // SYNTH.LPFCTRL1RX
+    (0xB801_80A4, 0x0000_C0D5),           // SYNTH.LPFCTRL1TX
+    (0xB801_80A8, PA.lpfctrl2rx),         // SYNTH.LPFCTRL2RX (die)
+    (0xB801_80AC, PA.lpfctrl2tx),         // SYNTH.LPFCTRL2TX (die)
+    (0xB801_80B0, 0x0200_0300),           // SYNTH.DSMCTRLRX
+    (0xB801_80B4, 0x0100_0037),           // SYNTH.DSMCTRLTX
+    (0xB802_0004, 0x0000_0001),           // RAC.EN
+    (0xB802_0014, 0x0800_0380),           // RAC.CTRL (SEQCLKDIS, CPUWAITDIS=0)
+    (0xB802_003C, 0x0000_0011),           // RAC.SEQCTRL
+    (0xB802_0054, 0x0106_1A7F),           // RAC.STCTRL
+    (0xB802_009C, 0x0200_0C00),           // RAC.SYNTHREGCTRL
+    (0xB802_00A0, PA.vcoctrl),            // RAC.VCOCTRL (die)
+    (0xB802_00A4, 0x0000_4000),           // RAC.CHPCTRL
+    (0xB802_00B4, 0x0E20_0000),           // RAC.IFPGACTRL
+    (0xB802_00C0, 0x0000_0400),           // RAC.ANTDIV
+    (0xB802_00C4, PA.auxadctrim),         // RAC.AUXADCTRIM (die)
+    (0xB802_00EC, 0x1151_2F2C),           // RAC.IFADCTRIM0
+    (0xB802_00F0, 0x0000_012B),           // RAC.IFADCTRIM1
+    (0xB802_00F4, PA.ifadccal),           // RAC.IFADCCAL (die)
+    (0xB802_0100, PA.lnamixtrim0),        // RAC.LNAMIXTRIM0 (RF path)
     #[cfg(feature = "efr32mg24-pa10")]
-    (0xB8020104, 0x00000150), // RAC.LNAMIXTRIM1 (RF path 1)
-    (0xB8020108, 0x545043D0),         // RAC.LNAMIXTRIM2
-    (0xB802010C, P.lnamixtrim3),      // RAC.LNAMIXTRIM3 (die)
-    (0xB8020110, P.lnamixtrim4),      // RAC.LNAMIXTRIM4 (die)
+    (0xB802_0104, 0x0000_0150), // RAC.LNAMIXTRIM1 (RF path 1)
+    (0xB802_0108, 0x5450_43D0),           // RAC.LNAMIXTRIM2
+    (0xB802_010C, PA.lnamixtrim3),        // RAC.LNAMIXTRIM3 (die)
+    (0xB802_0110, PA.lnamixtrim4),        // RAC.LNAMIXTRIM4 (die)
     #[cfg(feature = "efr32mg24-pa10")]
-    (0xB8020120, 0x000000A4), // RAC.PATRIM0 (MP PA)
-    (0xB8020124, 0x00034373),         // RAC.PATRIM1
-    (0xB8020128, P.patrim2),          // RAC.PATRIM2 (PA)
-    (0xB802012C, P.patrim3),          // RAC.PATRIM3 (PA)
-    (0xB8020134, P.patrim5),          // RAC.PATRIM5 (PA)
-    (0xB8020148, P.pgatrim),          // RAC.PGATRIM (die)
-    (0xB802014C, P.pgacal),           // RAC.PGACAL (die)
-    (0xB8020154, 0x30111A17),         // RAC.RFBIASCAL
-    (0xB8020158, 0x00040004),         // RAC.RFBIASCTRL
-    (0xB8020174, 0x0C1B8169),         // RAC.SYTRIM0
-    (0xB8020178, P.sytrim1),          // RAC.SYTRIM1 (PA)
-    (0xB8020188, 0x00000050),         // RAC.SYMMDCTRL
-    (0xB8020198, 0x00000770),         // RAC.XORETIMECTRL
+    (0xB802_0120, 0x0000_00A4), // RAC.PATRIM0 (MP PA)
+    (0xB802_0124, 0x0003_4373),           // RAC.PATRIM1
+    (0xB802_0128, PA.patrim2),            // RAC.PATRIM2 (PA)
+    (0xB802_012C, PA.patrim3),            // RAC.PATRIM3 (PA)
+    (0xB802_0134, PA.patrim5),            // RAC.PATRIM5 (PA)
+    (0xB802_0148, PA.pgatrim),            // RAC.PGATRIM (die)
+    (0xB802_014C, PA.pgacal),             // RAC.PGACAL (die)
+    (0xB802_0154, 0x3011_1A17),           // RAC.RFBIASCAL
+    (0xB802_0158, 0x0004_0004),           // RAC.RFBIASCTRL
+    (0xB802_0174, 0x0C1B_8169),           // RAC.SYTRIM0
+    (0xB802_0178, PA.sytrim1),            // RAC.SYTRIM1 (PA)
+    (0xB802_0188, 0x0000_0050),           // RAC.SYMMDCTRL
+    (0xB802_0198, 0x0000_0770),           // RAC.XORETIMECTRL
 ];
 
 // ---- Per-state analog values ----------------------------------------------
@@ -531,7 +435,7 @@ const RAC_STATE_REGS: [u32; STATE_REGS] = [
     0xB802_0130, // RAC.PATRIM4
     0xB802_0150, // RAC.PGACTRL
     0xB802_015C, // RAC.RADIOEN
-    P.rfpathen,  // RAC.RFPATHEN0 (HP) / RFPATHEN1 (MP)
+    PA.rfpathen, // RAC.RFPATHEN0 (HP) / RFPATHEN1 (MP)
     0xB802_0168, // RAC.RX
     0xB802_016C, // RAC.TX
     0xB802_0180, // RAC.SYEN
@@ -539,21 +443,30 @@ const RAC_STATE_REGS: [u32; STATE_REGS] = [
     0xB802_01A0, // RAC.AGCOVERWRITE0
     0xB802_01A4, // RAC.AGCOVERWRITE1
 ];
+
+/// `SYNTH.VCDACCTRL`, the VCO control voltage DAC (per state).
 const SYNTH_VCDACCTRL: u32 = 0xB801_802C;
+
+/// `SYNTH.VCORANGE` (per state).
 const SYNTH_VCORANGE: u32 = 0xB801_8054;
+
 /// `MODEM.IRCAL`: `IRCORREN` | `IRCALEN` in RX only.
 const MODEM_IRCAL: u32 = 0xB801_4270;
+
 /// `MODEM.PADEBUG`; RAIL sets `ENMANPAPOWER` | `ENMANPASELSLICE`
 /// ([`PADEBUG_MANUAL`]) when it powers the PA up and keeps it through TX:
 /// the PA then takes slice and power from `RAC.PACTRL` instead of the
 /// MODEM ramp.
 const MODEM_PADEBUG: u32 = 0xB801_41B0;
-#[cfg_attr(feature = "efr32mg24-pa10", allow(dead_code))]
+
+/// `ENMANPAPOWER` | `ENMANPASELSLICE`.
+#[cfg_attr(feature = "efr32mg24-pa10", expect(dead_code, reason = "only the HP PA takes manual slice and power"))]
 const PADEBUG_MANUAL: u32 = 0x1800;
 
 /// `RAC.PAENCTRL.INVRAMPCLK`; `PARAMP` is driven by [`pa_ramp_up`].
 const PAENCTRL_IDLE: u32 = 0x0001_0000;
 
+/// Idle: every RF block off.
 #[rustfmt::skip]
 pub(super) const IDLE: AnalogState = AnalogState {
     regs: &RAC_STATE_REGS,
@@ -571,6 +484,7 @@ pub(super) const IDLE: AnalogState = AnalogState {
     ],
 };
 
+/// RX search.
 #[rustfmt::skip]
 pub(super) const RX: AnalogState = AnalogState {
     regs: &RAC_STATE_REGS,
@@ -593,16 +507,17 @@ pub(super) const RX: AnalogState = AnalogState {
 /// locked.
 const TX_PA_BIAS: u32 = 0x0001_0000;
 
+/// TX, with the PA off until [`pa_ramp_up`].
 #[rustfmt::skip]
 pub(super) const TX: AnalogState = AnalogState {
     regs: &RAC_STATE_REGS,
     values: [
         0x0010_0600, PAENCTRL_IDLE, 0x0000_001E, 0x0000_0008,
-        P.tx_patrim4, 0x00A2_80C1, 0x0000_0007, 0x0000_0042,
+        PA.tx_patrim4, 0x00A2_80C1, 0x0000_0007, 0x0000_0042,
         0x0006_00A0, TX_PA_BIAS,   0x0000_077B, 0x0000_080E,
         // RAIL holds the LNA at manual maximum attenuation while it
         // transmits (shared antenna path).
-        0x0000_0003, P.tx_agcoverwrite1,
+        0x0000_0003, PA.tx_agcoverwrite1,
     ],
     extra: &[
         (SYNTH_VCDACCTRL, 0xA5),
@@ -616,7 +531,7 @@ pub(super) const TX: AnalogState = AnalogState {
 // ---- PA power ---------------------------------------------------------------
 
 /// `(deci-dBm, MODEM.RAMPLEV, RAC.PACTRL)` as programmed by GSDK 4.5.0
-/// `RAIL_SetTxPowerDbm` on the BRD4187A (2P4GIG_HP, 3.3 V, RAIL ramp 6 us),
+/// `RAIL_SetTxPowerDbm` on the BRD4187A (`2P4GIG_HP`, 3.3 V, RAIL ramp 6 us),
 /// with RAIL's reported output power. `PACTRL` holds `TXPASELSLICE[15:12]`
 /// and `TXPAPOWER[7:4]`; the ramp level is the per-die DEVINFO byte of that
 /// slice ([`DEVINFO_RAMPLEV`]), the column is the captured die's value and
@@ -656,7 +571,7 @@ pub(super) const TX_POWER: &[(i16, u8, u16)] = &[
 ];
 
 /// `(deci-dBm, MODEM.RAMPLEV, MODEM.RAMPCTRL)` as programmed by GSDK 4.5.0
-/// `RAIL_SetTxPowerDbm` on the EK2703A (EFR32MG24B210, 2P4GIG_HIGHEST = MP
+/// `RAIL_SetTxPowerDbm` on the EK2703A (EFR32MG24B210, `2P4GIG_HIGHEST` = MP
 /// PA, 3.3 V, RAIL ramp 10 us), RAIL raw levels 0..=79, with RAIL's
 /// reported output power (its PA-curve estimate). The MP PA takes its
 /// power from the MODEM ramp (`PADEBUG` stays 0, `PACTRL` holds only
@@ -690,66 +605,20 @@ pub(super) const TX_POWER: &[(i16, u8, u16)] = &[
 /// captured die `D6 D5 D5 D5 D5 D4 D3 D3 D2 D2 D1 D0`, exactly the
 /// `MODEM.RAMPLEV` RAIL programs for each slice).
 #[cfg(not(feature = "efr32mg24-pa10"))]
-pub(super) const DEVINFO_RAMPLEV: u32 = 0x0FE0_8250;
+pub(super) const DEVINFO_RAMPLEV: usize = 0x0FE0_8250;
 
 /// `MODEM.RAMPLEV` offset (0xCC on xG22).
 const MODEM_RAMPLEV: u32 = 0xDC;
+
+/// `RAC.PACTRL`: the PA's slice and power selection.
 const RAC_PACTRL: u32 = 0xB802_01C8;
+
 /// `PACTRL.TXPASELPREDRVREGVDDPA`: set by RAIL in TX only.
 const PACTRL_TX: u32 = 1 << 10;
-
-/// Ramp level of a `PACTRL` setting: the slice's DEVINFO byte, else
-/// `fallback`.
-#[cfg(not(feature = "efr32mg24-pa10"))]
-fn ramp_level(pa: u16, fallback: u8) -> u8 {
-    let slice = u32::from((pa >> 12) & 0xF);
-    if slice == 0 {
-        return fallback;
-    }
-    let address = DEVINFO_RAMPLEV + slice - 1;
-    // SAFETY: DEVINFO is a read-only information page; byte reads are
-    // allowed anywhere in it.
-    let level = unsafe { core::ptr::read_volatile(address as *const u8) };
-    if level == 0xFF { fallback } else { level }
-}
-
-/// Program a [`TX_POWER`] entry: all three ramp levels and the idle
-/// `PACTRL` (slice and power).
-#[cfg(not(feature = "efr32mg24-pa10"))]
-pub(super) fn write_tx_power(ramplev: u8, pa: u16) {
-    let lev = u32::from(ramp_level(pa, ramplev));
-    unsafe {
-        write(L.modem + MODEM_RAMPLEV, lev | (lev << 8) | (lev << 16));
-        write(RAC_PACTRL, u32::from(pa));
-    }
-}
-
-/// `PACTRL` for TX (after [`TX`] was applied).
-#[cfg(not(feature = "efr32mg24-pa10"))]
-pub(super) fn tx_state_power(ddbm: i16) {
-    let (_, _, pa) = super::tx_power_entry(ddbm);
-    unsafe { write(RAC_PACTRL, u32::from(pa) | PACTRL_TX) };
-}
 
 /// `MODEM.RAMPCTRL` (0x555 at reset, which the HP capture kept).
 #[cfg(feature = "efr32mg24-pa10")]
 const MODEM_RAMPCTRL: u32 = 0xD8;
-
-/// Program a [`TX_POWER`] entry of the MP PA: the three ramp levels and
-/// the ramp rate; `PACTRL` carries no slice or power.
-#[cfg(feature = "efr32mg24-pa10")]
-pub(super) fn write_tx_power(ramplev: u8, rampctrl: u16) {
-    let lev = u32::from(ramplev);
-    unsafe {
-        write(L.modem + MODEM_RAMPLEV, lev | (lev << 8) | (lev << 16));
-        write(L.modem + MODEM_RAMPCTRL, u32::from(rampctrl));
-        write(RAC_PACTRL, 0);
-    }
-}
-
-/// `PACTRL` for TX on the MP PA: `TXPASELPREDRVREGVDDPA` only.
-#[cfg(feature = "efr32mg24-pa10")]
-pub(super) fn tx_state_power(_ddbm: i16) { unsafe { write(RAC_PACTRL, PACTRL_TX) }; }
 
 // ---- PA power ramp ----------------------------------------------------------
 //
@@ -771,82 +640,375 @@ pub(super) fn tx_state_power(_ddbm: i16) { unsafe { write(RAC_PACTRL, PACTRL_TX)
 // at every power level. As on xG21, the CPU drives the ramp at the end of
 // a held `TXWARM` and in a held `TXPD`.
 
+/// `RAC.RFSTATUS`.
 const RAC_RFSTATUS: u32 = 0xB802_00AC;
+
+/// `RFSTATUS.MODRAMPUPDONE`: the MODEM's PA ramp is up.
 const RFSTATUS_MODRAMPUPDONE: u32 = 1 << 0;
+
+/// `RAC.PAENCTRL`.
 const RAC_PAENCTRL: u32 = 0xB802_00B8;
+
+/// `PAENCTRL.PARAMP`: the PA follows the ramp.
 const PAENCTRL_PARAMP: u32 = 1 << 8;
+
+/// `RAC.TX`: the TX analog enables.
 const RAC_TX: u32 = 0xB802_016C;
+
 /// Bounded wait for `MODRAMPUPDONE`. HP: RAIL reports a 6 us ramp
 /// (`MODEM.RAMPCTRL` 0x555). MP: RAIL ramps over 10 us and slower at low
 /// levels (`RAMPCTRL` 0x999; up to 36 us between sampled steps).
 #[cfg(not(feature = "efr32mg24-pa10"))]
 const PA_RAMP_US: u32 = 30;
+
+/// Bounded wait for `MODRAMPUPDONE` (MP, see the HP value).
 #[cfg(feature = "efr32mg24-pa10")]
 const PA_RAMP_US: u32 = 60;
+
 /// `PACTRL.TXPASLICERST`.
 const PACTRL_SLICERST: u32 = 1 << 16;
+
 /// Step 1 (HP): `TXPAENREG`, `TXPAENBLEEDPREDRVREG`, `TXPAENBLEEDREG`,
 /// `SYCHPBIASTRIMBUFTX`, `TXPAEN20DBMVMID`, `ENPAPOWER`, `ENPASELSLICE`.
 #[cfg(not(feature = "efr32mg24-pa10"))]
 const TX_PA_PRESTAGE: u32 = 0xC401_3001;
+
 /// Step 2 and `TXPD` (HP): adds `TXPAENRAMPCLK`, `TXPAENPAOUT`,
 /// `TXPAENPREDRVREG` and the 20 dBm stages (bits 22..25).
 #[cfg(not(feature = "efr32mg24-pa10"))]
 const TX_PA_RAMP: u32 = 0xC3C1_F003;
+
 /// Step 3 (HP): steady TX.
 #[cfg(not(feature = "efr32mg24-pa10"))]
 const TX_PA_ON: u32 = 0xC3C1_C001;
+
 /// HP: slice and power come from `PACTRL` (manual), not the ramp.
 #[cfg(not(feature = "efr32mg24-pa10"))]
 const TX_PADEBUG: u32 = PADEBUG_MANUAL;
+
 /// Step 1 (MP): as HP without the 20 dBm `VMID`.
 #[cfg(feature = "efr32mg24-pa10")]
 const TX_PA_PRESTAGE: u32 = 0xC001_3001;
+
 /// Step 2 and `TXPD` (MP): `TXPAENRAMPCLK`, `TXPAENPAOUT`,
 /// `TXPAENPREDRVREG`, `TXPAEN10DBM` and `TXPAEN10DBMPREDRV`.
 #[cfg(feature = "efr32mg24-pa10")]
 const TX_PA_RAMP: u32 = 0xC029_F003;
-/// Step 3 (MP): steady TX (RAIL `0xC029C001`).
+
+/// Step 3 (MP): steady TX (RAIL `0xC029_C001`).
 #[cfg(feature = "efr32mg24-pa10")]
 const TX_PA_ON: u32 = 0xC029_C001;
+
 /// MP: the level comes from the MODEM ramp (`RAMPLEV`), `PADEBUG` stays 0.
 #[cfg(feature = "efr32mg24-pa10")]
 const TX_PADEBUG: u32 = 0;
+
 /// RAIL: pre-stage 11..40 us, ramp clock 11..35 us; the longer values.
 /// [`pa_prestage`] runs this long before [`pa_ramp_start`].
 pub(super) const PA_PRESTAGE_US: u32 = 40;
+
+/// How long the ramp clock runs at least.
 const PA_RAMP_CLK_US: u32 = 16;
+
 /// Time from [`pa_ramp_start`] to a steady PA: the ramp clock. The ramp
 /// itself is shorter (RAIL: 6 us HP, 10 us MP); [`pa_ramp_finish`] waits
 /// for a slower one, up to [`PA_RAMP_US`].
-#[cfg_attr(not(feature = "isr-ack"), allow(dead_code))]
+#[cfg_attr(not(feature = "isr-ack"), expect(dead_code, reason = "only the `isr-ack` ACK transmission uses it"))]
 pub(super) const PA_RAMP_LEAD_US: u32 = PA_RAMP_CLK_US;
+
+/// The driver holds `TXPD` and calls [`pa_ramp_down`] there.
+pub(super) const PA_RAMP_IN_TXPD: bool = true;
+
+/// `RAC.TX` with the PA regulators off and their bleeders on (RAIL's
+/// `TXPD` exit, HP frame snapshot `0xC3C1_3000`), then the idle value.
+const TX_BLEED: u32 = (TX_PA_ON & !(TX_PAENREG | TX_PAENPAOUT | TX_PAENPREDRVREG)) | TX_PABLEEDERS;
+
+/// `RAC.TX.TXPAENREG`: the PA regulator.
+const TX_PAENREG: u32 = 1 << 0;
+
+/// `RAC.TX.TXPAENPAOUT`: the PA output stage.
+const TX_PAENPAOUT: u32 = 1 << 14;
+
+/// `RAC.TX.TXPAENPREDRVREG`: the pre-driver regulator.
+const TX_PAENPREDRVREG: u32 = 1 << 15;
+
+/// `TXPAENBLEEDPREDRVREG` | `TXPAENBLEEDREG`.
+const TX_PABLEEDERS: u32 = 0x3000;
+
+#[cfg(not(feature = "efr32mg24-pa10"))]
+const _: () = assert!(TX_BLEED == 0xC3C1_3000, "the HP `TXPD` exit is RAIL's");
+
+/// `RAC.AGCOVERWRITE0`.
+const RAC_AGCOVERWRITE0: u32 = 0xB802_01A0;
+
+/// `RAC.AGCOVERWRITE1`.
+const RAC_AGCOVERWRITE1: u32 = 0xB802_01A4;
+
+// `tx_done` restores these entries of the idle state by index.
+const _: () = assert!(
+    RAC_STATE_REGS[9] == RAC_TX && RAC_STATE_REGS[12] == RAC_AGCOVERWRITE0 && RAC_STATE_REGS[13] == RAC_AGCOVERWRITE1,
+    "`tx_done` restores RAC.TX and RAC.AGCOVERWRITE0/1 by index"
+);
+
+// ---- Radio state hand-shake (xG22 layout, `TXPD` held too) ---------------
+
+/// `RAC.SEQIF` offset: the sequencer's state flags, which hold the RSM.
+const RAC_SEQIF: u32 = 0x28;
+
+/// Every state flag of `RAC.SEQIF`.
+const RAC_SEQIF_ALL: u32 = 0x3FFF_000F;
+
+/// `SEQIF.STATERXWARM`.
+const RAC_SEQIF_RXWARM: u32 = 1 << 17;
+
+/// `SEQIF.STATETXWARM`.
+const RAC_SEQIF_TXWARM: u32 = 1 << 24;
+
+/// `SEQIF.STATETXPD`.
+const RAC_SEQIF_TXPD: u32 = 1 << 26;
+
+/// Warm states are held until the driver has locked the synthesizer (and
+/// ramped the PA up); `TXPD` until it has ramped the PA down.
+const RAC_SEQIF_HELD: u32 = RAC_SEQIF_RXWARM | RAC_SEQIF_TXWARM | RAC_SEQIF_TXPD;
+
+// ---- Crystal-dependent PHY values ----------------------------------------
+
+/// Registers of the 802.15.4 PHY that depend on the HFXO frequency (GSDK
+/// 4.5.0 `rail_util_built_in_phys/efr32xg24`: the 38.4 and 39 MHz tables
+/// differ in exactly these).
+pub(super) struct XtalPhy {
+    /// `AGC.GAINSTEPLIM0`.
+    agc_gainsteplim0: u32,
+    /// `MODEM.ANTSWCTRL1`.
+    antswctrl1:       u32,
+    /// `MODEM.CF`.
+    cf:               u32,
+    /// `MODEM.CHFCOE0n` (= `CHFCOE1n`).
+    chfcoe:           [u32; 7],
+    /// `MODEM.DIGMIXCTRL.DIGMIXFREQ` per channel 11..=26.
+    digmixfreq:       [u32; 16],
+    /// `SYNTH.IFFREQ`.
+    iffreq:           u32,
+    /// `MODEM.SRCCHF.SRCRATIO2` per channel 11..=26.
+    srcratio:         [u16; 16],
+    /// `MODEM.TXBR`.
+    txbr:             u32,
+}
+
+// ---- PA-variant and die values ----------------------------------------------
+
+/// Registers that differ between the two captures besides the PA power
+/// programming: the PA variant (and with it the RF path: RAIL drives path 0
+/// on the 20 dBm B220 and path 1 on the 10 dBm B210, which bond out one RF
+/// pin each), and runtime calibrations RAIL wrote on each die. One die per
+/// variant was captured (BRD4187A, EK2703A), so the "die" values are that
+/// die's.
+pub(super) struct PaPhy {
+    /// `RAC.AUXADCTRIM` (die).
+    auxadctrim:       u32,
+    /// `RAC.IFADCCAL` (die).
+    ifadccal:         u32,
+    /// `MODEM.IRCALCOEFWR0/1`. HP: RAIL's value is the DEVINFO word
+    /// ([`DEVINFO_IRCAL_APPLIES`]); MP: RAIL leaves all-ones (no IR
+    /// correction) although DEVINFO holds a word.
+    ircal:            u32,
+    /// `RAC.LNAMIXTRIM0` (RF path).
+    lnamixtrim0:      u32,
+    /// `RAC.LNAMIXTRIM3` (die).
+    lnamixtrim3:      u32,
+    /// `RAC.LNAMIXTRIM4` (die).
+    lnamixtrim4:      u32,
+    /// `SYNTH.LPFCTRL2RX` (die).
+    lpfctrl2rx:       u32,
+    /// `SYNTH.LPFCTRL2TX` (die).
+    lpfctrl2tx:       u32,
+    /// `RAC.PATRIM2` (PA).
+    patrim2:          u32,
+    /// `RAC.PATRIM3` (PA).
+    patrim3:          u32,
+    /// `RAC.PATRIM5` (PA).
+    patrim5:          u32,
+    /// `RAC.PGACAL` (die).
+    pgacal:           u32,
+    /// `RAC.PGATRIM` (die).
+    pgatrim:          u32,
+    /// `RAC.RFPATHENn` of the bonded RF path (switched per state).
+    rfpathen:         u32,
+    /// `RAC.SYTRIM1` (PA).
+    sytrim1:          u32,
+    /// `RAC.AGCOVERWRITE1` in TX: maximum manual LNA attenuation of the
+    /// active path (`MANLNAMIXRFATT0` or `MANLNAMIXRFATT1`).
+    tx_agcoverwrite1: u32,
+    /// `RAC.PATRIM4` in TX (idle and RX: 0x4020).
+    tx_patrim4:       u32,
+    /// `RAC.VCOCTRL` (die).
+    vcoctrl:          u32,
+    /// `SYNTH.VCOGAIN` (die).
+    vcogain:          u32,
+}
+
+/// RAIL's per-channel `SRCRATIO2`/`DIGMIXFREQ` for channels 11..=26.
+///
+/// The IF ADC clock follows the LO (`f_LO = (FREQ + IFFREQ) * hfxo / 2^19`,
+/// high-side injection), so RAIL recomputes both on every channel from the
+/// PHY's `phyInfo`:
+///
+/// - `SRCRATIO2 = round(2^11 * (f_LO / 8) / src2_denominator)`
+///   (`src2Denominator`: 40 MHz in the 39 MHz PHY, 60 MHz in the 38.4 MHz one);
+/// - `DIGMIXFREQ = round(IF * dec0 * 2^20 / (f_LO / 64))`, that is
+///   `IFFREQ*dec0*2^26/(FREQ+IFFREQ)` (GSDK radio configurator, `lynx`
+///   `calc_digmixfreq_reg` / `calc_fxo_or_fdec8`; `dec0` = 4 for
+///   `MODEM.CF.DEC0` = 2 at 39 MHz, 3 for `DEC0` = 0 at 38.4 MHz).
+///
+/// The `SRCRATIO2` expression is fitted, not taken from a source: with
+/// round-to-nearest both reproduce RAIL's words on all 16 channels of the
+/// 39 MHz silicon exactly, and GSDK's channel-11 words at both crystals
+/// (test `xg24_channel_words_match_rail`).
+#[cfg_attr(
+    all(feature = "hfxo-39mhz", not(test)),
+    expect(dead_code, reason = "the 39 MHz table holds the captured words; the tests check them against this")
+)]
+pub(super) const fn channel_words(
+    hfxo_hz: u64,
+    iffreq_word: u64,
+    src2_denominator: u64,
+    dec0: u64,
+) -> ([u16; 16], [u32; 16]) {
+    let mut src = [0_u16; 16];
+    let mut mix = [0_u32; 16];
+    let den = src2_denominator.strict_mul(2048);
+    let mut channel = 11;
+    let (mut src_rest, mut mix_rest): (&mut [u16], &mut [u32]) = (&mut src, &mut mix);
+    while let (Some((src_word, src_tail)), Some((mix_word, mix_tail))) =
+        (src_rest.split_first_mut(), mix_rest.split_first_mut())
+    {
+        let lo = lo_word(channel, hfxo_hz).strict_add(iffreq_word);
+        // Rounded to nearest: (2 * a + b) / (2 * b).
+        *src_word = narrow_u16(lo.strict_mul(hfxo_hz).strict_mul(2).strict_add(den).strict_div(den.strict_mul(2)));
+        let mix_num = iffreq_word.strict_mul(dec0).strict_shl(26).strict_mul(2).strict_add(lo);
+        *mix_word = narrow_u32(mix_num.strict_div(lo.strict_mul(2)));
+        (src_rest, mix_rest) = (src_tail, mix_tail);
+        channel = channel.strict_add(1);
+    }
+    (src, mix)
+}
+
+/// `value` as `u16`, which the tests check it fits ([`channel_words`]).
+#[cfg_attr(all(feature = "hfxo-39mhz", not(test)), expect(dead_code, reason = "only `channel_words` uses it"))]
+const fn narrow_u16(value: u64) -> u16 {
+    let [b0, b1, ..] = value.to_le_bytes();
+    u16::from_le_bytes([b0, b1])
+}
+
+/// `value` as `u32`, which the tests check it fits ([`channel_words`]).
+#[cfg_attr(all(feature = "hfxo-39mhz", not(test)), expect(dead_code, reason = "only `channel_words` uses it"))]
+const fn narrow_u32(value: u64) -> u32 {
+    let [b0, b1, b2, b3, ..] = value.to_le_bytes();
+    u32::from_le_bytes([b0, b1, b2, b3])
+}
+
+/// `SYNTH.FREQ` word of an O-QPSK channel (same formula as `synth_freq`).
+#[cfg_attr(all(feature = "hfxo-39mhz", not(test)), expect(dead_code, reason = "only `channel_words` uses it"))]
+const fn lo_word(channel: u64, hfxo_hz: u64) -> u64 {
+    channel.strict_sub(11).strict_mul(5_000_000).strict_add(2_405_000_000).strict_shl(19).strict_div(hfxo_hz)
+}
+
+/// Channel-dependent PHY registers (called with the RSM off, before
+/// `SYNTH.FREQ` is written).
+pub(super) fn select_channel(channel: u8) {
+    let index = usize::from(channel.clamp(11, 26).strict_sub(11));
+    let (Some(&ratio), Some(&freq)) = (XTAL.srcratio.get(index), XTAL.digmixfreq.get(index)) else { return };
+    // SAFETY: `SYNTH.CHCTRL`, a radio register (the contract of `write`).
+    unsafe { write(L.synth + SYNTH_CHCTRL, 0) }
+    // SAFETY: `MODEM.SRCCHF`, a radio register.
+    unsafe { write(MODEM_SRCCHF, SRCCHF_FIXED | u32::from(ratio).strict_shl(12)) }
+    // SAFETY: `MODEM.DIGMIXCTRL`, a radio register.
+    unsafe { write(MODEM_DIGMIXCTRL, DIGMIXCTRL_FIXED | freq) }
+}
+
+/// Ramp level of a `PACTRL` setting: the slice's DEVINFO byte, else
+/// `fallback`.
+#[cfg(not(feature = "efr32mg24-pa10"))]
+fn ramp_level(pa: u16, fallback: u8) -> u8 {
+    let slice = usize::from(pa.strict_shr(12) & 0xF);
+    let Some(index) = slice.checked_sub(1) else { return fallback };
+    let address = with_exposed_provenance::<u8>(DEVINFO_RAMPLEV.strict_add(index));
+    // SAFETY: DEVINFO is a read-only information page; byte reads are
+    // allowed anywhere in it.
+    let level = unsafe { read_volatile(address) };
+    if level == 0xFF { fallback } else { level }
+}
+
+/// Program a [`TX_POWER`] entry: all three ramp levels and the idle
+/// `PACTRL` (slice and power).
+#[cfg(not(feature = "efr32mg24-pa10"))]
+pub(super) fn write_tx_power(ramplev: u8, pa: u16) {
+    let level = ramp_level(pa, ramplev);
+    // SAFETY: `MODEM.RAMPLEV`, a radio register: the level of all three
+    // ramps.
+    unsafe { write(L.modem + MODEM_RAMPLEV, u32::from_le_bytes([level, level, level, 0])) }
+    // SAFETY: `RAC.PACTRL`, a radio register.
+    unsafe { write(RAC_PACTRL, u32::from(pa)) }
+}
+
+/// `PACTRL` for TX (after [`TX`] was applied).
+#[cfg(not(feature = "efr32mg24-pa10"))]
+pub(super) fn tx_state_power(ddbm: i16) {
+    let (_, _, pa) = super::tx_power_entry(ddbm);
+    // SAFETY: `RAC.PACTRL`, a radio register.
+    unsafe { write(RAC_PACTRL, u32::from(pa) | PACTRL_TX) }
+}
+
+/// Program a [`TX_POWER`] entry of the MP PA: the three ramp levels and
+/// the ramp rate; `PACTRL` carries no slice or power.
+#[cfg(feature = "efr32mg24-pa10")]
+pub(super) fn write_tx_power(ramplev: u8, rampctrl: u16) {
+    // SAFETY: `MODEM.RAMPLEV`, a radio register: the level of all three
+    // ramps.
+    unsafe { write(L.modem + MODEM_RAMPLEV, u32::from_le_bytes([ramplev, ramplev, ramplev, 0])) }
+    // SAFETY: `MODEM.RAMPCTRL`, a radio register.
+    unsafe { write(L.modem + MODEM_RAMPCTRL, u32::from(rampctrl)) }
+    // SAFETY: `RAC.PACTRL`, a radio register.
+    unsafe { write(RAC_PACTRL, 0) }
+}
+
+/// `PACTRL` for TX on the MP PA: `TXPASELPREDRVREGVDDPA` only.
+#[cfg(feature = "efr32mg24-pa10")]
+pub(super) fn tx_state_power(_ddbm: i16) {
+    // SAFETY: `RAC.PACTRL`, a radio register.
+    unsafe { write(RAC_PACTRL, PACTRL_TX) }
+}
 
 /// Read-modify-write: the sequencer is clock-gated, the CPU is the only
 /// writer of these registers.
 fn set_bits(address: u32, bits: u32, on: bool) {
-    unsafe {
-        let value = read(address);
-        write(address, if on { value | bits } else { value & !bits });
-    }
+    // SAFETY: the callers pass radio registers.
+    let value = unsafe { read(address) };
+    // SAFETY: as for the read.
+    unsafe { write(address, if on { value | bits } else { value & !bits }) }
 }
 
+/// Whether the MODEM's PA ramp is up (`RFSTATUS.MODRAMPUPDONE`).
+fn ramp_up_done() -> bool {
+    // SAFETY: `RAC.RFSTATUS`, a radio register.
+    unsafe { read(RAC_RFSTATUS) & RFSTATUS_MODRAMPUPDONE != 0 }
+}
+
+/// Wait until the ramp is up (`done`) or down, at most [`PA_RAMP_US`].
 fn wait_ramp(done: bool) {
     let deadline = Deadline::after_us(PA_RAMP_US);
-    while unsafe { read(RAC_RFSTATUS) } & RFSTATUS_MODRAMPUPDONE != u32::from(done) {
+    while ramp_up_done() != done {
         if deadline.expired() {
             return;
         }
     }
 }
 
+/// Busy-wait `us` microseconds.
 fn delay_us(us: u32) {
     let deadline = Deadline::after_us(us);
     while !deadline.expired() {}
 }
-
-/// The driver holds `TXPD` and calls [`pa_ramp_down`] there.
-pub(super) const PA_RAMP_IN_TXPD: bool = true;
 
 /// Power and ramp the PA up at the end of `TXWARM` (synthesizer locked,
 /// state held). [`tx_state_power`] has loaded `PACTRL`.
@@ -861,10 +1023,10 @@ pub(super) fn pa_ramp_up() {
 /// between).
 pub(super) fn pa_prestage() {
     set_bits(RAC_PACTRL, PACTRL_SLICERST, true);
-    unsafe {
-        write(MODEM_PADEBUG, TX_PADEBUG);
-        write(RAC_TX, TX_PA_PRESTAGE);
-    }
+    // SAFETY: `MODEM.PADEBUG`, a radio register.
+    unsafe { write(MODEM_PADEBUG, TX_PADEBUG) }
+    // SAFETY: `RAC.TX`, a radio register.
+    unsafe { write(RAC_TX, TX_PA_PRESTAGE) }
 }
 
 /// Steps 2 and 3 of [`pa_ramp_up`]: the ramp, then the steady PA.
@@ -877,7 +1039,8 @@ fn pa_ramp() {
 /// Start the ramp (step 2). [`pa_ramp_finish`] may follow up to
 /// [`PA_RAMP_LEAD_US`] later without waiting.
 pub(super) fn pa_ramp_start() {
-    unsafe { write(RAC_TX, TX_PA_RAMP) };
+    // SAFETY: `RAC.TX`, a radio register.
+    unsafe { write(RAC_TX, TX_PA_RAMP) }
     set_bits(RAC_PACTRL, PACTRL_SLICERST, false);
     set_bits(RAC_PAENCTRL, PAENCTRL_PARAMP, true);
 }
@@ -887,35 +1050,19 @@ pub(super) fn pa_ramp_start() {
 /// (step 3).
 pub(super) fn pa_ramp_finish(started: u32) {
     let elapsed = || cycles().wrapping_sub(started);
-    while unsafe { read(RAC_RFSTATUS) } & RFSTATUS_MODRAMPUPDONE == 0 && elapsed() < us_to_cycles(PA_RAMP_US) {}
+    while !ramp_up_done() && elapsed() < us_to_cycles(PA_RAMP_US) {}
     while elapsed() < us_to_cycles(PA_RAMP_CLK_US) {}
-    unsafe { write(RAC_TX, TX_PA_ON) };
+    // SAFETY: `RAC.TX`, a radio register.
+    unsafe { write(RAC_TX, TX_PA_ON) }
 }
 
 /// Ramp the PA down in the held `TXPD` state; [`tx_done`] switches it off.
 pub(super) fn pa_ramp_down() {
-    unsafe { write(RAC_TX, TX_PA_RAMP) };
+    // SAFETY: `RAC.TX`, a radio register.
+    unsafe { write(RAC_TX, TX_PA_RAMP) }
     set_bits(RAC_PAENCTRL, PAENCTRL_PARAMP, false);
     wait_ramp(false);
 }
-
-/// `RAC.TX` with the PA regulators off and their bleeders on (RAIL's
-/// `TXPD` exit, HP frame snapshot `0xC3C1_3000`), then the idle value.
-const TX_BLEED: u32 = (TX_PA_ON & !(TX_PAENREG | TX_PAENPAOUT | TX_PAENPREDRVREG)) | TX_PABLEEDERS;
-const TX_PAENREG: u32 = 1 << 0;
-const TX_PAENPAOUT: u32 = 1 << 14;
-const TX_PAENPREDRVREG: u32 = 1 << 15;
-/// `TXPAENBLEEDPREDRVREG` | `TXPAENBLEEDREG`.
-const TX_PABLEEDERS: u32 = 0x3000;
-#[cfg(not(feature = "efr32mg24-pa10"))]
-const _: () = assert!(TX_BLEED == 0xC3C1_3000);
-const RAC_AGCOVERWRITE0: u32 = 0xB802_01A0;
-const RAC_AGCOVERWRITE1: u32 = 0xB802_01A4;
-
-// `tx_done` restores these entries of the idle state by index.
-const _: () = assert!(
-    RAC_STATE_REGS[9] == RAC_TX && RAC_STATE_REGS[12] == RAC_AGCOVERWRITE0 && RAC_STATE_REGS[13] == RAC_AGCOVERWRITE1
-);
 
 /// End of a transmission, after [`pa_ramp_down`] or an aborted frame:
 /// release `TXPD` and switch the HP PA off. Its regulators and bias left
@@ -924,29 +1071,22 @@ const _: () = assert!(
 /// outlive the transmission even when no RX or idle state follows.
 pub(super) fn tx_done() {
     seq_release(Warm::TxPd);
-    unsafe {
-        write(RAC_TX, TX_BLEED);
-        write(RAC_PAENCTRL, PAENCTRL_IDLE);
-        let pactrl = read(RAC_PACTRL);
-        write(RAC_PACTRL, pactrl & !(PACTRL_TX | PACTRL_SLICERST));
-        write(MODEM_PADEBUG, 0);
-        write(RAC_TX, IDLE.values[9]);
-        write(RAC_AGCOVERWRITE0, IDLE.values[12]);
-        write(RAC_AGCOVERWRITE1, IDLE.values[13]);
-    }
+    // SAFETY: `RAC.TX`, a radio register.
+    unsafe { write(RAC_TX, TX_BLEED) }
+    // SAFETY: `RAC.PAENCTRL`, a radio register.
+    unsafe { write(RAC_PAENCTRL, PAENCTRL_IDLE) }
+    set_bits(RAC_PACTRL, PACTRL_TX | PACTRL_SLICERST, false);
+    // SAFETY: `MODEM.PADEBUG`, a radio register.
+    unsafe { write(MODEM_PADEBUG, 0) }
+    // SAFETY: `RAC.TX`, a radio register.
+    unsafe { write(RAC_TX, IDLE.values[9]) }
+    // SAFETY: `RAC.AGCOVERWRITE0`, a radio register.
+    unsafe { write(RAC_AGCOVERWRITE0, IDLE.values[12]) }
+    // SAFETY: `RAC.AGCOVERWRITE1`, a radio register.
+    unsafe { write(RAC_AGCOVERWRITE1, IDLE.values[13]) }
 }
 
-// ---- Radio state hand-shake (xG22 layout, `TXPD` held too) ---------------
-
-const RAC_SEQIF: u32 = 0x28;
-const RAC_SEQIF_ALL: u32 = 0x3FFF_000F;
-const RAC_SEQIF_RXWARM: u32 = 1 << 17;
-const RAC_SEQIF_TXWARM: u32 = 1 << 24;
-const RAC_SEQIF_TXPD: u32 = 1 << 26;
-/// Warm states are held until the driver has locked the synthesizer (and
-/// ramped the PA up); `TXPD` until it has ramped the PA down.
-const RAC_SEQIF_HELD: u32 = RAC_SEQIF_RXWARM | RAC_SEQIF_TXWARM | RAC_SEQIF_TXPD;
-
+/// The `SEQIF` flag of a held state.
 const fn seqif(warm: Warm) -> u32 {
     match warm {
         Warm::Rx => RAC_SEQIF_RXWARM,
@@ -956,34 +1096,40 @@ const fn seqif(warm: Warm) -> u32 {
 }
 
 /// Drop any stale state hand-shake.
-pub(super) fn seq_init() { unsafe { write(L.rac + RAC_SEQIF + CLR, RAC_SEQIF_ALL) }; }
+pub(super) fn seq_init() {
+    // SAFETY: the clear alias of `RAC.SEQIF`, a radio register.
+    unsafe { write(L.rac + RAC_SEQIF + CLR, RAC_SEQIF_ALL) }
+}
 
 /// Release every state except the held ones.
 pub(super) fn seq_service() {
-    unsafe {
-        // Clear the host flag first so a state entered after the SEQIF read
-        // re-raises the interrupt instead of being lost.
-        write(L.rac + RAC_IF + CLR, RAC_IF_STATECHANGE);
-        let pending = read(L.rac + RAC_SEQIF) & RAC_SEQIF_ALL & !RAC_SEQIF_HELD;
-        if pending != 0 {
-            write(L.rac + RAC_SEQIF + CLR, pending);
-        }
+    // Clear the host flag first so a state entered after the SEQIF read
+    // re-raises the interrupt instead of being lost.
+    // SAFETY: the clear alias of `RAC.IF`, a radio register.
+    unsafe { write(L.rac + RAC_IF + CLR, RAC_IF_STATECHANGE) }
+    // SAFETY: `RAC.SEQIF`, a radio register.
+    let pending = unsafe { read(L.rac + RAC_SEQIF) } & RAC_SEQIF_ALL & !RAC_SEQIF_HELD;
+    if pending != 0 {
+        // SAFETY: the clear alias of `RAC.SEQIF`.
+        unsafe { write(L.rac + RAC_SEQIF + CLR, pending) }
     }
 }
 
 /// Held states are always held on xG24.
 #[inline(always)]
-pub(super) fn seq_arm(_warm: Warm) {}
+pub(super) const fn seq_arm(_warm: Warm) {}
 
 /// Release a held state. `TXPD` is released until the RSM leaves it: the
 /// `SEQIF` flag can rise just after `STATUS` shows the state (xG22), and a
 /// lost clear would park the RSM there.
 pub(super) fn seq_release(warm: Warm) {
-    unsafe { write(L.rac + RAC_SEQIF + CLR, seqif(warm)) };
+    // SAFETY: the clear alias of `RAC.SEQIF`, a radio register.
+    unsafe { write(L.rac + RAC_SEQIF + CLR, seqif(warm)) }
     if matches!(warm, Warm::TxPd) {
         let deadline = Deadline::after_us(20);
         while rac_state_raw() == RacState::TxPowerDown && !deadline.expired() {
-            unsafe { write(L.rac + RAC_SEQIF + CLR, RAC_SEQIF_TXPD) };
+            // SAFETY: as above.
+            unsafe { write(L.rac + RAC_SEQIF + CLR, RAC_SEQIF_TXPD) }
         }
     }
 }

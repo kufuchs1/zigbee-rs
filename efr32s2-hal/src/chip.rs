@@ -7,16 +7,12 @@
 //! of each feature-gated item (docs/PORTING.md; the xG21/xG22 values are in
 //! this file at commit 09c8223).
 
-/// Which Series 2 die the crate was built for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Chip {
-    /// EFR32MG24 (xG24, Series 2 config 4): 10 or 20 dBm PA, 256 KiB SRAM,
-    /// flash at `0x0800_0000`, `CLKEN0/1` bus-clock gates, SYSRTC instead of
-    /// RTCC, one USART plus two EUSARTs.
-    #[cfg(feature = "efr32mg24")]
-    Mg24,
-}
+/// Secure-alias peripheral bases that differ between the dies.
+pub mod base;
+/// GPIO peripheral-route register offsets (relative to `GPIO` base).
+pub mod route;
 
+/// The die this build of the crate serves.
 #[cfg(feature = "efr32mg24")]
 pub const CHIP: Chip = Chip::Mg24;
 
@@ -34,36 +30,27 @@ pub const FLASH_BASE: u32 = 0x0800_0000;
 #[cfg(feature = "efr32mg24")]
 pub const RAM_SIZE: u32 = 256 * 1024;
 
-/// Secure-alias peripheral bases that differ between the dies.
-pub mod base {
+/// xG24 `CMU_CLKEN1` radio bits.
+///
+/// AGC, MODEM, RFCRC, FRC, PROTIMER, RAC, SYNTH, RFSCRATCHPAD (0..=7),
+/// RFMAILBOX (9), BUFC (11), RFECA0/1 (25, 26) and ECAIFADC (28). Taken from
+/// the header bit names; which of them RAIL actually opens has not been
+/// captured on an xG24 yet.
+#[cfg(feature = "efr32mg24")]
+pub const CLKEN1_RADIO_MASK: u32 = 0xFF | (1 << 9) | (1 << 11) | (1 << 25) | (1 << 26) | (1 << 28);
 
-    /// xG24 has a single USART; `EUSART0/1` are a different block.
-    #[cfg(feature = "efr32mg24")]
-    pub const USART0: u32 = 0x4005_C000;
+/// Bus clocks the HAL enables at [`crate::peripherals::Peripherals::take`].
+pub const BASE_BUS_CLOCKS: [BusClock; 4] = [BusClock::GPIO, BusClock::HFXO0, BusClock::SYSCFG, BusClock::MSC];
 
-    pub const CMU: u32 = 0x4000_8000;
-    pub const GPIO: u32 = 0x4003_C000;
-    /// xG24 replaces the RTCC with SYSRTC0.
+/// Which Series 2 die the crate was built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Chip {
+    /// EFR32MG24 (xG24, Series 2 config 4): 10 or 20 dBm PA, 256 KiB SRAM,
+    /// flash at `0x0800_0000`, `CLKEN0/1` bus-clock gates, SYSRTC instead of
+    /// RTCC, one USART plus two EUSARTs.
     #[cfg(feature = "efr32mg24")]
-    pub const SYSRTC0: u32 = 0x400A_8000;
-    #[cfg(feature = "efr32mg24")]
-    pub const I2C0: u32 = 0x4B00_0000;
-    pub const EMU: u32 = 0x4000_4000;
-    #[cfg(feature = "efr32mg24")]
-    pub const HFXO0: u32 = 0x4A00_4000;
-    #[cfg(feature = "efr32mg24")]
-    pub const WDOG0: u32 = 0x4B00_4000;
-}
-
-/// GPIO peripheral-route register offsets (relative to `GPIO` base).
-pub mod route {
-
-    #[cfg(feature = "efr32mg24")]
-    pub const FRC_ROUTEEN: u32 = 0x4D4;
-    #[cfg(feature = "efr32mg24")]
-    pub const I2C0_ROUTEEN: u32 = 0x4E8;
-    #[cfg(feature = "efr32mg24")]
-    pub const USART0_ROUTEEN: u32 = 0x720;
+    Mg24,
 }
 
 /// CMU bus-clock gates.
@@ -72,9 +59,15 @@ pub mod route {
 /// value 0) at die-specific bit positions; xG21 has no gates, so
 /// [`enable`](crate::clock::enable_bus_clock) is a no-op there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::field_scoped_visibility_modifiers,
+    reason = "`clock::enable_bus_clock` reads the fields; accessors need a change in clock.rs, outside this step"
+)]
 pub struct BusClock {
-    pub(crate) register: u8,
+    /// Bit position in the register.
     pub(crate) bit:      u8,
+    /// `0` for `CMU_CLKEN0`, `1` for `CMU_CLKEN1`.
+    pub(crate) register: u8,
 }
 
 impl BusClock {
@@ -119,23 +112,15 @@ impl BusClock {
     #[cfg(feature = "efr32mg24")]
     pub const WDOG0: Self = Self::clken0(13);
 
-    const fn clken0(bit: u8) -> Self { Self { register: 0, bit } }
+    /// The gate at `bit` of `CMU_CLKEN0`.
+    const fn clken0(bit: u8) -> Self { Self { bit, register: 0 } }
 
-    const fn clken1(bit: u8) -> Self { Self { register: 1, bit } }
+    /// The gate at `bit` of `CMU_CLKEN1`.
+    const fn clken1(bit: u8) -> Self { Self { bit, register: 1 } }
 }
 
-/// xG24 `CMU_CLKEN1` radio bits: AGC, MODEM, RFCRC, FRC, PROTIMER, RAC,
-/// SYNTH, RFSCRATCHPAD (0..=7), RFMAILBOX (9), BUFC (11), RFECA0/1 (25, 26)
-/// and ECAIFADC (28). Taken from the header bit names; which of them RAIL
-/// actually opens has not been captured on an xG24 yet.
-#[cfg(feature = "efr32mg24")]
-pub const CLKEN1_RADIO_MASK: u32 = 0xFF | (1 << 9) | (1 << 11) | (1 << 25) | (1 << 26) | (1 << 28);
-
-/// Bus clocks the HAL enables at [`crate::peripherals::Peripherals::take`].
-pub const BASE_BUS_CLOCKS: [BusClock; 4] = [BusClock::GPIO, BusClock::HFXO0, BusClock::SYSCFG, BusClock::MSC];
-
-#[cfg(all(test, feature = "efr32mg24"))]
-mod mg24_tests {
+#[cfg(test)]
+mod tests {
     use super::*;
 
     #[test]
@@ -148,10 +133,11 @@ mod mg24_tests {
         assert_eq!(base::HFXO0, 0x4A00_4000);
         assert_eq!(base::SYSRTC0, 0x400A_8000);
         assert_eq!(route::USART0_ROUTEEN, 0x720);
-        let clken0: u32 = [BusClock::GPIO, BusClock::HFXO0, BusClock::SYSCFG].iter().map(|c| 1u32 << c.bit).sum();
-        assert_eq!(clken0, (1 << 26) | (1 << 20) | (1 << 16));
+        let clken0: u32 =
+            [BusClock::GPIO, BusClock::HFXO0, BusClock::SYSCFG].iter().map(|clock| 1_u32 << clock.bit).sum();
+        assert_eq!(clken0, (1_u32 << 26_u32) | (1_u32 << 20_u32) | (1_u32 << 16_u32));
         assert_eq!((BusClock::USART0.register, BusClock::USART0.bit), (0, 9));
         assert_eq!((BusClock::MSC.register, BusClock::MSC.bit), (1, 16));
-        assert_eq!(CLKEN1_RADIO_MASK & (1 << 10), 0, "SE mailbox is not radio");
+        assert_eq!(CLKEN1_RADIO_MASK & (1_u32 << 10_u32), 0, "SE mailbox is not radio");
     }
 }
