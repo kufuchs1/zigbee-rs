@@ -1,6 +1,7 @@
 //! Coordinator NCP Trust Center table (`ncp-capacity`, ZRHP spec 8.9).
 
 use super::*;
+use crate::attributes;
 
 fn ieee(index: usize) -> IeeeAddress {
     let [lo, hi, ..] = index.to_le_bytes();
@@ -37,7 +38,7 @@ fn the_table_holds_256_devices_and_tracks_pending_keys_beyond_bit_31() {
         assert_eq!(table.has_pending_link_key_for(&ieee(index)), matches!(index, 31 | 32 | 200 | 255), "slot {index}");
     }
     // Verified devices abandon an unfinished re-key without removal.
-    assert_eq!(table.tick(Policy::from_attributes(&BdbAttributes::default()), 2), Action::None);
+    assert_eq!(table.tick(Policy::from_attributes(&attributes::Set::default()), 2), Action::None);
     assert!(!table.has_pending_link_key_for(&ieee(200)));
     assert!(table.device(&ieee(200)).is_some());
     assert_eq!(table.devices().count(), MAX_TRUST_CENTER_DEVICES);
