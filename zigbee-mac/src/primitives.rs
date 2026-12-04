@@ -8,7 +8,7 @@
 
 #[cfg(feature = "rx-rssi")]
 use crate::RSSI_UNKNOWN_DBM;
-use crate::{MacError, pib::PibPayload};
+use crate::{MacError, pib};
 use heapless::Vec;
 use zigbee_types::{ChannelMask, IeeeAddress, MacAddress, PanId, ShortAddress};
 
@@ -31,6 +31,14 @@ pub const MAX_ED_VALUES: usize = 16;
 pub const MAX_MAC_PAYLOAD: usize = 127;
 /// Capacity of a [`PanDescriptorList`].
 pub const MAX_PAN_DESCRIPTORS: usize = 16;
+/// [`TxOptions`] flag: request a MAC acknowledgement.
+const TX_ACK: u8 = 0x01;
+/// [`TxOptions`] flag: another indirect transaction remains queued.
+const TX_FRAME_PENDING: u8 = 0x02;
+/// [`TxOptions`] flag: indirect transmission.
+const TX_INDIRECT: u8 = 0x04;
+/// [`TxOptions`] flag: MAC-level security.
+const TX_SECURITY: u8 = 0x08;
 
 /// Address mode (how source/destination are encoded).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,60 +74,97 @@ pub type BeaconPendingExtendedList = Vec<IeeeAddress, MAX_BEACON_PENDING_ADDRESS
 
 /// Device capability info (sent in Association Request).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    clippy::struct_excessive_bools,
-    reason = "zigbee-nwk, zigbee-aps, zigbee-runtime and kufuchs1/pmg24_rust build and read it field by field; a \
-              constructor belongs to the integration step"
-)]
 pub struct CapabilityInfo {
-    /// Device wants a short address from coordinator.
-    pub allocate_address: bool,
-    /// Device is an FFD (Full Function Device).
-    pub device_type_ffd:  bool,
-    /// Device is mains-powered.
-    pub mains_powered:    bool,
-    /// RX is on when idle (not sleepy).
-    pub rx_on_when_idle:  bool,
-    /// Device can do MAC-level security.
-    pub security_capable: bool,
+    /// The flags, one bit each.
+    bits: u8,
 }
 
 impl CapabilityInfo {
-    /// The capabilities of a Capability Information octet.
+    /// Whether the device wants a short address from the coordinator.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn allocate_address(self) -> bool { self.bits & CAPABILITY_ALLOCATE_ADDRESS != 0 }
+
+    /// Whether the device is an FFD (Full Function Device).
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn device_type_ffd(self) -> bool { self.bits & CAPABILITY_FFD != 0 }
+
+    /// The capabilities of a Capability Information octet; the bits Zigbee
+    /// does not use are dropped.
     #[inline]
     #[must_use = "the capabilities are only decoded"]
     pub const fn from_byte(byte: u8) -> Self {
         Self {
-            allocate_address: byte & CAPABILITY_ALLOCATE_ADDRESS != 0,
-            device_type_ffd:  byte & CAPABILITY_FFD != 0,
-            mains_powered:    byte & CAPABILITY_MAINS_POWERED != 0,
-            rx_on_when_idle:  byte & CAPABILITY_RX_ON_WHEN_IDLE != 0,
-            security_capable: byte & CAPABILITY_SECURITY != 0,
+            bits: byte
+                & (CAPABILITY_ALLOCATE_ADDRESS
+                    | CAPABILITY_FFD
+                    | CAPABILITY_MAINS_POWERED
+                    | CAPABILITY_RX_ON_WHEN_IDLE
+                    | CAPABILITY_SECURITY),
         }
     }
 
-    /// The Capability Information octet of these capabilities.
+    /// Whether the device is mains-powered.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn mains_powered(self) -> bool { self.bits & CAPABILITY_MAINS_POWERED != 0 }
+
+    /// No flag set.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new() -> Self { Self { bits: 0 } }
+
+    /// Whether the receiver is on when idle (not sleepy).
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn rx_on_when_idle(self) -> bool { self.bits & CAPABILITY_RX_ON_WHEN_IDLE != 0 }
+
+    /// Whether the device can do MAC-level security.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn security_capable(self) -> bool { self.bits & CAPABILITY_SECURITY != 0 }
+
+    /// The Capability Information octet.
     #[inline]
     #[must_use = "the octet is only encoded"]
-    pub const fn to_byte(self) -> u8 {
-        let mut byte = 0;
-        if self.device_type_ffd {
-            byte |= CAPABILITY_FFD;
+    pub const fn to_byte(self) -> u8 { self.bits }
+
+    /// The same, with [`Self::allocate_address`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_allocate_address(self, on: bool) -> Self {
+        Self {
+            bits: if on { self.bits | CAPABILITY_ALLOCATE_ADDRESS } else { self.bits & !CAPABILITY_ALLOCATE_ADDRESS },
         }
-        if self.mains_powered {
-            byte |= CAPABILITY_MAINS_POWERED;
-        }
-        if self.rx_on_when_idle {
-            byte |= CAPABILITY_RX_ON_WHEN_IDLE;
-        }
-        if self.security_capable {
-            byte |= CAPABILITY_SECURITY;
-        }
-        if self.allocate_address {
-            byte |= CAPABILITY_ALLOCATE_ADDRESS;
-        }
-        byte
+    }
+
+    /// The same, with [`Self::device_type_ffd`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_device_type_ffd(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | CAPABILITY_FFD } else { self.bits & !CAPABILITY_FFD } }
+    }
+
+    /// The same, with [`Self::mains_powered`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_mains_powered(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | CAPABILITY_MAINS_POWERED } else { self.bits & !CAPABILITY_MAINS_POWERED } }
+    }
+
+    /// The same, with [`Self::rx_on_when_idle`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_rx_on_when_idle(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | CAPABILITY_RX_ON_WHEN_IDLE } else { self.bits & !CAPABILITY_RX_ON_WHEN_IDLE } }
+    }
+
+    /// The same, with [`Self::security_capable`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_security_capable(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | CAPABILITY_SECURITY } else { self.bits & !CAPABILITY_SECURITY } }
     }
 }
 
@@ -139,16 +184,19 @@ pub type EdList = Vec<EdValue, MAX_ED_VALUES>;
 
 /// Energy Detection result for a single channel.
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime, router-app and kufuchs1/pmg24_rust build it with a struct literal; a constructor \
-              belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct EdValue {
     /// The measured channel.
     pub channel: u8,
     /// Energy level (0-255, higher = more noise).
     pub energy:  u8,
+}
+
+impl EdValue {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(channel: u8, energy: u8) -> Self { Self { channel, energy } }
 }
 
 /// Received MAC frame data (fixed buffer, no heap).
@@ -230,10 +278,7 @@ impl MacFrame {
 
 /// MAC management/command event delivered independently of MCPS data.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every event; the wildcard arm belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum MacCommandEvent {
     /// An Association Request command arrived.
     AssociationRequest(MlmeAssociateIndication),
@@ -266,11 +311,7 @@ impl McpsDataConfirm {
 
 /// MCPS-DATA.indication — received frame.
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-nwk, zigbee-bdb, zigbee-runtime, router-app and kufuchs1/pmg24_rust build it with a struct \
-              literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct McpsDataIndication {
     /// Destination address of the frame.
     pub dst_address:  MacAddress,
@@ -284,13 +325,24 @@ pub struct McpsDataIndication {
     pub src_address:  MacAddress,
 }
 
+impl McpsDataIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        dst_address: MacAddress,
+        lqi: u8,
+        payload: MacFrame,
+        security_use: bool,
+        src_address: MacAddress,
+    ) -> Self {
+        Self { dst_address, lqi, payload, security_use, src_address }
+    }
+}
+
 /// MCPS-DATA.request — transmit a MAC frame.
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-nwk, zigbee-bdb and zigbee-tests build it with a struct literal; a constructor belongs to the \
-              integration step"
-)]
+#[non_exhaustive]
 pub struct McpsDataRequest<'payload> {
     /// Destination address.
     pub dst_address:   MacAddress,
@@ -304,13 +356,24 @@ pub struct McpsDataRequest<'payload> {
     pub tx_options:    TxOptions,
 }
 
+impl<'payload> McpsDataRequest<'payload> {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        dst_address: MacAddress,
+        msdu_handle: u8,
+        payload: &'payload [u8],
+        src_addr_mode: AddressMode,
+        tx_options: TxOptions,
+    ) -> Self {
+        Self { dst_address, msdu_handle, payload, src_addr_mode, tx_options }
+    }
+}
+
 /// MLME-ASSOCIATE.confirm — result of association attempt.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb, zigbee-runtime, router-app and zigbee-tests build it with a struct literal; a constructor \
-              belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeAssociateConfirm {
     /// Short address assigned by coordinator (0xFFFF/0xFFFE on failure).
     pub short_address: ShortAddress,
@@ -318,13 +381,16 @@ pub struct MlmeAssociateConfirm {
     pub status:        AssociationStatus,
 }
 
+impl MlmeAssociateConfirm {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(short_address: ShortAddress, status: AssociationStatus) -> Self { Self { short_address, status } }
+}
+
 /// MLME-ASSOCIATE.indication — coordinator received association request.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and kufuchs1/pmg24_rust build it with a struct literal; a constructor belongs to the \
-              integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeAssociateIndication {
     /// The requesting device's capabilities.
     pub capability_info:     CapabilityInfo,
@@ -338,12 +404,24 @@ pub struct MlmeAssociateIndication {
     pub security_use:        bool,
 }
 
+impl MlmeAssociateIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        capability_info: CapabilityInfo,
+        coordinator_address: MacAddress,
+        device_address: IeeeAddress,
+        lqi: u8,
+        security_use: bool,
+    ) -> Self {
+        Self { capability_info, coordinator_address, device_address, lqi, security_use }
+    }
+}
+
 /// MLME-ASSOCIATE.request parameters.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-nwk and zigbee-tests build it with a struct literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeAssociateRequest {
     /// Our capability information.
     pub capability_info: CapabilityInfo,
@@ -353,12 +431,18 @@ pub struct MlmeAssociateRequest {
     pub coord_address:   MacAddress,
 }
 
+impl MlmeAssociateRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(capability_info: CapabilityInfo, channel: u8, coord_address: MacAddress) -> Self {
+        Self { capability_info, channel, coord_address }
+    }
+}
+
 /// MLME-ASSOCIATE.response — coordinator's reply to association request.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds it with a struct literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeAssociateResponse {
     /// Extended address of the requesting device.
     pub device_address: IeeeAddress,
@@ -368,12 +452,18 @@ pub struct MlmeAssociateResponse {
     pub status:         AssociationStatus,
 }
 
+impl MlmeAssociateResponse {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(device_address: IeeeAddress, short_address: ShortAddress, status: AssociationStatus) -> Self {
+        Self { device_address, short_address, status }
+    }
+}
+
 /// Completion of a deferred MLME-ASSOCIATE.response transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds it with a struct literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeAssociateResponseDelivery {
     /// Extended address of the device the response was for.
     pub device_address: IeeeAddress,
@@ -385,12 +475,23 @@ pub struct MlmeAssociateResponseDelivery {
     pub status:         AssociationStatus,
 }
 
+impl MlmeAssociateResponseDelivery {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        device_address: IeeeAddress,
+        result: Result<(), MacError>,
+        short_address: ShortAddress,
+        status: AssociationStatus,
+    ) -> Self {
+        Self { device_address, result, short_address, status }
+    }
+}
+
 /// A coordinator/router received a Beacon Request command.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds it with a struct literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeBeaconRequestIndication {
     /// Broadcast destination carried by the request.
     pub destination_address: MacAddress,
@@ -398,6 +499,15 @@ pub struct MlmeBeaconRequestIndication {
     pub lqi:                 u8,
     /// Whether MAC security was enabled on the received command.
     pub security_use:        bool,
+}
+
+impl MlmeBeaconRequestIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(destination_address: MacAddress, lqi: u8, security_use: bool) -> Self {
+        Self { destination_address, lqi, security_use }
+    }
 }
 
 /// Parameters for an on-demand beacon response in Zigbee non-beacon mode.
@@ -410,7 +520,7 @@ pub struct MlmeBeaconResponse {
     /// Association Permit bit of the superframe specification.
     pub association_permit:         bool,
     /// The NWK beacon payload.
-    pub beacon_payload:             PibPayload,
+    pub beacon_payload:             pib::Payload,
     /// PAN Coordinator bit of the superframe specification.
     pub pan_coordinator:            bool,
     /// Extended addresses with pending data.
@@ -424,7 +534,7 @@ impl MlmeBeaconResponse {
     /// address.
     #[inline]
     #[must_use = "the response is only built"]
-    pub const fn new(beacon_payload: PibPayload) -> Self {
+    pub const fn new(beacon_payload: pib::Payload) -> Self {
         Self {
             association_permit: false,
             beacon_payload,
@@ -441,11 +551,7 @@ impl MlmeBeaconResponse {
 /// children normally poll with a short address, while a device waiting for
 /// its Association Response polls with its extended address.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime, router-app and kufuchs1/pmg24_rust build it with a struct literal; a constructor \
-              belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeDataRequestIndication {
     /// Frame Pending of the ACK to this poll as the MAC knows it exactly:
     /// `Some(false)` FP = 0, `Some(true)` FP = 1, `None` when not reported
@@ -474,12 +580,25 @@ pub struct MlmeDataRequestIndication {
     pub source_address: MacAddress,
 }
 
+impl MlmeDataRequestIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        ack_frame_pending: Option<bool>,
+        acked_without_frame_pending: bool,
+        destination_address: MacAddress,
+        lqi: u8,
+        security_use: bool,
+        source_address: MacAddress,
+    ) -> Self {
+        Self { ack_frame_pending, acked_without_frame_pending, destination_address, lqi, security_use, source_address }
+    }
+}
+
 /// MLME-DISASSOCIATE.request.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-nwk builds it with a struct literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeDisassociateRequest {
     /// The device to disassociate.
     pub device_address: MacAddress,
@@ -489,16 +608,22 @@ pub struct MlmeDisassociateRequest {
     pub tx_indirect:    bool,
 }
 
+impl MlmeDisassociateRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(device_address: MacAddress, reason: DisassociateReason, tx_indirect: bool) -> Self {
+        Self { device_address, reason, tx_indirect }
+    }
+}
+
 /// A coordinator/router received an Orphan Notification command.
 ///
 /// The command carries no payload beyond the orphan's extended address, which
 /// is the only identity a parent may use to decide whether the device is its
 /// child (R22 §3.6.1.4.3.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds it with a struct literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeOrphanIndication {
     /// Broadcast destination carried by the notification.
     pub destination_address: MacAddress,
@@ -510,6 +635,20 @@ pub struct MlmeOrphanIndication {
     pub security_use:        bool,
 }
 
+impl MlmeOrphanIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        destination_address: MacAddress,
+        lqi: u8,
+        orphan_address: IeeeAddress,
+        security_use: bool,
+    ) -> Self {
+        Self { destination_address, lqi, orphan_address, security_use }
+    }
+}
+
 /// MLME-ORPHAN.response — a parent's answer to an orphan notification.
 ///
 /// `associated_member == false` terminates the procedure without transmitting
@@ -517,10 +656,7 @@ pub struct MlmeOrphanIndication {
 /// indication to the higher layer"); it exists so a backend can distinguish an
 /// explicit "not my child" decision from a dropped event.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds it with a struct literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeOrphanResponse {
     /// Whether the orphan is a child of this device.
     pub associated_member: bool,
@@ -529,6 +665,15 @@ pub struct MlmeOrphanResponse {
     /// Network address this parent already holds for the orphan; sent in the
     /// Coordinator Realignment `Short Address` field.
     pub short_address:     ShortAddress,
+}
+
+impl MlmeOrphanResponse {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(associated_member: bool, orphan_address: IeeeAddress, short_address: ShortAddress) -> Self {
+        Self { associated_member, orphan_address, short_address }
+    }
 }
 
 /// MLME-SCAN.confirm — result of a scan operation.
@@ -561,11 +706,7 @@ impl MlmeScanConfirm {
 
 /// MLME-SCAN.request parameters.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-nwk, zigbee-tests and kufuchs1/pmg24_rust build it with a struct literal; a constructor belongs \
-              to the integration step"
-)]
+#[non_exhaustive]
 pub struct MlmeScanRequest {
     /// Bitmask of channels to scan (bits 11-26 for 2.4 GHz).
     pub channel_mask:  ChannelMask,
@@ -577,13 +718,18 @@ pub struct MlmeScanRequest {
     pub scan_type:     ScanType,
 }
 
+impl MlmeScanRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(channel_mask: ChannelMask, scan_duration: u8, scan_type: ScanType) -> Self {
+        Self { channel_mask, scan_duration, scan_type }
+    }
+}
+
 /// MLME-START.request — start or configure a PAN.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-nwk and zigbee-runtime build it with a struct literal; a constructor belongs to the integration \
-              step"
-)]
+#[non_exhaustive]
 pub struct MlmeStartRequest {
     /// Whether to accept battery life extension.
     pub battery_life_ext: bool,
@@ -599,13 +745,25 @@ pub struct MlmeStartRequest {
     pub superframe_order: u8,
 }
 
+impl MlmeStartRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        battery_life_ext: bool,
+        beacon_order: u8,
+        channel: u8,
+        pan_coordinator: bool,
+        pan_id: PanId,
+        superframe_order: u8,
+    ) -> Self {
+        Self { battery_life_ext, beacon_order, channel, pan_coordinator, pan_id, superframe_order }
+    }
+}
+
 /// Descriptor for a discovered PAN (from beacon).
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb, zigbee-runtime, router-app, zigbee-tests and kufuchs1/pmg24_rust build it with a struct \
-              literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct PanDescriptor {
     /// Channel on which the beacon was received.
     pub channel:         u8,
@@ -624,6 +782,22 @@ pub struct PanDescriptor {
     pub superframe_spec: SuperframeSpec,
     /// Zigbee-specific beacon payload.
     pub zigbee_beacon:   ZigbeeBeaconPayload,
+}
+
+impl PanDescriptor {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        channel: u8,
+        coord_address: MacAddress,
+        lqi: u8,
+        security_use: bool,
+        superframe_spec: SuperframeSpec,
+        zigbee_beacon: ZigbeeBeaconPayload,
+    ) -> Self {
+        Self { channel, coord_address, lqi, security_use, superframe_spec, zigbee_beacon }
+    }
 }
 
 /// Fixed-capacity list of PAN descriptors (no heap allocation).
@@ -646,11 +820,7 @@ pub enum ScanType {
 
 /// IEEE 802.15.4 Superframe Specification (decoded from 16-bit field).
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb, zigbee-runtime, router-app, zigbee-tests and kufuchs1/pmg24_rust build it with a struct \
-              literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct SuperframeSpec {
     /// Association Permit (bit 15).
     pub association_permit: bool,
@@ -680,34 +850,122 @@ impl SuperframeSpec {
             superframe_order:   (raw.unbounded_shr(4) & 0x000F).truncate(),
         }
     }
+
+    /// The same, with `association_permit` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_association_permit(mut self, value: bool) -> Self {
+        self.association_permit = value;
+        self
+    }
+
+    /// The same, with `battery_life_ext` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_battery_life_ext(mut self, value: bool) -> Self {
+        self.battery_life_ext = value;
+        self
+    }
+
+    /// The same, with `beacon_order` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_beacon_order(mut self, value: u8) -> Self {
+        self.beacon_order = value;
+        self
+    }
+
+    /// The same, with `final_cap_slot` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_final_cap_slot(mut self, value: u8) -> Self {
+        self.final_cap_slot = value;
+        self
+    }
+
+    /// The same, with `pan_coordinator` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_pan_coordinator(mut self, value: bool) -> Self {
+        self.pan_coordinator = value;
+        self
+    }
+
+    /// The same, with `superframe_order` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_superframe_order(mut self, value: u8) -> Self {
+        self.superframe_order = value;
+        self
+    }
 }
 
 /// Transmit options for MCPS-DATA.
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    clippy::struct_excessive_bools,
-    reason = "zigbee-nwk, zigbee-gp and kufuchs1/pmg24_rust build it field by field; a constructor belongs to the \
-              integration step"
-)]
 pub struct TxOptions {
-    /// Request MAC-level acknowledgement.
-    pub ack_tx:           bool,
-    /// Advertise that another indirect transaction remains queued.
-    pub frame_pending:    bool,
-    /// Use indirect transmission (coordinator → sleepy device).
-    pub indirect:         bool,
-    /// Apply MAC-level security.
-    pub security_enabled: bool,
+    /// The flags, one bit each.
+    bits: u8,
+}
+
+impl TxOptions {
+    /// Whether a MAC-level acknowledgement is requested.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn ack_tx(self) -> bool { self.bits & TX_ACK != 0 }
+
+    /// Whether the frame advertises that another indirect transaction remains
+    /// queued.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn frame_pending(self) -> bool { self.bits & TX_FRAME_PENDING != 0 }
+
+    /// Whether the frame goes indirect (coordinator to a sleepy device).
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn indirect(self) -> bool { self.bits & TX_INDIRECT != 0 }
+
+    /// No flag set.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new() -> Self { Self { bits: 0 } }
+
+    /// Whether MAC-level security applies.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn security_enabled(self) -> bool { self.bits & TX_SECURITY != 0 }
+
+    /// The same, with [`Self::ack_tx`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_ack_tx(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | TX_ACK } else { self.bits & !TX_ACK } }
+    }
+
+    /// The same, with [`Self::frame_pending`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_frame_pending(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | TX_FRAME_PENDING } else { self.bits & !TX_FRAME_PENDING } }
+    }
+
+    /// The same, with [`Self::indirect`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_indirect(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | TX_INDIRECT } else { self.bits & !TX_INDIRECT } }
+    }
+
+    /// The same, with [`Self::security_enabled`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_security_enabled(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | TX_SECURITY } else { self.bits & !TX_SECURITY } }
+    }
 }
 
 /// Zigbee beacon payload (appended after IEEE 802.15.4 beacon).
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb, zigbee-runtime, router-app, zigbee-tests and kufuchs1/pmg24_rust build it with a struct \
-              literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct ZigbeeBeaconPayload {
     /// Device depth in network tree.
     pub device_depth:        u8,
@@ -727,6 +985,89 @@ pub struct ZigbeeBeaconPayload {
     pub tx_offset:           [u8; 3],
     /// Network update ID.
     pub update_id:           u8,
+}
+
+impl ZigbeeBeaconPayload {
+    /// Build it from `extended_pan_id`; every other field is zero.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(extended_pan_id: IeeeAddress) -> Self {
+        Self {
+            device_depth: 0,
+            end_device_capacity: false,
+            extended_pan_id,
+            protocol_id: 0,
+            protocol_version: 0,
+            router_capacity: false,
+            stack_profile: 0,
+            tx_offset: [0; 3],
+            update_id: 0,
+        }
+    }
+
+    /// The same, with `device_depth` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_device_depth(mut self, value: u8) -> Self {
+        self.device_depth = value;
+        self
+    }
+
+    /// The same, with `end_device_capacity` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_end_device_capacity(mut self, value: bool) -> Self {
+        self.end_device_capacity = value;
+        self
+    }
+
+    /// The same, with `protocol_id` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_protocol_id(mut self, value: u8) -> Self {
+        self.protocol_id = value;
+        self
+    }
+
+    /// The same, with `protocol_version` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_protocol_version(mut self, value: u8) -> Self {
+        self.protocol_version = value;
+        self
+    }
+
+    /// The same, with `router_capacity` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_router_capacity(mut self, value: bool) -> Self {
+        self.router_capacity = value;
+        self
+    }
+
+    /// The same, with `stack_profile` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_stack_profile(mut self, value: u8) -> Self {
+        self.stack_profile = value;
+        self
+    }
+
+    /// The same, with `tx_offset` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_tx_offset(mut self, value: [u8; 3]) -> Self {
+        self.tx_offset = value;
+        self
+    }
+
+    /// The same, with `update_id` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_update_id(mut self, value: u8) -> Self {
+        self.update_id = value;
+        self
+    }
 }
 
 /// The MLME-START.request outcome for a backend that does **not** implement the
@@ -920,13 +1261,11 @@ mod start_validation_tests {
 
     #[test]
     fn capability_information_round_trips() {
-        let router = CapabilityInfo {
-            allocate_address: true,
-            device_type_ffd:  true,
-            mains_powered:    true,
-            rx_on_when_idle:  true,
-            security_capable: false,
-        };
+        let router = CapabilityInfo::new()
+            .with_allocate_address(true)
+            .with_device_type_ffd(true)
+            .with_mains_powered(true)
+            .with_rx_on_when_idle(true);
         assert_eq!(router.to_byte(), 0x8E);
         assert_eq!(CapabilityInfo::from_byte(0x8E), router);
         assert_eq!(CapabilityInfo::from_byte(0xCE).to_byte(), 0xCE);
@@ -988,9 +1327,9 @@ mod parent_capability_tests {
     #[cfg(feature = "mock")]
     #[test]
     fn a_sealed_parent_backend_can_still_claim_parent_capability() {
-        use crate::{ParentMacDriver, mock::MockMac};
+        use crate::{ParentMacDriver, mock};
 
-        // Only type-checks because `MockMac` implements the sealed trait.
+        // Only type-checks because `mock::Mac` implements the sealed trait.
         fn requires_parent_mac<M>(mac: &M) -> MacCapabilities
         where
             M: ParentMacDriver,
@@ -998,7 +1337,7 @@ mod parent_capability_tests {
             mac.capabilities()
         }
 
-        let mac = MockMac::new([0x11; 8]);
+        let mac = mock::Mac::new([0x11; 8]);
         let capabilities = requires_parent_mac(&mac);
         assert!(capabilities.router);
         assert!(capabilities.coordinator);

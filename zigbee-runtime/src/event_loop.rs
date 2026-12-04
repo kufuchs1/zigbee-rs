@@ -1259,7 +1259,7 @@ mod commissioning_tick_tests {
     use zigbee_mac::{
         McpsDataIndication,
         PlatformServices as _,
-        mock::MockMac,
+        mock,
         primitives::{
             AssociationStatus,
             MacFrame,
@@ -1334,39 +1334,30 @@ mod commissioning_tick_tests {
     ///
     /// BDB initialization resets the lower layers (and therefore the mock's
     /// scripted radio), so it runs *before* the coordinator is scripted.
-    fn joinable_device() -> Option<ZigbeeDevice<MockMac, EndDevice>> {
-        let mut device = ZigbeeDevice::builder(MockMac::new(LOCAL_IEEE)).device_type(DeviceType::EndDevice).build();
+    fn joinable_device() -> Option<ZigbeeDevice<mock::Mac, EndDevice>> {
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(LOCAL_IEEE)).device_type(DeviceType::EndDevice).build();
         device.bdb_mut().initialize().ok()?;
         {
             let nwk = device.bdb_mut().zdo_mut().aps_mut().nwk_mut();
             nwk.set_rx_on_when_idle(false);
             let mac = nwk.mac_mut();
-            mac.add_beacon(PanDescriptor {
-                channel:         CHANNEL,
-                coord_address:   MacAddress::Short(PanId::new(PAN), ShortAddress::COORDINATOR),
-                superframe_spec: SuperframeSpec {
-                    association_permit: true,
-                    pan_coordinator: true,
-                    ..Default::default()
-                },
-                lqi:             200,
-                security_use:    false,
-                zigbee_beacon:   ZigbeeBeaconPayload {
-                    protocol_id:         0,
-                    stack_profile:       2,
-                    protocol_version:    2,
-                    router_capacity:     true,
-                    device_depth:        0,
-                    end_device_capacity: true,
-                    extended_pan_id:     [0xBB; 8],
-                    tx_offset:           [0xFF; 3],
-                    update_id:           0,
-                },
-            });
-            mac.set_associate_response(MlmeAssociateConfirm {
-                short_address: ShortAddress::new(SHORT),
-                status:        AssociationStatus::Success,
-            });
+            mac.add_beacon(PanDescriptor::new(
+                CHANNEL,
+                MacAddress::Short(PanId::new(PAN), ShortAddress::COORDINATOR),
+                200,
+                false,
+                SuperframeSpec::default().with_association_permit(true).with_pan_coordinator(true),
+                ZigbeeBeaconPayload::new([0xBB; 8])
+                    .with_protocol_id(0)
+                    .with_stack_profile(2)
+                    .with_protocol_version(2)
+                    .with_router_capacity(true)
+                    .with_device_depth(0)
+                    .with_end_device_capacity(true)
+                    .with_tx_offset([0xFF; 3])
+                    .with_update_id(0),
+            ));
+            mac.set_associate_response(MlmeAssociateConfirm::new(ShortAddress::new(SHORT), AssociationStatus::Success));
             let frame = parent_relayed_frame()?;
             mac.enqueue_poll_response(MacFrame::from_slice(&frame)?);
         };
@@ -1378,18 +1369,18 @@ mod commissioning_tick_tests {
         Some(device)
     }
 
-    fn advance_time(device: &mut ZigbeeDevice<MockMac, EndDevice>, micros: u32) {
+    fn advance_time(device: &mut ZigbeeDevice<mock::Mac, EndDevice>, micros: u32) {
         block_on(device.bdb_mut().zdo_mut().aps_mut().nwk_mut().mac_mut().delay_micros(micros));
     }
 
-    fn tick(device: &mut ZigbeeDevice<MockMac, EndDevice>) -> TickResult { block_on(device.tick(1, &mut [])) }
+    fn tick(device: &mut ZigbeeDevice<mock::Mac, EndDevice>) -> TickResult { block_on(device.tick(1, &mut [])) }
 
     /// Join and leave the device parked on the armed post-network handshake.
     ///
     /// This is `start()` minus its leading `initialize()` (already done while
     /// building the joinable device): the same pre-network steering and the
     /// same join completion the production entry point runs.
-    fn commissioning_device() -> Option<ZigbeeDevice<MockMac, EndDevice>> {
+    fn commissioning_device() -> Option<ZigbeeDevice<mock::Mac, EndDevice>> {
         let mut device = joinable_device()?;
         block_on(device.bdb_mut().network_steering()).ok()?;
         assert_eq!(block_on(device.finish_join()).ok(), Some(SHORT));
@@ -1572,12 +1563,14 @@ mod commissioning_tick_tests {
         assert!(device.bdb().tclk_exchange_active(), "the unique-TCLK exchange runs");
         assert!(!assert_some!(assert_ok!(store.load())).commissioned, "the staged record is not commissioned");
 
-        let indication = |frame, dst: u16| McpsDataIndication {
-            src_address:  MacAddress::Short(PanId::new(PAN), ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PanId::new(PAN), ShortAddress::new(dst)),
-            lqi:          200,
-            payload:      frame,
-            security_use: false,
+        let indication = |frame, dst: u16| {
+            McpsDataIndication::new(
+                MacAddress::Short(PanId::new(PAN), ShortAddress::new(dst)),
+                200,
+                frame,
+                false,
+                MacAddress::Short(PanId::new(PAN), ShortAddress::COORDINATOR),
+            )
         };
         for (dst, counter) in [(0xFFFF, 0x40), (SHORT, 0x41)] {
             let frame = assert_some!(secured_parent_frame(dst, counter));
@@ -1594,7 +1587,7 @@ mod commissioning_tick_tests {
 
     /// Device joined with a durable store and parked in the unique-TCLK
     /// window: the staged record is persisted but uncommissioned.
-    fn durable_commissioning_device(store: &mut RamSecurityStateStore) -> Option<ZigbeeDevice<MockMac, EndDevice>> {
+    fn durable_commissioning_device(store: &mut RamSecurityStateStore) -> Option<ZigbeeDevice<mock::Mac, EndDevice>> {
         let mut device = joinable_device()?;
         {
             let mut persistence = CommissioningSecurityPersistence::new(&mut *store).ok()?;
@@ -1684,7 +1677,7 @@ mod commissioning_tick_tests {
         assert_eq!(block_on(device.finish_join()).ok(), Some(SHORT));
         assert_eq!(device.bdb().tclk_exchange_stage(), Some(TclkStage::StartDelay));
 
-        let mut durable_tick = |ticked: &mut ZigbeeDevice<MockMac, EndDevice>| {
+        let mut durable_tick = |ticked: &mut ZigbeeDevice<mock::Mac, EndDevice>| {
             block_on(ticked.tick_with_security_store(1, &mut [], &mut store)).ok()
         };
 

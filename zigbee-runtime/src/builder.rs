@@ -403,11 +403,11 @@ impl<M: MacDriver> DeviceBuilder<M> {
         not(feature = "router"),
         doc = "
 ```compile_fail
-use zigbee_mac::mock::MockMac;
+use zigbee_mac::mock;
 use zigbee_runtime::ZigbeeDevice;
 
 // A non-router image cannot construct a Router descriptor.
-let _ = ZigbeeDevice::builder(MockMac::new([0; 8])).build_router();
+let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
 ```
 "
     )]

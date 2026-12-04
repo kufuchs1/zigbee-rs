@@ -28,7 +28,7 @@ use zigbee_mac::{
     MacError,
     McpsDataRequest,
     TxOptions,
-    pib::{PibAttribute, PibValue},
+    pib,
     primitives::{
         AssociationStatus,
         CapabilityInfo,
@@ -532,10 +532,13 @@ impl<M: MacDriver> NwkLayer<M> {
         self.nib.set_nwk_update_id(network.update_id);
         // Update depth from beacon (parent depth + 1)
         self.nib.depth = network.depth.saturating_add(1);
-        self.set_pib_best_effort(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(new_addr)))
-            .await;
-        self.set_pib_best_effort(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(parent)).await;
-        self.set_pib_best_effort(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true)).await;
+        self.set_pib_best_effort(
+            pib::Attribute::MacShortAddress,
+            pib::Value::ShortAddress(ShortAddress::new(new_addr)),
+        )
+        .await;
+        self.set_pib_best_effort(pib::Attribute::MacCoordShortAddress, pib::Value::ShortAddress(parent)).await;
+        self.set_pib_best_effort(pib::Attribute::MacAssociatedPanCoord, pib::Value::Bool(true)).await;
         // Update parent neighbor entry
         self.record_parent(parent_entry(network, parent, parent_ieee));
         self.joined = true;
@@ -676,11 +679,7 @@ impl<M: MacDriver> NwkLayer<M> {
         let coord_addr = MacAddress::Short(network.pan_id, join_target);
         let result = self
             .mac
-            .mlme_associate(MlmeAssociateRequest {
-                capability_info: cap,
-                channel:         network.logical_channel,
-                coord_address:   coord_addr,
-            })
+            .mlme_associate(MlmeAssociateRequest::new(cap, network.logical_channel, coord_addr))
             .await
             .map_err(
                 |error| {
@@ -709,16 +708,16 @@ impl<M: MacDriver> NwkLayer<M> {
         self.nib.reset_end_device_timeout_negotiation();
 
         // Set macCoordShortAddress so MAC layer knows the parent for mlme_poll
-        self.set_pib_best_effort(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(join_target)).await;
+        self.set_pib_best_effort(pib::Attribute::MacCoordShortAddress, pib::Value::ShortAddress(join_target)).await;
 
         // Set MAC PAN ID — critical for outgoing frames to have correct PAN
-        self.set_pib_best_effort(PibAttribute::MacPanId, PibValue::PanId(network.pan_id)).await;
+        self.set_pib_best_effort(pib::Attribute::MacPanId, pib::Value::PanId(network.pan_id)).await;
 
         // Set our MAC short address — needed for source addressing in TX frames
-        self.set_pib_best_effort(PibAttribute::MacShortAddress, PibValue::ShortAddress(result.short_address)).await;
+        self.set_pib_best_effort(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(result.short_address)).await;
 
         // Read our IEEE address
-        if let Ok(PibValue::ExtendedAddress(addr)) = self.mac.mlme_get(PibAttribute::MacExtendedAddress).await {
+        if let Ok(pib::Value::ExtendedAddress(addr)) = self.mac.mlme_get(pib::Attribute::MacExtendedAddress).await {
             self.nib.ieee_address = addr;
         }
 
@@ -727,12 +726,12 @@ impl<M: MacDriver> NwkLayer<M> {
         self.nib.depth = network.depth.saturating_add(1);
 
         // Update MAC PIB
-        self.set_pib_best_effort(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(self.rx_on_when_idle)).await;
+        self.set_pib_best_effort(pib::Attribute::MacRxOnWhenIdle, pib::Value::Bool(self.rx_on_when_idle)).await;
 
         // Add parent to neighbor table — use actual join target info
         // Try to get coordinator IEEE from MAC PIB (cached from association)
-        let parent_ieee = match self.mac.mlme_get(PibAttribute::MacCoordExtendedAddress).await {
-            Ok(PibValue::ExtendedAddress(addr)) => addr,
+        let parent_ieee = match self.mac.mlme_get(pib::Attribute::MacCoordExtendedAddress).await {
+            Ok(pib::Value::ExtendedAddress(addr)) => addr,
             // Will be updated when we receive a frame with source IEEE
             Ok(_) | Err(_) => [0; 8],
         };
@@ -852,7 +851,7 @@ impl<M: MacDriver> NwkLayer<M> {
         scan_duration: u8,
     ) -> Result<MlmeScanConfirm, NwkStatus> {
         self.mac
-            .mlme_scan(MlmeScanRequest { channel_mask, scan_duration, scan_type: ScanType::Ed })
+            .mlme_scan(MlmeScanRequest::new(channel_mask, scan_duration, ScanType::Ed))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::InvalidRequest))
     }
@@ -980,24 +979,24 @@ impl<M: MacDriver> NwkLayer<M> {
         )?;
 
         self.mac
-            .mcps_data(McpsDataRequest {
-                src_addr_mode: AddressMode::Short,
-                dst_address:   MacAddress::Short(self.nib.pan_id, ShortAddress::BROADCAST),
-                payload:       buf.get(..total_len).ok_or(NwkStatus::FrameTooLong)?,
-                msdu_handle:   seq,
-                tx_options:    TxOptions { ack_tx: false, ..Default::default() },
-            })
+            .mcps_data(McpsDataRequest::new(
+                MacAddress::Short(self.nib.pan_id, ShortAddress::BROADCAST),
+                seq,
+                buf.get(..total_len).ok_or(NwkStatus::FrameTooLong)?,
+                AddressMode::Short,
+                TxOptions::new(),
+            ))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::SyncFailure))?;
 
         // MAC disassociation
         if let Err(error) = self
             .mac
-            .mlme_disassociate(MlmeDisassociateRequest {
-                device_address: MacAddress::Short(self.nib.pan_id, self.nib.parent_address),
-                reason:         DisassociateReason::DeviceLeave,
-                tx_indirect:    false,
-            })
+            .mlme_disassociate(MlmeDisassociateRequest::new(
+                MacAddress::Short(self.nib.pan_id, self.nib.parent_address),
+                DisassociateReason::DeviceLeave,
+                false,
+            ))
             .await
         {
             log::debug!("[NWK] MAC disassociation failed: {error:?}");
@@ -1025,16 +1024,16 @@ impl<M: MacDriver> NwkLayer<M> {
         scan_duration: u8,
     ) -> Result<heapless::Vec<NetworkDescriptor, 16>, NwkStatus> {
         // Set macAutoRequest = false during scan
-        self.set_pib_best_effort(PibAttribute::MacAutoRequest, PibValue::Bool(false)).await;
+        self.set_pib_best_effort(pib::Attribute::MacAutoRequest, pib::Value::Bool(false)).await;
 
         let scan_result = self
             .mac
-            .mlme_scan(MlmeScanRequest { channel_mask, scan_duration, scan_type: ScanType::Active })
+            .mlme_scan(MlmeScanRequest::new(channel_mask, scan_duration, ScanType::Active))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::NoNetworks))?;
 
         // Restore macAutoRequest
-        self.set_pib_best_effort(PibAttribute::MacAutoRequest, PibValue::Bool(true)).await;
+        self.set_pib_best_effort(pib::Attribute::MacAutoRequest, pib::Value::Bool(true)).await;
 
         let mut networks: heapless::Vec<NetworkDescriptor, 16> = heapless::Vec::new();
         for pd in &scan_result.pan_descriptors {
@@ -1099,7 +1098,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // ED scan to find quietest channel
         let ed_result = self
             .mac
-            .mlme_scan(MlmeScanRequest { channel_mask, scan_duration, scan_type: ScanType::Ed })
+            .mlme_scan(MlmeScanRequest::new(channel_mask, scan_duration, ScanType::Ed))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::StartupFailure))?;
 
@@ -1113,28 +1112,22 @@ impl<M: MacDriver> NwkLayer<M> {
 
         // Configure MAC
         self.mac
-            .mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::COORDINATOR))
+            .mlme_set(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(ShortAddress::COORDINATOR))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::StartupFailure))?;
         self.mac
-            .mlme_set(PibAttribute::MacPanId, PibValue::PanId(pan_id))
+            .mlme_set(pib::Attribute::MacPanId, pib::Value::PanId(pan_id))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::StartupFailure))?;
         self.mac
-            .mlme_set(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true))
+            .mlme_set(pib::Attribute::MacRxOnWhenIdle, pib::Value::Bool(true))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::StartupFailure))?;
 
         // Start PAN
         self.mac
-            .mlme_start(MlmeStartRequest {
-                battery_life_ext: false,
-                beacon_order: 15, // Non-beacon mode
-                channel: best_channel,
-                pan_coordinator: true,
-                pan_id,
-                superframe_order: 15, // Non-beacon mode
-            })
+            // Beacon order and superframe order 15: non-beacon mode.
+            .mlme_start(MlmeStartRequest::new(false, 15, best_channel, true, pan_id, 15))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::StartupFailure))?;
 
@@ -1149,7 +1142,7 @@ impl<M: MacDriver> NwkLayer<M> {
         self.nib.set_nwk_update_id(0);
 
         // Read our IEEE address from MAC
-        if let Ok(PibValue::ExtendedAddress(addr)) = self.mac.mlme_get(PibAttribute::MacExtendedAddress).await {
+        if let Ok(pib::Value::ExtendedAddress(addr)) = self.mac.mlme_get(pib::Attribute::MacExtendedAddress).await {
             self.nib.ieee_address = addr;
             self.nib.extended_pan_id = addr; // Use own IEEE as extended PAN ID
         }
@@ -1218,7 +1211,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Commit the NIB only after the MAC accepts the matching PIB state so
         // policy and over-the-air association handling cannot diverge.
         self.mac
-            .mlme_set(PibAttribute::MacAssociationPermit, PibValue::Bool(duration != 0))
+            .mlme_set(pib::Attribute::MacAssociationPermit, pib::Value::Bool(duration != 0))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::InvalidRequest))?;
         self.nib.permit_joining = duration != 0;
@@ -1264,7 +1257,7 @@ impl<M: MacDriver> NwkLayer<M> {
     #[inline]
     pub async fn nlme_set_channel(&mut self, channel: u8) -> Result<(), NwkStatus> {
         self.mac
-            .mlme_set(PibAttribute::PhyCurrentChannel, PibValue::U8(channel))
+            .mlme_set(pib::Attribute::PhyCurrentChannel, pib::Value::U8(channel))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::InvalidRequest))?;
         self.nib.logical_channel = channel;
@@ -1289,19 +1282,13 @@ impl<M: MacDriver> NwkLayer<M> {
 
         // Start MAC (non-beacon mode)
         self.mac
-            .mlme_start(MlmeStartRequest {
-                battery_life_ext: false,
-                beacon_order:     15,
-                channel:          self.nib.logical_channel,
-                pan_coordinator:  false,
-                pan_id:           self.nib.pan_id,
-                superframe_order: 15,
-            })
+            // Beacon order and superframe order 15: non-beacon mode.
+            .mlme_start(MlmeStartRequest::new(false, 15, self.nib.logical_channel, false, self.nib.pan_id, 15))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::StartupFailure))?;
 
         // Ensure RX on when idle
-        self.set_pib_best_effort(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true)).await;
+        self.set_pib_best_effort(pib::Attribute::MacRxOnWhenIdle, pib::Value::Bool(true)).await;
 
         log::info!("[NWK] Router started on PAN 0x{:04X} ch {}", self.nib.pan_id.get(), self.nib.logical_channel);
         Ok(())
@@ -1454,14 +1441,18 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Request, secured with the active network key when `secured`.
     async fn send_rejoin_request(&mut self, network: &NetworkDescriptor, secured: bool) -> Result<(), NwkStatus> {
         // Switch to the target channel
-        self.set_pib_best_effort(PibAttribute::PhyCurrentChannel, PibValue::U8(network.logical_channel)).await;
-        self.set_pib_best_effort(PibAttribute::MacPanId, PibValue::PanId(network.pan_id)).await;
+        self.set_pib_best_effort(pib::Attribute::PhyCurrentChannel, pib::Value::U8(network.logical_channel)).await;
+        self.set_pib_best_effort(pib::Attribute::MacPanId, pib::Value::PanId(network.pan_id)).await;
         // Set MAC short address so the MAC address filter accepts the
         // unicast Rejoin Response addressed to our restored NWK address.
-        self.set_pib_best_effort(PibAttribute::MacShortAddress, PibValue::ShortAddress(self.nib.network_address)).await;
-        self.set_pib_best_effort(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(network.router_address))
+        self.set_pib_best_effort(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(self.nib.network_address))
             .await;
-        self.set_pib_best_effort(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true)).await;
+        self.set_pib_best_effort(
+            pib::Attribute::MacCoordShortAddress,
+            pib::Value::ShortAddress(network.router_address),
+        )
+        .await;
+        self.set_pib_best_effort(pib::Attribute::MacAssociatedPanCoord, pib::Value::Bool(true)).await;
 
         // Build NWK Rejoin Request frame
         let capability = zigbee_capability_info(self.device_type, self.rx_on_when_idle);
@@ -1509,13 +1500,13 @@ impl<M: MacDriver> NwkLayer<M> {
         self.rejoin_diagnostics.tx_attempts = self.rejoin_diagnostics.tx_attempts.saturating_add(1);
         let tx_result = self
             .mac
-            .mcps_data(McpsDataRequest {
-                src_addr_mode: AddressMode::Short,
-                dst_address:   MacAddress::Short(network.pan_id, network.router_address),
-                payload:       nwk_frame_buf.get(..total_len).ok_or(NwkStatus::FrameTooLong)?,
-                msdu_handle:   seq,
-                tx_options:    TxOptions { ack_tx: true, ..Default::default() },
-            })
+            .mcps_data(McpsDataRequest::new(
+                MacAddress::Short(network.pan_id, network.router_address),
+                seq,
+                nwk_frame_buf.get(..total_len).ok_or(NwkStatus::FrameTooLong)?,
+                AddressMode::Short,
+                TxOptions::new().with_ack_tx(true),
+            ))
             .await;
         if let Err(error) = tx_result {
             let diagnostics = &mut self.rejoin_diagnostics;
@@ -1539,7 +1530,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Write a MAC PIB attribute whose failure the primitive tolerates: the
     /// value only refines what the MAC already holds, so a refusal is logged
     /// and the primitive goes on.
-    async fn set_pib_best_effort(&mut self, attribute: PibAttribute, value: PibValue) {
+    async fn set_pib_best_effort(&mut self, attribute: pib::Attribute, value: pib::Value) {
         if let Err(error) = self.mac.mlme_set(attribute, value).await {
             log::debug!("[NWK] MAC PIB {attribute:?} not set: {error:?}");
         }
@@ -1696,15 +1687,14 @@ where
 /// The capability information this device requests when it joins as
 /// `device_type`.
 fn zigbee_capability_info(device_type: DeviceType, rx_on_when_idle: bool) -> CapabilityInfo {
-    CapabilityInfo {
-        allocate_address: true,
-        device_type_ffd: device_type != DeviceType::EndDevice,
-        mains_powered: device_type != DeviceType::EndDevice,
-        rx_on_when_idle,
-        // Zigbee PRO uses NWK/APS security, not IEEE 802.15.4 MAC security.
-        // This matches the official Telink stack and the working nRF backend.
-        security_capable: false,
-    }
+    // Zigbee PRO uses NWK/APS security, not IEEE 802.15.4 MAC security, so the
+    // security capability stays clear. This matches the official Telink stack
+    // and the working nRF backend.
+    CapabilityInfo::new()
+        .with_allocate_address(true)
+        .with_device_type_ffd(device_type != DeviceType::EndDevice)
+        .with_mains_powered(device_type != DeviceType::EndDevice)
+        .with_rx_on_when_idle(rx_on_when_idle)
 }
 
 #[cfg(test)]
@@ -1719,7 +1709,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use std::thread;
-    use zigbee_mac::{McpsDataIndication, mock::MockMac, primitives::MacFrame};
+    use zigbee_mac::{McpsDataIndication, mock, primitives::MacFrame};
 
     // R22 rejoin parent selection (§3.6.1.4.2).
 
@@ -1766,13 +1756,13 @@ mod tests {
         lqi: u8,
         security_use: bool,
     ) -> McpsDataIndication {
-        McpsDataIndication {
-            src_address: MacAddress::Short(REJOIN_PAN_ID, REJOIN_PARENT_ADDRESS),
-            dst_address: MacAddress::Short(REJOIN_PAN_ID, destination),
+        McpsDataIndication::new(
+            MacAddress::Short(REJOIN_PAN_ID, destination),
             lqi,
             payload,
             security_use,
-        }
+            MacAddress::Short(REJOIN_PAN_ID, REJOIN_PARENT_ADDRESS),
+        )
     }
 
     /// The network that the rejoin exchange tests rejoin through the
@@ -1853,11 +1843,11 @@ mod tests {
     /// An end device on the PAN `pan_id` that holds the network key `key` and
     /// rejoins `network` from [`REJOINING_ADDRESS`].
     fn rejoining_end_device(
-        mac: MockMac,
+        mac: mock::Mac,
         network: &NetworkDescriptor,
         pan_id: PanId,
         key: AesKey,
-    ) -> NwkLayer<MockMac> {
+    ) -> NwkLayer<mock::Mac> {
         let mut nwk = NwkLayer::new(mac, DeviceType::EndDevice);
         let nib = nwk.nib_mut();
         nib.extended_pan_id = network.extended_pan_id;
@@ -2253,7 +2243,7 @@ mod tests {
     /// un-commissioned NIB never claims to hold update state `0`.
     #[test]
     fn rejoin_criteria_report_unknown_update_id_from_a_factory_new_nib() {
-        let mut nwk = NwkLayer::new(MockMac::new([3; 8]), DeviceType::EndDevice);
+        let mut nwk = NwkLayer::new(mock::Mac::new([3; 8]), DeviceType::EndDevice);
         nwk.nib.extended_pan_id = REJOIN_EPID;
 
         assert_eq!(nwk.nib.nwk_update_id(), None);
@@ -2369,7 +2359,7 @@ mod tests {
 
     #[test]
     fn rejoin_criteria_track_the_nib() {
-        let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
+        let mut nwk = NwkLayer::new(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
         nwk.nib.extended_pan_id = REJOIN_EPID;
         nwk.nib.set_nwk_update_id(9);
 
@@ -2384,7 +2374,7 @@ mod tests {
         );
 
         // A router rejoins against the router capacity bit instead.
-        let mut router = NwkLayer::new(MockMac::new([2; 8]), DeviceType::Router);
+        let mut router = NwkLayer::new(mock::Mac::new([2; 8]), DeviceType::Router);
         router.nib.extended_pan_id = REJOIN_EPID;
         router.nib.set_nwk_update_id(9);
         assert_eq!(
@@ -2402,7 +2392,7 @@ mod tests {
 
     #[test]
     fn rejoin_leave_preserves_previous_network_identity() {
-        let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
+        let mut nwk = NwkLayer::new(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
         nwk.joined = true;
         nwk.nib.network_address = ShortAddress::new(0x1234);
         nwk.nib.pan_id = PanId::new(0xABCD);
@@ -2422,7 +2412,7 @@ mod tests {
 
     #[test]
     fn final_leave_clears_previous_network_identity() {
-        let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
+        let mut nwk = NwkLayer::new(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::EndDevice);
         nwk.joined = true;
         nwk.nib.network_address = ShortAddress::new(0x1234);
         nwk.nib.pan_id = PanId::new(0xABCD);
@@ -2451,7 +2441,7 @@ mod tests {
         // counter.
         let secured = |to, address, status, counter| rejoin_response(to, address, status, Some((&KEY, counter)));
         let network = rejoin_network(0, 200);
-        let mut mac = MockMac::new(REJOIN_DEVICE_IEEE);
+        let mut mac = mock::Mac::new(REJOIN_DEVICE_IEEE);
         mac.enqueue_poll_response(assert_some!(secured(REJOINING_ADDRESS, ShortAddress::new(0x2222), 0x00, 4)));
         mac.enqueue_poll_response(assert_some!(secured(REJOINING_ADDRESS, REJOINED_ADDRESS, 0x01, 6)));
         let mut nwk = rejoining_end_device(mac, &network, PanId::new(0x1234), KEY);
@@ -2568,7 +2558,7 @@ mod tests {
         const OLD_PARENT_ADDRESS: ShortAddress = ShortAddress::new(0x0A0A);
 
         let network = rejoin_network(0, 200);
-        let mut mac = MockMac::new(REJOIN_DEVICE_IEEE);
+        let mut mac = mock::Mac::new(REJOIN_DEVICE_IEEE);
         mac.enqueue_poll_response(assert_some!(rejoin_response(
             REJOINING_ADDRESS,
             REJOINED_ADDRESS,
@@ -2604,7 +2594,7 @@ mod tests {
     fn trust_center_rejoin_is_unsecured_even_with_a_stored_network_key() {
         let network = rejoin_network(3, 220);
         let response = assert_some!(rejoin_response(REJOINING_ADDRESS, REJOINED_ADDRESS, 0, None));
-        let mut mac = MockMac::new(REJOIN_DEVICE_IEEE);
+        let mut mac = mock::Mac::new(REJOIN_DEVICE_IEEE);
         mac.enqueue_rx(rejoin_indication(REJOINING_ADDRESS, response, 220, false));
         let mut nwk = rejoining_end_device(mac, &network, REJOIN_PAN_ID, [0x55; 16]);
         nwk.set_rx_on_when_idle(true);

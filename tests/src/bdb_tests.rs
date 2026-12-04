@@ -16,7 +16,7 @@ use zigbee_bdb::{
     BdbStatus,
 };
 use zigbee_mac::{
-    mock::MockMac,
+    mock,
     primitives::{PanDescriptor, SuperframeSpec, ZigbeeBeaconPayload},
 };
 use zigbee_nwk::{DeviceType, NwkLayer};
@@ -29,8 +29,8 @@ const REJOIN_EPID: IeeeAddress = [0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44
 const FOREIGN_EPID: IeeeAddress = [0x99; 8];
 const REJOIN_PAN: PanId = PanId::new(0x1A2B);
 
-fn make_bdb(device_type: DeviceType) -> BdbLayer<MockMac> {
-    let mac = MockMac::new(REJOIN_DEVICE_IEEE);
+fn make_bdb(device_type: DeviceType) -> BdbLayer<mock::Mac> {
+    let mac = mock::Mac::new(REJOIN_DEVICE_IEEE);
     let nwk = NwkLayer::new(mac, device_type);
     let aps = ApsLayer::new(nwk);
     let zdo = ZdoLayer::new(aps);
@@ -233,36 +233,33 @@ fn rejoin_beacon_with_capacity(
     router_capacity: bool,
     end_device_capacity: bool,
 ) -> PanDescriptor {
-    PanDescriptor {
-        channel: 15,
-        coord_address: MacAddress::Short(REJOIN_PAN, ShortAddress::new(router)),
-        superframe_spec: SuperframeSpec {
-            beacon_order:       15,
-            superframe_order:   15,
-            final_cap_slot:     15,
-            battery_life_ext:   false,
-            pan_coordinator:    router == 0x0000,
-            association_permit: false,
-        },
+    PanDescriptor::new(
+        15,
+        MacAddress::Short(REJOIN_PAN, ShortAddress::new(router)),
         lqi,
-        security_use: false,
-        zigbee_beacon: ZigbeeBeaconPayload {
-            protocol_id: 0,
-            stack_profile: 2,
-            protocol_version: 2,
-            router_capacity,
-            device_depth: depth,
-            end_device_capacity,
-            extended_pan_id,
-            tx_offset: [0xFF; 3],
-            update_id,
-        },
-    }
+        false,
+        SuperframeSpec::default()
+            .with_beacon_order(15)
+            .with_superframe_order(15)
+            .with_final_cap_slot(15)
+            .with_battery_life_ext(false)
+            .with_pan_coordinator(router == 0x0000)
+            .with_association_permit(false),
+        ZigbeeBeaconPayload::new(extended_pan_id)
+            .with_protocol_id(0)
+            .with_stack_profile(2)
+            .with_protocol_version(2)
+            .with_router_capacity(router_capacity)
+            .with_device_depth(depth)
+            .with_end_device_capacity(end_device_capacity)
+            .with_tx_offset([0xFF; 3])
+            .with_update_id(update_id),
+    )
 }
 
 /// BDB layer restored onto `REJOIN_EPID` at network update state `update_id`,
 /// with `previous_parent` as the last known parent.
-fn commissioned_bdb(device_type: DeviceType, update_id: u8, previous_parent: u16) -> BdbLayer<MockMac> {
+fn commissioned_bdb(device_type: DeviceType, update_id: u8, previous_parent: u16) -> BdbLayer<mock::Mac> {
     let mut bdb = make_bdb(device_type);
     bdb.attributes_mut().node_is_on_a_network = true;
     let nwk = bdb.zdo_mut().nwk_mut();
@@ -285,7 +282,7 @@ fn commissioned_bdb(device_type: DeviceType, update_id: u8, previous_parent: u16
 }
 
 /// The parents actually addressed by transmitted rejoin attempts, in order.
-fn rejoin_targets(bdb: &BdbLayer<MockMac>) -> Vec<u16> {
+fn rejoin_targets(bdb: &BdbLayer<mock::Mac>) -> Vec<u16> {
     bdb.zdo()
         .nwk()
         .mac()

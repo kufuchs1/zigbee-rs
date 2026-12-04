@@ -1,4 +1,4 @@
-//! Integration tests using `MockMac` backend.
+//! Integration tests using `mock::Mac` backend.
 //!
 //! These tests verify the complete stack without hardware:
 //! - NWK network discovery, join, leave
@@ -8,7 +8,7 @@
 //! - Neighbor table management
 
 use zigbee_mac::{
-    mock::MockMac,
+    mock,
     primitives::{PanDescriptor, SuperframeSpec, ZigbeeBeaconPayload},
 };
 use zigbee_nwk::{
@@ -27,7 +27,7 @@ const FOREIGN_EPID: IeeeAddress = [0x99; 8];
 const REJOIN_NETWORK_KEY: [u8; 16] = [0x5A; 16];
 const REJOIN_DEVICE_IEEE: IeeeAddress = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
 
-fn make_mock_mac() -> MockMac { MockMac::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]) }
+fn make_mock_mac() -> mock::Mac { mock::Mac::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]) }
 
 // ── NWK Frame Tests ──────────────────────────────────
 
@@ -374,36 +374,33 @@ fn rejoin_beacon_with_capacity(
     router_capacity: bool,
     end_device_capacity: bool,
 ) -> PanDescriptor {
-    PanDescriptor {
-        channel: 15,
-        coord_address: MacAddress::Short(PanId::new(0x1A2B), ShortAddress::new(router)),
-        superframe_spec: SuperframeSpec {
-            beacon_order:       15,
-            superframe_order:   15,
-            final_cap_slot:     15,
-            battery_life_ext:   false,
-            pan_coordinator:    router == 0x0000,
-            association_permit: false,
-        },
+    PanDescriptor::new(
+        15,
+        MacAddress::Short(PanId::new(0x1A2B), ShortAddress::new(router)),
         lqi,
-        security_use: false,
-        zigbee_beacon: ZigbeeBeaconPayload {
-            protocol_id: 0,
-            stack_profile: 2,
-            protocol_version: 2,
-            router_capacity,
-            device_depth: depth,
-            end_device_capacity,
-            extended_pan_id,
-            tx_offset: [0xFF; 3],
-            update_id,
-        },
-    }
+        false,
+        SuperframeSpec::default()
+            .with_beacon_order(15)
+            .with_superframe_order(15)
+            .with_final_cap_slot(15)
+            .with_battery_life_ext(false)
+            .with_pan_coordinator(router == 0x0000)
+            .with_association_permit(false),
+        ZigbeeBeaconPayload::new(extended_pan_id)
+            .with_protocol_id(0)
+            .with_stack_profile(2)
+            .with_protocol_version(2)
+            .with_router_capacity(router_capacity)
+            .with_device_depth(depth)
+            .with_end_device_capacity(end_device_capacity)
+            .with_tx_offset([0xFF; 3])
+            .with_update_id(update_id),
+    )
 }
 
 /// Restore the NWK state of a device that was commissioned on `REJOIN_EPID`
 /// at network update state `update_id`.
-fn commissioned_device(update_id: u8, device_type: DeviceType) -> NwkLayer<MockMac> {
+fn commissioned_device(update_id: u8, device_type: DeviceType) -> NwkLayer<mock::Mac> {
     let mut nwk = NwkLayer::new(make_mock_mac(), device_type);
     nwk.security_mut().set_network_key(REJOIN_NETWORK_KEY, 0);
     let nib = nwk.nib_mut();
@@ -423,10 +420,12 @@ fn commissioned_device(update_id: u8, device_type: DeviceType) -> NwkLayer<MockM
     nwk
 }
 
-fn commissioned_end_device(update_id: u8) -> NwkLayer<MockMac> { commissioned_device(update_id, DeviceType::EndDevice) }
+fn commissioned_end_device(update_id: u8) -> NwkLayer<mock::Mac> {
+    commissioned_device(update_id, DeviceType::EndDevice)
+}
 
 /// The networks a discovery on channel 15 finds, `None` if it fails.
-async fn discover(nwk: &mut NwkLayer<MockMac>) -> Option<heapless::Vec<NetworkDescriptor, 16>> {
+async fn discover(nwk: &mut NwkLayer<mock::Mac>) -> Option<heapless::Vec<NetworkDescriptor, 16>> {
     nwk.nlme_network_discovery(ChannelMask::new(1 << 15), 3).await.ok()
 }
 

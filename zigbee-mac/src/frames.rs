@@ -1124,7 +1124,7 @@ mod tests {
             0x42,
             &MacAddress::Short(PanId::new(0x5A3C), ShortAddress::new(0x0000)),
             &[0x29, 0x24, 0x23, 0x22, 0x21, 0x4E, 0x55, 0x02],
-            &CapabilityInfo { rx_on_when_idle: false, allocate_address: true, ..CapabilityInfo::default() },
+            &CapabilityInfo::new().with_allocate_address(true),
         );
 
         assert_eq!(frame.as_slice(), [
@@ -1699,7 +1699,7 @@ mod tests {
             2,
             &MacAddress::Short(PARENT_PAN, ShortAddress::new(0x0001)),
             &CHILD_EUI,
-            &CapabilityInfo { allocate_address: true, ..CapabilityInfo::default() },
+            &CapabilityInfo::new().with_allocate_address(true),
         );
         let association = parse_parent_command(&request, 20);
         assert!(matches!(association, Some(MacCommandEvent::AssociationRequest(_))), "association request rejected");
@@ -1707,7 +1707,7 @@ mod tests {
             return;
         };
         assert_eq!(indication.device_address, CHILD_EUI);
-        assert!(indication.capability_info.allocate_address);
+        assert!(indication.capability_info.allocate_address());
 
         let router = MacAddress::Short(PARENT_PAN, ShortAddress::new(0x0001));
         let short_poll = build_data_request_short(3, &router, ShortAddress::new(0x4321));

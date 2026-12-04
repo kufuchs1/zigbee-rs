@@ -40,7 +40,7 @@ Production status:
 | ESP32-C6/H2 | yes, `EspSoftMac` = `SoftMacCore<EspRadioPhy, EndDevice>` (hardware auto-ACK; raw TX + software Imm-Ack window, `type Tx = AckWaitTx`; retained light sleep through `RadioPhy::sleep`/`wake`); router `EspRouterMac` = `SoftMacCore<EspRadioPhy, Parent<8, 8, 0>>` with Frame Pending set by the hardware auto-ACK | C6: router (ZHA join, interview, neighbours/LQI, >16 min stable), always-on ED (join, interview, reset resume) and SED (join, interview, reporting, reset resume) hardware-tested; no child has joined through the C6 router yet; light-sleep power not measured; H2 build-, layout- and symbol-checked only |
 | EFR32MG1 | yes, `Efr32Mac` = `SoftMacCore<Efr32RadioPhy, EndDevice, 1>` (FRC-IRQ software Imm-Ack, `type Tx = AckWaitTx`, in-place `receive`, extended-source fallback poll) | build-, layout-, symbol- and host-tested only; no hardware run since the migration; `efr32mg1-ed` build/layout/symbol only; router rejected at link (flash and SRAM) |
 | CC26x2/CC13x2 | yes, `Cc26x2SoftMac`; router `Cc26x2RouterMac` = `SoftMacCore<Cc26x2RadioPhy, Parent<8, 8, 0>, 8>` (RF core auto-ACK, Frame Pending from the RF core source-match tables, `type Tx = FullTx`: CSMA-CA, TX and ACK wait in the RF core) | ZBDongle-P (CC2652P): lab gates and router boot on hardware; ZHA join and children pending; CC2652P7 build/layout only |
-| EFR32MG22/MG21 | yes, `efr32s2::SoftMac` = `SoftMacCore<Efr32s2RadioPhy>` (HAL software Imm-Ack while the receive window is polled, single-attempt CCA + TX + ACK wait, `type Tx = AckWaitTx`; in-place `receive`; extended-source fallback poll; radio resume after EM2 through `RadioPhy::wake`) | MG22 (BRD4183A): ZHA join, interview, reporting, journal resume and EM2 polling hardware-tested; MG21 on the ZBT-1: ZHA join, interview, Identify and journal resume lab-tested as an always-on End Device; BRD4181A image build-only |
+| EFR32MG22/MG21 | yes, `efr32s2::SoftMac` = `SoftMacCore<efr32s2::Phy>` (HAL software Imm-Ack while the receive window is polled, single-attempt CCA + TX + ACK wait, `type Tx = AckWaitTx`; in-place `receive`; extended-source fallback poll; radio resume after EM2 through `RadioPhy::wake`) | MG22 (BRD4183A): ZHA join, interview, reporting, journal resume and EM2 polling hardware-tested; MG21 on the ZBT-1: ZHA join, interview, Identify and journal resume lab-tested as an always-on End Device; BRD4181A image build-only |
 
 Every production backend now runs on the core. The TLSR8258 router is the
 first shipped image on the core's parent role. Its `PENDING` capacity is 0:
@@ -316,7 +316,7 @@ Rules that make the template safe to copy:
 
 - **MAC type per role.** The end-device bins use the end-device MAC type,
   for example `SoftMacCore<Phy, EndDevice>`. The router bin uses the
-  parent-role alias, for example `Efr32s2RouterMac = SoftMacCore<Phy,
+  parent-role alias, for example `efr32s2::RouterMac = SoftMacCore<Phy,
   Parent<8, 8, 0>>` (PENDING = 0 because the HAL owns Frame Pending). Only the router enables `zigbee-runtime/router` and
   `router-app/router`.
   `tools/check-role-symbols.sh leaf|parent` checks every linked image in CI.
@@ -426,7 +426,7 @@ To find growth:
   `receive`. The TLSR8258 PHY's operations are bounded busy-waits.
 - **Per-backend diagnostics counters.** EFR32 Series 2 only logs the last
   hardware error with the RAC state and synth diagnostics
-  (`Efr32s2RadioPhy`); EFR32MG1
+  (`efr32s2::Phy`); EFR32MG1
   keeps only the driver's FRC-IRQ software-ACK counters
   (`Efr32RadioPhy::software_ack_snapshot`); the core
   exposes only `dropped_command_events()`. The TLSR8258 images keep the HAL's

@@ -37,7 +37,7 @@ Parent-only APIs are not exposed to an end device or relay. A backend without
 association responses, pending transactions, and indirect delivery cannot
 construct or advertise any Router descriptor.
 
-Only the shared `SoftMacCore<P, Parent<..>>` role and host-only `MockMac`
+Only the shared `SoftMacCore<P, Parent<..>>` role and host-only `mock::Mac`
 implement the sealed `ParentMacDriver`. The parent role advertises router
 capability but explicitly reports `coordinator: false`. The TLSR8258 router
 (`TelinkRouterMac` = `SoftMacCore<TelinkRadioPhy, Parent<8, 8, 0>>`) is the

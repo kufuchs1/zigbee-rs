@@ -58,13 +58,13 @@ mod tests {
     use super::{RangeExtender, ZigbeeDevice};
     use crate::profile::{ApplicationProfile as _, DeviceProfile};
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_zcl::DeviceId;
 
     #[test]
     fn profile_declares_only_basic_and_identify() {
         let profile = DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender);
-        let device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+        let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .endpoint(profile.endpoint(), profile.profile_id(), profile.device_id(), |endpoint| {
                 profile.configure_endpoint(endpoint)
             })

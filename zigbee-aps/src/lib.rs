@@ -1901,21 +1901,21 @@ mod write_into_tests {
     use super::*;
     use alloc::boxed::Box;
     use core::{mem::MaybeUninit, ptr};
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_nwk::DeviceType;
 
     /// Fill the layer's storage with the 0xA5 poison.
-    fn poison(storage: &mut MaybeUninit<ApsLayer<MockMac>>) {
+    fn poison(storage: &mut MaybeUninit<ApsLayer<mock::Mac>>) {
         let bytes = storage.as_mut_ptr().cast::<u8>();
-        // SAFETY: `storage` holds `size_of::<ApsLayer<MockMac>>()` writable
+        // SAFETY: `storage` holds `size_of::<ApsLayer<mock::Mac>>()` writable
         // bytes.
-        unsafe { ptr::write_bytes(bytes, 0xA5, size_of::<ApsLayer<MockMac>>()) }
+        unsafe { ptr::write_bytes(bytes, 0xA5, size_of::<ApsLayer<mock::Mac>>()) }
     }
 
     /// Build a router's layer in `storage` with `write_into`.
-    fn build_in_place(storage: &mut MaybeUninit<ApsLayer<MockMac>>) {
+    fn build_in_place(storage: &mut MaybeUninit<ApsLayer<mock::Mac>>) {
         // SAFETY: `storage` is valid, aligned storage for the layer.
-        unsafe { ApsLayer::write_into(storage.as_mut_ptr(), MockMac::new([1; 8]), DeviceType::Router) }
+        unsafe { ApsLayer::write_into(storage.as_mut_ptr(), mock::Mac::new([1; 8]), DeviceType::Router) }
     }
 
     /// `write_into` writes every field: storage poisoned with 0xA5 reads back
@@ -1923,7 +1923,7 @@ mod write_into_tests {
     /// poison, which static storage would only hide by being zeroed).
     #[test]
     fn write_into_initializes_every_field_over_poisoned_storage() {
-        let mut storage = Box::new(MaybeUninit::<ApsLayer<MockMac>>::uninit());
+        let mut storage = Box::new(MaybeUninit::<ApsLayer<mock::Mac>>::uninit());
         poison(&mut storage);
         build_in_place(&mut storage);
         // SAFETY: `write_into` initialized every field.

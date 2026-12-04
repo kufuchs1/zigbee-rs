@@ -59,7 +59,7 @@ Reusable always-on End Device, router, and coordinator lifecycle.
 | `TrustCenterCoordinatorApp` | `Router` | Coordinator requirements plus `TrustCenterDeviceStore`, `trust-center` |
 
 `ParentMacDriver` is implemented by the shared `SoftMacCore<P, Parent<..>>`
-role and host-only `MockMac`; both advertise router but not coordinator
+role and host-only `mock::Mac`; both advertise router but not coordinator
 capability. The only current production parent-router composition is the
 TLSR8258 router on `TelinkRouterMac` (`SoftMacCore<TelinkRadioPhy,
 Parent<8, 8, 0>>`), while Coordinator/Trust-Center server frontends remain

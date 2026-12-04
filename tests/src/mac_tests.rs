@@ -1,31 +1,16 @@
-//! Tests for the `MockMac` backend and MAC primitives.
+//! Tests for the `mock::Mac` backend and MAC primitives.
 
-use zigbee_mac::{
-    mock::MockMac,
-    pib::{PibAttribute, PibValue},
-    primitives::*,
-    AddressMode,
-    MacDriver as _,
-    MacError,
-    McpsDataRequest,
-    TxOptions,
-};
+use zigbee_mac::{mock, pib, primitives::*, AddressMode, MacDriver as _, MacError, McpsDataRequest, TxOptions};
 use zigbee_types::*;
 
-fn make_mock() -> MockMac { MockMac::new([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]) }
+fn make_mock() -> mock::Mac { mock::Mac::new([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]) }
 
-// ── MockMac Scan Tests ───────────────────────────────
+// ── mock::Mac Scan Tests ───────────────────────────────
 
 #[tokio::test]
 async fn mock_scan_empty() {
     let mut mac = make_mock();
-    let result = mac
-        .mlme_scan(MlmeScanRequest {
-            scan_type:     ScanType::Active,
-            channel_mask:  ChannelMask::ALL_2_4GHZ,
-            scan_duration: 3,
-        })
-        .await;
+    let result = mac.mlme_scan(MlmeScanRequest::new(ChannelMask::ALL_2_4GHZ, 3, ScanType::Active)).await;
 
     // Mock returns NoBeacon when no beacons are configured
     assert_eq!(result.err(), Some(MacError::NoBeacon));
@@ -36,40 +21,30 @@ async fn mock_scan_with_beacon() {
     let mut mac = make_mock();
 
     // Pre-configure a beacon response
-    mac.add_beacon(PanDescriptor {
-        coord_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::COORDINATOR),
-        channel:         15,
-        lqi:             200,
-        security_use:    false,
-        superframe_spec: SuperframeSpec {
-            beacon_order:       15,
-            superframe_order:   15,
-            final_cap_slot:     0,
-            battery_life_ext:   false,
-            pan_coordinator:    true,
-            association_permit: true,
-        },
-        zigbee_beacon:   ZigbeeBeaconPayload {
-            protocol_id:         0,
-            stack_profile:       2,
-            protocol_version:    2,
-            router_capacity:     true,
-            device_depth:        0,
-            end_device_capacity: true,
-            extended_pan_id:     [0x11; 8],
-            update_id:           0,
-            tx_offset:           [0xFF, 0xFF, 0xFF],
-        },
-    });
+    mac.add_beacon(PanDescriptor::new(
+        15,
+        MacAddress::Short(PanId::new(0x1234), ShortAddress::COORDINATOR),
+        200,
+        false,
+        SuperframeSpec::default()
+            .with_beacon_order(15)
+            .with_superframe_order(15)
+            .with_final_cap_slot(0)
+            .with_battery_life_ext(false)
+            .with_pan_coordinator(true)
+            .with_association_permit(true),
+        ZigbeeBeaconPayload::new([0x11; 8])
+            .with_protocol_id(0)
+            .with_stack_profile(2)
+            .with_protocol_version(2)
+            .with_router_capacity(true)
+            .with_device_depth(0)
+            .with_end_device_capacity(true)
+            .with_update_id(0)
+            .with_tx_offset([0xFF, 0xFF, 0xFF]),
+    ));
 
-    let result = assert_ok!(
-        mac.mlme_scan(MlmeScanRequest {
-            scan_type:     ScanType::Active,
-            channel_mask:  ChannelMask::ALL_2_4GHZ,
-            scan_duration: 3,
-        })
-        .await
-    );
+    let result = assert_ok!(mac.mlme_scan(MlmeScanRequest::new(ChannelMask::ALL_2_4GHZ, 3, ScanType::Active)).await);
 
     assert_eq!(result.pan_descriptors.len(), 1);
     let descriptor = assert_some!(result.pan_descriptors.first());
@@ -77,30 +52,21 @@ async fn mock_scan_with_beacon() {
     assert_eq!(descriptor.lqi, 200);
 }
 
-// ── MockMac Association Tests ────────────────────────
+// ── mock::Mac Association Tests ────────────────────────
 
 #[tokio::test]
 async fn mock_associate_default() {
     let mut mac = make_mock();
 
     // Pre-configure a successful associate response
-    mac.set_associate_response(MlmeAssociateConfirm {
-        short_address: ShortAddress::new(0x0001),
-        status:        AssociationStatus::Success,
-    });
+    mac.set_associate_response(MlmeAssociateConfirm::new(ShortAddress::new(0x0001), AssociationStatus::Success));
 
     let result = mac
-        .mlme_associate(MlmeAssociateRequest {
-            channel:         15,
-            coord_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::COORDINATOR),
-            capability_info: CapabilityInfo {
-                device_type_ffd:  false,
-                mains_powered:    false,
-                rx_on_when_idle:  false,
-                security_capable: false,
-                allocate_address: true,
-            },
-        })
+        .mlme_associate(MlmeAssociateRequest::new(
+            CapabilityInfo::new().with_allocate_address(true),
+            15,
+            MacAddress::Short(PanId::new(0x1234), ShortAddress::COORDINATOR),
+        ))
         .await;
 
     let confirm = assert_ok!(result);
@@ -108,7 +74,7 @@ async fn mock_associate_default() {
     assert_ne!(confirm.short_address, ShortAddress::new(0xFFFF));
 }
 
-// ── MockMac Data TX/RX Tests ─────────────────────────
+// ── mock::Mac Data TX/RX Tests ─────────────────────────
 
 #[tokio::test]
 async fn mock_data_tx() {
@@ -116,13 +82,13 @@ async fn mock_data_tx() {
     let payload = [0x01, 0x02, 0x03, 0x04];
 
     let result = mac
-        .mcps_data(McpsDataRequest {
-            src_addr_mode: AddressMode::Short,
-            dst_address:   MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
-            payload:       &payload,
-            msdu_handle:   1,
-            tx_options:    TxOptions::default(),
-        })
+        .mcps_data(McpsDataRequest::new(
+            MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x5678)),
+            1,
+            &payload,
+            AddressMode::Short,
+            TxOptions::default(),
+        ))
         .await;
 
     assert_ok!(result);
@@ -132,7 +98,7 @@ async fn mock_data_tx() {
     assert_eq!(history.len(), 1);
 }
 
-// ── MockMac Reset Test ───────────────────────────────
+// ── mock::Mac Reset Test ───────────────────────────────
 
 #[tokio::test]
 async fn mock_reset() {
@@ -140,18 +106,20 @@ async fn mock_reset() {
     assert_ok!(mac.mlme_reset(true));
 }
 
-// ── MockMac PIB Tests ────────────────────────────────
+// ── mock::Mac PIB Tests ────────────────────────────────
 
 #[tokio::test]
 async fn mock_pib_get_set() {
     let mut mac = make_mock();
 
     // Get extended address
-    let extended = assert_ok!(mac.mlme_get(PibAttribute::MacExtendedAddress).await);
-    assert_eq!(extended, PibValue::ExtendedAddress([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]));
+    let extended = assert_ok!(mac.mlme_get(pib::Attribute::MacExtendedAddress).await);
+    assert_eq!(extended, pib::Value::ExtendedAddress([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]));
 
     // Set short address
-    assert_ok!(mac.mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x1234))).await);
+    assert_ok!(
+        mac.mlme_set(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(ShortAddress::new(0x1234))).await
+    );
 }
 
 // ── Capabilities Test ────────────────────────────────
@@ -168,13 +136,11 @@ async fn mock_capabilities() {
 
 #[test]
 fn capability_info_to_byte() {
-    let cap = CapabilityInfo {
-        device_type_ffd:  true,
-        mains_powered:    true,
-        rx_on_when_idle:  true,
-        security_capable: false,
-        allocate_address: true,
-    };
+    let cap = CapabilityInfo::new()
+        .with_device_type_ffd(true)
+        .with_mains_powered(true)
+        .with_rx_on_when_idle(true)
+        .with_allocate_address(true);
     let byte = cap.to_byte();
     assert_ne!(byte, 0); // Should have bits set
     assert_eq!(byte & 0x02, 0x02); // device_type_ffd

@@ -410,7 +410,7 @@ let derived_key =
 CRC validation and AES-MMO derivation are implemented. The
 `trust_center_install_code_policy` and join policy attributes decide whether
 unknown/default-key joins remain admissible. This path is host-tested with
-`MockMac`; no production backend currently advertises Coordinator or
+`mock::Mac`; no production backend currently advertises Coordinator or
 Trust-Center server capability.
 
 ---
@@ -553,7 +553,7 @@ as an error before rebuilding the coordinator from durable state.
   evidence completes the intent.
 
 These are bounded software failure/restart sweeps with a real coordinator
-application and `MockMac`. They model errors before atomic store commits, not
+application and `mock::Mac`. They model errors before atomic store commits, not
 torn flash writes, radio timing, or a hardware power-cut campaign.
 
 ---

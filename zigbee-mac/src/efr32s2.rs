@@ -17,7 +17,7 @@
 //!   - end devices: the HAL acknowledges matching frames while
 //!     [`RadioPhy::receive`] polls it (RX→TX turnaround ≈ 85 µs on xG22),
 //!     always with Frame Pending clear;
-//!   - parents ([`Efr32s2RouterMac`], HAL feature `isr-ack`): the `FRC` RX-done
+//!   - parents ([`RouterMac`], HAL feature `isr-ack`): the `FRC` RX-done
 //!     interrupt acknowledges every frame addressed to us within the turnaround
 //!     window, also while the stack is busy elsewhere, and sets Frame Pending
 //!     in the ACK to a Data Request whose source is in the HAL source-match
@@ -35,7 +35,7 @@
 //!   hardware-proven.
 //!
 //! The board/product selects the default `phyTransmitPower` with the const
-//! parameter of [`Efr32s2RadioPhy`] (e.g. a 20 dBm-capable module that is
+//! parameter of [`Phy`] (e.g. a 20 dBm-capable module that is
 //! certified for less).
 
 use crate::{
@@ -50,14 +50,13 @@ use crate::{
     PhyCapabilities,
     PhyError,
     PhyRxFrame,
-    PibAttribute,
-    PibValue,
     PlatformServices,
     PollAckReport,
     RadioPhy,
     SoftMacCore,
     TxParams,
     lqi,
+    pib,
 };
 use core::future::{self, Future};
 use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio};
@@ -80,7 +79,7 @@ macro_rules! initial_pib {
             )
         };
         let mut pib = MacPib::new($phy.ieee, 0, 0);
-        pib.set(PibAttribute::PhyTransmitPower, PibValue::I8($d)).or(Err(MacError::InvalidParameter))?;
+        pib.set(pib::Attribute::PhyTransmitPower, pib::Value::I8($d)).or(Err(MacError::InvalidParameter))?;
         pib
     }};
 }
@@ -96,11 +95,7 @@ pub const ROUTER_PENDING_RX: usize = 8;
 /// `DEFAULT_TX_DBM` is the product's `phyTransmitPower` after construction
 /// and after every MLME-RESET; it must lie in
 /// [`radio::TX_POWER_RANGE_DBM`] (checked at compile time).
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "kufuchs1/pmg24_rust's firmware names it; the rename to `efr32s2::Phy` belongs to the integration step"
-)]
-pub struct Efr32s2RadioPhy<const DEFAULT_TX_DBM: i8 = 0> {
+pub struct Phy<const DEFAULT_TX_DBM: i8 = 0> {
     /// Set by [`RadioPhy::sleep`]; [`RadioPhy::wake`] then re-initializes
     /// the radio, which EM2 requires.
     asleep:          bool,
@@ -114,8 +109,8 @@ pub struct Efr32s2RadioPhy<const DEFAULT_TX_DBM: i8 = 0> {
     rx_on_when_idle: bool,
 }
 
-/// The EFR32 Series 2 MAC: the shared software MAC over [`Efr32s2RadioPhy`].
-pub type SoftMac<const DEFAULT_TX_DBM: i8 = 0> = SoftMacCore<Efr32s2RadioPhy<DEFAULT_TX_DBM>>;
+/// The EFR32 Series 2 MAC: the shared software MAC over [`Phy`].
+pub type SoftMac<const DEFAULT_TX_DBM: i8 = 0> = SoftMacCore<Phy<DEFAULT_TX_DBM>>;
 
 /// Parent role of an EFR32 Series 2 router.
 ///
@@ -126,14 +121,9 @@ pub type RouterRole = Parent<8, 8, 0>;
 
 /// The EFR32 Series 2 router MAC: the shared software MAC in the parent role
 /// over the interrupt-ACK PHY (HAL feature `isr-ack`).
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "kufuchs1/pmg24_rust's firmware names it; the rename to `efr32s2::RouterMac` belongs to the integration step"
-)]
-pub type Efr32s2RouterMac<const DEFAULT_TX_DBM: i8 = 0> =
-    SoftMacCore<Efr32s2RadioPhy<DEFAULT_TX_DBM>, RouterRole, ROUTER_PENDING_RX>;
+pub type RouterMac<const DEFAULT_TX_DBM: i8 = 0> = SoftMacCore<Phy<DEFAULT_TX_DBM>, RouterRole, ROUTER_PENDING_RX>;
 
-impl<const D: i8> Efr32s2RadioPhy<D> {
+impl<const D: i8> Phy<D> {
     /// Counters of the interrupt Imm-Ack path (all zero without `isr-ack`).
     #[inline]
     #[must_use = "the counters are only read"]
@@ -157,8 +147,8 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
     }
 
     /// Wrap in the shared software MAC in a parent role, normally
-    /// [`Efr32s2RouterMac`]. Kept out of line like
-    /// [`Efr32s2RadioPhy::into_soft_mac`]. Needs the HAL's `isr-ack`
+    /// [`RouterMac`]. Kept out of line like
+    /// [`Phy::into_soft_mac`]. Needs the HAL's `isr-ack`
     /// feature (checked at compile time): a parent's Imm-Acks must carry
     /// Frame Pending and go out while the stack is busy.
     ///
@@ -233,7 +223,7 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
 // constants, Clippy's item order behind them. Clippy reports the first constant
 // against the impl block, so the expectation can only live here.
 #[expect(clippy::arbitrary_source_item_ordering, reason = "rustfmt puts associated types first")]
-impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
+impl<const D: i8> RadioPhy for Phy<D> {
     type Tx = AckWaitTx;
 
     /// Board-selected `phyTransmitPower` after construction and every
@@ -428,12 +418,12 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
 }
 
 /// Software AES until a Secure Engine backend is hardware-proven.
-impl<const D: i8> ForwardAesProvider for Efr32s2RadioPhy<D> {
+impl<const D: i8> ForwardAesProvider for Phy<D> {
     #[inline]
     fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ { SoftwareAes128::new(key) }
 }
 
-impl<const D: i8> PlatformServices for Efr32s2RadioPhy<D> {
+impl<const D: i8> PlatformServices for Phy<D> {
     #[inline]
     async fn delay_micros(&mut self, duration_us: u32) { Timer::after_micros(u64::from(duration_us)).await; }
 
@@ -557,7 +547,7 @@ mod tests {
             T: crate::ParentMacDriver,
         {
         }
-        parent::<Efr32s2RouterMac<10>>();
+        parent::<RouterMac<10>>();
     }
 
     #[test]

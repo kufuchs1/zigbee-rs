@@ -21,7 +21,7 @@ mod tests {
     };
     use zigbee_mac::{
         PlatformServices as _,
-        mock::MockMac,
+        mock,
         primitives::{
             AssociationStatus,
             MacFrame,
@@ -132,39 +132,34 @@ mod tests {
 
     #[test]
     fn centralized_join_arms_and_runtime_advances_tclk_without_feature_unification() {
-        let mut mac = MockMac::new(IEEE);
-        mac.add_beacon(PanDescriptor {
-            channel:         15,
-            coord_address:   MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            superframe_spec: SuperframeSpec { association_permit: true, pan_coordinator: true, ..Default::default() },
-            lqi:             220,
-            security_use:    false,
-            zigbee_beacon:   ZigbeeBeaconPayload {
-                protocol_id:         0,
-                stack_profile:       2,
-                protocol_version:    2,
-                router_capacity:     true,
-                device_depth:        0,
-                end_device_capacity: true,
-                extended_pan_id:     [0x33; 8],
-                tx_offset:           [0xFF; 3],
-                update_id:           0,
-            },
-        });
-        mac.set_associate_response(MlmeAssociateConfirm {
-            short_address: ADDRESS,
-            status:        AssociationStatus::Success,
-        });
+        let mut mac = mock::Mac::new(IEEE);
+        mac.add_beacon(PanDescriptor::new(
+            15,
+            MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+            220,
+            false,
+            SuperframeSpec::default().with_association_permit(true).with_pan_coordinator(true),
+            ZigbeeBeaconPayload::new([0x33; 8])
+                .with_protocol_id(0)
+                .with_stack_profile(2)
+                .with_protocol_version(2)
+                .with_router_capacity(true)
+                .with_device_depth(0)
+                .with_end_device_capacity(true)
+                .with_tx_offset([0xFF; 3])
+                .with_update_id(0),
+        ));
+        mac.set_associate_response(MlmeAssociateConfirm::new(ADDRESS, AssociationStatus::Success));
         let key_frame = initial_key();
         assert!(key_frame.is_some(), "the Transport-Key frame does not fit");
         let Some(payload) = key_frame else { return };
-        mac.enqueue_rx(McpsDataIndication {
-            src_address: MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            dst_address: MacAddress::Short(PAN, ADDRESS),
-            lqi: 220,
+        mac.enqueue_rx(McpsDataIndication::new(
+            MacAddress::Short(PAN, ADDRESS),
+            220,
             payload,
-            security_use: false,
-        });
+            false,
+            MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+        ));
         let mut device = ZigbeeDevice::builder(mac)
             .device_type(DeviceType::EndDevice)
             .power_mode(PowerMode::AlwaysOn)

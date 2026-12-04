@@ -65,11 +65,11 @@ mod tests {
     use crate::{ZigbeeDevice, role::Router};
     use zigbee_bdb::attributes::NodeJoinLinkKeyType;
     use zigbee_gp::sink::JoinKind;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_nwk::DeviceType;
 
-    fn joined_router(key: NodeJoinLinkKeyType) -> ZigbeeDevice<MockMac, Router> {
-        let mut device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+    fn joined_router(key: NodeJoinLinkKeyType) -> ZigbeeDevice<mock::Mac, Router> {
+        let mut device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .device_type(DeviceType::Router)
             .build_router();
         let bdb = device.bdb_mut();

@@ -1298,7 +1298,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         let capability = CapabilityInfo::from_byte(capability_info);
-        if !capability.allocate_address || (capability.device_type_ffd && !capability.rx_on_when_idle) {
+        if !capability.allocate_address() || (capability.device_type_ffd() && !capability.rx_on_when_idle()) {
             return Err(NwkStatus::NotPermitted);
         }
 
@@ -1312,7 +1312,7 @@ impl<M: MacDriver> NwkLayer<M> {
             Some((address, _)) => self.child_capacity_without(Some(address)),
             None => self.child_capacity(),
         };
-        if !capacity.admits(capability.device_type_ffd) {
+        if !capacity.admits(capability.device_type_ffd()) {
             return Err(NwkStatus::NeighborTableFull);
         }
 
@@ -1334,8 +1334,8 @@ impl<M: MacDriver> NwkLayer<M> {
             self.nib.depth.saturating_add(1),
             self.nib.extended_pan_id,
         );
-        entry.rx_on_when_idle = capability.rx_on_when_idle;
-        entry.security_capable = capability.security_capable;
+        entry.rx_on_when_idle = capability.rx_on_when_idle();
+        entry.security_capable = capability.security_capable();
 
         self.neighbors.add_or_update(entry).or(Err(NwkStatus::NeighborTableFull))?;
         self.security.clear_frame_counters_for_source(&child_ieee);
@@ -1380,7 +1380,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         let capability = CapabilityInfo::from_byte(capability_info);
-        if capability.device_type_ffd && !capability.rx_on_when_idle {
+        if capability.device_type_ffd() && !capability.rx_on_when_idle() {
             return Err(NwkStatus::NotPermitted);
         }
 
@@ -1395,7 +1395,7 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(NwkStatus::NotPermitted);
         }
 
-        if !self.child_capacity().admits(capability.device_type_ffd) {
+        if !self.child_capacity().admits(capability.device_type_ffd()) {
             return Err(NwkStatus::NeighborTableFull);
         }
 
@@ -1416,8 +1416,8 @@ impl<M: MacDriver> NwkLayer<M> {
             self.nib.depth.saturating_add(1),
             self.nib.extended_pan_id,
         );
-        entry.rx_on_when_idle = capability.rx_on_when_idle;
-        entry.security_capable = capability.security_capable;
+        entry.rx_on_when_idle = capability.rx_on_when_idle();
+        entry.security_capable = capability.security_capable();
         // A secured rejoin is a live admission; a provisional (unsecured)
         // one is not confirmed until it proves the network key.
         entry.keepalive_confirmed = secured;
@@ -1902,7 +1902,7 @@ impl<M: MacDriver> NwkLayer<M> {
         if (!was_child || existing.device_type != requested_type) && !secured && !self.nib.permit_joining {
             return Err(NwkStatus::NotPermitted);
         }
-        if !self.child_capacity_without(Some(existing_address)).admits(capability.device_type_ffd) {
+        if !self.child_capacity_without(Some(existing_address)).admits(capability.device_type_ffd()) {
             return Err(NwkStatus::NeighborTableFull);
         }
 
@@ -1910,8 +1910,8 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(NwkStatus::UnknownDevice);
         };
         entry.device_type = requested_type;
-        entry.rx_on_when_idle = capability.rx_on_when_idle;
-        entry.security_capable = capability.security_capable;
+        entry.rx_on_when_idle = capability.rx_on_when_idle();
+        entry.security_capable = capability.security_capable();
         entry.relationship = if secured { Relationship::Child } else { Relationship::UnauthenticatedChild };
         entry.age = 0;
         // A secured rejoin re-authenticates the child, so its R22 End Device
@@ -2187,18 +2187,13 @@ impl<M: MacDriver> NwkLayer<M> {
 
         let result = self
             .mac
-            .mcps_indirect_data(McpsDataRequest {
-                src_addr_mode: AddressMode::Short,
-                dst_address: source,
+            .mcps_indirect_data(McpsDataRequest::new(
+                source,
+                self.nib.next_seq(),
                 payload,
-                msdu_handle: self.nib.next_seq(),
-                tx_options: TxOptions {
-                    ack_tx: true,
-                    frame_pending: more_pending,
-                    indirect: true,
-                    ..Default::default()
-                },
-            })
+                AddressMode::Short,
+                TxOptions::new().with_ack_tx(true).with_frame_pending(more_pending).with_indirect(true),
+            ))
             .await;
         if let Err(error) = result {
             self.mac.set_indirect_data_pending(source, true).unwrap_or_else(drop);
@@ -2650,7 +2645,7 @@ impl<M: MacDriver> NwkLayer<M> {
 /// The neighbor device type of a joining device with `capability`: a router
 /// when it is a full-function device, else an end device.
 const fn child_device_type(capability: CapabilityInfo) -> NeighborDeviceType {
-    if capability.device_type_ffd { NeighborDeviceType::Router } else { NeighborDeviceType::EndDevice }
+    if capability.device_type_ffd() { NeighborDeviceType::Router } else { NeighborDeviceType::EndDevice }
 }
 
 /// The address of a field of the `S` storage at `slot`: `offset` bytes in,

@@ -2137,13 +2137,13 @@ impl<M: MacDriver> NwkLayer<M> {
         frame: &'frame [u8],
         msdu_handle: u8,
     ) -> McpsDataRequest<'frame> {
-        McpsDataRequest {
-            src_addr_mode: AddressMode::Short,
-            dst_address: MacAddress::Short(self.nib.pan_id, hop),
-            payload: frame,
+        McpsDataRequest::new(
+            MacAddress::Short(self.nib.pan_id, hop),
             msdu_handle,
-            tx_options: TxOptions { ack_tx: hop != ShortAddress::BROADCAST, ..Default::default() },
-        }
+            frame,
+            AddressMode::Short,
+            TxOptions::new().with_ack_tx(hop != ShortAddress::BROADCAST),
+        )
     }
 
     /// The journal an admitted frame's replay floor belongs to, or `None`
@@ -3450,13 +3450,13 @@ impl<M: MacDriver> NwkLayer<M> {
 
         let mac_result = self
             .mac
-            .mcps_data(McpsDataRequest {
-                src_addr_mode: AddressMode::Short,
-                dst_address:   MacAddress::Short(self.nib.pan_id, next_hop),
-                payload:       frame,
-                msdu_handle:   self.nib.next_seq(),
-                tx_options:    TxOptions { ack_tx: true, ..Default::default() },
-            })
+            .mcps_data(McpsDataRequest::new(
+                MacAddress::Short(self.nib.pan_id, next_hop),
+                self.nib.next_seq(),
+                frame,
+                AddressMode::Short,
+                TxOptions::new().with_ack_tx(true),
+            ))
             .await;
 
         if mac_result.is_err() {
@@ -3611,13 +3611,13 @@ impl<M: MacDriver> NwkLayer<M> {
 
         let mac_result = self
             .mac
-            .mcps_data(McpsDataRequest {
-                src_addr_mode: AddressMode::Short,
-                dst_address:   MacAddress::Short(self.nib.pan_id, next_hop),
-                payload:       frame,
-                msdu_handle:   self.nib.next_seq(),
-                tx_options:    TxOptions { ack_tx: true, ..Default::default() },
-            })
+            .mcps_data(McpsDataRequest::new(
+                MacAddress::Short(self.nib.pan_id, next_hop),
+                self.nib.next_seq(),
+                frame,
+                AddressMode::Short,
+                TxOptions::new().with_ack_tx(true),
+            ))
             .await;
 
         if mac_result.is_err() {
@@ -3938,13 +3938,13 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         self.mac
-            .mcps_data(McpsDataRequest {
-                src_addr_mode: AddressMode::Short,
-                dst_address:   MacAddress::Short(self.nib.pan_id, child),
-                payload:       frame,
-                msdu_handle:   sequence,
-                tx_options:    TxOptions { ack_tx: true, ..Default::default() },
-            })
+            .mcps_data(McpsDataRequest::new(
+                MacAddress::Short(self.nib.pan_id, child),
+                sequence,
+                frame,
+                AddressMode::Short,
+                TxOptions::new().with_ack_tx(true),
+            ))
             .await
             .map_err(|error| {
                 log::warn!("[NWK] ED Timeout Response to 0x{:04X} failed: {:?}", child.get(), error);
@@ -4089,13 +4089,13 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         self.mac
-            .mcps_data(McpsDataRequest {
-                src_addr_mode: AddressMode::Short,
-                dst_address:   MacAddress::Short(self.nib.pan_id, request_address),
-                payload:       frame,
-                msdu_handle:   sequence,
-                tx_options:    TxOptions { ack_tx: true, ..Default::default() },
-            })
+            .mcps_data(McpsDataRequest::new(
+                MacAddress::Short(self.nib.pan_id, request_address),
+                sequence,
+                frame,
+                AddressMode::Short,
+                TxOptions::new().with_ack_tx(true),
+            ))
             .await
             .map_err(|error| {
                 log::warn!("[NWK] Rejoin Response to 0x{:04X} failed: {:?}", request_address.get(), error);
@@ -4491,7 +4491,7 @@ mod tests {
     use zigbee_mac::CapabilityInfo;
     #[cfg(feature = "router")]
     use zigbee_mac::PlatformServices as _;
-    use zigbee_mac::mock::{MockMac, TxRecord};
+    use zigbee_mac::mock::{self, TxRecord};
     use zigbee_types::PanId;
 
     const PEER: ShortAddress = ShortAddress::new(0x3333);
@@ -4552,7 +4552,8 @@ mod tests {
         assert_eq!(process_source_route(&sr, OUR_ADDR, ShortAddress::new(0x2222)), Ok((ShortAddress::new(0x2222), 0)));
     }
 
-    /// Minimal executor: every `MockMac` primitive completes without yielding.
+    /// Minimal executor: every `mock::Mac` primitive completes without
+    /// yielding.
     fn block_on<F>(future: F) -> F::Output
     where
         F: Future,
@@ -4571,7 +4572,7 @@ mod tests {
     /// on air — and nothing else: retransmissions that fall due later stay
     /// pending.
     #[cfg(feature = "router")]
-    fn send_scheduled_relays(nwk: &mut NwkLayer<MockMac>) {
+    fn send_scheduled_relays(nwk: &mut NwkLayer<mock::Mac>) {
         let now = nwk.mac.monotonic_micros();
         let latest = nwk
             .broadcast_tx
@@ -4590,7 +4591,7 @@ mod tests {
     /// Run the broadcast schedule to completion: every jittered relay, every
     /// Route Request retry and every passive-acknowledgement retransmission.
     #[cfg(feature = "router")]
-    fn drain_scheduled_broadcasts(nwk: &mut NwkLayer<MockMac>) {
+    fn drain_scheduled_broadcasts(nwk: &mut NwkLayer<mock::Mac>) {
         for _ in 0_i32..64_i32 {
             let now = nwk.mac.monotonic_micros();
             let Some(next) = nwk
@@ -4609,8 +4610,8 @@ mod tests {
         assert!(nwk.broadcast_tx.entries.is_empty(), "broadcast schedule never drained");
     }
 
-    fn node(device_type: DeviceType, addr: ShortAddress) -> NwkLayer<MockMac> {
-        let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), device_type);
+    fn node(device_type: DeviceType, addr: ShortAddress) -> NwkLayer<mock::Mac> {
+        let mut nwk = NwkLayer::new(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]), device_type);
         nwk.joined = true;
         nwk.nib.network_address = addr;
         nwk.nib.pan_id = PAN;
@@ -4670,7 +4671,7 @@ mod tests {
     // ── Secured multi-hop helpers ────────────────────────────
 
     /// A joined device on a NWK-secured network holding the shared key.
-    fn secured_node(device_type: DeviceType, addr: ShortAddress, ieee: IeeeAddress) -> NwkLayer<MockMac> {
+    fn secured_node(device_type: DeviceType, addr: ShortAddress, ieee: IeeeAddress) -> NwkLayer<mock::Mac> {
         let mut nwk = node(device_type, addr);
         nwk.nib.ieee_address = ieee;
         nwk.nib.security_enabled = true;
@@ -4684,7 +4685,7 @@ mod tests {
     /// NWK security is hop by hop, so the auxiliary header names the
     /// transmitter, not the NWK source.
     #[cfg(feature = "router")]
-    fn secure_as(transmitter: &mut NwkLayer<MockMac>, plain: &[u8]) -> Option<Vec<u8, 128>> {
+    fn secure_as(transmitter: &mut NwkLayer<mock::Mac>, plain: &[u8]) -> Option<Vec<u8, 128>> {
         let (mut header, consumed) = NwkHeader::parse(plain)?;
         header.frame_control.security = true;
         let mut bytes = [0; 128];
@@ -4714,7 +4715,7 @@ mod tests {
     fn secured_transmissions_name_the_sequence_of_the_key_actually_used() {
         // The NIB copy drifts (as public `nib_mut()` access allows); every
         // secured sender must still name the active key entry's sequence.
-        let check = |nwk: &NwkLayer<MockMac>, index: usize| {
+        let check = |nwk: &NwkLayer<mock::Mac>, index: usize| {
             let bytes = assert_some!(nwk.mac.tx_history().get(index)).payload.as_slice();
             let (_, header_len) = assert_some!(NwkHeader::parse(bytes));
             let (aux, _) = assert_some!(NwkSecurityHeader::parse(assert_some!(bytes.get(header_len..))));
@@ -5294,7 +5295,7 @@ mod tests {
     }
 
     /// Copy a recorded transmission out of the mock MAC history.
-    fn recorded_frame(nwk: &NwkLayer<MockMac>, index: usize) -> Option<Vec<u8, 128>> {
+    fn recorded_frame(nwk: &NwkLayer<mock::Mac>, index: usize) -> Option<Vec<u8, 128>> {
         Vec::from_slice(nwk.mac.tx_history().get(index)?.payload.as_slice()).ok()
     }
 
@@ -5403,7 +5404,7 @@ mod tests {
 
     /// Copy the next unread transmission out of a router's MAC history.
     #[cfg(feature = "router")]
-    fn next_transmission(nwk: &NwkLayer<MockMac>, seen: &mut usize) -> Option<Vec<u8, 128>> {
+    fn next_transmission(nwk: &NwkLayer<mock::Mac>, seen: &mut usize) -> Option<Vec<u8, 128>> {
         let history = nwk.mac.tx_history();
         if history.len() <= *seen {
             return None;
@@ -5419,7 +5420,7 @@ mod tests {
     /// a frame from it is consistent with the neighbour table and does not look
     /// like an R22 §3.6.1.9.2 address conflict.
     #[cfg(feature = "router")]
-    fn neighbour_with_cost(nwk: &mut NwkLayer<MockMac>, addr: ShortAddress, cost: u8) {
+    fn neighbour_with_cost(nwk: &mut NwkLayer<mock::Mac>, addr: ShortAddress, cost: u8) {
         let ieee = match addr {
             ORIGIN => ORIGIN_IEEE,
             OUR_ADDR => RELAY_IEEE,
@@ -6065,7 +6066,7 @@ mod tests {
     }
 
     #[cfg(feature = "router")]
-    fn pass_time(nwk: &mut NwkLayer<MockMac>, micros: u32) { block_on(nwk.mac.delay_micros(micros)); }
+    fn pass_time(nwk: &mut NwkLayer<mock::Mac>, micros: u32) { block_on(nwk.mac.delay_micros(micros)); }
 
     #[test]
     #[cfg(feature = "router")]
@@ -6397,13 +6398,13 @@ mod tests {
 
     /// Scheduled Route Request forwards, sent or not.
     #[cfg(feature = "router")]
-    fn scheduled_route_requests(nwk: &NwkLayer<MockMac>) -> usize {
+    fn scheduled_route_requests(nwk: &NwkLayer<mock::Mac>) -> usize {
         nwk.broadcast_tx.entries.iter().filter(|entry| entry.rreq).count()
     }
 
     /// Route Requests the device put on air, with their path costs.
     #[cfg(feature = "router")]
-    fn forwarded_rreq_costs(nwk: &NwkLayer<MockMac>) -> Option<Vec<u8, 16>> {
+    fn forwarded_rreq_costs(nwk: &NwkLayer<mock::Mac>) -> Option<Vec<u8, 16>> {
         let mut costs = Vec::new();
         for record in nwk.mac.tx_history() {
             let bytes = record.payload.as_slice();
@@ -6663,7 +6664,7 @@ mod tests {
     /// Every Route Reply a node transmitted: `(MAC destination, NWK header,
     /// reply)`.
     #[cfg(feature = "router")]
-    fn sent_route_replies(nwk: &NwkLayer<MockMac>) -> Option<Vec<(ShortAddress, NwkHeader, RouteReply), 8>> {
+    fn sent_route_replies(nwk: &NwkLayer<mock::Mac>) -> Option<Vec<(ShortAddress, NwkHeader, RouteReply), 8>> {
         let mut out = Vec::new();
         for record in nwk.mac.tx_history() {
             let bytes = record.payload.as_slice();
@@ -6680,7 +6681,7 @@ mod tests {
     }
 
     #[cfg(feature = "router")]
-    fn sent_route_requests(nwk: &NwkLayer<MockMac>) -> usize {
+    fn sent_route_requests(nwk: &NwkLayer<mock::Mac>) -> usize {
         nwk.mac
             .tx_history()
             .iter()
@@ -6803,7 +6804,7 @@ mod tests {
         neighbour_with_cost(&mut origin, NEXT_HOP, 1);
         let id = assert_ok!(block_on(origin.discover_route(FAR)), "the discovery starts");
 
-        let deliver = |nwk: &mut NwkLayer<MockMac>, from: ShortAddress, cost: u8| {
+        let deliver = |nwk: &mut NwkLayer<mock::Mac>, from: ShortAddress, cost: u8| {
             let bytes = rrep_on_air(from, OUR_ADDR, &reply(id, OUR_ADDR, FAR, cost));
             assert!(block_on(nwk.process_incoming_nwk_frame_from(&bytes, 255, Some(from))).is_none());
         };
@@ -7002,12 +7003,12 @@ mod tests {
     }
 
     /// Deliver a NWK End Device Timeout Response (0x0C) from `src` to `dst`.
-    fn deliver_ed_timeout_response(nwk: &mut NwkLayer<MockMac>, src: ShortAddress, dst: ShortAddress, body: &[u8]) {
+    fn deliver_ed_timeout_response(nwk: &mut NwkLayer<mock::Mac>, src: ShortAddress, dst: ShortAddress, body: &[u8]) {
         deliver_ed_timeout_response_with_seq(nwk, src, dst, body, 7);
     }
 
     fn deliver_ed_timeout_response_with_seq(
-        nwk: &mut NwkLayer<MockMac>,
+        nwk: &mut NwkLayer<mock::Mac>,
         src: ShortAddress,
         dst: ShortAddress,
         body: &[u8],
@@ -7021,7 +7022,7 @@ mod tests {
         assert_eq!(nwk.take_command_outcome(), None, "the timeout negotiation is NIB state, not a lifecycle outcome");
     }
 
-    fn negotiating_end_device() -> NwkLayer<MockMac> {
+    fn negotiating_end_device() -> NwkLayer<mock::Mac> {
         let mut nwk = node(DeviceType::EndDevice, OUR_ADDR);
         nwk.nib.reset_end_device_timeout_negotiation();
         assert_eq!(block_on(nwk.send_ed_timeout_request()), Ok(()));
@@ -7180,7 +7181,7 @@ mod tests {
     /// Deliver one unsecured NWK Leave command and return the lifecycle
     /// persistence it was classified for and the outcome it produced.
     fn deliver_leave(
-        nwk: &mut NwkLayer<MockMac>,
+        nwk: &mut NwkLayer<mock::Mac>,
         src: ShortAddress,
         dst: ShortAddress,
         leave: LeaveCommand,
@@ -7831,7 +7832,7 @@ mod tests {
 
     /// Fill `nwk`'s RAM replay table with floors for sources `[1; 8]` ..
     /// `[MAX; 8]` under the shared key.
-    fn fill_replay_table(nwk: &mut NwkLayer<MockMac>) {
+    fn fill_replay_table(nwk: &mut NwkLayer<mock::Mac>) {
         for i in 0..MAX_FRAME_COUNTER_ENTRIES {
             assert!(nwk.security.commit_frame_counter_for_key(&[i.truncate::<u8>().wrapping_add(1); 8], KEY_SEQ, 100));
         }
@@ -7918,7 +7919,7 @@ mod tests {
     /// An end device at 0x6666 whose parent is `parent_ieee`, plus a frame
     /// secured by `ORIGIN_IEEE` for it.
     #[cfg(not(feature = "router"))]
-    fn end_device_with_parent(parent_ieee: IeeeAddress) -> Option<(NwkLayer<MockMac>, vec::Vec<u8>)> {
+    fn end_device_with_parent(parent_ieee: IeeeAddress) -> Option<(NwkLayer<mock::Mac>, vec::Vec<u8>)> {
         const DEVICE: ShortAddress = ShortAddress::new(0x6666);
         let mut origin = secured_node(DeviceType::EndDevice, ORIGIN, ORIGIN_IEEE);
         // The originator secures and sends the frame.
@@ -8377,7 +8378,7 @@ mod tests {
 
     /// The RREQs a device put on air.
     #[cfg(feature = "router")]
-    fn route_request_count(nwk: &NwkLayer<MockMac>) -> Option<usize> {
+    fn route_request_count(nwk: &NwkLayer<mock::Mac>) -> Option<usize> {
         let frames = nwk.mac.tx_history().iter().map(tx_frame).collect::<Option<vec::Vec<_>>>()?;
         Some(
             frames
@@ -8554,7 +8555,7 @@ mod tests {
     /// A router that has just joined through `PARENT`: the parent is its only
     /// neighbour and has sent no Link Status yet (outgoing cost unknown).
     #[cfg(feature = "router")]
-    fn freshly_joined_router() -> Option<NwkLayer<MockMac>> {
+    fn freshly_joined_router() -> Option<NwkLayer<mock::Mac>> {
         let mut nwk = node(DeviceType::Router, OUR_ADDR);
         nwk.nib.parent_address = PARENT;
         neighbour_with_cost(&mut nwk, PARENT, 0);
@@ -8735,7 +8736,7 @@ mod tests {
     /// stale is not distinguishable from a live one here; the relationship
     /// is what matters.
     #[cfg(feature = "router")]
-    fn router_child(nwk: &mut NwkLayer<MockMac>, addr: ShortAddress, ieee: IeeeAddress) {
+    fn router_child(nwk: &mut NwkLayer<mock::Mac>, addr: ShortAddress, ieee: IeeeAddress) {
         nwk.update_neighbor_address(addr, ieee);
         let child = assert_some!(nwk.neighbors.find_by_short_mut(addr));
         child.relationship = Relationship::Child;
@@ -8750,13 +8751,13 @@ mod tests {
 
     /// A router child installed the way a reboot restores it.
     #[cfg(feature = "router")]
-    fn restored_router_child(nwk: &mut NwkLayer<MockMac>) {
+    fn restored_router_child(nwk: &mut NwkLayer<mock::Mac>) {
         assert!(nwk.restore_child(STALE_CHILD_IEEE, STALE_CHILD, true, true, true, ED_TIMEOUT_ENUM_DEFAULT,));
     }
 
     /// Run the parent maintenance pass the runtime runs, one second at a time.
     #[cfg(feature = "router")]
-    fn maintain(nwk: &mut NwkLayer<MockMac>, secs: u16) -> Vec<ShortAddress, 32> {
+    fn maintain(nwk: &mut NwkLayer<mock::Mac>, secs: u16) -> Vec<ShortAddress, 32> {
         let mut evicted = Vec::new();
         for _ in 0..secs {
             nwk.tick_router_maintenance(1);
@@ -8896,7 +8897,7 @@ mod tests {
     fn a_fresh_router_child_stays_a_direct_hop_only_within_its_link_status_allowance() {
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         restored_router_child(&mut parent);
-        let confirmed = |nwk: &NwkLayer<MockMac>| {
+        let confirmed = |nwk: &NwkLayer<mock::Mac>| {
             nwk.neighbors
                 .find_by_short(STALE_CHILD)
                 .is_some_and(super::super::neighbor::NeighborEntry::is_confirmed_direct_hop)
@@ -9039,7 +9040,7 @@ mod tests {
     /// Secured Link Status frames from `count` distinct router neighbours,
     /// each heard directly from its originator.
     #[cfg(feature = "router")]
-    fn link_status_burst(router: &mut NwkLayer<MockMac>, count: u16) {
+    fn link_status_burst(router: &mut NwkLayer<mock::Mac>, count: u16) {
         for index in 0..count {
             let address = ShortAddress::new(0x3000_u16.wrapping_add(index));
             let mut neighbour =
@@ -10627,14 +10628,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn unsecured_rejoin_is_the_only_local_unsecured_command_exception() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        }
-        .to_byte();
+        let capability = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true).to_byte();
         let request = assert_some!(rejoin_request_on_air(OUR_ADDR, 1, false, ORIGIN_IEEE, ORIGIN_IEEE, capability));
         let mut parent = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
 
@@ -10666,14 +10660,11 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn secured_rejoin_requires_the_header_and_security_source_ieees_to_match() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  true,
-            security_capable: true,
-            allocate_address: true,
-        }
-        .to_byte();
+        let capability = CapabilityInfo::new()
+            .with_rx_on_when_idle(true)
+            .with_security_capable(true)
+            .with_allocate_address(true)
+            .to_byte();
         let request = assert_some!(rejoin_request_on_air(OUR_ADDR, 1, true, ORIGIN_IEEE, RELAY_IEEE, capability));
         let mut parent = secured_node(DeviceType::Router, OUR_ADDR, DEST_IEEE);
 
@@ -10685,14 +10676,11 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn a_rejoin_request_is_never_relayed() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  true,
-            security_capable: true,
-            allocate_address: true,
-        }
-        .to_byte();
+        let capability = CapabilityInfo::new()
+            .with_rx_on_when_idle(true)
+            .with_security_capable(true)
+            .with_allocate_address(true)
+            .to_byte();
         let request = assert_some!(rejoin_request_on_air(FAR, 5, true, ORIGIN_IEEE, ORIGIN_IEEE, capability));
         let mut relay = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
         assert_ok!(relay.routing.update_route(FAR, NEXT_HOP, 1));
@@ -10835,13 +10823,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn conflicting_sleepy_rejoin_response_is_sent_directly() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true);
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         parent.nib.permit_joining = true;
         parent.update_neighbor_address(ORIGIN, [0xEE; 8]);
@@ -10880,20 +10862,13 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn rejected_rejoin_type_change_preserves_the_existing_child() {
-        let end_device = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        };
-        let router = CapabilityInfo {
-            device_type_ffd:  true,
-            mains_powered:    true,
-            rx_on_when_idle:  true,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let end_device = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true);
+        let router = CapabilityInfo::new()
+            .with_device_type_ffd(true)
+            .with_mains_powered(true)
+            .with_rx_on_when_idle(true)
+            .with_security_capable(true)
+            .with_allocate_address(true);
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         parent.nib.permit_joining = true;
         let child = assert_ok!(parent.handle_child_association(ORIGIN_IEEE, end_device.to_byte()));
@@ -10913,13 +10888,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn announced_sibling_association_reuses_one_neighbor_entry() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true);
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         parent.nib.permit_joining = true;
         parent.update_neighbor_address(ORIGIN, ORIGIN_IEEE);
@@ -10936,13 +10905,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn repeated_association_requires_fresh_network_key_proof() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true);
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         parent.nib.permit_joining = true;
         let child = assert_ok!(parent.handle_child_association(ORIGIN_IEEE, capability.to_byte()));
@@ -10962,13 +10925,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn announced_sibling_can_perform_a_secured_rejoin() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true);
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         parent.update_neighbor_address(ORIGIN, ORIGIN_IEEE);
 
@@ -10981,13 +10938,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn unsecured_child_rejoin_clears_stale_replay_state() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true);
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         parent.nib.permit_joining = true;
         let child = assert_ok!(parent.handle_child_association(ORIGIN_IEEE, capability.to_byte()));
@@ -11000,13 +10951,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn secured_child_rejoin_preserves_authenticated_replay_state() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true);
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         parent.update_neighbor_address(ORIGIN, ORIGIN_IEEE);
         parent.security_mut().commit_frame_counter_for_key(&ORIGIN_IEEE, 0, 100);
@@ -11060,7 +11005,7 @@ mod tests {
         child.relationship = Relationship::Child;
         child.rx_on_when_idle = false;
         let poll =
-            |nwk: &mut NwkLayer<MockMac>| block_on(nwk.service_child_data_request(MacAddress::Short(PAN, ORIGIN)));
+            |nwk: &mut NwkLayer<mock::Mac>| block_on(nwk.service_child_data_request(MacAddress::Short(PAN, ORIGIN)));
         assert_eq!(parent.sleepy_child_hold_secs(ORIGIN), Some(DEFAULT_HOLD_SECS));
         assert_eq!(parent.sleepy_child_hold_secs(OUR_ADDR), None);
         assert_eq!(poll(&mut parent), Ok(ChildPollOutcome::NoData));
@@ -11198,13 +11143,8 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn secured_rejoin_response_matches_the_requests_security_state() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  true,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability =
+            CapabilityInfo::new().with_rx_on_when_idle(true).with_security_capable(true).with_allocate_address(true);
         let mut parent = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
         let assigned = assert_ok!(parent.handle_child_rejoin(ORIGIN, ORIGIN_IEEE, capability.to_byte(), true));
 
@@ -11231,13 +11171,8 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn matching_nwk_security_proof_authorizes_a_provisional_child() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  true,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability =
+            CapabilityInfo::new().with_rx_on_when_idle(true).with_security_capable(true).with_allocate_address(true);
         let mut parent = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
         parent.nib.permit_joining = true;
         let child = assert_ok!(parent.handle_child_association(ORIGIN_IEEE, capability.to_byte()));
@@ -11282,13 +11217,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn unauthenticated_child_timeout_clears_routes_and_pending_data() {
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability = CapabilityInfo::new().with_security_capable(true).with_allocate_address(true);
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         parent.nib.permit_joining = true;
         let child = assert_ok!(parent.handle_child_association(ORIGIN_IEEE, capability.to_byte()));
@@ -11311,13 +11240,12 @@ mod tests {
         // had still acknowledged our Association Response. The provisional
         // child under our address must not linger for the timeout.
         for rx_on_when_idle in [true, false] {
-            let capability = CapabilityInfo {
-                device_type_ffd: rx_on_when_idle,
-                mains_powered: rx_on_when_idle,
-                rx_on_when_idle,
-                security_capable: true,
-                allocate_address: true,
-            };
+            let capability = CapabilityInfo::new()
+                .with_device_type_ffd(rx_on_when_idle)
+                .with_mains_powered(rx_on_when_idle)
+                .with_rx_on_when_idle(rx_on_when_idle)
+                .with_security_capable(true)
+                .with_allocate_address(true);
             let mut parent = node(DeviceType::Router, OUR_ADDR);
             parent.nib.permit_joining = true;
             let stale = assert_ok!(parent.handle_child_association(ORIGIN_IEEE, capability.to_byte()));
@@ -11400,19 +11328,13 @@ mod tests {
 
     #[cfg(feature = "router")]
     fn sleepy_end_device_capability() -> CapabilityInfo {
-        CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        }
+        CapabilityInfo::new().with_security_capable(true).with_allocate_address(true)
     }
 
     /// A router parent that already holds `ORIGIN_IEEE` at `ORIGIN` as a
     /// secured, authenticated sleepy end-device child.
     #[cfg(feature = "router")]
-    fn parent_with_sleepy_child() -> NwkLayer<MockMac> {
+    fn parent_with_sleepy_child() -> NwkLayer<mock::Mac> {
         let mut parent = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
         parent.nib.permit_joining = true;
         assert_eq!(
@@ -11682,7 +11604,7 @@ mod tests {
     }
 
     #[cfg(feature = "router")]
-    fn assert_ed_request_refused(parent: &mut NwkLayer<MockMac>, frame: &[u8]) {
+    fn assert_ed_request_refused(parent: &mut NwkLayer<mock::Mac>, frame: &[u8]) {
         assert!(block_on(parent.process_incoming_nwk_frame_from(frame, 42, Some(ORIGIN))).is_none());
         assert_eq!(parent.take_command_outcome(), None);
         assert!(parent.mac.tx_history().is_empty(), "a refused request must never draw a response");
@@ -11799,13 +11721,11 @@ mod tests {
         // rx-on end-device child at ORIGIN.
         let mut parent = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
         parent.nib.permit_joining = true;
-        let capability = CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    true,
-            rx_on_when_idle:  true,
-            security_capable: true,
-            allocate_address: true,
-        };
+        let capability = CapabilityInfo::new()
+            .with_mains_powered(true)
+            .with_rx_on_when_idle(true)
+            .with_security_capable(true)
+            .with_allocate_address(true);
         let assigned = assert_ok!(
             parent.handle_child_rejoin(ORIGIN, ORIGIN_IEEE, capability.to_byte(), true),
             "the child is admitted"
@@ -11898,7 +11818,7 @@ mod tests {
     }
 
     #[cfg(feature = "router")]
-    fn live_children(parent: &NwkLayer<MockMac>) -> Vec<ShortAddress, 4> {
+    fn live_children(parent: &NwkLayer<mock::Mac>) -> Vec<ShortAddress, 4> {
         parent.live_children().map(|entry| entry.network_address).collect()
     }
 

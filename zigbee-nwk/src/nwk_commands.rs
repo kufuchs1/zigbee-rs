@@ -39,7 +39,7 @@ use core::iter;
 use zigbee_mac::MlmeStartRequest;
 #[cfg(not(feature = "router"))]
 use zigbee_mac::{AddressMode, McpsDataRequest, TxOptions};
-use zigbee_mac::{MacDriver, MacError, PibAttribute, PibValue};
+use zigbee_mac::{MacDriver, MacError, pib};
 use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress, await_out_of_line};
 
 /// The broadcast address of every router and the coordinator.
@@ -115,25 +115,18 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "router")]
         if self.device_type == crate::DeviceType::Coordinator {
             self.mac
-                .mlme_start(MlmeStartRequest {
-                    pan_id:           new_pan_id,
-                    channel:          self.nib.logical_channel,
-                    beacon_order:     15,
-                    superframe_order: 15,
-                    pan_coordinator:  true,
-                    battery_life_ext: false,
-                })
+                .mlme_start(MlmeStartRequest::new(false, 15, self.nib.logical_channel, true, new_pan_id, 15))
                 .await
                 .map_err(|error| mac_refused(error, NwkStatus::StartupFailure))?;
         } else {
             self.mac
-                .mlme_set(PibAttribute::MacPanId, PibValue::PanId(new_pan_id))
+                .mlme_set(pib::Attribute::MacPanId, pib::Value::PanId(new_pan_id))
                 .await
                 .map_err(|error| mac_refused(error, NwkStatus::InvalidRequest))?;
         }
         #[cfg(not(feature = "router"))]
         self.mac
-            .mlme_set(PibAttribute::MacPanId, PibValue::PanId(new_pan_id))
+            .mlme_set(pib::Attribute::MacPanId, pib::Value::PanId(new_pan_id))
             .await
             .map_err(|error| mac_refused(error, NwkStatus::InvalidRequest))?;
         log::warn!("[NWK] PAN ID changed 0x{:04X} -> 0x{:04X}", self.nib.pan_id.get(), new_pan_id.get());
@@ -982,13 +975,13 @@ impl<M: MacDriver> NwkLayer<M> {
         };
         #[cfg(not(feature = "router"))]
         self.mac
-            .mcps_data(McpsDataRequest {
-                src_addr_mode: AddressMode::Short,
-                dst_address:   MacAddress::Short(self.nib.pan_id, next_hop),
-                payload:       frame,
-                msdu_handle:   seq,
-                tx_options:    TxOptions { ack_tx: next_hop != ShortAddress::BROADCAST, ..Default::default() },
-            })
+            .mcps_data(McpsDataRequest::new(
+                MacAddress::Short(self.nib.pan_id, next_hop),
+                seq,
+                frame,
+                AddressMode::Short,
+                TxOptions::new().with_ack_tx(next_hop != ShortAddress::BROADCAST),
+            ))
             .await
             .map_err(transmit_failure)?;
 
@@ -1364,7 +1357,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use std::thread;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
 
     const OUR_ADDR: ShortAddress = ShortAddress::new(0x1111);
     const PAN: PanId = PanId::new(0x1234);
@@ -1373,7 +1366,7 @@ mod tests {
     /// with each header checked against R22 §3.6.1.9.1 and the per-command
     /// §3.4.x.2 rules: the source IEEE address flag is set and the field
     /// holds the originator's address.
-    fn assert_originated(nwk: &NwkLayer<MockMac>, ieee: IeeeAddress, expected: &[u8]) {
+    fn assert_originated(nwk: &NwkLayer<mock::Mac>, ieee: IeeeAddress, expected: &[u8]) {
         let mut commands = Vec::new();
         for record in nwk.mac().tx_history() {
             let bytes = record.payload.as_slice();
@@ -1402,7 +1395,7 @@ mod tests {
     }
 
     /// The Link Status payloads a device put on air, in transmission order.
-    fn link_status_frames(nwk: &NwkLayer<MockMac>) -> Vec<Vec<u8>> {
+    fn link_status_frames(nwk: &NwkLayer<mock::Mac>) -> Vec<Vec<u8>> {
         nwk.mac()
             .tx_history()
             .iter()
@@ -1426,7 +1419,7 @@ mod tests {
     /// Add a neighbour of the given type with a known incoming cost and an
     /// outgoing cost as if a Link Status had already reported it.
     fn neighbour(
-        nwk: &mut NwkLayer<MockMac>,
+        nwk: &mut NwkLayer<mock::Mac>,
         address: ShortAddress,
         device_type: NeighborDeviceType,
         incoming_cost: u8,
@@ -1440,8 +1433,8 @@ mod tests {
         assert_ok!(nwk.neighbors.add_or_update(entry), "the neighbour table has room");
     }
 
-    fn node(device_type: DeviceType) -> NwkLayer<MockMac> {
-        let mut nwk = NwkLayer::new(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]), device_type);
+    fn node(device_type: DeviceType) -> NwkLayer<mock::Mac> {
+        let mut nwk = NwkLayer::new(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]), device_type);
         nwk.set_joined(true);
         nwk.nib_mut().network_address = OUR_ADDR;
         nwk.nib_mut().pan_id = PAN;

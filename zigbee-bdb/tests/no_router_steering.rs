@@ -12,7 +12,7 @@ mod tests {
     use std::thread;
     use zigbee_aps::ApsLayer;
     use zigbee_bdb::BdbLayer;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_nwk::{DeviceType, NwkLayer, frames::NwkHeader};
     use zigbee_types::{PanId, ShortAddress};
     use zigbee_zdo::ZdoLayer;
@@ -32,9 +32,9 @@ mod tests {
         }
     }
 
-    fn joined_end_device() -> BdbLayer<MockMac> {
+    fn joined_end_device() -> BdbLayer<mock::Mac> {
         let ieee = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
-        let mac = MockMac::new(ieee);
+        let mac = mock::Mac::new(ieee);
         let mut nwk = NwkLayer::new(mac, DeviceType::EndDevice);
         nwk.set_joined(true);
         nwk.security_mut().set_network_key([0x5A; 16], 0);

@@ -58,9 +58,7 @@ use crate::{
     PhyAddressFilter,
     PhyError,
     PhyRxFrame,
-    PibAttribute,
     PibError,
-    PibValue,
     PlatformServices,
     PollAckReport,
     RadioPhy,
@@ -81,6 +79,7 @@ use crate::{
         parse_mac_addresses,
     },
     phy::TxParams,
+    pib,
     pib::scan_duration_us,
     primitives::MAX_PAN_DESCRIPTORS,
     sealed,
@@ -497,39 +496,39 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
     }
 
     /// Apply the radio side effect of the (already updated) PIB attribute.
-    fn apply_changed_config(&mut self, attribute: PibAttribute) -> Result<(), MacError> {
+    fn apply_changed_config(&mut self, attribute: pib::Attribute) -> Result<(), MacError> {
         match attribute {
-            PibAttribute::PhyCurrentChannel => self.phy.set_channel(self.pib.current_channel()),
-            PibAttribute::PhyTransmitPower => self.phy.set_tx_power(self.pib.transmit_power()),
-            PibAttribute::MacShortAddress
-            | PibAttribute::MacPanId
-            | PibAttribute::MacExtendedAddress
-            | PibAttribute::MacPromiscuousMode => self.phy.set_address_filter(address_filter(&self.pib)),
-            PibAttribute::MacRxOnWhenIdle => {
+            pib::Attribute::PhyCurrentChannel => self.phy.set_channel(self.pib.current_channel()),
+            pib::Attribute::PhyTransmitPower => self.phy.set_tx_power(self.pib.transmit_power()),
+            pib::Attribute::MacShortAddress
+            | pib::Attribute::MacPanId
+            | pib::Attribute::MacExtendedAddress
+            | pib::Attribute::MacPromiscuousMode => self.phy.set_address_filter(address_filter(&self.pib)),
+            pib::Attribute::MacRxOnWhenIdle => {
                 self.phy.set_rx_on_when_idle(self.pib.rx_on_when_idle());
                 Ok(())
             },
-            PibAttribute::MacAssociatedPanCoord
-            | PibAttribute::MacAssociationPermit
-            | PibAttribute::MacAutoRequest
-            | PibAttribute::MacBeaconOrder
-            | PibAttribute::MacBeaconPayload
-            | PibAttribute::MacBeaconPayloadLength
-            | PibAttribute::MacBsn
-            | PibAttribute::MacCoordExtendedAddress
-            | PibAttribute::MacCoordShortAddress
-            | PibAttribute::MacDsn
-            | PibAttribute::MacMaxBe
-            | PibAttribute::MacMaxCsmaBackoffs
-            | PibAttribute::MacMaxFrameRetries
-            | PibAttribute::MacMaxFrameTotalWaitTime
-            | PibAttribute::MacMinBe
-            | PibAttribute::MacResponseWaitTime
-            | PibAttribute::MacSuperframeOrder
-            | PibAttribute::MacTransactionPersistenceTime
-            | PibAttribute::PhyCcaMode
-            | PibAttribute::PhyChannelsSupported
-            | PibAttribute::PhyCurrentPage => Ok(()),
+            pib::Attribute::MacAssociatedPanCoord
+            | pib::Attribute::MacAssociationPermit
+            | pib::Attribute::MacAutoRequest
+            | pib::Attribute::MacBeaconOrder
+            | pib::Attribute::MacBeaconPayload
+            | pib::Attribute::MacBeaconPayloadLength
+            | pib::Attribute::MacBsn
+            | pib::Attribute::MacCoordExtendedAddress
+            | pib::Attribute::MacCoordShortAddress
+            | pib::Attribute::MacDsn
+            | pib::Attribute::MacMaxBe
+            | pib::Attribute::MacMaxCsmaBackoffs
+            | pib::Attribute::MacMaxFrameRetries
+            | pib::Attribute::MacMaxFrameTotalWaitTime
+            | pib::Attribute::MacMinBe
+            | pib::Attribute::MacResponseWaitTime
+            | pib::Attribute::MacSuperframeOrder
+            | pib::Attribute::MacTransactionPersistenceTime
+            | pib::Attribute::PhyCcaMode
+            | pib::Attribute::PhyChannelsSupported
+            | pib::Attribute::PhyCurrentPage => Ok(()),
         }
         .map_err(phy_error)
     }
@@ -574,7 +573,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
     /// MLME-GET.
     #[inline]
     #[must_use = "the attribute is only read"]
-    pub fn get_pib(&self, attribute: PibAttribute) -> PibValue { self.pib.get(attribute) }
+    pub fn get_pib(&self, attribute: pib::Attribute) -> pib::Value { self.pib.get(attribute) }
 
     /// The radio, consuming the MAC.
     #[inline]
@@ -636,7 +635,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
     pub fn reset_pib(&mut self, dsn: u8, bsn: u8) -> Result<(), MacError> {
         let mut next = MacPib::new(self.pib.extended_address(), dsn, bsn);
         if self.phy.default_tx_power_dbm() != 0 {
-            next.set(PibAttribute::PhyTransmitPower, PibValue::I8(self.phy.default_tx_power_dbm()))
+            next.set(pib::Attribute::PhyTransmitPower, pib::Value::I8(self.phy.default_tx_power_dbm()))
                 .map_err(pib_error)?;
         }
         Self::apply_full_config(&mut self.phy, &next)?;
@@ -678,7 +677,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
     /// [`MacError::InvalidParameter`] for a value the PIB rejects; the PHY's
     /// error, mapped, when it rejects the change.
     #[inline]
-    pub fn set_pib(&mut self, attribute: PibAttribute, value: PibValue) -> Result<(), MacError> {
+    pub fn set_pib(&mut self, attribute: pib::Attribute, value: pib::Value) -> Result<(), MacError> {
         let previous = self.pib.get(attribute);
         self.pib.set(attribute, value).map_err(pib_error)?;
         self.apply_changed_config(attribute).inspect_err(|_| {
@@ -949,17 +948,17 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
     /// Build the MPDU of a direct MCPS-DATA request and decide whether it
     /// requests an ACK.
     fn data_frame(&mut self, request: &McpsDataRequest<'_>) -> Result<DataMpdu, MacError> {
-        if request.tx_options.indirect {
+        if request.tx_options.indirect() {
             return Err(MacError::Unsupported);
         }
-        if request.tx_options.security_enabled {
+        if request.tx_options.security_enabled() {
             return Err(MacError::SecurityError);
         }
         if request.src_addr_mode == AddressMode::Short && self.pib.short_address().get() >= 0xFFF8 {
             return Err(MacError::InvalidParameter);
         }
 
-        let ack_requested = request.tx_options.ack_tx
+        let ack_requested = request.tx_options.ack_tx()
             && !matches!(
                 request.dst_address,
                 MacAddress::Short(_, address) if address == ShortAddress::BROADCAST
@@ -967,7 +966,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
         let frame = build_data_frame(&DataFrame {
             ack_request:   ack_requested,
             dst_address:   &request.dst_address,
-            frame_pending: request.tx_options.frame_pending,
+            frame_pending: request.tx_options.frame_pending(),
             own_extended:  &self.pib.extended_address(),
             own_short:     self.pib.short_address(),
             payload:       request.payload,
@@ -1620,7 +1619,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
     }
 
     #[inline]
-    fn mlme_get(&self, attr: PibAttribute) -> impl Future<Output = Result<PibValue, MacError>> {
+    fn mlme_get(&self, attr: pib::Attribute) -> impl Future<Output = Result<pib::Value, MacError>> {
         future::ready(Ok(self.get_pib(attr)))
     }
 
@@ -1651,7 +1650,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
     }
 
     #[inline]
-    fn mlme_set(&mut self, attr: PibAttribute, value: PibValue) -> impl Future<Output = Result<(), MacError>> {
+    fn mlme_set(&mut self, attr: pib::Attribute, value: pib::Value) -> impl Future<Output = Result<(), MacError>> {
         future::ready(self.set_pib(attr, value))
     }
 

@@ -176,7 +176,7 @@ loop {
 
 `ParentMacDriver` is implemented by the shared
 `SoftMacCore<P, Parent<..>>` role (used by the TLSR8258 router image as
-`TelinkRouterMac`) and by host-only `MockMac`. Telink advertises router capability but not
+`TelinkRouterMac`) and by host-only `mock::Mac`. Telink advertises router capability but not
 coordinator capability; no production backend advertises Coordinator or
 Trust-Center server support. The nRF52840 example is therefore an
 `AlwaysOnEndDeviceApp`, despite its historical directory name. The TLSR8258

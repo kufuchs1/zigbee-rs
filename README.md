@@ -52,7 +52,7 @@ zigbee-runtime::ZigbeeNode
         |
 BDB -> ZCL/ZDO -> APS -> NWK -> MAC
         |
-MAC backend (zigbee-mac::efr32s2 on efr32s2-hal; MockMac on the host)
+MAC backend (zigbee-mac::efr32s2 on efr32s2-hal; mock::Mac on the host)
 ```
 
 Boards, products and firmware images are not here: they live in the
@@ -87,8 +87,8 @@ let events = end_device.step().await?;
 advertises `DeviceType::Router` requires both the `router` feature and
 `ParentMacDriver`; a backend without parent-side association and
 indirect-delivery primitives cannot construct one. Of the in-tree MACs, the
-shared `SoftMacCore<_, Parent<..>>` (the EFR32 Series 2 `Efr32s2RouterMac`)
-and the host-only `MockMac` implement `ParentMacDriver`; with the
+shared `SoftMacCore<_, Parent<..>>` (the EFR32 Series 2 `efr32s2::RouterMac`)
+and the host-only `mock::Mac` implement `ParentMacDriver`; with the
 `pan-coordinator` feature the soft MAC also starts a PAN as its coordinator,
 which the PMG24 NCP's `TrustCenterCoordinatorApp` uses. `router-app` has no
 router features by default: parent/distributed/coordinator products enable

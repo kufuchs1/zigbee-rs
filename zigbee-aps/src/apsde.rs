@@ -3738,7 +3738,7 @@ mod tests {
     #[cfg(feature = "router")] use std::thread;
     #[cfg(feature = "router")]
     use zigbee_mac::CapabilityInfo;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     #[cfg(feature = "router")]
     use zigbee_mac::mock::TxRecord;
     #[cfg(feature = "adaptive-indirect")]
@@ -3843,17 +3843,17 @@ mod tests {
 
     /// Advance the mock platform's monotonic clock.
     ///
-    /// `MockMac::delay_micros` is the mock's clock source, so this is the same
-    /// time base [`ApsLayer::age_ack_table`] reads — the test never pokes a
-    /// private counter.
+    /// `mock::Mac::delay_micros` is the mock's clock source, so this is the
+    /// same time base [`ApsLayer::age_ack_table`] reads — the test never pokes
+    /// a private counter.
     #[cfg(feature = "router")]
-    fn advance_aps_clock(aps: &mut ApsLayer<MockMac>, micros: u32) {
+    fn advance_aps_clock(aps: &mut ApsLayer<mock::Mac>, micros: u32) {
         use zigbee_mac::PlatformServices as _;
         block_on(aps.nwk_mut().mac_mut().delay_micros(micros));
     }
 
-    fn aps_node(device_type: DeviceType, address: ShortAddress) -> ApsLayer<MockMac> {
-        let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), device_type);
+    fn aps_node(device_type: DeviceType, address: ShortAddress) -> ApsLayer<mock::Mac> {
+        let mut nwk = NwkLayer::new(mock::Mac::new(LOCAL_IEEE), device_type);
         nwk.set_joined(true);
         {
             let nib = nwk.nib_mut();
@@ -4550,14 +4550,11 @@ mod tests {
         let child = assert_ok!(
             aps.nwk_mut().handle_child_association(
                 CHILD_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    false,
-                    rx_on_when_idle:  true,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                CapabilityInfo::new()
+                    .with_rx_on_when_idle(true)
+                    .with_security_capable(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
         );
         let transported_key = [0xA5; 16];
@@ -4596,14 +4593,11 @@ mod tests {
         let child = assert_ok!(
             aps.nwk_mut().handle_child_association(
                 CHILD_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    false,
-                    rx_on_when_idle:  true,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                CapabilityInfo::new()
+                    .with_rx_on_when_idle(true)
+                    .with_security_capable(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
         );
         let transported_key = [0xD5; 16];
@@ -4637,14 +4631,12 @@ mod tests {
         let parent_short = assert_ok!(
             aps.nwk_mut().handle_child_association(
                 PARENT_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  true,
-                    mains_powered:    true,
-                    rx_on_when_idle:  true,
-                    security_capable: false,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                CapabilityInfo::new()
+                    .with_device_type_ffd(true)
+                    .with_mains_powered(true)
+                    .with_rx_on_when_idle(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
         );
         let parent_key = [0x6A; 16];
@@ -4685,27 +4677,24 @@ mod tests {
         let child_short = assert_ok!(
             aps.nwk_mut().handle_child_association(
                 CHILD_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    true,
-                    rx_on_when_idle:  true,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                CapabilityInfo::new()
+                    .with_mains_powered(true)
+                    .with_rx_on_when_idle(true)
+                    .with_security_capable(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
         );
         let parent_short = assert_ok!(
             aps.nwk_mut().handle_child_association(
                 PARENT_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  true,
-                    mains_powered:    true,
-                    rx_on_when_idle:  true,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                CapabilityInfo::new()
+                    .with_device_type_ffd(true)
+                    .with_mains_powered(true)
+                    .with_rx_on_when_idle(true)
+                    .with_security_capable(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
         );
         let child_tclk = [0x71; 16];
@@ -4758,19 +4747,10 @@ mod tests {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
         aps.nwk_mut().nib_mut().permit_joining = true;
-        assert_ok!(
-            aps.nwk_mut().handle_child_association(
-                CHILD_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    false,
-                    rx_on_when_idle:  true,
-                    security_capable: false,
-                    allocate_address: true,
-                }
-                .to_byte(),
-            )
-        );
+        assert_ok!(aps.nwk_mut().handle_child_association(
+            CHILD_IEEE,
+            CapabilityInfo::new().with_rx_on_when_idle(true).with_allocate_address(true).to_byte(),
+        ));
         let candidate_key = [0x6B; 16];
         // The previous key's committed floor is carried into the candidate.
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
@@ -4865,19 +4845,10 @@ mod tests {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
         aps.nwk_mut().nib_mut().permit_joining = true;
-        assert_ok!(
-            aps.nwk_mut().handle_child_association(
-                CHILD_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    false,
-                    rx_on_when_idle:  true,
-                    security_capable: false,
-                    allocate_address: true,
-                }
-                .to_byte(),
-            )
-        );
+        assert_ok!(aps.nwk_mut().handle_child_association(
+            CHILD_IEEE,
+            CapabilityInfo::new().with_rx_on_when_idle(true).with_allocate_address(true).to_byte(),
+        ));
 
         assert_ok!(block_on(aps.send_confirm_key(
             &CHILD_IEEE,
@@ -4912,14 +4883,12 @@ mod tests {
         let parent_short = assert_ok!(
             aps.nwk_mut().handle_child_association(
                 PARENT_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  true,
-                    mains_powered:    true,
-                    rx_on_when_idle:  true,
-                    security_capable: false,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                CapabilityInfo::new()
+                    .with_device_type_ffd(true)
+                    .with_mains_powered(true)
+                    .with_rx_on_when_idle(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
         );
         let child_key = [0x6C; 16];
@@ -4968,19 +4937,10 @@ mod tests {
     fn apsme_link_key_transport_requires_a_durable_counter_reservation() {
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.nwk_mut().nib_mut().permit_joining = true;
-        assert_ok!(
-            aps.nwk_mut().handle_child_association(
-                CHILD_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    false,
-                    rx_on_when_idle:  true,
-                    security_capable: false,
-                    allocate_address: true,
-                }
-                .to_byte(),
-            )
-        );
+        assert_ok!(aps.nwk_mut().handle_child_association(
+            CHILD_IEEE,
+            CapabilityInfo::new().with_rx_on_when_idle(true).with_allocate_address(true).to_byte(),
+        ));
         let key = [0xB7; 16];
 
         assert_eq!(
@@ -5563,7 +5523,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn tunneled_aps_frame_is_forwarded_unchanged_and_without_nwk_security() {
-        let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::Router);
+        let mut nwk = NwkLayer::new(mock::Mac::new(LOCAL_IEEE), DeviceType::Router);
         nwk.set_joined(true);
         {
             let nib = nwk.nib_mut();
@@ -5572,19 +5532,10 @@ mod tests {
             nib.ieee_address = LOCAL_IEEE;
             nib.permit_joining = true;
         };
-        let child = assert_ok!(
-            nwk.handle_child_association(
-                CHILD_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    false,
-                    rx_on_when_idle:  false,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
-            )
-        );
+        let child = assert_ok!(nwk.handle_child_association(
+            CHILD_IEEE,
+            CapabilityInfo::new().with_security_capable(true).with_allocate_address(true).to_byte(),
+        ));
         let mut aps = ApsLayer::new(nwk);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
 
@@ -5638,7 +5589,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn transport_key_requires_authenticated_trust_center_security() {
-        let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::EndDevice);
+        let mut nwk = NwkLayer::new(mock::Mac::new(LOCAL_IEEE), DeviceType::EndDevice);
         {
             let nib = nwk.nib_mut();
             nib.pan_id = TEST_PAN;
@@ -5698,7 +5649,7 @@ mod tests {
 
     #[test]
     fn distributed_network_key_is_accepted_only_from_the_associated_parent() {
-        let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::EndDevice);
+        let mut nwk = NwkLayer::new(mock::Mac::new(LOCAL_IEEE), DeviceType::EndDevice);
         {
             let nib = nwk.nib_mut();
             nib.pan_id = TEST_PAN;
@@ -5765,7 +5716,7 @@ mod tests {
 
     #[test]
     fn distributed_network_key_rejects_transport_under_the_wrong_global_key() {
-        let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::EndDevice);
+        let mut nwk = NwkLayer::new(mock::Mac::new(LOCAL_IEEE), DeviceType::EndDevice);
         {
             let nib = nwk.nib_mut();
             nib.pan_id = TEST_PAN;
@@ -6033,19 +5984,10 @@ mod tests {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
         aps.nwk_mut().nib_mut().permit_joining = true;
-        let child = assert_ok!(
-            aps.nwk_mut().handle_child_association(
-                CHILD_IEEE,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    false,
-                    rx_on_when_idle:  false,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
-            )
-        );
+        let child = assert_ok!(aps.nwk_mut().handle_child_association(
+            CHILD_IEEE,
+            CapabilityInfo::new().with_security_capable(true).with_allocate_address(true).to_byte(),
+        ));
         assert!(aps.nwk_mut().authorize_child(child));
         assert!(aps.nwk_mut().security_mut().stage_network_key([0xB6; 16], 1));
         assert_ok!(block_on(aps.forward_network_key_update(child, &CHILD_IEEE, 1)));
@@ -6107,7 +6049,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn unsupported_initial_high_security_key_leaves_join_state_unchanged() {
-        let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::Router);
+        let mut nwk = NwkLayer::new(mock::Mac::new(LOCAL_IEEE), DeviceType::Router);
         nwk.nib_mut().ieee_address = LOCAL_IEEE;
         let mut aps = ApsLayer::new(nwk);
         let original_tc = aps.aib().aps_trust_center_address;
@@ -6549,7 +6491,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn an_aps_command_before_the_network_key_queues_no_ack() {
-        let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::EndDevice);
+        let mut nwk = NwkLayer::new(mock::Mac::new(LOCAL_IEEE), DeviceType::EndDevice);
         nwk.set_joined(true);
         {
             let nib = nwk.nib_mut();
@@ -6705,7 +6647,7 @@ mod tests {
 
         // The mains retry restarts its own 1.5 s windows meanwhile.
         let due_for =
-            |layer: &mut ApsLayer<MockMac>, dst| layer.age_ack_table().iter().any(|retry| retry.dst_addr == dst);
+            |layer: &mut ApsLayer<mock::Mac>, dst| layer.age_ack_table().iter().any(|retry| retry.dst_addr == dst);
         advance_aps_clock(&mut aps, hold_us - 1);
         assert!(!due_for(&mut aps, CHILD));
         advance_aps_clock(&mut aps, 1);
@@ -6727,7 +6669,7 @@ mod tests {
         let due = aps.age_ack_table();
         assert_eq!(due.len(), 1, "the flag applied to the first send only");
         assert_eq!(assert_some!(due.first()).dst_addr, ShortAddress::new(0x5555));
-        let due_for = |layer: &mut ApsLayer<MockMac>, dst| {
+        let due_for = |layer: &mut ApsLayer<mock::Mac>, dst| {
             layer.age_ack_table().iter().any(|retry| retry.dst_addr == ShortAddress::new(dst))
         };
         advance_aps_clock(&mut aps, crate::REMOTE_INDIRECT_HOLD_US - 1);
@@ -7195,7 +7137,7 @@ mod tests {
     }
 
     #[cfg(feature = "router")]
-    fn deliver_secured_data(aps: &mut ApsLayer<MockMac>, frame: &[u8]) -> bool {
+    fn deliver_secured_data(aps: &mut ApsLayer<mock::Mac>, frame: &[u8]) -> bool {
         let mut buf = ApsFrameBuffer::new();
         aps.process_incoming_aps_frame(
             frame,
@@ -7209,7 +7151,7 @@ mod tests {
     }
 
     #[cfg(feature = "router")]
-    fn incoming_counter(aps: &ApsLayer<MockMac>, key_type: ApsKeyType) -> Option<(u32, bool)> {
+    fn incoming_counter(aps: &ApsLayer<mock::Mac>, key_type: ApsKeyType) -> Option<(u32, bool)> {
         let entry = aps.security().find_key(&CHILD_IEEE, key_type)?;
         Some((entry.incoming_frame_counter, entry.incoming_frame_counter_valid))
     }
@@ -7345,7 +7287,7 @@ mod tests {
     /// Send one APS-secured, acknowledged unicast and return the layer plus
     /// the plaintext payload used.
     #[cfg(feature = "router")]
-    fn secured_unicast_node(limit: u32) -> Option<(ApsLayer<MockMac>, AesKey)> {
+    fn secured_unicast_node(limit: u32) -> Option<(ApsLayer<mock::Mac>, AesKey)> {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         let link_key = [0xC3; 16];
         aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
@@ -7364,7 +7306,7 @@ mod tests {
     }
 
     #[cfg(feature = "router")]
-    fn send_secured_unicast(aps: &mut ApsLayer<MockMac>) -> Option<u8> {
+    fn send_secured_unicast(aps: &mut ApsLayer<mock::Mac>) -> Option<u8> {
         let request = ApsdeDataRequest {
             dst_addr_mode:  ApsAddressMode::Short,
             dst_address:    ApsAddress::Short(CHILD_SHORT),
@@ -7807,7 +7749,7 @@ mod tests {
 
     /// Feed a frame and return the delivered payload, if any.
     #[cfg(feature = "router")]
-    fn deliver(aps: &mut ApsLayer<MockMac>, frame: &[u8]) -> Option<heapless::Vec<u8, 256>> {
+    fn deliver(aps: &mut ApsLayer<mock::Mac>, frame: &[u8]) -> Option<heapless::Vec<u8, 256>> {
         let mut buf = ApsFrameBuffer::new();
         let indication = aps.process_incoming_aps_frame(
             frame,

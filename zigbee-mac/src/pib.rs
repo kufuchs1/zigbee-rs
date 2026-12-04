@@ -30,7 +30,7 @@ struct Beacon {
     /// `macBeaconOrder` (15: non-beacon mode).
     order:              u8 = 15,
     /// `macBeaconPayload`.
-    payload:            PibPayload = PibPayload::new(),
+    payload:            Payload = Payload::new(),
     /// `macSuperframeOrder` (15: non-beacon mode).
     superframe_order:   u8 = 15,
 }
@@ -62,11 +62,7 @@ pub enum Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "other packages and kufuchs1/pmg24_rust name `pib::PibAttribute`; the rename belongs to the integration step"
-)]
-pub enum PibAttribute {
+pub enum Attribute {
     /// True if this device is associated with the PAN coordinator.
     MacAssociatedPanCoord = 0x56,
     /// True = accepting association requests (join permit open).
@@ -127,16 +123,12 @@ pub enum PibAttribute {
 
 /// Fixed-capacity beacon payload buffer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `pib::PibPayload`; the rename belongs to the integration step"
-)]
-pub struct PibPayload {
+pub struct Payload {
     /// The payload bytes.
     bytes: Vec<u8, BEACON_PAYLOAD_CAPACITY>,
 }
 
-impl PibPayload {
+impl Payload {
     /// The payload bytes.
     #[inline]
     #[must_use = "the payload is only read"]
@@ -161,11 +153,7 @@ impl PibPayload {
 /// Value container for PIB GET/SET operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "other packages and kufuchs1/pmg24_rust name `pib::PibValue`; the rename belongs to the integration step"
-)]
-pub enum PibValue {
+pub enum Value {
     /// A boolean attribute.
     Bool(bool),
     /// An IEEE (extended) address.
@@ -175,7 +163,7 @@ pub enum PibValue {
     /// A PAN ID.
     PanId(PanId),
     /// Variable-length beacon payload (max 52 bytes for Zigbee).
-    Payload(PibPayload),
+    Payload(Payload),
     /// A short (network) address.
     ShortAddress(ShortAddress),
     /// A 16-bit attribute.
@@ -186,7 +174,7 @@ pub enum PibValue {
     U8(u8),
 }
 
-impl PibValue {
+impl Value {
     /// The value of a [`Self::Bool`].
     #[inline]
     #[must_use = "the value is only read"]
@@ -312,36 +300,36 @@ impl State {
     /// MLME-GET: the value of `attr`.
     #[inline]
     #[must_use = "the attribute is only read"]
-    pub fn get(&self, attr: PibAttribute) -> PibValue {
+    pub fn get(&self, attr: Attribute) -> Value {
         match attr {
-            PibAttribute::MacAssociatedPanCoord => PibValue::Bool(self.coordinator.associated_pan_coord),
-            PibAttribute::MacAssociationPermit => PibValue::Bool(self.beacon.association_permit),
-            PibAttribute::MacAutoRequest => PibValue::Bool(self.auto_request),
-            PibAttribute::MacBeaconOrder => PibValue::U8(self.beacon.order),
-            PibAttribute::MacBeaconPayload => PibValue::Payload(self.beacon.payload.clone()),
-            PibAttribute::MacBeaconPayloadLength => PibValue::U8(self.beacon.payload.len_octet()),
-            PibAttribute::MacBsn => PibValue::U8(self.bsn),
-            PibAttribute::MacCoordExtendedAddress => PibValue::ExtendedAddress(self.coordinator.extended_address),
-            PibAttribute::MacCoordShortAddress => PibValue::ShortAddress(self.coordinator.short_address),
-            PibAttribute::MacDsn => PibValue::U8(self.dsn),
-            PibAttribute::MacExtendedAddress => PibValue::ExtendedAddress(self.extended_address),
-            PibAttribute::MacMaxBe => PibValue::U8(self.max_be),
-            PibAttribute::MacMaxCsmaBackoffs => PibValue::U8(self.max_csma_backoffs),
-            PibAttribute::MacMaxFrameRetries => PibValue::U8(self.max_frame_retries),
-            PibAttribute::MacMaxFrameTotalWaitTime => PibValue::U32(self.max_frame_total_wait_time),
-            PibAttribute::MacMinBe => PibValue::U8(self.min_be),
-            PibAttribute::MacPanId => PibValue::PanId(self.pan_id),
-            PibAttribute::MacPromiscuousMode => PibValue::Bool(self.promiscuous),
-            PibAttribute::MacResponseWaitTime => PibValue::U8(self.response_wait_time),
-            PibAttribute::MacRxOnWhenIdle => PibValue::Bool(self.rx_on_when_idle),
-            PibAttribute::MacShortAddress => PibValue::ShortAddress(self.short_address),
-            PibAttribute::MacSuperframeOrder => PibValue::U8(self.beacon.superframe_order),
-            PibAttribute::MacTransactionPersistenceTime => PibValue::U16(self.transaction_persistence_time),
-            PibAttribute::PhyCcaMode => PibValue::U8(1),
-            PibAttribute::PhyChannelsSupported => PibValue::U32(ChannelMask::ALL_2_4GHZ.bits()),
-            PibAttribute::PhyCurrentChannel => PibValue::U8(self.current_channel),
-            PibAttribute::PhyCurrentPage => PibValue::U8(0),
-            PibAttribute::PhyTransmitPower => PibValue::I8(self.transmit_power),
+            Attribute::MacAssociatedPanCoord => Value::Bool(self.coordinator.associated_pan_coord),
+            Attribute::MacAssociationPermit => Value::Bool(self.beacon.association_permit),
+            Attribute::MacAutoRequest => Value::Bool(self.auto_request),
+            Attribute::MacBeaconOrder => Value::U8(self.beacon.order),
+            Attribute::MacBeaconPayload => Value::Payload(self.beacon.payload.clone()),
+            Attribute::MacBeaconPayloadLength => Value::U8(self.beacon.payload.len_octet()),
+            Attribute::MacBsn => Value::U8(self.bsn),
+            Attribute::MacCoordExtendedAddress => Value::ExtendedAddress(self.coordinator.extended_address),
+            Attribute::MacCoordShortAddress => Value::ShortAddress(self.coordinator.short_address),
+            Attribute::MacDsn => Value::U8(self.dsn),
+            Attribute::MacExtendedAddress => Value::ExtendedAddress(self.extended_address),
+            Attribute::MacMaxBe => Value::U8(self.max_be),
+            Attribute::MacMaxCsmaBackoffs => Value::U8(self.max_csma_backoffs),
+            Attribute::MacMaxFrameRetries => Value::U8(self.max_frame_retries),
+            Attribute::MacMaxFrameTotalWaitTime => Value::U32(self.max_frame_total_wait_time),
+            Attribute::MacMinBe => Value::U8(self.min_be),
+            Attribute::MacPanId => Value::PanId(self.pan_id),
+            Attribute::MacPromiscuousMode => Value::Bool(self.promiscuous),
+            Attribute::MacResponseWaitTime => Value::U8(self.response_wait_time),
+            Attribute::MacRxOnWhenIdle => Value::Bool(self.rx_on_when_idle),
+            Attribute::MacShortAddress => Value::ShortAddress(self.short_address),
+            Attribute::MacSuperframeOrder => Value::U8(self.beacon.superframe_order),
+            Attribute::MacTransactionPersistenceTime => Value::U16(self.transaction_persistence_time),
+            Attribute::PhyCcaMode => Value::U8(1),
+            Attribute::PhyChannelsSupported => Value::U32(ChannelMask::ALL_2_4GHZ.bits()),
+            Attribute::PhyCurrentChannel => Value::U8(self.current_channel),
+            Attribute::PhyCurrentPage => Value::U8(0),
+            Attribute::PhyTransmitPower => Value::I8(self.transmit_power),
         }
     }
 
@@ -418,50 +406,49 @@ impl State {
     /// [`Error::InvalidValue`] for a value of the wrong type or outside the
     /// attribute's range.
     #[inline]
-    pub fn set(&mut self, attr: PibAttribute, update: PibValue) -> Result<(), Error> {
+    pub fn set(&mut self, attr: Attribute, update: Value) -> Result<(), Error> {
         match (attr, update) {
-            (PibAttribute::MacShortAddress, PibValue::ShortAddress(value)) => self.short_address = value,
-            (PibAttribute::MacPanId, PibValue::PanId(value)) => self.pan_id = value,
-            (PibAttribute::MacExtendedAddress, PibValue::ExtendedAddress(value)) => self.extended_address = value,
-            (PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(value)) => {
+            (Attribute::MacShortAddress, Value::ShortAddress(value)) => self.short_address = value,
+            (Attribute::MacPanId, Value::PanId(value)) => self.pan_id = value,
+            (Attribute::MacExtendedAddress, Value::ExtendedAddress(value)) => self.extended_address = value,
+            (Attribute::MacCoordShortAddress, Value::ShortAddress(value)) => {
                 self.coordinator.short_address = value;
             },
-            (PibAttribute::MacCoordExtendedAddress, PibValue::ExtendedAddress(value)) => {
+            (Attribute::MacCoordExtendedAddress, Value::ExtendedAddress(value)) => {
                 self.coordinator.extended_address = value;
             },
-            (PibAttribute::MacAssociatedPanCoord, PibValue::Bool(value)) => {
+            (Attribute::MacAssociatedPanCoord, Value::Bool(value)) => {
                 self.coordinator.associated_pan_coord = value;
             },
-            (PibAttribute::MacRxOnWhenIdle, PibValue::Bool(value)) => self.rx_on_when_idle = value,
-            (PibAttribute::MacAssociationPermit, PibValue::Bool(value)) => self.beacon.association_permit = value,
-            (PibAttribute::MacBeaconOrder, PibValue::U8(value)) if value <= 15 => self.beacon.order = value,
-            (PibAttribute::MacSuperframeOrder, PibValue::U8(value)) if value <= 15 => {
+            (Attribute::MacRxOnWhenIdle, Value::Bool(value)) => self.rx_on_when_idle = value,
+            (Attribute::MacAssociationPermit, Value::Bool(value)) => self.beacon.association_permit = value,
+            (Attribute::MacBeaconOrder, Value::U8(value)) if value <= 15 => self.beacon.order = value,
+            (Attribute::MacSuperframeOrder, Value::U8(value)) if value <= 15 => {
                 self.beacon.superframe_order = value;
             },
-            (PibAttribute::MacBeaconPayload, PibValue::Payload(value)) => self.beacon.payload = value,
-            (PibAttribute::MacBeaconPayloadLength, PibValue::U8(value)) if value == self.beacon.payload.len_octet() => {
-            },
-            (PibAttribute::MacAutoRequest, PibValue::Bool(value)) => self.auto_request = value,
-            (PibAttribute::MacMaxCsmaBackoffs, PibValue::U8(value)) if value <= 5 => self.max_csma_backoffs = value,
-            (PibAttribute::MacMinBe, PibValue::U8(value)) if value <= self.max_be && value <= 8 => self.min_be = value,
-            (PibAttribute::MacMaxBe, PibValue::U8(value)) if value >= self.min_be && value <= 8 => self.max_be = value,
-            (PibAttribute::MacMaxFrameRetries, PibValue::U8(value)) if value <= 7 => self.max_frame_retries = value,
-            (PibAttribute::MacMaxFrameTotalWaitTime, PibValue::U32(value)) => {
+            (Attribute::MacBeaconPayload, Value::Payload(value)) => self.beacon.payload = value,
+            (Attribute::MacBeaconPayloadLength, Value::U8(value)) if value == self.beacon.payload.len_octet() => {},
+            (Attribute::MacAutoRequest, Value::Bool(value)) => self.auto_request = value,
+            (Attribute::MacMaxCsmaBackoffs, Value::U8(value)) if value <= 5 => self.max_csma_backoffs = value,
+            (Attribute::MacMinBe, Value::U8(value)) if value <= self.max_be && value <= 8 => self.min_be = value,
+            (Attribute::MacMaxBe, Value::U8(value)) if value >= self.min_be && value <= 8 => self.max_be = value,
+            (Attribute::MacMaxFrameRetries, Value::U8(value)) if value <= 7 => self.max_frame_retries = value,
+            (Attribute::MacMaxFrameTotalWaitTime, Value::U32(value)) => {
                 self.max_frame_total_wait_time = value;
             },
-            (PibAttribute::MacResponseWaitTime, PibValue::U8(value)) => self.response_wait_time = value,
-            (PibAttribute::MacDsn, PibValue::U8(value)) => self.dsn = value,
-            (PibAttribute::MacBsn, PibValue::U8(value)) => self.bsn = value,
-            (PibAttribute::MacTransactionPersistenceTime, PibValue::U16(value)) => {
+            (Attribute::MacResponseWaitTime, Value::U8(value)) => self.response_wait_time = value,
+            (Attribute::MacDsn, Value::U8(value)) => self.dsn = value,
+            (Attribute::MacBsn, Value::U8(value)) => self.bsn = value,
+            (Attribute::MacTransactionPersistenceTime, Value::U16(value)) => {
                 self.transaction_persistence_time = value;
             },
-            (PibAttribute::MacPromiscuousMode, PibValue::Bool(value)) => self.promiscuous = value,
-            (PibAttribute::PhyCurrentChannel, PibValue::U8(value)) if (11..=26).contains(&value) => {
+            (Attribute::MacPromiscuousMode, Value::Bool(value)) => self.promiscuous = value,
+            (Attribute::PhyCurrentChannel, Value::U8(value)) if (11..=26).contains(&value) => {
                 self.current_channel = value;
             },
-            (PibAttribute::PhyTransmitPower, PibValue::I8(value)) => self.transmit_power = value,
-            (PibAttribute::PhyCcaMode, PibValue::U8(1)) | (PibAttribute::PhyCurrentPage, PibValue::U8(0)) => {},
-            (PibAttribute::PhyChannelsSupported, _) => return Err(Error::ReadOnly),
+            (Attribute::PhyTransmitPower, Value::I8(value)) => self.transmit_power = value,
+            (Attribute::PhyCcaMode, Value::U8(1)) | (Attribute::PhyCurrentPage, Value::U8(0)) => {},
+            (Attribute::PhyChannelsSupported, _) => return Err(Error::ReadOnly),
             _ => return Err(Error::InvalidValue),
         }
         Ok(())
@@ -550,35 +537,35 @@ mod tests {
     fn mac_pib_uses_zigbee_defaults() {
         let pib = State::new(IEEE, 0x12, 0x34);
 
-        assert_eq!(pib.get(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0xFFFF)));
-        assert_eq!(pib.get(PibAttribute::MacPanId), PibValue::PanId(PanId::new(0xFFFF)));
-        assert_eq!(pib.get(PibAttribute::MacExtendedAddress), PibValue::ExtendedAddress(IEEE));
-        assert_eq!(pib.get(PibAttribute::MacBeaconOrder), PibValue::U8(15));
-        assert_eq!(pib.get(PibAttribute::MacSuperframeOrder), PibValue::U8(15));
-        assert_eq!(pib.get(PibAttribute::MacMaxCsmaBackoffs), PibValue::U8(4));
-        assert_eq!(pib.get(PibAttribute::MacMinBe), PibValue::U8(3));
-        assert_eq!(pib.get(PibAttribute::MacMaxBe), PibValue::U8(5));
-        assert_eq!(pib.get(PibAttribute::MacMaxFrameRetries), PibValue::U8(3));
-        assert_eq!(pib.get(PibAttribute::MacResponseWaitTime), PibValue::U8(32));
-        assert_eq!(pib.get(PibAttribute::MacTransactionPersistenceTime), PibValue::U16(0x01F4));
-        assert_eq!(pib.get(PibAttribute::PhyCurrentChannel), PibValue::U8(11));
-        assert_eq!(pib.get(PibAttribute::MacDsn), PibValue::U8(0x12));
-        assert_eq!(pib.get(PibAttribute::MacBsn), PibValue::U8(0x34));
+        assert_eq!(pib.get(Attribute::MacShortAddress), Value::ShortAddress(ShortAddress::new(0xFFFF)));
+        assert_eq!(pib.get(Attribute::MacPanId), Value::PanId(PanId::new(0xFFFF)));
+        assert_eq!(pib.get(Attribute::MacExtendedAddress), Value::ExtendedAddress(IEEE));
+        assert_eq!(pib.get(Attribute::MacBeaconOrder), Value::U8(15));
+        assert_eq!(pib.get(Attribute::MacSuperframeOrder), Value::U8(15));
+        assert_eq!(pib.get(Attribute::MacMaxCsmaBackoffs), Value::U8(4));
+        assert_eq!(pib.get(Attribute::MacMinBe), Value::U8(3));
+        assert_eq!(pib.get(Attribute::MacMaxBe), Value::U8(5));
+        assert_eq!(pib.get(Attribute::MacMaxFrameRetries), Value::U8(3));
+        assert_eq!(pib.get(Attribute::MacResponseWaitTime), Value::U8(32));
+        assert_eq!(pib.get(Attribute::MacTransactionPersistenceTime), Value::U16(0x01F4));
+        assert_eq!(pib.get(Attribute::PhyCurrentChannel), Value::U8(11));
+        assert_eq!(pib.get(Attribute::MacDsn), Value::U8(0x12));
+        assert_eq!(pib.get(Attribute::MacBsn), Value::U8(0x34));
     }
 
     #[test]
     fn mac_pib_round_trips_writable_values() {
         let mut pib = State::new(IEEE, 0, 0);
         let updates = [
-            (PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x1234))),
-            (PibAttribute::MacPanId, PibValue::PanId(PanId::new(0x5678))),
-            (PibAttribute::MacRxOnWhenIdle, PibValue::Bool(true)),
-            (PibAttribute::MacMaxCsmaBackoffs, PibValue::U8(5)),
-            (PibAttribute::MacMinBe, PibValue::U8(2)),
-            (PibAttribute::MacMaxBe, PibValue::U8(7)),
-            (PibAttribute::MacMaxFrameRetries, PibValue::U8(6)),
-            (PibAttribute::PhyCurrentChannel, PibValue::U8(26)),
-            (PibAttribute::PhyTransmitPower, PibValue::I8(-8)),
+            (Attribute::MacShortAddress, Value::ShortAddress(ShortAddress::new(0x1234))),
+            (Attribute::MacPanId, Value::PanId(PanId::new(0x5678))),
+            (Attribute::MacRxOnWhenIdle, Value::Bool(true)),
+            (Attribute::MacMaxCsmaBackoffs, Value::U8(5)),
+            (Attribute::MacMinBe, Value::U8(2)),
+            (Attribute::MacMaxBe, Value::U8(7)),
+            (Attribute::MacMaxFrameRetries, Value::U8(6)),
+            (Attribute::PhyCurrentChannel, Value::U8(26)),
+            (Attribute::PhyTransmitPower, Value::I8(-8)),
         ];
 
         for (attribute, value) in updates {
@@ -590,10 +577,10 @@ mod tests {
     #[test]
     fn mac_pib_rejects_invalid_or_read_only_values() {
         let mut pib = State::new(IEEE, 0, 0);
-        assert_eq!(pib.set(PibAttribute::PhyCurrentChannel, PibValue::U8(10)), Err(Error::InvalidValue));
-        assert_eq!(pib.set(PibAttribute::MacMinBe, PibValue::U8(6)), Err(Error::InvalidValue));
+        assert_eq!(pib.set(Attribute::PhyCurrentChannel, Value::U8(10)), Err(Error::InvalidValue));
+        assert_eq!(pib.set(Attribute::MacMinBe, Value::U8(6)), Err(Error::InvalidValue));
         assert_eq!(
-            pib.set(PibAttribute::PhyChannelsSupported, PibValue::U32(ChannelMask::ALL_2_4GHZ.bits())),
+            pib.set(Attribute::PhyChannelsSupported, Value::U32(ChannelMask::ALL_2_4GHZ.bits())),
             Err(Error::ReadOnly)
         );
     }
@@ -601,14 +588,14 @@ mod tests {
     #[test]
     fn mac_pib_reset_preserves_ieee_and_reseeds_sequences() {
         let mut pib = State::new(IEEE, u8::MAX, u8::MAX);
-        assert_eq!(pib.set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress::new(0x1234))), Ok(()));
+        assert_eq!(pib.set(Attribute::MacShortAddress, Value::ShortAddress(ShortAddress::new(0x1234))), Ok(()));
         assert_eq!(pib.next_dsn(), u8::MAX);
         assert_eq!(pib.next_dsn(), 0);
 
         pib.reset(7, 9);
 
-        assert_eq!(pib.get(PibAttribute::MacExtendedAddress), PibValue::ExtendedAddress(IEEE));
-        assert_eq!(pib.get(PibAttribute::MacShortAddress), PibValue::ShortAddress(ShortAddress::new(0xFFFF)));
+        assert_eq!(pib.get(Attribute::MacExtendedAddress), Value::ExtendedAddress(IEEE));
+        assert_eq!(pib.get(Attribute::MacShortAddress), Value::ShortAddress(ShortAddress::new(0xFFFF)));
         assert_eq!(pib.next_dsn(), 7);
         assert_eq!(pib.next_bsn(), 9);
     }
@@ -618,12 +605,12 @@ mod tests {
     #[test]
     fn mac_pib_payload_length_and_durations() {
         let mut pib = State::new(IEEE, 0, 0);
-        let payload = assert_some!(PibPayload::from_slice(&[0x00, 0x22, 0x84]));
-        assert_eq!(pib.set(PibAttribute::MacBeaconPayload, PibValue::Payload(payload)), Ok(()));
-        assert_eq!(pib.get(PibAttribute::MacBeaconPayloadLength), PibValue::U8(3));
-        assert_eq!(pib.set(PibAttribute::MacBeaconPayloadLength, PibValue::U8(3)), Ok(()));
-        assert_eq!(pib.set(PibAttribute::MacBeaconPayloadLength, PibValue::U8(4)), Err(Error::InvalidValue));
-        assert!(PibPayload::from_slice(&[0; 53]).is_none());
+        let payload = assert_some!(Payload::from_slice(&[0x00, 0x22, 0x84]));
+        assert_eq!(pib.set(Attribute::MacBeaconPayload, Value::Payload(payload)), Ok(()));
+        assert_eq!(pib.get(Attribute::MacBeaconPayloadLength), Value::U8(3));
+        assert_eq!(pib.set(Attribute::MacBeaconPayloadLength, Value::U8(3)), Ok(()));
+        assert_eq!(pib.set(Attribute::MacBeaconPayloadLength, Value::U8(4)), Err(Error::InvalidValue));
+        assert!(Payload::from_slice(&[0; 53]).is_none());
         assert_eq!(scan_duration_symbols(3), 8_640);
         assert_eq!(scan_duration_us(3), 138_240);
         assert_eq!(transaction_persistence_ms(DEFAULT_TRANSACTION_PERSISTENCE_TIME), 7_680);

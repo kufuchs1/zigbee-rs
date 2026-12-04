@@ -74,7 +74,7 @@ pub use phy::{
     RxFrame as PhyRxFrame,
     TxParams,
 };
-pub use pib::{Error as PibError, PibAttribute, PibValue, State as MacPib};
+pub use pib::{Error as PibError, State as MacPib};
 pub use platform::{Services as PlatformServices, WrappingTickExtender};
 pub use primitives::*;
 pub use soft_mac::{AckWaitTx, Core as SoftMacCore, EndDevice, FullTx, MacRole, Parent, SoftwareTx, TxOffload};
@@ -225,7 +225,7 @@ pub trait MacDriver: PlatformServices {
     fn mlme_disassociate(&mut self, req: MlmeDisassociateRequest) -> impl Future<Output = Result<(), MacError>>;
 
     /// MLME-GET.request — read a MAC PIB attribute.
-    fn mlme_get(&self, attr: PibAttribute) -> impl Future<Output = Result<PibValue, MacError>>;
+    fn mlme_get(&self, attr: pib::Attribute) -> impl Future<Output = Result<pib::Value, MacError>>;
 
     /// MLME-ORPHAN.response — answer an orphan notification from a child.
     ///
@@ -291,7 +291,7 @@ pub trait MacDriver: PlatformServices {
     fn mlme_scan(&mut self, req: MlmeScanRequest) -> impl Future<Output = Result<MlmeScanConfirm, MacError>>;
 
     /// MLME-SET.request — write a MAC PIB attribute.
-    fn mlme_set(&mut self, attr: PibAttribute, value: PibValue) -> impl Future<Output = Result<(), MacError>>;
+    fn mlme_set(&mut self, attr: pib::Attribute, value: pib::Value) -> impl Future<Output = Result<(), MacError>>;
 
     /// MLME-START.request — start a PAN (coordinator) or begin transmitting
     /// beacons (router). End devices do not use this.

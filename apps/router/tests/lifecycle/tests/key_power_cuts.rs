@@ -212,7 +212,7 @@ impl Stores {
 /// The Trust Center app over the cut stores.
 type CutApp<'app> = TrustCenterCoordinatorApp<
     'app,
-    MockMac,
+    mock::Mac,
     CutStore<RamSecurityStateStore>,
     TestProfile,
     CutStore<FaultChildStore>,
@@ -225,7 +225,7 @@ type CutApp<'app> = TrustCenterCoordinatorApp<
 /// One boot of the Trust Center over `stores`.
 fn app<'app>(
     stores: &'app mut Stores,
-    device: &'app mut ZigbeeDevice<MockMac, Router>,
+    device: &'app mut ZigbeeDevice<mock::Mac, Router>,
     profile: &'app mut TestProfile,
 ) -> Option<CutApp<'app>> {
     assert_ok!(device.set_network_key_forwarding_max_poll_interval_us(MAX_POLL_US));
@@ -377,7 +377,7 @@ fn initial_completion_cut(fail_at: Option<usize>) -> Vec<Journal> {
 }
 
 /// The sent NWK frame counters.
-fn nwk_counters(mac: &MockMac) -> Vec<u32> {
+fn nwk_counters(mac: &mock::Mac) -> Vec<u32> {
     mac.tx_history()
         .iter()
         .filter_map(|record| {
@@ -401,14 +401,14 @@ fn pending(app: &mut CutApp<'_>) -> bool {
 /// A poll of the sleepy child, and one step.
 fn poll_child(app: &mut CutApp<'_>) -> Result<(), RouterAppError> {
     app.node_mut().device_mut().mac_mut().enqueue_command_event(MacCommandEvent::DataRequest(
-        MlmeDataRequestIndication {
-            source_address: MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT)),
-            destination_address: MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
-            lqi: 180,
-            security_use: false,
-            acked_without_frame_pending: false,
-            ack_frame_pending: None,
-        },
+        MlmeDataRequestIndication::new(
+            None,
+            false,
+            MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+            180,
+            false,
+            MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT)),
+        ),
     ));
     block_on(app.step()).map(|_| ())
 }
@@ -438,13 +438,13 @@ fn provision_pending_child(stores: &mut Stores) {
 fn receive_announce(app: &mut CutApp<'_>, counter: u32) -> Result<(), RouterAppError> {
     let mac = app.node_mut().device_mut().mac_mut();
     mac.set_rx_delay_us(0);
-    mac.enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT)),
-        dst_address:  MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
-        lqi:          200,
-        payload:      device_announce_frame(ShortAddress::new(SHORT), CHILD, SHORT, CHILD, counter),
-        security_use: false,
-    });
+    mac.enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        200,
+        device_announce_frame(ShortAddress::new(SHORT), CHILD, SHORT, CHILD, counter),
+        false,
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(SHORT)),
+    ));
     let result = block_on(app.step()).map(|_| ());
     app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
     result

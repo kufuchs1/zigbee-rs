@@ -3185,7 +3185,7 @@ mod tests {
         use crate::trust_center_store::PersistentTrustCenterDevice;
         use TrustCenterDevice;
 
-        fn initialized<S>(store: S, device: &mut ZigbeeDevice<MockMac>) -> TrustCenterRuntime<S>
+        fn initialized<S>(store: S, device: &mut ZigbeeDevice<mock::Mac>) -> TrustCenterRuntime<S>
         where
             S: TrustCenterDeviceStore,
         {
@@ -3194,7 +3194,7 @@ mod tests {
             runtime
         }
 
-        fn take(device: &mut ZigbeeDevice<MockMac>, count: u32) -> Option<u32> {
+        fn take(device: &mut ZigbeeDevice<mock::Mac>, count: u32) -> Option<u32> {
             let mut last = 0;
             for _ in 0..count {
                 last = device.aps_mut().security_mut().next_global_frame_counter()?;
@@ -3345,7 +3345,7 @@ mod tests {
         security::{ApsKeyType, DEFAULT_TC_LINK_KEY, derive_verify_key_hash},
     };
     use zigbee_bdb::trust_center::{TrustCenterKeyAttributes, TrustCenterKeyOrigin};
-    use zigbee_mac::{CapabilityInfo, EdValue, PlatformServices as _, mock::MockMac};
+    use zigbee_mac::{CapabilityInfo, EdValue, PlatformServices as _, mock};
     use zigbee_nwk::frames::ED_TIMEOUT_ENUM_DEFAULT;
     use zigbee_types::ChannelMask;
 
@@ -3444,10 +3444,10 @@ mod tests {
         }
     }
 
-    fn coordinator_with_security_store() -> (ZigbeeDevice<MockMac>, RamSecurityStateStore) {
-        let mut mac = MockMac::new(TC);
-        mac.add_energy(EdValue { channel: 11, energy: 80 });
-        mac.add_energy(EdValue { channel: 15, energy: 10 });
+    fn coordinator_with_security_store() -> (ZigbeeDevice<mock::Mac>, RamSecurityStateStore) {
+        let mut mac = mock::Mac::new(TC);
+        mac.add_energy(EdValue::new(11, 80));
+        mac.add_energy(EdValue::new(15, 10));
         let mut device = crate::ZigbeeDevice::builder(mac)
             .channels(ChannelMask::new((1_u32 << 11) | (1_u32 << 15)))
             .build_coordinator();
@@ -3459,10 +3459,10 @@ mod tests {
         (device, security_store)
     }
 
-    fn coordinator() -> ZigbeeDevice<MockMac> { coordinator_with_security_store().0 }
+    fn coordinator() -> ZigbeeDevice<mock::Mac> { coordinator_with_security_store().0 }
 
-    fn restored_coordinator(security_store: &mut RamSecurityStateStore) -> ZigbeeDevice<MockMac> {
-        let mut device = crate::ZigbeeDevice::builder(MockMac::new(TC)).build_coordinator();
+    fn restored_coordinator(security_store: &mut RamSecurityStateStore) -> ZigbeeDevice<mock::Mac> {
+        let mut device = crate::ZigbeeDevice::builder(mock::Mac::new(TC)).build_coordinator();
         assert_eq!(block_on(device.start_or_resume_coordinator_with_security_store(security_store)).err(), None);
         device.bdb_mut().attributes_mut().trust_center_allow_joins = true;
         device.aps_mut().nwk_mut().nib_mut().permit_joining = true;
@@ -3472,7 +3472,7 @@ mod tests {
 
     fn begin_rotation<S>(
         runtime: &mut TrustCenterRuntime<S>,
-        device: &mut ZigbeeDevice<MockMac>,
+        device: &mut ZigbeeDevice<mock::Mac>,
         security_store: &mut RamSecurityStateStore,
         method: NetworkKeyUpdateMethod,
     ) -> Option<u8>
@@ -3485,20 +3485,18 @@ mod tests {
         Some(target)
     }
 
-    fn add_child(device: &mut ZigbeeDevice<MockMac>, address: IeeeAddress) -> Option<ShortAddress> {
+    fn add_child(device: &mut ZigbeeDevice<mock::Mac>, address: IeeeAddress) -> Option<ShortAddress> {
         device
             .aps_mut()
             .nwk_mut()
             .handle_child_association(
                 address,
-                CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    true,
-                    rx_on_when_idle:  true,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                CapabilityInfo::new()
+                    .with_mains_powered(true)
+                    .with_rx_on_when_idle(true)
+                    .with_security_capable(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
             .ok()
     }
@@ -3506,13 +3504,13 @@ mod tests {
     /// Re-installs a child at the short address it held before a reboot,
     /// as a restored child table would. Child addresses are stochastic, so a
     /// fresh association after a reboot is not expected to reproduce them.
-    fn restore_child_at(device: &mut ZigbeeDevice<MockMac>, address: IeeeAddress, short: ShortAddress) {
+    fn restore_child_at(device: &mut ZigbeeDevice<mock::Mac>, address: IeeeAddress, short: ShortAddress) {
         assert!(device.aps_mut().nwk_mut().restore_child(address, short, true, true, false, ED_TIMEOUT_ENUM_DEFAULT,));
     }
 
     fn begin_join<S>(
         runtime: &mut TrustCenterRuntime<S>,
-        device: &mut ZigbeeDevice<MockMac>,
+        device: &mut ZigbeeDevice<mock::Mac>,
         address: IeeeAddress,
         short: ShortAddress,
     ) where
@@ -3531,7 +3529,7 @@ mod tests {
 
     fn join<S>(
         runtime: &mut TrustCenterRuntime<S>,
-        device: &mut ZigbeeDevice<MockMac>,
+        device: &mut ZigbeeDevice<mock::Mac>,
         address: IeeeAddress,
         short: ShortAddress,
     ) where
@@ -3552,31 +3550,24 @@ mod tests {
     }
 
     fn sleepy_capability() -> u8 {
-        CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        }
-        .to_byte()
+        CapabilityInfo::new().with_security_capable(true).with_allocate_address(true).to_byte()
     }
 
-    fn add_sleepy_child(device: &mut ZigbeeDevice<MockMac>, address: IeeeAddress) -> Option<ShortAddress> {
+    fn add_sleepy_child(device: &mut ZigbeeDevice<mock::Mac>, address: IeeeAddress) -> Option<ShortAddress> {
         device.aps_mut().nwk_mut().handle_child_association(address, sleepy_capability()).ok()
     }
 
-    fn poll_child(device: &mut ZigbeeDevice<MockMac>, short: ShortAddress) {
+    fn poll_child(device: &mut ZigbeeDevice<mock::Mac>, short: ShortAddress) {
         let pan = device.aps().nwk().nib().pan_id;
         device.mac_mut().enqueue_command_event(zigbee_mac::MacCommandEvent::DataRequest(
-            zigbee_mac::MlmeDataRequestIndication {
-                source_address: zigbee_types::MacAddress::Short(pan, short),
-                destination_address: zigbee_types::MacAddress::Short(pan, ShortAddress::COORDINATOR),
-                lqi: 200,
-                security_use: false,
-                acked_without_frame_pending: false,
-                ack_frame_pending: None,
-            },
+            zigbee_mac::MlmeDataRequestIndication::new(
+                None,
+                false,
+                zigbee_types::MacAddress::Short(pan, ShortAddress::COORDINATOR),
+                200,
+                false,
+                zigbee_types::MacAddress::Short(pan, short),
+            ),
         ));
         block_on(device.service_parent_commands());
     }
@@ -3840,7 +3831,7 @@ mod tests {
         assert!(!assert_some!(stored_device(runtime.store_mut(), CHILD_B)).network_key_pending);
     }
 
-    fn complete_pending_submission<S>(runtime: &mut TrustCenterRuntime<S>, device: &mut ZigbeeDevice<MockMac>)
+    fn complete_pending_submission<S>(runtime: &mut TrustCenterRuntime<S>, device: &mut ZigbeeDevice<mock::Mac>)
     where
         S: TrustCenterDeviceStore,
     {
@@ -3851,7 +3842,7 @@ mod tests {
 
     /// Run the Trust Center for `secs` seconds of radio time, one poll per
     /// second.
-    fn run_seconds<S>(runtime: &mut TrustCenterRuntime<S>, device: &mut ZigbeeDevice<MockMac>, secs: u32)
+    fn run_seconds<S>(runtime: &mut TrustCenterRuntime<S>, device: &mut ZigbeeDevice<mock::Mac>, secs: u32)
     where
         S: TrustCenterDeviceStore,
     {
@@ -3861,14 +3852,14 @@ mod tests {
         }
     }
 
-    fn lenient(device: &mut ZigbeeDevice<MockMac>) {
+    fn lenient(device: &mut ZigbeeDevice<mock::Mac>) {
         device.bdb_mut().attributes_mut().trust_center_require_key_exchange = false;
     }
 
     /// `CHILD_B` joins through the router `CHILD_A` (Update-Device, then
     /// the tunnelled network key) and announces itself; returns its
     /// address. `CHILD_A` must already be admitted.
-    fn join_through_router<S>(runtime: &mut TrustCenterRuntime<S>, device: &mut ZigbeeDevice<MockMac>) -> ShortAddress
+    fn join_through_router<S>(runtime: &mut TrustCenterRuntime<S>, device: &mut ZigbeeDevice<mock::Mac>) -> ShortAddress
     where
         S: TrustCenterDeviceStore,
     {
@@ -3897,7 +3888,7 @@ mod tests {
     /// journal alike.
     fn assert_admitted_on_the_global_key<S>(
         runtime: &mut TrustCenterRuntime<S>,
-        device: &ZigbeeDevice<MockMac>,
+        device: &ZigbeeDevice<mock::Mac>,
         address: IeeeAddress,
         (parent, short): (IeeeAddress, ShortAddress),
     ) where
@@ -4004,20 +3995,19 @@ mod tests {
         let parent = assert_ok!(
             device.aps_mut().nwk_mut().handle_child_association(
                 CHILD_A,
-                CapabilityInfo {
-                    device_type_ffd:  true,
-                    mains_powered:    true,
-                    rx_on_when_idle:  true,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                CapabilityInfo::new()
+                    .with_device_type_ffd(true)
+                    .with_mains_powered(true)
+                    .with_rx_on_when_idle(true)
+                    .with_security_capable(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
         );
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         assert_ok!(block_on(runtime.initialize(&mut device)));
         join(&mut runtime, &mut device, CHILD_A, parent);
-        let next_hop = |node: &ZigbeeDevice<MockMac>, short| node.aps().nwk().routing_table().next_hop(short);
+        let next_hop = |node: &ZigbeeDevice<mock::Mac>, short| node.aps().nwk().routing_table().next_hop(short);
 
         let child = join_through_router(&mut runtime, &mut device);
         assert_eq!(next_hop(&device, child), Some(parent));
@@ -4243,7 +4233,7 @@ mod tests {
         run_seconds(&mut runtime, &mut rebooted, 5);
     }
 
-    fn assert_security_commands_do_not_request_ack(device: &ZigbeeDevice<MockMac>) {
+    fn assert_security_commands_do_not_request_ack(device: &ZigbeeDevice<mock::Mac>) {
         use zigbee_aps::frames::{ApsFrameType, ApsHeader};
         use zigbee_nwk::{
             frames::{NwkFrameType, NwkHeader},

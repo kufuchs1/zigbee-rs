@@ -5,25 +5,25 @@ The **PAN Information Base (PIB)** is the MAC-layer configuration interface defi
 Backends built on the shared `SoftMacCore` (nRF52, BL702, Telink sensors and router, PHY6222, CC2340, ESP32-C6/H2 — over the `RadioPhy` trait) store PIB state in the portable `MacPib` struct; the defaults and validation rules below are those of `MacPib`. Backends with their own `MacDriver` implementation (EFR32 and the mock MAC) keep their own PIB state and may differ in defaults.
 
 ```rust
-use zigbee_mac::{PibAttribute, PibValue, MacDriver};
+use zigbee_mac::{pib::Attribute, pib::Value, MacDriver};
 
 // Read current channel
-let channel = mac.mlme_get(PibAttribute::PhyCurrentChannel).await?;
+let channel = mac.mlme_get(pib::Attribute::PhyCurrentChannel).await?;
 
 // Set short address after joining
 mac.mlme_set(
-    PibAttribute::MacShortAddress,
-    PibValue::ShortAddress(ShortAddress::new(0x1234)),
+    pib::Attribute::MacShortAddress,
+    pib::Value::ShortAddress(ShortAddress::new(0x1234)),
 ).await?;
 ```
 
 ---
 
-## PibAttribute Variants
+## pib::Attribute Variants
 
 ### Addressing (set during join)
 
-| Attribute | ID | PibValue Type | Default | Description |
+| Attribute | ID | pib::Value Type | Default | Description |
 |-----------|----|---------------|---------|-------------|
 | `MacShortAddress` | `0x53` | `ShortAddress` | `0xFFFF` (unassigned) | Own 16-bit network short address. Set by the coordinator during association. |
 | `MacPanId` | `0x50` | `PanId` | `0xFFFF` (not associated) | PAN identifier of the network. Set during join or network formation. |
@@ -33,7 +33,7 @@ mac.mlme_set(
 
 ### Network Configuration
 
-| Attribute | ID | PibValue Type | Default | Description |
+| Attribute | ID | pib::Value Type | Default | Description |
 |-----------|----|---------------|---------|-------------|
 | `MacAssociatedPanCoord` | `0x56` | `Bool` | `false` | `true` if this device is the PAN coordinator. Set during network formation. |
 | `MacRxOnWhenIdle` | `0x52` | `Bool` | `false` | Whether the radio receiver is on during idle. Set `true` for coordinators and routers, `false` for sleepy end devices. Controls how the device is addressed in network discovery. |
@@ -41,7 +41,7 @@ mac.mlme_set(
 
 ### Beacon (Non-Beacon Mode)
 
-| Attribute | ID | PibValue Type | Default | Description |
+| Attribute | ID | pib::Value Type | Default | Description |
 |-----------|----|---------------|---------|-------------|
 | `MacBeaconOrder` | `0x47` | `U8` | `15` | Beacon order. **Always 15** for Zigbee PRO (non-beacon mode). Values > 15 are rejected. |
 | `MacSuperframeOrder` | `0x54` | `U8` | `15` | Superframe order. **Always 15** for Zigbee PRO. Values > 15 are rejected. |
@@ -50,7 +50,7 @@ mac.mlme_set(
 
 ### TX/RX Tuning
 
-| Attribute | ID | PibValue Type | Default | Description |
+| Attribute | ID | pib::Value Type | Default | Description |
 |-----------|----|---------------|---------|-------------|
 | `MacAutoRequest` | `0x42` | `Bool` | `true` | Automatically send data request after receiving a beacon with the pending bit set. Used by end devices to retrieve buffered data from their parent. |
 | `MacMaxCsmaBackoffs` | `0x4E` | `U8` | `4` | Maximum number of CSMA-CA backoff attempts before declaring channel access failure. Range: 0–5. |
@@ -62,26 +62,26 @@ mac.mlme_set(
 
 ### Sequence Numbers
 
-| Attribute | ID | PibValue Type | Default | Description |
+| Attribute | ID | pib::Value Type | Default | Description |
 |-----------|----|---------------|---------|-------------|
 | `MacDsn` | `0x4C` | `U8` | Backend-supplied seed | Data/command frame sequence number. Incremented automatically per transmission. |
 | `MacBsn` | `0x49` | `U8` | Backend-supplied seed | Beacon sequence number. Incremented per beacon transmission. |
 
 ### Indirect TX (Coordinator/Router)
 
-| Attribute | ID | PibValue Type | Default | Description |
+| Attribute | ID | pib::Value Type | Default | Description |
 |-----------|----|---------------|---------|-------------|
 | `MacTransactionPersistenceTime` | `0x55` | `U16` | `0x01F4` | How long (in unit periods) a coordinator stores indirect frames for sleepy children before discarding. |
 
 ### Debug / Special
 
-| Attribute | ID | PibValue Type | Default | Description |
+| Attribute | ID | pib::Value Type | Default | Description |
 |-----------|----|---------------|---------|-------------|
 | `MacPromiscuousMode` | `0x51` | `Bool` | `false` | When `true`, the radio receives all frames regardless of addressing. Used for sniffing/debugging. |
 
 ### PHY Attributes (via MAC GET/SET)
 
-| Attribute | ID | PibValue Type | Default | Description |
+| Attribute | ID | pib::Value Type | Default | Description |
 |-----------|----|---------------|---------|-------------|
 | `PhyCurrentChannel` | `0x00` | `U8` | `11` | Current 2.4 GHz channel (11–26; other values are rejected). Set during network formation or join. |
 | `PhyChannelsSupported` | `0x01` | `U32` | `0x07FFF800` | Bitmask of supported channels (`ChannelMask::ALL_2_4GHZ`, bits 11–26). Read-only: SET returns `PibError::ReadOnly`. |
@@ -91,9 +91,9 @@ mac.mlme_set(
 
 ---
 
-## PibValue Variants
+## pib::Value Variants
 
-The `PibValue` enum is the value container for all PIB GET/SET operations:
+The `pib::Value` enum is the value container for all PIB GET/SET operations:
 
 | Variant | Contained Type | Used By |
 |---------|---------------|---------|
@@ -105,26 +105,26 @@ The `PibValue` enum is the value container for all PIB GET/SET operations:
 | `ShortAddress::new(ShortAddress)` | `ShortAddress` (newtype over `u16`) | `MacShortAddress`, `MacCoordShortAddress` |
 | `PanId::new(PanId)` | `PanId` (newtype over `u16`) | `MacPanId` |
 | `ExtendedAddress(IeeeAddress)` | `[u8; 8]` | `MacExtendedAddress`, `MacCoordExtendedAddress` |
-| `Payload(PibPayload)` | `PibPayload` (max 52 bytes) | `MacBeaconPayload` |
+| `Payload(pib::Payload)` | `pib::Payload` (max 52 bytes) | `MacBeaconPayload` |
 
-### PibPayload
+### pib::Payload
 
 Fixed-capacity beacon payload buffer:
 
 ```rust
-pub struct PibPayload {
+pub struct pib::Payload {
     buf: [u8; 52],
     len: usize,
 }
 
-impl PibPayload {
+impl pib::Payload {
     pub fn new() -> Self;                       // Empty payload
     pub fn from_slice(data: &[u8]) -> Option<Self>;  // None if > 52 bytes
     pub fn as_slice(&self) -> &[u8];            // Current content
 }
 ```
 
-### Convenience Accessors on PibValue
+### Convenience Accessors on pib::Value
 
 Each variant has a corresponding accessor that returns `Option`:
 
@@ -147,15 +147,15 @@ Each variant has a corresponding accessor that returns `Option`:
 impl MacPib {
     pub fn new(extended_address: IeeeAddress, dsn: u8, bsn: u8) -> Self;
     pub fn reset(&mut self, dsn: u8, bsn: u8);  // defaults, keeps the IEEE address
-    pub fn get(&self, attr: PibAttribute) -> PibValue;
-    pub fn set(&mut self, attr: PibAttribute, value: PibValue) -> Result<(), PibError>;
+    pub fn get(&self, attr: pib::Attribute) -> pib::Value;
+    pub fn set(&mut self, attr: pib::Attribute, value: pib::Value) -> Result<(), PibError>;
     pub fn next_dsn(&mut self) -> u8;            // returns current, then wraps +1
     pub fn next_bsn(&mut self) -> u8;
 }
 ```
 
 `set()` returns `PibError::ReadOnly` for `PhyChannelsSupported` and
-`PibError::InvalidValue` for a mismatched `PibValue` variant or an
+`PibError::InvalidValue` for a mismatched `pib::Value` variant or an
 out-of-range value. `SoftMacCore::set_pib()` validates on a copy, applies
 hardware side effects through `RadioPhy` (channel, TX power, address filter,
 RX-on-when-idle), and only then commits; both `PibError` variants surface as
@@ -195,11 +195,11 @@ pub fn scan_duration_us(exponent: u8) -> u64;
 ### Reading current network state
 
 ```rust
-let short = mac.mlme_get(PibAttribute::MacShortAddress).await?
+let short = mac.mlme_get(pib::Attribute::MacShortAddress).await?
     .as_short_address().unwrap();
-let pan = mac.mlme_get(PibAttribute::MacPanId).await?
+let pan = mac.mlme_get(pib::Attribute::MacPanId).await?
     .as_pan_id().unwrap();
-let channel = mac.mlme_get(PibAttribute::PhyCurrentChannel).await?
+let channel = mac.mlme_get(pib::Attribute::PhyCurrentChannel).await?
     .as_u8().unwrap();
 ```
 
@@ -207,25 +207,25 @@ let channel = mac.mlme_get(PibAttribute::PhyCurrentChannel).await?
 
 ```rust
 // Fewer backoffs, more retries, lower min BE
-mac.mlme_set(PibAttribute::MacMaxCsmaBackoffs, PibValue::U8(3)).await?;
-mac.mlme_set(PibAttribute::MacMaxFrameRetries, PibValue::U8(5)).await?;
-mac.mlme_set(PibAttribute::MacMinBe, PibValue::U8(2)).await?;
+mac.mlme_set(pib::Attribute::MacMaxCsmaBackoffs, pib::Value::U8(3)).await?;
+mac.mlme_set(pib::Attribute::MacMaxFrameRetries, pib::Value::U8(5)).await?;
+mac.mlme_set(pib::Attribute::MacMinBe, pib::Value::U8(2)).await?;
 ```
 
 ### Setting up a sleepy end device
 
 ```rust
 // Disable RX during idle for battery saving
-mac.mlme_set(PibAttribute::MacRxOnWhenIdle, PibValue::Bool(false)).await?;
+mac.mlme_set(pib::Attribute::MacRxOnWhenIdle, pib::Value::Bool(false)).await?;
 // Enable auto data request after beacon
-mac.mlme_set(PibAttribute::MacAutoRequest, PibValue::Bool(true)).await?;
+mac.mlme_set(pib::Attribute::MacAutoRequest, pib::Value::Bool(true)).await?;
 ```
 
 ### Adjusting TX power
 
 ```rust
 // Set to +4 dBm
-mac.mlme_set(PibAttribute::PhyTransmitPower, PibValue::I8(4)).await?;
+mac.mlme_set(pib::Attribute::PhyTransmitPower, pib::Value::I8(4)).await?;
 // Read back actual power (may be clamped by hardware)
-let actual = mac.mlme_get(PibAttribute::PhyTransmitPower).await?;
+let actual = mac.mlme_get(pib::Attribute::PhyTransmitPower).await?;
 ```

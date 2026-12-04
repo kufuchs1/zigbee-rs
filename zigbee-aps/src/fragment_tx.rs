@@ -527,7 +527,7 @@ mod tests {
         slice::SliceIndex,
         task::{Context, Poll, Waker},
     };
-    use zigbee_mac::{PlatformServices as _, mock::MockMac};
+    use zigbee_mac::{PlatformServices as _, mock};
     use zigbee_nwk::{
         DeviceType,
         NwkLayer,
@@ -557,16 +557,16 @@ mod tests {
 
     /// `global-aps-counter`: stand in for the coordinator's reservation.
     #[cfg(feature = "global-aps-counter")]
-    fn reserve_counters(aps: &mut ApsLayer<MockMac>) {
+    fn reserve_counters(aps: &mut ApsLayer<mock::Mac>) {
         assert!(aps.security_mut().set_global_outgoing_counter(0, 0x1000), "the reservation is installed");
     }
 
     /// Without `global-aps-counter` every link key carries its own counters.
     #[cfg(not(feature = "global-aps-counter"))]
-    const fn reserve_counters(_aps: &mut ApsLayer<MockMac>) {}
+    const fn reserve_counters(_aps: &mut ApsLayer<mock::Mac>) {}
 
-    fn node() -> ApsLayer<MockMac> {
-        let mut nwk = NwkLayer::new(MockMac::new(LOCAL_IEEE), DeviceType::Router);
+    fn node() -> ApsLayer<mock::Mac> {
+        let mut nwk = NwkLayer::new(mock::Mac::new(LOCAL_IEEE), DeviceType::Router);
         nwk.set_joined(true);
         let nib = nwk.nib_mut();
         nib.pan_id = PanId::new(0x1234);
@@ -631,7 +631,7 @@ mod tests {
 
     /// APS frames (NWK payloads) of every transmission so far, `None` when
     /// one of them is not a NWK-secured frame.
-    fn sent_aps_frames(aps: &ApsLayer<MockMac>) -> Option<Vec<Vec<u8>>> {
+    fn sent_aps_frames(aps: &ApsLayer<mock::Mac>) -> Option<Vec<Vec<u8>>> {
         aps.nwk().mac().tx_history().iter().map(|record| aps_frame_of(record.payload.as_slice())).collect()
     }
 
@@ -672,7 +672,7 @@ mod tests {
         buf.get(..len).and_then(|frame| heapless::Vec::from_slice(frame).ok()).unwrap_or_default()
     }
 
-    fn receive(aps: &mut ApsLayer<MockMac>, frame: &[u8]) {
+    fn receive(aps: &mut ApsLayer<mock::Mac>, frame: &[u8]) {
         let mut buf = ApsFrameBuffer::new();
         let indication = aps.process_incoming_aps_frame(
             frame,
@@ -685,7 +685,7 @@ mod tests {
         assert!(indication.is_none(), "an acknowledgement delivers no indication");
     }
 
-    fn advance(aps: &mut ApsLayer<MockMac>, micros: u32) { block_on(aps.nwk_mut().mac_mut().delay_micros(micros)); }
+    fn advance(aps: &mut ApsLayer<mock::Mac>, micros: u32) { block_on(aps.nwk_mut().mac_mut().delay_micros(micros)); }
 
     fn payload() -> [u8; 200] { from_fn(usize::truncate) }
 

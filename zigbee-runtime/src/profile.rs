@@ -276,7 +276,7 @@ mod tests {
     };
     use crate::remote_reporting::RecordOutcome;
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_zcl::{ClusterId, DeviceId};
 
     /// A component that owns no cluster and expects a remote client to
@@ -328,7 +328,7 @@ mod tests {
         // The derived count must match the exact-ID set exactly.
         assert_eq!(profile.expected_report_clusters(), expected.len());
 
-        let mut device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8])).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8])).build();
         let endpoint = profile.endpoint();
 
         // Only an unrelated Basic cluster configured: not remotely complete.

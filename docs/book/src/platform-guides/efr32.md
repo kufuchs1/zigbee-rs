@@ -11,7 +11,7 @@ efr32s2-hal   EFR32 Series 2 HAL, chip feature `efr32mg24` through its PA
               variant (`efr32mg24-pa10` / `efr32mg24-pa20`), crystal
               `hfxo-39mhz` / `hfxo-38m4hz`; `rt`, `time-driver`, `isr-ack`,
               `usart0-host` for images
-zigbee-mac    feature `efr32mg24`: `efr32s2::Efr32s2RadioPhy` on `SoftMacCore`
+zigbee-mac    feature `efr32mg24`: `efr32s2::Phy` on `SoftMacCore`
 ```
 
 No PAC is used: the HAL uses MMIO addresses checked against the GSDK 4.5.0

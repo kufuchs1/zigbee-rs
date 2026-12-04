@@ -28,8 +28,8 @@ use zigbee_aps::{
 };
 use zigbee_mac::{
     PlatformServices as _,
-    mock::MockMac,
-    pib::{PibAttribute, PibValue},
+    mock,
+    pib,
     primitives::{
         AssociationStatus,
         MacFrame,
@@ -105,10 +105,10 @@ impl ScriptedAnnce {
     const fn failing(failures: u8) -> Self { Self { attempts: 0, failures, observations: heapless::Vec::new() } }
 }
 
-impl DeviceAnnceTransmitter<MockMac> for ScriptedAnnce {
+impl DeviceAnnceTransmitter<mock::Mac> for ScriptedAnnce {
     async fn transmit(
         &mut self,
-        zdo: &mut ZdoLayer<MockMac>,
+        zdo: &mut ZdoLayer<mock::Mac>,
         nwk_addr: ShortAddress,
         ieee: IeeeAddress,
     ) -> Result<(), ZdpStatus> {
@@ -187,15 +187,15 @@ where
     }
 }
 
-fn test_bdb() -> BdbLayer<MockMac> {
-    let mac = MockMac::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+fn test_bdb() -> BdbLayer<mock::Mac> {
+    let mac = mock::Mac::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
     let nwk = NwkLayer::new(mac, DeviceType::EndDevice);
     let aps = ApsLayer::new(nwk);
     let zdo = ZdoLayer::new(aps);
     BdbLayer::new(zdo)
 }
 
-fn advance_time(bdb: &mut BdbLayer<MockMac>, micros: u32) {
+fn advance_time(bdb: &mut BdbLayer<mock::Mac>, micros: u32) {
     block_on(bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().delay_micros(micros));
 }
 
@@ -219,13 +219,13 @@ fn receiver_on_transport_key_wait_listens_between_polls_for_the_whole_window() {
 #[test]
 fn receiver_on_transport_key_wait_reads_a_frame_heard_after_an_empty_poll() {
     let mut bdb = test_bdb();
-    bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x1C2D)),
-        dst_address:  MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x6A30)),
-        lqi:          200,
-        payload:      assert_some!(MacFrame::from_slice(&[0x08, 0x00])),
-        security_use: false,
-    });
+    bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x6A30)),
+        200,
+        assert_some!(MacFrame::from_slice(&[0x08, 0x00])),
+        false,
+        MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x1C2D)),
+    ));
 
     assert!(!block_on(bdb.wait_for_transport_key()));
     assert_eq!(bdb.steering_diagnostics.passive_rx_frames, 1);
@@ -236,13 +236,13 @@ fn receiver_on_transport_key_wait_reads_a_frame_heard_after_an_empty_poll() {
 fn sleepy_transport_key_wait_only_polls() {
     let mut bdb = test_bdb();
     bdb.zdo_mut().aps_mut().nwk_mut().set_rx_on_when_idle(false);
-    bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication {
-        src_address:  MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x1C2D)),
-        dst_address:  MacAddress::Short(PanId::new(0x1A62), ShortAddress::BROADCAST),
-        lqi:          200,
-        payload:      assert_some!(MacFrame::from_slice(&[0x08, 0x00])),
-        security_use: false,
-    });
+    bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(PanId::new(0x1A62), ShortAddress::BROADCAST),
+        200,
+        assert_some!(MacFrame::from_slice(&[0x08, 0x00])),
+        false,
+        MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x1C2D)),
+    ));
 
     assert!(!block_on(bdb.wait_for_transport_key()));
     assert_eq!(bdb.steering_diagnostics.passive_rx_frames, 0);
@@ -281,10 +281,10 @@ fn tclk_exchange_fails_and_resets_after_attempt_budget() {
     assert!(bdb.steering_diagnostics().node_desc_requests >= 1);
 }
 
-fn step(bdb: &mut BdbLayer<MockMac>) -> TclkProgress { block_on(bdb.advance_tclk_exchange(None)) }
+fn step(bdb: &mut BdbLayer<mock::Mac>) -> TclkProgress { block_on(bdb.advance_tclk_exchange(None)) }
 
 /// The exchange's `Node_Desc`, Request-Key and Verify-Key budgets.
-fn budgets(bdb: &BdbLayer<MockMac>) -> Option<(u8, u8, u8)> {
+fn budgets(bdb: &BdbLayer<mock::Mac>) -> Option<(u8, u8, u8)> {
     bdb.tclk_exchange
         .as_ref()
         .map(|exchange| (exchange.node_desc_budget, exchange.request_key_budget, exchange.verify_key_budget))
@@ -292,7 +292,7 @@ fn budgets(bdb: &BdbLayer<MockMac>) -> Option<(u8, u8, u8)> {
 
 /// The transmissions made so far in `send_stage`; `None` for a stage that
 /// sends nothing.
-fn attempts(bdb: &BdbLayer<MockMac>, send_stage: TclkStage) -> Option<u16> {
+fn attempts(bdb: &BdbLayer<mock::Mac>, send_stage: TclkStage) -> Option<u16> {
     let diagnostics = bdb.steering_diagnostics();
     match send_stage {
         TclkStage::SendNodeDesc => Some(diagnostics.node_desc_requests),
@@ -310,12 +310,12 @@ fn attempts(bdb: &BdbLayer<MockMac>, send_stage: TclkStage) -> Option<u16> {
     }
 }
 
-fn set_stage(bdb: &mut BdbLayer<MockMac>, next: TclkStage) {
+fn set_stage(bdb: &mut BdbLayer<mock::Mac>, next: TclkStage) {
     let now = bdb.zdo().aps().nwk().mac().monotonic_micros();
     assert_some!(bdb.tclk_exchange.as_mut(), "exchange must be armed").enter(next, now);
 }
 
-fn install_unique_tclk(bdb: &mut BdbLayer<MockMac>) {
+fn install_unique_tclk(bdb: &mut BdbLayer<mock::Mac>) {
     let installed = bdb
         .zdo_mut()
         .aps_mut()
@@ -333,7 +333,7 @@ fn install_unique_tclk(bdb: &mut BdbLayer<MockMac>) {
     assert!(installed, "the test key store must accept the unique TCLK");
 }
 
-fn unique_tclk_installed(bdb: &BdbLayer<MockMac>) -> bool {
+fn unique_tclk_installed(bdb: &BdbLayer<mock::Mac>) -> bool {
     bdb.zdo().aps().security().find_key(&TEST_TC_IEEE, ApsKeyType::TrustCenterLinkKey).map(|entry| entry.key)
         == Some(TEST_UNIQUE_TCLK)
 }
@@ -379,7 +379,7 @@ fn serialized_header(header: &ApsHeader) -> Option<heapless::Vec<u8, 32>> {
 /// Only such a frame may reach the exchange's success/rejection counters.
 /// `frame_counter` must increase across calls because the APS replay check
 /// commits it per key entry.
-fn inject_authenticated_confirm_key(bdb: &mut BdbLayer<MockMac>, status: u8, frame_counter: u32) {
+fn inject_authenticated_confirm_key(bdb: &mut BdbLayer<mock::Mac>, status: u8, frame_counter: u32) {
     let command = confirm_key_command(status, bdb.zdo().aps().nwk().nib().ieee_address);
     let header = assert_some!(serialized_header(&command_header(true, 0x51)));
 
@@ -437,17 +437,17 @@ fn inject_authenticated_confirm_key(bdb: &mut BdbLayer<MockMac>, status: u8, fra
     }
 }
 
-fn inject_rejected_confirm_key(bdb: &mut BdbLayer<MockMac>, frame_counter: u32) {
+fn inject_rejected_confirm_key(bdb: &mut BdbLayer<mock::Mac>, frame_counter: u32) {
     inject_authenticated_confirm_key(bdb, 0x01, frame_counter);
 }
 
-fn inject_successful_confirm_key(bdb: &mut BdbLayer<MockMac>, frame_counter: u32) {
+fn inject_successful_confirm_key(bdb: &mut BdbLayer<mock::Mac>, frame_counter: u32) {
     inject_authenticated_confirm_key(bdb, 0x00, frame_counter);
 }
 
 /// A joined sleepy end device with the post-network exchange armed, i.e.
 /// exactly the state GSDK reaches at `EMBER_NETWORK_UP` + `Device_annce`.
-fn steered_bdb() -> Option<BdbLayer<MockMac>> {
+fn steered_bdb() -> Option<BdbLayer<mock::Mac>> {
     let mut bdb = steerable_bdb()?;
     let mut announce = ScriptedAnnce::failing(0);
     let mut persistence = TestPersistence::default();
@@ -457,9 +457,9 @@ fn steered_bdb() -> Option<BdbLayer<MockMac>> {
     Some(bdb)
 }
 
-fn joined_router_bdb() -> BdbLayer<MockMac> {
+fn joined_router_bdb() -> BdbLayer<mock::Mac> {
     let ieee = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28];
-    let mac = MockMac::new(ieee);
+    let mac = mock::Mac::new(ieee);
     let mut nwk = NwkLayer::new(mac, DeviceType::Router);
     nwk.set_joined(true);
     nwk.security_mut().set_network_key(TEST_NETWORK_KEY, 0);
@@ -481,7 +481,7 @@ fn joined_router_bdb() -> BdbLayer<MockMac> {
     bdb
 }
 
-fn transmitted_nwk_destination(bdb: &BdbLayer<MockMac>, index: usize) -> Option<ShortAddress> {
+fn transmitted_nwk_destination(bdb: &BdbLayer<mock::Mac>, index: usize) -> Option<ShortAddress> {
     let frame = bdb.zdo().nwk().mac().tx_history().get(index)?;
     NwkHeader::parse(frame.payload.as_slice()).map(|(header, _)| header.dst_addr)
 }
@@ -516,7 +516,7 @@ fn on_network_router_broadcasts_before_opening_local_permit_joining() {
 }
 
 /// Walk the start delay and land on the first `Node_Desc` transmission.
-fn arrive_at_send_node_desc(bdb: &mut BdbLayer<MockMac>) {
+fn arrive_at_send_node_desc(bdb: &mut BdbLayer<mock::Mac>) {
     advance_time(bdb, TCLK_EXCHANGE_START_DELAY_US);
     assert_eq!(step(bdb), TclkProgress::InProgress);
     assert_eq!(bdb.tclk_exchange_stage(), Some(TclkStage::SendNodeDesc));
@@ -544,7 +544,13 @@ fn expected_budgets_after(send_stage: TclkStage, spent: u8) -> Option<(u8, u8, u
 
 /// Step once after `elapsed_us` and check that the exchange stays in
 /// `stage` with `sent` transmissions of `send_stage` made.
-fn assert_paced_step(bdb: &mut BdbLayer<MockMac>, elapsed_us: u32, send_stage: TclkStage, stage: TclkStage, sent: u8) {
+fn assert_paced_step(
+    bdb: &mut BdbLayer<mock::Mac>,
+    elapsed_us: u32,
+    send_stage: TclkStage,
+    stage: TclkStage,
+    sent: u8,
+) {
     advance_time(bdb, elapsed_us);
     assert_eq!(step(bdb), TclkProgress::InProgress);
     assert_eq!(bdb.tclk_exchange_stage(), Some(stage));
@@ -782,7 +788,7 @@ fn a_confirm_key_before_the_first_verify_key_does_not_complete() {
 /// Advance the exchange with a 50 ms application tick until it terminates.
 ///
 /// `None` if it is still running after 20 000 ticks.
-fn run_tclk_to_terminal(bdb: &mut BdbLayer<MockMac>) -> Option<TclkProgress> {
+fn run_tclk_to_terminal(bdb: &mut BdbLayer<mock::Mac>) -> Option<TclkProgress> {
     for _ in 0_u32..20_000 {
         match step(bdb) {
             TclkProgress::InProgress => advance_time(bdb, TICK_US),
@@ -792,7 +798,7 @@ fn run_tclk_to_terminal(bdb: &mut BdbLayer<MockMac>) -> Option<TclkProgress> {
     None
 }
 
-fn waiting_for_confirm_key_bdb() -> Option<BdbLayer<MockMac>> {
+fn waiting_for_confirm_key_bdb() -> Option<BdbLayer<mock::Mac>> {
     let mut bdb = steered_bdb()?;
     install_unique_tclk(&mut bdb);
     set_stage(&mut bdb, TclkStage::SendVerifyKey);
@@ -845,7 +851,7 @@ fn a_lost_permit_joining_broadcast_does_not_undo_an_authenticated_join() {
     assert_eq!(on_network.attributes().commissioning_status, BdbCommissioningStatus::Success,);
 }
 
-fn inject_verify_key_ack(bdb: &mut BdbLayer<MockMac>) {
+fn inject_verify_key_ack(bdb: &mut BdbLayer<mock::Mac>) {
     let aps_counter = bdb.zdo().aps().security_handshake_stats().last_verify_key_aps_counter;
     let header = ApsHeader {
         frame_control: ApsFrameControl {
@@ -897,7 +903,7 @@ fn a_verify_key_ack_never_completes_the_tclk_exchange() {
 /// Feed the APS layer an **unauthenticated** Confirm-Key refusal — the
 /// frame any device within radio range can fabricate, since it carries no
 /// APS security at all.
-fn inject_forged_confirm_key(bdb: &mut BdbLayer<MockMac>) {
+fn inject_forged_confirm_key(bdb: &mut BdbLayer<mock::Mac>) {
     let command = confirm_key_command(0x01, bdb.zdo().aps().nwk().nib().ieee_address);
     let mut frame = assert_some!(serialized_header(&command_header(false, 0x52)));
     assert_ok!(frame.extend_from_slice(&command));
@@ -1141,33 +1147,31 @@ fn parent_relayed_frame() -> Option<heapless::Vec<u8, 32>> {
 }
 
 /// Sleepy end device parked one poll away from a joinable coordinator.
-fn steerable_bdb() -> Option<BdbLayer<MockMac>> {
+fn steerable_bdb() -> Option<BdbLayer<mock::Mac>> {
     let mut bdb = test_bdb();
     bdb.zdo_mut().aps_mut().nwk_mut().set_rx_on_when_idle(false);
     {
         let mac = bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
-        mac.add_beacon(PanDescriptor {
-            channel:         TEST_CHANNEL,
-            coord_address:   MacAddress::Short(PanId::new(TEST_PAN_ID), ShortAddress::COORDINATOR),
-            superframe_spec: SuperframeSpec { association_permit: true, pan_coordinator: true, ..Default::default() },
-            lqi:             200,
-            security_use:    false,
-            zigbee_beacon:   ZigbeeBeaconPayload {
-                protocol_id:         0,
-                stack_profile:       2,
-                protocol_version:    2,
-                router_capacity:     true,
-                device_depth:        0,
-                end_device_capacity: true,
-                extended_pan_id:     [0xBB; 8],
-                tx_offset:           [0xFF; 3],
-                update_id:           0,
-            },
-        });
-        mac.set_associate_response(MlmeAssociateConfirm {
-            short_address: ShortAddress::new(TEST_SHORT_ADDR),
-            status:        AssociationStatus::Success,
-        });
+        mac.add_beacon(PanDescriptor::new(
+            TEST_CHANNEL,
+            MacAddress::Short(PanId::new(TEST_PAN_ID), ShortAddress::COORDINATOR),
+            200,
+            false,
+            SuperframeSpec::default().with_association_permit(true).with_pan_coordinator(true),
+            ZigbeeBeaconPayload::new([0xBB; 8])
+                .with_protocol_id(0)
+                .with_stack_profile(2)
+                .with_protocol_version(2)
+                .with_router_capacity(true)
+                .with_device_depth(0)
+                .with_end_device_capacity(true)
+                .with_tx_offset([0xFF; 3])
+                .with_update_id(0),
+        ));
+        mac.set_associate_response(MlmeAssociateConfirm::new(
+            ShortAddress::new(TEST_SHORT_ADDR),
+            AssociationStatus::Success,
+        ));
         let frame = parent_relayed_frame()?;
         mac.enqueue_poll_response(MacFrame::from_slice(&frame)?);
     };
@@ -1179,7 +1183,7 @@ fn steerable_bdb() -> Option<BdbLayer<MockMac>> {
     Some(bdb)
 }
 
-fn distributed_steerable_bdb() -> Option<BdbLayer<MockMac>> {
+fn distributed_steerable_bdb() -> Option<BdbLayer<mock::Mac>> {
     let mut bdb = steerable_bdb()?;
     bdb.zdo_mut().aps_mut().aib_mut().aps_trust_center_address = [0xFF; 8];
     Some(bdb)
@@ -1198,9 +1202,9 @@ fn abandoned_initial_commissioning_forgets_the_trust_center() {
 }
 
 /// The MAC's `macShortAddress`; `None` if the PIB read fails.
-fn mac_short_address(bdb: &BdbLayer<MockMac>) -> Option<u16> {
-    if let Ok(PibValue::ShortAddress(addr)) =
-        block_on(bdb.zdo().aps().nwk().mac().mlme_get(PibAttribute::MacShortAddress))
+fn mac_short_address(bdb: &BdbLayer<mock::Mac>) -> Option<u16> {
+    if let Ok(pib::Value::ShortAddress(addr)) =
+        block_on(bdb.zdo().aps().nwk().mac().mlme_get(pib::Attribute::MacShortAddress))
     {
         Some(addr.get())
     } else {
@@ -1393,13 +1397,13 @@ fn pre_r21_commits_configured_default_trust_center_key() {
     assert_eq!(stored.outgoing_frame_counter_limit, 0x800);
 }
 
-fn steer(bdb: &mut BdbLayer<MockMac>) -> Result<(), BdbStatus> {
+fn steer(bdb: &mut BdbLayer<mock::Mac>) -> Result<(), BdbStatus> {
     let mut announce = ScriptedAnnce::failing(0);
     let mut persistence = TestPersistence::default();
     block_on(bdb.network_steering_with_announce_for_test(&mut persistence, &mut announce))
 }
 
-fn install_tc_key_pair(bdb: &mut BdbLayer<MockMac>, key: [u8; 16]) {
+fn install_tc_key_pair(bdb: &mut BdbLayer<mock::Mac>, key: [u8; 16]) {
     assert_ok!(bdb.zdo_mut().aps_mut().security_mut().add_key(ApsLinkKeyEntry {
         partner_address: TEST_TC_IEEE,
         key,

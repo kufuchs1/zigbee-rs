@@ -470,7 +470,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use zigbee_aps::{ApsLayer, frames::ApsHeader};
-    use zigbee_mac::mock::{MockMac, TxRecord};
+    use zigbee_mac::mock::{self, TxRecord};
     #[cfg(feature = "router")]
     use zigbee_nwk::frames::ED_TIMEOUT_ENUM_DEFAULT;
     use zigbee_nwk::{DeviceType, NwkLayer, frames::NwkHeader};
@@ -496,8 +496,8 @@ mod tests {
         }
     }
 
-    fn router_zdo() -> ZdoLayer<MockMac> {
-        let mac = MockMac::new([0x10; 8]);
+    fn router_zdo() -> ZdoLayer<mock::Mac> {
+        let mac = mock::Mac::new([0x10; 8]);
         let mut zdo = ZdoLayer::new(ApsLayer::new(NwkLayer::new(mac, DeviceType::Router)));
         let nwk = zdo.nwk_mut();
         nwk.set_joined(true);
@@ -514,7 +514,7 @@ mod tests {
     }
 
     /// The payloads of the `Parent_annce` frames a node sent.
-    fn sent_parent_annce_payloads(zdo: &ZdoLayer<MockMac>) -> Vec<Vec<u8>> {
+    fn sent_parent_annce_payloads(zdo: &ZdoLayer<mock::Mac>) -> Vec<Vec<u8>> {
         let parent_annce_payload = |record: &TxRecord| {
             let frame = record.payload.as_slice();
             let (_nwk, nwk_len) = NwkHeader::parse(frame)?;
@@ -616,7 +616,7 @@ mod tests {
     // ── apsParentAnnounceTimer and the 0xFFFC destination ───────
 
     #[cfg(feature = "router")]
-    fn add_end_device_child(zdo: &mut ZdoLayer<MockMac>, short: u16, ieee: IeeeAddress) {
+    fn add_end_device_child(zdo: &mut ZdoLayer<mock::Mac>, short: u16, ieee: IeeeAddress) {
         assert!(
             zdo.nwk_mut().restore_child(ieee, ShortAddress::new(short), false, true, false, ED_TIMEOUT_ENUM_DEFAULT),
             "the child fits the neighbor table"
@@ -626,7 +626,7 @@ mod tests {
     /// One more end-device child than one `Parent_annce` carries, at short
     /// addresses `0x1000..` with IEEE addresses `[1, 0, …]..`.
     #[cfg(feature = "router")]
-    fn add_more_children_than_one_frame_carries(zdo: &mut ZdoLayer<MockMac>) {
+    fn add_more_children_than_one_frame_carries(zdo: &mut ZdoLayer<mock::Mac>) {
         let count = assert_ok!(u8::try_from(MAX_PARENT_ANNCE_CHILDREN));
         for index in 0..=count {
             add_end_device_child(zdo, 0x1000_u16.strict_add(index.into()), indexed_ieee(index.strict_add(1)));
@@ -635,7 +635,7 @@ mod tests {
 
     #[cfg(feature = "router")]
     /// Run `apsParentAnnounceTimer` to expiry exactly as the joined tick does.
-    fn expire_parent_annce_timer(zdo: &mut ZdoLayer<MockMac>) {
+    fn expire_parent_annce_timer(zdo: &mut ZdoLayer<mock::Mac>) {
         let armed = zdo.parent_annce_timer_secs();
         assert!(armed > 0, "the timer must be running to expire");
         assert!(zdo.tick_parent_annce_timer(armed), "the full countdown expires the timer");
@@ -643,7 +643,7 @@ mod tests {
 
     #[cfg(feature = "router")]
     /// Destination short address of the last NWK frame this MAC transmitted.
-    fn last_nwk_destination(zdo: &ZdoLayer<MockMac>) -> Option<u16> {
+    fn last_nwk_destination(zdo: &ZdoLayer<mock::Mac>) -> Option<u16> {
         let record = zdo.nwk().mac().tx_history().last()?;
         let (header, _) = NwkHeader::parse(record.payload.as_slice())?;
         Some(header.dst_addr.get())

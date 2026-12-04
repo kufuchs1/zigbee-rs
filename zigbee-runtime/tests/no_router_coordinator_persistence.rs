@@ -11,7 +11,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use std::thread;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_runtime::{
         ZigbeeDevice,
         event_loop::StartError,
@@ -69,7 +69,7 @@ mod tests {
 
         let mut store = RamSecurityStateStore::new();
         assert_eq!(store.store(&state), Ok(()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
 
         assert_eq!(
             block_on(device.start_or_resume_with_security_store(&mut store)),
@@ -77,7 +77,7 @@ mod tests {
         );
         assert_eq!(stored_floors(&mut store), Ok(Some((GLOBAL_FLOOR, TCLK_FLOOR))));
 
-        let mut steering_device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut steering_device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_eq!(
             block_on(steering_device.start_or_resume_steering_with_security_store(&mut store)),
             Err(StartError::PersistenceFailed(SecurityStoreError::Corrupt))

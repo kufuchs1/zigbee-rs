@@ -212,15 +212,14 @@ impl<P: RadioPhy + PlatformServices, const EVENTS: usize, const ASSOC: usize, co
         &'core mut self,
         request: &McpsDataRequest<'_>,
     ) -> impl Future<Output = Result<McpsDataConfirm, MacError>> + use<'core, P, EVENTS, ASSOC, PENDING, RX> {
-        let frame = if !request.tx_options.indirect
+        let frame = if !request.tx_options.indirect()
             || request.dst_address.pan_id() != self.pib.pan_id()
             || !is_unicast(&request.dst_address)
         {
             Err(MacError::InvalidParameter)
         } else {
             // The child is awake right after its Data Request: send directly.
-            let mut tx_options = request.tx_options;
-            tx_options.indirect = false;
+            let tx_options = request.tx_options.with_indirect(false);
             self.data_frame(&McpsDataRequest { tx_options, ..*request })
         };
         self.send_data(frame, request.msdu_handle)

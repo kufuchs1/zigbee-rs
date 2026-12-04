@@ -34,7 +34,7 @@ use crate::{
     PlatformServices,
     ScanType,
     frames,
-    pib::{PibAttribute, PibPayload, PibValue},
+    pib,
     sealed::SealedParent,
 };
 use core::{
@@ -60,7 +60,7 @@ struct Association {
 ///
 /// # Example
 /// ```rust,no_run,ignore
-/// let mut mock = MockMac::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+/// let mut mock = Mac::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
 ///
 /// // Pre-configure a beacon to be returned during scan
 /// mock.add_beacon(PanDescriptor {
@@ -75,12 +75,7 @@ struct Association {
 /// // Use mock with NWK layer
 /// let nlme = Nlme::new(storage, mock);
 /// ```
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "every stack package's tests and kufuchs1/pmg24_rust name `mock::MockMac`; the rename belongs to the \
-              integration step"
-)]
-pub struct MockMac {
+pub struct Mac {
     /// AES keyings through [`ForwardAesProvider`].
     aes_keyings:                 u32 = 0,
     /// The response MLME-ASSOCIATE returns.
@@ -92,7 +87,7 @@ pub struct MockMac {
     /// `macAutoRequest`.
     auto_request:                bool = true,
     /// `macBeaconPayload`.
-    beacon_payload:              PibPayload = PibPayload::new(),
+    beacon_payload:              pib::Payload = pib::Payload::new(),
     /// Recorded beacon responses.
     beacon_responses:            Vec<MlmeBeaconResponse, 8> = Vec::new(),
     /// `phyCurrentChannel`.
@@ -170,7 +165,7 @@ pub struct TxRecord {
     pub payload_len:   usize,
 }
 
-impl MockMac {
+impl Mac {
     /// Add a beacon that will be returned during active/passive scan.
     #[inline]
     pub fn add_beacon(&mut self, pd: PanDescriptor) { push_or_drop(&mut self.scan_beacons, pd); }
@@ -330,64 +325,64 @@ impl MockMac {
 
     /// MLME-SET of the attributes the mock keeps; the others are accepted
     /// and ignored.
-    fn set_attribute(&mut self, attr: PibAttribute, value: PibValue) -> Result<(), MacError> {
+    fn set_attribute(&mut self, attr: pib::Attribute, value: pib::Value) -> Result<(), MacError> {
         match attr {
-            PibAttribute::MacShortAddress => {
+            pib::Attribute::MacShortAddress => {
                 self.short_address = value.as_short_address().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::MacPanId => {
+            pib::Attribute::MacPanId => {
                 self.pan_id = value.as_pan_id().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::MacExtendedAddress => {
+            pib::Attribute::MacExtendedAddress => {
                 self.ieee_address = value.as_extended_address().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::MacCoordShortAddress => {
+            pib::Attribute::MacCoordShortAddress => {
                 self.association.coord_short_address = value.as_short_address().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::MacAssociatedPanCoord => {
+            pib::Attribute::MacAssociatedPanCoord => {
                 self.association.associated_pan_coord = value.as_bool().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::MacRxOnWhenIdle => {
+            pib::Attribute::MacRxOnWhenIdle => {
                 self.rx_on_when_idle = value.as_bool().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::MacAssociationPermit => {
+            pib::Attribute::MacAssociationPermit => {
                 self.association.permit = value.as_bool().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::MacAutoRequest => {
+            pib::Attribute::MacAutoRequest => {
                 self.auto_request = value.as_bool().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::PhyCurrentChannel => {
+            pib::Attribute::PhyCurrentChannel => {
                 self.channel = value.as_u8().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::PhyTransmitPower => {
+            pib::Attribute::PhyTransmitPower => {
                 if let Some(power) = value.as_i8() {
                     self.tx_power = power;
                 }
             },
-            PibAttribute::MacPromiscuousMode => {
+            pib::Attribute::MacPromiscuousMode => {
                 self.promiscuous = value.as_bool().ok_or(MacError::InvalidParameter)?;
             },
-            PibAttribute::MacBeaconPayload => {
-                if let PibValue::Payload(payload) = value {
+            pib::Attribute::MacBeaconPayload => {
+                if let pib::Value::Payload(payload) = value {
                     self.beacon_payload = payload;
                 }
             },
-            PibAttribute::MacCoordExtendedAddress
-            | PibAttribute::MacBeaconOrder
-            | PibAttribute::MacSuperframeOrder
-            | PibAttribute::MacBeaconPayloadLength
-            | PibAttribute::MacMaxCsmaBackoffs
-            | PibAttribute::MacMinBe
-            | PibAttribute::MacMaxBe
-            | PibAttribute::MacMaxFrameRetries
-            | PibAttribute::MacMaxFrameTotalWaitTime
-            | PibAttribute::MacResponseWaitTime
-            | PibAttribute::MacDsn
-            | PibAttribute::MacBsn
-            | PibAttribute::MacTransactionPersistenceTime
-            | PibAttribute::PhyChannelsSupported
-            | PibAttribute::PhyCcaMode
-            | PibAttribute::PhyCurrentPage => {},
+            pib::Attribute::MacCoordExtendedAddress
+            | pib::Attribute::MacBeaconOrder
+            | pib::Attribute::MacSuperframeOrder
+            | pib::Attribute::MacBeaconPayloadLength
+            | pib::Attribute::MacMaxCsmaBackoffs
+            | pib::Attribute::MacMinBe
+            | pib::Attribute::MacMaxBe
+            | pib::Attribute::MacMaxFrameRetries
+            | pib::Attribute::MacMaxFrameTotalWaitTime
+            | pib::Attribute::MacResponseWaitTime
+            | pib::Attribute::MacDsn
+            | pib::Attribute::MacBsn
+            | pib::Attribute::MacTransactionPersistenceTime
+            | pib::Attribute::PhyChannelsSupported
+            | pib::Attribute::PhyCcaMode
+            | pib::Attribute::PhyCurrentPage => {},
         }
         Ok(())
     }
@@ -430,11 +425,11 @@ impl MockMac {
             return Err(MacError::NoAck);
         }
         push_or_drop(&mut self.tx_history, TxRecord {
-            ack_requested: req.tx_options.ack_tx,
+            ack_requested: req.tx_options.ack_tx(),
             dst: req.dst_address,
-            frame_pending: req.tx_options.frame_pending,
+            frame_pending: req.tx_options.frame_pending(),
             handle: req.msdu_handle,
-            indirect: req.tx_options.indirect,
+            indirect: req.tx_options.indirect(),
             payload,
             payload_len: req.payload.len(),
         });
@@ -456,7 +451,7 @@ impl MockMac {
     pub fn tx_history_before_reset(&self) -> &[TxRecord] { &self.tx_history_before_reset }
 }
 
-impl ForwardAesProvider for MockMac {
+impl ForwardAesProvider for Mac {
     #[inline]
     fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ {
         self.aes_keyings = self.aes_keyings.wrapping_add(1);
@@ -464,7 +459,7 @@ impl ForwardAesProvider for MockMac {
     }
 }
 
-impl PlatformServices for MockMac {
+impl PlatformServices for Mac {
     #[inline]
     fn delay_micros(&mut self, duration_us: u32) -> impl Future<Output = ()> {
         self.time_micros = self.time_micros.wrapping_add(duration_us);
@@ -490,7 +485,7 @@ impl PlatformServices for MockMac {
     fn monotonic_micros(&self) -> u32 { self.time_micros }
 }
 
-impl MacDriver for MockMac {
+impl MacDriver for Mac {
     #[inline]
     fn capabilities(&self) -> MacCapabilities {
         MacCapabilities {
@@ -544,7 +539,7 @@ impl MacDriver for MockMac {
 
     #[inline]
     async fn mcps_indirect_data(&mut self, req: McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
-        if !req.tx_options.indirect {
+        if !req.tx_options.indirect() {
             return Err(MacError::InvalidParameter);
         }
         self.mcps_data(req).await
@@ -590,37 +585,37 @@ impl MacDriver for MockMac {
     }
 
     #[inline]
-    fn mlme_get(&self, attr: PibAttribute) -> impl Future<Output = Result<PibValue, MacError>> {
+    fn mlme_get(&self, attr: pib::Attribute) -> impl Future<Output = Result<pib::Value, MacError>> {
         future::ready(Ok(match attr {
-            PibAttribute::MacShortAddress => PibValue::ShortAddress(self.short_address),
-            PibAttribute::MacPanId => PibValue::PanId(self.pan_id),
-            PibAttribute::MacExtendedAddress => PibValue::ExtendedAddress(self.ieee_address),
-            PibAttribute::MacCoordShortAddress => PibValue::ShortAddress(self.association.coord_short_address),
-            PibAttribute::MacAssociatedPanCoord => PibValue::Bool(self.association.associated_pan_coord),
-            PibAttribute::MacRxOnWhenIdle => PibValue::Bool(self.rx_on_when_idle),
-            PibAttribute::MacAssociationPermit => PibValue::Bool(self.association.permit),
-            PibAttribute::MacAutoRequest => PibValue::Bool(self.auto_request),
-            PibAttribute::MacDsn => PibValue::U8(self.dsn),
-            PibAttribute::PhyCurrentChannel => PibValue::U8(self.channel),
-            PibAttribute::PhyTransmitPower => PibValue::I8(self.tx_power),
-            PibAttribute::PhyChannelsSupported => PibValue::U32(ChannelMask::ALL_2_4GHZ.bits()),
-            PibAttribute::MacPromiscuousMode => PibValue::Bool(self.promiscuous),
-            PibAttribute::MacBeaconPayload => PibValue::Payload(self.beacon_payload.clone()),
+            pib::Attribute::MacShortAddress => pib::Value::ShortAddress(self.short_address),
+            pib::Attribute::MacPanId => pib::Value::PanId(self.pan_id),
+            pib::Attribute::MacExtendedAddress => pib::Value::ExtendedAddress(self.ieee_address),
+            pib::Attribute::MacCoordShortAddress => pib::Value::ShortAddress(self.association.coord_short_address),
+            pib::Attribute::MacAssociatedPanCoord => pib::Value::Bool(self.association.associated_pan_coord),
+            pib::Attribute::MacRxOnWhenIdle => pib::Value::Bool(self.rx_on_when_idle),
+            pib::Attribute::MacAssociationPermit => pib::Value::Bool(self.association.permit),
+            pib::Attribute::MacAutoRequest => pib::Value::Bool(self.auto_request),
+            pib::Attribute::MacDsn => pib::Value::U8(self.dsn),
+            pib::Attribute::PhyCurrentChannel => pib::Value::U8(self.channel),
+            pib::Attribute::PhyTransmitPower => pib::Value::I8(self.tx_power),
+            pib::Attribute::PhyChannelsSupported => pib::Value::U32(ChannelMask::ALL_2_4GHZ.bits()),
+            pib::Attribute::MacPromiscuousMode => pib::Value::Bool(self.promiscuous),
+            pib::Attribute::MacBeaconPayload => pib::Value::Payload(self.beacon_payload.clone()),
             // The attributes the mock does not keep read as 0.
-            PibAttribute::MacCoordExtendedAddress
-            | PibAttribute::MacBeaconOrder
-            | PibAttribute::MacSuperframeOrder
-            | PibAttribute::MacBeaconPayloadLength
-            | PibAttribute::MacMaxCsmaBackoffs
-            | PibAttribute::MacMinBe
-            | PibAttribute::MacMaxBe
-            | PibAttribute::MacMaxFrameRetries
-            | PibAttribute::MacMaxFrameTotalWaitTime
-            | PibAttribute::MacResponseWaitTime
-            | PibAttribute::MacBsn
-            | PibAttribute::MacTransactionPersistenceTime
-            | PibAttribute::PhyCcaMode
-            | PibAttribute::PhyCurrentPage => PibValue::U8(0),
+            pib::Attribute::MacCoordExtendedAddress
+            | pib::Attribute::MacBeaconOrder
+            | pib::Attribute::MacSuperframeOrder
+            | pib::Attribute::MacBeaconPayloadLength
+            | pib::Attribute::MacMaxCsmaBackoffs
+            | pib::Attribute::MacMinBe
+            | pib::Attribute::MacMaxBe
+            | pib::Attribute::MacMaxFrameRetries
+            | pib::Attribute::MacMaxFrameTotalWaitTime
+            | pib::Attribute::MacResponseWaitTime
+            | pib::Attribute::MacBsn
+            | pib::Attribute::MacTransactionPersistenceTime
+            | pib::Attribute::PhyCcaMode
+            | pib::Attribute::PhyCurrentPage => pib::Value::U8(0),
         }))
     }
 
@@ -688,7 +683,7 @@ impl MacDriver for MockMac {
     }
 
     #[inline]
-    fn mlme_set(&mut self, attr: PibAttribute, value: PibValue) -> impl Future<Output = Result<(), MacError>> {
+    fn mlme_set(&mut self, attr: pib::Attribute, value: pib::Value) -> impl Future<Output = Result<(), MacError>> {
         future::ready(self.set_attribute(attr, value))
     }
 
@@ -711,8 +706,8 @@ impl MacDriver for MockMac {
 // The mock MAC overrides all parent-side primitives (beacon response,
 // association response, orphan response, Frame Pending, indirect delivery and
 // MAC command events), so it can back a router/parent role in host tests.
-impl ParentMacDriver for MockMac {}
-impl SealedParent for MockMac {}
+impl ParentMacDriver for Mac {}
+impl SealedParent for Mac {}
 
 /// Append `item` to `queue`; a full queue drops it.
 fn push_or_drop<T, const N: usize>(queue: &mut Vec<T, N>, item: T) { queue.push(item).unwrap_or_else(drop); }

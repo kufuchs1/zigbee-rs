@@ -296,7 +296,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use zigbee_aps::ApsLayer;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_nwk::{NwkLayer, frames::NwkHeader};
     use zigbee_zdo::ZdoLayer;
 
@@ -315,8 +315,8 @@ mod tests {
         }
     }
 
-    fn coordinator_bdb() -> BdbLayer<MockMac> {
-        let mac = MockMac::new(IEEE);
+    fn coordinator_bdb() -> BdbLayer<mock::Mac> {
+        let mac = mock::Mac::new(IEEE);
         let nwk = NwkLayer::new(mac, DeviceType::Coordinator);
         let aps = ApsLayer::new(nwk);
         BdbLayer::new(ZdoLayer::new(aps))

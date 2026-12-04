@@ -10,10 +10,10 @@
 //! # Example
 //! ```rust,no_run,ignore
 //! use zigbee_runtime::ZigbeeDevice;
-//! use zigbee_mac::mock::MockMac;
+//! use zigbee_mac::mock::Mac;
 //! use zigbee_zcl::{ClusterId, DeviceId};
 //!
-//! let mac = MockMac::new([1,2,3,4,5,6,7,8]);
+//! let mac = mock::Mac::new([1,2,3,4,5,6,7,8]);
 //! let mut device = ZigbeeDevice::builder(mac)
 //!     .device_type(DeviceType::EndDevice)
 //!     .endpoint(1, 0x0104, DeviceId::TEMPERATURE_SENSOR, |ep| {
@@ -169,9 +169,6 @@ use zigbee_gp::frame::is_gpdf;
 // which is compiled solely in `router` builds.
 #[cfg(feature = "router")]
 use zigbee_mac::CapabilityInfo;
-/// Re-exported so composition roots that depend only on `zigbee-runtime` can
-/// select the unique-TCLK entry policy exposed via [`BdbLayer`].
-use zigbee_mac::pib::PibPayload;
 use zigbee_mac::{
     AssociationStatus,
     MacCommandEvent,
@@ -181,6 +178,7 @@ use zigbee_mac::{
     MlmeAssociateResponse,
     MlmeBeaconResponse,
     MlmeOrphanResponse,
+    pib,
 };
 // Only a router picks a replacement address after a conflict; every
 // other build rejoins.
@@ -725,9 +723,9 @@ pub struct EndDeviceTimeoutSnapshot {
 ///
 /// ```compile_fail
 /// use zigbee_runtime::ZigbeeDevice;
-/// use zigbee_mac::mock::MockMac;
+/// use zigbee_mac::mock::Mac;
 ///
-/// let mut device = ZigbeeDevice::builder(MockMac::new([0x11; 8])).build();
+/// let mut device = ZigbeeDevice::builder(mock::Mac::new([0x11; 8])).build();
 /// // `permit_joining` lives behind `ParentRole`; an `EndDevice` has no such
 /// // method, so this is a compile error rather than a silent no-op.
 /// let _ = device.permit_joining(0);
@@ -738,18 +736,18 @@ pub struct EndDeviceTimeoutSnapshot {
 ///
 /// ```compile_fail
 /// use zigbee_runtime::ZigbeeDevice;
-/// use zigbee_mac::mock::MockMac;
+/// use zigbee_mac::mock::Mac;
 ///
-/// let mut device = ZigbeeDevice::builder(MockMac::new([0x11; 8])).build();
+/// let mut device = ZigbeeDevice::builder(mock::Mac::new([0x11; 8])).build();
 /// let _ = device.announce_parent();
 /// ```
 ///
 /// ```compile_fail
 /// use zigbee_runtime::ZigbeeDevice;
 /// use zigbee_runtime::child_store::RamChildTableStore;
-/// use zigbee_mac::mock::MockMac;
+/// use zigbee_mac::mock::Mac;
 ///
-/// let mut device = ZigbeeDevice::builder(MockMac::new([0x11; 8])).build();
+/// let mut device = ZigbeeDevice::builder(mock::Mac::new([0x11; 8])).build();
 /// let mut store = RamChildTableStore::new();
 /// // Durable child-table persistence is parent-only: a leaf device has no
 /// // children, so `save_child_table_if_dirty` does not exist on it.
@@ -758,9 +756,9 @@ pub struct EndDeviceTimeoutSnapshot {
 ///
 /// ```compile_fail
 /// use zigbee_runtime::ZigbeeDevice;
-/// use zigbee_mac::mock::MockMac;
+/// use zigbee_mac::mock::Mac;
 ///
-/// let device = ZigbeeDevice::builder(MockMac::new([0x11; 8])).build();
+/// let device = ZigbeeDevice::builder(mock::Mac::new([0x11; 8])).build();
 /// // So is the dirty query that drives it.
 /// let _ = device.child_table_dirty();
 /// ```
@@ -773,10 +771,10 @@ pub struct EndDeviceTimeoutSnapshot {
 /// ```compile_fail
 /// use zigbee_runtime::ZigbeeDevice;
 /// use zigbee_runtime::role::Router;
-/// use zigbee_mac::mock::MockMac;
+/// use zigbee_mac::mock::Mac;
 ///
 /// let mut device: ZigbeeDevice<_, Router> =
-///     ZigbeeDevice::builder(MockMac::new([0x11; 8])).build_router();
+///     ZigbeeDevice::builder(mock::Mac::new([0x11; 8])).build_router();
 /// // `send_ed_timeout_request` is the leaf-only client obligation; a `Router`
 /// // has no such method.
 /// let _ = device.send_ed_timeout_request();
@@ -2735,27 +2733,24 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         );
 
         let mac = self.bdb.zdo_mut().nwk_mut().mac_mut();
-        mac.mlme_set(zigbee_mac::PibAttribute::PhyCurrentChannel, zigbee_mac::PibValue::U8(channel))
+        mac.mlme_set(pib::Attribute::PhyCurrentChannel, pib::Value::U8(channel))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(zigbee_mac::PibAttribute::MacPanId, zigbee_mac::PibValue::PanId(PanId::new(pan_id.get())))
+        mac.mlme_set(pib::Attribute::MacPanId, pib::Value::PanId(PanId::new(pan_id.get())))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(
-            zigbee_mac::PibAttribute::MacShortAddress,
-            zigbee_mac::PibValue::ShortAddress(ShortAddress::new(addr)),
-        )
-        .await
-        .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(zigbee_mac::PibAttribute::MacCoordShortAddress, zigbee_mac::PibValue::ShortAddress(parent))
+        mac.mlme_set(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(ShortAddress::new(addr)))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(zigbee_mac::PibAttribute::MacAssociatedPanCoord, zigbee_mac::PibValue::Bool(true))
+        mac.mlme_set(pib::Attribute::MacCoordShortAddress, pib::Value::ShortAddress(parent))
+            .await
+            .map_err(|_error| event_loop::StartError::InitFailed)?;
+        mac.mlme_set(pib::Attribute::MacAssociatedPanCoord, pib::Value::Bool(true))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
 
-        let Ok(zigbee_mac::PibValue::ExtendedAddress(hw_ieee)) =
-            self.bdb.zdo_mut().nwk_mut().mac_mut().mlme_get(zigbee_mac::PibAttribute::MacExtendedAddress).await
+        let Ok(pib::Value::ExtendedAddress(hw_ieee)) =
+            self.bdb.zdo_mut().nwk_mut().mac_mut().mlme_get(pib::Attribute::MacExtendedAddress).await
         else {
             return Err(event_loop::StartError::InitFailed);
         };
@@ -3496,7 +3491,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 assigned_address,
                 rejoin_status,
                 secured,
-                capability.rx_on_when_idle,
+                capability.rx_on_when_idle(),
             )
             .await;
         let delivery = match sent {
@@ -3691,8 +3686,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                     },
                     Err(_) => (ShortAddress::new(0xFFFF), AssociationStatus::PanAccessDenied),
                 };
-                let response =
-                    MlmeAssociateResponse { device_address: indication.device_address, short_address, status };
+                let response = MlmeAssociateResponse::new(indication.device_address, short_address, status);
                 let result = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().mlme_associate_response(response).await;
                 if result.is_err() && status == AssociationStatus::Success && !was_existing {
                     self.bdb.zdo_mut().aps_mut().nwk_mut().remove_neighbor(short_address);
@@ -3751,16 +3745,18 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 // observe the explicit "not my child" decision, and it
                 // transmits nothing.
                 let short_address = self.bdb.zdo().nwk().orphan_child_short(&indication.orphan_address);
-                let response = MlmeOrphanResponse {
-                    orphan_address:    indication.orphan_address,
-                    short_address:     short_address.unwrap_or(ShortAddress::new(0xFFFF)),
-                    associated_member: short_address.is_some(),
-                };
+                let response = MlmeOrphanResponse::new(
+                    short_address.is_some(),
+                    indication.orphan_address,
+                    short_address.unwrap_or(ShortAddress::new(0xFFFF)),
+                );
                 if let Some(child_address) = short_address {
                     log::info!("[Runtime] Orphan 0x{:04X} is our child — realigning", child_address.get());
                 }
                 self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().mlme_orphan_response(response).await
             },
+            // A MAC command this parent has no procedure for needs no answer.
+            _unknown => Ok(()),
         }
     }
 
@@ -4178,7 +4174,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         bytes[14] = nib.update_id;
 
         // The 15 payload bytes always fit the 52-byte beacon payload.
-        let mut response = MlmeBeaconResponse::new(PibPayload::from_slice(&bytes).unwrap_or_default());
+        let mut response = MlmeBeaconResponse::new(pib::Payload::from_slice(&bytes).unwrap_or_default());
         response.pan_coordinator = nwk.device_type() == zigbee_nwk::DeviceType::Coordinator;
         response.association_permit = nib.permit_joining && (capacity.router || capacity.end_device);
         for child in nwk.indirect_queue().pending_children() {
@@ -4421,13 +4417,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 let parent = self.bdb.zdo().nwk().nib().parent_address;
                 let pan_id = self.bdb.zdo().nwk().nib().pan_id;
                 let our_addr = self.bdb.zdo().nwk().nib().network_address;
-                Ok(Some(McpsDataIndication {
-                    src_address:  zigbee_types::MacAddress::Short(pan_id, parent),
-                    dst_address:  zigbee_types::MacAddress::Short(pan_id, our_addr),
-                    lqi:          0, // not available from poll
-                    payload:      response,
-                    security_use: false,
-                }))
+                // The LQI is not available from a poll.
+                Ok(Some(McpsDataIndication::new(
+                    zigbee_types::MacAddress::Short(pan_id, our_addr),
+                    0,
+                    response,
+                    false,
+                    zigbee_types::MacAddress::Short(pan_id, parent),
+                )))
             },
             None => Ok(None),
         }
@@ -6368,8 +6365,8 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
         log::info!("[Runtime] Resuming formed PAN=0x{:04X} ch={}", pan_id.get(), channel);
 
-        let Ok(zigbee_mac::PibValue::ExtendedAddress(hw_ieee)) =
-            self.bdb.zdo_mut().nwk_mut().mac_mut().mlme_get(zigbee_mac::PibAttribute::MacExtendedAddress).await
+        let Ok(pib::Value::ExtendedAddress(hw_ieee)) =
+            self.bdb.zdo_mut().nwk_mut().mac_mut().mlme_get(pib::Attribute::MacExtendedAddress).await
         else {
             return Err(event_loop::StartError::InitFailed);
         };
@@ -6379,46 +6376,33 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         }
 
         let mac = self.bdb.zdo_mut().nwk_mut().mac_mut();
-        mac.mlme_set(zigbee_mac::PibAttribute::PhyCurrentChannel, zigbee_mac::PibValue::U8(channel))
+        mac.mlme_set(pib::Attribute::PhyCurrentChannel, pib::Value::U8(channel))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(zigbee_mac::PibAttribute::MacPanId, zigbee_mac::PibValue::PanId(pan_id))
+        mac.mlme_set(pib::Attribute::MacPanId, pib::Value::PanId(pan_id))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(
-            zigbee_mac::PibAttribute::MacShortAddress,
-            zigbee_mac::PibValue::ShortAddress(ShortAddress::COORDINATOR),
-        )
-        .await
-        .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(
-            zigbee_mac::PibAttribute::MacCoordShortAddress,
-            zigbee_mac::PibValue::ShortAddress(ShortAddress::new(0xFFFF)),
-        )
-        .await
-        .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(zigbee_mac::PibAttribute::MacCoordExtendedAddress, zigbee_mac::PibValue::ExtendedAddress([0; 8]))
+        mac.mlme_set(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(ShortAddress::COORDINATOR))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(zigbee_mac::PibAttribute::MacAssociatedPanCoord, zigbee_mac::PibValue::Bool(false))
+        mac.mlme_set(pib::Attribute::MacCoordShortAddress, pib::Value::ShortAddress(ShortAddress::new(0xFFFF)))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(zigbee_mac::PibAttribute::MacRxOnWhenIdle, zigbee_mac::PibValue::Bool(true))
+        mac.mlme_set(pib::Attribute::MacCoordExtendedAddress, pib::Value::ExtendedAddress([0; 8]))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_set(zigbee_mac::PibAttribute::MacAssociationPermit, zigbee_mac::PibValue::Bool(false))
+        mac.mlme_set(pib::Attribute::MacAssociatedPanCoord, pib::Value::Bool(false))
             .await
             .map_err(|_error| event_loop::StartError::InitFailed)?;
-        mac.mlme_start(zigbee_mac::MlmeStartRequest {
-            pan_id,
-            channel,
-            beacon_order: 15,
-            superframe_order: 15,
-            pan_coordinator: true,
-            battery_life_ext: false,
-        })
-        .await
-        .map_err(|_error| event_loop::StartError::InitFailed)?;
+        mac.mlme_set(pib::Attribute::MacRxOnWhenIdle, pib::Value::Bool(true))
+            .await
+            .map_err(|_error| event_loop::StartError::InitFailed)?;
+        mac.mlme_set(pib::Attribute::MacAssociationPermit, pib::Value::Bool(false))
+            .await
+            .map_err(|_error| event_loop::StartError::InitFailed)?;
+        mac.mlme_start(zigbee_mac::MlmeStartRequest::new(false, 15, channel, true, pan_id, 15))
+            .await
+            .map_err(|_error| event_loop::StartError::InitFailed)?;
 
         {
             let nwk = self.bdb.zdo_mut().nwk_mut();
@@ -8515,7 +8499,7 @@ mod builder_cluster_tests {
         zcl_dispatch::{ResponseRoute, queue_default_response},
     };
     use core::mem::MaybeUninit;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_nwk::DeviceType;
     use zigbee_types::ShortAddress;
     use zigbee_zcl::{
@@ -8540,7 +8524,7 @@ mod builder_cluster_tests {
 
     #[test]
     fn builder_owned_clusters_are_dispatched_only_when_declared() {
-        let mut device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .manufacturer("TestCo")
             .power_source(PowerSource::Battery)
             .endpoint(1, 0x0104, DeviceId::TEMPERATURE_SENSOR, |endpoint| {
@@ -8594,7 +8578,7 @@ mod builder_cluster_tests {
     #[test]
     fn build_into_keeps_identify_state_per_endpoint() {
         let mut storage = MaybeUninit::uninit();
-        let device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+        let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .endpoint(1, 0x0104, DeviceId::TEMPERATURE_SENSOR, |endpoint| endpoint.cluster_server(ClusterId::IDENTIFY))
             .endpoint(2, 0x0104, DeviceId::THERMOSTAT, |endpoint| endpoint.cluster_server(ClusterId::IDENTIFY))
             .build_into(&mut storage);
@@ -8611,7 +8595,7 @@ mod builder_cluster_tests {
     #[test]
     #[cfg(feature = "router")]
     fn router_node_descriptor_reports_ffd_mains_and_receiver_on() {
-        let device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+        let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .device_type(DeviceType::Router)
             .power_source(PowerSource::MainsSinglePhase)
             .build_router();
@@ -8621,7 +8605,7 @@ mod builder_cluster_tests {
 
     #[test]
     fn sleepy_battery_end_device_does_not_claim_ffd_mains_or_idle_rx() {
-        let device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+        let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .device_type(DeviceType::EndDevice)
             .power_mode(PowerMode::Sleepy { poll_interval_ms: 1_000, wake_duration_ms: 100 })
             .power_source(PowerSource::Battery)
@@ -8633,7 +8617,7 @@ mod builder_cluster_tests {
     #[test]
     fn end_device_node_descriptor_advertises_r22_without_service_bits() {
         let device =
-            ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8])).device_type(DeviceType::EndDevice).build();
+            ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8])).device_type(DeviceType::EndDevice).build();
 
         let node_descriptor = *device.bdb().zdo().node_descriptor();
         assert_eq!(node_descriptor.stack_revision(), 22);
@@ -8643,7 +8627,7 @@ mod builder_cluster_tests {
     #[test]
     #[cfg(feature = "router")]
     fn router_node_descriptor_advertises_r22_without_service_bits() {
-        let device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+        let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .device_type(DeviceType::Router)
             .build_router();
 
@@ -8655,7 +8639,7 @@ mod builder_cluster_tests {
     #[test]
     #[cfg(feature = "router")]
     fn coordinator_node_descriptor_advertises_r22_and_primary_trust_center() {
-        let device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+        let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .device_type(DeviceType::Coordinator)
             .build_router();
 
@@ -8678,7 +8662,7 @@ mod builder_cluster_tests {
         storage
     }
 
-    fn assert_runtime_fields_match<R>(built: &ZigbeeDevice<MockMac, R>, built_into: &ZigbeeDevice<MockMac, R>)
+    fn assert_runtime_fields_match<R>(built: &ZigbeeDevice<mock::Mac, R>, built_into: &ZigbeeDevice<mock::Mac, R>)
     where
         R: DeviceRole,
     {
@@ -8702,7 +8686,7 @@ mod builder_cluster_tests {
 
     /// The deferred-work and persistence fields of the two devices agree,
     /// and start clear.
-    fn assert_persistence_fields_match<R>(built: &ZigbeeDevice<MockMac, R>, built_into: &ZigbeeDevice<MockMac, R>)
+    fn assert_persistence_fields_match<R>(built: &ZigbeeDevice<mock::Mac, R>, built_into: &ZigbeeDevice<mock::Mac, R>)
     where
         R: DeviceRole,
     {
@@ -8725,7 +8709,7 @@ mod builder_cluster_tests {
     #[test]
     fn build_into_initializes_every_runtime_field_over_poisoned_storage() {
         let make = || {
-            ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8])).endpoint(
+            ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8])).endpoint(
                 1,
                 0x0104,
                 DeviceId::TEMPERATURE_SENSOR,
@@ -8741,7 +8725,7 @@ mod builder_cluster_tests {
     #[test]
     #[cfg(feature = "router")]
     fn router_build_into_initializes_every_runtime_field_over_poisoned_storage() {
-        let make = || ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]));
+        let make = || ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]));
         let built = make().build_router();
         let mut storage = poisoned_storage();
         assert_runtime_fields_match(&built, make().build_router_into(&mut storage));
@@ -8761,17 +8745,17 @@ mod builder_cluster_tests {
         // The role and its device type are now chosen together by the terminal
         // build method, so exercise each role's `build`/`build_into` pair.
         fn assert_agrees<R>(
-            build: impl FnOnce(DeviceBuilder<MockMac>) -> ZigbeeDevice<MockMac, R>,
+            build: impl FnOnce(DeviceBuilder<mock::Mac>) -> ZigbeeDevice<mock::Mac, R>,
             build_into: impl FnOnce(
-                DeviceBuilder<MockMac>,
-                &mut MaybeUninit<ZigbeeDevice<MockMac, R>>,
-            ) -> &mut ZigbeeDevice<MockMac, R>,
+                DeviceBuilder<mock::Mac>,
+                &mut MaybeUninit<ZigbeeDevice<mock::Mac, R>>,
+            ) -> &mut ZigbeeDevice<mock::Mac, R>,
         ) where
             R: DeviceRole,
         {
-            let direct = build(ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8])));
+            let direct = build(ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8])));
             let mut storage = MaybeUninit::uninit();
-            let emplaced = build_into(ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8])), &mut storage);
+            let emplaced = build_into(ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8])), &mut storage);
             assert_eq!(
                 direct.bdb().zdo().node_descriptor(),
                 emplaced.bdb().zdo().node_descriptor(),
@@ -8795,7 +8779,7 @@ mod builder_cluster_tests {
     #[test]
     #[cfg(feature = "router")]
     fn node_descriptor_serializes_the_stack_revision_bytes() {
-        let device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]))
+        let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .device_type(DeviceType::Coordinator)
             .build_router();
 
@@ -8809,7 +8793,7 @@ mod builder_cluster_tests {
 
     #[test]
     fn default_response_reverses_command_direction() {
-        let mut device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8])).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8])).build();
 
         let route = ResponseRoute {
             cluster_id:   ClusterId::BASIC.0,
@@ -8872,9 +8856,8 @@ mod resume_tests {
     use zigbee_mac::{
         EdValue,
         MacDriver as _,
-        PibAttribute,
-        PibValue,
-        mock::MockMac,
+        mock,
+        pib,
         primitives::{PanDescriptor, SuperframeSpec, ZigbeeBeaconPayload},
     };
     // ── R22 End Device Timeout client lifecycle ──────────────
@@ -9041,10 +9024,10 @@ mod resume_tests {
         }
     }
 
-    fn coordinator_mac(ieee_address: [u8; 8]) -> MockMac {
-        let mut mac = MockMac::new(ieee_address);
-        mac.add_energy(EdValue { channel: 11, energy: 90 });
-        mac.add_energy(EdValue { channel: 15, energy: 20 });
+    fn coordinator_mac(ieee_address: [u8; 8]) -> mock::Mac {
+        let mut mac = mock::Mac::new(ieee_address);
+        mac.add_energy(EdValue::new(11, 90));
+        mac.add_energy(EdValue::new(15, 20));
         mac
     }
 
@@ -9056,7 +9039,7 @@ mod resume_tests {
         const NEW_KEY: [u8; 16] = [0x83; 16];
 
         let mut device =
-            ZigbeeDevice::builder(MockMac::new([0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x46])).build_coordinator();
+            ZigbeeDevice::builder(mock::Mac::new([0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x46])).build_coordinator();
         for (partner_address, key_type, key) in [
             (PARTNER, ApsKeyType::TrustCenterLinkKey, OLD_KEY),
             (APPLICATION_PARTNER, ApsKeyType::ApplicationLinkKey, OLD_KEY),
@@ -9164,12 +9147,12 @@ mod resume_tests {
         assert_eq!(persisted.validate(), Ok(()));
 
         assert_eq!(
-            assert_ok!(block_on(device.mac_mut().mlme_get(PibAttribute::MacShortAddress))),
-            PibValue::ShortAddress(ShortAddress::COORDINATOR)
+            assert_ok!(block_on(device.mac_mut().mlme_get(pib::Attribute::MacShortAddress))),
+            pib::Value::ShortAddress(ShortAddress::COORDINATOR)
         );
         assert_eq!(
-            assert_ok!(block_on(device.mac_mut().mlme_get(PibAttribute::MacAssociatedPanCoord))),
-            PibValue::Bool(false)
+            assert_ok!(block_on(device.mac_mut().mlme_get(pib::Attribute::MacAssociatedPanCoord))),
+            pib::Value::Bool(false)
         );
     }
 
@@ -9248,12 +9231,12 @@ mod resume_tests {
 
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
-        let mut mac = MockMac::new(IEEE_ADDRESS);
+        let mut mac = mock::Mac::new(IEEE_ADDRESS);
         assert_ok!(block_on(
-            mac.mlme_set(PibAttribute::MacCoordShortAddress, PibValue::ShortAddress(ShortAddress::new(0x1234)))
+            mac.mlme_set(pib::Attribute::MacCoordShortAddress, pib::Value::ShortAddress(ShortAddress::new(0x1234)))
         ));
-        assert_ok!(block_on(mac.mlme_set(PibAttribute::MacAssociatedPanCoord, PibValue::Bool(true))));
-        assert_ok!(block_on(mac.mlme_set(PibAttribute::MacAssociationPermit, PibValue::Bool(true))));
+        assert_ok!(block_on(mac.mlme_set(pib::Attribute::MacAssociatedPanCoord, pib::Value::Bool(true))));
+        assert_ok!(block_on(mac.mlme_set(pib::Attribute::MacAssociationPermit, pib::Value::Bool(true))));
         let mut device = ZigbeeDevice::builder(mac).build_coordinator();
 
         assert_eq!(
@@ -9287,20 +9270,20 @@ mod resume_tests {
         );
 
         assert_eq!(
-            assert_ok!(block_on(device.mac_mut().mlme_get(PibAttribute::MacCoordShortAddress))),
-            PibValue::ShortAddress(ShortAddress::new(0xFFFF))
+            assert_ok!(block_on(device.mac_mut().mlme_get(pib::Attribute::MacCoordShortAddress))),
+            pib::Value::ShortAddress(ShortAddress::new(0xFFFF))
         );
         assert_eq!(
-            assert_ok!(block_on(device.mac_mut().mlme_get(PibAttribute::MacAssociatedPanCoord))),
-            PibValue::Bool(false)
+            assert_ok!(block_on(device.mac_mut().mlme_get(pib::Attribute::MacAssociatedPanCoord))),
+            pib::Value::Bool(false)
         );
         assert_eq!(
-            assert_ok!(block_on(device.mac_mut().mlme_get(PibAttribute::MacAssociationPermit))),
-            PibValue::Bool(false)
+            assert_ok!(block_on(device.mac_mut().mlme_get(pib::Attribute::MacAssociationPermit))),
+            pib::Value::Bool(false)
         );
         assert_eq!(
-            assert_ok!(block_on(device.mac_mut().mlme_get(PibAttribute::MacRxOnWhenIdle))),
-            PibValue::Bool(true)
+            assert_ok!(block_on(device.mac_mut().mlme_get(pib::Attribute::MacRxOnWhenIdle))),
+            pib::Value::Bool(true)
         );
         assert_eq!(device.bdb().zdo().aps().aib().aps_trust_center_address, IEEE_ADDRESS);
         assert!(device.bdb().zdo().aps().aib().aps_designated_coordinator);
@@ -9381,7 +9364,7 @@ mod resume_tests {
 
         let mut coordinator_store = RamSecurityStateStore::new();
         assert_ok!(coordinator_store.store(&coordinator_state));
-        let mut router = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build_router();
+        let mut router = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build_router();
         assert_eq!(
             block_on(router.start_or_resume_steering_with_security_store(&mut coordinator_store)),
             Err(StartError::PersistenceFailed(SecurityStoreError::Corrupt))
@@ -9414,7 +9397,7 @@ mod resume_tests {
         );
 
         let mut wrong_device_store = RamSecurityStateStore::new();
-        let mut ordinary_router = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build_router();
+        let mut ordinary_router = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build_router();
         assert_eq!(
             block_on(ordinary_router.start_or_resume_coordinator_with_security_store(&mut wrong_device_store)),
             Err(StartError::CommissioningFailed(zigbee_bdb::BdbStatus::NotPermitted))
@@ -9441,7 +9424,7 @@ mod resume_tests {
 
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build_coordinator();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build_coordinator();
         assert_eq!(
             assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store))),
             ShortAddress::COORDINATOR.get()
@@ -9459,7 +9442,7 @@ mod resume_tests {
         // compile on a sensor. The `compile_fail` doctest on `ZigbeeDevice`
         // covers that; here we confirm the sensor still builds and its joined
         // tick emits no parent traffic.
-        let mut sensor = ZigbeeDevice::builder(MockMac::new([9; 8])).device_type(DeviceType::EndDevice).build();
+        let mut sensor = ZigbeeDevice::builder(mock::Mac::new([9; 8])).device_type(DeviceType::EndDevice).build();
 
         // A populated store is irrelevant to a sensor: it owns no child table
         // API to load it through, and its tick performs no parent maintenance.
@@ -9491,7 +9474,7 @@ mod resume_tests {
     fn resume_restores_parent_address_into_mac_pib() {
         const IEEE_ADDRESS: [u8; 8] = [0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x46];
         const PARENT_ADDRESS: ShortAddress = ShortAddress::new(0x3344);
-        let mac = MockMac::new(IEEE_ADDRESS);
+        let mac = mock::Mac::new(IEEE_ADDRESS);
         let mut device = ZigbeeDevice::builder(mac).device_type(DeviceType::EndDevice).build();
         let mut state = PersistentSecurityState::empty();
         state.commissioned = true;
@@ -9514,12 +9497,12 @@ mod resume_tests {
 
         assert_eq!(assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store))), state.short_address);
         assert_eq!(
-            assert_ok!(block_on(device.mac_mut().mlme_get(PibAttribute::MacCoordShortAddress))),
-            PibValue::ShortAddress(PARENT_ADDRESS)
+            assert_ok!(block_on(device.mac_mut().mlme_get(pib::Attribute::MacCoordShortAddress))),
+            pib::Value::ShortAddress(PARENT_ADDRESS)
         );
         assert_eq!(
-            assert_ok!(block_on(device.mac_mut().mlme_get(PibAttribute::MacAssociatedPanCoord))),
-            PibValue::Bool(true)
+            assert_ok!(block_on(device.mac_mut().mlme_get(pib::Attribute::MacAssociatedPanCoord))),
+            pib::Value::Bool(true)
         );
         assert!(device.is_joined());
         assert!(device.bdb.is_on_network());
@@ -9532,7 +9515,7 @@ mod resume_tests {
         let mut pending_store = RamSecurityStateStore::new();
         assert_ok!(pending_store.store(&pending_state));
         let mut pending_device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert!(assert_ok!(pending_device.restore_security_state(&mut pending_store)));
         assert!(pending_device.secure_rejoin_pending());
         assert!(!pending_device.is_joined());
@@ -9542,7 +9525,8 @@ mod resume_tests {
 
         let mut reboot_store = RamSecurityStateStore::new();
         assert_ok!(reboot_store.store(&pending_state));
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut rebooted =
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert!(matches!(
             block_on(rebooted.start_or_resume_with_security_store(&mut reboot_store)),
             Err(StartError::CommissioningFailed(_))
@@ -9562,7 +9546,7 @@ mod resume_tests {
         const FLOOR: u32 = 0x2400;
         const RESERVATION: u32 = zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE;
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         let mut state = PersistentSecurityState::empty();
         state.commissioned = true;
         state.legacy_default_tclk = true;
@@ -9639,7 +9623,8 @@ mod resume_tests {
         assert_eq!(device.bdb.zdo().nwk().nib().outgoing_frame_counter_limit, FLOOR + 2 * RESERVATION);
 
         // Rebooting on the committed record stays on the same network.
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut rebooted =
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert_eq!(assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut store))), state.short_address);
         assert_eq!(rebooted.pan_id(), 0x1234);
     }
@@ -9677,7 +9662,7 @@ mod resume_tests {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert!(assert_ok!(device.restore_security_state(&mut store)));
         device.bdb.zdo_mut().nwk_mut().set_joined(true);
         assert!(!assert_ok!(device.refresh_security_state(&mut store)));
@@ -9713,7 +9698,8 @@ mod resume_tests {
         // A reboot inside the delivery interval resumes on the new channel.
         let mut early = RamSecurityStateStore::new();
         assert_ok!(early.store(&before_switch));
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut rebooted =
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert!(assert_ok!(rebooted.restore_security_state(&mut early)));
         assert_eq!(rebooted.bdb.zdo().nwk().nib().logical_channel, 20);
     }
@@ -9745,7 +9731,7 @@ mod resume_tests {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert!(assert_ok!(device.restore_security_state(&mut store)));
 
         let nib = device.bdb.zdo().nwk().nib();
@@ -9764,7 +9750,8 @@ mod resume_tests {
         assert!(!persisted.update_id_valid);
 
         // A reboot on that record is still unknown, not a known 0.
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut rebooted =
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert!(assert_ok!(rebooted.restore_security_state(&mut store)));
         assert_eq!(rebooted.bdb.zdo().nwk().nib().nwk_update_id(), None);
 
@@ -9783,7 +9770,7 @@ mod resume_tests {
         const FLOOR: u32 = 0x2400;
         const NEXT_KEY: [u8; 16] = [0xDD; 16];
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         let mut state = PersistentSecurityState::empty();
         state.commissioned = true;
         state.legacy_default_tclk = true;
@@ -9812,7 +9799,8 @@ mod resume_tests {
         assert_eq!(staged.staged_network_key, NEXT_KEY);
         assert_eq!(staged.staged_key_sequence, 4);
 
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut rebooted =
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert!(assert_ok!(rebooted.restore_security_state(&mut store)));
         assert_eq!(assert_some!(rebooted.bdb.zdo().nwk().security().staged_key()).key, NEXT_KEY);
         let rebooted_nwk = rebooted.bdb.zdo_mut().nwk_mut();
@@ -9829,7 +9817,7 @@ mod resume_tests {
         assert!(switched.secondary_network_key_is_previous);
 
         let mut switched_reboot =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert!(assert_ok!(switched_reboot.restore_security_state(&mut store)));
         let security = switched_reboot.bdb.zdo().nwk().security();
         assert_eq!(assert_some!(security.active_key()).key, NEXT_KEY);
@@ -9848,7 +9836,7 @@ mod resume_tests {
         const FLOOR: u32 = 0x2400;
         const RESERVATION: u32 = zigbee_bdb::FRAME_COUNTER_RESERVATION_SIZE;
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         let mut state = PersistentSecurityState::empty();
         state.commissioned = true;
         state.legacy_default_tclk = true;
@@ -9921,7 +9909,7 @@ mod resume_tests {
 
     #[test]
     fn factory_reset_clears_credentials_and_preserves_counter_bounds() {
-        let mut device = ZigbeeDevice::builder(MockMac::new([0x99; 8])).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new([0x99; 8])).device_type(DeviceType::EndDevice).build();
         let mut state = PersistentSecurityState::empty();
         state.commissioned = true;
         state.extended_pan_id = [0x11; 8];
@@ -9953,7 +9941,7 @@ mod resume_tests {
         const CURRENT_IEEE: [u8; 8] = [0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x99];
         const OLD_IEEE: [u8; 8] = [0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x46];
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(CURRENT_IEEE)).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(CURRENT_IEEE)).device_type(DeviceType::EndDevice).build();
         let mut state = PersistentSecurityState::empty();
         state.commissioned = true;
         state.ieee_address = OLD_IEEE;
@@ -9980,7 +9968,7 @@ mod resume_tests {
     fn matching_configured_identity_preserves_commissioned_state_before_start() {
         const CURRENT_IEEE: [u8; 8] = [0x02, 0x55, 0x4E, 0x33, 0x39, 0x36, 0x34, 0x99];
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(CURRENT_IEEE)).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(CURRENT_IEEE)).device_type(DeviceType::EndDevice).build();
         let mut state = PersistentSecurityState::empty();
         state.commissioned = true;
         state.ieee_address = CURRENT_IEEE;
@@ -10014,9 +10002,9 @@ mod resume_tests {
         state
     }
 
-    fn resumed_device(device_type: DeviceType) -> Option<ZigbeeDevice<MockMac>> {
+    fn resumed_device(device_type: DeviceType) -> Option<ZigbeeDevice<mock::Mac>> {
         assert_eq!(device_type, DeviceType::EndDevice);
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let mut store = RamSecurityStateStore::new();
         store.store(&commissioned_state()).ok()?;
         block_on(device.start_or_resume_with_security_store(&mut store)).ok()?;
@@ -10025,9 +10013,9 @@ mod resume_tests {
         Some(device)
     }
 
-    fn resumed_router() -> Option<ZigbeeDevice<MockMac, Router>> {
+    fn resumed_router() -> Option<ZigbeeDevice<mock::Mac, Router>> {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         store.store(&commissioned_state()).ok()?;
         block_on(device.start_or_resume_with_security_store(&mut store)).ok()?;
@@ -10038,7 +10026,7 @@ mod resume_tests {
     #[test]
     fn durable_router_resume_does_not_reannounce_or_rejoin() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
 
@@ -10050,7 +10038,7 @@ mod resume_tests {
     #[test]
     fn factory_reset_clears_live_security_and_preserves_counter_bounds() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -10125,14 +10113,14 @@ mod resume_tests {
             max_interval,
             reportable_change: Some(ZclValue::I16(50)),
         };
-        let max_interval = |device: &ZigbeeDevice<MockMac>| {
+        let max_interval = |device: &ZigbeeDevice<mock::Mac>| {
             device
                 .reporting()
                 .get_config(1, 0x0402, ReportDirection::Send, zigbee_zcl::AttributeId(0))
                 .map(|config| config.max_interval)
         };
 
-        let mut unjoined = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut unjoined = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let mut persistence = ReportingPersistence::new(RamReportingStore::new());
         assert_eq!(persistence.restore(&mut unjoined), Ok(0));
         assert_eq!(persistence.sync(&unjoined), Ok(false));
@@ -10140,7 +10128,7 @@ mod resume_tests {
 
         let mut security = RamSecurityStateStore::new();
         assert_ok!(security.store(&commissioned_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut security)));
         assert_eq!(device.joined_extended_pan_id(), Some([1; 8]));
 
@@ -10157,7 +10145,7 @@ mod resume_tests {
 
         // After a reboot the defaults are replaced by the stored value.
         let store = mem::take(persistence.store_mut());
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut rebooted = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut security)));
         assert_ok!(rebooted.reporting_mut().configure_for_cluster(1, 0x0402, temperature(300)));
         let mut rebooted_persistence = ReportingPersistence::new(store);
@@ -10171,7 +10159,7 @@ mod resume_tests {
         foreign_state.extended_pan_id = [2; 8];
         let mut foreign_security = RamSecurityStateStore::new();
         assert_ok!(foreign_security.store(&foreign_state));
-        let mut foreign = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut foreign = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(foreign.start_or_resume_with_security_store(&mut foreign_security)));
         assert_ok!(foreign.reporting_mut().configure_for_cluster(1, 0x0402, temperature(300)));
         let mut foreign_persistence = ReportingPersistence::new(foreign_store);
@@ -10205,7 +10193,7 @@ mod resume_tests {
             check_in_response_timeout: 32,
         };
         let joined = |security: &mut RamSecurityStateStore| {
-            let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+            let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
             block_on(device.start_or_resume_with_security_store(security)).map(|_short| device)
         };
         let mut security = RamSecurityStateStore::new();
@@ -10258,8 +10246,8 @@ mod resume_tests {
     }
 
     /// A device holding a prepared (not yet committed) Bind response.
-    fn device_with_pending_binding_response(store: &mut RamSecurityStateStore) -> Option<ZigbeeDevice<MockMac>> {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+    fn device_with_pending_binding_response(store: &mut RamSecurityStateStore) -> Option<ZigbeeDevice<mock::Mac>> {
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         store.store(&commissioned_state()).ok()?;
         block_on(device.start_or_resume_with_security_store(store)).ok()?;
         device.set_binding_persistence_enabled(true);
@@ -10333,7 +10321,7 @@ mod resume_tests {
     fn nwk_replay_floor_is_ram_only_monotonic_in_a_boot_and_forgotten_on_reboot() {
         const FRAME_COUNTER: u32 = 0x1234;
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let mut store = FailingReplayStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -10375,7 +10363,7 @@ mod resume_tests {
 
         // A reboot forgets the NWK floor; the same counter is accepted again
         // (the documented trade-off shared with other Zigbee stacks).
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut rebooted = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut store)));
         assert!(rebooted.bdb().zdo().nwk().security().check_frame_counter_for_key(
             &COORDINATOR_IEEE,
@@ -10397,7 +10385,7 @@ mod resume_tests {
         const APS_COUNTER: u32 = 0x2345;
         const OTHER_DEVICE: [u8; 8] = [0x77; 8];
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let mut store = FailingReplayStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -10422,7 +10410,7 @@ mod resume_tests {
         assert_eq!(persisted.len(), 1);
         assert!(matches!(*assert_some!(persisted.first()), PersistentReplayCounter::Aps(_)));
 
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut rebooted = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut store)));
         assert!(
             rebooted.bdb().zdo().nwk().security().check_frame_counter_for_key(
@@ -10447,7 +10435,7 @@ mod resume_tests {
         const APS_COUNTER: u32 = 0x2345;
         const OTHER_DEVICE: [u8; 8] = [0x77; 8];
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -10465,7 +10453,7 @@ mod resume_tests {
                 .is_none()
         );
 
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut rebooted = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut store)));
         let restored = assert_some!(
             rebooted.bdb().zdo().aps().security().find_key(&COORDINATOR_IEEE, ApsKeyType::TrustCenterLinkKey)
@@ -10532,7 +10520,7 @@ mod resume_tests {
         const CHILD: [u8; 8] = [0x77; 8];
 
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -10540,14 +10528,12 @@ mod resume_tests {
         assert_ok!(
             device.bdb.zdo_mut().nwk_mut().handle_child_association(
                 CHILD,
-                zigbee_mac::CapabilityInfo {
-                    device_type_ffd:  false,
-                    mains_powered:    true,
-                    rx_on_when_idle:  true,
-                    security_capable: true,
-                    allocate_address: true,
-                }
-                .to_byte(),
+                zigbee_mac::CapabilityInfo::new()
+                    .with_mains_powered(true)
+                    .with_rx_on_when_idle(true)
+                    .with_security_capable(true)
+                    .with_allocate_address(true)
+                    .to_byte(),
             )
         );
         device.mac_mut().clear_tx_history();
@@ -10586,7 +10572,7 @@ mod resume_tests {
         );
 
         let mut rebooted =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut store)));
         rebooted.mac_mut().clear_tx_history();
         let (replayed_payload, replayed_len) =
@@ -10617,7 +10603,7 @@ mod resume_tests {
     #[cfg(feature = "router")]
     #[test]
     fn replay_persistence_failure_prevents_ack_and_application_side_effects() {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .device_type(DeviceType::Router)
             .endpoint(1, 0x0104, zigbee_zcl::DeviceId::MAINS_POWER_OUTLET, |endpoint| {
                 endpoint.cluster_server(zigbee_zcl::ClusterId::ON_OFF)
@@ -10671,7 +10657,7 @@ mod resume_tests {
 
         let mut store = FailingReplayStore::new();
         assert_ok!(store.store(&commissioned_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().add_beacon(rejoin_beacon());
         device.mac_mut().enqueue_rx(rejoin_indication(
@@ -10701,7 +10687,7 @@ mod resume_tests {
         const NEXT_KEY: [u8; 16] = [0x3C; 16];
         const NEXT_SEQUENCE: u8 = KEY_SEQUENCE + 1;
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let mut store = FailingReplayStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -10784,7 +10770,7 @@ mod resume_tests {
         state.rejoin_pending = true;
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         device.mac_mut().add_beacon(rejoin_beacon());
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x55, ShortAddress::new(OUR_SHORT), 1)),
@@ -10799,7 +10785,8 @@ mod resume_tests {
             ShortAddress::new(OUR_SHORT),
         ));
         // The widened secured stage of the same attempt is refused too
-        // (MockMac pops with swap_remove: the last entry is delivered second).
+        // (mock::Mac pops with swap_remove: the last entry is delivered
+        // second).
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x65, ShortAddress::new(OUR_SHORT), 1)),
             ShortAddress::new(OUR_SHORT),
@@ -10855,7 +10842,7 @@ mod resume_tests {
 
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().clear_tx_history();
         device.mac_mut().add_beacon(rejoin_beacon());
@@ -10874,7 +10861,8 @@ mod resume_tests {
             ShortAddress::new(OUR_SHORT),
         ));
         // The widened secured stage of the same attempt is refused too
-        // (MockMac pops with swap_remove: the last entry is delivered second).
+        // (mock::Mac pops with swap_remove: the last entry is delivered
+        // second).
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x67, ShortAddress::new(OUR_SHORT), 1)),
             ShortAddress::new(OUR_SHORT),
@@ -10920,7 +10908,7 @@ mod resume_tests {
         state.tclk_counter_limit = 0;
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().clear_tx_history();
         device.mac_mut().add_beacon(rejoin_beacon());
@@ -10952,12 +10940,12 @@ mod resume_tests {
 
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         let limit_before = assert_some!(assert_ok!(store.load())).global_counter_limit;
         device.mac_mut().clear_tx_history();
         device.mac_mut().add_beacon(rejoin_beacon());
-        // MockMac pops with swap_remove: the response, then the key.
+        // mock::Mac pops with swap_remove: the response, then the key.
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(unsecured_rejoin_response(ShortAddress::new(OUR_SHORT), NEW_SHORT)),
             ShortAddress::new(OUR_SHORT),
@@ -10994,7 +10982,7 @@ mod resume_tests {
         state.rejoin_pending = false;
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().clear_tx_history();
 
@@ -11022,7 +11010,7 @@ mod resume_tests {
         // and every later attempt ended in NotOnNetwork without a scan.
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&distributed_rejoin_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         device.mac_mut().add_beacon(rejoin_beacon());
         for counter in [0x56, 0x57] {
             device.mac_mut().enqueue_rx(rejoin_indication(
@@ -11055,7 +11043,7 @@ mod resume_tests {
         const NEW_SHORT: ShortAddress = ShortAddress::new(0x4321);
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&distributed_rejoin_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         // The network moved from the stored channel 15 to channel 20.
         let mut moved = rejoin_beacon();
         moved.channel = 20;
@@ -11086,7 +11074,7 @@ mod resume_tests {
         state.tclk_counter_limit = 0;
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         device.mac_mut().add_beacon(rejoin_beacon());
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x56, ShortAddress::new(OUR_SHORT), 1)),
@@ -11121,7 +11109,7 @@ mod resume_tests {
         let mut store = FailingReplayStore::new();
         assert_ok!(store.store(&state));
         store.fail_network_key = Some(CURRENT_KEY);
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         device.mac_mut().add_beacon(rejoin_beacon());
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x57, ShortAddress::new(OUR_SHORT), 1)),
@@ -11136,7 +11124,8 @@ mod resume_tests {
             ShortAddress::new(OUR_SHORT),
         ));
         // The widened secured stage of the same attempt is refused too
-        // (MockMac pops with swap_remove: the last entry is delivered second).
+        // (mock::Mac pops with swap_remove: the last entry is delivered
+        // second).
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x67, ShortAddress::new(OUR_SHORT), 1)),
             ShortAddress::new(OUR_SHORT),
@@ -11157,7 +11146,7 @@ mod resume_tests {
         assert!(persisted.rejoin_pending);
 
         store.fail_network_key = None;
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut rebooted = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         rebooted.mac_mut().add_beacon(rejoin_beacon());
         rebooted.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x69, ShortAddress::new(OUR_SHORT), 1)),
@@ -11195,7 +11184,7 @@ mod resume_tests {
         assert_ok!(store.store(&state));
         store.persist_then_fail_network_key = Some(CURRENT_KEY);
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         device.mac_mut().add_beacon(rejoin_beacon());
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x59, ShortAddress::new(OUR_SHORT), 1)),
@@ -11210,7 +11199,8 @@ mod resume_tests {
             ShortAddress::new(OUR_SHORT),
         ));
         // The widened secured stage of the same attempt is refused too
-        // (MockMac pops with swap_remove: the last entry is delivered second).
+        // (mock::Mac pops with swap_remove: the last entry is delivered
+        // second).
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x69, ShortAddress::new(OUR_SHORT), 1)),
             ShortAddress::new(OUR_SHORT),
@@ -11231,7 +11221,7 @@ mod resume_tests {
         assert!(persisted.rejoin_pending);
 
         let replay_calls_before_reboot = store.replay_calls;
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut rebooted = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert!(assert_ok!(rebooted.restore_steering_security_state(&mut store)));
         let restored_tclk = assert_some!(
             rebooted.bdb().zdo().aps().security().find_key(&COORDINATOR_IEEE, ApsKeyType::TrustCenterLinkKey)
@@ -11269,7 +11259,7 @@ mod resume_tests {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         device.mac_mut().add_beacon(rejoin_beacon());
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x5A, ShortAddress::new(OUR_SHORT), 1)),
@@ -11289,7 +11279,8 @@ mod resume_tests {
             ShortAddress::new(OUR_SHORT),
         ));
         // The widened secured stage of the same attempt is refused too
-        // (MockMac pops with swap_remove: the last entry is delivered second).
+        // (mock::Mac pops with swap_remove: the last entry is delivered
+        // second).
         device.mac_mut().enqueue_rx(rejoin_indication(
             assert_some!(secured_rejoin_response(0x6A, ShortAddress::new(OUR_SHORT), 1)),
             ShortAddress::new(OUR_SHORT),
@@ -11368,7 +11359,7 @@ mod resume_tests {
     fn durable_receive_drops_unsecured_nwk_bind_req_before_any_state_change() {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().clear_tx_history();
         let state_before = assert_ok!(store.load());
@@ -11395,7 +11386,7 @@ mod resume_tests {
 
     #[test]
     fn unsecured_nwk_zcl_command_never_reaches_a_cluster_on_a_secured_network() {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, zigbee_zcl::DeviceId::MAINS_POWER_OUTLET, |endpoint| {
                 endpoint.cluster_server(zigbee_zcl::ClusterId::ON_OFF)
             })
@@ -11444,7 +11435,7 @@ mod resume_tests {
         // advance a durable APS replay floor.
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().clear_tx_history();
         let state_before = assert_ok!(store.load());
@@ -11701,7 +11692,7 @@ mod resume_tests {
         const PEER: ShortAddress = ShortAddress::new(0x1735);
         const PEER_IEEE: [u8; 8] = [0x81; 8];
         for case in 0_i32..6_i32 {
-            let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+            let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
             let mut store = FailingReplayStore::new();
             assert_ok!(store.inner.store(&commissioned_state()));
             assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -11965,54 +11956,48 @@ mod resume_tests {
     }
 
     fn rejoin_beacon() -> PanDescriptor {
-        PanDescriptor {
-            channel:         15,
-            coord_address:   zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), COORDINATOR),
-            superframe_spec: SuperframeSpec {
-                beacon_order:       15,
-                superframe_order:   15,
-                final_cap_slot:     15,
-                battery_life_ext:   false,
-                pan_coordinator:    true,
-                association_permit: false,
-            },
-            lqi:             250,
-            security_use:    false,
-            zigbee_beacon:   ZigbeeBeaconPayload {
-                protocol_id:         0,
-                stack_profile:       2,
-                protocol_version:    2,
-                router_capacity:     true,
-                device_depth:        0,
-                end_device_capacity: true,
-                extended_pan_id:     [1; 8],
-                tx_offset:           [0xFF; 3],
-                update_id:           0,
-            },
-        }
+        PanDescriptor::new(
+            15,
+            zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), COORDINATOR),
+            250,
+            false,
+            SuperframeSpec::default()
+                .with_beacon_order(15)
+                .with_superframe_order(15)
+                .with_final_cap_slot(15)
+                .with_battery_life_ext(false)
+                .with_pan_coordinator(true)
+                .with_association_permit(false),
+            ZigbeeBeaconPayload::new([1; 8])
+                .with_protocol_id(0)
+                .with_stack_profile(2)
+                .with_protocol_version(2)
+                .with_router_capacity(true)
+                .with_device_depth(0)
+                .with_end_device_capacity(true)
+                .with_tx_offset([0xFF; 3])
+                .with_update_id(0),
+        )
     }
 
     fn rejoin_indication(payload: zigbee_mac::MacFrame, destination: ShortAddress) -> zigbee_mac::McpsDataIndication {
-        zigbee_mac::McpsDataIndication {
-            src_address: zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), COORDINATOR),
-            dst_address: zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), destination),
-            lqi: 250,
+        zigbee_mac::McpsDataIndication::new(
+            zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), destination),
+            250,
             payload,
-            security_use: true,
-        }
+            true,
+            zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), COORDINATOR),
+        )
     }
 
     fn indication(payload: zigbee_mac::MacFrame) -> zigbee_mac::McpsDataIndication {
-        zigbee_mac::McpsDataIndication {
-            src_address: zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), COORDINATOR),
-            dst_address: zigbee_types::MacAddress::Short(
-                zigbee_types::PanId::new(0x1234),
-                ShortAddress::new(OUR_SHORT),
-            ),
-            lqi: 200,
+        zigbee_mac::McpsDataIndication::new(
+            zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), ShortAddress::new(OUR_SHORT)),
+            200,
             payload,
-            security_use: false,
-        }
+            false,
+            zigbee_types::MacAddress::Short(zigbee_types::PanId::new(0x1234), COORDINATOR),
+        )
     }
 
     /// The same indication, but transmitted by `previous_hop` rather than
@@ -12203,7 +12188,7 @@ mod resume_tests {
     #[test]
     fn secured_mgmt_leave_clears_persisted_credentials() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -12247,7 +12232,7 @@ mod resume_tests {
         const OTHER_TC: [u8; 8] = [0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00];
         const OTHER_KEY: [u8; 16] = [0xC3; 16];
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -12291,7 +12276,7 @@ mod resume_tests {
     fn trust_center_remove_device_commits_reset_before_ack_and_leave() {
         const APS_COUNTER: u8 = 0x47;
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -12341,7 +12326,7 @@ mod resume_tests {
     fn trust_center_remove_device_sends_nothing_when_reset_persistence_fails() {
         const APS_COUNTER: u8 = 0x48;
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let mut store = FailingReplayStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -12373,7 +12358,7 @@ mod resume_tests {
     #[test]
     fn deferred_mgmt_leave_commits_reset_before_response() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -12408,7 +12393,7 @@ mod resume_tests {
     #[test]
     fn deferred_mgmt_leave_sends_no_response_when_reset_persistence_fails() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = FailingReplayStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -12440,7 +12425,7 @@ mod resume_tests {
     #[test]
     fn secured_mgmt_leave_rejoin_flag_requests_secure_rejoin() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -12571,7 +12556,7 @@ mod resume_tests {
         nwk_frame(NwkFrameType::Data, ShortAddress::new(0xFFFF), &payload, frame_counter, true)
     }
 
-    fn identify_time(device: &ZigbeeDevice<MockMac>, endpoint: u8) -> Option<ZclValue> {
+    fn identify_time(device: &ZigbeeDevice<mock::Mac>, endpoint: u8) -> Option<ZclValue> {
         let clusters: [crate::ClusterRef<'_>; 0] = [];
         device
             .with_cluster(endpoint, crate::ClusterId::IDENTIFY, &clusters, |cluster| {
@@ -12582,7 +12567,7 @@ mod resume_tests {
 
     /// Four 30-character string attributes, each configured to report on
     /// change: 34 bytes per record, so at most two fit one APS payload.
-    fn wide_report_store(device: &mut ZigbeeDevice<MockMac>) -> Option<AttributeStore<4>> {
+    fn wide_report_store(device: &mut ZigbeeDevice<mock::Mac>) -> Option<AttributeStore<4>> {
         use zigbee_zcl::{
             attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
             data_types::{ZclDataType, ZclValue},
@@ -12696,7 +12681,7 @@ mod resume_tests {
     /// Not being joined must not consume due reports.
     #[test]
     fn reports_are_not_consumed_while_not_joined() {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         let store = assert_some!(wide_report_store(&mut device));
         assert!(!block_on(device.check_and_send_cluster_reports(1, REPORT_TEST_CLUSTER, &store)));
         assert!(device.mac().tx_history().is_empty());
@@ -12710,7 +12695,7 @@ mod resume_tests {
     /// no Default Response.
     #[test]
     fn group_frames_fan_out_to_member_endpoints_without_responses() {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, crate::DeviceId::TEMPERATURE_SENSOR, |endpoint| {
                 endpoint.cluster_server(crate::ClusterId::IDENTIFY)
             })
@@ -12773,7 +12758,7 @@ mod resume_tests {
     /// acknowledgement and a replayed frame do not.
     #[test]
     fn only_accepted_unicast_aps_data_marks_inbound_activity() {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, crate::DeviceId::TEMPERATURE_SENSOR, |endpoint| {
                 endpoint.cluster_server(crate::ClusterId::IDENTIFY)
             })
@@ -12904,7 +12889,7 @@ mod resume_tests {
     fn ias_zone_enrolls_only_on_a_response_from_its_cie() {
         use zigbee_zcl::clusters::ias_zone::{CMD_ZONE_ENROLL_RESPONSE, IasZoneCluster, ZONE_TYPE_CONTACT_SWITCH};
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, crate::DeviceId::IAS_ZONE, |endpoint| {
                 endpoint.cluster_server(crate::ClusterId::IAS_ZONE)
             })
@@ -12914,7 +12899,7 @@ mod resume_tests {
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         let mut zone = IasZoneCluster::new(ZONE_TYPE_CONTACT_SWITCH);
         zone.set_cie_address(u64::from_le_bytes(COORDINATOR_IEEE));
-        let enroll = |receiver: &mut ZigbeeDevice<MockMac>,
+        let enroll = |receiver: &mut ZigbeeDevice<mock::Mac>,
                       zone_server: &mut IasZoneCluster,
                       source: (ShortAddress, [u8; 8]),
                       counter: u8| {
@@ -12955,7 +12940,7 @@ mod resume_tests {
             data_types::ZclValue,
         };
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, crate::DeviceId::ON_OFF_LIGHT, |endpoint| {
                 endpoint
                     .cluster_server(crate::ClusterId::IDENTIFY)
@@ -12971,7 +12956,7 @@ mod resume_tests {
         let mut scenes = ScenesCluster::new();
         let mut on_off = OnOffCluster::new();
         let mut counter = 1_u8;
-        let mut send = |receiver: &mut ZigbeeDevice<MockMac>,
+        let mut send = |receiver: &mut ZigbeeDevice<mock::Mac>,
                         groups_server: &mut GroupsCluster,
                         scenes_server: &mut ScenesCluster,
                         on_off_server: &mut OnOffCluster,
@@ -13022,7 +13007,7 @@ mod resume_tests {
     #[cfg(feature = "groups")]
     fn zcl_group_membership_drives_aps_group_delivery() {
         use zigbee_zcl::clusters::groups::{CMD_ADD_GROUP, CMD_REMOVE_ALL_GROUPS, CMD_REMOVE_GROUP, GroupsCluster};
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, crate::DeviceId::ON_OFF_LIGHT, |endpoint| {
                 endpoint.cluster_server(crate::ClusterId::IDENTIFY).cluster_server(crate::ClusterId::GROUPS)
             })
@@ -13038,7 +13023,7 @@ mod resume_tests {
         let zero = Some(ZclValue::U16(0));
         let five = Some(ZclValue::U16(5));
         let mut counter = 1_u8;
-        let mut send = |receiver: &mut ZigbeeDevice<MockMac>,
+        let mut send = |receiver: &mut ZigbeeDevice<mock::Mac>,
                         first_groups: &mut GroupsCluster,
                         second_groups: &mut GroupsCluster,
                         make_frame: &dyn Fn(u8) -> Option<zigbee_mac::MacFrame>| {
@@ -13110,7 +13095,7 @@ mod resume_tests {
     #[test]
     #[cfg(not(feature = "groups"))]
     fn groups_and_scenes_servers_are_refused_without_the_groups_feature() {
-        let device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, crate::DeviceId::ON_OFF_LIGHT, |endpoint| {
                 endpoint
                     .cluster_server(crate::ClusterId::IDENTIFY)
@@ -13182,7 +13167,7 @@ mod resume_tests {
     #[test]
     fn secured_mgmt_leave_rejoin_clears_remote_reporting_immediately() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -13210,7 +13195,7 @@ mod resume_tests {
     #[test]
     fn accepted_mgmt_leave_rejoin_survives_response_tx_failure() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -13278,7 +13263,7 @@ mod resume_tests {
         state.parent_link_provisional = true;
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&state));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         assert!(device.bdb().zdo().nwk().nib().parent_link_provisional);
 
@@ -13286,7 +13271,8 @@ mod resume_tests {
         assert_ok!(block_on(device.process_incoming_with_security_store(&indication(frame), &mut [], &mut store)));
         assert!(!assert_some!(assert_ok!(store.load())).parent_link_provisional);
 
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+        let mut rebooted =
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut store)));
         assert!(!rebooted.bdb().zdo().nwk().nib().parent_link_provisional);
     }
@@ -13297,7 +13283,7 @@ mod resume_tests {
         const NEW_PAN_ID: u16 = 0x4567;
 
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = FailingReplayStore::new();
         assert_ok!(store.inner.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -13340,7 +13326,7 @@ mod resume_tests {
         const NEW_PAN_ID: u16 = 0x4567;
 
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = FailingReplayStore::new();
         assert_ok!(store.inner.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -13363,7 +13349,7 @@ mod resume_tests {
         assert!(device.mac().tx_history().is_empty(), "a failed transition checkpoint must not leak the relay");
 
         let mut rebooted =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut store)));
         assert_eq!(rebooted.bdb().zdo().nwk().pending_pan_id_update().map(zigbee_types::PanId::get), Some(NEW_PAN_ID));
         rebooted.mac_mut().clear_tx_history();
@@ -13395,7 +13381,7 @@ mod resume_tests {
         assert!(!applied.pending_pan_id_broadcast);
 
         let mut second_reboot =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         assert_ok!(block_on(second_reboot.start_or_resume_with_security_store(&mut store)));
         assert_eq!(second_reboot.pan_id(), NEW_PAN_ID);
         assert_eq!(second_reboot.bdb().zdo().nwk().pending_pan_id_update(), None);
@@ -13411,7 +13397,7 @@ mod resume_tests {
         let mut store = FailingReplayStore::new();
         assert_ok!(store.inner.store(&state));
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().clear_tx_history();
         // NWK replay floors are RAM-only: a failing replay append is never
@@ -13436,7 +13422,7 @@ mod resume_tests {
         // floor was RAM-only, so the authenticated retry with the same
         // counter is accepted after the reboot without treating the
         // persisted update ID as stale.
-        let mut rebooted = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut rebooted = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(rebooted.start_or_resume_with_security_store(&mut store)));
         assert_eq!(rebooted.pan_id(), state.pan_id);
         assert_eq!(rebooted.bdb().zdo().nwk().nib().nwk_update_id(), Some(0),);
@@ -13461,7 +13447,7 @@ mod resume_tests {
     fn end_device_announces_an_authenticated_local_conflict_before_rejoin() {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).build();
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).build();
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().clear_tx_history();
 
@@ -13490,7 +13476,7 @@ mod resume_tests {
     #[cfg(feature = "router")]
     #[test]
     fn late_rebroadcast_does_not_break_secured_active_ep_or_on_off_responses() {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .device_type(DeviceType::Router)
             .endpoint(1, 0x0104, zigbee_zcl::DeviceId::MAINS_POWER_OUTLET, |endpoint| {
                 endpoint.cluster_server(zigbee_zcl::ClusterId::ON_OFF)
@@ -13815,8 +13801,8 @@ mod resume_tests {
         let device = assert_some!(resumed_router());
 
         assert_eq!(
-            assert_ok!(block_on(device.bdb.zdo().nwk().mac().mlme_get(PibAttribute::MacRxOnWhenIdle))),
-            PibValue::Bool(true),
+            assert_ok!(block_on(device.bdb.zdo().nwk().mac().mlme_get(pib::Attribute::MacRxOnWhenIdle))),
+            pib::Value::Bool(true),
             "a resumed router must restart MAC router operation"
         );
     }
@@ -13824,7 +13810,7 @@ mod resume_tests {
     #[test]
     fn a_router_that_cannot_start_is_reported_instead_of_half_joined() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
 
         // NLME-START-ROUTER refuses a device that is not on a network.
         assert_eq!(
@@ -13871,7 +13857,7 @@ mod resume_tests {
     #[test]
     fn an_announced_conflict_on_our_own_address_moves_a_router_and_is_persisted() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -14049,14 +14035,7 @@ mod resume_tests {
             assert_ok!(
                 nwk.handle_child_association(
                     CHILD_IEEE,
-                    CapabilityInfo {
-                        device_type_ffd:  false,
-                        mains_powered:    false,
-                        rx_on_when_idle:  false,
-                        security_capable: true,
-                        allocate_address: true,
-                    }
-                    .to_byte(),
+                    CapabilityInfo::new().with_security_capable(true).with_allocate_address(true).to_byte(),
                 ),
                 "the child associates"
             )
@@ -14130,8 +14109,8 @@ mod resume_tests {
         let device = assert_some!(resumed_device(DeviceType::EndDevice));
 
         assert_eq!(
-            assert_ok!(block_on(device.bdb.zdo().nwk().mac().mlme_get(PibAttribute::MacRxOnWhenIdle))),
-            PibValue::Bool(false),
+            assert_ok!(block_on(device.bdb.zdo().nwk().mac().mlme_get(pib::Attribute::MacRxOnWhenIdle))),
+            pib::Value::Bool(false),
             "end-device resume behaviour must be unchanged"
         );
     }
@@ -14141,7 +14120,7 @@ mod resume_tests {
     /// Transmissions on a commissioned network are NWK-secured, so the frame
     /// is decrypted with the same network key the test installed before the
     /// command body is inspected.
-    fn ed_timeout_requests<R>(device: &ZigbeeDevice<MockMac, R>) -> Vec<[u8; 2]>
+    fn ed_timeout_requests<R>(device: &ZigbeeDevice<mock::Mac, R>) -> Vec<[u8; 2]>
     where
         R: DeviceRole,
     {
@@ -14183,8 +14162,8 @@ mod resume_tests {
         state
     }
 
-    fn resumed_end_device(state: PersistentSecurityState) -> Option<(ZigbeeDevice<MockMac>, RamSecurityStateStore)> {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
+    fn resumed_end_device(state: PersistentSecurityState) -> Option<(ZigbeeDevice<mock::Mac>, RamSecurityStateStore)> {
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::EndDevice).build();
         let mut store = RamSecurityStateStore::new();
         store.store(&state).ok()?;
         block_on(device.start_or_resume_with_security_store(&mut store)).ok()?;
@@ -14197,8 +14176,8 @@ mod resume_tests {
     fn resumed_sleepy_end_device(
         state: PersistentSecurityState,
         poll_interval_ms: u32,
-    ) -> Option<(ZigbeeDevice<MockMac>, RamSecurityStateStore)> {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+    ) -> Option<(ZigbeeDevice<mock::Mac>, RamSecurityStateStore)> {
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .device_type(DeviceType::EndDevice)
             .power_mode(PowerMode::Sleepy { poll_interval_ms, wake_duration_ms: 0 })
             .build();
@@ -14227,8 +14206,8 @@ mod resume_tests {
         // `start_or_resume_with_security_store()`, `secure_rejoin()` and the
         // `UserAction::Join`/`Toggle` handlers, which have no request of their
         // own. A full BDB steering join cannot be driven to completion against
-        // `MockMac` — nothing transports the network key — so the assertion is
-        // made at the shared choke point rather than through a fake join.
+        // `mock::Mac` — nothing transports the network key — so the assertion
+        // is made at the shared choke point rather than through a fake join.
         let (mut device, _store) = assert_some!(resumed_end_device(negotiated_state(0x01, true, 14)));
         device.mac_mut().clear_tx_history();
         device.reset_end_device_timeout_state();
@@ -14296,14 +14275,14 @@ mod resume_tests {
         assert!(!device.ed_timeout().start_deferred);
         assert_eq!(
             device.ed_timeout().retries_left,
-            ZigbeeDevice::<MockMac>::ED_TIMEOUT_MAX_RETRIES,
+            ZigbeeDevice::<mock::Mac>::ED_TIMEOUT_MAX_RETRIES,
             "the deferred start keeps the full retransmission budget"
         );
         assert!(device.ed_timeout().response_remaining_secs.is_some());
     }
 
     /// Current neighbour-cache age for the entry with this IEEE address.
-    fn neighbour_age(device: &ZigbeeDevice<MockMac>, ieee: [u8; 8]) -> Option<u16> {
+    fn neighbour_age(device: &ZigbeeDevice<mock::Mac>, ieee: [u8; 8]) -> Option<u16> {
         device.bdb.zdo().nwk().neighbor_table().find_by_ieee(&ieee).map(|entry| entry.age)
     }
 
@@ -14729,7 +14708,7 @@ mod resume_tests {
         device.schedule_secure_rejoin_retry();
         assert!(!device.secure_rejoin_retry_due());
 
-        let delay = ZigbeeDevice::<MockMac, EndDevice>::SECURE_REJOIN_RETRY_DELAY_US;
+        let delay = ZigbeeDevice::<mock::Mac, EndDevice>::SECURE_REJOIN_RETRY_DELAY_US;
         block_on(device.mac_mut().delay_micros(delay));
         assert!(device.secure_rejoin_retry_due());
 
@@ -14741,7 +14720,7 @@ mod resume_tests {
     #[test]
     fn resuming_a_router_never_negotiates_a_timeout() {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
@@ -14812,7 +14791,8 @@ mod parent_router_tests {
         MlmeDataRequestIndication,
         PlatformServices,
         frames::{parse_coordinator_realignment_orphan_response, parse_zigbee_beacon},
-        mock::MockMac,
+        mock,
+        pib,
     };
     #[cfg(feature = "green-power-sink")]
     use zigbee_nwk::nlde::NldeDataIndicationOwned;
@@ -15026,7 +15006,7 @@ mod parent_router_tests {
         Some((command, len))
     }
 
-    fn staged_remote_departure() -> Option<(ZigbeeDevice<MockMac, Router>, FailingChildStore)> {
+    fn staged_remote_departure() -> Option<(ZigbeeDevice<mock::Mac, Router>, FailingChildStore)> {
         let mut device = centralized_router()?;
         let child = ShortAddress::new(0x89AB);
         authenticated_sleepy_child(&mut device, child);
@@ -15055,9 +15035,9 @@ mod parent_router_tests {
         }
     }
 
-    fn router() -> ZigbeeDevice<MockMac, Router> {
+    fn router() -> ZigbeeDevice<mock::Mac, Router> {
         let mut device =
-            ZigbeeDevice::builder(MockMac::new(ROUTER_IEEE)).device_type(DeviceType::Router).build_router();
+            ZigbeeDevice::builder(mock::Mac::new(ROUTER_IEEE)).device_type(DeviceType::Router).build_router();
         device.bdb_mut().attributes_mut().node_is_on_a_network = true;
         let aps = device.bdb_mut().zdo_mut().aps_mut();
         aps.aib_mut().aps_trust_center_address = [0xFF; 8];
@@ -15074,7 +15054,7 @@ mod parent_router_tests {
         device
     }
 
-    fn centralized_router() -> Option<ZigbeeDevice<MockMac, Router>> {
+    fn centralized_router() -> Option<ZigbeeDevice<mock::Mac, Router>> {
         let mut device = router();
         // A joined router's MAC PIB carries macPANId / macShortAddress /
         // phyCurrentChannel (start/resume writes them). The parent-side MAC
@@ -15082,10 +15062,9 @@ mod parent_router_tests {
         // in particular — read them from the PIB, so the test router mirrors
         // the resumed state instead of only setting the NIB.
         let mac = device.mac_mut();
-        block_on(mac.mlme_set(zigbee_mac::PibAttribute::MacPanId, zigbee_mac::PibValue::PanId(PAN))).ok()?;
-        block_on(mac.mlme_set(zigbee_mac::PibAttribute::MacShortAddress, zigbee_mac::PibValue::ShortAddress(ROUTER)))
-            .ok()?;
-        block_on(mac.mlme_set(zigbee_mac::PibAttribute::PhyCurrentChannel, zigbee_mac::PibValue::U8(15))).ok()?;
+        block_on(mac.mlme_set(pib::Attribute::MacPanId, pib::Value::PanId(PAN))).ok()?;
+        block_on(mac.mlme_set(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(ROUTER))).ok()?;
+        block_on(mac.mlme_set(pib::Attribute::PhyCurrentChannel, pib::Value::U8(15))).ok()?;
 
         let aps = device.bdb_mut().zdo_mut().aps_mut();
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
@@ -15100,17 +15079,14 @@ mod parent_router_tests {
         Some(device)
     }
 
-    fn centralized_coordinator() -> Option<ZigbeeDevice<MockMac, Router>> {
-        let mut device = ZigbeeDevice::builder(MockMac::new(ROUTER_IEEE)).build_coordinator();
+    fn centralized_coordinator() -> Option<ZigbeeDevice<mock::Mac, Router>> {
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(ROUTER_IEEE)).build_coordinator();
         device.bdb_mut().attributes_mut().node_is_on_a_network = true;
         let mac = device.mac_mut();
-        block_on(mac.mlme_set(zigbee_mac::PibAttribute::MacPanId, zigbee_mac::PibValue::PanId(PAN))).ok()?;
-        block_on(mac.mlme_set(
-            zigbee_mac::PibAttribute::MacShortAddress,
-            zigbee_mac::PibValue::ShortAddress(ShortAddress::COORDINATOR),
-        ))
-        .ok()?;
-        block_on(mac.mlme_set(zigbee_mac::PibAttribute::PhyCurrentChannel, zigbee_mac::PibValue::U8(15))).ok()?;
+        block_on(mac.mlme_set(pib::Attribute::MacPanId, pib::Value::PanId(PAN))).ok()?;
+        block_on(mac.mlme_set(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(ShortAddress::COORDINATOR)))
+            .ok()?;
+        block_on(mac.mlme_set(pib::Attribute::PhyCurrentChannel, pib::Value::U8(15))).ok()?;
 
         let aps = device.bdb_mut().zdo_mut().aps_mut();
         aps.aib_mut().aps_trust_center_address = ROUTER_IEEE;
@@ -15130,7 +15106,7 @@ mod parent_router_tests {
         Some(device)
     }
 
-    fn forwarding_store(device: &ZigbeeDevice<MockMac, Router>) -> Option<KeyForwardingStore> {
+    fn forwarding_store(device: &ZigbeeDevice<mock::Mac, Router>) -> Option<KeyForwardingStore> {
         let nwk = device.bdb.zdo().nwk();
         let nib = nwk.nib();
         let mut snapshot = PersistentSecurityState::empty();
@@ -15151,7 +15127,7 @@ mod parent_router_tests {
         Some(KeyForwardingStore { inner, fail_snapshot: false, fail_aps_replay: false, aps_replay_attempts: 0 })
     }
 
-    fn authorized_sleepy_child(device: &mut ZigbeeDevice<MockMac, Router>) -> Option<ShortAddress> {
+    fn authorized_sleepy_child(device: &mut ZigbeeDevice<mock::Mac, Router>) -> Option<ShortAddress> {
         let child = associate_sleepy_child(device)?;
         assert!(device.bdb.zdo_mut().nwk_mut().authorize_child(child));
         device.mac_mut().clear_tx_history();
@@ -15330,20 +15306,20 @@ mod parent_router_tests {
 
         block_on(tc.bdb.zdo_mut().aps_mut().send_transport_key(ROUTER, &destination, 1, &[0x66; 16], 1, &TC_IEEE))
             .ok()?;
-        Some(McpsDataIndication {
-            src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN, ROUTER),
-            lqi:          200,
-            payload:      zigbee_mac::MacFrame::from_slice(tc.mac().tx_history().last()?.payload.as_slice())?,
-            security_use: false,
-        })
+        Some(McpsDataIndication::new(
+            MacAddress::Short(PAN, ROUTER),
+            200,
+            zigbee_mac::MacFrame::from_slice(tc.mac().tx_history().last()?.payload.as_slice())?,
+            false,
+            MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+        ))
     }
 
     /// The frame a router hears when a sink (as ZHA does) pairs the GPD `src`
     /// for commissioned groupcast to `group`, with `key`.
     #[cfg(feature = "green-power")]
     fn gp_pairing_frame(
-        sink: &mut ZigbeeDevice<MockMac, Router>,
+        sink: &mut ZigbeeDevice<mock::Mac, Router>,
         src: u32,
         group: u16,
         key: [u8; 16],
@@ -15388,20 +15364,25 @@ mod parent_router_tests {
             alias_seq:      None,
         }))
         .ok()?;
-        Some(McpsDataIndication {
-            src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN, ShortAddress::new(0xFFFF)),
-            lqi:          200,
-            payload:      MacFrame::from_slice(sink.mac().tx_history().last()?.payload.as_slice())?,
-            security_use: false,
-        })
+        Some(McpsDataIndication::new(
+            MacAddress::Short(PAN, ShortAddress::new(0xFFFF)),
+            200,
+            MacFrame::from_slice(sink.mac().tx_history().last()?.payload.as_slice())?,
+            false,
+            MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+        ))
     }
 
     /// Check that `sink` decrypts the tunnelled `nwk` frame as the GP
     /// Notification of the GPD `src`'s Off command (frame counter 2) under the
     /// GPD alias, with the APS counter `aps_counter`.
     #[cfg(feature = "green-power")]
-    fn assert_tunnelled_notification(sink: &mut ZigbeeDevice<MockMac, Router>, nwk: &[u8], src: u32, aps_counter: u8) {
+    fn assert_tunnelled_notification(
+        sink: &mut ZigbeeDevice<mock::Mac, Router>,
+        nwk: &[u8],
+        src: u32,
+        aps_counter: u8,
+    ) {
         use zigbee_gp::{
             cluster::{Notification, server_cmd},
             types::GpdId,
@@ -15444,13 +15425,13 @@ mod parent_router_tests {
             [0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x83, 0xCA, 0x43, 0x24, 0xDD];
         const GPDF_MAC_SEQ: u8 = 0x20;
 
-        let gpdf = McpsDataIndication {
-            src_address:  MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
-            dst_address:  MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
-            lqi:          180,
-            payload:      assert_some!(MacFrame::from_slice(&L3_GPDF)).with_mac_sequence(GPDF_MAC_SEQ),
-            security_use: false,
-        };
+        let gpdf = McpsDataIndication::new(
+            MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
+            180,
+            assert_some!(MacFrame::from_slice(&L3_GPDF)).with_mac_sequence(GPDF_MAC_SEQ),
+            false,
+            MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
+        );
 
         // The sink (as ZHA does) pairs the GPD for commissioned groupcast.
         let mut sink = assert_some!(centralized_coordinator());
@@ -15514,11 +15495,11 @@ mod parent_router_tests {
 
     /// A joined router with an On/Off light endpoint 1, as a GP combo.
     #[cfg(feature = "green-power-sink")]
-    fn gp_combo_router() -> ZigbeeDevice<MockMac, Router> {
+    fn gp_combo_router() -> ZigbeeDevice<mock::Mac, Router> {
         use crate::{ClusterId, DeviceId};
         use zigbee_gp::sink::SinkConfig;
 
-        let mut device = ZigbeeDevice::builder(MockMac::new(ROUTER_IEEE))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(ROUTER_IEEE))
             .device_type(DeviceType::Router)
             .endpoint(1, 0x0104, DeviceId::ON_OFF_LIGHT, |endpoint| endpoint.cluster_server(ClusterId::ON_OFF))
             .build_router();
@@ -15553,8 +15534,8 @@ mod parent_router_tests {
             security,
         };
 
-        // MockMac provides the software AES.
-        let mut aes = MockMac::new([0; 8]);
+        // mock::Mac provides the software AES.
+        let mut aes = mock::Mac::new([0; 8]);
         let mut raw = [0_u8; 127];
         let [mac_seq, ..] = counter.to_le_bytes();
         let len = security::build_gpdf(
@@ -15576,13 +15557,13 @@ mod parent_router_tests {
             &mut raw,
         )
         .ok()?;
-        Some(McpsDataIndication {
-            src_address:  MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
-            dst_address:  MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
-            lqi:          180,
-            payload:      MacFrame::from_slice(raw.get(7..len)?)?.with_mac_sequence(mac_seq),
-            security_use: false,
-        })
+        Some(McpsDataIndication::new(
+            MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
+            180,
+            MacFrame::from_slice(raw.get(7..len)?)?.with_mac_sequence(mac_seq),
+            false,
+            MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
+        ))
     }
 
     /// The GP combo tests' GPD Commissioning GPDF: an individual key,
@@ -15596,9 +15577,15 @@ mod parent_router_tests {
         };
 
         let gpd = GpdId::SrcId(GP_COMBO_SRC);
-        let wrapped =
-            security::wrap_key(&mut MockMac::new([0; 8]), &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &GPD_KEY)
-                .ok()?;
+        let wrapped = security::wrap_key(
+            &mut mock::Mac::new([0; 8]),
+            &DEFAULT_TC_LINK_KEY,
+            &gpd,
+            Direction::FromGpd,
+            0,
+            &GPD_KEY,
+        )
+        .ok()?;
         let commissioning = CommissioningPayload {
             device_id:              0x02,
             mac_seq_num_capability: true,
@@ -15622,7 +15609,7 @@ mod parent_router_tests {
     /// Hand `frame` to the GP combo `router` with its On/Off light.
     #[cfg(feature = "green-power-sink")]
     fn gp_combo_process(
-        router: &mut ZigbeeDevice<MockMac, Router>,
+        router: &mut ZigbeeDevice<mock::Mac, Router>,
         on_off: &mut OnOffCluster,
         frame: &McpsDataIndication,
     ) -> Option<StackEvent> {
@@ -15632,7 +15619,7 @@ mod parent_router_tests {
 
     /// The APS frame `coordinator` decrypts from the NWK frame `nwk`.
     #[cfg(feature = "green-power-sink")]
-    fn gp_decrypt(coordinator: &mut ZigbeeDevice<MockMac, Router>, nwk: &[u8]) -> Option<NldeDataIndicationOwned> {
+    fn gp_decrypt(coordinator: &mut ZigbeeDevice<mock::Mac, Router>, nwk: &[u8]) -> Option<NldeDataIndicationOwned> {
         use zigbee_nwk::nlde::NwkIndication;
 
         let nwk_frame: heapless::Vec<u8, 128> = heapless::Vec::from_slice(nwk).ok()?;
@@ -15648,7 +15635,7 @@ mod parent_router_tests {
     /// tunnels the GP combo GPD's Toggle with `frame_counter` as a groupcast
     /// GP Notification to the derived group.
     #[cfg(feature = "green-power-sink")]
-    fn gp_tunnel(coordinator: &mut ZigbeeDevice<MockMac, Router>, frame_counter: u32) -> Option<McpsDataIndication> {
+    fn gp_tunnel(coordinator: &mut ZigbeeDevice<mock::Mac, Router>, frame_counter: u32) -> Option<McpsDataIndication> {
         use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
         use zigbee_gp::{
             cluster::{Notification, ProxyInfo, server_cmd},
@@ -15689,13 +15676,13 @@ mod parent_router_tests {
             alias_seq:      None,
         }))
         .ok()?;
-        Some(McpsDataIndication {
-            src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN, ShortAddress::new(0xFFFF)),
-            lqi:          200,
-            payload:      MacFrame::from_slice(coordinator.mac().tx_history().last()?.payload.as_slice())?,
-            security_use: false,
-        })
+        Some(McpsDataIndication::new(
+            MacAddress::Short(PAN, ShortAddress::new(0xFFFF)),
+            200,
+            MacFrame::from_slice(coordinator.mac().tx_history().last()?.payload.as_slice())?,
+            false,
+            MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+        ))
     }
 
     /// GP combo commissioning: sink commissioning mode, the GPD's
@@ -15703,9 +15690,9 @@ mod parent_router_tests {
     /// Pairing `coordinator` decrypts.
     #[cfg(feature = "green-power-sink")]
     fn gp_combo_commission(
-        router: &mut ZigbeeDevice<MockMac, Router>,
+        router: &mut ZigbeeDevice<mock::Mac, Router>,
         on_off: &mut OnOffCluster,
-        coordinator: &mut ZigbeeDevice<MockMac, Router>,
+        coordinator: &mut ZigbeeDevice<mock::Mac, Router>,
     ) {
         use zigbee_gp::{
             cluster::{Pairing, client_cmd},
@@ -15758,7 +15745,7 @@ mod parent_router_tests {
     /// its entry and its exact counter, so the replayed `toggle` is rejected
     /// and the next press accepted, also across a second reboot.
     #[cfg(feature = "green-power-sink")]
-    fn gp_combo_reboots(router: &mut ZigbeeDevice<MockMac, Router>, toggle: &McpsDataIndication) {
+    fn gp_combo_reboots(router: &mut ZigbeeDevice<mock::Mac, Router>, toggle: &McpsDataIndication) {
         use crate::gp_store::{GpProxyJournal, tests::MockFlash};
         use zigbee_gp::types::{GpdId, derive_alias};
 
@@ -15981,15 +15968,13 @@ mod parent_router_tests {
         nwk.update_neighbor_address(ROUTER, ROUTER_IEEE);
         assert_ok!(block_on(nwk.nlde_data_request(ROUTER, 5, &[1, 51, 0xFF], true, false)));
 
-        let relayed = McpsDataIndication {
-            src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN, ROUTER),
-            lqi:          200,
-            payload:      assert_some!(MacFrame::from_slice(
-                assert_some!(tc.mac().tx_history().last()).payload.as_slice()
-            )),
-            security_use: false,
-        };
+        let relayed = McpsDataIndication::new(
+            MacAddress::Short(PAN, ROUTER),
+            200,
+            assert_some!(MacFrame::from_slice(assert_some!(tc.mac().tx_history().last()).payload.as_slice())),
+            false,
+            MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+        );
         store.fail_snapshot = true;
         assert!(matches!(
             block_on(device.process_incoming_with_security_store(&relayed, &mut [], &mut store,)),
@@ -16054,15 +16039,15 @@ mod parent_router_tests {
         frame[20] = 2;
         frame[29..37].copy_from_slice(&TC_IEEE);
         assert_ok!(block_on(tc.bdb.zdo_mut().nwk_mut().nlde_data_request(ROUTER, 5, &frame, true, false)));
-        let relayed = McpsDataIndication {
-            src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN, ROUTER),
-            lqi:          200,
-            payload:      assert_some!(zigbee_mac::MacFrame::from_slice(
+        let relayed = McpsDataIndication::new(
+            MacAddress::Short(PAN, ROUTER),
+            200,
+            assert_some!(zigbee_mac::MacFrame::from_slice(
                 assert_some!(tc.mac().tx_history().last()).payload.as_slice(),
             )),
-            security_use: false,
-        };
+            false,
+            MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+        );
         store.fail_snapshot = true;
         assert!(matches!(
             block_on(device.process_incoming_with_security_store(&relayed, &mut [], &mut store)),
@@ -16128,18 +16113,18 @@ mod parent_router_tests {
     }
 
     fn beacon_request() -> MacCommandEvent {
-        MacCommandEvent::BeaconRequest(MlmeBeaconRequestIndication {
-            destination_address: MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
-            lqi:                 200,
-            security_use:        false,
-        })
+        MacCommandEvent::BeaconRequest(MlmeBeaconRequestIndication::new(
+            MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
+            200,
+            false,
+        ))
     }
 
     /// A joined forwarding-only [`RelayRouter`], mirroring [`router`] but
-    /// retaining no child lifecycle state. `MockMac` supplies the parent MAC
+    /// retaining no child lifecycle state. `mock::Mac` supplies the parent MAC
     /// capability required for Router advertising.
-    fn relay() -> ZigbeeDevice<MockMac, super::role::RelayRouter> {
-        let mut device = ZigbeeDevice::builder(MockMac::new(ROUTER_IEEE)).build_relay();
+    fn relay() -> ZigbeeDevice<mock::Mac, super::role::RelayRouter> {
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(ROUTER_IEEE)).build_relay();
         device.bdb_mut().attributes_mut().node_is_on_a_network = true;
         let aps = device.bdb_mut().zdo_mut().aps_mut();
         aps.aib_mut().aps_trust_center_address = [0xFF; 8];
@@ -16190,50 +16175,44 @@ mod parent_router_tests {
     }
 
     fn association_request(ieee: IeeeAddress, capability_info: CapabilityInfo) -> MacCommandEvent {
-        MacCommandEvent::AssociationRequest(MlmeAssociateIndication {
-            device_address: ieee,
-            coordinator_address: MacAddress::Short(PAN, ROUTER),
+        MacCommandEvent::AssociationRequest(MlmeAssociateIndication::new(
             capability_info,
-            lqi: 180,
-            security_use: false,
-        })
+            MacAddress::Short(PAN, ROUTER),
+            ieee,
+            180,
+            false,
+        ))
     }
 
     fn sleepy_child_capabilities() -> CapabilityInfo {
-        CapabilityInfo {
-            device_type_ffd:  false,
-            mains_powered:    false,
-            rx_on_when_idle:  false,
-            security_capable: true,
-            allocate_address: true,
-        }
+        CapabilityInfo::new().with_security_capable(true).with_allocate_address(true)
     }
 
     fn orphan_notification(orphan: IeeeAddress) -> MacCommandEvent {
-        MacCommandEvent::OrphanNotification(zigbee_mac::MlmeOrphanIndication {
-            orphan_address:      orphan,
-            destination_address: MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
-            lqi:                 160,
-            security_use:        false,
-        })
+        MacCommandEvent::OrphanNotification(zigbee_mac::MlmeOrphanIndication::new(
+            MacAddress::Short(PanId::new(0xFFFF), ShortAddress::new(0xFFFF)),
+            160,
+            orphan,
+            false,
+        ))
     }
 
     fn data_request(source_address: MacAddress) -> MacCommandEvent {
-        MacCommandEvent::DataRequest(MlmeDataRequestIndication {
+        MacCommandEvent::DataRequest(MlmeDataRequestIndication::new(
+            None,
+            false,
+            MacAddress::Short(PAN, ROUTER),
+            170,
+            false,
             source_address,
-            destination_address: MacAddress::Short(PAN, ROUTER),
-            lqi: 170,
-            security_use: false,
-            acked_without_frame_pending: false,
-            ack_frame_pending: None,
-        })
+        ))
     }
 
-    fn open_for_joining(device: &mut ZigbeeDevice<MockMac, Router>, duration: u8) {
+    fn open_for_joining(device: &mut ZigbeeDevice<mock::Mac, Router>, duration: u8) {
         assert_ok!(block_on(device.permit_joining(duration)));
     }
 
-    fn associate_sleepy_child(device: &mut ZigbeeDevice<MockMac, Router>) -> Option<ShortAddress> {
+    fn associate_sleepy_child(device: &mut ZigbeeDevice<mock::Mac, Router>) -> Option<ShortAddress> {
         open_for_joining(device, 0xFF);
         device.mac_mut().enqueue_command_event(association_request(CHILD_IEEE, sleepy_child_capabilities()));
         assert_eq!(block_on(device.service_parent_commands()).processed, 2);
@@ -16299,8 +16278,7 @@ mod parent_router_tests {
 
         let mut invalid = router();
         open_for_joining(&mut invalid, 0xFF);
-        let mut capabilities = sleepy_child_capabilities();
-        capabilities.allocate_address = false;
+        let capabilities = sleepy_child_capabilities().with_allocate_address(false);
         invalid.mac_mut().enqueue_command_event(association_request(CHILD_IEEE, capabilities));
         block_on(invalid.service_parent_commands());
         assert_eq!(
@@ -16454,12 +16432,12 @@ mod parent_router_tests {
 
         assert_eq!(
             block_on(device.handle_parent_command(MacCommandEvent::AssociationResponseDelivery(
-                MlmeAssociateResponseDelivery {
-                    device_address: CHILD_IEEE,
-                    short_address:  response.short_address,
-                    status:         AssociationStatus::Success,
-                    result:         Err(MacError::NoAck),
-                },
+                MlmeAssociateResponseDelivery::new(
+                    CHILD_IEEE,
+                    Err(MacError::NoAck),
+                    response.short_address,
+                    AssociationStatus::Success
+                ),
             ),)),
             Err(MacError::NoAck)
         );
@@ -16506,8 +16484,7 @@ mod parent_router_tests {
     fn distributed_security_rejects_an_unsecured_trust_center_rejoin() {
         let mut device = router();
         let old_address = ShortAddress::new(0x4455);
-        let mut capability = sleepy_child_capabilities();
-        capability.rx_on_when_idle = true;
+        let capability = sleepy_child_capabilities().with_rx_on_when_idle(true);
 
         block_on(device.handle_child_rejoin_request(old_address, CHILD_IEEE, capability.to_byte(), false));
 
@@ -16540,8 +16517,7 @@ mod parent_router_tests {
         nib.outgoing_frame_counter_limit = 0x400;
 
         open_for_joining(&mut device, 0xFF);
-        let mut capability = sleepy_child_capabilities();
-        capability.rx_on_when_idle = true;
+        let capability = sleepy_child_capabilities().with_rx_on_when_idle(true);
         device.mac_mut().enqueue_command_event(association_request(CHILD_IEEE, capability));
 
         let step = block_on(device.service_parent_commands());
@@ -16631,13 +16607,13 @@ mod parent_router_tests {
         assert_some!(nwk_frame.get_mut(aad_len..aad_len + ciphertext.len())).copy_from_slice(&ciphertext);
         *assert_some!(nwk_frame.get_mut(nwk_header_len)) &= !0x07;
         let frame_len = aad_len + ciphertext.len();
-        let indication = McpsDataIndication {
-            src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN, ROUTER),
-            lqi:          200,
-            payload:      assert_some!(MacFrame::from_slice(assert_some!(nwk_frame.get(..frame_len)))),
-            security_use: false,
-        };
+        let indication = McpsDataIndication::new(
+            MacAddress::Short(PAN, ROUTER),
+            200,
+            assert_some!(MacFrame::from_slice(assert_some!(nwk_frame.get(..frame_len)))),
+            false,
+            MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+        );
 
         let mut clusters: [ClusterRef<'_>; 0] = [];
         assert!(block_on(device.process_incoming(&indication, &mut clusters)).is_none());
@@ -16802,17 +16778,17 @@ mod parent_router_tests {
         frame.get_mut(aad_len..aad_len.checked_add(ciphertext.len())?)?.copy_from_slice(&ciphertext);
         *frame.get_mut(header_len)? &= !0x07;
         let frame_len = aad_len.checked_add(ciphertext.len())?;
-        Some(McpsDataIndication {
-            src_address:  MacAddress::Short(PAN, child),
-            dst_address:  MacAddress::Short(PAN, ROUTER),
-            lqi:          200,
-            payload:      MacFrame::from_slice(frame.get(..frame_len)?)?,
-            security_use: false,
-        })
+        Some(McpsDataIndication::new(
+            MacAddress::Short(PAN, ROUTER),
+            200,
+            MacFrame::from_slice(frame.get(..frame_len)?)?,
+            false,
+            MacAddress::Short(PAN, child),
+        ))
     }
 
     /// Admit `CHILD_IEEE` at `child` as a secured, authenticated sleepy child.
-    fn authenticated_sleepy_child(device: &mut ZigbeeDevice<MockMac, Router>, child: ShortAddress) {
+    fn authenticated_sleepy_child(device: &mut ZigbeeDevice<mock::Mac, Router>, child: ShortAddress) {
         let nwk = device.bdb_mut().zdo_mut().aps_mut().nwk_mut();
         let assigned = assert_ok!(
             nwk.handle_child_rejoin(child, CHILD_IEEE, sleepy_child_capabilities().to_byte(), true),
@@ -16877,8 +16853,7 @@ mod parent_router_tests {
 
         const CHILD: ShortAddress = ShortAddress::new(0x89AB);
         let mut device = assert_some!(centralized_router());
-        let mut capabilities = sleepy_child_capabilities();
-        capabilities.rx_on_when_idle = true;
+        let capabilities = sleepy_child_capabilities().with_rx_on_when_idle(true);
         assert_eq!(
             assert_ok!(device.bdb_mut().zdo_mut().aps_mut().nwk_mut().handle_child_rejoin(
                 CHILD,
@@ -17798,13 +17773,13 @@ mod role_tests {
         security_store::SecurityStateStore,
     };
     use std::thread;
-    use zigbee_mac::{MacDriver, ParentMacDriver, mock::MockMac};
+    use zigbee_mac::{MacDriver, ParentMacDriver, mock};
     use zigbee_nwk::DeviceType;
 
     const IEEE: [u8; 8] = [0x11; 8];
 
     /// Compile-time proof that router construction is bounded on a genuine
-    /// parent MAC: this only type-checks because `MockMac: ParentMacDriver`.
+    /// parent MAC: this only type-checks because `mock::Mac: ParentMacDriver`.
     fn requires_parent_mac<M>(_mac: &M)
     where
         M: ParentMacDriver,
@@ -17843,11 +17818,11 @@ mod role_tests {
             M: MacDriver,
         {
         }
-        let mac = MockMac::new(IEEE);
+        let mac = mock::Mac::new(IEEE);
         requires_mac_only(&mac);
-        // Default role: `ZigbeeDevice<MockMac>` == `ZigbeeDevice<MockMac,
+        // Default role: `ZigbeeDevice<mock::Mac>` == `ZigbeeDevice<mock::Mac,
         // EndDevice>`.
-        let device: ZigbeeDevice<MockMac> = ZigbeeDevice::builder(mac).device_type(DeviceType::EndDevice).build();
+        let device: ZigbeeDevice<mock::Mac> = ZigbeeDevice::builder(mac).device_type(DeviceType::EndDevice).build();
         assert_end_device(&device);
         assert_eq!(device.device_type(), DeviceType::EndDevice);
     }
@@ -17862,9 +17837,9 @@ mod role_tests {
             R: ParentRole,
         {
         }
-        let mac = MockMac::new(IEEE);
+        let mac = mock::Mac::new(IEEE);
         requires_parent_mac(&mac);
-        let device: ZigbeeDevice<MockMac, Router> =
+        let device: ZigbeeDevice<mock::Mac, Router> =
             ZigbeeDevice::builder(mac).device_type(DeviceType::Router).build_router();
         assert_parent_role(&device);
         assert_eq!(device.device_type(), DeviceType::Router);
@@ -17882,10 +17857,10 @@ mod role_tests {
         {
         }
         // A relay does not retain child lifecycle state, but Router advertising
-        // still requires ParentMacDriver. MockMac supplies that capability.
-        let mac = MockMac::new(IEEE);
+        // still requires ParentMacDriver. mock::Mac supplies that capability.
+        let mac = mock::Mac::new(IEEE);
         requires_parent_mac(&mac);
-        let device: ZigbeeDevice<MockMac, RelayRouter> = ZigbeeDevice::builder(mac).build_relay();
+        let device: ZigbeeDevice<mock::Mac, RelayRouter> = ZigbeeDevice::builder(mac).build_relay();
         assert_eq!(device.device_type(), DeviceType::Router);
         const { assert!(RelayRouter::CAN_ROUTE) };
         const { assert!(!RelayRouter::IS_PARENT) };
@@ -17900,7 +17875,7 @@ mod role_tests {
             R: ParentRole,
         {
         }
-        let device = ZigbeeDevice::builder(MockMac::new(IEEE)).build_coordinator();
+        let device = ZigbeeDevice::builder(mock::Mac::new(IEEE)).build_coordinator();
         assert_parent_role(&device);
         assert_eq!(device.device_type(), DeviceType::Coordinator);
     }
@@ -17908,7 +17883,7 @@ mod role_tests {
     #[test]
     #[should_panic(expected = "device_type conflicts")]
     fn coordinator_builder_rejects_an_explicit_router_type() {
-        ZigbeeDevice::builder(MockMac::new(IEEE)).device_type(DeviceType::Router).build_coordinator();
+        ZigbeeDevice::builder(mock::Mac::new(IEEE)).device_type(DeviceType::Router).build_coordinator();
     }
 
     #[test]
@@ -17917,7 +17892,7 @@ mod role_tests {
         // a misconfiguration surfaced explicitly (not a success-shaped
         // fallback).
         let error = assert_some!(
-            DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::Router).try_build().err(),
+            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).try_build().err(),
             "router device_type must be rejected by build()"
         );
         assert_eq!(error, BuildError::RoleRejectsDeviceType {
@@ -17925,11 +17900,11 @@ mod role_tests {
             device_type: DeviceType::Router,
         });
         assert!(matches!(
-            DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::Coordinator).try_build(),
+            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build(),
             Err(BuildError::RoleRejectsDeviceType { role: _, device_type: _ })
         ));
         // The matching device type builds cleanly.
-        assert_ok!(DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::EndDevice).try_build());
+        assert_ok!(DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build());
     }
 
     #[test]
@@ -17937,24 +17912,24 @@ mod role_tests {
         // A relay is only ever a router; an end-device or coordinator type is a
         // misconfiguration.
         assert!(matches!(
-            DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::EndDevice).try_build_relay(),
+            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build_relay(),
             Err(BuildError::RoleRejectsDeviceType { role: _, device_type: _ })
         ));
         assert!(matches!(
-            DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::Coordinator).try_build_relay(),
+            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build_relay(),
             Err(BuildError::RoleRejectsDeviceType { role: _, device_type: _ })
         ));
-        assert_ok!(DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::Router).try_build_relay());
+        assert_ok!(DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).try_build_relay());
     }
 
     #[test]
     fn router_rejects_an_end_device_type() {
         // `build_router` accepts router or coordinator, but not end device.
         assert!(matches!(
-            DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::EndDevice).try_build_router(),
+            DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::EndDevice).try_build_router(),
             Err(BuildError::RoleRejectsDeviceType { role: _, device_type: _ })
         ));
-        assert_ok!(DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::Coordinator).try_build_router());
+        assert_ok!(DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Coordinator).try_build_router());
     }
 
     #[test]
@@ -17962,12 +17937,12 @@ mod role_tests {
     fn ergonomic_build_panics_on_a_mismatch() {
         // The ergonomic `build()` turns the misconfiguration into an explicit
         // panic rather than silently producing a role/device-type mismatch.
-        DeviceBuilder::new(MockMac::new(IEEE)).device_type(DeviceType::Router).build();
+        DeviceBuilder::new(mock::Mac::new(IEEE)).device_type(DeviceType::Router).build();
     }
 
     #[test]
     fn typed_node_composes_a_router_device() {
-        fn assert_router_node<S, P>(_n: &ZigbeeNode<'_, MockMac, S, P, Router>)
+        fn assert_router_node<S, P>(_n: &ZigbeeNode<'_, mock::Mac, S, P, Router>)
         where
             S: SecurityStateStore,
             P: ApplicationProfile,
@@ -17981,8 +17956,8 @@ mod role_tests {
         use zigbee_aps::PROFILE_HOME_AUTOMATION;
         use zigbee_zcl::DeviceId;
 
-        let mut device: ZigbeeDevice<MockMac, Router> =
-            ZigbeeDevice::builder(MockMac::new(IEEE)).device_type(DeviceType::Router).build_router();
+        let mut device: ZigbeeDevice<mock::Mac, Router> =
+            ZigbeeDevice::builder(mock::Mac::new(IEEE)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
         let mut profile = DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender);
         // `ZigbeeNode` infers and carries the `Router` role type parameter, so
@@ -18017,8 +17992,8 @@ mod role_tests {
         // on a router-role device (and not on an end-device- or relay-role
         // device) is the capability boundary. On a not-yet-joined router they
         // are structurally successful no-ops.
-        let mut device: ZigbeeDevice<MockMac, Router> =
-            ZigbeeDevice::builder(MockMac::new(IEEE)).device_type(DeviceType::Router).build_router();
+        let mut device: ZigbeeDevice<mock::Mac, Router> =
+            ZigbeeDevice::builder(mock::Mac::new(IEEE)).device_type(DeviceType::Router).build_router();
         assert_ok!(block_on(device.permit_joining(0)));
         device.announce_parent();
         assert_ok!(block_on(device.announce_parent_now()));
@@ -18060,9 +18035,9 @@ mod role_tests {
             "the parent state (queue + flag) is larger than the client state"
         );
 
-        let relay = size_of::<ZigbeeDevice<MockMac, RelayRouter>>();
-        let end_device = size_of::<ZigbeeDevice<MockMac, EndDevice>>();
-        let router = size_of::<ZigbeeDevice<MockMac, Router>>();
+        let relay = size_of::<ZigbeeDevice<mock::Mac, RelayRouter>>();
+        let end_device = size_of::<ZigbeeDevice<mock::Mac, EndDevice>>();
+        let router = size_of::<ZigbeeDevice<mock::Mac, Router>>();
 
         // The relay is the leanest role: strictly smaller than an end device
         // (which adds the client state) and than a router (which adds the
@@ -18105,7 +18080,7 @@ mod role_tests {
         {
         }
 
-        let end_device = ZigbeeDevice::builder(MockMac::new(IEEE)).build();
+        let end_device = ZigbeeDevice::builder(mock::Mac::new(IEEE)).build();
         assert_end_device_role(&end_device);
 
         // The negative side is enforced at compile time by the `compile_fail`
@@ -18118,12 +18093,12 @@ mod role_tests {
 #[cfg(test)]
 mod start_identify_tests {
     use super::ZigbeeDevice;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
     use zigbee_zcl::data_types::ZclValue;
 
     const IEEE_ADDRESS: [u8; 8] = [0x02, 0x49, 0x44, 0x45, 0x4E, 0x54, 0x30, 0x31];
 
-    fn identify_time(device: &ZigbeeDevice<MockMac>, endpoint: u8) -> Option<ZclValue> {
+    fn identify_time(device: &ZigbeeDevice<mock::Mac>, endpoint: u8) -> Option<ZclValue> {
         let clusters: [crate::ClusterRef<'_>; 0] = [];
         device
             .with_cluster(endpoint, crate::ClusterId::IDENTIFY, &clusters, |cluster| {
@@ -18136,7 +18111,7 @@ mod start_identify_tests {
     /// reaches an endpoint that declares the Identify server.
     #[test]
     fn start_identify_sets_and_ticks_the_local_identify_time() {
-        let mut device = ZigbeeDevice::builder(MockMac::new(IEEE_ADDRESS))
+        let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, zigbee_zcl::DeviceId(0x0008), |ep| ep.cluster_server(crate::ClusterId::IDENTIFY))
             .endpoint(2, 0x0104, zigbee_zcl::DeviceId(0x000C), |ep| ep.cluster_server(crate::ClusterId::ANALOG_INPUT))
             .build();

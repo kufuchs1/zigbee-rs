@@ -653,7 +653,7 @@ mod tests {
     #[cfg(feature = "centralized-tclk")]
     use zigbee_mac::primitives::McpsDataIndication;
     use zigbee_mac::{
-        mock::MockMac,
+        mock,
         primitives::{PanDescriptor, SuperframeSpec, ZigbeeBeaconPayload},
     };
     use zigbee_nwk::NwkLayer;
@@ -684,24 +684,22 @@ mod tests {
     }
 
     fn rejoin_beacon() -> PanDescriptor {
-        PanDescriptor {
-            channel:         15,
-            coord_address:   MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
-            superframe_spec: SuperframeSpec { association_permit: true, pan_coordinator: true, ..Default::default() },
-            lqi:             250,
-            security_use:    false,
-            zigbee_beacon:   ZigbeeBeaconPayload {
-                protocol_id:         0,
-                stack_profile:       2,
-                protocol_version:    2,
-                router_capacity:     true,
-                device_depth:        0,
-                end_device_capacity: true,
-                extended_pan_id:     EPID,
-                tx_offset:           [0xFF; 3],
-                update_id:           0,
-            },
-        }
+        PanDescriptor::new(
+            15,
+            MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
+            250,
+            false,
+            SuperframeSpec::default().with_association_permit(true).with_pan_coordinator(true),
+            ZigbeeBeaconPayload::new(EPID)
+                .with_protocol_id(0)
+                .with_stack_profile(2)
+                .with_protocol_version(2)
+                .with_router_capacity(true)
+                .with_device_depth(0)
+                .with_end_device_capacity(true)
+                .with_tx_offset([0xFF; 3])
+                .with_update_id(0),
+        )
     }
 
     #[cfg(feature = "centralized-tclk")]
@@ -736,8 +734,8 @@ mod tests {
         MacFrame::from_slice(&bytes)
     }
 
-    fn restored_bdb(with_beacon: bool) -> BdbLayer<MockMac> {
-        let mut mac = MockMac::new(DEVICE_IEEE);
+    fn restored_bdb(with_beacon: bool) -> BdbLayer<mock::Mac> {
+        let mut mac = mock::Mac::new(DEVICE_IEEE);
         if with_beacon {
             mac.add_beacon(rejoin_beacon());
         }
@@ -787,13 +785,13 @@ mod tests {
     #[test]
     fn trust_center_rejoin_without_transport_key_rolls_back_provisional_join() {
         let mut bdb = restored_bdb(true);
-        bdb.zdo_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN_ID, OLD_ADDRESS),
-            lqi:          250,
-            payload:      assert_some!(unsecured_rejoin_response()),
-            security_use: false,
-        });
+        bdb.zdo_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication::new(
+            MacAddress::Short(PAN_ID, OLD_ADDRESS),
+            250,
+            assert_some!(unsecured_rejoin_response()),
+            false,
+            MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
+        ));
 
         assert_eq!(block_on(bdb.trust_center_rejoin_previous_network()), Err(BdbStatus::SteeringFailure));
         assert!(!bdb.zdo().nwk().is_joined());
@@ -816,13 +814,13 @@ mod tests {
 
         // ...so the next attempt widens the scan to the BDB channel sets.
         bdb.attributes_mut().node_is_on_a_network = true;
-        bdb.zdo_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication {
-            src_address:  MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
-            dst_address:  MacAddress::Short(PAN_ID, OLD_ADDRESS),
-            lqi:          250,
-            payload:      assert_some!(unsecured_rejoin_response()),
-            security_use: false,
-        });
+        bdb.zdo_mut().nwk_mut().mac_mut().enqueue_rx(McpsDataIndication::new(
+            MacAddress::Short(PAN_ID, OLD_ADDRESS),
+            250,
+            assert_some!(unsecured_rejoin_response()),
+            false,
+            MacAddress::Short(PAN_ID, ShortAddress::COORDINATOR),
+        ));
 
         // The rejoin request reached the parent on the new channel; only the
         // (absent) Transport-Key makes this attempt fail.

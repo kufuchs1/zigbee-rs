@@ -57,7 +57,7 @@ use crate::{
     frames::NetworkStatusCommand,
     neighbor::{NeighborDeviceType, NeighborEntry, Relationship},
 };
-use zigbee_mac::{MacDriver, PibAttribute, PibValue};
+use zigbee_mac::{MacDriver, pib};
 use zigbee_types::{IeeeAddress, PanId, ShortAddress};
 
 /// `nwkcMaxBroadcastJitter` — R22 Table 3-57 gives `0x7D0` octet durations,
@@ -221,7 +221,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         self.mac
-            .mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(candidate))
+            .mlme_set(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(candidate))
             .await
             .or(Err(NwkStatus::InvalidRequest))?;
         self.nib.network_address = candidate;
@@ -730,7 +730,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use std::thread;
-    use zigbee_mac::{PlatformServices as _, mock::MockMac};
+    use zigbee_mac::{PlatformServices as _, mock};
     use zigbee_types::PanId;
 
     const OUR_ADDR: ShortAddress = ShortAddress::new(0x1111);
@@ -757,8 +757,8 @@ mod tests {
         }
     }
 
-    fn node(device_type: DeviceType) -> NwkLayer<MockMac> {
-        let mut nwk = NwkLayer::new(MockMac::new(OUR_IEEE), device_type);
+    fn node(device_type: DeviceType) -> NwkLayer<mock::Mac> {
+        let mut nwk = NwkLayer::new(mock::Mac::new(OUR_IEEE), device_type);
         nwk.set_joined(true);
         let nib = nwk.nib_mut();
         nib.network_address = OUR_ADDR;
@@ -770,14 +770,14 @@ mod tests {
         nwk
     }
 
-    fn router_neighbour(nwk: &mut NwkLayer<MockMac>, address: ShortAddress, ieee: IeeeAddress) {
+    fn router_neighbour(nwk: &mut NwkLayer<mock::Mac>, address: ShortAddress, ieee: IeeeAddress) {
         let mut entry = NeighborEntry::new_from_annce(address, ieee);
         entry.device_type = NeighborDeviceType::Router;
         entry.incoming_cost = 2;
         assert_ok!(nwk.neighbors.add_or_update(entry));
     }
 
-    fn end_device_child(nwk: &mut NwkLayer<MockMac>, address: ShortAddress, ieee: IeeeAddress) {
+    fn end_device_child(nwk: &mut NwkLayer<mock::Mac>, address: ShortAddress, ieee: IeeeAddress) {
         let mut entry = NeighborEntry::new_from_annce(address, ieee);
         entry.device_type = NeighborDeviceType::EndDevice;
         entry.relationship = Relationship::Child;
@@ -785,7 +785,7 @@ mod tests {
     }
 
     /// Feed a NWK command frame in as if it arrived from `src`.
-    fn deliver(nwk: &mut NwkLayer<MockMac>, src: ShortAddress, id: NwkCommandId, body: &[u8]) {
+    fn deliver(nwk: &mut NwkLayer<mock::Mac>, src: ShortAddress, id: NwkCommandId, body: &[u8]) {
         let header = NwkHeader {
             frame_control:     NwkFrameControl {
                 frame_type:           u8::from(NwkFrameType::Command),

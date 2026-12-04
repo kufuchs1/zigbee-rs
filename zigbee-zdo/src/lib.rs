@@ -1379,7 +1379,7 @@ fn zdp_frame<'frame>(frame: &'frame mut [u8], tsn: u8, body: &[u8]) -> Result<&'
 #[cfg(test)]
 mod capacity_tests {
     use super::*;
-    use zigbee_mac::mock::MockMac;
+    use zigbee_mac::mock;
 
     fn descriptor(endpoint: u8) -> SimpleDescriptor {
         SimpleDescriptor {
@@ -1392,8 +1392,8 @@ mod capacity_tests {
         }
     }
 
-    fn zdo() -> ZdoLayer<MockMac> {
-        let nwk = NwkLayer::new(MockMac::new([0x11; 8]), DeviceType::EndDevice);
+    fn zdo() -> ZdoLayer<mock::Mac> {
+        let nwk = NwkLayer::new(mock::Mac::new([0x11; 8]), DeviceType::EndDevice);
         ZdoLayer::new(ApsLayer::new(nwk))
     }
 

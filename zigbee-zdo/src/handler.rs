@@ -1392,7 +1392,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
     use zigbee_aps::{ApsLayer, frames::ApsHeader};
-    use zigbee_mac::{PlatformServices as _, mock::MockMac};
+    use zigbee_mac::{PlatformServices as _, mock};
     #[cfg(feature = "router")]
     use zigbee_nwk::{ChildPollOutcome, frames::ED_TIMEOUT_ENUM_DEFAULT, routing::ConcentratorType};
     use zigbee_nwk::{
@@ -1453,11 +1453,11 @@ mod tests {
     /// A joined end device with one Home Automation endpoint, so ZDP responses
     /// have a next hop (the parent) and `Match_Desc_req` has something to
     /// match.
-    fn test_zdo() -> ZdoLayer<MockMac> { test_zdo_for(DeviceType::EndDevice) }
+    fn test_zdo() -> ZdoLayer<mock::Mac> { test_zdo_for(DeviceType::EndDevice) }
 
     /// A joined node of `device_type` with one Home Automation endpoint.
-    fn test_zdo_for(device_type: DeviceType) -> ZdoLayer<MockMac> {
-        let mac = MockMac::new(LOCAL_IEEE);
+    fn test_zdo_for(device_type: DeviceType) -> ZdoLayer<mock::Mac> {
+        let mac = mock::Mac::new(LOCAL_IEEE);
         let mut zdo = ZdoLayer::new(ApsLayer::new(NwkLayer::new(mac, device_type)));
         let nwk = zdo.nwk_mut();
         nwk.set_joined(true);
@@ -1527,12 +1527,12 @@ mod tests {
     }
 
     /// Hand `ind` to the dispatcher and assert that it was handled.
-    fn handle(zdo: &mut ZdoLayer<MockMac>, ind: &ApsdeDataIndication<'_>) {
+    fn handle(zdo: &mut ZdoLayer<mock::Mac>, ind: &ApsdeDataIndication<'_>) {
         assert_eq!(block_on(zdo.handle_indication(ind)), Ok(()), "cluster 0x{:04X}", ind.cluster_id);
     }
 
     /// Decode the ZDP cluster and payload of the last frame the MAC sent.
-    fn last_zdp_tx(zdo: &ZdoLayer<MockMac>) -> Option<(u16, StdVec<u8>)> {
+    fn last_zdp_tx(zdo: &ZdoLayer<mock::Mac>) -> Option<(u16, StdVec<u8>)> {
         let record = zdo.nwk().mac().tx_history().last()?;
         let frame = record.payload.as_slice();
         let (_nwk, nwk_len) = NwkHeader::parse(frame)?;
@@ -1542,7 +1542,7 @@ mod tests {
     }
 
     /// Decode the APS header of the last frame the MAC sent.
-    fn last_aps_header(zdo: &ZdoLayer<MockMac>) -> Option<ApsHeader> {
+    fn last_aps_header(zdo: &ZdoLayer<mock::Mac>) -> Option<ApsHeader> {
         let record = zdo.nwk().mac().tx_history().last()?;
         let frame = record.payload.as_slice();
         let (_nwk, nwk_len) = NwkHeader::parse(frame)?;
@@ -1551,11 +1551,11 @@ mod tests {
     }
 
     /// Frames the MAC sent.
-    fn tx_count(zdo: &ZdoLayer<MockMac>) -> usize { zdo.nwk().mac().tx_history().len() }
+    fn tx_count(zdo: &ZdoLayer<mock::Mac>) -> usize { zdo.nwk().mac().tx_history().len() }
 
     /// Restore `short`/`ieee` as a child that has polled once.
     #[cfg(feature = "router")]
-    fn add_confirmed_child(zdo: &mut ZdoLayer<MockMac>, short: ShortAddress, ieee: IeeeAddress) {
+    fn add_confirmed_child(zdo: &mut ZdoLayer<mock::Mac>, short: ShortAddress, ieee: IeeeAddress) {
         let nwk = zdo.nwk_mut();
         assert!(nwk.restore_child(ieee, short, false, true, false, 8));
         assert_eq!(
@@ -1576,7 +1576,7 @@ mod tests {
 
     /// Whether `ieee` is still in the neighbor table.
     #[cfg(feature = "router")]
-    fn has_neighbor(zdo: &ZdoLayer<MockMac>, ieee: IeeeAddress) -> bool {
+    fn has_neighbor(zdo: &ZdoLayer<mock::Mac>, ieee: IeeeAddress) -> bool {
         zdo.nwk().neighbor_table().find_by_ieee(&ieee).is_some()
     }
 
@@ -1601,7 +1601,7 @@ mod tests {
     }
 
     /// A commissioned device holding a known-good `nwkUpdateId`.
-    fn test_zdo_on_channel(update_id: Option<u8>) -> ZdoLayer<MockMac> {
+    fn test_zdo_on_channel(update_id: Option<u8>) -> ZdoLayer<mock::Mac> {
         let mut zdo = test_zdo();
         let nib = zdo.nwk_mut().nib_mut();
         nib.logical_channel = START_CHANNEL;
@@ -1623,7 +1623,7 @@ mod tests {
     /// An accepted channel change waits for nwkNetworkBroadcastDeliveryTime
     /// (R22 §2.4.3.3.9): still on the old channel just before it, on the new
     /// one right after.
-    fn assert_switches_after_delivery_time(zdo: &mut ZdoLayer<MockMac>, from: u8, to: u8) {
+    fn assert_switches_after_delivery_time(zdo: &mut ZdoLayer<mock::Mac>, from: u8, to: u8) {
         assert_eq!(zdo.nwk().pending_channel_change(), Some(to));
         let start = zdo.nwk().mac().monotonic_micros();
         let deadline = start.strict_add(NETWORK_BROADCAST_DELIVERY_TIME_US);
@@ -1642,7 +1642,7 @@ mod tests {
     }
 
     /// The status of the `Mgmt_NWK_Update_rsp` the MAC sent last.
-    fn zdp_status(zdo: &ZdoLayer<MockMac>) -> Option<u8> {
+    fn zdp_status(zdo: &ZdoLayer<mock::Mac>) -> Option<u8> {
         let (cluster, body) = last_zdp_tx(zdo)?;
         assert_eq!(cluster, MGMT_NWK_UPDATE_RSP);
         octet(&body, 1)
@@ -1650,7 +1650,7 @@ mod tests {
 
     /// Deliver a unicast `Mgmt_NWK_Update_req` and return the response
     /// status.
-    fn nwk_update(zdo: &mut ZdoLayer<MockMac>, payload: &[u8]) -> Option<u8> {
+    fn nwk_update(zdo: &mut ZdoLayer<mock::Mac>, payload: &[u8]) -> Option<u8> {
         handle(zdo, &unicast(MGMT_NWK_UPDATE_REQ, payload));
         zdp_status(zdo)
     }
@@ -1659,7 +1659,7 @@ mod tests {
     const fn neighbor_ieee(index: u8) -> [u8; 8] { [0xC0, index, 0, 0, 0, 0, 0, 0x01] }
 
     /// Deliver a unicast binding request and return the response status.
-    fn bind_status(zdo: &mut ZdoLayer<MockMac>, cluster: u16, payload: &[u8]) -> Option<u8> {
+    fn bind_status(zdo: &mut ZdoLayer<mock::Mac>, cluster: u16, payload: &[u8]) -> Option<u8> {
         handle(zdo, &unicast(cluster, payload));
         let (rsp_cluster, body) = last_zdp_tx(zdo)?;
         assert_eq!(rsp_cluster, cluster | ZDP_RESPONSE_BIT);
@@ -2741,7 +2741,7 @@ mod tests {
     #[test]
     fn initial_transaction_sequence_number_is_seeded_per_device() {
         let seq_for = |ieee: [u8; 8]| {
-            let nwk = NwkLayer::new(MockMac::new(ieee), DeviceType::EndDevice);
+            let nwk = NwkLayer::new(mock::Mac::new(ieee), DeviceType::EndDevice);
             let mut zdo = ZdoLayer::new(ApsLayer::new(nwk));
             zdo.nwk_mut().nib_mut().ieee_address = ieee;
             zdo.next_seq()

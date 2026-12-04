@@ -2350,7 +2350,7 @@ pub(crate) mod tests {
             security::build_gpdf,
             types::{CommunicationMode, cmd},
         };
-        use zigbee_mac::mock::MockMac;
+        use zigbee_mac::mock;
 
         type TestProxy = Proxy<GP_PROXY_TABLE_ENTRIES, 4>;
         const SRC: u32 = 0x6A2B_3E41;
@@ -2361,7 +2361,7 @@ pub(crate) mod tests {
         const LAST: u32 = 1000 + 3 * STRIDE + 5;
         const FLOOR: u32 = 1000 + 3 * STRIDE + STRIDE - 1;
         const REPLAYED: [u32; 5] = [1000, 1001, 1000 + 3 * STRIDE, LAST, FLOOR];
-        let mut aes = MockMac::new([0; 8]);
+        let mut aes = mock::Mac::new([0; 8]);
 
         let mut gpdf = |proxy: &mut TestProxy, fc: u32, now_ms: u32| -> Option<GpdfOutcome> {
             let params = GpdfParams {

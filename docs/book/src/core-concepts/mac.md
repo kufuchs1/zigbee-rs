@@ -48,9 +48,9 @@ pub trait MacDriver {
         -> Result<(), MacError>;
 
     // PIB access
-    async fn mlme_get(&self, attr: PibAttribute)
-        -> Result<PibValue, MacError>;
-    async fn mlme_set(&mut self, attr: PibAttribute, value: PibValue)
+    async fn mlme_get(&self, attr: pib::Attribute)
+        -> Result<pib::Value, MacError>;
+    async fn mlme_set(&mut self, attr: pib::Attribute, value: pib::Value)
         -> Result<(), MacError>;
 
     // Polling (sleepy devices)
@@ -157,12 +157,12 @@ backend is behind a Cargo feature flag:
 | TLSR8258 router | `tlsr8258` (+ `hardware-aes`) | `TelinkRouterMac` = `SoftMacCore<TelinkRadioPhy, Parent<8, 8, 0>>` | only production `ParentMacDriver`; advertises router but not coordinator; shared-core image build/layout-checked only |
 | PHY6222/PHY6252 | `phy6222` (+ `phy6222-diag`) | `Phy6222SoftMac` = `SoftMacCore<Phy6222RadioPhy>` | End Device; PB-03F-Kit (PHY6252) join, interview, reporting, resume and SRAM-ISR ACK timing hardware-tested; EVK images build/layout only |
 | EFR32MG1 | `efr32` (+ `hardware-aes-efr32mg1`) | `Efr32Mac` = `SoftMacCore<Efr32RadioPhy, EndDevice, 1>` | End Device; build-, layout- and host-tested since the move to `SoftMacCore` (legacy hand-written MLME deleted); earlier TRÅDFRI path evidence predates the move, real OTA install open |
-| EFR32MG22/MG21 | `efr32mg22`, `efr32mg21` | `efr32s2::SoftMac` = `SoftMacCore<Efr32s2RadioPhy>` | End Device; MG22 (BRD4183A) ZHA join, interview, reporting, resume and EM2 polling hardware-tested; MG21 on the ZBT-1 joins ZHA as an always-on End Device (lab-tested); BRD4181A build-only |
-| Mock | `mock` | `MockMac` | host-only `ParentMacDriver`; router/coordinator/Trust-Center tests |
+| EFR32MG22/MG21 | `efr32mg22`, `efr32mg21` | `efr32s2::SoftMac` = `SoftMacCore<efr32s2::Phy>` | End Device; MG22 (BRD4183A) ZHA join, interview, reporting, resume and EM2 polling hardware-tested; MG21 on the ZBT-1 joins ZHA as an always-on End Device (lab-tested); BRD4181A build-only |
+| Mock | `mock` | `mock::Mac` | host-only `ParentMacDriver`; router/coordinator/Trust-Center tests |
 
 All real backends currently implement the End Device primitives. Only the
 shared `SoftMacCore` parent role (`SoftMacCore<P, Parent<..>>`, shipped as the
-TLSR8258 `TelinkRouterMac`) and `MockMac` implement the sealed
+TLSR8258 `TelinkRouterMac`) and `mock::Mac` implement the sealed
 `ParentMacDriver`. Both report
 `router: true` and `coordinator: false`; every other real backend uses
 `MacCapabilities::non_parent`. No production backend can currently advertise
@@ -213,21 +213,21 @@ backend is not a production recommendation.
 
 ## The Mock Backend
 
-The `mock` feature provides `MockMac` — a fully functional in-memory MAC
+The `mock` feature provides `mock::Mac` — a fully functional in-memory MAC
 implementation for testing:
 
 ```rust,ignore
-use zigbee_mac::mock::MockMac;
+use zigbee_mac::mock::Mac;
 
 // Create with a specific IEEE address
-let mac = MockMac::new([0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
+let mac = mock::Mac::new([0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77]);
 
 let device = ZigbeeDevice::builder(mac)
     .device_type(DeviceType::EndDevice)
     .build();
 ```
 
-`MockMac` simulates scan responses, association, and data transfer — useful for
+`mock::Mac` simulates scan responses, association, and data transfer — useful for
 integration tests and CI pipelines where no radio hardware is available.
 
 ## Writing Your Own `MacDriver`
@@ -290,12 +290,12 @@ impl MacDriver for MyRadioMac {
         start_requires_parent_capability(&req)
     }
 
-    async fn mlme_get(&self, attr: PibAttribute) -> Result<PibValue, MacError> {
+    async fn mlme_get(&self, attr: pib::Attribute) -> Result<pib::Value, MacError> {
         // Read PIB attribute from your stored state or hardware registers
         todo!()
     }
 
-    async fn mlme_set(&mut self, attr: PibAttribute, value: PibValue) -> Result<(), MacError> {
+    async fn mlme_set(&mut self, attr: pib::Attribute, value: pib::Value) -> Result<(), MacError> {
         // Write PIB attribute to your stored state and configure hardware
         todo!()
     }
@@ -342,7 +342,7 @@ impl MacDriver for MyRadioMac {
 > frame-pending indirect delivery — the in-tree references are the shared
 > `SoftMacCore` parent role (`zigbee-mac/src/soft_mac/parent.rs`, used by the
 > TLSR8258 router over `zigbee-mac/src/telink/radio_phy.rs`) and the host
-> `MockMac`.
+> `mock::Mac`.
 
 ## MAC Primitives Reference
 
@@ -477,12 +477,12 @@ pub enum MacError {
 }
 ```
 
-## PibAttribute & PibValue — The MAC Configuration Interface
+## pib::Attribute & pib::Value — The MAC Configuration Interface
 
 The NWK layer configures the MAC through PIB (PAN Information Base) get/set
 operations.  This is the standard IEEE 802.15.4 configuration mechanism.
 
-### PibAttribute Reference
+### pib::Attribute Reference
 
 #### Addressing (set during join)
 
@@ -535,12 +535,12 @@ Further attributes: `MacAutoRequest` (0x42), `MacMaxFrameTotalWaitTime`
 | `PhyCcaMode` | 0x03 | Clear Channel Assessment mode |
 | `PhyCurrentPage` | 0x04 | Channel page (always 0 for 2.4 GHz) |
 
-### PibValue
+### pib::Value
 
-`PibValue` is a tagged union for PIB get/set operations:
+`pib::Value` is a tagged union for PIB get/set operations:
 
 ```rust,ignore
-pub enum PibValue {
+pub enum pib::Value {
     Bool(bool),
     U8(u8),
     U16(u16),
@@ -549,7 +549,7 @@ pub enum PibValue {
     ShortAddress(ShortAddress),
     PanId(PanId),
     ExtendedAddress(IeeeAddress),
-    Payload(PibPayload),           // Variable-length beacon payload (max 52 bytes)
+    Payload(pib::Payload),           // Variable-length beacon payload (max 52 bytes)
 }
 ```
 
@@ -576,7 +576,7 @@ pub trait ParentMacDriver: MacDriver + sealed::SealedParent {}
 
 `ParentMacDriver` is implemented only by backends that can truthfully parent
 (the shared `SoftMacCore<P, Parent<..>>` role, used by the TLSR8258
-`TelinkRouterMac`, and the host `MockMac`). Because
+`TelinkRouterMac`, and the host `mock::Mac`). Because
 its supertrait `sealed::SealedParent` can only be named inside `zigbee-mac`, the
 trait can be implemented **only by in-tree, reviewed MAC backends** — an
 arbitrary downstream crate cannot forge the capability to unlock router

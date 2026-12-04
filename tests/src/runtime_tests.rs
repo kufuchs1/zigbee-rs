@@ -1,13 +1,13 @@
 //! Tests for the runtime: builder API, NV storage, power management.
 
 use core::mem::MaybeUninit;
-use zigbee_mac::mock::MockMac;
+use zigbee_mac::mock;
 use zigbee_nwk::DeviceType;
 use zigbee_runtime::{nv_storage::*, power::*, *};
 use zigbee_types::*;
 use zigbee_zcl::{ClusterId, DeviceId};
 
-fn make_mock() -> MockMac { MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]) }
+fn make_mock() -> mock::Mac { mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]) }
 
 // ── Builder Tests ────────────────────────────────────
 
