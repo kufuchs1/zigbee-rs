@@ -6,7 +6,8 @@
 //!     [--app-start <A>] [--app-end <B>]
 //!     packages the application: writes the GBL (plain GBL3 for the Gecko
 //!     UART/XMODEM bootloader) and, with --elf-out, the ELF with vector
-//!     word 13 pointing at the properties. --baudrate writes the Nabu Casa
+//!     word 13 pointing at the properties. --app-start may move the
+//!     application up, never into the bootloader. --baudrate writes the Nabu Casa
 //!     metadata record for that line rate; --metadata stores a file as it is.
 //! clear --out <GBL> [--from <A>] [--to <B>]
 //!     writes a GBL that only erases [A, B) (default: the NV window), e.g.
@@ -178,6 +179,13 @@ where
     let elf_path = options.text("--elf").ok_or("--elf is required")?;
     let out = options.text("--out").ok_or("--out is required")?;
     let start = options.number("--app-start", defaults.target.app_space_start)?;
+    // Never the bootloader below the application space.
+    if start < defaults.target.app_space_start {
+        return Err(format!(
+            "--app-start {start:#010x} lies in the bootloader below {:#010x}",
+            defaults.target.app_space_start
+        ));
+    }
     let app_end = options.number("--app-end", defaults.app_end)?;
     let target = GeckoTarget::new(start, defaults.target.flash_end, defaults.target.sram.clone());
     let metadata = match (options.text("--metadata"), options.text("--baudrate")) {

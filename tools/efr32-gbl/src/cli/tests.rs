@@ -84,6 +84,20 @@ fn clear_never_reaches_the_bootloader() {
 }
 
 #[test]
+fn app_never_reaches_the_bootloader() {
+    let dir = directory("app-start");
+    let (input, gbl) = (dir.join("in.elf"), dir.join("out.gbl"));
+    assert_ok!(fs::write(&input, elf(&[(1, BASE, &app13_unpatched())])));
+    for start in ["0x08000000", "0x08005ffc"] {
+        let refused =
+            run(arguments(&["app", "--elf", &text(&input), "--out", &text(&gbl), "--app-start", start]), &DEFAULTS);
+        assert!(refused.is_err_and(|error| error.contains("bootloader")), "{start}");
+    }
+    assert!(!gbl.exists(), "nothing written");
+    fs::remove_dir_all(&dir).unwrap_or_default();
+}
+
+#[test]
 fn bad_command_lines_print_the_usage() {
     let usage = DEFAULTS.usage();
     assert_eq!(run(arguments(&[]), &DEFAULTS), Err(usage.clone()));
