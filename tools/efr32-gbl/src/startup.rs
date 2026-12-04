@@ -2,7 +2,7 @@
 //! `ApplicationProperties_t` and the checks the bootloader makes before it
 //! starts an application.
 
-use crate::{failure::GblError, word};
+use crate::{checksum::crc32, failure::GblError, word};
 use alloc::format;
 use core::ops::Range;
 
@@ -27,11 +27,33 @@ pub const CORE_VECTORS_LEN: usize = 64;
 /// `APPLICATION_SIGNATURE_NONE`.
 pub const SIGNATURE_NONE: u32 = 0;
 
+/// `APPLICATION_SIGNATURE_CRC32`.
+///
+/// The word at `signatureLocation` is the CRC-32 (IEEE, zlib) of every byte
+/// from the start of the application up to it, little endian. The
+/// bootloader checks it at every start
+/// (`bootload_verifyApplication`: the CRC register over the application
+/// and the stored CRC must end at the residue `0xDEBB20E3`) and stays in
+/// its menu when it fails.
+pub const SIGNATURE_CRC32: u32 = 2;
+
+/// What a linker leaves in the CRC-32 slot of an application with
+/// [`SIGNATURE_CRC32`] until [`prepare_app_image`] stores the CRC there:
+/// `"CRC?"`.
+pub const CRC_SLOT_PLACEHOLDER: u32 = u32::from_le_bytes(*b"CRC?");
+
+/// The CRC-32 (zlib) of a block that ends with its own CRC-32, little
+/// endian: the bootloader's residue `0xDEBB20E3` after the final XOR.
+pub const CRC32_RESIDUE: u32 = 0x2144_DF1C;
+
 /// Offset of `ApplicationData_t` in `ApplicationProperties_t`.
 const APP_OFFSET: usize = 28;
 
 /// Offset of `signatureType` in `ApplicationProperties_t`.
 const SIGNATURE_TYPE_OFFSET: usize = 20;
+
+/// Offset of `signatureLocation` in `ApplicationProperties_t`.
+pub const SIGNATURE_LOCATION_OFFSET: usize = 24;
 
 /// Offset of `structVersion` in `ApplicationProperties_t`.
 const STRUCT_VERSION_OFFSET: usize = 16;
@@ -93,13 +115,15 @@ impl ApplicationData {
 #[non_exhaustive]
 pub struct Properties {
     /// Bus address of the record.
-    pub address:        u32,
+    pub address:            u32,
     /// `app`.
-    pub app:            ApplicationData,
+    pub app:                ApplicationData,
+    /// `signatureLocation`.
+    pub signature_location: u32,
     /// `signatureType`.
-    pub signature_type: u32,
+    pub signature_type:     u32,
     /// `structVersion`: major in the low byte, minor in the next.
-    pub struct_version: u32,
+    pub struct_version:     u32,
 }
 
 impl Properties {
@@ -110,10 +134,11 @@ impl Properties {
             return None;
         }
         Some(Self {
-            address:        word::address(base, at)?,
-            app:            ApplicationData::from_bytes(record.get(APP_OFFSET..)?)?,
-            signature_type: word::read(record, SIGNATURE_TYPE_OFFSET)?,
-            struct_version: word::read(record, STRUCT_VERSION_OFFSET)?,
+            address:            word::address(base, at)?,
+            app:                ApplicationData::from_bytes(record.get(APP_OFFSET..)?)?,
+            signature_location: word::read(record, SIGNATURE_LOCATION_OFFSET)?,
+            signature_type:     word::read(record, SIGNATURE_TYPE_OFFSET)?,
+            struct_version:     word::read(record, STRUCT_VERSION_OFFSET)?,
         })
     }
 }
@@ -155,6 +180,8 @@ impl GeckoTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GeckoBoot {
+    /// The CRC-32 the bootloader checks, for [`SIGNATURE_CRC32`].
+    pub image_crc:    Option<u32>,
     /// Vector word 0.
     pub initial_sp:   u32,
     /// The properties vector word 13 points at.
@@ -208,7 +235,70 @@ pub fn prepare_app_image(image: &mut [u8], base: u32, ram: &Range<u32>) -> Resul
     }
     word::write(image, at, properties.address)
         .ok_or(GblError::BadVectorTable("image shorter than the core vectors"))?;
+    if properties.signature_type == SIGNATURE_CRC32 {
+        return store_crc32(image, base, properties);
+    }
     Ok(properties)
+}
+
+/// Stores the CRC-32 of an application with [`SIGNATURE_CRC32`] in the last
+/// word of `image` (loaded at `base`), the slot its linker reserved with
+/// [`CRC_SLOT_PLACEHOLDER`], and that slot's address in the record's
+/// `signatureLocation`. The CRC covers every byte before the slot, word 13
+/// and `signatureLocation` included, so it is stored last.
+///
+/// Packaging an image a second time finds the CRC already in the slot and
+/// leaves it.
+///
+/// # Errors
+///
+/// [`GblError::CrcSlot`]: the image does not end with the slot, or the
+/// record names another location.
+fn store_crc32(image: &mut [u8], base: u32, properties: Properties) -> Result<Properties, GblError> {
+    let fail = |what: String| Err(GblError::CrcSlot(what));
+    let Some(slot) = image.len().checked_sub(4).filter(|slot| slot.is_multiple_of(4)) else {
+        return fail("the image does not end with a word-aligned CRC-32 slot".into());
+    };
+    let (Some(location), Some(record)) = (word::address(base, slot), word::offset(base, properties.address)) else {
+        return fail("the CRC-32 slot lies outside the address space".into());
+    };
+    if record.saturating_add(APP_PROPERTIES_LEN) > slot {
+        return fail("the ApplicationProperties_t overlaps the CRC-32 slot".into());
+    }
+    let field = record.saturating_add(SIGNATURE_LOCATION_OFFSET);
+    let current = word::read(image, field).unwrap_or(u32::MAX);
+    if current != 0 && current != location {
+        return fail(format!("signatureLocation is {current:#010x}, not 0 or the last word {location:#010x}"));
+    }
+    if word::write(image, field, location).is_none() {
+        return fail("signatureLocation lies outside the image".into());
+    }
+    let crc = crc32(image.get(..slot).unwrap_or_default());
+    let found = word::read(image, slot).unwrap_or(u32::MAX);
+    if found != CRC_SLOT_PLACEHOLDER && found != crc {
+        return fail(format!(
+            "the last word is {found:#010x}: neither the CRC-32 slot ({CRC_SLOT_PLACEHOLDER:#010x}, \"CRC?\") nor the \
+             CRC-32 of the image {crc:#010x}"
+        ));
+    }
+    if word::write(image, slot, crc).is_none() {
+        return fail("the CRC-32 slot lies outside the image".into());
+    }
+    Ok(Properties { signature_location: location, ..properties })
+}
+
+/// Whether the CRC-32 of an application with [`SIGNATURE_CRC32`] holds.
+///
+/// As the bootloader checks it: over `image` (loaded at `base`) from its
+/// start up to and including the word at `location`. A location outside the
+/// image or below its first byte fails.
+#[inline]
+#[must_use = "it only checks the image"]
+pub fn crc32_holds(image: &[u8], base: u32, location: u32) -> bool {
+    word::offset(base, location)
+        .and_then(|at| at.checked_add(4))
+        .and_then(|end| image.get(..end))
+        .is_some_and(|covered| crc32(covered) == CRC32_RESIDUE)
 }
 
 /// The checks of the Gecko bootloader's `bootload_verifyApplication` for an
@@ -224,7 +314,9 @@ pub fn prepare_app_image(image: &mut [u8], base: u32, ram: &Range<u32>) -> Resul
 ///   pointing at the properties magic;
 /// - struct version major 1 (`APPLICATION_PROPERTIES_VERSION_MAJOR` of every
 ///   GSDK 3.x and 4.x bootloader);
-/// - signature type NONE: the bootloader starts it without verification.
+/// - signature type NONE (the bootloader starts it without verification) or
+///   CRC-32 ([`SIGNATURE_CRC32`]: the CRC-32 at `signatureLocation` must cover
+///   the image from its start, as the bootloader checks it at every start).
 ///
 /// `image` is the program data at `base`, which must be the start of the
 /// application space.
@@ -264,8 +356,18 @@ pub fn gecko_boot_check(image: &[u8], base: u32, target: &GeckoTarget) -> Result
     if properties.struct_version & 0xFF != 1 {
         return fail(format!("ApplicationProperties_t version {:#06x}: major must be 1", properties.struct_version));
     }
-    if properties.signature_type != SIGNATURE_NONE {
-        return fail(format!("signature type {} needs verification by the bootloader", properties.signature_type));
-    }
-    Ok(GeckoBoot { initial_sp: sp, properties, reset_vector: reset })
+    let image_crc = match properties.signature_type {
+        SIGNATURE_NONE => None,
+        SIGNATURE_CRC32 => {
+            if !crc32_holds(image, base, properties.signature_location) {
+                return fail(format!(
+                    "the CRC-32 at signatureLocation {:#010x} does not match the image",
+                    properties.signature_location
+                ));
+            }
+            word::offset(base, properties.signature_location).and_then(|at| word::read(image, at))
+        },
+        other => return fail(format!("signature type {other} needs verification by the bootloader")),
+    };
+    Ok(GeckoBoot { image_crc, initial_sp: sp, properties, reset_vector: reset })
 }

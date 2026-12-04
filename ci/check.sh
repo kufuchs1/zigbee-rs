@@ -86,8 +86,42 @@ run cargo test --locked -p zigbee-tests
 run cargo test --locked -p zigbee-tests --all-features
 
 # ---- The GBL packager of the Gecko-bootloader images ----------------------
-# The stock-GBL test runs when EFR32_GBL_STOCK_DONGLE_M names the pinned file.
 run cargo test --locked -p efr32-gbl
+# The stock SONOFF Dongle-M GBL (not redistributed; pinned by commit and
+# SHA-256): the writer must reproduce it byte for byte and its application
+# must pass the start-up check ours pass. EFR32_GBL_STOCK_DONGLE_M names a
+# local copy; without it the pinned file is downloaded once into the target
+# directory. A failed download only notes the skip; a different file or a
+# failed test fails.
+STOCK_SHA256=44b81c1ecf81032b98d625388ae44c10d7c8a6abd1dcea10b2e2d934d7a311fa
+STOCK_URL=https://raw.githubusercontent.com/iHost-Open-Source-Project/hassio-ihost-sonoff-dongle-flasher/136ab2fe736a1e5e9c880c2334d2c95adf1e2f25/firmware-build/donglem_mg24_zigbee_stable_1.0.0_115200_7.4.5.gbl
+STOCK_TEST=gbl::tests::stock_dongle_m_gbl_round_trips_and_passes_the_start_up_check
+STOCK="${EFR32_GBL_STOCK_DONGLE_M:-}"
+if [ -z "$STOCK" ]; then
+    STOCK_DIR="${CARGO_TARGET_DIR:-target}/stock-gbl"
+    STOCK="$STOCK_DIR/donglem-stock-7.4.5.gbl"
+    mkdir -p "$STOCK_DIR"
+    if [ ! -s "$STOCK" ]; then
+        if curl -fsSL --retry 3 -o "$STOCK.part" "$STOCK_URL" 2>/dev/null; then
+            mv "$STOCK.part" "$STOCK"
+        else
+            rm -f "$STOCK.part"
+            STOCK=""
+        fi
+    fi
+fi
+# The pinned test, which must run (not return early) and pass.
+stock_gbl_test() {
+    EFR32_GBL_STOCK_DONGLE_M="$1" cargo test --locked -p efr32-gbl --lib -- --exact "$STOCK_TEST" 2>&1 \
+        | tee /dev/stderr | grep -q "test result: ok. 1 passed" \
+        && cargo run --quiet --locked -p efr32-gbl -- parse "$1" | grep -q "program 0x08006000..0x08043754"
+}
+if [ -n "$STOCK" ]; then
+    run sh -c "echo '$STOCK_SHA256  $STOCK' | sha256sum -c -"
+    run stock_gbl_test "$STOCK"
+else
+    echo "note  stock Dongle-M GBL not available (set EFR32_GBL_STOCK_DONGLE_M or allow raw.githubusercontent.com): its round trip is skipped"
+fi
 
 # ---- EFR32MG24: HAL host tests (register maps, radio tables, SE framing) ---
 for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,isr-ack efr32mg24-pa20,hfxo-39mhz \

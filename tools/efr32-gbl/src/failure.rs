@@ -20,6 +20,9 @@ pub enum GblError {
     BadHeader,
     /// The vector table of the image cannot start.
     BadVectorTable(&'static str),
+    /// The CRC-32 slot of an application with `APPLICATION_SIGNATURE_CRC32`
+    /// is not where the CRC can go.
+    CrcSlot(String),
     /// The ELF file cannot be read.
     Elf(&'static str),
     /// The resident bootloader would not start the image.
@@ -56,6 +59,7 @@ impl fmt::Display for GblError {
             },
             Self::BadHeader => f.write_str("not a GBL3 file (bad header tag or version)"),
             Self::BadVectorTable(what) => write!(f, "vector table: {what}"),
+            Self::CrcSlot(what) => write!(f, "CRC-32 signature: {what}"),
             Self::Elf(what) => write!(f, "ELF: {what}"),
             Self::GeckoBoot(what) => write!(f, "Gecko bootloader check: {what}"),
             Self::Layout(what) => write!(f, "layout: {what}"),

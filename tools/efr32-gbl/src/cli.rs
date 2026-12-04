@@ -6,7 +6,8 @@
 //!     [--app-start <A>] [--app-end <B>]
 //!     packages the application: writes the GBL (plain GBL3 for the Gecko
 //!     UART/XMODEM bootloader) and, with --elf-out, the ELF with vector
-//!     word 13 pointing at the properties. --app-start may move the
+//!     word 13 pointing at the properties (and, for a CRC-32 signature,
+//!     signatureLocation and the CRC in the image's last word). --app-start may move the
 //!     application up, never into the bootloader. --baudrate writes the Nabu Casa
 //!     metadata record for that line rate; --metadata stores a file as it is.
 //! clear --out <GBL> [--from <A>] [--to <B>]
@@ -206,9 +207,14 @@ where
         write(path, &package.elf)?;
     }
     let props = package.properties;
+    let check = if props.signature_type == startup::SIGNATURE_CRC32 {
+        format!("CRC-32 {:#010x} at {:#010x}", package.boot.image_crc.unwrap_or_default(), props.signature_location)
+    } else {
+        "none".into()
+    };
     Ok(format!(
         "{out}: image {:#010x}..{:#010x} ({} B), properties at {:#010x} v{:#06x}, app type {:#x} version {:#010x}, \
-         product ID {}, metadata {}, GBL {} B (plain, unsigned)",
+         product ID {}, application check {check}, metadata {}, GBL {} B (plain, unsigned)",
         package.base,
         word::end(package.base, package.image.len()),
         package.image.len(),
@@ -283,9 +289,14 @@ fn describe(path: &str, defaults: &Defaults<'_>) -> Result<String, String> {
     match gbl::program_image(&parsed) {
         Some((base, image)) if base == target.app_space_start => {
             let boot = startup::gecko_boot_check(&image, base, target).map_err(|error| error.to_string())?;
+            let signature = if boot.properties.signature_type == startup::SIGNATURE_CRC32 {
+                format!("CRC-32 at {:#010x}", boot.properties.signature_location)
+            } else {
+                "NONE".into()
+            };
             line(format!(
                 "  Gecko start-up check (application space {:#010x}): SP {:#010x}, reset {:#010x}, properties at \
-                 {:#010x} v{:#06x}, signature NONE: ok",
+                 {:#010x} v{:#06x}, signature {signature}: ok",
                 target.app_space_start,
                 boot.initial_sp,
                 boot.reset_vector,

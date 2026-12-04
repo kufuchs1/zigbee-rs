@@ -24,9 +24,13 @@
 //! it against the resident bootloader's start-up rules ([`startup`]): the
 //! program data must lie in the application window (never in the bootloader
 //! below it nor in an NV window above it), carry exactly one
-//! `ApplicationProperties_t`, and vector word 13 must point at it. The ELF
-//! comes back with that word set, so the `.elf`, `.bin`, `.hex` and `.gbl` of a
-//! build hold the same image.
+//! `ApplicationProperties_t`, and vector word 13 must point at it. An
+//! application that declares a CRC-32 signature (`APPLICATION_SIGNATURE_CRC32`)
+//! ends with the slot for it: the packager stores the CRC there, so the
+//! bootloader checks the whole image at every start and stays in its menu
+//! when any part is missing or changed. The ELF comes back with those words
+//! set, so the `.elf`, `.bin`, `.hex` and `.gbl` of a build hold the same
+//! image.
 //!
 //! Restored from zigbee-rs commit 09c82238 (`tools/efr32-gbl`) without the
 //! ZRHP build record; the CLI is [`cli`].

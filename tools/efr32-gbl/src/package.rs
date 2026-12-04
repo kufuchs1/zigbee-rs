@@ -39,8 +39,12 @@ pub struct Package {
 /// The image must start exactly at the application space and end at or
 /// below `app_end`: nothing goes into the bootloader below it or the NV
 /// window above it. Vector word 13 is set to the single
-/// `ApplicationProperties_t`, which must declare no signature. The written
-/// GBL is parsed back and its program data compared with the image.
+/// `ApplicationProperties_t`, which must declare no signature or a CRC-32
+/// one ([`startup::SIGNATURE_CRC32`]); for a CRC-32 the image must end with
+/// the slot for it, which is filled with the CRC of everything before it
+/// (word 13 and `signatureLocation` included). The written GBL is parsed back
+/// and its program data compared with the image, and the ELF comes back
+/// with the same words patched.
 ///
 /// # Errors
 ///
@@ -77,6 +81,15 @@ pub fn package(elf: &[u8], target: &GeckoTarget, app_end: u32, metadata: Option<
     let vector = word::address(base, startup::APP_PROPERTIES_VECTOR_WORD * 4)
         .ok_or(GblError::BadVectorTable("vector word 13 outside the address space"))?;
     elf::patch_word(&mut patched, vector, properties.address)?;
+    if properties.signature_type == startup::SIGNATURE_CRC32 {
+        let field = word::address(properties.address, startup::SIGNATURE_LOCATION_OFFSET)
+            .ok_or_else(|| GblError::CrcSlot("signatureLocation outside the address space".into()))?;
+        let slot = word::offset(base, properties.signature_location)
+            .and_then(|at| word::read(&image, at))
+            .ok_or_else(|| GblError::CrcSlot("the CRC-32 slot lies outside the image".into()))?;
+        elf::patch_word(&mut patched, field, properties.signature_location)?;
+        elf::patch_word(&mut patched, properties.signature_location, slot)?;
+    }
     if elf::flash_image(&patched, &(0..FLASH_LIMIT))? != (base, image.clone()) {
         return Err(GblError::Layout("the patched ELF does not load the image".into()));
     }
