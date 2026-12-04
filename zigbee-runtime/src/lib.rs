@@ -1671,7 +1671,9 @@ impl<M: MacDriver, R: role::ParentRole> ZigbeeDevice<M, R> {
                     delivered: true,
                 })
             },
-            Ok(zigbee_nwk::LeaveRequestDelivery::Indirect) => {
+            // Queued until the child polls (or a later delivery form): the
+            // removal stays pending.
+            Ok(_queued) => {
                 let attempts = table.record_removal_failure(&child_address)?;
                 store.store(&table)?;
                 self.mark_child_table_persisted();
@@ -2297,7 +2299,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         &self,
         previous: Option<&child_store::PersistentChildTable>,
     ) -> Result<child_store::PersistentChildTable, child_store::ChildStoreError> {
-        use zigbee_nwk::neighbor::{NeighborDeviceType, Relationship};
+        use zigbee_nwk::neighbor::{self, Relationship};
 
         // The snapshot is bound to the network these children belong to, so a
         // later restore can reject a table left over from a previous network.
@@ -2327,7 +2329,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 short_address:        entry.network_address.get(),
                 rx_on_when_idle:      entry.rx_on_when_idle,
                 security_capable:     entry.security_capable,
-                is_router:            entry.device_type == NeighborDeviceType::Router,
+                is_router:            entry.device_type == neighbor::DeviceType::Router,
                 end_device_timeout:   entry.end_device_timeout,
                 removal_pending:      pending.is_some_and(|child| child.removal_pending),
                 removal_attempts:     pending.map_or(0, |child| child.removal_attempts),
@@ -3281,6 +3283,8 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 | NwkCommandOutcome::EndDeviceTimeoutRequest { ieee: _, requested_timeout: _, src: _ }
                 | NwkCommandOutcome::LeaveRequested { rejoin: _, remove_children: _, src: _ }
                 | NwkCommandOutcome::ParentLeft { src: _ } => NwkLifecyclePersistence::SecurityState,
+                // An outcome of a later NWK revision touches no child state.
+                _unknown => NwkLifecyclePersistence::SecurityState,
             };
             #[cfg(not(feature = "router"))]
             let persistence = NwkLifecyclePersistence::SecurityState;
@@ -3509,24 +3513,22 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         }
 
         let update_status = Self::child_update_status(Some(secured));
-        match delivery {
-            zigbee_nwk::RejoinResponseDelivery::Direct => {
-                if let Err(error) =
-                    self.notify_trust_center_of_child(device_address, assigned_address, update_status).await
-                {
-                    log::warn!("[Runtime] Rejoin Update-Device failed: {error:?}");
-                }
-            },
-            zigbee_nwk::RejoinResponseDelivery::Indirect => {
-                if let Err(error) =
-                    self.queue_pending_child_update(request_address, device_address, assigned_address, update_status)
-                {
-                    log::warn!("[Runtime] Cannot defer Rejoin Update-Device: {error:?}");
-                    if !was_existing {
-                        self.bdb.zdo_mut().aps_mut().nwk_mut().remove_neighbor(assigned_address);
-                    }
-                }
-            },
+        // Sent at once: the Trust Center hears of the child now; otherwise
+        // (queued until the child polls) the update waits for the delivery.
+        if delivery == zigbee_nwk::RejoinResponseDelivery::Direct {
+            if let Err(error) = self.notify_trust_center_of_child(device_address, assigned_address, update_status).await
+            {
+                log::warn!("[Runtime] Rejoin Update-Device failed: {error:?}");
+            }
+            return;
+        }
+        if let Err(error) =
+            self.queue_pending_child_update(request_address, device_address, assigned_address, update_status)
+        {
+            log::warn!("[Runtime] Cannot defer Rejoin Update-Device: {error:?}");
+            if !was_existing {
+                self.bdb.zdo_mut().aps_mut().nwk_mut().remove_neighbor(assigned_address);
+            }
         }
     }
 
@@ -3657,6 +3659,8 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 R::service_parent_nwk_outcome(self, ParentNwkOutcome::ChildAddressConflict { child, ieee }).await;
                 None
             },
+            // An outcome of a later NWK revision has no runtime procedure.
+            _unknown => None,
         }
     }
 
@@ -3733,6 +3737,8 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                         zigbee_nwk::IndirectFrameKind::NetworkKeyUpdate(sequence) => {
                             self.complete_child_network_key_forwarding(child, sequence);
                         },
+                        // A kind of a later NWK revision needs no follow-up.
+                        _unknown => {},
                     }
                 }
                 Ok(())
@@ -4202,6 +4208,8 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 zigbee_nwk::DeviceType::Coordinator => capabilities.coordinator,
                 zigbee_nwk::DeviceType::Router => capabilities.router,
                 zigbee_nwk::DeviceType::EndDevice => false,
+                // A logical type of a later NWK revision is not a known parent.
+                _unknown => false,
             }
     }
 
@@ -8239,10 +8247,10 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 /// helper — it never touches the `MacDriver`, so it is compiled once instead
 /// of being monomorphised into every backend's async receive future, the same
 /// codegen boundary the synchronous ZCL dispatcher relies on. The two
-/// [`NwkIndication`](zigbee_nwk::nlde::NwkIndication) arms differ only in how
+/// [`NwkIndication`](zigbee_nwk::nlde::NwkIndication) forms differ only in how
 /// the payload is stored (borrowed from the MAC buffer vs owned after
-/// decryption); folding them into a single copy+unpack removes the duplicated
-/// arm from the receive future. Returns `None` when the frame carried no
+/// decryption); one copy+unpack through its borrowed view keeps a single
+/// path in the receive future. Returns `None` when the frame carried no
 /// NLDE-DATA payload (a dropped frame), matching the former inline `None` arm.
 #[inline(never)]
 fn unpack_nwk_indication(
@@ -8250,24 +8258,15 @@ fn unpack_nwk_indication(
     nwk_indication: Option<NwkIndication<'_>>,
 ) -> Option<(ShortAddress, ShortAddress, bool, IncomingNwkSecurity, usize)> {
     let nwk = nwk_indication?;
-    let (len, dst, src, security_use, security_source, src_ieee) = match nwk {
-        NwkIndication::Borrowed(data) => (
-            copy_into_scratch(scratch_nwk, data.payload)?,
-            data.dst_addr,
-            data.src_addr,
-            data.security_use,
-            data.security_source,
-            data.src_ieee,
-        ),
-        NwkIndication::Owned(data) => (
-            copy_into_scratch(scratch_nwk, data.payload.as_slice())?,
-            data.dst_addr,
-            data.src_addr,
-            data.security_use,
-            data.security_source,
-            data.src_ieee,
-        ),
-    };
+    let data = nwk.as_borrowed();
+    let (len, dst, src, security_use, security_source, src_ieee) = (
+        copy_into_scratch(scratch_nwk, data.payload)?,
+        data.dst_addr,
+        data.src_addr,
+        data.security_use,
+        data.security_source,
+        data.src_ieee,
+    );
     // The auxiliary security header names the last hop; the NWK header
     // extended source (when present) names the end-to-end originator that
     // APS must authenticate commands such as Update-Device against.
@@ -8398,7 +8397,7 @@ mod runtime_scratch_tests {
 mod receive_stage_helper_tests {
     use super::*;
     use zigbee_aps::apsde::IncomingNwkSecurity;
-    use zigbee_nwk::nlde::{NldeDataIndication, NldeDataIndicationOwned, NwkIndication};
+    use zigbee_nwk::nlde::{self, NwkIndication};
 
     const DST: ShortAddress = ShortAddress::new(0x1234);
     const SRC: ShortAddress = ShortAddress::new(0xABCD);
@@ -8406,28 +8405,20 @@ mod receive_stage_helper_tests {
 
     fn borrowed(payload: &[u8]) -> NwkIndication<'_> { NwkIndication::Borrowed(data_indication(payload)) }
 
-    fn data_indication(payload: &[u8]) -> NldeDataIndication<'_> {
-        NldeDataIndication {
-            dst_addr: DST,
-            src_addr: SRC,
-            payload,
-            lqi: 200,
-            security_use: true,
-            security_source: Some(SRC_IEEE),
-            src_ieee: None,
-        }
+    fn data_indication(payload: &[u8]) -> nlde::DataIndication<'_> {
+        nlde::DataIndication::new(DST, 200, payload, Some(SRC_IEEE), true, SRC, None)
     }
 
     fn owned(payload: &[u8]) -> Option<NwkIndication<'static>> {
-        Some(NwkIndication::Owned(NldeDataIndicationOwned {
-            dst_addr:        DST,
-            src_addr:        SRC,
-            payload:         heapless::Vec::from_slice(payload).ok()?,
-            lqi:             200,
-            security_use:    true,
-            security_source: Some(SRC_IEEE),
-            src_ieee:        None,
-        }))
+        Some(NwkIndication::Owned(nlde::DataIndicationOwned::new(
+            DST,
+            200,
+            heapless::Vec::from_slice(payload).ok()?,
+            Some(SRC_IEEE),
+            true,
+            SRC,
+            None,
+        )))
     }
 
     /// The `Borrowed` (unsecured, MAC-buffer) and `Owned` (decrypted) arms must
@@ -8457,8 +8448,9 @@ mod receive_stage_helper_tests {
         const ORIGINATOR: IeeeAddress = [9, 9, 9, 9, 9, 9, 9, 9];
         let data = [0x01];
         let mut buf = [0_u8; 128];
-        let indication =
-            NwkIndication::Borrowed(NldeDataIndication { src_ieee: Some(ORIGINATOR), ..data_indication(&data) });
+        let mut relayed = data_indication(&data);
+        relayed.src_ieee = Some(ORIGINATOR);
+        let indication = NwkIndication::Borrowed(relayed);
 
         let (_, _, _, security, _) = assert_some!(unpack_nwk_indication(&mut buf, Some(indication)));
 
@@ -8866,7 +8858,7 @@ mod resume_tests {
         DeviceType,
         conflict::NETWORK_BROADCAST_DELIVERY_TIME_US,
         frames::{LeaveCommand, NetworkStatusCommand, NwkCommandId, NwkFrameType, NwkHeader},
-        security::{NwkSecurity, NwkSecurityHeader},
+        security::{self, NwkSecurityHeader},
     };
     #[cfg(feature = "router")]
     use zigbee_nwk::{conflict::MAX_BROADCAST_JITTER_US, routing::ConcentratorType, security::NWK_AUX_HEADER_LEN};
@@ -10818,10 +10810,10 @@ mod resume_tests {
         // the unsecured Trust Center rejoin request.
         for secured in assert_some!(history.get(..2)) {
             let (secured_request, _) = assert_some!(NwkHeader::parse(secured.payload.as_slice()));
-            assert!(secured_request.frame_control.security);
+            assert!(secured_request.frame_control.security());
         }
         let (tc_request, _) = assert_some!(NwkHeader::parse(assert_some!(history.get(2)).payload.as_slice()));
-        assert!(!tc_request.frame_control.security);
+        assert!(!tc_request.frame_control.security());
         assert_eq!(assert_some!(device.bdb().zdo().nwk().security().active_key()).key, CURRENT_KEY);
     }
 
@@ -10883,10 +10875,10 @@ mod resume_tests {
         // the unsecured Trust Center rejoin request.
         for secured in assert_some!(history.get(..2)) {
             let (secured_request, _) = assert_some!(NwkHeader::parse(secured.payload.as_slice()));
-            assert!(secured_request.frame_control.security);
+            assert!(secured_request.frame_control.security());
         }
         let (tc_request, _) = assert_some!(NwkHeader::parse(assert_some!(history.get(2)).payload.as_slice()));
-        assert!(!tc_request.frame_control.security);
+        assert!(!tc_request.frame_control.security());
         let persisted = assert_some!(assert_ok!(store.load()));
         assert_eq!(persisted.network_key, CURRENT_KEY);
         assert_eq!(persisted.short_address, NEW_SHORT.get());
@@ -10966,7 +10958,7 @@ mod resume_tests {
 
         let history = device.mac().tx_history();
         let (request, _) = assert_some!(NwkHeader::parse(assert_some!(history.first()).payload.as_slice()));
-        assert!(!request.frame_control.security, "the first frame must be the unsecured Trust Center rejoin request");
+        assert!(!request.frame_control.security(), "the first frame must be the unsecured Trust Center rejoin request");
         let persisted = assert_some!(assert_ok!(store.load()));
         assert_eq!(persisted.short_address, NEW_SHORT.get());
         assert_eq!(persisted.network_key, CURRENT_KEY);
@@ -11058,8 +11050,8 @@ mod resume_tests {
         // (followed by Device_annce and the end-device timeout request).
         let (first, _) =
             assert_some!(NwkHeader::parse(assert_some!(device.mac().tx_history().first()).payload.as_slice()));
-        assert!(first.frame_control.security);
-        assert_eq!(first.frame_control.frame_type, u8::from(NwkFrameType::Command));
+        assert!(first.frame_control.security());
+        assert_eq!(first.frame_control.frame_type(), u8::from(NwkFrameType::Command));
         assert_eq!(device.channel(), 20);
     }
 
@@ -11094,7 +11086,7 @@ mod resume_tests {
         assert_eq!(device.mac().tx_history().len(), 2);
         for frame in device.mac().tx_history() {
             let (request, _) = assert_some!(NwkHeader::parse(frame.payload.as_slice()));
-            assert!(request.frame_control.security);
+            assert!(request.frame_control.security());
         }
         assert!(assert_some!(assert_ok!(store.load())).rejoin_pending);
     }
@@ -11498,41 +11490,31 @@ mod resume_tests {
     fn local_address_conflict_frame(frame_counter: u32) -> Option<zigbee_mac::MacFrame> {
         use zigbee_nwk::{
             frames::{NwkFrameControl, NwkHeader},
-            security::{NwkSecurity, NwkSecurityHeader},
+            security::{self, NwkSecurityHeader},
         };
 
-        let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Data),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             true,
-                source_route:         false,
-                dst_ieee_present:     true,
-                src_ieee_present:     false,
-                end_device_initiator: false,
-            },
-            dst_addr:          ShortAddress::new(OUR_SHORT),
-            src_addr:          COORDINATOR,
-            radius:            1,
-            seq_number:        frame_counter.to_le_bytes()[0],
-            dst_ieee:          Some([0xA5; 8]),
-            src_ieee:          None,
-            multicast_control: None,
-            source_route:      None,
-        };
-        let security = NwkSecurityHeader {
-            security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-            frame_counter,
-            source_address: COORDINATOR_IEEE,
-            key_seq_number: KEY_SEQUENCE,
-        };
+        let header = NwkHeader::new(
+            NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Data))
+                .with_protocol_version(0x02)
+                .with_security(true)
+                .with_dst_ieee_present(true),
+            ShortAddress::new(OUR_SHORT),
+            COORDINATOR,
+            1,
+            frame_counter.to_le_bytes()[0],
+        )
+        .with_dst_ieee(Some([0xA5; 8]))
+        .with_src_ieee(None)
+        .with_multicast_control(None)
+        .with_source_route(None);
+        let security =
+            NwkSecurityHeader::new(frame_counter, KEY_SEQUENCE, NwkSecurityHeader::ZIGBEE_DEFAULT, COORDINATOR_IEEE);
         let mut frame = [0_u8; 128];
         let header_len = header.serialize(&mut frame);
         let security_len = security.serialize(frame.get_mut(header_len..)?);
         let aad_len = header_len.checked_add(security_len)?;
-        let ciphertext = NwkSecurity::new().encrypt(frame.get(..aad_len)?, &[0xA5], &NETWORK_KEY, &security)?;
+        let ciphertext = security::Context::new().encrypt(frame.get(..aad_len)?, &[0xA5], &NETWORK_KEY, &security)?;
         frame.get_mut(aad_len..aad_len.checked_add(ciphertext.len())?)?.copy_from_slice(&ciphertext);
         *frame.get_mut(header_len)? &= !0x07;
         zigbee_mac::MacFrame::from_slice(frame.get(..aad_len.checked_add(ciphertext.len())?)?)
@@ -11637,43 +11619,32 @@ mod resume_tests {
     ) -> Option<zigbee_mac::MacFrame> {
         use zigbee_nwk::{
             frames::{NwkFrameControl, NwkHeader},
-            security::{NwkSecurity, NwkSecurityHeader},
+            security::{self, NwkSecurityHeader},
         };
 
-        let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(frame_type),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             secured,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     false,
-                end_device_initiator: false,
-            },
-            dst_addr:          dst,
-            src_addr:          src,
-            radius:            5,
-            seq_number:        frame_counter.to_le_bytes()[0],
-            dst_ieee:          None,
-            src_ieee:          None,
-            multicast_control: None,
-            source_route:      None,
-        };
+        let header = NwkHeader::new(
+            NwkFrameControl::new()
+                .with_frame_type(u8::from(frame_type))
+                .with_protocol_version(0x02)
+                .with_security(secured),
+            dst,
+            src,
+            5,
+            frame_counter.to_le_bytes()[0],
+        )
+        .with_dst_ieee(None)
+        .with_src_ieee(None)
+        .with_multicast_control(None)
+        .with_source_route(None);
 
         let mut buf = [0_u8; 128];
         let hdr_len = header.serialize(&mut buf);
         let total = if secured {
-            let sec_hdr = NwkSecurityHeader {
-                security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-                frame_counter,
-                source_address: src_ieee,
-                key_seq_number: KEY_SEQUENCE,
-            };
+            let sec_hdr =
+                NwkSecurityHeader::new(frame_counter, KEY_SEQUENCE, NwkSecurityHeader::ZIGBEE_DEFAULT, src_ieee);
             let sec_len = sec_hdr.serialize(buf.get_mut(hdr_len..)?);
             let aad_len = hdr_len.checked_add(sec_len)?;
-            let ciphertext = NwkSecurity::new().encrypt(buf.get(..aad_len)?, payload, &NETWORK_KEY, &sec_hdr)?;
+            let ciphertext = security::Context::new().encrypt(buf.get(..aad_len)?, payload, &NETWORK_KEY, &sec_hdr)?;
             buf.get_mut(aad_len..aad_len.checked_add(ciphertext.len())?)?.copy_from_slice(&ciphertext);
             // Zigbee transmits zero in the OTA security-level bits.
             *buf.get_mut(hdr_len)? &= !0x07;
@@ -11746,8 +11717,7 @@ mod resume_tests {
 
         let mut payload = [0_u8; 13];
         payload[0] = u8::from(NwkCommandId::NetworkUpdate);
-        PanIdUpdate { epid: [1; 8], update_id, new_pan_id: zigbee_types::PanId::new(new_pan_id) }
-            .serialize(&mut payload[1..])?;
+        PanIdUpdate::new([1; 8], zigbee_types::PanId::new(new_pan_id), update_id).serialize(&mut payload[1..])?;
         Some(payload)
     }
 
@@ -11758,36 +11728,27 @@ mod resume_tests {
     ) -> Option<zigbee_mac::MacFrame> {
         use zigbee_nwk::{
             frames::{NwkFrameControl, NwkFrameType, NwkHeader},
-            security::{NwkSecurity, NwkSecurityHeader},
+            security::{self, NwkSecurityHeader},
         };
 
-        let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     2,
-                discover_route:       0,
-                multicast:            false,
-                security:             true,
-                source_route:         false,
-                dst_ieee_present:     true,
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
-            dst_addr:          ShortAddress::new(OUR_SHORT),
-            src_addr:          COORDINATOR,
-            radius:            1,
-            seq_number:        frame_counter.to_le_bytes()[0],
-            dst_ieee:          Some(IEEE_ADDRESS),
-            src_ieee:          Some(COORDINATOR_IEEE),
-            multicast_control: None,
-            source_route:      None,
-        };
-        let security = NwkSecurityHeader {
-            security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-            frame_counter,
-            source_address: COORDINATOR_IEEE,
-            key_seq_number: KEY_SEQUENCE,
-        };
+        let header = NwkHeader::new(
+            NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(2)
+                .with_security(true)
+                .with_dst_ieee_present(true)
+                .with_src_ieee_present(true),
+            ShortAddress::new(OUR_SHORT),
+            COORDINATOR,
+            1,
+            frame_counter.to_le_bytes()[0],
+        )
+        .with_dst_ieee(Some(IEEE_ADDRESS))
+        .with_src_ieee(Some(COORDINATOR_IEEE))
+        .with_multicast_control(None)
+        .with_source_route(None);
+        let security =
+            NwkSecurityHeader::new(frame_counter, KEY_SEQUENCE, NwkSecurityHeader::ZIGBEE_DEFAULT, COORDINATOR_IEEE);
         let plaintext = [
             u8::from(NwkCommandId::RejoinResponse),
             new_address.get().to_le_bytes()[0],
@@ -11798,7 +11759,8 @@ mod resume_tests {
         let header_len = header.serialize(&mut frame);
         let security_len = security.serialize(frame.get_mut(header_len..)?);
         let aad_len = header_len.checked_add(security_len)?;
-        let ciphertext = NwkSecurity::new().encrypt(frame.get(..aad_len)?, &plaintext, &NETWORK_KEY, &security)?;
+        let ciphertext =
+            security::Context::new().encrypt(frame.get(..aad_len)?, &plaintext, &NETWORK_KEY, &security)?;
         frame.get_mut(aad_len..aad_len.checked_add(ciphertext.len())?)?.copy_from_slice(&ciphertext);
         *frame.get_mut(header_len)? &= !0x07;
         zigbee_mac::MacFrame::from_slice(frame.get(..aad_len.checked_add(ciphertext.len())?)?)
@@ -11810,27 +11772,21 @@ mod resume_tests {
     ) -> Option<zigbee_mac::MacFrame> {
         use zigbee_nwk::frames::{NwkCommandId, NwkFrameControl, NwkFrameType, NwkHeader};
 
-        let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     2,
-                discover_route:       0,
-                multicast:            false,
-                security:             false,
-                source_route:         false,
-                dst_ieee_present:     true,
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
-            dst_addr:          current_address,
-            src_addr:          COORDINATOR,
-            radius:            1,
-            seq_number:        0x43,
-            dst_ieee:          Some(IEEE_ADDRESS),
-            src_ieee:          Some(COORDINATOR_IEEE),
-            multicast_control: None,
-            source_route:      None,
-        };
+        let header = NwkHeader::new(
+            NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(2)
+                .with_dst_ieee_present(true)
+                .with_src_ieee_present(true),
+            current_address,
+            COORDINATOR,
+            1,
+            0x43,
+        )
+        .with_dst_ieee(Some(IEEE_ADDRESS))
+        .with_src_ieee(Some(COORDINATOR_IEEE))
+        .with_multicast_control(None)
+        .with_source_route(None);
         let payload = [
             u8::from(NwkCommandId::RejoinResponse),
             new_address.get().to_le_bytes()[0],
@@ -11933,22 +11889,17 @@ mod resume_tests {
 
         let (aps, aps_len) = network_transport_key_aps_payload(network_key, key_sequence, link_key, 7)?;
 
-        let nwk_header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type: u8::from(NwkFrameType::Data),
-                protocol_version: 2,
-                security: false,
-                ..Default::default()
-            },
-            dst_addr:          destination,
-            src_addr:          COORDINATOR,
-            radius:            5,
-            seq_number:        0x32,
-            dst_ieee:          None,
-            src_ieee:          None,
-            multicast_control: None,
-            source_route:      None,
-        };
+        let nwk_header = NwkHeader::new(
+            NwkFrameControl::new().with_frame_type(u8::from(NwkFrameType::Data)).with_protocol_version(2),
+            destination,
+            COORDINATOR,
+            5,
+            0x32,
+        )
+        .with_dst_ieee(None)
+        .with_src_ieee(None)
+        .with_multicast_control(None)
+        .with_source_route(None);
         let mut frame = [0_u8; 128];
         let nwk_header_len = nwk_header.serialize(&mut frame);
         frame.get_mut(nwk_header_len..nwk_header_len.checked_add(aps_len)?)?.copy_from_slice(aps.get(..aps_len)?);
@@ -12092,13 +12043,13 @@ mod resume_tests {
     fn decrypt_outbound_nwk_payload(frame: &zigbee_mac::MacFrame) -> Option<heapless::Vec<u8, 128>> {
         let bytes = frame.as_slice();
         let (header, header_len) = NwkHeader::parse(bytes)?;
-        assert!(header.frame_control.security);
+        assert!(header.frame_control.security());
         let (security, security_len) = NwkSecurityHeader::parse(bytes.get(header_len..)?)?;
         let aad_len = header_len.checked_add(security_len)?;
         let mut aad = [0_u8; 64];
         aad.get_mut(..aad_len)?.copy_from_slice(bytes.get(..aad_len)?);
         *aad.get_mut(header_len)? = (*aad.get(header_len)? & !0x07) | 0x05;
-        NwkSecurity::new().decrypt(aad.get(..aad_len)?, bytes.get(aad_len..)?, &NETWORK_KEY, &security)
+        security::Context::new().decrypt(aad.get(..aad_len)?, bytes.get(aad_len..)?, &NETWORK_KEY, &security)
     }
 
     fn tc_remove_device_aps_payload(target: [u8; 8], aps_counter: u8, frame_counter: u32) -> Option<([u8; 64], usize)> {
@@ -12146,17 +12097,14 @@ mod resume_tests {
     }
 
     fn leave_command(rejoin: bool) -> [u8; 2] {
-        [u8::from(NwkCommandId::Leave), LeaveCommand { remove_children: false, request: true, rejoin }.serialize()]
+        [u8::from(NwkCommandId::Leave), LeaveCommand::new(rejoin, false, true).serialize()]
     }
 
     /// A parent leaving of its own accord (`request = false`), which the NWK
     /// layer surfaces as [`NwkCommandOutcome::ParentLeft`] rather than a
     /// requested leave.
     fn parent_leave_command() -> [u8; 2] {
-        [
-            u8::from(NwkCommandId::Leave),
-            LeaveCommand { remove_children: false, request: false, rejoin: false }.serialize(),
-        ]
+        [u8::from(NwkCommandId::Leave), LeaveCommand::new(false, false, false).serialize()]
     }
 
     fn mgmt_leave_aps_payload(remove_children: bool, rejoin: bool) -> Option<([u8; 32], usize)> {
@@ -13743,7 +13691,7 @@ mod resume_tests {
         assert_eq!(header.dst_addr, NEIGHBOUR, "relay preserves the destination");
         assert_eq!(header.src_addr, COORDINATOR, "relay preserves the originator");
         assert_eq!(header.radius, 4, "relay decrements the radius");
-        assert!(header.frame_control.security);
+        assert!(header.frame_control.security());
         assert!(matches!(assert_some!(history.first()).dst, zigbee_types::MacAddress::Short(_, NEIGHBOUR)));
 
         // The mutated header is CCM* additional authenticated data, so the
@@ -13955,13 +13903,7 @@ mod resume_tests {
         // request; the NWK header still names it several hops later. The
         // frame reached us from NEIGHBOUR, and that is the only device the
         // route to the concentrator may go through.
-        let rreq = RouteRequest {
-            command_options:  ConcentratorType::LowRam.rreq_options(),
-            route_request_id: 3,
-            dst_addr:         ShortAddress::new(0xFFFC),
-            path_cost:        1,
-            dst_ieee:         None,
-        };
+        let rreq = RouteRequest::new(ConcentratorType::LowRam.rreq_options(), ShortAddress::new(0xFFFC), None, 1, 3);
         let mut command = [0_u8; 16];
         command[0] = u8::from(NwkCommandId::RouteRequest);
         let len = 1 + rreq.serialize(&mut command[1..]);
@@ -13998,7 +13940,7 @@ mod resume_tests {
             assert_some!(NwkHeader::parse(assert_some!(history.first()).payload.as_slice()), "the forward parses");
         assert_eq!(header.src_addr, COORDINATOR);
         assert_eq!(header.radius, 4, "the received radius is decremented");
-        assert!(header.frame_control.security);
+        assert!(header.frame_control.security());
         let (aux, aux_len) = assert_some!(
             NwkSecurityHeader::parse(assert_some!(assert_some!(history.first()).payload.as_slice().get(consumed..))),
             "the forward carries a fresh auxiliary header"
@@ -14079,7 +14021,7 @@ mod resume_tests {
         let bytes = assert_some!(history.first()).payload.as_slice();
         let (nwk_header, nwk_consumed) = assert_some!(NwkHeader::parse(bytes), "the acknowledgement parses");
         assert_eq!(nwk_header.dst_addr, COORDINATOR);
-        assert!(nwk_header.frame_control.security);
+        assert!(nwk_header.frame_control.security());
         let (aux, aux_len) = assert_some!(
             NwkSecurityHeader::parse(assert_some!(bytes.get(nwk_consumed..))),
             "the acknowledgement is NWK-secured"
@@ -14090,7 +14032,7 @@ mod resume_tests {
         assert_some!(aad.get_mut(..aad_len)).copy_from_slice(assert_some!(bytes.get(..aad_len)));
         *assert_some!(aad.get_mut(nwk_consumed)) = (*assert_some!(aad.get(nwk_consumed)) & !0x07) | 0x05;
         let plaintext = assert_some!(
-            NwkSecurity::new().decrypt(
+            security::Context::new().decrypt(
                 assert_some!(aad.get(..aad_len)),
                 assert_some!(bytes.get(aad_len..)),
                 &NETWORK_KEY,
@@ -14131,7 +14073,7 @@ mod resume_tests {
             .filter_map(|record| {
                 let frame = record.payload.as_slice();
                 let (header, header_len) = NwkHeader::parse(frame)?;
-                let body = if header.frame_control.security {
+                let body = if header.frame_control.security() {
                     let (sec_hdr, sec_len) = NwkSecurityHeader::parse(frame.get(header_len..)?)?;
                     let aad_len = header_len.checked_add(sec_len)?;
                     let mut aad = [0_u8; 64];
@@ -14139,7 +14081,12 @@ mod resume_tests {
                     // The over-the-air security level bits are zero; the AAD
                     // uses the real level, exactly like the receive path.
                     *aad.get_mut(header_len)? = (*aad.get(header_len)? & !0x07) | 0x05;
-                    NwkSecurity::new().decrypt(aad.get(..aad_len)?, frame.get(aad_len..)?, &NETWORK_KEY, &sec_hdr)?
+                    security::Context::new().decrypt(
+                        aad.get(..aad_len)?,
+                        frame.get(aad_len..)?,
+                        &NETWORK_KEY,
+                        &sec_hdr,
+                    )?
                 } else {
                     let mut plain = heapless::Vec::<u8, 128>::new();
                     plain.extend_from_slice(frame.get(header_len..)?).ok()?;
@@ -14795,7 +14742,7 @@ mod parent_router_tests {
         pib,
     };
     #[cfg(feature = "green-power-sink")]
-    use zigbee_nwk::nlde::NldeDataIndicationOwned;
+    use zigbee_nwk::nlde;
     use zigbee_nwk::{
         DeviceType,
         frames::{
@@ -14807,7 +14754,7 @@ mod parent_router_tests {
             ed_timeout_enum_to_seconds,
         },
         nlde::NwkCommandOutcome,
-        security::{NwkSecurity, NwkSecurityHeader},
+        security::{self, NwkSecurityHeader},
     };
     use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
     #[cfg(feature = "green-power-sink")]
@@ -15619,7 +15566,7 @@ mod parent_router_tests {
 
     /// The APS frame `coordinator` decrypts from the NWK frame `nwk`.
     #[cfg(feature = "green-power-sink")]
-    fn gp_decrypt(coordinator: &mut ZigbeeDevice<mock::Mac, Router>, nwk: &[u8]) -> Option<NldeDataIndicationOwned> {
+    fn gp_decrypt(coordinator: &mut ZigbeeDevice<mock::Mac, Router>, nwk: &[u8]) -> Option<nlde::DataIndicationOwned> {
         use zigbee_nwk::nlde::NwkIndication;
 
         let nwk_frame: heapless::Vec<u8, 128> = heapless::Vec::from_slice(nwk).ok()?;
@@ -16471,7 +16418,7 @@ mod parent_router_tests {
         let response = assert_some!(history.first()).payload.as_slice();
         let (header, consumed) = assert_some!(NwkHeader::parse(response));
         assert_eq!(header.dst_addr, old_address);
-        assert!(!header.frame_control.security);
+        assert!(!header.frame_control.security());
         assert_eq!(assert_some!(response.get(consumed..)), &[
             u8::from(NwkCommandId::RejoinResponse),
             old_address.get().to_le_bytes()[0],
@@ -16526,7 +16473,7 @@ mod parent_router_tests {
         let record = assert_some!(device.mac().tx_history().last(), "distributed Transport-Key is transmitted");
         let on_air = record.payload.as_slice();
         let (nwk_header, nwk_len) = assert_some!(NwkHeader::parse(on_air));
-        assert!(!nwk_header.frame_control.security);
+        assert!(!nwk_header.frame_control.security());
 
         let aps_frame = assert_some!(on_air.get(nwk_len..));
         let (aps_header, aps_len) = assert_some!(ApsHeader::parse(aps_frame));
@@ -16567,38 +16514,26 @@ mod parent_router_tests {
         let (outer, outer_len) =
             assert_some!(tunnel_command(8, false, CHILD_IEEE, assert_some!(embedded.get(..embedded_len))));
 
-        let nwk_header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Data),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             true,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     false,
-                end_device_initiator: false,
-            },
-            dst_addr:          ROUTER,
-            src_addr:          ShortAddress::COORDINATOR,
-            radius:            5,
-            seq_number:        9,
-            dst_ieee:          None,
-            src_ieee:          None,
-            multicast_control: None,
-            source_route:      None,
-        };
+        let nwk_header = NwkHeader::new(
+            NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Data))
+                .with_protocol_version(0x02)
+                .with_security(true),
+            ROUTER,
+            ShortAddress::COORDINATOR,
+            5,
+            9,
+        )
+        .with_dst_ieee(None)
+        .with_src_ieee(None)
+        .with_multicast_control(None)
+        .with_source_route(None);
         let mut nwk_frame = [0_u8; 128];
         let nwk_header_len = nwk_header.serialize(&mut nwk_frame);
-        let nwk_security = NwkSecurityHeader {
-            security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-            frame_counter:    1,
-            source_address:   TC_IEEE,
-            key_seq_number:   0,
-        };
+        let nwk_security = NwkSecurityHeader::new(1, 0, NwkSecurityHeader::ZIGBEE_DEFAULT, TC_IEEE);
         let nwk_security_len = nwk_security.serialize(assert_some!(nwk_frame.get_mut(nwk_header_len..)));
         let aad_len = nwk_header_len + nwk_security_len;
-        let ciphertext = assert_some!(NwkSecurity::new().encrypt(
+        let ciphertext = assert_some!(security::Context::new().encrypt(
             assert_some!(nwk_frame.get(..aad_len)),
             assert_some!(outer.get(..outer_len)),
             &NETWORK_KEY,
@@ -16625,7 +16560,7 @@ mod parent_router_tests {
         assert!(record.indirect);
         let bytes = record.payload.as_slice();
         let (forward_header, consumed) = assert_some!(NwkHeader::parse(bytes));
-        assert!(!forward_header.frame_control.security);
+        assert!(!forward_header.frame_control.security());
         assert_eq!(assert_some!(bytes.get(consumed..)), assert_some!(embedded.get(..embedded_len)));
     }
 
@@ -16743,38 +16678,27 @@ mod parent_router_tests {
     /// router, produced with the shared network key like real over-the-air
     /// traffic.
     fn child_secured_command(child: ShortAddress, command: &[u8], frame_counter: u32) -> Option<McpsDataIndication> {
-        let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             true,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
-            dst_addr:          ROUTER,
-            src_addr:          child,
-            radius:            1,
-            seq_number:        frame_counter.to_le_bytes()[0],
-            dst_ieee:          None,
-            src_ieee:          Some(CHILD_IEEE),
-            multicast_control: None,
-            source_route:      None,
-        };
+        let header = NwkHeader::new(
+            NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(0x02)
+                .with_security(true)
+                .with_src_ieee_present(true),
+            ROUTER,
+            child,
+            1,
+            frame_counter.to_le_bytes()[0],
+        )
+        .with_dst_ieee(None)
+        .with_src_ieee(Some(CHILD_IEEE))
+        .with_multicast_control(None)
+        .with_source_route(None);
         let mut frame = [0_u8; 128];
         let header_len = header.serialize(&mut frame);
-        let security = NwkSecurityHeader {
-            security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-            frame_counter,
-            source_address: CHILD_IEEE,
-            key_seq_number: 0,
-        };
+        let security = NwkSecurityHeader::new(frame_counter, 0, NwkSecurityHeader::ZIGBEE_DEFAULT, CHILD_IEEE);
         let security_len = security.serialize(frame.get_mut(header_len..)?);
         let aad_len = header_len.checked_add(security_len)?;
-        let ciphertext = NwkSecurity::new().encrypt(frame.get(..aad_len)?, command, &NETWORK_KEY, &security)?;
+        let ciphertext = security::Context::new().encrypt(frame.get(..aad_len)?, command, &NETWORK_KEY, &security)?;
         frame.get_mut(aad_len..aad_len.checked_add(ciphertext.len())?)?.copy_from_slice(&ciphertext);
         *frame.get_mut(header_len)? &= !0x07;
         let frame_len = aad_len.checked_add(ciphertext.len())?;

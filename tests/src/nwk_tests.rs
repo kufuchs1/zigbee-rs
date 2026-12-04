@@ -13,10 +13,10 @@ use zigbee_mac::{
 };
 use zigbee_nwk::{
     frames::*,
-    neighbor::*,
+    neighbor::{self, Relationship},
     nib::*,
     nlme::{JoinMethod, NetworkDescriptor},
-    routing::*,
+    routing,
     security::*,
     *,
 };
@@ -33,70 +33,45 @@ fn make_mock_mac() -> mock::Mac { mock::Mac::new([0x01, 0x02, 0x03, 0x04, 0x05, 
 
 #[test]
 fn nwk_frame_control_data() {
-    let fc = NwkFrameControl {
-        frame_type:           u8::from(NwkFrameType::Data),
-        protocol_version:     0x02,
-        discover_route:       0,
-        multicast:            false,
-        security:             false,
-        source_route:         false,
-        dst_ieee_present:     false,
-        src_ieee_present:     false,
-        end_device_initiator: false,
-    };
+    let fc = NwkFrameControl::new().with_frame_type(u8::from(NwkFrameType::Data)).with_protocol_version(0x02);
     let word = fc.serialize();
     let parsed = NwkFrameControl::parse(word);
-    assert_eq!(parsed.frame_type, u8::from(NwkFrameType::Data));
-    assert_eq!(parsed.protocol_version, 0x02);
-    assert!(!parsed.security);
-    assert!(!parsed.multicast);
+    assert_eq!(parsed.frame_type(), u8::from(NwkFrameType::Data));
+    assert_eq!(parsed.protocol_version(), 0x02);
+    assert!(!parsed.security());
+    assert!(!parsed.multicast());
 }
 
 #[test]
 fn nwk_frame_control_command_with_security() {
-    let fc = NwkFrameControl {
-        frame_type:           u8::from(NwkFrameType::Command),
-        protocol_version:     0x02,
-        discover_route:       1,
-        multicast:            false,
-        security:             true,
-        source_route:         false,
-        dst_ieee_present:     false,
-        src_ieee_present:     true,
-        end_device_initiator: false,
-    };
+    let fc = NwkFrameControl::new()
+        .with_frame_type(u8::from(NwkFrameType::Command))
+        .with_protocol_version(0x02)
+        .with_discover_route(1)
+        .with_security(true)
+        .with_src_ieee_present(true);
     let word = fc.serialize();
     let parsed = NwkFrameControl::parse(word);
-    assert_eq!(parsed.frame_type, u8::from(NwkFrameType::Command));
-    assert!(parsed.security);
-    assert!(parsed.src_ieee_present);
-    assert!(!parsed.dst_ieee_present);
-    assert_eq!(parsed.discover_route, 1);
+    assert_eq!(parsed.frame_type(), u8::from(NwkFrameType::Command));
+    assert!(parsed.security());
+    assert!(parsed.src_ieee_present());
+    assert!(!parsed.dst_ieee_present());
+    assert_eq!(parsed.discover_route(), 1);
 }
 
 #[test]
 fn nwk_header_serialize_parse_roundtrip() {
-    let header = NwkHeader {
-        frame_control:     NwkFrameControl {
-            frame_type:           u8::from(NwkFrameType::Data),
-            protocol_version:     0x02,
-            discover_route:       0,
-            multicast:            false,
-            security:             false,
-            source_route:         false,
-            dst_ieee_present:     false,
-            src_ieee_present:     false,
-            end_device_initiator: false,
-        },
-        dst_addr:          ShortAddress::new(0x1234),
-        src_addr:          ShortAddress::new(0x5678),
-        radius:            30,
-        seq_number:        42,
-        dst_ieee:          None,
-        src_ieee:          None,
-        multicast_control: None,
-        source_route:      None,
-    };
+    let header = NwkHeader::new(
+        NwkFrameControl::new().with_frame_type(u8::from(NwkFrameType::Data)).with_protocol_version(0x02),
+        ShortAddress::new(0x1234),
+        ShortAddress::new(0x5678),
+        30,
+        42,
+    )
+    .with_dst_ieee(None)
+    .with_src_ieee(None)
+    .with_multicast_control(None)
+    .with_source_route(None);
 
     let mut buf = [0_u8; 64];
     let len = header.serialize(&mut buf);
@@ -114,27 +89,20 @@ fn nwk_header_serialize_parse_roundtrip() {
 #[test]
 fn nwk_header_with_ieee_addresses() {
     let src_ieee: IeeeAddress = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
-    let header = NwkHeader {
-        frame_control:     NwkFrameControl {
-            frame_type:           u8::from(NwkFrameType::Data),
-            protocol_version:     0x02,
-            discover_route:       0,
-            multicast:            false,
-            security:             false,
-            source_route:         false,
-            dst_ieee_present:     false,
-            src_ieee_present:     true,
-            end_device_initiator: false,
-        },
-        dst_addr:          ShortAddress::new(0x0000),
-        src_addr:          ShortAddress::new(0x1234),
-        radius:            1,
-        seq_number:        1,
-        dst_ieee:          None,
-        src_ieee:          Some(src_ieee),
-        multicast_control: None,
-        source_route:      None,
-    };
+    let header = NwkHeader::new(
+        NwkFrameControl::new()
+            .with_frame_type(u8::from(NwkFrameType::Data))
+            .with_protocol_version(0x02)
+            .with_src_ieee_present(true),
+        ShortAddress::new(0x0000),
+        ShortAddress::new(0x1234),
+        1,
+        1,
+    )
+    .with_dst_ieee(None)
+    .with_src_ieee(Some(src_ieee))
+    .with_multicast_control(None)
+    .with_source_route(None);
 
     let mut buf = [0_u8; 64];
     let len = header.serialize(&mut buf);
@@ -149,11 +117,11 @@ fn nwk_header_with_ieee_addresses() {
 
 #[test]
 fn neighbor_table_add_and_find() {
-    let mut table = NeighborTable::new();
-    let entry = NeighborEntry {
+    let mut table = neighbor::Table::new();
+    let entry = neighbor::Entry {
         ieee_address: [1, 2, 3, 4, 5, 6, 7, 8],
         network_address: ShortAddress::new(0x1234),
-        device_type: NeighborDeviceType::Router,
+        device_type: neighbor::DeviceType::Router,
         rx_on_when_idle: true,
         relationship: Relationship::Parent,
         lqi: 200,
@@ -184,11 +152,11 @@ fn neighbor_table_add_and_find() {
 
 #[test]
 fn neighbor_table_aging() {
-    let mut table = NeighborTable::new();
-    let entry = NeighborEntry {
+    let mut table = neighbor::Table::new();
+    let entry = neighbor::Entry {
         ieee_address: [1; 8],
         network_address: ShortAddress::new(0x0001),
-        device_type: NeighborDeviceType::EndDevice,
+        device_type: neighbor::DeviceType::EndDevice,
         rx_on_when_idle: false,
         relationship: Relationship::Child,
         lqi: 100,
@@ -219,7 +187,7 @@ fn neighbor_table_aging() {
 
 #[test]
 fn routing_table_add_and_lookup() {
-    let mut rt = RoutingTable::new();
+    let mut rt = routing::Table::new();
     assert_ok!(rt.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x0001), 3));
 
     assert_eq!(rt.next_hop(ShortAddress::new(0x1234)), Some(ShortAddress::new(0x0001)));
@@ -229,7 +197,7 @@ fn routing_table_add_and_lookup() {
 
 #[test]
 fn routing_table_update_existing() {
-    let mut rt = RoutingTable::new();
+    let mut rt = routing::Table::new();
     assert_ok!(rt.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x0001), 5));
     assert_ok!(rt.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x0002), 3));
 
@@ -240,7 +208,7 @@ fn routing_table_update_existing() {
 
 #[test]
 fn routing_table_remove() {
-    let mut rt = RoutingTable::new();
+    let mut rt = routing::Table::new();
     assert_ok!(rt.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x0001), 3));
     rt.remove(ShortAddress::new(0x1234));
     assert_eq!(rt.next_hop(ShortAddress::new(0x1234)), None);
@@ -251,12 +219,9 @@ fn routing_table_remove() {
 
 #[test]
 fn security_header_parse_serialize() {
-    let hdr = NwkSecurityHeader {
-        security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-        frame_counter:    0x1234_5678,
-        source_address:   [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
-        key_seq_number:   1,
-    };
+    let hdr = NwkSecurityHeader::new(0x1234_5678, 1, NwkSecurityHeader::ZIGBEE_DEFAULT, [
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+    ]);
 
     let mut buf = [0_u8; 32];
     let len = hdr.serialize(&mut buf);
@@ -271,7 +236,7 @@ fn security_header_parse_serialize() {
 
 #[test]
 fn nwk_security_key_management() {
-    let mut sec = NwkSecurity::new();
+    let mut sec = security::Context::new();
 
     // No key initially
     assert!(sec.active_key().is_none());
@@ -291,7 +256,7 @@ fn nwk_security_key_management() {
 
 #[test]
 fn frame_counter_replay_protection() {
-    let mut sec = NwkSecurity::new();
+    let mut sec = security::Context::new();
     let source = [1_u8; 8];
 
     // check_frame_counter is now check-only (no commit)
@@ -342,7 +307,7 @@ fn nwk_layer_creation() {
 
 #[test]
 fn leave_command_serialize() {
-    let cmd = LeaveCommand { remove_children: true, request: false, rejoin: true };
+    let cmd = LeaveCommand::new(true, true, false);
     let byte = cmd.serialize();
     assert_eq!(byte & 0x20, 0x20); // Rejoin bit set
     assert_eq!(byte & 0x40, 0x00); // Request bit clear
@@ -662,4 +627,17 @@ async fn orphan_recovery_ignores_stale_and_foreign_parents() {
 
     assert_eq!(nwk.nlme_orphan_recovery().await, Err(NwkStatus::NoNetworks));
     assert!(nwk.mac().tx_history().is_empty(), "orphan recovery must not rejoin through a stale or foreign parent");
+}
+
+#[test]
+fn route_status_codes_follow_the_routing_table() {
+    let codes = [
+        routing::RouteStatus::Active,
+        routing::RouteStatus::DiscoveryUnderway,
+        routing::RouteStatus::DiscoveryFailed,
+        routing::RouteStatus::Inactive,
+        routing::RouteStatus::ValidationUnderway,
+    ]
+    .map(u8::from);
+    assert_eq!(codes, [0, 1, 2, 3, 4]);
 }

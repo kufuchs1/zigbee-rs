@@ -966,6 +966,9 @@ fn node_descriptor(device_type: DeviceType, rx_on: bool, power_source: PowerSour
         DeviceType::Coordinator => LogicalType::Coordinator,
         DeviceType::Router => LogicalType::Router,
         DeviceType::EndDevice => LogicalType::EndDevice,
+        // A logical type of a later NWK revision is described as the most
+        // constrained one.
+        _unknown => LogicalType::EndDevice,
     };
     NodeDescriptor {
         logical_type,
@@ -1009,10 +1012,8 @@ const fn node_mac_capabilities(device_type: DeviceType, rx_on: bool, power_sourc
 /// `Mgmt_NWK_Update_req` but never drives frequency agility, and it keeps no
 /// binding or discovery cache on behalf of other devices.
 const fn node_server_mask(device_type: DeviceType) -> u16 {
-    let services = match device_type {
-        DeviceType::Coordinator => NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER,
-        DeviceType::Router | DeviceType::EndDevice => 0,
-    };
+    let services =
+        if matches!(device_type, DeviceType::Coordinator) { NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER } else { 0 };
     NodeDescriptor::server_mask(services, STACK_COMPLIANCE_REVISION)
 }
 

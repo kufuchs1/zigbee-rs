@@ -49,13 +49,13 @@ use crate::{
     nib::AddressAssignMethod,
     nlde::{NwkCommandOutcome, is_unicast_address},
     nlme::nwk_update_id_is_newer,
-    routing::routing_random_sample,
+    routing,
 };
 #[cfg(feature = "router")]
 use crate::{
     NlmeNwkStatusIndication,
     frames::NetworkStatusCommand,
-    neighbor::{NeighborDeviceType, NeighborEntry, Relationship},
+    neighbor::{self, Relationship},
 };
 use zigbee_mac::{MacDriver, pib};
 use zigbee_types::{IeeeAddress, PanId, ShortAddress};
@@ -148,7 +148,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// either holder of the address.
     #[cfg(feature = "router")]
     pub(crate) fn address_conflict_reporter_is_end_device(&self, reporter: ShortAddress) -> bool {
-        self.neighbors.find_by_short(reporter).is_some_and(|entry| entry.device_type == NeighborDeviceType::EndDevice)
+        self.neighbors.find_by_short(reporter).is_some_and(|entry| entry.device_type == neighbor::DeviceType::EndDevice)
     }
 
     /// Arm a deferred channel change (R22 §2.4.3.3.9): an accepted
@@ -198,7 +198,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Bounded search: a neighbor table can only hold so many addresses, so
         // a handful of draws is always enough to miss all of them.
         for attempt in 0..16_u32 {
-            let sample = routing_random_sample(
+            let sample = routing::random_sample(
                 self.mac.monotonic_micros().wrapping_add(attempt.wrapping_mul(0x9E37_79B9))
                     ^ (u32::from(previous.get()) << 16_u32),
             );
@@ -581,7 +581,7 @@ impl<M: MacDriver> NwkLayer<M> {
             return;
         }
         let now = self.mac.monotonic_micros();
-        let jitter = routing_random_sample(
+        let jitter = routing::random_sample(
             now ^ (u32::from(self.nib.network_address.get()) << 16_u32) ^ u32::from(address.get()),
         )
         .rem_euclid(MAX_BROADCAST_JITTER_US);
@@ -681,7 +681,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// neighborhood nor by ours (R22 §3.6.1.13.2).
     fn select_replacement_pan_id(&self, reported: &[PanId]) -> Option<PanId> {
         for attempt in 0..32_u32 {
-            let sample = routing_random_sample(
+            let sample = routing::random_sample(
                 self.mac.monotonic_micros().wrapping_add(attempt.wrapping_mul(0x85EB_CA6B))
                     ^ (u32::from(self.nib.pan_id.get()) << 8_u32),
             );
@@ -701,8 +701,8 @@ impl<M: MacDriver> NwkLayer<M> {
 /// Whether `entry` is an end device child of this device, authenticated or
 /// not.
 #[cfg(feature = "router")]
-const fn is_end_device_child(entry: &NeighborEntry) -> bool {
-    matches!(entry.device_type, NeighborDeviceType::EndDevice)
+const fn is_end_device_child(entry: &neighbor::Entry) -> bool {
+    matches!(entry.device_type, neighbor::DeviceType::EndDevice)
         && matches!(entry.relationship, Relationship::Child | Relationship::UnauthenticatedChild)
 }
 
@@ -720,7 +720,7 @@ mod tests {
             NwkFrameType,
             NwkHeader,
         },
-        neighbor::{LINK_STATUS_PERIOD_SECS, NeighborDeviceType, NeighborEntry, ROUTER_AGE_LIMIT, Relationship},
+        neighbor::{self, LINK_STATUS_PERIOD_SECS, ROUTER_AGE_LIMIT, Relationship},
         nlde::{NwkCommandOutcome, NwkIndication},
     };
     use alloc::vec::Vec;
@@ -771,15 +771,15 @@ mod tests {
     }
 
     fn router_neighbour(nwk: &mut NwkLayer<mock::Mac>, address: ShortAddress, ieee: IeeeAddress) {
-        let mut entry = NeighborEntry::new_from_annce(address, ieee);
-        entry.device_type = NeighborDeviceType::Router;
+        let mut entry = neighbor::Entry::new_from_annce(address, ieee);
+        entry.device_type = neighbor::DeviceType::Router;
         entry.incoming_cost = 2;
         assert_ok!(nwk.neighbors.add_or_update(entry));
     }
 
     fn end_device_child(nwk: &mut NwkLayer<mock::Mac>, address: ShortAddress, ieee: IeeeAddress) {
-        let mut entry = NeighborEntry::new_from_annce(address, ieee);
-        entry.device_type = NeighborDeviceType::EndDevice;
+        let mut entry = neighbor::Entry::new_from_annce(address, ieee);
+        entry.device_type = neighbor::DeviceType::EndDevice;
         entry.relationship = Relationship::Child;
         assert_ok!(nwk.neighbors.add_or_update(entry));
     }
@@ -787,17 +787,9 @@ mod tests {
     /// Feed a NWK command frame in as if it arrived from `src`.
     fn deliver(nwk: &mut NwkLayer<mock::Mac>, src: ShortAddress, id: NwkCommandId, body: &[u8]) {
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             false,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     false,
-                end_device_initiator: false,
-            },
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(0x02),
             dst_addr:          ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
             src_addr:          src,
             radius:            1,
@@ -939,17 +931,11 @@ mod tests {
         // else's IEEE address — the strongest R22 §3.6.1.9.2 evidence there is,
         // forged by a device with no keys at all.
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Data),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             false,
-                source_route:         false,
-                dst_ieee_present:     true,
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Data))
+                .with_protocol_version(0x02)
+                .with_dst_ieee_present(true)
+                .with_src_ieee_present(true),
             dst_addr:          OUR_ADDR,
             src_addr:          PEER,
             radius:            5,
@@ -1076,7 +1062,7 @@ mod tests {
         assert_eq!(header.dst_addr, ShortAddress::BROADCAST_RX_ON_WHEN_IDLE);
         // R22 §3.4.3.2 / §3.6.1.9.1: the status carries the originator's IEEE
         // address, which is what lets receivers attribute the old address.
-        assert!(header.frame_control.src_ieee_present);
+        assert!(header.frame_control.src_ieee_present());
         assert_eq!(header.src_ieee, Some(OUR_IEEE));
         assert_eq!(id, u8::from(NwkCommandId::NetworkStatus));
         assert_eq!(
@@ -1119,7 +1105,7 @@ mod tests {
         let record = assert_some!(router.mac().tx_history().first());
         let (header, id, payload) = assert_some!(parse_command(record.payload.as_slice()), "the frame parses");
         assert_eq!(header.dst_addr, ShortAddress::BROADCAST_RX_ON_WHEN_IDLE, "R22 3.6.1.9.3: broadcast to 0xFFFD");
-        assert!(header.frame_control.src_ieee_present);
+        assert!(header.frame_control.src_ieee_present());
         assert_eq!(
             header.src_ieee,
             Some(OUR_IEEE),

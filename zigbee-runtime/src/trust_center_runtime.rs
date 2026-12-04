@@ -4238,17 +4238,17 @@ mod tests {
         use zigbee_aps::frames::{ApsFrameType, ApsHeader};
         use zigbee_nwk::{
             frames::{NwkFrameType, NwkHeader},
-            security::{NwkSecurity, NwkSecurityHeader},
+            security::{self, NwkSecurityHeader},
         };
 
         for record in device.mac().tx_history() {
             let bytes = record.payload.as_slice();
             let (nwk, header_len) = assert_some!(NwkHeader::parse(bytes));
-            if nwk.frame_control.frame_type != u8::from(NwkFrameType::Data) {
+            if nwk.frame_control.frame_type() != u8::from(NwkFrameType::Data) {
                 continue;
             }
             let plaintext;
-            let payload = if nwk.frame_control.security {
+            let payload = if nwk.frame_control.security() {
                 let (security, security_len) =
                     assert_some!(NwkSecurityHeader::parse(assert_some!(bytes.get(header_len..))));
                 let aad_len = assert_some!(header_len.checked_add(security_len));
@@ -4257,7 +4257,7 @@ mod tests {
                 *control = (*control & !0x07) | 0x05;
                 let key = assert_some!(device.aps().nwk().security().key_by_seq(security.key_seq_number));
                 let ciphertext = assert_some!(bytes.get(aad_len..));
-                plaintext = assert_some!(NwkSecurity::new().decrypt(&aad, ciphertext, &key.key, &security));
+                plaintext = assert_some!(security::Context::new().decrypt(&aad, ciphertext, &key.key, &security));
                 plaintext.as_slice()
             } else {
                 assert_some!(bytes.get(header_len..))

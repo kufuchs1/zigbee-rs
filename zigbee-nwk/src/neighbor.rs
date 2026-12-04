@@ -28,11 +28,7 @@ pub const ROUTER_AGE_LIMIT: u8 = 3;
 
 /// Relationship with a neighbor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-zdo and kufuchs1/pmg24_rust match every relationship; the wildcard arm belongs to the integration \
-              step"
-)]
+#[non_exhaustive]
 pub enum Relationship {
     /// Our child (device that joined through us).
     Child,
@@ -46,19 +42,24 @@ pub enum Relationship {
     UnauthenticatedChild,
 }
 
+impl From<Relationship> for u8 {
+    /// The `nwkNeighborTable` relationship code of R22 Table 3-58.
+    #[inline]
+    fn from(relationship: Relationship) -> Self {
+        match relationship {
+            Relationship::Parent => 0,
+            Relationship::Child => 1,
+            Relationship::Sibling => 2,
+            Relationship::PreviousChild => 4,
+            Relationship::UnauthenticatedChild => 5,
+        }
+    }
+}
+
 /// Device type of a neighbor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-zdo and kufuchs1/pmg24_rust match every device type; the wildcard arm belongs to the \
-              integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "other packages and kufuchs1/pmg24_rust name `neighbor::NeighborDeviceType`; the rename belongs to the \
-              integration step"
-)]
-pub enum NeighborDeviceType {
+#[non_exhaustive]
+pub enum DeviceType {
     /// The Zigbee coordinator.
     Coordinator,
     /// A Zigbee end device.
@@ -69,6 +70,19 @@ pub enum NeighborDeviceType {
     Unknown,
 }
 
+impl From<DeviceType> for u8 {
+    /// The `nwkNeighborTable` device type code of R22 Table 3-58.
+    #[inline]
+    fn from(device_type: DeviceType) -> Self {
+        match device_type {
+            DeviceType::Coordinator => 0,
+            DeviceType::Router => 1,
+            DeviceType::EndDevice => 2,
+            DeviceType::Unknown => 3,
+        }
+    }
+}
+
 /// A single neighbor entry.
 #[derive(Debug, Clone)]
 #[expect(
@@ -77,12 +91,7 @@ pub enum NeighborDeviceType {
     reason = "zigbee-tests builds it with a struct literal and other packages and kufuchs1/pmg24_rust read it field by \
               field; a constructor and flag accessors belong to the integration step"
 )]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "other packages and kufuchs1/pmg24_rust name `neighbor::NeighborEntry`; the rename belongs to the \
-              integration step"
-)]
-pub struct NeighborEntry {
+pub struct Entry {
     /// Whether this entry is occupied.
     pub active: bool,
     /// Age counter — incremented on each aging tick, reset on frame receipt.
@@ -99,7 +108,7 @@ pub struct NeighborEntry {
     /// Network depth of the neighbor.
     pub depth: u8,
     /// Device type.
-    pub device_type: NeighborDeviceType,
+    pub device_type: DeviceType,
     /// R22 accepted End Device Timeout enumeration (0..=14) for an end-device
     /// child. Only meaningful when this entry is an authenticated end-device
     /// [`Relationship::Child`]; other entries leave it at the default.
@@ -185,7 +194,7 @@ pub struct NeighborEntry {
     pub security_capable: bool,
 }
 
-impl NeighborEntry {
+impl Entry {
     /// A child this parent admits (or restores) as `relationship`, with the
     /// identity and position it is given here.
     ///
@@ -201,7 +210,7 @@ impl NeighborEntry {
     pub(crate) const fn admitted_child(
         ieee_address: IeeeAddress,
         network_address: ShortAddress,
-        device_type: NeighborDeviceType,
+        device_type: DeviceType,
         relationship: Relationship,
         depth: u8,
         extended_pan_id: IeeeAddress,
@@ -215,7 +224,7 @@ impl NeighborEntry {
         entry.extended_pan_id = extended_pan_id;
         #[cfg(feature = "router")]
         {
-            entry.awaiting_link_status = matches!(device_type, NeighborDeviceType::Router);
+            entry.awaiting_link_status = matches!(device_type, DeviceType::Router);
         };
         entry
     }
@@ -228,7 +237,7 @@ impl NeighborEntry {
             #[cfg(feature = "router")]
             awaiting_link_status: false,
             depth: 0,
-            device_type: NeighborDeviceType::Unknown,
+            device_type: DeviceType::Unknown,
             end_device_timeout: ED_TIMEOUT_ENUM_DEFAULT,
             extended_pan_id: [0; 8],
             ieee_address: [0; 8],
@@ -304,9 +313,7 @@ impl NeighborEntry {
     /// that participates in routing and exchanges Link Status frames.
     #[inline]
     #[must_use = "the device type is only queried"]
-    pub const fn is_router(&self) -> bool {
-        matches!(self.device_type, NeighborDeviceType::Router | NeighborDeviceType::Coordinator)
-    }
+    pub const fn is_router(&self) -> bool { matches!(self.device_type, DeviceType::Router | DeviceType::Coordinator) }
 
     /// A router child that has missed more than `nwkRouterAgeLimit` Link
     /// Status periods: R22 §3.6.3.4.3 lets its table entry be reused.
@@ -369,25 +376,21 @@ impl NeighborEntry {
 }
 
 /// NWK neighbor table.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-tests names `neighbor::NeighborTable`; the rename belongs to the integration step"
-)]
-pub struct NeighborTable {
+pub struct Table {
     /// Slots below this index may be occupied; every slot from it on is free.
     count:   usize,
-    /// The slots, occupied or not ([`NeighborEntry::active`]).
-    entries: [NeighborEntry; MAX_NEIGHBORS],
+    /// The slots, occupied or not ([`Entry::active`]).
+    entries: [Entry; MAX_NEIGHBORS],
 }
 
-impl NeighborTable {
+impl Table {
     /// Add or update a neighbor entry.
     ///
     /// # Errors
     ///
     /// [`TableFull`] when the table is full and no entry may be evicted.
     #[inline]
-    pub fn add_or_update(&mut self, entry: NeighborEntry) -> Result<(), TableFull> {
+    pub fn add_or_update(&mut self, entry: Entry) -> Result<(), TableFull> {
         // Both addresses are unique identifiers. Merge any stale entries that
         // match either one so IEEE and short-address lookups cannot disagree.
         let mut existing = None;
@@ -460,7 +463,7 @@ impl NeighborTable {
 
     /// Get all children.
     #[inline]
-    pub fn children(&self) -> impl Iterator<Item = &NeighborEntry> {
+    pub fn children(&self) -> impl Iterator<Item = &Entry> {
         self.occupied().iter().filter(|entry| {
             entry.active && matches!(entry.relationship, Relationship::Child | Relationship::UnauthenticatedChild)
         })
@@ -483,26 +486,26 @@ impl NeighborTable {
     /// Find neighbor by IEEE address.
     #[inline]
     #[must_use = "the neighbor is only looked up"]
-    pub fn find_by_ieee(&self, addr: &IeeeAddress) -> Option<&NeighborEntry> {
+    pub fn find_by_ieee(&self, addr: &IeeeAddress) -> Option<&Entry> {
         self.occupied().iter().find(|entry| entry.active && entry.ieee_address == *addr)
     }
 
     /// Find neighbor by IEEE address (mutable).
     #[inline]
-    pub fn find_by_ieee_mut(&mut self, addr: &IeeeAddress) -> Option<&mut NeighborEntry> {
+    pub fn find_by_ieee_mut(&mut self, addr: &IeeeAddress) -> Option<&mut Entry> {
         self.occupied_mut().iter_mut().find(|entry| entry.active && entry.ieee_address == *addr)
     }
 
     /// Find neighbor by short address.
     #[inline]
     #[must_use = "the neighbor is only looked up"]
-    pub fn find_by_short(&self, addr: ShortAddress) -> Option<&NeighborEntry> {
+    pub fn find_by_short(&self, addr: ShortAddress) -> Option<&Entry> {
         self.occupied().iter().find(|entry| entry.active && entry.network_address == addr)
     }
 
     /// Find neighbor by short address (mutable).
     #[inline]
-    pub fn find_by_short_mut(&mut self, addr: ShortAddress) -> Option<&mut NeighborEntry> {
+    pub fn find_by_short_mut(&mut self, addr: ShortAddress) -> Option<&mut Entry> {
         self.occupied_mut().iter_mut().find(|entry| entry.active && entry.network_address == addr)
     }
 
@@ -522,11 +525,11 @@ impl NeighborTable {
 
     /// Iterate all active neighbors.
     #[inline]
-    pub fn iter(&self) -> impl Iterator<Item = &NeighborEntry> { self.entries.iter().filter(|entry| entry.active) }
+    pub fn iter(&self) -> impl Iterator<Item = &Entry> { self.entries.iter().filter(|entry| entry.active) }
 
     /// Iterate all active neighbors (mutable).
     #[inline]
-    pub fn iter_mut_all(&mut self) -> impl Iterator<Item = &mut NeighborEntry> {
+    pub fn iter_mut_all(&mut self) -> impl Iterator<Item = &mut Entry> {
         self.entries.iter_mut().filter(|entry| entry.active)
     }
 
@@ -538,18 +541,18 @@ impl NeighborTable {
     /// An empty table.
     #[inline]
     #[must_use = "the table is only built"]
-    pub const fn new() -> Self { Self { count: 0, entries: [const { NeighborEntry::empty() }; MAX_NEIGHBORS] } }
+    pub const fn new() -> Self { Self { count: 0, entries: [const { Entry::empty() }; MAX_NEIGHBORS] } }
 
     /// The slots that may be occupied.
-    fn occupied(&self) -> &[NeighborEntry] { self.entries.get(..self.count).unwrap_or(&[]) }
+    fn occupied(&self) -> &[Entry] { self.entries.get(..self.count).unwrap_or(&[]) }
 
     /// The slots that may be occupied (mutable).
-    fn occupied_mut(&mut self) -> &mut [NeighborEntry] { self.entries.get_mut(..self.count).unwrap_or(&mut []) }
+    fn occupied_mut(&mut self) -> &mut [Entry] { self.entries.get_mut(..self.count).unwrap_or(&mut []) }
 
     /// Get our parent entry.
     #[inline]
     #[must_use = "the parent is only looked up"]
-    pub fn parent(&self) -> Option<&NeighborEntry> {
+    pub fn parent(&self) -> Option<&Entry> {
         self.occupied().iter().find(|entry| entry.active && entry.relationship == Relationship::Parent)
     }
 
@@ -611,13 +614,13 @@ impl NeighborTable {
     /// value is overwritten without being dropped.
     #[inline(never)]
     pub unsafe fn write_empty(slot: *mut Self) {
-        let entries = field_ptr(slot, offset_of!(Self, entries), |table: &Self| &table.entries).cast::<NeighborEntry>();
+        let entries = field_ptr(slot, offset_of!(Self, entries), |table: &Self| &table.entries).cast::<Entry>();
         for index in 0..MAX_NEIGHBORS {
             let entry = entries.wrapping_add(index);
             // SAFETY: `slot` is valid, aligned storage for a table (the
             // caller's contract), so `entry` is the valid, aligned storage of
             // the entry at `index`, below `MAX_NEIGHBORS`.
-            unsafe { entry.write(NeighborEntry::empty()) }
+            unsafe { entry.write(Entry::empty()) }
         }
         let count = field_ptr(slot, offset_of!(Self, count), |table: &Self| &table.count);
         // SAFETY: as above, for the count.
@@ -625,7 +628,7 @@ impl NeighborTable {
     }
 }
 
-impl Default for NeighborTable {
+impl Default for Table {
     #[inline]
     fn default() -> Self { Self::new() }
 }
@@ -660,33 +663,33 @@ mod tests {
 
     /// A neighbor numbered `index` (address and IEEE address `index + 1`,
     /// silent for `index` seconds).
-    fn entry(index: u8, relationship: Relationship) -> NeighborEntry {
+    fn entry(index: u8, relationship: Relationship) -> Entry {
         let number = index.wrapping_add(1);
-        let mut entry = NeighborEntry::new_from_annce(ShortAddress::new(number.widen()), [number; 8]);
+        let mut entry = Entry::new_from_annce(ShortAddress::new(number.widen()), [number; 8]);
         entry.relationship = relationship;
         entry.age = index.widen();
         entry
     }
 
     /// Fill `storage` with 0xA5 bytes.
-    fn poison(storage: &mut MaybeUninit<NeighborTable>) {
+    fn poison(storage: &mut MaybeUninit<Table>) {
         let bytes = storage.as_mut_ptr().cast::<u8>();
-        // SAFETY: `storage` holds `size_of::<NeighborTable>()` writable bytes.
-        unsafe { write_bytes(bytes, 0xA5, size_of::<NeighborTable>()) }
+        // SAFETY: `storage` holds `size_of::<Table>()` writable bytes.
+        unsafe { write_bytes(bytes, 0xA5, size_of::<Table>()) }
     }
 
     /// Build an empty table in `storage` with `write_empty`.
-    fn build_in_place(storage: &mut MaybeUninit<NeighborTable>) -> &mut NeighborTable {
+    fn build_in_place(storage: &mut MaybeUninit<Table>) -> &mut Table {
         // SAFETY: `storage` is valid, aligned storage for a table.
-        unsafe { NeighborTable::write_empty(storage.as_mut_ptr()) }
+        unsafe { Table::write_empty(storage.as_mut_ptr()) }
         // SAFETY: `write_empty` initialized every field.
         unsafe { storage.assume_init_mut() }
     }
 
     #[test]
     fn in_place_construction_and_reset_match_new() {
-        let fresh = format!("{:?}", NeighborTable::new().entries);
-        let mut storage = Box::new(MaybeUninit::<NeighborTable>::uninit());
+        let fresh = format!("{:?}", Table::new().entries);
+        let mut storage = Box::new(MaybeUninit::<Table>::uninit());
         // Poisoned storage: a field `write_empty` skipped would keep 0xA5.
         poison(&mut storage);
         let table = build_in_place(&mut storage);
@@ -704,7 +707,7 @@ mod tests {
 
     #[test]
     fn provisional_child_is_not_evicted_from_a_full_table() {
-        let mut table = NeighborTable::new();
+        let mut table = Table::new();
         assert_ok!(table.add_or_update(entry(0, Relationship::UnauthenticatedChild)));
         for index in (1..).take(MAX_NEIGHBORS.saturating_sub(1)) {
             assert_ok!(table.add_or_update(entry(index, Relationship::Child)));
@@ -717,7 +720,7 @@ mod tests {
 
     #[test]
     fn ieee_address_update_reuses_the_existing_neighbor_slot() {
-        let mut table = NeighborTable::new();
+        let mut table = Table::new();
         let announced = entry(0, Relationship::Sibling);
         let ieee = announced.ieee_address;
         assert_ok!(table.add_or_update(announced));
@@ -731,5 +734,21 @@ mod tests {
         let found = assert_some!(table.find_by_ieee(&ieee));
         assert_eq!(found.network_address, ShortAddress::new(2));
         assert_eq!(found.relationship, Relationship::UnauthenticatedChild);
+    }
+
+    #[test]
+    fn neighbor_codes_follow_the_nib_table() {
+        let device_types =
+            [DeviceType::Coordinator, DeviceType::Router, DeviceType::EndDevice, DeviceType::Unknown].map(u8::from);
+        assert_eq!(device_types, [0, 1, 2, 3]);
+        let relationships = [
+            Relationship::Parent,
+            Relationship::Child,
+            Relationship::Sibling,
+            Relationship::PreviousChild,
+            Relationship::UnauthenticatedChild,
+        ]
+        .map(u8::from);
+        assert_eq!(relationships, [0, 1, 2, 4, 5]);
     }
 }

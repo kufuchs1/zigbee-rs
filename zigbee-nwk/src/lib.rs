@@ -62,7 +62,7 @@ pub mod routing;
 pub mod security;
 
 use core::mem::offset_of;
-use neighbor::{NeighborDeviceType, NeighborEntry, Relationship};
+use neighbor::Relationship;
 use zigbee_mac::{AddressMode, CapabilityInfo, MacDriver, MacError, McpsDataRequest, TxOptions};
 use zigbee_types::{IeeeAddress, MacAddress, ShortAddress, init_field};
 
@@ -84,11 +84,7 @@ pub const ROUTER_CHILD_SILENCE_SECS: u16 =
 /// NWK layer status codes (Zigbee spec Table 3-70).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust casts it to its wire code with `as`, which a non-exhaustive enum forbids; the switch \
-              to `u8::from` belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum NwkStatus {
     /// The request succeeded.
     Success              = 0x00,
@@ -167,10 +163,7 @@ impl From<NwkStatus> for u8 {
 
 /// Device type in the Zigbee network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every device type; the wildcard arm belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum DeviceType {
     /// The Zigbee coordinator that formed the network.
     Coordinator,
@@ -262,10 +255,7 @@ pub enum ChildPollOutcome {
 
 /// Runtime meaning attached to one volatile indirect transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every kind; the wildcard arm belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum IndirectFrameKind {
     /// A Rejoin Response or address update the parent owes the child.
     ChildUpdate,
@@ -282,10 +272,7 @@ pub enum IndirectFrameKind {
 
 /// How a Rejoin Response was delivered to the requesting child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches both deliveries; the wildcard arm belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum RejoinResponseDelivery {
     /// Sent at once (the child's receiver is on).
     Direct,
@@ -295,10 +282,7 @@ pub enum RejoinResponseDelivery {
 
 /// How a Leave request was delivered to a child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches both deliveries; the wildcard arm belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum LeaveRequestDelivery {
     /// Sent at once (the child's receiver is on).
     Direct,
@@ -543,7 +527,7 @@ pub struct NwkLayer<M: MacDriver> {
     /// The MAC driver.
     mac: M,
     /// The neighbor table.
-    neighbors: neighbor::NeighborTable,
+    neighbors: neighbor::Table,
     /// Counter for stochastic child address assignment.
     next_child_addr_offset: u16,
     /// The network information base.
@@ -603,7 +587,7 @@ pub struct NwkLayer<M: MacDriver> {
     /// Progress counters of the last rejoin attempt.
     rejoin_diagnostics: RejoinDiagnostics,
     /// The routing table.
-    routing: routing::RoutingTable,
+    routing: routing::Table,
     /// Route requests already acted upon, keyed by originator and request ID.
     #[cfg(feature = "router")]
     rreq_records: routing::RreqRecordTable,
@@ -616,7 +600,7 @@ pub struct NwkLayer<M: MacDriver> {
     /// Receive-side NWK security counters.
     rx_security_stats: NwkRxSecurityStats,
     /// The NWK security material and replay floors.
-    security: security::NwkSecurity,
+    security: security::Context,
     /// Source route table — stores full relay paths from Route Records.
     source_route_table: routing::SourceRouteTable,
     /// One-shot Green Power alias (GP 1.1 A.3.6.3.3) applied to the next
@@ -763,7 +747,7 @@ impl<M: MacDriver> NwkLayer<M> {
         self.mark_child_countdowns();
         let mut expired: heapless::Vec<(ShortAddress, IeeeAddress), { neighbor::MAX_NEIGHBORS }> = heapless::Vec::new();
         for entry in self.neighbors.iter_mut_all() {
-            if entry.relationship != Relationship::Child || entry.device_type != NeighborDeviceType::EndDevice {
+            if entry.relationship != Relationship::Child || entry.device_type != neighbor::DeviceType::EndDevice {
                 continue;
             }
             entry.keepalive_remaining_secs = entry.keepalive_remaining_secs.saturating_sub(elapsed);
@@ -808,7 +792,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// - Keepalive Received FALSE — the entry is removed (with all coupled
     ///   state) and returned in `dropped`.
     ///
-    /// [`keepalive_confirmed`](NeighborEntry::keepalive_confirmed) is
+    /// [`keepalive_confirmed`](neighbor::Entry::keepalive_confirmed) is
     /// this stack's Keepalive Received: a child restored from flash starts
     /// FALSE, so it yields to whichever parent actually keeps it alive, while
     /// neither router drops a child it is genuinely serving after a
@@ -823,7 +807,7 @@ impl<M: MacDriver> NwkLayer<M> {
             let (short, confirmed) = match self.neighbors.find_by_ieee(ieee) {
                 Some(entry)
                     if entry.relationship == Relationship::Child
-                        && entry.device_type == NeighborDeviceType::EndDevice =>
+                        && entry.device_type == neighbor::DeviceType::EndDevice =>
                 {
                     (entry.network_address, entry.keepalive_confirmed)
                 },
@@ -844,7 +828,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// addressing (R22 §3.6.1.7): a random value in `0x0001..=0xFFF7`.
     ///
     /// The draw uses the NWK timing mixer
-    /// ([`routing::routing_random_sample`]) seeded with the microsecond
+    /// ([`routing::random_sample`]) seeded with the microsecond
     /// arrival time of the request, the child's IEEE address and a draw
     /// counter. Stochastic addressing needs addresses that do not repeat or
     /// run sequentially across rejoins and reboots, not secrecy — collisions
@@ -863,7 +847,7 @@ impl<M: MacDriver> NwkLayer<M> {
             child_ieee.iter().fold(0_u32, |acc, &byte| acc.rotate_left(5) ^ u32::from(byte).wrapping_mul(0x9E37_79B9));
         let mut candidate = ShortAddress::new(0x0001);
         for _ in 0..16_u8 {
-            let mixed = routing::routing_random_sample(
+            let mixed = routing::random_sample(
                 self.mac.monotonic_micros()
                     ^ ieee_mix
                     ^ u32::from(self.next_child_addr_offset).wrapping_mul(0x85EB_CA6B),
@@ -893,7 +877,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
         for entry in self.neighbors.iter() {
             if entry.relationship == Relationship::Child
-                && entry.device_type == NeighborDeviceType::EndDevice
+                && entry.device_type == neighbor::DeviceType::EndDevice
                 && out.push(entry.ieee_address).is_err()
             {
                 break;
@@ -919,7 +903,7 @@ impl<M: MacDriver> NwkLayer<M> {
         entry.keepalive_confirmed = true;
         // An end-device child now counts against the R22 End Device Timeout:
         // arm its deadline so it is aged out unless it keeps alive.
-        if entry.device_type == NeighborDeviceType::EndDevice {
+        if entry.device_type == neighbor::DeviceType::EndDevice {
             entry.refresh_end_device_timeout();
             #[cfg(feature = "router")]
             self.mark_child_countdowns();
@@ -1010,9 +994,9 @@ impl<M: MacDriver> NwkLayer<M> {
         let mut end_devices = 0_usize;
         for child in self.neighbors.children().filter(|child| Some(child.network_address) != except) {
             match child.device_type {
-                NeighborDeviceType::Router => routers = routers.saturating_add(1),
-                NeighborDeviceType::EndDevice => end_devices = end_devices.saturating_add(1),
-                NeighborDeviceType::Coordinator | NeighborDeviceType::Unknown => {},
+                neighbor::DeviceType::Router => routers = routers.saturating_add(1),
+                neighbor::DeviceType::EndDevice => end_devices = end_devices.saturating_add(1),
+                neighbor::DeviceType::Coordinator | neighbor::DeviceType::Unknown => {},
             }
         }
         let total_capacity = routers.saturating_add(end_devices) < usize::from(self.nib.max_children);
@@ -1044,7 +1028,7 @@ impl<M: MacDriver> NwkLayer<M> {
     ///
     /// [`Child`]: Relationship::Child
     #[inline]
-    pub fn child_is_live(&self, entry: &NeighborEntry) -> bool {
+    pub fn child_is_live(&self, entry: &neighbor::Entry) -> bool {
         if !entry.active || entry.relationship != Relationship::Child {
             return false;
         }
@@ -1054,7 +1038,7 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(not(feature = "router"))]
         let uncharged_secs = 0;
         match entry.device_type {
-            NeighborDeviceType::EndDevice => entry.keepalive_remaining_secs > uncharged_secs,
+            neighbor::DeviceType::EndDevice => entry.keepalive_remaining_secs > uncharged_secs,
             #[cfg(feature = "router")]
             _ if entry.is_stale_router_child() => entry.age < ROUTER_CHILD_SILENCE_SECS,
             _ => true,
@@ -1326,7 +1310,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // provisional-child timer until it authenticates; the End Device
         // Timeout deadline is armed at authorization.
         let dev_type = child_device_type(capability);
-        let mut entry = NeighborEntry::admitted_child(
+        let mut entry = neighbor::Entry::admitted_child(
             child_ieee,
             assigned_addr,
             dev_type,
@@ -1408,7 +1392,7 @@ impl<M: MacDriver> NwkLayer<M> {
         };
 
         let requested_type = child_device_type(capability);
-        let mut entry = NeighborEntry::admitted_child(
+        let mut entry = neighbor::Entry::admitted_child(
             child_ieee,
             assigned_address,
             requested_type,
@@ -1424,7 +1408,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // A secured rejoin authenticates the child immediately, so arm its R22
         // End Device Timeout deadline now. An unsecured rejoin stays
         // provisional and is armed only once it proves the network key.
-        if secured && requested_type == NeighborDeviceType::EndDevice {
+        if secured && requested_type == neighbor::DeviceType::EndDevice {
             entry.refresh_end_device_timeout();
             #[cfg(feature = "router")]
             self.mark_child_countdowns();
@@ -1502,7 +1486,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// The children [`Self::child_is_live`] vouches for, in table order.
     #[inline]
-    pub fn live_children(&self) -> impl Iterator<Item = &NeighborEntry> {
+    pub fn live_children(&self) -> impl Iterator<Item = &neighbor::Entry> {
         self.neighbors.iter().filter(move |entry| self.child_is_live(entry))
     }
 
@@ -1538,7 +1522,7 @@ impl<M: MacDriver> NwkLayer<M> {
         let mut marked = 0_usize;
         for entry in self.neighbors.iter_mut_all() {
             let announceable =
-                entry.relationship == Relationship::Child && entry.device_type == NeighborDeviceType::EndDevice;
+                entry.relationship == Relationship::Child && entry.device_type == neighbor::DeviceType::EndDevice;
             entry.parent_annce_pending = announceable;
             if announceable {
                 marked = marked.saturating_add(1);
@@ -1554,7 +1538,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Read-only access to the neighbor table.
     #[inline]
-    pub const fn neighbor_table(&self) -> &neighbor::NeighborTable { &self.neighbors }
+    pub const fn neighbor_table(&self) -> &neighbor::Table { &self.neighbors }
 
     /// Create a new NWK layer with the given MAC driver.
     ///
@@ -1576,7 +1560,7 @@ impl<M: MacDriver> NwkLayer<M> {
             lifecycle_persistence_enabled: false,
             link_status: LinkStatusTimer::new(),
             mac,
-            neighbors: neighbor::NeighborTable::new(),
+            neighbors: neighbor::Table::new(),
             next_child_addr_offset: 1,
             nib: nib::Nib::new(),
             pending_channel_change: None,
@@ -1595,13 +1579,13 @@ impl<M: MacDriver> NwkLayer<M> {
             #[cfg(feature = "adaptive-indirect")]
             poll_estimates: poll_estimate::PollEstimates::new(),
             rejoin_diagnostics: RejoinDiagnostics::default(),
-            routing: routing::RoutingTable::new(),
+            routing: routing::Table::new(),
             #[cfg(feature = "router")]
             rreq_records: routing::RreqRecordTable::new(),
             rx_frame: RxFrame::new(),
             rx_on_when_idle: true,
             rx_security_stats: NwkRxSecurityStats::default(),
-            security: security::NwkSecurity::new(),
+            security: security::Context::new(),
             source_route_table: routing::SourceRouteTable::new(),
             #[cfg(feature = "green-power")]
             tx_alias: None,
@@ -1677,7 +1661,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// The identity is recorded in the address map (so a later Route Request
     /// can carry the destination IEEE address). The route is installed only
     /// when `parent` is a router neighbour with a confirmed two-way link
-    /// ([`NeighborEntry::is_confirmed_direct_hop`]): the parent then delivers
+    /// ([`neighbor::Entry::is_confirmed_direct_hop`]): the parent then delivers
     /// to its own child (§3.6.3.3) as soon as it may. A parent further away
     /// is left to route discovery, because a relay without a route of its
     /// own would not discover one for a frame it did not originate
@@ -1690,7 +1674,7 @@ impl<M: MacDriver> NwkLayer<M> {
     ///
     /// Returns whether a route through `parent` was installed.
     ///
-    /// [`NeighborEntry::is_confirmed_direct_hop`]: NeighborEntry::is_confirmed_direct_hop
+    /// [`neighbor::Entry::is_confirmed_direct_hop`]: neighbor::Entry::is_confirmed_direct_hop
     #[cfg(feature = "router")]
     #[inline]
     pub fn note_device_joined_through(
@@ -1828,7 +1812,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
         if let Some(entry) = self.neighbors.find_by_short_mut(address)
             && entry.relationship == Relationship::Child
-            && entry.device_type == NeighborDeviceType::EndDevice
+            && entry.device_type == neighbor::DeviceType::EndDevice
         {
             entry.refresh_end_device_timeout();
             entry.age = 0;
@@ -1860,7 +1844,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
         if let Some(entry) = self.neighbors.find_by_short_mut(src)
             && entry.relationship == Relationship::Child
-            && entry.device_type == NeighborDeviceType::EndDevice
+            && entry.device_type == neighbor::DeviceType::EndDevice
             && entry.ieee_address == security_source
         {
             entry.refresh_end_device_timeout();
@@ -1918,7 +1902,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Timeout deadline is armed afresh here. A provisional (unsecured)
         // rejoin waits for network-key proof, exactly like a first
         // association.
-        if secured && requested_type == NeighborDeviceType::EndDevice {
+        if secured && requested_type == neighbor::DeviceType::EndDevice {
             entry.refresh_end_device_timeout();
         }
         entry.keepalive_confirmed = secured;
@@ -1981,7 +1965,7 @@ impl<M: MacDriver> NwkLayer<M> {
             let short = match self.neighbors.find_by_ieee(ieee) {
                 Some(entry)
                     if entry.relationship == Relationship::Child
-                        && entry.device_type == NeighborDeviceType::EndDevice =>
+                        && entry.device_type == neighbor::DeviceType::EndDevice =>
                 {
                     entry.network_address
                 },
@@ -2058,8 +2042,8 @@ impl<M: MacDriver> NwkLayer<M> {
         {
             return false;
         }
-        let device_type = if is_router { NeighborDeviceType::Router } else { NeighborDeviceType::EndDevice };
-        let mut entry = NeighborEntry::admitted_child(
+        let device_type = if is_router { neighbor::DeviceType::Router } else { neighbor::DeviceType::EndDevice };
+        let mut entry = neighbor::Entry::admitted_child(
             ieee,
             short,
             device_type,
@@ -2072,7 +2056,7 @@ impl<M: MacDriver> NwkLayer<M> {
         entry.end_device_timeout = end_device_timeout;
         // Restored from flash — not yet heard from this power cycle, so
         // `keepalive_confirmed` stays clear.
-        if device_type == NeighborDeviceType::EndDevice {
+        if device_type == neighbor::DeviceType::EndDevice {
             entry.refresh_end_device_timeout();
         }
         let installed = self.neighbors.add_or_update(entry).is_ok();
@@ -2091,7 +2075,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Read-only access to the routing table.
     #[inline]
-    pub const fn routing_table(&self) -> &routing::RoutingTable { &self.routing }
+    pub const fn routing_table(&self) -> &routing::Table { &self.routing }
 
     /// Get the `rx_on_when_idle` setting.
     #[inline]
@@ -2107,11 +2091,11 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Get reference to the NWK security context.
     #[inline]
-    pub const fn security(&self) -> &security::NwkSecurity { &self.security }
+    pub const fn security(&self) -> &security::Context { &self.security }
 
     /// Get mutable reference to the NWK security context.
     #[inline]
-    pub const fn security_mut(&mut self) -> &mut security::NwkSecurity { &mut self.security }
+    pub const fn security_mut(&mut self) -> &mut security::Context { &mut self.security }
 
     /// Out of line so the restore loop's frame does not grow.
     #[cfg(feature = "adaptive-indirect")]
@@ -2406,7 +2390,7 @@ impl<M: MacDriver> NwkLayer<M> {
         self.source_route_table.age_by(elapsed_secs);
         // Unused routes are retired so destinations that left or moved stop
         // occupying the table; routes in use are refreshed on every
-        // acknowledged hop (`RoutingTable::note_used`). Source routes follow
+        // acknowledged hop (`routing::Table::note_used`). Source routes follow
         // the same policy, refreshed by each Route Record and each frame they
         // carry (`SourceRouteTable::note_used`).
         #[cfg(feature = "router")]
@@ -2555,7 +2539,7 @@ impl<M: MacDriver> NwkLayer<M> {
             }
         }
         // Not found — add a new entry via add_or_update
-        let mut entry = NeighborEntry::new_from_annce(nwk_addr, ieee_addr);
+        let mut entry = neighbor::Entry::new_from_annce(nwk_addr, ieee_addr);
         entry.active = true;
         // A full table drops the identity: it is learned again.
         self.neighbors.add_or_update(entry).unwrap_or_else(drop);
@@ -2564,7 +2548,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Construct a NWK layer directly into caller-provided storage.
     ///
     /// The tables are built one at a time ([`zigbee_types::init_field`],
-    /// [`neighbor::NeighborTable::write_empty`]), so no table leaves a
+    /// [`neighbor::Table::write_empty`]), so no table leaves a
     /// temporary in this frame: the composition roots build the stack in
     /// static storage at boot, under every frame above this one.
     ///
@@ -2610,7 +2594,7 @@ impl<M: MacDriver> NwkLayer<M> {
         let neighbors = field_ptr(slot, offset_of!(Self, neighbors), |layer: &Self| &layer.neighbors);
         // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
         // contract), so `neighbors` is valid and aligned for writes.
-        unsafe { neighbor::NeighborTable::write_empty(neighbors) }
+        unsafe { neighbor::Table::write_empty(neighbors) }
         write_field!(next_child_addr_offset, 1);
         write_field!(nib, nib::Nib::new());
         write_field!(pending_channel_change, None);
@@ -2629,13 +2613,13 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "adaptive-indirect")]
         init_field!(poll_estimates, poll_estimate::PollEstimates::new);
         write_field!(rejoin_diagnostics, RejoinDiagnostics::default());
-        write_field!(routing, routing::RoutingTable::new());
+        write_field!(routing, routing::Table::new());
         #[cfg(feature = "router")]
         init_field!(rreq_records, routing::RreqRecordTable::new);
         write_field!(rx_frame, RxFrame::new());
         write_field!(rx_on_when_idle, true);
         write_field!(rx_security_stats, NwkRxSecurityStats::default());
-        init_field!(security, security::NwkSecurity::new);
+        init_field!(security, security::Context::new);
         init_field!(source_route_table, routing::SourceRouteTable::new);
         #[cfg(feature = "green-power")]
         write_field!(tx_alias, None);
@@ -2644,8 +2628,8 @@ impl<M: MacDriver> NwkLayer<M> {
 
 /// The neighbor device type of a joining device with `capability`: a router
 /// when it is a full-function device, else an end device.
-const fn child_device_type(capability: CapabilityInfo) -> NeighborDeviceType {
-    if capability.device_type_ffd() { NeighborDeviceType::Router } else { NeighborDeviceType::EndDevice }
+const fn child_device_type(capability: CapabilityInfo) -> neighbor::DeviceType {
+    if capability.device_type_ffd() { neighbor::DeviceType::Router } else { neighbor::DeviceType::EndDevice }
 }
 
 /// The address of a field of the `S` storage at `slot`: `offset` bytes in,
@@ -2676,7 +2660,7 @@ mod tests {
     #[cfg(all(feature = "ncp-capacity", not(feature = "ncp-capacity-compact")))]
     mod ncp_capacity {
         use super::super::*;
-        use crate::neighbor::{NeighborEntry, NeighborTable, Relationship};
+        use crate::neighbor::{self, Relationship};
 
         #[test]
         fn tables_have_the_coordinator_ncp_capacities() {
@@ -2694,10 +2678,10 @@ mod tests {
 
         #[test]
         fn the_neighbor_table_holds_64_children_and_32_routers() {
-            let mut table = NeighborTable::new();
+            let mut table = neighbor::Table::new();
             for index in (0_u16..).take(neighbor::MAX_NEIGHBORS) {
                 let [lo, hi] = index.to_le_bytes();
-                let mut entry = NeighborEntry::new_from_annce(ShortAddress::new(0x1000 + index), [
+                let mut entry = neighbor::Entry::new_from_annce(ShortAddress::new(0x1000 + index), [
                     lo, hi, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5,
                 ]);
                 entry.relationship = if index < 64 { Relationship::Child } else { Relationship::Sibling };
@@ -2733,7 +2717,7 @@ mod tests {
     #[cfg(feature = "ncp-capacity-compact")]
     mod ncp_capacity_compact {
         use super::super::*;
-        use crate::neighbor::{NeighborEntry, NeighborTable, Relationship};
+        use crate::neighbor::{self, Relationship};
 
         #[test]
         fn tables_have_the_compact_capacities() {
@@ -2751,10 +2735,10 @@ mod tests {
 
         #[test]
         fn the_neighbor_table_holds_32_children_and_32_routers() {
-            let mut table = NeighborTable::new();
+            let mut table = neighbor::Table::new();
             for index in (0_u16..).take(neighbor::MAX_NEIGHBORS) {
                 let [lo, hi] = index.to_le_bytes();
-                let mut entry = NeighborEntry::new_from_annce(ShortAddress::new(0x1000 + index), [
+                let mut entry = neighbor::Entry::new_from_annce(ShortAddress::new(0x1000 + index), [
                     lo, hi, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5,
                 ]);
                 entry.relationship = if index < 32 { Relationship::Child } else { Relationship::Sibling };

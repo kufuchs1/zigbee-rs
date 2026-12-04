@@ -15,11 +15,11 @@ use crate::{
     NwkLayer,
     NwkStatus,
     frames::{ED_TIMEOUT_ENUM_DEFAULT, LeaveCommand, NwkCommandId, NwkFrameControl, NwkFrameType, NwkHeader},
-    neighbor::{NeighborDeviceType, NeighborEntry, Relationship, link_cost_from_lqi},
+    neighbor::{self, Relationship, link_cost_from_lqi},
     nib::Nib,
     nwk_commands::mac_refused,
-    routing::RoutingTable,
-    security::{NwkReplayCounter, NwkSecurity, NwkSecurityHeader, ReplayAdmission},
+    routing,
+    security::{self, NwkReplayCounter, NwkSecurityHeader, ReplayAdmission},
 };
 use zigbee_crypto::key_fingerprint;
 use zigbee_mac::{
@@ -619,7 +619,7 @@ impl<M: MacDriver> NwkLayer<M> {
         self.joined = false;
         self.neighbors.reset();
         self.address_map.clear();
-        self.routing = RoutingTable::new();
+        self.routing = routing::Table::new();
         // Conflict work belongs to the network being left: an address-conflict
         // announcement names an address this device no longer holds, and a
         // deferred PAN identifier switch would retune the radio away from
@@ -645,7 +645,7 @@ impl<M: MacDriver> NwkLayer<M> {
             // byte behind) keeps a later rejoin from filtering candidates
             // against a network we have left.
             self.nib.clear_nwk_update_id();
-            self.security = NwkSecurity::new();
+            self.security = security::Context::new();
             // The parent relationship is gone: no advertised keepalive method
             // survives a full leave.
             self.nib.reset_end_device_timeout_negotiation();
@@ -942,17 +942,11 @@ impl<M: MacDriver> NwkLayer<M> {
         let seq = self.nib.next_seq();
         let mut buf = [0_u8; 128];
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             self.nib.security_enabled,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(0x02)
+                .with_security(self.nib.security_enabled)
+                .with_src_ieee_present(true),
             dst_addr:          ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
             src_addr:          self.nib.network_address,
             radius:            1,
@@ -1232,8 +1226,8 @@ impl<M: MacDriver> NwkLayer<M> {
             self.nib = Nib::new();
             self.neighbors.reset();
             self.address_map.clear();
-            self.routing = RoutingTable::new();
-            self.security = NwkSecurity::new();
+            self.routing = routing::Table::new();
+            self.security = security::Context::new();
             self.joined = false;
             self.pending_conflicts.clear();
             #[cfg(feature = "router")]
@@ -1295,7 +1289,7 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// Record the parent this device just joined in the neighbor table.
-    fn record_parent(&mut self, parent: NeighborEntry) {
+    fn record_parent(&mut self, parent: neighbor::Entry) {
         let address = parent.network_address;
         if let Err(error) = self.neighbors.add_or_update(parent) {
             log::warn!("[NWK] Parent 0x{:04X} not recorded: {:?}", address.get(), error);
@@ -1340,14 +1334,14 @@ impl<M: MacDriver> NwkLayer<M> {
             return None;
         };
 
-        let frame_type = hdr.frame_control.frame_type;
+        let frame_type = hdr.frame_control.frame_type();
         log::info!(
             "[NWK] Rejoin RX #{}: ft={} src=0x{:04X} dst=0x{:04X} sec={}",
             attempt,
             frame_type,
             hdr.src_addr.get(),
             hdr.dst_addr.get(),
-            hdr.frame_control.security
+            hdr.frame_control.security()
         );
 
         // Must be a NWK Command frame
@@ -1358,14 +1352,14 @@ impl<M: MacDriver> NwkLayer<M> {
         if hdr.src_addr != network.router_address
             || hdr.dst_addr != self.nib.network_address
             || hdr.dst_ieee != Some(self.nib.ieee_address)
-            || hdr.frame_control.security != secured
+            || hdr.frame_control.security() != secured
         {
             log::warn!("[NWK] Rejoin RX #{attempt}: unrelated response");
             return None;
         }
 
         // Get command payload — may need NWK decryption
-        let command = if hdr.frame_control.security {
+        let command = if hdr.frame_control.security() {
             self.decrypt_rejoin_response(data, consumed, parent_ieee, attempt, replay_commit)?
         } else {
             heapless::Vec::from_slice(data.get(consumed..)?).unwrap_or_default()
@@ -1460,19 +1454,13 @@ impl<M: MacDriver> NwkLayer<M> {
         let seq = self.nib.next_seq();
         let mut nwk_frame_buf = [0_u8; 64];
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             secured,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     true,
-                // EDI indicates forwarding on behalf of a child. A device
-                // selecting a new prospective parent clears it during rejoin.
-                end_device_initiator: false,
-            },
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(0x02)
+                .with_security(secured)
+                .with_src_ieee_present(true),
+            // EDI indicates forwarding on behalf of a child. A device
+            // selecting a new prospective parent clears it during rejoin.
             dst_addr:          network.router_address,
             src_addr:          self.nib.network_address,
             radius:            1,
@@ -1629,14 +1617,14 @@ const fn parent_entry(
     network: &NetworkDescriptor,
     network_address: ShortAddress,
     ieee_address: IeeeAddress,
-) -> NeighborEntry {
+) -> neighbor::Entry {
     // Determine the device type from the address.
     let device_type = if network_address.get() == ShortAddress::COORDINATOR.get() {
-        NeighborDeviceType::Coordinator
+        neighbor::DeviceType::Coordinator
     } else {
-        NeighborDeviceType::Router
+        neighbor::DeviceType::Router
     };
-    NeighborEntry {
+    neighbor::Entry {
         active: true,
         age: 0,
         #[cfg(feature = "router")]
@@ -1796,17 +1784,12 @@ mod tests {
         security: Option<(&AesKey, u32)>,
     ) -> Option<MacFrame> {
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     2,
-                discover_route:       0,
-                multicast:            false,
-                security:             security.is_some(),
-                source_route:         false,
-                dst_ieee_present:     true,
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(2)
+                .with_security(security.is_some())
+                .with_dst_ieee_present(true)
+                .with_src_ieee_present(true),
             dst_addr:          destination,
             src_addr:          REJOIN_PARENT_ADDRESS,
             radius:            1,
@@ -1832,7 +1815,7 @@ mod tests {
             source_address: REJOIN_PARENT_IEEE,
         };
         let aad_len = header_len.checked_add(security_header.serialize(buf.get_mut(header_len..)?))?;
-        let encrypted = NwkSecurity::new().encrypt(buf.get(..aad_len)?, &command, key, &security_header)?;
+        let encrypted = security::Context::new().encrypt(buf.get(..aad_len)?, &command, key, &security_header)?;
         let total_len = aad_len.checked_add(encrypted.len())?;
         buf.get_mut(aad_len..total_len)?.copy_from_slice(&encrypted);
         // The auxiliary header carries security level 0 on the air.
@@ -2514,8 +2497,8 @@ mod tests {
         let (request_header, consumed) = assert_some!(NwkHeader::parse(tx.payload.as_slice()));
         assert_eq!(request_header.dst_addr, REJOIN_PARENT_ADDRESS);
         assert_eq!(request_header.src_addr, REJOINING_ADDRESS);
-        assert!(!request_header.frame_control.end_device_initiator);
-        assert!(request_header.frame_control.security);
+        assert!(!request_header.frame_control.end_device_initiator());
+        assert!(request_header.frame_control.security());
         assert_eq!(request_header.src_ieee, Some(REJOIN_DEVICE_IEEE));
         assert_eq!(assert_some!(tx.payload.as_slice().get(consumed)) & 0x07, 0);
 
@@ -2567,7 +2550,7 @@ mod tests {
         )));
         let mut nwk = rejoining_end_device(mac, &network, REJOIN_PAN_ID, KEY);
         nwk.set_rx_on_when_idle(false);
-        let mut old_parent = NeighborEntry::new_from_annce(OLD_PARENT_ADDRESS, OLD_PARENT_IEEE);
+        let mut old_parent = neighbor::Entry::new_from_annce(OLD_PARENT_ADDRESS, OLD_PARENT_IEEE);
         old_parent.relationship = Relationship::Parent;
         old_parent.active = true;
         assert_ok!(nwk.neighbors.add_or_update(old_parent));
@@ -2602,7 +2585,7 @@ mod tests {
         assert_eq!(assert_ok!(block_on(nwk.nlme_join(&network, JoinMethod::TrustCenterRejoin))), REJOINED_ADDRESS);
         let request = assert_some!(nwk.mac().tx_history().first());
         let (header, consumed) = assert_some!(NwkHeader::parse(request.payload.as_slice()));
-        assert!(!header.frame_control.security);
+        assert!(!header.frame_control.security());
         assert_eq!(
             request.payload.as_slice().get(consumed..),
             Some(&[u8::from(NwkCommandId::RejoinRequest), 0x88][..])

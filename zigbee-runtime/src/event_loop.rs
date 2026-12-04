@@ -1272,7 +1272,7 @@ mod commissioning_tick_tests {
     use zigbee_nwk::{
         DeviceType,
         frames::{NwkFrameControl, NwkFrameType, NwkHeader},
-        security::{NwkSecurity, NwkSecurityHeader},
+        security::{self, NwkSecurityHeader},
     };
     use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
 
@@ -1300,27 +1300,17 @@ mod commissioning_tick_tests {
     /// A plain NWK data frame as relayed by the parent, used to model
     /// "Transport-Key received" together with the pre-installed network key.
     fn parent_relayed_frame() -> Option<heapless::Vec<u8, 32>> {
-        let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Data),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             false,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     false,
-                end_device_initiator: false,
-            },
-            dst_addr:          ShortAddress::new(SHORT),
-            src_addr:          ShortAddress::COORDINATOR,
-            radius:            30,
-            seq_number:        1,
-            dst_ieee:          None,
-            src_ieee:          None,
-            multicast_control: None,
-            source_route:      None,
-        };
+        let header = NwkHeader::new(
+            NwkFrameControl::new().with_frame_type(u8::from(NwkFrameType::Data)).with_protocol_version(0x02),
+            ShortAddress::new(SHORT),
+            ShortAddress::COORDINATOR,
+            30,
+            1,
+        )
+        .with_dst_ieee(None)
+        .with_src_ieee(None)
+        .with_multicast_control(None)
+        .with_source_route(None);
         let mut buf = [0_u8; 32];
         let header_len = header.serialize(&mut buf);
         let aps = [0x00_u8, 0x01, 0x00, 0x00, 0x04, 0x01, 0x01, 0x2A];
@@ -1501,40 +1491,28 @@ mod commissioning_tick_tests {
     }
 
     fn secured_parent_frame(dst: u16, frame_counter: u32) -> Option<MacFrame> {
-        let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Data),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             true,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     false,
-                end_device_initiator: false,
-            },
-            dst_addr:          ShortAddress::new(dst),
-            src_addr:          ShortAddress::COORDINATOR,
-            radius:            5,
-            seq_number:        frame_counter.to_le_bytes()[0],
-            dst_ieee:          None,
-            src_ieee:          None,
-            multicast_control: None,
-            source_route:      None,
-        };
+        let header = NwkHeader::new(
+            NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Data))
+                .with_protocol_version(0x02)
+                .with_security(true),
+            ShortAddress::new(dst),
+            ShortAddress::COORDINATOR,
+            5,
+            frame_counter.to_le_bytes()[0],
+        )
+        .with_dst_ieee(None)
+        .with_src_ieee(None)
+        .with_multicast_control(None)
+        .with_source_route(None);
         // APS data, unicast to endpoint 1 / cluster 0x0006 / HA profile.
         let aps = [0x00_u8, 0x01, 0x06, 0x00, 0x04, 0x01, 0x01, 0x10];
         let mut buf = [0_u8; 96];
         let hdr_len = header.serialize(&mut buf);
-        let sec_hdr = NwkSecurityHeader {
-            security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-            frame_counter,
-            source_address: TC_IEEE,
-            key_seq_number: 0,
-        };
+        let sec_hdr = NwkSecurityHeader::new(frame_counter, 0, NwkSecurityHeader::ZIGBEE_DEFAULT, TC_IEEE);
         let sec_len = sec_hdr.serialize(buf.get_mut(hdr_len..)?);
         let aad_len = hdr_len.checked_add(sec_len)?;
-        let ciphertext = NwkSecurity::new().encrypt(buf.get(..aad_len)?, &aps, &NETWORK_KEY, &sec_hdr)?;
+        let ciphertext = security::Context::new().encrypt(buf.get(..aad_len)?, &aps, &NETWORK_KEY, &sec_hdr)?;
         let frame_len = aad_len.checked_add(ciphertext.len())?;
         buf.get_mut(aad_len..frame_len)?.copy_from_slice(&ciphertext);
         *buf.get_mut(hdr_len)? &= !0x07;

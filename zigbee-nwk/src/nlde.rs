@@ -23,7 +23,7 @@ use crate::{
         NwkFrameType,
         NwkHeader,
     },
-    neighbor::{NeighborDeviceType, Relationship},
+    neighbor::{self, Relationship},
     security::{AesKey, NWK_AUX_HEADER_LEN, NwkReplayCounter, NwkSecurityHeader, ReplayAdmission},
 };
 #[cfg(feature = "router")]
@@ -33,15 +33,15 @@ use crate::{
     QueuedRreqForward,
     conflict::MAX_BROADCAST_JITTER_US,
     frames::{EdTimeoutRequest, LinkStatusReport, RouteReply, RouteRequest, SourceRoute},
-    neighbor::{NeighborEntry, NeighborTable, link_cost_from_lqi},
+    neighbor::link_cost_from_lqi,
     nwk_commands::RREQ_RETRY_INTERVAL_US,
     routing::{
+        self,
         ConcentratorType,
         MAX_PASSIVE_ACK_NEIGHBORS,
         MAX_SOURCE_ROUTE_RELAYS,
         PendingBroadcast,
         RouteDiscovery,
-        routing_random_sample,
     },
 };
 use heapless::Vec;
@@ -66,16 +66,8 @@ const MAX_NWK_AAD: usize = 80;
 
 /// NWK data indication — received NWK-level data.
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds indications with struct literals in its tests; the switch to a constructor belongs \
-              to the integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `nlde::NldeDataIndication`; the rename belongs to the integration step"
-)]
-pub struct NldeDataIndication<'payload> {
+#[non_exhaustive]
+pub struct DataIndication<'payload> {
     /// NWK destination address of the frame.
     pub dst_addr:        ShortAddress,
     /// Link quality of the last hop.
@@ -95,18 +87,27 @@ pub struct NldeDataIndication<'payload> {
     pub src_ieee:        Option<IeeeAddress>,
 }
 
+impl<'payload> DataIndication<'payload> {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        dst_addr: ShortAddress,
+        lqi: u8,
+        payload: &'payload [u8],
+        security_source: Option<IeeeAddress>,
+        security_use: bool,
+        src_addr: ShortAddress,
+        src_ieee: Option<IeeeAddress>,
+    ) -> Self {
+        Self { dst_addr, lqi, payload, security_source, security_use, src_addr, src_ieee }
+    }
+}
+
 /// Owned NWK data indication — for decrypted frames where payload is owned.
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds indications with struct literals in its tests; the switch to a constructor belongs \
-              to the integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `nlde::NldeDataIndicationOwned`; the rename belongs to the integration step"
-)]
-pub struct NldeDataIndicationOwned {
+#[non_exhaustive]
+pub struct DataIndicationOwned {
     /// NWK destination address of the frame.
     pub dst_addr:        ShortAddress,
     /// Link quality of the last hop.
@@ -126,6 +127,23 @@ pub struct NldeDataIndicationOwned {
     pub src_ieee:        Option<IeeeAddress>,
 }
 
+impl DataIndicationOwned {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        dst_addr: ShortAddress,
+        lqi: u8,
+        payload: Vec<u8, 128>,
+        security_source: Option<IeeeAddress>,
+        security_use: bool,
+        src_addr: ShortAddress,
+        src_ieee: Option<IeeeAddress>,
+    ) -> Self {
+        Self { dst_addr, lqi, payload, security_source, security_use, src_addr, src_ieee }
+    }
+}
+
 /// Result of processing an incoming NWK frame.
 ///
 /// NWK commands never appear here: they are handled inside the NWK layer, and
@@ -133,15 +151,45 @@ pub struct NldeDataIndicationOwned {
 /// reported out of band through
 /// [`NwkLayer::take_command_outcome`](crate::NwkLayer::take_command_outcome).
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches both arms without a wildcard; the switch belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum NwkIndication<'payload> {
     /// Unsecured frame — payload borrows from MAC buffer.
-    Borrowed(NldeDataIndication<'payload>),
+    Borrowed(DataIndication<'payload>),
     /// Decrypted frame — payload is owned.
-    Owned(NldeDataIndicationOwned),
+    Owned(DataIndicationOwned),
+}
+
+impl NwkIndication<'_> {
+    /// The indication with its payload borrowed, however it is stored.
+    #[inline]
+    #[must_use = "the view is only built"]
+    #[expect(
+        clippy::pattern_type_mismatch,
+        reason = "`ref_patterns` rejects the explicit `Self::Owned(ref data)`, so the indications borrow through the \
+                  default binding mode"
+    )]
+    pub fn as_borrowed(&self) -> DataIndication<'_> {
+        match self {
+            Self::Borrowed(data) => DataIndication::new(
+                data.dst_addr,
+                data.lqi,
+                data.payload,
+                data.security_source,
+                data.security_use,
+                data.src_addr,
+                data.src_ieee,
+            ),
+            Self::Owned(data) => DataIndication::new(
+                data.dst_addr,
+                data.lqi,
+                data.payload.as_slice(),
+                data.security_source,
+                data.security_use,
+                data.src_addr,
+                data.src_ieee,
+            ),
+        }
+    }
 }
 
 /// NWK command outcomes that the layer above must act on.
@@ -154,10 +202,7 @@ pub enum NwkIndication<'payload> {
 /// [`NwkLayer::take_command_outcome`](crate::NwkLayer::take_command_outcome)
 /// immediately after `process_incoming_nwk_frame`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every outcome without a wildcard; the switch belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum NwkCommandOutcome {
     /// An address conflict was detected on *this* device's own short address
     /// (R22 §3.6.1.9.2). The NWK layer has already informed the network where
@@ -322,7 +367,7 @@ impl<'payload> NwkPayload<'payload> {
     fn into_indication(self, header: &NwkHeader, lqi: u8) -> NwkIndication<'payload> {
         self.authenticated.map_or_else(
             || {
-                NwkIndication::Borrowed(NldeDataIndication {
+                NwkIndication::Borrowed(DataIndication {
                     dst_addr: header.dst_addr,
                     lqi,
                     payload: self.plain,
@@ -333,7 +378,7 @@ impl<'payload> NwkPayload<'payload> {
                 })
             },
             |authenticated| {
-                NwkIndication::Owned(NldeDataIndicationOwned {
+                NwkIndication::Owned(DataIndicationOwned {
                     dst_addr: header.dst_addr,
                     lqi,
                     payload: authenticated.payload,
@@ -437,7 +482,7 @@ impl<M: MacDriver> NwkLayer<M> {
         prev_hop: Option<ShortAddress>,
     ) -> Option<AdmittedFrame> {
         let dst = header.dst_addr;
-        let frame_type = header.frame_control.frame_type;
+        let frame_type = header.frame_control.frame_type();
         let command = frame_type == u8::from(NwkFrameType::Command);
         let data = frame_type == u8::from(NwkFrameType::Data);
 
@@ -456,11 +501,11 @@ impl<M: MacDriver> NwkLayer<M> {
         // device whose short address happens to match, nor relayed as a
         // unicast toward that "address" (or the parent): without member-mode
         // support the frame is dropped.
-        if (!data && !command) || header.frame_control.multicast {
+        if (!data && !command) || header.frame_control.multicast() {
             log::debug!(
                 "[NWK] Dropping unsupported NWK frame (type {}, multicast {}) from 0x{:04X}",
                 frame_type,
-                header.frame_control.multicast,
+                header.frame_control.multicast(),
                 header.src_addr.get()
             );
             return None;
@@ -516,7 +561,7 @@ impl<M: MacDriver> NwkLayer<M> {
     fn all_router_neighbors_heard(&self, heard: &[ShortAddress]) -> bool {
         heard.len() == MAX_PASSIVE_ACK_NEIGHBORS
             || self.neighbors.iter().all(|neighbor| {
-                !matches!(neighbor.device_type, NeighborDeviceType::Router | NeighborDeviceType::Coordinator)
+                !matches!(neighbor.device_type, neighbor::DeviceType::Router | neighbor::DeviceType::Coordinator)
                     || neighbor.relationship == Relationship::PreviousChild
                     || heard.contains(&neighbor.network_address)
             })
@@ -716,7 +761,7 @@ impl<M: MacDriver> NwkLayer<M> {
     ) -> Result<usize, NwkStatus> {
         let hdr_len = header.serialize(buf);
 
-        if !header.frame_control.security {
+        if !header.frame_control.security() {
             let end = hdr_len.checked_add(payload.len()).ok_or(NwkStatus::FrameTooLong)?;
             buf.get_mut(hdr_len..end).ok_or(NwkStatus::FrameTooLong)?.copy_from_slice(payload);
             return Ok(end);
@@ -828,7 +873,7 @@ impl<M: MacDriver> NwkLayer<M> {
                     Some(NwkLifecyclePersistence::SecurityState)
                 } else {
                     let entry = self.neighbors.find_by_short(status.destination)?;
-                    (entry.device_type == NeighborDeviceType::EndDevice
+                    (entry.device_type == neighbor::DeviceType::EndDevice
                         && matches!(entry.relationship, Relationship::Child | Relationship::UnauthenticatedChild))
                     .then_some(NwkLifecyclePersistence::ChildState)
                 }
@@ -933,7 +978,7 @@ impl<M: MacDriver> NwkLayer<M> {
             if let Some(relay) = self.pending_lifecycle_relay.take() {
                 let result = if is_nwk_broadcast(relay.header.dst_addr) {
                     self.relay_broadcast(&relay.header, relay.payload.as_slice(), relay.previous_hop)
-                } else if relay.header.frame_control.frame_type == u8::from(NwkFrameType::Command)
+                } else if relay.header.frame_control.frame_type() == u8::from(NwkFrameType::Command)
                     && relay.payload.first() == Some(&(u8::from(NwkCommandId::RouteRecord)))
                 {
                     self.relay_route_record(&relay.header, relay.payload.as_slice()).await
@@ -1067,8 +1112,8 @@ impl<M: MacDriver> NwkLayer<M> {
     ) -> Option<(NwkCommandOutcome, Option<NwkReplayCounter>)> {
         // Self-address conflicts take an early authentication path, but must
         // still obey the same type/destination admission as ordinary receive.
-        if (header.frame_control.frame_type != u8::from(NwkFrameType::Data)
-            && header.frame_control.frame_type != u8::from(NwkFrameType::Command))
+        if (header.frame_control.frame_type() != u8::from(NwkFrameType::Data)
+            && header.frame_control.frame_type() != u8::from(NwkFrameType::Command))
             || (!is_unicast_address(header.dst_addr) && !is_nwk_broadcast(header.dst_addr))
         {
             return None;
@@ -1082,7 +1127,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         let replay = if self.nib.security_enabled {
-            if !header.frame_control.security {
+            if !header.frame_control.security() {
                 return None;
             }
             // A frame that cannot be authenticated proves nothing at all.
@@ -1401,13 +1446,13 @@ impl<M: MacDriver> NwkLayer<M> {
             log::debug!("[NWK] LinkStatus from unknown neighbor 0x{:04X}", src.get());
             return;
         };
-        if neighbor.device_type == NeighborDeviceType::Unknown {
+        if neighbor.device_type == neighbor::DeviceType::Unknown {
             // Only routers send Link Status; an entry learned with an unknown
             // type (e.g. from a Device_annce) is a router after all.
             neighbor.device_type = if src == ShortAddress::COORDINATOR {
-                NeighborDeviceType::Coordinator
+                neighbor::DeviceType::Coordinator
             } else {
-                NeighborDeviceType::Router
+                neighbor::DeviceType::Router
             };
         }
         // R22 §3.6.3.4.2: reset the age of the transmitting device's entry.
@@ -2113,7 +2158,7 @@ impl<M: MacDriver> NwkLayer<M> {
         if !is_unicast_address(destination) || header.src_addr == self.nib.network_address {
             return;
         }
-        if header.frame_control.discover_route != 0
+        if header.frame_control.discover_route() != 0
             && (self.routing.has_active_discovery(destination) || self.discover_route(destination).await.is_ok())
         {
             return;
@@ -2215,7 +2260,7 @@ impl<M: MacDriver> NwkLayer<M> {
     #[cfg(feature = "router")]
     fn is_end_device_child(&self, addr: ShortAddress) -> bool {
         self.neighbors.find_by_short(addr).is_some_and(|n| {
-            n.device_type == NeighborDeviceType::EndDevice
+            n.device_type == neighbor::DeviceType::EndDevice
                 && matches!(n.relationship, Relationship::Child | Relationship::UnauthenticatedChild)
         })
     }
@@ -2230,7 +2275,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Whether `addr` is a child of ours that sleeps, and therefore can only
     /// be reached through indirect (polled) delivery.
     ///
-    /// [`crate::neighbor::NeighborEntry::new_from_annce`] leaves
+    /// [`crate::neighbor::Entry::new_from_annce`] leaves
     /// `rx_on_when_idle` false for every device that merely announced itself,
     /// so that flag alone would classify arbitrary siblings and unknown
     /// announced neighbours as sleepy children. Only a device that joined
@@ -2377,17 +2422,14 @@ impl<M: MacDriver> NwkLayer<M> {
             0
         };
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Data),
-                protocol_version:     0x02,
-                discover_route:       discover,
-                multicast:            false,
-                security:             security_enable && self.nib.security_enabled,
-                source_route:         has_source_route,
-                dst_ieee_present:     false,
-                src_ieee_present:     false,
-                end_device_initiator: false, // Maximise compatibility with older stacks
-            },
+            frame_control: NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Data))
+                .with_protocol_version(0x02)
+                .with_discover_route(discover)
+                .with_security(security_enable && self.nib.security_enabled)
+                .with_source_route(has_source_route),
+            // The end device initiator flag stays clear: that maximises
+            // compatibility with older stacks.
             dst_addr,
             src_addr,
             radius,
@@ -2418,7 +2460,7 @@ impl<M: MacDriver> NwkLayer<M> {
             "[NWK TX] dst=0x{:04X} next_hop=0x{:04X} sec={} len={} hdr={:02X?}",
             dst_addr.get(),
             next_hop.get(),
-            header.frame_control.security,
+            header.frame_control.security(),
             total_len,
             frame.get(..8).unwrap_or(frame),
         );
@@ -2634,9 +2676,12 @@ impl<M: MacDriver> NwkLayer<M> {
                 return;
             }
         }
-        let mut entry = NeighborEntry::new_from_annce(hop, ieee);
-        entry.device_type =
-            if hop == ShortAddress::COORDINATOR { NeighborDeviceType::Coordinator } else { NeighborDeviceType::Router };
+        let mut entry = neighbor::Entry::new_from_annce(hop, ieee);
+        entry.device_type = if hop == ShortAddress::COORDINATOR {
+            neighbor::DeviceType::Coordinator
+        } else {
+            neighbor::DeviceType::Router
+        };
         entry.rx_on_when_idle = true;
         entry.relationship = Relationship::Sibling;
         entry.observe_frame(lqi);
@@ -2834,7 +2879,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // record, mutate, relay or act on a secured frame before its MIC has
         // been verified, and the relay path below re-secures the frame with
         // our own key material rather than replaying the original ciphertext.
-        let payload = if frame.header.frame_control.security {
+        let payload = if frame.header.frame_control.security() {
             NwkPayload {
                 authenticated: Some(self.authenticate_incoming(mac_payload, consumed, src)?),
                 plain:         &[],
@@ -2922,7 +2967,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 &frame.header,
                 previous_hop,
                 lqi,
-                frame.header.frame_control.security,
+                frame.header.frame_control.security(),
                 payload.security_source(),
                 payload.as_slice(),
             ) {
@@ -3042,8 +3087,8 @@ impl<M: MacDriver> NwkLayer<M> {
         exclude_a: Option<ShortAddress>,
         exclude_b: Option<ShortAddress>,
     ) -> Option<ShortAddress> {
-        let eligible = |neighbor: &&NeighborEntry| {
-            neighbor.device_type == NeighborDeviceType::Router
+        let eligible = |neighbor: &&neighbor::Entry| {
+            neighbor.device_type == neighbor::DeviceType::Router
                 && neighbor.outgoing_cost != 0
                 && Some(neighbor.network_address) != exclude_a
                 && Some(neighbor.network_address) != exclude_b
@@ -3053,7 +3098,7 @@ impl<M: MacDriver> NwkLayer<M> {
             return None;
         }
 
-        let sample = routing_random_sample(
+        let sample = routing::random_sample(
             self.mac.monotonic_micros()
                 ^ (u32::from(self.nib.network_address.get()) << 16)
                 ^ (u32::from(self.nib.sequence_number) << 8)
@@ -3137,7 +3182,7 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(NwkStatus::FrameTooLong);
         }
         let (header, header_len) = NwkHeader::parse(frame).ok_or(NwkStatus::InvalidRequest)?;
-        if !header.frame_control.security {
+        if !header.frame_control.security() {
             // Unsecured commissioning responses must stay unsecured.
             output.get_mut(..frame.len()).ok_or(NwkStatus::FrameTooLong)?.copy_from_slice(frame);
             return Ok(frame.len());
@@ -3222,7 +3267,7 @@ impl<M: MacDriver> NwkLayer<M> {
         );
 
         let now = self.mac.monotonic_micros();
-        let jitter = routing_random_sample(
+        let jitter = routing::random_sample(
             now ^ (u32::from(self.nib.network_address.get()) << 16)
                 ^ u32::from(header.src_addr.get())
                 ^ (u32::from(header.seq_number) << 8),
@@ -3274,7 +3319,7 @@ impl<M: MacDriver> NwkLayer<M> {
             return self.relay_frame_source_routed(header, payload, new_radius).await;
         }
 
-        let is_many_to_one_status = header.frame_control.frame_type == u8::from(NwkFrameType::Command)
+        let is_many_to_one_status = header.frame_control.frame_type() == u8::from(NwkFrameType::Command)
             && payload.first() == Some(&(u8::from(NwkCommandId::NetworkStatus)))
             && NetworkStatusCommand::parse(payload.get(1..).unwrap_or_default())
                 .is_some_and(|status| status.status_code == NetworkStatusCommand::MANY_TO_ONE_ROUTE_FAILURE);
@@ -3307,7 +3352,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // R22 §3.6.3.3: a relay without a routing-table entry discovers a
         // route when the frame allows it; this frame meanwhile takes the
         // best-effort direct hop.
-        if header.frame_control.discover_route != 0
+        if header.frame_control.discover_route() != 0
             && self.direct_hop_unconfirmed(header.dst_addr, next_hop)
             && !self.routing.has_active_discovery(header.dst_addr)
             && let Err(error) = self.discover_route(header.dst_addr).await
@@ -3320,14 +3365,14 @@ impl<M: MacDriver> NwkLayer<M> {
         // before the data frame. The record starts with this parent as relay
         // and carries the child's short and IEEE identities in the NWK header.
         if route_is_many_to_one
-            && header.frame_control.frame_type == u8::from(NwkFrameType::Data)
+            && header.frame_control.frame_type() == u8::from(NwkFrameType::Data)
             && previous_hop == header.src_addr
         {
             let child_ieee = self
                 .neighbors
                 .find_by_short(header.src_addr)
                 .filter(|neighbor| neighbor.relationship == Relationship::Child)
-                .filter(|neighbor| neighbor.device_type == NeighborDeviceType::EndDevice)
+                .filter(|neighbor| neighbor.device_type == neighbor::DeviceType::EndDevice)
                 .map(|neighbor| neighbor.ieee_address);
             if let Some(child) = child_ieee
                 && let Err(error) = self
@@ -3656,8 +3701,8 @@ impl<M: MacDriver> NwkLayer<M> {
     ///   (R22 §3.6.3.3 / §3.6.5).
     /// * A router sends broadcasts as MAC broadcasts. A unicast goes, in order:
     ///   1. straight to a child, or to a neighbor whose link is known to work
-    ///      in both directions ([`NeighborEntry::is_confirmed_direct_hop`], R22
-    ///      §3.6.3.3 "may route directly", §3.6.3.4);
+    ///      in both directions ([`neighbor::Entry::is_confirmed_direct_hop`],
+    ///      R22 §3.6.3.3 "may route directly", §3.6.3.4);
     ///   2. along an active routing-table entry (§3.6.3.3 "shall");
     ///   3. best effort, straight to a neighbor heard over a weak, one-way or
     ///      not-yet-reported link, or to the parent we joined through. The
@@ -3670,7 +3715,7 @@ impl<M: MacDriver> NwkLayer<M> {
     ///   (address map) is never evidence that it is one hop away, and
     ///   stochastic addressing has no tree to fall back on.
     ///
-    /// [`NeighborEntry::is_confirmed_direct_hop`]: crate::neighbor::NeighborEntry::is_confirmed_direct_hop
+    /// [`neighbor::Entry::is_confirmed_direct_hop`]: crate::neighbor::Entry::is_confirmed_direct_hop
     #[inline(never)]
     pub(crate) fn resolve_next_hop(&self, destination: ShortAddress) -> Result<ShortAddress, NwkStatus> {
         if is_nwk_broadcast(destination) {
@@ -3691,7 +3736,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
         let neighbor = self.neighbors.find_by_short(destination);
         #[cfg(feature = "router")]
-        if neighbor.is_some_and(NeighborEntry::is_confirmed_direct_hop) {
+        if neighbor.is_some_and(neighbor::Entry::is_confirmed_direct_hop) {
             return Ok(destination);
         }
         if let Some(next_hop) = self.routing.next_hop(destination) {
@@ -3897,19 +3942,14 @@ impl<M: MacDriver> NwkLayer<M> {
 
         let sequence = self.nib.next_seq();
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             self.nib.security_enabled,
-                source_route:         false,
-                dst_ieee_present:     true,
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(0x02)
+                .with_security(self.nib.security_enabled)
+                .with_dst_ieee_present(true)
                 // R22 §3.4.12.2: the source IEEE address of the issuing
                 // parent is mandatory.
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
+                .with_src_ieee_present(true),
             dst_addr:          child,
             src_addr:          self.nib.network_address,
             radius:            1,
@@ -4040,20 +4080,15 @@ impl<M: MacDriver> NwkLayer<M> {
 
         let sequence = self.nib.next_seq();
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             secured,
-                source_route:         false,
-                dst_ieee_present:     true,
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(0x02)
+                .with_security(secured)
+                .with_dst_ieee_present(true)
                 // R22 §3.4.7.2: the parent's own IEEE address rides in the
                 // header so the child can tie the new parent's short address
                 // to its EUI (and §3.6.1.9.1 asks it of every NWK command).
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
+                .with_src_ieee_present(true),
             dst_addr:          request_address,
             src_addr:          self.nib.network_address,
             radius:            1,
@@ -4312,7 +4347,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// before it waits for its Transport-Key, so that path never reaches
     /// this gate with security enabled.
     fn unsecured_frame_admitted(&self, frame: &AdmittedFrame, mac_payload: &[u8]) -> bool {
-        if frame.header.frame_control.security || !self.nib.security_enabled {
+        if frame.header.frame_control.security() || !self.nib.security_enabled {
             return true;
         }
         let header = &frame.header;
@@ -4378,7 +4413,7 @@ pub(crate) const fn is_unicast_address(addr: ShortAddress) -> bool { addr.get() 
 /// and authenticated children are never evicted and always have room
 /// reserved.
 #[cfg(feature = "router")]
-const fn is_replay_protected_neighbor(entry: &NeighborEntry) -> bool {
+const fn is_replay_protected_neighbor(entry: &neighbor::Entry) -> bool {
     matches!(entry.relationship, Relationship::Parent | Relationship::Child)
 }
 
@@ -4395,7 +4430,7 @@ const fn conflict_persistence(outcome: NwkCommandOutcome) -> NwkLifecyclePersist
 /// Whether the replay floor of `source` (auxiliary-header sender IEEE) is
 /// protected; see [`is_replay_protected_neighbor`].
 #[cfg(feature = "router")]
-fn replay_protected(neighbors: &NeighborTable, source: IeeeAddress) -> bool {
+fn replay_protected(neighbors: &neighbor::Table, source: IeeeAddress) -> bool {
     neighbors.find_by_ieee(&source).is_some_and(is_replay_protected_neighbor)
 }
 
@@ -4464,19 +4499,19 @@ mod tests {
         frames::{PARENT_INFO_MASK, ed_timeout_enum_to_seconds},
         neighbor::{LINK_STATUS_PERIOD_SECS, MAX_NEIGHBORS, ROUTER_AGE_LIMIT},
         routing::{
+            self,
             MAX_BTR,
             MAX_ROUTES,
             MAX_RREQ_RECORDS,
             ROUTE_DISCOVERY_TIMEOUT_US,
             ROUTE_EVICTION_MIN_AGE_SECS,
             ROUTE_EXPIRY_SECS,
-            RoutingTable,
         },
-        security::{DEFAULT_REPLAY_STALE_SECS, NwkSecurity},
+        security::{self, DEFAULT_REPLAY_STALE_SECS},
     };
     use crate::{
         frames::{ED_TIMEOUT_ENUM_DEFAULT, ED_TIMEOUT_ENUM_REQUESTED},
-        neighbor::NeighborEntry,
+        neighbor,
         security::MAX_FRAME_COUNTER_ENTRIES,
     };
     use alloc::vec;
@@ -4622,17 +4657,7 @@ mod tests {
 
     fn frame(frame_type: NwkFrameType, src: ShortAddress, dst: ShortAddress) -> NwkHeader {
         NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(frame_type),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             false,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     false,
-                end_device_initiator: false,
-            },
+            frame_control:     NwkFrameControl::new().with_frame_type(u8::from(frame_type)).with_protocol_version(0x02),
             dst_addr:          dst,
             src_addr:          src,
             radius:            5,
@@ -4687,7 +4712,7 @@ mod tests {
     #[cfg(feature = "router")]
     fn secure_as(transmitter: &mut NwkLayer<mock::Mac>, plain: &[u8]) -> Option<Vec<u8, 128>> {
         let (mut header, consumed) = NwkHeader::parse(plain)?;
-        header.frame_control.security = true;
+        header.frame_control = header.frame_control.with_security(true);
         let mut bytes = [0; 128];
         let len = transmitter.build_nwk_frame(&header, plain.get(consumed..)?, &mut bytes).ok()?;
         Vec::from_slice(bytes.get(..len)?).ok()
@@ -4705,7 +4730,7 @@ mod tests {
         sender.nib.active_key_seq_number = sequence;
         assert!(sender.nib.set_frame_counter_reservation(counter, counter.checked_add(1)?));
         let mut secured = header.clone();
-        secured.frame_control.security = true;
+        secured.frame_control = secured.frame_control.with_security(true);
         let mut bytes = [0; 128];
         let len = sender.build_nwk_frame(&secured, payload, &mut bytes).ok()?;
         Vec::from_slice(bytes.get(..len)?).ok()
@@ -4926,14 +4951,14 @@ mod tests {
             assert!(receiver.security.stage_network_key([0x42; 16], KEY_SEQ + 1));
             let mut header = frame(NwkFrameType::Data, ORIGIN, OUR_ADDR);
             match rejected {
-                0_i32 => header.frame_control.frame_type = 3,
+                0_i32 => header.frame_control = header.frame_control.with_frame_type(3),
                 1_i32 => header.dst_addr = ShortAddress::new(0xFFFE),
                 2_i32 => header.dst_addr = FAR,
                 _ => {
                     header.src_addr = OUR_ADDR;
                     header.src_ieee = Some(ORIGIN_IEEE);
-                    header.frame_control.src_ieee_present = true;
-                    header.frame_control.frame_type = 3;
+                    header.frame_control = header.frame_control.with_src_ieee_present(true);
+                    header.frame_control = header.frame_control.with_frame_type(3);
                 },
             }
             let on_air = assert_some!(frame_with_network_key(&header, &[0xAB], [0x42; 16], KEY_SEQ + 1, 10));
@@ -5059,7 +5084,7 @@ mod tests {
             if self_conflict {
                 header.src_addr = OUR_ADDR;
                 header.src_ieee = Some(ORIGIN_IEEE);
-                header.frame_control.src_ieee_present = true;
+                header.frame_control = header.frame_control.with_src_ieee_present(true);
             }
             let on_air = assert_some!(frame_with_network_key(
                 &header,
@@ -5381,7 +5406,7 @@ mod tests {
         aad.copy_from_slice(received_aad);
         let security_control = aad.get_mut(consumed)?;
         *security_control = (*security_control & !0x07) | 0x05;
-        let plaintext = NwkSecurity::new().decrypt(aad, ciphertext, key, &aux)?;
+        let plaintext = security::Context::new().decrypt(aad, ciphertext, key, &aux)?;
         Some((header, aux, plaintext))
     }
 
@@ -5428,7 +5453,7 @@ mod tests {
         };
         nwk.update_neighbor_address(addr, ieee);
         let neighbor = assert_some!(nwk.neighbors.find_by_short_mut(addr), "the neighbour was just added");
-        neighbor.device_type = NeighborDeviceType::Router;
+        neighbor.device_type = neighbor::DeviceType::Router;
         neighbor.outgoing_cost = cost;
         neighbor.lqi = match cost {
             1 => 220,
@@ -5510,7 +5535,7 @@ mod tests {
         let mut router = node(DeviceType::Router, OUR_ADDR);
         router.update_neighbor_address(CONCENTRATOR, [0xC0; 8]);
         let neighbor = assert_some!(router.neighbors.find_by_short_mut(CONCENTRATOR));
-        neighbor.device_type = NeighborDeviceType::Router;
+        neighbor.device_type = neighbor::DeviceType::Router;
         neighbor.outgoing_cost = 0;
         // LQI 120 → incoming link cost 3.
         let on_air = rreq_on_air(CONCENTRATOR, 0x32, 5, &many_to_one_rreq(5, 0));
@@ -5672,7 +5697,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn high_ram_routes_rearm_route_record_only_when_the_path_changes() {
-        let mut routing = RoutingTable::new();
+        let mut routing = routing::Table::new();
         assert_ok!(routing.update_route_many_to_one(CONCENTRATOR, PEER, 2, ConcentratorType::HighRam));
         routing.clear_route_record_required(CONCENTRATOR);
         assert!(!assert_some!(routing.get_entry(CONCENTRATOR)).route_record_required);
@@ -5708,7 +5733,7 @@ mod tests {
     fn local_delivery_reports_the_nwk_header_extended_source() {
         let mut nwk = node(DeviceType::Router, OUR_ADDR);
         let mut header = frame(NwkFrameType::Data, PEER, OUR_ADDR);
-        header.frame_control.src_ieee_present = true;
+        header.frame_control = header.frame_control.with_src_ieee_present(true);
         header.src_ieee = Some([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
         let buf = encode(&header, &[0xAB]);
 
@@ -5805,7 +5830,7 @@ mod tests {
             let mut nwk = node(DeviceType::Router, OUR_ADDR);
             assert_ok!(nwk.routing.update_route(FAR, NEXT_HOP, 1));
             let mut header = frame(NwkFrameType::Data, PEER, FAR);
-            header.frame_control.frame_type = frame_type;
+            header.frame_control = header.frame_control.with_frame_type(frame_type);
             let buf = encode(&header, &[0x42]);
 
             assert!(block_on(nwk.process_incoming_nwk_frame(&buf, 42)).is_none());
@@ -5825,7 +5850,7 @@ mod tests {
         for frame_type in [u8::from(NwkFrameType::InterPan), RESERVED_FRAME_TYPE] {
             let mut nwk = node(DeviceType::Router, OUR_ADDR);
             let mut header = frame(NwkFrameType::Data, PEER, ShortAddress::BROADCAST);
-            header.frame_control.frame_type = frame_type;
+            header.frame_control = header.frame_control.with_frame_type(frame_type);
             let buf = encode(&header, &[0x55]);
 
             assert!(block_on(nwk.process_incoming_nwk_frame(&buf, 42)).is_none());
@@ -5852,7 +5877,7 @@ mod tests {
 
         let mut nwk = node(DeviceType::Router, OUR_ADDR);
         let mut header = frame(NwkFrameType::Data, PEER, FAR);
-        header.frame_control.source_route = true;
+        header.frame_control = header.frame_control.with_source_route(true);
         // Ordered destination-nearest first. The index points at this device,
         // so forwarding decrements it to the next relay toward the destination.
         let mut relay_list = Vec::new();
@@ -5976,7 +6001,7 @@ mod tests {
             "every recorded frame parses"
         );
         let replies = to_peer.iter().filter(|frame| {
-            frame.0.frame_control.frame_type == u8::from(NwkFrameType::Command)
+            frame.0.frame_control.frame_type() == u8::from(NwkFrameType::Command)
                 && frame.1 == u8::from(NwkCommandId::RouteReply)
         });
         assert_eq!(replies.count(), 1, "exactly one RREP is unicast to 0x{:04X}", PEER.get());
@@ -6021,7 +6046,7 @@ mod tests {
 
     fn multicast_to(group: ShortAddress) -> Vec<u8, 128> {
         let mut header = frame(NwkFrameType::Data, PEER, group);
-        header.frame_control.multicast = true;
+        header.frame_control = header.frame_control.with_multicast(true);
         header.multicast_control = Some(0x09); // non-member mode, radius 1
         encode(&header, &[0x6D])
     }
@@ -6670,7 +6695,7 @@ mod tests {
             let bytes = record.payload.as_slice();
             let (header, consumed) = NwkHeader::parse(bytes)?;
             let (&id, body) = bytes.get(consumed..)?.split_first()?;
-            if header.frame_control.frame_type != u8::from(NwkFrameType::Command)
+            if header.frame_control.frame_type() != u8::from(NwkFrameType::Command)
                 || id != u8::from(NwkCommandId::RouteReply)
             {
                 continue;
@@ -6688,7 +6713,7 @@ mod tests {
             .filter(|record| {
                 let bytes = record.payload.as_slice();
                 NwkHeader::parse(bytes).is_some_and(|(header, consumed)| {
-                    header.frame_control.frame_type == u8::from(NwkFrameType::Command)
+                    header.frame_control.frame_type() == u8::from(NwkFrameType::Command)
                         && bytes.get(consumed) == Some(&u8::from(NwkCommandId::RouteRequest))
                 })
             })
@@ -7412,7 +7437,7 @@ mod tests {
     #[cfg(feature = "router")]
     fn link_status_is_handled_internally_without_a_lifecycle_outcome() {
         let mut nwk = node(DeviceType::Router, OUR_ADDR);
-        assert_ok!(nwk.neighbors.add_or_update(NeighborEntry::new_from_annce(PEER, [0x0B; 8])));
+        assert_ok!(nwk.neighbors.add_or_update(neighbor::Entry::new_from_annce(PEER, [0x0B; 8])));
         // One entry naming us, with incoming cost 3 (R22 Figure 3-23 bits 0-2),
         // flagged as both the first and the last frame of the sender's list.
         let body = [0x61_u8, OUR_ADDR.get().truncate::<u8>(), (OUR_ADDR.get() >> 8_u32).truncate::<u8>(), 0x03];
@@ -7586,7 +7611,7 @@ mod tests {
         relay.mac.set_tx_failures(1);
 
         let mut header = frame(NwkFrameType::Data, CONCENTRATOR, FAR);
-        header.frame_control.source_route = true;
+        header.frame_control = header.frame_control.with_source_route(true);
         let mut relay_list = Vec::new();
         assert_ok!(relay_list.push(OUR_ADDR));
         header.source_route = Some(SourceRoute { relay_count: 1, relay_index: 0, relay_list });
@@ -7726,7 +7751,7 @@ mod tests {
         assert_eq!(relayed_header.src_addr, ORIGIN, "the relay preserves the originator");
         assert_eq!(relayed_header.seq_number, origin_header.seq_number, "the relay preserves the NWK sequence number");
         assert_eq!(relayed_header.radius, origin_header.radius - 1);
-        assert!(relayed_header.frame_control.security);
+        assert!(relayed_header.frame_control.security());
 
         // The relay owns the security applied to its own transmission.
         let (aux, _) = assert_some!(
@@ -7847,7 +7872,7 @@ mod tests {
         for (short, ieee, relationship) in
             [(0x0001, [1_u8; 8], Relationship::Parent), (0x0002, [2_u8; 8], Relationship::Child)]
         {
-            let mut entry = NeighborEntry::new_from_annce(ShortAddress::new(short), ieee);
+            let mut entry = neighbor::Entry::new_from_annce(ShortAddress::new(short), ieee);
             entry.relationship = relationship;
             entry.active = true;
             assert_ok!(router.neighbors.add_or_update(entry));
@@ -7926,7 +7951,7 @@ mod tests {
         block_on(origin.nlde_data_request(DEVICE, 5, &[0x5A, 0xA5], true, false)).ok()?;
         let on_air = recorded_frame(&origin, 0)?;
         let mut device = secured_node(DeviceType::EndDevice, DEVICE, [0xC0; 8]);
-        let mut parent = NeighborEntry::new_from_annce(ORIGIN, parent_ieee);
+        let mut parent = neighbor::Entry::new_from_annce(ORIGIN, parent_ieee);
         parent.relationship = Relationship::Parent;
         parent.active = true;
         device.neighbors.add_or_update(parent).ok()?;
@@ -8015,8 +8040,8 @@ mod tests {
     fn an_explicit_different_origin_ieee_still_reports_a_self_address_conflict() {
         let mut impostor = secured_node(DeviceType::Router, ORIGIN, DEST_IEEE);
         let mut header = frame(NwkFrameType::Data, ORIGIN, ShortAddress::BROADCAST);
-        header.frame_control.security = true;
-        header.frame_control.src_ieee_present = true;
+        header.frame_control = header.frame_control.with_security(true);
+        header.frame_control = header.frame_control.with_src_ieee_present(true);
         header.src_ieee = Some(DEST_IEEE);
         let mut frame_bytes = [0_u8; 128];
         let frame_len = assert_ok!(
@@ -8331,7 +8356,7 @@ mod tests {
         let mut nwk = node(DeviceType::Router, OUR_ADDR);
         nwk.nib.ieee_address = [0x11; 8];
         let mut header = frame(NwkFrameType::Data, FAR, OUR_ADDR);
-        header.frame_control.src_ieee_present = true;
+        header.frame_control = header.frame_control.with_src_ieee_present(true);
         header.src_ieee = Some([0x22; 8]);
         let buf = encode(&header, &[0x01]);
 
@@ -8384,7 +8409,7 @@ mod tests {
             frames
                 .iter()
                 .filter(|frame| {
-                    frame.0.frame_control.frame_type == u8::from(NwkFrameType::Command)
+                    frame.0.frame_control.frame_type() == u8::from(NwkFrameType::Command)
                         && frame.1 == u8::from(NwkCommandId::RouteRequest)
                 })
                 .count(),
@@ -8440,7 +8465,7 @@ mod tests {
         nwk.update_neighbor_address(ORIGIN, ORIGIN_IEEE);
         let child = assert_some!(nwk.neighbors.find_by_short_mut(ORIGIN));
         child.relationship = Relationship::Child;
-        child.device_type = NeighborDeviceType::EndDevice;
+        child.device_type = neighbor::DeviceType::EndDevice;
         child.rx_on_when_idle = true;
         child.lqi = 20;
         child.update_incoming_cost_from_lqi();
@@ -8634,7 +8659,7 @@ mod tests {
             assert_ok!(block_on(nwk.nlde_data_request(broadcast, 30, &[0x02], false, true)));
         }
         assert!(nwk.mac.tx_history().iter().all(|tx| {
-            tx_frame(tx).is_some_and(|(header, _)| header.frame_control.frame_type == u8::from(NwkFrameType::Data))
+            tx_frame(tx).is_some_and(|(header, _)| header.frame_control.frame_type() == u8::from(NwkFrameType::Data))
         }));
         // Only the coordinator, the root every parent leads to, falls back.
         assert_eq!(nwk.resolve_next_hop(FAR), Err(NwkStatus::RouteError));
@@ -8647,7 +8672,7 @@ mod tests {
         let header = frame(NwkFrameType::Data, PEER, coordinator);
         assert_eq!(block_on(relay.relay_frame(&header, &[0xAA], PARENT)).err(), Some(NwkStatus::RouteError));
         assert!(relay.mac.tx_history().iter().all(|tx| {
-            tx_frame(tx).is_some_and(|(sent, _)| sent.frame_control.frame_type != u8::from(NwkFrameType::Data))
+            tx_frame(tx).is_some_and(|(sent, _)| sent.frame_control.frame_type() != u8::from(NwkFrameType::Data))
         }));
     }
 
@@ -8675,7 +8700,7 @@ mod tests {
         // discover_route set: the relay starts discovery itself.
         let mut relay = node(DeviceType::Router, OUR_ADDR);
         let mut header = frame(NwkFrameType::Data, PEER, FAR);
-        header.frame_control.discover_route = 1;
+        header.frame_control = header.frame_control.with_discover_route(1);
         let buf = encode(&header, &[0x01]);
         assert!(block_on(relay.process_incoming_nwk_frame(&buf, 42)).is_none());
         assert!(relay.routing.has_active_discovery(FAR));
@@ -8740,7 +8765,7 @@ mod tests {
         nwk.update_neighbor_address(addr, ieee);
         let child = assert_some!(nwk.neighbors.find_by_short_mut(addr));
         child.relationship = Relationship::Child;
-        child.device_type = NeighborDeviceType::Router;
+        child.device_type = neighbor::DeviceType::Router;
         child.rx_on_when_idle = true;
         child.lqi = 159;
         child.update_incoming_cost_from_lqi();
@@ -8898,9 +8923,7 @@ mod tests {
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         restored_router_child(&mut parent);
         let confirmed = |nwk: &NwkLayer<mock::Mac>| {
-            nwk.neighbors
-                .find_by_short(STALE_CHILD)
-                .is_some_and(super::super::neighbor::NeighborEntry::is_confirmed_direct_hop)
+            nwk.neighbors.find_by_short(STALE_CHILD).is_some_and(super::super::neighbor::Entry::is_confirmed_direct_hop)
         };
 
         let allowance = u16::from(ROUTER_AGE_LIMIT) * LINK_STATUS_PERIOD_SECS;
@@ -8960,7 +8983,7 @@ mod tests {
             parent.neighbors.age_router_link_status();
         }
         assert!(parent.neighbors.has_child_slot());
-        let incoming = NeighborEntry::new_from_annce(FAR, [0x77; 8]);
+        let incoming = neighbor::Entry::new_from_annce(FAR, [0x77; 8]);
         assert_ok!(
             parent.neighbors.add_or_update(incoming),
             "R22 \u{a7}3.6.3.4.3: the stale router child's entry is reused"
@@ -9161,7 +9184,7 @@ mod tests {
         // 0x2E4D -> 0x2E4D after the device became 0xD724.
         let mut nwk = node(DeviceType::Router, OUR_ADDR);
         nwk.update_neighbor_address(MOVED_OLD, MOVED_IEEE);
-        assert_some!(nwk.neighbors.find_by_short_mut(MOVED_OLD)).device_type = NeighborDeviceType::Router;
+        assert_some!(nwk.neighbors.find_by_short_mut(MOVED_OLD)).device_type = neighbor::DeviceType::Router;
         assert_ok!(nwk.routing.update_route(MOVED_OLD, MOVED_OLD, 1));
 
         nwk.note_announced_address(MOVED_NEW, MOVED_IEEE);
@@ -9212,7 +9235,7 @@ mod tests {
     fn an_end_device_announce_never_rewrites_the_parent_mapping() {
         let mut nwk = node(DeviceType::EndDevice, OUR_ADDR);
         let parent_ieee = [0xAA; 8];
-        let mut parent = NeighborEntry::new_from_annce(ShortAddress::new(0x0000), parent_ieee);
+        let mut parent = neighbor::Entry::new_from_annce(ShortAddress::new(0x0000), parent_ieee);
         parent.relationship = Relationship::Parent;
         parent.active = true;
         assert_ok!(nwk.neighbors.add_or_update(parent));
@@ -9234,7 +9257,7 @@ mod tests {
         // A source route whose last relay is this device: the next hop is the
         // destination itself, i.e. the sleeping child.
         let mut header = frame(NwkFrameType::Data, PEER, child);
-        header.frame_control.source_route = true;
+        header.frame_control = header.frame_control.with_source_route(true);
         let mut relay_list = Vec::new();
         assert_ok!(relay_list.push(OUR_ADDR));
         header.source_route = Some(SourceRoute { relay_count: 1, relay_index: 0, relay_list });
@@ -9256,8 +9279,8 @@ mod tests {
         let child = assert_ok!(nwk.handle_child_association([7_u8; 8], 0x80), "the child associates");
 
         let mut header = frame(NwkFrameType::Data, PEER, child);
-        header.frame_control.security = true;
-        header.frame_control.source_route = true;
+        header.frame_control = header.frame_control.with_security(true);
+        header.frame_control = header.frame_control.with_source_route(true);
         let mut relay_list = Vec::new();
         assert_ok!(relay_list.push(OUR_ADDR));
         header.source_route = Some(SourceRoute { relay_count: 1, relay_index: 0, relay_list });
@@ -9282,7 +9305,7 @@ mod tests {
         nwk.update_neighbor_address(FAR, [9_u8; 8]);
 
         let mut header = frame(NwkFrameType::Data, PEER, FAR);
-        header.frame_control.source_route = true;
+        header.frame_control = header.frame_control.with_source_route(true);
         let mut relay_list = Vec::new();
         assert_ok!(relay_list.push(OUR_ADDR));
         header.source_route = Some(SourceRoute { relay_count: 1, relay_index: 0, relay_list });
@@ -9442,13 +9465,13 @@ mod tests {
         ];
         let payload = command_payload(NwkCommandId::NetworkStatus, &body);
 
-        for reporter_type in [NeighborDeviceType::EndDevice, NeighborDeviceType::Router] {
+        for reporter_type in [neighbor::DeviceType::EndDevice, neighbor::DeviceType::Router] {
             for dst in [ShortAddress::BROADCAST_RX_ON_WHEN_IDLE, OUR_ADDR] {
                 let mut router = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
                 router.set_lifecycle_persistence_enabled(true);
-                let mut entry = NeighborEntry::new_from_annce(ORIGIN, ORIGIN_IEEE);
+                let mut entry = neighbor::Entry::new_from_annce(ORIGIN, ORIGIN_IEEE);
                 entry.device_type = reporter_type;
-                if reporter_type == NeighborDeviceType::EndDevice {
+                if reporter_type == neighbor::DeviceType::EndDevice {
                     entry.relationship = Relationship::Child;
                 }
                 assert_ok!(router.neighbors.add_or_update(entry));
@@ -9462,7 +9485,7 @@ mod tests {
                 ));
                 assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
 
-                if reporter_type == NeighborDeviceType::EndDevice {
+                if reporter_type == neighbor::DeviceType::EndDevice {
                     assert_eq!(router.take_command_outcome(), None, "dst=0x{:04X}", dst.get());
                     assert_eq!(router.nib.network_address, OUR_ADDR);
                     assert!(
@@ -9648,7 +9671,7 @@ mod tests {
         send_scheduled_relays(&mut nwk);
         assert_eq!(nwk.mac.tx_history().len(), 1);
         let (rebroadcast, _) = assert_some!(tx_frame(assert_some!(nwk.mac.tx_history().first())));
-        assert_eq!(rebroadcast.frame_control.frame_type, u8::from(NwkFrameType::Data));
+        assert_eq!(rebroadcast.frame_control.frame_type(), u8::from(NwkFrameType::Data));
         assert_eq!(rebroadcast.radius, 4);
     }
 
@@ -9771,7 +9794,7 @@ mod tests {
             "A's NWK sequence number is preserved so receivers can suppress duplicates"
         );
         assert_eq!(header.radius, 4, "the received radius is decremented, never reset to the broadcast default");
-        assert_eq!(header.frame_control.frame_type, u8::from(NwkFrameType::Command));
+        assert_eq!(header.frame_control.frame_type(), u8::from(NwkFrameType::Command));
         assert_eq!(forwarded.route_request_id, 9);
         assert_eq!(forwarded.dst_addr, NEXT_HOP);
         assert_eq!(forwarded.path_cost, 3 + 2, "only the path cost changes: the previous hop's cost plus our link");
@@ -10084,14 +10107,14 @@ mod tests {
 
         parent.mac.clear_tx_history();
         assert_some!(parent.neighbors.find_by_short_mut(child), "the child is present").device_type =
-            NeighborDeviceType::Router;
+            neighbor::DeviceType::Router;
         assert!(block_on(parent.process_incoming_nwk_frame_from(&bytes, 255, Some(child),)).is_none());
         assert_eq!(parent.mac.tx_history().len(), 1, "a router child originates its own Route Record");
 
         parent.mac.clear_tx_history();
         parent.mac.set_tx_failures(1);
         assert_some!(parent.neighbors.find_by_short_mut(child), "the child is present").device_type =
-            NeighborDeviceType::EndDevice;
+            neighbor::DeviceType::EndDevice;
         assert!(block_on(parent.process_incoming_nwk_frame_from(&bytes, 255, Some(child),)).is_none());
         assert_eq!(parent.mac.tx_history().len(), 1, "a failed child Route Record does not discard the relayed data");
         let relayed_data = assert_some!(parent.mac.tx_history().first()).payload.as_slice();
@@ -10219,7 +10242,7 @@ mod tests {
             assert_ok!(relay.routing.update_route_many_to_one(CONCENTRATOR, PEER, 1, concentrator_type));
 
             let mut header = frame(NwkFrameType::Data, CONCENTRATOR, FAR);
-            header.frame_control.source_route = true;
+            header.frame_control = header.frame_control.with_source_route(true);
             let mut relay_list = Vec::new();
             assert_ok!(relay_list.push(OUR_ADDR));
             header.source_route = Some(SourceRoute { relay_count: 1, relay_index: 0, relay_list });
@@ -10331,7 +10354,7 @@ mod tests {
         assert_eq!(tx_short_dst(assert_some!(concentrator.mac.tx_history().first())), Some(FAR));
         let originated = assert_some!(recorded_frame(&concentrator, 0));
         let (header, _) = assert_some!(NwkHeader::parse(&originated), "the originated frame parses");
-        assert!(!header.frame_control.source_route, "an empty path attaches no source route subframe");
+        assert!(!header.frame_control.source_route(), "an empty path attaches no source route subframe");
         assert!(header.source_route.is_none());
     }
 
@@ -10542,7 +10565,7 @@ mod tests {
         assert_ok!(block_on(concentrator.send_many_to_one_rreq()), "the concentrator sends its RREQ");
         let originated = assert_some!(recorded_frame(&concentrator, 0));
         let (originated_header, _) = assert_some!(NwkHeader::parse(&originated), "the RREQ parses");
-        assert!(originated_header.frame_control.security);
+        assert!(originated_header.frame_control.security());
 
         let mut relay = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
         neighbour_with_cost(&mut relay, ORIGIN, 1);
@@ -10598,17 +10621,12 @@ mod tests {
     ) -> Option<Vec<u8, 128>> {
         let mut sender = secured_node(DeviceType::EndDevice, ORIGIN, security_ieee);
         let header = NwkHeader {
-            frame_control: NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             secured,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     true,
-                end_device_initiator: true,
-            },
+            frame_control: NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(0x02)
+                .with_security(secured)
+                .with_src_ieee_present(true)
+                .with_end_device_initiator(true),
             dst_addr: dst,
             src_addr: ORIGIN,
             radius,
@@ -10651,7 +10669,7 @@ mod tests {
         let mut leave_header = frame(NwkFrameType::Command, ORIGIN, OUR_ADDR);
         leave_header.radius = 1;
         leave_header.src_ieee = Some(ORIGIN_IEEE);
-        leave_header.frame_control.src_ieee_present = true;
+        leave_header.frame_control = leave_header.frame_control.with_src_ieee_present(true);
         let unsecured_leave = encode(&leave_header, &[u8::from(NwkCommandId::Leave), 0]);
         assert!(block_on(parent.process_incoming_nwk_frame_from(&unsecured_leave, 42, Some(ORIGIN),)).is_none());
         assert_eq!(parent.take_command_outcome(), None);
@@ -10846,11 +10864,11 @@ mod tests {
         assert_eq!(header.dst_addr, ORIGIN);
         assert_eq!(header.dst_ieee, Some(ORIGIN_IEEE));
         // R22 §3.4.7.2: the parent's own IEEE address is in the header.
-        assert!(header.frame_control.src_ieee_present);
+        assert!(header.frame_control.src_ieee_present());
         assert_eq!(header.src_addr, OUR_ADDR);
         assert_eq!(header.src_ieee, Some(parent.nib.ieee_address));
         assert_eq!(header.radius, 1);
-        assert!(!header.frame_control.security);
+        assert!(!header.frame_control.security());
         assert_eq!(assert_some!(bytes.get(consumed..)), &[
             u8::from(NwkCommandId::RejoinResponse),
             assigned.get().truncate::<u8>(),
@@ -10881,7 +10899,7 @@ mod tests {
         );
         let entry = assert_some!(parent.neighbors.find_by_ieee(&ORIGIN_IEEE));
         assert_eq!(entry.network_address, child);
-        assert_eq!(entry.device_type, NeighborDeviceType::EndDevice);
+        assert_eq!(entry.device_type, neighbor::DeviceType::EndDevice);
         assert_eq!(entry.relationship, Relationship::Child);
     }
 
@@ -11154,10 +11172,10 @@ mod tests {
         );
         let recorded = assert_some!(recorded_frame(&parent, 0));
         let (header, _, payload) = assert_some!(decrypt_recorded(&recorded));
-        assert!(header.frame_control.security);
+        assert!(header.frame_control.security());
         assert_eq!(header.dst_addr, ORIGIN);
         assert_eq!(header.dst_ieee, Some(ORIGIN_IEEE));
-        assert!(header.frame_control.src_ieee_present);
+        assert!(header.frame_control.src_ieee_present());
         assert_eq!(header.src_ieee, Some(RELAY_IEEE));
         assert_eq!(header.radius, 1);
         assert_eq!(payload.as_slice(), &[
@@ -11184,17 +11202,11 @@ mod tests {
 
         let mut sender = secured_node(DeviceType::EndDevice, child, ORIGIN_IEEE);
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Data),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             true,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     false,
-                end_device_initiator: true,
-            },
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Data))
+                .with_protocol_version(0x02)
+                .with_security(true)
+                .with_end_device_initiator(true),
             dst_addr:          OUR_ADDR,
             src_addr:          child,
             radius:            1,
@@ -11295,17 +11307,11 @@ mod tests {
     ) -> Option<Vec<u8, 128>> {
         let mut child = secured_node(DeviceType::EndDevice, ORIGIN, security_ieee);
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     0x02,
-                discover_route:       0,
-                multicast:            false,
-                security:             secured,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(0x02)
+                .with_security(secured)
+                .with_src_ieee_present(true),
             dst_addr:          dst,
             src_addr:          ORIGIN,
             radius:            1,
@@ -11568,10 +11574,10 @@ mod tests {
     fn indirect_refresh_preserves_extended_header_source_route_and_payload() {
         let mut parent = parent_with_sleepy_child();
         let mut header = frame(NwkFrameType::Data, FAR, ORIGIN);
-        header.frame_control.security = true;
-        header.frame_control.src_ieee_present = true;
-        header.frame_control.dst_ieee_present = true;
-        header.frame_control.source_route = true;
+        header.frame_control = header.frame_control.with_security(true);
+        header.frame_control = header.frame_control.with_src_ieee_present(true);
+        header.frame_control = header.frame_control.with_dst_ieee_present(true);
+        header.frame_control = header.frame_control.with_source_route(true);
         header.src_ieee = Some(DEST_IEEE);
         header.dst_ieee = Some(ORIGIN_IEEE);
         header.source_route = Some(SourceRoute {
@@ -11653,7 +11659,7 @@ mod tests {
         assert_eq!(header.dst_addr, ORIGIN);
         assert_eq!(header.dst_ieee, Some(ORIGIN_IEEE));
         // R22 §3.4.12.2: the issuing parent's IEEE address is mandatory.
-        assert!(header.frame_control.src_ieee_present);
+        assert!(header.frame_control.src_ieee_present());
         assert_eq!(header.src_ieee, Some(parent.nib.ieee_address));
         assert_eq!(assert_some!(decrypted_command_body(record.payload.as_slice())).as_slice(), &[
             u8::from(NwkCommandId::EdTimeoutResponse),
@@ -12259,7 +12265,7 @@ mod tests {
         assert_eq!(header.src_addr, ShortAddress::COORDINATOR);
         assert_eq!(header.src_ieee, Some(tc.nib.ieee_address));
         assert_eq!(header.radius, 30);
-        assert_eq!(header.frame_control.discover_route, 0);
+        assert_eq!(header.frame_control.discover_route(), 0);
         assert_eq!(rreq.route_request_id, id);
         assert_eq!(rreq.dst_addr, BEHIND_PEER);
         assert_eq!(rreq.path_cost, 0);
@@ -12320,7 +12326,7 @@ mod tests {
         assert!(assert_some!(history.first()).ack_requested);
         let (header, _) = assert_some!(tx_frame(assert_some!(history.first())));
         assert_eq!(header.dst_addr, BEHIND_PEER);
-        assert_eq!(header.frame_control.discover_route, 1);
+        assert_eq!(header.frame_control.discover_route(), 1);
     }
 
     /// A parent without a confirmed two-way link, or beyond one hop, is left

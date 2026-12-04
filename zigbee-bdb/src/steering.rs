@@ -1123,7 +1123,7 @@ impl<M: MacDriver> BdbLayer<M> {
         lqi: u8,
     ) -> Option<bool> {
         let after_nwk = mac_payload.get(nwk_consumed..)?;
-        let payload: heapless::Vec<u8, KEY_WAIT_PAYLOAD_LEN> = if nwk_hdr.frame_control.security {
+        let payload: heapless::Vec<u8, KEY_WAIT_PAYLOAD_LEN> = if nwk_hdr.frame_control.security() {
             self.decrypt_key_wait_frame(mac_payload, nwk_consumed)?
         } else {
             // NWK security OFF — this is what Transport-Key looks like
@@ -1150,7 +1150,7 @@ impl<M: MacDriver> BdbLayer<M> {
             nwk_hdr.src_addr,
             nwk_hdr.dst_addr,
             lqi,
-            IncomingNwkSecurity::new(nwk_hdr.frame_control.security, None),
+            IncomingNwkSecurity::new(nwk_hdr.frame_control.security(), None),
             &mut aps_buf,
         );
         if let Some(indication) = received {
@@ -1677,13 +1677,13 @@ impl<M: MacDriver> BdbLayer<M> {
         }
         if let Some((nwk_hdr, nwk_consumed)) = NwkHeader::parse(mac_payload) {
             self.steering_diagnostics.nwk_header_len = u8::try_from(nwk_consumed).unwrap_or(u8::MAX);
-            self.steering_diagnostics.nwk_security = nwk_hdr.frame_control.security;
+            self.steering_diagnostics.nwk_security = nwk_hdr.frame_control.security();
             log::info!(
                 "[BDB:Steering] NWK: type={} src=0x{:04X} dst=0x{:04X} sec={}",
-                nwk_hdr.frame_control.frame_type,
+                nwk_hdr.frame_control.frame_type(),
                 nwk_hdr.src_addr.get(),
                 nwk_hdr.dst_addr.get(),
-                nwk_hdr.frame_control.security,
+                nwk_hdr.frame_control.security(),
             );
             // Build the hex dump inside `log::info!` so its existing
             // compile-time level guard removes the formatter completely when

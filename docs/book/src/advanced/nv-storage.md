@@ -65,7 +65,7 @@ replay table (`zigbee_nwk::security`, `MAX_FRAME_COUNTER_ENTRIES`: 64 in
   a floor of the retained *previous* network key (reclaiming one seals that
   key so new senders under it are refused for the rest of the boot); the
   longest-silent floor whose sender has not been heard for the stale timeout
-  (`NwkSecurity::set_replay_stale_timeout_secs`, default
+  (`security::Context::set_replay_stale_timeout_secs`, default
   `DEFAULT_REPLAY_STALE_SECS` = 3,600 s, at most `u16::MAX` s). Floors of the
   parent and of children are never evicted, and free or evictable slots stay
   reserved for a parent or child that has no floor yet. If nothing qualifies,

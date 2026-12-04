@@ -249,7 +249,7 @@ Incoming NWK replay floors are RAM-only (see
 relayed and neighbour traffic does not write the journal; only APS-secured
 frames append replay records. When the 64-entry router replay table is full,
 a router evicts only a floor whose sender has been silent for the stale
-timeout (default one hour, `NwkSecurity::set_replay_stale_timeout_secs`) and
+timeout (default one hour, `security::Context::set_replay_stale_timeout_secs`) and
 is neither its parent nor a child; otherwise the new sender is refused and
 counted in `replay_table_full`.
 

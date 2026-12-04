@@ -41,9 +41,9 @@ how it works is essential for debugging and advanced use.
 pub struct NwkLayer<M: MacDriver> {
     mac: M,                          // The MAC driver
     nib: Nib,                        // Network Information Base
-    neighbors: NeighborTable,        // Known neighbors
-    routing: RoutingTable,           // Routing + route discovery
-    security: NwkSecurity,           // Encryption keys & frame counters
+    neighbors: neighbor::Table,        // Known neighbors
+    routing: routing::Table,           // Routing + route discovery
+    security: security::Context,           // Encryption keys & frame counters
     device_type: DeviceType,         // Coordinator / Router / EndDevice
     joined: bool,                    // Whether we're on a network
     rx_on_when_idle: bool,           // false = sleepy end device
@@ -57,10 +57,10 @@ Key accessors:
 ```rust,ignore
 nwk.nib()              // &Nib — read network state
 nwk.nib_mut()          // &mut Nib — modify network state
-nwk.neighbor_table()   // &NeighborTable
-nwk.routing_table()    // &RoutingTable
-nwk.security()         // &NwkSecurity — read keys
-nwk.security_mut()     // &mut NwkSecurity — install keys
+nwk.neighbor_table()   // &neighbor::Table
+nwk.routing_table()    // &routing::Table
+nwk.security()         // &security::Context — read keys
+nwk.security_mut()     // &mut security::Context — install keys
 nwk.is_joined()        // bool
 nwk.device_type()      // DeviceType
 nwk.address_map()      // &AddressMap — nwkAddressMap (IEEE ↔ short)
@@ -330,7 +330,7 @@ installed route behaves like a discovered one:
    are always direct. Any other neighbour is direct only if both link costs
    are known and usable: a Link Status-reported outgoing cost in `1..=6` and
    an LQI-derived incoming cost in `1..=6`
-   (`NeighborEntry::is_confirmed_direct_hop`). Hearing a device does not mean
+   (`neighbor::Entry::is_confirmed_direct_hop`). Hearing a device does not mean
    it hears us (§3.6.3.4, asymmetric links).
 2. **An active routing-table entry.**
 3. **Best effort direct.** The destination is any other neighbour, or our
@@ -402,7 +402,7 @@ child aging and keepalive.
 ### Tree Routing
 
 Tree routing uses the hierarchical network address space to forward frames
-without a route table.  `RoutingTable::tree_route` implements the CSkip
+without a route table.  `routing::Table::tree_route` implements the CSkip
 calculation, but the NWK forwarding path does not currently call it (and
 `nib.use_tree_routing` defaults to `false`); Zigbee PRO networks use
 stochastic addressing, where tree routing does not apply:
@@ -425,7 +425,7 @@ parent".
 ### The Route Table
 
 ```rust,ignore
-pub struct RoutingTable {
+pub struct routing::Table {
     routes: [RouteEntry; MAX_ROUTES],          // 32 entries
     discoveries: [RouteDiscovery; MAX_ROUTE_DISCOVERIES],  // 8 pending
 }
@@ -488,19 +488,19 @@ frame still drops the source route at once.
 The neighbor table tracks all known nearby devices:
 
 ```rust,ignore
-pub struct NeighborTable {
-    entries: [NeighborEntry; MAX_NEIGHBORS],  // 32 (router), 8 otherwise
+pub struct neighbor::Table {
+    entries: [neighbor::Entry; MAX_NEIGHBORS],  // 32 (router), 8 otherwise
     count: usize,
 }
 ```
 
-Each `NeighborEntry` contains:
+Each `neighbor::Entry` contains:
 
 ```rust,ignore
-pub struct NeighborEntry {
+pub struct neighbor::Entry {
     pub ieee_address: IeeeAddress,      // 64-bit address
     pub network_address: ShortAddress,  // 16-bit NWK address
-    pub device_type: NeighborDeviceType, // Coordinator/Router/EndDevice/Unknown
+    pub device_type: neighbor::DeviceType, // Coordinator/Router/EndDevice/Unknown
     pub rx_on_when_idle: bool,          // false = sleepy
     pub relationship: Relationship,      // Parent/Child/Sibling/etc.
     pub lqi: u8,                        // Link Quality (rolling average)

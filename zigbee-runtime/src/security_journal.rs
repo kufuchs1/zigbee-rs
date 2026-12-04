@@ -449,12 +449,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         let counter = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
         let key_fingerprint = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]);
         let replay = match entry[16] {
-            0 => PersistentReplayCounter::Nwk(NwkReplayCounter {
-                counter,
-                key_fingerprint,
-                key_sequence: entry[17],
-                source,
-            }),
+            0 => PersistentReplayCounter::Nwk(NwkReplayCounter::new(counter, key_fingerprint, entry[17], source)),
             1 => {
                 let key_type = ApsKeyType::from_u8(entry[17])?;
                 if !matches!(key_type, ApsKeyType::TrustCenterLinkKey | ApsKeyType::ApplicationLinkKey) {
@@ -1332,7 +1327,7 @@ mod tests {
     /// An incoming NWK replay domain. The current firmware never journals
     /// these; older firmware did (entry kind 0).
     fn nwk_replay_for(source: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {
-        PersistentReplayCounter::Nwk(NwkReplayCounter { source, key_sequence: 0, key_fingerprint, counter })
+        PersistentReplayCounter::Nwk(NwkReplayCounter::new(counter, key_fingerprint, 0, source))
     }
 
     fn aps_key_pair_replay(partner: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {

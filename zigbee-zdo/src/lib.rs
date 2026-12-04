@@ -337,6 +337,8 @@ impl From<NwkStatus> for ZdpStatus {
             | NwkStatus::BtTableFull
             | NwkStatus::FrameNotBuffered
             | NwkStatus::FrameTooLong => Self::NotActive,
+            // A failure of a later NWK revision has no closer ZDP status.
+            _unknown => Self::NotActive,
         }
     }
 }

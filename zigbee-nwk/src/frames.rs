@@ -141,11 +141,7 @@ impl<'buf> Writer<'buf> {
 /// NWK frame types (2-bit field in Frame Control).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust and zigbee-runtime cast the frame type to its wire code with `as`, which a \
-              non-exhaustive enum forbids outside this crate"
-)]
+#[non_exhaustive]
 pub enum NwkFrameType {
     /// A data frame.
     Data     = 0b00,
@@ -170,11 +166,7 @@ impl From<NwkFrameType> for u8 {
 /// NWK command frame identifiers (Table 3-42).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust and zigbee-runtime cast the command identifier to its wire code with `as`, which \
-              a non-exhaustive enum forbids outside this crate"
-)]
+#[non_exhaustive]
 pub enum NwkCommandId {
     /// Route Request.
     RouteRequest      = 0x01,
@@ -251,102 +243,163 @@ impl NwkCommandId {
 }
 
 /// NWK frame control field (16 bits).
-#[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    clippy::struct_excessive_bools,
-    reason = "one field per R22 frame control sub-field, which kufuchs1/pmg24_rust and the stack's other crates \
-              build with struct literals"
-)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NwkFrameControl {
-    /// Discover route (2 bits): 0=suppress, 1=enable.
-    pub discover_route:       u8,
-    /// Destination IEEE address present.
-    pub dst_ieee_present:     bool,
-    /// End device initiator.
-    pub end_device_initiator: bool,
-    /// Frame type (2 bits).
-    pub frame_type:           u8,
-    /// Multicast flag.
-    pub multicast:            bool,
-    /// Protocol version (4 bits) — always 0x02 for Zigbee PRO.
-    pub protocol_version:     u8,
-    /// Security enabled.
-    pub security:             bool,
-    /// Source route present.
-    pub source_route:         bool,
-    /// Source IEEE address present.
-    pub src_ieee_present:     bool,
+    /// The field as it is on the air, reserved bits clear.
+    bits: u16,
 }
 
 impl NwkFrameControl {
-    /// The destination IEEE address bit of the high octet.
-    const DST_IEEE_PRESENT: u8 = 1 << 3_u32;
-    /// The end device initiator bit of the high octet.
-    const END_DEVICE_INITIATOR: u8 = 1 << 5_u32;
-    /// The multicast bit of the high octet.
-    const MULTICAST: u8 = 1;
-    /// The security bit of the high octet.
-    const SECURITY: u8 = 1 << 1_u32;
-    /// The source route bit of the high octet.
-    const SOURCE_ROUTE: u8 = 1 << 2_u32;
-    /// The source IEEE address bit of the high octet.
-    const SRC_IEEE_PRESENT: u8 = 1 << 4_u32;
+    /// The Discover Route sub-field: bits 6-7.
+    const DISCOVER_ROUTE: (u32, u16) = (6, 0x03);
+    /// The destination IEEE address bit.
+    const DST_IEEE_PRESENT: u16 = 1 << 11_u32;
+    /// The end device initiator bit.
+    const END_DEVICE_INITIATOR: u16 = 1 << 13_u32;
+    /// The Frame Type sub-field: bits 0-1.
+    const FRAME_TYPE: (u32, u16) = (0, 0x03);
+    /// The bits R22 defines; the reserved bits 14-15 are dropped.
+    const KNOWN: u16 = 0x3FFF;
+    /// The multicast bit.
+    const MULTICAST: u16 = 1 << 8_u32;
+    /// The Protocol Version sub-field: bits 2-5.
+    const PROTOCOL_VERSION: (u32, u16) = (2, 0x0F);
+    /// The security bit.
+    const SECURITY: u16 = 1 << 9_u32;
+    /// The source route bit.
+    const SOURCE_ROUTE: u16 = 1 << 10_u32;
+    /// The source IEEE address bit.
+    const SRC_IEEE_PRESENT: u16 = 1 << 12_u32;
+
+    /// Discover Route sub-field (bits 6-7).
+    #[inline]
+    #[must_use = "the sub-field is only read"]
+    pub const fn discover_route(self) -> u8 { self.sub_field(Self::DISCOVER_ROUTE) }
+
+    /// Whether the header carries the destination IEEE address.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn dst_ieee_present(self) -> bool { self.bits & Self::DST_IEEE_PRESENT != 0 }
+
+    /// Whether an end device initiated the frame.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn end_device_initiator(self) -> bool { self.bits & Self::END_DEVICE_INITIATOR != 0 }
+
+    /// Frame Type sub-field (bits 0-1).
+    #[inline]
+    #[must_use = "the sub-field is only read"]
+    pub const fn frame_type(self) -> u8 { self.sub_field(Self::FRAME_TYPE) }
+
+    /// Whether the frame is a multicast.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn multicast(self) -> bool { self.bits & Self::MULTICAST != 0 }
+
+    /// A frame control with every sub-field zero.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn new() -> Self { Self { bits: 0 } }
 
     /// Decode the 16-bit frame control field.
     #[inline]
     #[must_use = "the frame control says how the rest of the header reads"]
-    pub const fn parse(raw: u16) -> Self {
-        let [low, high] = raw.to_le_bytes();
-        Self {
-            discover_route:       (low >> 6_u32) & 0x03,
-            dst_ieee_present:     high & Self::DST_IEEE_PRESENT != 0,
-            end_device_initiator: high & Self::END_DEVICE_INITIATOR != 0,
-            frame_type:           low & 0x03,
-            multicast:            high & Self::MULTICAST != 0,
-            protocol_version:     (low >> 2_u32) & 0x0F,
-            security:             high & Self::SECURITY != 0,
-            source_route:         high & Self::SOURCE_ROUTE != 0,
-            src_ieee_present:     high & Self::SRC_IEEE_PRESENT != 0,
-        }
-    }
+    pub const fn parse(raw: u16) -> Self { Self { bits: raw & Self::KNOWN } }
+
+    /// Protocol Version sub-field (bits 2-5).
+    #[inline]
+    #[must_use = "the sub-field is only read"]
+    pub const fn protocol_version(self) -> u8 { self.sub_field(Self::PROTOCOL_VERSION) }
+
+    /// Whether the frame is NWK-secured.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn security(self) -> bool { self.bits & Self::SECURITY != 0 }
 
     /// Encode the 16-bit frame control field.
     #[inline]
     #[must_use = "the encoded field is to be written to the frame"]
-    pub const fn serialize(&self) -> u16 {
-        let low = (self.frame_type & 0x03)
-            | ((self.protocol_version & 0x0F) << 2_u32)
-            | ((self.discover_route & 0x03) << 6_u32);
-        let mut high = 0;
-        if self.multicast {
-            high |= Self::MULTICAST;
-        }
-        if self.security {
-            high |= Self::SECURITY;
-        }
-        if self.source_route {
-            high |= Self::SOURCE_ROUTE;
-        }
-        if self.dst_ieee_present {
-            high |= Self::DST_IEEE_PRESENT;
-        }
-        if self.src_ieee_present {
-            high |= Self::SRC_IEEE_PRESENT;
-        }
-        if self.end_device_initiator {
-            high |= Self::END_DEVICE_INITIATOR;
-        }
-        u16::from_le_bytes([low, high])
+    pub const fn serialize(&self) -> u16 { self.bits }
+
+    /// Whether the header carries a source route.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn source_route(self) -> bool { self.bits & Self::SOURCE_ROUTE != 0 }
+
+    /// Whether the header carries the source IEEE address.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn src_ieee_present(self) -> bool { self.bits & Self::SRC_IEEE_PRESENT != 0 }
+
+    /// The sub-field at `(shift, mask)`.
+    const fn sub_field(self, (shift, mask): (u32, u16)) -> u8 {
+        let [low, _] = ((self.bits >> shift) & mask).to_le_bytes();
+        low
+    }
+
+    /// The same, with the Discover Route sub-field set to the low bits of
+    /// `value`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_discover_route(self, value: u8) -> Self { self.with_sub_field(Self::DISCOVER_ROUTE, value) }
+
+    /// The same, with the flag `dst_ieee_present` set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_dst_ieee_present(self, on: bool) -> Self { self.with_flag(Self::DST_IEEE_PRESENT, on) }
+
+    /// The same, with the flag `end_device_initiator` set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_end_device_initiator(self, on: bool) -> Self { self.with_flag(Self::END_DEVICE_INITIATOR, on) }
+
+    /// The same, with the bit `flag` set to `on`.
+    const fn with_flag(self, flag: u16, on: bool) -> Self {
+        Self { bits: if on { self.bits | flag } else { self.bits & !flag } }
+    }
+
+    /// The same, with the Frame Type sub-field set to the low bits of `value`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_frame_type(self, value: u8) -> Self { self.with_sub_field(Self::FRAME_TYPE, value) }
+
+    /// The same, with the flag `multicast` set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_multicast(self, on: bool) -> Self { self.with_flag(Self::MULTICAST, on) }
+
+    /// The same, with the Protocol Version sub-field set to the low bits of
+    /// `value`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_protocol_version(self, value: u8) -> Self { self.with_sub_field(Self::PROTOCOL_VERSION, value) }
+
+    /// The same, with the flag `security` set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_security(self, on: bool) -> Self { self.with_flag(Self::SECURITY, on) }
+
+    /// The same, with the flag `source_route` set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_source_route(self, on: bool) -> Self { self.with_flag(Self::SOURCE_ROUTE, on) }
+
+    /// The same, with the flag `src_ieee_present` set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_src_ieee_present(self, on: bool) -> Self { self.with_flag(Self::SRC_IEEE_PRESENT, on) }
+
+    /// The same, with the sub-field at `(shift, mask)` set to the low bits of
+    /// `value`.
+    const fn with_sub_field(self, (shift, mask): (u32, u16), value: u8) -> Self {
+        let field = (u16::from_le_bytes([value, 0]) & mask) << shift;
+        Self { bits: (self.bits & !(mask << shift)) | field }
     }
 }
 
 /// NWK frame header.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust and the stack's other crates build headers with struct literals"
-)]
+#[non_exhaustive]
 pub struct NwkHeader {
     /// Destination short address.
     pub dst_addr:          ShortAddress,
@@ -381,6 +434,30 @@ pub struct SourceRoute {
 }
 
 impl NwkHeader {
+    /// Build it from `frame_control`, `dst_addr`, `src_addr`, `radius`,
+    /// `seq_number`; every other field takes its default.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        frame_control: NwkFrameControl,
+        dst_addr: ShortAddress,
+        src_addr: ShortAddress,
+        radius: u8,
+        seq_number: u8,
+    ) -> Self {
+        Self {
+            frame_control,
+            dst_addr,
+            src_addr,
+            radius,
+            seq_number,
+            dst_ieee: None,
+            multicast_control: None,
+            source_route: None,
+            src_ieee: None,
+        }
+    }
+
     /// Parse a NWK header from raw bytes. Returns `(header, bytes_consumed)`.
     #[inline]
     #[must_use = "a header that does not parse drops the frame"]
@@ -393,17 +470,17 @@ impl NwkHeader {
         let seq_number = reader.byte()?;
         // R22 §3.3.1.1.2: a frame carrying a protocol version other than
         // nwkcProtocolVersion (0x02) is not ours to interpret.
-        if frame_control.protocol_version != NWKC_PROTOCOL_VERSION {
+        if frame_control.protocol_version() != NWKC_PROTOCOL_VERSION {
             return None;
         }
 
         // Optional fields announced by the frame control must be present in
         // full. Skipping a truncated field would silently shift every later
         // offset and hand the upper layer a misaligned payload.
-        let dst_ieee = if frame_control.dst_ieee_present { Some(reader.ieee()?) } else { None };
-        let src_ieee = if frame_control.src_ieee_present { Some(reader.ieee()?) } else { None };
-        let multicast_control = if frame_control.multicast { Some(reader.byte()?) } else { None };
-        let source_route = if frame_control.source_route { Some(SourceRoute::read(&mut reader)?) } else { None };
+        let dst_ieee = if frame_control.dst_ieee_present() { Some(reader.ieee()?) } else { None };
+        let src_ieee = if frame_control.src_ieee_present() { Some(reader.ieee()?) } else { None };
+        let multicast_control = if frame_control.multicast() { Some(reader.byte()?) } else { None };
+        let source_route = if frame_control.source_route() { Some(SourceRoute::read(&mut reader)?) } else { None };
 
         Some((
             Self {
@@ -427,6 +504,38 @@ impl NwkHeader {
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
         let mut writer = Writer::new(buf);
         self.write(&mut writer).map_or(0, |()| writer.len)
+    }
+
+    /// The same, with `dst_ieee` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_dst_ieee(mut self, value: Option<IeeeAddress>) -> Self {
+        self.dst_ieee = value;
+        self
+    }
+
+    /// The same, with `multicast_control` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_multicast_control(mut self, value: Option<u8>) -> Self {
+        self.multicast_control = value;
+        self
+    }
+
+    /// The same, with `source_route` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub fn with_source_route(mut self, value: Option<SourceRoute>) -> Self {
+        self.source_route = value;
+        self
+    }
+
+    /// The same, with `src_ieee` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_src_ieee(mut self, value: Option<IeeeAddress>) -> Self {
+        self.src_ieee = value;
+        self
     }
 
     /// Write the header, `None` when it does not fit.
@@ -479,10 +588,7 @@ impl SourceRoute {
 
 /// Leave command (NWK command ID 0x04).
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and the stack's integration tests build Leave commands with struct literals"
-)]
+#[non_exhaustive]
 pub struct LeaveCommand {
     /// Rejoin after leaving.
     pub rejoin:          bool,
@@ -499,6 +605,13 @@ impl LeaveCommand {
     const REMOVE_CHILDREN: u8 = 1 << 7_u32;
     /// The request bit of the command options.
     const REQUEST: u8 = 1 << 6_u32;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(rejoin: bool, remove_children: bool, request: bool) -> Self {
+        Self { rejoin, remove_children, request }
+    }
 
     /// Parse a Leave payload (after the command ID byte).
     #[inline]
@@ -534,10 +647,17 @@ impl LeaveCommand {
 
 /// Rejoin Request command (NWK command ID 0x06).
 #[derive(Debug, Clone, Copy)]
-#[expect(clippy::exhaustive_structs, reason = "the router application builds Rejoin Requests with struct literals")]
+#[non_exhaustive]
 pub struct RejoinRequest {
     /// The capability information of the rejoining device.
     pub capability_info: u8,
+}
+
+impl RejoinRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(capability_info: u8) -> Self { Self { capability_info } }
 }
 
 /// Rejoin Response command (NWK command ID 0x07).
@@ -564,7 +684,7 @@ impl RejoinResponse {
 
 /// Route Request command (NWK command ID 0x01).
 #[derive(Debug, Clone)]
-#[expect(clippy::exhaustive_structs, reason = "zigbee-runtime builds Route Requests with struct literals")]
+#[non_exhaustive]
 pub struct RouteRequest {
     /// Command options.
     pub command_options:  u8,
@@ -582,6 +702,19 @@ impl RouteRequest {
     /// Command options bit 5: the payload carries the destination IEEE
     /// address (R22 §3.4.1.3.1).
     pub const OPTION_DST_IEEE: u8 = 1 << 5_u32;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        command_options: u8,
+        dst_addr: ShortAddress,
+        dst_ieee: Option<IeeeAddress>,
+        path_cost: u8,
+        route_request_id: u8,
+    ) -> Self {
+        Self { command_options, dst_addr, dst_ieee, path_cost, route_request_id }
+    }
 
     /// Parse a Route Request from the payload (after command ID byte).
     #[inline]
@@ -1029,7 +1162,7 @@ impl PanIdConflictReport {
 /// being updated, the sender's `nwkUpdateId`, then the single new 16-bit PAN
 /// identifier (R22 Figure 3-31).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::exhaustive_structs, reason = "zigbee-runtime builds PAN identifier updates with struct literals")]
+#[non_exhaustive]
 pub struct PanIdUpdate {
     /// The extended PAN identifier of the network being updated.
     pub epid:       IeeeAddress,
@@ -1042,6 +1175,13 @@ pub struct PanIdUpdate {
 impl PanIdUpdate {
     /// The size of the payload (after the command ID byte).
     pub const WIRE_SIZE: usize = 12;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(epid: IeeeAddress, new_pan_id: PanId, update_id: u8) -> Self {
+        Self { epid, new_pan_id, update_id }
+    }
 
     /// Parse a Network Update payload (after the command ID byte).
     ///

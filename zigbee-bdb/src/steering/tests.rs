@@ -1047,10 +1047,10 @@ fn terminal_failure_leaves_the_network_before_local_cleanup() {
             .iter()
             .find_map(|record| NwkHeader::parse(record.payload.as_slice()))
             .map(|(header, _)| header)
-            .filter(|header| header.frame_control.frame_type == u8::from(NwkFrameType::Command)),
+            .filter(|header| header.frame_control.frame_type() == u8::from(NwkFrameType::Command)),
         "a failed initial authentication must send a NWK Leave"
     );
-    assert!(leave.frame_control.security, "the Leave must be NWK-secured with the network key");
+    assert!(leave.frame_control.security(), "the Leave must be NWK-secured with the network key");
     assert_eq!(leave.src_addr, ShortAddress::new(TEST_SHORT_ADDR));
     assert!(!bdb.zdo().nwk().is_joined());
     assert!(!bdb.is_on_network());
@@ -1116,27 +1116,17 @@ fn completed_tclk_exchange_reannounces_authenticated_device() {
 /// pre-installed key models "Transport-Key received" without a
 /// coordinator-side CCM* encryptor in the unit test.
 fn parent_relayed_frame() -> Option<heapless::Vec<u8, 32>> {
-    let header = NwkHeader {
-        frame_control:     NwkFrameControl {
-            frame_type:           NwkFrameType::Data.into(),
-            protocol_version:     0x02,
-            discover_route:       0,
-            multicast:            false,
-            security:             false,
-            source_route:         false,
-            dst_ieee_present:     false,
-            src_ieee_present:     false,
-            end_device_initiator: false,
-        },
-        dst_addr:          ShortAddress::new(TEST_SHORT_ADDR),
-        src_addr:          ShortAddress::COORDINATOR,
-        radius:            30,
-        seq_number:        1,
-        dst_ieee:          None,
-        src_ieee:          None,
-        multicast_control: None,
-        source_route:      None,
-    };
+    let header = NwkHeader::new(
+        NwkFrameControl::new().with_frame_type(NwkFrameType::Data.into()).with_protocol_version(0x02),
+        ShortAddress::new(TEST_SHORT_ADDR),
+        ShortAddress::COORDINATOR,
+        30,
+        1,
+    )
+    .with_dst_ieee(None)
+    .with_src_ieee(None)
+    .with_multicast_control(None)
+    .with_source_route(None);
     let mut buf = [0_u8; 32];
     let header_len = header.serialize(&mut buf);
     // APS data frame addressed to an endpoint this node does not host.

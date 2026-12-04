@@ -47,7 +47,7 @@ use zigbee_aps::apsde::APS_MAX_PAYLOAD;
 use zigbee_mac::MacDriver;
 use zigbee_nwk::neighbor::MAX_NEIGHBORS;
 #[cfg(feature = "router")]
-use zigbee_nwk::routing::routing_random_sample;
+use zigbee_nwk::routing;
 use zigbee_types::{IeeeAddress, ShortAddress};
 
 /// Size of one IEEE address in a child list.
@@ -128,7 +128,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// its R22 broadcast jitter, seeded from the platform monotonic clock, so
     /// no allocation, floating point or external RNG enters this path.
     fn next_parent_annce_timer(&self) -> u16 {
-        let sample = routing_random_sample(self.nwk().mac().monotonic_micros());
+        let sample = routing::random_sample(self.nwk().mac().monotonic_micros());
         // Below `PARENT_ANNOUNCE_JITTER_SPAN`, so it fits 16 bits.
         let jitter: u16 = sample.rem_euclid(PARENT_ANNOUNCE_JITTER_SPAN).truncate();
         APS_PARENT_ANNOUNCE_BASE_TIMER_SECS.saturating_add(jitter)

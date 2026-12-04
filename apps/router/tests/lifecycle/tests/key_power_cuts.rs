@@ -383,7 +383,7 @@ fn nwk_counters(mac: &mock::Mac) -> Vec<u32> {
         .filter_map(|record| {
             let frame = record.payload.as_slice();
             let (header, header_len) = assert_some!(NwkHeader::parse(frame));
-            header.frame_control.security.then(|| {
+            header.frame_control.security().then(|| {
                 let (security, _) = assert_some!(NwkSecurityHeader::parse(assert_some!(frame.get(header_len..))));
                 security.frame_counter
             })

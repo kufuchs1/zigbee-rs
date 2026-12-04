@@ -86,7 +86,7 @@ use zigbee_gp::{
     types::GpdId,
 };
 use zigbee_mac::{MacDriver, McpsDataIndication};
-use zigbee_nwk::{DeviceType, routing::routing_random_sample};
+use zigbee_nwk::{DeviceType, routing};
 use zigbee_types::{MacAddress, ShortAddress};
 #[cfg(feature = "green-power-sink")]
 use zigbee_zcl::data_types::ZclValue;
@@ -334,7 +334,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let ieee_mix = ieee
             .iter()
             .fold(u32::from(nwk), |mix, &byte| mix.rotate_left(5) ^ u32::from(byte).wrapping_mul(0x9E37_79B9));
-        let random = routing_random_sample(mac_time_us ^ ieee_mix);
+        let random = routing::random_sample(mac_time_us ^ ieee_mix);
         let now_ms = self.gp_now_ms();
         self.green_power.proxy.on_device_annce(nwk, ieee, now_ms, random);
     }

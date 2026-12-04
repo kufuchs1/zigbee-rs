@@ -69,7 +69,7 @@ pub struct NetworkKeyEntry {
 
 /// Durable identity and floor of one NWK incoming replay domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::exhaustive_structs, reason = "zigbee-runtime restores journalled replay floors with struct literals")]
+#[non_exhaustive]
 pub struct NwkReplayCounter {
     /// The highest counter verified from the source.
     pub counter:         u32,
@@ -89,14 +89,18 @@ impl NwkReplayCounter {
     pub fn from_verified(source: IeeeAddress, key_sequence: u8, key: &AesKey, counter: u32) -> Self {
         Self { counter, key_fingerprint: key_fingerprint(key), key_sequence, source }
     }
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(counter: u32, key_fingerprint: u32, key_sequence: u8, source: IeeeAddress) -> Self {
+        Self { counter, key_fingerprint, key_sequence, source }
+    }
 }
 
 /// NWK security auxiliary header (prepended to encrypted NWK payload).
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust, zigbee-runtime and the stack's tests build auxiliary headers with struct literals"
-)]
+#[non_exhaustive]
 pub struct NwkSecurityHeader {
     /// Frame counter (32-bit, for replay protection).
     pub frame_counter:    u32,
@@ -115,6 +119,18 @@ impl NwkSecurityHeader {
     ///
     /// Per Zigbee PRO R22 §4.5.1.1: extended nonce SHALL be set to 1.
     pub const ZIGBEE_DEFAULT: u8 = 0x05 | (0x01 << 3_u32) | (1 << 5_u32);
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        frame_counter: u32,
+        key_seq_number: u8,
+        security_control: u8,
+        source_address: IeeeAddress,
+    ) -> Self {
+        Self { frame_counter, key_seq_number, security_control, source_address }
+    }
 
     /// Parse an auxiliary header from the start of `data`, with the number
     /// of bytes it took ([`NWK_AUX_HEADER_LEN`]); `None` when `data` is
@@ -168,12 +184,7 @@ impl NwkSecurityHeader {
 }
 
 /// NWK security context — manages keys, frame counters, encryption.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and kufuchs1/pmg24_rust name `security::NwkSecurity`; the rename belongs to the \
-              integration step"
-)]
-pub struct NwkSecurity {
+pub struct Context {
     /// A receive-triggered activation must be checkpointed before this key
     /// can secure outgoing traffic. Survives a failed lifecycle transaction;
     /// clearing the security context (leave/reset) also clears this gate.
@@ -243,7 +254,7 @@ enum NewDomainRoom {
     Sealed,
 }
 
-impl NwkSecurity {
+impl Context {
     /// Activate only a staged, strictly newer network key by sequence number.
     ///
     /// Repeating the active sequence is an idempotent success. A retained
@@ -955,7 +966,7 @@ impl NwkSecurity {
     }
 }
 
-impl Default for NwkSecurity {
+impl Default for Context {
     #[inline]
     fn default() -> Self { Self::new() }
 }
@@ -980,7 +991,7 @@ mod tests {
         };
         let expected_nonce = [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x08, 0x01, 0x00, 0x00, 0x00, 0x2D];
 
-        assert_eq!(NwkSecurity::build_nonce(&header), expected_nonce);
+        assert_eq!(Context::build_nonce(&header), expected_nonce);
     }
 
     #[test]
@@ -997,13 +1008,13 @@ mod tests {
             0xC9,
         ];
 
-        let encrypted = assert_some!(NwkSecurity::new().encrypt(b"NWK-HDR+AUX", b"hello-nwk-frame", &key, &header));
+        let encrypted = assert_some!(Context::new().encrypt(b"NWK-HDR+AUX", b"hello-nwk-frame", &key, &header));
         assert_eq!(encrypted.as_slice(), expected);
     }
 
     /// A hardware-shaped forward-AES provider (a cipher with a *fallible*,
     /// non-`Infallible` error, like the real TLSR8258 backend) drives
-    /// [`NwkSecurity::encrypt_with`]/[`decrypt_with`] to byte-identical
+    /// [`Context::encrypt_with`]/[`decrypt_with`] to byte-identical
     /// output as the software wrapper, and a *failing* provider surfaces a
     /// hard `None` (dropped frame) rather than a silent software fall-back.
     #[test]
@@ -1041,7 +1052,7 @@ mod tests {
             source_address:   [0xAA; 8],
             key_seq_number:   0,
         };
-        let security = NwkSecurity::new();
+        let security = Context::new();
 
         // Equivalence: hardware-shaped provider == software wrapper.
         let software = assert_some!(security.encrypt(b"aad", b"secret-payload", &key, &header), "sw encrypt");
@@ -1068,7 +1079,7 @@ mod tests {
 
     #[test]
     fn staging_network_key_alone_does_not_activate_it() {
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         assert!(security.stage_network_key([0x22; 16], 2));
 
@@ -1097,7 +1108,7 @@ mod tests {
             (0, 128, false),
             (128, 0, false),
         ] {
-            let mut security = NwkSecurity::new();
+            let mut security = Context::new();
             security.set_network_key([0x11; 16], active);
             // A retained slot is never an implicit-switch candidate, even if
             // the sequence by itself would compare newer.
@@ -1116,7 +1127,7 @@ mod tests {
 
     #[test]
     fn stale_transport_key_does_not_displace_a_staged_key_or_reset_replay() {
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 255);
         assert!(security.stage_network_key([0x22; 16], 0));
         assert!(security.activate_received_key(0));
@@ -1138,7 +1149,7 @@ mod tests {
     #[test]
     fn replay_counters_are_scoped_by_network_key_sequence() {
         let source = [0x44; 8];
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         security.commit_frame_counter_for_key(&source, 1, 100);
 
@@ -1151,7 +1162,7 @@ mod tests {
 
     #[test]
     fn a_full_replay_table_never_forgets_a_floor() {
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         for i in 0..MAX_FRAME_COUNTER_ENTRIES {
             assert!(security.commit_frame_counter_for_key(&source(i), 1, 100));
@@ -1174,7 +1185,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn reserved_slots_keep_room_for_protected_neighbours() {
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         for i in 0..MAX_FRAME_COUNTER_ENTRIES - 1 {
             assert!(security.commit_frame_counter_for_key(&source(i), 1, 100));
@@ -1191,18 +1202,18 @@ mod tests {
 
     #[test]
     fn a_replay_and_a_full_table_are_reported_differently() {
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         for i in 0..MAX_FRAME_COUNTER_ENTRIES {
             assert!(security.commit_frame_counter_for_key(&source(i), 1, 100));
         }
         #[cfg(feature = "router")]
-        let admission = |context: &NwkSecurity, sender: &IeeeAddress, counter| {
+        let admission = |context: &Context, sender: &IeeeAddress, counter| {
             context.check_frame_counter_reserving(sender, 1, counter, || 0, |_| false)
         };
         #[cfg(not(feature = "router"))]
         let admission =
-            |context: &NwkSecurity, sender: &IeeeAddress, counter| context.replay_admission(sender, 1, counter, None);
+            |context: &Context, sender: &IeeeAddress, counter| context.replay_admission(sender, 1, counter, None);
         assert_eq!(admission(&security, &source(0), 100), ReplayAdmission::Replay);
         assert_eq!(admission(&security, &source(0), 101), ReplayAdmission::Fresh);
         assert_eq!(admission(&security, &[0xF0; 8], 1), ReplayAdmission::TableFull);
@@ -1212,7 +1223,7 @@ mod tests {
     #[cfg(not(feature = "router"))]
     fn an_end_device_keeps_one_replay_slot_for_its_parent() {
         const PARENT: IeeeAddress = [0xEE; 8];
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         for i in 0..MAX_FRAME_COUNTER_ENTRIES - 1 {
             assert!(security.commit_frame_counter_for_key_with_parent(&source(i), 1, 100, Some(&PARENT),));
@@ -1240,7 +1251,7 @@ mod tests {
     #[cfg(not(feature = "router"))]
     fn the_parent_slot_is_not_held_once_the_parent_has_a_floor() {
         const PARENT: IeeeAddress = [0xEE; 8];
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         assert!(security.commit_frame_counter_for_key_with_parent(&PARENT, 1, 5, Some(&PARENT)));
         for i in 0..MAX_FRAME_COUNTER_ENTRIES - 1 {
@@ -1253,7 +1264,7 @@ mod tests {
     #[cfg(not(feature = "router"))]
     fn a_parent_replaces_only_the_oldest_non_parent_floor_of_a_full_table() {
         const PARENT: IeeeAddress = [0xEE; 8];
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         // The parent's key-1 floor was admitted first; then other senders.
         assert!(security.commit_frame_counter_for_key_with_parent(&PARENT, 1, 5, Some(&PARENT)));
@@ -1289,7 +1300,7 @@ mod tests {
     #[cfg(not(feature = "router"))]
     fn a_table_holding_only_parent_floors_refuses_even_the_parent() {
         const PARENT: IeeeAddress = [0xEE; 8];
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         let next: u8 = MAX_FRAME_COUNTER_ENTRIES.truncate();
         for sequence in 0..next {
             assert!(security.commit_frame_counter_for_key_with_parent(&PARENT, sequence, 1, Some(&PARENT)));
@@ -1301,8 +1312,8 @@ mod tests {
     /// Fill the table with key-1 floors for sources `1..=MAX`, then let
     /// `silent` seconds pass for all of them.
     #[cfg(feature = "router")]
-    fn full_router_table(silent: u16) -> NwkSecurity {
-        let mut security = NwkSecurity::new();
+    fn full_router_table(silent: u16) -> Context {
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         for i in 0..MAX_FRAME_COUNTER_ENTRIES {
             assert!(security.commit_frame_counter_for_key(&source(i), 1, 100));
@@ -1420,7 +1431,7 @@ mod tests {
     #[test]
     #[cfg(feature = "router")]
     fn a_full_table_reclaims_only_previous_key_floors_and_seals_that_key() {
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         for i in 0..MAX_FRAME_COUNTER_ENTRIES {
             assert!(security.commit_frame_counter_for_key(&source(i), 1, 100));
@@ -1448,7 +1459,7 @@ mod tests {
 
     #[test]
     fn active_and_staged_key_floors_are_never_reclaimed() {
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         for i in 0..MAX_FRAME_COUNTER_ENTRIES {
             assert!(security.commit_frame_counter_for_key(&source(i), 1, 100));
@@ -1465,7 +1476,7 @@ mod tests {
     #[test]
     fn replacing_key_material_resets_that_sequences_replay_domain() {
         let source = [0x44; 8];
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         security.commit_frame_counter_for_key(&source, 1, 100);
 
@@ -1478,7 +1489,7 @@ mod tests {
     fn clearing_one_sources_replay_state_preserves_other_devices() {
         let source = [0x44; 8];
         let other = [0x55; 8];
-        let mut security = NwkSecurity::new();
+        let mut security = Context::new();
         security.set_network_key([0x11; 16], 1);
         security.commit_frame_counter_for_key(&source, 1, 100);
         security.commit_frame_counter_for_key(&source, 2, 200);

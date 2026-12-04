@@ -95,7 +95,7 @@ use zigbee_nwk::{
     DeviceType,
     IndirectFrameKind,
     frames::{LeaveCommand, NetworkStatusCommand, NwkCommandId, NwkFrameControl, NwkFrameType, NwkHeader},
-    security::{NwkSecurity, NwkSecurityHeader},
+    security::{self, NwkSecurityHeader},
 };
 #[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_runtime::TrustCenterRuntimeError;
@@ -1144,10 +1144,7 @@ fn child_leave_frame(child_short: u16, child_ieee: [u8; 8], counter: u32) -> Mac
 
 /// A child's own Leave indication to `destination`.
 fn child_leave_frame_to(child_short: u16, child_ieee: [u8; 8], destination: ShortAddress, counter: u32) -> MacFrame {
-    let command = [
-        u8::from(NwkCommandId::Leave),
-        LeaveCommand { remove_children: false, request: false, rejoin: false }.serialize(),
-    ];
+    let command = [u8::from(NwkCommandId::Leave), LeaveCommand::new(false, false, false).serialize()];
     secured_nwk_frame(
         NwkFrameType::Command,
         ShortAddress::new(child_short),
@@ -1258,13 +1255,13 @@ fn decrypt_outbound_nwk(frame: &MacFrame) -> Option<(NwkHeader, Vec<u8>)> {
     let bytes = frame.as_slice();
     let (header, header_len) = NwkHeader::parse(bytes)?;
     let rest = bytes.get(header_len..)?;
-    if !header.frame_control.security {
+    if !header.frame_control.security() {
         return Some((header, rest.to_vec()));
     }
     let (security, security_len) = NwkSecurityHeader::parse(rest)?;
     let (head, ciphertext) = bytes.split_at_checked(header_len.checked_add(security_len)?)?;
     let aad = authenticated_header(head, header_len, 0x05)?;
-    let payload = NwkSecurity::new().decrypt(&aad, ciphertext, &NETWORK_KEY, &security)?;
+    let payload = security::Context::new().decrypt(&aad, ciphertext, &NETWORK_KEY, &security)?;
     Some((header, payload.to_vec()))
 }
 
@@ -1431,8 +1428,7 @@ fn leave_frame(
 
 /// A Leave request from the coordinator, with or without rejoin.
 fn leave_request_frame(rejoin: bool, counter: u32) -> MacFrame {
-    let command =
-        [u8::from(NwkCommandId::Leave), LeaveCommand { remove_children: false, request: true, rejoin }.serialize()];
+    let command = [u8::from(NwkCommandId::Leave), LeaveCommand::new(rejoin, false, true).serialize()];
     secured_nwk_frame(
         NwkFrameType::Command,
         ShortAddress::COORDINATOR,
@@ -1475,7 +1471,7 @@ fn outbound_aps_command_counters(mac: &mock::Mac, command: ApsCommandId, ack_req
         .iter()
         .filter_map(|record| {
             let (nwk, payload) = decrypt_outbound_nwk(&record.payload)?;
-            if nwk.frame_control.frame_type != u8::from(NwkFrameType::Data) {
+            if nwk.frame_control.frame_type() != u8::from(NwkFrameType::Data) {
                 return None;
             }
             let (header, header_len) = ApsHeader::parse(&payload)?;
@@ -1504,7 +1500,7 @@ fn outbound_aps_ack_count(mac: &mock::Mac) -> usize {
         .iter()
         .filter(|record| {
             decrypt_outbound_nwk(&record.payload).is_some_and(|(nwk, payload)| {
-                nwk.frame_control.frame_type == u8::from(NwkFrameType::Data)
+                nwk.frame_control.frame_type() == u8::from(NwkFrameType::Data)
                     && ApsHeader::parse(&payload)
                         .is_some_and(|(aps, _)| aps.frame_control.frame_type == u8::from(ApsFrameType::Ack))
             })
@@ -1518,7 +1514,7 @@ fn outbound_nwk_command_count(mac: &mock::Mac, command: NwkCommandId) -> usize {
         .iter()
         .filter(|record| {
             decrypt_outbound_nwk(&record.payload).is_some_and(|(header, payload)| {
-                header.frame_control.frame_type == u8::from(NwkFrameType::Command)
+                header.frame_control.frame_type() == u8::from(NwkFrameType::Command)
                     && payload.first().copied() == Some(u8::from(command))
             })
         })
@@ -1609,8 +1605,7 @@ fn relay_device(profile: &TestProfile) -> ZigbeeDevice<mock::Mac, RelayRouter> {
 /// A Leave request with Remove Children from the coordinator.
 #[cfg(not(feature = "global-aps-counter"))]
 fn remove_children_frame(rejoin: bool, counter: u32) -> MacFrame {
-    let command =
-        [u8::from(NwkCommandId::Leave), LeaveCommand { remove_children: true, request: true, rejoin }.serialize()];
+    let command = [u8::from(NwkCommandId::Leave), LeaveCommand::new(rejoin, true, true).serialize()];
     secured_nwk_frame(
         NwkFrameType::Command,
         ShortAddress::COORDINATOR,
@@ -1771,33 +1766,23 @@ fn secured_nwk_frame(
     frame_counter: u32,
     payload: &[u8],
 ) -> MacFrame {
-    let header = NwkHeader {
-        frame_control:     NwkFrameControl {
-            frame_type: u8::from(frame_type),
-            protocol_version: 0x02,
-            security: true,
-            ..Default::default()
-        },
-        dst_addr:          destination,
-        src_addr:          source_short,
-        radius:            5,
-        seq_number:        sequence,
-        dst_ieee:          None,
-        src_ieee:          None,
-        multicast_control: None,
-        source_route:      None,
-    };
-    let security_header = NwkSecurityHeader {
-        security_control: NwkSecurityHeader::ZIGBEE_DEFAULT,
-        frame_counter,
-        source_address: source_ieee,
-        key_seq_number: 0,
-    };
+    let header = NwkHeader::new(
+        NwkFrameControl::new().with_frame_type(u8::from(frame_type)).with_protocol_version(0x02).with_security(true),
+        destination,
+        source_short,
+        5,
+        sequence,
+    )
+    .with_dst_ieee(None)
+    .with_src_ieee(None)
+    .with_multicast_control(None)
+    .with_source_route(None);
+    let security_header = NwkSecurityHeader::new(frame_counter, 0, NwkSecurityHeader::ZIGBEE_DEFAULT, source_ieee);
     let mut buffer = [0_u8; 128];
     let header_len = header.serialize(&mut buffer);
     let security_len = security_header.serialize(assert_some!(buffer.get_mut(header_len..)));
     let aad = assert_some!(buffer.get(..header_len.strict_add(security_len)));
-    let encrypted = assert_some!(NwkSecurity::new().encrypt(aad, payload, &NETWORK_KEY, &security_header));
+    let encrypted = assert_some!(security::Context::new().encrypt(aad, payload, &NETWORK_KEY, &security_header));
     let mut frame = aad.to_vec();
     // The security level is authenticated but transmitted as zero.
     *assert_some!(frame.get_mut(header_len)) &= !0x07;
@@ -1839,21 +1824,17 @@ fn transport_key_frame() -> MacFrame {
     };
     let transport_key = derive_key_transport_key(ApsSecurity::new().default_tc_link_key());
     let aps = secured_aps_frame(&aps_header, &security_header, &transport_key, &command);
-    let header = NwkHeader {
-        frame_control:     NwkFrameControl {
-            frame_type: u8::from(NwkFrameType::Data),
-            protocol_version: 0x02,
-            ..Default::default()
-        },
-        dst_addr:          ShortAddress::new(SHORT_ADDRESS),
-        src_addr:          ShortAddress::COORDINATOR,
-        radius:            30,
-        seq_number:        1,
-        dst_ieee:          None,
-        src_ieee:          None,
-        multicast_control: None,
-        source_route:      None,
-    };
+    let header = NwkHeader::new(
+        NwkFrameControl::new().with_frame_type(u8::from(NwkFrameType::Data)).with_protocol_version(0x02),
+        ShortAddress::new(SHORT_ADDRESS),
+        ShortAddress::COORDINATOR,
+        30,
+        1,
+    )
+    .with_dst_ieee(None)
+    .with_src_ieee(None)
+    .with_multicast_control(None)
+    .with_source_route(None);
     let mut buffer = [0_u8; 128];
     let header_len = header.serialize(&mut buffer);
     let mut frame = assert_some!(buffer.get(..header_len)).to_vec();
@@ -5170,7 +5151,7 @@ fn router_keeps_its_network_when_its_parent_leaves() {
     assert_ok!(block_on(app.initialize()));
     assert!(app.node().device().is_joined());
 
-    let parent_left = LeaveCommand { remove_children: false, request: false, rejoin: false };
+    let parent_left = LeaveCommand::new(false, false, false);
     let events = deliver(
         &mut app,
         ShortAddress::COORDINATOR,
@@ -5276,7 +5257,7 @@ fn leave_request_from_an_unrelated_router_is_ignored() {
     assert_ok!(block_on(app.initialize()));
 
     for rejoin in [false, true] {
-        let leave = LeaveCommand { remove_children: false, request: true, rejoin };
+        let leave = LeaveCommand::new(rejoin, false, true);
         let events = deliver(
             &mut app,
             OTHER_ROUTER,

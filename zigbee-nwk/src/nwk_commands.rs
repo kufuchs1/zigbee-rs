@@ -32,7 +32,7 @@ use crate::{
 #[cfg(feature = "router")]
 use crate::{
     QueuedRreqForward,
-    routing::{PendingBroadcast, routing_random_sample},
+    routing::{self, PendingBroadcast},
 };
 use core::iter;
 #[cfg(feature = "router")]
@@ -249,17 +249,11 @@ impl<M: MacDriver> NwkLayer<M> {
         let mut buf = [0_u8; MAX_NWK_FRAME];
         let total_len = {
             let header = NwkHeader {
-                frame_control:     NwkFrameControl {
-                    frame_type:           u8::from(NwkFrameType::Command),
-                    protocol_version:     0x02,
-                    discover_route:       0,
-                    multicast:            false,
-                    security:             self.nib.security_enabled,
-                    source_route:         false,
-                    dst_ieee_present:     false,
-                    src_ieee_present:     true,
-                    end_device_initiator: false,
-                },
+                frame_control:     NwkFrameControl::new()
+                    .with_frame_type(u8::from(NwkFrameType::Command))
+                    .with_protocol_version(0x02)
+                    .with_security(self.nib.security_enabled)
+                    .with_src_ieee_present(true),
                 dst_addr:          ALL_ROUTERS_AND_COORDINATOR,
                 src_addr:          self.nib.network_address,
                 radius:            RREQ_RADIUS,
@@ -535,20 +529,16 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     pending.frame_control.protocol_version,
-                discover_route:       pending.frame_control.discover_route,
+            frame_control:     NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(pending.frame_control.protocol_version())
+                .with_discover_route(pending.frame_control.discover_route())
                 // A Route Request is a plain broadcast: neither subframe is
                 // carried, so their flags are cleared rather than preserved
                 // over a header that no longer has them.
-                multicast:            false,
-                security:             pending.frame_control.security,
-                source_route:         false,
-                dst_ieee_present:     false,
-                src_ieee_present:     pending.src_ieee.is_some(),
-                end_device_initiator: pending.frame_control.end_device_initiator,
-            },
+                .with_security(pending.frame_control.security())
+                .with_src_ieee_present(pending.src_ieee.is_some())
+                .with_end_device_initiator(pending.frame_control.end_device_initiator()),
             dst_addr:          pending.dst_addr,
             src_addr:          pending.originator,
             radius:            pending.radius,
@@ -579,7 +569,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // transactions. The NWK sequence number in the header stays the
         // originator's.
         let now = self.mac.monotonic_micros();
-        let sample = routing_random_sample(
+        let sample = routing::random_sample(
             now ^ (u32::from(self.nib.network_address.get()) << 16)
                 ^ u32::from(pending.originator.get())
                 ^ (u32::from(pending.route_request_id) << 8)
@@ -907,17 +897,12 @@ impl<M: MacDriver> NwkLayer<M> {
         let mut buf = [0_u8; MAX_NWK_FRAME];
         let total_len = {
             let header = NwkHeader {
-                frame_control: NwkFrameControl {
-                    frame_type:           u8::from(NwkFrameType::Command),
-                    protocol_version:     0x02,
-                    discover_route:       0,
-                    multicast:            false,
-                    security:             self.nib.security_enabled,
-                    source_route:         false,
-                    dst_ieee_present:     dst_ieee.is_some(),
-                    src_ieee_present:     src_ieee.is_some(),
-                    end_device_initiator: false,
-                },
+                frame_control: NwkFrameControl::new()
+                    .with_frame_type(u8::from(NwkFrameType::Command))
+                    .with_protocol_version(0x02)
+                    .with_security(self.nib.security_enabled)
+                    .with_dst_ieee_present(dst_ieee.is_some())
+                    .with_src_ieee_present(src_ieee.is_some()),
                 dst_addr,
                 src_addr,
                 radius,
@@ -1348,7 +1333,7 @@ mod tests {
     use crate::{
         DeviceType,
         frames::{LinkStatusReport, NwkHeader},
-        neighbor::{NeighborDeviceType, NeighborEntry, Relationship},
+        neighbor::{self, Relationship},
     };
     use alloc::vec::Vec;
     use core::{
@@ -1372,7 +1357,10 @@ mod tests {
             let bytes = record.payload.as_slice();
             let (header, consumed) = assert_some!(NwkHeader::parse(bytes), "the command parses");
             let command = assert_some!(bytes.get(consumed).copied(), "the frame carries a command");
-            assert!(header.frame_control.src_ieee_present, "command 0x{command:02X} sets the source IEEE address flag");
+            assert!(
+                header.frame_control.src_ieee_present(),
+                "command 0x{command:02X} sets the source IEEE address flag"
+            );
             assert_eq!(header.src_addr, nwk.nib().network_address);
             assert_eq!(header.src_ieee, Some(ieee), "command 0x{command:02X} carries the originator's IEEE address");
             commands.push(command);
@@ -1421,11 +1409,11 @@ mod tests {
     fn neighbour(
         nwk: &mut NwkLayer<mock::Mac>,
         address: ShortAddress,
-        device_type: NeighborDeviceType,
+        device_type: neighbor::DeviceType,
         incoming_cost: u8,
         outgoing_cost: u8,
     ) {
-        let mut entry = NeighborEntry::new_from_annce(address, [address.get().truncate(); 8]);
+        let mut entry = neighbor::Entry::new_from_annce(address, [address.get().truncate(); 8]);
         entry.device_type = device_type;
         entry.relationship = Relationship::Sibling;
         entry.incoming_cost = incoming_cost;
@@ -1450,7 +1438,7 @@ mod tests {
         let coordinator = ShortAddress::new(0x0000);
         let relay = ShortAddress::new(0x4444);
         let mut router = node(DeviceType::Router);
-        neighbour(&mut router, coordinator, NeighborDeviceType::Coordinator, 2, 2);
+        neighbour(&mut router, coordinator, neighbor::DeviceType::Coordinator, 2, 2);
         assert_ok!(router.routing.update_route(coordinator, relay, 2));
         router.mac_mut().set_tx_failures(1);
 
@@ -1473,7 +1461,7 @@ mod tests {
     fn an_end_device_never_sends_link_status() {
         // R22 §3.6.3.4.1: "End devices do not send link status command frames."
         let mut end_device = node(DeviceType::EndDevice);
-        neighbour(&mut end_device, ShortAddress::new(0x0000), NeighborDeviceType::Coordinator, 1, 1);
+        neighbour(&mut end_device, ShortAddress::new(0x0000), neighbor::DeviceType::Coordinator, 1, 1);
         assert_ok!(block_on(end_device.send_link_status()), "the call is a no-op");
         assert!(end_device.mac().tx_history().is_empty());
     }
@@ -1498,7 +1486,7 @@ mod tests {
         const PEER: ShortAddress = ShortAddress::new(0x2222);
         let mut router = node(DeviceType::Router);
         router.nib_mut().ieee_address = OUR_IEEE;
-        neighbour(&mut router, PEER, NeighborDeviceType::Router, 1, 1);
+        neighbour(&mut router, PEER, neighbor::DeviceType::Router, 1, 1);
 
         assert_ok!(block_on(router.send_leave_request(PEER, false, false)));
         assert_ok!(block_on(router.send_route_request(ShortAddress::new(0x4444), 0)));
@@ -1526,7 +1514,7 @@ mod tests {
         let count = LINK_STATUS_ENTRIES_PER_FRAME + 3;
         let addresses = || (0x0100_u16..).take(count).map(ShortAddress::new);
         for address in addresses() {
-            neighbour(&mut router, address, NeighborDeviceType::Router, 2, 3);
+            neighbour(&mut router, address, neighbor::DeviceType::Router, 2, 3);
         }
 
         assert_ok!(block_on(router.send_link_status()), "the link status is sent");
@@ -1560,12 +1548,12 @@ mod tests {
     #[test]
     fn link_status_lists_only_router_neighbours_sorted_by_address() {
         let mut router = node(DeviceType::Router);
-        neighbour(&mut router, ShortAddress::new(0x4444), NeighborDeviceType::Router, 3, 2);
-        neighbour(&mut router, ShortAddress::new(0x2222), NeighborDeviceType::Coordinator, 1, 0);
+        neighbour(&mut router, ShortAddress::new(0x4444), neighbor::DeviceType::Router, 3, 2);
+        neighbour(&mut router, ShortAddress::new(0x2222), neighbor::DeviceType::Coordinator, 1, 0);
         // An end device neither routes nor exchanges link status frames.
-        neighbour(&mut router, ShortAddress::new(0x3333), NeighborDeviceType::EndDevice, 1, 1);
+        neighbour(&mut router, ShortAddress::new(0x3333), neighbor::DeviceType::EndDevice, 1, 1);
         // A device only known from a Device_annce is not a proven neighbour.
-        neighbour(&mut router, ShortAddress::new(0x5555), NeighborDeviceType::Unknown, 1, 1);
+        neighbour(&mut router, ShortAddress::new(0x5555), neighbor::DeviceType::Unknown, 1, 1);
 
         assert_ok!(block_on(router.send_link_status()), "the link status is sent");
         let frames = link_status_frames(&router);

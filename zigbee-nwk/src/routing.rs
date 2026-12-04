@@ -277,11 +277,7 @@ impl Default for SourceRouteTable {
 
 /// Route table entry status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-zdo and kufuchs1/pmg24_rust map every status to its Mgmt_Rtg_rsp code; the wildcard arm belongs \
-              to the integration step"
-)]
+#[non_exhaustive]
 pub enum RouteStatus {
     /// The route is usable.
     Active,
@@ -293,6 +289,20 @@ pub enum RouteStatus {
     Inactive,
     /// The route is being validated.
     ValidationUnderway,
+}
+
+impl From<RouteStatus> for u8 {
+    /// The status code of R22 Table 3-63, as `Mgmt_Rtg_rsp` reports it.
+    #[inline]
+    fn from(status: RouteStatus) -> Self {
+        match status {
+            RouteStatus::Active => 0,
+            RouteStatus::DiscoveryUnderway => 1,
+            RouteStatus::DiscoveryFailed => 2,
+            RouteStatus::Inactive => 3,
+            RouteStatus::ValidationUnderway => 4,
+        }
+    }
 }
 
 /// A single routing table entry (Zigbee spec Table 3-62).
@@ -422,18 +432,14 @@ pub struct TableFull;
 ///
 /// `repr(C)`: both tables are zero-length arrays in images without `router`.
 #[repr(C)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-tests names `routing::RoutingTable`; the rename belongs to the integration step"
-)]
-pub struct RoutingTable {
+pub struct Table {
     /// The route discovery table, free entries included.
     discoveries: [RouteDiscovery; MAX_ROUTE_DISCOVERIES],
     /// The routing table, free entries included.
     routes:      [RouteEntry; MAX_ROUTES],
 }
 
-impl RoutingTable {
+impl Table {
     /// Add a pending route discovery.
     ///
     /// # Errors
@@ -539,7 +545,7 @@ impl RoutingTable {
     /// key, an exhausted frame-counter reservation, a MAC error — nothing was
     /// broadcast, so the record must not keep suppressing the immediate retry
     /// either. The route entry is left in [`RouteStatus::DiscoveryFailed`],
-    /// the same state [`RoutingTable::expire_discoveries`] leaves behind.
+    /// the same state [`Table::expire_discoveries`] leaves behind.
     #[inline]
     pub fn fail_discovery(&mut self, request_id: u8) {
         let Some(discovery) = self.discoveries.iter_mut().find(|discovery| discovery.has_request_id(request_id)) else {
@@ -872,7 +878,7 @@ impl RoutingTable {
     }
 }
 
-impl Default for RoutingTable {
+impl Default for Table {
     #[inline]
     fn default() -> Self { Self::new() }
 }
@@ -1223,12 +1229,7 @@ impl Default for RreqRecordTable {
 /// `PlatformServices::fill_random`.
 #[inline]
 #[must_use = "the sample is only computed"]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-zdo and zigbee-runtime call `routing::routing_random_sample`; the rename belongs to the \
-              integration step"
-)]
-pub const fn routing_random_sample(mut seed: u32) -> u32 {
+pub const fn random_sample(mut seed: u32) -> u32 {
     seed ^= 0xA511_E9B3;
     seed ^= seed << 13_u32;
     seed ^= seed >> 17_u32;
@@ -1246,7 +1247,7 @@ pub const fn routing_random_sample(mut seed: u32) -> u32 {
 /// NIB defaults `Rm = 5`, `Lm = 15`, `d = 0`), and the result may exceed the
 /// 16-bit address space. Every step is therefore checked, and a value that
 /// cannot be represented yields 0 — "no tree route from here", which makes
-/// [`RoutingTable::tree_route`] fall through to the parent instead of routing
+/// [`Table::tree_route`] fall through to the parent instead of routing
 /// on a wrapped, meaningless `CSkip`.
 fn cskip_value(depth: u8, max_routers: u8, max_depth: u8) -> u16 {
     /// `Cm`: the NIB's default maximum number of children.

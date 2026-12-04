@@ -77,12 +77,9 @@ use zigbee_aps::{
     binding::{BindingDst, BindingEntry},
 };
 use zigbee_mac::MacDriver;
-use zigbee_nwk::{
-    DeviceType,
-    neighbor::{NeighborDeviceType, Relationship},
-    nlme::nwk_update_id_is_newer,
-    routing::RouteStatus,
-};
+#[cfg(feature = "router")]
+use zigbee_nwk::neighbor;
+use zigbee_nwk::{DeviceType, neighbor::Relationship, nlme::nwk_update_id_is_newer};
 #[cfg(feature = "router")]
 use zigbee_types::IeeeAddress;
 use zigbee_types::{ChannelMask, ShortAddress};
@@ -334,7 +331,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     ) -> Option<(IeeeAddress, ShortAddress)> {
         let table = self.nwk().neighbor_table();
         let entry = if by_nwk_addr { table.find_by_short(short) } else { table.find_by_ieee(&ieee) }?;
-        (entry.relationship == Relationship::Child && entry.device_type == NeighborDeviceType::EndDevice)
+        (entry.relationship == Relationship::Child && entry.device_type == neighbor::DeviceType::EndDevice)
             .then_some((entry.ieee_address, entry.network_address))
     }
 
@@ -626,18 +623,15 @@ impl<M: MacDriver> ZdoLayer<M> {
             if writer.tail().len() < NeighborTableRecord::WIRE_SIZE {
                 break;
             }
-            let device_type = match entry.device_type {
-                NeighborDeviceType::Coordinator => 0,
-                NeighborDeviceType::Router => 1,
-                NeighborDeviceType::EndDevice => 2,
-                NeighborDeviceType::Unknown => 3,
-            };
+            let device_type = u8::from(entry.device_type);
             let relationship = match entry.relationship {
                 Relationship::Parent => 0,
                 Relationship::Child => 1,
                 Relationship::Sibling => 2,
                 Relationship::PreviousChild => 4,
                 Relationship::UnauthenticatedChild => 3,
+                // 3 is also "none of the above" (R22 Table 2-127).
+                _unknown => 3,
             };
             let len = NeighborTableRecord {
                 extended_pan_id: entry.extended_pan_id,
@@ -747,13 +741,7 @@ impl<M: MacDriver> ZdoLayer<M> {
             if writer.tail().len() < RoutingTableRecord::WIRE_SIZE {
                 break;
             }
-            let status = match entry.status {
-                RouteStatus::Active => 0,
-                RouteStatus::DiscoveryUnderway => 1,
-                RouteStatus::DiscoveryFailed => 2,
-                RouteStatus::Inactive => 3,
-                RouteStatus::ValidationUnderway => 4,
-            };
+            let status = u8::from(entry.status);
             let len = RoutingTableRecord {
                 dst_addr: entry.destination,
                 status,
@@ -822,7 +810,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 .nwk()
                 .neighbor_table()
                 .find_by_short(source)
-                .is_some_and(|entry| entry.device_type == NeighborDeviceType::EndDevice)
+                .is_some_and(|entry| entry.device_type == neighbor::DeviceType::EndDevice)
         {
             log_zdp_exception(
                 cluster,

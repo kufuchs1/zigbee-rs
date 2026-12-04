@@ -108,21 +108,17 @@ mod tests {
         let aps_len = aad_len.checked_add(encrypted.len())?;
         aps.get_mut(aad_len..aps_len)?.copy_from_slice(&encrypted);
 
-        let nwk = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type: u8::from(NwkFrameType::Data),
-                protocol_version: 2,
-                ..Default::default()
-            },
-            dst_addr:          ADDRESS,
-            src_addr:          ShortAddress::COORDINATOR,
-            radius:            30,
-            seq_number:        1,
-            dst_ieee:          None,
-            src_ieee:          None,
-            multicast_control: None,
-            source_route:      None,
-        };
+        let nwk = NwkHeader::new(
+            NwkFrameControl::new().with_frame_type(u8::from(NwkFrameType::Data)).with_protocol_version(2),
+            ADDRESS,
+            ShortAddress::COORDINATOR,
+            30,
+            1,
+        )
+        .with_dst_ieee(None)
+        .with_src_ieee(None)
+        .with_multicast_control(None)
+        .with_source_route(None);
         let mut bytes = [0_u8; 128];
         let nwk_len = nwk.serialize(&mut bytes);
         let frame_len = nwk_len.checked_add(aps_len)?;

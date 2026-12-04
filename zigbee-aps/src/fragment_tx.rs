@@ -532,7 +532,7 @@ mod tests {
         DeviceType,
         NwkLayer,
         frames::NwkHeader,
-        security::{NwkSecurity, NwkSecurityHeader},
+        security::{self, NwkSecurityHeader},
     };
     use zigbee_types::PanId;
 
@@ -616,7 +616,7 @@ mod tests {
     /// when it is not NWK-secured or does not decrypt.
     fn aps_frame_of(bytes: &[u8]) -> Option<Vec<u8>> {
         let (header, header_len) = NwkHeader::parse(bytes)?;
-        if !header.frame_control.security {
+        if !header.frame_control.security() {
             return None;
         }
         let (sec, sec_len) = NwkSecurityHeader::parse(bytes.get(header_len..)?)?;
@@ -625,7 +625,7 @@ mod tests {
         aad.get_mut(..aad_len)?.copy_from_slice(bytes.get(..aad_len)?);
         let security_control = aad.get_mut(header_len)?;
         *security_control = (*security_control & !0x07) | 0x05;
-        let plain = NwkSecurity::new().decrypt(aad.get(..aad_len)?, bytes.get(aad_len..)?, &NETWORK_KEY, &sec)?;
+        let plain = security::Context::new().decrypt(aad.get(..aad_len)?, bytes.get(aad_len..)?, &NETWORK_KEY, &sec)?;
         Some(plain.to_vec())
     }
 

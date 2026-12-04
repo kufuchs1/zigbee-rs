@@ -704,27 +704,21 @@ mod tests {
 
     #[cfg(feature = "centralized-tclk")]
     fn unsecured_rejoin_response() -> Option<MacFrame> {
-        let header = NwkHeader {
-            frame_control:     NwkFrameControl {
-                frame_type:           u8::from(NwkFrameType::Command),
-                protocol_version:     2,
-                discover_route:       0,
-                multicast:            false,
-                security:             false,
-                source_route:         false,
-                dst_ieee_present:     true,
-                src_ieee_present:     true,
-                end_device_initiator: false,
-            },
-            dst_addr:          OLD_ADDRESS,
-            src_addr:          ShortAddress::COORDINATOR,
-            radius:            1,
-            seq_number:        0x43,
-            dst_ieee:          Some(DEVICE_IEEE),
-            src_ieee:          Some(TC_IEEE),
-            multicast_control: None,
-            source_route:      None,
-        };
+        let header = NwkHeader::new(
+            NwkFrameControl::new()
+                .with_frame_type(u8::from(NwkFrameType::Command))
+                .with_protocol_version(2)
+                .with_dst_ieee_present(true)
+                .with_src_ieee_present(true),
+            OLD_ADDRESS,
+            ShortAddress::COORDINATOR,
+            1,
+            0x43,
+        )
+        .with_dst_ieee(Some(DEVICE_IEEE))
+        .with_src_ieee(Some(TC_IEEE))
+        .with_multicast_control(None)
+        .with_source_route(None);
         let [address_low, address_high] = NEW_ADDRESS.get().to_le_bytes();
         let payload = [u8::from(NwkCommandId::RejoinResponse), address_low, address_high, 0];
         let mut frame = [0_u8; 64];

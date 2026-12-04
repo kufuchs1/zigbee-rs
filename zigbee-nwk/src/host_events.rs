@@ -74,11 +74,7 @@ pub struct NwkChildPoll {
 /// Why a device left this node's tables.
 #[cfg(feature = "host-passthrough")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust matches every cause and builds `Leave` in its tests; the wildcard arm belongs to the \
-              integration step"
-)]
+#[non_exhaustive]
 pub enum NwkDepartureCause {
     /// A child of this node aged out: an end device missed its End Device
     /// Timeout, or a router child stopped sending Link Status.

@@ -1494,7 +1494,7 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Handle an incoming APS Transport-Key command.
     ///
     /// Parses the key data and installs it into the appropriate security
-    /// context (NWK key → `NwkSecurity`, link key → APS security table).
+    /// context (NWK key → `security::Context`, link key → APS security table).
     fn handle_transport_key(&mut self, data: &[u8], src: ShortAddress, security: IncomingCommandSecurity) {
         let Some((&key_type, rest)) = data.split_first() else {
             return;
@@ -3655,6 +3655,8 @@ pub(crate) const fn nwk_status_to_aps(nwk_err: NwkStatus) -> ApsStatus {
         | NwkStatus::BadCcmOutput
         | NwkStatus::BtTableFull
         | NwkStatus::FrameNotBuffered => ApsStatus::NoAck,
+        // A transmission failure of a later NWK revision is still not an ACK.
+        _unknown => ApsStatus::NoAck,
     }
 }
 
@@ -3747,7 +3749,7 @@ mod tests {
     #[cfg(feature = "router")]
     use zigbee_nwk::{
         frames::NwkHeader,
-        security::{NwkSecurity, NwkSecurityHeader},
+        security::{self, NwkSecurityHeader},
     };
     #[cfg(feature = "router")]
     use zigbee_types::MacAddress;
@@ -3973,7 +3975,7 @@ mod tests {
     fn nwk_payload(record: &TxRecord) -> Option<heapless::Vec<u8, 128>> {
         let bytes = record.payload.as_slice();
         let (header, header_len) = NwkHeader::parse(bytes)?;
-        if !header.frame_control.security {
+        if !header.frame_control.security() {
             return heapless::Vec::from_slice(bytes.get(header_len..)?).ok();
         }
         let (security_header, security_header_len) = NwkSecurityHeader::parse(bytes.get(header_len..)?)?;
@@ -3981,7 +3983,12 @@ mod tests {
         let mut aad = [0_u8; 64];
         aad.get_mut(..aad_len)?.copy_from_slice(bytes.get(..aad_len)?);
         *aad.get_mut(header_len)? = (*aad.get(header_len)? & !0x07) | 0x05;
-        NwkSecurity::new().decrypt(aad.get(..aad_len)?, bytes.get(aad_len..)?, &TEST_NETWORK_KEY, &security_header)
+        security::Context::new().decrypt(
+            aad.get(..aad_len)?,
+            bytes.get(aad_len..)?,
+            &TEST_NETWORK_KEY,
+            &security_header,
+        )
     }
 
     #[cfg(feature = "router")]
@@ -4518,7 +4525,7 @@ mod tests {
         let history = aps.nwk().mac().tx_history();
         assert_eq!(history.len(), 1);
         let (nwk_header, _) = assert_some!(NwkHeader::parse(assert_some!(history.first()).payload.as_slice()));
-        assert!(nwk_header.frame_control.security);
+        assert!(nwk_header.frame_control.security());
 
         let frame = assert_some!(nwk_payload(assert_some!(history.first())));
         let (header, header_len) = assert_some!(ApsHeader::parse(&frame));
@@ -4565,7 +4572,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         let on_air = assert_some!(history.first()).payload.as_slice();
         let (nwk_header, nwk_header_len) = assert_some!(NwkHeader::parse(on_air));
-        assert!(!nwk_header.frame_control.security, "the joining child does not know the NWK key yet");
+        assert!(!nwk_header.frame_control.security(), "the joining child does not know the NWK key yet");
         let aps_frame = assert_some!(on_air.get(nwk_header_len..));
         let (aps_header, aps_header_len) = assert_some!(ApsHeader::parse(aps_frame));
         assert!(!aps_header.frame_control.ack_request);
@@ -4608,7 +4615,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         let on_air = assert_some!(history.first()).payload.as_slice();
         let (nwk_header, nwk_header_len) = assert_some!(NwkHeader::parse(on_air));
-        assert!(!nwk_header.frame_control.security);
+        assert!(!nwk_header.frame_control.security());
         let aps_frame = assert_some!(on_air.get(nwk_header_len..));
         let (_aps_header, aps_header_len) = assert_some!(ApsHeader::parse(aps_frame));
         let (security_header, _) =
@@ -4656,7 +4663,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         let (nwk_header, _) = assert_some!(NwkHeader::parse(assert_some!(history.first()).payload.as_slice()));
         assert_eq!(nwk_header.dst_addr, parent_short);
-        assert!(nwk_header.frame_control.security);
+        assert!(nwk_header.frame_control.security());
         let frame = assert_some!(nwk_payload(assert_some!(history.first())));
         let (header, header_len) = assert_some!(ApsHeader::parse(&frame));
         assert!(header.frame_control.security);
@@ -4723,7 +4730,7 @@ mod tests {
         ] {
             let (nwk_header, _) = assert_some!(NwkHeader::parse(record.payload.as_slice()));
             assert_eq!(nwk_header.dst_addr, short);
-            assert!(nwk_header.frame_control.security);
+            assert!(nwk_header.frame_control.security());
             let frame = assert_some!(nwk_payload(record));
             let (aps_header, _) = assert_some!(ApsHeader::parse(&frame));
             assert!(aps_header.frame_control.security);
@@ -4909,7 +4916,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         let (nwk_header, _) = assert_some!(NwkHeader::parse(assert_some!(history.first()).payload.as_slice()));
         assert_eq!(nwk_header.dst_addr, parent_short);
-        assert!(nwk_header.frame_control.security);
+        assert!(nwk_header.frame_control.security());
         let outer_frame = assert_some!(nwk_payload(assert_some!(history.first())));
         let (outer_header, _) = assert_some!(ApsHeader::parse(&outer_frame));
         assert!(!outer_header.frame_control.security);
@@ -4995,7 +5002,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         let (nwk_header, _) = assert_some!(NwkHeader::parse(assert_some!(history.first()).payload.as_slice()));
         assert_eq!(nwk_header.dst_addr, ShortAddress::BROADCAST);
-        assert!(nwk_header.frame_control.security);
+        assert!(nwk_header.frame_control.security());
         let transport = assert_some!(nwk_payload(assert_some!(history.first())));
         let command = assert_some!(aps_command(&transport, &[0; 16]));
         assert_eq!(*assert_some!(command.first()), u8::from(ApsCommandId::TransportKey));
@@ -5038,7 +5045,7 @@ mod tests {
         assert_eq!(history.len(), 1);
         let (nwk, _) = assert_some!(NwkHeader::parse(assert_some!(history.first()).payload.as_slice()));
         assert_eq!(nwk.dst_addr, CHILD_SHORT);
-        assert!(nwk.frame_control.security);
+        assert!(nwk.frame_control.security());
         let frame = assert_some!(nwk_payload(assert_some!(history.first())));
         let (header, _) = assert_some!(ApsHeader::parse(&frame));
         assert!(header.frame_control.security);
@@ -5582,7 +5589,7 @@ mod tests {
         let record = assert_some!(aps.nwk().mac().tx_history().first());
         let bytes = record.payload.as_slice();
         let (nwk_header, nwk_header_len) = assert_some!(NwkHeader::parse(bytes));
-        assert!(!nwk_header.frame_control.security);
+        assert!(!nwk_header.frame_control.security());
         assert_eq!(assert_some!(bytes.get(nwk_header_len..)), assert_some!(embedded.get(..embedded_len)));
     }
 
