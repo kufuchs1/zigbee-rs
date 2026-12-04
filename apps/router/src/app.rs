@@ -1196,8 +1196,14 @@ where
         Ok(())
     }
 
-    /// Clear the live and durable Proxy Table (leave, factory reset, or a
-    /// failed commissioning). An already empty table is not rewritten.
+    /// Clear the live and durable Proxy Table (leave, factory reset, a
+    /// failed commissioning, or a host that asks for it). An already empty
+    /// table is not rewritten.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterAppError::GreenPowerStoreMissing`] without a GP store, and the
+    /// store's error when the empty table cannot be stored.
     #[cfg(feature = "green-power")]
     fn clear_gp_proxy_table(&mut self) -> Result<(), RouterAppError> {
         if !Self::GP_ROLE {
@@ -3879,6 +3885,17 @@ where
 
     #[inline]
     pub const fn children_mut(&mut self) -> &mut PersistentChildren<C> { &mut self.core.children }
+
+    /// Clear the live and durable Proxy Table on the host's request (EZSP
+    /// `gpClearProxyTable`). An already empty table is not rewritten.
+    ///
+    /// # Errors
+    ///
+    /// [`RouterAppError::GreenPowerStoreMissing`] without a GP store, and the
+    /// store's error when the empty table cannot be stored.
+    #[cfg(feature = "green-power")]
+    #[inline]
+    pub fn clear_gp_proxy_table(&mut self) -> Result<(), RouterAppError> { self.core.clear_gp_proxy_table() }
 
     /// Commit a pending factory reset, then schedule what follows it.
     ///

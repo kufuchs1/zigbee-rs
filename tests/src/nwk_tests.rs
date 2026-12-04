@@ -72,7 +72,7 @@ fn nwk_header_serialize_parse_roundtrip() {
     let mut buf = [0_u8; 64];
     let len = header.serialize(&mut buf);
     assert_eq!(len, 8); // Minimum NWK header: FC(2) + dst(2) + src(2) +
-                        // radius(1) + seq(1)
+    // radius(1) + seq(1)
 
     let (parsed, consumed) = assert_some!(NwkHeader::parse(assert_some!(buf.get(..len))));
     assert_eq!(consumed, 8);

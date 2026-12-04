@@ -3963,6 +3963,40 @@ fn runtime_run_again_shortens_the_next_monotonic_receive_window() {
     assert_eq!(after.wrapping_sub(before), 50_000, "RunAgain(50) must preempt the 200 ms default receive slice");
 }
 
+/// The host clears the coordinator's live and durable GP Proxy Table on
+/// request (EZSP `gpClearProxyTable`).
+#[cfg(feature = "green-power")]
+#[test]
+fn coordinator_clears_the_gp_proxy_table_on_request() {
+    use zigbee_gp::{proxy::ProxyEntry, types::GpdId};
+    use zigbee_runtime::gp_store::{GpProxyStore as _, PersistentGpProxyTable, RamGpProxyStore};
+
+    let mut security = RamSecurityStateStore::new();
+    let mut gp_store = RamGpProxyStore::new();
+    let mut profile = profile();
+    let mut device = coordinator_device(&profile);
+    let node = ZigbeeNode::new(&mut device, &mut security, &mut profile);
+    let parts = RouterParts::new(NoStatus, TestSupervisor::default(), RecordingDiagnostics::default());
+    let mut app = assert_ok!(CoordinatorApp::<_, _, _, _, _, _, _, NoObserver>::new(
+        node,
+        PersistentChildren::new(CountingChildStore::default()),
+        &POLICY,
+        parts,
+    ));
+    app.set_green_power_store(&mut gp_store);
+    assert_ok!(block_on(app.initialize()));
+    assert_ok!(app.node_mut().device_mut().gp_proxy_mut().restore(ProxyEntry::new(GpdId::SrcId(0x1234_5678))));
+    assert_eq!(app.node().device().gp_proxy().entries().len(), 1);
+
+    assert_ok!(app.clear_gp_proxy_table());
+    assert_eq!(app.node().device().gp_proxy().entries(), []);
+    assert!(app.parts().diagnostics.events.iter().any(|event| matches!(event, DiagnosticEvent::GpProxyTableCleared)));
+    drop(app);
+    let mut reloaded = PersistentGpProxyTable::default();
+    assert!(assert_ok!(gp_store.load_into(&mut reloaded)));
+    assert!(reloaded.is_empty());
+}
+
 #[test]
 fn coordinator_frontend_forms_then_restarts_the_same_persisted_pan() {
     let mut security = RamSecurityStateStore::new();

@@ -2006,6 +2006,33 @@ impl<M: MacDriver> NwkLayer<M> {
         true
     }
 
+    /// Send one many-to-one Route Request of `concentrator_type` within
+    /// `radius` hops in the next maintenance step (R22 §3.6.3.5.1), on
+    /// request rather than on the concentrator's period; a `radius` of 0
+    /// means twice `nwkMaxDepth`, as for any broadcast. The concentrator
+    /// adopts the type and radius for the requests that follow, so that its
+    /// periodic requests do not contradict the one just sent.
+    ///
+    /// # Errors
+    ///
+    /// [`NwkStatus::InvalidRequest`] on a device that does not route or is
+    /// not joined.
+    #[cfg(feature = "router")]
+    #[inline]
+    pub fn request_many_to_one_route(
+        &mut self,
+        concentrator_type: routing::ConcentratorType,
+        radius: u8,
+    ) -> Result<(), NwkStatus> {
+        if !self.can_route() {
+            return Err(NwkStatus::InvalidRequest);
+        }
+        self.concentrator.kind = concentrator_type;
+        self.concentrator.radius = if radius == 0 { self.nib.max_depth.saturating_mul(2) } else { radius };
+        self.concentrator.rreq_due = true;
+        Ok(())
+    }
+
     #[inline]
     pub fn reset_rejoin_diagnostics(&mut self) { self.rejoin_diagnostics = RejoinDiagnostics::default(); }
 
@@ -2199,6 +2226,41 @@ impl<M: MacDriver> NwkLayer<M> {
     /// true = device listens continuously (default for Efekta sensor).
     #[inline]
     pub const fn set_rx_on_when_idle(&mut self, rx_on: bool) { self.rx_on_when_idle = rx_on; }
+
+    /// Install `relays` as the source route to `destination` (R22 §3.6.3.3),
+    /// as a Route Record from it would: in Route Record order, the relay
+    /// closest to `destination` first and the one closest to this device
+    /// last; no relays for a neighbour. The route to `destination` goes
+    /// through that last relay. A later Route Record replaces it. Like a
+    /// recorded route, it is used while this device is a concentrator.
+    ///
+    /// # Errors
+    ///
+    /// [`NwkStatus::InvalidRequest`] on a device that does not route;
+    /// [`NwkStatus::InvalidParameter`] for more than
+    /// [`routing::MAX_SOURCE_ROUTE_RELAYS`] relays, or a destination or relay
+    /// that is not another device's unicast address;
+    /// [`NwkStatus::RouteError`] when the routing table is full.
+    #[cfg(feature = "router")]
+    #[inline]
+    pub fn set_source_route(&mut self, destination: ShortAddress, relays: &[ShortAddress]) -> Result<(), NwkStatus> {
+        if !self.can_route() {
+            return Err(NwkStatus::InvalidRequest);
+        }
+        let own = self.nib.network_address;
+        let valid = |address: ShortAddress| nlde::is_unicast_address(address) && address != own;
+        let Ok(cost) = u8::try_from(relays.len()) else {
+            return Err(NwkStatus::InvalidParameter);
+        };
+        if relays.len() > routing::MAX_SOURCE_ROUTE_RELAYS || !valid(destination) || !relays.iter().copied().all(valid)
+        {
+            return Err(NwkStatus::InvalidParameter);
+        }
+        let first_hop = relays.last().copied().unwrap_or(destination);
+        self.routing.update_route(destination, first_hop, cost).map_err(|_full| NwkStatus::RouteError)?;
+        self.source_route_table.insert(destination, relays);
+        Ok(())
+    }
 
     /// Arm a one-shot Green Power alias for the next NLDE-DATA.request
     /// (GP 1.1 A.3.6.3.3): that frame carries `alias_addr`/`alias_seq` as its

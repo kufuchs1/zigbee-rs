@@ -1,23 +1,23 @@
 //! Groups cluster (0x0004).
 
 use zigbee_zcl::{
+    ClusterId,
+    CommandId,
+    ZclStatus,
     clusters::{
+        Cluster as _,
         groups::{
-            GroupAction,
-            GroupsCluster,
             CMD_ADD_GROUP,
             CMD_ADD_GROUP_IF_IDENTIFYING,
             CMD_GET_GROUP_MEMBERSHIP,
             CMD_REMOVE_ALL_GROUPS,
             CMD_REMOVE_GROUP,
             CMD_VIEW_GROUP,
+            GroupAction,
+            GroupsCluster,
             MAX_GROUPS,
         },
-        Cluster as _,
     },
-    ClusterId,
-    CommandId,
-    ZclStatus,
 };
 
 /// The `DUPLICATE_EXISTS` status of the Groups cluster.

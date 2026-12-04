@@ -1,13 +1,13 @@
 //! Identify cluster (0x0003).
 
 use zigbee_zcl::{
-    clusters::{
-        identify::{IdentifyCluster, ATTR_IDENTIFY_TIME, CMD_IDENTIFY, CMD_IDENTIFY_QUERY, CMD_TRIGGER_EFFECT},
-        Cluster as _,
-    },
-    data_types::ZclValue,
     CommandId,
     ZclStatus,
+    clusters::{
+        Cluster as _,
+        identify::{ATTR_IDENTIFY_TIME, CMD_IDENTIFY, CMD_IDENTIFY_QUERY, CMD_TRIGGER_EFFECT, IdentifyCluster},
+    },
+    data_types::ZclValue,
 };
 
 #[test]
