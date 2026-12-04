@@ -3,7 +3,8 @@
 //! The asynchronous entry points return the device's own future, or an
 //! `async move` block over the three borrowed parts, rather than being
 //! `async fn`s over `&mut self`: the future then holds the parts it uses and
-//! is `Send` exactly when they are.
+//! is `Send` exactly when they are. The deferred-reset ticks stay `async fn`s:
+//! apps/router (app.rs) expects their futures to be `!Send`.
 
 #[cfg(any(feature = "router", test))]
 use crate::role::ParentRole;
@@ -538,28 +539,20 @@ where
     /// As [`Self::tick`].
     #[cfg(any(feature = "router", test))]
     #[inline]
-    pub fn tick_coordinator_deferred_reset(
-        &mut self,
-        elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>>
+    pub async fn tick_coordinator_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError>
     where
         R: ParentRole,
     {
-        let device = &mut *self.device;
-        let security_store = &mut *self.security_store;
-        let profile = &mut *self.profile;
-        async move {
-            let mut clusters = ApplicationClusters::new();
-            profile.collect_clusters(&mut clusters)?;
-            device
-                .tick_with_coordinator_security_store_deferred_reset(
-                    elapsed_secs,
-                    clusters.as_mut_slice(),
-                    security_store,
-                )
-                .await
-                .map_err(NodeError::Persistence)
-        }
+        let mut clusters = ApplicationClusters::new();
+        self.profile.collect_clusters(&mut clusters)?;
+        self.device
+            .tick_with_coordinator_security_store_deferred_reset(
+                elapsed_secs,
+                clusters.as_mut_slice(),
+                &mut *self.security_store,
+            )
+            .await
+            .map_err(NodeError::Persistence)
     }
 
     /// Tick a distributed-network owner with a formation-only pending-action
@@ -570,28 +563,20 @@ where
     /// As [`Self::tick`].
     #[cfg(any(feature = "router", test))]
     #[inline]
-    pub fn tick_distributed_deferred_reset(
-        &mut self,
-        elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>>
+    pub async fn tick_distributed_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError>
     where
         R: ParentRole,
     {
-        let device = &mut *self.device;
-        let security_store = &mut *self.security_store;
-        let profile = &mut *self.profile;
-        async move {
-            let mut clusters = ApplicationClusters::new();
-            profile.collect_clusters(&mut clusters)?;
-            device
-                .tick_with_distributed_security_store_deferred_reset(
-                    elapsed_secs,
-                    clusters.as_mut_slice(),
-                    security_store,
-                )
-                .await
-                .map_err(NodeError::Persistence)
-        }
+        let mut clusters = ApplicationClusters::new();
+        self.profile.collect_clusters(&mut clusters)?;
+        self.device
+            .tick_with_distributed_security_store_deferred_reset(
+                elapsed_secs,
+                clusters.as_mut_slice(),
+                &mut *self.security_store,
+            )
+            .await
+            .map_err(NodeError::Persistence)
     }
 
     /// Tick a non-coordinator node with a steering-only pending-action path.
@@ -621,23 +606,15 @@ where
     ///
     /// As [`Self::tick`].
     #[inline]
-    pub fn tick_steering_deferred_reset(
-        &mut self,
-        elapsed_secs: u16,
-    ) -> impl Future<Output = Result<TickResult, NodeError>> {
-        let device = &mut *self.device;
-        let security_store = &mut *self.security_store;
-        let profile = &mut *self.profile;
-        async move {
-            let mut clusters = ApplicationClusters::new();
-            profile.collect_clusters(&mut clusters)?;
-            await_in_place!(device.tick_with_steering_security_store_deferred_reset(
-                elapsed_secs,
-                clusters.as_mut_slice(),
-                security_store,
-            ))
-            .map_err(NodeError::Persistence)
-        }
+    pub async fn tick_steering_deferred_reset(&mut self, elapsed_secs: u16) -> Result<TickResult, NodeError> {
+        let mut clusters = ApplicationClusters::new();
+        self.profile.collect_clusters(&mut clusters)?;
+        await_in_place!(self.device.tick_with_steering_security_store_deferred_reset(
+            elapsed_secs,
+            clusters.as_mut_slice(),
+            &mut *self.security_store,
+        ))
+        .map_err(NodeError::Persistence)
     }
 
     /// Tombstone the replay counters `tombstone` selects in the journal.
