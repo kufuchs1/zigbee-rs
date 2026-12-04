@@ -36,11 +36,7 @@ pub const BDB_MIN_COMMISSIONING_TIME: u16 = 180;
 /// How the joining node's network key was protected (BDB v3.0.1 Table 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime's security store and the stack tests (package `tests`) cast it to its persisted code \
-              with `as`, which a non-exhaustive enum forbids; the switch to `u8::from` belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum NodeJoinLinkKeyType {
     /// Centralized network using the default global Trust Center link key.
     #[default]
@@ -52,6 +48,19 @@ pub enum NodeJoinLinkKeyType {
     InstallCodeDerivedPreconfiguredLinkKey = 0x02,
     /// Distributed network joined with the touchlink preconfigured link key.
     TouchlinkPreconfiguredLinkKey = 0x03,
+}
+
+impl From<NodeJoinLinkKeyType> for u8 {
+    /// The `bdbNodeJoinLinkKeyType` value of BDB v3.0.1 Table 6.
+    #[inline]
+    fn from(value: NodeJoinLinkKeyType) -> Self {
+        match value {
+            NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey => 0x00,
+            NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey => 0x01,
+            NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey => 0x02,
+            NodeJoinLinkKeyType::TouchlinkPreconfiguredLinkKey => 0x03,
+        }
+    }
 }
 
 impl NodeJoinLinkKeyType {
@@ -131,6 +140,17 @@ pub enum NetworkKeyUpdateMethod {
     Unicast   = 0x01,
 }
 
+impl From<NetworkKeyUpdateMethod> for u8 {
+    /// The update method's code.
+    #[inline]
+    fn from(value: NetworkKeyUpdateMethod) -> Self {
+        match value {
+            NetworkKeyUpdateMethod::Broadcast => 0x00,
+            NetworkKeyUpdateMethod::Unicast => 0x01,
+        }
+    }
+}
+
 impl NetworkKeyUpdateMethod {
     /// The update method of the code `value`, if it names one.
     #[inline]
@@ -149,11 +169,7 @@ impl NetworkKeyUpdateMethod {
 /// Status of the last commissioning attempt (BDB spec Table 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "the stack tests (package `tests`) cast it to its attribute value with `as`, which a non-exhaustive enum \
-              forbids; the switch to `u8::from` belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum BdbCommissioningStatus {
     #[default]
     Success          = 0x00,
@@ -169,6 +185,28 @@ pub enum BdbCommissioningStatus {
     TcLinkKeyExchangeFailure = 0x0A,
     NotOnANetwork    = 0x0B,
     OnANetwork       = 0x0C,
+}
+
+impl From<BdbCommissioningStatus> for u8 {
+    /// The `bdbCommissioningStatus` value of BDB v3.0.1 Table 4.
+    #[inline]
+    fn from(value: BdbCommissioningStatus) -> Self {
+        match value {
+            BdbCommissioningStatus::Success => 0x00,
+            BdbCommissioningStatus::InProgress => 0x01,
+            BdbCommissioningStatus::NotAaCapable => 0x02,
+            BdbCommissioningStatus::NoNetwork => 0x03,
+            BdbCommissioningStatus::TargetFailure => 0x04,
+            BdbCommissioningStatus::FormationFailure => 0x05,
+            BdbCommissioningStatus::NoIdentifyQueryResponse => 0x06,
+            BdbCommissioningStatus::BindingTableFull => 0x07,
+            BdbCommissioningStatus::NoScanResponse => 0x08,
+            BdbCommissioningStatus::NotPermitted => 0x09,
+            BdbCommissioningStatus::TcLinkKeyExchangeFailure => 0x0A,
+            BdbCommissioningStatus::NotOnANetwork => 0x0B,
+            BdbCommissioningStatus::OnANetwork => 0x0C,
+        }
+    }
 }
 
 // ── BDB attributes ──────────────────────────────────────────

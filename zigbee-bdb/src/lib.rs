@@ -79,11 +79,7 @@ use zigbee_zdo::ZdoLayer;
 /// BDB commissioning status (BDB spec Table 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "the stack tests (package `tests`) cast it to its wire code with `as`, which a non-exhaustive enum \
-              forbids; the switch to `u8::from` belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum BdbStatus {
     /// Commissioning completed successfully.
     Success            = 0x00,
@@ -113,6 +109,29 @@ pub enum BdbStatus {
     TrustCenterLinkKeyExchangeFailure = 0x0C,
     /// Security state could not be durably persisted.
     PersistenceFailure = 0x0D,
+}
+
+impl From<BdbStatus> for u8 {
+    /// The status code.
+    #[inline]
+    fn from(value: BdbStatus) -> Self {
+        match value {
+            BdbStatus::Success => 0x00,
+            BdbStatus::InProgress => 0x01,
+            BdbStatus::NotOnNetwork => 0x02,
+            BdbStatus::NotPermitted => 0x03,
+            BdbStatus::NoScanResponse => 0x04,
+            BdbStatus::FormationFailure => 0x05,
+            BdbStatus::SteeringFailure => 0x06,
+            BdbStatus::NoIdentifyResponse => 0x07,
+            BdbStatus::BindingTableFull => 0x08,
+            BdbStatus::TouchlinkFailure => 0x09,
+            BdbStatus::TargetFailure => 0x0A,
+            BdbStatus::Timeout => 0x0B,
+            BdbStatus::TrustCenterLinkKeyExchangeFailure => 0x0C,
+            BdbStatus::PersistenceFailure => 0x0D,
+        }
+    }
 }
 
 /// Last significant stage reached by off-network steering.

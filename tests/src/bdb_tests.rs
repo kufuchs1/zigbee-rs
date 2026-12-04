@@ -5,6 +5,7 @@ use zigbee_bdb::{
     attributes::{
         BdbAttributes,
         BdbCommissioningStatus,
+        NetworkKeyUpdateMethod,
         NodeJoinLinkKeyType,
         TcLinkKeyExchangeMethod,
         BDB_MIN_COMMISSIONING_TIME,
@@ -112,38 +113,28 @@ fn bdb_attributes_defaults() {
 }
 
 #[test]
-#[expect(
-    clippy::as_conversions,
-    reason = "the test reads the wire codes of the enum's discriminants; zigbee-bdb has no `From<NodeJoinLinkKeyType> \
-              for u8` yet, which belongs to the integration step"
-)]
 fn node_join_link_key_types_match_bdb_table_6() {
-    assert_eq!(NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey as u8, 0x00);
-    assert_eq!(NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey as u8, 0x01);
-    assert_eq!(NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey as u8, 0x02);
-    assert_eq!(NodeJoinLinkKeyType::TouchlinkPreconfiguredLinkKey as u8, 0x03);
+    assert_eq!(u8::from(NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey), 0x00);
+    assert_eq!(u8::from(NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey), 0x01);
+    assert_eq!(u8::from(NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey), 0x02);
+    assert_eq!(u8::from(NodeJoinLinkKeyType::TouchlinkPreconfiguredLinkKey), 0x03);
 }
 
 #[test]
-#[expect(
-    clippy::as_conversions,
-    reason = "the test reads the attribute values of the enum's discriminants; zigbee-bdb has no \
-              `From<BdbCommissioningStatus> for u8` yet, which belongs to the integration step"
-)]
 fn commissioning_status_contains_every_bdb_table_4_value() {
-    assert_eq!(BdbCommissioningStatus::Success as u8, 0x00);
-    assert_eq!(BdbCommissioningStatus::InProgress as u8, 0x01);
-    assert_eq!(BdbCommissioningStatus::NotAaCapable as u8, 0x02);
-    assert_eq!(BdbCommissioningStatus::NoNetwork as u8, 0x03);
-    assert_eq!(BdbCommissioningStatus::TargetFailure as u8, 0x04);
-    assert_eq!(BdbCommissioningStatus::FormationFailure as u8, 0x05);
-    assert_eq!(BdbCommissioningStatus::NoIdentifyQueryResponse as u8, 0x06);
-    assert_eq!(BdbCommissioningStatus::BindingTableFull as u8, 0x07);
-    assert_eq!(BdbCommissioningStatus::NoScanResponse as u8, 0x08);
-    assert_eq!(BdbCommissioningStatus::NotPermitted as u8, 0x09);
-    assert_eq!(BdbCommissioningStatus::TcLinkKeyExchangeFailure as u8, 0x0A);
-    assert_eq!(BdbCommissioningStatus::NotOnANetwork as u8, 0x0B);
-    assert_eq!(BdbCommissioningStatus::OnANetwork as u8, 0x0C);
+    assert_eq!(u8::from(BdbCommissioningStatus::Success), 0x00);
+    assert_eq!(u8::from(BdbCommissioningStatus::InProgress), 0x01);
+    assert_eq!(u8::from(BdbCommissioningStatus::NotAaCapable), 0x02);
+    assert_eq!(u8::from(BdbCommissioningStatus::NoNetwork), 0x03);
+    assert_eq!(u8::from(BdbCommissioningStatus::TargetFailure), 0x04);
+    assert_eq!(u8::from(BdbCommissioningStatus::FormationFailure), 0x05);
+    assert_eq!(u8::from(BdbCommissioningStatus::NoIdentifyQueryResponse), 0x06);
+    assert_eq!(u8::from(BdbCommissioningStatus::BindingTableFull), 0x07);
+    assert_eq!(u8::from(BdbCommissioningStatus::NoScanResponse), 0x08);
+    assert_eq!(u8::from(BdbCommissioningStatus::NotPermitted), 0x09);
+    assert_eq!(u8::from(BdbCommissioningStatus::TcLinkKeyExchangeFailure), 0x0A);
+    assert_eq!(u8::from(BdbCommissioningStatus::NotOnANetwork), 0x0B);
+    assert_eq!(u8::from(BdbCommissioningStatus::OnANetwork), 0x0C);
 }
 
 #[test]
@@ -192,20 +183,36 @@ fn bdb_secondary_channel_set_excludes_primary() {
 // ── 5. BDB status codes ────────────────────────────────────
 
 #[test]
-#[expect(
-    clippy::as_conversions,
-    reason = "the test reads the wire codes of the enum's discriminants; zigbee-bdb has no `From<BdbStatus> for u8` \
-              yet, which belongs to the integration step"
-)]
 fn bdb_status_discriminants() {
-    assert_eq!(BdbStatus::Success as u8, 0x00);
-    assert_eq!(BdbStatus::InProgress as u8, 0x01);
-    assert_eq!(BdbStatus::NotOnNetwork as u8, 0x02);
-    assert_eq!(BdbStatus::NoScanResponse as u8, 0x04);
-    assert_eq!(BdbStatus::FormationFailure as u8, 0x05);
-    assert_eq!(BdbStatus::TouchlinkFailure as u8, 0x09);
-    assert_eq!(BdbStatus::Timeout as u8, 0x0B);
-    assert_eq!(BdbStatus::TrustCenterLinkKeyExchangeFailure as u8, 0x0C);
+    assert_eq!(u8::from(BdbStatus::Success), 0x00);
+    assert_eq!(u8::from(BdbStatus::InProgress), 0x01);
+    assert_eq!(u8::from(BdbStatus::NotOnNetwork), 0x02);
+    assert_eq!(u8::from(BdbStatus::NoScanResponse), 0x04);
+    assert_eq!(u8::from(BdbStatus::FormationFailure), 0x05);
+    assert_eq!(u8::from(BdbStatus::TouchlinkFailure), 0x09);
+    assert_eq!(u8::from(BdbStatus::Timeout), 0x0B);
+    assert_eq!(u8::from(BdbStatus::TrustCenterLinkKeyExchangeFailure), 0x0C);
+}
+
+#[test]
+fn network_key_update_method_codes_round_trip() {
+    for method in [NetworkKeyUpdateMethod::Broadcast, NetworkKeyUpdateMethod::Unicast] {
+        assert_eq!(NetworkKeyUpdateMethod::from_u8(u8::from(method)), Some(method));
+    }
+    assert_eq!(u8::from(NetworkKeyUpdateMethod::Broadcast), 0x00);
+    assert_eq!(u8::from(NetworkKeyUpdateMethod::Unicast), 0x01);
+}
+
+#[test]
+fn node_join_link_key_type_codes_round_trip() {
+    for kind in [
+        NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey,
+        NodeJoinLinkKeyType::DistributedSecurityGlobalLinkKey,
+        NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey,
+        NodeJoinLinkKeyType::TouchlinkPreconfiguredLinkKey,
+    ] {
+        assert_eq!(NodeJoinLinkKeyType::from_u8(u8::from(kind)), Some(kind));
+    }
 }
 
 // ── 6. Commissioning time constant ─────────────────────────

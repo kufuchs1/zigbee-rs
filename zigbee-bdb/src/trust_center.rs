@@ -91,11 +91,7 @@ pub enum TrustCenterKeyOrigin {
     reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to the \
               integration step"
 )]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "the PMG24 coordinator (kufuchs1/pmg24_rust) casts it to its EZSP code with `as`, which a \
-              non-exhaustive enum forbids; the switch to `u8::from` belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum TrustCenterKeyAttributes {
     /// Admitted with the key, which is not verified yet.
     Provisional = 0x00,
@@ -103,6 +99,18 @@ pub enum TrustCenterKeyAttributes {
     Unverified  = 0x01,
     /// The device proved that it holds the key.
     Verified    = 0x02,
+}
+
+impl From<TrustCenterKeyAttributes> for u8 {
+    /// The key attribute code of the Trust Center table.
+    #[inline]
+    fn from(value: TrustCenterKeyAttributes) -> Self {
+        match value {
+            TrustCenterKeyAttributes::Provisional => 0x00,
+            TrustCenterKeyAttributes::Unverified => 0x01,
+            TrustCenterKeyAttributes::Verified => 0x02,
+        }
+    }
 }
 
 /// One device in the Trust Center table.

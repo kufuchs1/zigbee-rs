@@ -1910,13 +1910,7 @@ fn device_is_valid(stored: &PersistentTrustCenterDevice) -> bool {
 }
 
 /// Key attribute codes of a device record.
-const fn encode_attributes(attributes: TrustCenterKeyAttributes) -> u8 {
-    match attributes {
-        TrustCenterKeyAttributes::Provisional => 0,
-        TrustCenterKeyAttributes::Unverified => 1,
-        TrustCenterKeyAttributes::Verified => 2,
-    }
-}
+fn encode_attributes(attributes: TrustCenterKeyAttributes) -> u8 { u8::from(attributes) }
 
 /// Encode one device record.
 fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LEN] {
@@ -1970,12 +1964,7 @@ fn offset_address(base: u32, offset: usize) -> Result<u32, TrustCenterStoreError
 const fn other_sector(sector: usize) -> usize { if sector == 0 { 1 } else { 0 } }
 
 /// The persisted code of a network key update method.
-#[expect(
-    clippy::as_conversions,
-    reason = "zigbee-bdb's `NetworkKeyUpdateMethod` is a non-exhaustive `#[repr(u8)]` enum without a code accessor; \
-              adding one there belongs to the integration step"
-)]
-const fn update_method_code(method: NetworkKeyUpdateMethod) -> u8 { method as u8 }
+fn update_method_code(method: NetworkKeyUpdateMethod) -> u8 { u8::from(method) }
 
 #[cfg(test)]
 mod tests {

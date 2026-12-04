@@ -5237,3 +5237,16 @@ fn leave_request_from_an_unrelated_router_is_ignored() {
     assert!(!state.rejoin_pending);
     assert_eq!(factory_resets(&app.parts().diagnostics.events), 0);
 }
+
+#[test]
+fn router_app_errors_describe_themselves() {
+    assert_eq!(RouterAppError::NotInitialized.to_string(), "the lifecycle was not initialized yet");
+    assert_eq!(
+        RouterAppError::Security(SecurityStoreError::Full).to_string(),
+        "the durable security state failed: the security store is full"
+    );
+    assert_eq!(
+        RouterAppError::InvalidRunAgainDelay { delay_ms: 7 }.to_string(),
+        "the runtime asked to run again after 7 ms, beyond the clock's range"
+    );
+}

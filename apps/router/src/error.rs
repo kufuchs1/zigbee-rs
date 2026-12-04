@@ -1,5 +1,6 @@
 //! Router application errors.
 
+use core::fmt;
 use zigbee_mac::MacError;
 use zigbee_nwk::DeviceType;
 #[cfg(feature = "green-power")]
@@ -67,6 +68,42 @@ pub enum RouterAppError {
         /// The node's device type.
         actual:   DeviceType,
     },
+}
+
+impl fmt::Display for RouterAppError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::AlreadyInitialized => f.write_str("the lifecycle was initialized already"),
+            Self::ApplicationLinkKeyInstallationUnavailable => {
+                f.write_str("the APS-table lifecycle needs application link keys, which this product did not select")
+            },
+            Self::ApsTables(_) => f.write_str("the durable APS binding and group tables failed"),
+            Self::Binding(_) => f.write_str("binding persistence failed"),
+            Self::ChildStore(_) => f.write_str("the durable child table failed"),
+            #[cfg(feature = "green-power")]
+            Self::GreenPower(_) => f.write_str("Green Power Proxy Table persistence failed"),
+            #[cfg(feature = "green-power")]
+            Self::GreenPowerStoreMissing => {
+                f.write_str("`green-power` is enabled but the product gave no Proxy Table store")
+            },
+            Self::InvalidPolicy => f.write_str("the policy or the supervisor's watchdog window is invalid"),
+            Self::InvalidRunAgainDelay { delay_ms } => {
+                write!(f, "the runtime asked to run again after {delay_ms} ms, beyond the clock's range")
+            },
+            Self::Mac(_) => f.write_str("the MAC failed"),
+            Self::Node(_) => f.write_str("the runtime node failed"),
+            Self::NotAlwaysOnDevice => f.write_str("an always-on lifecycle was given a sleepy or receiver-off device"),
+            Self::NotInitialized => f.write_str("the lifecycle was not initialized yet"),
+            Self::Security(error) => write!(f, "the durable security state failed: {error}"),
+            Self::Start(_) => f.write_str("a commissioning attempt, rejoin or factory reset failed"),
+            #[cfg(feature = "trust-center")]
+            Self::TrustCenter(_) => f.write_str("the Trust Center failed"),
+            Self::WrongDeviceType { expected: _, actual: _ } => {
+                f.write_str("the node's device type does not match the frontend")
+            },
+        }
+    }
 }
 
 impl From<NodeError> for RouterAppError {

@@ -1,6 +1,6 @@
 //! Durable Zigbee network and security-counter state.
 
-use core::cmp::max;
+use core::{cmp::max, fmt};
 use zigbee_aps::security::{
     ApsKeyType,
     ApsReplayCounter,
@@ -190,6 +190,20 @@ pub enum SecurityStoreError {
     Hardware,
     /// No record is stored.
     NotFound,
+}
+
+impl fmt::Display for SecurityStoreError {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match *self {
+            Self::Corrupt => "the stored security record failed validation",
+            Self::CounterExhausted => "the frame-counter reservation cannot advance any further",
+            Self::Full => "the security store is full",
+            Self::GenerationExhausted => "the security record generations are exhausted",
+            Self::Hardware => "the security store hardware failed or cannot make the operation durable",
+            Self::NotFound => "no security record is stored",
+        })
+    }
 }
 
 /// One incoming replay floor.
@@ -1137,11 +1151,7 @@ impl SecurityStateStore for RamSecurityStateStore {
 }
 
 /// The persisted code of `kind`.
-#[expect(
-    clippy::as_conversions,
-    reason = "`NodeJoinLinkKeyType` is `repr(u8)` and zigbee-bdb gives it no `u8::from` yet"
-)]
-const fn node_join_link_key_type_code(kind: NodeJoinLinkKeyType) -> u8 { kind as u8 }
+fn node_join_link_key_type_code(kind: NodeJoinLinkKeyType) -> u8 { u8::from(kind) }
 
 #[cfg(test)]
 mod tests {
@@ -1175,6 +1185,16 @@ mod tests {
             incoming_frame_counter: incoming,
             incoming_frame_counter_valid: true,
         }
+    }
+
+    #[test]
+    fn store_errors_describe_themselves() {
+        use alloc::string::ToString as _;
+        assert_eq!(SecurityStoreError::NotFound.to_string(), "no security record is stored");
+        assert_eq!(
+            SecurityStoreError::CounterExhausted.to_string(),
+            "the frame-counter reservation cannot advance any further"
+        );
     }
 
     #[test]

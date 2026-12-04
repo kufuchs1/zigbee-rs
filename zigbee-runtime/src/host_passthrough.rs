@@ -278,11 +278,7 @@ pub(crate) fn copy(
         });
         return;
     };
-    #[expect(
-        clippy::as_conversions,
-        reason = "the ZRHP code is the `repr(u8)` discriminant; zigbee-aps has no `u8::from` for `ApsRxKeySource` yet"
-    )]
-    let key_source = aps_security.key_source as u8;
+    let key_source = u8::from(aps_security.key_source);
     let record = HostIndication {
         aps_counter: indication.aps_counter,
         aps_secured: aps_security.aps_secured,

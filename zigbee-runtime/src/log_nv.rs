@@ -433,11 +433,7 @@ fn flash_address(page: u32, offset: usize) -> Result<u32, NvError> {
 }
 
 /// The raw value of `id`, as stored in a record header.
-#[expect(
-    clippy::as_conversions,
-    reason = "`NvItemId` is `repr(u16)`, and nv_storage.rs (another chunk's file) gives it no `u16::from`"
-)]
-const fn raw_id(id: NvItemId) -> u16 { id as u16 }
+fn raw_id(id: NvItemId) -> u16 { u16::from(id) }
 
 /// The item ID of a raw record ID; IDs from 0x0200 up are
 /// [`NvItemId::AppCustomBase`].
@@ -567,6 +563,16 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn item_ids_keep_their_record_ids() {
+        assert_eq!(raw_id(NvItemId::NwkPanId), 0x0001);
+        assert_eq!(raw_id(NvItemId::NwkUpdateId), 0x000B);
+        assert_eq!(raw_id(NvItemId::ApsTrustCenterAddress), 0x0020);
+        assert_eq!(raw_id(NvItemId::BdbCommissioningGroupId), 0x0044);
+        assert_eq!(raw_id(NvItemId::AppEndpoint1), 0x0100);
+        assert_eq!(raw_id(NvItemId::AppCustomBase), 0x0200);
     }
 
     #[test]

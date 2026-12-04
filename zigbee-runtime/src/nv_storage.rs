@@ -49,6 +49,39 @@ pub enum NvItemId {
     AppCustomBase        = 0x0200,
 }
 
+impl From<NvItemId> for u16 {
+    /// The item's record ID.
+    #[inline]
+    fn from(value: NvItemId) -> Self {
+        match value {
+            NvItemId::NwkPanId => 0x0001,
+            NvItemId::NwkChannel => 0x0002,
+            NvItemId::NwkShortAddress => 0x0003,
+            NvItemId::NwkExtendedPanId => 0x0004,
+            NvItemId::NwkIeeeAddress => 0x0005,
+            NvItemId::NwkKey => 0x0006,
+            NvItemId::NwkKeySeqNum => 0x0007,
+            NvItemId::NwkFrameCounter => 0x0008,
+            NvItemId::NwkDepth => 0x0009,
+            NvItemId::NwkParentAddress => 0x000A,
+            NvItemId::NwkUpdateId => 0x000B,
+            NvItemId::ApsTrustCenterAddress => 0x0020,
+            NvItemId::ApsLinkKey => 0x0021,
+            NvItemId::ApsBindingTable => 0x0022,
+            NvItemId::ApsGroupTable => 0x0023,
+            NvItemId::BdbNodeIsOnNetwork => 0x0040,
+            NvItemId::BdbCommissioningMode => 0x0041,
+            NvItemId::BdbPrimaryChannelSet => 0x0042,
+            NvItemId::BdbSecondaryChannelSet => 0x0043,
+            NvItemId::BdbCommissioningGroupId => 0x0044,
+            NvItemId::AppEndpoint1 => 0x0100,
+            NvItemId::AppEndpoint2 => 0x0101,
+            NvItemId::AppEndpoint3 => 0x0102,
+            NvItemId::AppCustomBase => 0x0200,
+        }
+    }
+}
+
 /// NV storage error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

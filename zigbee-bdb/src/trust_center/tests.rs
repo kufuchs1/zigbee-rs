@@ -862,3 +862,10 @@ fn a_restored_generated_key_keeps_its_rules() {
         }
     ));
 }
+
+#[test]
+fn key_attribute_codes_follow_the_trust_center_table() {
+    assert_eq!(u8::from(TrustCenterKeyAttributes::Provisional), 0x00);
+    assert_eq!(u8::from(TrustCenterKeyAttributes::Unverified), 0x01);
+    assert_eq!(u8::from(TrustCenterKeyAttributes::Verified), 0x02);
+}
