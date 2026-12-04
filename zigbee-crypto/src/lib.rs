@@ -9,9 +9,9 @@
 
 #![no_std]
 // Const trait implementations of the standard library, so that the counter
-// block of CCM* and the install-code CRC are const functions with `From` and
-// slice ranges like the rest of the code; the CRC vectors are checked when
-// the crate is built.
+// block of CCM*, the install-code CRC and the key fingerprint are const
+// functions with `From` and slice ranges like the rest of the code; the CRC
+// vectors and the fingerprint are checked when the crate is built.
 #![feature(const_convert, const_index, const_trait_impl)]
 // The known-answer suite replaces an engine's error, of the engine's own
 // type, in a const function: `Result::or` drops the error and the unused
@@ -219,9 +219,25 @@ impl ForwardAesProvider for SoftwareAesProvider {
 /// CCM authentication.
 #[inline]
 #[must_use = "the fingerprint is only computed"]
-pub fn key_fingerprint(key: &AesKey) -> u32 {
-    key.iter().fold(0x811C_9DC5_u32, |hash, &byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+pub const fn key_fingerprint(key: &AesKey) -> u32 {
+    let mut hash = 0x811C_9DC5_u32;
+    let mut rest = key.as_slice();
+    while let Some((&byte, tail)) = rest.split_first() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+        rest = tail;
+    }
+    hash
 }
+
+// The fingerprint is 32-bit FNV-1a over the key's 16 octets, checked when the
+// crate is built: the all-zero key, the octets 0..15 and the default Trust
+// Center link key (`ZigBeeAlliance09`).
+const _: () = assert!(
+    key_fingerprint(&[0; 16]) == 0x6969_1905
+        && key_fingerprint(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) == 0xC8FF_F215
+        && key_fingerprint(b"ZigBeeAlliance09") == 0xB4F3_DA11,
+    "the key fingerprint is not 32-bit FNV-1a"
+);
 
 /// Overwrite secret material with zeros in a way the optimiser cannot elide.
 ///

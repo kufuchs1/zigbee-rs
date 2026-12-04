@@ -446,7 +446,7 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// R22 §3.6.1.9.3 resolution branch for a conflict on the local address.
-    fn local_conflict_resolution(&self) -> AddressConflictResolution {
+    const fn local_conflict_resolution(&self) -> AddressConflictResolution {
         if self.device_type == DeviceType::EndDevice || self.nib.address_assign != AddressAssignMethod::Stochastic {
             AddressConflictResolution::Rejoin
         } else if self.device_type == DeviceType::Coordinator {

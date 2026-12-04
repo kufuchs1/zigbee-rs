@@ -1674,11 +1674,10 @@ const fn zigbee_capability_info(device_type: DeviceType, rx_on_when_idle: bool) 
     // Zigbee PRO uses NWK/APS security, not IEEE 802.15.4 MAC security, so the
     // security capability stays clear. This matches the official Telink stack
     // and the working nRF backend.
-    let full_function = !matches!(device_type, DeviceType::EndDevice);
     CapabilityInfo::new()
         .with_allocate_address(true)
-        .with_device_type_ffd(full_function)
-        .with_mains_powered(full_function)
+        .with_device_type_ffd(device_type != DeviceType::EndDevice)
+        .with_mains_powered(device_type != DeviceType::EndDevice)
         .with_rx_on_when_idle(rx_on_when_idle)
 }
 

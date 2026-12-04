@@ -57,7 +57,8 @@ impl From<Relationship> for u8 {
 }
 
 /// Device type of a neighbor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum DeviceType {
     /// The Zigbee coordinator.

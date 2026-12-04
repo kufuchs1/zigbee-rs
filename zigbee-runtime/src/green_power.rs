@@ -273,7 +273,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// Whether this node currently acts as a GP proxy: a joined router.
     const fn gp_active(&self) -> bool {
         let nwk = self.bdb.zdo().nwk();
-        nwk.is_joined() && !matches!(nwk.device_type(), DeviceType::EndDevice)
+        nwk.is_joined() && nwk.device_type() != DeviceType::EndDevice
     }
 
     /// Apply the group and commissioning effects of a GP client command.

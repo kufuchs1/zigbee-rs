@@ -2963,7 +2963,7 @@ const fn validate_coordinator<M>(device: &ZigbeeDevice<M>) -> Result<IeeeAddress
 where
     M: MacDriver,
 {
-    if !matches!(device.device_type(), DeviceType::Coordinator) {
+    if device.device_type() != DeviceType::Coordinator {
         return Err(Error::NotCoordinator);
     }
     if !device.is_joined() {

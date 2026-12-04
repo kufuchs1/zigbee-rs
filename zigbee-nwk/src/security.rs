@@ -68,7 +68,8 @@ pub struct NetworkKeyEntry {
 }
 
 /// Durable identity and floor of one NWK incoming replay domain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub struct NwkReplayCounter {
     /// The highest counter verified from the source.
@@ -86,7 +87,7 @@ impl NwkReplayCounter {
     /// incoming NWK frame.
     #[inline]
     #[must_use = "MUSTUSE"]
-    pub fn from_verified(source: IeeeAddress, key_sequence: u8, key: &AesKey, counter: u32) -> Self {
+    pub const fn from_verified(source: IeeeAddress, key_sequence: u8, key: &AesKey, counter: u32) -> Self {
         Self { counter, key_fingerprint: key_fingerprint(key), key_sequence, source }
     }
 

@@ -35,8 +35,9 @@
 // closures, `From`, `Ord`, slice ranges and `RangeInclusive::contains` like
 // the rest of the code: the frame readers and writers, the route, neighbor
 // and indirect table predicates and the network selection checks are const
-// functions. `==` on the NIB's address assignment method, the route status
-// and the lifecycle persistence in const functions (`derive_const`). Integer
+// functions. `==` on the device types, the replay counter, the NIB's address
+// assignment method, the route status and the lifecycle persistence in const
+// functions (`derive_const`). Integer
 // conversions that cannot lose bits (`widen`) or keep the low bits on purpose
 // (`truncate`), also in constant contexts (`integer_widen_truncate`).
 #![feature(
@@ -180,7 +181,8 @@ impl From<NwkStatus> for u8 {
 }
 
 /// Device type in the Zigbee network.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum DeviceType {
     /// The Zigbee coordinator that formed the network.
@@ -947,7 +949,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// doing it.
     #[inline]
     pub const fn can_route(&self) -> bool {
-        cfg!(feature = "router") && !matches!(self.device_type, DeviceType::EndDevice) && self.joined
+        cfg!(feature = "router") && self.device_type != DeviceType::EndDevice && self.joined
     }
 
     /// Cancel queued indirect Rejoin Responses for one child.

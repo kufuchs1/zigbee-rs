@@ -4096,7 +4096,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     pub fn model_identifier(&self) -> &str { self.basic_cluster.model_identifier() }
 
     /// Whether the local device negotiates an End Device Timeout at all.
-    fn negotiates_end_device_timeout(&self) -> bool {
+    const fn negotiates_end_device_timeout(&self) -> bool {
         self.bdb.zdo().nwk().device_type() == zigbee_nwk::DeviceType::EndDevice
     }
 

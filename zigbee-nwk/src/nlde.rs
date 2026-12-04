@@ -731,7 +731,7 @@ impl<M: MacDriver> NwkLayer<M> {
     const fn broadcast_is_for_us(&self, dst: ShortAddress) -> bool {
         match dst.get() {
             0xFFFF | 0xFFFD => true,
-            0xFFFC => !matches!(self.device_type, DeviceType::EndDevice),
+            0xFFFC => self.device_type != DeviceType::EndDevice,
             _ => false,
         }
     }
@@ -2305,7 +2305,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// parent it joined through or the coordinator, which is the Trust
     /// Center of a centralized network. The parent counts only while it is
     /// a unicast address: a router whose parent left has none.
-    fn leave_request_authorized(&self, src: ShortAddress, dst: ShortAddress) -> bool {
+    const fn leave_request_authorized(&self, src: ShortAddress, dst: ShortAddress) -> bool {
         if self.device_type == DeviceType::Coordinator || dst != self.nib.network_address {
             return false;
         }
@@ -2702,7 +2702,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// parent. A router does not depend on the device it joined through and
     /// leaves only when that parent also removed its children; otherwise it
     /// just forgets the departed neighbour.
-    fn parent_leave_ends_membership(&self, remove_children: bool) -> bool {
+    const fn parent_leave_ends_membership(&self, remove_children: bool) -> bool {
         self.device_type == DeviceType::EndDevice || remove_children
     }
 

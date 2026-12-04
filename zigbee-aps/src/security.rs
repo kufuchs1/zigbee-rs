@@ -376,7 +376,7 @@ impl ApsReplayCounter {
     /// frame counter `counter`, sent by `source`.
     #[inline]
     #[must_use = "the replay floor is only built"]
-    pub fn from_verified(origin: ApsKeyOrigin, source: IeeeAddress, key: &AesKey, counter: u32) -> Self {
+    pub const fn from_verified(origin: ApsKeyOrigin, source: IeeeAddress, key: &AesKey, counter: u32) -> Self {
         let replay_origin = match origin {
             ApsKeyOrigin::KeyPair { partner, key_type } => ApsReplayOrigin::KeyPair { partner, key_type },
             ApsKeyOrigin::PreconfiguredGlobal => ApsReplayOrigin::PreconfiguredGlobal { source },
