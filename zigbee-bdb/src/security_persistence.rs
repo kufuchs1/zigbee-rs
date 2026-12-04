@@ -11,8 +11,8 @@ pub const FRAME_COUNTER_RESERVATION_SIZE: u32 = 0x400;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime's security store builds reservations with struct literals; a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime's security store builds reservations with struct literals; a constructor belongs to a \
+              follow-up change"
 )]
 pub struct CounterReservation {
     pub current: u32,

@@ -14,7 +14,7 @@ pub const MAX_STRING_LEN: usize = 32;
 #[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-runtime casts it to its wire tag with `as`, which a non-exhaustive enum forbids; the switch to \
-              `u8::from` belongs to the integration step"
+              `u8::from` belongs to a follow-up change"
 )]
 pub enum ZclDataType {
     NoData         = 0x00,

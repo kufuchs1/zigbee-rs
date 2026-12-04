@@ -22,7 +22,7 @@ use zigbee_types::{IeeeAddress, ShortAddress};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `DeviceAnnounce` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `DeviceAnnounce` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct DeviceAnnounce {
     /// MAC capability flags of the announcing device.

@@ -78,7 +78,7 @@ const _: () = assert!(
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public error of the `ReportingStore` trait; a rename belongs to the integration step"
+    reason = "public error of the `ReportingStore` trait; a rename belongs to a follow-up change"
 )]
 pub enum ReportingStoreError {
     /// A configuration cannot be represented or a stored payload is invalid.
@@ -292,7 +292,7 @@ pub trait ReportingStore {
 #[derive(Default)]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public name of the RAM `ReportingStore`; a rename belongs to the integration step"
+    reason = "public name of the RAM `ReportingStore`; a rename belongs to a follow-up change"
 )]
 pub struct RamReportingStore {
     /// The stored snapshot.

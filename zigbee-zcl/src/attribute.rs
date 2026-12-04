@@ -14,8 +14,8 @@ use heapless::vec::VecView;
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeAccess`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeAccess`; the rename belongs to a follow-up \
+              change"
 )]
 pub enum AttributeAccess {
     /// Readable and reportable, not writable.
@@ -50,12 +50,12 @@ impl AttributeAccess {
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-runtime and zigbee-tests build definitions with struct literals; the switch to \
-              `AttributeDefinition::new` belongs to the integration step"
+              `AttributeDefinition::new` belongs to a follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeDefinition`; the rename belongs to the \
-              integration step"
+    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeDefinition`; the rename belongs to a \
+              follow-up change"
 )]
 pub struct AttributeDefinition {
     /// Who may read, write and report the attribute.
@@ -83,7 +83,7 @@ impl AttributeDefinition {
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`AttributeStore::iter` yields it); the rename belongs to the integration step"
+    reason = "public name of zigbee-zcl (`AttributeStore::iter` yields it); the rename belongs to a follow-up change"
 )]
 pub struct AttributeValue {
     /// The attribute's static metadata.
@@ -98,8 +98,8 @@ pub struct AttributeValue {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeStore`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeStore`; the rename belongs to a follow-up \
+              change"
 )]
 pub struct AttributeStore<const N: usize> {
     /// The registered attributes, in registration order.
@@ -118,7 +118,7 @@ impl<const N: usize> AttributeStore<N> {
     #[expect(
         clippy::same_name_method,
         reason = "the `AttributeStoreAccess` and `AttributeStoreMutAccess` impls in `clusters` forward to it and other \
-                  packages call it without the traits in scope; merging them belongs to the integration step"
+                  packages call it without the traits in scope; merging them belongs to a follow-up change"
     )]
     pub fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> {
         self.attrs.iter().find(|attr| attr.definition.id == id).map(|attr| &attr.definition)
@@ -141,7 +141,7 @@ impl<const N: usize> AttributeStore<N> {
     #[expect(
         clippy::same_name_method,
         reason = "the `AttributeStoreAccess` impl in `clusters` forwards to it and other packages call it without the \
-                  trait in scope; merging them belongs to the integration step"
+                  trait in scope; merging them belongs to a follow-up change"
     )]
     pub fn get(&self, id: AttributeId) -> Option<&ZclValue> {
         self.attrs.iter().find(|attr| attr.definition.id == id).map(|attr| &attr.value)
@@ -153,7 +153,7 @@ impl<const N: usize> AttributeStore<N> {
     #[expect(
         clippy::same_name_method,
         reason = "the `AttributeStoreAccess` impl in `clusters` forwards to it and other packages call it without the \
-                  trait in scope; merging them belongs to the integration step"
+                  trait in scope; merging them belongs to a follow-up change"
     )]
     pub const fn is_empty(&self) -> bool { self.attrs.is_empty() }
 
@@ -167,7 +167,7 @@ impl<const N: usize> AttributeStore<N> {
     #[expect(
         clippy::same_name_method,
         reason = "the `AttributeStoreAccess` impl in `clusters` forwards to it and other packages call it without the \
-                  trait in scope; merging them belongs to the integration step"
+                  trait in scope; merging them belongs to a follow-up change"
     )]
     pub const fn len(&self) -> usize { self.attrs.len() }
 
@@ -198,7 +198,7 @@ impl<const N: usize> AttributeStore<N> {
     #[expect(
         clippy::same_name_method,
         reason = "the `AttributeStoreMutAccess` impl in `clusters` forwards to it and other packages call it without \
-                  the trait in scope; merging them belongs to the integration step"
+                  the trait in scope; merging them belongs to a follow-up change"
     )]
     pub fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
         // `set` and `validate_set` share the capacity-independent check so a
@@ -221,7 +221,7 @@ impl<const N: usize> AttributeStore<N> {
     #[expect(
         clippy::same_name_method,
         reason = "the `AttributeStoreMutAccess` impl in `clusters` forwards to it and other packages call it without \
-                  the trait in scope; merging them belongs to the integration step"
+                  the trait in scope; merging them belongs to a follow-up change"
     )]
     pub fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
         let entry =
@@ -254,7 +254,7 @@ impl<const N: usize> AttributeStore<N> {
     #[expect(
         clippy::same_name_method,
         reason = "the `AttributeStoreMutAccess` impl in `clusters` forwards to it and other packages call it without \
-                  the trait in scope; merging them belongs to the integration step"
+                  the trait in scope; merging them belongs to a follow-up change"
     )]
     pub fn validate_set(&self, id: AttributeId, value: &ZclValue) -> Result<(), ZclStatus> {
         check_writable(self.find(id).ok_or(ZclStatus::UnsupportedAttribute)?, value)

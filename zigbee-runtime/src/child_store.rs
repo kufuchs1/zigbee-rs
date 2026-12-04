@@ -172,8 +172,8 @@ const _: () = assert!(MAX_PERSISTED_CHILDREN <= 0xFF, "the child count fits its 
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "router-app and kufuchs1/pmg24_rust name `child_store::ChildStoreError`; the rename belongs to the \
-              integration step"
+    reason = "router-app and kufuchs1/pmg24_rust name `child_store::ChildStoreError`; the rename belongs to a \
+              follow-up change"
 )]
 pub enum ChildStoreError {
     /// A decoded record failed structural validation.
@@ -193,7 +193,7 @@ pub enum ChildStoreError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "router-app matches every outcome; the wildcard arm belongs to the integration step"
+    reason = "router-app matches every outcome; the wildcard arm belongs to a follow-up change"
 )]
 pub enum ChildRemovalOutcome {
     /// The child was evicted and the durable transaction was cleared.
@@ -253,7 +253,7 @@ pub enum ChildDepartureOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "router-app matches every outcome; the wildcard arm belongs to the integration step"
+    reason = "router-app matches every outcome; the wildcard arm belongs to a follow-up change"
 )]
 pub enum ChildLeaveCascadeOutcome {
     /// Every child was checkpointed as removed; the parent may now honour its
@@ -271,8 +271,8 @@ pub enum ChildLeaveCascadeOutcome {
     clippy::exhaustive_structs,
     clippy::struct_excessive_bools,
     reason = "one public field per persisted child attribute; zigbee-runtime's node and router-app's tests build \
-              children with struct literals, so packing the flags or sealing the struct belongs to the integration \
-              step"
+              children with struct literals, so packing the flags or sealing the struct belongs to a follow-up \
+              change"
 )]
 pub struct PersistentChild {
     /// The child has left the live neighbor table but its Update-Device

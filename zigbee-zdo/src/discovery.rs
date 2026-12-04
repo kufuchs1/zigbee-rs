@@ -80,7 +80,7 @@ impl From<RequestType> for u8 {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `NwkAddrReq` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `NwkAddrReq` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct NwkAddrReq {
     /// IEEE address to resolve.
@@ -148,7 +148,7 @@ impl NwkAddrReq {
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-bdb's tests and kufuchs1/pmg24_rust build `NwkAddrRsp` with struct literals; the switch belongs \
-              to the integration step"
+              to a follow-up change"
 )]
 pub struct NwkAddrRsp {
     /// Short addresses of the listed associated devices.
@@ -243,7 +243,7 @@ impl NwkAddrRsp {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `IeeeAddrReq` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `IeeeAddrReq` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct IeeeAddrReq {
     /// Short address to resolve.
@@ -300,7 +300,7 @@ pub type IeeeAddrRsp = NwkAddrRsp;
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `NodeDescReq` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `NodeDescReq` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct NodeDescReq {
     /// Short address of the device whose descriptor is requested.
@@ -341,7 +341,7 @@ impl NodeDescReq {
 #[expect(
     clippy::exhaustive_structs,
     reason = "kufuchs1/pmg24_rust and zigbee-bdb's tests build `NodeDescRsp` with struct literals; the switch belongs \
-              to the integration step"
+              to a follow-up change"
 )]
 pub struct NodeDescRsp {
     /// The node descriptor, present on success.
@@ -399,8 +399,8 @@ pub type PowerDescReq = NodeDescReq;
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `PowerDescRsp` with a struct literal; the switch belongs to the integration \
-              step"
+    reason = "kufuchs1/pmg24_rust builds `PowerDescRsp` with a struct literal; the switch belongs to a follow-up \
+              change"
 )]
 pub struct PowerDescRsp {
     /// Short address of the device the descriptor describes.
@@ -454,7 +454,7 @@ impl PowerDescRsp {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `SimpleDescReq` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `SimpleDescReq` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct SimpleDescReq {
     /// Endpoint whose descriptor is requested.
@@ -504,7 +504,7 @@ impl SimpleDescReq {
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-bdb's tests and kufuchs1/pmg24_rust build `SimpleDescRsp` with struct literals; the switch \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 pub struct SimpleDescRsp {
     /// Short address of the device the descriptor describes.
@@ -575,8 +575,8 @@ pub type ActiveEpReq = NodeDescReq;
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `ActiveEpRsp` with a struct literal; the switch belongs to the integration \
-              step"
+    reason = "kufuchs1/pmg24_rust builds `ActiveEpRsp` with a struct literal; the switch belongs to a follow-up \
+              change"
 )]
 pub struct ActiveEpRsp {
     /// The active endpoints.
@@ -622,7 +622,7 @@ impl ActiveEpRsp {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `MatchDescReq` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `MatchDescReq` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct MatchDescReq {
     /// Server (input) clusters to match.

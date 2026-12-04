@@ -18,7 +18,7 @@ pub const MAX_REPORT_CONFIGS: usize = 16;
 #[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-runtime casts it to its wire code with `as`, which a non-exhaustive enum forbids; the switch to \
-              `u8::from` belongs to the integration step"
+              `u8::from` belongs to a follow-up change"
 )]
 pub enum ReportDirection {
     /// Send reports (direction = 0x00).
@@ -54,12 +54,12 @@ const impl From<ReportDirection> for u8 {
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-runtime and zigbee-tests build configurations with struct literals; the switch to a constructor \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingConfig`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingConfig`; the rename belongs to a follow-up \
+              change"
 )]
 pub struct ReportingConfig {
     /// The attribute reported.
@@ -89,8 +89,8 @@ pub struct ConfigureReportingRequest {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct ConfigureReportingStatusRecord {
     /// The attribute configured.
@@ -105,8 +105,8 @@ pub struct ConfigureReportingStatusRecord {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct ConfigureReportingResponse {
     /// One status record per configuration record, in request order.
@@ -118,7 +118,7 @@ pub struct ConfigureReportingResponse {
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-runtime and zigbee-tests build reports with struct literals; the switch to a constructor belongs \
-              to the integration step"
+              to a follow-up change"
 )]
 pub struct AttributeReport {
     /// The attribute's data type.
@@ -133,8 +133,8 @@ pub struct AttributeReport {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds payloads with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds payloads with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct ReportAttributes {
     /// The reports, in payload order.
@@ -162,8 +162,8 @@ struct ReportState {
 #[derive(Debug)]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingEngine`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingEngine`; the rename belongs to a follow-up \
+              change"
 )]
 pub struct ReportingEngine {
     /// The configured reports, in configuration order.
@@ -192,8 +192,8 @@ pub struct ReadReportingConfigRecord {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct ReadReportingConfigResponse {
     /// One record per configuration read, in request order.
@@ -204,8 +204,8 @@ pub struct ReadReportingConfigResponse {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct ReadReportingConfigResponseRecord {
     /// The attribute whose configuration is read.

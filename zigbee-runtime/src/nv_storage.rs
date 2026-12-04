@@ -159,7 +159,7 @@ pub trait NvStorage {
 #[expect(
     clippy::module_name_repetitions,
     reason = "public name of the RAM backend (the crate's own tests name `nv_storage::RamNvStorage`); the rename \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 pub struct RamNvStorage {
     /// The stored items, in no particular order.

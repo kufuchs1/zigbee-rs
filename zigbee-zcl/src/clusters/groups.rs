@@ -59,7 +59,7 @@ pub enum GroupAction {
 #[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime, zigbee-tests and router-app name `groups::GroupsCluster`; the rename of the cluster \
-              servers belongs to the integration step"
+              servers belongs to a follow-up change"
 )]
 pub struct GroupsCluster {
     /// List of group IDs this endpoint belongs to.

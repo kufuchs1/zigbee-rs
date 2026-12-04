@@ -34,7 +34,7 @@ use zigbee_nwk::nlde::NwkLifecyclePersistence;
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public name used by apps/router (error.rs, tests/lifecycle.rs); a rename belongs to the integration step"
+    reason = "public name used by apps/router (error.rs, tests/lifecycle.rs); a rename belongs to a follow-up change"
 )]
 pub enum NodeError {
     /// The durable security store failed.
@@ -62,7 +62,7 @@ impl From<SecurityStoreError> for NodeError {
 #[expect(
     clippy::module_name_repetitions,
     reason = "public name used by apps/router and kufuchs1/pmg24_rust (ncp-core, ezsp-ncp, ncp-sim); a rename belongs \
-              to the integration step"
+              to a follow-up change"
 )]
 pub struct ZigbeeNode<'node, M, S, P, R = EndDevice>
 where

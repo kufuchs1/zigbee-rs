@@ -1216,8 +1216,8 @@ where
 #[expect(
     clippy::expect_used,
     reason = "the software AES never fails and every caller hashes at most 8 bytes, so the HMAC always yields a key; \
-              zigbee-bdb calls the derivations that return the key itself, and an `Option` there belongs to the \
-              integration step"
+              zigbee-bdb calls the derivations that return the key itself, and an `Option` there belongs to a \
+              follow-up change"
 )]
 fn software_hmac_mmo(key: &AesKey, message: &[u8]) -> AesKey {
     hmac_mmo_with(&mut SoftwareAesProvider::new(), key, message).expect("software AES is infallible")

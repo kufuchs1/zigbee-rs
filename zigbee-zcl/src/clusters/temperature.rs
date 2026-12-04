@@ -54,7 +54,7 @@ const ATTRIBUTES: [AttributeValue; 4] = [
 /// Temperature Measurement cluster (server, read-only).
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::temperature::TemperatureCluster`; the rename belongs to the integration step"
+    reason = "zigbee-runtime names `clusters::temperature::TemperatureCluster`; the rename belongs to a follow-up change"
 )]
 pub struct TemperatureCluster {
     /// The cluster's attributes.

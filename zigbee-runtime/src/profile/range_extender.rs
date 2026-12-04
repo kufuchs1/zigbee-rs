@@ -10,7 +10,7 @@ use zigbee_zcl::ClusterId;
 #[expect(
     clippy::exhaustive_structs,
     reason = "kufuchs1/pmg24_rust (ncp-sim, ezsp-ncp, ncp-core tests) builds the profile from the unit struct; \
-              `#[non_exhaustive]` belongs to the integration step"
+              `#[non_exhaustive]` belongs to a follow-up change"
 )]
 pub struct RangeExtender;
 

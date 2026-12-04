@@ -38,7 +38,7 @@ const MAC_SRC_MODE_SHIFT: u16 = 14;
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and kufuchs1/pmg24_rust name `frame::FrameType`; the rename belongs to the integration step"
+    reason = "zigbee-runtime and kufuchs1/pmg24_rust name `frame::FrameType`; the rename belongs to a follow-up change"
 )]
 pub enum FrameType {
     /// Data frame.

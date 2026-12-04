@@ -174,7 +174,7 @@ impl TclkStage {
 #[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-runtime matches every outcome of `advance_tclk_exchange` without a wildcard arm; the wildcard \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 pub enum TclkProgress {
     /// The unique-TCLK exchange finished successfully (or was not required).

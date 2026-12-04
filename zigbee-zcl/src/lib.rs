@@ -146,7 +146,7 @@ pub enum ClusterDirection {
 #[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-runtime casts it to its wire code with `as`, which a non-exhaustive enum forbids; the switch to \
-              `u8::from` belongs to the integration step"
+              `u8::from` belongs to a follow-up change"
 )]
 pub enum ZclStatus {
     Success              = 0x00,

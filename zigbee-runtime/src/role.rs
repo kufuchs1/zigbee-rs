@@ -79,8 +79,8 @@ use zigbee_mac::MacDriver;
 /// type and the RAM footprint of every role is fixed by this crate.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public name of the sealed role-state bound (`DeviceRole::State`); a rename belongs to the integration \
-              step"
+    reason = "public name of the sealed role-state bound (`DeviceRole::State`); a rename belongs to a follow-up \
+              change"
 )]
 pub trait RoleState: Sealed + Sized {
     /// Construct the role's fresh, unjoined runtime state.
@@ -160,7 +160,7 @@ impl RoleState for ParentState {
 #[expect(
     clippy::module_name_repetitions,
     reason = "apps/router (app.rs) and kufuchs1/pmg24_rust (ncp-core, ezsp-ncp) name `role::DeviceRole`; a rename \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 pub trait DeviceRole: Sealed + Sized {
     /// Whether this role relays NWK traffic and runs router maintenance.
@@ -395,7 +395,7 @@ pub trait DeviceRole: Sealed + Sized {
 /// not expose.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public bound of the routing-only device APIs; a rename belongs to the integration step"
+    reason = "public bound of the routing-only device APIs; a rename belongs to a follow-up change"
 )]
 pub trait RoutingRole: DeviceRole {}
 
@@ -411,7 +411,7 @@ pub trait RoutingRole: DeviceRole {}
 /// without a downcast.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public bound of the parent-only device APIs; a rename belongs to the integration step"
+    reason = "public bound of the parent-only device APIs; a rename belongs to a follow-up change"
 )]
 pub trait ParentRole: RoutingRole<State = ParentState> {
     /// Shared access to the concrete parent runtime state.
@@ -434,7 +434,7 @@ pub trait ParentRole: RoutingRole<State = ParentState> {
 /// timeout state through the role type without a downcast or an `Option`.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public bound of the end-device client lifecycle APIs; a rename belongs to the integration step"
+    reason = "public bound of the end-device client lifecycle APIs; a rename belongs to a follow-up change"
 )]
 pub trait EndDeviceRole: DeviceRole<State = EndDeviceState> {
     /// Shared access to the client End Device Timeout state.

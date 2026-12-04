@@ -182,8 +182,8 @@ pub enum BuildError {
 /// Fluent builder for creating a `ZigbeeDevice`.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "the device templates and the crate root name `builder::DeviceBuilder`; the rename belongs to the \
-              integration step"
+    reason = "the device templates and the crate root name `builder::DeviceBuilder`; the rename belongs to a \
+              follow-up change"
 )]
 pub struct DeviceBuilder<M: MacDriver> {
     /// The Basic-cluster application version.
@@ -819,7 +819,7 @@ let _ = ZigbeeDevice::builder(mock::Mac::new([0; 8])).build_router();
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "the device profiles name `builder::EndpointBuilder`; the rename belongs to the integration step"
+    reason = "the device profiles name `builder::EndpointBuilder`; the rename belongs to a follow-up change"
 )]
 pub struct EndpointBuilder {
     /// The client (output) clusters.
@@ -907,7 +907,7 @@ fn build_identify_clusters(endpoints: &[EndpointConfig]) -> Vec<EndpointIdentify
     clippy::panic,
     reason = "the ergonomic `build*` methods document this panic (their `try_build*` twins return the error); making \
               them fallible changes the builder API the router application and kufuchs1/pmg24_rust use, which belongs \
-              to the integration step"
+              to a follow-up change"
 )]
 fn build_panic() -> ! { panic!("build(): device_type conflicts with the build method's role") }
 

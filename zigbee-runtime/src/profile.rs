@@ -44,7 +44,7 @@ pub type ExpectedReportClusters = Vec<u16, MAX_EXPECTED_REPORT_CLUSTERS>;
 #[expect(
     clippy::module_name_repetitions,
     reason = "public name carried by `node::NodeError::Profile` and returned by `ZigbeeNode::configure_default_reporting`, \
-              which apps/router converts; a rename belongs to the integration step"
+              which apps/router converts; a rename belongs to a follow-up change"
 )]
 pub enum ProfileError {
     /// A component was handed an endpoint other than the profile's.
@@ -64,7 +64,7 @@ pub enum ProfileError {
 #[expect(
     clippy::module_name_repetitions,
     reason = "public trait implemented by the profile archetypes and used as a bound by `DeviceProfile`; a rename \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 pub trait ProfileComponent {
     /// Lend the component's cluster instances for `endpoint` to the runtime.
@@ -122,7 +122,7 @@ pub trait ProfileComponent {
 #[expect(
     clippy::module_name_repetitions,
     reason = "apps/router (app.rs) and kufuchs1/pmg24_rust (ncp-sim, ezsp-ncp, ncp-core) name \
-              `profile::ApplicationProfile`; a rename belongs to the integration step"
+              `profile::ApplicationProfile`; a rename belongs to a follow-up change"
 )]
 pub trait ApplicationProfile {
     /// Lend the profile's cluster instances to the runtime.
@@ -180,7 +180,7 @@ pub trait ApplicationProfile {
 #[expect(
     clippy::module_name_repetitions,
     reason = "kufuchs1/pmg24_rust (ncp-sim, ezsp-ncp, ncp-core tests) and apps/router's tests name \
-              `profile::DeviceProfile`; a rename belongs to the integration step"
+              `profile::DeviceProfile`; a rename belongs to a follow-up change"
 )]
 pub struct DeviceProfile<C> {
     /// The typed clusters and their policy.

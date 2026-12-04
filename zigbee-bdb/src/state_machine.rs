@@ -39,7 +39,7 @@ use zigbee_types::ChannelMask;
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-runtime builds it from the attribute byte the host writes, `CommissioningMode(value)`; a \
-              constructor belongs to the integration step"
+              constructor belongs to a follow-up change"
 )]
 pub struct CommissioningMode(pub u8);
 

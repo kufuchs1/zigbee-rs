@@ -20,8 +20,8 @@ const FAILED_POLL_MAX_SHIFT: u8 = 5;
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-tests (tests/src/runtime_tests.rs) names `power::PowerMode`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-tests (tests/src/runtime_tests.rs) names `power::PowerMode`; the rename belongs to a follow-up \
+              change"
 )]
 pub enum PowerMode {
     /// Always on — router or mains-powered end device.
@@ -55,8 +55,8 @@ pub enum SleepDecision {
 /// Power manager state.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-tests (tests/src/runtime_tests.rs) names `power::PowerManager`; the rename belongs to the \
-              integration step"
+    reason = "zigbee-tests (tests/src/runtime_tests.rs) names `power::PowerManager`; the rename belongs to a \
+              follow-up change"
 )]
 pub struct PowerManager {
     /// Consecutive polls the parent did not acknowledge. While non-zero the

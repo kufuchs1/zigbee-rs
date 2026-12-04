@@ -29,7 +29,7 @@ pub const CMD_ON_WITH_TIMED_OFF: CommandId = CommandId(0x42);
 #[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `on_off::OnOffCluster`; the rename of the cluster servers belongs \
-              to the integration step"
+              to a follow-up change"
 )]
 pub struct OnOffCluster {
     /// The cluster's attributes.

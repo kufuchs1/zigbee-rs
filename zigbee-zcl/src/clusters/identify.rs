@@ -25,7 +25,7 @@ pub const CMD_IDENTIFY_QUERY_RESPONSE: CommandId = CommandId(0x00);
 #[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `identify::IdentifyCluster`; the rename of the cluster servers \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 pub struct IdentifyCluster {
     /// Pending trigger effect: (`effect_id`, `effect_variant`).

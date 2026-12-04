@@ -301,7 +301,7 @@ pub enum ApsAddressMode {
 #[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-zdo, zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust match every address form without a \
-              wildcard; the switch belongs to the integration step"
+              wildcard; the switch belongs to a follow-up change"
 )]
 pub enum ApsAddress {
     /// 64-bit IEEE extended address.

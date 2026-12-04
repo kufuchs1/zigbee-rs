@@ -124,7 +124,7 @@ enum DeliveryProgress {
 #[expect(
     clippy::module_name_repetitions,
     reason = "router-app (apps/router) and kufuchs1/pmg24_rust (crates/ncp-core) name \
-              `trust_center_runtime::TrustCenterRuntimeError`; the rename belongs to the integration step"
+              `trust_center_runtime::TrustCenterRuntimeError`; the rename belongs to a follow-up change"
 )]
 pub enum TrustCenterRuntimeError {
     /// The APS layer refused a frame.

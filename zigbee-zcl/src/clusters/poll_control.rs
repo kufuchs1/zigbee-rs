@@ -49,13 +49,13 @@ const MIN_LONG_POLL_INTERVAL: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds product configurations with struct literals; a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds product configurations with struct literals; a constructor belongs to a \
+              follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::poll_control::PollControlConfig`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-runtime names `clusters::poll_control::PollControlConfig`; the rename belongs to a follow-up \
+              change"
 )]
 pub struct PollControlConfig {
     /// `CheckInInterval`; 0 disables check-ins.
@@ -130,13 +130,13 @@ impl Default for PollControlConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds persisted states with struct literals; a constructor belongs to the integration \
-              step"
+    reason = "zigbee-runtime builds persisted states with struct literals; a constructor belongs to a follow-up \
+              change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::poll_control::PollControlState`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-runtime names `clusters::poll_control::PollControlState`; the rename belongs to a follow-up \
+              change"
 )]
 pub struct PollControlState {
     /// `CheckInInterval`.
@@ -200,8 +200,8 @@ pub enum FastPollEvent {
 /// Poll Control cluster implementation.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::poll_control::PollControlCluster`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-runtime names `clusters::poll_control::PollControlCluster`; the rename belongs to a follow-up \
+              change"
 )]
 pub struct PollControlCluster {
     /// The product's power-on values and limits.

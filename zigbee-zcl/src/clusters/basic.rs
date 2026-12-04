@@ -128,7 +128,7 @@ const ATTRIBUTES: [AttributeValue; 10] = [
 #[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-runtime casts it to its attribute value with `as`, which a non-exhaustive enum forbids outside \
-              this crate; the switch to `u8::from` belongs to the integration step"
+              this crate; the switch to `u8::from` belongs to a follow-up change"
 )]
 pub enum PowerSource {
     /// The power source is not known.
@@ -187,7 +187,7 @@ impl From<PowerSource> for u8 {
 /// Basic cluster implementation.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::basic::BasicCluster`; the rename belongs to the integration step"
+    reason = "zigbee-runtime names `clusters::basic::BasicCluster`; the rename belongs to a follow-up change"
 )]
 pub struct BasicCluster {
     /// The cluster's attributes.
@@ -246,7 +246,7 @@ impl BasicCluster {
     #[expect(
         clippy::same_name_method,
         reason = "zigbee-runtime calls it on the Basic cluster it owns; folding it into the `Cluster` impl belongs to \
-                  the integration step"
+                  a follow-up change"
     )]
     pub fn reset_to_factory_defaults(&mut self) {
         self.store.update(ATTR_LOCATION_DESCRIPTION, ZclValue::CharString(heapless::Vec::new()));

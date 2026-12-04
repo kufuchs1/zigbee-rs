@@ -61,7 +61,7 @@ pub type MgmtPermitJoiningRsp = MgmtLeaveRsp;
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `MgmtLqiReq` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `MgmtLqiReq` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct MgmtLqiReq {
     /// Index of the first requested table entry.
@@ -101,8 +101,8 @@ impl MgmtLqiReq {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `NeighborTableRecord` with a struct literal; the switch belongs to the \
-              integration step"
+    reason = "kufuchs1/pmg24_rust builds `NeighborTableRecord` with a struct literal; the switch belongs to a \
+              follow-up change"
 )]
 pub struct NeighborTableRecord {
     /// Tree depth of the neighbor.
@@ -195,7 +195,7 @@ impl NeighborTableRecord {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `MgmtLqiRsp` with a struct literal; the switch belongs to the integration step"
+    reason = "kufuchs1/pmg24_rust builds `MgmtLqiRsp` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct MgmtLqiRsp {
     /// Number of entries in the neighbor table.
@@ -269,8 +269,8 @@ impl MgmtLqiRsp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `RoutingTableRecord` with a struct literal; the switch belongs to the \
-              integration step"
+    reason = "kufuchs1/pmg24_rust builds `RoutingTableRecord` with a struct literal; the switch belongs to a \
+              follow-up change"
 )]
 pub struct RoutingTableRecord {
     /// Destination of the route.
@@ -340,7 +340,7 @@ impl RoutingTableRecord {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `MgmtRtgRsp` with a struct literal; the switch belongs to the integration step"
+    reason = "kufuchs1/pmg24_rust builds `MgmtRtgRsp` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct MgmtRtgRsp {
     /// Number of entries in the routing table.
@@ -566,7 +566,7 @@ impl MgmtBindRsp {
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `MgmtLeaveReq` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `MgmtLeaveReq` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct MgmtLeaveReq {
     /// IEEE address of the device asked to leave (all zero for the
@@ -656,8 +656,8 @@ impl MgmtLeaveRsp {
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `MgmtPermitJoiningReq` with a struct literal; the switch belongs to the \
-              integration step"
+    reason = "the stack's tests build `MgmtPermitJoiningReq` with a struct literal; the switch belongs to a \
+              follow-up change"
 )]
 pub struct MgmtPermitJoiningReq {
     /// Duration in seconds (0x00 = disable, 0xFF = indefinite).

@@ -17,7 +17,7 @@ pub const MAX_WRITE_ATTRS: usize = 16;
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-runtime and zigbee-tests build records with struct literals; the switch to a constructor belongs \
-              to the integration step"
+              to a follow-up change"
 )]
 pub struct WriteAttributeRecord {
     /// The data type the record declares.
@@ -33,12 +33,12 @@ pub struct WriteAttributeRecord {
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-runtime and zigbee-tests build requests with struct literals; the switch to a constructor \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `write_attributes::WriteAttributesRequest`; the rename belongs to \
-              the integration step"
+              a follow-up change"
 )]
 pub struct WriteAttributesRequest {
     /// The write records, in request order.
@@ -49,8 +49,8 @@ pub struct WriteAttributesRequest {
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct WriteAttributeStatusRecord {
     /// The attribute written.
@@ -63,13 +63,13 @@ pub struct WriteAttributeStatusRecord {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime and zigbee-tests name `write_attributes::WriteAttributesResponse`; the rename belongs to \
-              the integration step"
+              a follow-up change"
 )]
 pub struct WriteAttributesResponse {
     /// One status record per write record, in request order.
@@ -100,7 +100,7 @@ pub struct WriteAttributeParseFailure {
 #[expect(
     clippy::module_name_repetitions,
     reason = "public name of zigbee-zcl (`WriteAttributesRequest::parse_checked` returns it); the rename belongs to \
-              the integration step"
+              a follow-up change"
 )]
 pub struct WriteAttributesParseOutcome {
     /// Per-record failures found while parsing (disabled/unsupported data
@@ -153,12 +153,12 @@ impl WriteAttributesParseOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches the error without a wildcard arm; the wildcard arm belongs to the integration step"
+    reason = "zigbee-runtime matches the error without a wildcard arm; the wildcard arm belongs to a follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `write_attributes::WriteAttributesParseError`; the rename belongs to the \
-              integration step"
+    reason = "zigbee-runtime names `write_attributes::WriteAttributesParseError`; the rename belongs to a \
+              follow-up change"
 )]
 pub enum WriteAttributesParseError {
     /// The payload is empty, ends inside a record or holds more than

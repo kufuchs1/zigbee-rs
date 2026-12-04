@@ -48,8 +48,8 @@ const impl From<ZclFrameType> for u8 {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-tests builds headers with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-tests builds headers with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct ZclFrameHeader {
     /// Command identifier.
@@ -171,12 +171,12 @@ impl ZclFrameHeader {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-tests builds frames with struct literals; the switch to a constructor belongs to the integration \
-              step"
+    reason = "zigbee-tests builds frames with struct literals; the switch to a constructor belongs to a follow-up \
+              change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "the stack crates and zigbee-tests name `frame::ZclFrame`; the rename belongs to the integration step"
+    reason = "the stack crates and zigbee-tests name `frame::ZclFrame`; the rename belongs to a follow-up change"
 )]
 pub struct ZclFrame {
     /// The frame header.

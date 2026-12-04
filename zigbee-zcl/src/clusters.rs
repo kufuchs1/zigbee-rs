@@ -26,7 +26,7 @@ use crate::{
 /// `dyn Cluster`.
 #[expect(
     clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every role without a wildcard arm; the switch belongs to the integration step"
+    reason = "zigbee-runtime matches every role without a wildcard arm; the switch belongs to a follow-up change"
 )]
 pub enum ClusterRole<'cluster> {
     /// Nothing beyond its own commands and attributes.

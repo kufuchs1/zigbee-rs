@@ -2084,7 +2084,7 @@ impl<M: MacDriver> ApsLayer<M> {
     #[expect(
         clippy::too_many_arguments,
         reason = "zigbee-runtime calls this receive entry point with its positional parameter list; grouping the \
-                  parameters into a struct belongs to the integration step"
+                  parameters into a struct belongs to a follow-up change"
     )]
     #[inline]
     pub fn process_incoming_aps_frame_with_data_persistence<'frame>(
@@ -2156,7 +2156,7 @@ impl<M: MacDriver> ApsLayer<M> {
         clippy::too_many_arguments,
         reason = "public receive entry point that mirrors the parameter list of \
                   `process_incoming_aps_frame_with_data_persistence`, which zigbee-runtime calls; both change together \
-                  in the integration step"
+                  in a follow-up change"
     )]
     #[inline]
     pub fn process_incoming_aps_frame_with_replay_commit<'frame>(

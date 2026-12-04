@@ -89,7 +89,7 @@ impl From<DeviceType> for u8 {
     clippy::exhaustive_structs,
     clippy::struct_excessive_bools,
     reason = "zigbee-tests builds it with a struct literal and other packages and kufuchs1/pmg24_rust read it field by \
-              field; a constructor and flag accessors belong to the integration step"
+              field; a constructor and flag accessors belong to a follow-up change"
 )]
 pub struct Entry {
     /// Whether this entry is occupied.

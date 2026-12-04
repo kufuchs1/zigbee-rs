@@ -53,7 +53,7 @@ const FORMATION_PERMIT_JOIN_S: u8 = if cfg!(feature = "formation-joining-closed"
 #[expect(
     clippy::module_name_repetitions,
     reason = "zigbee-runtime implements `formation::FormationPersistence` for its security store; the rename belongs \
-              to the integration step"
+              to a follow-up change"
 )]
 pub trait FormationPersistence {
     /// Persist the formed network `state` and reserve its outgoing NWK

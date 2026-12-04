@@ -19,7 +19,7 @@ use zigbee_types::{IeeeAddress, PanId, ShortAddress};
     clippy::partial_pub_fields,
     clippy::struct_excessive_bools,
     reason = "one public field per NIB attribute, which the stack's other crates and kufuchs1/pmg24_rust read and \
-              write directly; accessors (and the flags behind them) belong to the integration step"
+              write directly; accessors (and the flags behind them) belong to a follow-up change"
 )]
 pub struct Nib {
     /// Active network key index.

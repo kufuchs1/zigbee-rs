@@ -181,7 +181,7 @@ pub struct NetworkKeyRotation {
 #[expect(
     clippy::struct_excessive_bools,
     reason = "trust_center_runtime and trust_center_stream read and write the flags as public fields; folding them \
-              into a flag set belongs to the integration step"
+              into a flag set belongs to a follow-up change"
 )]
 pub struct PersistentTrustCenterDevice {
     /// Confirm-Key local submission has not been durably recorded.
@@ -295,7 +295,7 @@ pub struct PersistentTrustCenterState {
 #[expect(
     clippy::module_name_repetitions,
     reason = "router-app (apps/router tests) and kufuchs1/pmg24_rust (crates/ezsp-ncp, crates/ncp-core tests) name \
-              `trust_center_store::TrustCenterStoreError`; the rename belongs to the integration step"
+              `trust_center_store::TrustCenterStoreError`; the rename belongs to a follow-up change"
 )]
 pub enum TrustCenterStoreError {
     /// A record or the state is malformed.
@@ -1032,8 +1032,8 @@ impl PersistentTrustCenterState {
         target_pointer_width = "64",
         expect(
             clippy::trivially_copy_pass_by_ref,
-            reason = "trust_center_runtime passes the address by reference; taking it by value belongs to the \
-                      integration step (an 8-byte address is no trivial copy for 32-bit targets)"
+            reason = "trust_center_runtime passes the address by reference; taking it by value belongs to a \
+                      follow-up change (an 8-byte address is no trivial copy for 32-bit targets)"
         )
     )]
     pub(crate) fn remove_unknown_removal(&mut self, address: &IeeeAddress) -> bool {

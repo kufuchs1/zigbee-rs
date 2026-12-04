@@ -323,7 +323,7 @@ impl SceneEntry {
 /// Scenes cluster — full implementation with scene table.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::scenes::ScenesCluster`; the rename belongs to the integration step"
+    reason = "zigbee-runtime names `clusters::scenes::ScenesCluster`; the rename belongs to a follow-up change"
 )]
 pub struct ScenesCluster {
     /// The scene table.

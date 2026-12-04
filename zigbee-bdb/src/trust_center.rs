@@ -48,8 +48,8 @@ const CONFIRM_KEY_SECURITY_FAIL: u8 = 0xAD;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to the \
-              integration step"
+    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to a \
+              follow-up change"
 )]
 #[expect(
     clippy::exhaustive_enums,
@@ -88,8 +88,8 @@ pub enum TrustCenterKeyOrigin {
 #[repr(u8)]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to the \
-              integration step"
+    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to a \
+              follow-up change"
 )]
 #[non_exhaustive]
 pub enum TrustCenterKeyAttributes {
@@ -115,14 +115,11 @@ impl From<TrustCenterKeyAttributes> for u8 {
 
 /// One device in the Trust Center table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names it; the rename belongs to the integration step"
-)]
+#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime names it; the rename belongs to a follow-up change")]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime's Trust Center store builds devices with struct literals; a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime's Trust Center store builds devices with struct literals; a constructor belongs to a \
+              follow-up change"
 )]
 pub struct TrustCenterDevice {
     /// Whether the slot holds an admitted device.
@@ -190,10 +187,7 @@ impl TrustCenterDevice {
 /// attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names it; the rename belongs to the integration step"
-)]
+#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime names it; the rename belongs to a follow-up change")]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "BDB v3.0.1 Table 5 defines these as independent boolean attributes, which zigbee-runtime sets one by one"
@@ -255,14 +249,11 @@ impl TrustCenterPolicy {
 
 /// What the runtime has to do after a Trust Center decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names it; the rename belongs to the integration step"
-)]
+#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime names it; the rename belongs to a follow-up change")]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "zigbee-runtime carries out every action without a wildcard arm; the wildcard belongs to the integration \
-              step"
+    reason = "zigbee-runtime carries out every action without a wildcard arm; the wildcard belongs to a follow-up \
+              change"
 )]
 pub enum TrustCenterAction {
     /// Answer a Verify-Key with a Confirm-Key of `status`.
@@ -325,8 +316,8 @@ pub enum TrustCenterAction {
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to the \
-              integration step"
+    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to a \
+              follow-up change"
 )]
 pub enum TrustCenterError {
     /// The platform AES engine failed while hashing or deriving a key. The
@@ -348,8 +339,8 @@ pub enum TrustCenterError {
 /// Verify-Key.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to the \
-              integration step"
+    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to a \
+              follow-up change"
 )]
 pub struct TrustCenterTable {
     /// Committed admission/current keys. A generated replacement stays out of

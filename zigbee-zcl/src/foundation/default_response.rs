@@ -9,8 +9,8 @@ use crate::ZclStatus;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-tests builds responses with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-tests builds responses with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct DefaultResponse {
     /// The command ID that this is a response to.

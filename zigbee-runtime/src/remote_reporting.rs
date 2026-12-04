@@ -84,7 +84,7 @@ pub(crate) enum RecordOutcome {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public type returned by `ZigbeeDevice::remote_reporting`; a rename belongs to the integration step"
+    reason = "public type returned by `ZigbeeDevice::remote_reporting`; a rename belongs to a follow-up change"
 )]
 pub struct RemoteReportingState {
     /// The recorded `(endpoint, cluster_id)` pairs, each at most once.

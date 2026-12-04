@@ -129,7 +129,7 @@ const _: () = assert!(SLOT.is_multiple_of(READBACK), "a slot is read back in who
 #[expect(
     clippy::module_name_repetitions,
     reason = "kufuchs1/pmg24_rust (products/pmg24, crates/ncp-sim) names \
-              `trust_center_stream::TrustCenterStreamJournal`; the rename belongs to the integration step"
+              `trust_center_stream::TrustCenterStreamJournal`; the rename belongs to a follow-up change"
 )]
 pub struct TrustCenterStreamJournal<S, const SECTOR_SIZE: usize> {
     /// Location of the current snapshot, once scanned.

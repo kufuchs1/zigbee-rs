@@ -14,7 +14,7 @@ use crate::data_types::ZclValue;
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-tests names `foundation::FoundationCommandId`; the rename belongs to the integration step"
+    reason = "zigbee-tests names `foundation::FoundationCommandId`; the rename belongs to a follow-up change"
 )]
 pub enum FoundationCommandId {
     ReadAttributes      = 0x00,

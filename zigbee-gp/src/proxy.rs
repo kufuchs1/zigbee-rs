@@ -176,7 +176,7 @@ const EXCELLENT: u32 = 3;
     clippy::exhaustive_structs,
     clippy::module_name_repetitions,
     reason = "zigbee-runtime names `proxy::ProxyConfig` and builds it with struct update syntax from `DEFAULT`; the \
-              rename and a builder belong to the integration step"
+              rename and a builder belong to a follow-up change"
 )]
 pub struct ProxyConfig {
     /// Persist a protected GPD's frame counter only after it advanced by
@@ -241,7 +241,7 @@ pub struct UnicastSink {
 #[expect(
     clippy::exhaustive_structs,
     reason = "router-app's and kufuchs1/pmg24_rust's tests build sink groups with struct literals; a constructor \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 pub struct SinkGroup {
     /// Group-specific alias (`None` = use the entry / derived alias).
@@ -259,7 +259,7 @@ pub struct SinkGroup {
     clippy::struct_excessive_bools,
     reason = "zigbee-runtime and kufuchs1/pmg24_rust name `proxy::ProxyEntry` and read and set the Proxy Table \
               options (the one-bit flags of GP 1.1 Table 39) by field, while the counter persistence state stays \
-              private; the rename and accessors belong to the integration step"
+              private; the rename and accessors belong to a follow-up change"
 )]
 pub struct ProxyEntry {
     /// `EntryActive`.
@@ -570,7 +570,7 @@ impl ProxyEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every destination kind; the wildcard arm belongs to the integration step"
+    reason = "zigbee-runtime matches every destination kind; the wildcard arm belongs to a follow-up change"
 )]
 pub enum DestAddr {
     /// NWK broadcast with APS unicast delivery to the GP endpoint.
@@ -591,7 +591,7 @@ pub enum DestAddr {
 #[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-runtime and the zigpy golden-vector tests match every frame kind; the wildcard arm belongs to \
-              the integration step"
+              a follow-up change"
 )]
 pub enum TxFrame {
     /// ZDO `Device_annce` for an alias (A.3.6.3.4.2): NWK address = alias,
@@ -614,8 +614,8 @@ pub enum TxFrame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds the sink's transmissions with struct literals; a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds the sink's transmissions with struct literals; a constructor belongs to a \
+              follow-up change"
 )]
 pub struct GpTx {
     /// NWK alias source address and sequence number, if aliasing is used.
@@ -721,7 +721,7 @@ pub enum GpdfOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches both changes; the wildcard arm belongs to the integration step"
+    reason = "zigbee-runtime matches both changes; the wildcard arm belongs to a follow-up change"
 )]
 pub enum GroupChange {
     /// Add GPEP (242) to the group.
@@ -747,7 +747,7 @@ pub enum CommissioningExit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches every transition; the wildcard arm belongs to the integration step"
+    reason = "zigbee-runtime matches every transition; the wildcard arm belongs to a follow-up change"
 )]
 pub enum CommissioningEvent {
     /// Commissioning mode entered. `window_s` is `None` when the window

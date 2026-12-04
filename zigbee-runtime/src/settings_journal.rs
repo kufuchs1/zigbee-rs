@@ -48,8 +48,8 @@ pub const MAX_SETTINGS_PAYLOAD: usize = RECORD_CRC_OFFSET - RECORD_PAYLOAD_OFFSE
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust's ncp-sim (identity.rs) matches every failure; the wildcard arm belongs to the \
-              integration step"
+    reason = "kufuchs1/pmg24_rust's ncp-sim (identity.rs) matches every failure; the wildcard arm belongs to a \
+              follow-up change"
 )]
 pub enum SettingsError {
     /// The generation counter cannot advance; the journal must be erased.

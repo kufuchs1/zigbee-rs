@@ -48,8 +48,8 @@ pub const CMD_ZONE_ENROLL_REQUEST: CommandId = CommandId(0x01);
 /// IAS Zone cluster implementation.
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `ias_zone::IasZoneCluster`; the rename of the cluster servers belongs to the \
-              integration step"
+    reason = "zigbee-runtime names `ias_zone::IasZoneCluster`; the rename of the cluster servers belongs to a \
+              follow-up change"
 )]
 pub struct IasZoneCluster {
     /// The cluster's attributes.

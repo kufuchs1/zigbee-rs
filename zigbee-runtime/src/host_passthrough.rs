@@ -107,7 +107,7 @@ struct State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust's ncp-core matches every reason; the wildcard arm belongs to the integration step"
+    reason = "kufuchs1/pmg24_rust's ncp-core matches every reason; the wildcard arm belongs to a follow-up change"
 )]
 pub enum HostEndpointError {
     /// Not an application endpoint (1..=240).

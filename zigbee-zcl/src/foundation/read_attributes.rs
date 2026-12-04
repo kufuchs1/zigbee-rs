@@ -15,13 +15,13 @@ pub const MAX_READ_ATTRS: usize = 16;
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-tests builds requests with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-tests builds requests with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `read_attributes::ReadAttributesRequest`; the rename belongs to the \
-              integration step"
+    reason = "zigbee-runtime and zigbee-tests name `read_attributes::ReadAttributesRequest`; the rename belongs to a \
+              follow-up change"
 )]
 pub struct ReadAttributesRequest {
     /// The attributes to read, in request order.
@@ -32,8 +32,8 @@ pub struct ReadAttributesRequest {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds records with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 pub struct ReadAttributeRecord {
     /// Present only when `status == Success`.
@@ -50,13 +50,13 @@ pub struct ReadAttributeRecord {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to the \
-              integration step"
+    reason = "zigbee-runtime builds responses with struct literals; the switch to a constructor belongs to a \
+              follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `read_attributes::ReadAttributesResponse`; the rename belongs to the integration \
-              step"
+    reason = "zigbee-runtime names `read_attributes::ReadAttributesResponse`; the rename belongs to a follow-up \
+              change"
 )]
 pub struct ReadAttributesResponse {
     /// One record per attribute read, in request order.

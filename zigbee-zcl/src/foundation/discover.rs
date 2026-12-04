@@ -20,12 +20,12 @@ pub const MAX_DISCOVER_COMMANDS: usize = 32;
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-runtime and zigbee-tests build requests with struct literals; the switch to a constructor \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `discover::DiscoverAttributesRequest`; the rename belongs to the \
-              integration step"
+    reason = "zigbee-runtime and zigbee-tests name `discover::DiscoverAttributesRequest`; the rename belongs to a \
+              follow-up change"
 )]
 pub struct DiscoverAttributesRequest {
     /// Maximum number of attribute IDs to return.
@@ -40,7 +40,7 @@ pub struct DiscoverAttributesRequest {
 #[expect(
     clippy::module_name_repetitions,
     reason = "public name of zigbee-zcl (`DiscoverAttributesResponse::attributes` holds it); the rename belongs to \
-              the integration step"
+              a follow-up change"
 )]
 pub struct DiscoverAttributeInfo {
     /// The attribute's data type.
@@ -54,8 +54,8 @@ pub struct DiscoverAttributeInfo {
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`process_discover_dyn` returns it); the rename belongs to the integration \
-              step"
+    reason = "public name of zigbee-zcl (`process_discover_dyn` returns it); the rename belongs to a follow-up \
+              change"
 )]
 pub struct DiscoverAttributesResponse {
     /// The discovered attributes, in ascending ID order.
@@ -70,7 +70,7 @@ pub struct DiscoverAttributesResponse {
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `discover::DiscoverCommandsRequest`; the rename belongs to the integration step"
+    reason = "zigbee-runtime names `discover::DiscoverCommandsRequest`; the rename belongs to a follow-up change"
 )]
 pub struct DiscoverCommandsRequest {
     /// Maximum number of command IDs to return.
@@ -85,8 +85,8 @@ pub struct DiscoverCommandsRequest {
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`process_discover_commands` returns it); the rename belongs to the \
-              integration step"
+    reason = "public name of zigbee-zcl (`process_discover_commands` returns it); the rename belongs to a \
+              follow-up change"
 )]
 pub struct DiscoverCommandsResponse {
     /// The matching command identifiers.
@@ -102,7 +102,7 @@ pub struct DiscoverCommandsResponse {
 #[expect(
     clippy::module_name_repetitions,
     reason = "public name of zigbee-zcl (`DiscoverAttributesExtendedResponse::attributes` holds it); the rename \
-              belongs to the integration step"
+              belongs to a follow-up change"
 )]
 pub struct DiscoverAttributeExtendedInfo {
     /// Bit 0: readable, Bit 1: writable, Bit 2: reportable.
@@ -118,8 +118,8 @@ pub struct DiscoverAttributeExtendedInfo {
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`process_discover_extended_dyn` returns it); the rename belongs to the \
-              integration step"
+    reason = "public name of zigbee-zcl (`process_discover_extended_dyn` returns it); the rename belongs to a \
+              follow-up change"
 )]
 pub struct DiscoverAttributesExtendedResponse {
     /// The discovered attributes, in ascending ID order.

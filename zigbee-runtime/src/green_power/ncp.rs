@@ -172,8 +172,8 @@ pub struct GpRemoteFrame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust's ncp-core tests (gp_port.rs) match every event; the wildcard arm belongs to the \
-              integration step"
+    reason = "kufuchs1/pmg24_rust's ncp-core tests (gp_port.rs) match every event; the wildcard arm belongs to a \
+              follow-up change"
 )]
 pub enum GpNcpEvent {
     /// A frame the sink accepted.
@@ -697,7 +697,7 @@ pub const fn sink_drop_code(reason: SinkDrop) -> u8 {
 #[inline]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "public zigbee-runtime API, kept stable in this step; a rename belongs to the integration step"
+    reason = "public zigbee-runtime API, kept stable in this step; a rename belongs to a follow-up change"
 )]
 pub fn ncp_sink_config() -> SinkConfig { SinkConfig { security_level: 0x00, endpoint: None, ..SinkConfig::default() } }
 

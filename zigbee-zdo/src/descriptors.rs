@@ -94,7 +94,7 @@ impl From<LogicalType> for u8 {
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-runtime and the stack's tests build `NodeDescriptor` with struct literals; the switch belongs to \
-              the integration step"
+              a follow-up change"
 )]
 pub struct NodeDescriptor {
     /// Deprecated APS flags (bits 5-7 of byte 0). Usually 0.
@@ -364,7 +364,7 @@ impl PowerDescriptor {
 #[expect(
     clippy::exhaustive_structs,
     reason = "zigbee-bdb, zigbee-runtime and the stack's tests build `SimpleDescriptor` with struct literals; the \
-              switch belongs to the integration step"
+              switch belongs to a follow-up change"
 )]
 pub struct SimpleDescriptor {
     /// Application device identifier.

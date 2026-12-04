@@ -99,8 +99,8 @@ const _: () = assert!(
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "the router application names `aps_table_store::ApsTableStoreError`; the rename belongs to the \
-              integration step"
+    reason = "the router application names `aps_table_store::ApsTableStoreError`; the rename belongs to a \
+              follow-up change"
 )]
 pub enum ApsTableStoreError {
     /// A snapshot or record failed structural validation.
@@ -577,8 +577,8 @@ pub trait ApsTableStore {
 #[derive(Debug, Default)]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "the router application's tests name `aps_table_store::RamApsTableStore`; the rename belongs to the \
-              integration step"
+    reason = "the router application's tests name `aps_table_store::RamApsTableStore`; the rename belongs to a \
+              follow-up change"
 )]
 pub struct RamApsTableStore {
     /// The snapshot of the current power cycle.

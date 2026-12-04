@@ -311,7 +311,7 @@ impl From<RouteStatus> for u8 {
 #[expect(
     clippy::struct_excessive_bools,
     reason = "one field per Table 3-62 flag, which kufuchs1/pmg24_rust reads field by field for its routing table \
-              diagnostics; flag accessors belong to the integration step"
+              diagnostics; flag accessors belong to a follow-up change"
 )]
 pub struct RouteEntry {
     /// Whether this entry is occupied.

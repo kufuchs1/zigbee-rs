@@ -16,8 +16,8 @@ pub const MAX_BINDING_ENTRIES: usize = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "zigbee-zdo and zigbee-runtime match both destinations without a wildcard; the switch belongs to the \
-              integration step"
+    reason = "zigbee-zdo and zigbee-runtime match both destinations without a wildcard; the switch belongs to a \
+              follow-up change"
 )]
 pub enum Destination {
     /// Group address (16-bit).

@@ -60,7 +60,7 @@ pub enum BindTarget {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `BindReq` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `BindReq` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct BindReq {
     /// Cluster the binding is for.
@@ -148,7 +148,7 @@ pub type UnbindReq = BindReq;
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "the stack's tests build `BindRsp` with a struct literal; the switch belongs to the integration step"
+    reason = "the stack's tests build `BindRsp` with a struct literal; the switch belongs to a follow-up change"
 )]
 pub struct BindRsp {
     /// Outcome of the request.

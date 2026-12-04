@@ -19,8 +19,8 @@ use zigbee_zdo::{BIND_REQ, UNBIND_REQ, ZdoError, handler::PreparedBindingRespons
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "the router application names `binding_persistence::BindingPersistenceError`; the rename belongs to the \
-              integration step"
+    reason = "the router application names `binding_persistence::BindingPersistenceError`; the rename belongs to a \
+              follow-up change"
 )]
 pub enum BindingPersistenceError {
     /// Sending the pending APS acknowledgement failed.
