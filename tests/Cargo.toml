@@ -1,6 +1,7 @@
 [package]
 name = "zigbee-tests"
 version = "0.1.0"
+description = "Cross-layer host tests of the zigbee-rs stack"
 edition.workspace = true
 license.workspace = true
 publish = false

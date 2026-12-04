@@ -310,8 +310,8 @@ impl From<RouteStatus> for u8 {
 #[non_exhaustive]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "one field per Table 3-62 flag, which kufuchs1/pmg24_rust reads field by field for its routing table \
-              diagnostics; flag accessors belong to a follow-up change"
+    reason = "one public field per Routing Table flag, read by name in kufuchs1/pmg24_rust \
+              (ezsp-ncp routing table)"
 )]
 pub struct RouteEntry {
     /// Whether this entry is occupied.

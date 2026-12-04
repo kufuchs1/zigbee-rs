@@ -9,9 +9,9 @@
 # NCP-only runtime features (global-aps-counter, host-passthrough) and hide a
 # graph that does not build on its own.
 #
-# Clippy runs with the default lint set and -D warnings for packages that
-# have not opted into the workspace lint table yet; an opted-in package is
-# listed in OPTED_IN and gets the table through its manifest.
+# Every package takes the owner's lint table from the workspace through its
+# manifest ([lints] workspace = true); Clippy runs once per package in
+# OPTED_IN and again for the HAL's chip feature sets and the image target.
 # Exits non-zero if any step fails; prints one line per step.
 set -u
 cd "$(dirname "$0")/.."
@@ -105,7 +105,7 @@ run cargo build --locked -p router-app --target $THUMB --no-default-features --f
 run cargo build --locked -p router-app --target $THUMB --features router,green-power
 
 # ---- Clippy ---------------------------------------------------------------
-# Packages on the owner's lint table ([lints] workspace = true).
+# Every workspace package; each takes the owner's lint table ([lints] workspace = true).
 OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-gp zigbee-tests router-app zigbee-runtime efr32s2-hal)
 for package in "${OPTED_IN[@]}"; do
     # The HAL needs exactly one chip feature; its feature sets follow below.

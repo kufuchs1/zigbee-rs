@@ -896,9 +896,8 @@ fn build_identify_clusters(endpoints: &[EndpointConfig]) -> Vec<EndpointIdentify
 #[inline(never)]
 #[expect(
     clippy::panic,
-    reason = "the ergonomic `build*` methods document this panic (their `try_build*` twins return the error); making \
-              them fallible changes the builder API the router application and kufuchs1/pmg24_rust use, which belongs \
-              to a follow-up change"
+    reason = "the ergonomic `build*` methods are documented and tested (`should_panic` in lib.rs) to panic on a \
+              device type that conflicts with their role; their `try_build*` twins return the error"
 )]
 fn build_panic() -> ! { panic!("build(): device_type conflicts with the build method's role") }
 

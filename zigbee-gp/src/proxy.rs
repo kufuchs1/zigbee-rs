@@ -313,9 +313,9 @@ impl SinkGroup {
 #[expect(
     clippy::partial_pub_fields,
     clippy::struct_excessive_bools,
-    reason = "zigbee-runtime and kufuchs1/pmg24_rust name `proxy::Entry` and read and set the Proxy Table \
-              options (the one-bit flags of GP 1.1 Table 39) by field, while the counter persistence state stays \
-              private; the rename and accessors belong to a follow-up change"
+    reason = "one public field per one-bit Proxy Table option (GP 1.1 Table 39), read and written by name in \
+              zigbee-runtime (gp_store, green_power) and kufuchs1/pmg24_rust (ncp-core GP port); the counter \
+              persistence state stays private"
 )]
 pub struct Entry {
     /// `EntryActive`.

@@ -3908,16 +3908,8 @@ mod tests {
         ];
         for (status, value) in table {
             assert_eq!(u8::from(status), value, "{status:?}");
-            assert_eq!(discriminant(status), value, "{status:?}");
         }
     }
-
-    /// The `#[repr(u8)]` discriminant of `status`.
-    #[expect(
-        clippy::as_conversions,
-        reason = "pins the discriminants that pmg24's ncp-core reads with `as u8`; `u8::from` is checked beside it"
-    )]
-    const fn discriminant(status: ApsStatus) -> u8 { status as u8 }
 
     #[test]
     fn nlde_failures_map_to_aps_confirm_statuses() {

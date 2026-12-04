@@ -180,8 +180,9 @@ pub struct NetworkKeyRotation {
 #[non_exhaustive]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "trust_center_runtime and trust_center_stream read and write the flags as public fields; folding them \
-              into a flag set belongs to a follow-up change"
+    reason = "one public field per persisted Trust Center device flag, read and written by name in \
+              trust_center_runtime, trust_center_stream, the router application and kufuchs1/pmg24_rust (ncp-core, \
+              ezsp-ncp)"
 )]
 pub struct PersistentTrustCenterDevice {
     /// Confirm-Key local submission has not been durably recorded.

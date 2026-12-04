@@ -87,8 +87,8 @@ impl From<DeviceType> for u8 {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "zigbee-tests builds it with a struct literal and other packages and kufuchs1/pmg24_rust read it field by \
-              field; a constructor and flag accessors belong to a follow-up change"
+    reason = "one public field per Neighbor Table attribute, read by name in zigbee-runtime, \
+              zigbee-tests and kufuchs1/pmg24_rust (ezsp-ncp neighbor and child tables)"
 )]
 #[non_exhaustive]
 pub struct Entry {

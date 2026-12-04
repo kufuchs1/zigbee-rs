@@ -18,8 +18,8 @@ use zigbee_types::{IeeeAddress, PanId, ShortAddress};
 #[expect(
     clippy::partial_pub_fields,
     clippy::struct_excessive_bools,
-    reason = "one public field per NIB attribute, which the stack's other crates and kufuchs1/pmg24_rust read and \
-              write directly; accessors (and the flags behind them) belong to a follow-up change"
+    reason = "one public field per NIB attribute, read and written by name in zigbee-runtime, \
+              zigbee-bdb and kufuchs1/pmg24_rust (ezsp-ncp configuration and network parameters)"
 )]
 pub struct Nib {
     /// Active network key index.

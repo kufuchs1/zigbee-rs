@@ -258,9 +258,8 @@ pub enum ChildLeaveCascadeOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "one public field per persisted child attribute; zigbee-runtime's node and router-app's tests build \
-              children with struct literals, so packing the flags or sealing the struct belongs to a follow-up \
-              change"
+    reason = "one public field per persisted child attribute, read by name in zigbee-runtime, the router \
+              application and kufuchs1/pmg24_rust (ncp-core child table)"
 )]
 #[non_exhaustive]
 pub struct PersistentChild {
