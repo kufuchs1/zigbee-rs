@@ -2,19 +2,19 @@
 
 use zigbee_aps::ApsLayer;
 use zigbee_bdb::{
+    BdbLayer,
+    BdbStatus,
     attributes::{
+        BDB_MIN_COMMISSIONING_TIME,
+        BDB_PRIMARY_CHANNEL_SET,
+        BDB_SECONDARY_CHANNEL_SET,
         BdbAttributes,
         BdbCommissioningStatus,
         NetworkKeyUpdateMethod,
         NodeJoinLinkKeyType,
         TcLinkKeyExchangeMethod,
-        BDB_MIN_COMMISSIONING_TIME,
-        BDB_PRIMARY_CHANNEL_SET,
-        BDB_SECONDARY_CHANNEL_SET,
     },
     state_machine::{BdbState, CommissioningMode},
-    BdbLayer,
-    BdbStatus,
 };
 use zigbee_mac::{
     mock,

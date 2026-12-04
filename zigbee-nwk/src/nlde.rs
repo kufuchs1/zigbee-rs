@@ -1219,7 +1219,7 @@ impl<M: MacDriver> NwkLayer<M> {
             #[cfg(feature = "router")]
             Some(NwkCommandId::RouteReply) => self.handle_route_reply(prev_hop, lqi, cmd_payload),
             #[cfg(feature = "router")]
-            Some(NwkCommandId::RouteRecord) => self.handle_route_record(src, cmd_payload),
+            Some(NwkCommandId::RouteRecord) => self.handle_route_record(header, lqi, cmd_payload),
             #[cfg(feature = "router")]
             // Link Status is a one-hop frame (radius 1): a copy that did not
             // come straight from its sender describes somebody else's links.
@@ -1522,6 +1522,7 @@ impl<M: MacDriver> NwkLayer<M> {
             ns.status_code,
             ns.destination.get()
         );
+        host_event!(self.host_note_network_status(src, ns.status_code, ns.destination));
 
         match ns.status_code {
             NetworkStatusCommand::NO_ROUTE_AVAILABLE
@@ -1722,7 +1723,10 @@ impl<M: MacDriver> NwkLayer<M> {
     /// concentrator is last. The source-route index starts at that last entry,
     /// while the regular routing-table next hop is the same last relay.
     #[cfg(feature = "router")]
-    fn handle_route_record(&mut self, src: ShortAddress, payload: &[u8]) {
+    fn handle_route_record(&mut self, header: &NwkHeader, lqi: u8, payload: &[u8]) {
+        #[cfg(not(feature = "host-passthrough"))]
+        let _: u8 = lqi;
+        let src = header.src_addr;
         if !self.can_route() {
             // A Route Record exists to fill a concentrator's source route
             // table, which only a routing device keeps.
@@ -1775,6 +1779,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Store the full relay path in the source route table (for concentrator
         // TX)
         self.source_route_table.insert(src, relay_list.as_slice());
+        host_event!(self.host_note_route_record(src, header.src_ieee, lqi, &relay_list));
 
         // Also update the regular routing table with the relay closest to us;
         // without relays the source is a direct neighbor.
@@ -5496,6 +5501,57 @@ mod tests {
             block_on(concentrator.process_pending_routing());
             assert_eq!(concentrator.mac.tx_history().len(), 1, "discovery time zero is startup/explicit only");
         }
+    }
+
+    /// A many-to-one Route Request asked for on demand goes out at the next
+    /// routing step with the requested type, within twice `nwkMaxDepth`
+    /// hops for radius 0; an end device cannot ask for one.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_requested_mtor_goes_out_once_with_the_requested_type_and_radius() {
+        let mut coordinator = node(DeviceType::Coordinator, CONCENTRATOR);
+        assert_ok!(coordinator.request_many_to_one_route(ConcentratorType::HighRam, 0));
+        block_on(coordinator.process_pending_routing());
+        assert_eq!(coordinator.mac.tx_history().len(), 1);
+        let (header, rreq) =
+            assert_some!(parse_rreq(assert_some!(coordinator.mac.tx_history().first()).payload.as_slice()));
+        assert_eq!(rreq.command_options, ConcentratorType::HighRam.rreq_options());
+        assert_eq!(header.radius, coordinator.nib.max_depth * 2);
+
+        assert_ok!(coordinator.request_many_to_one_route(ConcentratorType::LowRam, 7));
+        block_on(coordinator.process_pending_routing());
+        let (low_header, low_rreq) =
+            assert_some!(parse_rreq(assert_some!(coordinator.mac.tx_history().get(1)).payload.as_slice()));
+        assert_eq!(low_rreq.command_options, ConcentratorType::LowRam.rreq_options());
+        assert_eq!(low_header.radius, 7);
+        block_on(coordinator.process_pending_routing());
+        assert_eq!(coordinator.mac.tx_history().len(), 2, "one request per call");
+
+        let mut end_device = node(DeviceType::EndDevice, OUR_ADDR);
+        assert_eq!(end_device.request_many_to_one_route(ConcentratorType::LowRam, 5), Err(NwkStatus::InvalidRequest));
+    }
+
+    /// A source route given by the host is used like one a Route Record
+    /// installed; invalid ones are refused.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_source_route_set_by_hand_is_used_for_the_next_frame() {
+        let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+        concentrator.start_concentrator(ConcentratorType::LowRam, 60, 5);
+        assert_ok!(concentrator.set_source_route(FAR, &[NEXT_HOP, OUR_ADDR]));
+        assert_ok!(block_on(concentrator.nlde_data_request(FAR, 5, &[0xAB], false, false)));
+        assert_eq!(tx_short_dst(assert_some!(concentrator.mac.tx_history().first())), Some(OUR_ADDR));
+        let originated = assert_some!(recorded_frame(&concentrator, 0));
+        let (header, _) = assert_some!(NwkHeader::parse(&originated));
+        let route = assert_some!(header.source_route.as_ref(), "the frame carries the given path");
+        assert_eq!(route.relay_count, 2);
+
+        let too_long = [NEXT_HOP; MAX_SOURCE_ROUTE_RELAYS + 1];
+        assert_eq!(concentrator.set_source_route(FAR, &too_long), Err(NwkStatus::InvalidParameter));
+        assert_eq!(concentrator.set_source_route(CONCENTRATOR, &[]), Err(NwkStatus::InvalidParameter));
+        assert_eq!(concentrator.set_source_route(FAR, &[ShortAddress::BROADCAST]), Err(NwkStatus::InvalidParameter));
+        let mut end_device = node(DeviceType::EndDevice, OUR_ADDR);
+        assert_eq!(end_device.set_source_route(FAR, &[]), Err(NwkStatus::InvalidRequest));
     }
 
     #[test]
@@ -12236,6 +12292,78 @@ mod tests {
         );
         parent.clear_host_departures();
         assert_eq!(parent.take_host_poll(), None);
+    }
+
+    /// A Route Record for this concentrator, a Network Status for this
+    /// node and an address conflict are recorded as host notices; the queue
+    /// keeps the newest notices and counts the ones it dropped.
+    #[test]
+    #[cfg(all(feature = "router", feature = "host-passthrough"))]
+    fn routing_and_conflict_notices_are_recorded_for_the_host() {
+        use crate::host_events::{HOST_NOTICE_QUEUE_LEN, NwkHostNotice};
+
+        let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+        concentrator.update_address_map(PEER, ORIGIN_IEEE);
+        concentrator.set_host_rx_rssi(-47);
+        let record = command_payload(NwkCommandId::RouteRecord, &[2, 0x34, 0x12, 0x78, 0x56]);
+        let record_frame = encode(&frame(NwkFrameType::Command, PEER, CONCENTRATOR), &record);
+        assert!(block_on(concentrator.process_incoming_nwk_frame(&record_frame, 77)).is_none());
+        assert_eq!(
+            concentrator.take_host_notice(),
+            Some(NwkHostNotice::RouteRecord {
+                lqi:         77,
+                relays:      assert_ok!(Vec::from_slice(&[ShortAddress::new(0x1234), ShortAddress::new(0x5678)])),
+                rssi:        -47,
+                source:      PEER,
+                source_ieee: Some(ORIGIN_IEEE),
+            })
+        );
+        assert_eq!(concentrator.take_host_notice(), None);
+
+        let status = NetworkStatusCommand { status_code: NetworkStatusCommand::SOURCE_ROUTE_FAILURE, destination: FAR };
+        let mut body = [0_u8; 4];
+        let status_len = status.serialize(&mut body);
+        let status_payload = command_payload(NwkCommandId::NetworkStatus, assert_some!(body.get(..status_len)));
+        let status_frame = encode(&frame(NwkFrameType::Command, PEER, CONCENTRATOR), &status_payload);
+        assert!(block_on(concentrator.process_incoming_nwk_frame(&status_frame, 42)).is_none());
+        assert_eq!(
+            concentrator.take_host_notice(),
+            Some(NwkHostNotice::NetworkStatus {
+                destination: FAR,
+                reporter:    PEER,
+                status:      NetworkStatusCommand::SOURCE_ROUTE_FAILURE,
+            })
+        );
+
+        let conflict =
+            NetworkStatusCommand { status_code: NetworkStatusCommand::ADDRESS_CONFLICT, destination: NEXT_HOP };
+        let conflict_len = conflict.serialize(&mut body);
+        let conflict_payload = command_payload(NwkCommandId::NetworkStatus, assert_some!(body.get(..conflict_len)));
+        let conflict_frame = encode(&frame(NwkFrameType::Command, PEER, CONCENTRATOR), &conflict_payload);
+        assert!(block_on(concentrator.process_incoming_nwk_frame(&conflict_frame, 42)).is_none());
+        assert_eq!(
+            concentrator.take_host_notice(),
+            Some(NwkHostNotice::NetworkStatus {
+                destination: NEXT_HOP,
+                reporter:    PEER,
+                status:      NetworkStatusCommand::ADDRESS_CONFLICT,
+            })
+        );
+        assert_eq!(concentrator.take_host_notice(), Some(NwkHostNotice::AddressConflict { address: NEXT_HOP }));
+        assert_eq!(concentrator.take_host_notice(), None);
+
+        for index in 0..HOST_NOTICE_QUEUE_LEN + 2 {
+            concentrator.host_note_conflict(ShortAddress::new(index.truncate::<u16>()));
+        }
+        assert_eq!(concentrator.take_host_notices_dropped(), 2);
+        assert_eq!(concentrator.take_host_notices_dropped(), 0);
+        assert_eq!(
+            concentrator.take_host_notice(),
+            Some(NwkHostNotice::AddressConflict { address: ShortAddress::new(2) }),
+            "the two oldest were dropped"
+        );
+        concentrator.clear_host_departures();
+        assert_eq!(concentrator.take_host_notice(), None);
     }
 
     // ── Route discovery toward devices behind another parent ──

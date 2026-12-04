@@ -280,6 +280,7 @@ impl<M: MacDriver> NwkLayer<M> {
     pub(crate) fn detect_local_address_conflict(&mut self) -> NwkCommandOutcome {
         let previous = self.nib.network_address;
         log::warn!("[NWK] Local address conflict on 0x{:04X}", previous.get());
+        host_event!(self.host_note_conflict(previous));
         self.queue_address_conflict_broadcast(previous);
         NwkCommandOutcome::AddressConflict { previous, resolution: self.local_conflict_resolution() }
     }
@@ -363,6 +364,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Only a router classifies the reporter.
         #[cfg(not(feature = "router"))]
         let _: ShortAddress = reporter;
+        host_event!(self.host_note_conflict(offending));
 
         if offending == self.nib.network_address {
             let previous = self.nib.network_address;
@@ -608,6 +610,7 @@ impl<M: MacDriver> NwkLayer<M> {
         if !self.can_route() {
             return None;
         }
+        host_event!(self.host_note_conflict(address));
         self.queue_address_conflict_broadcast(address);
 
         // R22 §3.6.1.9.3: a parent that detects a conflict with the address of

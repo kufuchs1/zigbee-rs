@@ -1,6 +1,6 @@
 //! Default Response parsing/serialization.
 
-use zigbee_zcl::{foundation::default_response::DefaultResponse, ZclStatus};
+use zigbee_zcl::{ZclStatus, foundation::default_response::DefaultResponse};
 
 #[test]
 fn parse_success() {

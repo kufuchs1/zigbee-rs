@@ -1,6 +1,6 @@
 //! Tests for the `mock::Mac` backend and MAC primitives.
 
-use zigbee_mac::{mock, pib, primitives::*, AddressMode, MacDriver as _, MacError, McpsDataRequest, TxOptions};
+use zigbee_mac::{AddressMode, MacDriver as _, MacError, McpsDataRequest, TxOptions, mock, pib, primitives::*};
 use zigbee_types::*;
 
 fn make_mock() -> mock::Mac { mock::Mac::new([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]) }

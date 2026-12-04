@@ -1,12 +1,12 @@
 //! Measurement cluster: Temperature.
 
 use zigbee_zcl::{
+    ClusterId,
     clusters::{
-        temperature::{TemperatureCluster, ATTR_MEASURED_VALUE},
         Cluster as _,
+        temperature::{ATTR_MEASURED_VALUE, TemperatureCluster},
     },
     data_types::ZclValue,
-    ClusterId,
 };
 
 #[test]

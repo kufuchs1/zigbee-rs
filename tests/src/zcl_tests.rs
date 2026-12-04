@@ -1,15 +1,21 @@
 //! Comprehensive tests for the zigbee-zcl crate.
 
 use zigbee_zcl::{
+    AttributeId,
+    ClusterDirection,
+    ClusterId,
+    CommandId,
+    ZclStatus,
     attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
     clusters::{
+        Cluster as _,
         basic::{self, BasicCluster},
         on_off::{self, OnOffCluster},
         temperature::{self, TemperatureCluster},
-        Cluster as _,
     },
     data_types::{self, ZclDataType, ZclValue},
     foundation::{
+        FoundationCommandId,
         discover::{self, DiscoverAttributesRequest},
         read_attributes::{self, ReadAttributesRequest, ReadAttributesResponse},
         reporting::{
@@ -23,14 +29,8 @@ use zigbee_zcl::{
             ReportingEngine,
         },
         write_attributes::{self, WriteAttributeRecord, WriteAttributesRequest},
-        FoundationCommandId,
     },
     frame::{ZclFrame, ZclFrameError, ZclFrameHeader, ZclFrameType},
-    AttributeId,
-    ClusterDirection,
-    ClusterId,
-    CommandId,
-    ZclStatus,
 };
 
 // ---------------------------------------------------------------------------

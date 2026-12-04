@@ -1,11 +1,11 @@
 use zigbee_types::ShortAddress;
 use zigbee_zdo::{
+    ZdpStatus,
     binding_mgmt::{BindReq, BindRsp, BindTarget},
-    descriptors::{LogicalType, NodeDescriptor, PowerDescriptor, SimpleDescriptor, STACK_COMPLIANCE_REVISION},
+    descriptors::{LogicalType, NodeDescriptor, PowerDescriptor, STACK_COMPLIANCE_REVISION, SimpleDescriptor},
     device_announce::DeviceAnnounce,
     discovery::{IeeeAddrReq, MatchDescReq, NodeDescReq, NodeDescRsp, NwkAddrReq, RequestType, SimpleDescReq},
     network_mgmt::{MgmtLeaveReq, MgmtLqiReq, MgmtPermitJoiningReq},
-    ZdpStatus,
 };
 
 // ---------------------------------------------------------------------------

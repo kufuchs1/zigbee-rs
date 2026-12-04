@@ -5119,6 +5119,9 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         };
 
         let nwk = self.bdb.zdo_mut().aps_mut().nwk_mut();
+        // The host notices this frame raises (a Route Record) carry its RSSI.
+        #[cfg(feature = "host-passthrough")]
+        nwk.set_host_rx_rssi(indication.payload.rssi_dbm());
         // Incoming NWK replay floors are RAM-only: the NWK replay table
         // records them and nothing is written to the security store.
         let mut commit = |_| true;

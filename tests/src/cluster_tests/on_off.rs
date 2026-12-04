@@ -1,9 +1,10 @@
 //! On/Off cluster (0x0006) — advanced commands.
 
 use zigbee_zcl::{
+    ZclStatus,
     clusters::{
+        Cluster as _,
         on_off::{
-            OnOffCluster,
             ATTR_GLOBAL_SCENE_CONTROL,
             ATTR_OFF_WAIT_TIME,
             ATTR_ON_TIME,
@@ -12,11 +13,10 @@ use zigbee_zcl::{
             CMD_ON_WITH_RECALL_GLOBAL_SCENE,
             CMD_ON_WITH_TIMED_OFF,
             CMD_TOGGLE,
+            OnOffCluster,
         },
-        Cluster as _,
     },
     data_types::ZclValue,
-    ZclStatus,
 };
 
 /// The payload of an On With Timed Off command.

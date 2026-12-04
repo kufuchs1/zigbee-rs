@@ -1,23 +1,23 @@
 //! Basic cluster (0x0000).
 
 use zigbee_zcl::{
+    CommandId,
+    ZclStatus,
     clusters::{
+        Cluster as _,
         basic::{
-            BasicCluster,
-            PowerSource,
             ATTR_APPLICATION_VERSION,
             ATTR_LOCATION_DESCRIPTION,
             ATTR_MANUFACTURER_NAME,
             ATTR_MODEL_IDENTIFIER,
             ATTR_POWER_SOURCE,
             ATTR_ZCL_VERSION,
+            BasicCluster,
             CMD_RESET_TO_FACTORY_DEFAULTS,
+            PowerSource,
         },
-        Cluster as _,
     },
     data_types::ZclValue,
-    CommandId,
-    ZclStatus,
 };
 
 #[test]
