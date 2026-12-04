@@ -2103,6 +2103,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 self.mark_left();
                 Ok(Some(event_loop::StackEvent::CommissioningComplete { success: false }))
             },
+            _unknown => Ok(None),
         }
     }
 
@@ -8295,7 +8296,7 @@ const fn reset_store_error(error: event_loop::StartError) -> SecurityStoreError 
 const fn aps_short_source(aps_indication: &apsde::DataIndication<'_>) -> u16 {
     match aps_indication.src_address {
         ApsAddress::Short(address) => address.get(),
-        ApsAddress::Extended(_) | ApsAddress::Group(_) => 0,
+        ApsAddress::Extended(_) | ApsAddress::Group(_) | _ => 0,
     }
 }
 

@@ -388,6 +388,8 @@ impl PersistentApsTables {
                     writer.put(&dst_addr)?;
                     writer.byte(dst_endpoint)?;
                 },
+                // The record has no encoding for another destination kind.
+                _unknown => return None,
             }
         }
 
@@ -1081,6 +1083,7 @@ pub fn aps_table_fingerprint(
                 hash = fnv1a(hash, &dst_addr);
                 hash = fnv1a(hash, &[dst_endpoint]);
             },
+            _unknown => hash = fnv1a(hash, &[0xFF]),
         }
     }
     for group in groups.groups() {

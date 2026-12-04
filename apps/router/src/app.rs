@@ -1958,9 +1958,9 @@ where
     async fn service_pending_child_leave_cascade(&mut self) -> Result<LeaveCascadeControl, RouterAppError> {
         self.tombstone_pending_child_replay_domains()?;
         match self.children.service_pending_leave_cascade(&mut self.node).await? {
-            ChildLeaveCascadeOutcome::None => Ok(LeaveCascadeControl::Inactive),
             ChildLeaveCascadeOutcome::Progress => Ok(LeaveCascadeControl::Progress),
             ChildLeaveCascadeOutcome::Completed { rejoin } => Ok(LeaveCascadeControl::Completed { rejoin }),
+            ChildLeaveCascadeOutcome::None | _ => Ok(LeaveCascadeControl::Inactive),
         }
     }
 
@@ -1974,8 +1974,6 @@ where
     async fn service_pending_child_removal(&mut self) -> Result<(), RouterAppError> {
         self.tombstone_pending_child_replay_domains()?;
         match self.children.service_pending_removal(&mut self.node).await? {
-            ChildRemovalOutcome::None
-            | ChildRemovalOutcome::Pending { child_address: _, short_address: _, attempts: _ } => {},
             ChildRemovalOutcome::Retry { child_address, short_address, attempts, error } => self
                 .parts
                 .diagnostics
@@ -1984,6 +1982,9 @@ where
                 .parts
                 .diagnostics
                 .record(DiagnosticEvent::ChildRemovalCompleted { child_address, short_address, attempts, delivered }),
+            ChildRemovalOutcome::None
+            | ChildRemovalOutcome::Pending { child_address: _, short_address: _, attempts: _ }
+            | _ => {},
         }
         Ok(())
     }

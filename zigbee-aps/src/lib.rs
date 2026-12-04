@@ -298,11 +298,7 @@ pub enum ApsAddressMode {
 
 /// Destination/source address used in APS primitives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-zdo, zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust match every address form without a \
-              wildcard; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum ApsAddress {
     /// 64-bit IEEE extended address.
     Extended(zigbee_types::IeeeAddress),

@@ -529,7 +529,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// The error of [`Self::start_bind_req`].
     #[inline]
     pub async fn bind_req(&mut self, dst: ShortAddress, entry: &binding::Entry) -> Result<(), ZdpStatus> {
-        let (slot, _) = self.start_bind_req(dst, &bind_req_from_entry(entry)).await?;
+        let (slot, _) = self.start_bind_req(dst, &bind_req_from_entry(entry)?).await?;
         self.cancel_pending(slot);
         Ok(())
     }
@@ -1216,7 +1216,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// The error of [`Self::start_unbind_req`].
     #[inline]
     pub async fn unbind_req(&mut self, dst: ShortAddress, entry: &binding::Entry) -> Result<(), ZdpStatus> {
-        let (slot, _) = self.start_unbind_req(dst, &bind_req_from_entry(entry)).await?;
+        let (slot, _) = self.start_unbind_req(dst, &bind_req_from_entry(entry)?).await?;
         self.cancel_pending(slot);
         Ok(())
     }
@@ -1294,13 +1294,15 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 }
 
-/// Convert an APS binding entry into the ZDP `Bind_req`/`Unbind_req` payload.
-const fn bind_req_from_entry(entry: &binding::Entry) -> BindReq {
+/// Convert an APS binding entry into the ZDP `Bind_req`/`Unbind_req` payload;
+/// [`ZdpStatus::NotSupported`] for a destination kind ZDP cannot carry.
+const fn bind_req_from_entry(entry: &binding::Entry) -> Result<BindReq, ZdpStatus> {
     let dst = match entry.dst {
         binding::Destination::Group(group) => BindTarget::Group(group),
         binding::Destination::Unicast { dst_addr, dst_endpoint } => BindTarget::Unicast { dst_addr, dst_endpoint },
+        _unknown => return Err(ZdpStatus::NotSupported),
     };
-    BindReq { cluster_id: entry.cluster_id, dst, src_addr: entry.src_addr, src_endpoint: entry.src_endpoint }
+    Ok(BindReq { cluster_id: entry.cluster_id, dst, src_addr: entry.src_addr, src_endpoint: entry.src_endpoint })
 }
 
 /// `TSN | Device_annce` announcing `annce`.

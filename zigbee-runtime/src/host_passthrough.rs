@@ -105,10 +105,7 @@ struct State {
 
 /// Why a host endpoint was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust's ncp-core matches every reason; the wildcard arm belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum HostEndpointError {
     /// Not an application endpoint (1..=240).
     InvalidEndpoint,
@@ -266,7 +263,7 @@ pub(crate) fn copy(
     };
     let src_nwk = match indication.src_address {
         ApsAddress::Short(address) => address.get(),
-        ApsAddress::Extended(_) | ApsAddress::Group(_) => NO_SHORT_ADDRESS,
+        ApsAddress::Extended(_) | ApsAddress::Group(_) | _ => NO_SHORT_ADDRESS,
     };
     let last_hop_nwk = if let MacAddress::Short(_, address) = *mac_source { address.get() } else { NO_SHORT_ADDRESS };
     // The ZDO server answers requests (cluster < 0x8000) addressed to it.

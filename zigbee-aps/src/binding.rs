@@ -14,11 +14,7 @@ pub const MAX_BINDING_ENTRIES: usize = 32;
 
 /// Binding destination — either a group or a specific device+endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-zdo and zigbee-runtime match both destinations without a wildcard; the switch belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub enum Destination {
     /// Group address (16-bit).
     Group(u16),

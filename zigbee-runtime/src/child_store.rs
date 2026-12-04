@@ -191,10 +191,7 @@ pub enum ChildStoreError {
 
 /// Result of one bounded pending Remove-Device service attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "router-app matches every outcome; the wildcard arm belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum ChildRemovalOutcome {
     /// The child was evicted and the durable transaction was cleared.
     Completed { child_address: IeeeAddress, short_address: u16, attempts: u8, delivered: bool },
@@ -251,10 +248,7 @@ pub enum ChildDepartureOutcome {
 
 /// Result of one durable remove-children Leave cascade service pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "router-app matches every outcome; the wildcard arm belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub enum ChildLeaveCascadeOutcome {
     /// Every child was checkpointed as removed; the parent may now honour its
     /// own Leave/Rejoin request.

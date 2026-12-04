@@ -170,11 +170,7 @@ pub struct GpRemoteFrame {
 
 /// Something for the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust's ncp-core tests (gp_port.rs) match every event; the wildcard arm belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub enum GpNcpEvent {
     /// A frame the sink accepted.
     Frame(GpFrameReport),

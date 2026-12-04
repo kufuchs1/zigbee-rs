@@ -576,7 +576,10 @@ impl<M: MacDriver> ZdoLayer<M> {
         let entries = self.aps().binding_table().entries();
         let mut count = 0_u8;
         for entry in entries.iter().skip(req.start_index.widen()) {
-            let record = aps_binding_to_record(entry);
+            // A destination kind ZDP cannot describe is left out.
+            let Some(record) = aps_binding_to_record(entry) else {
+                continue;
+            };
             if writer.tail().len() < record.wire_size() {
                 break;
             }
@@ -895,7 +898,6 @@ impl<M: MacDriver> ZdoLayer<M> {
             return false;
         }
         match ind.dst_address {
-            ApsAddress::Group(_) => false,
             ApsAddress::Extended(ieee) => ieee == self.local_ieee_addr(),
             ApsAddress::Short(dst) => {
                 if is_broadcast_short(dst) || !is_unicast_short(dst) {
@@ -907,6 +909,7 @@ impl<M: MacDriver> ZdoLayer<M> {
                 // addressed to this node, so treat it as an individual frame.
                 !is_unicast_short(local) || dst == local
             },
+            ApsAddress::Group(_) | _ => false,
         }
     }
 
@@ -1169,21 +1172,23 @@ impl<M: MacDriver> ZdoLayer<M> {
 
 // ── Conversion helpers ──────────────────────────────────────────
 
-/// Convert an APS [`binding::Entry`] into a ZDP [`BindingTableRecord`].
-fn aps_binding_to_record(entry: &binding::Entry) -> BindingTableRecord {
+/// Convert an APS [`binding::Entry`] into a ZDP [`BindingTableRecord`];
+/// `None` for a destination kind ZDP cannot describe.
+fn aps_binding_to_record(entry: &binding::Entry) -> Option<BindingTableRecord> {
     let (dst_addr_mode, dst) = match entry.dst {
         binding::Destination::Group(group) => (BindDstMode::Group.into(), BindTarget::Group(group)),
         binding::Destination::Unicast { dst_addr, dst_endpoint } => {
             (BindDstMode::Extended.into(), BindTarget::Unicast { dst_addr, dst_endpoint })
         },
+        _unknown => return None,
     };
-    BindingTableRecord {
+    Some(BindingTableRecord {
         src_addr: entry.src_addr,
         src_endpoint: entry.src_endpoint,
         cluster_id: entry.cluster_id,
         dst_addr_mode,
         dst,
-    }
+    })
 }
 
 /// Convert a ZDP [`BindReq`] into an APS [`binding::Entry`].
@@ -1307,7 +1312,7 @@ fn reply(
 pub(crate) const fn short_address(address: ApsAddress) -> Option<ShortAddress> {
     match address {
         ApsAddress::Short(short) => Some(short),
-        ApsAddress::Extended(_) | ApsAddress::Group(_) => None,
+        ApsAddress::Extended(_) | ApsAddress::Group(_) | _ => None,
     }
 }
 

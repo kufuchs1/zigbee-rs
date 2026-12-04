@@ -502,6 +502,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 self.mark_left();
                 Some(StackEvent::CommissioningComplete { success: false })
             },
+            _unknown => None,
         }
     }
 
@@ -678,6 +679,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                         endpoint: dst_endpoint,
                     }
                 },
+                _unknown => continue,
             };
             if destinations.contains(&destination) {
                 continue;

@@ -250,11 +250,7 @@ impl TrustCenterPolicy {
 /// What the runtime has to do after a Trust Center decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::module_name_repetitions, reason = "zigbee-runtime names it; the rename belongs to a follow-up change")]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime carries out every action without a wildcard arm; the wildcard belongs to a follow-up \
-              change"
-)]
+#[non_exhaustive]
 pub enum TrustCenterAction {
     /// Answer a Verify-Key with a Confirm-Key of `status`.
     ConfirmKey {

@@ -1050,6 +1050,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 self.pending_device_replay_tombstone = Some(device_address);
             },
             TrustCenterAction::None | TrustCenterAction::RejectedWithoutCommand { device_address: _ } => {},
+            _unknown => log::warn!("[TC] unknown action ignored"),
         }
         Ok(())
     }
@@ -1344,7 +1345,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 link_key: _,
                 parent_address: _,
                 require_link_key_update: _,
-            }) => self.execute_action(device, other).await?,
+            }
+            | _) => self.execute_action(device, other).await?,
         }
         Ok(())
     }
@@ -1454,7 +1456,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 device_short_address: _,
                 parent_address: _,
             }
-            | TrustCenterAction::RevokeDevice { device_address: _ }) => self.execute_action(device, other).await?,
+            | TrustCenterAction::RevokeDevice { device_address: _ }
+            | _) => self.execute_action(device, other).await?,
         }
         self.checkpoint_table(device)
     }
