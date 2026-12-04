@@ -116,6 +116,11 @@ stock_gbl_test() {
         | tee /dev/stderr | grep -q "test result: ok. 1 passed" \
         && cargo run --quiet --locked -p efr32-gbl -- parse "$1" | grep -q "program 0x08006000..0x08043754"
 }
+# The test runs in the package's directory (tools/efr32-gbl): it gets an
+# absolute path, whatever the variable or CARGO_TARGET_DIR held.
+if [ -n "$STOCK" ] && [ -e "$STOCK" ]; then
+    STOCK="$(realpath "$STOCK")"
+fi
 if [ -n "$STOCK" ]; then
     run sh -c "echo '$STOCK_SHA256  $STOCK' | sha256sum -c -"
     run stock_gbl_test "$STOCK"
