@@ -1,6 +1,15 @@
-//! Tests for the MockMac backend and MAC primitives.
+//! Tests for the `MockMac` backend and MAC primitives.
 
-use zigbee_mac::{mock::MockMac, primitives::*, AddressMode, MacDriver, TxOptions};
+use zigbee_mac::{
+    mock::MockMac,
+    pib::{PibAttribute, PibValue},
+    primitives::*,
+    AddressMode,
+    MacDriver as _,
+    MacError,
+    McpsDataRequest,
+    TxOptions,
+};
 use zigbee_types::*;
 
 fn make_mock() -> MockMac { MockMac::new([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]) }
@@ -8,7 +17,7 @@ fn make_mock() -> MockMac { MockMac::new([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x
 // ── MockMac Scan Tests ───────────────────────────────
 
 #[tokio::test]
-async fn test_mock_scan_empty() {
+async fn mock_scan_empty() {
     let mut mac = make_mock();
     let result = mac
         .mlme_scan(MlmeScanRequest {
@@ -19,11 +28,11 @@ async fn test_mock_scan_empty() {
         .await;
 
     // Mock returns NoBeacon when no beacons are configured
-    assert!(result.is_err());
+    assert_eq!(result.err(), Some(MacError::NoBeacon));
 }
 
 #[tokio::test]
-async fn test_mock_scan_with_beacon() {
+async fn mock_scan_with_beacon() {
     let mut mac = make_mock();
 
     // Pre-configure a beacon response
@@ -53,24 +62,25 @@ async fn test_mock_scan_with_beacon() {
         },
     });
 
-    let result = mac
-        .mlme_scan(MlmeScanRequest {
+    let result = assert_ok!(
+        mac.mlme_scan(MlmeScanRequest {
             scan_type:     ScanType::Active,
             channel_mask:  ChannelMask::ALL_2_4GHZ,
             scan_duration: 3,
         })
         .await
-        .unwrap();
+    );
 
     assert_eq!(result.pan_descriptors.len(), 1);
-    assert_eq!(result.pan_descriptors[0].channel, 15);
-    assert_eq!(result.pan_descriptors[0].lqi, 200);
+    let descriptor = assert_some!(result.pan_descriptors.first());
+    assert_eq!(descriptor.channel, 15);
+    assert_eq!(descriptor.lqi, 200);
 }
 
 // ── MockMac Association Tests ────────────────────────
 
 #[tokio::test]
-async fn test_mock_associate_default() {
+async fn mock_associate_default() {
     let mut mac = make_mock();
 
     // Pre-configure a successful associate response
@@ -93,8 +103,7 @@ async fn test_mock_associate_default() {
         })
         .await;
 
-    assert!(result.is_ok());
-    let confirm = result.unwrap();
+    let confirm = assert_ok!(result);
     assert_eq!(confirm.status, AssociationStatus::Success);
     assert_ne!(confirm.short_address, ShortAddress(0xFFFF));
 }
@@ -102,12 +111,12 @@ async fn test_mock_associate_default() {
 // ── MockMac Data TX/RX Tests ─────────────────────────
 
 #[tokio::test]
-async fn test_mock_data_tx() {
+async fn mock_data_tx() {
     let mut mac = make_mock();
     let payload = [0x01, 0x02, 0x03, 0x04];
 
     let result = mac
-        .mcps_data(zigbee_mac::McpsDataRequest {
+        .mcps_data(McpsDataRequest {
             src_addr_mode: AddressMode::Short,
             dst_address:   MacAddress::Short(PanId(0x1234), ShortAddress(0x5678)),
             payload:       &payload,
@@ -116,7 +125,7 @@ async fn test_mock_data_tx() {
         })
         .await;
 
-    assert!(result.is_ok());
+    assert_ok!(result);
 
     // Check TX history
     let history = mac.tx_history();
@@ -126,36 +135,29 @@ async fn test_mock_data_tx() {
 // ── MockMac Reset Test ───────────────────────────────
 
 #[tokio::test]
-async fn test_mock_reset() {
+async fn mock_reset() {
     let mut mac = make_mock();
-    let result = mac.mlme_reset(true);
-    assert!(result.is_ok());
+    assert_ok!(mac.mlme_reset(true));
 }
 
 // ── MockMac PIB Tests ────────────────────────────────
 
 #[tokio::test]
-async fn test_mock_pib_get_set() {
-    use zigbee_mac::pib::*;
-
+async fn mock_pib_get_set() {
     let mut mac = make_mock();
 
     // Get extended address
-    let result = mac.mlme_get(PibAttribute::MacExtendedAddress).await;
-    assert!(result.is_ok());
-    if let Ok(PibValue::ExtendedAddress(addr)) = result {
-        assert_eq!(addr, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]);
-    }
+    let extended = assert_ok!(mac.mlme_get(PibAttribute::MacExtendedAddress).await);
+    assert_eq!(extended, PibValue::ExtendedAddress([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]));
 
     // Set short address
-    let result = mac.mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x1234))).await;
-    assert!(result.is_ok());
+    assert_ok!(mac.mlme_set(PibAttribute::MacShortAddress, PibValue::ShortAddress(ShortAddress(0x1234))).await);
 }
 
 // ── Capabilities Test ────────────────────────────────
 
 #[tokio::test]
-async fn test_mock_capabilities() {
+async fn mock_capabilities() {
     let mac = make_mock();
     let caps = mac.capabilities();
     // Mock should report basic capabilities
@@ -165,7 +167,7 @@ async fn test_mock_capabilities() {
 // ── CapabilityInfo Tests ─────────────────────────────
 
 #[test]
-fn test_capability_info_to_byte() {
+fn capability_info_to_byte() {
     let cap = CapabilityInfo {
         device_type_ffd:  true,
         mains_powered:    true,

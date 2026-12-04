@@ -41,11 +41,11 @@ fn node_descriptor_serialize_roundtrip() {
         descriptor_capabilities: 0x00,
     };
 
-    let mut buf = [0u8; 32];
-    let len = nd.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 32];
+    let len = assert_ok!(nd.serialize(&mut buf));
     assert_eq!(len, NodeDescriptor::WIRE_SIZE);
 
-    let parsed = NodeDescriptor::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(NodeDescriptor::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed, nd);
 }
 
@@ -54,7 +54,7 @@ fn server_mask_encodes_r22_and_drops_reserved_bits() {
     // Reserved bits 7-8 must never reach the wire, and the revision is limited
     // to the seven bits (9..=15) the field has.
     let mask = NodeDescriptor::server_mask(0xFFFF, STACK_COMPLIANCE_REVISION);
-    assert_eq!(mask, (22 << 9) | NodeDescriptor::SERVER_SERVICE_MASK);
+    assert_eq!(mask, (22_u16 << 9_u32) | NodeDescriptor::SERVER_SERVICE_MASK);
     assert_eq!(mask & 0x0180, 0);
     // This stack stays on Zigbee Core R22.
     assert_eq!(STACK_COMPLIANCE_REVISION, 22);
@@ -107,10 +107,10 @@ fn with_stack_revision_preserves_service_bits() {
     );
 
     // Bytes 8-9 of the wire format carry the server mask little-endian.
-    let mut buf = [0u8; 16];
-    descriptor.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 16];
+    assert_ok!(descriptor.serialize(&mut buf));
     assert_eq!([buf[8], buf[9]], [0x01, 0x2C]);
-    assert_eq!(NodeDescriptor::parse(&buf[..13]).unwrap(), descriptor);
+    assert_eq!(assert_ok!(NodeDescriptor::parse(&buf[..13])), descriptor);
 }
 
 #[test]
@@ -120,11 +120,11 @@ fn power_descriptor_default_and_roundtrip() {
     assert_eq!(pd.current_power_source, 0x01);
     assert_eq!(pd.current_power_level, 0x0C);
 
-    let mut buf = [0u8; 8];
-    let len = pd.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 8];
+    let len = assert_ok!(pd.serialize(&mut buf));
     assert_eq!(len, PowerDescriptor::WIRE_SIZE);
 
-    let parsed = PowerDescriptor::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(PowerDescriptor::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed, pd);
 }
 
@@ -138,16 +138,16 @@ fn simple_descriptor_roundtrip() {
         input_clusters:  heapless::Vec::new(),
         output_clusters: heapless::Vec::new(),
     };
-    sd.input_clusters.push(0x0000).unwrap(); // Basic
-    sd.input_clusters.push(0x0006).unwrap(); // On/Off
-    sd.output_clusters.push(0x000A).unwrap(); // Time
+    assert_ok!(sd.input_clusters.push(0x0000)); // Basic
+    assert_ok!(sd.input_clusters.push(0x0006)); // On/Off
+    assert_ok!(sd.output_clusters.push(0x000A)); // Time
 
     let wire = sd.wire_size();
-    let mut buf = [0u8; 64];
-    let len = sd.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 64];
+    let len = assert_ok!(sd.serialize(&mut buf));
     assert_eq!(len, wire);
 
-    let parsed = SimpleDescriptor::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(SimpleDescriptor::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed, sd);
 }
 
@@ -162,11 +162,11 @@ fn simple_descriptor_empty_clusters() {
         output_clusters: heapless::Vec::new(),
     };
 
-    let mut buf = [0u8; 64];
-    let len = sd.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 64];
+    let len = assert_ok!(sd.serialize(&mut buf));
     assert_eq!(len, SimpleDescriptor::MIN_WIRE_SIZE);
 
-    let parsed = SimpleDescriptor::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(SimpleDescriptor::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.endpoint, 42);
     assert_eq!(parsed.profile_id, 0xC05E);
     assert!(parsed.input_clusters.is_empty());
@@ -185,11 +185,11 @@ fn nwk_addr_req_roundtrip() {
         start_index:  0,
     };
 
-    let mut buf = [0u8; 32];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 32];
+    let len = assert_ok!(req.serialize(&mut buf));
     assert!(len >= NwkAddrReq::MIN_SIZE);
 
-    let parsed = NwkAddrReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(NwkAddrReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.ieee_addr, req.ieee_addr);
     assert_eq!(parsed.request_type, RequestType::Single);
     assert_eq!(parsed.start_index, 0);
@@ -203,10 +203,10 @@ fn ieee_addr_req_roundtrip() {
         start_index:          3,
     };
 
-    let mut buf = [0u8; 16];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 16];
+    let len = assert_ok!(req.serialize(&mut buf));
 
-    let parsed = IeeeAddrReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(IeeeAddrReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.nwk_addr_of_interest, ShortAddress(0x1234));
     assert_eq!(parsed.request_type, RequestType::Extended);
     assert_eq!(parsed.start_index, 3);
@@ -216,11 +216,11 @@ fn ieee_addr_req_roundtrip() {
 fn simple_desc_req_roundtrip() {
     let req = SimpleDescReq { nwk_addr_of_interest: ShortAddress(0x0001), endpoint: 8 };
 
-    let mut buf = [0u8; 8];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 8];
+    let len = assert_ok!(req.serialize(&mut buf));
     assert_eq!(len, SimpleDescReq::SIZE);
 
-    let parsed = SimpleDescReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(SimpleDescReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.nwk_addr_of_interest, ShortAddress(0x0001));
     assert_eq!(parsed.endpoint, 8);
 }
@@ -229,11 +229,11 @@ fn simple_desc_req_roundtrip() {
 fn node_desc_req_roundtrip() {
     let req = NodeDescReq { nwk_addr_of_interest: ShortAddress(0xABCD) };
 
-    let mut buf = [0u8; 8];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 8];
+    let len = assert_ok!(req.serialize(&mut buf));
     assert_eq!(len, NodeDescReq::SIZE);
 
-    let parsed = NodeDescReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(NodeDescReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.nwk_addr_of_interest, ShortAddress(0xABCD));
 }
 
@@ -246,10 +246,10 @@ fn node_desc_rsp_exposes_stack_revision() {
         node_descriptor:      Some(node_descriptor),
     };
 
-    let mut buf = [0u8; 32];
-    let len = rsp.serialize(&mut buf).unwrap();
-    let parsed = NodeDescRsp::parse(&buf[..len]).unwrap();
-    let parsed_descriptor = parsed.node_descriptor.unwrap();
+    let mut buf = [0_u8; 32];
+    let len = assert_ok!(rsp.serialize(&mut buf));
+    let parsed = assert_ok!(NodeDescRsp::parse(assert_some!(buf.get(..len))));
+    let parsed_descriptor = assert_some!(parsed.node_descriptor);
 
     assert_eq!(parsed.nwk_addr_of_interest, ShortAddress::COORDINATOR);
     assert_eq!(parsed_descriptor.server_mask, node_descriptor.server_mask);
@@ -264,19 +264,19 @@ fn match_desc_req_roundtrip() {
         input_clusters:       heapless::Vec::new(),
         output_clusters:      heapless::Vec::new(),
     };
-    req.input_clusters.push(0x0006).unwrap();
-    req.input_clusters.push(0x0008).unwrap();
-    req.output_clusters.push(0x000A).unwrap();
+    assert_ok!(req.input_clusters.push(0x0006));
+    assert_ok!(req.input_clusters.push(0x0008));
+    assert_ok!(req.output_clusters.push(0x000A));
 
-    let mut buf = [0u8; 64];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 64];
+    let len = assert_ok!(req.serialize(&mut buf));
 
-    let parsed = MatchDescReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(MatchDescReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.nwk_addr_of_interest, ShortAddress(0xFFFF));
     assert_eq!(parsed.profile_id, 0x0104);
     assert_eq!(parsed.input_clusters.len(), 2);
     assert_eq!(parsed.output_clusters.len(), 1);
-    assert_eq!(parsed.output_clusters[0], 0x000A);
+    assert_eq!(parsed.output_clusters.first(), Some(&0x000A));
 }
 
 // ---------------------------------------------------------------------------
@@ -295,21 +295,19 @@ fn bind_req_unicast_roundtrip() {
         },
     };
 
-    let mut buf = [0u8; 32];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 32];
+    let len = assert_ok!(req.serialize(&mut buf));
     assert!(len >= BindReq::MIN_SIZE);
 
-    let parsed = BindReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(BindReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.src_addr, req.src_addr);
     assert_eq!(parsed.src_endpoint, 1);
     assert_eq!(parsed.cluster_id, 0x0006);
-    match parsed.dst {
-        BindTarget::Unicast { dst_addr, dst_endpoint } => {
-            assert_eq!(dst_addr, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11]);
-            assert_eq!(dst_endpoint, 2);
-        },
-        _ => panic!("Expected Unicast target"),
-    }
+    assert_eq!(
+        parsed.dst,
+        BindTarget::Unicast { dst_addr: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11], dst_endpoint: 2 },
+        "Expected Unicast target"
+    );
 }
 
 #[test]
@@ -321,10 +319,10 @@ fn bind_req_group_roundtrip() {
         dst:          BindTarget::Group(0x1234),
     };
 
-    let mut buf = [0u8; 32];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 32];
+    let len = assert_ok!(req.serialize(&mut buf));
 
-    let parsed = BindReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(BindReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.cluster_id, 0x0008);
     assert_eq!(parsed.dst, BindTarget::Group(0x1234));
 }
@@ -333,10 +331,10 @@ fn bind_req_group_roundtrip() {
 fn bind_rsp_roundtrip() {
     let rsp = BindRsp { status: ZdpStatus::Success };
 
-    let mut buf = [0u8; 4];
-    let len = rsp.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 4];
+    let len = assert_ok!(rsp.serialize(&mut buf));
 
-    let parsed = BindRsp::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(BindRsp::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.status, ZdpStatus::Success);
 }
 
@@ -348,10 +346,10 @@ fn bind_rsp_roundtrip() {
 fn mgmt_lqi_req_roundtrip() {
     let req = MgmtLqiReq { start_index: 5 };
 
-    let mut buf = [0u8; 4];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 4];
+    let len = assert_ok!(req.serialize(&mut buf));
 
-    let parsed = MgmtLqiReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(MgmtLqiReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.start_index, 5);
 }
 
@@ -363,11 +361,11 @@ fn mgmt_leave_req_roundtrip() {
         rejoin:          false,
     };
 
-    let mut buf = [0u8; 16];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 16];
+    let len = assert_ok!(req.serialize(&mut buf));
     assert_eq!(len, MgmtLeaveReq::SIZE);
 
-    let parsed = MgmtLeaveReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(MgmtLeaveReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.device_address, req.device_address);
     assert!(parsed.remove_children);
     assert!(!parsed.rejoin);
@@ -377,11 +375,11 @@ fn mgmt_leave_req_roundtrip() {
 fn mgmt_permit_joining_req_roundtrip() {
     let req = MgmtPermitJoiningReq { permit_duration: 60, tc_significance: 1 };
 
-    let mut buf = [0u8; 4];
-    let len = req.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 4];
+    let len = assert_ok!(req.serialize(&mut buf));
     assert_eq!(len, MgmtPermitJoiningReq::SIZE);
 
-    let parsed = MgmtPermitJoiningReq::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(MgmtPermitJoiningReq::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed.permit_duration, 60);
     assert_eq!(parsed.tc_significance, 1);
 }
@@ -429,10 +427,10 @@ fn device_announce_roundtrip() {
         capability: 0x8E,
     };
 
-    let mut buf = [0u8; 16];
-    let len = da.serialize(&mut buf).unwrap();
+    let mut buf = [0_u8; 16];
+    let len = assert_ok!(da.serialize(&mut buf));
     assert_eq!(len, DeviceAnnounce::WIRE_SIZE);
 
-    let parsed = DeviceAnnounce::parse(&buf[..len]).unwrap();
+    let parsed = assert_ok!(DeviceAnnounce::parse(assert_some!(buf.get(..len))));
     assert_eq!(parsed, da);
 }

@@ -12,7 +12,7 @@ fn make_mock() -> MockMac { MockMac::new([1, 2, 3, 4, 5, 6, 7, 8]) }
 // ── Builder Tests ────────────────────────────────────
 
 #[test]
-fn test_device_builder_basic() {
+fn device_builder_basic() {
     let device = ZigbeeDevice::builder(make_mock())
         .device_type(DeviceType::EndDevice)
         .manufacturer("TestCo")
@@ -25,7 +25,7 @@ fn test_device_builder_basic() {
 }
 
 #[test]
-fn test_device_builder_build_into_preserves_basic_identity() {
+fn device_builder_build_into_preserves_basic_identity() {
     let mut storage = MaybeUninit::uninit();
     let device = ZigbeeDevice::builder(make_mock())
         .manufacturer("TestCo")
@@ -41,7 +41,7 @@ fn test_device_builder_build_into_preserves_basic_identity() {
 }
 
 #[test]
-fn test_device_builder_with_endpoints() {
+fn device_builder_with_endpoints() {
     let device = ZigbeeDevice::builder(make_mock())
         .endpoint(1, 0x0104, DeviceId::TEMPERATURE_SENSOR, |ep| {
             ep.cluster_server(ClusterId::BASIC).cluster_server(ClusterId::TEMPERATURE)
@@ -52,14 +52,15 @@ fn test_device_builder_with_endpoints() {
         .build();
 
     assert_eq!(device.endpoints().len(), 2);
-    assert_eq!(device.endpoints()[0].endpoint, 1);
-    assert_eq!(device.endpoints()[0].server_clusters.len(), 2);
-    assert_eq!(device.endpoints()[1].endpoint, 2);
+    let first = assert_some!(device.endpoints().first());
+    assert_eq!(first.endpoint, 1);
+    assert_eq!(first.server_clusters.len(), 2);
+    assert_eq!(device.endpoints().get(1).map(|endpoint| endpoint.endpoint), Some(2));
 }
 
 #[test]
-fn test_device_builder_channel_mask() {
-    let mask = ChannelMask(1 << 15 | 1 << 20 | 1 << 25);
+fn device_builder_channel_mask() {
+    let mask = ChannelMask((1 << 15) | (1 << 20) | (1 << 25));
     let device = ZigbeeDevice::builder(make_mock()).channels(mask).build();
 
     assert_eq!(device.channel_mask(), mask);
@@ -68,101 +69,93 @@ fn test_device_builder_channel_mask() {
 // ── NV Storage Tests ─────────────────────────────────
 
 #[test]
-fn test_ram_nv_write_read() {
+fn ram_nv_write_read() {
     let mut nv = RamNvStorage::new();
 
     let data = [0x12, 0x34, 0x56, 0x78];
-    nv.write(NvItemId::NwkPanId, &data).unwrap();
+    assert_ok!(nv.write(NvItemId::NwkPanId, &data));
 
-    let mut buf = [0u8; 8];
-    let len = nv.read(NvItemId::NwkPanId, &mut buf).unwrap();
+    let mut buf = [0_u8; 8];
+    let len = assert_ok!(nv.read(NvItemId::NwkPanId, &mut buf));
     assert_eq!(len, 4);
-    assert_eq!(&buf[..4], &data);
+    assert_eq!(buf.first_chunk(), Some(&data));
 }
 
 #[test]
-fn test_ram_nv_not_found() {
+fn ram_nv_not_found() {
     let mut nv = RamNvStorage::new();
-    let mut buf = [0u8; 8];
+    let mut buf = [0_u8; 8];
     assert_eq!(nv.read(NvItemId::NwkChannel, &mut buf), Err(NvError::NotFound));
 }
 
 #[test]
-fn test_ram_nv_overwrite() {
+fn ram_nv_overwrite() {
     let mut nv = RamNvStorage::new();
-    nv.write(NvItemId::NwkChannel, &[15]).unwrap();
-    nv.write(NvItemId::NwkChannel, &[20]).unwrap();
+    assert_ok!(nv.write(NvItemId::NwkChannel, &[15]));
+    assert_ok!(nv.write(NvItemId::NwkChannel, &[20]));
 
-    let mut buf = [0u8; 1];
-    nv.read(NvItemId::NwkChannel, &mut buf).unwrap();
+    let mut buf = [0_u8; 1];
+    assert_ok!(nv.read(NvItemId::NwkChannel, &mut buf));
     assert_eq!(buf[0], 20);
 }
 
 #[test]
-fn test_ram_nv_delete() {
+fn ram_nv_delete() {
     let mut nv = RamNvStorage::new();
-    nv.write(NvItemId::NwkKey, &[0xAA; 16]).unwrap();
+    assert_ok!(nv.write(NvItemId::NwkKey, &[0xAA; 16]));
     assert_eq!(nv.exists(NvItemId::NwkKey), Ok(true));
 
-    nv.delete(NvItemId::NwkKey).unwrap();
+    assert_ok!(nv.delete(NvItemId::NwkKey));
     assert_eq!(nv.exists(NvItemId::NwkKey), Ok(false));
 }
 
 #[test]
-fn test_ram_nv_item_length() {
+fn ram_nv_item_length() {
     let mut nv = RamNvStorage::new();
-    nv.write(NvItemId::NwkIeeeAddress, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+    assert_ok!(nv.write(NvItemId::NwkIeeeAddress, &[1, 2, 3, 4, 5, 6, 7, 8]));
     assert_eq!(nv.item_length(NvItemId::NwkIeeeAddress), Ok(8));
 }
 
 // ── Power Management Tests ───────────────────────────
 
 #[test]
-fn test_always_on_never_sleeps() {
+fn always_on_never_sleeps() {
     let pm = PowerManager::new(PowerMode::AlwaysOn);
-    match pm.decide(1000) {
-        SleepDecision::StayAwake => {}, // Expected
-        other => panic!("Expected StayAwake, got {:?}", other),
-    }
+    let decision = pm.decide(1000);
+    assert!(matches!(decision, SleepDecision::StayAwake), "Expected StayAwake, got {decision:?}");
 }
 
 #[test]
-fn test_sleepy_device_sleeps_after_wake() {
+fn sleepy_device_sleeps_after_wake() {
     let mut pm = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 5000, wake_duration_ms: 100 });
     pm.record_activity(0);
     pm.record_poll(0);
 
     // Just after activity: stay awake
-    match pm.decide(50) {
-        SleepDecision::StayAwake => {},
-        other => panic!("Expected StayAwake, got {:?}", other),
-    }
+    let awake = pm.decide(50);
+    assert!(matches!(awake, SleepDecision::StayAwake), "Expected StayAwake, got {awake:?}");
 
     // After wake duration: can sleep
-    match pm.decide(200) {
-        SleepDecision::LightSleep(ms) => {
-            assert!(ms > 0);
-            assert!(ms <= 5000);
-        },
-        other => panic!("Expected LightSleep, got {:?}", other),
-    }
+    let asleep = pm.decide(200);
+    assert!(
+        matches!(asleep, SleepDecision::LightSleep(1..=5000)),
+        "Expected LightSleep of 1..=5000 ms, got {asleep:?}"
+    );
 }
 
 #[test]
-fn test_pending_tx_prevents_sleep() {
+fn pending_tx_prevents_sleep() {
     let mut pm = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 5000, wake_duration_ms: 100 });
     pm.record_activity(0);
     pm.record_poll(0);
     pm.set_pending_tx(true);
 
-    match pm.decide(10000) {
-        SleepDecision::StayAwake => {},
-        other => panic!("Expected StayAwake due to pending TX, got {:?}", other),
-    }
+    let decision = pm.decide(10_000);
+    assert!(matches!(decision, SleepDecision::StayAwake), "Expected StayAwake due to pending TX, got {decision:?}");
 }
 
 #[test]
-fn test_should_poll_timing() {
+fn should_poll_timing() {
     let mut pm = PowerManager::new(PowerMode::Sleepy { poll_interval_ms: 1000, wake_duration_ms: 100 });
     pm.record_poll(0);
 

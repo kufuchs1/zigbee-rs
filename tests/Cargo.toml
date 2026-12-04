@@ -17,3 +17,6 @@ zigbee-runtime = { path = "../zigbee-runtime", features = ["router"] }
 zigbee-types = { path = "../zigbee-types" }
 zigbee-zcl = { path = "../zigbee-zcl" }
 zigbee-zdo = { path = "../zigbee-zdo" }
+
+[lints]
+workspace = true
