@@ -110,8 +110,6 @@ CLIPPY_HOST=(
     "-p zigbee-runtime --all-targets --no-default-features"
     "-p zigbee-runtime --all-targets --no-default-features --features $NCP_RUNTIME_ALL"
     "-p zigbee-runtime --all-targets --all-features"
-    "-p router-app --all-targets --all-features"
-    "-p router-app --all-targets --no-default-features --features $NCP_ROUTER"
     "-p efr32s2-hal --all-targets --features efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack"
     "-p efr32s2-hal --all-targets --features efr32mg24-pa10,hfxo-39mhz"
 )
@@ -121,9 +119,8 @@ for args in "${CLIPPY_HOST[@]}"; do
 done
 run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE" -- -D warnings
 run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
-run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
 # Packages on the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-gp zigbee-tests)
+OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-gp zigbee-tests router-app)
 for package in "${OPTED_IN[@]}"; do
     run cargo clippy --locked -p "$package" --all-targets
 done
@@ -162,6 +159,14 @@ done
 run cargo clippy --locked -p zigbee-gp --all-targets --all-features
 run cargo clippy --locked -p zigbee-gp --target $THUMB --all-features
 run cargo clippy --locked -p zigbee-tests --all-targets --all-features
+run cargo clippy --locked -p router-app --all-targets --no-default-features
+run cargo clippy --locked -p router-app --all-targets --no-default-features --features "$NCP_ROUTER"
+for set in router router,green-power; do
+    run cargo clippy --locked -p router-app --all-targets --features "$set"
+done
+run cargo clippy --locked -p router-app --all-targets --all-features
+run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER"
+run cargo clippy --locked -p router-app --target $THUMB --features router,green-power
 
 # ---- Formatting and docs ---------------------------------------------------
 run cargo fmt --all --check

@@ -4160,7 +4160,7 @@ where
     /// The Trust Center runtime and the coordinator device at once (for
     /// runtime calls that take the device, such as counter floors).
     #[inline]
-    pub fn trust_center_and_device_mut(&mut self) -> (&mut TrustCenterRuntime<T>, &mut ZigbeeDevice<M, Router>) {
+    pub const fn trust_center_and_device_mut(&mut self) -> (&mut TrustCenterRuntime<T>, &mut ZigbeeDevice<M, Router>) {
         (&mut self.trust_center, self.coordinator.node_mut().device_mut())
     }
 }
