@@ -60,12 +60,9 @@ use crate::{
     lqi,
 };
 use core::future::{self, Future};
-use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio, RadioError, RadioToken};
+use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio};
 #[cfg(feature = "efr32mg24")]
-use efr32s2_hal::{
-    devinfo,
-    se::{self, SeError},
-};
+use efr32s2_hal::{devinfo, se};
 use embassy_futures::yield_now;
 use embassy_time::{Duration, Instant, Timer};
 use zigbee_crypto::{Aes128Forward, AesKey, ForwardAesProvider, SoftwareAes128};
@@ -110,7 +107,7 @@ pub struct Efr32s2RadioPhy<const DEFAULT_TX_DBM: i8 = 0> {
     /// The die's factory IEEE address ([`factory_ieee`]).
     ieee:            IeeeAddress,
     /// Most recent HAL error other than `NoAck`/`ChannelBusy` (diagnostics).
-    last_error:      Option<RadioError>,
+    last_error:      Option<radio::Error>,
     /// The HAL radio.
     radio:           Radio,
     /// `macRxOnWhenIdle`: the receiver stays on between operations.
@@ -154,7 +151,7 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
     pub const fn extended_address(&self) -> IeeeAddress { self.ieee }
 
     /// Note `error` and map it to the PHY's error.
-    fn fail(&mut self, error: RadioError) -> PhyError {
+    fn fail(&mut self, error: radio::Error) -> PhyError {
         self.note(error);
         map_radio_error(error)
     }
@@ -196,7 +193,7 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
     /// and the current radio state machine state, for diagnostics.
     #[inline]
     #[must_use = "the error is only read"]
-    pub fn last_error(&self) -> (Option<RadioError>, radio::RacState) { (self.last_error, self.radio.rac_state()) }
+    pub fn last_error(&self) -> (Option<radio::Error>, radio::RacState) { (self.last_error, self.radio.rac_state()) }
 
     /// Program the 802.15.4 PHY. The HFXO must already be running.
     ///
@@ -205,15 +202,15 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
     /// [`PhyError::Hardware`] if the radio does not come up,
     /// [`PhyError::Unsupported`] for a build that names no crystal.
     #[inline]
-    pub fn new(token: RadioToken) -> Result<Self, PhyError> {
+    pub fn new(token: radio::Token) -> Result<Self, PhyError> {
         let radio = token.init().map_err(map_radio_error)?;
         Ok(Self { asleep: false, ieee: factory_ieee(), last_error: None, radio, rx_on_when_idle: false })
     }
 
     /// Keep a hardware-level `error` (not `NoAck`/`ChannelBusy`) for
     /// [`Self::last_error`] and log it.
-    fn note(&mut self, error: RadioError) {
-        if !matches!(error, RadioError::NoAck | RadioError::ChannelBusy) {
+    fn note(&mut self, error: radio::Error) {
+        if !matches!(error, radio::Error::NoAck | radio::Error::ChannelBusy) {
             self.last_error = Some(error);
             log::warn!("efr32s2: {:?} (rac {:?}, synth {:?})", error, self.radio.rac_state(), radio::synth_diag());
         }
@@ -222,7 +219,7 @@ impl<const D: i8> Efr32s2RadioPhy<D> {
     /// Radio debug counters.
     #[inline]
     #[must_use = "the counters are only read"]
-    pub fn radio_stats(&self) -> radio::RadioStats { self.radio.stats() }
+    pub const fn radio_stats(&self) -> radio::Stats { self.radio.stats() }
 
     /// Drop out of RX after an operation unless `macRxOnWhenIdle` is set.
     fn settle(&mut self) {
@@ -320,6 +317,9 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
         self.radio.set_frame_pending(address, pending).map_err(|error| match error {
             FpError::TableFull => PhyError::Hardware,
             FpError::InvalidAddress | FpError::Unsupported => PhyError::Unsupported,
+            // A refusal this backend does not know yet: the table cannot take
+            // the address.
+            _unknown => PhyError::Unsupported,
         })
     }
 
@@ -399,7 +399,7 @@ impl<const D: i8> RadioPhy for Efr32s2RadioPhy<D> {
                 }
                 Ok(ack)
             },
-            Err(RadioError::NoAck) => {
+            Err(radio::Error::NoAck) => {
                 self.settle();
                 Ok(None)
             },
@@ -449,11 +449,13 @@ impl<const D: i8> PlatformServices for Efr32s2RadioPhy<D> {
 /// The HAL's ACK filter for the PHY's address filter; `None` acknowledges
 /// nothing.
 fn ack_filter(filter: Option<PhyAddressFilter>) -> AckFilter {
-    filter.map_or_else(AckFilter::default, |addresses| AckFilter {
-        pan_id:           Some(addresses.pan_id.get()),
-        // 0xFFFE: no short address yet; 0xFFFF: broadcast, never ACKed.
-        short_address:    (addresses.short_address.get() < 0xFFFE).then_some(addresses.short_address.get()),
-        extended_address: Some(u64::from_le_bytes(addresses.extended_address)),
+    filter.map_or_else(AckFilter::default, |addresses| {
+        AckFilter::new(
+            Some(u64::from_le_bytes(addresses.extended_address)),
+            Some(addresses.pan_id.get()),
+            // 0xFFFE: no short address yet; 0xFFFF: broadcast, never ACKed.
+            (addresses.short_address.get() < 0xFFFE).then_some(addresses.short_address.get()),
+        )
     })
 }
 
@@ -476,31 +478,38 @@ pub fn factory_ieee() -> IeeeAddress { devinfo::ieee_address().0 }
 fn fill_random(output: &mut [u8]) -> Result<(), MacError> { se::fill_random(output).map_err(map_se_error) }
 
 /// The PHY error for a HAL radio error.
-const fn map_radio_error(error: RadioError) -> PhyError {
+const fn map_radio_error(error: radio::Error) -> PhyError {
     match error {
-        RadioError::Unsupported => PhyError::Unsupported,
-        RadioError::InvalidChannel => PhyError::InvalidChannel,
-        RadioError::FrameTooLong => PhyError::FrameTooLong,
-        RadioError::ChannelBusy => PhyError::ChannelBusy,
-        RadioError::Shutdown | RadioError::SynthLock | RadioError::TxTimeout | RadioError::NoAck => PhyError::Hardware,
+        radio::Error::Unsupported => PhyError::Unsupported,
+        radio::Error::InvalidChannel => PhyError::InvalidChannel,
+        radio::Error::FrameTooLong => PhyError::FrameTooLong,
+        radio::Error::ChannelBusy => PhyError::ChannelBusy,
+        radio::Error::Shutdown | radio::Error::SynthLock | radio::Error::TxTimeout | radio::Error::NoAck => {
+            PhyError::Hardware
+        },
+        // A radio failure this backend does not know yet is a hardware fault.
+        _unknown => PhyError::Hardware,
     }
 }
 
 /// Secure Engine TRNG failures as MAC errors. `Unsupported` stays reserved
 /// for a build without an SE (the platform contract for "no entropy
 /// source"). An SE that does not answer, refuses the mailbox or has a
-/// poisoned mailbox is a hardware fault (`RadioError`); a non-OK SE result
-/// (refused command, failed health test) is a failed security service; a
+/// poisoned mailbox is a hardware fault (`MacError::RadioError`); a non-OK SE
+/// result (refused command, failed health test) is a failed security service; a
 /// mailbox held by another caller is transient (`Other`). Whether a poisoned
 /// mailbox ends in a reset is the product's policy
 /// (`efr32s2_hal::se::is_poisoned`).
 #[cfg(feature = "efr32mg24")]
-const fn map_se_error(error: SeError) -> MacError {
+const fn map_se_error(error: se::Error) -> MacError {
     match error {
-        SeError::Busy => MacError::Other,
-        SeError::Timeout | SeError::Poisoned | SeError::MailboxError => MacError::RadioError,
-        SeError::Response(_) => MacError::SecurityError,
-        SeError::Unavailable => MacError::Unsupported,
+        se::Error::Busy => MacError::Other,
+        se::Error::Timeout | se::Error::Poisoned | se::Error::MailboxError => MacError::RadioError,
+        se::Error::Response(_) => MacError::SecurityError,
+        se::Error::Unavailable => MacError::Unsupported,
+        // A Secure Engine failure this backend does not know yet is a
+        // hardware fault.
+        _unknown => MacError::RadioError,
     }
 }
 
@@ -553,20 +562,20 @@ mod tests {
 
     #[test]
     fn radio_errors_map_to_phy_errors() {
-        assert_eq!(map_radio_error(RadioError::ChannelBusy), PhyError::ChannelBusy);
-        assert_eq!(map_radio_error(RadioError::Unsupported), PhyError::Unsupported);
-        assert_eq!(map_radio_error(RadioError::SynthLock), PhyError::Hardware);
+        assert_eq!(map_radio_error(radio::Error::ChannelBusy), PhyError::ChannelBusy);
+        assert_eq!(map_radio_error(radio::Error::Unsupported), PhyError::Unsupported);
+        assert_eq!(map_radio_error(radio::Error::SynthLock), PhyError::Hardware);
     }
 
     #[cfg(feature = "efr32mg24")]
     #[test]
     fn se_errors_map_to_specific_mac_errors() {
-        assert_eq!(map_se_error(SeError::Busy), MacError::Other);
-        assert_eq!(map_se_error(SeError::Timeout), MacError::RadioError);
-        assert_eq!(map_se_error(SeError::Poisoned), MacError::RadioError);
-        assert_eq!(map_se_error(SeError::MailboxError), MacError::RadioError);
-        assert_eq!(map_se_error(SeError::Response(5)), MacError::SecurityError);
-        assert_eq!(map_se_error(SeError::Unavailable), MacError::Unsupported);
+        assert_eq!(map_se_error(se::Error::Busy), MacError::Other);
+        assert_eq!(map_se_error(se::Error::Timeout), MacError::RadioError);
+        assert_eq!(map_se_error(se::Error::Poisoned), MacError::RadioError);
+        assert_eq!(map_se_error(se::Error::MailboxError), MacError::RadioError);
+        assert_eq!(map_se_error(se::Error::Response(5)), MacError::SecurityError);
+        assert_eq!(map_se_error(se::Error::Unavailable), MacError::Unsupported);
     }
 
     #[cfg(feature = "efr32mg24")]

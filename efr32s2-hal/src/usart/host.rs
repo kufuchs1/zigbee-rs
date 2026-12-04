@@ -17,7 +17,7 @@
 //! 656-byte ZRHP frames, spec 4.4) and never overwrites unread bytes. A
 //! reader that falls that far behind stalls the DMA instead; the USART then
 //! overruns and `IF.RXOF` counts it, as framing and parity errors are
-//! counted (`IF.FERR`/`PERR`, polled by [`HostUart::read`]). The ZRHP link
+//! counted (`IF.FERR`/`PERR`, polled by [`Uart::read`]). The ZRHP link
 //! layer retransmits a damaged frame.
 //!
 //! Transmit: the `USART0_TX` handler feeds the transmitter from a 2 KiB
@@ -169,8 +169,7 @@ static RX_BUFFER: RxBuffer = RxBuffer(UnsafeCell::new([0; RX_RING]));
 static RX_CHAIN: RxChain = RxChain(UnsafeCell::new([[0; 4]; 8]));
 
 /// The opened USART0 host link. Owns the USART, both pins and the LDMA.
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust")]
-pub struct HostUart {
+pub struct Uart {
     /// The LDMA, whose channel [`HOST_RX_CHANNEL`] runs the receiver.
     _ldma:  Ldma,
     /// The RX pin, owned while it is routed to the USART.
@@ -188,8 +187,7 @@ pub struct HostUart {
 /// Why the host UART refused a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust")]
-pub enum HostUartError {
+pub enum Error {
     /// Rate outside [`MIN_BAUD`]..=[`MAX_BAUD`].
     Baud,
     /// The transmitter did not drain in time; retry.
@@ -225,7 +223,7 @@ struct RxReader {
     quarter: usize,
 }
 
-impl HostUart {
+impl Uart {
     /// Current line rate.
     #[inline]
     #[must_use = "the rate is only read"]
@@ -237,19 +235,19 @@ impl HostUart {
     ///
     /// # Errors
     ///
-    /// [`HostUartError::Baud`] for a rate outside
+    /// [`Error::Baud`] for a rate outside
     /// [`MIN_BAUD`]..=[`MAX_BAUD`] or a USART other than USART0 (the only
-    /// one with handlers here); [`HostUartError::Busy`] when the LDMA
+    /// one with handlers here); [`Error::Busy`] when the LDMA
     /// channel does not stop.
     #[inline]
-    pub fn open(usart: Usart, ldma: Ldma, tx: Pin<PushPull>, rx: Pin<Input>, baud: u32) -> Result<Self, HostUartError> {
+    pub fn open(usart: Usart, ldma: Ldma, tx: Pin<PushPull>, rx: Pin<Input>, baud: u32) -> Result<Self, Error> {
         let instance = usart.instance();
         if instance != INSTANCE {
             // Only USART0 has handlers here (it is the only USART on xG24).
-            return Err(HostUartError::Baud);
+            return Err(Error::Baud);
         }
         if !(MIN_BAUD..=MAX_BAUD).contains(&baud) {
-            return Err(HostUartError::Baud);
+            return Err(Error::Baud);
         }
         clock::enable_bus(instance.clock());
         TX.clear();
@@ -323,18 +321,18 @@ impl HostUart {
     ///
     /// # Errors
     ///
-    /// [`HostUartError::Baud`] for a rate outside
-    /// [`MIN_BAUD`]..=[`MAX_BAUD`]; [`HostUartError::Busy`] when the
+    /// [`Error::Baud`] for a rate outside
+    /// [`MIN_BAUD`]..=[`MAX_BAUD`]; [`Error::Busy`] when the
     /// transmitter does not drain within 50 ms.
     #[inline]
-    pub fn set_baud(&mut self, baud: u32) -> Result<(), HostUartError> {
+    pub fn set_baud(&mut self, baud: u32) -> Result<(), Error> {
         if !(MIN_BAUD..=MAX_BAUD).contains(&baud) {
-            return Err(HostUartError::Baud);
+            return Err(Error::Baud);
         }
         let deadline = Deadline::after_us(50_000);
         while !self.tx_idle() {
             if deadline.expired() {
-                return Err(HostUartError::Busy);
+                return Err(Error::Busy);
             }
         }
         INSTANCE.write(CLKDIV, clkdiv(PCLK_HZ, baud));
@@ -476,11 +474,11 @@ impl<const N: usize> Default for Ring<N> {
 // publishes `tail`. The two never touch the same byte concurrently.
 unsafe impl<const N: usize> Sync for Ring<N> {}
 
-// SAFETY: only the [`HostUart`] owner reads the ring, by volatile reads of
+// SAFETY: only the [`Uart`] owner reads the ring, by volatile reads of
 // bytes the DMA has published.
 unsafe impl Sync for RxBuffer {}
 
-// SAFETY: only the [`HostUart`] owner writes the chain, once, at open.
+// SAFETY: only the [`Uart`] owner writes the chain, once, at open.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 unsafe impl Sync for RxChain {}
 
@@ -573,14 +571,14 @@ fn bus_address<T>(pointer: *mut T) -> u32 { pointer.expose_provenance().saturati
 /// Build the gated chain and start the receive channel (USART receiver
 /// still off). Follows GSDK `LDMA_Init` / `LDMA_StartTransfer`.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-fn start_rx_dma(rxdata: u32) -> Result<(), HostUartError> {
+fn start_rx_dma(rxdata: u32) -> Result<(), Error> {
     let bit = 1_u32 << HOST_RX_CHANNEL;
     let (chain, ring) = (bus_address(RX_CHAIN.0.get()), bus_address(RX_BUFFER.0.get()));
     clock::enable_bus(BusClock::LDMA);
     clock::enable_bus(BusClock::LDMAXBAR);
     let words = RX_CHAIN.0.get().cast::<u32>();
     for (index, &word) in rx_chain(chain, ring, rxdata).as_flattened().iter().enumerate() {
-        // SAFETY: the chain is this module's and only the `HostUart` owner
+        // SAFETY: the chain is this module's and only the `Uart` owner
         // writes it; the LDMA has not loaded it yet.
         unsafe { words.wrapping_add(index).write_volatile(word) }
     }
@@ -590,7 +588,7 @@ fn start_rx_dma(rxdata: u32) -> Result<(), HostUartError> {
     let deadline = Deadline::after_us(1_000);
     while ldma::read(CHBUSY) & bit != 0 {
         if deadline.expired() {
-            return Err(HostUartError::Busy);
+            return Err(Error::Busy);
         }
     }
     let setup = [
@@ -619,7 +617,7 @@ fn start_rx_dma(rxdata: u32) -> Result<(), HostUartError> {
     // The descriptors are in RAM before the channel loads them.
     asm::dsb();
     // SAFETY: the chain only copies `RXDATA` into the receive ring, which
-    // the program reads only through the `HostUart` behind the gates.
+    // the program reads only through the `Uart` behind the gates.
     unsafe { ldma::write(LINKLOAD, bit) }
     Ok(())
 }

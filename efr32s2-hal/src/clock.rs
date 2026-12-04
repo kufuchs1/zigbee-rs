@@ -130,7 +130,7 @@ const STARTUP_TIMEOUT_ITERATIONS: u32 = 2_000_000;
 
 /// Board-provided crystal configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::exhaustive_structs, reason = "kufuchs1/pmg24_rust (board crate) builds it with a struct literal")]
+#[non_exhaustive]
 pub struct HfxoConfig {
     /// Tuning capacitance of the XI pin (`CTUNEXIANA`, 0..=255).
     pub ctune:        u16,
@@ -138,11 +138,17 @@ pub struct HfxoConfig {
     pub frequency_hz: u32,
 }
 
-/// Why [`ClockControl::configure_hfxo`] failed.
+impl HfxoConfig {
+    /// A crystal of `frequency_hz` tuned with `ctune`.
+    #[inline]
+    #[must_use = "the configuration is only built"]
+    pub const fn new(frequency_hz: u32, ctune: u16) -> Self { Self { ctune, frequency_hz } }
+}
+
+/// Why [`Control::configure_hfxo`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust (board crate)")]
-pub enum ClockError {
+pub enum Error {
     /// `ctune` is above 255.
     CtuneOutOfRange,
     /// SYSCLK did not switch to the FSRCO.
@@ -167,8 +173,7 @@ pub struct SystemClocks {
 }
 
 /// Exclusive clock-control token.
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust (board crate)")]
-pub struct ClockControl {
+pub struct Control {
     /// Keeps the token from being built outside the crate.
     _private: (),
 }
@@ -180,21 +185,21 @@ impl SystemClocks {
     pub const fn hclk_hz(self) -> u32 { self.hclk_hz }
 }
 
-impl ClockControl {
+impl Control {
     /// Configure and select the crystal ([`HFXO_HZ`]) as HCLK and PCLK.
     ///
     /// # Errors
     ///
-    /// [`ClockError::UnsupportedFrequency`] or
-    /// [`ClockError::CtuneOutOfRange`] for a configuration this build cannot
+    /// [`Error::UnsupportedFrequency`] or
+    /// [`Error::CtuneOutOfRange`] for a configuration this build cannot
     /// use (nothing is changed then), or the timeout of the step that did
     /// not finish.
     #[inline]
-    pub fn configure_hfxo(&mut self, config: HfxoConfig) -> Result<SystemClocks, ClockError> {
+    pub fn configure_hfxo(&mut self, config: HfxoConfig) -> Result<SystemClocks, Error> {
         if config.frequency_hz != HFXO_HZ {
-            return Err(ClockError::UnsupportedFrequency);
+            return Err(Error::UnsupportedFrequency);
         }
-        let ctune = u8::try_from(config.ctune).map_err(|_overflow| ClockError::CtuneOutOfRange)?;
+        let ctune = u8::try_from(config.ctune).map_err(|_overflow| Error::CtuneOutOfRange)?;
 
         enable_bus(BusClock::HFXO0);
         CMU_LOCK.write(CMU_LOCK_UNLOCK);
@@ -203,15 +208,15 @@ impl ClockControl {
         // before touching HFXO analog settings, including when a resident
         // bootloader entered with HFXO selected.
         select_system_clock(CMU_SYSCLKCTRL_CLKSEL_FSRCO);
-        wait(CMU_SYSCLKCTRL, CMU_SYSCLKCTRL_CLKSEL_MASK, CMU_SYSCLKCTRL_CLKSEL_FSRCO, ClockError::FsrcoSelectTimeout)?;
+        wait(CMU_SYSCLKCTRL, CMU_SYSCLKCTRL_CLKSEL_MASK, CMU_SYSCLKCTRL_CLKSEL_FSRCO, Error::FsrcoSelectTimeout)?;
 
         HFXO_LOCK.write(HFXO_LOCK_UNLOCK);
         #[cfg(feature = "efr32mg24")]
         HFXO_CTRL.set().write(HFXO_CTRL_DISONDEMAND | HFXO_CTRL_DISONDEMANDBUFOUT);
         HFXO_CTRL.clear().write(HFXO_CTRL_FORCEEN);
-        wait(HFXO_STATUS, HFXO_STATUS_ENS, 0, ClockError::HfxoStopTimeout)?;
+        wait(HFXO_STATUS, HFXO_STATUS_ENS, 0, Error::HfxoStopTimeout)?;
         #[cfg(feature = "efr32mg24")]
-        wait(HFXO_STATUS, HFXO_STATUS_SYNCBUSY, 0, ClockError::HfxoStopTimeout)?;
+        wait(HFXO_STATUS, HFXO_STATUS_SYNCBUSY, 0, Error::HfxoStopTimeout)?;
 
         // GSDK CMU_HFXOINIT_DEFAULT for Series-2 config 1:
         // 416 us CBLSP timeout, 833 us first-lock timeout, startup bias
@@ -231,7 +236,7 @@ impl ClockControl {
 
         #[cfg(feature = "efr32mg24")]
         let ready = HFXO_STATUS_RDY | HFXO_STATUS_COREBIASOPTRDY | HFXO_STATUS_ENS;
-        wait(HFXO_STATUS, ready, ready, ClockError::HfxoStartTimeout)?;
+        wait(HFXO_STATUS, ready, ready, Error::HfxoStartTimeout)?;
 
         // Finish the first-lock optimization, then use the shorter 83 us
         // timeout and retain the optimized core-bias value.
@@ -245,13 +250,13 @@ impl ClockControl {
         // read wait states are left at their reset value on every die (xG24
         // resets to `READCTRL.MODE` = WS1, valid up to 80 MHz).
         select_system_clock(CMU_SYSCLKCTRL_CLKSEL_HFXO);
-        wait(CMU_SYSCLKCTRL, CMU_SYSCLKCTRL_CLKSEL_MASK, CMU_SYSCLKCTRL_CLKSEL_HFXO, ClockError::HfxoSelectTimeout)?;
+        wait(CMU_SYSCLKCTRL, CMU_SYSCLKCTRL_CLKSEL_MASK, CMU_SYSCLKCTRL_CLKSEL_HFXO, Error::HfxoSelectTimeout)?;
 
         // SYSCLK now supplies the hardware request, so software no longer
         // needs to force the oscillator.
         HFXO_CTRL.clear().write(HFXO_CTRL_FORCEEN);
         let running = HFXO_STATUS_RDY | HFXO_STATUS_ENS;
-        wait(HFXO_STATUS, running, running, ClockError::HfxoSelectTimeout)?;
+        wait(HFXO_STATUS, running, running, Error::HfxoSelectTimeout)?;
 
         Ok(SystemClocks { hclk_hz: config.frequency_hz })
     }
@@ -308,13 +313,13 @@ fn select_system_clock(source: u32) {
 
 /// Wait until the bits in `mask` of `register` read `expected`; `error`
 /// after [`STARTUP_TIMEOUT_ITERATIONS`] reads.
-fn wait(register: Register, mask: u32, expected: u32, error: ClockError) -> Result<(), ClockError> {
+fn wait(register: Register, mask: u32, expected: u32, error: Error) -> Result<(), Error> {
     if register.wait(mask, expected, STARTUP_TIMEOUT_ITERATIONS) { Ok(()) } else { Err(error) }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ClockControl, ClockError, HFXO_HZ, HfxoConfig};
+    use super::{Control, Error, HFXO_HZ, HfxoConfig};
     #[cfg(feature = "efr32mg24")]
     use super::{HFXO_CTRL, HFXO_CTRL_DISONDEMAND, HFXO_CTRL_FORCEEN, initial_xtalcfg, steady_xtalctrl};
 
@@ -336,15 +341,15 @@ mod tests {
 
     #[test]
     fn board_clock_contract_is_narrow() {
-        let mut clocks = ClockControl::new();
+        let mut clocks = Control::new();
         assert_eq!(
             clocks.configure_hfxo(HfxoConfig { frequency_hz: 80_000_000, ctune: 133 }),
-            Err(ClockError::UnsupportedFrequency),
+            Err(Error::UnsupportedFrequency),
             "only the build's crystal"
         );
         assert_eq!(
             clocks.configure_hfxo(HfxoConfig { frequency_hz: HFXO_HZ, ctune: 256 }),
-            Err(ClockError::CtuneOutOfRange),
+            Err(Error::CtuneOutOfRange),
             "CTUNE is eight bits"
         );
     }

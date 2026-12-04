@@ -460,7 +460,7 @@ All `MacDriver` methods return `Result<_, MacError>`:
 pub enum MacError {
     NoBeacon,             // No beacon received during scan
     InvalidParameter,     // Invalid parameters supplied
-    RadioError,           // Hardware radio failure
+    radio::Error,           // Hardware radio failure
     ChannelAccessFailure, // CSMA-CA failed (channel busy)
     NoAck,                // No acknowledgement received
     FrameTooLong,         // Frame exceeds PHY maximum

@@ -63,7 +63,7 @@ image (board, product, composition root) lives in the firmware repository.
    (security journal, Trust Center store and stream, child store, APS tables,
    reporting, settings, Green Power) run on `embedded_storage::nor_flash::
    NorFlash` partitions. The HAL implements `NorFlash` for its flash
-   controller (`efr32s2_hal::flash::Efr32s2Flash`, `FlashPartition`) with
+   controller (`efr32s2_hal::flash::Flash`, `flash::Partition`) with
    the controller's real erase and write granularity.
 
 6. **A board and a product in the firmware repository** (for the PMG24:

@@ -58,23 +58,20 @@ const PINS: u8 = 16;
 /// Pins per `MODEL`/`MODEH` register, and EXTI channels.
 const PINS_PER_MODE_REGISTER: u8 = 8;
 
-/// GPIO port indices implemented by EFR32MG21 / EFR32MG22.
+/// GPIO port indices of the EFR32 Series 2, named as the datasheet's pins
+/// (PA0, PB1, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 #[non_exhaustive]
-#[expect(
-    clippy::min_ident_chars,
-    reason = "the GSDK port names; kufuchs1/pmg24_rust (board crate) names them (`Port::C`)"
-)]
 pub enum Port {
     /// Port A.
-    A = 0,
+    Pa = 0,
     /// Port B.
-    B = 1,
+    Pb = 1,
     /// Port C.
-    C = 2,
+    Pc = 2,
     /// Port D.
-    D = 3,
+    Pd = 3,
 }
 
 /// An output level.
@@ -155,10 +152,10 @@ impl Port {
     /// registers take it.
     pub(crate) const fn index(self) -> u32 {
         match self {
-            Self::A => 0,
-            Self::B => 1,
-            Self::C => 2,
-            Self::D => 3,
+            Self::Pa => 0,
+            Self::Pb => 1,
+            Self::Pc => 2,
+            Self::Pd => 3,
         }
     }
 }
@@ -421,11 +418,11 @@ mod tests {
     #[cfg(feature = "efr32mg24")]
     fn xg24_port_registers_start_at_0x30() {
         // efr32mg24_gpio.h: P[0].MODEL 0x34, P[1].MODEL 0x64, P[0].DOUT 0x40.
-        let usart_tx = Pin::<Disabled> { _mode: PhantomData, number: 5, port: Port::A };
+        let usart_tx = Pin::<Disabled> { _mode: PhantomData, number: 5, port: Port::Pa };
         let (tx_register, tx_shift) = usart_tx.mode_register();
         assert_eq!((tx_register.address(), tx_shift), (0x4003_C034, 20), "PA5 is in P[0].MODEL");
         assert_eq!(usart_tx.port_base().strict_add(DOUT_OFFSET), 0x4003_C040, "P[0].DOUT");
-        let pb0 = Pin::<Disabled> { _mode: PhantomData, number: 0, port: Port::B };
+        let pb0 = Pin::<Disabled> { _mode: PhantomData, number: 0, port: Port::Pb };
         let (pb0_model, pb0_shift) = pb0.mode_register();
         assert_eq!((pb0_model.address(), pb0_shift), (0x4003_C064, 0), "PB0 is in P[1].MODEL");
     }

@@ -61,7 +61,7 @@ const TIMER_STATUS_RUNNING: u32 = 1;
 /// `STATUS.SYNCBUSY`: writes still crossing into the timer clock domain.
 const TIMER_STATUS_SYNCBUSY: u32 = 1 << 6;
 
-/// HCLK after [`crate::clock::ClockControl::configure_hfxo`] (38.4 MHz, or
+/// HCLK after [`crate::clock::Control::configure_hfxo`] (38.4 MHz, or
 /// 39 MHz with `hfxo-39mhz`).
 pub const HCLK_HZ: u32 = HFXO_HZ;
 /// Time-base cycles per ten microseconds at [`HCLK_HZ`] (38.4 or 39
@@ -147,7 +147,7 @@ impl DelayNs for Delay {
 }
 
 /// Start the TIMER0 time base (idempotent). Requires the HFXO to be
-/// running (see [`crate::clock::ClockControl::configure_hfxo`]).
+/// running (see [`crate::clock::Control::configure_hfxo`]).
 #[inline]
 pub fn enable_cycle_counter() {
     // Unclocked peripheral access bus-faults on Series 2: clock first.

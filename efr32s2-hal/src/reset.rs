@@ -41,9 +41,8 @@ const BROWNOUT: u32 = 0x1F << 7;
 
 /// Why the chip last reset (highest-priority cause wins).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust")]
-#[expect(clippy::exhaustive_enums, reason = "kufuchs1/pmg24_rust maps every cause exhaustively to an ASH reset code")]
-pub enum ResetCause {
+#[non_exhaustive]
+pub enum Cause {
     /// One of the brown-out detectors.
     BrownOut,
     /// Wake-up from EM4.
@@ -67,23 +66,23 @@ pub enum ResetCause {
 /// bits set too, so they are checked first.
 #[inline]
 #[must_use = "the cause is only decoded"]
-pub const fn decode(raw: u32) -> ResetCause {
+pub const fn decode(raw: u32) -> Cause {
     if raw & POR != 0 {
-        ResetCause::PowerOn
+        Cause::PowerOn
     } else if raw & BROWNOUT != 0 {
-        ResetCause::BrownOut
+        Cause::BrownOut
     } else if raw & (WDOG0 | WDOG1) != 0 {
-        ResetCause::Watchdog
+        Cause::Watchdog
     } else if raw & LOCKUP != 0 {
-        ResetCause::Lockup
+        Cause::Lockup
     } else if raw & SYSREQ != 0 {
-        ResetCause::Software
+        Cause::Software
     } else if raw & EM4 != 0 {
-        ResetCause::Em4Wakeup
+        Cause::Em4Wakeup
     } else if raw & PIN != 0 {
-        ResetCause::Pin
+        Cause::Pin
     } else {
-        ResetCause::Unknown
+        Cause::Unknown
     }
 }
 
@@ -91,7 +90,7 @@ pub const fn decode(raw: u32) -> ResetCause {
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
 #[must_use = "the register is cleared: the cause is lost unless used"]
-pub fn take_reset_cause() -> (ResetCause, u32) {
+pub fn take_reset_cause() -> (Cause, u32) {
     let rstcause = ptr::with_exposed_provenance::<u32>(EMU_RSTCAUSE.saturating_cast());
     let cmd = ptr::with_exposed_provenance_mut::<u32>(EMU_CMD.saturating_cast());
     // SAFETY: `EMU_RSTCAUSE` is a readable register of the always-on EMU.
@@ -103,30 +102,29 @@ pub fn take_reset_cause() -> (ResetCause, u32) {
 }
 
 /// Read and clear `EMU_RSTCAUSE`: off the target there is no register, so
-/// the cause is [`ResetCause::Unknown`].
+/// the cause is [`Cause::Unknown`].
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[inline]
 #[must_use = "the register is cleared: the cause is lost unless used"]
-pub const fn take_reset_cause() -> (ResetCause, u32) { (ResetCause::Unknown, 0) }
+pub const fn take_reset_cause() -> (Cause, u32) { (Cause::Unknown, 0) }
 
 /// Software reset (`SYSRESETREQ`).
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust")]
-pub fn system_reset() -> ! { SCB::sys_reset() }
+pub fn system() -> ! { SCB::sys_reset() }
 
 #[cfg(test)]
 mod tests {
-    use super::{EMU_CMD, EMU_RSTCAUSE, PIN, POR, ResetCause, SYSREQ, WDOG0, decode};
+    use super::{Cause, EMU_CMD, EMU_RSTCAUSE, PIN, POR, SYSREQ, WDOG0, decode};
 
     #[test]
     fn decode_priorities() {
-        assert_eq!(decode(POR | PIN), ResetCause::PowerOn);
-        assert_eq!(decode(1 << 7_u32), ResetCause::BrownOut);
-        assert_eq!(decode(WDOG0 | PIN), ResetCause::Watchdog);
-        assert_eq!(decode(SYSREQ), ResetCause::Software);
-        assert_eq!(decode(PIN), ResetCause::Pin);
-        assert_eq!(decode(0), ResetCause::Unknown);
+        assert_eq!(decode(POR | PIN), Cause::PowerOn);
+        assert_eq!(decode(1 << 7_u32), Cause::BrownOut);
+        assert_eq!(decode(WDOG0 | PIN), Cause::Watchdog);
+        assert_eq!(decode(SYSREQ), Cause::Software);
+        assert_eq!(decode(PIN), Cause::Pin);
+        assert_eq!(decode(0), Cause::Unknown);
         assert_eq!((EMU_CMD, EMU_RSTCAUSE), (0x4000_4070, 0x4000_4094));
     }
 }

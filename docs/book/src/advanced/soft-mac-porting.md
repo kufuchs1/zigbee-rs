@@ -332,7 +332,7 @@ Rules that make the template safe to copy:
   legacy image.
 - **Flash layout.** The product linker script owns the partitions. The child
   and APS tables go between the application and the security journal. They
-  are sector-size generic, from `FlashPartition` and the
+  are sector-size generic, from `flash::Partition` and the
   `zigbee_runtime::{child_journal, aps_journal}` journals. The partitions are
   reserved in every role's linker script, so changing role never moves the
   security journal.

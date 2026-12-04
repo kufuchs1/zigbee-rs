@@ -74,10 +74,10 @@ use super::{
     AnalogState,
     CLR,
     Deadline,
-    L,
     Layout,
     RAC_IF,
     RAC_IF_STATECHANGE,
+    REGS,
     RacState,
     SYNTH_CHCTRL,
     Warm,
@@ -99,7 +99,7 @@ use core::ptr::{read_volatile, with_exposed_provenance};
 ///   offset against the stock image on a real unit (platform guide, hardware
 ///   gates).
 ///
-/// Any other xG24 build fails `RadioToken::init` with `Unsupported` before
+/// Any other xG24 build fails `Token::init` with `Unsupported` before
 /// touching the radio.
 pub(super) const SUPPORTED: bool = cfg!(all(
     any(feature = "efr32mg24-pa20", feature = "efr32mg24-pa10"),
@@ -905,7 +905,7 @@ pub(super) fn select_channel(channel: u8) {
     let index = usize::from(channel.clamp(11, 26).strict_sub(11));
     let (Some(&ratio), Some(&freq)) = (XTAL.srcratio.get(index), XTAL.digmixfreq.get(index)) else { return };
     // SAFETY: `SYNTH.CHCTRL`, a radio register (the contract of `write`).
-    unsafe { write(L.synth + SYNTH_CHCTRL, 0) }
+    unsafe { write(REGS.synth + SYNTH_CHCTRL, 0) }
     // SAFETY: `MODEM.SRCCHF`, a radio register.
     unsafe { write(MODEM_SRCCHF, SRCCHF_FIXED | u32::from(ratio).strict_shl(12)) }
     // SAFETY: `MODEM.DIGMIXCTRL`, a radio register.
@@ -932,7 +932,7 @@ pub(super) fn write_tx_power(ramplev: u8, pa: u16) {
     let level = ramp_level(pa, ramplev);
     // SAFETY: `MODEM.RAMPLEV`, a radio register: the level of all three
     // ramps.
-    unsafe { write(L.modem + MODEM_RAMPLEV, u32::from_le_bytes([level, level, level, 0])) }
+    unsafe { write(REGS.modem + MODEM_RAMPLEV, u32::from_le_bytes([level, level, level, 0])) }
     // SAFETY: `RAC.PACTRL`, a radio register.
     unsafe { write(RAC_PACTRL, u32::from(pa)) }
 }
@@ -951,9 +951,9 @@ pub(super) fn tx_state_power(ddbm: i16) {
 pub(super) fn write_tx_power(ramplev: u8, rampctrl: u16) {
     // SAFETY: `MODEM.RAMPLEV`, a radio register: the level of all three
     // ramps.
-    unsafe { write(L.modem + MODEM_RAMPLEV, u32::from_le_bytes([ramplev, ramplev, ramplev, 0])) }
+    unsafe { write(REGS.modem + MODEM_RAMPLEV, u32::from_le_bytes([ramplev, ramplev, ramplev, 0])) }
     // SAFETY: `MODEM.RAMPCTRL`, a radio register.
-    unsafe { write(L.modem + MODEM_RAMPCTRL, u32::from(rampctrl)) }
+    unsafe { write(REGS.modem + MODEM_RAMPCTRL, u32::from(rampctrl)) }
     // SAFETY: `RAC.PACTRL`, a radio register.
     unsafe { write(RAC_PACTRL, 0) }
 }
@@ -1084,7 +1084,7 @@ const fn seqif(warm: Warm) -> u32 {
 /// Drop any stale state hand-shake.
 pub(super) fn seq_init() {
     // SAFETY: the clear alias of `RAC.SEQIF`, a radio register.
-    unsafe { write(L.rac + RAC_SEQIF + CLR, RAC_SEQIF_ALL) }
+    unsafe { write(REGS.rac + RAC_SEQIF + CLR, RAC_SEQIF_ALL) }
 }
 
 /// Release every state except the held ones.
@@ -1092,12 +1092,12 @@ pub(super) fn seq_service() {
     // Clear the host flag first so a state entered after the SEQIF read
     // re-raises the interrupt instead of being lost.
     // SAFETY: the clear alias of `RAC.IF`, a radio register.
-    unsafe { write(L.rac + RAC_IF + CLR, RAC_IF_STATECHANGE) }
+    unsafe { write(REGS.rac + RAC_IF + CLR, RAC_IF_STATECHANGE) }
     // SAFETY: `RAC.SEQIF`, a radio register.
-    let pending = unsafe { read(L.rac + RAC_SEQIF) } & RAC_SEQIF_ALL & !RAC_SEQIF_HELD;
+    let pending = unsafe { read(REGS.rac + RAC_SEQIF) } & RAC_SEQIF_ALL & !RAC_SEQIF_HELD;
     if pending != 0 {
         // SAFETY: the clear alias of `RAC.SEQIF`.
-        unsafe { write(L.rac + RAC_SEQIF + CLR, pending) }
+        unsafe { write(REGS.rac + RAC_SEQIF + CLR, pending) }
     }
 }
 
@@ -1110,12 +1110,12 @@ pub(super) const fn seq_arm(_warm: Warm) {}
 /// lost clear would park the RSM there.
 pub(super) fn seq_release(warm: Warm) {
     // SAFETY: the clear alias of `RAC.SEQIF`, a radio register.
-    unsafe { write(L.rac + RAC_SEQIF + CLR, seqif(warm)) }
+    unsafe { write(REGS.rac + RAC_SEQIF + CLR, seqif(warm)) }
     if matches!(warm, Warm::TxPd) {
         let deadline = Deadline::after_us(20);
         while rac_state_raw() == RacState::TxPowerDown && !deadline.expired() {
             // SAFETY: as above.
-            unsafe { write(L.rac + RAC_SEQIF + CLR, RAC_SEQIF_TXPD) }
+            unsafe { write(REGS.rac + RAC_SEQIF + CLR, RAC_SEQIF_TXPD) }
         }
     }
 }

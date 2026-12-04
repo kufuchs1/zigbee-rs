@@ -87,8 +87,7 @@ pub enum Error {
 }
 
 /// The internal flash (MSC), with offsets relative to [`FLASH_BASE`].
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust (board and firmware)")]
-pub struct Efr32s2Flash {
+pub struct Flash {
     /// Keeps the token from being built outside the crate.
     _private: (),
 }
@@ -98,11 +97,10 @@ pub struct Efr32s2Flash {
 /// Offsets are relative to `START` and every access is bounds-checked, so
 /// a journal bound to one partition cannot reach the bootloader, the
 /// application or another product partition. Products mint partitions from
-/// the unique [`Efr32s2Flash`] handle (see [`Self::new_unchecked`]).
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust (product stores)")]
-pub struct FlashPartition<const START: u32, const SIZE: usize> {
+/// the unique [`Flash`] handle (see [`Self::new_unchecked`]).
+pub struct Partition<const START: u32, const SIZE: usize> {
     /// The flash handle the partition was minted from.
-    flash: Efr32s2Flash,
+    flash: Flash,
 }
 
 impl NorFlashError for Error {
@@ -116,7 +114,7 @@ impl NorFlashError for Error {
     }
 }
 
-impl Efr32s2Flash {
+impl Flash {
     /// The handle, handed out once by
     /// [`crate::peripherals::Peripherals::take`].
     pub(crate) const fn new() -> Self { Self { _private: () } }
@@ -132,11 +130,11 @@ impl Efr32s2Flash {
     }
 }
 
-impl ErrorType for Efr32s2Flash {
+impl ErrorType for Flash {
     type Error = Error;
 }
 
-impl ReadNorFlash for Efr32s2Flash {
+impl ReadNorFlash for Flash {
     const READ_SIZE: usize = 1;
 
     #[inline]
@@ -153,7 +151,7 @@ impl ReadNorFlash for Efr32s2Flash {
     }
 }
 
-impl NorFlash for Efr32s2Flash {
+impl NorFlash for Flash {
     const ERASE_SIZE: usize = FLASH_PAGE_SIZE;
     const WRITE_SIZE: usize = 4;
 
@@ -199,7 +197,7 @@ impl NorFlash for Efr32s2Flash {
     }
 }
 
-impl<const START: u32, const SIZE: usize> FlashPartition<START, SIZE> {
+impl<const START: u32, const SIZE: usize> Partition<START, SIZE> {
     /// The partition's bounds, checked when a partition is minted.
     const VALID: () = {
         assert!(SIZE > 0, "a partition is not empty");
@@ -214,12 +212,12 @@ impl<const START: u32, const SIZE: usize> FlashPartition<START, SIZE> {
     ///
     /// The caller (the product's flash split) must guarantee that no other
     /// live owner issues MSC operations inside `[START, START + SIZE)`, i.e.
-    /// partitions minted from one [`Efr32s2Flash`] are pairwise disjoint.
+    /// partitions minted from one [`Flash`] are pairwise disjoint.
     #[inline]
     #[must_use = "the partition is only minted"]
     pub const unsafe fn new_unchecked() -> Self {
         let () = Self::VALID;
-        Self { flash: Efr32s2Flash::new() }
+        Self { flash: Flash::new() }
     }
 
     /// The flash offset of partition offset `offset`, if
@@ -230,12 +228,12 @@ impl<const START: u32, const SIZE: usize> FlashPartition<START, SIZE> {
     }
 }
 
-impl<const START: u32, const SIZE: usize> ErrorType for FlashPartition<START, SIZE> {
+impl<const START: u32, const SIZE: usize> ErrorType for Partition<START, SIZE> {
     type Error = Error;
 }
 
-impl<const START: u32, const SIZE: usize> ReadNorFlash for FlashPartition<START, SIZE> {
-    const READ_SIZE: usize = Efr32s2Flash::READ_SIZE;
+impl<const START: u32, const SIZE: usize> ReadNorFlash for Partition<START, SIZE> {
+    const READ_SIZE: usize = Flash::READ_SIZE;
 
     #[inline]
     fn capacity(&self) -> usize { SIZE }
@@ -246,9 +244,9 @@ impl<const START: u32, const SIZE: usize> ReadNorFlash for FlashPartition<START,
     }
 }
 
-impl<const START: u32, const SIZE: usize> NorFlash for FlashPartition<START, SIZE> {
-    const ERASE_SIZE: usize = Efr32s2Flash::ERASE_SIZE;
-    const WRITE_SIZE: usize = Efr32s2Flash::WRITE_SIZE;
+impl<const START: u32, const SIZE: usize> NorFlash for Partition<START, SIZE> {
+    const ERASE_SIZE: usize = Flash::ERASE_SIZE;
+    const WRITE_SIZE: usize = Flash::WRITE_SIZE;
 
     #[inline]
     fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
@@ -396,10 +394,10 @@ fn wait_series2_ready_ram() -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, FlashPartition};
+    use super::{Error, Partition};
     use embedded_storage::nor_flash::ReadNorFlash as _;
 
-    type Window = FlashPartition<0x000F_4000, 0x4000>;
+    type Window = Partition<0x000F_4000, 0x4000>;
 
     #[test]
     fn partition_offsets_stay_inside_their_window() {

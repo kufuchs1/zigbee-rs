@@ -119,9 +119,8 @@ static mut TRNG_DMA: TrngDma = TrngDma::ZERO;
 
 /// Why a TRNG request failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::module_name_repetitions, reason = "public name used by zigbee-mac's EFR32 backend")]
-#[expect(clippy::exhaustive_enums, reason = "zigbee-mac's EFR32 backend maps every error exhaustively")]
-pub enum SeError {
+#[non_exhaustive]
+pub enum Error {
     /// Another caller holds the mailbox.
     Busy,
     /// The mailbox reported `TX_STATUS.TXERROR` / `RX_STATUS.RXERROR`.
@@ -155,7 +154,7 @@ struct DataTransfer {
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 struct Fault {
     /// The error reported to the caller.
-    error:     SeError,
+    error:     Error,
     /// The command was submitted and its completion is unknown.
     in_flight: bool,
 }
@@ -202,13 +201,13 @@ pub(crate) trait SeBus {
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 impl Fault {
     /// A failure before the command was submitted.
-    const fn before_submit(error: SeError) -> Self { Self { error, in_flight: false } }
+    const fn before_submit(error: Error) -> Self { Self { error, in_flight: false } }
 
     /// A failure after the SE answered.
-    const fn completed(error: SeError) -> Self { Self { error, in_flight: false } }
+    const fn completed(error: Error) -> Self { Self { error, in_flight: false } }
 
     /// A failure while the command may still run.
-    const fn in_flight(error: SeError) -> Self { Self { error, in_flight: true } }
+    const fn in_flight(error: Error) -> Self { Self { error, in_flight: true } }
 }
 
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
@@ -217,14 +216,14 @@ impl MailboxLock {
     pub(crate) fn is_poisoned(&self) -> bool { self.poisoned.load(Ordering::Acquire) }
 
     /// Take the mailbox for one request.
-    pub(crate) fn lock(&self) -> Result<(), SeError> {
+    pub(crate) fn lock(&self) -> Result<(), Error> {
         if self.poisoned.load(Ordering::Acquire) {
-            return Err(SeError::Poisoned);
+            return Err(Error::Poisoned);
         }
         if self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             Ok(())
         } else {
-            Err(SeError::Busy)
+            Err(Error::Busy)
         }
     }
 
@@ -283,14 +282,14 @@ fn dma_fence() {
 
 /// Poll `done` up to `iterations` times.
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
-fn poll(iterations: u32, mut done: impl FnMut() -> bool) -> Result<(), SeError> {
+fn poll(iterations: u32, mut done: impl FnMut() -> bool) -> Result<(), Error> {
     for _ in 0..iterations {
         if done() {
             return Ok(());
         }
         hint::spin_loop();
     }
-    Err(SeError::Timeout)
+    Err(Error::Timeout)
 }
 
 /// The descriptor of the DMA area at `dma`.
@@ -324,13 +323,13 @@ unsafe fn wipe(dma: *mut TrngDma) {
 ///
 /// # Errors
 ///
-/// [`SeError::Busy`] while another caller holds the mailbox,
-/// [`SeError::Poisoned`] after an unanswered command,
-/// [`SeError::Timeout`], [`SeError::MailboxError`] and
-/// [`SeError::Response`] for a command that failed.
+/// [`Error::Busy`] while another caller holds the mailbox,
+/// [`Error::Poisoned`] after an unanswered command,
+/// [`Error::Timeout`], [`Error::MailboxError`] and
+/// [`Error::Response`] for a command that failed.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
-pub fn fill_random(output: &mut [u8]) -> Result<(), SeError> {
+pub fn fill_random(output: &mut [u8]) -> Result<(), Error> {
     // SAFETY: `TRNG_DMA` is a static used only here, under `MAILBOX`.
     unsafe { fill_random_with(&mut Mmio, &MAILBOX, &raw mut TRNG_DMA, TIMEOUT_POLLS, output) }
 }
@@ -339,16 +338,16 @@ pub fn fill_random(output: &mut [u8]) -> Result<(), SeError> {
 ///
 /// # Errors
 ///
-/// Always [`SeError::Unavailable`]; `output` is zeroed.
+/// Always [`Error::Unavailable`]; `output` is zeroed.
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[inline]
-pub fn fill_random(output: &mut [u8]) -> Result<(), SeError> {
+pub fn fill_random(output: &mut [u8]) -> Result<(), Error> {
     output.fill(0);
-    Err(SeError::Unavailable)
+    Err(Error::Unavailable)
 }
 
 /// Whether an unanswered (or refused) command has poisoned the SE
-/// mailbox: every later request fails with [`SeError::Poisoned`] until
+/// mailbox: every later request fails with [`Error::Poisoned`] until
 /// the chip resets. A cheap flag read, meant for the product's main loop.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
@@ -376,7 +375,7 @@ unsafe fn fill_random_with<B>(
     dma: *mut TrngDma,
     timeout: u32,
     output: &mut [u8],
-) -> Result<(), SeError>
+) -> Result<(), Error>
 where
     B: SeBus,
 {
@@ -462,17 +461,17 @@ where
     }
     if bus.read(TX_STATUS) & TX_STATUS_TXERROR != 0 {
         // Whether the SE will still run the command is unknown.
-        return Err(Fault::in_flight(SeError::MailboxError));
+        return Err(Fault::in_flight(Error::MailboxError));
     }
     poll(timeout, || bus.read(RX_STATUS) & RX_STATUS_RXINT != 0).map_err(Fault::in_flight)?;
     let rx_status = bus.read(RX_STATUS);
     let response = (bus.read(RX_HEADER) & RESPONSE_MASK) >> 16_u32;
     dma_fence();
     if rx_status & RX_STATUS_RXERROR != 0 {
-        return Err(Fault::completed(SeError::MailboxError));
+        return Err(Fault::completed(Error::MailboxError));
     }
     if response != 0 {
-        return Err(Fault::completed(SeError::Response(response.truncate())));
+        return Err(Fault::completed(Error::Response(response.truncate())));
     }
     Ok(())
 }
@@ -488,6 +487,7 @@ mod tests {
         DATATRANSFER_REALIGN,
         DATATRANSFER_STOP,
         DataTransfer,
+        Error,
         FIFO,
         MailboxLock,
         RX_HEADER,
@@ -495,7 +495,6 @@ mod tests {
         RX_STATUS_RXERROR,
         RX_STATUS_RXINT,
         SeBus,
-        SeError,
         TX_HEADER,
         TX_STATUS,
         TX_STATUS_TXERROR,
@@ -692,7 +691,7 @@ mod tests {
     fn leaked_dma() -> *mut TrngDma { Box::leak(Box::new(TrngDma::ZERO)) }
 
     /// [`fill_random_with`] on the model with a short timeout.
-    fn fill(model: &mut Model, lock: &MailboxLock, dma: *mut TrngDma, out: &mut [u8]) -> Result<(), SeError> {
+    fn fill(model: &mut Model, lock: &MailboxLock, dma: *mut TrngDma, out: &mut [u8]) -> Result<(), Error> {
         // SAFETY: `dma` is leaked (lives forever) and only used under `lock`.
         unsafe { fill_random_with(model, lock, dma, 50, out) }
     }
@@ -740,7 +739,7 @@ mod tests {
         let mut model = Model::new(dma);
         model.answer = Answer::Never;
         let mut out = [0xAA_u8; 16];
-        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(SeError::Timeout));
+        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(Error::Timeout));
         // Nothing published, the mailbox is poisoned and released.
         assert_eq!(out, [0; 16]);
         assert!(lock.is_poisoned());
@@ -758,12 +757,12 @@ mod tests {
         // the DMA area, and the stale response is never consumed.
         model.answer = Answer::Now;
         let mut again = [0x55_u8; 8];
-        assert_eq!(fill(&mut model, &lock, dma, &mut again), Err(SeError::Poisoned));
+        assert_eq!(fill(&mut model, &lock, dma, &mut again), Err(Error::Poisoned));
         assert_eq!(again, [0; 8]);
         assert_eq!(model.commands, 1);
         assert!(model.rx_ready);
         assert_eq!(dma_words(dma), words);
-        assert_eq!(lock.lock(), Err(SeError::Poisoned));
+        assert_eq!(lock.lock(), Err(Error::Poisoned));
     }
 
     #[test]
@@ -773,7 +772,7 @@ mod tests {
         let mut model = Model::new(dma);
         model.answer = Answer::TxError;
         let mut out = [0xAA_u8; 4];
-        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(SeError::MailboxError));
+        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(Error::MailboxError));
         assert_eq!(out, [0; 4]);
         assert!(lock.is_poisoned());
     }
@@ -785,7 +784,7 @@ mod tests {
         let mut model = Model::new(dma);
         model.tx_busy = true;
         let mut out = [0xAA_u8; 4];
-        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(SeError::Timeout));
+        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(Error::Timeout));
         assert_eq!(out, [0; 4]);
         assert_eq!(model.commands, 0);
         // Nothing was submitted, so nothing can complete late.
@@ -796,7 +795,7 @@ mod tests {
 
     #[test]
     fn se_errors_publish_nothing_and_keep_the_mailbox_usable() {
-        for (answer, error) in [(Answer::Response(5), SeError::Response(5)), (Answer::RxError, SeError::MailboxError)] {
+        for (answer, error) in [(Answer::Response(5), Error::Response(5)), (Answer::RxError, Error::MailboxError)] {
             let dma = leaked_dma();
             let lock = MailboxLock::new();
             let mut model = Model::new(dma);
@@ -832,7 +831,7 @@ mod tests {
         let mut model = Model::new(dma);
         assert_eq!(lock.lock(), Ok(()));
         let mut out = [0xAA_u8; 4];
-        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(SeError::Busy));
+        assert_eq!(fill(&mut model, &lock, dma, &mut out), Err(Error::Busy));
         assert_eq!(out, [0; 4]);
         assert_eq!(model.commands, 0);
         lock.unlock();
@@ -842,7 +841,7 @@ mod tests {
     #[test]
     fn host_build_has_no_entropy() {
         let mut out = [0xAA_u8; 8];
-        assert_eq!(fill_random(&mut out), Err(SeError::Unavailable));
+        assert_eq!(fill_random(&mut out), Err(Error::Unavailable));
         assert_eq!(out, [0; 8]);
         assert!(!is_poisoned());
     }
@@ -850,10 +849,10 @@ mod tests {
     #[test]
     fn only_an_unanswered_or_refused_command_poisons() {
         for (answer, result, poisons) in [
-            (Answer::Never, Err(SeError::Timeout), true),
-            (Answer::TxError, Err(SeError::MailboxError), true),
-            (Answer::Response(5), Err(SeError::Response(5)), false),
-            (Answer::RxError, Err(SeError::MailboxError), false),
+            (Answer::Never, Err(Error::Timeout), true),
+            (Answer::TxError, Err(Error::MailboxError), true),
+            (Answer::Response(5), Err(Error::Response(5)), false),
+            (Answer::RxError, Err(Error::MailboxError), false),
             (Answer::Now, Ok(()), false),
         ] {
             let dma = leaked_dma();

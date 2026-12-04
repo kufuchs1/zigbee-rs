@@ -103,7 +103,7 @@ pub const MAX_FRAME: usize = MAX_PSDU - 2;
 
 /// Calibrated transmit-power range of this chip in whole dBm `(min, max)`;
 /// `(0, 0)` when the chip has no validated PA table or the radio is not
-/// supported in this build (`RadioToken::init` returns `Unsupported`).
+/// supported in this build (`Token::init` returns `Unsupported`).
 pub const TX_POWER_RANGE_DBM: (i8, i8) = match (chip::TX_POWER.first(), chip::TX_POWER.last()) {
     (Some(first), Some(last)) if chip::SUPPORTED => {
         (i32::from(first.0).strict_div(10).truncate(), i32::from(last.0).strict_div(10).truncate())
@@ -130,8 +130,7 @@ pub const CCA_US: u32 = 8 * SYMBOL_US;
 pub const ACK_WAIT_US: u32 = 54 * SYMBOL_US;
 
 /// The register layout of the die built for.
-#[expect(clippy::min_ident_chars, reason = "`isr_ack.rs` (outside this step) imports it by this name")]
-const L: Layout = chip::LAYOUT;
+const REGS: Layout = chip::LAYOUT;
 
 // Offsets identical on xG21 and xG22.
 /// `FRC.STATUS` offset.
@@ -509,13 +508,8 @@ impl RacState {
 
 /// Why a radio operation failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    clippy::module_name_repetitions,
-    reason = "zigbee-mac matches every variant by this name; the wildcard arm and a rename belong to the integration \
-              step"
-)]
-pub enum RadioError {
+#[non_exhaustive]
+pub enum Error {
     /// CSMA-CA gave up (`CHANNEL_ACCESS_FAILURE`).
     ChannelBusy,
     /// The frame is longer than [`MAX_FRAME`].
@@ -580,10 +574,7 @@ pub struct TxOutcome {
 
 /// Local addressing used for software auto-ACK of received frames.
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-mac builds it with a struct literal; a constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct AckFilter {
     /// Our extended address, as `u64::from_le_bytes` of the over-the-air
     /// bytes.
@@ -592,6 +583,16 @@ pub struct AckFilter {
     pub pan_id:           Option<u16>,
     /// Our short address.
     pub short_address:    Option<u16>,
+}
+
+impl AckFilter {
+    /// A filter that acknowledges frames for `extended_address`, or for
+    /// `short_address` in `pan_id`; `None` leaves that address out.
+    #[inline]
+    #[must_use = "the filter is only built"]
+    pub const fn new(extended_address: Option<u64>, pan_id: Option<u16>, short_address: Option<u16>) -> Self {
+        Self { extended_address, pan_id, short_address }
+    }
 }
 
 /// A child address in the Frame Pending source-match table.
@@ -606,10 +607,7 @@ pub enum FpAddress {
 
 /// Why [`Radio::set_frame_pending`] refused an address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-mac matches every variant; the wildcard arm belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum FpError {
     /// Broadcast/reserved short address or all-zero/all-ones extended
     /// address.
@@ -673,7 +671,7 @@ struct RxRam(UnsafeCell<[u8; RX_BUF_BYTES]>);
 
 // SAFETY: BUFC writes these through DMA; the CPU writes TX_RAM only via BUFC
 // WRITEDATA and reads RX_RAM only (volatile) for bytes that BUFC STATUS has
-// already reported available. The singleton `RadioToken` guarantees a single
+// already reported available. The singleton `Token` guarantees a single
 // owner.
 unsafe impl Sync for TxRam {}
 
@@ -681,32 +679,28 @@ unsafe impl Sync for TxRam {}
 unsafe impl Sync for RxRam {}
 
 /// Exclusive ownership of the radio blocks (RAC/FRC/MODEM/AGC/SYNTH/BUFC).
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-mac and kufuchs1/pmg24_rust name it `radio::RadioToken`; a rename belongs to the integration step"
-)]
-pub struct RadioToken {
+pub struct Token {
     /// Only [`crate::peripherals::Peripherals::take`] makes one.
     _private: (),
 }
 
-impl RadioToken {
+impl Token {
     /// Program the 802.15.4 PHY and return an idle radio on channel 11.
     ///
     /// Requires the HFXO to be running (radio reference clock).
     ///
     /// # Errors
     ///
-    /// [`RadioError::Unsupported`] without validated tables for this die
-    /// and crystal, [`RadioError::Shutdown`] when the radio state machine
+    /// [`Error::Unsupported`] without validated tables for this die
+    /// and crystal, [`Error::Shutdown`] when the radio state machine
     /// does not start, and the errors of [`Radio::set_channel`].
     #[inline]
-    pub fn init(self) -> Result<Radio, RadioError> {
+    pub fn init(self) -> Result<Radio, Error> {
         // `black_box`: an unsupported die must fail at run time without
         // letting the optimiser prune everything downstream of radio init,
         // so the image still links (and is sized) like a working one.
         if !black_box(chip::SUPPORTED) {
-            return Err(RadioError::Unsupported);
+            return Err(Error::Unsupported);
         }
         enable_cycle_counter();
         program_phy();
@@ -720,7 +714,7 @@ impl RadioToken {
             power_ddbm:        0,
             rng:               seed(),
             rx_enabled:        false,
-            stats:             RadioStats::default(),
+            stats:             Stats::default(),
         };
         apply_state(&chip::IDLE);
         #[cfg(feature = "isr-ack")]
@@ -737,11 +731,7 @@ impl RadioToken {
 /// Debug counters.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-mac names it `radio::RadioStats`; a rename belongs to the integration step"
-)]
-pub struct RadioStats {
+pub struct Stats {
     /// Software ACKs sent.
     pub acks_sent:      u32,
     /// Frames received.
@@ -761,7 +751,7 @@ pub struct RadioStats {
 /// Initialized 802.15.4 radio.
 pub struct Radio {
     /// The radio's ownership.
-    _token:            RadioToken,
+    _token:            Token,
     /// Addresses the software auto-ACK answers.
     ack_filter:        AckFilter,
     /// CCA reports a busy channel at this RSSI and above.
@@ -777,7 +767,7 @@ pub struct Radio {
     /// RX search is on.
     rx_enabled:        bool,
     /// Debug counters ([`Radio::stats`]).
-    stats:             RadioStats,
+    stats:             Stats,
 }
 
 impl Radio {
@@ -799,7 +789,7 @@ impl Radio {
     ///
     /// The errors of [`Radio::rx_on`].
     #[inline]
-    pub fn cca(&mut self) -> Result<bool, RadioError> {
+    pub fn cca(&mut self) -> Result<bool, Error> {
         radio_op!(self, {
             // The AGC needs a few us after RX entry before RSSI is valid.
             let deadline = Deadline::after_us(CCA_US * 2);
@@ -836,7 +826,7 @@ impl Radio {
     ///
     /// The errors of [`Radio::rx_on`].
     #[inline]
-    pub fn energy_detect(&mut self, duration_us: u32) -> Result<Option<i8>, RadioError> {
+    pub fn energy_detect(&mut self, duration_us: u32) -> Result<Option<i8>, Error> {
         radio_op!(self, {
             self.rx_on()?;
             let deadline = Deadline::after_us(duration_us);
@@ -868,15 +858,15 @@ impl Radio {
     fn force_off(&mut self) -> bool {
         self.rx_enabled = false;
         // SAFETY: `RAC.RXENSRCEN`, a radio register.
-        unsafe { write(L.rac + RAC_RXENSRCEN, 0) }
+        unsafe { write(REGS.rac + RAC_RXENSRCEN, 0) }
         // SAFETY: `RAC.CMD`, a radio register.
-        unsafe { write(L.rac + RAC_CMD, RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN) }
+        unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN) }
         self.service_overflow();
         if wait_off_releasing(200) {
             return true;
         }
         // SAFETY: `FRC.CMD`, a radio register.
-        unsafe { write(L.frc + FRC_CMD, FRC_CMD_RXABORT) }
+        unsafe { write(REGS.frc + FRC_CMD, FRC_CMD_RXABORT) }
         self.service_overflow();
         wait_off_releasing(200)
     }
@@ -886,7 +876,7 @@ impl Radio {
     #[must_use = "the status is only read"]
     pub fn frc_status(&self) -> u32 {
         // SAFETY: `FRC.STATUS`, a radio register.
-        unsafe { read(L.frc + FRC_STATUS) }
+        unsafe { read(REGS.frc + FRC_STATUS) }
     }
 
     /// Stop RX/TX and power the analog front end down. Already received
@@ -896,7 +886,7 @@ impl Radio {
         radio_op!(self, {
             self.force_off();
             // SAFETY: `SYNTH.CMD`, a radio register.
-            unsafe { write(L.synth + SYNTH_CMD, SYNTH_CMD_STOP) }
+            unsafe { write(REGS.synth + SYNTH_CMD, SYNTH_CMD_STOP) }
             apply_state(&chip::IDLE);
         });
     }
@@ -1033,10 +1023,10 @@ impl Radio {
     ///
     /// # Errors
     ///
-    /// [`RadioError::Shutdown`] when the radio state machine does not
+    /// [`Error::Shutdown`] when the radio state machine does not
     /// start, and the errors of [`Radio::set_channel`].
     #[inline]
-    pub fn resume(&mut self) -> Result<(), RadioError> {
+    pub fn resume(&mut self) -> Result<(), Error> {
         radio_op!(self, {
             self.rx_enabled = false;
             program_phy();
@@ -1053,7 +1043,7 @@ impl Radio {
     #[must_use = "the RSSI is only read"]
     pub fn rssi_dbm(&self) -> Option<i8> {
         // SAFETY: `AGC.RSSI`, a radio register.
-        rssi_from_reg(unsafe { read(L.agc + L.agc_rssi) })
+        rssi_from_reg(unsafe { read(REGS.agc + REGS.agc_rssi) })
     }
 
     /// Bytes queued in the RX buffer (debug).
@@ -1069,9 +1059,9 @@ impl Radio {
     ///
     /// # Errors
     ///
-    /// [`RadioError::SynthLock`] when the warm-up does not lock.
+    /// [`Error::SynthLock`] when the warm-up does not lock.
     #[inline]
-    pub fn rx_on(&mut self) -> Result<(), RadioError> {
+    pub fn rx_on(&mut self) -> Result<(), Error> {
         radio_op!(self, {
             if self.rx_enabled {
                 return Ok(());
@@ -1095,7 +1085,7 @@ impl Radio {
     ///
     /// The errors of [`Radio::transmit`].
     #[inline]
-    pub fn send_ack(&mut self, sequence: u8, frame_pending: bool) -> Result<(), RadioError> {
+    pub fn send_ack(&mut self, sequence: u8, frame_pending: bool) -> Result<(), Error> {
         radio_op!(self, {
             let ack = [0x02 | u8::from(frame_pending).strict_shl(4), 0x00, sequence];
             self.transmit(&ack)?;
@@ -1111,17 +1101,17 @@ impl Radio {
     #[inline(never)]
     fn service_overflow(&mut self) {
         // SAFETY: `FRC.IF`, a radio register.
-        let flags = unsafe { read(L.frc + FRC_IF) };
+        let flags = unsafe { read(REGS.frc + FRC_IF) };
         if flags & FRC_IF_RXOF != 0 || rac_state_raw() == RacState::RxOverflow {
             self.stats.rx_overflows = self.stats.rx_overflows.wrapping_add(1);
             // SAFETY: `FRC.CMD`, a radio register.
-            unsafe { write(L.frc + FRC_CMD, FRC_CMD_RXABORT) }
+            unsafe { write(REGS.frc + FRC_CMD, FRC_CMD_RXABORT) }
             // SAFETY: BUFC buffer 1's `CMD`, a radio register.
             unsafe { write(RX_BUF + BUF_CMD, BUF_CMD_CLEAR) }
             // SAFETY: `RAC.CMD`, a radio register.
-            unsafe { write(L.rac + RAC_CMD, RAC_CMD_CLEARRXOVERFLOW) }
+            unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_CLEARRXOVERFLOW) }
             // SAFETY: the clear alias of `FRC.IF`.
-            unsafe { write(L.frc + FRC_IF + CLR, FRC_IF_RXOF) }
+            unsafe { write(REGS.frc + FRC_IF + CLR, FRC_IF_RXOF) }
         }
     }
 
@@ -1145,17 +1135,17 @@ impl Radio {
     ///
     /// # Errors
     ///
-    /// [`RadioError::InvalidChannel`] outside 11..=26, and the errors of
+    /// [`Error::InvalidChannel`] outside 11..=26, and the errors of
     /// [`Radio::rx_on`] when RX restarts.
     #[inline]
-    pub fn set_channel(&mut self, channel: u8) -> Result<(), RadioError> {
+    pub fn set_channel(&mut self, channel: u8) -> Result<(), Error> {
         radio_op!(self, {
-            let freq = synth_freq(channel).ok_or(RadioError::InvalidChannel)?;
+            let freq = synth_freq(channel).ok_or(Error::InvalidChannel)?;
             let was_rx = self.rx_enabled;
             self.idle();
             chip::select_channel(channel);
             // SAFETY: `SYNTH.FREQ`, a radio register (the contract of `write`).
-            unsafe { write(L.synth + SYNTH_FREQ, freq) }
+            unsafe { write(REGS.synth + SYNTH_FREQ, freq) }
             self.channel = channel;
             if was_rx {
                 self.rx_on()?;
@@ -1202,16 +1192,16 @@ impl Radio {
     }
 
     /// Warm up RX search from `OFF`; the receiver is idle again on failure.
-    fn start_rx(&mut self) -> Result<(), RadioError> {
+    fn start_rx(&mut self) -> Result<(), Error> {
         if rac_state_raw() != RacState::Off && !self.force_off() {
             self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
-            return Err(RadioError::SynthLock);
+            return Err(Error::SynthLock);
         }
         apply_state(&chip::RX);
         chip::seq_arm(Warm::Rx);
         // SAFETY: `RAC.RXENSRCEN`, a radio register.
-        unsafe { write(L.rac + RAC_RXENSRCEN, RAC_SWRXEN) }
-        let Some(slot) = self.fcal_slot(0) else { return Err(RadioError::InvalidChannel) };
+        unsafe { write(REGS.rac + RAC_RXENSRCEN, RAC_SWRXEN) }
+        let Some(slot) = self.fcal_slot(0) else { return Err(Error::InvalidChannel) };
         let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot);
         if result.is_err() {
             self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
@@ -1223,19 +1213,14 @@ impl Radio {
     /// Debug counters since init.
     #[inline]
     #[must_use = "the counters are only read"]
-    #[expect(
-        clippy::missing_const_for_fn,
-        reason = "a const `stats` makes zigbee-mac's `radio_stats` a const candidate, which fails its clippy; both \
-                  become const in the integration step"
-    )]
-    pub fn stats(&self) -> RadioStats { self.stats }
+    pub const fn stats(&self) -> Stats { self.stats }
 
     /// SYNTH status (debug).
     #[inline]
     #[must_use = "the status is only read"]
     pub fn synth_status(&self) -> u32 {
         // SAFETY: `SYNTH.STATUS`, a radio register.
-        unsafe { read(L.synth + SYNTH_STATUS) }
+        unsafe { read(REGS.synth + SYNTH_STATUS) }
     }
 
     /// Transmit `frame` (MHR + payload, without FCS) immediately, without
@@ -1244,14 +1229,14 @@ impl Radio {
     ///
     /// # Errors
     ///
-    /// [`RadioError::FrameTooLong`] above [`MAX_FRAME`],
-    /// [`RadioError::TxTimeout`] or [`RadioError::SynthLock`] when the
+    /// [`Error::FrameTooLong`] above [`MAX_FRAME`],
+    /// [`Error::TxTimeout`] or [`Error::SynthLock`] when the
     /// transmission fails, and the errors of [`Radio::rx_on`].
     #[inline]
-    pub fn transmit(&mut self, frame: &[u8]) -> Result<(), RadioError> {
+    pub fn transmit(&mut self, frame: &[u8]) -> Result<(), Error> {
         radio_op!(self, {
             if frame.len() > MAX_FRAME {
-                return Err(RadioError::FrameTooLong);
+                return Err(Error::FrameTooLong);
             }
             let resume_rx = self.rx_enabled;
             let result = self.transmit_raw(frame);
@@ -1268,20 +1253,20 @@ impl Radio {
     ///
     /// This is the single-attempt primitive a MAC layer's CSMA-CA and retry
     /// loop drives (`SoftMacCore` with `AckWaitTx`). A busy channel returns
-    /// [`RadioError::ChannelBusy`] without transmitting; a missing ACK
-    /// returns [`RadioError::NoAck`]. Leaves the receiver on afterwards.
+    /// [`Error::ChannelBusy`] without transmitting; a missing ACK
+    /// returns [`Error::NoAck`]. Leaves the receiver on afterwards.
     /// Frames received while waiting for the ACK stay queued for
     /// [`receive`](Self::receive).
     ///
     /// # Errors
     ///
-    /// [`RadioError::FrameTooLong`], [`RadioError::ChannelBusy`],
-    /// [`RadioError::NoAck`], and the errors of [`Radio::transmit`].
+    /// [`Error::FrameTooLong`], [`Error::ChannelBusy`],
+    /// [`Error::NoAck`], and the errors of [`Radio::transmit`].
     #[inline]
-    pub fn transmit_cca(&mut self, frame: &[u8]) -> Result<TxOutcome, RadioError> {
+    pub fn transmit_cca(&mut self, frame: &[u8]) -> Result<TxOutcome, Error> {
         radio_op!(self, {
             if frame.len() > MAX_FRAME {
-                return Err(RadioError::FrameTooLong);
+                return Err(Error::FrameTooLong);
             }
             // Nothing drains the RX buffer while the MAC waits before a TX
             // (e.g. RREQ relay jitter). A receiver left in RXOVERFLOW has no
@@ -1289,7 +1274,7 @@ impl Radio {
             self.service_overflow();
             self.rx_on()?;
             if !self.cca()? {
-                return Err(RadioError::ChannelBusy);
+                return Err(Error::ChannelBusy);
             }
             let ack_requested = frame.len() >= 3 && frame.first().is_some_and(|&fcf0| fcf0 & 0x20 != 0);
             let sequence = frame.get(2).copied().unwrap_or(0);
@@ -1309,7 +1294,7 @@ impl Radio {
                     return Ok(TxOutcome { ack_frame_pending: Some(found) });
                 }
                 if deadline.expired() {
-                    return Err(RadioError::NoAck);
+                    return Err(Error::NoAck);
                 }
             }
         })
@@ -1321,10 +1306,10 @@ impl Radio {
     ///
     /// # Errors
     ///
-    /// The errors of [`Radio::transmit_cca`]; [`RadioError::ChannelBusy`]
+    /// The errors of [`Radio::transmit_cca`]; [`Error::ChannelBusy`]
     /// after `max_backoffs` busy assessments.
     #[inline]
-    pub fn transmit_csma(&mut self, frame: &[u8], csma: CsmaConfig) -> Result<TxOutcome, RadioError> {
+    pub fn transmit_csma(&mut self, frame: &[u8], csma: CsmaConfig) -> Result<TxOutcome, Error> {
         radio_op!(self, {
             let mut be = csma.min_be;
             let mut backoffs = 0_u8;
@@ -1333,12 +1318,12 @@ impl Radio {
                 self.rx_on()?;
                 spin_cycles(us_to_cycles(slots.strict_mul(UNIT_BACKOFF_US)));
                 match self.transmit_cca(frame) {
-                    Err(RadioError::ChannelBusy) => {},
+                    Err(Error::ChannelBusy) => {},
                     other => return other,
                 }
                 backoffs = backoffs.strict_add(1);
                 if backoffs > csma.max_backoffs {
-                    return Err(RadioError::ChannelBusy);
+                    return Err(Error::ChannelBusy);
                 }
                 be = be.saturating_add(1).min(csma.max_be);
             }
@@ -1347,17 +1332,17 @@ impl Radio {
 
     /// Transmit `frame` (at most [`MAX_FRAME`] bytes) from `OFF` and wait
     /// for the end of the transmission.
-    fn transmit_raw(&mut self, frame: &[u8]) -> Result<(), RadioError> {
+    fn transmit_raw(&mut self, frame: &[u8]) -> Result<(), Error> {
         // Leave RX without discarding already stored frames; a frame
         // still arriving is aborted since the caller decided to transmit.
         if !self.force_off() {
             self.idle();
             self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
-            return Err(RadioError::TxTimeout);
+            return Err(Error::TxTimeout);
         }
 
         // The PHR: the PSDU length, with the FCS that FRC appends.
-        let Ok(phr) = u8::try_from(frame.len().strict_add(2)) else { return Err(RadioError::FrameTooLong) };
+        let Ok(phr) = u8::try_from(frame.len().strict_add(2)) else { return Err(Error::FrameTooLong) };
         // SAFETY: BUFC buffer 0's `CMD`, a radio register.
         unsafe { write(TX_BUF + BUF_CMD, BUF_CMD_CLEAR) }
         // SAFETY: its `WRITEDATA`; BUFC stores the byte in `TX_RAM`.
@@ -1367,21 +1352,21 @@ impl Radio {
             unsafe { write(TX_BUF + BUF_WRITEDATA, u32::from(byte)) }
         }
         // SAFETY: the clear alias of `FRC.IF`, a radio register.
-        unsafe { write(L.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF) }
+        unsafe { write(REGS.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF) }
         apply_state(&chip::TX);
         chip::tx_state_power(self.power_ddbm);
         chip::seq_arm(Warm::Tx);
         chip::seq_arm(Warm::TxPd);
         // SAFETY: `RAC.CMD`, a radio register.
-        unsafe { write(L.rac + RAC_CMD, RAC_CMD_TXEN) }
+        unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_TXEN) }
         let warmed = self
             .fcal_slot(1)
-            .map_or(Err(RadioError::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot));
+            .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot));
         if let Err(error) = warmed {
             self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
             self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
             // SAFETY: `RAC.CMD`, a radio register.
-            unsafe { write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) }
+            unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) }
             self.idle();
             return Err(error);
         }
@@ -1389,19 +1374,19 @@ impl Radio {
         let result = loop {
             service_sequencer();
             // SAFETY: `FRC.IF`, a radio register.
-            let flags = unsafe { read(L.frc + FRC_IF) };
+            let flags = unsafe { read(REGS.frc + FRC_IF) };
             if flags & FRC_IF_TXDONE != 0 {
                 break Ok(());
             }
             if flags & (FRC_IF_TXABORTED | FRC_IF_TXUF) != 0 || deadline.expired() {
-                break Err(RadioError::TxTimeout);
+                break Err(Error::TxTimeout);
             }
         };
         tx_power_down();
         // SAFETY: the clear alias of `FRC.IF`, a radio register.
-        unsafe { write(L.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF) }
+        unsafe { write(REGS.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF) }
         // SAFETY: `RAC.CMD`, a radio register.
-        unsafe { write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) }
+        unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) }
         let off_deadline = Deadline::after_us(200);
         while self.rac_state() != RacState::Off && !off_deadline.expired() {
             service_sequencer();
@@ -1487,7 +1472,7 @@ pub const fn tx_power_step_dbm(dbm: i8) -> i8 {
 /// The radio state machine's state code (`RAC.STATUS.STATE`, `[27:24]`).
 fn rac_state_code() -> u8 {
     // SAFETY: `RAC.STATUS`, a radio register.
-    let [_, _, _, high] = unsafe { read(L.rac + RAC_STATUS) }.to_le_bytes();
+    let [_, _, _, high] = unsafe { read(REGS.rac + RAC_STATUS) }.to_le_bytes();
     high & 0xF
 }
 
@@ -1521,9 +1506,9 @@ fn program_phy() {
     }
     // One trailer byte per frame: the frame RSSI in dBm.
     // SAFETY: `FRC.TRAILRXDATA`, a radio register.
-    unsafe { write(L.frc + FRC_TRAILRXDATA, FRC_TRAILRXDATA_RSSI) }
+    unsafe { write(REGS.frc + FRC_TRAILRXDATA, FRC_TRAILRXDATA_RSSI) }
     // SAFETY: `BUFC.EN`, a radio register.
-    unsafe { write(L.bufc + BUFC_EN, 1) }
+    unsafe { write(REGS.bufc + BUFC_EN, 1) }
     // SAFETY: BUFC buffer 0's `CTRL`, a radio register.
     unsafe { write(TX_BUF + BUF_CTRL, TX_BUF_SIZE_CODE) }
     // SAFETY: its `ADDR`: BUFC moves TX bytes through `TX_RAM`, which holds
@@ -1539,7 +1524,7 @@ fn program_phy() {
     // SAFETY: its `CMD`.
     unsafe { write(RX_BUF + BUF_CMD, BUF_CMD_CLEAR) }
     // SAFETY: the clear alias of `FRC.IF`, a radio register.
-    unsafe { write(L.frc + FRC_IF + CLR, u32::MAX) }
+    unsafe { write(REGS.frc + FRC_IF + CLR, u32::MAX) }
     // RX done and RX overflow raise `FRC`; the NVIC line is enabled when
     // the first `Radio` operation releases its lock.
     #[cfg(feature = "isr-ack")]
@@ -1548,9 +1533,9 @@ fn program_phy() {
     // from SHUTDOWN now and service every later state change from
     // the RAC_RSM interrupt (and from this driver's busy-waits).
     // SAFETY: the clear alias of `RAC.IF`, a radio register.
-    unsafe { write(L.rac + RAC_IF + CLR, u32::MAX) }
+    unsafe { write(REGS.rac + RAC_IF + CLR, u32::MAX) }
     // SAFETY: `RAC.IEN`, a radio register.
-    unsafe { write(L.rac + RAC_IEN, RAC_IF_STATECHANGE) }
+    unsafe { write(REGS.rac + RAC_IEN, RAC_IF_STATECHANGE) }
     chip::seq_init();
     // SAFETY: the NVIC's `ISER1`; the `RAC_RSM` handler is this module's.
     #[cfg(feature = "rt")]
@@ -1560,12 +1545,12 @@ fn program_phy() {
 }
 
 /// Wait (bounded) for the RSM to leave SHUTDOWN after [`program_phy`].
-fn leave_shutdown() -> Result<(), RadioError> {
+fn leave_shutdown() -> Result<(), Error> {
     let deadline = Deadline::after_us(200);
     while matches!(rac_state_raw(), RacState::Shutdown) {
         service_sequencer();
         if deadline.expired() {
-            return Err(RadioError::Shutdown);
+            return Err(Error::Shutdown);
         }
     }
     Ok(())
@@ -1575,7 +1560,7 @@ fn leave_shutdown() -> Result<(), RadioError> {
 #[cfg(feature = "isr-ack")]
 fn enable_frc_interrupts() {
     // SAFETY: `FRC.IEN`, a radio register.
-    unsafe { write(L.frc + FRC_IEN, FRC_IF_RXDONE | FRC_IF_RXOF) }
+    unsafe { write(REGS.frc + FRC_IEN, FRC_IF_RXDONE | FRC_IF_RXOF) }
 }
 
 /// Write the analog values of `state`.
@@ -1637,7 +1622,7 @@ fn release_warm(state: RacState, warm: Warm) {
 /// Wait for the RSM to reach `state` (a warm state held by
 /// [`service_sequencer`]), lock the synthesizer, then release the state.
 /// The warm state is released even on failure so the RSM can be disabled.
-fn warm_up(state: RacState, warm: Warm, rx_if: bool, cached: &mut u16) -> Result<(), RadioError> {
+fn warm_up(state: RacState, warm: Warm, rx_if: bool, cached: &mut u16) -> Result<(), Error> {
     enter_warm(state, warm)?;
     spin_cycles(us_to_cycles(WARM_SETTLE_US));
     let result = start_synth(rx_if, cached);
@@ -1651,7 +1636,7 @@ fn warm_up(state: RacState, warm: Warm, rx_if: bool, cached: &mut u16) -> Result
 /// Wait for the RSM to reach the held warm `state`; on timeout release it
 /// (so the RSM can be disabled) and record the stalled state. The
 /// synthesizer may start [`WARM_SETTLE_US`] after this returns.
-fn enter_warm(state: RacState, warm: Warm) -> Result<(), RadioError> {
+fn enter_warm(state: RacState, warm: Warm) -> Result<(), Error> {
     let deadline = Deadline::after_us(SYNTH_TIMEOUT_US);
     while rac_state_raw() != state {
         service_sequencer();
@@ -1663,7 +1648,7 @@ fn enter_warm(state: RacState, warm: Warm) -> Result<(), RadioError> {
                 stage: 1,
                 ..SynthDiag::default()
             });
-            return Err(RadioError::SynthLock);
+            return Err(Error::SynthLock);
         }
     }
     Ok(())
@@ -1716,14 +1701,14 @@ pub(crate) const fn locnt_target(freq: u32, iffreq_reg: u32, rx_if: bool) -> u32
 /// Count LO cycles over 2^NUMCYCLE reference periods.
 fn lo_count() -> Option<u32> {
     // SAFETY: the clear alias of `SYNTH.IF`, a radio register.
-    unsafe { write(L.synth + SYNTH_IF + CLR, SYNTH_IF_LOCNTDONE) }
+    unsafe { write(REGS.synth + SYNTH_IF + CLR, SYNTH_IF_LOCNTDONE) }
     // SAFETY: `SYNTH.LOCNTCTRL`, a radio register.
-    unsafe { write(L.synth + SYNTH_LOCNTCTRL, LOCNT_BASE | LOCNT_CLEAR) }
+    unsafe { write(REGS.synth + SYNTH_LOCNTCTRL, LOCNT_BASE | LOCNT_CLEAR) }
     // SAFETY: as above.
-    unsafe { write(L.synth + SYNTH_LOCNTCTRL, LOCNT_BASE | LOCNT_RUN) }
+    unsafe { write(REGS.synth + SYNTH_LOCNTCTRL, LOCNT_BASE | LOCNT_RUN) }
     let done_deadline = Deadline::after_us(20);
     // SAFETY: `SYNTH.IF`, a radio register.
-    while unsafe { read(L.synth + SYNTH_IF) } & SYNTH_IF_LOCNTDONE == 0 {
+    while unsafe { read(REGS.synth + SYNTH_IF) } & SYNTH_IF_LOCNTDONE == 0 {
         if done_deadline.expired() {
             return None;
         }
@@ -1731,11 +1716,11 @@ fn lo_count() -> Option<u32> {
     // READ latches the count across the LO clock domain; it shows up in
     // LOCNTSTATUS a few reference cycles later.
     // SAFETY: `SYNTH.LOCNTCTRL`, a radio register.
-    unsafe { write(L.synth + SYNTH_LOCNTCTRL, LOCNT_BASE | LOCNT_RUN | LOCNT_READ) }
+    unsafe { write(REGS.synth + SYNTH_LOCNTCTRL, LOCNT_BASE | LOCNT_RUN | LOCNT_READ) }
     let deadline = Deadline::after_us(10);
     loop {
         // SAFETY: `SYNTH.LOCNTSTATUS`, a radio register.
-        let status = unsafe { read(L.synth + SYNTH_LOCNTSTATUS) };
+        let status = unsafe { read(REGS.synth + SYNTH_LOCNTSTATUS) };
         let count = status & LOCNT_COUNT_MASK;
         if status & LOCNT_BUSY == 0 && count != 0 {
             return Some(count);
@@ -1759,7 +1744,7 @@ pub fn synth_diag() -> SynthDiag {
     }
 }
 
-/// Number of PHY configuration registers written by [`RadioToken::init`].
+/// Number of PHY configuration registers written by [`Token::init`].
 #[inline]
 #[must_use = "the count is only read"]
 pub const fn config_register_count() -> usize { chip::INIT.len() }
@@ -1792,15 +1777,15 @@ fn set_diag(diag: SynthDiag) {
 /// closed loop then counts within `LOCK_TOLERANCE` of the target; otherwise
 /// the full search runs. The cache cuts RX->TX turnaround (software ACK)
 /// by the ~11 search steps.
-fn start_synth(rx_if: bool, cached: &mut u16) -> Result<(), RadioError> {
+fn start_synth(rx_if: bool, cached: &mut u16) -> Result<(), Error> {
     // SAFETY: `SYNTH.CMD`, a radio register.
-    unsafe { write(L.synth + SYNTH_CMD, SYNTH_CMD_STOP) }
+    unsafe { write(REGS.synth + SYNTH_CMD, SYNTH_CMD_STOP) }
     // SAFETY: as above.
-    unsafe { write(L.synth + SYNTH_CMD, if rx_if { SYNTH_CMD_ENABLEIF } else { SYNTH_CMD_DISABLEIF }) }
+    unsafe { write(REGS.synth + SYNTH_CMD, if rx_if { SYNTH_CMD_ENABLEIF } else { SYNTH_CMD_DISABLEIF }) }
     // SAFETY: `SYNTH.FREQ`, a radio register.
-    let freq = unsafe { read(L.synth + SYNTH_FREQ) };
+    let freq = unsafe { read(REGS.synth + SYNTH_FREQ) };
     // SAFETY: `SYNTH.IFFREQ`, a radio register.
-    let iffreq = unsafe { read(L.synth + SYNTH_IFFREQ) };
+    let iffreq = unsafe { read(REGS.synth + SYNTH_IFFREQ) };
     let target = locnt_target(freq, iffreq, rx_if);
     let mut diag = SynthDiag { target, ..SynthDiag::default() };
     if *cached != 0 {
@@ -1813,22 +1798,22 @@ fn start_synth(rx_if: bool, cached: &mut u16) -> Result<(), RadioError> {
         }
         *cached = 0;
         // SAFETY: `SYNTH.CMD`, a radio register.
-        unsafe { write(L.synth + SYNTH_CMD, SYNTH_CMD_STOP) }
+        unsafe { write(REGS.synth + SYNTH_CMD, SYNTH_CMD_STOP) }
     }
     // Open-loop frequency falls monotonically with VCOTUNING: find the
     // smallest setting whose count does not exceed the target. The VCO
     // control voltage is pinned by the VCDAC meanwhile (see `search_vco`).
     // SAFETY: `SYNTH.VCDACCTRL`, a radio register.
-    let vcdac = unsafe { read(L.synth + SYNTH_VCDACCTRL) };
+    let vcdac = unsafe { read(REGS.synth + SYNTH_VCDACCTRL) };
     // SAFETY: as above.
-    unsafe { write(L.synth + SYNTH_VCDACCTRL, vcdac | VCDACCTRL_VCDACEN) }
+    unsafe { write(REGS.synth + SYNTH_VCDACCTRL, vcdac | VCDACCTRL_VCDACEN) }
     let found = search_vco(target, &mut diag);
     // SAFETY: as above.
-    unsafe { write(L.synth + SYNTH_VCDACCTRL, vcdac) }
+    unsafe { write(REGS.synth + SYNTH_VCDACCTRL, vcdac) }
     let Some(low) = found else {
         diag.stage = 2;
         set_diag(diag);
-        return Err(RadioError::SynthLock);
+        return Err(Error::SynthLock);
     };
     diag.tuning = low;
     if close_loop(target, low, &mut diag, SYNTH_TIMEOUT_US) {
@@ -1840,7 +1825,7 @@ fn start_synth(rx_if: bool, cached: &mut u16) -> Result<(), RadioError> {
     } else {
         diag.stage = 3;
         set_diag(diag);
-        Err(RadioError::SynthLock)
+        Err(Error::SynthLock)
     }
 }
 
@@ -1860,7 +1845,7 @@ fn search_vco(target: u32, diag: &mut SynthDiag) -> Option<u32> {
     while low < high {
         let mid = low.midpoint(high);
         // SAFETY: `SYNTH.VCOTUNING`, a radio register.
-        unsafe { write(L.synth + SYNTH_VCOTUNING, VCAPSEL_DEFAULT | mid) }
+        unsafe { write(REGS.synth + SYNTH_VCOTUNING, VCAPSEL_DEFAULT | mid) }
         spin_cycles(us_to_cycles(VCO_SETTLE_US));
         let count = lo_count()?;
         diag.count = count;
@@ -1877,9 +1862,9 @@ fn search_vco(target: u32, diag: &mut SynthDiag) -> Option<u32> {
 /// for the LO count to settle within `LOCK_TOLERANCE` of `target`.
 fn close_loop(target: u32, tuning: u32, diag: &mut SynthDiag, timeout_us: u32) -> bool {
     // SAFETY: `SYNTH.VCOTUNING`, a radio register.
-    unsafe { write(L.synth + SYNTH_VCOTUNING, VCAPSEL_DEFAULT | tuning) }
+    unsafe { write(REGS.synth + SYNTH_VCOTUNING, VCAPSEL_DEFAULT | tuning) }
     // SAFETY: `SYNTH.CMD`, a radio register.
-    unsafe { write(L.synth + SYNTH_CMD, SYNTH_CMD_START) }
+    unsafe { write(REGS.synth + SYNTH_CMD, SYNTH_CMD_START) }
     let deadline = Deadline::after_us(timeout_us);
     loop {
         if let Some(count) = lo_count() {
@@ -2056,7 +2041,9 @@ fn rx_ram_runs(offset: u32, len: usize) -> [&'static [u8]; 2] {
 fn run_scoped<R>(body: impl FnOnce() -> R) -> R { body() }
 
 /// The register block of BUFC buffer `index`.
-const fn buf(index: u32) -> u32 { L.bufc.strict_add(L.bufc_buf0).strict_add(index.strict_mul(L.bufc_buf_stride)) }
+const fn buf(index: u32) -> u32 {
+    REGS.bufc.strict_add(REGS.bufc_buf0).strict_add(index.strict_mul(REGS.bufc_buf_stride))
+}
 
 /// The bus address BUFC uses for `buffer` (pointers are 32 bits on the chip).
 fn bus_address<T>(buffer: *mut T) -> u32 { buffer.expose_provenance().saturating_cast() }
@@ -2179,8 +2166,8 @@ mod tests {
         // No board named the crystal: init must fail before any radio
         // access.
         const { assert!(!chip::SUPPORTED) };
-        let token = RadioToken::new();
-        assert!(matches!(token.init(), Err(RadioError::Unsupported)));
+        let token = Token::new();
+        assert!(matches!(token.init(), Err(Error::Unsupported)));
     }
 
     #[test]

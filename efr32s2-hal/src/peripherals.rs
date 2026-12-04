@@ -3,13 +3,13 @@
 
 use crate::{
     chip::BASE_BUS_CLOCKS,
-    clock::{ClockControl, enable_bus},
-    flash::Efr32s2Flash,
+    clock::{self, enable_bus},
+    flash,
     gpio::Gpio,
     i2c,
     ldma::Ldma,
-    radio::RadioToken,
-    rtcc::RtccToken,
+    radio,
+    rtcc,
     usart::{Instance, Usart},
     watchdog::WdogToken,
 };
@@ -26,9 +26,9 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 #[non_exhaustive]
 pub struct Peripherals {
     /// The clock tree (HFXO, HCLK).
-    pub clocks: ClockControl,
+    pub clocks: clock::Control,
     /// The internal flash (MSC).
-    pub flash:  Efr32s2Flash,
+    pub flash:  flash::Flash,
     /// The GPIO pins.
     pub gpio:   Gpio,
     /// I2C0.
@@ -36,9 +36,9 @@ pub struct Peripherals {
     /// LDMA controller and crossbar (the host UART receiver's).
     pub ldma:   Ldma,
     /// The 2.4 GHz radio.
-    pub radio:  RadioToken,
+    pub radio:  radio::Token,
     /// The RTCC (SYSRTC0 on xG24), the low-power time base.
-    pub rtcc:   RtccToken,
+    pub rtcc:   rtcc::Token,
     /// USART0.
     pub usart0: Usart,
     /// The watchdog WDOG0.
@@ -57,13 +57,13 @@ impl Peripherals {
             enable_bus(clock);
         }
         Some(Self {
-            clocks: ClockControl::new(),
-            flash:  Efr32s2Flash::new(),
+            clocks: clock::Control::new(),
+            flash:  flash::Flash::new(),
             gpio:   Gpio::new(),
             i2c0:   i2c::Token::new(),
             ldma:   Ldma::new(),
-            radio:  RadioToken::new(),
-            rtcc:   RtccToken::new(),
+            radio:  radio::Token::new(),
+            rtcc:   rtcc::Token::new(),
             usart0: Usart::new(Instance::Usart0),
             wdog:   WdogToken::new(),
         })
@@ -80,12 +80,12 @@ mod tests {
         let first = Peripherals::take();
         assert!(first.is_some(), "the first take gets the peripherals");
         assert!(Peripherals::take().is_none(), "a second take gets nothing");
-        assert_eq!(size_of::<ClockControl>(), 0);
+        assert_eq!(size_of::<clock::Control>(), 0);
         assert_eq!(size_of::<Gpio>(), 0);
-        assert_eq!(size_of::<Efr32s2Flash>(), 0);
-        assert_eq!(size_of::<RadioToken>(), 0);
+        assert_eq!(size_of::<flash::Flash>(), 0);
+        assert_eq!(size_of::<radio::Token>(), 0);
         assert_eq!(size_of::<i2c::Token>(), 0);
-        assert_eq!(size_of::<RtccToken>(), 0);
+        assert_eq!(size_of::<rtcc::Token>(), 0);
         assert_eq!(size_of::<WdogToken>(), 0);
         assert_eq!(size_of::<Ldma>(), 0);
     }

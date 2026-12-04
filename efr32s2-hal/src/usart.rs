@@ -53,7 +53,7 @@ const ROUTEEN_TXPEN: u32 = 1 << 4;
 /// GPIO `USARTn_TXROUTE`: port and pin of the TX signal.
 const TXROUTE: Route = Route(0x18);
 
-/// USART PCLK after [`crate::clock::ClockControl::configure_hfxo`].
+/// USART PCLK after [`crate::clock::Control::configure_hfxo`].
 pub const PCLK_HZ: u32 = HFXO_HZ;
 
 /// Which USART instance.

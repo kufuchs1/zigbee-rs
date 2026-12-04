@@ -100,7 +100,6 @@ use super::{
     FRC_IF_TXUF,
     FpAddress,
     FpError,
-    L,
     MAX_FRAME,
     NVIC_ISER1,
     RAC_CMD,
@@ -110,6 +109,7 @@ use super::{
     RAC_CMD_TXEN,
     RAC_RXENSRCEN,
     RAC_SWRXEN,
+    REGS,
     RX_TRAILER_LEN,
     RacState,
     Radio,
@@ -499,7 +499,7 @@ unsafe impl Sync for QueueCell {}
 // SAFETY: accessed only from the `FRC` and `TIMER0` handlers (same NVIC
 // priority, so they never preempt each other) and from task code that has
 // masked both lines first (`lock`, `with_lines_masked`), or before the
-// lines are ever enabled (`RadioToken::init`); these never overlap.
+// lines are ever enabled (`Token::init`); these never overlap.
 unsafe impl Sync for SharedCell {}
 
 /// Arm (`pending`) or clear `address` in `table`, whose free slots hold
@@ -598,20 +598,20 @@ fn release_rx_until(offset: u32) {
 fn rac_command(command: u32) {
     // SAFETY: the RAC's command register; the handlers and the lock holder
     // own the radio.
-    unsafe { write(L.rac.strict_add(RAC_CMD), command) }
+    unsafe { write(REGS.rac.strict_add(RAC_CMD), command) }
 }
 
 /// Clear the `FRC` interrupt flags `flags`.
 fn clear_frc_flags(flags: u32) {
     // SAFETY: the clear alias of `FRC_IF`; clearing flags has no other
     // effect.
-    unsafe { write(L.frc.strict_add(FRC_IF).strict_add(CLR), flags) }
+    unsafe { write(REGS.frc.strict_add(FRC_IF).strict_add(CLR), flags) }
 }
 
 /// The raised `FRC` interrupt flags.
 fn frc_flags() -> u32 {
     // SAFETY: `FRC_IF`; reading it has no side effect.
-    unsafe { read(L.frc.strict_add(FRC_IF)) }
+    unsafe { read(REGS.frc.strict_add(FRC_IF)) }
 }
 
 /// Mask both lines.
@@ -769,7 +769,7 @@ pub(super) fn on_frc_interrupt() {
     let state = unsafe { shared() };
     state.stats.isr_runs = state.stats.isr_runs.wrapping_add(1);
     // SAFETY: `FRC_IEN`; reading it has no side effect.
-    let flags = frc_flags() & unsafe { read(L.frc.strict_add(FRC_IEN)) };
+    let flags = frc_flags() & unsafe { read(REGS.frc.strict_add(FRC_IEN)) };
     clear_frc_flags(flags);
     service_sequencer();
     // While an ACK is in flight the receiver is off and the frame holds
@@ -779,10 +779,10 @@ pub(super) fn on_frc_interrupt() {
             // Same recovery as `Radio::service_overflow`; the receiver
             // stays enabled through `RXENSRCEN`.
             let recovery = [
-                (L.frc.strict_add(FRC_CMD), FRC_CMD_RXABORT),
+                (REGS.frc.strict_add(FRC_CMD), FRC_CMD_RXABORT),
                 (buf(1).strict_add(BUF_CMD), BUF_CMD_CLEAR),
-                (L.rac.strict_add(RAC_CMD), RAC_CMD_CLEARRXOVERFLOW),
-                (L.frc.strict_add(FRC_IF).strict_add(CLR), FRC_IF_RXOF),
+                (REGS.rac.strict_add(RAC_CMD), RAC_CMD_CLEARRXOVERFLOW),
+                (REGS.frc.strict_add(FRC_IF).strict_add(CLR), FRC_IF_RXOF),
             ];
             // SAFETY: radio registers this handler owns; the RX buffer is
             // cleared before anything reads it again.
@@ -1091,7 +1091,7 @@ fn start_ack(state: &mut Shared, sequence: u8, frame: Held, base: u32, start: u3
     if !wait_off_releasing(60) {
         // SAFETY: the FRC's command register: the receiver is being
         // stopped anyway.
-        unsafe { write(L.frc.strict_add(FRC_CMD), FRC_CMD_RXABORT) }
+        unsafe { write(REGS.frc.strict_add(FRC_CMD), FRC_CMD_RXABORT) }
         if !wait_off_releasing(100) {
             return false;
         }
@@ -1103,7 +1103,7 @@ fn start_ack(state: &mut Shared, sequence: u8, frame: Held, base: u32, start: u3
         (tx.strict_add(BUF_WRITEDATA), 0x02 | (u32::from(frame.frame_pending) << 4_u32)),
         (tx.strict_add(BUF_WRITEDATA), 0x00),
         (tx.strict_add(BUF_WRITEDATA), u32::from(sequence)),
-        (L.frc.strict_add(FRC_IF).strict_add(CLR), FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF),
+        (REGS.frc.strict_add(FRC_IF).strict_add(CLR), FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF),
     ];
     // SAFETY: the TX buffer (BUFC buffer 0) and the FRC flags; the RSM is
     // off, so nothing transmits the buffer while it is written.
@@ -1158,8 +1158,8 @@ fn queue_frame(state: &mut Shared) {
 /// go off).
 fn receiver_off() {
     let off = [
-        (L.rac.strict_add(RAC_RXENSRCEN), 0),
-        (L.rac.strict_add(RAC_CMD), RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN),
+        (REGS.rac.strict_add(RAC_RXENSRCEN), 0),
+        (REGS.rac.strict_add(RAC_CMD), RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN),
     ];
     // SAFETY: RAC registers the handlers and the lock holder own.
     unsafe { write_each(&off) }
@@ -1170,7 +1170,7 @@ fn radio_off() {
     receiver_off();
     wait_off_releasing(200);
     // SAFETY: the synthesizer's command register; the RSM is off.
-    unsafe { write(L.synth.strict_add(SYNTH_CMD), SYNTH_CMD_STOP) }
+    unsafe { write(REGS.synth.strict_add(SYNTH_CMD), SYNTH_CMD_STOP) }
     apply_state(&chip::IDLE);
 }
 
@@ -1184,7 +1184,7 @@ fn begin_rx(state: &mut Shared) {
         chip::seq_arm(Warm::Rx);
         // SAFETY: the RAC's RX enable sources; the receiver restarts as
         // before the ACK.
-        unsafe { write(L.rac.strict_add(RAC_RXENSRCEN), RAC_SWRXEN) }
+        unsafe { write(REGS.rac.strict_add(RAC_RXENSRCEN), RAC_SWRXEN) }
         if enter_warm(RacState::RxWarm, Warm::Rx).is_ok() {
             state.ack.rx_on = true;
             state.ack.rx_at = cycles().wrapping_add(us_to_cycles(WARM_SETTLE_US));

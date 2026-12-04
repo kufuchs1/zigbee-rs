@@ -19,7 +19,7 @@ these are Rust-only symbolic values.
 |---------|---------|
 | `NoBeacon` | No beacon received during an active or passive scan |
 | `InvalidParameter` | A primitive was called with an out-of-range parameter |
-| `RadioError` | The radio hardware reported an unrecoverable error |
+| `radio::Error` | The radio hardware reported an unrecoverable error |
 | `ChannelAccessFailure` | CSMA-CA failed — the channel remained busy for all back-off attempts |
 | `NoAck` | No acknowledgement frame was received after transmission |
 | `FrameTooLong` | The assembled MPDU exceeds the PHY maximum frame size |
@@ -83,9 +83,9 @@ Returned by the beacon frame builder.
 | `FrameTooLong` | The frame would not fit the 125-byte MAC frame buffer |
 | `InvalidParameter` | Invalid source address / broadcast PAN, or too many pending addresses |
 
-### `RadioError` (platform-specific)
+### `radio::Error` (platform-specific)
 
-Some radio backends keep a driver-level `RadioError` enum below their MAC
+Some radio backends keep a driver-level `radio::Error` enum below their MAC
 adapter. The nRF52, BL702 and Telink `RadioPhy` implementations
 (`nrf/radio_phy.rs`, `bl702/radio_phy.rs`, `telink/radio_phy.rs`) report
 `PhyError` / `MacError` directly and have no public backend error enum.

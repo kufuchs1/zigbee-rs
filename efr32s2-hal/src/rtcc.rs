@@ -106,7 +106,7 @@ pub const MAX_ARM_TICKS: u32 = u32::MAX.div_euclid(2);
 /// Counter wraps handled so far: the upper half of [`now64`].
 static WRAPS: AtomicU32 = AtomicU32::new(0);
 
-/// Why [`RtccToken::start`] failed.
+/// Why [`Token::start`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -137,8 +137,7 @@ pub struct Flags {
 }
 
 /// Exclusive RTCC ownership.
-#[expect(clippy::module_name_repetitions, reason = "public name used by kufuchs1/pmg24_rust (board crate)")]
-pub struct RtccToken {
+pub struct Token {
     /// Keeps the token from being built outside the crate.
     _private: (),
 }
@@ -146,7 +145,7 @@ pub struct RtccToken {
 /// Running RTCC. The free functions in this module operate on it.
 pub struct Rtcc {
     /// The token the RTCC was started with.
-    _token: RtccToken,
+    _token: Token,
 }
 
 impl Channel {
@@ -159,7 +158,7 @@ impl Channel {
     }
 }
 
-impl RtccToken {
+impl Token {
     /// The token, handed out once by
     /// [`crate::peripherals::Peripherals::take`].
     pub(crate) const fn new() -> Self { Self { _private: () } }
