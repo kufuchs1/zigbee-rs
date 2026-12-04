@@ -26,40 +26,17 @@
 //! trait object, runtime role switch, or generic platform provider.
 
 #![no_std]
+// The frontends, capabilities and diagnostics are re-exported at the root,
+// where the products name them; the lint on `pub use` sits on the crate, as a
+// lint attribute on the `use` itself has no effect.
+#![expect(clippy::pub_use, reason = "the application's types are re-exported at the root")]
+// Integer conversions that cannot lose bits (`widen`), also in constant
+// contexts (`integer_widen_truncate`, `const_trait_impl`).
+#![feature(const_trait_impl, integer_widen_truncate)]
 
-/// Await a future through a `dyn Future` reference so its generated code stays
-/// out of the awaiting coroutine.
-///
-/// `.await` on an `async fn` embeds *both* the callee's state and its code in
-/// the caller's coroutine, so a lifecycle step that is awaited from several
-/// textual places is emitted once per call site. The joined router step awaits
-/// the same persistence and child-lifecycle steps two or three times each
-/// (before receive, after parent-command staging, and after the tick), which
-/// made one flattened `step_joined` coroutine dominate the Telink router image.
-///
-/// Pinning the future here and erasing it to `Pin<&mut dyn Future>` keeps its
-/// state pinned in this frame — no allocation, no extra transient stack — while
-/// forcing the callee's body to be emitted once, out of line. This mirrors the
-/// identical `zigbee-runtime` idiom used in `ZigbeeDevice::tick_joined`.
-macro_rules! await_out_of_line {
-    ($future:expr) => {{
-        let future = core::pin::pin!($future);
-        let future: core::pin::Pin<&mut dyn core::future::Future<Output = _>> = future;
-        future.await
-    }};
-}
-
-/// Await a sub-future (`zigbee_types::await_in_place!`). A target whose
-/// backend copies a constructed future into a caller poll-frame temporary
-/// can construct it in its pinned slot here (`emplace_future`, as the
-/// TLSR8258 backend did at commit 09c8223); every supported target keeps a
-/// plain `.await`.
-macro_rules! await_in_place {
-    ($future:expr) => {
-        $future.await
-    };
-}
-
+// First, because its macros serve the modules after it.
+#[macro_use]
+mod macros;
 mod app;
 mod capabilities;
 mod children;

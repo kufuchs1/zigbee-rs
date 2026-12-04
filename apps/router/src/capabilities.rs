@@ -1,30 +1,34 @@
 //! Narrow composition-root capabilities for status and supervision.
 
+use core::hint::spin_loop;
+
 /// The statically selected public application archetype.
 ///
 /// This value is used only for semantic status and diagnostics. The actual
 /// runtime behavior is selected by the concrete public frontend and
 /// `zigbee-runtime` role type, never by matching this enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NodeArchetype {
     /// A mains-powered non-routing end device with its receiver on while idle.
     AlwaysOnEndDevice,
-    RelayRouter,
-    ParentRouter,
-    DistributedRouter,
     Coordinator,
+    DistributedRouter,
+    ParentRouter,
+    RelayRouter,
 }
 
 /// Product-independent router lifecycle status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RouterStatus {
-    Starting { archetype: NodeArchetype },
     Commissioning { archetype: NodeArchetype, attempt: u32 },
-    Online { archetype: NodeArchetype, short_address: u16, identifying: bool },
-    Rejoining { archetype: NodeArchetype, failures: u8 },
-    Recommissioning { archetype: NodeArchetype, attempt: u32, retry_in_ms: u32 },
-    Resetting { archetype: NodeArchetype },
     Fault { archetype: NodeArchetype },
+    Online { archetype: NodeArchetype, short_address: u16, identifying: bool },
+    Recommissioning { archetype: NodeArchetype, attempt: u32, retry_in_ms: u32 },
+    Rejoining { archetype: NodeArchetype, failures: u8 },
+    Resetting { archetype: NodeArchetype },
+    Starting { archetype: NodeArchetype },
 }
 
 /// Maps semantic lifecycle state to fitted product indicators.
@@ -35,12 +39,18 @@ pub trait StatusSink {
     fn set(&mut self, status: RouterStatus);
 }
 
+/// No fitted status indicator.
 #[derive(Debug, Default, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "products (kufuchs1/pmg24_rust) and the lifecycle tests pass the unit value `NoStatus`"
+)]
 pub struct NoStatus;
 
 impl StatusSink for NoStatus {
     const PRESENT: bool = false;
 
+    #[inline]
     fn set(&mut self, _status: RouterStatus) {}
 }
 
@@ -61,16 +71,20 @@ pub trait Supervisor {
 
 /// No-op supervision for host tests and products without a watchdog.
 #[derive(Debug, Default, Clone, Copy)]
+#[expect(clippy::exhaustive_structs, reason = "products (kufuchs1/pmg24_rust) pass the unit value `NoSupervisor`")]
 pub struct NoSupervisor;
 
 impl Supervisor for NoSupervisor {
+    #[inline]
     fn heartbeat(&mut self) {}
 
+    #[inline]
     fn max_wait_ms(&self) -> Option<u32> { None }
 
+    #[inline]
     fn reset(&mut self) -> ! {
         loop {
-            core::hint::spin_loop();
+            spin_loop();
         }
     }
 }
