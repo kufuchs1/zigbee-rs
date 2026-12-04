@@ -1,4 +1,9 @@
-// Test crate — all modules are test-only.
+//! Cross-layer host tests of the stack: every module is test-only.
+
+/// The assertions of the tests that hand back the value they check.
+#[cfg(test)]
+#[macro_use]
+mod test_assert;
 
 #[cfg(test)] mod aps_tests;
 #[cfg(test)] mod bdb_tests;
