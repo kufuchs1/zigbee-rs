@@ -56,7 +56,7 @@ impl RtccDriver {
             return true;
         }
         let Some(ticks) = rtcc::ticks_until(rtcc::now64(), deadline) else { return false };
-        rtcc::arm(Channel::Cc0, ticks);
+        let _deadline = rtcc::arm(Channel::Cc0, ticks);
         true
     }
 }

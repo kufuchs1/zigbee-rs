@@ -10,7 +10,7 @@
 //!
 //! Ownership: [`Ldma`] is the whole controller: 8 channels and the 8
 //! `SYNCTRIG` bits that SYNC descriptors and software share. Its only user
-//! is the host UART receiver ([`crate::usart::host`], feature
+//! is the host UART receiver (`usart::host`, feature
 //! `usart0-host`), which takes channel [`HOST_RX_CHANNEL`] and `SYNCTRIG`
 //! bits 0..=3. Another user would have to split the token first. The
 //! register map and the descriptor builders are only compiled for it (and
@@ -23,92 +23,92 @@ use core::ptr;
 pub const HOST_RX_CHANNEL: u32 = 0;
 
 /// Secure-alias base of the LDMA (`LDMA_S_BASE`, all three dies).
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const LDMA: u32 = 0x4004_0000;
 /// Secure-alias base of the LDMAXBAR (`LDMAXBAR_S_BASE`, all three dies).
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const LDMAXBAR: u32 = 0x4004_4000;
 
 /// `LDMA_EN`: enables the controller.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const EN: Register = Register(0x004);
 /// `LDMA_SYNCSWSET`: sets `SYNCTRIG` bits.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const SYNCSWSET: Register = Register(0x010);
 /// `LDMA_SYNCSWCLR`: clears `SYNCTRIG` bits.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const SYNCSWCLR: Register = Register(0x014);
 /// `LDMA_SYNCHWEN`: lets PRS signals set or clear `SYNCTRIG` bits.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const SYNCHWEN: Register = Register(0x018);
 /// `LDMA_CHDIS`: disables channels.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CHDIS: Register = Register(0x028);
 /// `LDMA_CHBUSY`: channels still transferring.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CHBUSY: Register = Register(0x030);
 /// `LDMA_CHDONE`: channels that finished.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CHDONE: Register = Register(0x034);
 /// `LDMA_DBGHALT`: channels halted while the core is.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const DBGHALT: Register = Register(0x038);
 /// `LDMA_REQDIS`: channels whose requests are ignored.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const REQDIS: Register = Register(0x040);
 /// `LDMA_LINKLOAD`: loads each channel's descriptor at its `LINK`.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const LINKLOAD: Register = Register(0x048);
 /// `LDMA_IF`: the channels' done flags.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const IF: Register = Register(0x050);
 /// `LDMA_IEN`: the channels' interrupt enables.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const IEN: Register = Register(0x054);
 /// Clear alias of the Series 2 register blocks.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CLR: u32 = 0x2000;
 
 /// `CH[n].CFG`, relative to the channel's group ([`channel`]).
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CH_CFG: u32 = 0x00;
 /// `CH[n].LOOP`: the loop counter.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CH_LOOP: u32 = 0x04;
 /// `CH[n].DST`: the destination of the next transfer.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CH_DST: u32 = 0x10;
 /// `CH[n].LINK`: the address of the next descriptor.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CH_LINK: u32 = 0x14;
 
 /// `LDMAXBAR_CH_REQSEL`: USART0 (`SOURCESEL` 4) `RXDATAV` (`SIGSEL` 0),
 /// the same on the three dies.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const REQSEL_USART0_RXDATAV: u32 = 4 << 16;
 
 /// `CTRL.STRUCTTYPE` SYNC.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_STRUCTTYPE_SYNC: u32 = 1;
 /// `CTRL.STRUCTREQ`: the descriptor runs when loaded.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_STRUCTREQ: u32 = 1 << 3;
 /// `CTRL.XFERCNT`: transfers minus one.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_XFERCNT_SHIFT: u32 = 4;
 /// `XFERCNT` is 11 bits: at most 2048 transfers per descriptor.
 #[cfg(any(test, feature = "usart0-host"))]
 pub(crate) const MAX_XFER: usize = 2048;
 /// `CTRL.SRCINC` NONE: the source is a register.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_SRCINC_NONE: u32 = 3 << 24;
 /// `LINK.LINK`: load the descriptor at the link address next.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const LINK_LINK: u32 = 1 << 1;
 
 /// One descriptor in RAM: `CTRL`, `SRC` (SYNC: set/clear), `DST` (SYNC:
 /// match), `LINK`.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) type Descriptor = [u32; 4];
 
 /// Exclusive ownership of the LDMA controller and the LDMAXBAR.
@@ -120,7 +120,7 @@ pub struct Ldma {
 }
 
 /// A register of the LDMA, as its offset from [`LDMA`].
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Register(u32);
 
@@ -130,22 +130,22 @@ impl Ldma {
     pub(crate) const fn new() -> Self { Self { _private: () } }
 }
 
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 impl Register {
     /// The register's clear alias: writing ones clears those bits.
     pub(crate) const fn clear(self) -> Self { Self(self.0.strict_add(CLR)) }
 }
 
 /// `CH[n]` register group: `0x05C + 0x30 * n`.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const fn ch(n: u32) -> u32 { n.strict_mul(0x30).strict_add(0x05C) }
 
 /// The register at `offset` (`CH_*`) of channel `n`.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const fn channel(n: u32, offset: u32) -> Register { Register(ch(n).strict_add(offset)) }
 
 /// `LDMAXBAR CH[n].REQSEL` (after `IPVERSION` on xG24).
-#[cfg(all(any(test, feature = "usart0-host"), feature = "efr32mg24"))]
+#[cfg(all(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")), feature = "efr32mg24"))]
 const fn xbar_reqsel(n: u32) -> u32 { n.strict_mul(4).strict_add(0x4) }
 
 /// Peripheral-to-memory byte transfer (GSDK
@@ -154,7 +154,7 @@ const fn xbar_reqsel(n: u32) -> u32 { n.strict_mul(4).strict_add(0x4) }
 /// `count` bytes from the register `src` to `dst..`, one byte per request
 /// (`BLOCKSIZE` UNIT1, `REQMODE` BLOCK), then load the descriptor at `link`
 /// (absolute).
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const fn p2m_bytes(src: u32, dst: u32, count: usize, link: u32) -> Descriptor {
     assert!(count >= 1 && count <= MAX_XFER, "XFERCNT holds 1..=2048 transfers");
     let xfercnt: u32 = count.strict_sub(1).saturating_cast();
@@ -165,7 +165,7 @@ pub(crate) const fn p2m_bytes(src: u32, dst: u32, count: usize, link: u32) -> De
 ///
 /// Sets `set` and clears `clear` in `SYNCTRIG`, waits until `SYNCTRIG &
 /// match_en == match_val`, then loads the descriptor at `link`.
-#[cfg(any(test, feature = "usart0-host"))]
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const fn sync(set: u8, clear: u8, match_val: u8, match_en: u8, link: u32) -> Descriptor {
     [
         CTRL_STRUCTTYPE_SYNC | CTRL_STRUCTREQ,

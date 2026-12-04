@@ -105,21 +105,21 @@ run cargo build --locked -p router-app --target $THUMB --no-default-features --f
 run cargo build --locked -p router-app --target $THUMB --features router,green-power
 
 # ---- Clippy ---------------------------------------------------------------
-CLIPPY_HOST=(
-    "-p efr32s2-hal --all-targets --features efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack"
-    "-p efr32s2-hal --all-targets --features efr32mg24-pa10,hfxo-39mhz"
-)
-for args in "${CLIPPY_HOST[@]}"; do
-    # shellcheck disable=SC2086 # the argument strings are word lists
-    run cargo clippy --locked $args -- -D warnings
-done
-run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE" -- -D warnings
 # Packages on the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-gp zigbee-tests router-app zigbee-runtime)
+OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-gp zigbee-tests router-app zigbee-runtime efr32s2-hal)
 for package in "${OPTED_IN[@]}"; do
+    # The HAL needs exactly one chip feature; its feature sets follow below.
+    [ "$package" = efr32s2-hal ] && continue
     run cargo clippy --locked -p "$package" --all-targets
 done
 # The opted-in packages' other feature sets and the image target.
+for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,isr-ack efr32mg24-pa20,hfxo-39mhz \
+    efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE" \
+    efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack efr32mg24-pa10,hfxo-39mhz; do
+    run cargo clippy --locked -p efr32s2-hal --all-targets --features "$set"
+done
+run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
+run cargo clippy --locked -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
 run cargo clippy --locked -p zigbee-crypto --all-targets --features kat
 run cargo clippy --locked -p zigbee-crypto --target $THUMB
 run cargo clippy --locked -p zigbee-mac --all-targets --features mock

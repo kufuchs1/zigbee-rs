@@ -57,17 +57,13 @@ pub enum Chip {
 ///
 /// xG22 and xG24 gate every peripheral bus clock in `CMU_CLKEN0/1` (reset
 /// value 0) at die-specific bit positions; xG21 has no gates, so
-/// [`enable`](crate::clock::enable_bus_clock) is a no-op there.
+/// [`enable`](crate::clock::enable_bus) is a no-op there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::field_scoped_visibility_modifiers,
-    reason = "`clock::enable_bus_clock` reads the fields; accessors need a change in clock.rs, outside this step"
-)]
 pub struct BusClock {
     /// Bit position in the register.
-    pub(crate) bit:      u8,
+    bit:      u8,
     /// `0` for `CMU_CLKEN0`, `1` for `CMU_CLKEN1`.
-    pub(crate) register: u8,
+    register: u8,
 }
 
 impl BusClock {
@@ -117,6 +113,12 @@ impl BusClock {
 
     /// The gate at `bit` of `CMU_CLKEN1`.
     const fn clken1(bit: u8) -> Self { Self { bit, register: 1 } }
+
+    /// Whether the gate is in `CMU_CLKEN1` rather than `CMU_CLKEN0`.
+    pub(crate) const fn in_clken1(self) -> bool { self.register == 1 }
+
+    /// The gate's bit in its register.
+    pub(crate) const fn mask(self) -> u32 { 1_u32.strict_shl(self.bit.widen()) }
 }
 
 #[cfg(test)]

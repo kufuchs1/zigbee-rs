@@ -94,10 +94,7 @@ use super::{
     FP_TABLE_LEN,
     FRC_CMD,
     FRC_CMD_RXABORT,
-    FRC_IEN,
     FRC_IF,
-    FRC_IF_RXDONE,
-    FRC_IF_RXOF,
     FRC_IF_TXABORTED,
     FRC_IF_TXDONE,
     FRC_IF_TXUF,
@@ -107,7 +104,6 @@ use super::{
     MAX_FRAME,
     NVIC_ISER1,
     RAC_CMD,
-    RAC_CMD_CLEARRXOVERFLOW,
     RAC_CMD_CLEARTXEN,
     RAC_CMD_RXDIS,
     RAC_CMD_TXDIS,
@@ -131,12 +127,13 @@ use super::{
     release_warm,
     rx_ram_byte,
     rx_ram_runs,
-    service_sequencer,
     start_synth,
     tx_power_down,
     wait_off_releasing,
     write,
 };
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+use super::{FRC_IEN, FRC_IF_RXDONE, FRC_IF_RXOF, RAC_CMD_CLEARRXOVERFLOW, service_sequencer};
 use crate::delay::{Deadline, alarm, cycles, cycles_to_us, us_to_cycles};
 use core::{
     cell::UnsafeCell,
@@ -765,6 +762,7 @@ fn complete_frame_at_head() -> bool {
 }
 
 /// `FRC` interrupt body.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 pub(super) fn on_frc_interrupt() {
     let entry = cycles();
     // SAFETY: this is the `FRC` handler.
@@ -799,6 +797,7 @@ pub(super) fn on_frc_interrupt() {
 }
 
 /// `TIMER0` interrupt body: the steps of the ACK in flight that are due.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 pub(super) fn on_timer_interrupt() {
     let entry = cycles();
     alarm::acknowledge();
@@ -809,6 +808,7 @@ pub(super) fn on_timer_interrupt() {
 }
 
 /// Record the run time of a handler that started at `entry`.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 fn note_isr(state: &mut Shared, entry: u32) {
     let us = cycles_to_us(cycles().wrapping_sub(entry));
     if us > state.stats.max_isr_us {

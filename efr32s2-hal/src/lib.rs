@@ -14,9 +14,6 @@
 // (`integer_casts`) for register addresses taken as pointers, and both and
 // `From` in const fns (`const_convert`, `const_trait_impl`).
 #![feature(const_convert, const_trait_impl, integer_casts, integer_widen_truncate)]
-// MMIO helpers and register constants are only reachable on the target;
-// host builds compile them for the unit tests.
-#![cfg_attr(not(all(target_arch = "arm", target_os = "none")), allow(dead_code))]
 
 #[cfg(not(feature = "efr32mg24"))]
 compile_error!("efr32s2-hal: enable one chip feature (`efr32mg24`)");
@@ -42,6 +39,7 @@ pub mod gecko_bootloader;
 pub mod gpio;
 pub mod i2c;
 pub mod ldma;
+mod mmio;
 pub mod peripherals;
 pub mod power;
 pub mod radio;

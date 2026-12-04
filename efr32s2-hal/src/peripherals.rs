@@ -3,10 +3,10 @@
 
 use crate::{
     chip::BASE_BUS_CLOCKS,
-    clock::{ClockControl, enable_bus_clock},
+    clock::{ClockControl, enable_bus},
     flash::Efr32s2Flash,
     gpio::Gpio,
-    i2c::I2c0Token,
+    i2c,
     ldma::Ldma,
     radio::RadioToken,
     rtcc::RtccToken,
@@ -32,7 +32,7 @@ pub struct Peripherals {
     /// The GPIO pins.
     pub gpio:   Gpio,
     /// I2C0.
-    pub i2c0:   I2c0Token,
+    pub i2c0:   i2c::Token,
     /// LDMA controller and crossbar (the host UART receiver's).
     pub ldma:   Ldma,
     /// The 2.4 GHz radio.
@@ -54,13 +54,13 @@ impl Peripherals {
     pub fn take() -> Option<Self> {
         TAKEN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok()?;
         for clock in BASE_BUS_CLOCKS {
-            enable_bus_clock(clock);
+            enable_bus(clock);
         }
         Some(Self {
             clocks: ClockControl::new(),
             flash:  Efr32s2Flash::new(),
             gpio:   Gpio::new(),
-            i2c0:   I2c0Token::new(),
+            i2c0:   i2c::Token::new(),
             ldma:   Ldma::new(),
             radio:  RadioToken::new(),
             rtcc:   RtccToken::new(),
@@ -84,7 +84,7 @@ mod tests {
         assert_eq!(size_of::<Gpio>(), 0);
         assert_eq!(size_of::<Efr32s2Flash>(), 0);
         assert_eq!(size_of::<RadioToken>(), 0);
-        assert_eq!(size_of::<I2c0Token>(), 0);
+        assert_eq!(size_of::<i2c::Token>(), 0);
         assert_eq!(size_of::<RtccToken>(), 0);
         assert_eq!(size_of::<WdogToken>(), 0);
         assert_eq!(size_of::<Ldma>(), 0);

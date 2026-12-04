@@ -1,6 +1,6 @@
 //! Asynchronous (UART) mode of the Series 2 USART: a polled transmitter
 //! for logs and, with the `usart0-host` feature, the interrupt-driven
-//! [`host`] link of network co-processor images.
+//! `host` link of network co-processor images.
 //!
 //! Register offsets are identical on xG21, xG22 and xG24; only the
 //! peripheral base addresses and GPIO route offsets differ (see
@@ -12,7 +12,7 @@
 use crate::{
     chip::{BusClock, base, route},
     clock::{self, HFXO_HZ},
-    gpio::{Pin, Port, PushPull},
+    gpio::{Pin, PushPull},
 };
 use core::{fmt, ptr};
 
@@ -186,7 +186,7 @@ impl Usart {
     #[must_use = "the transmitter owns the USART and its pin"]
     pub fn into_uart_tx(self, tx: Pin<PushPull>, baud: u32) -> UartTx {
         let instance = self.instance;
-        clock::enable_bus_clock(instance.clock());
+        clock::enable_bus(instance.clock());
         instance.write(EN, 1);
         instance.write(CMD, CMD_RXDIS | CMD_CLEARTX | CMD_CLEARRX);
         // Asynchronous mode, 16x oversampling.
@@ -225,15 +225,7 @@ impl fmt::Write for UartTx {
 }
 
 /// Route register value: `PORT` in bits 1:0, `PIN` in bits 19:16.
-pub(crate) const fn route_value<M>(pin: &Pin<M>) -> u32 {
-    let port: u32 = match pin.port() {
-        Port::A => 0,
-        Port::B => 1,
-        Port::C => 2,
-        Port::D => 3,
-    };
-    port | (u32::from(pin.number()) << 16_u32)
-}
+pub(crate) const fn route_value<M>(pin: &Pin<M>) -> u32 { pin.port().index() | (u32::from(pin.number()) << 16_u32) }
 
 /// Register value of `CLKDIV` for 16x oversampling.
 ///

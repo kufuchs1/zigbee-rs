@@ -80,8 +80,9 @@ use crate::{
     gpio::{Input, Pin, PushPull},
     ldma::{self, Ldma},
 };
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
+use core::array;
 use core::{
-    array,
     cell::UnsafeCell,
     sync::atomic::{self, AtomicU32, AtomicUsize, Ordering},
 };
@@ -105,6 +106,7 @@ const _: () = assert!(QUARTER <= ldma::MAX_XFER, "one descriptor fills a quarter
 const INSTANCE: Instance = Instance::Usart0;
 
 /// `USART_RXDATA`: the oldest received byte (the LDMA's source).
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const RXDATA: Register = Register(0x24);
 /// `USART_IF`: the interrupt flags.
 const IF: Register = Register(0x48);
@@ -127,10 +129,13 @@ const CMD_RXEN: u32 = 1 << 0;
 /// `USART_IEN.TXBL`: interrupt while the transmit buffer has room.
 const IEN_TXBL: u32 = 1 << 1;
 /// `USART_IF.RXOF`: receive overflow.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const IF_RXOF: u32 = 1 << 4;
 /// `USART_IF.PERR`: parity error.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const IF_PERR: u32 = 1 << 8;
 /// `USART_IF.FERR`: framing error.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const IF_FERR: u32 = 1 << 9;
 /// GPIO `USARTn_ROUTEEN.RXPEN`: route the RX signal from its pin.
 const ROUTEEN_RXPEN: u32 = 1 << 2;
@@ -145,8 +150,10 @@ pub const MIN_BAUD: u32 = 9_600;
 pub const MAX_BAUD: u32 = 1_000_000;
 
 /// `SYNCTRIG` bits of the four receive gates.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 const GATES: u32 = 0x0F;
 /// Gates open at start: quarters 0..=2.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const GATES_OPEN: u32 = 0x07;
 
 /// The transmit ring the `USART0_TX` handler drains.
@@ -158,6 +165,7 @@ static RX_LINE_ERRORS: AtomicU32 = AtomicU32::new(0);
 /// The receive ring the LDMA writes.
 static RX_BUFFER: RxBuffer = RxBuffer(UnsafeCell::new([0; RX_RING]));
 /// The gated descriptor chain of the receiver.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 static RX_CHAIN: RxChain = RxChain(UnsafeCell::new([[0; 4]; 8]));
 
 /// The opened USART0 host link. Owns the USART, both pins and the LDMA.
@@ -205,6 +213,7 @@ struct RxBuffer(UnsafeCell<[u8; RX_RING]>);
 
 /// The gated descriptor chain (`S0 T0 .. S3 T3`).
 #[repr(C, align(16))]
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 struct RxChain(UnsafeCell<[ldma::Descriptor; 8]>);
 
 /// Reader side of the gated ring.
@@ -242,7 +251,7 @@ impl HostUart {
         if !(MIN_BAUD..=MAX_BAUD).contains(&baud) {
             return Err(HostUartError::Baud);
         }
-        clock::enable_bus_clock(instance.clock());
+        clock::enable_bus(instance.clock());
         TX.clear();
         instance.write(EN, 1);
         instance.write(CMD, CMD_RXDIS | CMD_CLEARTX | CMD_CLEARRX);
@@ -472,6 +481,7 @@ unsafe impl<const N: usize> Sync for Ring<N> {}
 unsafe impl Sync for RxBuffer {}
 
 // SAFETY: only the [`HostUart`] owner writes the chain, once, at open.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 unsafe impl Sync for RxChain {}
 
 /// The `SYNCTRIG` bit of the gate of quarter `quarter` (modulo 4).
@@ -480,6 +490,7 @@ const fn gate_bit(quarter: usize) -> u32 { 1 << quarter.rem_euclid(4) }
 /// The gated ring for a chain at `chain` and a ring at `ring`: `S_k`
 /// closes the gate of quarter `k - 1` (its `SYNCTRIG` bit) and waits for
 /// the gate of quarter `k`; `T_k` copies one quarter from `rxdata`.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 fn rx_chain(chain: u32, ring: u32, rxdata: u32) -> [ldma::Descriptor; 8] {
     let quarter_bytes: u32 = QUARTER.saturating_cast();
     // The bus address of descriptor `index` (the chain is circular).
@@ -499,6 +510,7 @@ fn rx_chain(chain: u32, ring: u32, rxdata: u32) -> [ldma::Descriptor; 8] {
 /// Ring offset the DMA writes next, from the channel's `DST` and `LINK`:
 /// `DST` while it points into the ring; on a gate (a SYNC descriptor
 /// carries no destination) the start of the quarter `LINK` names.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 fn rx_head(dst: u32, link: u32, chain: u32, ring: u32) -> Option<usize> {
     if (ring..=ring.strict_add(RX_RING.saturating_cast())).contains(&dst) {
         return Some(dst.strict_sub(ring).saturating_cast::<usize>().rem_euclid(RX_RING));
@@ -564,8 +576,8 @@ fn bus_address<T>(pointer: *mut T) -> u32 { pointer.expose_provenance().saturati
 fn start_rx_dma(rxdata: u32) -> Result<(), HostUartError> {
     let bit = 1_u32 << HOST_RX_CHANNEL;
     let (chain, ring) = (bus_address(RX_CHAIN.0.get()), bus_address(RX_BUFFER.0.get()));
-    clock::enable_bus_clock(BusClock::LDMA);
-    clock::enable_bus_clock(BusClock::LDMAXBAR);
+    clock::enable_bus(BusClock::LDMA);
+    clock::enable_bus(BusClock::LDMAXBAR);
     let words = RX_CHAIN.0.get().cast::<u32>();
     for (index, &word) in rx_chain(chain, ring, rxdata).as_flattened().iter().enumerate() {
         // SAFETY: the chain is this module's and only the `HostUart` owner

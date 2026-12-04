@@ -7,6 +7,9 @@ repository.workspace = true
 description = "Pure-Rust EFR32 Series 2 (EFR32MG24) peripheral and radio support"
 publish = false
 
+[lints]
+workspace = true
+
 [features]
 # Exactly one chip must be selected. Die-specific items are gated on the
 # chip feature; another xG2x die is added as a further feature

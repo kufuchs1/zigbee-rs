@@ -18,7 +18,7 @@
 //!
 //! DMA memory and mailbox ownership: the SE reads the output descriptor and
 //! writes the random bytes by DMA, possibly *after* our bounded wait gave
-//! up. Both therefore live in a `static` area ([`TrngDma`]) that only the
+//! up. Both therefore live in a `static` area (`TrngDma`) that only the
 //! holder of the mailbox lock touches, never on the caller's stack. A
 //! command that was submitted but not answered in time (or rejected with
 //! `TX_STATUS.TXERROR`) poisons the mailbox: no client sends another
@@ -36,6 +36,7 @@
 use crate::{chip::BusClock, clock};
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use core::ptr;
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 use core::{
     hint,
     mem::offset_of,
@@ -45,41 +46,55 @@ use core::{
 use cortex_m::asm;
 
 /// `SEMAILBOX_HOST.FIFO` (`efr32mg24_semailbox.h`): the command words.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const FIFO: u32 = 0x00;
 /// `SEMAILBOX_HOST.TX_STATUS`: the state of the command side.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const TX_STATUS: u32 = 0x40;
 /// `SEMAILBOX_HOST.RX_STATUS`: the state of the response side.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const RX_STATUS: u32 = 0x44;
 /// `SEMAILBOX_HOST.TX_HEADER`: the size of the next command.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const TX_HEADER: u32 = 0x50;
 /// `SEMAILBOX_HOST.RX_HEADER`: the response; reading it takes it.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const RX_HEADER: u32 = 0x54;
 
 /// `SEMAILBOX_S_HOST_BASE` (efr32mg24a410f1536im48.h).
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 const SEMAILBOX_HOST_BASE: u32 = 0x4C00_0000;
 /// `TX_STATUS.TXINT`: the mailbox can take a new command.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const TX_STATUS_TXINT: u32 = 1 << 20;
 /// `TX_STATUS.TXERROR`: the command was not accepted.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const TX_STATUS_TXERROR: u32 = 1 << 23;
 /// `RX_STATUS.RXINT`: a response is available.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const RX_STATUS_RXINT: u32 = 1 << 20;
 /// `RX_STATUS.RXERROR`.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const RX_STATUS_RXERROR: u32 = 1 << 23;
 /// The result code in `RX_HEADER` (0 = OK).
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const RESPONSE_MASK: u32 = 0x000F_0000;
 
 /// `SLI_SE_COMMAND_TRNG_GET_RANDOM`.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const COMMAND_TRNG_GET_RANDOM: u32 = 0x0700_0000;
 /// `SE_DataTransfer_t.next`: the last descriptor of the list.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const DATATRANSFER_STOP: u32 = 0x0000_0001;
 /// `SE_DataTransfer_t.length` flag: realign the transfer.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const DATATRANSFER_REALIGN: u32 = 0x2000_0000;
 
 /// Bytes per mailbox command (a multiple of four; the stack asks for at
 /// most 18 at a time).
 pub const CHUNK: usize = 64;
 /// Words per mailbox command.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const CHUNK_WORDS: usize = CHUNK.div_euclid(4);
 /// Bounded polls of the mailbox status (the SE answers in microseconds;
 /// this is about 50 ms at 39 MHz).
@@ -120,6 +135,7 @@ pub enum SeError {
 /// `SE_DataTransfer_t`.
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 struct DataTransfer {
     /// Bus address of the data.
     data:   u32,
@@ -130,6 +146,7 @@ struct DataTransfer {
 }
 
 /// How a TRNG command failed ([`request`]).
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 struct Fault {
     /// The error reported to the caller.
     error:     SeError,
@@ -140,6 +157,7 @@ struct Fault {
 /// Ownership of the SE mailbox and of every DMA area a client hands to the
 /// SE: one request at a time; a submitted command that was not answered
 /// poisons it for good.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 pub(crate) struct MailboxLock {
     /// A request holds the mailbox.
     busy:     AtomicBool,
@@ -154,6 +172,7 @@ struct Mmio;
 /// RAM shared with the SE DMA for one TRNG command: the output descriptor
 /// and the buffer it points to.
 #[repr(C, align(4))]
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 pub(crate) struct TrngDma {
     /// The output descriptor.
     descriptor: DataTransfer,
@@ -162,6 +181,7 @@ pub(crate) struct TrngDma {
 }
 
 /// Mailbox register access: MMIO on the target, a model in host tests.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 pub(crate) trait SeBus {
     /// Bus address of `ptr` as the SE DMA sees it.
     fn bus_address(&self, ptr: *const u8) -> u32;
@@ -173,6 +193,7 @@ pub(crate) trait SeBus {
     fn write(&mut self, offset: u32, value: u32);
 }
 
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 impl Fault {
     /// A failure before the command was submitted.
     const fn before_submit(error: SeError) -> Self { Self { error, in_flight: false } }
@@ -184,6 +205,7 @@ impl Fault {
     const fn in_flight(error: SeError) -> Self { Self { error, in_flight: true } }
 }
 
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 impl MailboxLock {
     /// Whether a command was left in flight.
     pub(crate) fn is_poisoned(&self) -> bool { self.poisoned.load(Ordering::Acquire) }
@@ -210,6 +232,7 @@ impl MailboxLock {
     pub(crate) fn unlock(&self) { self.busy.store(false, Ordering::Release); }
 }
 
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 impl TrngDma {
     /// The area before any command.
     pub(crate) const ZERO: Self =
@@ -217,10 +240,11 @@ impl TrngDma {
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 impl SeBus for Mmio {
     fn bus_address(&self, ptr: *const u8) -> u32 { ptr.expose_provenance().saturating_cast() }
 
-    fn enable_clock(&mut self) { clock::enable_bus_clock(BusClock::SEMAILBOXHOST); }
+    fn enable_clock(&mut self) { clock::enable_bus(BusClock::SEMAILBOXHOST); }
 
     fn read(&mut self, offset: u32) -> u32 {
         let address = ptr::with_exposed_provenance::<u32>(SEMAILBOX_HOST_BASE.strict_add(offset).saturating_cast());
@@ -236,6 +260,7 @@ impl SeBus for Mmio {
 }
 
 /// The message words of one TRNG request, in FIFO order after the header.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const fn trng_message(descriptor: u32, length: u32) -> (u32, [u32; 4]) {
     (4 * (4 + 1), [COMMAND_TRNG_GET_RANDOM, 0, descriptor, length])
 }
@@ -243,6 +268,7 @@ const fn trng_message(descriptor: u32, length: u32) -> (u32, [u32; 4]) {
 /// Order the CPU's DMA-area stores before the MMIO write that starts the
 /// SE, and the SE's DMA writes before the CPU reads them.
 #[inline]
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 fn dma_fence() {
     atomic::compiler_fence(Ordering::SeqCst);
     #[cfg(all(target_arch = "arm", target_os = "none"))]
@@ -250,6 +276,7 @@ fn dma_fence() {
 }
 
 /// Poll `done` up to `iterations` times.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 fn poll(iterations: u32, mut done: impl FnMut() -> bool) -> Result<(), SeError> {
     for _ in 0..iterations {
         if done() {
@@ -261,11 +288,13 @@ fn poll(iterations: u32, mut done: impl FnMut() -> bool) -> Result<(), SeError> 
 }
 
 /// The descriptor of the DMA area at `dma`.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const fn descriptor_of(dma: *mut TrngDma) -> *mut DataTransfer {
     dma.wrapping_byte_add(offset_of!(TrngDma, descriptor)).cast()
 }
 
 /// The first random word of the DMA area at `dma`.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const fn words_of(dma: *mut TrngDma) -> *mut u32 { dma.wrapping_byte_add(offset_of!(TrngDma, words)).cast() }
 
 /// Zero the random words of the DMA area at `dma` (volatile writes).
@@ -274,6 +303,7 @@ const fn words_of(dma: *mut TrngDma) -> *mut u32 { dma.wrapping_byte_add(offset_
 ///
 /// `dma` is valid and only the caller, who holds the mailbox lock, uses
 /// it.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 unsafe fn wipe(dma: *mut TrngDma) {
     let words = words_of(dma);
     for index in 0..CHUNK_WORDS {
@@ -332,6 +362,7 @@ pub const fn is_poisoned() -> bool { false }
 /// `dma` must stay valid for the rest of the program (a timed-out command
 /// may still be completed by the SE) and be accessed only by holders of
 /// `lock`.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 unsafe fn fill_random_with<B>(
     bus: &mut B,
     lock: &MailboxLock,
@@ -389,6 +420,7 @@ where
 /// # Safety
 ///
 /// As [`fill_random_with`]; the caller holds the mailbox lock.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 unsafe fn request<B>(bus: &mut B, dma: *mut TrngDma, timeout: u32, length: u32) -> Result<(), Fault>
 where
     B: SeBus,
