@@ -169,9 +169,9 @@ The repository follows the conventions of `kufuchs1/nrf-ble` and
   shared `rustfmt.toml` (`cargo fmt --all`), host builds by default
   (`.cargo/config.toml`, `target = "host-tuple"`), target builds with
   `--target`;
-- the lint table in `[workspace.lints]` of the root `Cargo.toml`. A package
-  opts in with `[lints] workspace = true` once it is clean, and its
-  `check-cfg` declarations then move to `build.rs`
+- the lint table in `[workspace.lints]` of the root `Cargo.toml`. Every
+  package opts in with `[lints] workspace = true` (a new one does too), and
+  its `check-cfg` declarations live in `build.rs`
   (`cargo::rustc-check-cfg`). Lints are fixed in the code; an
   `#[expect(clippy::…, reason = "…")]` goes only on the smallest item, with a
   precise reason, where a real fix is impossible (register layout, FFI or

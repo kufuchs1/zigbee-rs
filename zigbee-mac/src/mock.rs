@@ -63,17 +63,17 @@ struct Association {
 /// let mut mock = Mac::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
 ///
 /// // Pre-configure a beacon to be returned during scan
-/// mock.add_beacon(PanDescriptor {
-///     channel: 15,
-///     coord_address: MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
-///     superframe_spec: SuperframeSpec::default(),
-///     lqi: 200,
-///     security_use: false,
-///     zigbee_beacon: ZigbeeBeaconPayload { /* ... */ },
-/// });
+/// mock.add_beacon(PanDescriptor::new(
+///     15,
+///     MacAddress::Short(PanId::new(0x1234), ShortAddress::new(0x0000)),
+///     200,
+///     false,
+///     SuperframeSpec::default(),
+///     beacon_payload, // a `ZigbeeBeaconPayload`
+/// ));
 ///
 /// // Use mock with NWK layer
-/// let nlme = Nlme::new(storage, mock);
+/// let nwk = NwkLayer::new(mock, DeviceType::Router);
 /// ```
 pub struct Mac {
     /// AES keyings through [`ForwardAesProvider`].

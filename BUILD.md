@@ -68,10 +68,8 @@ It prints one `ok`/`FAIL` line per step and exits non-zero on a failure:
   `ncp-capacity`), the runtime and router-app with the NCP features, and a
   router graph;
 - **Clippy** with `-D warnings` over the same graphs on the host and the
-  target; packages that opt into the workspace lint table (`[lints]
-  workspace = true`: zigbee-types, zigbee-crypto, zigbee-mac, zigbee-nwk
-  and zigbee-aps) get the
-  owner's lint table through their manifests instead;
+  target; every package opts into the workspace lint table (`[lints]
+  workspace = true`), so each step applies the owner's full table;
 - `cargo fmt --all --check` and `cargo doc --no-deps` (with the HAL and
   the MAC backend documented under the image features).
 

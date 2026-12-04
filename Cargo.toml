@@ -106,9 +106,9 @@ litrs = { git = "https://github.com/LukasKalbertodt/litrs", branch = "main" }
 stable_deref_trait = { git = "https://github.com/storyyeller/stable_deref_trait", branch = "master" }
 void = { git = "https://github.com/reem/rust-void", branch = "master" }
 
-# The lints of nrf-ble / nrf-ll. A package opts in with `[lints] workspace =
-# true` once it is clean; until then its own `[lints.rust]` table (if any)
-# stays. Opted in: zigbee-types, zigbee-crypto, zigbee-mac, zigbee-nwk.
+# The lints of nrf-ble / nrf-ll. Every package opts in with `[lints]
+# workspace = true`; a lint that cannot be fixed is expected on the smallest
+# item, with its reason.
 [workspace.lints.rust]
 warnings = "deny"
 
