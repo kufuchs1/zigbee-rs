@@ -78,10 +78,7 @@ impl From<RequestType> for u8 {
 /// IEEE_addr(8) | request_type(1) | start_index(1)
 /// ```
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `NwkAddrReq` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct NwkAddrReq {
     /// IEEE address to resolve.
     pub ieee_addr:    IeeeAddress,
@@ -94,6 +91,13 @@ pub struct NwkAddrReq {
 impl NwkAddrReq {
     /// On-the-wire size in bytes.
     pub const MIN_SIZE: usize = 10;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(ieee_addr: IeeeAddress, request_type: RequestType, start_index: u8) -> Self {
+        Self { ieee_addr, request_type, start_index }
+    }
 
     /// Parse a `NWK_addr_req` payload.
     ///
@@ -145,11 +149,7 @@ impl NwkAddrReq {
 /// Single and non-SUCCESS responses, and matching the form to the request type
 /// and status is left to the caller.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb's tests and kufuchs1/pmg24_rust build `NwkAddrRsp` with struct literals; the switch belongs \
-              to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct NwkAddrRsp {
     /// Short addresses of the listed associated devices.
     pub assoc_dev_list: Vec<ShortAddress, NWK_ADDR_RSP_MAX_ASSOC_DEV>,
@@ -168,6 +168,20 @@ pub struct NwkAddrRsp {
 impl NwkAddrRsp {
     /// Size without the association extension.
     pub const MIN_SIZE: usize = 11;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        assoc_dev_list: Vec<ShortAddress, NWK_ADDR_RSP_MAX_ASSOC_DEV>,
+        ieee_addr: IeeeAddress,
+        num_assoc_dev: u8,
+        nwk_addr: ShortAddress,
+        start_index: u8,
+        status: ZdpStatus,
+    ) -> Self {
+        Self { assoc_dev_list, ieee_addr, num_assoc_dev, nwk_addr, start_index, status }
+    }
 
     /// Parse a `NWK_addr_rsp` / `IEEE_addr_rsp` payload.
     ///
@@ -241,10 +255,7 @@ impl NwkAddrRsp {
 /// NWK_addr_of_interest(2) | request_type(1) | start_index(1)
 /// ```
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `IeeeAddrReq` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct IeeeAddrReq {
     /// Short address to resolve.
     pub nwk_addr_of_interest: ShortAddress,
@@ -257,6 +268,13 @@ pub struct IeeeAddrReq {
 impl IeeeAddrReq {
     /// On-the-wire size in bytes.
     pub const MIN_SIZE: usize = 4;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(nwk_addr_of_interest: ShortAddress, request_type: RequestType, start_index: u8) -> Self {
+        Self { nwk_addr_of_interest, request_type, start_index }
+    }
 
     /// Parse an `IEEE_addr_req` payload.
     ///
@@ -298,10 +316,7 @@ pub type IeeeAddrRsp = NwkAddrRsp;
 
 /// `Node_Desc_req`: `NWK_addr_of_interest(2)`.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `NodeDescReq` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct NodeDescReq {
     /// Short address of the device whose descriptor is requested.
     pub nwk_addr_of_interest: ShortAddress,
@@ -310,6 +325,11 @@ pub struct NodeDescReq {
 impl NodeDescReq {
     /// On-the-wire size in bytes.
     pub const SIZE: usize = 2;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(nwk_addr_of_interest: ShortAddress) -> Self { Self { nwk_addr_of_interest } }
 
     /// Parse a `Node_Desc_req` payload.
     ///
@@ -338,11 +358,7 @@ impl NodeDescReq {
 
 /// `Node_Desc_rsp`: `status(1) | NWK_addr(2) | node_descriptor(13)`.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust and zigbee-bdb's tests build `NodeDescRsp` with struct literals; the switch belongs \
-              to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct NodeDescRsp {
     /// The node descriptor, present on success.
     pub node_descriptor:      Option<NodeDescriptor>,
@@ -353,6 +369,17 @@ pub struct NodeDescRsp {
 }
 
 impl NodeDescRsp {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        node_descriptor: Option<NodeDescriptor>,
+        nwk_addr_of_interest: ShortAddress,
+        status: ZdpStatus,
+    ) -> Self {
+        Self { node_descriptor, nwk_addr_of_interest, status }
+    }
+
     /// Parse a `Node_Desc_rsp` payload.
     ///
     /// The descriptor is kept when the status is SUCCESS and the payload
@@ -397,11 +424,7 @@ pub type PowerDescReq = NodeDescReq;
 
 /// `Power_Desc_rsp`: `status(1) | NWK_addr(2) | power_descriptor(2)`.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `PowerDescRsp` with a struct literal; the switch belongs to a follow-up \
-              change"
-)]
+#[non_exhaustive]
 pub struct PowerDescRsp {
     /// Short address of the device the descriptor describes.
     pub nwk_addr_of_interest: ShortAddress,
@@ -412,6 +435,17 @@ pub struct PowerDescRsp {
 }
 
 impl PowerDescRsp {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        nwk_addr_of_interest: ShortAddress,
+        power_descriptor: Option<PowerDescriptor>,
+        status: ZdpStatus,
+    ) -> Self {
+        Self { nwk_addr_of_interest, power_descriptor, status }
+    }
+
     /// Parse a `Power_Desc_rsp` payload.
     ///
     /// The descriptor is kept when the status is SUCCESS and the payload
@@ -452,10 +486,7 @@ impl PowerDescRsp {
 
 /// `Simple_Desc_req`: `NWK_addr_of_interest(2) | endpoint(1)`.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `SimpleDescReq` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct SimpleDescReq {
     /// Endpoint whose descriptor is requested.
     pub endpoint:             u8,
@@ -466,6 +497,13 @@ pub struct SimpleDescReq {
 impl SimpleDescReq {
     /// On-the-wire size in bytes.
     pub const SIZE: usize = 3;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(endpoint: u8, nwk_addr_of_interest: ShortAddress) -> Self {
+        Self { endpoint, nwk_addr_of_interest }
+    }
 
     /// Parse a `Simple_Desc_req` payload.
     ///
@@ -501,11 +539,7 @@ impl SimpleDescReq {
 /// `Simple_Desc_rsp`: `status(1) | NWK_addr(2) | length(1) |
 /// simple_descriptor(var)`.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb's tests and kufuchs1/pmg24_rust build `SimpleDescRsp` with struct literals; the switch \
-              belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct SimpleDescRsp {
     /// Short address of the device the descriptor describes.
     pub nwk_addr_of_interest: ShortAddress,
@@ -516,6 +550,17 @@ pub struct SimpleDescRsp {
 }
 
 impl SimpleDescRsp {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        nwk_addr_of_interest: ShortAddress,
+        simple_descriptor: Option<SimpleDescriptor>,
+        status: ZdpStatus,
+    ) -> Self {
+        Self { nwk_addr_of_interest, simple_descriptor, status }
+    }
+
     /// Parse a `Simple_Desc_rsp` payload.
     ///
     /// The descriptor is kept when its length is not 0 and the payload holds
@@ -573,11 +618,7 @@ pub type ActiveEpReq = NodeDescReq;
 
 /// `Active_EP_rsp`: `status(1) | NWK_addr(2) | EP_count(1) | EP_list(N)`.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `ActiveEpRsp` with a struct literal; the switch belongs to a follow-up \
-              change"
-)]
+#[non_exhaustive]
 pub struct ActiveEpRsp {
     /// The active endpoints.
     pub active_ep_list:       Vec<u8, MAX_ENDPOINT_LIST>,
@@ -588,6 +629,17 @@ pub struct ActiveEpRsp {
 }
 
 impl ActiveEpRsp {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        active_ep_list: Vec<u8, MAX_ENDPOINT_LIST>,
+        nwk_addr_of_interest: ShortAddress,
+        status: ZdpStatus,
+    ) -> Self {
+        Self { active_ep_list, nwk_addr_of_interest, status }
+    }
+
     /// Parse an `Active_EP_rsp` payload, keeping the first 32 endpoints.
     ///
     /// # Errors
@@ -620,10 +672,7 @@ impl ActiveEpRsp {
 /// num_out(1) | out_clusters(2·M)
 /// ```
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `MatchDescReq` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct MatchDescReq {
     /// Server (input) clusters to match.
     pub input_clusters:       Vec<u16, MAX_CLUSTERS>,
@@ -636,6 +685,18 @@ pub struct MatchDescReq {
 }
 
 impl MatchDescReq {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        input_clusters: Vec<u16, MAX_CLUSTERS>,
+        nwk_addr_of_interest: ShortAddress,
+        output_clusters: Vec<u16, MAX_CLUSTERS>,
+        profile_id: u16,
+    ) -> Self {
+        Self { input_clusters, nwk_addr_of_interest, output_clusters, profile_id }
+    }
+
     /// Parse a `Match_Desc_req` payload, keeping the first 16 clusters of
     /// each list.
     ///

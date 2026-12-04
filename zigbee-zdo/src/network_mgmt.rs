@@ -59,16 +59,18 @@ pub type MgmtPermitJoiningRsp = MgmtLeaveRsp;
 
 /// `Mgmt_Lqi_req`: `start_index(1)`.
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `MgmtLqiReq` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct MgmtLqiReq {
     /// Index of the first requested table entry.
     pub start_index: u8,
 }
 
 impl MgmtLqiReq {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(start_index: u8) -> Self { Self { start_index } }
+
     /// Parse a `Mgmt_Lqi_req` / `Mgmt_Rtg_req` / `Mgmt_Bind_req` payload.
     ///
     /// # Errors
@@ -99,11 +101,7 @@ impl MgmtLqiReq {
 /// depth(1) | lqi(1)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `NeighborTableRecord` with a struct literal; the switch belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct NeighborTableRecord {
     /// Tree depth of the neighbor.
     pub depth:           u8,
@@ -129,6 +127,25 @@ pub struct NeighborTableRecord {
 impl NeighborTableRecord {
     /// On-the-wire size in bytes.
     pub const WIRE_SIZE: usize = 22;
+
+    /// The record of the neighbor `extended_addr` (short address
+    /// `network_addr`) on the network `extended_pan_id`; its type, relation,
+    /// depth and link quality unknown or zero until set.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(extended_addr: IeeeAddress, extended_pan_id: [u8; 8], network_addr: ShortAddress) -> Self {
+        Self {
+            depth: 0,
+            device_type: 3,
+            extended_addr,
+            extended_pan_id,
+            lqi: 0,
+            network_addr,
+            permit_joining: 2,
+            relationship: 3,
+            rx_on_when_idle: 2,
+        }
+    }
 
     /// Parse one record from the front of `data`.
     ///
@@ -184,6 +201,54 @@ impl NeighborTableRecord {
         writer.byte(self.lqi)?;
         Ok(writer.len())
     }
+
+    /// It with `depth` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_depth(mut self, value: u8) -> Self {
+        self.depth = value;
+        self
+    }
+
+    /// It with `device_type` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_device_type(mut self, value: u8) -> Self {
+        self.device_type = value;
+        self
+    }
+
+    /// It with `lqi` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_lqi(mut self, value: u8) -> Self {
+        self.lqi = value;
+        self
+    }
+
+    /// It with `permit_joining` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_permit_joining(mut self, value: u8) -> Self {
+        self.permit_joining = value;
+        self
+    }
+
+    /// It with `relationship` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_relationship(mut self, value: u8) -> Self {
+        self.relationship = value;
+        self
+    }
+
+    /// It with `rx_on_when_idle` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_rx_on_when_idle(mut self, value: u8) -> Self {
+        self.rx_on_when_idle = value;
+        self
+    }
 }
 
 /// `Mgmt_Lqi_rsp`.
@@ -193,10 +258,7 @@ impl NeighborTableRecord {
 /// list_count(1) | neighbor_table_list(22·N)
 /// ```
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `MgmtLqiRsp` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct MgmtLqiRsp {
     /// Number of entries in the neighbor table.
     pub neighbor_table_entries: u8,
@@ -209,6 +271,18 @@ pub struct MgmtLqiRsp {
 }
 
 impl MgmtLqiRsp {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        neighbor_table_entries: u8,
+        neighbor_table_list: Vec<NeighborTableRecord, 16>,
+        start_index: u8,
+        status: ZdpStatus,
+    ) -> Self {
+        Self { neighbor_table_entries, neighbor_table_list, start_index, status }
+    }
+
     /// Parse a `Mgmt_Lqi_rsp` payload.
     ///
     /// A list cut short by the end of the frame ends at the last whole
@@ -267,11 +341,7 @@ impl MgmtLqiRsp {
 /// next_hop(2)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `RoutingTableRecord` with a struct literal; the switch belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct RoutingTableRecord {
     /// Destination of the route.
     pub dst_addr:              ShortAddress,
@@ -290,6 +360,20 @@ pub struct RoutingTableRecord {
 impl RoutingTableRecord {
     /// On-the-wire size in bytes.
     pub const WIRE_SIZE: usize = 5;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        dst_addr: ShortAddress,
+        many_to_one: bool,
+        memory_constrained: bool,
+        next_hop: ShortAddress,
+        route_record_required: bool,
+        status: u8,
+    ) -> Self {
+        Self { dst_addr, many_to_one, memory_constrained, next_hop, route_record_required, status }
+    }
 
     /// Parse one record from the front of `data`.
     ///
@@ -338,10 +422,7 @@ impl RoutingTableRecord {
 
 /// `Mgmt_Rtg_rsp`.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust builds `MgmtRtgRsp` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct MgmtRtgRsp {
     /// Number of entries in the routing table.
     pub routing_table_entries: u8,
@@ -354,6 +435,18 @@ pub struct MgmtRtgRsp {
 }
 
 impl MgmtRtgRsp {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        routing_table_entries: u8,
+        routing_table_list: Vec<RoutingTableRecord, 16>,
+        start_index: u8,
+        status: ZdpStatus,
+    ) -> Self {
+        Self { routing_table_entries, routing_table_list, start_index, status }
+    }
+
     /// Parse a `Mgmt_Rtg_rsp` payload.
     ///
     /// A list cut short by the end of the frame ends at the last whole
@@ -564,10 +657,7 @@ impl MgmtBindRsp {
 ///
 /// Options byte: bit 6 = Remove Children, bit 7 = Rejoin.
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `MgmtLeaveReq` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct MgmtLeaveReq {
     /// IEEE address of the device asked to leave (all zero for the
     /// receiver).
@@ -581,6 +671,13 @@ pub struct MgmtLeaveReq {
 impl MgmtLeaveReq {
     /// On-the-wire size in bytes.
     pub const SIZE: usize = 9;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(device_address: IeeeAddress, rejoin: bool, remove_children: bool) -> Self {
+        Self { device_address, rejoin, remove_children }
+    }
 
     /// Parse a `Mgmt_Leave_req` payload.
     ///
@@ -654,11 +751,7 @@ impl MgmtLeaveRsp {
 
 /// `Mgmt_Permit_Joining_req`: `permit_duration(1) | tc_significance(1)`.
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `MgmtPermitJoiningReq` with a struct literal; the switch belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct MgmtPermitJoiningReq {
     /// Duration in seconds (0x00 = disable, 0xFF = indefinite).
     pub permit_duration: u8,
@@ -669,6 +762,11 @@ pub struct MgmtPermitJoiningReq {
 impl MgmtPermitJoiningReq {
     /// On-the-wire size in bytes.
     pub const SIZE: usize = 2;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(permit_duration: u8, tc_significance: u8) -> Self { Self { permit_duration, tc_significance } }
 
     /// Parse a `Mgmt_Permit_Joining_req` payload.
     ///

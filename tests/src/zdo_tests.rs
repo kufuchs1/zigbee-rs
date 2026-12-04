@@ -26,20 +26,19 @@ fn node_descriptor_default() {
 
 #[test]
 fn node_descriptor_serialize_roundtrip() {
-    let nd = NodeDescriptor {
-        logical_type:            LogicalType::Router,
-        complex_desc_available:  false,
-        user_desc_available:     true,
-        aps_flags:               0,
-        frequency_band:          0x08,
-        mac_capabilities:        0x8E,
-        manufacturer_code:       0x1234,
-        max_buffer_size:         80,
-        max_incoming_transfer:   256,
-        server_mask:             0x0041,
-        max_outgoing_transfer:   256,
-        descriptor_capabilities: 0x00,
-    };
+    let nd = NodeDescriptor::default()
+        .with_logical_type(LogicalType::Router)
+        .with_complex_desc_available(false)
+        .with_user_desc_available(true)
+        .with_aps_flags(0)
+        .with_frequency_band(0x08)
+        .with_mac_capabilities(0x8E)
+        .with_manufacturer_code(0x1234)
+        .with_max_buffer_size(80)
+        .with_max_incoming_transfer(256)
+        .with_server_mask(0x0041)
+        .with_max_outgoing_transfer(256)
+        .with_descriptor_capabilities(0x00);
 
     let mut buf = [0_u8; 32];
     let len = assert_ok!(nd.serialize(&mut buf));
@@ -71,21 +70,15 @@ fn stack_compliance_revision_is_a_seven_bit_field() {
     assert_eq!(NodeDescriptor::SERVER_STACK_REVISION_MASK, 0xFE00);
     assert_eq!(NodeDescriptor::MAX_STACK_REVISION, 0x7F);
 
-    let widest = NodeDescriptor {
-        server_mask: NodeDescriptor::server_mask(
-            NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER,
-            NodeDescriptor::MAX_STACK_REVISION,
-        ),
-        ..NodeDescriptor::default()
-    };
+    let widest = NodeDescriptor::default().with_server_mask(NodeDescriptor::server_mask(
+        NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER,
+        NodeDescriptor::MAX_STACK_REVISION,
+    ));
     assert_eq!(widest.server_mask, 0xFE00 | NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER);
     assert_eq!(widest.stack_revision(), 0x7F);
 
     // A revision that only occupies bit 15 must not read back as 0.
-    let bit15_only = NodeDescriptor {
-        server_mask: 0x8000 | NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER,
-        ..NodeDescriptor::default()
-    };
+    let bit15_only = NodeDescriptor::default().with_server_mask(0x8000 | NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER);
     assert_eq!(bit15_only.stack_revision(), 0x40);
 
     // Values wider than the field are clamped, never wrapped into a service
@@ -96,9 +89,9 @@ fn stack_compliance_revision_is_a_seven_bit_field() {
 
 #[test]
 fn with_stack_revision_preserves_service_bits() {
-    let descriptor =
-        NodeDescriptor { server_mask: NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER, ..NodeDescriptor::default() }
-            .with_stack_revision(STACK_COMPLIANCE_REVISION);
+    let descriptor = NodeDescriptor::default()
+        .with_server_mask(NodeDescriptor::SERVER_PRIMARY_TRUST_CENTER)
+        .with_stack_revision(STACK_COMPLIANCE_REVISION);
 
     assert_eq!(descriptor.stack_revision(), 22);
     assert_eq!(
@@ -130,14 +123,7 @@ fn power_descriptor_default_and_roundtrip() {
 
 #[test]
 fn simple_descriptor_roundtrip() {
-    let mut sd = SimpleDescriptor {
-        endpoint:        1,
-        profile_id:      0x0104,
-        device_id:       0x0100,
-        device_version:  1,
-        input_clusters:  heapless::Vec::new(),
-        output_clusters: heapless::Vec::new(),
-    };
+    let mut sd = SimpleDescriptor::new(0x0100, 1, 1, heapless::Vec::new(), heapless::Vec::new(), 0x0104);
     assert_ok!(sd.input_clusters.push(0x0000)); // Basic
     assert_ok!(sd.input_clusters.push(0x0006)); // On/Off
     assert_ok!(sd.output_clusters.push(0x000A)); // Time
@@ -153,14 +139,7 @@ fn simple_descriptor_roundtrip() {
 
 #[test]
 fn simple_descriptor_empty_clusters() {
-    let sd = SimpleDescriptor {
-        endpoint:        42,
-        profile_id:      0xC05E,
-        device_id:       0x0210,
-        device_version:  0,
-        input_clusters:  heapless::Vec::new(),
-        output_clusters: heapless::Vec::new(),
-    };
+    let sd = SimpleDescriptor::new(0x0210, 0, 42, heapless::Vec::new(), heapless::Vec::new(), 0xC05E);
 
     let mut buf = [0_u8; 64];
     let len = assert_ok!(sd.serialize(&mut buf));
@@ -179,11 +158,7 @@ fn simple_descriptor_empty_clusters() {
 
 #[test]
 fn nwk_addr_req_roundtrip() {
-    let req = NwkAddrReq {
-        ieee_addr:    [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
-        request_type: RequestType::Single,
-        start_index:  0,
-    };
+    let req = NwkAddrReq::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08], RequestType::Single, 0);
 
     let mut buf = [0_u8; 32];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -197,11 +172,7 @@ fn nwk_addr_req_roundtrip() {
 
 #[test]
 fn ieee_addr_req_roundtrip() {
-    let req = IeeeAddrReq {
-        nwk_addr_of_interest: ShortAddress::new(0x1234),
-        request_type:         RequestType::Extended,
-        start_index:          3,
-    };
+    let req = IeeeAddrReq::new(ShortAddress::new(0x1234), RequestType::Extended, 3);
 
     let mut buf = [0_u8; 16];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -214,7 +185,7 @@ fn ieee_addr_req_roundtrip() {
 
 #[test]
 fn simple_desc_req_roundtrip() {
-    let req = SimpleDescReq { nwk_addr_of_interest: ShortAddress::new(0x0001), endpoint: 8 };
+    let req = SimpleDescReq::new(8, ShortAddress::new(0x0001));
 
     let mut buf = [0_u8; 8];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -227,7 +198,7 @@ fn simple_desc_req_roundtrip() {
 
 #[test]
 fn node_desc_req_roundtrip() {
-    let req = NodeDescReq { nwk_addr_of_interest: ShortAddress::new(0xABCD) };
+    let req = NodeDescReq::new(ShortAddress::new(0xABCD));
 
     let mut buf = [0_u8; 8];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -239,12 +210,8 @@ fn node_desc_req_roundtrip() {
 
 #[test]
 fn node_desc_rsp_exposes_stack_revision() {
-    let node_descriptor = NodeDescriptor { server_mask: (23 << 9) | 0x0041, ..NodeDescriptor::default() };
-    let rsp = NodeDescRsp {
-        status:               ZdpStatus::Success,
-        nwk_addr_of_interest: ShortAddress::COORDINATOR,
-        node_descriptor:      Some(node_descriptor),
-    };
+    let node_descriptor = NodeDescriptor::default().with_server_mask((23 << 9) | 0x0041);
+    let rsp = NodeDescRsp::new(Some(node_descriptor), ShortAddress::COORDINATOR, ZdpStatus::Success);
 
     let mut buf = [0_u8; 32];
     let len = assert_ok!(rsp.serialize(&mut buf));
@@ -258,12 +225,7 @@ fn node_desc_rsp_exposes_stack_revision() {
 
 #[test]
 fn match_desc_req_roundtrip() {
-    let mut req = MatchDescReq {
-        nwk_addr_of_interest: ShortAddress::new(0xFFFF),
-        profile_id:           0x0104,
-        input_clusters:       heapless::Vec::new(),
-        output_clusters:      heapless::Vec::new(),
-    };
+    let mut req = MatchDescReq::new(heapless::Vec::new(), ShortAddress::new(0xFFFF), heapless::Vec::new(), 0x0104);
     assert_ok!(req.input_clusters.push(0x0006));
     assert_ok!(req.input_clusters.push(0x0008));
     assert_ok!(req.output_clusters.push(0x000A));
@@ -285,15 +247,12 @@ fn match_desc_req_roundtrip() {
 
 #[test]
 fn bind_req_unicast_roundtrip() {
-    let req = BindReq {
-        src_addr:     [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
-        src_endpoint: 1,
-        cluster_id:   0x0006,
-        dst:          BindTarget::Unicast {
-            dst_addr:     [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11],
-            dst_endpoint: 2,
-        },
-    };
+    let req = BindReq::new(
+        0x0006,
+        BindTarget::Unicast { dst_addr: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x11], dst_endpoint: 2 },
+        [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+        1,
+    );
 
     let mut buf = [0_u8; 32];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -312,12 +271,7 @@ fn bind_req_unicast_roundtrip() {
 
 #[test]
 fn bind_req_group_roundtrip() {
-    let req = BindReq {
-        src_addr:     [0x01; 8],
-        src_endpoint: 5,
-        cluster_id:   0x0008,
-        dst:          BindTarget::Group(0x1234),
-    };
+    let req = BindReq::new(0x0008, BindTarget::Group(0x1234), [0x01; 8], 5);
 
     let mut buf = [0_u8; 32];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -329,7 +283,7 @@ fn bind_req_group_roundtrip() {
 
 #[test]
 fn bind_rsp_roundtrip() {
-    let rsp = BindRsp { status: ZdpStatus::Success };
+    let rsp = BindRsp::new(ZdpStatus::Success);
 
     let mut buf = [0_u8; 4];
     let len = assert_ok!(rsp.serialize(&mut buf));
@@ -344,7 +298,7 @@ fn bind_rsp_roundtrip() {
 
 #[test]
 fn mgmt_lqi_req_roundtrip() {
-    let req = MgmtLqiReq { start_index: 5 };
+    let req = MgmtLqiReq::new(5);
 
     let mut buf = [0_u8; 4];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -355,11 +309,7 @@ fn mgmt_lqi_req_roundtrip() {
 
 #[test]
 fn mgmt_leave_req_roundtrip() {
-    let req = MgmtLeaveReq {
-        device_address:  [0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE],
-        remove_children: true,
-        rejoin:          false,
-    };
+    let req = MgmtLeaveReq::new([0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE], false, true);
 
     let mut buf = [0_u8; 16];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -373,7 +323,7 @@ fn mgmt_leave_req_roundtrip() {
 
 #[test]
 fn mgmt_permit_joining_req_roundtrip() {
-    let req = MgmtPermitJoiningReq { permit_duration: 60, tc_significance: 1 };
+    let req = MgmtPermitJoiningReq::new(60, 1);
 
     let mut buf = [0_u8; 4];
     let len = assert_ok!(req.serialize(&mut buf));
@@ -421,11 +371,7 @@ fn zdp_status_from_u8() {
 
 #[test]
 fn device_announce_roundtrip() {
-    let da = DeviceAnnounce {
-        nwk_addr:   ShortAddress::new(0x1234),
-        ieee_addr:  [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
-        capability: 0x8E,
-    };
+    let da = DeviceAnnounce::new(0x8E, [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08], ShortAddress::new(0x1234));
 
     let mut buf = [0_u8; 16];
     let len = assert_ok!(da.serialize(&mut buf));

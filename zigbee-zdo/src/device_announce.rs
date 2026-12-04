@@ -20,10 +20,7 @@ use zigbee_types::{IeeeAddress, ShortAddress};
 /// NWK_addr(2) | IEEE_addr(8) | capability(1)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `DeviceAnnounce` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct DeviceAnnounce {
     /// MAC capability flags of the announcing device.
     pub capability: u8,
@@ -36,6 +33,13 @@ pub struct DeviceAnnounce {
 impl DeviceAnnounce {
     /// On-the-wire size in bytes.
     pub const WIRE_SIZE: usize = 11;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(capability: u8, ieee_addr: IeeeAddress, nwk_addr: ShortAddress) -> Self {
+        Self { capability, ieee_addr, nwk_addr }
+    }
 
     /// Parse a `Device_annce` payload.
     ///

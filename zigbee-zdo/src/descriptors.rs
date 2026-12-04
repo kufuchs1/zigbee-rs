@@ -91,11 +91,7 @@ impl From<LogicalType> for u8 {
 /// Byte 12: descriptor_capabilities
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and the stack's tests build `NodeDescriptor` with struct literals; the switch belongs to \
-              a follow-up change"
-)]
+#[non_exhaustive]
 pub struct NodeDescriptor {
     /// Deprecated APS flags (bits 5-7 of byte 0). Usually 0.
     pub aps_flags:               u8,
@@ -158,9 +154,7 @@ impl NodeDescriptor {
     pub const SERVER_PRIMARY_BINDING_CACHE: u16 = 1 << 2;
     /// Primary Discovery Cache (bit 4).
     pub const SERVER_PRIMARY_DISCOVERY_CACHE: u16 = 1 << 4;
-    // ── Server mask bits (R22 Table 2-34) ───────────────────────
-
-    /// Primary Trust Center (bit 0).
+    /// Primary Trust Center (bit 0; the server mask bits are R22 Table 2-34).
     pub const SERVER_PRIMARY_TRUST_CENTER: u16 = 1 << 0;
     /// Mask of the advertised server services (bits 0..=6). Bits 7-8 are
     /// reserved and must stay clear.
@@ -266,11 +260,107 @@ impl NodeDescriptor {
         (self.server_mask >> STACK_REVISION_SHIFT).truncate::<u8>() & Self::MAX_STACK_REVISION
     }
 
+    /// It with `aps_flags` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_aps_flags(mut self, value: u8) -> Self {
+        self.aps_flags = value;
+        self
+    }
+
+    /// It with `complex_desc_available` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_complex_desc_available(mut self, value: bool) -> Self {
+        self.complex_desc_available = value;
+        self
+    }
+
+    /// It with `descriptor_capabilities` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_descriptor_capabilities(mut self, value: u8) -> Self {
+        self.descriptor_capabilities = value;
+        self
+    }
+
+    /// It with `frequency_band` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_frequency_band(mut self, value: u8) -> Self {
+        self.frequency_band = value;
+        self
+    }
+
+    /// It with `logical_type` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_logical_type(mut self, value: LogicalType) -> Self {
+        self.logical_type = value;
+        self
+    }
+
+    /// It with `mac_capabilities` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_mac_capabilities(mut self, value: u8) -> Self {
+        self.mac_capabilities = value;
+        self
+    }
+
+    /// It with `manufacturer_code` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_manufacturer_code(mut self, value: u16) -> Self {
+        self.manufacturer_code = value;
+        self
+    }
+
+    /// It with `max_buffer_size` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_max_buffer_size(mut self, value: u8) -> Self {
+        self.max_buffer_size = value;
+        self
+    }
+
+    /// It with `max_incoming_transfer` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_max_incoming_transfer(mut self, value: u16) -> Self {
+        self.max_incoming_transfer = value;
+        self
+    }
+
+    /// It with `max_outgoing_transfer` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_max_outgoing_transfer(mut self, value: u16) -> Self {
+        self.max_outgoing_transfer = value;
+        self
+    }
+
+    /// It with `server_mask` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_server_mask(mut self, value: u16) -> Self {
+        self.server_mask = value;
+        self
+    }
+
     /// Builder-style [`Self::set_stack_revision`].
     #[inline]
     #[must_use = "the descriptor is returned, not changed in place"]
     pub const fn with_stack_revision(mut self, stack_revision: u8) -> Self {
         self.set_stack_revision(stack_revision);
+        self
+    }
+
+    /// It with `user_desc_available` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_user_desc_available(mut self, value: bool) -> Self {
+        self.user_desc_available = value;
         self
     }
 }
@@ -361,11 +451,7 @@ impl PowerDescriptor {
 /// Following:    output_cluster_list (2·M bytes, LE each)
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb, zigbee-runtime and the stack's tests build `SimpleDescriptor` with struct literals; the \
-              switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct SimpleDescriptor {
     /// Application device identifier.
     pub device_id:       u16,
@@ -385,6 +471,20 @@ impl SimpleDescriptor {
     /// Minimum size with zero clusters: endpoint(1) + profile(2) + device(2) +
     /// version(1) + `in_count`(1) + `out_count`(1) = 8.
     pub const MIN_WIRE_SIZE: usize = 8;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        device_id: u16,
+        device_version: u8,
+        endpoint: u8,
+        input_clusters: Vec<u16, MAX_CLUSTERS>,
+        output_clusters: Vec<u16, MAX_CLUSTERS>,
+        profile_id: u16,
+    ) -> Self {
+        Self { device_id, device_version, endpoint, input_clusters, output_clusters, profile_id }
+    }
 
     /// Parse from a byte slice.
     ///

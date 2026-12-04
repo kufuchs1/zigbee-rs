@@ -58,10 +58,7 @@ pub enum BindTarget {
 /// dst_addr(2 or 8) | [dst_endpoint(1)]
 /// ```
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `BindReq` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct BindReq {
     /// Cluster the binding is for.
     pub cluster_id:   u16,
@@ -76,6 +73,13 @@ pub struct BindReq {
 impl BindReq {
     /// Minimum size (group destination): 8+1+2+1+2 = 14 bytes.
     pub const MIN_SIZE: usize = 14;
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(cluster_id: u16, dst: BindTarget, src_addr: IeeeAddress, src_endpoint: u8) -> Self {
+        Self { cluster_id, dst, src_addr, src_endpoint }
+    }
 
     /// Parse a `Bind_req` / `Unbind_req` payload.
     ///
@@ -146,16 +150,18 @@ pub type UnbindReq = BindReq;
 
 /// `Bind_rsp` / `Unbind_rsp` — single status byte.
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "the stack's tests build `BindRsp` with a struct literal; the switch belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct BindRsp {
     /// Outcome of the request.
     pub status: ZdpStatus,
 }
 
 impl BindRsp {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(status: ZdpStatus) -> Self { Self { status } }
+
     /// Parse a `Bind_rsp` / `Unbind_rsp` payload.
     ///
     /// # Errors

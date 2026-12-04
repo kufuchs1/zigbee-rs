@@ -970,14 +970,12 @@ fn node_descriptor(device_type: DeviceType, rx_on: bool, power_source: PowerSour
         // constrained one.
         _unknown => LogicalType::EndDevice,
     };
-    NodeDescriptor {
-        logical_type,
-        // Zigbee PRO security is provided by NWK/APS, not the IEEE
-        // 802.15.4 MAC security-capability bit.
-        mac_capabilities: node_mac_capabilities(device_type, rx_on, power_source),
-        server_mask: node_server_mask(device_type),
-        ..NodeDescriptor::default()
-    }
+    // Zigbee PRO security is provided by NWK/APS, not the IEEE 802.15.4 MAC
+    // security-capability bit.
+    NodeDescriptor::default()
+        .with_logical_type(logical_type)
+        .with_mac_capabilities(node_mac_capabilities(device_type, rx_on, power_source))
+        .with_server_mask(node_server_mask(device_type))
 }
 
 /// The IEEE 802.15.4 capability information of a `device_type` device whose
@@ -1057,12 +1055,12 @@ fn simple_descriptor(endpoint: &EndpointConfig) -> SimpleDescriptor {
     for cluster in &endpoint.client_clusters {
         output_clusters.push(cluster.0).unwrap_or_else(drop);
     }
-    SimpleDescriptor {
-        endpoint: endpoint.endpoint,
-        profile_id: endpoint.profile_id,
-        device_id: endpoint.device_id.0,
-        device_version: endpoint.device_version,
+    SimpleDescriptor::new(
+        endpoint.device_id.0,
+        endpoint.device_version,
+        endpoint.endpoint,
         input_clusters,
         output_clusters,
-    }
+        endpoint.profile_id,
+    )
 }

@@ -189,14 +189,14 @@ where
         if !matches!(endpoint, 1..=240) {
             return Err(HostEndpointError::InvalidEndpoint);
         }
-        let descriptor = SimpleDescriptor {
-            endpoint,
-            profile_id,
+        let descriptor = SimpleDescriptor::new(
             device_id,
             device_version,
-            input_clusters: Vec::from_slice(input_clusters).ok().ok_or(HostEndpointError::TooManyClusters)?,
-            output_clusters: Vec::from_slice(output_clusters).ok().ok_or(HostEndpointError::TooManyClusters)?,
-        };
+            endpoint,
+            Vec::from_slice(input_clusters).ok().ok_or(HostEndpointError::TooManyClusters)?,
+            Vec::from_slice(output_clusters).ok().ok_or(HostEndpointError::TooManyClusters)?,
+            profile_id,
+        );
         match self.bdb.zdo_mut().upsert_endpoint(descriptor) {
             Ok(_replaced) => Ok(()),
             Err(_status) => Err(HostEndpointError::RegistryFull),
