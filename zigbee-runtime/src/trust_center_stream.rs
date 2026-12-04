@@ -1093,16 +1093,12 @@ mod tests {
     fn device(index: usize, tag: u8) -> PersistentTrustCenterDevice {
         let [low, ..] = index.to_le_bytes();
         PersistentTrustCenterDevice {
-            device: TrustCenterDevice {
-                ieee_address: ieee(index),
-                parent_address: [0x33; 8],
-                short_address: ShortAddress::new(u16::try_from(index).unwrap_or(u16::MAX).wrapping_add(0x1000)),
-                link_key: [tag ^ low; 16],
-                key_origin: TrustCenterKeyOrigin::GeneratedUnique,
-                key_attributes: TrustCenterKeyAttributes::Verified,
-                join_timeout_remaining_secs: 0,
-                active: true,
-            },
+            device: TrustCenterDevice::new(ieee(index), [tag ^ low; 16], TrustCenterKeyOrigin::GeneratedUnique)
+                .with_parent_address([0x33; 8])
+                .with_short_address(ShortAddress::new(u16::try_from(index).unwrap_or(u16::MAX).wrapping_add(0x1000)))
+                .with_key_attributes(TrustCenterKeyAttributes::Verified)
+                .with_join_timeout_remaining_secs(0)
+                .with_active(true),
             outgoing_frame_counter: 0x10,
             outgoing_frame_counter_limit: 0x410,
             incoming_frame_counter: (u32::from(tag) << 8_u32) | u32::try_from(index).unwrap_or(u32::MAX),

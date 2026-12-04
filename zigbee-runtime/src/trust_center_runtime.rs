@@ -3240,28 +3240,26 @@ mod tests {
             let mut device = coordinator();
             let extended_pan_id = device.aps().nwk().nib().extended_pan_id;
             let mut state = PersistentTrustCenterState::new(extended_pan_id);
-            assert_ok!(state.upsert(PersistentTrustCenterDevice {
-                device: TrustCenterDevice {
-                    ieee_address: CHILD_A,
-                    parent_address: TC,
-                    short_address: ShortAddress::new(0x1234),
-                    link_key: [0x5A; 16],
-                    key_origin: TrustCenterKeyOrigin::GeneratedUnique,
-                    key_attributes: TrustCenterKeyAttributes::Verified,
-                    join_timeout_remaining_secs: 0,
-                    active: true,
-                },
-                outgoing_frame_counter: 0x7_0000,
-                outgoing_frame_counter_limit: 0x7_0400,
-                incoming_frame_counter: 3,
-                incoming_frame_counter_valid: true,
-                pending_link_key: None,
-                network_key_pending: false,
-                confirm_key_pending: None,
-                removal_pending: false,
-                new_network_key_delivered: false,
-                is_router: Some(false),
-            }));
+            assert_ok!(
+                state.upsert(PersistentTrustCenterDevice {
+                    device: TrustCenterDevice::new(CHILD_A, [0x5A; 16], TrustCenterKeyOrigin::GeneratedUnique)
+                        .with_parent_address(TC)
+                        .with_short_address(ShortAddress::new(0x1234))
+                        .with_key_attributes(TrustCenterKeyAttributes::Verified)
+                        .with_join_timeout_remaining_secs(0)
+                        .with_active(true),
+                    outgoing_frame_counter: 0x7_0000,
+                    outgoing_frame_counter_limit: 0x7_0400,
+                    incoming_frame_counter: 3,
+                    incoming_frame_counter_valid: true,
+                    pending_link_key: None,
+                    network_key_pending: false,
+                    confirm_key_pending: None,
+                    removal_pending: false,
+                    new_network_key_delivered: false,
+                    is_router: Some(false),
+                })
+            );
             assert_eq!(state.global_aps_limit(), 0);
             let mut store = RamTrustCenterDeviceStore::new();
             assert_ok!(store.store(&state));

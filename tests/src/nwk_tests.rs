@@ -111,30 +111,28 @@ fn nwk_header_with_ieee_addresses() {
 #[test]
 fn neighbor_table_add_and_find() {
     let mut table = neighbor::Table::new();
-    let entry = neighbor::Entry {
-        ieee_address: [1, 2, 3, 4, 5, 6, 7, 8],
-        network_address: ShortAddress::new(0x1234),
-        device_type: neighbor::DeviceType::Router,
-        rx_on_when_idle: true,
-        relationship: Relationship::Parent,
-        lqi: 200,
-        incoming_cost: 1,
-        outgoing_cost: 1,
-        link_status_age: 0,
-        depth: 0,
-        permit_joining: true,
-        security_capable: true,
-        age: 0,
-        end_device_timeout: ED_TIMEOUT_ENUM_DEFAULT,
-        keepalive_remaining_secs: 0,
-        keepalive_confirmed: false,
-        // The `tests` crate always builds `zigbee-nwk` with `router`, so this
-        // router-only field is unconditionally present here.
-        parent_annce_pending: false,
-        awaiting_link_status: false,
-        extended_pan_id: [0; 8],
-        active: true,
-    };
+    let entry = neighbor::Entry::new(
+        [1, 2, 3, 4, 5, 6, 7, 8],
+        ShortAddress::new(0x1234),
+        neighbor::DeviceType::Router,
+        Relationship::Parent,
+    )
+    .with_rx_on_when_idle(true)
+    .with_lqi(200)
+    .with_incoming_cost(1)
+    .with_outgoing_cost(1)
+    .with_link_status_age(0)
+    .with_depth(0)
+    .with_permit_joining(true)
+    .with_security_capable(true)
+    .with_age(0)
+    .with_end_device_timeout(ED_TIMEOUT_ENUM_DEFAULT)
+    .with_keepalive_remaining_secs(0)
+    .with_keepalive_confirmed(false)
+    .with_parent_annce_pending(false)
+    .with_awaiting_link_status(false)
+    .with_extended_pan_id([0; 8])
+    .with_active(true);
     assert_ok!(table.add_or_update(entry));
     assert_eq!(table.len(), 1);
 
@@ -146,30 +144,24 @@ fn neighbor_table_add_and_find() {
 #[test]
 fn neighbor_table_aging() {
     let mut table = neighbor::Table::new();
-    let entry = neighbor::Entry {
-        ieee_address: [1; 8],
-        network_address: ShortAddress::new(0x0001),
-        device_type: neighbor::DeviceType::EndDevice,
-        rx_on_when_idle: false,
-        relationship: Relationship::Child,
-        lqi: 100,
-        incoming_cost: 3,
-        outgoing_cost: 3,
-        link_status_age: 0,
-        depth: 2,
-        permit_joining: false,
-        security_capable: false,
-        age: 0,
-        end_device_timeout: ED_TIMEOUT_ENUM_DEFAULT,
-        keepalive_remaining_secs: 0,
-        keepalive_confirmed: false,
-        // The `tests` crate always builds `zigbee-nwk` with `router`, so this
-        // router-only field is unconditionally present here.
-        parent_annce_pending: false,
-        awaiting_link_status: false,
-        extended_pan_id: [0; 8],
-        active: true,
-    };
+    let entry =
+        neighbor::Entry::new([1; 8], ShortAddress::new(0x0001), neighbor::DeviceType::EndDevice, Relationship::Child)
+            .with_rx_on_when_idle(false)
+            .with_lqi(100)
+            .with_incoming_cost(3)
+            .with_outgoing_cost(3)
+            .with_link_status_age(0)
+            .with_depth(2)
+            .with_permit_joining(false)
+            .with_security_capable(false)
+            .with_age(0)
+            .with_end_device_timeout(ED_TIMEOUT_ENUM_DEFAULT)
+            .with_keepalive_remaining_secs(0)
+            .with_keepalive_confirmed(false)
+            .with_parent_annce_pending(false)
+            .with_awaiting_link_status(false)
+            .with_extended_pan_id([0; 8])
+            .with_active(true);
     assert_ok!(table.add_or_update(entry));
     table.age_tick();
     let found = assert_some!(table.find_by_short(ShortAddress::new(0x0001)));

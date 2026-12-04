@@ -583,7 +583,7 @@ impl ProfileComponent for GroupsRangeExtender {
     }
 
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
-        RangeExtender.configure_endpoint(endpoint).cluster_server(ClusterId::GROUPS)
+        RangeExtender::new().configure_endpoint(endpoint).cluster_server(ClusterId::GROUPS)
     }
 
     fn expected_report_cluster_ids(&self, _out: &mut ExpectedReportClusters) {}
@@ -1520,18 +1520,15 @@ fn parent_device(profile: &TestProfile) -> ZigbeeDevice<mock::Mac, Router> {
 
 /// A secured sleepy or rx-on End Device child of the node under test.
 const fn persistent_child(ieee_address: [u8; 8], short_address: u16, rx_on_when_idle: bool) -> PersistentChild {
-    PersistentChild {
-        ieee_address,
-        short_address,
-        rx_on_when_idle,
-        security_capable: true,
-        is_router: false,
-        end_device_timeout: 8,
-        removal_pending: false,
-        removal_attempts: 0,
-        reassignment_address: None,
-        departure_pending: false,
-    }
+    PersistentChild::new(ieee_address, short_address)
+        .with_rx_on_when_idle(rx_on_when_idle)
+        .with_security_capable(true)
+        .with_is_router(false)
+        .with_end_device_timeout(8)
+        .with_removal_pending(false)
+        .with_removal_attempts(0)
+        .with_reassignment_address(None)
+        .with_departure_pending(false)
 }
 
 /// `slot` filled with a poison pattern: every field must be written by an
@@ -1544,7 +1541,7 @@ fn poisoned<T>(slot: &mut MaybeUninit<T>) -> &mut MaybeUninit<T> {
 
 /// The application profile of the tests.
 const fn profile() -> TestProfile {
-    DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender)
+    DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new())
 }
 
 /// Commission a Trust Center over `security` and `trust_center_store`, and
@@ -2407,18 +2404,19 @@ fn failed_fresh_commissioning_retries_with_bounded_exponential_delay() {
 #[test]
 fn basic_reset_preserves_parent_network_and_child_state() {
     let mut child_table = PersistentChildTable::new(EXTENDED_PAN_ID);
-    assert_ok!(child_table.push(PersistentChild {
-        ieee_address:         [0x66; 8],
-        short_address:        0x5678,
-        rx_on_when_idle:      false,
-        security_capable:     true,
-        is_router:            false,
-        end_device_timeout:   8,
-        removal_pending:      false,
-        removal_attempts:     0,
-        reassignment_address: None,
-        departure_pending:    false,
-    }));
+    assert_ok!(
+        child_table.push(
+            PersistentChild::new([0x66; 8], 0x5678)
+                .with_rx_on_when_idle(false)
+                .with_security_capable(true)
+                .with_is_router(false)
+                .with_end_device_timeout(8)
+                .with_removal_pending(false)
+                .with_removal_attempts(0)
+                .with_reassignment_address(None)
+                .with_departure_pending(false)
+        )
+    );
     let mut test_profile = profile();
     let mut device = parent_device(&test_profile);
     let mut security = security_store(false);
@@ -2510,18 +2508,19 @@ fn urgent_parent_reset_preempts_due_retry_and_clears_journals_before_steering() 
 fn parent_restores_children_before_receive_and_does_not_rewrite_clean_table() {
     assert_ok!(PARENT_ORDER.lock()).clear();
     let mut table = PersistentChildTable::new(EXTENDED_PAN_ID);
-    assert_ok!(table.push(PersistentChild {
-        ieee_address:         [0x22; 8],
-        short_address:        0x4567,
-        rx_on_when_idle:      false,
-        security_capable:     true,
-        is_router:            false,
-        end_device_timeout:   8,
-        removal_pending:      false,
-        removal_attempts:     0,
-        reassignment_address: None,
-        departure_pending:    false,
-    }));
+    assert_ok!(
+        table.push(
+            PersistentChild::new([0x22; 8], 0x4567)
+                .with_rx_on_when_idle(false)
+                .with_security_capable(true)
+                .with_is_router(false)
+                .with_end_device_timeout(8)
+                .with_removal_pending(false)
+                .with_removal_attempts(0)
+                .with_reassignment_address(None)
+                .with_departure_pending(false)
+        )
+    );
 
     let mut profile = profile();
     let mut device = parent_device(&profile);
@@ -2586,18 +2585,19 @@ fn parent_resumes_and_completes_a_durable_remove_device_transaction() {
     const CHILD_SHORT: u16 = 0x5678;
 
     let mut child_table = PersistentChildTable::new(EXTENDED_PAN_ID);
-    assert_ok!(child_table.push(PersistentChild {
-        ieee_address:         CHILD_IEEE,
-        short_address:        CHILD_SHORT,
-        rx_on_when_idle:      true,
-        security_capable:     true,
-        is_router:            false,
-        end_device_timeout:   8,
-        removal_pending:      true,
-        removal_attempts:     0,
-        reassignment_address: None,
-        departure_pending:    false,
-    }));
+    assert_ok!(
+        child_table.push(
+            PersistentChild::new(CHILD_IEEE, CHILD_SHORT)
+                .with_rx_on_when_idle(true)
+                .with_security_capable(true)
+                .with_is_router(false)
+                .with_end_device_timeout(8)
+                .with_removal_pending(true)
+                .with_removal_attempts(0)
+                .with_reassignment_address(None)
+                .with_departure_pending(false)
+        )
+    );
     let mut profile = profile();
     let mut device = parent_device(&profile);
     device.mac_mut().set_tx_failures(1);
@@ -3886,18 +3886,19 @@ fn application_key_replacement_tombstone_failure_retries_after_reboot() {
 #[test]
 fn deferred_parent_reset_preserves_journals_until_the_caller_commits() {
     let mut child_table = PersistentChildTable::new(EXTENDED_PAN_ID);
-    assert_ok!(child_table.push(PersistentChild {
-        ieee_address:         [0x77; 8],
-        short_address:        0x6789,
-        rx_on_when_idle:      false,
-        security_capable:     true,
-        is_router:            false,
-        end_device_timeout:   8,
-        removal_pending:      false,
-        removal_attempts:     0,
-        reassignment_address: None,
-        departure_pending:    false,
-    }));
+    assert_ok!(
+        child_table.push(
+            PersistentChild::new([0x77; 8], 0x6789)
+                .with_rx_on_when_idle(false)
+                .with_security_capable(true)
+                .with_is_router(false)
+                .with_end_device_timeout(8)
+                .with_removal_pending(false)
+                .with_removal_attempts(0)
+                .with_reassignment_address(None)
+                .with_departure_pending(false)
+        )
+    );
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(false);
@@ -4003,18 +4004,19 @@ fn coordinator_frontend_forms_then_restarts_the_same_persisted_pan() {
 
     {
         let mut stale_children = PersistentChildTable::new(EXTENDED_PAN_ID);
-        assert_ok!(stale_children.push(PersistentChild {
-            ieee_address:         [0x77; 8],
-            short_address:        0x6789,
-            rx_on_when_idle:      false,
-            security_capable:     true,
-            is_router:            false,
-            end_device_timeout:   8,
-            removal_pending:      false,
-            removal_attempts:     0,
-            reassignment_address: None,
-            departure_pending:    false,
-        }));
+        assert_ok!(
+            stale_children.push(
+                PersistentChild::new([0x77; 8], 0x6789)
+                    .with_rx_on_when_idle(false)
+                    .with_security_capable(true)
+                    .with_is_router(false)
+                    .with_end_device_timeout(8)
+                    .with_removal_pending(false)
+                    .with_removal_attempts(0)
+                    .with_reassignment_address(None)
+                    .with_departure_pending(false)
+            )
+        );
         let mut test_profile = profile();
         let mut device = coordinator_device(&test_profile);
         let node = ZigbeeNode::new(&mut device, &mut security, &mut test_profile);
@@ -4846,18 +4848,19 @@ fn network_key_rotation_rearms_own_sleepy_child_and_honors_profile_window() {
 #[test]
 fn repeated_secure_rejoin_failure_resets_and_clears_parent_state() {
     let mut child_table = PersistentChildTable::new(EXTENDED_PAN_ID);
-    assert_ok!(child_table.push(PersistentChild {
-        ieee_address:         [0x66; 8],
-        short_address:        0x5678,
-        rx_on_when_idle:      false,
-        security_capable:     true,
-        is_router:            false,
-        end_device_timeout:   8,
-        removal_pending:      false,
-        removal_attempts:     0,
-        reassignment_address: None,
-        departure_pending:    false,
-    }));
+    assert_ok!(
+        child_table.push(
+            PersistentChild::new([0x66; 8], 0x5678)
+                .with_rx_on_when_idle(false)
+                .with_security_capable(true)
+                .with_is_router(false)
+                .with_end_device_timeout(8)
+                .with_removal_pending(false)
+                .with_removal_attempts(0)
+                .with_reassignment_address(None)
+                .with_departure_pending(false)
+        )
+    );
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(true);
@@ -4914,18 +4917,19 @@ fn default_router_policy_never_self_resets() {
 #[test]
 fn unlimited_secure_rejoin_backs_off_and_keeps_parent_state() {
     let mut child_table = PersistentChildTable::new(EXTENDED_PAN_ID);
-    assert_ok!(child_table.push(PersistentChild {
-        ieee_address:         [0x66; 8],
-        short_address:        0x5678,
-        rx_on_when_idle:      false,
-        security_capable:     true,
-        is_router:            false,
-        end_device_timeout:   8,
-        removal_pending:      false,
-        removal_attempts:     0,
-        reassignment_address: None,
-        departure_pending:    false,
-    }));
+    assert_ok!(
+        child_table.push(
+            PersistentChild::new([0x66; 8], 0x5678)
+                .with_rx_on_when_idle(false)
+                .with_security_capable(true)
+                .with_is_router(false)
+                .with_end_device_timeout(8)
+                .with_removal_pending(false)
+                .with_removal_attempts(0)
+                .with_reassignment_address(None)
+                .with_departure_pending(false)
+        )
+    );
     let mut profile = profile();
     let mut device = parent_device(&profile);
     let mut security = security_store(true);

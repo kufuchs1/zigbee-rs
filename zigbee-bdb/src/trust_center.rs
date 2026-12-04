@@ -116,11 +116,7 @@ impl From<TrustCenterKeyAttributes> for u8 {
 /// One device in the Trust Center table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::module_name_repetitions, reason = "zigbee-runtime names it; the rename belongs to a follow-up change")]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime's Trust Center store builds devices with struct literals; a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct TrustCenterDevice {
     /// Whether the slot holds an admitted device.
     pub active: bool,
@@ -169,7 +165,9 @@ impl TrustCenterDevice {
     pub fn link_key_known(&self) -> bool { self.key_origin != TrustCenterKeyOrigin::Unknown }
 
     /// A newly provisioned device with `link_key` and no known location.
-    const fn provisioned(ieee_address: IeeeAddress, link_key: AesKey, key_origin: TrustCenterKeyOrigin) -> Self {
+    #[inline]
+    #[must_use = "the device is only built"]
+    pub const fn new(ieee_address: IeeeAddress, link_key: AesKey, key_origin: TrustCenterKeyOrigin) -> Self {
         Self {
             active: true,
             ieee_address,
@@ -180,6 +178,46 @@ impl TrustCenterDevice {
             parent_address: [0_u8; 8],
             short_address: ShortAddress::new(0xFFFF),
         }
+    }
+
+    /// It with `active` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_active(mut self, value: bool) -> Self {
+        self.active = value;
+        self
+    }
+
+    /// It with `join_timeout_remaining_secs` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_join_timeout_remaining_secs(mut self, value: u8) -> Self {
+        self.join_timeout_remaining_secs = value;
+        self
+    }
+
+    /// It with `key_attributes` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_key_attributes(mut self, value: TrustCenterKeyAttributes) -> Self {
+        self.key_attributes = value;
+        self
+    }
+
+    /// It with `parent_address` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_parent_address(mut self, value: IeeeAddress) -> Self {
+        self.parent_address = value;
+        self
+    }
+
+    /// It with `short_address` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_short_address(mut self, value: ShortAddress) -> Self {
+        self.short_address = value;
+        self
     }
 }
 
@@ -727,7 +765,7 @@ impl TrustCenterTable {
             return Ok(());
         }
         let index = self.free_slot()?;
-        self.put(index, TrustCenterDevice::provisioned(address, key, origin))
+        self.put(index, TrustCenterDevice::new(address, key, origin))
     }
 
     /// Store `device` in slot `index` without a pending replacement.

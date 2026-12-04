@@ -36,11 +36,7 @@ use zigbee_types::ChannelMask;
 ///
 /// The application sets this before calling [`BdbLayer::commission`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds it from the attribute byte the host writes, `CommissioningMode(value)`; a \
-              constructor belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct CommissioningMode(pub u8);
 
 impl CommissioningMode {

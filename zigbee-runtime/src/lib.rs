@@ -17788,7 +17788,8 @@ mod role_tests {
         let mut device: ZigbeeDevice<mock::Mac, Router> =
             ZigbeeDevice::builder(mock::Mac::new(IEEE)).device_type(DeviceType::Router).build_router();
         let mut store = RamSecurityStateStore::new();
-        let mut profile = DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender);
+        let mut profile =
+            DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new());
         // `ZigbeeNode` infers and carries the `Router` role type parameter, so
         // a router product needs no bespoke wrapper.
         let node = ZigbeeNode::new(&mut device, &mut store, &mut profile);

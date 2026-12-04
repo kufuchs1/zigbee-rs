@@ -1775,16 +1775,12 @@ fn decode_device(
     };
     Ok(PersistentTrustCenterDevice {
         confirm_key_pending,
-        device: TrustCenterDevice {
-            ieee_address,
-            parent_address,
-            short_address: ShortAddress::new(u16::from_le_bytes([encoded[16], encoded[17]])),
-            link_key,
-            key_origin,
-            key_attributes,
-            join_timeout_remaining_secs: encoded[36],
-            active: true,
-        },
+        device: TrustCenterDevice::new(ieee_address, link_key, key_origin)
+            .with_parent_address(parent_address)
+            .with_short_address(ShortAddress::new(u16::from_le_bytes([encoded[16], encoded[17]])))
+            .with_key_attributes(key_attributes)
+            .with_join_timeout_remaining_secs(encoded[36])
+            .with_active(true),
         incoming_frame_counter: u32::from_le_bytes([encoded[46], encoded[47], encoded[48], encoded[49]]),
         incoming_frame_counter_valid: flags & 0x01 != 0,
         is_router,
@@ -2092,16 +2088,12 @@ mod tests {
         assert_eq!(
             state.upsert(PersistentTrustCenterDevice {
                 confirm_key_pending: None,
-                device: TrustCenterDevice {
-                    ieee_address: DEVICE,
-                    parent_address: PARENT,
-                    short_address: ShortAddress::new(0x1234),
-                    link_key: [0x44; 16],
-                    key_origin: TrustCenterKeyOrigin::GeneratedUnique,
-                    key_attributes: TrustCenterKeyAttributes::Verified,
-                    join_timeout_remaining_secs: 0,
-                    active: true,
-                },
+                device: TrustCenterDevice::new(DEVICE, [0x44; 16], TrustCenterKeyOrigin::GeneratedUnique)
+                    .with_parent_address(PARENT)
+                    .with_short_address(ShortAddress::new(0x1234))
+                    .with_key_attributes(TrustCenterKeyAttributes::Verified)
+                    .with_join_timeout_remaining_secs(0)
+                    .with_active(true),
                 incoming_frame_counter: 0x200,
                 incoming_frame_counter_valid: true,
                 is_router: None,

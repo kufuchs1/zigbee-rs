@@ -925,7 +925,7 @@ impl<'store, S: SecurityStateStore> CommissioningSecurityPersistence<'store, S> 
     fn reserve_from(current: u32) -> Result<CounterReservation, SecurityPersistenceError> {
         let limit =
             current.checked_add(FRAME_COUNTER_RESERVATION_SIZE).ok_or(SecurityPersistenceError::CounterExhausted)?;
-        Ok(CounterReservation { current, limit })
+        Ok(CounterReservation::new(current, limit))
     }
 
     /// The store error behind the last failed persist, if any.
@@ -1529,7 +1529,7 @@ mod tests {
         // A unique key delivered later continues above the migrated floor …
         assert_eq!(
             persistence.reserve_trust_center_link_key(&tclk_state(0, 0)),
-            Ok(CounterReservation { current: 0x800, limit: 0xC00 })
+            Ok(CounterReservation::new(0x800, 0xC00))
         );
         assert_eq!(persistence.commit_network(&tclk_state(1, 9)), Ok(()));
 
@@ -1546,14 +1546,8 @@ mod tests {
     fn commissioning_reserves_before_commit() {
         let mut store = RamSecurityStateStore::new();
         let mut persistence = assert_ok!(CommissioningSecurityPersistence::new(&mut store));
-        assert_eq!(
-            persistence.reserve_network_security(&network_state(2)),
-            Ok(CounterReservation { current: 2, limit: 0x402 })
-        );
-        assert_eq!(
-            persistence.reserve_trust_center_link_key(&tclk_state(0, 0)),
-            Ok(CounterReservation { current: 0, limit: 0x400 })
-        );
+        assert_eq!(persistence.reserve_network_security(&network_state(2)), Ok(CounterReservation::new(2, 0x402)));
+        assert_eq!(persistence.reserve_trust_center_link_key(&tclk_state(0, 0)), Ok(CounterReservation::new(0, 0x400)));
         assert_eq!(persistence.commit_network(&tclk_state(1, 9)), Ok(()));
         let saved = assert_some!(assert_ok!(store.load()));
         assert!(saved.commissioned);
@@ -1588,10 +1582,7 @@ mod tests {
         old.global_counter_limit = 0x800;
         assert_eq!(store.store(&old), Ok(()));
         let mut persistence = assert_ok!(CommissioningSecurityPersistence::new(&mut store));
-        assert_eq!(
-            persistence.reserve_network_security(&network_state(0)),
-            Ok(CounterReservation { current: 0x800, limit: 0xC00 })
-        );
+        assert_eq!(persistence.reserve_network_security(&network_state(0)), Ok(CounterReservation::new(0x800, 0xC00)));
     }
 
     #[test]
@@ -1614,7 +1605,7 @@ mod tests {
         replacement_tclk.key = [9; 16];
         assert_eq!(
             persistence.reserve_trust_center_link_key(&replacement_tclk),
-            Ok(CounterReservation { current: 0x800, limit: 0xC00 })
+            Ok(CounterReservation::new(0x800, 0xC00))
         );
     }
 }

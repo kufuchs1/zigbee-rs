@@ -9,11 +9,7 @@ pub const FRAME_COUNTER_RESERVATION_SIZE: u32 = 0x400;
 
 /// A durably persisted counter range `[current, limit)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime's security store builds reservations with struct literals; a constructor belongs to a \
-              follow-up change"
-)]
+#[non_exhaustive]
 pub struct CounterReservation {
     pub current: u32,
     pub limit:   u32,
@@ -24,6 +20,11 @@ impl CounterReservation {
     #[inline]
     #[must_use = "the reservation is only read"]
     pub const fn is_valid(self) -> bool { self.current < self.limit }
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(current: u32, limit: u32) -> Self { Self { current, limit } }
 }
 
 /// Network state available immediately after the Network-Key Transport-Key.

@@ -7,12 +7,15 @@ use zigbee_zcl::ClusterId;
 
 /// Stateless Basic + Identify profile for an always-on Zigbee router.
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust (ncp-sim, ezsp-ncp, ncp-core tests) builds the profile from the unit struct; \
-              `#[non_exhaustive]` belongs to a follow-up change"
-)]
+#[non_exhaustive]
 pub struct RangeExtender;
+
+impl RangeExtender {
+    /// The profile.
+    #[inline]
+    #[must_use = "the profile is only built"]
+    pub const fn new() -> Self { Self }
+}
 
 impl ProfileComponent for RangeExtender {
     #[inline]
@@ -63,7 +66,7 @@ mod tests {
 
     #[test]
     fn profile_declares_only_basic_and_identify() {
-        let profile = DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender);
+        let profile = DeviceProfile::new(1, PROFILE_HOME_AUTOMATION, DeviceId::RANGE_EXTENDER, RangeExtender::new());
         let device = ZigbeeDevice::builder(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]))
             .endpoint(profile.endpoint(), profile.profile_id(), profile.device_id(), |endpoint| {
                 profile.configure_endpoint(endpoint)

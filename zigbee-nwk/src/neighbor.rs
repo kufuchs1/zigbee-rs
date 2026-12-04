@@ -86,11 +86,11 @@ impl From<DeviceType> for u8 {
 /// A single neighbor entry.
 #[derive(Debug, Clone)]
 #[expect(
-    clippy::exhaustive_structs,
     clippy::struct_excessive_bools,
     reason = "zigbee-tests builds it with a struct literal and other packages and kufuchs1/pmg24_rust read it field by \
               field; a constructor and flag accessors belong to a follow-up change"
 )]
+#[non_exhaustive]
 pub struct Entry {
     /// Whether this entry is occupied.
     pub active: bool,
@@ -324,6 +324,20 @@ impl Entry {
         matches!(self.relationship, Relationship::Child) && self.is_router() && self.link_status_age > ROUTER_AGE_LIMIT
     }
 
+    /// The active entry of the neighbor `ieee_address` at `network_address`,
+    /// a `device_type` in `relationship` to this device; every other
+    /// attribute unknown or zero until set.
+    #[inline]
+    #[must_use = "the entry is only built"]
+    pub const fn new(
+        ieee_address: IeeeAddress,
+        network_address: ShortAddress,
+        device_type: DeviceType,
+        relationship: Relationship,
+    ) -> Self {
+        Self { active: true, device_type, ieee_address, network_address, relationship, ..Self::empty() }
+    }
+
     /// Create a minimal neighbor entry from a `Device_annce`.
     #[inline]
     #[must_use = "the entry is only built"]
@@ -373,6 +387,136 @@ impl Entry {
     /// (§3.6.3.4.3).
     #[inline]
     pub const fn update_incoming_cost_from_lqi(&mut self) { self.incoming_cost = link_cost_from_lqi(self.lqi); }
+
+    /// It with `active` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_active(mut self, value: bool) -> Self {
+        self.active = value;
+        self
+    }
+
+    /// It with `age` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_age(mut self, value: u16) -> Self {
+        self.age = value;
+        self
+    }
+
+    /// It with `awaiting_link_status` set to `value`.
+    #[cfg(feature = "router")]
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_awaiting_link_status(mut self, value: bool) -> Self {
+        self.awaiting_link_status = value;
+        self
+    }
+
+    /// It with `depth` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_depth(mut self, value: u8) -> Self {
+        self.depth = value;
+        self
+    }
+
+    /// It with `end_device_timeout` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_end_device_timeout(mut self, value: u8) -> Self {
+        self.end_device_timeout = value;
+        self
+    }
+
+    /// It with `extended_pan_id` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_extended_pan_id(mut self, value: IeeeAddress) -> Self {
+        self.extended_pan_id = value;
+        self
+    }
+
+    /// It with `incoming_cost` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_incoming_cost(mut self, value: u8) -> Self {
+        self.incoming_cost = value;
+        self
+    }
+
+    /// It with `keepalive_confirmed` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_keepalive_confirmed(mut self, value: bool) -> Self {
+        self.keepalive_confirmed = value;
+        self
+    }
+
+    /// It with `keepalive_remaining_secs` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_keepalive_remaining_secs(mut self, value: u32) -> Self {
+        self.keepalive_remaining_secs = value;
+        self
+    }
+
+    /// It with `link_status_age` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_link_status_age(mut self, value: u8) -> Self {
+        self.link_status_age = value;
+        self
+    }
+
+    /// It with `lqi` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_lqi(mut self, value: u8) -> Self {
+        self.lqi = value;
+        self
+    }
+
+    /// It with `outgoing_cost` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_outgoing_cost(mut self, value: u8) -> Self {
+        self.outgoing_cost = value;
+        self
+    }
+
+    /// It with `parent_annce_pending` set to `value`.
+    #[cfg(feature = "router")]
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_parent_annce_pending(mut self, value: bool) -> Self {
+        self.parent_annce_pending = value;
+        self
+    }
+
+    /// It with `permit_joining` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_permit_joining(mut self, value: bool) -> Self {
+        self.permit_joining = value;
+        self
+    }
+
+    /// It with `rx_on_when_idle` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_rx_on_when_idle(mut self, value: bool) -> Self {
+        self.rx_on_when_idle = value;
+        self
+    }
+
+    /// It with `security_capable` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_security_capable(mut self, value: bool) -> Self {
+        self.security_capable = value;
+        self
+    }
 }
 
 /// NWK neighbor table.

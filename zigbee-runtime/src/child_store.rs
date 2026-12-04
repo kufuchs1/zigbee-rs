@@ -262,12 +262,12 @@ pub enum ChildLeaveCascadeOutcome {
 /// One authenticated child as persisted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
-    clippy::exhaustive_structs,
     clippy::struct_excessive_bools,
     reason = "one public field per persisted child attribute; zigbee-runtime's node and router-app's tests build \
               children with struct literals, so packing the flags or sealing the struct belongs to a follow-up \
               change"
 )]
+#[non_exhaustive]
 pub struct PersistentChild {
     /// The child has left the live neighbor table but its Update-Device
     /// (`DeviceLeft`) notification is not yet complete.
@@ -378,6 +378,25 @@ impl PersistentChild {
         out[12..14].copy_from_slice(&self.reassignment_address.unwrap_or(NO_REASSIGNMENT).to_le_bytes());
     }
 
+    /// The child `ieee_address` at `short_address`: an end device with no
+    /// capability flag, timeout or pending change until set.
+    #[inline]
+    #[must_use = "the child is only built"]
+    pub const fn new(ieee_address: IeeeAddress, short_address: u16) -> Self {
+        Self {
+            departure_pending: false,
+            end_device_timeout: 0,
+            ieee_address,
+            is_router: false,
+            reassignment_address: None,
+            removal_attempts: 0,
+            removal_pending: false,
+            rx_on_when_idle: false,
+            security_capable: false,
+            short_address,
+        }
+    }
+
     /// Check the structural invariants of one child.
     fn validate(&self) -> Result<(), ChildStoreError> {
         // A child that never negotiated is stored at the R22 default; anything
@@ -409,6 +428,70 @@ impl PersistentChild {
             return Err(ChildStoreError::Corrupt);
         }
         Ok(())
+    }
+
+    /// It with `departure_pending` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_departure_pending(mut self, value: bool) -> Self {
+        self.departure_pending = value;
+        self
+    }
+
+    /// It with `end_device_timeout` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_end_device_timeout(mut self, value: u8) -> Self {
+        self.end_device_timeout = value;
+        self
+    }
+
+    /// It with `is_router` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_is_router(mut self, value: bool) -> Self {
+        self.is_router = value;
+        self
+    }
+
+    /// It with `reassignment_address` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_reassignment_address(mut self, value: Option<u16>) -> Self {
+        self.reassignment_address = value;
+        self
+    }
+
+    /// It with `removal_attempts` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_removal_attempts(mut self, value: u8) -> Self {
+        self.removal_attempts = value;
+        self
+    }
+
+    /// It with `removal_pending` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_removal_pending(mut self, value: bool) -> Self {
+        self.removal_pending = value;
+        self
+    }
+
+    /// It with `rx_on_when_idle` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_rx_on_when_idle(mut self, value: bool) -> Self {
+        self.rx_on_when_idle = value;
+        self
+    }
+
+    /// It with `security_capable` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_security_capable(mut self, value: bool) -> Self {
+        self.security_capable = value;
+        self
     }
 }
 
