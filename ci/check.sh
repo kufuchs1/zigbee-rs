@@ -109,10 +109,6 @@ CLIPPY_HOST=(
     "-p zigbee-gp --all-targets --no-default-features"
     "-p zigbee-gp --all-targets --features sink"
     "-p zigbee-gp --all-targets --all-features"
-    "-p zigbee-runtime --all-targets"
-    "-p zigbee-runtime --all-targets --no-default-features"
-    "-p zigbee-runtime --all-targets --no-default-features --features $NCP_RUNTIME_ALL"
-    "-p zigbee-runtime --all-targets --all-features"
     "-p router-app --all-targets --all-features"
     "-p router-app --all-targets --no-default-features --features $NCP_ROUTER"
     "-p efr32s2-hal --all-targets --features efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack"
@@ -123,10 +119,9 @@ for args in "${CLIPPY_HOST[@]}"; do
     run cargo clippy --locked $args -- -D warnings
 done
 run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE" -- -D warnings
-run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
 run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
 # Packages on the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-tests)
+OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-tests zigbee-runtime)
 for package in "${OPTED_IN[@]}"; do
     run cargo clippy --locked -p "$package" --all-targets
 done
@@ -159,6 +154,14 @@ run cargo clippy --locked -p zigbee-bdb --all-targets --features ncp-capacity
 run cargo clippy --locked -p zigbee-bdb --all-targets --all-features
 run cargo clippy --locked -p zigbee-zcl --target $THUMB
 run cargo clippy --locked -p zigbee-tests --all-targets --all-features
+run cargo clippy --locked -p zigbee-runtime --all-targets --no-default-features
+for set in router router,green-power router,green-power-sink ncp-capacity,green-power-ncp,host-passthrough; do
+    run cargo clippy --locked -p zigbee-runtime --all-targets --features "$set"
+done
+run cargo clippy --locked -p zigbee-runtime --all-targets --no-default-features --features "$NCP_RUNTIME_ALL"
+run cargo clippy --locked -p zigbee-runtime --all-targets --no-default-features --features "$NCP_RUNTIME_ALL,ncp-capacity-compact"
+run cargo clippy --locked -p zigbee-runtime --all-targets --all-features
+run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
 
 # ---- Formatting and docs ---------------------------------------------------
 run cargo fmt --all --check

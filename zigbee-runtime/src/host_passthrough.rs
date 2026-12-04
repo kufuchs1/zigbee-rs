@@ -13,7 +13,7 @@
 //!
 //! The queue is a bounded process-wide singleton: an NCP image composes
 //! exactly one Zigbee device. When it is full the frame is dropped and
-//! counted ([`dropped`]); the frame was already APS-acknowledged, so the
+//! counted ([`take_dropped`]); the frame was already APS-acknowledged, so the
 //! drop is reported to the host as `EVT_INDICATIONS_DROPPED`, never silent.
 //!
 //! Each record carries the last hop's RSSI (`zigbee-mac` `rx-rssi`: measured
@@ -128,6 +128,14 @@ where
     R: DeviceRole,
 {
     /// Hand an APS data indication to the host queue; `true` = consumed.
+    #[cfg_attr(
+        not(feature = "green-power-ncp"),
+        expect(
+            clippy::needless_pass_by_ref_mut,
+            reason = "one signature for every build: with `green-power-ncp` the capture hands Green Power frames to \
+                      the host sink, which changes the device"
+        )
+    )]
     pub(crate) fn host_passthrough_capture(
         &mut self,
         aps_indication: &ApsdeDataIndication<'_>,

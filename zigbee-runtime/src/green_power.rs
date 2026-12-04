@@ -38,7 +38,12 @@
 #[cfg(feature = "green-power-ncp")] pub mod ncp;
 
 #[cfg(feature = "green-power-sink")]
-use crate::{ClusterRef, event_loop::StackEvent, gp_sink_keys, zcl_dispatch::LocalZclCtx};
+use crate::{
+    ClusterRef,
+    event_loop::StackEvent,
+    gp_sink_keys,
+    zcl_dispatch::{LocalClusters, LocalZclCtx},
+};
 use crate::{ZigbeeDevice, role::DeviceRole};
 use heapless::Vec;
 use zigbee_aps::{
@@ -593,6 +598,14 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Whether the Proxy Table (or, with `green-power-sink`, the Sink Table)
     /// changed since the last call (persist it).
     #[inline]
+    #[cfg_attr(
+        not(feature = "green-power-sink"),
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "one signature for every build: with `green-power-sink` it also takes the Sink Table's flag, \
+                      which is not const"
+        )
+    )]
     pub fn gp_take_dirty(&mut self) -> bool {
         #[cfg(feature = "green-power-sink")]
         if self.green_power.sink.take_dirty() {
@@ -722,12 +735,14 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             let zcl_scratch = unsafe { &mut *self.scratch.zcl.get() };
             let local = LocalZclCtx::new(
                 &self.endpoints,
-                &mut self.basic_cluster,
-                &mut self.identify_clusters,
+                LocalClusters {
+                    application: clusters,
+                    basic:       &mut self.basic_cluster,
+                    identify:    &mut self.identify_clusters,
+                },
                 &mut self.reporting,
                 &mut self.remote_reporting,
                 &mut self.pending_responses,
-                clusters,
                 zcl_scratch,
             )
             .with_unicast(false);
@@ -875,7 +890,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 )]
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// The proxy's next due frame.
-    #[inline(always)]
+    #[inline]
     fn gp_proxy_poll(&mut self, now_ms: u32) -> Option<GpTx> { self.green_power.proxy.poll(now_ms) }
 }
 
@@ -886,7 +901,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 )]
 impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// What the sink made of a GP server command.
-    #[inline(always)]
+    #[inline]
     #[expect(
         clippy::unused_self,
         reason = "the seam's signature is the `green-power-ncp` one, which reports to the host"
@@ -896,16 +911,16 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     }
 
     /// Whether the combo's sink processes GP traffic (always).
-    #[inline(always)]
+    #[inline]
     const fn gp_sink_enabled() -> bool { true }
 
     /// What the sink made of a GPDF heard directly (logged only).
-    #[inline(always)]
+    #[inline]
     #[expect(
         clippy::unused_self,
         reason = "the seam's signature is the `green-power-ncp` one, which reports to the host"
     )]
-    fn gp_sink_report_gpdf(&mut self, _frame: &Gpdf<'_>, _outcome: SinkOutcome, _lqi: u8) {}
+    const fn gp_sink_report_gpdf(&self, _frame: &Gpdf<'_>, _outcome: SinkOutcome, _lqi: u8) {}
 }
 
 /// Add the GP endpoint to `group`; a full group table is left as it is.

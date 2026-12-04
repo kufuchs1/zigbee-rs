@@ -2831,7 +2831,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         M: MacDriver,
     {
         let state = live_mut(&mut self.state, self.live)?;
-        let pending = PendingUnknownRemoval { parent_address, device_address };
+        let pending = PendingUnknownRemoval { device_address, parent_address };
         if state.pending_unknown_removals().contains(&pending) {
             return Ok(());
         }

@@ -504,7 +504,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     }
 
     /// Advance the power manager's clock by `elapsed_secs` and return it.
-    pub(crate) fn advance_power_clock(&mut self, elapsed_secs: u16) -> u32 {
+    pub(crate) const fn advance_power_clock(&mut self, elapsed_secs: u16) -> u32 {
         self.power_now_ms = advance_millis(self.power_now_ms, elapsed_secs);
         self.power_now_ms
     }
@@ -1123,11 +1123,13 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     }
 
     /// Tell the power manager whether ZCL responses wait to be sent.
-    pub(crate) fn update_pending_tx_flag(&mut self) { self.power.set_pending_tx(!self.pending_responses.is_empty()); }
+    pub(crate) const fn update_pending_tx_flag(&mut self) {
+        self.power.set_pending_tx(!self.pending_responses.is_empty());
+    }
 }
 
 /// `now_ms` advanced by `elapsed_secs`, wrapping like the power clock.
-fn advance_millis(now_ms: u32, elapsed_secs: u16) -> u32 {
+const fn advance_millis(now_ms: u32, elapsed_secs: u16) -> u32 {
     // At most 65 535 000 ms: a `u16` of seconds always fits a `u32` of
     // milliseconds.
     now_ms.wrapping_add(u32::from(elapsed_secs).strict_mul(1000))

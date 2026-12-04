@@ -1,45 +1,62 @@
 //! Home Automation range-extender profile.
 
 use super::{ApplicationClusters, ExpectedReportClusters, ProfileComponent, ProfileError};
-use crate::{ZigbeeDevice, builder::EndpointBuilder};
+use crate::{ZigbeeDevice, builder::EndpointBuilder, role::DeviceRole};
 use zigbee_mac::MacDriver;
 use zigbee_zcl::ClusterId;
 
 /// Stateless Basic + Identify profile for an always-on Zigbee router.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "kufuchs1/pmg24_rust (ncp-sim, ezsp-ncp, ncp-core tests) builds the profile from the unit struct; \
+              `#[non_exhaustive]` belongs to the integration step"
+)]
 pub struct RangeExtender;
 
 impl ProfileComponent for RangeExtender {
+    #[inline]
+    fn collect_clusters<'clusters>(
+        &'clusters mut self,
+        _endpoint: u8,
+        _clusters: &mut ApplicationClusters<'clusters>,
+    ) -> Result<(), ProfileError> {
+        Ok(())
+    }
+
+    #[inline]
+    fn configure_default_reporting<M, R>(
+        &self,
+        _endpoint: u8,
+        _device: &mut ZigbeeDevice<M, R>,
+    ) -> Result<(), ProfileError>
+    where
+        M: MacDriver,
+        R: DeviceRole,
+    {
+        Ok(())
+    }
+
+    #[inline]
     fn configure_endpoint(&self, endpoint: EndpointBuilder) -> EndpointBuilder {
         endpoint.cluster_server(ClusterId::BASIC).cluster_server(ClusterId::IDENTIFY)
     }
 
-    fn collect_clusters<'a>(
-        &'a mut self,
-        _endpoint: u8,
-        _clusters: &mut ApplicationClusters<'a>,
-    ) -> Result<(), ProfileError> {
-        Ok(())
-    }
-
-    fn configure_default_reporting<M: MacDriver, R: crate::role::DeviceRole>(
-        &self,
-        _endpoint: u8,
-        _device: &mut ZigbeeDevice<M, R>,
-    ) -> Result<(), ProfileError> {
-        Ok(())
-    }
-
+    #[inline]
     fn expected_report_cluster_ids(&self, _out: &mut ExpectedReportClusters) {}
+
+    #[inline]
+    fn expected_report_clusters(&self) -> usize {
+        let mut ids = ExpectedReportClusters::new();
+        self.expected_report_cluster_ids(&mut ids);
+        ids.len()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        ZigbeeDevice,
-        profile::{ApplicationProfile, DeviceProfile},
-    };
+    use super::{RangeExtender, ZigbeeDevice};
+    use crate::profile::{ApplicationProfile as _, DeviceProfile};
     use zigbee_aps::PROFILE_HOME_AUTOMATION;
     use zigbee_mac::mock::MockMac;
     use zigbee_zcl::DeviceId;
@@ -52,7 +69,7 @@ mod tests {
                 profile.configure_endpoint(endpoint)
             })
             .build();
-        let descriptor = device.bdb().zdo().find_endpoint(1).unwrap();
+        let descriptor = assert_some!(device.bdb().zdo().find_endpoint(1));
 
         assert_eq!(descriptor.input_clusters.as_slice(), &[0x0000, 0x0003]);
         assert!(descriptor.output_clusters.is_empty());

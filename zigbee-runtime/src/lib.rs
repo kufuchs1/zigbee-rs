@@ -29,6 +29,9 @@
 // The builder tests poison an uninitialised device's bytes through
 // `MaybeUninit::as_bytes_mut`, which needs no `unsafe`.
 #![cfg_attr(test, feature(maybe_uninit_as_bytes))]
+// `usize::from` and the other lossless integer conversions in const fns
+// (stored counts and lengths), as zigbee-zcl does.
+#![feature(const_convert, const_trait_impl)]
 // Re-exports at the root: `emplace_future` for the backends'
 // `await_in_place!` and the router's Network-Key distribution constants. The
 // lint on `pub use` sits on the crate, as a lint attribute on the `use`
@@ -194,6 +197,7 @@ pub use zigbee_types::emplace_future;
 use zigbee_types::{ChannelMask, IeeeAddress, PanId, ShortAddress};
 use zigbee_zcl::{
     ClusterId,
+    CommandId,
     DeviceId,
     clusters::{
         AttributeStoreAccess,
@@ -395,6 +399,103 @@ pub struct ParentCommandStep {
     pub processed: u8,
 }
 
+/// Runtime state owned exclusively by an [`EndDevice`](role::EndDevice) role:
+/// the R22 End Device Timeout **client** lifecycle.
+///
+/// This is the mechanism that keeps the client lifecycle RAM (and code) off a
+/// router/relay device. The whole client lifecycle payload —
+/// [`EndDeviceTimeoutState`], which tracks the keepalive countdown, the
+/// outstanding-response wait, the retransmission budget, the bounded failure
+/// counter and the forced-poll flag — lives inside this state, and *only* an
+/// [`EndDevice`](role::EndDevice) names it as its
+/// [`DeviceRole::State`](role::DeviceRole::State). A
+/// [`RelayRouter`](role::RelayRouter) selects the zero-sized
+/// [`NonParentState`](role::NonParentState) and a [`Router`](role::Router)
+/// selects [`ParentState`], so neither carries the client timeout state, and —
+/// because the client lifecycle methods are bounded on
+/// [`EndDeviceRole`](role::EndDeviceRole) and dispatched statically — neither
+/// links the client lifecycle code either.
+///
+/// Reached only through
+/// [`EndDeviceRole::ed_timeout`](role::EndDeviceRole::ed_timeout)/
+/// [`EndDeviceRole::ed_timeout_mut`](role::EndDeviceRole::ed_timeout_mut),
+/// giving the client helpers safe, `unsafe`-free access to the concrete state
+/// through the role type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndDeviceState {
+    /// R22 End Device Timeout client lifecycle timers/counters.
+    end_device_timeout: EndDeviceTimeoutState,
+}
+
+/// Runtime state owned exclusively by a [`Router`](role::Router)/parent role.
+///
+/// Contains precisely the parent-only fields that previously lived on every
+/// `ZigbeeDevice` monomorphization:
+/// - the bounded queue of deferred Trust Center Update-Device notifications
+///   awaiting an indirect Rejoin Response delivery, and
+/// - the fingerprint of the last child table committed to durable storage,
+///   which is what makes child-table persistence self-tracking.
+///
+/// A non-parent role never allocates any of this because its
+/// [`DeviceRole::State`](role::DeviceRole::State) is
+/// [`NonParentState`](role::NonParentState) (relay) or [`EndDeviceState`] (end
+/// device) instead. Only reachable through
+/// [`ParentRole::parent_state`](role::ParentRole::parent_state)/
+/// [`ParentRole::parent_state_mut`](role::ParentRole::parent_state_mut), so
+/// parent helpers get safe, `unsafe`-free access to the concrete state.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag marks a different parent transaction in flight (child-table persistence, removal, address \
+              reassignment, departure, its local indication, remove-children cascade); they advance independently"
+)]
+pub struct ParentState {
+    /// A local coordinator/Trust Center indication has been emitted for the
+    /// current departure and is waiting for composition-root persistence.
+    child_departure_local_queued:     bool,
+    /// At least one committed departure record awaits Trust Center handling.
+    child_departure_pending:          bool,
+    /// Local submission whose child-journal completion still needs to commit.
+    child_departure_remote_submitted: Option<IeeeAddress>,
+    /// A committed remove-children cascade is being serviced.
+    child_leave_cascade_pending:      bool,
+    /// At least one committed child-address reassignment is waiting for its
+    /// unsolicited Rejoin Response.
+    child_reassignment_pending:       bool,
+    /// Whether any child-table snapshot has been committed this power cycle.
+    child_table_persisted:            bool,
+    /// Child whose queued Leave request was acknowledged by the MAC but whose
+    /// durable removal record has not yet been cleared.
+    delivered_child_leave:            Option<IeeeAddress>,
+    /// Old child address whose indirect Rejoin Response reached the MAC.
+    delivered_child_reassignment:     Option<ShortAddress>,
+    /// Volatile progress reconstructed from the durable Network-Key snapshot.
+    #[cfg(feature = "router")]
+    network_key_forwarding:           ParentNetworkKeyForwarding,
+    /// Child removed by an authenticated Leave frame but not yet committed as
+    /// a durable `DeviceLeft` notification intent.
+    pending_child_departure:          Option<PendingChildDeparture>,
+    /// Parent-directed remove-children Leave accepted by NWK but not yet
+    /// committed to the child journal. The value is the Leave rejoin bit.
+    pending_child_leave_cascade:      Option<bool>,
+    /// Address-conflict intent selected by the NWK receive path but not yet
+    /// committed to the child journal.
+    pending_child_reassignment:       Option<PendingChildReassignment>,
+    /// At least one crash-safe Trust Center Remove-Device transaction is
+    /// present in the durable child snapshot.
+    pending_child_removal:            bool,
+    /// Trust Center notifications deferred until an indirect Rejoin Response is
+    /// actually transmitted and acknowledged.
+    pending_child_updates:            heapless::Vec<PendingChildUpdate, 8>,
+    /// Fingerprint of the authenticated child table as last committed to the
+    /// product's durable [`ChildTableStore`](crate::child_store::ChildTableStore).
+    ///
+    /// Compared against
+    /// [`NwkLayer::child_table_fingerprint`](zigbee_nwk::NwkLayer::child_table_fingerprint)
+    /// so admissions, evictions, address changes and restores all mark the
+    /// table dirty without instrumenting each call site.
+    persisted_child_fingerprint:      u32,
+}
+
 /// A Trust Center Update-Device notification for a rejoined child, deferred
 /// until the indirect Rejoin Response it follows has actually been transmitted
 /// and acknowledged.
@@ -561,7 +662,7 @@ impl EndDeviceTimeoutState {
     /// Saturating subtraction keeps `Some(0)` as the "expired but not yet
     /// serviced" state, which is what distinguishes a lapsed response wait
     /// from `None` (no request outstanding).
-    fn advance(&mut self, elapsed_secs: u16) {
+    const fn advance(&mut self, elapsed_secs: u16) {
         let elapsed = u32::from(elapsed_secs);
         if let Some(remaining) = self.keepalive_remaining_secs.as_mut() {
             *remaining = remaining.saturating_sub(elapsed);
@@ -802,7 +903,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
 /// `ZigbeeDevice::builder(mac)` resolves without a role annotation; the actual
 /// role is chosen when the returned builder is finalized with
 /// [`build`](crate::builder::DeviceBuilder::build) (end device) or
-/// [`build_router`](crate::builder::DeviceBuilder::build_router) (router).
+/// `build_router` (router, in `router` builds).
 impl<M: MacDriver> ZigbeeDevice<M, role::EndDevice> {
     /// Create a new device builder.
     #[inline]
@@ -815,7 +916,7 @@ impl<M: MacDriver> ZigbeeDevice<M, role::EndDevice> {
 /// the [`ParentRole`](crate::role::ParentRole) bound instead of being exposed
 /// as success-shaped no-ops on every device. A router-role device can only be
 /// constructed from a [`ParentMacDriver`](zigbee_mac::ParentMacDriver) backend
-/// (see [`DeviceBuilder::build_router`](crate::builder::DeviceBuilder::build_router)),
+/// (see `DeviceBuilder::build_router`),
 /// so reaching this API already implies genuine parent capability.
 #[cfg_attr(
     feature = "router",
@@ -2763,12 +2864,14 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             let zcl_scratch = unsafe { &mut *self.scratch.zcl.get() };
             let local_ctx = zcl_dispatch::LocalZclCtx::new(
                 &self.endpoints,
-                &mut self.basic_cluster,
-                &mut self.identify_clusters,
+                zcl_dispatch::LocalClusters {
+                    application: clusters,
+                    basic:       &mut self.basic_cluster,
+                    identify:    &mut self.identify_clusters,
+                },
                 &mut self.reporting,
                 &mut self.remote_reporting,
                 &mut self.pending_responses,
-                clusters,
                 zcl_scratch,
             )
             .with_unicast(unicast)
@@ -3818,7 +3921,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Whether this device is configured as a sleepy end device.
     #[inline]
-    pub fn is_sleepy(&self) -> bool { !matches!(self.power.mode(), power::PowerMode::AlwaysOn) }
+    pub const fn is_sleepy(&self) -> bool { !matches!(self.power.mode(), power::PowerMode::AlwaysOn) }
 
     /// The tick result of a user-requested join: the joined network, or a
     /// failed commissioning. Only a persistence failure is an error.
@@ -4829,14 +4932,13 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         response_cmd: u8,
         payload: &[u8],
     ) {
+        let route =
+            zcl_dispatch::ResponseRoute { cluster_id, dst_addr: ShortAddress(dst_addr), dst_endpoint, src_endpoint };
         zcl_dispatch::queue_global_response_inner(
             &mut self.pending_responses,
-            dst_addr,
-            dst_endpoint,
-            src_endpoint,
-            cluster_id,
+            route,
             seq,
-            response_cmd,
+            CommandId(response_cmd),
             payload,
         );
     }
@@ -6836,7 +6938,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// A frame larger than one APS payload is sent with APS fragmentation on
     /// router builds: `Ok` then means the first window was handed to NWK, and
     /// the delivery result is reported by
-    /// [`take_fragmented_send_confirm`](Self::take_fragmented_send_confirm).
+    /// `take_fragmented_send_confirm`.
     /// Other builds refuse it with `SendError::Aps(AsduTooLong)`.
     ///
     /// # Errors
@@ -8395,7 +8497,11 @@ mod builder_cluster_tests {
     use super::{ClusterRef, MAX_ENDPOINTS, ZigbeeDevice};
     #[cfg(feature = "router")]
     use crate::builder::DeviceBuilder;
-    use crate::{power::PowerMode, role::DeviceRole, zcl_dispatch::queue_default_response};
+    use crate::{
+        power::PowerMode,
+        role::DeviceRole,
+        zcl_dispatch::{ResponseRoute, queue_default_response},
+    };
     use core::mem::MaybeUninit;
     use zigbee_mac::mock::MockMac;
     use zigbee_nwk::DeviceType;
@@ -8693,18 +8799,14 @@ mod builder_cluster_tests {
     fn default_response_reverses_command_direction() {
         let mut device = ZigbeeDevice::builder(MockMac::new([1, 2, 3, 4, 5, 6, 7, 8])).build();
 
-        queue_default_response(
-            &mut device.pending_responses,
-            ShortAddress(0x1234),
-            1,
-            1,
-            ClusterId::BASIC.0,
-            7,
-            0x55,
-            ZclStatus::UnsupGeneralCommand,
-            ClusterDirection::ServerToClient,
-            None,
-        );
+        let route = ResponseRoute {
+            cluster_id:   ClusterId::BASIC.0,
+            dst_addr:     ShortAddress(0x1234),
+            dst_endpoint: 1,
+            src_endpoint: 1,
+        };
+        let request = ZclFrame::new_global(7, CommandId(0x55), ClusterDirection::ServerToClient, false);
+        queue_default_response(&mut device.pending_responses, route, &request.header, ZclStatus::UnsupGeneralCommand);
 
         let response = assert_ok!(ZclFrame::parse(assert_some!(device.pending_responses.first()).zcl_data.as_slice()));
         assert_eq!(response.header.direction(), ClusterDirection::ClientToServer);
@@ -10038,7 +10140,7 @@ mod resume_tests {
         assert_ok!(device.reporting_mut().configure_for_cluster(1, 0x0402, temperature(900)));
         assert_eq!(persistence.sync(&device), Ok(true));
         assert_eq!(persistence.sync(&device), Ok(false));
-        assert_eq!(persistence.store_mut().writes, 1);
+        assert_eq!(persistence.store_mut().writes(), 1);
 
         // After a reboot the defaults are replaced by the stored value.
         let store = mem::take(persistence.store_mut());
@@ -14618,6 +14720,8 @@ mod parent_router_tests {
         },
     };
     use crate::child_store::{MAX_CHILD_REMOVAL_ATTEMPTS, PersistentChild};
+    #[cfg(feature = "green-power-sink")]
+    use crate::event_loop::StackEvent;
     use core::{
         future::Future,
         mem::size_of,
@@ -14636,6 +14740,8 @@ mod parent_router_tests {
             derive_key_transport_key,
         },
     };
+    #[cfg(feature = "green-power")]
+    use zigbee_gp::types::SecurityLevel;
     use zigbee_mac::{
         AssociationStatus,
         CapabilityInfo,
@@ -14652,6 +14758,8 @@ mod parent_router_tests {
         frames::{parse_coordinator_realignment_orphan_response, parse_zigbee_beacon},
         mock::MockMac,
     };
+    #[cfg(feature = "green-power-sink")]
+    use zigbee_nwk::nlde::NldeDataIndicationOwned;
     use zigbee_nwk::{
         DeviceType,
         frames::{
@@ -14666,6 +14774,8 @@ mod parent_router_tests {
         security::{NwkSecurity, NwkSecurityHeader},
     };
     use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
+    #[cfg(feature = "green-power-sink")]
+    use zigbee_zcl::clusters::on_off::OnOffCluster;
     use zigbee_zdo::parent_annce::{APS_PARENT_ANNOUNCE_BASE_TIMER_SECS, APS_PARENT_ANNOUNCE_JITTER_MAX_SECS};
 
     const PAN: PanId = PanId(0x1234);
@@ -14679,6 +14789,15 @@ mod parent_router_tests {
     const TC_IEEE: IeeeAddress = [0x44; 8];
 
     const NETWORK_KEY: [u8; 16] = [0x55; 16];
+
+    /// The GPD key the Green Power tests pair and commission.
+    #[cfg(feature = "green-power")]
+    const GPD_KEY: [u8; 16] =
+        [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF];
+
+    /// The GP combo tests' GPD.
+    #[cfg(feature = "green-power-sink")]
+    const GP_COMBO_SRC: u32 = 0x7C1D_3E41;
 
     #[derive(Default)]
     struct FailingChildStore {
@@ -15164,41 +15283,23 @@ mod parent_router_tests {
         })
     }
 
-    /// GP Proxy Basic end to end: a sink's GP Pairing arrives over the
-    /// secured NWK, a paired L3 GPDF is tunnelled as a groupcast GP
-    /// Notification under the GPD alias, a replay is rejected, and the
-    /// persisted Proxy Table restores the entry, its group and its counter.
+    /// The frame a router hears when a sink (as ZHA does) pairs the GPD `src`
+    /// for commissioned groupcast to `group`, with `key`.
     #[cfg(feature = "green-power")]
-    #[test]
-    fn gp_proxy_tunnels_paired_gpdf_and_restores_its_table() {
+    fn gp_pairing_frame(
+        sink: &mut ZigbeeDevice<MockMac, Router>,
+        src: u32,
+        group: u16,
+        key: [u8; 16],
+    ) -> Option<McpsDataIndication> {
         use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
         use zigbee_gp::{
-            cluster::{Notification, Pairing, PairingSink, client_cmd, server_cmd},
-            types::{CommunicationMode, GpdId, KeyType, SecurityLevel},
+            cluster::{Pairing, PairingSink, client_cmd},
+            types::{CommunicationMode, GpdId, KeyType},
         };
 
-        const SRC: u32 = 0x8765_4321;
-        const GROUP: u16 = 0x0B84;
-        const KEY: [u8; 16] =
-            [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF];
-        // GP 1.1 A.1.5.5.4: L3, shared key, frame counter 2, Off (0x20).
-        const L3_GPDF: [u8; 15] =
-            [0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x83, 0xCA, 0x43, 0x24, 0xDD];
-        const GPDF_MAC_SEQ: u8 = 0x20;
-
-        let gpdf = || McpsDataIndication {
-            src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-            dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-            lqi:          180,
-            payload:      MacFrame::from_slice(&L3_GPDF).unwrap().with_mac_sequence(GPDF_MAC_SEQ),
-            security_use: false,
-        };
-
-        // The sink (as ZHA does) pairs the GPD for commissioned groupcast.
-        let mut sink = assert_some!(centralized_coordinator());
-        sink.bdb.zdo_mut().aps_mut().nwk_mut().nib_mut().ieee_address = TC_IEEE;
         let pairing = Pairing {
-            gpd_id:             GpdId::SrcId(SRC),
+            gpd_id:             GpdId::SrcId(src),
             add_sink:           true,
             remove_gpd:         false,
             communication_mode: CommunicationMode::CommissionedGroupcast,
@@ -15206,16 +15307,17 @@ mod parent_router_tests {
             mac_seq_cap:        true,
             security_level:     SecurityLevel::Encrypted,
             key_type:           KeyType::GpdGroupKey,
-            sink:               PairingSink::Group(GROUP),
+            sink:               PairingSink::Group(group),
             device_id:          Some(0x02),
             frame_counter:      Some(1),
-            key:                Some(KEY),
+            key:                Some(key),
             assigned_alias:     None,
             groupcast_radius:   None,
         };
-        let mut zcl = [0u8; 64];
-        zcl[..3].copy_from_slice(&[0x19, 0x42, client_cmd::PAIRING]);
-        let len = 3 + pairing.encode(&mut zcl[3..]).unwrap();
+        let mut zcl = [0_u8; 64];
+        let (header, body) = zcl.split_first_chunk_mut::<3>()?;
+        *header = [0x19, 0x42, client_cmd::PAIRING];
+        let len = pairing.encode(body).ok()?.checked_add(header.len())?;
         block_on(sink.bdb.zdo_mut().aps_mut().apsde_data_request(&ApsdeDataRequest {
             dst_addr_mode:  ApsAddressMode::Short,
             dst_address:    ApsAddress::Short(ShortAddress(0xFFFD)),
@@ -15223,20 +15325,81 @@ mod parent_router_tests {
             profile_id:     0xA1E0,
             cluster_id:     0x0021,
             src_endpoint:   242,
-            payload:        &zcl[..len],
+            payload:        zcl.get(..len)?,
             tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
             radius:         0,
             alias_src_addr: None,
             alias_seq:      None,
         }))
-        .unwrap();
-        let pairing_frame = McpsDataIndication {
+        .ok()?;
+        Some(McpsDataIndication {
             src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
             dst_address:  MacAddress::Short(PAN, ShortAddress(0xFFFF)),
             lqi:          200,
-            payload:      MacFrame::from_slice(sink.mac().tx_history().last().unwrap().payload.as_slice()).unwrap(),
+            payload:      MacFrame::from_slice(sink.mac().tx_history().last()?.payload.as_slice())?,
+            security_use: false,
+        })
+    }
+
+    /// Check that `sink` decrypts the tunnelled `nwk` frame as the GP
+    /// Notification of the GPD `src`'s Off command (frame counter 2) under the
+    /// GPD alias, with the APS counter `aps_counter`.
+    #[cfg(feature = "green-power")]
+    fn assert_tunnelled_notification(sink: &mut ZigbeeDevice<MockMac, Router>, nwk: &[u8], src: u32, aps_counter: u8) {
+        use zigbee_gp::{
+            cluster::{Notification, server_cmd},
+            types::GpdId,
+        };
+        use zigbee_nwk::nlde::NwkIndication;
+
+        let nwk_frame: heapless::Vec<u8, 128> = assert_ok!(heapless::Vec::from_slice(nwk));
+        let indication = block_on(sink.bdb.zdo_mut().aps_mut().nwk_mut().process_incoming_nwk_frame(&nwk_frame, 200));
+        assert!(matches!(indication, Some(NwkIndication::Owned(_))), "sink must decrypt the tunnelled frame");
+        let Some(NwkIndication::Owned(aps)) = indication else {
+            return;
+        };
+        let [alias_low, alias_high, ..] = src.to_le_bytes();
+        assert_eq!(aps.src_addr, ShortAddress(u16::from_le_bytes([alias_low, alias_high])));
+        // APS group frame: FC, group, cluster, profile, src EP, counter.
+        // GP 1.1.2 A.3.6.3.3.2: the APS counter equals the alias NWK
+        // sequence number.
+        assert_eq!(aps.payload.get(8).copied(), Some(aps_counter));
+        let zcl = assert_some!(aps.payload.get(9..));
+        assert_eq!(zcl.get(2).copied(), Some(server_cmd::NOTIFICATION));
+        let decoded = assert_ok!(Notification::decode(assert_some!(zcl.get(3..))));
+        assert_eq!(decoded.gpd_id, GpdId::SrcId(src));
+        assert_eq!(decoded.frame_counter, 2);
+        assert_eq!(decoded.command_id, 0x20);
+    }
+
+    /// GP Proxy Basic end to end: a sink's GP Pairing arrives over the
+    /// secured NWK, a paired L3 GPDF is tunnelled as a groupcast GP
+    /// Notification under the GPD alias, a replay is rejected, and the
+    /// persisted Proxy Table restores the entry, its group and its counter.
+    #[cfg(feature = "green-power")]
+    #[test]
+    fn gp_proxy_tunnels_paired_gpdf_and_restores_its_table() {
+        use crate::gp_store::{GpStoreError, RamGpProxyStore};
+
+        const SRC: u32 = 0x8765_4321;
+        const GROUP: u16 = 0x0B84;
+        // GP 1.1 A.1.5.5.4: L3, shared key, frame counter 2, Off (0x20).
+        const L3_GPDF: [u8; 15] =
+            [0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x83, 0xCA, 0x43, 0x24, 0xDD];
+        const GPDF_MAC_SEQ: u8 = 0x20;
+
+        let gpdf = McpsDataIndication {
+            src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+            dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+            lqi:          180,
+            payload:      assert_some!(MacFrame::from_slice(&L3_GPDF)).with_mac_sequence(GPDF_MAC_SEQ),
             security_use: false,
         };
+
+        // The sink (as ZHA does) pairs the GPD for commissioned groupcast.
+        let mut sink = assert_some!(centralized_coordinator());
+        sink.bdb.zdo_mut().aps_mut().nwk_mut().nib_mut().ieee_address = TC_IEEE;
+        let pairing_frame = assert_some!(gp_pairing_frame(&mut sink, SRC, GROUP, GPD_KEY));
 
         let mut router = assert_some!(centralized_router());
         assert!(block_on(router.process_incoming(&pairing_frame, &mut [])).is_none());
@@ -15245,39 +15408,25 @@ mod parent_router_tests {
 
         // A paired GPDF is tunnelled after the tunnelling delay.
         router.mac_mut().clear_tx_history();
-        assert!(block_on(router.process_incoming(&gpdf(), &mut [])).is_none());
+        assert!(block_on(router.process_incoming(&gpdf, &mut [])).is_none());
         block_on(router.mac_mut().delay_micros(150_000));
         block_on(router.gp_poll());
         let history = router.mac().tx_history();
         assert_eq!(history.len(), 1);
-        let nwk = history[0].payload.as_slice();
+        let nwk = assert_some!(history.first()).payload.as_slice();
         // Secured NWK data frame under the GPD alias.
-        assert_eq!(nwk[1] & 0x02, 0x02);
-        assert_eq!(u16::from_le_bytes([nwk[4], nwk[5]]), SRC as u16);
-        assert_eq!(nwk[7], GPDF_MAC_SEQ.wrapping_sub(9));
+        assert_eq!(nwk.get(1).map(|frame_control| frame_control & 0x02), Some(0x02));
+        let [alias_low, alias_high, ..] = SRC.to_le_bytes();
+        assert_eq!(nwk.get(4..6), Some([alias_low, alias_high].as_slice()));
+        assert_eq!(nwk.get(7).copied(), Some(GPDF_MAC_SEQ.wrapping_sub(9)));
 
         // The sink decrypts a GP Notification for the GPD.
-        let nwk_frame: heapless::Vec<u8, 128> = heapless::Vec::from_slice(nwk).unwrap();
-        let indication = block_on(sink.bdb.zdo_mut().aps_mut().nwk_mut().process_incoming_nwk_frame(&nwk_frame, 200));
-        let Some(zigbee_nwk::nlde::NwkIndication::Owned(aps)) = indication else {
-            panic!("sink must decrypt the tunnelled frame");
-        };
-        assert_eq!(aps.src_addr, ShortAddress(SRC as u16));
-        // APS group frame: FC, group, cluster, profile, src EP, counter.
-        // GP 1.1.2 A.3.6.3.3.2: the APS counter equals the alias NWK
-        // sequence number.
-        assert_eq!(aps.payload[8], GPDF_MAC_SEQ.wrapping_sub(9));
-        let zcl = &aps.payload[9..];
-        assert_eq!(zcl[2], server_cmd::NOTIFICATION);
-        let decoded = Notification::decode(&zcl[3..]).unwrap();
-        assert_eq!(decoded.gpd_id, GpdId::SrcId(SRC));
-        assert_eq!(decoded.frame_counter, 2);
-        assert_eq!(decoded.command_id, 0x20);
+        assert_tunnelled_notification(&mut sink, nwk, SRC, GPDF_MAC_SEQ.wrapping_sub(9));
 
         // Replays are dropped, also after the duplicate window.
         router.mac_mut().clear_tx_history();
         block_on(router.mac_mut().delay_micros(3_000_000));
-        assert!(block_on(router.process_incoming(&gpdf(), &mut [])).is_none());
+        assert!(block_on(router.process_incoming(&gpdf, &mut [])).is_none());
         block_on(router.mac_mut().delay_micros(150_000));
         block_on(router.gp_poll());
         assert!(router.mac().tx_history().is_empty());
@@ -15286,15 +15435,16 @@ mod parent_router_tests {
         // An Off command is an event: its counter was written exactly, so
         // the restore floor is the counter itself (no frame accepted twice,
         // none lost).
-        let mut store = crate::gp_store::RamGpProxyStore::new();
-        assert!(router.save_gp_proxy_table_if_dirty(&mut store).unwrap());
-        assert!(!router.save_gp_proxy_table_if_dirty(&mut store).unwrap());
+        let mut store = RamGpProxyStore::new();
+        assert!(assert_ok!(router.save_gp_proxy_table_if_dirty(&mut store)));
+        assert!(!assert_ok!(router.save_gp_proxy_table_if_dirty(&mut store)));
         let mut rebooted = assert_some!(centralized_router());
-        assert_eq!(rebooted.restore_gp_proxy_table(&mut store).unwrap(), 1);
-        assert!(rebooted.gp_proxy().entries()[0].counter_exact());
-        assert_eq!(rebooted.gp_proxy().entries()[0].frame_counter, 2);
+        assert_eq!(assert_ok!(rebooted.restore_gp_proxy_table(&mut store)), 1);
+        let restored = assert_some!(rebooted.gp_proxy().entries().first());
+        assert!(restored.counter_exact());
+        assert_eq!(restored.frame_counter, 2);
         assert!(rebooted.bdb.zdo().aps().group_member_endpoints(GROUP).contains(&242));
-        assert!(block_on(rebooted.process_incoming(&gpdf(), &mut [])).is_none());
+        assert!(block_on(rebooted.process_incoming(&gpdf, &mut [])).is_none());
         block_on(rebooted.mac_mut().delay_micros(150_000));
         block_on(rebooted.gp_poll());
         assert!(rebooted.mac().tx_history().is_empty());
@@ -15302,18 +15452,19 @@ mod parent_router_tests {
         // A snapshot from another network is refused.
         let mut foreign = assert_some!(centralized_router());
         foreign.bdb.zdo_mut().aps_mut().nwk_mut().nib_mut().extended_pan_id = [0x5A; 8];
-        assert_eq!(foreign.restore_gp_proxy_table(&mut store), Err(crate::gp_store::GpStoreError::ForeignNetwork));
-        assert!(foreign.gp_proxy().entries().is_empty());
+        assert_eq!(foreign.restore_gp_proxy_table(&mut store), Err(GpStoreError::ForeignNetwork));
+        assert_eq!(foreign.gp_proxy().entries(), []);
     }
 
     /// A joined router with an On/Off light endpoint 1, as a GP combo.
     #[cfg(feature = "green-power-sink")]
     fn gp_combo_router() -> ZigbeeDevice<MockMac, Router> {
+        use crate::{ClusterId, DeviceId};
+        use zigbee_gp::sink::SinkConfig;
+
         let mut device = ZigbeeDevice::builder(MockMac::new(ROUTER_IEEE))
             .device_type(DeviceType::Router)
-            .endpoint(1, 0x0104, crate::DeviceId::ON_OFF_LIGHT, |endpoint| {
-                endpoint.cluster_server(crate::ClusterId::ON_OFF)
-            })
+            .endpoint(1, 0x0104, DeviceId::ON_OFF_LIGHT, |endpoint| endpoint.cluster_server(ClusterId::ON_OFF))
             .build_router();
         device.bdb_mut().attributes_mut().node_is_on_a_network = true;
         let aps = device.bdb_mut().zdo_mut().aps_mut();
@@ -15333,10 +15484,251 @@ mod parent_router_tests {
         nib.active_key_seq_number = 0;
         nib.outgoing_frame_counter_limit = 0x400;
         nib.logical_channel = 15;
+        device.gp_sink_mut().set_config(SinkConfig { endpoint: Some(1), ..SinkConfig::default() });
         device
-            .gp_sink_mut()
-            .set_config(zigbee_gp::sink::SinkConfig { endpoint: Some(1), ..zigbee_gp::sink::SinkConfig::default() });
-        device
+    }
+
+    /// A GPDF of the GP combo tests' GPD as the MAC hands it up: NWK bytes,
+    /// MAC sequence number (the low byte of `counter`).
+    #[cfg(feature = "green-power-sink")]
+    fn gp_combo_gpdf(level: SecurityLevel, counter: u32, command: u8, payload: &[u8]) -> Option<McpsDataIndication> {
+        use zigbee_gp::{
+            frame::{FrameType, GpdfParams},
+            security,
+        };
+
+        // MockMac provides the software AES.
+        let mut aes = MockMac::new([0; 8]);
+        let mut raw = [0_u8; 127];
+        let [mac_seq, ..] = counter.to_le_bytes();
+        let len = security::build_gpdf(
+            &mut aes,
+            level.is_protected().then_some(&GPD_KEY),
+            &GpdfParams {
+                frame_type:         FrameType::Data,
+                auto_commissioning: false,
+                src_id:             Some(GP_COMBO_SRC),
+                security_level:     level,
+                individual_key:     level.is_protected(),
+                rx_after_tx:        false,
+                to_gpd:             false,
+                frame_counter:      counter,
+            },
+            mac_seq,
+            command,
+            payload,
+            &mut raw,
+        )
+        .ok()?;
+        Some(McpsDataIndication {
+            src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+            dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
+            lqi:          180,
+            payload:      MacFrame::from_slice(raw.get(7..len)?)?.with_mac_sequence(mac_seq),
+            security_use: false,
+        })
+    }
+
+    /// The GP combo tests' GPD Commissioning GPDF: an individual key,
+    /// encrypted under the default TC link key, outgoing counter 10.
+    #[cfg(feature = "green-power-sink")]
+    fn gp_combo_commissioning() -> Option<McpsDataIndication> {
+        use zigbee_gp::{
+            commissioning::{CommissioningPayload, CommissioningSecurity},
+            security::{self, DEFAULT_TC_LINK_KEY, Direction},
+            types::{GpdId, KeyType},
+        };
+
+        let gpd = GpdId::SrcId(GP_COMBO_SRC);
+        let wrapped =
+            security::wrap_key(&mut MockMac::new([0; 8]), &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &GPD_KEY)
+                .ok()?;
+        let commissioning = CommissioningPayload {
+            device_id:              0x02,
+            mac_seq_num_capability: true,
+            rx_on_capability:       false,
+            pan_id_request:         false,
+            security_key_request:   false,
+            fixed_location:         true,
+            security:               Some(CommissioningSecurity {
+                level:            SecurityLevel::Encrypted,
+                key_type:         KeyType::IndividualKey,
+                key:              Some((wrapped.key, Some(u32::from_le_bytes(wrapped.mic)))),
+                outgoing_counter: Some(10),
+            }),
+            app_info:               None,
+        };
+        let mut encoded = [0_u8; 64];
+        let len = commissioning.encode(&mut encoded).ok()?;
+        gp_combo_gpdf(SecurityLevel::None, 1, 0xE0, encoded.get(..len)?)
+    }
+
+    /// Hand `frame` to the GP combo `router` with its On/Off light.
+    #[cfg(feature = "green-power-sink")]
+    fn gp_combo_process(
+        router: &mut ZigbeeDevice<MockMac, Router>,
+        on_off: &mut OnOffCluster,
+        frame: &McpsDataIndication,
+    ) -> Option<StackEvent> {
+        let mut clusters = [ClusterRef { endpoint: 1, cluster: on_off }];
+        block_on(router.process_incoming(frame, &mut clusters))
+    }
+
+    /// The APS frame `coordinator` decrypts from the NWK frame `nwk`.
+    #[cfg(feature = "green-power-sink")]
+    fn gp_decrypt(coordinator: &mut ZigbeeDevice<MockMac, Router>, nwk: &[u8]) -> Option<NldeDataIndicationOwned> {
+        use zigbee_nwk::nlde::NwkIndication;
+
+        let nwk_frame: heapless::Vec<u8, 128> = heapless::Vec::from_slice(nwk).ok()?;
+        let Some(NwkIndication::Owned(aps)) =
+            block_on(coordinator.bdb.zdo_mut().aps_mut().nwk_mut().process_incoming_nwk_frame(&nwk_frame, 200))
+        else {
+            return None;
+        };
+        Some(aps)
+    }
+
+    /// The frame a router hears when `coordinator`, as another proxy,
+    /// tunnels the GP combo GPD's Toggle with `frame_counter` as a groupcast
+    /// GP Notification to the derived group.
+    #[cfg(feature = "green-power-sink")]
+    fn gp_tunnel(coordinator: &mut ZigbeeDevice<MockMac, Router>, frame_counter: u32) -> Option<McpsDataIndication> {
+        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
+        use zigbee_gp::{
+            cluster::{Notification, ProxyInfo, server_cmd},
+            types::{GpdId, KeyType, derive_alias},
+        };
+
+        let gpd = GpdId::SrcId(GP_COMBO_SRC);
+        let notification = Notification {
+            gpd_id: gpd,
+            also_unicast: false,
+            also_derived_group: true,
+            also_commissioned_group: false,
+            security_level: SecurityLevel::Encrypted,
+            key_type: KeyType::IndividualKey,
+            rx_after_tx: false,
+            tx_queue_full: false,
+            bidirectional_cap: false,
+            frame_counter,
+            command_id: 0x22,
+            payload: Some(&[]),
+            proxy_info: ProxyInfo::None,
+        };
+        let mut zcl = [0_u8; 64];
+        let (header, body) = zcl.split_first_chunk_mut::<3>()?;
+        *header = [0x11, 0x21, server_cmd::NOTIFICATION];
+        let len = notification.encode(body).ok()?.checked_add(header.len())?;
+        block_on(coordinator.bdb.zdo_mut().aps_mut().apsde_data_request(&ApsdeDataRequest {
+            dst_addr_mode:  ApsAddressMode::Group,
+            dst_address:    ApsAddress::Group(derive_alias(&gpd)),
+            dst_endpoint:   242,
+            profile_id:     0xA1E0,
+            cluster_id:     0x0021,
+            src_endpoint:   242,
+            payload:        zcl.get(..len)?,
+            tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
+            radius:         0,
+            alias_src_addr: None,
+            alias_seq:      None,
+        }))
+        .ok()?;
+        Some(McpsDataIndication {
+            src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
+            dst_address:  MacAddress::Short(PAN, ShortAddress(0xFFFF)),
+            lqi:          200,
+            payload:      MacFrame::from_slice(coordinator.mac().tx_history().last()?.payload.as_slice())?,
+            security_use: false,
+        })
+    }
+
+    /// GP combo commissioning: sink commissioning mode, the GPD's
+    /// Commissioning GPDF heard directly, the Sink Table entry, and the GP
+    /// Pairing `coordinator` decrypts.
+    #[cfg(feature = "green-power-sink")]
+    fn gp_combo_commission(
+        router: &mut ZigbeeDevice<MockMac, Router>,
+        on_off: &mut OnOffCluster,
+        coordinator: &mut ZigbeeDevice<MockMac, Router>,
+    ) {
+        use zigbee_gp::{
+            cluster::{Pairing, client_cmd},
+            sink::SinkEvent,
+            types::{GpdId, derive_alias},
+        };
+
+        let gpd = GpdId::SrcId(GP_COMBO_SRC);
+        // Button: sink commissioning mode, proxies told by broadcast.
+        assert_ok!(router.gp_sink_enter_commissioning(true));
+        assert_eq!(router.gp_next_wait_us(), Some(0));
+        block_on(router.gp_poll());
+        assert_eq!(router.mac().tx_history().len(), 1);
+
+        // The GPD's Commissioning GPDF, heard directly.
+        router.mac_mut().clear_tx_history();
+        let commissioning = assert_some!(gp_combo_commissioning());
+        assert!(gp_combo_process(router, on_off, &commissioning).is_none());
+        let entry = assert_some!(router.gp_sink().entries().first());
+        assert_eq!(entry.gpd_id, gpd);
+        assert_eq!(entry.key, Some(GPD_KEY));
+        assert_eq!(entry.frame_counter, 10);
+        assert!(!router.gp_sink().in_commissioning_mode());
+        assert!(router.bdb.zdo().aps().group_member_endpoints(derive_alias(&gpd)).contains(&242));
+        // Our proxy did not tunnel the GPDF to us (it is not in proxy
+        // commissioning mode); the sink broadcasts GP Pairing, the alias
+        // Device_annce and GP Proxy Commissioning Mode (exit).
+        block_on(router.gp_poll());
+        assert_eq!(router.mac().tx_history().len(), 3);
+        assert_eq!(router.gp_proxy().entries(), []);
+        let pairing_nwk = assert_some!(router.mac().tx_history().first()).payload.as_slice();
+        let pairing_aps = assert_some!(gp_decrypt(coordinator, pairing_nwk));
+        // APS data broadcast to endpoint 242: FC, dst EP, cluster, profile,
+        // src EP, counter; then ZCL server → client.
+        let zcl = assert_some!(pairing_aps.payload.get(8..));
+        assert_eq!(zcl.first().map(|frame_control| frame_control & 0x08), Some(0x08));
+        assert_eq!(zcl.get(2).copied(), Some(client_cmd::PAIRING));
+        let pairing = assert_ok!(Pairing::decode(assert_some!(zcl.get(3..))));
+        assert_eq!(pairing.gpd_id, gpd);
+        assert!(pairing.add_sink);
+        assert_eq!(pairing.key, Some(GPD_KEY));
+        let mut commissioned = false;
+        while let Some(event) = router.gp_sink_take_event() {
+            commissioned |= matches!(event, SinkEvent::Commissioned { gpd_id: _, device_id: _ });
+        }
+        assert!(commissioned);
+    }
+
+    /// GP combo reboots through the GP journal: `router`'s Sink Table keeps
+    /// its entry and its exact counter, so the replayed `toggle` is rejected
+    /// and the next press accepted, also across a second reboot.
+    #[cfg(feature = "green-power-sink")]
+    fn gp_combo_reboots(router: &mut ZigbeeDevice<MockMac, Router>, toggle: &McpsDataIndication) {
+        use crate::gp_store::{GpProxyJournal, tests::MockFlash};
+        use zigbee_gp::types::{GpdId, derive_alias};
+
+        let mut journal = GpProxyJournal::<_, 4096>::new(MockFlash::new(), 0, 4096);
+        assert!(assert_ok!(router.save_gp_proxy_table_if_dirty(&mut journal)));
+        let mut rebooted = gp_combo_router();
+        assert_eq!(assert_ok!(rebooted.restore_gp_proxy_table(&mut journal)), 1);
+        let restored = assert_some!(rebooted.gp_sink().entries().first());
+        assert_eq!(restored.key, Some(GPD_KEY));
+        assert!(restored.counter_exact());
+        assert_eq!(restored.frame_counter, 12);
+        let alias = derive_alias(&GpdId::SrcId(GP_COMBO_SRC));
+        assert!(rebooted.bdb.zdo().aps().group_member_endpoints(alias).contains(&242));
+        let mut light = OnOffCluster::new();
+        assert!(gp_combo_process(&mut rebooted, &mut light, toggle).is_none());
+        assert!(!light.is_on());
+        // The very next press is accepted and journalled (a compact counter
+        // record); a second reboot keeps it exactly.
+        let fresh = assert_some!(gp_combo_gpdf(SecurityLevel::Encrypted, 13, 0x22, &[]));
+        assert!(gp_combo_process(&mut rebooted, &mut light, &fresh).is_some());
+        assert!(light.is_on());
+        assert!(assert_ok!(rebooted.save_gp_proxy_table_if_dirty(&mut journal)));
+        let mut again = gp_combo_router();
+        assert_eq!(assert_ok!(again.restore_gp_proxy_table(&mut journal)), 1);
+        assert_eq!(assert_some!(again.gp_sink().entries().first()).frame_counter, 13);
+        assert!(gp_combo_process(&mut again, &mut light, &fresh).is_none());
     }
 
     /// GP Combo end to end (`green-power-sink`): sink commissioning mode,
@@ -15348,144 +15740,27 @@ mod parent_router_tests {
     #[cfg(feature = "green-power-sink")]
     #[test]
     fn gp_combo_commissions_a_switch_and_toggles_the_local_light() {
-        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
-        use zigbee_gp::{
-            cluster::{Notification, Pairing, ProxyInfo, client_cmd, server_cmd},
-            commissioning::{CommissioningPayload, CommissioningSecurity},
-            frame::{FrameType, GpdfParams},
-            security::{self, DEFAULT_TC_LINK_KEY, Direction},
-            sink::SinkEvent,
-            types::{GpdId, KeyType, SecurityLevel, derive_alias},
-        };
-        use zigbee_zcl::clusters::on_off::OnOffCluster;
-
-        const SRC: u32 = 0x7C1D_3E41;
-        const KEY: [u8; 16] =
-            [0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF];
-        let gpd = GpdId::SrcId(SRC);
-        let alias = derive_alias(&gpd);
-
-        // A GPDF as the MAC hands it up: NWK bytes, MAC sequence number.
-        // MockMac provides the software AES.
-        let mut aes = MockMac::new([0; 8]);
-        let mut gpdf = |level: SecurityLevel, counter: u32, command: u8, payload: &[u8]| {
-            let mut raw = [0u8; 127];
-            let n = security::build_gpdf(
-                &mut aes,
-                level.is_protected().then_some(&KEY),
-                &GpdfParams {
-                    frame_type:         FrameType::Data,
-                    auto_commissioning: false,
-                    src_id:             Some(SRC),
-                    security_level:     level,
-                    individual_key:     level.is_protected(),
-                    rx_after_tx:        false,
-                    to_gpd:             false,
-                    frame_counter:      counter,
-                },
-                counter as u8,
-                command,
-                payload,
-                &mut raw,
-            )
-            .unwrap();
-            McpsDataIndication {
-                src_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                dst_address:  MacAddress::Short(PanId(0xFFFF), ShortAddress(0xFFFF)),
-                lqi:          180,
-                payload:      MacFrame::from_slice(&raw[7..n]).unwrap().with_mac_sequence(counter as u8),
-                security_use: false,
-            }
-        };
-        let commissioning = {
-            let wrapped =
-                security::wrap_key(&mut MockMac::new([0; 8]), &DEFAULT_TC_LINK_KEY, &gpd, Direction::FromGpd, 0, &KEY)
-                    .unwrap();
-            let p = CommissioningPayload {
-                device_id:              0x02,
-                mac_seq_num_capability: true,
-                rx_on_capability:       false,
-                pan_id_request:         false,
-                security_key_request:   false,
-                fixed_location:         true,
-                security:               Some(CommissioningSecurity {
-                    level:            SecurityLevel::Encrypted,
-                    key_type:         KeyType::IndividualKey,
-                    key:              Some((wrapped.key, Some(u32::from_le_bytes(wrapped.mic)))),
-                    outgoing_counter: Some(10),
-                }),
-                app_info:               None,
-            };
-            let mut b = [0u8; 64];
-            let n = p.encode(&mut b).unwrap();
-            gpdf(SecurityLevel::None, 1, 0xE0, &b[..n])
-        };
-
         let mut router = gp_combo_router();
         let mut on_off = OnOffCluster::new();
-        let process =
-            |router: &mut ZigbeeDevice<MockMac, Router>, on_off: &mut OnOffCluster, frame: &McpsDataIndication| {
-                let mut clusters = [crate::ClusterRef { endpoint: 1, cluster: on_off }];
-                block_on(router.process_incoming(frame, &mut clusters))
-            };
-
-        // Button: sink commissioning mode, proxies told by broadcast.
-        router.gp_sink_enter_commissioning(true).unwrap();
-        assert_eq!(router.gp_next_wait_us(), Some(0));
-        block_on(router.gp_poll());
-        assert_eq!(router.mac().tx_history().len(), 1);
-
-        // The GPD's Commissioning GPDF, heard directly.
-        router.mac_mut().clear_tx_history();
-        assert!(process(&mut router, &mut on_off, &commissioning).is_none());
-        let entry = &router.gp_sink().entries()[0];
-        assert_eq!(entry.gpd_id, gpd);
-        assert_eq!(entry.key, Some(KEY));
-        assert_eq!(entry.frame_counter, 10);
-        assert!(!router.gp_sink().in_commissioning_mode());
-        assert!(router.bdb.zdo().aps().group_member_endpoints(alias).contains(&242));
-        // Our proxy did not tunnel the GPDF to us (it is not in proxy
-        // commissioning mode); the sink broadcasts GP Pairing, the alias
-        // Device_annce and GP Proxy Commissioning Mode (exit).
-        block_on(router.gp_poll());
-        assert_eq!(router.mac().tx_history().len(), 3);
-        assert!(router.gp_proxy().entries().is_empty());
         let mut coordinator = assert_some!(centralized_coordinator());
-        let decrypt = |coordinator: &mut ZigbeeDevice<MockMac, Router>, nwk: &[u8]| {
-            let nwk_frame: heapless::Vec<u8, 128> = heapless::Vec::from_slice(nwk).unwrap();
-            match block_on(coordinator.bdb.zdo_mut().aps_mut().nwk_mut().process_incoming_nwk_frame(&nwk_frame, 200)) {
-                Some(zigbee_nwk::nlde::NwkIndication::Owned(aps)) => aps,
-                other => panic!("undecodable frame {other:?}"),
-            }
-        };
-        let pairing = decrypt(&mut coordinator, router.mac().tx_history()[0].payload.as_slice());
-        // APS data broadcast to endpoint 242: FC, dst EP, cluster, profile,
-        // src EP, counter; then ZCL server → client.
-        let zcl = &pairing.payload[8..];
-        assert_eq!(zcl[0] & 0x08, 0x08);
-        assert_eq!(zcl[2], client_cmd::PAIRING);
-        let p = Pairing::decode(&zcl[3..]).unwrap();
-        assert_eq!(p.gpd_id, gpd);
-        assert!(p.add_sink);
-        assert_eq!(p.key, Some(KEY));
-        let mut commissioned = false;
-        while let Some(event) = router.gp_sink_take_event() {
-            commissioned |= matches!(event, SinkEvent::Commissioned { .. });
-        }
-        assert!(commissioned);
+        gp_combo_commission(&mut router, &mut on_off, &mut coordinator);
 
         // A secured Toggle switches the local light on.
         assert!(!on_off.is_on());
-        let toggle = gpdf(SecurityLevel::Encrypted, 11, 0x22, &[]);
-        let event = process(&mut router, &mut on_off, &toggle);
+        let toggle = assert_some!(gp_combo_gpdf(SecurityLevel::Encrypted, 11, 0x22, &[]));
+        let event = gp_combo_process(&mut router, &mut on_off, &toggle);
         assert!(on_off.is_on());
         assert!(matches!(
             event,
-            Some(crate::event_loop::StackEvent::CommandReceived {
-                endpoint: 1,
+            Some(StackEvent::CommandReceived {
+                src_addr:        _,
                 source_endpoint: 242,
-                command_id: 0x02,
-                ..
+                endpoint:        1,
+                cluster_id:      _,
+                frame_type:      _,
+                command_id:      0x02,
+                seq_number:      _,
+                payload:         _,
             })
         ));
         // No ZCL response to the locally delivered command goes on air.
@@ -15493,91 +15768,27 @@ mod parent_router_tests {
         block_on(router.gp_poll());
         assert!(router.mac().tx_history().is_empty());
         // The repeated copy and a later replay are rejected.
-        assert!(process(&mut router, &mut on_off, &toggle).is_none());
+        assert!(gp_combo_process(&mut router, &mut on_off, &toggle).is_none());
         block_on(router.mac_mut().delay_micros(3_000_000));
-        assert!(process(&mut router, &mut on_off, &toggle).is_none());
+        assert!(gp_combo_process(&mut router, &mut on_off, &toggle).is_none());
         assert!(on_off.is_on());
 
         // Another proxy tunnels the next Toggle as a groupcast GP
         // Notification to the derived group.
-        let notification = Notification {
-            gpd_id:                  gpd,
-            also_unicast:            false,
-            also_derived_group:      true,
-            also_commissioned_group: false,
-            security_level:          SecurityLevel::Encrypted,
-            key_type:                KeyType::IndividualKey,
-            rx_after_tx:             false,
-            tx_queue_full:           false,
-            bidirectional_cap:       false,
-            frame_counter:           12,
-            command_id:              0x22,
-            payload:                 Some(&[]),
-            proxy_info:              ProxyInfo::None,
-        };
-        let mut zcl = [0u8; 64];
-        zcl[..3].copy_from_slice(&[0x11, 0x21, server_cmd::NOTIFICATION]);
-        let len = 3 + notification.encode(&mut zcl[3..]).unwrap();
-        let mut tunnel = || {
-            block_on(coordinator.bdb.zdo_mut().aps_mut().apsde_data_request(&ApsdeDataRequest {
-                dst_addr_mode:  ApsAddressMode::Group,
-                dst_address:    ApsAddress::Group(alias),
-                dst_endpoint:   242,
-                profile_id:     0xA1E0,
-                cluster_id:     0x0021,
-                src_endpoint:   242,
-                payload:        &zcl[..len],
-                tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
-                radius:         0,
-                alias_src_addr: None,
-                alias_seq:      None,
-            }))
-            .unwrap();
-            McpsDataIndication {
-                src_address:  MacAddress::Short(PAN, ShortAddress::COORDINATOR),
-                dst_address:  MacAddress::Short(PAN, ShortAddress(0xFFFF)),
-                lqi:          200,
-                payload:      MacFrame::from_slice(coordinator.mac().tx_history().last().unwrap().payload.as_slice())
-                    .unwrap(),
-                security_use: false,
-            }
-        };
-        let first = tunnel();
-        assert!(process(&mut router, &mut on_off, &first).is_some());
+        let first = assert_some!(gp_tunnel(&mut coordinator, 12));
+        assert!(gp_combo_process(&mut router, &mut on_off, &first).is_some());
         assert!(!on_off.is_on());
         // The same GPDF tunnelled again (another copy) is dropped.
-        let second = tunnel();
-        process(&mut router, &mut on_off, &second);
+        let second = assert_some!(gp_tunnel(&mut coordinator, 12));
+        assert!(gp_combo_process(&mut router, &mut on_off, &second).is_none());
         assert!(!on_off.is_on());
-        assert_eq!(router.gp_sink().entries()[0].frame_counter, 12);
+        assert_eq!(assert_some!(router.gp_sink().entries().first()).frame_counter, 12);
 
         // The Sink Table survives a reboot through the GP journal. Toggles
         // are events: their counter is written exactly (the full record,
         // then a counter record re-asserting the exact mode), so the first
         // press after a reboot is accepted.
-        let mut journal =
-            crate::gp_store::GpProxyJournal::<_, 4096>::new(crate::gp_store::tests::MockFlash::new(), 0, 4096);
-        assert!(router.save_gp_proxy_table_if_dirty(&mut journal).unwrap());
-        let mut rebooted = gp_combo_router();
-        assert_eq!(rebooted.restore_gp_proxy_table(&mut journal).unwrap(), 1);
-        let restored = &rebooted.gp_sink().entries()[0];
-        assert_eq!(restored.key, Some(KEY));
-        assert!(restored.counter_exact());
-        assert_eq!(restored.frame_counter, 12);
-        assert!(rebooted.bdb.zdo().aps().group_member_endpoints(alias).contains(&242));
-        let mut light = OnOffCluster::new();
-        assert!(process(&mut rebooted, &mut light, &toggle).is_none());
-        assert!(!light.is_on());
-        // The very next press is accepted and journalled (a compact counter
-        // record); a second reboot keeps it exactly.
-        let fresh = gpdf(SecurityLevel::Encrypted, 13, 0x22, &[]);
-        assert!(process(&mut rebooted, &mut light, &fresh).is_some());
-        assert!(light.is_on());
-        assert!(rebooted.save_gp_proxy_table_if_dirty(&mut journal).unwrap());
-        let mut again = gp_combo_router();
-        assert_eq!(again.restore_gp_proxy_table(&mut journal).unwrap(), 1);
-        assert_eq!(again.gp_sink().entries()[0].frame_counter, 13);
-        assert!(process(&mut again, &mut light, &fresh).is_none());
+        gp_combo_reboots(&mut router, &toggle);
     }
 
     #[test]

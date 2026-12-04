@@ -57,7 +57,9 @@ impl SpareErase {
     /// knows which record is current).
     pub const fn forget(&mut self) { *self = Self::new(); }
 
-    /// Whether all `size` bytes of `sector` are erased since boot.
+    /// Whether all `size` bytes of `sector` are erased since boot (asked by
+    /// the streamed Trust Center journal before it compacts).
+    #[cfg(feature = "ncp-capacity")]
     pub fn is_complete(&self, sector: usize, size: u32) -> bool { self.sector == Some(sector) && self.erased >= size }
 
     /// No pre-erase progress.
