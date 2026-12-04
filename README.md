@@ -41,6 +41,7 @@ zigbee-runtime   node::Node: event loop, Trust Center, persistent stores
 apps/router      router-app: always-on ED, router and coordinator lifecycles
 tests            cross-layer host tests
 efr32s2-hal      EFR32 Series 2 HAL (EFR32MG24 variant), pure-Rust radio
+tools/efr32-gbl  GBL3 writer/reader and Gecko-bootloader application packager
 ```
 
 The protocol path:
@@ -57,6 +58,16 @@ MAC backend (zigbee-mac::efr32s2 on efr32s2-hal; mock::Mac on the host)
 
 Boards, products and firmware images are not here: they live in the
 firmware repository and compose these crates.
+
+`tools/efr32-gbl` (host only) packages an application ELF for a resident
+Gecko bootloader: a plain, unsigned GBL3 whose program data must start at
+the application space and stay out of the NV window above it, with vector
+word 13 pointing at the single `ApplicationProperties_t` (in the GBL and in
+a copy of the ELF), and an optional Nabu Casa metadata record (version 2,
+read by `universal-silabs-flasher`). `efr32-gbl parse <GBL>` checks a file
+against the bootloader's start-up rules; `efr32-gbl clear` writes a GBL that
+only erases a range above the bootloader. Its writer matches Simplicity
+Commander byte for byte (golden files in `tools/efr32-gbl/fixtures`).
 
 ## Router and coordinator applications
 

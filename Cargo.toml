@@ -23,6 +23,7 @@ members = [
     "apps/router",
     "tests",
     "efr32s2-hal",
+    "tools/efr32-gbl",
 ]
 default-members = [
     "zigbee-types",
@@ -37,6 +38,7 @@ default-members = [
     "zigbee-runtime",
     "apps/router",
     "tests",
+    "tools/efr32-gbl",
 ]
 
 [workspace.package]

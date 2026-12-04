@@ -9,5 +9,7 @@
 *.diag
 /docs/book/book/
 *.bin
+# Synthetic Gecko application images behind the Commander GBL goldens.
+!/tools/efr32-gbl/fixtures/*.bin
 # Python bytecode caches
 __pycache__/

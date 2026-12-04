@@ -1,0 +1,19 @@
+[package]
+name = "efr32-gbl"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Silicon Labs GBL3 writer and reader and Gecko application-image packager for EFR32 Series 2 images"
+publish = false
+
+# Restored from commit 09c82238 (tools/efr32-gbl) without the ZRHP build
+# record; adds the Nabu Casa metadata record, the application-window checks
+# and the ELF whose vector word 13 matches the GBL. No dependencies: the
+# stock-image test pins its file by length and CRC-32.
+[[bin]]
+name = "efr32-gbl"
+path = "src/main.rs"
+
+[lints]
+workspace = true

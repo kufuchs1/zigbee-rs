@@ -2,7 +2,7 @@
 # The full check matrix: the stack's host tests in each package's own feature
 # graph (the minimal graphs, router, Trust Center, the coordinator NCP of
 # kufuchs1/pmg24_rust), the EFR32MG24 HAL and MAC backend on the host and on
-# thumbv8m.main-none-eabihf, Clippy, formatting and docs.
+# thumbv8m.main-none-eabihf, the GBL packager, Clippy, formatting and docs.
 #
 # One package per cargo command: Cargo unifies the features of every package
 # a command selects, so a combined run would give the router tests the
@@ -85,6 +85,10 @@ run cargo test --locked -p router-app --all-features
 run cargo test --locked -p zigbee-tests
 run cargo test --locked -p zigbee-tests --all-features
 
+# ---- The GBL packager of the Gecko-bootloader images ----------------------
+# The stock-GBL test runs when EFR32_GBL_STOCK_DONGLE_M names the pinned file.
+run cargo test --locked -p efr32-gbl
+
 # ---- EFR32MG24: HAL host tests (register maps, radio tables, SE framing) ---
 for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,isr-ack efr32mg24-pa20,hfxo-39mhz \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE"; do
@@ -106,7 +110,7 @@ run cargo build --locked -p router-app --target $THUMB --features router,green-p
 
 # ---- Clippy ---------------------------------------------------------------
 # Every workspace package; each takes the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-gp zigbee-tests router-app zigbee-runtime efr32s2-hal)
+OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-gp zigbee-tests router-app zigbee-runtime efr32s2-hal efr32-gbl)
 for package in "${OPTED_IN[@]}"; do
     # The HAL needs exactly one chip feature; its feature sets follow below.
     [ "$package" = efr32s2-hal ] && continue
