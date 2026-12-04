@@ -269,7 +269,7 @@ impl<S, const SECTOR_SIZE: usize> TrustCenterStreamJournal<S, SECTOR_SIZE> {
     /// Record whether `current` is validated; an unvalidated one also
     /// voids every pre-erase.
     #[cfg(feature = "journal-pre-erase")]
-    fn set_verified(&mut self, verified: bool) {
+    const fn set_verified(&mut self, verified: bool) {
         self.verified = verified;
         if !verified {
             self.spare.forget();

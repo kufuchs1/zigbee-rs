@@ -140,8 +140,11 @@ use super::{
 use crate::delay::{Deadline, alarm, cycles, cycles_to_us, us_to_cycles};
 use core::{
     cell::UnsafeCell,
+    ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+use cortex_m::asm;
 
 /// Bytes of the queue of received frames for the stack.
 pub(super) const RX_QUEUE_LEN: usize = 1024;
@@ -185,157 +188,38 @@ const HEADER_LEN: usize = 24;
 const BUFC_CATCH_UP_US: u32 = 40;
 
 /// `FRC` IRQ number per die (`chip::FRC_IRQN`: 34 on xG21/xG22, 33 on xG24).
-const FRC_IRQ_BIT: u32 = 1 << (super::chip::FRC_IRQN - 32);
+const FRC_IRQ_BIT: u32 = 1 << chip::FRC_IRQN.strict_sub(32);
 /// `TIMER0` IRQ (`chip::TIMER0_IRQN`: 6 on xG21, 7 on xG22, 4 on xG24).
-const TIMER0_IRQ_BIT: u32 = 1 << super::chip::TIMER0_IRQN;
+const TIMER0_IRQ_BIT: u32 = 1 << chip::TIMER0_IRQN;
+/// `NVIC_ISER0`: enables IRQs 0..=31.
 const NVIC_ISER0: u32 = 0xE000_E100;
+/// `NVIC_ICER0`: disables IRQs 0..=31.
 const NVIC_ICER0: u32 = 0xE000_E180;
+/// `NVIC_ICER1`: disables IRQs 32..=63.
 const NVIC_ICER1: u32 = 0xE000_E184;
+/// `NVIC_ISPR1`: pends IRQs 32..=63.
 const NVIC_ISPR1: u32 = 0xE000_E204;
+/// `NVIC_ICPR0`: unpends IRQs 0..=31.
 const NVIC_ICPR0: u32 = 0xE000_E280;
+/// `NVIC_IPR`: one priority byte per IRQ.
 const NVIC_IPR: u32 = 0xE000_E400;
 
-/// Frame Pending source-match table: short and extended child addresses
-/// with queued indirect data (or a pending Association Response).
-#[derive(Clone, Copy)]
-struct FpTable {
-    /// `0xFFFF` = free.
-    short:    [u16; FP_TABLE_LEN],
-    /// `0` = free.
-    extended: [u64; FP_TABLE_LEN],
-}
+/// Record flag: the frame is a MAC Data Request the interrupt acknowledged
+/// with Frame Pending = 0.
+const ACKED_WITHOUT_FP: u8 = 0x80;
+/// Bits of a record's length byte that are flags, not length.
+const RECORD_FLAGS: u8 = ACKED_WITHOUT_FP;
+const _: () = {
+    let len: u8 = MAX_FRAME.truncate();
+    assert!(len & RECORD_FLAGS == 0 && MAX_FRAME < 0x80, "a record's length byte keeps its flag bits free");
+};
 
-impl FpTable {
-    const EMPTY: Self = Self { short: [0xFFFF; FP_TABLE_LEN], extended: [0; FP_TABLE_LEN] };
+/// Queue bytes kept free for ACK-requested frames: two maximum-length
+/// records. A broadcast storm then cannot fill the queue and leave
+/// unicasts to this node (child polls and data) unacknowledged.
+const ACKED_RESERVE: usize = record_len(MAX_FRAME).strict_mul(2);
 
-    fn set(&mut self, address: FpAddress, pending: bool) -> Result<(), FpError> {
-        match address {
-            FpAddress::Short(short) if short >= 0xFFFE => Err(FpError::InvalidAddress),
-            FpAddress::Short(short) => table_set(&mut self.short, short, 0xFFFF, pending),
-            FpAddress::Extended(ext) if ext == 0 || ext == u64::MAX => Err(FpError::InvalidAddress),
-            FpAddress::Extended(ext) => table_set(&mut self.extended, ext, 0, pending),
-        }
-    }
-
-    fn contains(&self, address: FpAddress) -> bool {
-        match address {
-            FpAddress::Short(short) => short < 0xFFFE && self.short.contains(&short),
-            FpAddress::Extended(ext) => ext != 0 && self.extended.contains(&ext),
-        }
-    }
-}
-
-fn table_set<T: Copy + PartialEq>(
-    table: &mut [T; FP_TABLE_LEN],
-    address: T,
-    free: T,
-    pending: bool,
-) -> Result<(), FpError> {
-    if let Some(slot) = table.iter_mut().find(|slot| **slot == address) {
-        if !pending {
-            *slot = free;
-        }
-        return Ok(());
-    }
-    if !pending {
-        return Ok(());
-    }
-    let slot = table.iter_mut().find(|slot| **slot == free).ok_or(FpError::TableFull)?;
-    *slot = address;
-    Ok(())
-}
-
-/// Step of the Imm-Ack in flight (see the module docs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Idle,
-    TxSynth,
-    TxPrestage,
-    TxRamp,
-    TxStart,
-    TxEnd,
-    Queue,
-    RxSynth,
-}
-
-/// The frame being acknowledged, still at the head of BUFC.
-#[derive(Clone, Copy)]
-struct Held {
-    /// BUFC read offset of its PHR.
-    offset:        u32,
-    /// Bytes it occupies in BUFC.
-    needed:        u32,
-    /// MPDU bytes without FCS.
-    stored:        u8,
-    /// Its record flags once queued.
-    flags:         u8,
-    frame_pending: bool,
-}
-
-/// The Imm-Ack in flight.
-#[derive(Clone, Copy)]
-struct InFlight {
-    step:  Step,
-    /// Cycle stamp the step is due at.
-    at:    u32,
-    /// Cycle stamp of the TX start (the actual one from `TxStart` on).
-    start: u32,
-    /// Cycle stamp of the PA ramp's start.
-    ramp:  u32,
-    /// Aging base of the frame: the interrupt entry, or the start of the
-    /// lock it completed in.
-    base:  u32,
-    frame: Held,
-    /// The ACK went on air (`Queue` delivers the frame).
-    sent:  bool,
-    /// The receiver is warming up after the ACK; `RxSynth` is due at
-    /// `rx_at`.
-    rx_on: bool,
-    rx_at: u32,
-}
-
-impl InFlight {
-    const IDLE: Self = Self {
-        step:  Step::Idle,
-        at:    0,
-        start: 0,
-        ramp:  0,
-        base:  0,
-        frame: Held { offset: 0, needed: 0, stored: 0, flags: 0, frame_pending: false },
-        sent:  false,
-        rx_on: false,
-        rx_at: 0,
-    };
-}
-
-/// State shared by the task (only while the `FRC` and `TIMER0` lines are
-/// masked) and those two interrupts.
-struct Shared {
-    /// Operation lock nesting depth.
-    depth:        u8,
-    /// Receiver on (from `Radio::rx_enabled` at the last lock release).
-    rx_armed:     bool,
-    channel:      u8,
-    power_ddbm:   i16,
-    /// `VCOTUNING` cache of `channel`, `[rx, tx]`.
-    fcal:         [u16; 2],
-    filter:       AckFilter,
-    /// Start of the oldest lock a frame may have completed in.
-    oldest:       u32,
-    oldest_valid: bool,
-    table:        FpTable,
-    stats:        AckStats,
-    ack:          InFlight,
-}
-
-struct SharedCell(UnsafeCell<Shared>);
-
-// SAFETY: accessed only from the `FRC` and `TIMER0` handlers (same NVIC
-// priority, so they never preempt each other) and from task code that has
-// masked both lines first (`lock`, `with_lines_masked`), or before the
-// lines are ever enabled (`RadioToken::init`); these never overlap.
-unsafe impl Sync for SharedCell {}
-
+/// The state of the Imm-Ack path ([`Shared`]).
 static SHARED: SharedCell = SharedCell(UnsafeCell::new(Shared {
     depth:        0,
     rx_armed:     false,
@@ -368,10 +252,67 @@ static SHARED: SharedCell = SharedCell(UnsafeCell::new(Shared {
 /// ACK; read without the lock by `Radio::is_rx_on`.
 static RX_LOST: AtomicBool = AtomicBool::new(false);
 
+/// The received frames for the stack ([`RxQueue`]).
+static QUEUE: QueueCell = QueueCell(UnsafeCell::new(RxQueue { bytes: [0; RX_QUEUE_LEN], head: 0, used: 0 }));
+
+/// Frame Pending source-match table: short and extended child addresses
+/// with queued indirect data (or a pending Association Response).
+#[derive(Clone, Copy)]
+struct FpTable {
+    /// `0` = free.
+    extended: [u64; FP_TABLE_LEN],
+    /// `0xFFFF` = free.
+    short:    [u16; FP_TABLE_LEN],
+}
+
+/// The frame being acknowledged, still at the head of BUFC.
+#[derive(Clone, Copy)]
+struct Held {
+    /// Its record flags once queued.
+    flags:         u8,
+    /// The ACK carries Frame Pending = 1.
+    frame_pending: bool,
+    /// Bytes it occupies in BUFC.
+    needed:        u32,
+    /// BUFC read offset of its PHR.
+    offset:        u32,
+    /// MPDU bytes without FCS.
+    stored:        u8,
+}
+
+/// The Imm-Ack in flight.
+#[derive(Clone, Copy)]
+struct InFlight {
+    /// Cycle stamp the step is due at.
+    at:    u32,
+    /// Aging base of the frame: the interrupt entry, or the start of the
+    /// lock it completed in.
+    base:  u32,
+    /// The frame being acknowledged.
+    frame: Held,
+    /// Cycle stamp of the PA ramp's start.
+    ramp:  u32,
+    /// When `RxSynth` is due (with `rx_on`).
+    rx_at: u32,
+    /// The receiver is warming up after the ACK; `RxSynth` is due at
+    /// `rx_at`.
+    rx_on: bool,
+    /// The ACK went on air (`Queue` delivers the frame).
+    sent:  bool,
+    /// Cycle stamp of the TX start (the actual one from `TxStart` on).
+    start: u32,
+    /// The next step.
+    step:  Step,
+}
+
+/// The [`QUEUE`] cell.
+struct QueueCell(UnsafeCell<RxQueue>);
+
 /// Received frames for the stack, as `[len | flags, MPDU without FCS, raw
 /// RSSI]` records in a byte ring. A stored MPDU is at most 125 bytes, so
 /// bit 7 of the length byte is free for [`ACKED_WITHOUT_FP`].
 struct RxQueue {
+    /// The ring.
     bytes: [u8; RX_QUEUE_LEN],
     /// Index of the oldest record.
     head:  u16,
@@ -379,38 +320,118 @@ struct RxQueue {
     used:  u16,
 }
 
-impl RxQueue {
-    fn free(&self) -> usize { RX_QUEUE_LEN - usize::from(self.used) }
+/// State shared by the task (only while the `FRC` and `TIMER0` lines are
+/// masked) and those two interrupts.
+struct Shared {
+    /// The Imm-Ack in flight.
+    ack:          InFlight,
+    /// The radio's channel.
+    channel:      u8,
+    /// Operation lock nesting depth.
+    depth:        u8,
+    /// `VCOTUNING` cache of `channel`, `[rx, tx]`.
+    fcal:         [u16; 2],
+    /// Which frames are for this node.
+    filter:       AckFilter,
+    /// Start of the oldest lock a frame may have completed in.
+    oldest:       u32,
+    /// `oldest` holds a lock start.
+    oldest_valid: bool,
+    /// The TX power, in 0.1 dBm.
+    power_ddbm:   i16,
+    /// Receiver on (from `Radio::rx_enabled` at the last lock release).
+    rx_armed:     bool,
+    /// The counters.
+    stats:        AckStats,
+    /// The Frame Pending table.
+    table:        FpTable,
+}
 
-    fn put(&mut self, byte: u8) {
-        let index = (usize::from(self.head) + usize::from(self.used)) % RX_QUEUE_LEN;
-        self.bytes[index] = byte;
-        self.used += 1;
-    }
+/// The [`SHARED`] cell.
+struct SharedCell(UnsafeCell<Shared>);
 
-    fn take(&mut self) -> u8 {
-        let byte = self.bytes[usize::from(self.head)];
-        self.head = ((usize::from(self.head) + 1) % RX_QUEUE_LEN) as u16;
-        self.used -= 1;
-        byte
-    }
+/// Step of the Imm-Ack in flight (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// No ACK in flight.
+    Idle,
+    /// Queue the frame for the stack, examine the frames behind it.
+    Queue,
+    /// Lock the synthesizer for RX, release `RXWARM`.
+    RxSynth,
+    /// PA ramp-down in the held `TXPD`, RSM off, RX on.
+    TxEnd,
+    /// PA regulators up, slices in reset (xG24).
+    TxPrestage,
+    /// Start the PA ramp.
+    TxRamp,
+    /// Steady PA, release `TXWARM` at the TX start.
+    TxStart,
+    /// Lock the synthesizer for TX.
+    TxSynth,
+}
 
-    /// Append a record whose MPDU is `mpdu[0]` then `mpdu[1]` (a frame
-    /// that wraps around the end of BUFC); the caller checked
-    /// [`free`](Self::free).
-    fn push(&mut self, mpdu: [&[u8]; 2], rssi: u8, flags: u8) {
-        self.put((mpdu[0].len() + mpdu[1].len()) as u8 | flags);
-        for mut run in mpdu {
-            while !run.is_empty() {
-                let at = (usize::from(self.head) + usize::from(self.used)) % RX_QUEUE_LEN;
-                let n = run.len().min(RX_QUEUE_LEN - at);
-                self.bytes[at..at + n].copy_from_slice(&run[..n]);
-                self.used += n as u16;
-                run = &run[n..];
-            }
+/// What the interrupt does with one complete frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// Deliver after an Imm-Ack with this Frame Pending bit; `poll` is the
+    /// source of a MAC Data Request.
+    Ack {
+        /// The ACK's Frame Pending bit.
+        frame_pending: bool,
+        /// The source of a MAC Data Request.
+        poll:          Option<FpAddress>,
+    },
+    /// ACK frame or a frame for another node/PAN.
+    Filter,
+    /// Deliver; no ACK needed.
+    Keep,
+}
+
+impl FpTable {
+    /// No address armed.
+    const EMPTY: Self = Self { short: [0xFFFF; FP_TABLE_LEN], extended: [0; FP_TABLE_LEN] };
+
+    /// Whether `address` is armed.
+    fn contains(&self, address: FpAddress) -> bool {
+        match address {
+            FpAddress::Short(short) => short < 0xFFFE && self.short.contains(&short),
+            FpAddress::Extended(extended) => extended != 0 && self.extended.contains(&extended),
         }
-        self.put(rssi);
     }
+
+    /// Arm (`pending`) or clear `address`.
+    fn set(&mut self, address: FpAddress, pending: bool) -> Result<(), FpError> {
+        match address {
+            FpAddress::Short(short) if short >= 0xFFFE => Err(FpError::InvalidAddress),
+            FpAddress::Short(short) => table_set(&mut self.short, short, 0xFFFF, pending),
+            FpAddress::Extended(extended) if extended == 0 || extended == u64::MAX => Err(FpError::InvalidAddress),
+            FpAddress::Extended(extended) => table_set(&mut self.extended, extended, 0, pending),
+        }
+    }
+}
+
+impl InFlight {
+    /// No ACK in flight.
+    const IDLE: Self = Self {
+        step:  Step::Idle,
+        at:    0,
+        start: 0,
+        ramp:  0,
+        base:  0,
+        frame: Held { offset: 0, needed: 0, stored: 0, flags: 0, frame_pending: false },
+        sent:  false,
+        rx_on: false,
+        rx_at: 0,
+    };
+}
+
+impl RxQueue {
+    /// Index one past the newest byte.
+    const fn end(&self) -> usize { usize::from(self.head).strict_add(usize::from(self.used)).rem_euclid(RX_QUEUE_LEN) }
+
+    /// Free bytes.
+    const fn free(&self) -> usize { RX_QUEUE_LEN.strict_sub(usize::from(self.used)) }
 
     /// Remove the oldest record into `out`: `(len, raw RSSI, flags)`.
     fn pop(&mut self, out: &mut [u8; MAX_FRAME]) -> Option<(usize, i8, u8)> {
@@ -422,105 +443,227 @@ impl RxQueue {
         let mut copied = 0;
         while copied < len {
             let at = usize::from(self.head);
-            let n = (len - copied).min(RX_QUEUE_LEN - at);
-            out[copied..copied + n].copy_from_slice(&self.bytes[at..at + n]);
-            self.head = ((at + n) % RX_QUEUE_LEN) as u16;
-            self.used -= n as u16;
-            copied += n;
+            let run = len.strict_sub(copied).min(RX_QUEUE_LEN.strict_sub(at));
+            let destination = out.get_mut(copied..copied.strict_add(run));
+            if let (Some(target), Some(source)) = (destination, self.bytes.get(at..at.strict_add(run))) {
+                target.copy_from_slice(source);
+            }
+            self.head = at.strict_add(run).rem_euclid(RX_QUEUE_LEN).truncate();
+            self.used = self.used.strict_sub(run.truncate());
+            copied = copied.strict_add(run);
         }
-        Some((len, self.take() as i8, first & RECORD_FLAGS))
+        Some((len, self.take().cast_signed(), first & RECORD_FLAGS))
+    }
+
+    /// Append a record whose MPDU is `mpdu[0]` then `mpdu[1]` (a frame
+    /// that wraps around the end of BUFC); the caller checked
+    /// [`free`](Self::free).
+    fn push(&mut self, mpdu: [&[u8]; 2], rssi: u8, flags: u8) {
+        let [first, second] = mpdu;
+        let len: u8 = first.len().strict_add(second.len()).truncate();
+        self.put(len | flags);
+        for mut rest in mpdu {
+            while let Some((chunk, after_chunk)) =
+                rest.split_at_checked(rest.len().min(RX_QUEUE_LEN.strict_sub(self.end())))
+                && !chunk.is_empty()
+            {
+                let at = self.end();
+                if let Some(target) = self.bytes.get_mut(at..at.strict_add(chunk.len())) {
+                    target.copy_from_slice(chunk);
+                }
+                self.used = self.used.strict_add(chunk.len().truncate());
+                rest = after_chunk;
+            }
+        }
+        self.put(rssi);
+    }
+
+    /// Append one byte.
+    fn put(&mut self, byte: u8) {
+        let at = self.end();
+        if let Some(slot) = self.bytes.get_mut(at) {
+            *slot = byte;
+        }
+        self.used = self.used.strict_add(1);
+    }
+
+    /// Remove the oldest byte.
+    fn take(&mut self) -> u8 {
+        let byte = self.bytes.get(usize::from(self.head)).copied().unwrap_or_default();
+        self.head = usize::from(self.head).strict_add(1).rem_euclid(RX_QUEUE_LEN).truncate();
+        self.used = self.used.strict_sub(1);
+        byte
     }
 }
 
-/// Record flag: the frame is a MAC Data Request the interrupt acknowledged
-/// with Frame Pending = 0.
-const ACKED_WITHOUT_FP: u8 = 0x80;
-/// Bits of a record's length byte that are flags, not length.
-const RECORD_FLAGS: u8 = ACKED_WITHOUT_FP;
-const _: () = assert!(MAX_FRAME as u8 & RECORD_FLAGS == 0 && MAX_FRAME < 0x80);
+// SAFETY: same discipline as `SharedCell`.
+unsafe impl Sync for QueueCell {}
+
+// SAFETY: accessed only from the `FRC` and `TIMER0` handlers (same NVIC
+// priority, so they never preempt each other) and from task code that has
+// masked both lines first (`lock`, `with_lines_masked`), or before the
+// lines are ever enabled (`RadioToken::init`); these never overlap.
+unsafe impl Sync for SharedCell {}
+
+/// Arm (`pending`) or clear `address` in `table`, whose free slots hold
+/// `free`.
+fn table_set<T>(table: &mut [T; FP_TABLE_LEN], address: T, free: T, pending: bool) -> Result<(), FpError>
+where
+    T: Copy + PartialEq,
+{
+    if let Some(slot) = table.iter_mut().find(|slot| **slot == address) {
+        if !pending {
+            *slot = free;
+        }
+        return Ok(());
+    }
+    if !pending {
+        return Ok(());
+    }
+    let slot = table.iter_mut().find(|slot| **slot == free).ok_or(FpError::TableFull)?;
+    *slot = address;
+    Ok(())
+}
 
 /// Record flags of a frame the interrupt keeps after `verdict` (its ACK, if
 /// any, was sent).
-fn record_flags(verdict: Verdict) -> u8 {
+const fn record_flags(verdict: Verdict) -> u8 {
     match verdict {
         Verdict::Ack { frame_pending: false, poll: Some(_) } => ACKED_WITHOUT_FP,
-        _ => 0,
+        Verdict::Ack { frame_pending: _, poll: _ } | Verdict::Filter | Verdict::Keep => 0,
     }
 }
 
 /// Bytes a queued frame of `len` MPDU bytes occupies.
-const fn record_len(len: usize) -> usize { len + 2 }
-
-/// Queue bytes kept free for ACK-requested frames: two maximum-length
-/// records. A broadcast storm then cannot fill the queue and leave
-/// unicasts to this node (child polls and data) unacknowledged.
-const ACKED_RESERVE: usize = 2 * record_len(MAX_FRAME);
+const fn record_len(len: usize) -> usize { len.strict_add(2) }
 
 /// Whether a frame of `len` MPDU bytes fits into `free` queue bytes; a frame
 /// without an ACK request must also leave [`ACKED_RESERVE`] free.
 const fn admits(free: usize, len: usize, acked: bool) -> bool {
     let reserve = if acked { 0 } else { ACKED_RESERVE };
-    free >= record_len(len) + reserve
+    free >= record_len(len).strict_add(reserve)
 }
 
-struct QueueCell(UnsafeCell<RxQueue>);
-
-// SAFETY: same discipline as `SharedCell`.
-unsafe impl Sync for QueueCell {}
-
-static QUEUE: QueueCell = QueueCell(UnsafeCell::new(RxQueue { bytes: [0; RX_QUEUE_LEN], head: 0, used: 0 }));
-
+/// The queue of received frames.
+///
 /// # Safety
+///
 /// As [`shared`].
-#[allow(clippy::mut_from_ref)]
-unsafe fn queue() -> &'static mut RxQueue { unsafe { &mut *QUEUE.0.get() } }
+unsafe fn queue() -> &'static mut RxQueue {
+    // SAFETY: the caller's contract makes this the only reference.
+    unsafe { &mut *QUEUE.0.get() }
+}
 
+/// The shared state.
+///
 /// # Safety
+///
 /// Caller is the `FRC` or `TIMER0` handler, or task code with both lines
 /// masked (or running before they are first enabled).
-#[allow(clippy::mut_from_ref)]
-unsafe fn shared() -> &'static mut Shared { unsafe { &mut *SHARED.0.get() } }
+unsafe fn shared() -> &'static mut Shared {
+    // SAFETY: the caller's contract makes this the only reference.
+    unsafe { &mut *SHARED.0.get() }
+}
 
-fn mask() {
-    unsafe {
-        write(NVIC_ICER1, FRC_IRQ_BIT);
-        write(NVIC_ICER0, TIMER0_IRQ_BIT);
-    }
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    {
-        cortex_m::asm::dsb();
-        cortex_m::asm::isb();
+/// Volatile writes of each `(address, value)` of `writes`, in order.
+///
+/// # Safety
+///
+/// As [`write`], for every pair.
+unsafe fn write_each(writes: &[(u32, u32)]) {
+    for &(address, value) in writes {
+        // SAFETY: the caller's contract covers every write.
+        unsafe { write(address, value) }
     }
 }
 
+/// Bytes waiting in the RX buffer (BUFC buffer 1, `STATUS.BYTES`).
+fn rx_available() -> u32 {
+    // SAFETY: the RX buffer's status register; reading it has no side
+    // effect.
+    unsafe { read(buf(1).strict_add(BUF_STATUS)) & BUF_STATUS_BYTES }
+}
+
+/// The RX buffer's read offset (BUFC buffer 1, `READOFFSET`).
+fn rx_read_offset() -> u32 {
+    // SAFETY: the RX buffer's read offset; reading it has no side effect.
+    unsafe { read(buf(1).strict_add(BUF_READOFFSET)) & BUF_OFFSET_MASK }
+}
+
+/// Hand the RX buffer's bytes before `offset` back to BUFC.
+fn release_rx_until(offset: u32) {
+    // SAFETY: the RX buffer's read offset; the bytes before it were copied
+    // or dropped, and nothing reads them again.
+    unsafe { write(buf(1).strict_add(BUF_READOFFSET), offset & BUF_OFFSET_MASK) }
+}
+
+/// Issue the RAC command(s) `command`.
+fn rac_command(command: u32) {
+    // SAFETY: the RAC's command register; the handlers and the lock holder
+    // own the radio.
+    unsafe { write(L.rac.strict_add(RAC_CMD), command) }
+}
+
+/// Clear the `FRC` interrupt flags `flags`.
+fn clear_frc_flags(flags: u32) {
+    // SAFETY: the clear alias of `FRC_IF`; clearing flags has no other
+    // effect.
+    unsafe { write(L.frc.strict_add(FRC_IF).strict_add(CLR), flags) }
+}
+
+/// The raised `FRC` interrupt flags.
+fn frc_flags() -> u32 {
+    // SAFETY: `FRC_IF`; reading it has no side effect.
+    unsafe { read(L.frc.strict_add(FRC_IF)) }
+}
+
+/// Mask both lines.
+fn mask() {
+    // SAFETY: the NVIC's clear-enable registers; masking a line only defers
+    // its handler.
+    unsafe { write_each(&[(NVIC_ICER1, FRC_IRQ_BIT), (NVIC_ICER0, TIMER0_IRQ_BIT)]) }
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    {
+        asm::dsb();
+        asm::isb();
+    }
+}
+
+/// Unmask both lines.
+///
 /// # Safety
+///
 /// The lock is not held (`depth == 0`).
 unsafe fn unmask() {
-    unsafe {
-        write(NVIC_ISER0, TIMER0_IRQ_BIT);
-        write(NVIC_ISER1, FRC_IRQ_BIT);
-    }
+    // SAFETY: the NVIC's set-enable registers; the caller vouches that the
+    // handlers may run.
+    unsafe { write_each(&[(NVIC_ISER0, TIMER0_IRQ_BIT), (NVIC_ISER1, FRC_IRQ_BIT)]) }
 }
 
 /// `TIMER0` takes the `FRC` priority: the handlers share [`Shared`]
 /// without locking, so neither may preempt the other.
 pub(super) fn init() {
-    unsafe {
-        let priority = core::ptr::read_volatile((NVIC_IPR + chip::FRC_IRQN) as *const u8);
-        core::ptr::write_volatile((NVIC_IPR + chip::TIMER0_IRQN) as *mut u8, priority);
-    }
+    let frc = ptr::with_exposed_provenance::<u8>(NVIC_IPR.strict_add(chip::FRC_IRQN).saturating_cast());
+    let timer0 = ptr::with_exposed_provenance_mut::<u8>(NVIC_IPR.strict_add(chip::TIMER0_IRQN).saturating_cast());
+    // SAFETY: the `FRC` line's priority byte in the NVIC.
+    let priority = unsafe { frc.read_volatile() };
+    // SAFETY: the `TIMER0` line's priority byte; both lines are still
+    // disabled.
+    unsafe { timer0.write_volatile(priority) }
 }
 
-/// Run `f` with both lines masked, without waiting for an ACK in flight:
-/// for the queue, the Frame Pending table and the counters, which the
-/// steps of an ACK leave consistent between handler runs. Only masks
-/// around `f`: the task never holds the operation lock across these.
-fn with_lines_masked<T>(f: impl FnOnce(&mut Shared) -> T) -> T {
+/// Run `access` with both lines masked, without waiting for an ACK in
+/// flight: for the queue, the Frame Pending table and the counters, which
+/// the steps of an ACK leave consistent between handler runs. Only masks
+/// around `access`: the task never holds the operation lock across these.
+fn with_lines_masked<T>(access: impl FnOnce(&mut Shared) -> T) -> T {
     mask();
     // SAFETY: both lines are masked.
-    let result = f(unsafe { shared() });
-    if unsafe { shared() }.depth == 0 {
-        unsafe { unmask() };
+    let state = unsafe { shared() };
+    let result = access(state);
+    if state.depth == 0 {
+        // SAFETY: the lock is not held.
+        unsafe { unmask() }
     }
     result
 }
@@ -531,78 +674,93 @@ fn with_lines_masked<T>(f: impl FnOnce(&mut Shared) -> T) -> T {
 pub(super) fn lock(radio: &mut Radio) {
     mask();
     // SAFETY: both lines are masked.
-    let s = unsafe { shared() };
-    if s.depth == 0 {
-        if s.ack.step != Step::Idle {
-            advance(s, true);
-            unsafe { write(NVIC_ICPR0, TIMER0_IRQ_BIT) };
+    let state = unsafe { shared() };
+    if state.depth == 0 {
+        if state.ack.step != Step::Idle {
+            advance(state, true);
+            // SAFETY: the NVIC's clear-pending register: the steps the
+            // alarm would have run are done.
+            unsafe { write(NVIC_ICPR0, TIMER0_IRQ_BIT) }
         }
-        if !s.oldest_valid {
-            s.oldest = cycles();
-            s.oldest_valid = true;
+        if !state.oldest_valid {
+            state.oldest = cycles();
+            state.oldest_valid = true;
         }
         if RX_LOST.swap(false, Ordering::Relaxed) {
             radio.rx_enabled = false;
         }
-        radio.fcal[usize::from(s.channel - 11)] = s.fcal;
+        if let Some(fcal) = radio.fcal.get_mut(usize::from(state.channel.strict_sub(11))) {
+            *fcal = state.fcal;
+        }
     }
-    s.depth += 1;
+    state.depth = state.depth.strict_add(1);
 }
 
-pub(super) fn unlock(radio: &mut Radio) {
+/// Release the operation lock: hand the radio's settings to the handlers
+/// and unmask both lines once the outermost lock ends.
+pub(super) fn unlock(radio: &Radio) {
     // SAFETY: both lines are still masked.
-    let s = unsafe { shared() };
-    s.depth -= 1;
-    if s.depth != 0 {
+    let state = unsafe { shared() };
+    state.depth = state.depth.strict_sub(1);
+    if state.depth != 0 {
         return;
     }
-    s.rx_armed = radio.rx_enabled;
-    s.channel = radio.channel;
-    s.power_ddbm = radio.power_ddbm;
-    s.fcal = radio.fcal[usize::from(radio.channel - 11)];
-    s.filter = radio.ack_filter;
-    unsafe {
-        if complete_frame_at_head() {
-            write(NVIC_ISPR1, FRC_IRQ_BIT);
-        } else {
-            s.oldest_valid = false;
-        }
-        unmask();
+    state.rx_armed = radio.rx_enabled;
+    state.channel = radio.channel;
+    state.power_ddbm = radio.power_ddbm;
+    if let Some(&fcal) = radio.fcal.get(usize::from(radio.channel.strict_sub(11))) {
+        state.fcal = fcal;
     }
+    state.filter = radio.ack_filter;
+    if complete_frame_at_head() {
+        // SAFETY: the NVIC's set-pending register: the handler runs once
+        // the lines are unmasked.
+        unsafe { write(NVIC_ISPR1, FRC_IRQ_BIT) }
+    } else {
+        state.oldest_valid = false;
+    }
+    // SAFETY: the outermost lock ended.
+    unsafe { unmask() }
 }
 
+/// Whether the interrupt could not restart the receiver after an ACK.
 pub(super) fn rx_lost() -> bool { RX_LOST.load(Ordering::Relaxed) }
 
+/// Arm (`pending`) or clear `address` in the Frame Pending table.
 pub(super) fn set_frame_pending(address: FpAddress, pending: bool) -> Result<(), FpError> {
-    with_lines_masked(|s| s.table.set(address, pending))
+    with_lines_masked(|state| state.table.set(address, pending))
 }
 
-pub(super) fn clear_frame_pending() { with_lines_masked(|s| s.table = FpTable::EMPTY); }
+/// Clear the Frame Pending table.
+pub(super) fn clear_frame_pending() { with_lines_masked(|state| state.table = FpTable::EMPTY); }
 
 /// Snapshot of the counters.
-pub(super) fn stats() -> AckStats { with_lines_masked(|s| s.stats) }
+pub(super) fn stats() -> AckStats { with_lines_masked(|state| state.stats) }
 
 /// Next queued frame (MPDU without FCS): its length, raw RSSI and whether
 /// it is a Data Request acknowledged with Frame Pending = 0.
 pub(super) fn pop(out: &mut [u8; MAX_FRAME]) -> Option<(usize, i8, bool)> {
-    // SAFETY: the queue is only touched with both lines masked.
-    let (len, rssi, flags) = with_lines_masked(|_| unsafe { queue() }.pop(out))?;
+    let (len, rssi, flags) = with_lines_masked(|_| {
+        // SAFETY: the queue is only touched with both lines masked.
+        unsafe { queue() }.pop(out)
+    })?;
     Some((len, rssi, flags & ACKED_WITHOUT_FP != 0))
 }
 
 /// Bytes `phr` occupies in the RX buffer (PHR, MPDU without FCS, trailer).
-fn stored_len(phr: u32) -> u32 { 1 + (phr - 2) + RX_TRAILER_LEN as u32 }
+const fn stored_len(phr: u32) -> u32 {
+    let trailer: u32 = RX_TRAILER_LEN.saturating_cast();
+    phr.strict_sub(2).strict_add(1).strict_add(trailer)
+}
 
 /// Whether a complete frame (or a corrupt length to resynchronise) waits
 /// at the head of BUFC.
 fn complete_frame_at_head() -> bool {
-    let rx = buf(1);
-    let available = unsafe { read(rx + BUF_STATUS) } & BUF_STATUS_BYTES;
+    let available = rx_available();
     if available == 0 {
         return false;
     }
-    let readoff = unsafe { read(rx + BUF_READOFFSET) } & BUF_OFFSET_MASK;
-    let phr = u32::from(rx_ram_byte(readoff)) & 0x7F;
+    let phr = u32::from(rx_ram_byte(rx_read_offset())) & 0x7F;
     phr < 5 || stored_len(phr) <= available
 }
 
@@ -610,30 +768,34 @@ fn complete_frame_at_head() -> bool {
 pub(super) fn on_frc_interrupt() {
     let entry = cycles();
     // SAFETY: this is the `FRC` handler.
-    let s = unsafe { shared() };
-    s.stats.isr_runs = s.stats.isr_runs.wrapping_add(1);
-    let flags = unsafe { read(L.frc + FRC_IF) & read(L.frc + FRC_IEN) };
-    unsafe { write(L.frc + FRC_IF + CLR, flags) };
+    let state = unsafe { shared() };
+    state.stats.isr_runs = state.stats.isr_runs.wrapping_add(1);
+    // SAFETY: `FRC_IEN`; reading it has no side effect.
+    let flags = frc_flags() & unsafe { read(L.frc.strict_add(FRC_IEN)) };
+    clear_frc_flags(flags);
     service_sequencer();
     // While an ACK is in flight the receiver is off and the frame holds
     // the head of BUFC; its last step examines what follows it.
-    if s.ack.step == Step::Idle {
+    if state.ack.step == Step::Idle {
         if flags & FRC_IF_RXOF != 0 || rac_state_raw() == RacState::RxOverflow {
             // Same recovery as `Radio::service_overflow`; the receiver
             // stays enabled through `RXENSRCEN`.
-            unsafe {
-                write(L.frc + FRC_CMD, FRC_CMD_RXABORT);
-                write(buf(1) + BUF_CMD, BUF_CMD_CLEAR);
-                write(L.rac + RAC_CMD, RAC_CMD_CLEARRXOVERFLOW);
-                write(L.frc + FRC_IF + CLR, FRC_IF_RXOF);
-            }
-            s.stats.overflows = s.stats.overflows.wrapping_add(1);
+            let recovery = [
+                (L.frc.strict_add(FRC_CMD), FRC_CMD_RXABORT),
+                (buf(1).strict_add(BUF_CMD), BUF_CMD_CLEAR),
+                (L.rac.strict_add(RAC_CMD), RAC_CMD_CLEARRXOVERFLOW),
+                (L.frc.strict_add(FRC_IF).strict_add(CLR), FRC_IF_RXOF),
+            ];
+            // SAFETY: radio registers this handler owns; the RX buffer is
+            // cleared before anything reads it again.
+            unsafe { write_each(&recovery) }
+            state.stats.overflows = state.stats.overflows.wrapping_add(1);
         }
-        examine(s, entry, flags & FRC_IF_RXDONE != 0);
-        advance(s, false);
+        examine(state, entry, flags & FRC_IF_RXDONE != 0);
+        advance(state, false);
     }
-    s.oldest_valid = false;
-    note_isr(s, entry);
+    state.oldest_valid = false;
+    note_isr(state, entry);
 }
 
 /// `TIMER0` interrupt body: the steps of the ACK in flight that are due.
@@ -641,24 +803,25 @@ pub(super) fn on_timer_interrupt() {
     let entry = cycles();
     alarm::acknowledge();
     // SAFETY: this is the `TIMER0` handler.
-    let s = unsafe { shared() };
-    advance(s, false);
-    note_isr(s, entry);
+    let state = unsafe { shared() };
+    advance(state, false);
+    note_isr(state, entry);
 }
 
-fn note_isr(s: &mut Shared, entry: u32) {
+/// Record the run time of a handler that started at `entry`.
+fn note_isr(state: &mut Shared, entry: u32) {
     let us = cycles_to_us(cycles().wrapping_sub(entry));
-    if us > s.stats.max_isr_us {
-        s.stats.max_isr_us = us;
+    if us > state.stats.max_isr_us {
+        state.stats.max_isr_us = us;
     }
 }
 
 /// Whether cycle stamp `at` lies after `now` (within half the counter
 /// range).
-fn after(at: u32, now: u32) -> bool { at.wrapping_sub(now) as i32 > 0 }
+const fn after(at: u32, now: u32) -> bool { at.wrapping_sub(now).cast_signed() > 0 }
 
 /// The later of two cycle stamps.
-fn later(a: u32, b: u32) -> u32 { if after(b, a) { b } else { a } }
+const fn later(first: u32, second: u32) -> u32 { if after(second, first) { second } else { first } }
 
 /// TX start of the ACK for a frame that ended between the cycle stamps
 /// `earliest` (the start of the lock that delayed the interrupt, or its
@@ -674,13 +837,15 @@ fn ack_start(earliest: u32, latest: u32) -> Option<u32> {
 /// `TxRamp` of an ACK starting at `start`: the ramp ends
 /// [`START_MARGIN_US`] before the TX start. `TxPrestage` (xG24) is due
 /// [`chip::PA_PRESTAGE_US`] earlier.
-fn ramp_at(start: u32) -> u32 { start.wrapping_sub(us_to_cycles(chip::PA_RAMP_LEAD_US + START_MARGIN_US)) }
+const fn ramp_at(start: u32) -> u32 {
+    start.wrapping_sub(us_to_cycles(chip::PA_RAMP_LEAD_US.strict_add(START_MARGIN_US)))
+}
 
 /// `TxStart` of an ACK starting at `start` whose PA ramp started at cycle
 /// stamp `ramp`: [`START_MARGIN_US`] before the start, or once the ramp
 /// is steady if it started late. A chip without a CPU ramp (xG22) does not
 /// look at `ramp`.
-fn tx_start_due(ramp: u32, start: u32) -> u32 {
+const fn tx_start_due(ramp: u32, start: u32) -> u32 {
     let margin = start.wrapping_sub(us_to_cycles(START_MARGIN_US));
     if chip::PA_RAMP_LEAD_US == 0 {
         return margin;
@@ -691,155 +856,146 @@ fn tx_start_due(ramp: u32, start: u32) -> u32 {
 /// Run the steps that are due and arm the alarm for the next one (disarm
 /// once the ACK is done). With `wait` (task, lines masked) wait for every
 /// step instead, so the ACK in flight is over when this returns.
-fn advance(s: &mut Shared, wait: bool) {
-    while s.ack.step != Step::Idle {
-        let at = s.ack.at;
+fn advance(state: &mut Shared, wait: bool) {
+    while state.ack.step != Step::Idle {
+        let at = state.ack.at;
         if !wait && after(at, cycles().wrapping_add(us_to_cycles(ALARM_LEAD_US))) {
             alarm::set(at.wrapping_sub(us_to_cycles(ALARM_LEAD_US)));
             return;
         }
         while after(at, cycles()) {}
-        step(s);
+        step(state);
     }
     alarm::clear();
 }
 
 /// Run the step that is due.
-fn step(s: &mut Shared) {
-    match s.ack.step {
+fn step(state: &mut Shared) {
+    match state.ack.step {
         Step::Idle => {},
         Step::TxSynth => {
-            if start_synth(false, &mut s.fcal[1]).is_err() {
+            let [_, tx_fcal] = state.fcal.each_mut();
+            if start_synth(false, tx_fcal).is_err() {
                 // As `warm_up`: release the warm state so the RSM can be
                 // disabled.
                 release_warm(RacState::TxWarm, Warm::Tx);
-                unsafe { write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) };
+                rac_command(RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS);
                 radio_off();
-                end_ack(s, false, cycles());
+                end_ack(state, false, cycles());
                 return;
             }
-            let ramp = ramp_at(s.ack.start);
+            let ramp = ramp_at(state.ack.start);
             if chip::PA_PRESTAGE_US != 0 {
-                s.ack.step = Step::TxPrestage;
-                s.ack.at = ramp.wrapping_sub(us_to_cycles(chip::PA_PRESTAGE_US));
+                state.ack.step = Step::TxPrestage;
+                state.ack.at = ramp.wrapping_sub(us_to_cycles(chip::PA_PRESTAGE_US));
             } else {
-                s.ack.step = Step::TxRamp;
-                s.ack.at = ramp;
+                state.ack.step = Step::TxRamp;
+                state.ack.at = ramp;
             }
         },
         Step::TxPrestage => {
             chip::pa_prestage();
-            s.ack.step = Step::TxRamp;
+            state.ack.step = Step::TxRamp;
             let settled = cycles().wrapping_add(us_to_cycles(chip::PA_PRESTAGE_US));
-            s.ack.at = later(settled, ramp_at(s.ack.start));
+            state.ack.at = later(settled, ramp_at(state.ack.start));
         },
         Step::TxRamp => {
-            s.ack.ramp = cycles();
+            state.ack.ramp = cycles();
             chip::pa_ramp_start();
-            s.ack.step = Step::TxStart;
-            s.ack.at = tx_start_due(s.ack.ramp, s.ack.start);
+            state.ack.step = Step::TxStart;
+            state.ack.at = tx_start_due(state.ack.ramp, state.ack.start);
         },
         Step::TxStart => {
-            chip::pa_ramp_finish(s.ack.ramp);
-            while after(s.ack.start, cycles()) {}
+            chip::pa_ramp_finish(state.ack.ramp);
+            while after(state.ack.start, cycles()) {}
             release_warm(RacState::TxWarm, Warm::Tx);
             let now = cycles();
-            let turnaround = cycles_to_us(now.wrapping_sub(s.ack.base));
-            s.stats.max_turnaround_us = s.stats.max_turnaround_us.max(turnaround);
-            s.ack.start = now;
-            s.ack.step = Step::TxEnd;
-            s.ack.at = now.wrapping_add(us_to_cycles(ACK_AIRTIME_US));
+            let turnaround = cycles_to_us(now.wrapping_sub(state.ack.base));
+            state.stats.max_turnaround_us = state.stats.max_turnaround_us.max(turnaround);
+            state.ack.start = now;
+            state.ack.step = Step::TxEnd;
+            state.ack.at = now.wrapping_add(us_to_cycles(ACK_AIRTIME_US));
         },
         Step::TxEnd => {
-            let flags = unsafe { read(L.frc + FRC_IF) };
+            let flags = frc_flags();
             let sent = if flags & FRC_IF_TXDONE != 0 {
                 true
             } else if flags & (FRC_IF_TXABORTED | FRC_IF_TXUF) != 0
-                || cycles().wrapping_sub(s.ack.start) >= us_to_cycles(ACK_TX_TIMEOUT_US)
+                || cycles().wrapping_sub(state.ack.start) >= us_to_cycles(ACK_TX_TIMEOUT_US)
             {
                 false
             } else {
-                s.ack.at = cycles().wrapping_add(us_to_cycles(TX_END_POLL_US));
+                state.ack.at = cycles().wrapping_add(us_to_cycles(TX_END_POLL_US));
                 return;
             };
             tx_power_down();
-            unsafe {
-                write(L.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF);
-                write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS);
-            }
+            clear_frc_flags(FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF);
+            rac_command(RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS);
             wait_off_releasing(200);
             // The frame is queued while the receiver settles, in a step of
             // its own.
-            end_ack(s, sent, cycles().wrapping_add(us_to_cycles(QUEUE_AFTER_US)));
+            end_ack(state, sent, cycles().wrapping_add(us_to_cycles(QUEUE_AFTER_US)));
         },
         Step::Queue => {
-            queue_frame(s);
-            if s.ack.rx_on {
-                s.ack.step = Step::RxSynth;
-                s.ack.at = s.ack.rx_at;
+            queue_frame(state);
+            if state.ack.rx_on {
+                state.ack.step = Step::RxSynth;
+                state.ack.at = state.ack.rx_at;
             } else {
-                s.ack.step = Step::Idle;
+                state.ack.step = Step::Idle;
             }
         },
         Step::RxSynth => {
-            let locked = start_synth(true, &mut s.fcal[0]);
+            let [rx_fcal, _] = state.fcal.each_mut();
+            let locked = start_synth(true, rx_fcal);
             release_warm(RacState::RxWarm, Warm::Rx);
-            s.ack.step = Step::Idle;
+            state.ack.step = Step::Idle;
             if locked.is_err() {
-                lose_rx(s);
+                lose_rx(state);
             }
         },
     }
 }
 
-/// What the interrupt does with one complete frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Verdict {
-    /// Deliver; no ACK needed.
-    Keep,
-    /// ACK frame or a frame for another node/PAN.
-    Filter,
-    /// Deliver after an Imm-Ack with this Frame Pending bit; `poll` is the
-    /// source of a MAC Data Request.
-    Ack { frame_pending: bool, poll: Option<FpAddress> },
-}
-
+/// What the interrupt does with the frame whose MHR starts `header` and
+/// whose MPDU without FCS has `stored` bytes.
 fn classify(header: &[u8], stored: usize, filter: &AckFilter, table: &FpTable) -> Verdict {
-    if header[0] & 0x07 == 0x02 || foreign(header, filter) {
+    if header.first().is_some_and(|&fcf| fcf & 0x07 == 0x02) || foreign(header, filter) {
         return Verdict::Filter;
     }
     if !needs_ack(header, filter) {
         return Verdict::Keep;
     }
     let poll = data_request_source(header, stored);
-    let frame_pending = poll.is_some_and(|src| table.contains(src));
+    let frame_pending = poll.is_some_and(|source| table.contains(source));
     Verdict::Ack { frame_pending, poll }
 }
 
 /// Examine the complete frames in BUFC, in order, until one needs an ACK:
 /// that one starts the ACK and stays at the head of BUFC.
-fn examine(s: &mut Shared, entry: u32, rx_done: bool) {
-    let rx = buf(1);
+fn examine(state: &mut Shared, entry: u32, rx_done: bool) {
     // SAFETY: called by the handlers or under the lock.
-    let q = unsafe { queue() };
+    let rx_queue = unsafe { queue() };
     // Frames inside the buffer at entry completed no later than `entry`
     // (or than the start of the lock that delayed this interrupt); later
     // ones no earlier than `entry` minus the BUFC catch-up.
-    let readoff0 = unsafe { read(rx + BUF_READOFFSET) } & BUF_OFFSET_MASK;
-    let available0 = unsafe { read(rx + BUF_STATUS) } & BUF_STATUS_BYTES;
-    let old_base = if s.oldest_valid { s.oldest } else { entry };
+    let readoff_at_entry = rx_read_offset();
+    let available_at_entry = rx_available();
+    let old_base = if state.oldest_valid { state.oldest } else { entry };
     let mut waited = !rx_done;
     loop {
-        let available = unsafe { read(rx + BUF_STATUS) } & BUF_STATUS_BYTES;
+        let available = rx_available();
         if available == 0 {
             return;
         }
-        let offset = unsafe { read(rx + BUF_READOFFSET) } & BUF_OFFSET_MASK;
+        let offset = rx_read_offset();
         let phr = u32::from(rx_ram_byte(offset)) & 0x7F;
         if phr < 5 {
             // Shorter than an ACK: corrupt length, resynchronise.
-            unsafe { write(rx + BUF_CMD, BUF_CMD_CLEAR) };
-            s.stats.resyncs = s.stats.resyncs.wrapping_add(1);
+            // SAFETY: the RX buffer's command register: clearing drops the
+            // corrupt bytes, which nothing reads.
+            unsafe { write(buf(1).strict_add(BUF_CMD), BUF_CMD_CLEAR) }
+            state.stats.resyncs = state.stats.resyncs.wrapping_add(1);
             return;
         }
         let needed = stored_len(phr);
@@ -849,70 +1005,78 @@ fn examine(s: &mut Shared, entry: u32, rx_done: bool) {
             }
             waited = true;
             let grace = Deadline::after_us(BUFC_CATCH_UP_US);
-            while unsafe { read(rx + BUF_STATUS) } & BUF_STATUS_BYTES < needed {
+            while rx_available() < needed {
                 if grace.expired() {
                     break;
                 }
             }
             continue;
         }
-        let stored = (phr - 2) as usize;
-        let mut header = [0u8; HEADER_LEN];
+        let stored_bytes = phr.strict_sub(2);
+        let stored: usize = stored_bytes.saturating_cast();
+        let mut header_bytes = [0_u8; HEADER_LEN];
         let len = stored.min(HEADER_LEN);
-        for (i, byte) in header.iter_mut().take(len).enumerate() {
-            *byte = rx_ram_byte(offset + 1 + i as u32);
+        for (at, byte) in (offset.strict_add(1)..).zip(header_bytes.iter_mut().take(len)) {
+            *byte = rx_ram_byte(at);
         }
-        let existed = offset.wrapping_sub(readoff0) & BUF_OFFSET_MASK < available0;
+        let header = header_bytes.get(..len).unwrap_or_default();
+        let existed = offset.wrapping_sub(readoff_at_entry) & BUF_OFFSET_MASK < available_at_entry;
         // The frame ended between `earliest` and `latest`: in the buffer at
         // entry, between the start of the lock that delayed this
         // interrupt (or the entry) and the entry; otherwise since the entry.
         let (earliest, latest) = if existed { (old_base, entry) } else { (entry, cycles()) };
         let start = ack_start(earliest, latest);
-        let verdict = classify(&header[..len], stored, &s.filter, &s.table);
-        let room = admits(q.free(), stored, matches!(verdict, Verdict::Ack { .. }));
+        let verdict = classify(header, stored, &state.filter, &state.table);
+        let room = admits(rx_queue.free(), stored, matches!(verdict, Verdict::Ack { frame_pending: _, poll: _ }));
         let keep = match verdict {
             Verdict::Filter => {
-                s.stats.filtered = s.stats.filtered.wrapping_add(1);
+                state.stats.filtered = state.stats.filtered.wrapping_add(1);
                 false
             },
             Verdict::Keep => {
                 if !room {
-                    s.stats.queue_full = s.stats.queue_full.wrapping_add(1);
+                    state.stats.queue_full = state.stats.queue_full.wrapping_add(1);
                 }
                 room
             },
             // Behind an ACK (`queue_frame`), an ACK request is always late.
-            Verdict::Ack { .. }
-                if s.ack.step != Step::Idle
-                    || !s.rx_armed
+            Verdict::Ack { frame_pending: _, poll: _ }
+                if state.ack.step != Step::Idle
+                    || !state.rx_armed
                     || start.is_none()
                     || cycles().wrapping_sub(earliest) > us_to_cycles(ACK_DEADLINE_US) =>
             {
-                s.stats.late = s.stats.late.wrapping_add(1);
+                state.stats.late = state.stats.late.wrapping_add(1);
                 false
             },
-            Verdict::Ack { .. } if !room => {
+            Verdict::Ack { frame_pending: _, poll: _ } if !room => {
                 // Unacknowledged: the sender retries once the stack has
                 // read the queue.
-                s.stats.queue_full_unacked = s.stats.queue_full_unacked.wrapping_add(1);
+                state.stats.queue_full_unacked = state.stats.queue_full_unacked.wrapping_add(1);
                 false
             },
-            Verdict::Ack { frame_pending, .. } => {
-                let frame = Held { offset, needed, stored: stored as u8, flags: record_flags(verdict), frame_pending };
-                let start = start.unwrap_or(latest);
-                if !start_ack(s, header[2], frame, earliest, start) {
-                    end_ack(s, false, cycles());
+            Verdict::Ack { frame_pending, poll: _ } => {
+                let frame = Held {
+                    offset,
+                    needed,
+                    stored: stored_bytes.truncate(),
+                    flags: record_flags(verdict),
+                    frame_pending,
+                };
+                let sequence = header.get(2).copied().unwrap_or_default();
+                if !start_ack(state, sequence, frame, earliest, start.unwrap_or(latest)) {
+                    end_ack(state, false, cycles());
                 }
                 // The frame and the rest of BUFC now belong to the ACK.
                 return;
             },
         };
         if keep {
-            let rssi = rx_ram_byte(offset + 1 + stored as u32);
-            q.push(rx_ram_runs(offset + 1, stored), rssi, record_flags(verdict));
+            let rssi = rx_ram_byte(offset.strict_add(1).strict_add(stored_bytes));
+            rx_queue.push(rx_ram_runs(offset.strict_add(1), stored), rssi, record_flags(verdict));
         }
         // The frame is copied (or dropped): hand its bytes back to BUFC.
-        unsafe { write(rx + BUF_READOFFSET, (offset + needed) & BUF_OFFSET_MASK) };
+        release_rx_until(offset.wrapping_add(needed));
     }
 }
 
@@ -921,108 +1085,133 @@ fn examine(s: &mut Shared, entry: u32, rx_done: bool) {
 /// buffer, `TXEN`; the RSM then waits in the held `TXWARM` for the
 /// `TxSynth` step. `false` (RSM not off, or not in `TXWARM`) leaves the
 /// radio idle.
-fn start_ack(s: &mut Shared, sequence: u8, frame: Held, base: u32, start: u32) -> bool {
-    s.ack = InFlight { step: Step::Idle, at: 0, start, ramp: 0, base, frame, ..InFlight::IDLE };
-    unsafe {
-        write(L.rac + RAC_RXENSRCEN, 0);
-        write(L.rac + RAC_CMD, RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN);
-    }
+fn start_ack(state: &mut Shared, sequence: u8, frame: Held, base: u32, start: u32) -> bool {
+    state.ack = InFlight { step: Step::Idle, at: 0, start, ramp: 0, base, frame, ..InFlight::IDLE };
+    receiver_off();
     if !wait_off_releasing(60) {
-        unsafe { write(L.frc + FRC_CMD, FRC_CMD_RXABORT) };
+        // SAFETY: the FRC's command register: the receiver is being
+        // stopped anyway.
+        unsafe { write(L.frc.strict_add(FRC_CMD), FRC_CMD_RXABORT) }
         if !wait_off_releasing(100) {
             return false;
         }
     }
     let tx = buf(0);
-    unsafe {
-        write(tx + BUF_CMD, BUF_CMD_CLEAR);
-        write(tx + BUF_WRITEDATA, 5);
-        write(tx + BUF_WRITEDATA, 0x02 | (u32::from(frame.frame_pending) << 4));
-        write(tx + BUF_WRITEDATA, 0x00);
-        write(tx + BUF_WRITEDATA, u32::from(sequence));
-        write(L.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF);
-    }
+    let ack = [
+        (tx.strict_add(BUF_CMD), BUF_CMD_CLEAR),
+        (tx.strict_add(BUF_WRITEDATA), 5),
+        (tx.strict_add(BUF_WRITEDATA), 0x02 | (u32::from(frame.frame_pending) << 4_u32)),
+        (tx.strict_add(BUF_WRITEDATA), 0x00),
+        (tx.strict_add(BUF_WRITEDATA), u32::from(sequence)),
+        (L.frc.strict_add(FRC_IF).strict_add(CLR), FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF),
+    ];
+    // SAFETY: the TX buffer (BUFC buffer 0) and the FRC flags; the RSM is
+    // off, so nothing transmits the buffer while it is written.
+    unsafe { write_each(&ack) }
     apply_state(&chip::TX);
-    chip::tx_state_power(s.power_ddbm);
+    chip::tx_state_power(state.power_ddbm);
     chip::seq_arm(Warm::Tx);
     chip::seq_arm(Warm::TxPd);
-    unsafe { write(L.rac + RAC_CMD, RAC_CMD_TXEN) };
+    rac_command(RAC_CMD_TXEN);
     if enter_warm(RacState::TxWarm, Warm::Tx).is_err() {
-        unsafe { write(L.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) };
+        rac_command(RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS);
         radio_off();
         return false;
     }
-    s.ack.step = Step::TxSynth;
-    s.ack.at = cycles().wrapping_add(us_to_cycles(WARM_SETTLE_US));
+    state.ack.step = Step::TxSynth;
+    state.ack.at = cycles().wrapping_add(us_to_cycles(WARM_SETTLE_US));
     true
 }
 
 /// The ACK for the held frame is over (`sent`: it went on air) and the RSM
 /// is off: restart the receiver and queue the frame in the `Queue` step at
 /// `queue_at`.
-fn end_ack(s: &mut Shared, sent: bool, queue_at: u32) {
-    s.ack.sent = sent;
-    begin_rx(s);
-    s.ack.step = Step::Queue;
-    s.ack.at = queue_at;
+fn end_ack(state: &mut Shared, sent: bool, queue_at: u32) {
+    state.ack.sent = sent;
+    begin_rx(state);
+    state.ack.step = Step::Queue;
+    state.ack.at = queue_at;
 }
 
 /// Deliver the held frame if its ACK went out (count a failure otherwise),
 /// hand its bytes back to BUFC and examine the frames behind it.
-fn queue_frame(s: &mut Shared) {
-    let frame = s.ack.frame;
-    if s.ack.sent {
-        s.stats.acks = s.stats.acks.wrapping_add(1);
+fn queue_frame(state: &mut Shared) {
+    let frame = state.ack.frame;
+    if state.ack.sent {
+        state.stats.acks = state.stats.acks.wrapping_add(1);
         if frame.frame_pending {
-            s.stats.fp_acks = s.stats.fp_acks.wrapping_add(1);
+            state.stats.fp_acks = state.stats.fp_acks.wrapping_add(1);
         }
-        let stored = usize::from(frame.stored);
-        let rssi = rx_ram_byte(frame.offset + 1 + stored as u32);
-        let mpdu = rx_ram_runs(frame.offset + 1, stored);
+        let rssi = rx_ram_byte(frame.offset.strict_add(1).strict_add(u32::from(frame.stored)));
+        let mpdu = rx_ram_runs(frame.offset.strict_add(1), usize::from(frame.stored));
         // SAFETY: called by the handlers or under the lock. The room was
         // checked when the ACK started; only the task took frames since.
         unsafe { queue() }.push(mpdu, rssi, frame.flags);
     } else {
-        s.stats.ack_tx_fail = s.stats.ack_tx_fail.wrapping_add(1);
+        state.stats.ack_tx_fail = state.stats.ack_tx_fail.wrapping_add(1);
     }
-    unsafe { write(buf(1) + BUF_READOFFSET, (frame.offset + frame.needed) & BUF_OFFSET_MASK) };
-    examine(s, s.ack.base, false);
+    release_rx_until(frame.offset.wrapping_add(frame.needed));
+    examine(state, state.ack.base, false);
+}
+
+/// Stop the receiver and the transmitter (`RXENSRCEN` cleared, RSM told to
+/// go off).
+fn receiver_off() {
+    let off = [
+        (L.rac.strict_add(RAC_RXENSRCEN), 0),
+        (L.rac.strict_add(RAC_CMD), RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN),
+    ];
+    // SAFETY: RAC registers the handlers and the lock holder own.
+    unsafe { write_each(&off) }
 }
 
 /// Stop the synthesizer and park the analog front end (`Radio::idle`).
 fn radio_off() {
-    unsafe {
-        write(L.rac + RAC_RXENSRCEN, 0);
-        write(L.rac + RAC_CMD, RAC_CMD_RXDIS | RAC_CMD_TXDIS | RAC_CMD_CLEARTXEN);
-    }
+    receiver_off();
     wait_off_releasing(200);
-    unsafe { write(L.synth + SYNTH_CMD, SYNTH_CMD_STOP) };
+    // SAFETY: the synthesizer's command register; the RSM is off.
+    unsafe { write(L.synth.strict_add(SYNTH_CMD), SYNTH_CMD_STOP) }
     apply_state(&chip::IDLE);
 }
 
 /// Re-enter RX after an ACK: the RSM waits in the held `RXWARM` for the
 /// `RxSynth` step (`rx_on`, due at `rx_at`). On failure leave the radio
 /// idle and report the receiver lost to the task.
-fn begin_rx(s: &mut Shared) {
-    s.ack.rx_on = false;
-    if s.rx_armed && (rac_state_raw() == RacState::Off || wait_off_releasing(200)) {
+fn begin_rx(state: &mut Shared) {
+    state.ack.rx_on = false;
+    if state.rx_armed && (rac_state_raw() == RacState::Off || wait_off_releasing(200)) {
         apply_state(&chip::RX);
         chip::seq_arm(Warm::Rx);
-        unsafe { write(L.rac + RAC_RXENSRCEN, RAC_SWRXEN) };
+        // SAFETY: the RAC's RX enable sources; the receiver restarts as
+        // before the ACK.
+        unsafe { write(L.rac.strict_add(RAC_RXENSRCEN), RAC_SWRXEN) }
         if enter_warm(RacState::RxWarm, Warm::Rx).is_ok() {
-            s.ack.rx_on = true;
-            s.ack.rx_at = cycles().wrapping_add(us_to_cycles(WARM_SETTLE_US));
+            state.ack.rx_on = true;
+            state.ack.rx_at = cycles().wrapping_add(us_to_cycles(WARM_SETTLE_US));
             return;
         }
     }
-    lose_rx(s);
+    lose_rx(state);
 }
 
-fn lose_rx(s: &mut Shared) {
+/// Leave the radio idle and report the receiver lost to the task.
+fn lose_rx(state: &mut Shared) {
     radio_off();
-    s.rx_armed = false;
+    state.rx_armed = false;
     RX_LOST.store(true, Ordering::Relaxed);
-    s.stats.rx_restart_fail = s.stats.rx_restart_fail.wrapping_add(1);
+    state.stats.rx_restart_fail = state.stats.rx_restart_fail.wrapping_add(1);
+}
+
+/// The little-endian `u16` at `at` of `header`.
+fn le_u16(header: &[u8], at: usize) -> Option<u16> {
+    let bytes = header.get(at..at.checked_add(2)?)?;
+    Some(u16::from_le_bytes(bytes.try_into().ok()?))
+}
+
+/// The little-endian `u64` at `at` of `header`.
+fn le_u64(header: &[u8], at: usize) -> Option<u64> {
+    let bytes = header.get(at..at.checked_add(8)?)?;
+    Some(u64::from_le_bytes(bytes.try_into().ok()?))
 }
 
 /// Whether a frame drops out as foreign: an MHR whose destination PAN or
@@ -1033,37 +1222,26 @@ fn foreign(header: &[u8], filter: &AckFilter) -> bool {
     if header.len() < 3 {
         return true;
     }
-    let fcf = u16::from_le_bytes([header[0], header[1]]);
-    if (fcf >> 12) & 0x3 == 2 {
+    let Some(fcf) = le_u16(header, 0) else {
+        return true;
+    };
+    if (fcf >> 12_u32) & 0x3 == 2 {
         return false;
     }
-    let dst_mode = (fcf >> 10) & 0x3;
+    let dst_mode = (fcf >> 10_u32) & 0x3;
     if dst_mode == 0 {
         return false;
     }
-    let Some(pan) = header.get(3..5) else {
+    let Some(pan) = le_u16(header, 3) else {
         return true;
     };
-    let pan = u16::from_le_bytes([pan[0], pan[1]]);
     if pan != 0xFFFF && filter.pan_id.is_some_and(|own| own != pan) {
         return true;
     }
     match dst_mode {
-        2 => match header.get(5..7) {
-            Some(short) => {
-                let short = u16::from_le_bytes([short[0], short[1]]);
-                short != 0xFFFF && filter.short_address.is_some_and(|own| own != short)
-            },
-            None => true,
-        },
-        3 => match header.get(5..13) {
-            Some(ext) => {
-                let mut bytes = [0u8; 8];
-                bytes.copy_from_slice(ext);
-                filter.extended_address.is_some_and(|own| own != u64::from_le_bytes(bytes))
-            },
-            None => true,
-        },
+        2 => le_u16(header, 5)
+            .is_none_or(|short| short != 0xFFFF && filter.short_address.is_some_and(|own| own != short)),
+        3 => le_u64(header, 5).is_none_or(|extended| filter.extended_address.is_some_and(|own| own != extended)),
         // Reserved addressing mode.
         _ => true,
     }
@@ -1077,93 +1255,167 @@ fn data_request_source(header: &[u8], stored: usize) -> Option<FpAddress> {
     if header.len() < 3 {
         return None;
     }
-    let fcf = u16::from_le_bytes([header[0], header[1]]);
-    let version = (fcf >> 12) & 0x3;
-    if fcf & 0x07 != 3 || fcf & (1 << 3) != 0 || fcf & (1 << 5) == 0 || version > 1 {
+    let fcf = le_u16(header, 0)?;
+    let version = (fcf >> 12_u32) & 0x3;
+    if fcf & 0x07 != 3 || fcf & (1 << 3_u32) != 0 || fcf & (1 << 5_u32) == 0 || version > 1 {
         return None;
     }
-    let dst_len = match (fcf >> 10) & 0x3 {
+    let dst_len: usize = match (fcf >> 10_u32) & 0x3 {
         2 => 2,
         3 => 8,
         _ => return None,
     };
-    let src_len = match (fcf >> 14) & 0x3 {
+    let src_len: usize = match (fcf >> 14_u32) & 0x3 {
         2 => 2,
         3 => 8,
         _ => return None,
     };
-    let dst_pan = header.get(3..5)?;
-    let dst_pan = u16::from_le_bytes([dst_pan[0], dst_pan[1]]);
-    let mut index = 5 + dst_len;
-    if fcf & (1 << 6) == 0 {
-        let src_pan = header.get(index..index + 2)?;
-        if u16::from_le_bytes([src_pan[0], src_pan[1]]) != dst_pan {
+    let dst_pan = le_u16(header, 3)?;
+    let mut index = dst_len.strict_add(5);
+    if fcf & (1 << 6_u32) == 0 {
+        if le_u16(header, index)? != dst_pan {
             return None;
         }
-        index += 2;
+        index = index.strict_add(2);
     }
     if dst_pan == 0xFFFF {
         return None;
     }
-    let src = header.get(index..index + src_len)?;
-    index += src_len;
-    if stored != index + 1 || header.get(index) != Some(&0x04) {
+    let source = if src_len == 2 {
+        FpAddress::Short(le_u16(header, index)?)
+    } else {
+        FpAddress::Extended(le_u64(header, index)?)
+    };
+    index = index.strict_add(src_len);
+    if stored != index.strict_add(1) || header.get(index) != Some(&0x04) {
         return None;
     }
-    Some(if src_len == 2 {
-        FpAddress::Short(u16::from_le_bytes([src[0], src[1]]))
-    } else {
-        let mut bytes = [0u8; 8];
-        bytes.copy_from_slice(src);
-        FpAddress::Extended(u64::from_le_bytes(bytes))
-    })
+    Some(source)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        ACK_LATEST_US,
+        ACK_START_US,
+        ACKED_RESERVE,
+        ACKED_WITHOUT_FP,
+        AckFilter,
+        FP_TABLE_LEN,
+        FpAddress,
+        FpError,
+        FpTable,
+        HEADER_LEN,
+        MAX_FRAME,
+        RX_QUEUE_LEN,
+        RxQueue,
+        START_MARGIN_US,
+        Verdict,
+        ack_start,
+        admits,
+        after,
+        chip,
+        classify,
+        data_request_source,
+        foreign,
+        later,
+        le_u16,
+        ramp_at,
+        record_flags,
+        record_len,
+        tx_start_due,
+        us_to_cycles,
+    };
+    use core::array;
 
+    /// The node's PAN.
     const PAN: u16 = 0x1A62;
+    /// The node's short address.
     const OWN_SHORT: u16 = 0x0000;
+    /// The node's extended address.
     const OWN_EXT: u64 = 0x842E_14FF_FE10_1112;
+    /// An associating child's extended address.
     const CHILD_EXT: u64 = 0x086B_D7FF_FE44_5566;
+    /// A broadcast data frame without an ACK request.
+    const BROADCAST: [u8; 10] = [0x41, 0x88, 0x01, 0x62, 0x1A, 0xFF, 0xFF, 0x01, 0x7C, 0x08];
 
-    fn filter() -> AckFilter {
+    /// The joined node's filter.
+    const fn filter() -> AckFilter {
         AckFilter { pan_id: Some(PAN), short_address: Some(OWN_SHORT), extended_address: Some(OWN_EXT) }
     }
 
+    /// `frame` with byte `index` passed through `edit`.
+    fn edited<const N: usize>(mut frame: [u8; N], index: usize, edit: impl FnOnce(u8) -> u8) -> [u8; N] {
+        let byte = frame.get_mut(index);
+        assert!(byte.is_some(), "the edited byte lies inside the frame");
+        if let Some(byte_ref) = byte {
+            *byte_ref = edit(*byte_ref);
+        }
+        frame
+    }
+
+    /// The concatenated `fields` in a header buffer, with their length.
+    fn assembled(fields: &[&[u8]]) -> ([u8; HEADER_LEN], usize) {
+        let mut frame = [0_u8; HEADER_LEN];
+        let len = fields.iter().map(|field| field.len()).sum();
+        assert!(len <= HEADER_LEN, "the fields fit a header");
+        for (slot, &byte) in frame.iter_mut().zip(fields.iter().copied().flatten()) {
+            *slot = byte;
+        }
+        (frame, len)
+    }
+
+    /// The first `len` bytes of `frame`.
+    fn head(frame: &[u8], len: usize) -> &[u8] {
+        let bytes = frame.get(..len);
+        assert!(bytes.is_some(), "the frame holds {len} bytes");
+        bytes.unwrap_or_default()
+    }
+
     /// Data Request, PAN-compressed, short dst / short src.
-    fn poll_short(src: u16) -> [u8; 10] {
+    fn poll_short(source: u16) -> [u8; 10] {
         let [p0, p1] = PAN.to_le_bytes();
         let [d0, d1] = OWN_SHORT.to_le_bytes();
-        let [s0, s1] = src.to_le_bytes();
+        let [s0, s1] = source.to_le_bytes();
         [0x63, 0x88, 0x42, p0, p1, d0, d1, s0, s1, 0x04]
     }
 
     /// Data Request from an associating child: short dst, extended src,
     /// no PAN compression (src PAN equals dst PAN).
-    fn poll_ext(src: u64, compressed: bool) -> ([u8; HEADER_LEN], usize) {
-        let mut frame = [0u8; HEADER_LEN];
-        let fcf: u16 = 0x0003 | 1 << 5 | (u16::from(compressed) << 6) | 2 << 10 | 3 << 14;
-        frame[..2].copy_from_slice(&fcf.to_le_bytes());
-        frame[2] = 0x17;
-        frame[3..5].copy_from_slice(&PAN.to_le_bytes());
-        frame[5..7].copy_from_slice(&OWN_SHORT.to_le_bytes());
-        let mut len = 7;
-        if !compressed {
-            frame[7..9].copy_from_slice(&PAN.to_le_bytes());
-            len = 9;
-        }
-        frame[len..len + 8].copy_from_slice(&src.to_le_bytes());
-        frame[len + 8] = 0x04;
-        (frame, len + 9)
+    fn poll_ext(source: u64, compressed: bool) -> ([u8; HEADER_LEN], usize) {
+        let fcf: u16 = 0x0003 | (1 << 5_u32) | (u16::from(compressed) << 6_u32) | (2 << 10_u32) | (3 << 14_u32);
+        let fcf_bytes = fcf.to_le_bytes();
+        let pan = PAN.to_le_bytes();
+        let destination = OWN_SHORT.to_le_bytes();
+        let source_pan: &[u8] = if compressed { &[] } else { &pan };
+        let source_bytes = source.to_le_bytes();
+        assembled(&[&fcf_bytes, &[0x17], &pan, &destination, source_pan, &source_bytes, &[0x04]])
+    }
+
+    /// Classify `frame` and queue it as the interrupt does once its ACK
+    /// (if any) was sent.
+    fn interrupt_keeps(rx_queue: &mut RxQueue, frame: &[u8], own: &AckFilter, table: &FpTable) -> Verdict {
+        let verdict = classify(frame, frame.len(), own, table);
+        rx_queue.push([frame, &[]], 0xC4, record_flags(verdict));
+        verdict
+    }
+
+    /// A queue without records.
+    const fn empty_queue() -> RxQueue { RxQueue { bytes: [0; RX_QUEUE_LEN], head: 0, used: 0 } }
+
+    /// `(source, acked without FP)` of the next queued record.
+    fn next_poll(rx_queue: &mut RxQueue) -> Option<(u16, bool)> {
+        let mut out = [0_u8; MAX_FRAME];
+        let (len, _, flags) = rx_queue.pop(&mut out)?;
+        assert_eq!(len, 10, "a short-source poll");
+        Some((le_u16(&out, 7)?, flags == ACKED_WITHOUT_FP))
     }
 
     /// The step stamps keep their order across the 32-bit counter wrap
     /// (every ~110 s), and the PA steps finish before the TX start.
     #[test]
     fn step_stamps_across_the_counter_wrap() {
-        for start in [10_000u32, 3, u32::MAX - 5] {
+        for start in [10_000_u32, 3, u32::MAX - 5] {
             let ramp = ramp_at(start);
             assert!(after(start, ramp));
             // The ramp itself ends before the TX start.
@@ -1191,7 +1443,7 @@ mod tests {
     #[test]
     fn tx_start_is_due_before_the_tx_start_in_either_counter_half() {
         let margin = us_to_cycles(START_MARGIN_US);
-        for start in [10_000u32, (1 << 31) + 1_000, u32::MAX - 5] {
+        for start in [10_000_u32, (1 << 31_u32) + 1_000, u32::MAX - 5] {
             let due = tx_start_due(ramp_at(start), start);
             assert!(!after(due, start));
             assert!(start.wrapping_sub(due) <= margin + 1);
@@ -1213,7 +1465,7 @@ mod tests {
     #[test]
     fn a_lock_aged_frame_is_acknowledged_from_its_latest_end() {
         let turnaround = us_to_cycles(ACK_START_US);
-        for entry in [50_000u32, (1 << 31) + 1_000, 7] {
+        for entry in [50_000_u32, (1 << 31_u32) + 1_000, 7] {
             // No lock: the frame ended at the entry.
             assert_eq!(ack_start(entry, entry), Some(entry.wrapping_add(turnaround)));
             // It completed during a 300 us lock.
@@ -1231,8 +1483,8 @@ mod tests {
         let poll = poll_short(0x7C01);
         assert_eq!(data_request_source(&poll, poll.len()), Some(FpAddress::Short(0x7C01)));
         for compressed in [true, false] {
-            let (poll, len) = poll_ext(CHILD_EXT, compressed);
-            assert_eq!(data_request_source(&poll[..len], len), Some(FpAddress::Extended(CHILD_EXT)));
+            let (ext_poll, len) = poll_ext(CHILD_EXT, compressed);
+            assert_eq!(data_request_source(head(&ext_poll, len), len), Some(FpAddress::Extended(CHILD_EXT)));
         }
     }
 
@@ -1241,25 +1493,22 @@ mod tests {
         let poll = poll_short(0x7C01);
         // Trailing payload byte, or a different command.
         assert_eq!(data_request_source(&poll, poll.len() + 1), None);
-        let mut other = poll;
-        other[9] = 0x07;
+        let other = edited(poll, 9, |_| 0x07);
         assert_eq!(data_request_source(&other, other.len()), None);
         // Data frame with the same addressing.
-        let mut data = poll;
-        data[0] = 0x61;
+        let data = edited(poll, 0, |_| 0x61);
         assert_eq!(data_request_source(&data, data.len()), None);
         // Secured, no ACK request, 2015 frame version.
-        for (byte, value) in [(0, 0x6B), (0, 0x43), (1, 0xA8)] {
-            let mut frame = poll;
-            frame[byte] = value;
+        for (index, value) in [(0, 0x6B), (0, 0x43), (1, 0xA8)] {
+            let frame = edited(poll, index, |_| value);
             assert_eq!(data_request_source(&frame, frame.len()), None);
         }
         // Mismatched source PAN.
-        let (mut frame, len) = poll_ext(CHILD_EXT, false);
-        frame[7] ^= 1;
-        assert_eq!(data_request_source(&frame[..len], len), None);
+        let (ext_poll, len) = poll_ext(CHILD_EXT, false);
+        let mismatched = edited(ext_poll, 7, |byte| byte ^ 1);
+        assert_eq!(data_request_source(head(&mismatched, len), len), None);
         // Truncated header.
-        assert_eq!(data_request_source(&poll[..6], poll.len()), None);
+        assert_eq!(data_request_source(head(&poll, 6), poll.len()), None);
     }
 
     #[test]
@@ -1274,8 +1523,8 @@ mod tests {
         assert!(!table.contains(FpAddress::Short(0x1234)));
         // Clearing an absent address is not an error.
         assert_eq!(table.set(FpAddress::Short(0x1234), false), Ok(()));
-        for i in 0..FP_TABLE_LEN as u64 {
-            assert_eq!(table.set(FpAddress::Extended(i + 1), true), Ok(()));
+        for extended in (1_u64..).take(FP_TABLE_LEN) {
+            assert_eq!(table.set(FpAddress::Extended(extended), true), Ok(()));
         }
         assert_eq!(table.set(FpAddress::Extended(100), true), Err(FpError::TableFull));
         // A full table still accepts an armed address and a clear.
@@ -1293,65 +1542,49 @@ mod tests {
     #[test]
     fn verdicts() {
         let mut table = FpTable::EMPTY;
-        let f = filter();
+        let own = filter();
         let poll = poll_short(0x7C01);
-        assert_eq!(classify(&poll, poll.len(), &f, &table), Verdict::Ack {
+        assert_eq!(classify(&poll, poll.len(), &own, &table), Verdict::Ack {
             frame_pending: false,
             poll:          Some(FpAddress::Short(0x7C01)),
         });
-        table.set(FpAddress::Short(0x7C01), true).unwrap();
-        assert_eq!(classify(&poll, poll.len(), &f, &table), Verdict::Ack {
+        assert_eq!(table.set(FpAddress::Short(0x7C01), true), Ok(()));
+        assert_eq!(classify(&poll, poll.len(), &own, &table), Verdict::Ack {
             frame_pending: true,
             poll:          Some(FpAddress::Short(0x7C01)),
         });
         // A data frame from the same pending child: ACK with FP = 0.
-        let mut data = [0u8; 12];
-        data[..9].copy_from_slice(&poll[..9]);
-        data[0] = 0x61;
-        assert_eq!(classify(&data, data.len(), &f, &table), Verdict::Ack { frame_pending: false, poll: None });
+        let mut addressed = [0_u8; 12];
+        for (slot, &byte) in addressed.iter_mut().zip(&poll).take(9) {
+            *slot = byte;
+        }
+        let data = edited(addressed, 0, |_| 0x61);
+        assert_eq!(classify(&data, data.len(), &own, &table), Verdict::Ack {
+            frame_pending: false,
+            poll:          None,
+        });
         // Associating child, extended source armed by the association.
         let (assoc, len) = poll_ext(CHILD_EXT, false);
-        table.set(FpAddress::Extended(CHILD_EXT), true).unwrap();
-        assert_eq!(classify(&assoc[..len], len, &f, &table), Verdict::Ack {
+        assert_eq!(table.set(FpAddress::Extended(CHILD_EXT), true), Ok(()));
+        assert_eq!(classify(head(&assoc, len), len, &own, &table), Verdict::Ack {
             frame_pending: true,
             poll:          Some(FpAddress::Extended(CHILD_EXT)),
         });
         // ACK frames are dropped.
-        assert_eq!(classify(&[0x02, 0x00, 0x42], 3, &f, &table), Verdict::Filter);
+        assert_eq!(classify(&[0x02, 0x00, 0x42], 3, &own, &table), Verdict::Filter);
         // Broadcast data, no ACK request: delivered.
-        let broadcast = [0x41, 0x88, 0x01, 0x62, 0x1A, 0xFF, 0xFF, 0x01, 0x7C, 0x08];
-        assert_eq!(classify(&broadcast, broadcast.len(), &f, &table), Verdict::Keep);
+        assert_eq!(classify(&BROADCAST, BROADCAST.len(), &own, &table), Verdict::Keep);
         // Beacon (no destination): delivered.
         let beacon = [0x00, 0x80, 0x07, 0x62, 0x1A, 0x00, 0x00, 0xFF, 0xCF];
-        assert_eq!(classify(&beacon, beacon.len(), &f, &table), Verdict::Keep);
+        assert_eq!(classify(&beacon, beacon.len(), &own, &table), Verdict::Keep);
         // Unicast to another node, and to another PAN: dropped.
-        let mut other = poll;
-        other[5] = 0x99;
-        assert_eq!(classify(&other, other.len(), &f, &table), Verdict::Filter);
-        let mut other_pan = poll;
-        other_pan[3] ^= 0x01;
-        assert_eq!(classify(&other_pan, other_pan.len(), &f, &table), Verdict::Filter);
+        let other = edited(poll, 5, |_| 0x99);
+        assert_eq!(classify(&other, other.len(), &own, &table), Verdict::Filter);
+        let other_pan = edited(poll, 3, |byte| byte ^ 0x01);
+        assert_eq!(classify(&other_pan, other_pan.len(), &own, &table), Verdict::Filter);
         // Promiscuous (unjoined) filter keeps and never ACKs.
         let none = AckFilter::default();
         assert_eq!(classify(&other, other.len(), &none, &table), Verdict::Keep);
-    }
-
-    /// Classify `frame` and queue it as the interrupt does once its ACK
-    /// (if any) was sent.
-    fn interrupt_keeps(q: &mut RxQueue, frame: &[u8], f: &AckFilter, table: &FpTable) -> Verdict {
-        let verdict = classify(frame, frame.len(), f, table);
-        q.push([frame, &[]], 0xC4, record_flags(verdict));
-        verdict
-    }
-
-    fn empty_queue() -> RxQueue { RxQueue { bytes: [0; RX_QUEUE_LEN], head: 0, used: 0 } }
-
-    /// `(source, acked without FP)` of the next queued record.
-    fn next_poll(q: &mut RxQueue) -> Option<(u16, bool)> {
-        let mut out = [0u8; MAX_FRAME];
-        let (len, _, flags) = q.pop(&mut out)?;
-        assert_eq!(len, 10, "a short-source poll");
-        Some((u16::from_le_bytes([out[7], out[8]]), flags == ACKED_WITHOUT_FP))
     }
 
     /// The hardware sequence of a sleepy child's secured rejoin: it polls
@@ -1361,39 +1594,37 @@ mod tests {
     /// reaches the stack with its own ACK's decision.
     #[test]
     fn each_queued_poll_carries_its_ack_decision() {
-        let f = filter();
+        let own = filter();
         let mut table = FpTable::EMPTY;
-        let mut q = empty_queue();
+        let mut rx_queue = empty_queue();
         let child = FpAddress::Short(0x3C5B);
-        interrupt_keeps(&mut q, &poll_short(0x3C5B), &f, &table);
+        interrupt_keeps(&mut rx_queue, &poll_short(0x3C5B), &own, &table);
         // The response is queued after that ACK, before the stack reads
         // the stale poll.
-        table.set(child, true).unwrap();
-        interrupt_keeps(&mut q, &poll_short(0x3C5B), &f, &table);
-        assert_eq!(next_poll(&mut q), Some((0x3C5B, true)));
-        assert_eq!(next_poll(&mut q), Some((0x3C5B, false)));
+        assert_eq!(table.set(child, true), Ok(()));
+        interrupt_keeps(&mut rx_queue, &poll_short(0x3C5B), &own, &table);
+        assert_eq!(next_poll(&mut rx_queue), Some((0x3C5B, true)));
+        assert_eq!(next_poll(&mut rx_queue), Some((0x3C5B, false)));
         // Address 0 is a valid child.
-        interrupt_keeps(&mut q, &poll_short(0x0000), &f, &table);
-        assert_eq!(next_poll(&mut q), Some((0x0000, true)));
+        interrupt_keeps(&mut rx_queue, &poll_short(0x0000), &own, &table);
+        assert_eq!(next_poll(&mut rx_queue), Some((0x0000, true)));
         // An extended-source poll (an Association Response fetch) carries
         // its decision too.
         let (ext, len) = poll_ext(CHILD_EXT, true);
-        interrupt_keeps(&mut q, &ext[..len], &f, &table);
-        table.set(FpAddress::Extended(CHILD_EXT), true).unwrap();
-        interrupt_keeps(&mut q, &ext[..len], &f, &table);
-        let mut out = [0u8; MAX_FRAME];
-        assert_eq!(q.pop(&mut out), Some((len, 0xC4u8 as i8, ACKED_WITHOUT_FP)));
-        assert_eq!(q.pop(&mut out), Some((len, 0xC4u8 as i8, 0)));
+        interrupt_keeps(&mut rx_queue, head(&ext, len), &own, &table);
+        assert_eq!(table.set(FpAddress::Extended(CHILD_EXT), true), Ok(()));
+        interrupt_keeps(&mut rx_queue, head(&ext, len), &own, &table);
+        let mut out = [0_u8; MAX_FRAME];
+        assert_eq!(rx_queue.pop(&mut out), Some((len, 0xC4_u8.cast_signed(), ACKED_WITHOUT_FP)));
+        assert_eq!(rx_queue.pop(&mut out), Some((len, 0xC4_u8.cast_signed(), 0)));
         // Frames that are not polls never carry the flag: a data frame
         // (ACKed with FP = 0) and a broadcast (no ACK).
-        let mut data = poll_short(0x3C5B);
-        data[0] = 0x61;
-        interrupt_keeps(&mut q, &data, &f, &table);
-        let broadcast = [0x41, 0x88, 0x01, 0x62, 0x1A, 0xFF, 0xFF, 0x01, 0x7C, 0x08];
-        interrupt_keeps(&mut q, &broadcast, &f, &table);
-        assert_eq!(q.pop(&mut out).map(|(_, _, flags)| flags), Some(0));
-        assert_eq!(q.pop(&mut out).map(|(_, _, flags)| flags), Some(0));
-        assert_eq!(q.pop(&mut out), None);
+        let data = edited(poll_short(0x3C5B), 0, |_| 0x61);
+        interrupt_keeps(&mut rx_queue, &data, &own, &table);
+        interrupt_keeps(&mut rx_queue, &BROADCAST, &own, &table);
+        assert_eq!(rx_queue.pop(&mut out).map(|(_, _, flags)| flags), Some(0));
+        assert_eq!(rx_queue.pop(&mut out).map(|(_, _, flags)| flags), Some(0));
+        assert_eq!(rx_queue.pop(&mut out), None);
     }
 
     /// More children than the Frame Pending table holds, sleepy children
@@ -1403,74 +1634,78 @@ mod tests {
     /// eight children that polled without data and lost every later one).
     #[test]
     fn every_child_keeps_its_ack_decision_beyond_the_table_size() {
-        let f = filter();
+        let own = filter();
         let mut table = FpTable::EMPTY;
-        let mut q = empty_queue();
-        let children = 0x1000u16..0x1000 + 3 * FP_TABLE_LEN as u16;
+        let mut rx_queue = empty_queue();
+        let table_len: u16 = FP_TABLE_LEN.truncate();
+        let children = 0x1000_u16..0x1000 + 3 * table_len;
         // Every child polls without data, twice.
-        for _ in 0..2 {
+        for _ in 0..2_u8 {
             for child in children.clone() {
-                interrupt_keeps(&mut q, &poll_short(child), &f, &table);
+                interrupt_keeps(&mut rx_queue, &poll_short(child), &own, &table);
             }
         }
-        for _ in 0..2 {
+        for _ in 0..2_u8 {
             for child in children.clone() {
-                assert_eq!(next_poll(&mut q), Some((child, true)));
+                assert_eq!(next_poll(&mut rx_queue), Some((child, true)));
             }
         }
         // Data queued for the last eight children fills the table.
         for child in children.clone().skip(2 * FP_TABLE_LEN) {
-            table.set(FpAddress::Short(child), true).unwrap();
+            assert_eq!(table.set(FpAddress::Short(child), true), Ok(()));
         }
         for child in children.clone() {
-            interrupt_keeps(&mut q, &poll_short(child), &f, &table);
+            interrupt_keeps(&mut rx_queue, &poll_short(child), &own, &table);
         }
-        for child in children.clone() {
-            let armed = child >= 0x1000 + 2 * FP_TABLE_LEN as u16;
-            assert_eq!(next_poll(&mut q), Some((child, !armed)));
+        for child in children {
+            let armed = child >= 0x1000 + 2 * table_len;
+            assert_eq!(next_poll(&mut rx_queue), Some((child, !armed)));
         }
         // Child 0x1003 rejoined as 0x7A01 and child 0x1010 left with its
         // data dropped: the new address's polls carry their own decisions,
         // and nothing of the old addresses is left to release.
-        table.set(FpAddress::Short(0x1010), false).unwrap();
-        interrupt_keeps(&mut q, &poll_short(0x7A01), &f, &table);
-        table.set(FpAddress::Short(0x7A01), true).unwrap();
-        interrupt_keeps(&mut q, &poll_short(0x7A01), &f, &table);
-        assert_eq!(next_poll(&mut q), Some((0x7A01, true)));
-        assert_eq!(next_poll(&mut q), Some((0x7A01, false)));
-        assert_eq!(next_poll(&mut q), None);
+        assert_eq!(table.set(FpAddress::Short(0x1010), false), Ok(()));
+        interrupt_keeps(&mut rx_queue, &poll_short(0x7A01), &own, &table);
+        assert_eq!(table.set(FpAddress::Short(0x7A01), true), Ok(()));
+        interrupt_keeps(&mut rx_queue, &poll_short(0x7A01), &own, &table);
+        assert_eq!(next_poll(&mut rx_queue), Some((0x7A01, true)));
+        assert_eq!(next_poll(&mut rx_queue), Some((0x7A01, false)));
+        assert_eq!(next_poll(&mut rx_queue), None);
     }
 
     #[test]
     fn rx_queue_wraps_in_order_and_reports_room() {
-        let mut q = RxQueue { bytes: [0; RX_QUEUE_LEN], head: 0, used: 0 };
-        let mut out = [0u8; MAX_FRAME];
-        assert_eq!(q.pop(&mut out), None);
+        let mut rx_queue = empty_queue();
+        let mut out = [0_u8; MAX_FRAME];
+        assert_eq!(rx_queue.pop(&mut out), None);
         // Fill with 125-byte frames (127-byte records) until no room.
-        let mut pushed = 0u8;
-        while q.free() >= record_len(125) {
-            let frame: [u8; 125] = core::array::from_fn(|i| i as u8 ^ pushed);
+        let mut pushed = 0_u8;
+        while rx_queue.free() >= record_len(125) {
+            let frame: [u8; 125] = array::from_fn(|index| {
+                let low: u8 = index.truncate();
+                low ^ pushed
+            });
             // Split like a frame that wraps around the end of BUFC.
-            q.push([&frame[..40], &frame[40..]], pushed, 0);
+            rx_queue.push(frame.split_at(40).into(), pushed, 0);
             pushed += 1;
         }
-        assert_eq!(pushed as usize, RX_QUEUE_LEN / record_len(125));
+        assert_eq!(usize::from(pushed), RX_QUEUE_LEN.div_euclid(record_len(125)));
         // Drain two, then refill across the end of the ring.
-        for n in 0..2u8 {
-            assert_eq!(q.pop(&mut out), Some((125, n as i8, 0)));
-            assert!(out[..125].iter().enumerate().all(|(i, &b)| b == i as u8 ^ n));
+        for n in 0..2_u8 {
+            assert_eq!(rx_queue.pop(&mut out), Some((125, n.cast_signed(), 0)));
+            assert!(out.iter().take(125).zip(0_u8..).all(|(&byte, index)| byte == index ^ n));
         }
-        q.push([&[0x41, 0x88, 0x07], &[]], 0xC4, ACKED_WITHOUT_FP);
-        let mut next = 2u8;
+        rx_queue.push([&[0x41, 0x88, 0x07], &[]], 0xC4, ACKED_WITHOUT_FP);
+        let mut next = 2_u8;
         while next < pushed {
-            assert_eq!(q.pop(&mut out), Some((125, next as i8, 0)));
-            assert_eq!(out[124], 124 ^ next);
+            assert_eq!(rx_queue.pop(&mut out), Some((125, next.cast_signed(), 0)));
+            assert_eq!(out.get(124), Some(&(0x7C ^ next)));
             next += 1;
         }
-        assert_eq!(q.pop(&mut out), Some((3, 0xC4u8 as i8, ACKED_WITHOUT_FP)));
-        assert_eq!(&out[..3], &[0x41, 0x88, 0x07]);
-        assert_eq!(q.pop(&mut out), None);
-        assert_eq!(q.free(), RX_QUEUE_LEN);
+        assert_eq!(rx_queue.pop(&mut out), Some((3, 0xC4_u8.cast_signed(), ACKED_WITHOUT_FP)));
+        assert!(out.starts_with(&[0x41, 0x88, 0x07]));
+        assert_eq!(rx_queue.pop(&mut out), None);
+        assert_eq!(rx_queue.free(), RX_QUEUE_LEN);
     }
 
     #[test]
@@ -1483,26 +1718,29 @@ mod tests {
         assert!(admits(free, max, true));
         assert!(admits(free, 10, false));
         // Two maximum-length unicasts always fit after broadcasts stopped.
-        let mut free = ACKED_RESERVE;
-        for _ in 0..2 {
-            assert!(admits(free, max, true));
-            free -= record_len(max);
+        let mut left = ACKED_RESERVE;
+        for _ in 0..2_u8 {
+            assert!(admits(left, max, true));
+            left -= record_len(max);
         }
-        assert!(!admits(free, 3, true));
+        assert!(!admits(left, 3, true));
     }
 
     #[test]
     fn extended_destination_filter() {
-        let f = filter();
-        let mut frame = [0u8; 15];
-        let fcf: u16 = 0x0003 | 1 << 5 | 1 << 6 | 3 << 10 | 3 << 14;
-        frame[..2].copy_from_slice(&fcf.to_le_bytes());
-        frame[3..5].copy_from_slice(&PAN.to_le_bytes());
-        frame[5..13].copy_from_slice(&OWN_EXT.to_le_bytes());
-        assert!(!foreign(&frame, &f));
-        frame[5] ^= 1;
-        assert!(foreign(&frame, &f));
+        let own = filter();
+        let fcf: u16 = 0x0003 | (1 << 5_u32) | (1 << 6_u32) | (3 << 10_u32) | (3 << 14_u32);
+        let fcf_bytes = fcf.to_le_bytes();
+        let pan = PAN.to_le_bytes();
+        let destination = OWN_EXT.to_le_bytes();
+        let (buffer, _) = assembled(&[&fcf_bytes, &[0], &pan, &destination, &[0, 0]]);
+        let frame = head(&buffer, 15);
+        assert!(!foreign(frame, &own));
+        let mut own_frame = [0_u8; 15];
+        own_frame.copy_from_slice(frame);
+        let other = edited(own_frame, 5, |byte| byte ^ 1);
+        assert!(foreign(&other, &own));
         // Truncated destination.
-        assert!(foreign(&frame[..9], &f));
+        assert!(foreign(head(&other, 9), &own));
     }
 }

@@ -7,12 +7,22 @@ use zigbee_gp::sink::JoinKind;
 use zigbee_mac::MacDriver;
 use zigbee_nwk::DeviceType;
 
-impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
-    /// How this node joined its network, as InvolveTC needs it: the
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the Green Power sink's InvolveTC derivation is a feature module of the device (`green-power-involve-tc`)"
+)]
+impl<M, R> ZigbeeDevice<M, R>
+where
+    M: MacDriver,
+    R: DeviceRole,
+{
+    /// How this node joined its network, as `InvolveTC` needs it: the
     /// coordinator, or the node holding the Trust Center address, is the
     /// Trust Center; otherwise the persisted `bdbNodeJoinLinkKeyType`
     /// tells a distributed network, an install-code (non-default) key or
     /// the default global key apart.
+    #[inline]
+    #[must_use = "the join kind is only computed"]
     pub fn gp_join_kind(&self) -> JoinKind {
         let zdo = self.bdb.zdo();
         let nwk = zdo.nwk();
@@ -20,17 +30,21 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         if nwk.device_type() == DeviceType::Coordinator || zdo.aps().aib().aps_trust_center_address == own_ieee {
             return JoinKind::TrustCenter;
         }
-        match self.bdb.attributes().node_join_link_key_type {
-            t if t.is_distributed() => JoinKind::Distributed,
-            NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey => JoinKind::CentralizedPreconfiguredKey,
-            _ => JoinKind::CentralizedDefaultKey,
+        let key_type = self.bdb.attributes().node_join_link_key_type;
+        if key_type.is_distributed() {
+            JoinKind::Distributed
+        } else if key_type == NodeJoinLinkKeyType::InstallCodeDerivedPreconfiguredLinkKey {
+            JoinKind::CentralizedPreconfiguredKey
+        } else {
+            JoinKind::CentralizedDefaultKey
         }
     }
 
-    /// Update the sink's InvolveTC from [`Self::gp_join_kind`]; call once
+    /// Update the sink's `InvolveTC` from [`Self::gp_join_kind`]; call once
     /// per join (a later write of gpsSecurityLevel by a tool then sticks
-    /// until the next join). Returns whether InvolveTC is set and stops
+    /// until the next join). Returns whether `InvolveTC` is set and stops
     /// GPD commissioning on this node.
+    #[inline]
     pub fn gp_sink_derive_involve_tc(&mut self) -> bool {
         let join = self.gp_join_kind();
         let set = self.gp_sink_mut().derive_involve_tc(join);
@@ -45,7 +59,8 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     }
 }
 
-#[cfg(all(test, feature = "router"))]
+#[cfg(test)]
+#[cfg(feature = "router")]
 mod tests {
     use crate::{ZigbeeDevice, role::Router};
     use zigbee_bdb::attributes::NodeJoinLinkKeyType;
@@ -84,7 +99,7 @@ mod tests {
         let mut router = joined_router(NodeJoinLinkKeyType::DefaultGlobalTrustCenterLinkKey);
         assert_eq!(router.gp_join_kind(), JoinKind::CentralizedDefaultKey);
         assert!(!router.gp_sink_derive_involve_tc());
-        assert!(router.gp_sink_enter_commissioning(false).is_ok());
+        assert_eq!(router.gp_sink_enter_commissioning(false), Ok(()));
     }
 
     #[test]

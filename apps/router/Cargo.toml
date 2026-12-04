@@ -7,6 +7,9 @@ repository.workspace = true
 description = "Platform-independent always-on End Device, router, and coordinator lifecycle"
 publish = false
 
+[lints]
+workspace = true
+
 [features]
 default = ["centralized-tclk", "distributed-security", "groups"]
 application-link-key-installation = ["zigbee-runtime/application-link-key-installation"]

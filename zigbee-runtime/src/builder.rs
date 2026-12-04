@@ -392,7 +392,7 @@ impl<M: MacDriver> DeviceBuilder<M> {
     ///
     /// Produces an [`EndDevice`]-role device (the default role), preserving
     /// existing `ZigbeeDevice<M>` source. Router advertising is available only
-    /// with the `router` feature and a genuine [`ParentMacDriver`] backend.
+    /// with the `router` feature and a genuine `ParentMacDriver` backend.
     ///
     /// # Panics
     ///

@@ -462,7 +462,7 @@ impl PersistentGpProxyTable {
     /// `green-power-sink`, no Sink Table) entry.
     #[inline]
     #[must_use = "the answer is only computed"]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         #[cfg(feature = "green-power-sink")]
         if self.sink_len() != 0 {
             return false;
@@ -473,7 +473,7 @@ impl PersistentGpProxyTable {
     /// Number of stored entries.
     #[inline]
     #[must_use = "the entry count is only read"]
-    pub fn len(&self) -> usize { usize::from(self.payload[0]) }
+    pub const fn len(&self) -> usize { usize::from(self.payload[0]) }
 
     /// The encoded Proxy Table.
     #[inline]
@@ -521,7 +521,7 @@ impl PersistentGpProxyTable {
     #[cfg(feature = "green-power-sink")]
     #[inline]
     #[must_use = "the entry count is only read"]
-    pub fn sink_len(&self) -> usize { usize::from(self.sink_payload[0]) }
+    pub const fn sink_len(&self) -> usize { usize::from(self.sink_payload[0]) }
 
     /// The encoded Sink Table.
     #[cfg(feature = "green-power-sink")]

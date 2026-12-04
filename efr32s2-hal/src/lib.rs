@@ -9,6 +9,11 @@
 //! device headers; see `docs/book/src/platform-guides/efr32.md`.
 
 #![no_std]
+// `widen`/`truncate` (`integer_widen_truncate`) for the conversions that
+// cannot lose bits or keep the low bits on purpose, `saturating_cast`
+// (`integer_casts`) for register addresses taken as pointers, and both and
+// `From` in const fns (`const_convert`, `const_trait_impl`).
+#![feature(const_convert, const_trait_impl, integer_casts, integer_widen_truncate)]
 // MMIO helpers and register constants are only reachable on the target;
 // host builds compile them for the unit tests.
 #![cfg_attr(not(all(target_arch = "arm", target_os = "none")), allow(dead_code))]
