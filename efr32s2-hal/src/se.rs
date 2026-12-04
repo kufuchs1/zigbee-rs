@@ -27,6 +27,17 @@
 //! taken for the answer to a later command. Nothing is published from a
 //! failed request: the caller's buffer is zeroed.
 //!
+//! Waiting for the answer is a bounded busy-wait (`poll`: at most
+//! `TIMEOUT_POLLS` reads of `RX_STATUS`, about 50 ms at 39 MHz; a TRNG
+//! request of [`CHUNK`] bytes is answered within microseconds, not yet
+//! measured on silicon), not a sleep on the mailbox's `SEMBRX` interrupt.
+//! The only caller is the MAC's `PlatformServices::fill_random`, which the
+//! MAC trait declares synchronous and the NWK, APS and BDB layers call from
+//! synchronous code (frame counters' nonces, key and PAN ID generation, a
+//! few bytes per call): an asynchronous variant would change every layer's
+//! API for a wait of microseconds. A timeout poisons the mailbox (below), so
+//! the spin never repeats.
+//!
 //! Recovery is the product's decision, not this driver's: a poisoned
 //! mailbox ([`is_poisoned`]) only comes back with a reset, and the
 //! EFR32MG24 product turns it into a reported, controlled reset

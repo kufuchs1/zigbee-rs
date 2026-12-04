@@ -5,7 +5,7 @@
 //! RTS/CTS.
 //!
 //! Receive: LDMA channel [`HOST_RX_CHANNEL`] copies every byte from
-//! `RXDATA` into an 8 KiB ring, with no interrupt at all, so nothing that
+//! `RXDATA` into an 8 KiB ring, with no interrupt per byte, so nothing that
 //! holds the CPU or its interrupts off (the radio's Imm-Ack interrupt, an
 //! MSC page erase that stalls instruction fetches for ~12 ms) can overrun
 //! the two-byte USART buffer. The ring is four 2 KiB quarters, each filled by
@@ -19,6 +19,16 @@
 //! overruns and `IF.RXOF` counts it, as framing and parity errors are
 //! counted (`IF.FERR`/`PERR`, polled by [`Uart::read`]). The ZRHP link
 //! layer retransmits a damaged frame.
+//!
+//! Waking the reader ([`Uart::readable`]): the DMA itself raises no
+//! interrupt per byte. Two interrupts wake the task that waits for bytes:
+//! the USART's timer compare 1, which ends [`RX_IDLE_BAUDS`] baud-times
+//! after the last byte of a burst (restarted by every byte, stopped by the
+//! next start bit), and the LDMA's done interrupt of each quarter, which
+//! bounds the wait during a burst without a pause at one quarter (2 KiB).
+//! The task registers its waker before it looks at the DMA's position, and
+//! every byte is followed by one of the two interrupts, so a waiting reader
+//! never sleeps on unread bytes.
 //!
 //! Transmit: the `USART0_TX` handler feeds the transmitter from a 2 KiB
 //! single-producer/single-consumer ring; a late handler only delays output.
@@ -79,11 +89,13 @@ use crate::{
     delay::Deadline,
     gpio::{Input, Pin, PushPull},
     ldma::{self, Ldma},
+    waker::{IrqWaker, until},
 };
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 use core::array;
 use core::{
     cell::UnsafeCell,
+    future::Future,
     sync::atomic::{self, AtomicU32, AtomicUsize, Ordering},
 };
 #[cfg(all(target_arch = "arm", target_os = "none"))]
@@ -110,6 +122,8 @@ const INSTANCE: Instance = Instance::Usart0;
 const RXDATA: Register = Register(0x24);
 /// `USART_IF`: the interrupt flags.
 const IF: Register = Register(0x48);
+/// `USART_TIMECMP1`: timer compare 1, the receiver's idle detector.
+const TIMECMP1: Register = Register(0x64);
 /// `USART_IEN`: the interrupt enables.
 const IEN: Register = Register(0x4C);
 /// Set alias of the Series 2 register blocks.
@@ -123,6 +137,24 @@ const IEN_SET: Register = Register(IEN.0.strict_add(SET));
 const IEN_CLR: Register = Register(IEN.0.strict_add(CLR));
 /// `USART_IF` through its clear alias.
 const IF_CLR: Register = Register(IF.0.strict_add(CLR));
+
+/// Baud-times of silence after the last received byte before the reader
+/// wakes: four 8N1 characters (0.35 ms at 115 200 Bd).
+pub const RX_IDLE_BAUDS: u32 = 40;
+/// `TIMECMP1.TSTART` RXEOF: start the timer at the end of every received
+/// frame.
+const TSTART_RXEOF: u32 = 4 << 16;
+/// `TIMECMP1.TSTOP` RXACT: stop it when the receiver sees the next start
+/// bit.
+const TSTOP_RXACT: u32 = 2 << 20;
+/// `TIMECMP1.RESTARTEN`: a new start condition restarts a running timer.
+const RESTARTEN: u32 = 1 << 24;
+/// `USART_TIMECMP1` of the idle detector: `IF.TCMP1` [`RX_IDLE_BAUDS`]
+/// baud-times after the last byte of a burst.
+const TIMECMP1_IDLE: u32 = RX_IDLE_BAUDS | TSTART_RXEOF | TSTOP_RXACT | RESTARTEN;
+const _: () = assert!(RX_IDLE_BAUDS <= 0xFF, "TCMPVAL is 8 bits");
+/// `USART_IF.TCMP1`/`IEN.TCMP1`: timer compare 1 matched.
+const IF_TCMP1: u32 = 1 << 15;
 
 /// `USART_CMD.RXEN`: enable the receiver.
 const CMD_RXEN: u32 = 1 << 0;
@@ -158,6 +190,8 @@ const GATES_OPEN: u32 = 0x07;
 
 /// The transmit ring the `USART0_TX` handler drains.
 static TX: Ring<TX_RING> = Ring::new();
+/// The task waiting for received bytes ([`Uart::readable`]).
+static RX_WAKER: IrqWaker = IrqWaker::new();
 /// Hardware overruns (`IF.RXOF`): the DMA was stalled at a closed gate.
 static RX_OVERRUNS: AtomicU32 = AtomicU32::new(0);
 /// Framing or parity errors (`IF.FERR`/`PERR` seen by a read).
@@ -261,20 +295,30 @@ impl Uart {
         instance.route_write(RXROUTE, route_value(&rx));
         instance.route_write(ROUTEEN, instance.route_read(ROUTEEN) | ROUTEEN_TXPEN | ROUTEEN_RXPEN);
         instance.write(IF_CLR, u32::MAX);
-        // No receive interrupt: RXDATAV requests the LDMA.
-        instance.write(IEN, 0);
+        // No interrupt per byte (RXDATAV requests the LDMA): only the idle
+        // detector wakes the reader.
+        instance.write(TIMECMP1, TIMECMP1_IDLE);
+        instance.write(IEN, IF_TCMP1);
         #[cfg(all(target_arch = "arm", target_os = "none"))]
         start_rx_dma(instance.address(RXDATA))?;
         instance.write(CMD, CMD_RXEN | CMD_TXEN);
         #[cfg(all(target_arch = "arm", target_os = "none"))]
         {
-            NVIC::mask(Interrupt::USART0_RX);
+            NVIC::unpend(Interrupt::USART0_RX);
             NVIC::unpend(Interrupt::USART0_TX);
+            NVIC::unpend(Interrupt::LDMA);
+            // SAFETY: the `USART0_RX` handler only clears the idle flag and
+            // wakes the reader; no critical section relies on it staying
+            // masked.
+            unsafe { NVIC::unmask(Interrupt::USART0_RX) }
             // SAFETY: the `USART0_TX` handler shares only the transmit ring
             // (single producer, single consumer) and this USART's registers
             // with the rest of the program; no critical section relies on
             // it staying masked.
             unsafe { NVIC::unmask(Interrupt::USART0_TX) }
+            // SAFETY: the `LDMA` handler only clears the receive channel's
+            // done flag and wakes the reader.
+            unsafe { NVIC::unmask(Interrupt::LDMA) }
         }
         Ok(Self { _usart: usart, _ldma: ldma, _tx: tx, _rx: rx, baud, reader: RxReader::new() })
     }
@@ -304,6 +348,14 @@ impl Uart {
             reopen_gates(reopen);
         }
         count
+    }
+
+    /// Resolves once [`Self::read`] has bytes, woken by the receiver's idle
+    /// line ([`RX_IDLE_BAUDS`] after a burst) or the receive DMA finishing
+    /// a quarter of the ring. Cancel-safe: it only waits.
+    #[inline]
+    pub fn readable(&self) -> impl Future<Output = ()> + '_ {
+        until(&RX_WAKER, || dma_head().is_some_and(|head| self.reader.available(head) != 0).then_some(()))
     }
 
     /// Reads that found a framing or parity error flagged (wrapping).
@@ -500,7 +552,7 @@ fn rx_chain(chain: u32, ring: u32, rxdata: u32) -> [ldma::Descriptor; 8] {
             ldma::sync(0, gate_bit(quarter.strict_add(3)).truncate(), gate, gate, at(i.strict_add(1)))
         } else {
             let start = ring.strict_add(quarter.saturating_cast::<u32>().strict_mul(quarter_bytes));
-            ldma::p2m_bytes(rxdata, start, QUARTER, at(i.strict_add(1)))
+            ldma::with_done_interrupt(ldma::p2m_bytes(rxdata, start, QUARTER, at(i.strict_add(1))))
         }
     })
 }
@@ -592,8 +644,9 @@ fn start_rx_dma(rxdata: u32) -> Result<(), Error> {
         }
     }
     let setup = [
-        (LDMA_IEN.clear(), bit),
         (LDMA_IF.clear(), bit),
+        // Each quarter's transfer raises `DONE` (`CTRL.DONEIEN`).
+        (LDMA_IEN.set(), bit),
         (REQDIS.clear(), bit),
         (DBGHALT.clear(), bit),
         // Software gates only (no PRS on the four bits).
@@ -635,10 +688,40 @@ fn service_tx() {
     }
 }
 
+/// Wake the reader when the idle detector matched (`IF.TCMP1`). Runs in
+/// both USART handlers: whichever line the flag raises, it is cleared.
+#[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
+fn service_rx_idle() {
+    if INSTANCE.read(IF) & IF_TCMP1 != 0 {
+        INSTANCE.write(IF_CLR, IF_TCMP1);
+        RX_WAKER.wake();
+    }
+}
+
+/// The `USART0_RX` interrupt handler: the receiver's idle line.
+#[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
+#[unsafe(no_mangle)]
+extern "C" fn USART0_RX() { service_rx_idle(); }
+
 /// The `USART0_TX` interrupt handler.
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
-extern "C" fn USART0_TX() { service_tx(); }
+extern "C" fn USART0_TX() {
+    service_tx();
+    service_rx_idle();
+}
+
+/// The `LDMA` interrupt handler: the receive channel finished a quarter.
+#[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
+#[unsafe(no_mangle)]
+extern "C" fn LDMA() {
+    let done = ldma::read(LDMA_IF) & (1_u32 << HOST_RX_CHANNEL);
+    if done != 0 {
+        // SAFETY: clearing the channel's done flag starts no transfer.
+        unsafe { ldma::write(LDMA_IF.clear(), done) }
+        RX_WAKER.wake();
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -649,7 +732,9 @@ mod tests {
         IF_FERR,
         IF_PERR,
         IF_RXOF,
+        IF_TCMP1,
         QUARTER,
+        RX_IDLE_BAUDS,
         RX_LEAD,
         RX_RING,
         RXDATA,
@@ -658,6 +743,8 @@ mod tests {
         Ring,
         Route,
         RxReader,
+        TIMECMP1,
+        TIMECMP1_IDLE,
         gate_bit,
         ldma,
         rx_chain,
@@ -776,6 +863,27 @@ mod tests {
     }
 
     #[test]
+    fn the_idle_detector_runs_from_each_byte_to_the_next_start_bit() {
+        // offsetof(USART_TypeDef, TIMECMP1) and USART_IF_TCMP1.
+        assert_eq!((TIMECMP1, IF_TCMP1), (Register(0x64), 1_u32 << 15_u32));
+        // TCMPVAL [7:0], TSTART [18:16] = RXEOF (4), TSTOP [22:20] = RXACT
+        // (2), RESTARTEN bit 24.
+        assert_eq!(TIMECMP1_IDLE & 0xFF, RX_IDLE_BAUDS);
+        assert_eq!((TIMECMP1_IDLE >> 16_u32) & 7, 4);
+        assert_eq!((TIMECMP1_IDLE >> 20_u32) & 7, 2);
+        assert_eq!(TIMECMP1_IDLE >> 24_u32, 1);
+    }
+
+    #[test]
+    fn every_quarter_and_no_gate_raises_the_done_interrupt() {
+        // LDMA_CH_CTRL_DONEIEN (bit 20): the reader wakes once per quarter.
+        for (index, descriptor) in rx_chain(CHAIN, RING, RXDATA_ADDR).iter().enumerate() {
+            let done = descriptor.first().is_some_and(|&ctrl| ctrl & (1_u32 << 20_u32) != 0);
+            assert_eq!(done, !index.is_multiple_of(2), "descriptor {index}");
+        }
+    }
+
+    #[test]
     fn the_chain_gates_each_quarter() {
         let chain = rx_chain(CHAIN, RING, RXDATA_ADDR);
         let quarter: u32 = QUARTER.saturating_cast();
@@ -787,7 +895,10 @@ mod tests {
             let closes = 1_u8 << (quarter_index + 3).rem_euclid(4);
             assert_eq!(gate_descriptor, ldma::sync(0, closes, gate, gate, CHAIN + 32 * quarter_index + 16));
             let next = CHAIN + (32 * (quarter_index + 1)).rem_euclid(128);
-            assert_eq!(transfer, ldma::p2m_bytes(RXDATA_ADDR, RING + quarter_index * quarter, QUARTER, next));
+            assert_eq!(
+                transfer,
+                ldma::with_done_interrupt(ldma::p2m_bytes(RXDATA_ADDR, RING + quarter_index * quarter, QUARTER, next))
+            );
         }
         // T3 links back to S0.
         assert_eq!(chain.last().and_then(|t3| t3.last()), Some(&(CHAIN | 2)));

@@ -68,6 +68,9 @@ pub(crate) const IEN: Register = Register(0x054);
 /// Clear alias of the Series 2 register blocks.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CLR: u32 = 0x2000;
+/// Set alias of the Series 2 register blocks.
+#[cfg(all(feature = "usart0-host", target_arch = "arm", target_os = "none"))]
+const SET: u32 = 0x1000;
 
 /// `CH[n].CFG`, relative to the channel's group ([`channel`]).
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
@@ -102,6 +105,10 @@ pub(crate) const MAX_XFER: usize = 2048;
 /// `CTRL.SRCINC` NONE: the source is a register.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_SRCINC_NONE: u32 = 3 << 24;
+/// `CTRL.DONEIEN`: raise the channel's `IF.DONE` when the descriptor is
+/// done.
+#[cfg(all(feature = "usart0-host", any(test, all(target_arch = "arm", target_os = "none"))))]
+const CTRL_DONEIEN: u32 = 1 << 20;
 /// `LINK.LINK`: load the descriptor at the link address next.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const LINK_LINK: u32 = 1 << 1;
@@ -134,6 +141,10 @@ impl Ldma {
 impl Register {
     /// The register's clear alias: writing ones clears those bits.
     pub(crate) const fn clear(self) -> Self { Self(self.0.strict_add(CLR)) }
+
+    /// The register's set alias: writing ones sets those bits.
+    #[cfg(all(feature = "usart0-host", target_arch = "arm", target_os = "none"))]
+    pub(crate) const fn set(self) -> Self { Self(self.0.strict_add(SET)) }
 }
 
 /// `CH[n]` register group: `0x05C + 0x30 * n`.
@@ -159,6 +170,14 @@ pub(crate) const fn p2m_bytes(src: u32, dst: u32, count: usize, link: u32) -> De
     assert!(count >= 1 && count <= MAX_XFER, "XFERCNT holds 1..=2048 transfers");
     let xfercnt: u32 = count.strict_sub(1).saturating_cast();
     [(xfercnt << CTRL_XFERCNT_SHIFT) | CTRL_SRCINC_NONE, src, dst, (link & !3) | LINK_LINK]
+}
+
+/// `descriptor` with its done interrupt enabled (`CTRL.DONEIEN`): the
+/// channel's `IF.DONE` rises when it is done.
+#[cfg(all(feature = "usart0-host", any(test, all(target_arch = "arm", target_os = "none"))))]
+pub(crate) const fn with_done_interrupt(descriptor: Descriptor) -> Descriptor {
+    let [ctrl, src, dst, link] = descriptor;
+    [ctrl | CTRL_DONEIEN, src, dst, link]
 }
 
 /// SYNC descriptor (GSDK `LDMA_DESCRIPTOR_LINKABS_SYNC`).
