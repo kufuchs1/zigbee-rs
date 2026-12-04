@@ -15,7 +15,7 @@ board                physical wiring and fitted hardware
 platform/chip HAL    clocks, GPIO, buses, timers, flash, radio
 ```
 
-The example `main.rs` is the composition root that constructs and connects
+The image's `main.rs` is the composition root that constructs and connects
 all four layers; it is not another owner of protocol behavior.
 
 | layer | owns | must not own |
@@ -38,90 +38,13 @@ BDB -> ZCL/ZDO -> APS -> NWK -> MAC
 platform radio backend
 ```
 
-## Sleepy sensor frontend
+## Sleepy sensor frontend (removed)
 
-`apps/sensor-sed` owns the reusable environmental sleepy-end-device lifecycle.
-The composition root supplies every capability explicitly:
-
-```rust,ignore
-let node = ZigbeeNode::new(&mut device, &mut security_store, &mut profile);
-
-let mut app = SensorApp::new(
-    node,
-    &product::policy::SENSOR_POLICY,
-    SensorSedParts {
-        wake,
-        status,
-        environment,
-        battery,
-        ota,
-        actions,
-        supervisor,
-        diagnostics,
-    },
-)?;
-```
-
-`SensorSedParts<W, St, E, B, O, A, Sv, D>` is only an ownership bundle. It
-does not create peripherals, search for a platform, own the MAC/profile/store,
-or hide product policy.
-
-The fields are deliberately narrow:
-
-- `wake`: monotonic time, button wake, and atomic MAC wait transition;
-- `status`: semantic status indication;
-- `environment`: environmental measurements;
-- `battery`: voltage and ZCL battery mapping;
-- `ota`: OTA transport and activation lifecycle;
-- `actions`: product-selected short-button behavior;
-- `supervisor`: watchdog heartbeat and reset;
-- `diagnostics`: typed lifecycle events.
-
-### Finite lifecycle
-
-```rust,ignore
-app.initialize().await?; // exactly one boot/resume lifecycle
-loop {
-    app.step().await?;    // exactly one bounded wait/service iteration
-}
-```
-
-`run()` is convenience sugar for `initialize()` followed by infinite
-`step()` iterations. The finite methods make the same application usable
-inside Embassy, a platform-owned loop, a host test, or reset-on-wake Telink
-composition without duplicating behavior.
-
-Construction rejects a `ZigbeeDevice` with automatic polling enabled. The
-application must be the single owner of sleepy-end-device parent polling.
-
-### Fast and slow waits
-
-`SensorPolicy` independently selects:
-
-```rust,ignore
-fast_sleep_depth: SleepDepth,
-slow_sleep_depth: SleepDepth,
-```
-
-The values are:
-
-- `Active`: keep the platform active and wait only for timer/button;
-- `Idle`: quiesce the radio and use a retained light/suspend wait;
-- `Retention`: enter a retention mode that requires explicit restoration.
-
-The shared application uses the fast depth during commissioning, interview,
-commands, and other short-poll windows. It uses the slow depth only during the
-joined steady state. If OTA is active, the wait is forced active.
-
-A `WakeController::wait` operation is atomic from the application's point of
-view: prepare the MAC/radio, wait, restore every required clock/radio/MAC
-invariant, then return.
-
-### Absent status hardware
-
-`NoStatus::PRESENT` is `false`. Policy validation ignores meaningless blink
-durations, and status-only deadlines/delays compile out. This is used by
-products such as BL702 and ESP32-C6 rather than carrying fake LED work.
+The sleepy sensor application (`apps/sensor-sed`), its End Device products
+and the sleepy End Device features were removed with the other chips and
+apps; this repository keeps only `apps/router`. They are listed with their
+paths in `docs/PORTING.md` (backends at `09c8223`, stack features at
+`8b75a517`).
 
 ## Router and coordinator frontends
 
@@ -175,30 +98,22 @@ loop {
 ```
 
 `ParentMacDriver` is implemented by the shared
-`SoftMacCore<P, Parent<..>>` role (used by the TLSR8258 router image as
-`TelinkRouterMac`) and by host-only `mock::Mac`. Telink advertises router capability but not
-coordinator capability; no production backend advertises Coordinator or
-Trust-Center server support. The nRF52840 example is therefore an
-`AlwaysOnEndDeviceApp`, despite its historical directory name. The TLSR8258
-router has the parent primitives and uses `ParentRouterApp +
-PersistentChildren`; coordinator composition remains mock-only.
+`SoftMacCore<P, Parent<..>>` role (the EFR32MG24 `RouterMac`) and by
+host-only `mock::Mac`. The parent role advertises coordinator capability only
+with the `zigbee-mac` feature `pan-coordinator`; the PMG24 network
+co-processor (`kufuchs1/pmg24_rust`) enables it and composes
+`TrustCenterCoordinatorApp`.
 
 ## Orthogonal compile-time capacities
 
 Role, commissioning procedure, and fixed product capacity are separate:
 
-- `sleepy-end-device` selects End Device polling/power behavior and retains
-  centralized joining/TCLK handling; distributed-security joining is an
-  orthogonal capability enabled by the shared sensor app by default;
-- `finding-binding-target` supplies only target Identify/response behavior,
-  while `finding-binding` adds the full initiator state machine;
+- `centralized-tclk` and `distributed-security` select the joining
+  procedures, independently of the role;
 - `application-link-key-installation` is a product opt-in that additionally
   requires durable APS-table storage;
-- `compact-single-endpoint` provides two application-endpoint slots and four
-  reporting entries without removing Zigbee behavior.
-
-The EFR32MG1 TRÅDFRI, PHY62x2 EVK, PB-03F-Kit, and TLSR8258 TB-04
-sensor/router products currently select the compact capacity, after compile-time profile assertions and tests.
+- `ncp-capacity` / `ncp-capacity-compact` size the tables of a coordinator
+  network co-processor without changing protocol behavior.
 
 All six frontends expose finite `initialize()` and `step()` operations and
 the infinite `run()` wrapper. `StepEvents` returns the bounded incoming/tick
@@ -231,9 +146,7 @@ prove. Narrow traits keep LED, wake, sensor, flash, OTA, and reset choices
 independent and let dead-code elimination remove unused paths.
 
 The embedded application path has no allocator and public composition has no
-trait objects. Concrete generic types monomorphize. `zigbee-runtime` does use a
-single internal pinned `dyn Future` outlining mechanism for TC32 size; it is
-bounded, non-allocating, and unrelated to platform configuration.
+trait objects. Concrete generic types monomorphize.
 
 ## Porting recipe
 
@@ -246,7 +159,7 @@ For the same product behavior on a new MCU:
    resources.
 3. Add a product crate for identity, profile, battery conversion, policy,
    persistence partitions, linker layout, and OTA choice.
-4. Implement the narrow `SensorSedParts` or `RouterParts` adapters.
+4. Fill the router application's `RouterParts`.
 5. Compose them in `main.rs`; do not copy the application state machine.
 6. Advance through startup, raw 802.15.4, scan, association, Zigbee security,
    interview/reporting, reset/rejoin, power, and OTA gates.

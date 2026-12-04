@@ -45,7 +45,8 @@ Sensor drivers are not part of this repository. They live in
 [`zigbee-rs-drivers`](https://github.com/faronov/zigbee-rs-drivers): the
 `zigbee-sensor` core crate (blocking and async `Sensor` traits, units, ZCL
 conversions) plus one `no_std` `embedded-hal` 1.0 crate per part family.
-Hardware examples pull them in as git dependencies pinned by `rev`.
+Upstream's sensor examples (removed, history at `09c8223`) pulled them in as
+git dependencies pinned by `rev`.
 
 ## What varies by target
 
@@ -59,7 +60,7 @@ board                physical wiring and fitted hardware
 platform/chip HAL    clocks, GPIO, buses, timers, flash, radio
 ```
 
-The short example `main.rs` is the composition root that wires these layers.
+The image's short `main.rs` is the composition root that wires these layers.
 Moving an existing product behavior to another MCU should change board and
 platform adapters, not copy the Zigbee or application state machines.
 

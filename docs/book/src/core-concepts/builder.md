@@ -56,12 +56,10 @@ composition.
 Parent-only APIs are unavailable to end devices and relays.
 
 `ParentMacDriver` is implemented by the shared `SoftMacCore<P, Parent<..>>`
-parent role for any `RadioPhy` and by host-only `mock::Mac`. Only the Telink
-TLSR8258 router image (`TelinkRouterMac`) uses the parent role in production
-firmware. It advertises router capability but not coordinator capability, so there is no production Coordinator/Trust-Center server.
-The nRF52 `ed` bins use `build()` and `AlwaysOnEndDeviceApp` on the
-end-device `SoftMacCore` role; the nRF52 `router` bins use the parent role
-(`NrfRouterMac`).
+parent role for any `RadioPhy` and by host-only `mock::Mac`. The EFR32MG24
+`RouterMac` is the production parent role; it advertises coordinator
+capability only with the `zigbee-mac` feature `pan-coordinator`, which the
+PMG24 network co-processor (`kufuchs1/pmg24_rust`) enables.
 
 ## Sleepy-end-device polling
 

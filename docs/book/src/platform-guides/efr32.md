@@ -122,8 +122,8 @@ completion; host builds have no SE and fail with `se::Error::Unavailable`.
 
 `fill_random` reports SE failures as specific MAC errors: no SE
 (`Unavailable`) is `Unsupported`, the platform's "no entropy source";
-`Timeout`, `MailboxError` and `Poisoned` are `radio::Error` (a hardware fault,
-as a failed TRNG on CC26x2); a non-OK SE result is `SecurityError`; a mailbox
+`Timeout`, `MailboxError` and `Poisoned` are `radio::Error` (a hardware fault);
+a non-OK SE result is `SecurityError`; a mailbox
 held by another caller is `Other`. Every stack caller fails closed on any of
 them (formation, PAN ID, Trust Center keys).
 
@@ -258,7 +258,8 @@ current and output now match RAIL (see the table below).
 - Lab binary `s2-mg24-air` (`tools/efr32s2-lab`, `--features brd4187`,
   linked at `0x0800_0000`): a VCOM console for channel, power, TX bursts,
   RX with Imm-Ack, ED and register dumps.
-- Router `examples/efr32mg24-router --features wstk-brd4187`, running above
+- Router image `examples/efr32mg24-router --features wstk-brd4187` (upstream,
+  history at `09c8223`), running above
   a GSDK 4.5.0 `bootloader-uart-xmodem` built for `brd4187c` at
   `0x0800_0000`.
 - Before any write, a verified backup of the original flash was taken

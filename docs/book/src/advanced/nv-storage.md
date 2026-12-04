@@ -95,8 +95,8 @@ once a dense network has filled the table, would cut a long-running router
 off from legitimate new links.
 
 The reason is flash endurance. Persisting every newer NWK counter appended
-one journal record per accepted secured frame. On a Home Assistant Connect
-ZBT-1 router (EFR32MG21, 8 KiB journal sectors) that measured about 285
+one journal record per accepted secured frame. On a Series 2 router with
+8 KiB journal sectors (upstream measurement on an EFR32MG21) that measured about 285
 appends per 65 s and about one sector rotation per minute (about 720 erases
 per page per day; the device had already reached generation 3,165, about
 1,580 erases per page). The 10,000-cycle Series 2 rating would wear the
@@ -264,8 +264,7 @@ binding behavior.
 ## Generic application NV
 
 `NvStorage` is the item API for non-security state. `LogStructuredNv<F>`
-implements it over two NOR sectors. EFR32MG1 uses a separate application-NV
-partition in addition to its security journal.
+implements it over two NOR sectors.
 
 ## Parent child table
 
@@ -315,12 +314,12 @@ same extended PAN ID.
 
 ## Journal pre-erase (`journal-pre-erase`)
 
-On ESP32 every ROM flash call runs with all interrupts masked (esp-storage
-`critical-section`). Masked interrupts stop the 802.15.4 driver, so it sends
-no automatic ACK and does not re-arm receive. Without pre-erase, the NCP's
-Trust Center stream journal (two 32 KiB halves, one 4 KiB slot per snapshot)
-erased a whole half when it rolled over. That is eight sector erases
-(26–37 ms each), back to back, inside the store, and a join triggers about
+A page erase stalls the main loop and, on chips whose flash calls mask
+interrupts (upstream's ESP32 network co-processor, history at `09c8223`), the
+802.15.4 driver, so it sends no automatic ACK and does not re-arm receive.
+Without pre-erase, a coordinator's Trust Center stream journal (two 32 KiB halves, one 4 KiB slot per snapshot)
+erased a whole half when it rolled over. That is eight 4 KiB erases
+(26–37 ms each on the ESP32), back to back, inside the store, and a join triggers about
 ten stores.
 
 With the `zigbee-runtime` feature `journal-pre-erase`,
@@ -343,17 +342,17 @@ Pre-erase alone does not change flash wear: the same erases happen earlier.
 The worst case is one extra erase of a spare unit per reboot (progress
 lost).
 
-The ESP32 NCP (`apps/ncp-coordinator`, `TcPort`) schedules the steps. A step
-runs only when all of these hold:
+The network co-processor's `TcPort` (crate `ncp-core` in
+`kufuchs1/pmg24_rust`) schedules the steps. A step runs only when all of
+these hold:
 
 - no secured frame for 150 ms;
 - no pending APS ACK or indirect frame;
 - permit-join is closed;
 - at least 250 ms since the previous step;
-- the platform reports the radio idle-listening (`esp_radio`
-  `debug_state`: receive state, no pending events). An erase that starts
-  while an automatic ACK is being sent leaves the driver stuck until the
-  `TxAck` watchdog recovers it.
+- the platform, when it can tell, reports the radio idle-listening. On the
+  ESP32 an erase that started while an automatic ACK was being sent left
+  the driver stuck until its watchdog recovered it.
 
 Once the spare is fully erased, the NCP also asks the Trust Center runtime
 to compact (`TrustCenterRuntime::compact_journal`). This happens when the
@@ -376,61 +375,29 @@ leaves, key events, and a counter reservation every 1,024 frames. At
 100,000 erase cycles per sector, this stays far inside the endurance. The
 other pre-erases add no erases.
 
-The product flash window (`products/esp32-zigbee-ncp/src/flash.rs`) also
-splits writes into 256-byte pages. A 4 KiB snapshot used to be one masked
-call of about 5 ms; each page is now well under 2 ms. Program count and
-torn-write behaviour are unchanged.
-
 The security-state journal (frame counters, rare rotations), APS-table and
 Green Power journals are not pre-erased. Their rollovers are rare and still
 erase in the store path.
 
-## Current product partitions
+## Product partitions
 
-| product | security state | other protected storage |
-|---|---|---|
-| nRF52840 DK sensor/always-on End Device | `0xFE000..0x100000` | UF2 variants use board-specific product maps |
-| nRF52833 sensor | `0x7E000..0x80000` | — |
-| ESP32-C6/H2 | `0x3FE000..0x400000` | OTA slots and `otadata` are separate product partitions; `reporting-persist` images add a reporting journal (Configure Reporting records plus client-changed Poll Control values) at `0x3F4000..0x3F6000`; `anomaly-record` images (the H2 thermometer) add the sleepy-sensor anomaly journal at `0x3F6000..0x3F8000`, written only when a keep-awake limit fires |
-| BL702 XT-ZB1 | `0xFE000..0x100000` | `bl702-boot` `0x02000..0x10000`, MCUboot primary `0x10000..0x87000`, OTA secondary `0x87000..0xFE000` |
-| CC2340R5 | `0x7E000..0x80000` | — |
-| PHY6222 | `0x7E000..0x80000` | — |
-| PHY6252 | `0x3E000..0x40000` | — |
-| EFR32MG1 | `0x37000..0x39000` | application NV `0x39000..0x3A000`; bootloader/native regions preserved |
-| EFR32MG21 | `0x7C000..0x80000` | bootloader `0x00000..0x04000` |
-| TLSR8258 TB-04 | `0x74000..0x76000` | APS `0x70000..0x72000`, child `0x72000..0x74000`, factory EUI/config `0x76000..0x78000` |
+The only product built on this repository is the SONOFF Dongle-PMG24
+network co-processor (`kufuchs1/pmg24_rust`, `products/pmg24/src/layout.rs`).
+Its EFR32MG24A420F1536 has 1536 KiB of flash in 8 KiB pages; the
+application takes `0x000000..0x158000` (no bootloader) and the NV journals
+`0x158000..0x180000` (160 KiB) at the top of flash, so an SWD re-flash keeps
+them. Every logical journal sector is a whole multiple of the 8 KiB page.
 
-Linker scripts and Rust partition wrappers independently assert the same
-boundaries. Existing 8 KiB two-sector product partitions remain suitable only
-for their currently bounded role/traffic assumptions; they are not a generic
-production Coordinator geometry.
+The linker script and the Rust partition wrappers independently assert the
+same boundaries. The partitions of the removed products are in the history
+at `09c8223`.
 
-## Ownership examples
+## Ownership
 
-### ESP32
-
-The board exposes raw chip flash. The product checks the 4 MiB partition table,
-constructs a bounded security journal, performs legacy migration, and owns the
-OTA writer. Neither example hard-codes the final 8 KiB address.
-
-### TLSR8258
-
-The product consumes one board flash token and splits it into distinct
-APS/child/security capabilities while preserving factory storage. The sensor
-drops the APS and child tokens; the router consumes both. Zbit page
-program/erase requires a fresh, stable ADC/PC5 voltage check and fails closed.
-
-### EFR32MG1
-
-The product reserves security and generic application NV separately. Direct
-USART0 access to external OTA storage and Gecko Bootloader-managed access are
-alternative owners of the same physical path.
-
-### EFR32MG21
-
-The product bounds raw board flash to `0x7C000..0x80000` and instantiates
-`SecurityStateJournal<PartitionFlash, { 8 * 1024 }>`. Its linker script keeps
-the same region out of the application image.
+The board exposes the raw chip flash as one token. The product bounds it to
+its partitions and constructs each journal (security state, Trust Center,
+child table, APS tables, Green Power, settings) on its own partition; its
+linker script keeps the same region out of the application image.
 
 ## Identity and reset order
 
@@ -457,18 +424,10 @@ reset-causing activation call.
 
 ## Hardware status
 
-The exact 2026-09-06 images are build/layout-tested. Separately, earlier nRF,
-ESP32, EFR32MG1, and deployed TLSR8258 security-persistence paths have hardware
-evidence.
-- BL702 XT-ZB1: join, replay commits and reset/resume succeed on hardware
-  (commit `6926796`); a signed OTA update installed by `bl702-boot` resumed
-  the network without rejoining (commit `8aeee49`).
-- PHY6252 PB-03F-Kit: journal writes and resume after reset are
-  hardware-validated (commits `3fb3f88`, `a375b23`); power-loss recovery is
-  not.
-- PHY6222, CC2340, and EFR32MG21 flash paths remain hardware-unverified.
-- Telink child-table persistence exists and passes host/target checks; complete
-  corrected-image child acceptance remains a router HIL gate.
+Journal persistence on the EFR32MG24 is recorded with the PMG24 network
+co-processor (`kufuchs1/pmg24_rust`). The hardware evidence of the removed
+backends (nRF52, ESP32, EFR32MG1/MG21, TLSR8258, BL702, PHY62x2, CC2340) is
+in the history at `09c8223`.
 
 ## Adding a backend
 

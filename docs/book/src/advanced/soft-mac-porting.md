@@ -31,22 +31,14 @@ Production status:
 
 | Backend | Uses `SoftMacCore` | Validation |
 |---|---|---|
-| BL702 | yes, via `Bl702SoftMac`; router `Bl702RouterMac` = `SoftMacCore<Bl702ParentRadioPhy, Parent<8, 8, 0>, 8>` (hardware auto-ACK, FP from the 32-entry M154 frame-pending table) | SED hardware-tested; `bl702-ed` and `bl702-router` build-, symbol- and host-tested only |
-| nRF52840/52833 | yes; sensors via `NrfSoftMac` (task-context ACK); always-on ED via `NrfIsrSoftMac` and router via `NrfRouterMac` = `SoftMacCore<NrfIsrRadioPhy, Parent<8, 8, 0>>` (RADIO-ISR Imm-Ack through TIMER0/PPI/SHORTS, HAL source-match FP, feature `nrf-isr-phy`) | nRF52833 DK: router joined ZHA, interviewed, reported as Router with neighbours/LQI and answered Mgmt_Lqi/Mgmt_Rtg, stable for over 10 minutes; ED and SED joined, were interviewed and resumed after reset (see the nRF platform guide); nRF52840 role images build-, layout- and symbol-checked only |
-| PHY6222/PHY6252 | yes, via `Phy6222SoftMac` (ISR Imm-Ack, `type Tx = AckWaitTx`) | hardware-tested on the PB-03F-Kit (PHY6252) with the previous `RadioPhy` API; the `type Tx`/in-place `receive` port is build- and layout-checked only; EVK images build/layout only; `phy6222-ed`/`pb03f-ed` build/layout/symbol only; routers rejected at link (XIP slot) |
-| TLSR8258 SED and always-on ED | yes, `TelinkMac` = `SoftMacCore<TelinkRadioPhy, EndDevice>` (`type Tx = FullTx`) | SED (ZHA join, interview, 30 s reporting, reset resume) and always-on ED `examples/telink-tlsr8258-ed` (ZHA join, interview, reset resume) hardware-tested; one unreproduced SED security-persistence panic is open; see the Telink platform guide |
-| TLSR8258 router | yes, `TelinkRouterMac` = `SoftMacCore<TelinkRadioPhy, Parent<8, 8, 0>>` | ZHA join, interview (Router, mains), reset resume and >18 min stable with the SVC stack guard intact hardware-tested; listed as a neighbour by other routers; 0 ACK timeouts and 0 channel-access failures; the HAL RX queue (16 slots) dropped frames during join/resume bursts; no child has joined through it yet |
-| CC2340R5 | yes, via `Cc2340SoftMac` (PBE CCA + TX + Imm-Ack wait, `type Tx = AckWaitTx`; RX decoded from the FIFO into the retained-RX slot) | build-, layout- and host-tested only; no hardware run since the migration; `cc2340-ed` build/symbol only; router rejected at link (36 KiB SRAM) |
-| ESP32-C6/H2 | yes, `EspSoftMac` = `SoftMacCore<EspRadioPhy, EndDevice>` (hardware auto-ACK; raw TX + software Imm-Ack window, `type Tx = AckWaitTx`; retained light sleep through `RadioPhy::sleep`/`wake`); router `EspRouterMac` = `SoftMacCore<EspRadioPhy, Parent<8, 8, 0>>` with Frame Pending set by the hardware auto-ACK | C6: router (ZHA join, interview, neighbours/LQI, >16 min stable), always-on ED (join, interview, reset resume) and SED (join, interview, reporting, reset resume) hardware-tested; no child has joined through the C6 router yet; light-sleep power not measured; H2 build-, layout- and symbol-checked only |
-| EFR32MG1 | yes, `Efr32Mac` = `SoftMacCore<Efr32RadioPhy, EndDevice, 1>` (FRC-IRQ software Imm-Ack, `type Tx = AckWaitTx`, in-place `receive`, extended-source fallback poll) | build-, layout-, symbol- and host-tested only; no hardware run since the migration; `efr32mg1-ed` build/layout/symbol only; router rejected at link (flash and SRAM) |
-| CC26x2/CC13x2 | yes, `Cc26x2SoftMac`; router `Cc26x2RouterMac` = `SoftMacCore<Cc26x2RadioPhy, Parent<8, 8, 0>, 8>` (RF core auto-ACK, Frame Pending from the RF core source-match tables, `type Tx = FullTx`: CSMA-CA, TX and ACK wait in the RF core) | ZBDongle-P (CC2652P): lab gates and router boot on hardware; ZHA join and children pending; CC2652P7 build/layout only |
-| EFR32MG22/MG21 | yes, `efr32s2::SoftMac` = `SoftMacCore<efr32s2::Phy>` (HAL software Imm-Ack while the receive window is polled, single-attempt CCA + TX + ACK wait, `type Tx = AckWaitTx`; in-place `receive`; extended-source fallback poll; radio resume after EM2 through `RadioPhy::wake`) | MG22 (BRD4183A): ZHA join, interview, reporting, journal resume and EM2 polling hardware-tested; MG21 on the ZBT-1: ZHA join, interview, Identify and journal resume lab-tested as an always-on End Device; BRD4181A image build-only |
+| EFR32MG24 | yes, `efr32s2::SoftMac` = `SoftMacCore<efr32s2::Phy>`; parent `efr32s2::RouterMac` = `SoftMacCore<efr32s2::Phy, Parent<8, 8, 0>, 8>` (HAL `isr-ack`: the FRC RX-done interrupt sends the Imm-Ack with Frame Pending from the HAL source-match table; single-attempt CCA + TX + ACK wait, `type Tx = AckWaitTx`) | router joined an EmberZNet network, passed the interview and resumed after a reset on BRD4187A and EK2703A; the PMG24 network co-processor (`kufuchs1/pmg24_rust`) runs `RouterMac` as coordinator. See the [EFR32MG24 guide](../platform-guides/efr32.md) |
+| mock | `mock::Mac` (own `MacDriver`) | host tests only |
 
-Every production backend now runs on the core. The TLSR8258 router is the
-first shipped image on the core's parent role. Its `PENDING` capacity is 0:
-the HAL's ISR ACK path owns the Frame Pending source-match table, which the
-core arms through `RadioPhy::set_ack_frame_pending` because
-`hardware_auto_ack` is set.
+The backends of the removed chips, and their porting records, are listed
+with their paths at `09c8223` in `docs/PORTING.md`. The EFR32MG24 parent's
+`PENDING` capacity is 0: the HAL's ISR ACK path owns the Frame Pending
+source-match table, which the core arms through
+`RadioPhy::set_ack_frame_pending` because `hardware_auto_ack` is set.
 
 ## What the PHY must implement
 
@@ -77,7 +69,7 @@ write `frame.buffer_mut()` and then call `frame.set_len(len, lqi)`. Don't
 build a `PhyRxFrame` on the stack and return it: before this API, every
 received frame was moved through the PHY future, `listen` and `accept`, and
 these 127-byte copies made `listen` the largest MAC stack frame on every
-target (736 B on nRF, 976 B on BL702, 1,480 B on CC2340). `PhyRxFrame` is
+target (736–1,480 B on upstream's chips). `PhyRxFrame` is
 `Copy`, so a PHY that parks frames can still hand them over with
 `*frame = parked`. Lab binaries that call a driver outside the core can start
 from `PhyRxFrame::EMPTY`.
@@ -95,19 +87,19 @@ let router = SoftMacCore::<MyPhy, Parent<8, 8, 8>, 8>::new_custom(phy, pib)?;
 Each slot costs 127 B in the MAC struct.
 
 Keep the constructor `#[inline(never)]` if the composition root stores the
-MAC in an Embassy task future (see `NrfRadioPhy::into_soft_mac`). Otherwise
+MAC in an Embassy task future (see `efr32s2::Phy::into_soft_mac`). Otherwise
 the main task's stack frame grows by the size of the core.
 Even then, the constructor's `Result`, the unwrapped MAC and the
 `ZigbeeDevice` builder are temporaries in the async `main` poll frame, which
-stays live under every later call. The PHY62x2 composition roots build the
-MAC and the device in a non-inlined `build_device` function that returns the
-`ZigbeeDevice`; this saved 1,008 B of `stack` per image. Prefer
+stays live under every later call. Build the MAC and the device in a
+non-inlined `build_device` function that returns the `ZigbeeDevice` (about
+1 KB of `stack` per image on upstream's chips). Prefer
 `DeviceBuilder::build_into(slot)` inside that function: `build()` returns the
-device by value through a device-sized assembly frame (24 KB on nRF52840).
-The slot can be a `StaticCell` (ESP32) or a `MaybeUninit` local of the task
-future (nRF52, BL702), which adds no static RAM when the future already holds
-the device. The same applies to a large product profile (BL702's OTA
-profile): build it in a non-inlined helper into a future-local slot.
+device by value through a device-sized assembly frame (24 KB on one upstream
+image). The slot can be a `StaticCell` or a `MaybeUninit` local of the task
+future, which adds no static RAM when the future already holds the device.
+The same applies to a large product profile: build it in a non-inlined
+helper into a future-local slot.
 
 ## Optional capabilities
 
@@ -119,21 +111,21 @@ that path needs.
 | `type Tx =` | the PHY implements | the core keeps |
 |---|---|---|
 | `zigbee_mac::SoftwareTx` | `try_transmit` (one CCA + TX) and `send_ack` | CSMA-CA, ACK wait, retries |
-| `zigbee_mac::AckWaitTx` | `try_transmit_acknowledged(frame)`: one CCA + TX + Imm-Ack wait in the ISR or radio core. Returns `Ok(Some(ack))`, `Ok(None)` when no ACK arrived, or `ChannelBusy`. Used by EFR32, PHY62x2, CC2340 (PBE) and ESP32-C6/H2 (raw TX plus a software ACK window: esp-radio 0.17 has no usable CCA or retry engine). | CSMA-CA backoffs, retries |
-| `zigbee_mac::FullTx` | `transmit_offloaded(frame, ack_requested, TxParams)`: the complete CSMA-CA, ACK wait and retry sequence. `TxParams` carries `macMaxCSMABackoffs`, `macMinBE`, `macMaxBE` and `macMaxFrameRetries`. Used by TLSR8258. | nothing |
+| `zigbee_mac::AckWaitTx` | `try_transmit_acknowledged(frame)`: one CCA + TX + Imm-Ack wait in the ISR or radio core. Returns `Ok(Some(ack))`, `Ok(None)` when no ACK arrived, or `ChannelBusy`. Used by the EFR32MG24. | CSMA-CA backoffs, retries |
+| `zigbee_mac::FullTx` | `transmit_offloaded(frame, ack_requested, TxParams)`: the complete CSMA-CA, ACK wait and retry sequence. `TxParams` carries `macMaxCSMABackoffs`, `macMinBE`, `macMaxBE` and `macMaxFrameRetries`. Used by none of the kept backends (upstream: TLSR8258). | nothing |
 
 The unused methods keep their `Unsupported` defaults.
 
 | item | default | use it when |
 |---|---|---|
-| `const POLL_RESPONSE_WAIT_US` | 30 ms | How long to wait for indirect data after an ACK with FP=1. nRF uses 1.5 s, the value proven on hardware with the legacy MAC. |
-| `fn poll_response_wait_us(&self)` | `POLL_RESPONSE_WAIT_US` | Runtime override of the data-poll window only (association keeps the constant). `EspRadioPhy::with_poll_response_wait_us` sets it from product configuration; the H2 thermometer uses 32 ms (`poll_response_wait_ms`, 802.15.4 macMaxFrameTotalWaitTime = 1986 symbols = 31.8 ms) instead of the ESP backend's 250 ms. |
+| `const POLL_RESPONSE_WAIT_US` | 30 ms | How long to wait for indirect data after an ACK with FP=1. |
+| `fn poll_response_wait_us(&self)` | `POLL_RESPONSE_WAIT_US` | Runtime override of the data-poll window only (association keeps the constant), for a product that configures it; 802.15.4 macMaxFrameTotalWaitTime is 1986 symbols = 31.8 ms. |
 | `const POLL_EXTENDED_FALLBACK` | `false` | Retry an empty short-source poll once with the EUI-64. EmberZNet parents queue a Rejoin Response or Transport-Key by EUI-64. Only join and rejoin polls (`mlme_poll`, `mlme_poll_timeout`) do this; the joined device's steady-state poll (`mlme_poll_joined`) sends one short-source Data Request. |
-| `const DEFAULT_TX_POWER_DBM` | `0` | The `phyTransmitPower` that a default-PIB MLME-RESET restores. CC2340 uses its 5 dBm product default, ESP32-C6/H2 the 10 dBm esp-radio default. Otherwise NWK's cold-start reset drops the radio to 0 dBm. |
+| `const DEFAULT_TX_POWER_DBM` | `0` | The `phyTransmitPower` that a default-PIB MLME-RESET restores. `efr32s2::Phy<D>` takes it from its `DEFAULT_TX_DBM` parameter. Otherwise NWK's cold-start reset drops the radio to 0 dBm. |
 | `set_ack_frame_pending(src, on)` / `clear_ack_frame_pending()` | `Unsupported` / no-op | A parent with `hardware_auto_ack` must arm FP in the hardware or ISR source-match table. |
 | `const POLL_ACK_REPORT` | `PollAckReport::Unknown` | How exactly a `hardware_auto_ack` parent's `PhyRxFrame::acked_without_frame_pending` marks report each poll's ACK decision to the host (`MlmeDataRequestIndication::ack_frame_pending`, ZRHP `EVT_CHILD_POLL`): `Exact` (marked FP = 0, unmarked FP = 1, a poll whose decision was lost is dropped), `MarkedClear` (only a mark is a value) or `Unknown`. A mark that can be wrong, even in a race, means `Unknown`. The marks drive the NWK hold whatever the level; the software ACK path always knows its decision. Per parent: the table below. |
 | `sleep()` / `wake()` | `Ok(())` | Radio power-down between polls. `SoftMacCore::wake` re-applies channel, power and filter. |
-| `set_rx_on_when_idle(on)` | no-op | The radio keeps its receiver (or receive IRQ path) armed between operations. Called on `macRxOnWhenIdle` changes and on full reconfiguration after wake. Telink uses it to switch its IRQ-driven RX/ACK path. |
+| `set_rx_on_when_idle(on)` | no-op | The radio keeps its receiver (or receive IRQ path) armed between operations. Called on `macRxOnWhenIdle` changes and on full reconfiguration after wake. A radio with an IRQ-driven RX/ACK path can switch it here. |
 
 The core selects the transmit path through the sealed `TxOffload` trait
 implemented by the three marker types. Do not write
@@ -148,19 +140,16 @@ defaults; existing PHYs add one line, e.g. `type Tx = zigbee_mac::SoftwareTx;`.
 
 ### ACK generation
 
-The 192 µs turnaround cannot be met from task context on several chips; PHY62x2
-measured 260–450 µs. A chip that can acknowledge in hardware or in an ISR
+The 192 µs turnaround cannot be met from task context on several chips (one
+upstream chip measured 260–450 µs). A chip that can acknowledge in hardware or in an ISR
 must do it there and report `hardware_auto_ack = true`. The core then never
 calls `send_ack`, and a parent arms Frame Pending through
 `set_ack_frame_pending`.
 
 The task-context `send_ack` exists only for radios without any such path.
-The nRF sensor image (`NrfSoftMac`) still uses it. The nRF router and always-on
-ED use `NrfIsrRadioPhy` instead: RADIO END is captured into TIMER0, and the
-DISABLED ISR classifies the frame and arms a TIMER0 compare that triggers TXEN
-through PPI, 129 µs after END (Nordic's `nrf_802154` budget: 192 µs minus
-40 µs ramp-up minus 23 µs END latency). An ISR that runs too late abandons the
-ACK and counts it in `acks_late`.
+The EFR32MG24 HAL acknowledges in the FRC RX-done interrupt (feature
+`isr-ack`); an ISR that runs too late must abandon the ACK rather than send
+it after the turnaround.
 
 A busy `send_ack` is not fatal. The originator simply retransmits.
 
@@ -197,7 +186,7 @@ caller's stack. For the same reason, MAC procedures that take a request or
 frame by value, the `TxOffload` hooks and `csma` are written as
 `fn … -> impl Future { async move { … } }` rather than `async fn` (an
 `async fn` stores its arguments twice). `SoftwareTx` is the exception: its
-`async fn` form inlines better into the nRF main task.
+`async fn` form inlined better into an upstream main task.
 
 ## Router / parent role
 
@@ -226,8 +215,8 @@ that bit:
 
 | ACK path | `hardware_auto_ack` | FP source | `PENDING` |
 |---|---|---|---|
-| Hardware or ISR auto-ACK (CC26x2 RF core, TLSR8258, BL702 router, nRF52 `NrfIsrRadioPhy`, EFR32 Series 2 routers with `isr-ack`) | `true` | HAL source-match table, armed through `RadioPhy::set_ack_frame_pending` | `0` |
-| Radio auto-ACK, FP decided in the RX_DONE interrupt (ESP32-C6/H2) | `true` | `zigbee_mac::ack_pending` table, consulted by the esp-radio `ieee802154-ack-pending` hook before the ACK goes out, armed through `RadioPhy::set_ack_frame_pending` | `0` |
+| Hardware or ISR auto-ACK (the EFR32MG24 with `isr-ack`) | `true` | HAL source-match table, armed through `RadioPhy::set_ack_frame_pending` | `0` |
+| Radio auto-ACK, FP decided in an RX-done hook | `true` | `zigbee_mac::ack_pending` table, consulted by the hook before the ACK goes out, armed through `RadioPhy::set_ack_frame_pending` | `0` |
 | Task-context software ACK | `false` | core `PENDING` table; the core passes FP to `send_ack` | ≥ the child count |
 
 Never let both decide. In the task-context design, the HAL must not
@@ -277,130 +266,67 @@ nothing is kept per child.
 | Parent PHY | Source of truth | Where the decision travels | Residual race | `POLL_ACK_REPORT` | Validation |
 |---|---|---|---|---|---|
 | EFR32 Series 2 (`efr32s2-hal` `isr-ack`) | FP bit the FRC interrupt writes into its ACK | bit 7 of the RX queue record's length byte | none | `Exact` | host-tested; the stale-poll fix is HIL-proven on a Dongle Max (#23) |
-| ESP32-C6/H2/C5 (`esp-parent`) | FP returned by the RX_DONE `ack_pending` hook | `ack_pending::PollAckLog` (source, sequence, FP) in reception order, taken when the poll is dequeued | none: a poll whose entry was overwritten, or whose retransmission was acknowledged the other way (the first copy may have been dropped), is dropped like a poll the receive queue dropped | `Exact` | host-tested |
-| CC26x2/CC13x2 (`cc26x2`) | the RF core's appended source-match index (`rxConfig.bAppendSrcInd`): auto-pend sets FP from the same match, and the HAL keeps every enabled entry pending | `cc26x2_hal::rf::RxInfo::source_matched` → `PhyRxFrame` | none: the RF core's own per-frame result | `Exact` | host-tested, build-checked; not hardware-tested |
-| nRF52833/nRF52840 `NrfIsrRadioPhy` (`nrf-isr-phy`) | FP the RADIO handler writes into the ACK DMA image (`nrf_ack::classify`) | bit 7 (reserved) of the slot's PHR byte (`nrf_ack::committed_phr`) | none: the decision and the slot commit share one critical section | `Exact` | host-tested, build-checked; not hardware-tested |
-| TLSR8258 (`tlsr8258-hal` RX-completion ACK) | FP the `.ram_code` ACK path matched (`poll_ack_parsed`); recorded once the parent MAC calls `Radio::record_poll_acks`, so end-device images compile it out | bit 7 of `ReceivedFrame`'s length byte | none. Polls the ACK path cannot match (no PAN ID compression) always get FP = 0 and are not marked, so arming could never release them | `MarkedClear`: an unmarked poll may be such a poll, or one the path declined to acknowledge | host-tested, build- and stack-gate-checked; not hardware-tested |
-| BL702 router (`Bl702ParentRadioPhy`) | derived: the M154 reports no per-frame FP, so the interrupt evaluates the mirror of the M154 table when it copies the poll; `set_ack_frame_pending` first queues the frames completed under the old table | the ring's `PhyRxFrame` | a poll whose reception straddles a table update that arms its source can be reported FP = 1 although the M154 sent FP = 0, and is served at once (the earlier behaviour); the reverse only delays a frame by one poll | `Unknown`: the race can mark either way | host-tested, build- and stack-gate-checked; the parent path has not run on hardware |
-| EFR32 Series 1, PHY6222, CC2340 | no Frame Pending table: every Imm-Ack has FP = 0 | — | — | `Unknown` (never marked) | `set_ack_frame_pending` returns `Unsupported`, so arming indirect data and Association Responses fails explicitly: these parents cannot serve sleepy children. Their router builds are size probes that do not fit the part |
+| A radio whose interrupt cannot mark the frame | FP returned by an RX-done hook | `ack_pending::PollAckLog` (source, sequence, FP) in reception order, taken when the poll is dequeued | none: a poll whose entry was overwritten, or whose retransmission was acknowledged the other way, is dropped like a poll the receive queue dropped | `Exact` | host-tested |
+| A radio without a Frame Pending table | every Imm-Ack has FP = 0 | — | — | `Unknown` (never marked) | `set_ack_frame_pending` returns `Unsupported`, so arming indirect data and Association Responses fails explicitly: such a parent cannot serve sleepy children |
 
-### Role template (one example crate per board)
+The per-chip rows of the removed parents (ESP32, CC26x2, nRF52, TLSR8258,
+BL702, EFR32 Series 1, PHY6222, CC2340) are in the history at `09c8223`.
 
-EFR32 Series 2 (`examples/ha-connect-zbt1`, `examples/efr32mg2{1,2}-sensor`)
-is the reference layout for giving a board all three node roles:
+### Role template
 
-```text
-examples/<board>/        one crate, one bin per role
-  Cargo.toml             features ed | sed | router (mutually exclusive,
-                         compile_error! otherwise); default = the board's
-                         original role; [[bin]] required-features per role
-  src/platform.rs        shared startup: clocks, radio, PHY, LEDs, button, log
-  src/main.rs | ed.rs    AlwaysOnEndDeviceApp (router-app), end-device MAC
-  src/sed.rs | main.rs   sensor-sed-app lifecycle, EM2 between polls
-  src/router.rs          ParentRouterApp (router-app/router), parent MAC
-products/<board>/        identity, policy, flash layout, journals per role
-  src/lib.rs             manufacturer/model, role-specific modules behind
-                         features
-  src/journal.rs         security-counter journal with a role tag
-  src/router.rs          durable child and APS tables (router only)
-  link/memory.x          app | router tables | security journal partitions
-```
+Upstream gave each board one example crate with a bin per role and a
+product crate with the identity, policy, flash layout and per-role
+journals (history at `09c8223`). This repository builds no image; the PMG24
+board, product and network co-processor image are in `kufuchs1/pmg24_rust`.
+Rules that make a composition safe:
 
-TLSR8258 keeps one crate per role (`examples/telink-tlsr8258-{sensor,ed,router}`)
-instead of one crate with role bins. Its build script, post-link layout gates,
-LOW32K retention features and CI cache are keyed on the crate and bin name.
-The product crate (`products/tlsr8258-tb04`) still owns the identity, role
-tags and partitions, through the `sensor`, `end-device` and `router` features.
-
-Rules that make the template safe to copy:
-
-- **MAC type per role.** The end-device bins use the end-device MAC type,
-  for example `SoftMacCore<Phy, EndDevice>`. The router bin uses the
-  parent-role alias, for example `efr32s2::RouterMac = SoftMacCore<Phy,
-  Parent<8, 8, 0>>` (PENDING = 0 because the HAL owns Frame Pending). Only the router enables `zigbee-runtime/router` and
-  `router-app/router`.
-  `tools/check-role-symbols.sh leaf|parent` checks every linked image in CI.
-- **Role tag in the security journal.** Each new role image writes its own
-  tag: ROUTER `0x5201`, END_DEVICE `0x5202`, SED `0x5203`. The board's
-  original image (the EFR32MG2x sensor SED, the ZBT-1 always-on ED) writes
-  none, so its journal records are unchanged. When the role changes
-  across a reflash, the image keeps the frame-counter limits, clears the
-  commissioned network state and joins again, so it never reuses a counter.
-  A tagged image treats an untagged (legacy) record as a foreign role. A
-  legacy image selects no tag: it resumes whatever state it finds and
-  rewrites the previous tag. Leave the network before switching back to a
-  legacy image.
-- **Flash layout.** The product linker script owns the partitions. The child
-  and APS tables go between the application and the security journal. They
-  are sector-size generic, from `flash::Partition` and the
-  `zigbee_runtime::{child_journal, aps_journal}` journals. The partitions are
-  reserved in every role's linker script, so changing role never moves the
-  security journal.
+- **MAC type per role.** An end-device image uses the end-device MAC type,
+  for example `SoftMacCore<Phy, EndDevice>`. A router uses the parent-role
+  alias, for example `efr32s2::RouterMac = SoftMacCore<Phy, Parent<8, 8,
+  0>, 8>` (PENDING = 0 because the HAL owns Frame Pending). Only the router
+  enables `zigbee-runtime/router` and `router-app/router`.
+- **Role tag in the security journal.** Each role image writes its own
+  tag: ROUTER `0x5201`, END_DEVICE `0x5202`, SED `0x5203`. When the role
+  changes across a reflash, the image keeps the frame-counter limits, clears
+  the commissioned network state and joins again, so it never reuses a
+  counter. A tagged image treats an untagged (legacy) record as a foreign
+  role.
+- **Flash layout.** The product linker script owns the partitions. They are
+  sector-size generic, from `flash::Partition` and the `zigbee_runtime`
+  journals, and reserved in every role's linker script, so changing role
+  never moves the security journal.
 - **RAM.** A router holds `ZigbeeDevice<_, Router>` (about 19.8 KB on Cortex-M
   with the default tables) plus the main-task future. Put a linker `ASSERT`
-  on the stack floor. If the router does not fit, CI asserts that the link
-  fails; do not quietly shrink the tables. EFR32MG22 (32 KiB) is the example
-  of an image that does not fit.
+  on the stack floor. If the router does not fit, let the link fail; do not
+  quietly shrink the tables.
 - **Identity-only profiles.** A board without sensors (e.g. a USB stick) uses
-  the identity-only profiles of `sensor-sed-app`/`router-app`: Basic and
-  Identify. Add measured clusters only when the board has the hardware.
-- **Baselines.** Add one `tools/mac-footprint.py` IMAGES row per role bin.
-  Each new image gets its own baseline row. Existing images must not grow.
+  the identity-only profile of `router-app`: Basic and Identify. Add
+  measured clusters only when the board has the hardware.
 
 ## Measuring the footprint
 
-`tools/mac-footprint.py` builds every CI production image with CI's
-toolchains and flags, then measures the ELF:
+Upstream measured every image with `tools/mac-footprint.py` (history at
+`09c8223`): no `flash`, `data`, `bss`, task-pool, static `stack` or deepest
+MAC call chain growth against the parent commit. Without it:
 
-```bash
-# all images, or a regex subset
-python3 tools/mac-footprint.py build --keep-going --out target/mac-footprint/new efr32mg1
-python3 tools/mac-footprint.py report --out target/mac-footprint/new --json new.json
-python3 tools/mac-footprint.py compare tools/mac-footprint-baseline.json new.json
-```
-
-Before changing a backend, build its images at the parent commit. The
-committed baseline (see Firmware Size)
-also works, but drifts as unrelated work lands.
-
-`compare` exits non-zero if any of these grew:
-
-- `flash`, `data`, `bss` or `pool`;
-- `stack`, the static worst case;
-- `mac_chain`, the deepest call chain executing MAC code.
-
-`text`, `mac_code`, `mac_stack` and `mac_frame` are diagnostic only.
-`mac_stack` and `mac_frame` move whenever the inliner shifts a wrapper
-between the runtime and the MAC.
-
-To find growth:
-
-- `report -v` lists the deepest chains;
-- `cargo rustc --release -- -Zprint-type-sizes` shows future sizes;
-- `nm --size-sort` diffs show which symbols grew.
+- `llvm-size` and `nm --size-sort` diffs show which sections and symbols
+  grew;
+- `cargo rustc --release -- -Zprint-type-sizes` shows future sizes.
 
 ## Acceptance criteria for a migrated backend
 
 1. The backend contains no MLME/MCPS logic and no copies of `frames.rs`
    helpers. It contains only `RadioPhy`, `PlatformServices`, hardware
    bring-up and any chip-specific ISR ACK path.
-2. Every image of the platform meets `compare` against the parent commit.
-   No flash, `.data`, `.bss`, task-pool, `stack` or `mac_chain` growth is
-   allowed. Report exact deltas. Approved exception: the PHY62x2 images
-   may grow in `flash` only (approved at about +6.2–6.5 KB; +3.2–3.4 KB
-   on the slimmed core); their `data`, `bss`, `pool`, `stack` and
-   `mac_chain` must still not grow against the legacy MAC (see
-   Firmware size).
-   The same `flash`-only exception was approved for `efr32mg1-sensor`
-   (about +2.3 KB) in exchange for lower `stack`, `bss`, `pool` and
-   `mac_chain`.
-3. The tight budgets stay intact: EFR32MG1 has a 336 B margin (16,720 B,
-   after its `SoftMacCore` port; 16 B before) above its 16 KiB stack gate, and the TLSR8258 retained SVC stack has 256 B above its
-   8 KiB gate. Run the platform's layout checker.
+2. Every image of the platform keeps its size against the parent commit:
+   no flash, `.data`, `.bss`, task-pool or stack growth unless approved.
+   Report exact deltas.
+3. The image's stack and layout gates stay intact (for the PMG24,
+   `tools/mkimage.sh` and `verify-layout` in `kufuchs1/pmg24_rust`).
 4. Add host tests with a mock PHY for any new capability the backend
    relies on (see the `soft_mac.rs` tests for the `TestPhy` pattern).
-5. Pass `cargo fmt --check`, workspace clippy and tests, and build the
-   example with `--locked`.
+5. Pass `cargo fmt --check`, workspace clippy and tests (`ci/check.sh`),
+   and build the image with `--locked`.
 6. Hardware: commissioning, interview, reporting, rejoin and polling on the
    real board, with ACK timing confirmed by an independent sniffer for any
    new ACK path. Until that has run, report the backend as build-validated
@@ -411,8 +337,6 @@ To find growth:
 - **Orphan scan.** `MlmeScanRequest { scan_type: Orphan }` returns
   `Unsupported` on end devices. The builders and parsers exist in
   `frames.rs`.
-- **ED scan on nRF.** `NrfRadioPhy::energy_detect` returns `Unsupported`,
-  as the legacy `NrfMac` did, because embassy-nrf exposes no ED primitive.
 - **Hard-bounded poll.** `mlme_poll_timeout` (`SoftMacCore::poll_within`)
   checks the deadline after each Data Request and cuts the poll-response
   window at it (`poll_response_wait_us().min(remaining)`). A frame that
@@ -420,19 +344,12 @@ To find growth:
   for the next receive, because a radio that acknowledges in hardware or in
   its ISR has already acknowledged it. The Data Request transmit itself
   (CSMA-CA, ACK wait, retries) is not cancelled, so a poll can overrun the
-  deadline by at most one bounded transmit. EFR32MG1 relies on this
-  (its legacy timer-cancelled poll is gone): a late frame its FRC IRQ has
-  already acknowledged stays in the driver's RX buffer for the next
-  `receive`. The TLSR8258 PHY's operations are bounded busy-waits.
-- **Per-backend diagnostics counters.** EFR32 Series 2 only logs the last
-  hardware error with the RAC state and synth diagnostics
-  (`efr32s2::Phy`); EFR32MG1
-  keeps only the driver's FRC-IRQ software-ACK counters
-  (`Efr32RadioPhy::software_ack_snapshot`); the core
-  exposes only `dropped_command_events()`. The TLSR8258 images keep the HAL's
-  `tlsr8258_hal::radio::rx_diagnostics()`; the router also reports
-  `dropped_command_events()` as its command-queue overflow. The other ACK and
-  queue counters of the removed hand-written router MAC stay 0 in the
-  router's retained `JoinMetrics`, whose layout is unchanged.
+  deadline by at most one bounded transmit. A late frame the EFR32MG24's
+  FRC interrupt has already acknowledged stays in the HAL's RX queue for the
+  next `receive`.
+- **Per-backend diagnostics counters.** The EFR32MG24 backend only logs the
+  last hardware error with the RAC state and synth diagnostics
+  (`efr32s2::Phy::last_error`); the core exposes only
+  `dropped_command_events()`, the command-queue overflow.
 - **Hardware security offload** is not modelled. Every backend uses software
   CCM* over the AES provider.

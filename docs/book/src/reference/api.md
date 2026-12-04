@@ -59,11 +59,12 @@ Reusable always-on End Device, router, and coordinator lifecycle.
 | `TrustCenterCoordinatorApp` | `Router` | Coordinator requirements plus `TrustCenterDeviceStore`, `trust-center` |
 
 `ParentMacDriver` is implemented by the shared `SoftMacCore<P, Parent<..>>`
-role and host-only `mock::Mac`; both advertise router but not coordinator
-capability. The only current production parent-router composition is the
-TLSR8258 router on `TelinkRouterMac` (`SoftMacCore<TelinkRadioPhy,
-Parent<8, 8, 0>>`), while Coordinator/Trust-Center server frontends remain
-mock-only.
+role and host-only `mock::Mac`; both advertise router capability, and the
+parent role advertises coordinator capability only with the `zigbee-mac`
+feature `pan-coordinator`. The only production parent MAC is the EFR32MG24
+`RouterMac` (`SoftMacCore<efr32s2::Phy, RouterRole, ..>`); the PMG24 network
+co-processor (`kufuchs1/pmg24_rust`) composes `TrustCenterCoordinatorApp` on
+it.
 
 Each frontend provides:
 
@@ -154,10 +155,9 @@ Profiles own endpoint declarations, cluster composition, reporting defaults,
 and measurement-to-ZCL conversion.
 
 Capacity features are independent of role and protocol behavior.
-`compact-single-endpoint` keeps two application endpoint slots and four
-reporting entries. It is currently selected by the EFR32MG1 TRÅDFRI,
-TLSR8258 TB-04 (sensor and router), PHY62x2 EVK and PB-03F-Kit products after
-profile-capacity assertions.
+The `ncp-capacity` features size the tables for a coordinator network
+co-processor; the small-flash capacity features of the removed products are
+in the history at `09c8223`.
 
 ### Persistence
 
@@ -191,25 +191,22 @@ compatibility default.
 | `zigbee-zcl` | foundation commands, clusters, reporting, OTA cluster |
 | `zigbee-bdb` | commissioning and steering/formation policy |
 | `zigbee-runtime` | integration, profiles, event/tick processing, persistence and OTA plumbing |
-| `zigbee` | umbrella re-exports (`aps`, `bdb`, `crypto`, `mac`, `nwk`, `runtime`, `types`, `zcl`, `zdo`) plus `coordinator`, `router`, and `trust_center` data structures |
-| `mcuboot-image` | `no_std` MCUboot-compatible image header/TLV + ECDSA P-256 verification, overwrite-only install, and the OTA `SlotWriter` `FirmwareWriter` (feature `firmware-writer`) |
+| `zigbee-gp` | Green Power proxy and sink tables and frame handling |
 
 Protocol crates do not depend on boards, products, vendor SDKs, logging
 transports, or platform diagnostics.
 
 ## Platform, board, and product crates
 
-- `<chip>-hal`: generic mechanisms and radio/controller support.
-- `boards/<board>`: physical wiring and exclusive resources.
-- `products/<product>`: identity, profile, policy, linker, persistence, OTA.
-- `examples/<target-role>`: composition root.
-- `bootloaders/bl702-boot`, `bootloaders/cc2340r5-boot`: own boot loaders
-  built on `mcuboot-image`.
+- `efr32s2-hal`: the EFR32MG24 HAL, radio and Secure Engine support (the
+  only HAL in this repository).
+- `apps/router`: the shared router application (`router-app`).
 
-Sensor drivers are not part of this repository; they live in
-[zigbee-rs-drivers](https://github.com/faronov/zigbee-rs-drivers) behind the
-async `zigbee_sensor::Sensor` trait, and examples pull them as git
-dependencies pinned by revision.
+Boards, products and images live in the firmware repository
+(`kufuchs1/pmg24_rust`): the SONOFF Dongle-PMG24 board, its product
+(identity, policy, linker, persistence) and the network co-processor image.
+The removed HALs, boards, products, examples and boot loaders are listed with
+their paths at `09c8223` in `docs/PORTING.md`.
 
 See [Architecture](../getting-started/architecture.md) and the
 platform guides for concrete compositions.

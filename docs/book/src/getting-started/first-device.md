@@ -31,8 +31,10 @@ boards/<board>/             fitted pins and peripherals
 <chip>-hal/                 generic chip mechanisms
 ```
 
-`examples/<product-role>/main.rs` is the short composition root that wires
-the four layers.
+The image's `main.rs` is the short composition root that wires the four
+layers. This repository keeps the chip HAL, the MAC backend and the shared
+router application; the board, product and image of the only target (the
+SONOFF Dongle-PMG24) are in `kufuchs1/pmg24_rust`.
 
 ### 1. Chip HAL and MAC
 

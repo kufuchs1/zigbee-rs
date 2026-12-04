@@ -12,7 +12,7 @@ the sealed **`ParentMacDriver`** capability.
 └───────────────┬──────────────────────────┘
                 │ MacDriver trait
 ┌───────────────┴──────────────────────────┐
-│  MAC backends: esp / nrf / bl702 / …      │  platform-specific
+│  MAC backends: efr32s2 (EFR32MG24), mock  │  platform-specific
 └──────────────────────────────────────────┘
 ```
 
@@ -144,29 +144,23 @@ pub struct MacCapabilities {
 
 ## Available Backends
 
-zigbee-rs ships with MAC backends for a wide range of 802.15.4 radios.  Each
-backend is behind a Cargo feature flag:
+This repository keeps one real MAC backend, for the EFR32MG24, plus the
+host mock. Each backend is behind a Cargo feature flag:
 
 | Backend | Feature flag | MAC type | Current validation |
 |---|---|---|---|
-| ESP32-C6/H2/C5 | `esp32c6`, `esp32h2`, `esp32c5` | `EspSoftMac` = `SoftMacCore<EspRadioPhy>` | End Device; build-, layout- and host-tested since the move to `SoftMacCore` (legacy `EspMac` deleted); earlier commissioning/reporting evidence predates the move |
-| nRF52840/52833 | `nrf52840`, `nrf52833` | `NrfSoftMac` = `SoftMacCore<NrfRadioPhy>` (sensor); `NrfIsrSoftMac` and `NrfRouterMac` over `NrfIsrRadioPhy` with feature `nrf-isr-phy` (always-on ED, router) | End Device and Router; nRF52833 router hardware-tested with ZHA, see the nRF platform guide |
-| BL702 | `bl702` (+ `hardware-aes-bl702`) | `Bl702SoftMac` = `SoftMacCore<Bl702RadioPhy>` | End Device; XT-ZB1 commissioning, reset/resume, Idle sleep and OTA hardware-tested on one board (legacy lmac154 `Bl702Mac` removed) |
-| CC2340R5 | `cc2340` | `Cc2340SoftMac` = `SoftMacCore<Cc2340RadioPhy>` | End Device; build- and host-tested since the move to `SoftMacCore` (legacy `Cc2340Mac` deleted). The single-board radio bring-up, ZHA join, PBE frame filtering and hardware auto-ACK evidence predates the move. Entropy: radio ADC noise → health tests → CBC-MAC → AES-128 CTR_DRBG on `LAES` (lab-tested on one board); fails closed if seeding fails. |
-| TLSR8258 sensors | `tlsr8258` (+ `hardware-aes`) | `TelinkMac` = `SoftMacCore<TelinkRadioPhy>` | End Device; `telink` is a compatibility alias |
-| TLSR8258 router | `tlsr8258` (+ `hardware-aes`) | `TelinkRouterMac` = `SoftMacCore<TelinkRadioPhy, Parent<8, 8, 0>>` | only production `ParentMacDriver`; advertises router but not coordinator; shared-core image build/layout-checked only |
-| PHY6222/PHY6252 | `phy6222` (+ `phy6222-diag`) | `Phy6222SoftMac` = `SoftMacCore<Phy6222RadioPhy>` | End Device; PB-03F-Kit (PHY6252) join, interview, reporting, resume and SRAM-ISR ACK timing hardware-tested; EVK images build/layout only |
-| EFR32MG1 | `efr32` (+ `hardware-aes-efr32mg1`) | `Efr32Mac` = `SoftMacCore<Efr32RadioPhy, EndDevice, 1>` | End Device; build-, layout- and host-tested since the move to `SoftMacCore` (legacy hand-written MLME deleted); earlier TRÅDFRI path evidence predates the move, real OTA install open |
-| EFR32MG22/MG21 | `efr32mg22`, `efr32mg21` | `efr32s2::SoftMac` = `SoftMacCore<efr32s2::Phy>` | End Device; MG22 (BRD4183A) ZHA join, interview, reporting, resume and EM2 polling hardware-tested; MG21 on the ZBT-1 joins ZHA as an always-on End Device (lab-tested); BRD4181A build-only |
+| EFR32MG24 | `efr32mg24` (+ `pan-coordinator` for a coordinator) | `efr32s2::SoftMac` = `SoftMacCore<efr32s2::Phy>`; `efr32s2::RouterMac` = `SoftMacCore<efr32s2::Phy, Parent<8, 8, 0>, 8>` | router joined an EmberZNet network, passed the interview and resumed after a reset on BRD4187A (20 dBm PA) and EK2703A (10 dBm PA); see the [EFR32MG24 guide](../platform-guides/efr32.md). The PMG24 network co-processor (`kufuchs1/pmg24_rust`) runs `RouterMac` as coordinator |
 | Mock | `mock` | `mock::Mac` | host-only `ParentMacDriver`; router/coordinator/Trust-Center tests |
 
-All real backends currently implement the End Device primitives. Only the
-shared `SoftMacCore` parent role (`SoftMacCore<P, Parent<..>>`, shipped as the
-TLSR8258 `TelinkRouterMac`) and `mock::Mac` implement the sealed
-`ParentMacDriver`. Both report
-`router: true` and `coordinator: false`; every other real backend uses
-`MacCapabilities::non_parent`. No production backend can currently advertise
-or construct a Coordinator/Trust-Center server path.
+The backends of the removed chips (ESP32, nRF52, BL702, CC2340, TLSR8258,
+PHY62x2, EFR32MG1, EFR32MG21/MG22, STM32WB) are listed with their paths at
+`09c8223` in `docs/PORTING.md`.
+
+The shared `SoftMacCore` parent role (`SoftMacCore<P, Parent<..>>`, shipped
+as the EFR32MG24 `RouterMac`) and `mock::Mac` implement the sealed
+`ParentMacDriver`. Both report `router: true`; the parent role reports
+`coordinator: true` only with the `pan-coordinator` feature. The end-device
+role uses `MacCapabilities::non_parent`.
 
 ### Shared software MAC: `SoftMacCore`
 
@@ -178,17 +172,15 @@ over a thin chip-specific `RadioPhy` (`zigbee-mac/src/phy.rs`) plus
 entropy). Optional behaviour is selected at compile time:
 
 - the `RadioPhy::Tx` marker type — `SoftwareTx` (software CSMA-CA/ACK
-  wait), `AckWaitTx` (ISR/radio waits for the Imm-Ack; PHY62x2) or `FullTx`
-  (HAL runs CSMA-CA, retries and ACK wait; TLSR8258);
+  wait), `AckWaitTx` (ISR/radio waits for the Imm-Ack; the EFR32MG24) or
+  `FullTx` (HAL runs CSMA-CA, retries and ACK wait);
 - the role parameter `R` — zero-sized `EndDevice`, or
   `Parent<EVENTS, ASSOC, PENDING>` (`zigbee-mac/src/soft_mac/parent.rs`) with
   beacon/orphan/association responses and indirect frame-pending;
 - the retained-RX depth `RX`.
 
-Every real backend now runs on `SoftMacCore`. See [Soft MAC Porting](../advanced/soft-mac-porting.md) for
-the `RadioPhy` contract and port status, and
-Firmware Size for the per-image MAC footprint
-measured by `tools/mac-footprint.py`.
+The EFR32MG24 backend runs on `SoftMacCore`. See [Soft MAC Porting](../advanced/soft-mac-porting.md) for
+the `RadioPhy` contract.
 
 ### Choosing a Backend
 
@@ -196,7 +188,7 @@ Enable exactly one backend in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-zigbee-mac = { path = "../zigbee-mac", features = ["esp32c6"] }
+zigbee-mac = { path = "../zigbee-mac", features = ["efr32mg24"] }
 ```
 
 The protocol and shared application remain platform-independent, but a port is
@@ -337,11 +329,11 @@ impl MacDriver for MyRadioMac {
 
 > **Tip:** For the end-device primitives (scan timing, CSMA-CA retry, ACK
 > waiting, poll handling), study the shared `SoftMacCore`
-> (`zigbee-mac/src/soft_mac.rs`) or the hand-written `efr32s2` backend.
+> (`zigbee-mac/src/soft_mac.rs`) and the `efr32s2` `RadioPhy`.
 > For the parent-side primitives — beacon response, association response, orphan realignment and
 > frame-pending indirect delivery — the in-tree references are the shared
 > `SoftMacCore` parent role (`zigbee-mac/src/soft_mac/parent.rs`, used by the
-> TLSR8258 router over `zigbee-mac/src/telink/radio_phy.rs`) and the host
+> EFR32MG24 `RouterMac` over `zigbee-mac/src/efr32s2.rs`) and the host
 > `mock::Mac`.
 
 ## MAC Primitives Reference
@@ -575,8 +567,8 @@ pub trait ParentMacDriver: MacDriver + sealed::SealedParent {}
 ```
 
 `ParentMacDriver` is implemented only by backends that can truthfully parent
-(the shared `SoftMacCore<P, Parent<..>>` role, used by the TLSR8258
-`TelinkRouterMac`, and the host `mock::Mac`). Because
+(the shared `SoftMacCore<P, Parent<..>>` role, used by the EFR32MG24
+`RouterMac`, and the host `mock::Mac`). Because
 its supertrait `sealed::SealedParent` can only be named inside `zigbee-mac`, the
 trait can be implemented **only by in-tree, reviewed MAC backends** — an
 arbitrary downstream crate cannot forge the capability to unlock router

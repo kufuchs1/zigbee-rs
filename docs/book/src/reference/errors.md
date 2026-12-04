@@ -83,67 +83,29 @@ Returned by the beacon frame builder.
 | `FrameTooLong` | The frame would not fit the 125-byte MAC frame buffer |
 | `InvalidParameter` | Invalid source address / broadcast PAN, or too many pending addresses |
 
-### `radio::Error` (platform-specific)
+### `radio::Error` (EFR32MG24 backend)
 
-Some radio backends keep a driver-level `radio::Error` enum below their MAC
-adapter. The nRF52, BL702 and Telink `RadioPhy` implementations
-(`nrf/radio_phy.rs`, `bl702/radio_phy.rs`, `telink/radio_phy.rs`) report
-`PhyError` / `MacError` directly and have no public backend error enum.
+**Crate:** `efr32s2-hal` · **File:** `radio.rs`
 
-#### CC2340 backend (`cc2340/driver.rs`)
+The xG24 radio driver reports its own `radio::Error`. The `zigbee-mac`
+backend (`efr32s2.rs`) keeps the last one for diagnostics
+(`Phy::last_error`) and maps it to the shared `PhyError`; `SoftMacCore`
+maps that to `MacError`.
 
-| Variant | Meaning |
-|---------|---------|
-| `InvalidChannel` | Channel is outside IEEE 802.15.4 channels 11–26 |
-| `InvalidFrame` | Frame is empty or exceeds the 125-byte FCS-free limit |
-| `InvalidTxPower` | Requested TX power is outside the TI TX power table range |
-| `FirmwareUnavailable` | `CC2340_SDK_DIR` was not available at build time |
-| `ClockTimeout` | Radio clocks or the HFXT oscillator did not become ready |
-| `FirmwareImageTooLarge` | A radio firmware image does not fit the TOPsm RAM |
-| `RadioConfigUnavailable` | TI IEEE PHY configuration was not imported |
-| `FactoryTrimUnavailable` | Required per-die FCFG trim data is unavailable |
-| `SynthConfigInvalid` | Synthesizer configuration is invalid (e.g. zero frequency) |
-| `SynthTimeout` | Synthesizer divider did not complete |
-| `RadioReadyTimeout` | PBE/MCE/RFE TOPsm startup did not complete |
-| `ChannelBusy` | CCA indicated a busy channel |
-| `NoAck` | No acknowledgement from the receiver |
-| `RxTimeout` | Receive operation ended without a frame |
-| `CrcError` | Received frame failed CRC check |
-| `FifoOverflow` | PBE reported an RX/TX FIFO error or insufficient space |
-| `MalformedFrame` | RX FIFO entry or metadata layout was invalid |
-| `LinkQualityUnavailable` | RX entry carried no usable RSSI, so no LQI can be derived |
-| `OperationTimeout` | A PBE operation or hard stop did not complete in time |
-| `PbeError(code)` | PBE returned an unclassified `ENDCAUSE` value |
-| `HardwareError` | Radio hardware fault |
+| Variant | `PhyError` | Meaning |
+|---------|------------|---------|
+| `ChannelBusy` | `ChannelBusy` | CSMA-CA gave up (`CHANNEL_ACCESS_FAILURE`) |
+| `FrameTooLong` | `FrameTooLong` | The frame is longer than 125 bytes (the 127-byte PSDU without FCS) |
+| `InvalidChannel` | `InvalidChannel` | Not an O-QPSK channel (11–26) |
+| `NoAck` | `Hardware` | No matching acknowledgement within `macAckWaitDuration` |
+| `Shutdown` | `Hardware` | The radio state machine did not leave `SHUTDOWN` after init |
+| `SynthLock` | `Hardware` | The synthesizer did not finish calibration or lock in time |
+| `TxTimeout` | `Hardware` | The frame controller did not report TX completion in time |
+| `Unsupported` | `Unsupported` | No validated register tables for this die and crystal |
 
-#### EFR32MG1 / EFR32MG21 / PHY6222 backends
-
-`efr32/driver.rs`, `efr32s2/driver.rs` and `phy6222/driver.rs` share the same
-variant set:
-
-| Variant | Meaning |
-|---------|---------|
-| `CcaFailure` | Clear Channel Assessment failure — channel is busy |
-| `HardwareError` | TX/RX hardware error or inconsistent engine state |
-| `InvalidFrame` | Frame too long or too short |
-| `CrcError` | Received frame failed CRC check |
-| `NotInitialized` | Radio driver has not been initialized |
-| `RxTimeout` | RX timeout — no frame received |
-
-#### ESP32 backend (`esp/radio_phy.rs`)
-
-`EspRadioPhy` reports the shared `PhyError`; `SoftMacCore` maps it to
-`MacError`. `esp_radio::ieee802154::Error` is translated as:
-
-| `esp-radio` error | `PhyError` | Meaning |
-|---------|---------|---------|
-| `Busy` | `ChannelBusy` | A previous TX or hardware ACK is still on air; the core backs off again |
-| `Incomplete`, `BadInput` | `FrameTooLong` | Invalid IEEE 802.15.4 frame length |
-| `Sleeping` | `Hardware` | The radio was used without `RadioPhy::wake` |
-
-Energy detection returns `PhyError::Unsupported`. Light-sleep entry is vetoed
-with `SuspendError` while RX-on-when-idle, promiscuous mode or parked frames
-require the radio.
+The error tables of the removed radio backends (nRF52, ESP32, BL702,
+Telink, CC2340, PHY62x2, EFR32MG1/MG21/MG22) are in the history at commit
+`09c8223`; `docs/PORTING.md` describes how to add a backend again.
 
 ---
 

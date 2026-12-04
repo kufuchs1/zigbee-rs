@@ -24,24 +24,22 @@ exact-image rerun of the freshly measured binaries.
 
 | role | software status | embedded evidence | remaining gate |
 |---|---|---|---|
-| sleepy End Device | steering, persisted resume/rejoin, ED timeout, polling, reporting, reset and OTA lifecycle are host-tested | all real backends currently compose as End Devices; current release images build/layout-test as listed in `BUILD.md` | exact-image security/power/interoperability acceptance per release |
-| receiver-on End Device | typed non-parent composition and continuous receive path are host-tested | nRF52840 release image builds | complete HIL acceptance |
+| sleepy End Device | removed in the PMG24 prune (`8b75a517`, see `docs/PORTING.md`) | — | — |
+| receiver-on End Device | typed non-parent composition and continuous receive path are host-tested | no image in this repository | product composition and HIL |
 | relay router | routing without child admission is compile-time separated and host-tested | no production image is currently composed; `mock::Mac` can host-test it | production backend/product composition and packet capture |
-| parent router | child admission, indirect delivery, timeout, reassignment, Leave cascade and durable DeviceLeft are host-tested | TLSR8258 `TelinkRouterMac` (the shared `SoftMacCore` parent role) is the only production parent MAC; its image builds and passes the layout and symbol gates; not yet hardware-tested on the shared core | corrected-image first-attempt child join plus power-cut lifecycle captures |
+| parent router | child admission, indirect delivery, timeout, reassignment, Leave cascade and durable DeviceLeft are host-tested | EFR32MG24 `RouterMac` (the shared `SoftMacCore` parent role) is the only production parent MAC; the router joined an EmberZNet network, passed the interview and resumed after a reset on BRD4187A and EK2703A (see the [EFR32MG24 guide](../platform-guides/efr32.md)) | first-attempt child join plus power-cut lifecycle captures |
 | distributed router | distributed formation, provisioned-key checks and persisted PAN restart are host-tested | no production hardware image is claimed | product composition and HIL |
-| coordinator / Trust Center | formation/restart, admission, install-code keys, application keys, Remove-Device and Network-Key rotation are host-tested | mock-only; no production backend advertises coordinator capability | production backend/product composition, multi-device HIL and certification |
+| coordinator / Trust Center | formation/restart, admission, install-code keys, application keys, Remove-Device and Network-Key rotation are host-tested | `RouterMac` advertises coordinator capability with the `zigbee-mac` feature `pan-coordinator`; the PMG24 network co-processor (`kufuchs1/pmg24_rust`) composes it and keeps its own evidence | multi-device HIL and certification |
 
 Unsupported role capabilities are absent at compile time. A backend that
 cannot provide association responses, pending transactions and indirect
 delivery cannot construct a parent router or coordinator.
 
-Only the shared `SoftMacCore<P, Parent<..>>` role (shipped as the TLSR8258
-`TelinkRouterMac`) and host `mock::Mac` implement the sealed
-`ParentMacDriver`. Both advertise `router: true` and
-`coordinator: false`; all other real backends use non-parent capability
-descriptors. The nRF52 `router` bins use the parent role as `NrfRouterMac`;
-the nRF52 `ed` bins are `AlwaysOnEndDeviceApp` on an end-device
-`SoftMacCore`, not Zigbee routers.
+Only the shared `SoftMacCore<P, Parent<..>>` role (shipped as the EFR32MG24
+`RouterMac`) and host `mock::Mac` implement the sealed
+`ParentMacDriver`. Both advertise `router: true`; the parent role advertises
+`coordinator: true` only with the `pan-coordinator` feature. The end-device
+`SoftMacCore` role uses the non-parent capability descriptor.
 
 ## Core R22 coverage
 
@@ -49,7 +47,7 @@ the nRF52 `ed` bins are `AlwaysOnEndDeviceApp` on an end-device
 |---|---|---|
 | NWK security | dual Network Keys, key sequence changes, outgoing reservations, RAM-only incoming NWK replay floors, durable incoming APS replay floors, key-retirement tombstones and fail-closed restore | target flash durability and power-cut tests remain per platform |
 | join and rejoin | centralized and distributed selection, secured-first persisted rejoin, centralized-only fallback and provisional-parent application gate | prior representative End Device hardware evidence exists; current exact-image and multi-router fallback captures remain open |
-| routing | route discovery/repair, relay, many-to-one, source routing, broadcast transactions and Link Status | Telink relay/Link Status have hardware evidence; broader topology HIL remains open |
+| routing | route discovery/repair, relay, many-to-one, source routing, broadcast transactions and Link Status | relay and Link Status had hardware evidence on removed backends (history at `09c8223`); EFR32MG24 topology HIL remains open |
 | maintenance | Network Report/Update, PAN conflict transition, address reassignment, Device Announce and authenticated lifecycle replay ordering | packet-level multi-router conflict tests remain open |
 | parent lifecycle | child table restore, timeout, indirect queue, poll delivery, Remove-Device, Leave cascade and journal-gated DeviceLeft (Update-Device carries no APS ACK; remote completion means submission) | sleepy-child power-cut and first-attempt interview HIL remain open |
 | APS | APS security, ACK tracking, fragmentation, groups, bindings, application keys, durable table snapshots and replacement-key replay retirement | interoperability and flash-endurance qualification remain product gates |
@@ -82,9 +80,9 @@ Crash-safe receive ordering is:
 Centralized joining with TCLK processing and distributed-security joining both
 remain implemented. `compact-single-endpoint` is likewise orthogonal to BDB:
 it reduces fixed product capacities to two application endpoints and four
-reporting entries without removing Zigbee behavior. The EFR32MG1 TRÅDFRI,
-TLSR8258 TB-04 sensor/router, PHY62x2 EVK and PB-03F-Kit products select it
-only after profile assertions.
+reporting entries without removing Zigbee behavior. No image in this
+repository selects it; the small-flash products that did are in the history
+at `09c8223`.
 
 ## Gates before a conformance claim
 
@@ -105,12 +103,9 @@ Shared sensor OTA activation is blocked on checkpoint failures and retains
 its product-selected wake deadline. Neither result closes the hardware gates
 above.
 
-Further TLSR8258 size optimization and 512 KiB OTA work are deferred. Removing
-artificial regression budgets does not waive physical memory or stack limits,
-introduce a TLSR OTA writer, or promote the experimental compiler into a
-release toolchain. Recorded ESP32-C6 regression-budget failures remain
-historical evidence, not current build blockers. Physical OTA-slot fit alone
-is still not hardware acceptance or a conformance claim.
+Removing artificial regression budgets does not waive physical memory or
+stack limits. Physical image fit alone is still not hardware acceptance or a
+conformance claim.
 
 See [`BUILD.md`](https://github.com/kufuchs1/zigbee-rs/blob/main/BUILD.md)
 for exact target commands and evidence.

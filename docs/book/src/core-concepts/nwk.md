@@ -189,7 +189,7 @@ The value becomes known-good at exactly these points:
 It is *unknown* on a factory-new device, after a full leave, after a legacy NV
 restore whose record predates the `NwkUpdateId` item, and after restoring a
 security-journal record that was itself migrated from a persistence format
-which never stored the value (the legacy ESP32 log-structured NV region, for
+which never stored the value (a legacy log-structured NV region, for
 instance). Legacy `save_state` writes the item only when the value is known and
 **deletes** it otherwise, and the journal encodes "unknown" rather than a known
 `0`, so a reboot cannot turn an unknown state into an authoritative `0`. Once
@@ -358,7 +358,7 @@ radio during the up to ~770 ms an RREQ relay used to block.
 | Originated Route Request | sent by the caller | `nwkcInitialRREQRetries` (3), `nwkcRREQRetryInterval` (254 ms) apart, same frame and MAC handle |
 | Route Request forward | after `2*R[2,128]` ms | `nwkcRREQRetries` (2), `nwkcRREQRetryInterval` (254 ms) apart, same frame and MAC handle |
 
-Deadlines are met to within one router loop slice (about 20 ms on TLSR8258)
+Deadlines are met to within one router loop slice
 plus the processing time of the frame in hand. When the table is full, a new
 relay evicts an entry that is already on air (ordinary retries before Route
 Request retries). An entry still waiting for its first transmission is never

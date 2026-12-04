@@ -39,13 +39,11 @@ construct or advertise any Router descriptor.
 
 Only the shared `SoftMacCore<P, Parent<..>>` role and host-only `mock::Mac`
 implement the sealed `ParentMacDriver`. The parent role advertises router
-capability but explicitly reports `coordinator: false`. The TLSR8258 router
-(`TelinkRouterMac` = `SoftMacCore<TelinkRadioPhy, Parent<8, 8, 0>>`) is the
-only shipped image that instantiates it; that image is build- and
-layout-checked, not yet hardware-tested on the shared core. All other real
-backends are non-parent End Device
-backends. No production backend currently advertises Coordinator or
-Trust-Center server support.
+capability, and coordinator capability only with the `zigbee-mac` feature
+`pan-coordinator`. The only real backend is the EFR32MG24
+(`efr32s2::RouterMac` = `SoftMacCore<efr32s2::Phy, Parent<8, 8, 0>, 8>`);
+the PMG24 network co-processor (`kufuchs1/pmg24_rust`) builds it with
+`pan-coordinator` and runs `TrustCenterCoordinatorApp` on it.
 
 ## Application frontends
 
@@ -100,33 +98,29 @@ steering with the policy backoff.
 
 | product | gesture | after Leave without a press |
 |---|---|---|
-| `examples/nrf52840-router`, `examples/nrf52833-sensor` (ED and router bins) | Button 1 short press requests commissioning; 3 s hold factory-resets | LED1 dark, waits |
-| `examples/telink-tlsr8258-router` | no button fitted on TB-04 | red LED solid, waits until power cycle |
-| `examples/mock-light` | simulated press in the host demo | waits |
+| a router with a button | short press requests commissioning; long hold factory-resets | waits |
+| a router without a button | none | waits until power cycle |
+| the PMG24 network co-processor | none: its host forms, opens and leaves the network over EZSP | waits for the host |
+
+The per-board gestures of upstream's examples are in the history at
+`09c8223`.
 
 ## Relay versus parent
 
-### nRF52840 / nRF52833
+### End device, relay and parent
 
-The `ed` bins (`nrf52840-ed`, `nrf52833-ed`) use:
+A receiver-on End Device uses:
 
 ```text
 AlwaysOnEndDeviceApp + EndDevice + NoChildren
 ```
 
-They are receiver-on End Devices and do not link routing, route maintenance,
-Link Status, child admission, pending transactions, or indirect delivery.
+It does not link routing, route maintenance, Link Status, child admission,
+pending transactions, or indirect delivery.
 
-The `router` bins (`nrf52840-router`, `nrf52833-router`) use `ParentRouterApp`
-over `NrfRouterMac` = `SoftMacCore<NrfIsrRadioPhy, Parent<8, 8, 0>>`. The
-RADIO ISR sends the Imm-Ack and sets Frame Pending from a HAL source-match
-table; see the nRF platform guide.
-
-### TLSR8258
-
-`TelinkRouterMac`, the shared `SoftMacCore` parent role over
-`TelinkRadioPhy`, supplies parent operations. The HAL's ISR ACK path keeps the
-Frame Pending source-match table. The product uses:
+A parent router uses `ParentRouterApp` over the parent MAC role (on the
+EFR32MG24, `efr32s2::RouterMac`; the HAL's FRC interrupt sends the Imm-Ack
+and sets Frame Pending from its source-match table):
 
 ```text
 ParentRouterApp + Router + PersistentChildren
@@ -156,8 +150,8 @@ rejected. The public BDB `D0..DF` key is for test/certification images only.
 - valid persisted coordinator state: restart the same PAN without re-forming
   or associating.
 
-`examples/mock-coordinator` host-tests both paths with finite initialization
-and steps.
+The `router-app` lifecycle tests host-test both paths with finite
+initialization and steps.
 
 Coordinator formation still requires a real entropy source and a
 `ParentMacDriver`. A platform must not return fake entropy or silently accept
@@ -232,17 +226,9 @@ without another submission within that boot; reboot may repeat the durable
 intent. The parent does not begin its own Leave/Rejoin until every child
 removal and local-send completion is checkpointed.
 
-TLSR8258 TB-04 partitions:
-
-```text
-0x70000..0x72000  APS binding/group/application-key table
-0x72000..0x74000  child table
-0x74000..0x76000  security state
-0x76000..0x78000  factory EUI/config
-```
-
-The nRF always-on End Device has only its security journal; it has no router
-or child storage.
+The partitions are a product decision; the PMG24 network co-processor keeps
+its journals at the top of flash (see
+[NV Storage](nv-storage.md#product-partitions)).
 
 Incoming NWK replay floors are RAM-only (see
 [NV Storage](nv-storage.md#incoming-nwk-replay-floors-are-ram-only)), so
@@ -279,9 +265,11 @@ still require independent packet captures and HIL.
 
 | product | validation |
 |---|---|
-| nRF52840 always-on End Device | builds, layout/role-symbol gates pass on `SoftMacCore<NrfRadioPhy>`; complete HIL acceptance open |
-| TLSR8258 parent router | recorded 436,072 B snapshot (2026-09-10) exceeded the then-enforced 430,080 B regression budget by 5,992 B; that artificial budget is no longer enforced, but the physical `0x70000` application boundary and journals remain protected; prior join, silent restart, Link Status, and NWK relay evidence exists; corrected-image first-attempt child join/interview open |
-| coordinator | finite formation/restart host-tested; no production hardware coordinator path claimed |
+| EFR32MG24 parent router | joined an EmberZNet network, passed the interview and resumed after a reset on BRD4187A and EK2703A (see the [EFR32MG24 guide](../platform-guides/efr32.md)); first-attempt child join/interview open |
+| coordinator | finite formation/restart host-tested; on hardware only through the PMG24 network co-processor, whose evidence is kept in `kufuchs1/pmg24_rust` |
+
+The validation records of upstream's nRF52 and TLSR8258 products are in the
+history at `09c8223`.
 
 Do not call a non-parent backend a router, and do not call a host-tested
 coordinator hardware-supported.
