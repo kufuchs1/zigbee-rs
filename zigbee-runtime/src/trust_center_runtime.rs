@@ -22,8 +22,9 @@ use core::mem;
 #[cfg(feature = "host-passthrough")]
 use heapless::Deque;
 use heapless::Vec;
+// Only the EZSP hashed link keys of the NCP build hand out raw keys.
 #[cfg(feature = "ncp-capacity")]
-use zigbee_aps::security::derive_ezsp_hashed_link_key_with;
+use zigbee_aps::security::{AesKey, derive_ezsp_hashed_link_key_with};
 use zigbee_aps::{
     ApsStatus,
     apsme::{
@@ -35,7 +36,7 @@ use zigbee_aps::{
         ApsmeUpdateDeviceIndication,
         ApsmeVerifyKeyIndication,
     },
-    security::{AesKey, ApsKeyType, ApsLinkKeyEntry, DEFAULT_TC_LINK_KEY},
+    security::{ApsKeyType, ApsLinkKeyEntry, DEFAULT_TC_LINK_KEY},
 };
 use zigbee_bdb::{
     attributes,

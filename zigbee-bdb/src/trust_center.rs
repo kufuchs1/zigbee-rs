@@ -1003,7 +1003,7 @@ fn constant_time_eq(left: &[u8; 16], right: &[u8; 16]) -> bool {
 }
 
 /// Whether `mask` marks slot `index` as holding a replacement key.
-fn pending_bit(mask: &[u32; PENDING_MASK_WORDS], index: usize) -> bool {
+fn pending_bit(mask: &[u32], index: usize) -> bool {
     let (word, bit) = pending_mask_position(index);
     mask.get(word).is_some_and(|bits| bits & bit != 0)
 }

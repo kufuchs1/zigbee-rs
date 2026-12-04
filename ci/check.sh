@@ -145,6 +145,8 @@ run cargo clippy --locked -p zigbee-zdo --target $THUMB --features router,host-p
 run cargo clippy --locked -p zigbee-bdb --all-targets --no-default-features
 run cargo clippy --locked -p zigbee-bdb --all-targets --no-default-features --features formation
 run cargo clippy --locked -p zigbee-bdb --all-targets --features ncp-capacity
+run cargo clippy --locked -p zigbee-bdb --all-targets --features trust-center
+run cargo clippy --locked -p zigbee-bdb --target $THUMB --features trust-center
 run cargo clippy --locked -p zigbee-bdb --all-targets --all-features
 run cargo clippy --locked -p zigbee-zcl --target $THUMB
 run cargo clippy --locked -p zigbee-gp --all-targets --no-default-features
@@ -170,6 +172,8 @@ run cargo clippy --locked -p zigbee-runtime --all-targets --no-default-features 
 run cargo clippy --locked -p zigbee-runtime --all-targets --no-default-features --features "$NCP_RUNTIME_ALL,ncp-capacity-compact"
 run cargo clippy --locked -p zigbee-runtime --all-targets --all-features
 run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
+run cargo clippy --locked -p zigbee-runtime --all-targets --features trust-center
+run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features journal-pre-erase,router
 
 # ---- Formatting and docs ---------------------------------------------------
 run cargo fmt --all --check
