@@ -106,9 +106,6 @@ run cargo build --locked -p router-app --target $THUMB --features router,green-p
 
 # ---- Clippy ---------------------------------------------------------------
 CLIPPY_HOST=(
-    "-p zigbee-gp --all-targets --no-default-features"
-    "-p zigbee-gp --all-targets --features sink"
-    "-p zigbee-gp --all-targets --all-features"
     "-p zigbee-runtime --all-targets"
     "-p zigbee-runtime --all-targets --no-default-features"
     "-p zigbee-runtime --all-targets --no-default-features --features $NCP_RUNTIME_ALL"
@@ -126,7 +123,7 @@ run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
 run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL" -- -D warnings
 run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER" -- -D warnings
 # Packages on the owner's lint table ([lints] workspace = true).
-OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-tests)
+OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo zigbee-bdb zigbee-zcl zigbee-gp zigbee-tests)
 for package in "${OPTED_IN[@]}"; do
     run cargo clippy --locked -p "$package" --all-targets
 done
@@ -158,6 +155,12 @@ run cargo clippy --locked -p zigbee-bdb --all-targets --no-default-features --fe
 run cargo clippy --locked -p zigbee-bdb --all-targets --features ncp-capacity
 run cargo clippy --locked -p zigbee-bdb --all-targets --all-features
 run cargo clippy --locked -p zigbee-zcl --target $THUMB
+run cargo clippy --locked -p zigbee-gp --all-targets --no-default-features
+for set in proxy sink channel-request involve-tc key-provisioning app-description pairing-search; do
+    run cargo clippy --locked -p zigbee-gp --all-targets --features "$set"
+done
+run cargo clippy --locked -p zigbee-gp --all-targets --all-features
+run cargo clippy --locked -p zigbee-gp --target $THUMB --all-features
 run cargo clippy --locked -p zigbee-tests --all-targets --all-features
 
 # ---- Formatting and docs ---------------------------------------------------

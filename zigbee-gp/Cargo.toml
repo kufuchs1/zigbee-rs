@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Zigbee Green Power (GP) proxy and sink building blocks for zigbee-rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 heapless = { workspace = true }
 zigbee-types = { path = "../zigbee-types" }
