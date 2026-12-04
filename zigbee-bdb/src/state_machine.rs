@@ -716,9 +716,7 @@ mod tests {
             0x43,
         )
         .with_dst_ieee(Some(DEVICE_IEEE))
-        .with_src_ieee(Some(TC_IEEE))
-        .with_multicast_control(None)
-        .with_source_route(None);
+        .with_src_ieee(Some(TC_IEEE));
         let [address_low, address_high] = NEW_ADDRESS.get().to_le_bytes();
         let payload = [u8::from(NwkCommandId::RejoinResponse), address_low, address_high, 0];
         let mut frame = [0_u8; 64];

@@ -189,11 +189,7 @@ impl<const N: usize> DerefMut for Secret<N> {
 /// returned from the NLDE-DATA.confirm primitive").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-zdo, zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust match every status and cast it with \
-              `as`, which a non-exhaustive enum forbids across crates; the switch belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum ApsStatus {
     /// Request executed successfully.
     Success              = 0x00,
@@ -286,11 +282,7 @@ impl From<ApsStatus> for u8 {
 /// APS addressing modes (Zigbee spec Table 2-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-zdo, zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust match every mode and cast it with `as`, \
-              which a non-exhaustive enum forbids across crates; the switch belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum ApsAddressMode {
     /// Indirect (via binding table).
     Indirect = 0x00,
@@ -426,27 +418,78 @@ pub enum NetworkKeyJoinMethod {
 
 /// APSDE-DATA.request TX options bitfield.
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-zdo, zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust build the options with struct literals; \
-              the switch to a constructor belongs to the integration step"
-)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one field per R22 TX option bit, which zigbee-zdo, zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust \
-              set by name; a bit set behind accessors belongs to the integration step"
-)]
 pub struct ApsTxOptions {
-    /// Request APS acknowledgement.
-    pub ack_request:             bool,
-    /// Enable fragmentation.
-    pub fragmentation_permitted: bool,
-    /// Include extended nonce in APS security frame.
-    pub include_extended_nonce:  bool,
-    /// Use APS-level security (link key encryption).
-    pub security_enabled:        bool,
-    /// Use NWK key (standard NWK encryption).
-    pub use_nwk_key:             bool,
+    /// The flags, one bit each.
+    bits: u8,
+}
+
+impl ApsTxOptions {
+    /// Whether an APS acknowledgement is requested (TX options bit 2).
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn ack_request(self) -> bool { self.bits & 0x04 != 0 }
+
+    /// Whether the ASDU may be fragmented (TX options bit 3).
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn fragmentation_permitted(self) -> bool { self.bits & 0x08 != 0 }
+
+    /// Whether the APS security header carries the extended nonce (TX options
+    /// bit 4).
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn include_extended_nonce(self) -> bool { self.bits & 0x10 != 0 }
+
+    /// No flag set.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new() -> Self { Self { bits: 0 } }
+
+    /// Whether APS security applies (TX options bit 0).
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn security_enabled(self) -> bool { self.bits & 0x01 != 0 }
+
+    /// Whether the network key secures the frame instead of a link key
+    /// (TX options bit 1).
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn use_nwk_key(self) -> bool { self.bits & 0x02 != 0 }
+
+    /// The same, with [`Self::ack_request`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_ack_request(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | 0x04 } else { self.bits & !0x04 } }
+    }
+
+    /// The same, with [`Self::fragmentation_permitted`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_fragmentation_permitted(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | 0x08 } else { self.bits & !0x08 } }
+    }
+
+    /// The same, with [`Self::include_extended_nonce`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_include_extended_nonce(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | 0x10 } else { self.bits & !0x10 } }
+    }
+
+    /// The same, with [`Self::security_enabled`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_security_enabled(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | 0x01 } else { self.bits & !0x01 } }
+    }
+
+    /// The same, with [`Self::use_nwk_key`] set to `on`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_use_nwk_key(self, on: bool) -> Self {
+        Self { bits: if on { self.bits | 0x02 } else { self.bits & !0x02 } }
+    }
 }
 
 // ── The APS Layer ───────────────────────────────────────────────
@@ -525,11 +568,7 @@ impl ApsAckHandle {
 
 /// Current delivery state of an acknowledged APS unicast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust (ncp-core) matches both states without a wildcard; the switch belongs to the \
-              integration step"
-)]
+#[non_exhaustive]
 pub enum ApsAckStatus {
     /// The APS ACK arrived.
     Confirmed,
@@ -691,12 +730,12 @@ impl PendingApsAckEntry {
 /// security control) and requires a frame counter never to be reused with the
 /// same key. Re-sending the stored ciphertext therefore repeats a nonce, and
 /// any receiver that implements APS replay protection correctly (including
-/// this stack, see `ApsSecurity::check_frame_counter_for`) drops every retry —
-/// so a secured unicast that lost its first copy could never be acknowledged.
-/// Keeping the security context instead lets the retry be encrypted again with
-/// the next counter of the *same key-pair entry*, while the APS header — and
-/// with it the APS counter the acknowledgement and duplicate rejection are
-/// keyed on (R22 §2.2.5.1.1.5) — is byte-identical.
+/// this stack, see `security::Context::check_frame_counter_for`) drops every
+/// retry — so a secured unicast that lost its first copy could never be
+/// acknowledged. Keeping the security context instead lets the retry be
+/// encrypted again with the next counter of the *same key-pair entry*, while
+/// the APS header — and with it the APS counter the acknowledgement and
+/// duplicate rejection are keyed on (R22 §2.2.5.1.1.5) — is byte-identical.
 #[derive(Debug, Clone, Copy)]
 struct PendingApsSecurity {
     /// Length of the APS header prefix inside `original_frame`.
@@ -751,10 +790,7 @@ impl NextAckOptions {
 /// Accepted parent Network-Key forwarding change awaiting a durable snapshot.
 #[cfg(feature = "router")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime matches both intents without a wildcard; the switch belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum NetworkKeyForwardingIntent {
     /// A standard Network-Key descriptor with an all-zero destination.
     Forward(u8),
@@ -781,7 +817,7 @@ pub struct ApsLayer<M: MacDriver> {
     /// APS frame counter (outgoing).
     aps_counter: u8,
     /// Binding table.
-    binding_table: binding::BindingTable,
+    binding_table: binding::Table,
     /// Unicasts without an APS ACK after every retry since the last ACK.
     consecutive_ack_failures: u8,
     /// APS duplicate rejection table.
@@ -792,9 +828,9 @@ pub struct ApsLayer<M: MacDriver> {
     #[cfg(feature = "fragmentation")]
     fragment_tx: Option<fragment_tx::FragmentTxSession>,
     /// Final APSDE-DATA.confirm of the last fragmented transaction.
-    fragment_tx_confirm: Option<apsde::ApsdeDataConfirm>,
+    fragment_tx_confirm: Option<apsde::DataConfirm>,
     /// Group table.
-    group_table: group::GroupTable,
+    group_table: group::Table,
     /// APS security of the last data frame delivered upward
     /// (`host-passthrough`).
     host_rx: HostRxSecurity,
@@ -823,7 +859,7 @@ pub struct ApsLayer<M: MacDriver> {
     pending_rx_rollback: Option<ApsRxRollback>,
     /// Parsed Trust Center / parent security command for the runtime.
     #[cfg(feature = "router")]
-    pending_security_indication: Option<apsme::ApsmeSecurityIndication>,
+    pending_security_indication: Option<apsme::SecurityIndication>,
     /// Its durable upper-layer mutation has not completed yet.
     #[cfg(feature = "router")]
     pending_security_indication_persistence: bool,
@@ -834,7 +870,7 @@ pub struct ApsLayer<M: MacDriver> {
     #[cfg(any(feature = "router", test))]
     pending_tunnel: Option<PendingApsTunnel>,
     /// APS security material.
-    security: security::ApsSecurity,
+    security: security::Context,
     /// Counters and last values of the APS security handshakes.
     security_handshake_stats: ApsSecurityHandshakeStats,
 }
@@ -1114,11 +1150,11 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Reference to the binding table.
     #[inline]
     #[must_use = "the table is only read"]
-    pub const fn binding_table(&self) -> &binding::BindingTable { &self.binding_table }
+    pub const fn binding_table(&self) -> &binding::Table { &self.binding_table }
 
     /// Mutable reference to the binding table.
     #[inline]
-    pub const fn binding_table_mut(&mut self) -> &mut binding::BindingTable { &mut self.binding_table }
+    pub const fn binding_table_mut(&mut self) -> &mut binding::Table { &mut self.binding_table }
 
     /// Cancel every outbound ACK transaction and invalidate all outstanding
     /// handles. The generation counter deliberately continues across resets,
@@ -1318,7 +1354,7 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Local endpoints that are members of `group_address`
     /// (R22 §2.2.4.1.2), in group-table order; empty when none.
     ///
-    /// A group-addressed [`apsde::ApsdeDataIndication`] reports destination
+    /// A group-addressed [`apsde::DataIndication`] reports destination
     /// endpoint `0xFF`; the receiver must hand the ASDU to each endpoint
     /// returned here (and only those).
     #[inline]
@@ -1330,11 +1366,11 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Reference to the group table.
     #[inline]
     #[must_use = "the table is only read"]
-    pub const fn group_table(&self) -> &group::GroupTable { &self.group_table }
+    pub const fn group_table(&self) -> &group::Table { &self.group_table }
 
     /// Mutable reference to the group table.
     #[inline]
-    pub const fn group_table_mut(&mut self) -> &mut group::GroupTable { &mut self.group_table }
+    pub const fn group_table_mut(&mut self) -> &mut group::Table { &mut self.group_table }
 
     /// Whether an outbound unicast still needs its peer's acknowledgement.
     #[inline]
@@ -1384,14 +1420,14 @@ impl<M: MacDriver> ApsLayer<M> {
             aib: aib::Aib::new(),
             application_key_persistence: KeyPersistence::new(),
             aps_counter: 0,
-            binding_table: binding::BindingTable::new(),
+            binding_table: binding::Table::new(),
             consecutive_ack_failures: 0,
             dup_table: [ApsDuplicateEntry::empty(); APS_DUP_TABLE_SIZE],
             fragment_rx: fragment::Reassembly::new(),
             #[cfg(feature = "fragmentation")]
             fragment_tx: None,
             fragment_tx_confirm: None,
-            group_table: group::GroupTable::new(),
+            group_table: group::Table::new(),
             host_rx: HostRxSecurity::new(),
             #[cfg(feature = "router")]
             network_key_forwarding_intent: None,
@@ -1412,7 +1448,7 @@ impl<M: MacDriver> ApsLayer<M> {
             pending_security_indication_replay: None,
             #[cfg(any(feature = "router", test))]
             pending_tunnel: None,
-            security: security::ApsSecurity::new(),
+            security: security::Context::new(),
             security_handshake_stats: ApsSecurityHandshakeStats::default(),
         }
     }
@@ -1610,7 +1646,7 @@ impl<M: MacDriver> ApsLayer<M> {
     /// Reference to APS security state.
     #[inline]
     #[must_use = "the security state is only read"]
-    pub const fn security(&self) -> &security::ApsSecurity { &self.security }
+    pub const fn security(&self) -> &security::Context { &self.security }
 
     /// Counters and last values of the APS security handshakes.
     #[inline]
@@ -1619,7 +1655,7 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// Mutable reference to APS security state.
     #[inline]
-    pub const fn security_mut(&mut self) -> &mut security::ApsSecurity { &mut self.security }
+    pub const fn security_mut(&mut self) -> &mut security::Context { &mut self.security }
 
     /// Enable or disable application-link-key installation by Transport-Key.
     ///
@@ -1669,9 +1705,7 @@ impl<M: MacDriver> ApsLayer<M> {
     /// block could not be secured. `None` while the transaction is in flight
     /// or when none was started. Taking the result clears it.
     #[inline]
-    pub const fn take_fragmented_tx_confirm(&mut self) -> Option<apsde::ApsdeDataConfirm> {
-        self.fragment_tx_confirm.take()
-    }
+    pub const fn take_fragmented_tx_confirm(&mut self) -> Option<apsde::DataConfirm> { self.fragment_tx_confirm.take() }
 
     /// Take an authenticated Remove-Device command addressed to this node.
     #[inline]
@@ -1721,14 +1755,14 @@ impl<M: MacDriver> ApsLayer<M> {
         write_field!(aib, aib::Aib::new());
         write_field!(application_key_persistence, KeyPersistence::new());
         write_field!(aps_counter, 0);
-        write_field!(binding_table, binding::BindingTable::new());
+        write_field!(binding_table, binding::Table::new());
         write_field!(consecutive_ack_failures, 0);
         write_field!(dup_table, [ApsDuplicateEntry::empty(); APS_DUP_TABLE_SIZE]);
         init_field!(fragment_rx, fragment::Reassembly::new);
         #[cfg(feature = "fragmentation")]
         write_field!(fragment_tx, None);
         write_field!(fragment_tx_confirm, None);
-        write_field!(group_table, group::GroupTable::new());
+        write_field!(group_table, group::Table::new());
         write_field!(host_rx, HostRxSecurity::new());
         #[cfg(feature = "router")]
         write_field!(network_key_forwarding_intent, None);
@@ -1752,7 +1786,7 @@ impl<M: MacDriver> ApsLayer<M> {
         write_field!(pending_security_indication_replay, None);
         #[cfg(any(feature = "router", test))]
         write_field!(pending_tunnel, None);
-        init_field!(security, security::ApsSecurity::new);
+        init_field!(security, security::Context::new);
         write_field!(security_handshake_stats, ApsSecurityHandshakeStats::default());
     }
 }
@@ -1760,11 +1794,7 @@ impl<M: MacDriver> ApsLayer<M> {
 /// APS security of a received data frame (`host-passthrough`).
 #[cfg(feature = "host-passthrough")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds it with a struct literal (its host pass-through tests); the switch to a \
-              constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct ApsRxSecurity {
     /// The frame was APS-secured (decrypted with a link key), independently
     /// of NWK security.
@@ -1773,15 +1803,19 @@ pub struct ApsRxSecurity {
     pub key_source:  ApsRxKeySource,
 }
 
+#[cfg(feature = "host-passthrough")]
+impl ApsRxSecurity {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(aps_secured: bool, key_source: ApsRxKeySource) -> Self { Self { aps_secured, key_source } }
+}
+
 /// Link key of an APS-secured data frame (ZRHP `key_source`).
 #[cfg(feature = "host-passthrough")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime casts it to its ZRHP code with `as`, which a non-exhaustive enum forbids across crates; \
-              the switch to `u8::from` belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum ApsRxKeySource {
     /// Not APS-secured.
     #[default]

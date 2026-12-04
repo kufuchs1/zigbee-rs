@@ -9,9 +9,9 @@ use crate::{ncp_capacity, security_journal::crc32};
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use zigbee_aps::{
-    binding::{BindingDst, BindingDstMode, BindingEntry, BindingTable, MAX_BINDING_ENTRIES},
-    group::{GroupTable, MAX_ENDPOINTS_PER_GROUP, MAX_GROUPS},
-    security::{ApsKeyType, ApsLinkKeyEntry, ApsSecurity, MAX_KEY_TABLE_ENTRIES},
+    binding::{self, MAX_BINDING_ENTRIES},
+    group::{self, MAX_ENDPOINTS_PER_GROUP, MAX_GROUPS},
+    security::{self, ApsKeyType, ApsLinkKeyEntry, MAX_KEY_TABLE_ENTRIES},
 };
 use zigbee_types::IeeeAddress;
 
@@ -144,11 +144,11 @@ pub struct PersistentApsTables {
     /// The persisted application link keys.
     application_keys: Vec<PersistentApplicationLinkKey, MAX_PERSISTED_APPLICATION_KEYS>,
     /// The binding table.
-    bindings:         BindingTable,
+    bindings:         binding::Table,
     /// The network the tables belong to.
     extended_pan_id:  IeeeAddress,
     /// The group table.
-    groups:           GroupTable,
+    groups:           group::Table,
 }
 
 impl Clone for PersistentApsTables {
@@ -187,7 +187,7 @@ impl PersistentApsTables {
     /// The binding table.
     #[inline]
     #[must_use = "the snapshot is only queried"]
-    pub const fn bindings(&self) -> &BindingTable { &self.bindings }
+    pub const fn bindings(&self) -> &binding::Table { &self.bindings }
 
     /// Capture the live APS tables.
     ///
@@ -197,8 +197,8 @@ impl PersistentApsTables {
     #[inline]
     pub fn capture(
         extended_pan_id: IeeeAddress,
-        bindings: &BindingTable,
-        groups: &GroupTable,
+        bindings: &binding::Table,
+        groups: &group::Table,
     ) -> Result<Self, ApsTableStoreError> {
         let mut snapshot = Self::new(extended_pan_id);
         snapshot.bindings.clone_from(bindings);
@@ -222,9 +222,9 @@ impl PersistentApsTables {
     #[inline]
     pub fn capture_with_security(
         extended_pan_id: IeeeAddress,
-        bindings: &BindingTable,
-        groups: &GroupTable,
-        security: &ApsSecurity,
+        bindings: &binding::Table,
+        groups: &group::Table,
+        security: &security::Context,
     ) -> Result<Self, ApsTableStoreError> {
         let mut snapshot = Self::new(extended_pan_id);
         snapshot.capture_with_security_into(extended_pan_id, bindings, groups, security)?;
@@ -236,9 +236,9 @@ impl PersistentApsTables {
     pub(crate) fn capture_with_security_into(
         &mut self,
         extended_pan_id: IeeeAddress,
-        bindings: &BindingTable,
-        groups: &GroupTable,
-        security: &ApsSecurity,
+        bindings: &binding::Table,
+        groups: &group::Table,
+        security: &security::Context,
     ) -> Result<(), ApsTableStoreError> {
         self.extended_pan_id = extended_pan_id;
         self.bindings.clone_from(bindings);
@@ -379,12 +379,12 @@ impl PersistentApsTables {
             writer.put(&entry.cluster_id.to_le_bytes())?;
             writer.byte(dst_mode_code(entry.dst_addr_mode))?;
             match entry.dst {
-                BindingDst::Group(group) => {
+                binding::Destination::Group(group) => {
                     writer.put(&group.to_le_bytes())?;
                     // The zero-filled tail of a group entry.
                     writer.put(&[0; 7])?;
                 },
-                BindingDst::Unicast { dst_addr, dst_endpoint } => {
+                binding::Destination::Unicast { dst_addr, dst_endpoint } => {
                     writer.put(&dst_addr)?;
                     writer.byte(dst_endpoint)?;
                 },
@@ -418,19 +418,19 @@ impl PersistentApsTables {
     #[inline]
     #[must_use = "the fingerprint is only computed"]
     pub fn fingerprint(&self) -> u32 {
-        let mut security = ApsSecurity::new();
+        let mut security = security::Context::new();
         for stored in &self.application_keys {
             // The key table holds at least the persisted keys.
             security
-                .add_key(ApsLinkKeyEntry {
-                    partner_address: stored.partner_address,
-                    key: stored.key,
-                    key_type: ApsKeyType::ApplicationLinkKey,
-                    outgoing_frame_counter: stored.outgoing_frame_counter_limit.saturating_sub(1),
-                    outgoing_frame_counter_limit: stored.outgoing_frame_counter_limit,
-                    incoming_frame_counter: stored.incoming_frame_counter,
-                    incoming_frame_counter_valid: stored.incoming_frame_counter_valid,
-                })
+                .add_key(ApsLinkKeyEntry::new(
+                    stored.incoming_frame_counter,
+                    stored.incoming_frame_counter_valid,
+                    stored.key,
+                    ApsKeyType::ApplicationLinkKey,
+                    stored.outgoing_frame_counter_limit.saturating_sub(1),
+                    stored.outgoing_frame_counter_limit,
+                    stored.partner_address,
+                ))
                 .unwrap_or_else(drop);
         }
         aps_table_fingerprint(self.extended_pan_id, &self.bindings, &self.groups, &security)
@@ -439,7 +439,7 @@ impl PersistentApsTables {
     /// The group table.
     #[inline]
     #[must_use = "the snapshot is only queried"]
-    pub const fn groups(&self) -> &GroupTable { &self.groups }
+    pub const fn groups(&self) -> &group::Table { &self.groups }
 
     /// Whether the snapshot holds no binding, group or application key.
     #[inline]
@@ -457,12 +457,17 @@ impl PersistentApsTables {
     #[inline]
     #[must_use = "the snapshot is only built"]
     pub const fn new(extended_pan_id: IeeeAddress) -> Self {
-        Self { application_keys: Vec::new(), bindings: BindingTable::new(), extended_pan_id, groups: GroupTable::new() }
+        Self {
+            application_keys: Vec::new(),
+            bindings: binding::Table::new(),
+            extended_pan_id,
+            groups: group::Table::new(),
+        }
     }
 
     /// Mutable table access for moving a consumed snapshot into the live APS
     /// layer without materializing a clone (HW-04).
-    pub(crate) const fn tables_mut(&mut self) -> (&mut BindingTable, &mut GroupTable) {
+    pub(crate) const fn tables_mut(&mut self) -> (&mut binding::Table, &mut group::Table) {
         (&mut self.bindings, &mut self.groups)
     }
 
@@ -484,8 +489,8 @@ impl PersistentApsTables {
                 return Err(ApsTableStoreError::Corrupt);
             }
             match (entry.dst_addr_mode, entry.dst) {
-                (BindingDstMode::Group, BindingDst::Group(_)) => {},
-                (BindingDstMode::Extended, BindingDst::Unicast { dst_addr, dst_endpoint })
+                (binding::DestinationMode::Group, binding::Destination::Group(_)) => {},
+                (binding::DestinationMode::Extended, binding::Destination::Unicast { dst_addr, dst_endpoint })
                     if dst_addr != [0_u8; 8] && dst_addr != [0xFF_u8; 8] && (1..=240).contains(&dst_endpoint) => {},
                 _ => return Err(ApsTableStoreError::Corrupt),
             }
@@ -1050,9 +1055,9 @@ impl<'buf> Writer<'buf> {
 #[must_use = "the fingerprint is only computed"]
 pub fn aps_table_fingerprint(
     extended_pan_id: IeeeAddress,
-    bindings: &BindingTable,
-    groups: &GroupTable,
-    security: &ApsSecurity,
+    bindings: &binding::Table,
+    groups: &group::Table,
+    security: &security::Context,
 ) -> u32 {
     let application_key_count =
         security.key_table().iter().filter(|entry| entry.key_type == ApsKeyType::ApplicationLinkKey).count();
@@ -1067,12 +1072,12 @@ pub fn aps_table_fingerprint(
         hash = fnv1a(hash, &[entry.src_endpoint]);
         hash = fnv1a(hash, &entry.cluster_id.to_le_bytes());
         match entry.dst {
-            BindingDst::Group(group) => {
-                hash = fnv1a(hash, &[dst_mode_code(BindingDstMode::Group)]);
+            binding::Destination::Group(group) => {
+                hash = fnv1a(hash, &[dst_mode_code(binding::DestinationMode::Group)]);
                 hash = fnv1a(hash, &group.to_le_bytes());
             },
-            BindingDst::Unicast { dst_addr, dst_endpoint } => {
-                hash = fnv1a(hash, &[dst_mode_code(BindingDstMode::Extended)]);
+            binding::Destination::Unicast { dst_addr, dst_endpoint } => {
+                hash = fnv1a(hash, &[dst_mode_code(binding::DestinationMode::Extended)]);
                 hash = fnv1a(hash, &dst_addr);
                 hash = fnv1a(hash, &[dst_endpoint]);
             },
@@ -1092,34 +1097,29 @@ pub fn aps_table_fingerprint(
 }
 
 /// Decode one encoded binding entry.
-fn decode_binding(encoded: &[u8; BINDING_ENTRY_LEN]) -> Result<BindingEntry, ApsTableStoreError> {
+fn decode_binding(encoded: &[u8; BINDING_ENTRY_LEN]) -> Result<binding::Entry, ApsTableStoreError> {
     let mut fields = Reader::new(encoded);
     let src_addr = fields.array()?;
     let src_endpoint = fields.byte()?;
     let cluster_id = fields.u16()?;
     let mode = fields.byte()?;
-    if mode == dst_mode_code(BindingDstMode::Group) {
+    if mode == dst_mode_code(binding::DestinationMode::Group) {
         let group = fields.u16()?;
         if fields.array::<7>()? != [0; 7] {
             return Err(ApsTableStoreError::Corrupt);
         }
-        Ok(BindingEntry::group(src_addr, src_endpoint, cluster_id, group))
-    } else if mode == dst_mode_code(BindingDstMode::Extended) {
+        Ok(binding::Entry::group(src_addr, src_endpoint, cluster_id, group))
+    } else if mode == dst_mode_code(binding::DestinationMode::Extended) {
         let dst_addr = fields.array()?;
         let dst_endpoint = fields.byte()?;
-        Ok(BindingEntry::unicast(src_addr, src_endpoint, cluster_id, dst_addr, dst_endpoint))
+        Ok(binding::Entry::unicast(src_addr, src_endpoint, cluster_id, dst_addr, dst_endpoint))
     } else {
         Err(ApsTableStoreError::Corrupt)
     }
 }
 
 /// The wire code of a binding destination address mode (Table 2-13).
-const fn dst_mode_code(mode: BindingDstMode) -> u8 {
-    match mode {
-        BindingDstMode::Group => 0x01,
-        BindingDstMode::Extended => 0x03,
-    }
-}
+fn dst_mode_code(mode: binding::DestinationMode) -> u8 { u8::from(mode) }
 
 /// `N` bytes of `record` at `offset`, `None` past its end.
 fn field<const N: usize>(record: &[u8], offset: usize) -> Option<[u8; N]> {
@@ -1229,7 +1229,6 @@ mod tests {
         ApsTableJournal,
         ApsTableStore,
         ApsTableStoreError,
-        BindingEntry,
         LEGACY_COMMIT_OFFSET,
         LEGACY_CRC_OFFSET,
         LEGACY_SLOT_SIZE,
@@ -1247,10 +1246,11 @@ mod tests {
         RECORD_MAGIC,
         RECORD_VERSION,
         RamApsTableStore,
+        binding,
         crc32,
     };
     #[cfg(feature = "green-power")]
-    use super::{ApsSecurity, BindingTable, GroupTable};
+    use super::{group, security};
     use crate::flash_source_guard::StaticSourceGuard;
     use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
     use std::{env, fs};
@@ -1445,15 +1445,15 @@ mod tests {
     #[cfg(feature = "green-power")]
     #[test]
     fn capture_excludes_green_power_endpoint_groups() {
-        let mut groups = GroupTable::new();
+        let mut groups = group::Table::new();
         assert!(groups.add_group(0x1234, 1));
         assert!(groups.add_group(0x0B84, zigbee_gp::GP_ENDPOINT));
-        let bindings = BindingTable::new();
+        let bindings = binding::Table::new();
         let plain = assert_ok!(PersistentApsTables::capture(EPID, &bindings, &groups));
         assert!(plain.groups().is_member(0x1234, 1));
         assert!(!plain.groups().is_member(0x0B84, zigbee_gp::GP_ENDPOINT));
         let secured =
-            assert_ok!(PersistentApsTables::capture_with_security(EPID, &bindings, &groups, &ApsSecurity::new()));
+            assert_ok!(PersistentApsTables::capture_with_security(EPID, &bindings, &groups, &security::Context::new()));
         assert!(secured.groups().is_member(0x1234, 1));
         assert!(!secured.groups().is_member(0x0B84, zigbee_gp::GP_ENDPOINT));
     }
@@ -1492,10 +1492,10 @@ mod tests {
         // and a unicast Identify binding owned by the device under test.
         if let Ok(src_hex) = env::var("HW04_APS_SRC_IEEE") {
             let src = assert_some!(parse_ieee(&src_hex), "HW04_APS_SRC_IEEE is not 16 hex digits");
-            assert_eq!(tables.bindings.add(BindingEntry::group(src, 1, 0x0003, 0x4242)), Ok(()));
+            assert_eq!(tables.bindings.add(binding::Entry::group(src, 1, 0x0003, 0x4242)), Ok(()));
             if let Ok(dst_hex) = env::var("HW04_APS_DST_IEEE") {
                 let dst = assert_some!(parse_ieee(&dst_hex), "HW04_APS_DST_IEEE is not 16 hex digits");
-                assert_eq!(tables.bindings.add(BindingEntry::unicast(src, 1, 0x0003, dst, 1)), Ok(()));
+                assert_eq!(tables.bindings.add(binding::Entry::unicast(src, 1, 0x0003, dst, 1)), Ok(()));
             }
         }
         assert_eq!(journal.store(&tables), Ok(()));
@@ -1785,9 +1785,9 @@ mod tests {
         for (index, cluster) in (0..MAX_BINDING_ENTRIES).zip(0_u16..) {
             let entry = if index.is_multiple_of(2) {
                 let endpoint = u8::try_from(index.rem_euclid(200)).unwrap_or(u8::MAX).saturating_add(1);
-                BindingEntry::unicast(LOCAL, 1, cluster, REMOTE, endpoint)
+                binding::Entry::unicast(LOCAL, 1, cluster, REMOTE, endpoint)
             } else {
-                BindingEntry::group(LOCAL, 2, cluster, cluster.saturating_add(0x1000))
+                binding::Entry::group(LOCAL, 2, cluster, cluster.saturating_add(0x1000))
             };
             assert_eq!(tables.bindings.add(entry), Ok(()));
         }
@@ -1861,8 +1861,8 @@ mod tests {
     /// A unicast and a group binding and one group with two endpoints.
     fn snapshot() -> PersistentApsTables {
         let mut tables = PersistentApsTables::new(EPID);
-        assert_eq!(tables.bindings.add(BindingEntry::unicast(LOCAL, 1, 0x0402, REMOTE, 2)), Ok(()));
-        assert_eq!(tables.bindings.add(BindingEntry::group(LOCAL, 1, 0x0006, 0x1234)), Ok(()));
+        assert_eq!(tables.bindings.add(binding::Entry::unicast(LOCAL, 1, 0x0402, REMOTE, 2)), Ok(()));
+        assert_eq!(tables.bindings.add(binding::Entry::group(LOCAL, 1, 0x0006, 0x1234)), Ok(()));
         assert!(tables.groups.add_group(0x1234, 1));
         assert!(tables.groups.add_group(0x1234, 2));
         tables

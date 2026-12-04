@@ -51,8 +51,8 @@ use zigbee_aps::{
     ApsAddressMode,
     ApsLayer,
     ApsTxOptions,
-    apsde::{ApsdeDataIndication, ApsdeDataRequest},
-    apsme::{AddGroupConfirm, ApsmeAddGroupRequest, ApsmeRemoveGroupRequest, RemoveGroupConfirm},
+    apsde,
+    apsme::{self, AddGroupConfirm, RemoveGroupConfirm},
 };
 #[cfg(all(feature = "green-power-sink", not(feature = "green-power-ncp")))]
 use zigbee_gp::frame::Gpdf;
@@ -345,7 +345,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     #[inline(never)]
     pub(crate) fn gp_handle_aps(
         &mut self,
-        indication: &ApsdeDataIndication<'_>,
+        indication: &apsde::DataIndication<'_>,
         src_addr: u16,
         nwk_authenticated: bool,
     ) -> bool {
@@ -639,19 +639,12 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 (&buffer[..12], 0, 0x0000, DEVICE_ANNCE)
             },
         };
-        let request = ApsdeDataRequest {
-            dst_addr_mode,
-            dst_address,
-            dst_endpoint: endpoint,
-            profile_id,
-            cluster_id,
-            src_endpoint: endpoint,
-            payload: asdu,
-            tx_options: ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
-            radius: frame.tx.radius,
-            alias_src_addr: frame.tx.alias.map(|(addr, _)| ShortAddress::new(addr)),
-            alias_seq: frame.tx.alias.map(|(_, seq)| seq),
-        };
+        let request =
+            apsde::DataRequest::new(dst_addr_mode, dst_address, endpoint, profile_id, cluster_id, endpoint, asdu)
+                .with_tx_options(ApsTxOptions::new().with_use_nwk_key(true))
+                .with_radius(frame.tx.radius)
+                .with_alias_src_addr(frame.tx.alias.map(|(addr, _)| ShortAddress::new(addr)))
+                .with_alias_seq(frame.tx.alias.map(|(_, seq)| seq));
         if let Err(status) = self.bdb.zdo_mut().aps_mut().apsde_data_request(&request).await {
             log::warn!("[GP] TX to {:?} failed: {:?}", frame.tx.dest, status);
         }
@@ -918,8 +911,7 @@ fn gp_join_group<M>(aps: &mut ApsLayer<M>, group: u16)
 where
     M: MacDriver,
 {
-    let _: AddGroupConfirm =
-        aps.apsme_add_group(&ApsmeAddGroupRequest { group_address: group, endpoint: GP_ENDPOINT });
+    let _: AddGroupConfirm = aps.apsme_add_group(&apsme::AddGroupRequest::new(GP_ENDPOINT, group));
 }
 
 /// Remove the GP endpoint from `group`.
@@ -927,8 +919,7 @@ fn gp_leave_group<M>(aps: &mut ApsLayer<M>, group: u16)
 where
     M: MacDriver,
 {
-    let _: RemoveGroupConfirm =
-        aps.apsme_remove_group(&ApsmeRemoveGroupRequest { group_address: group, endpoint: GP_ENDPOINT });
+    let _: RemoveGroupConfirm = aps.apsme_remove_group(&apsme::RemoveGroupRequest::new(GP_ENDPOINT, group));
 }
 
 /// Approximate the received RSSI from the 802.15.4 LQI for the GPP-GPD link

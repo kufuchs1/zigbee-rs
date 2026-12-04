@@ -40,9 +40,7 @@ fn table_with_pending_key(pending: AesKey) -> TrustCenterTable {
     table
 }
 
-fn indication(hash: AesKey) -> ApsmeVerifyKeyIndication {
-    ApsmeVerifyKeyIndication { source_address: DEVICE, key_type: 0x04, hash }
-}
+fn indication(hash: AesKey) -> apsme::VerifyKeyIndication { apsme::VerifyKeyIndication::new(hash, 0x04, DEVICE) }
 
 #[test]
 fn the_provider_path_commits_the_verified_key() {

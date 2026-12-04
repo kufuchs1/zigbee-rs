@@ -26,7 +26,7 @@ use crate::{ZigbeeDevice, role::DeviceRole};
 use core::{cell::RefCell, mem};
 use critical_section::{Mutex, with};
 use heapless::{Deque, Vec};
-use zigbee_aps::{ApsAddress, ApsAddressMode, ApsRxSecurity, apsde::ApsdeDataIndication};
+use zigbee_aps::{ApsAddress, ApsAddressMode, ApsRxSecurity, apsde};
 use zigbee_mac::{MacDriver, McpsDataIndication};
 use zigbee_types::{IeeeAddress, MacAddress, ShortAddress};
 use zigbee_zdo::descriptors::{MAX_CLUSTERS, SimpleDescriptor};
@@ -138,7 +138,7 @@ where
     )]
     pub(crate) fn host_passthrough_capture(
         &mut self,
-        aps_indication: &ApsdeDataIndication<'_>,
+        aps_indication: &apsde::DataIndication<'_>,
         mac_indication: &McpsDataIndication,
         nwk_source: ShortAddress,
         nwk_secured: bool,
@@ -232,7 +232,7 @@ pub const fn is_host_endpoint(endpoint: u8) -> bool { matches!(endpoint, 1..=240
 /// Copy an indication for the host. Returns `true` when the frame belongs
 /// to the host only and the runtime must not dispatch it further.
 pub(crate) fn capture(
-    indication: &ApsdeDataIndication<'_>,
+    indication: &apsde::DataIndication<'_>,
     mac_source: &MacAddress,
     rssi: i8,
     nwk_secured: bool,
@@ -250,7 +250,7 @@ pub(crate) fn capture(
 /// Queue a copy of `indication` for the host; a full queue or an ASDU
 /// longer than [`MAX_HOST_ASDU`] drops it and counts the drop.
 pub(crate) fn copy(
-    indication: &ApsdeDataIndication<'_>,
+    indication: &apsde::DataIndication<'_>,
     mac_source: &MacAddress,
     rssi: i8,
     nwk_secured: bool,
@@ -313,7 +313,7 @@ pub(crate) fn copy(
 #[cfg(test)]
 mod tests {
     use super::{HOST_QUEUE_LEN, capture, clear, take, take_dropped};
-    use zigbee_aps::{ApsAddress, ApsAddressMode, ApsRxKeySource, ApsRxSecurity, apsde::ApsdeDataIndication};
+    use zigbee_aps::{ApsAddress, ApsAddressMode, ApsRxKeySource, ApsRxSecurity, apsde};
     use zigbee_types::{MacAddress, PanId, ShortAddress};
 
     /// The value inside the `Option` `$option`, asserted to be `Some`.
@@ -327,21 +327,21 @@ mod tests {
     }
 
     /// A unicast indication for `dst_ep` from 0x1234.
-    fn indication(dst_ep: u8, cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
-        ApsdeDataIndication {
-            dst_addr_mode: ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(ShortAddress::new(0x0000)),
-            dst_endpoint: dst_ep,
-            src_addr_mode: ApsAddressMode::Short,
-            src_address: ApsAddress::Short(ShortAddress::new(0x1234)),
-            src_endpoint: 1,
-            profile_id: 0x0104,
-            cluster_id: cluster,
+    fn indication(dst_ep: u8, cluster: u16, payload: &[u8]) -> apsde::DataIndication<'_> {
+        apsde::DataIndication::new(
+            ApsAddressMode::Short,
+            ApsAddress::Short(ShortAddress::new(0x0000)),
+            dst_ep,
+            ApsAddressMode::Short,
+            ApsAddress::Short(ShortAddress::new(0x1234)),
+            1,
             payload,
-            aps_counter: 7,
-            security_status: true,
-            lqi: 200,
-        }
+        )
+        .with_profile_id(0x0104)
+        .with_cluster_id(cluster)
+        .with_aps_counter(7)
+        .with_security_status(true)
+        .with_lqi(200)
     }
 
     // One test owns the process-wide queue.
@@ -352,7 +352,7 @@ mod tests {
         let _earlier_drops = take_dropped();
         let hop = MacAddress::Short(PanId::new(0x1A62), ShortAddress::new(0x5678));
         let plain = ApsRxSecurity::default();
-        let secured = ApsRxSecurity { aps_secured: true, key_source: ApsRxKeySource::UniqueTrustCenter };
+        let secured = ApsRxSecurity::new(true, ApsRxKeySource::UniqueTrustCenter);
         assert!(capture(&indication(1, 0x0006, &[1, 2]), &hop, -61, true, secured, None));
         assert!(!capture(&indication(0, 0x0005, &[9]), &hop, -128, true, plain, None));
         assert!(!capture(&indication(242, 0x0021, &[0]), &hop, -40, true, plain, None));

@@ -23,7 +23,7 @@ use crate::{
     APS_ACK_WAIT_DURATION_US,
     ApsLayer,
     ApsStatus,
-    apsde::{ApsdeDataConfirm, ApsdeDataRequest, nwk_status_to_aps},
+    apsde::{self, nwk_status_to_aps},
     fragment::{APS_MAX_FRAGMENT_BLOCKS, APS_MAX_FRAGMENTED_ASDU, clamp_window_size},
     frames::{
         ApsDeliveryMode,
@@ -73,7 +73,7 @@ pub struct FragmentTxSession {
     /// Cluster identifier of every block.
     cluster_id:       u16,
     /// The confirm reported when the transaction ends.
-    confirm:          ApsdeDataConfirm,
+    confirm:          apsde::DataConfirm,
     /// NWK destination.
     dst:              ShortAddress,
     /// Destination endpoint of every block.
@@ -173,14 +173,12 @@ impl FragmentTxSession {
                 block_number:  if block == 0 { self.total } else { block },
                 fragmentation: if block == 0 { FRAG_FIRST } else { FRAG_SUBSEQUENT },
             }),
-            frame_control:   ApsFrameControl {
-                ack_format:      false,
-                ack_request:     true,
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                extended_header: true,
-                frame_type:      u8::from(ApsFrameType::Data),
-                security:        self.security.is_some(),
-            },
+            frame_control:   ApsFrameControl::new()
+                .with_ack_request(true)
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_extended_header(true)
+                .with_frame_type(u8::from(ApsFrameType::Data))
+                .with_security(self.security.is_some()),
             group_address:   None,
             profile_id:      Some(self.profile_id),
             src_endpoint:    Some(self.src_endpoint),
@@ -396,13 +394,13 @@ impl<M: MacDriver> ApsLayer<M> {
     /// [`Self::take_fragmented_tx_confirm`].
     pub(crate) async fn start_fragmented_tx(
         &mut self,
-        req: &ApsdeDataRequest<'_>,
+        req: &apsde::DataRequest<'_>,
         nwk_dst: ShortAddress,
         delivery_mode: ApsDeliveryMode,
         radius: u8,
-    ) -> Result<ApsdeDataConfirm, ApsStatus> {
+    ) -> Result<apsde::DataConfirm, ApsStatus> {
         if delivery_mode != ApsDeliveryMode::Unicast
-            || !req.tx_options.ack_request
+            || !req.tx_options.ack_request()
             || req.payload.len() > APS_MAX_FRAGMENTED_ASDU
         {
             return Err(ApsStatus::AsduTooLong);
@@ -411,7 +409,7 @@ impl<M: MacDriver> ApsLayer<M> {
             // The single fragmented-transmission slot is taken.
             return Err(ApsStatus::TableFull);
         }
-        let security = if req.tx_options.security_enabled {
+        let security = if req.tx_options.security_enabled() {
             let dst_ieee = self.nwk.find_ieee_by_short(nwk_dst);
             let origin = self.aps_data_key_origin(dst_ieee.as_ref(), nwk_dst).ok_or(ApsStatus::SecurityFail)?;
             Some(FragmentTxSecurity { origin, src_ieee: self.nwk.nib().ieee_address })
@@ -432,7 +430,7 @@ impl<M: MacDriver> ApsLayer<M> {
         let aps_counter = self.next_aps_counter();
         let mut payload = [0_u8; APS_MAX_FRAGMENTED_ASDU];
         payload.get_mut(..req.payload.len()).ok_or(ApsStatus::AsduTooLong)?.copy_from_slice(req.payload);
-        let confirm = ApsdeDataConfirm {
+        let confirm = apsde::DataConfirm {
             status: ApsStatus::Success,
             dst_addr_mode: req.dst_addr_mode,
             dst_address: req.dst_address,
@@ -457,7 +455,7 @@ impl<M: MacDriver> ApsLayer<M> {
             security,
             src_endpoint: req.src_endpoint,
             total,
-            use_nwk_key: req.tx_options.use_nwk_key,
+            use_nwk_key: req.tx_options.use_nwk_key(),
             waiting: false,
             waiting_since_us: self.nwk.mac().monotonic_micros(),
             window_size: clamp_window_size(self.aib.aps_max_window_size),
@@ -507,10 +505,10 @@ mod tests {
         ApsLayer,
         ApsSecurityHeader,
         ApsStatus,
-        ApsdeDataRequest,
         FRAG_FIRST,
         IeeeAddress,
         ShortAddress,
+        apsde,
     };
     use crate::{
         ApsAddress,
@@ -582,13 +580,11 @@ mod tests {
     }
 
     const fn options(security_enabled: bool, ack_request: bool) -> ApsTxOptions {
-        ApsTxOptions {
-            security_enabled,
-            use_nwk_key: true,
-            ack_request,
-            fragmentation_permitted: true,
-            include_extended_nonce: false,
-        }
+        ApsTxOptions::new()
+            .with_security_enabled(security_enabled)
+            .with_use_nwk_key(true)
+            .with_ack_request(ack_request)
+            .with_fragmentation_permitted(true)
     }
 
     const fn request(
@@ -596,8 +592,8 @@ mod tests {
         dst: ApsAddress,
         mode: ApsAddressMode,
         tx_options: ApsTxOptions,
-    ) -> ApsdeDataRequest<'_> {
-        ApsdeDataRequest {
+    ) -> apsde::DataRequest<'_> {
+        apsde::DataRequest {
             dst_addr_mode: mode,
             dst_address: dst,
             dst_endpoint: 1,
@@ -655,14 +651,10 @@ mod tests {
                 block_number:  window_start,
                 fragmentation: FRAG_FIRST,
             }),
-            frame_control:   ApsFrameControl {
-                ack_format:      false,
-                ack_request:     false,
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                extended_header: true,
-                frame_type:      u8::from(ApsFrameType::Ack),
-                security:        false,
-            },
+            frame_control:   ApsFrameControl::new()
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_extended_header(true)
+                .with_frame_type(u8::from(ApsFrameType::Ack)),
             group_address:   None,
             profile_id:      Some(0x0104),
             src_endpoint:    Some(1),
@@ -846,7 +838,7 @@ mod tests {
         let mut counters = Vec::new();
         for frame in &frames {
             let (header, header_len) = assert_some!(ApsHeader::parse(frame));
-            assert!(header.frame_control.security, "every block is APS-secured");
+            assert!(header.frame_control.security(), "every block is APS-secured");
             let (sec, _) = assert_some!(ApsSecurityHeader::parse(assert_some!(frame.get(header_len..))));
             counters.push(sec.frame_counter);
         }

@@ -24,7 +24,7 @@ use zigbee_aps::{
     ApsLayer,
     apsde::{ApsFrameBuffer, IncomingNwkSecurity},
     frames::{ApsCommandId, ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader},
-    security::{ApsSecurity, ApsSecurityHeader, DEFAULT_TC_LINK_KEY, KEY_ID_DATA_KEY, SEC_LEVEL_ENC_MIC_32},
+    security::{self, ApsSecurityHeader, DEFAULT_TC_LINK_KEY, KEY_ID_DATA_KEY, SEC_LEVEL_ENC_MIC_32},
 };
 use zigbee_mac::{
     PlatformServices as _,
@@ -320,15 +320,15 @@ fn install_unique_tclk(bdb: &mut BdbLayer<mock::Mac>) {
         .zdo_mut()
         .aps_mut()
         .security_mut()
-        .add_key(ApsLinkKeyEntry {
-            partner_address: TEST_TC_IEEE,
-            key: TEST_UNIQUE_TCLK,
-            key_type: ApsKeyType::TrustCenterLinkKey,
-            outgoing_frame_counter: 0,
-            outgoing_frame_counter_limit: 0x100,
-            incoming_frame_counter: 0,
-            incoming_frame_counter_valid: false,
-        })
+        .add_key(ApsLinkKeyEntry::new(
+            0,
+            false,
+            TEST_UNIQUE_TCLK,
+            ApsKeyType::TrustCenterLinkKey,
+            0,
+            0x100,
+            TEST_TC_IEEE,
+        ))
         .is_ok();
     assert!(installed, "the test key store must accept the unique TCLK");
 }
@@ -340,23 +340,13 @@ fn unique_tclk_installed(bdb: &BdbLayer<mock::Mac>) -> bool {
 
 /// An unacknowledged unicast APS command header.
 fn command_header(security: bool, aps_counter: u8) -> ApsHeader {
-    ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: ApsFrameType::Command.into(),
-            delivery_mode: ApsDeliveryMode::Unicast.into(),
-            ack_format: false,
-            security,
-            ack_request: false,
-            extended_header: false,
-        },
-        dst_endpoint: None,
-        group_address: None,
-        cluster_id: None,
-        profile_id: None,
-        src_endpoint: None,
+    ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(ApsFrameType::Command.into())
+            .with_delivery_mode(ApsDeliveryMode::Unicast.into())
+            .with_security(security),
         aps_counter,
-        extended_header: None,
-    }
+    )
 }
 
 /// The Confirm-Key command for the Trust Center link key of `ieee`.
@@ -385,12 +375,8 @@ fn inject_authenticated_confirm_key(bdb: &mut BdbLayer<mock::Mac>, status: u8, f
 
     // The Trust Center carries its IEEE address in the extended nonce so
     // the receiver can build the CCM* nonce before authentication.
-    let wire_security = ApsSecurityHeader {
-        security_control: (KEY_ID_DATA_KEY << 3) | (1 << 5),
-        frame_counter,
-        source_address: Some(TEST_TC_IEEE),
-        key_seq_number: None,
-    };
+    let wire_security =
+        ApsSecurityHeader::new(frame_counter, None, (KEY_ID_DATA_KEY << 3) | (1 << 5), Some(TEST_TC_IEEE));
     let mut aux = [0_u8; 16];
     let aux_len = wire_security.serialize(&mut aux);
     let mut frame: heapless::Vec<u8, 64> = heapless::Vec::new();
@@ -401,7 +387,7 @@ fn inject_authenticated_confirm_key(bdb: &mut BdbLayer<mock::Mac>, status: u8, f
     *assert_some!(authenticated.get_mut(header.len()), "the auxiliary header follows the APS header") |=
         SEC_LEVEL_ENC_MIC_32;
     let encrypted = assert_some!(
-        ApsSecurity::new().encrypt(&authenticated, &command, &TEST_UNIQUE_TCLK, &wire_security),
+        security::Context::new().encrypt(&authenticated, &command, &TEST_UNIQUE_TCLK, &wire_security),
         "CCM* over the Confirm-Key payload"
     );
     assert_ok!(frame.extend_from_slice(&encrypted));
@@ -853,23 +839,13 @@ fn a_lost_permit_joining_broadcast_does_not_undo_an_authenticated_join() {
 
 fn inject_verify_key_ack(bdb: &mut BdbLayer<mock::Mac>) {
     let aps_counter = bdb.zdo().aps().security_handshake_stats().last_verify_key_aps_counter;
-    let header = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type:      ApsFrameType::Ack.into(),
-            delivery_mode:   ApsDeliveryMode::Unicast.into(),
-            ack_format:      true,
-            security:        false,
-            ack_request:     false,
-            extended_header: false,
-        },
-        dst_endpoint: None,
-        group_address: None,
-        cluster_id: None,
-        profile_id: None,
-        src_endpoint: None,
+    let header = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(ApsFrameType::Ack.into())
+            .with_delivery_mode(ApsDeliveryMode::Unicast.into())
+            .with_ack_format(true),
         aps_counter,
-        extended_header: None,
-    };
+    );
     let frame = assert_some!(serialized_header(&header));
     let mut decrypted = ApsFrameBuffer::new();
     assert!(
@@ -1122,11 +1098,7 @@ fn parent_relayed_frame() -> Option<heapless::Vec<u8, 32>> {
         ShortAddress::COORDINATOR,
         30,
         1,
-    )
-    .with_dst_ieee(None)
-    .with_src_ieee(None)
-    .with_multicast_control(None)
-    .with_source_route(None);
+    );
     let mut buf = [0_u8; 32];
     let header_len = header.serialize(&mut buf);
     // APS data frame addressed to an endpoint this node does not host.
@@ -1394,15 +1366,15 @@ fn steer(bdb: &mut BdbLayer<mock::Mac>) -> Result<(), BdbStatus> {
 }
 
 fn install_tc_key_pair(bdb: &mut BdbLayer<mock::Mac>, key: [u8; 16]) {
-    assert_ok!(bdb.zdo_mut().aps_mut().security_mut().add_key(ApsLinkKeyEntry {
-        partner_address: TEST_TC_IEEE,
+    assert_ok!(bdb.zdo_mut().aps_mut().security_mut().add_key(ApsLinkKeyEntry::new(
+        0,
+        false,
         key,
-        key_type: ApsKeyType::TrustCenterLinkKey,
-        outgoing_frame_counter: 0,
-        outgoing_frame_counter_limit: 0x100,
-        incoming_frame_counter: 0,
-        incoming_frame_counter_valid: false,
-    }));
+        ApsKeyType::TrustCenterLinkKey,
+        0,
+        0x100,
+        TEST_TC_IEEE
+    )));
 }
 
 #[test]

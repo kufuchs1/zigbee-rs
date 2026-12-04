@@ -10,29 +10,22 @@
 //! - APS security header parse/serialize round-trip
 //! - Security key table: add, find, remove, frame counter
 
-use zigbee_aps::{binding::*, frames::*, group::*, security::*, *};
+use zigbee_aps::{frames::*, security::*, *};
 
 // ── Helpers ──────────────────────────────────────────────────────
 
 /// Build a unicast data frame header with given endpoints/cluster/profile.
 fn make_unicast_data_header(dst_ep: u8, src_ep: u8, cluster: u16, profile: u16, counter: u8) -> ApsHeader {
-    ApsHeader {
-        frame_control:   ApsFrameControl {
-            frame_type:      u8::from(ApsFrameType::Data),
-            delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-            ack_format:      false,
-            security:        false,
-            ack_request:     false,
-            extended_header: false,
-        },
-        dst_endpoint:    Some(dst_ep),
-        group_address:   None,
-        cluster_id:      Some(cluster),
-        profile_id:      Some(profile),
-        src_endpoint:    Some(src_ep),
-        aps_counter:     counter,
-        extended_header: None,
-    }
+    ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Data))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast)),
+        counter,
+    )
+    .with_dst_endpoint(Some(dst_ep))
+    .with_cluster_id(Some(cluster))
+    .with_profile_id(Some(profile))
+    .with_src_endpoint(Some(src_ep))
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -43,8 +36,8 @@ fn make_unicast_data_header(dst_ep: u8, src_ep: u8, cluster: u16, profile: u16, 
 fn unicast_data_frame_construction() {
     let hdr = make_unicast_data_header(0x01, 0x0A, 0x0006, PROFILE_HOME_AUTOMATION, 42);
 
-    assert_eq!(hdr.frame_control.frame_type, u8::from(ApsFrameType::Data));
-    assert_eq!(hdr.frame_control.delivery_mode, u8::from(ApsDeliveryMode::Unicast));
+    assert_eq!(hdr.frame_control.frame_type(), u8::from(ApsFrameType::Data));
+    assert_eq!(hdr.frame_control.delivery_mode(), u8::from(ApsDeliveryMode::Unicast));
     assert_eq!(hdr.dst_endpoint, Some(0x01));
     assert_eq!(hdr.src_endpoint, Some(0x0A));
     assert_eq!(hdr.cluster_id, Some(0x0006));
@@ -54,48 +47,34 @@ fn unicast_data_frame_construction() {
 
 #[test]
 fn ack_frame_construction() {
-    let hdr = ApsHeader {
-        frame_control:   ApsFrameControl {
-            frame_type:      u8::from(ApsFrameType::Ack),
-            delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-            ack_format:      false,
-            security:        false,
-            ack_request:     false,
-            extended_header: false,
-        },
-        dst_endpoint:    Some(0x01),
-        group_address:   None,
-        cluster_id:      Some(0x0006),
-        profile_id:      Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint:    Some(0x0A),
-        aps_counter:     7,
-        extended_header: None,
-    };
+    let hdr = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Ack))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast)),
+        7,
+    )
+    .with_dst_endpoint(Some(0x01))
+    .with_cluster_id(Some(0x0006))
+    .with_profile_id(Some(PROFILE_HOME_AUTOMATION))
+    .with_src_endpoint(Some(0x0A));
 
-    assert_eq!(hdr.frame_control.frame_type, u8::from(ApsFrameType::Ack));
+    assert_eq!(hdr.frame_control.frame_type(), u8::from(ApsFrameType::Ack));
     assert_eq!(hdr.aps_counter, 7);
     assert_eq!(hdr.dst_endpoint, Some(0x01));
 }
 
 #[test]
 fn group_data_frame_construction() {
-    let hdr = ApsHeader {
-        frame_control:   ApsFrameControl {
-            frame_type:      u8::from(ApsFrameType::Data),
-            delivery_mode:   u8::from(ApsDeliveryMode::Group),
-            ack_format:      false,
-            security:        false,
-            ack_request:     false,
-            extended_header: false,
-        },
-        dst_endpoint:    None,
-        group_address:   Some(0x1234),
-        cluster_id:      Some(0x0006),
-        profile_id:      Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint:    Some(0x01),
-        aps_counter:     10,
-        extended_header: None,
-    };
+    let hdr = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Data))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Group)),
+        10,
+    )
+    .with_group_address(Some(0x1234))
+    .with_cluster_id(Some(0x0006))
+    .with_profile_id(Some(PROFILE_HOME_AUTOMATION))
+    .with_src_endpoint(Some(0x01));
 
     assert_eq!(hdr.group_address, Some(0x1234));
     assert!(hdr.dst_endpoint.is_none());
@@ -115,8 +94,8 @@ fn unicast_data_frame_round_trip() {
 
     let (parsed, consumed) = assert_some!(ApsHeader::parse(assert_some!(buf.get(..len))), "parse failed");
     assert_eq!(consumed, len);
-    assert_eq!(parsed.frame_control.frame_type, u8::from(ApsFrameType::Data));
-    assert_eq!(parsed.frame_control.delivery_mode, u8::from(ApsDeliveryMode::Unicast));
+    assert_eq!(parsed.frame_control.frame_type(), u8::from(ApsFrameType::Data));
+    assert_eq!(parsed.frame_control.delivery_mode(), u8::from(ApsDeliveryMode::Unicast));
     assert_eq!(parsed.dst_endpoint, Some(0x01));
     assert_eq!(parsed.src_endpoint, Some(0x0A));
     assert_eq!(parsed.cluster_id, Some(0x0006));
@@ -126,23 +105,16 @@ fn unicast_data_frame_round_trip() {
 
 #[test]
 fn group_data_frame_round_trip() {
-    let original = ApsHeader {
-        frame_control:   ApsFrameControl {
-            frame_type:      u8::from(ApsFrameType::Data),
-            delivery_mode:   u8::from(ApsDeliveryMode::Group),
-            ack_format:      false,
-            security:        false,
-            ack_request:     false,
-            extended_header: false,
-        },
-        dst_endpoint:    None,
-        group_address:   Some(0xABCD),
-        cluster_id:      Some(0x0300),
-        profile_id:      Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint:    Some(0x05),
-        aps_counter:     99,
-        extended_header: None,
-    };
+    let original = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Data))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Group)),
+        99,
+    )
+    .with_group_address(Some(0xABCD))
+    .with_cluster_id(Some(0x0300))
+    .with_profile_id(Some(PROFILE_HOME_AUTOMATION))
+    .with_src_endpoint(Some(0x05));
 
     let mut buf = [0_u8; 64];
     let len = original.serialize(&mut buf);
@@ -158,29 +130,22 @@ fn group_data_frame_round_trip() {
 
 #[test]
 fn ack_frame_round_trip() {
-    let original = ApsHeader {
-        frame_control:   ApsFrameControl {
-            frame_type:      u8::from(ApsFrameType::Ack),
-            delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-            ack_format:      false,
-            security:        false,
-            ack_request:     false,
-            extended_header: false,
-        },
-        dst_endpoint:    Some(0x01),
-        group_address:   None,
-        cluster_id:      Some(0x0006),
-        profile_id:      Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint:    Some(0x0A),
-        aps_counter:     7,
-        extended_header: None,
-    };
+    let original = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Ack))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast)),
+        7,
+    )
+    .with_dst_endpoint(Some(0x01))
+    .with_cluster_id(Some(0x0006))
+    .with_profile_id(Some(PROFILE_HOME_AUTOMATION))
+    .with_src_endpoint(Some(0x0A));
 
     let mut buf = [0_u8; 64];
     let len = original.serialize(&mut buf);
 
     let (parsed, _) = assert_some!(ApsHeader::parse(assert_some!(buf.get(..len))), "parse failed");
-    assert_eq!(parsed.frame_control.frame_type, u8::from(ApsFrameType::Ack));
+    assert_eq!(parsed.frame_control.frame_type(), u8::from(ApsFrameType::Ack));
     assert_eq!(parsed.aps_counter, 7);
     assert_eq!(parsed.cluster_id, Some(0x0006));
     assert_eq!(parsed.profile_id, Some(PROFILE_HOME_AUTOMATION));
@@ -188,31 +153,22 @@ fn ack_frame_round_trip() {
 
 #[test]
 fn command_frame_round_trip() {
-    let original = ApsHeader {
-        frame_control:   ApsFrameControl {
-            frame_type:      u8::from(ApsFrameType::Command),
-            delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-            ack_format:      false,
-            security:        true,
-            ack_request:     false,
-            extended_header: false,
-        },
-        dst_endpoint:    None,
-        group_address:   None,
-        cluster_id:      None,
-        profile_id:      None,
-        src_endpoint:    None, // Command frames don't have endpoints per Zigbee spec §2.2.5.1
-        aps_counter:     200,
-        extended_header: None,
-    };
+    // Command frames have no endpoints (R22 §2.2.5.1).
+    let original = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Command))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+            .with_security(true),
+        200,
+    );
 
     let mut buf = [0_u8; 64];
     let len = original.serialize(&mut buf);
 
     let (parsed, consumed) = assert_some!(ApsHeader::parse(assert_some!(buf.get(..len))), "parse failed");
     assert_eq!(consumed, len);
-    assert_eq!(parsed.frame_control.frame_type, u8::from(ApsFrameType::Command));
-    assert!(parsed.frame_control.security);
+    assert_eq!(parsed.frame_control.frame_type(), u8::from(ApsFrameType::Command));
+    assert!(parsed.frame_control.security());
     assert!(parsed.cluster_id.is_none());
     assert!(parsed.profile_id.is_none());
     assert_eq!(parsed.src_endpoint, None); // Command frames have no endpoints
@@ -225,45 +181,41 @@ fn command_frame_round_trip() {
 
 #[test]
 fn frame_control_serialize_parse_round_trip() {
-    let fc = ApsFrameControl {
-        frame_type:      u8::from(ApsFrameType::Data),
-        delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-        ack_format:      false,
-        security:        true,
-        ack_request:     true,
-        extended_header: false,
-    };
+    let fc = ApsFrameControl::new()
+        .with_frame_type(u8::from(ApsFrameType::Data))
+        .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+        .with_security(true)
+        .with_ack_request(true);
     let raw = fc.serialize();
     let parsed = ApsFrameControl::parse(raw);
 
-    assert_eq!(parsed.frame_type, u8::from(ApsFrameType::Data));
-    assert_eq!(parsed.delivery_mode, u8::from(ApsDeliveryMode::Unicast));
-    assert!(!parsed.ack_format);
-    assert!(parsed.security);
-    assert!(parsed.ack_request);
-    assert!(!parsed.extended_header);
+    assert_eq!(parsed.frame_type(), u8::from(ApsFrameType::Data));
+    assert_eq!(parsed.delivery_mode(), u8::from(ApsDeliveryMode::Unicast));
+    assert!(!parsed.ack_format());
+    assert!(parsed.security());
+    assert!(parsed.ack_request());
+    assert!(!parsed.extended_header());
 }
 
 #[test]
 fn frame_control_all_bits_set() {
-    let fc = ApsFrameControl {
-        frame_type:      u8::from(ApsFrameType::InterPan),
-        delivery_mode:   u8::from(ApsDeliveryMode::Group),
-        ack_format:      true,
-        security:        true,
-        ack_request:     true,
-        extended_header: true,
-    };
+    let fc = ApsFrameControl::new()
+        .with_frame_type(u8::from(ApsFrameType::InterPan))
+        .with_delivery_mode(u8::from(ApsDeliveryMode::Group))
+        .with_ack_format(true)
+        .with_security(true)
+        .with_ack_request(true)
+        .with_extended_header(true);
     let raw = fc.serialize();
     assert_eq!(raw, 0xFF);
 
     let parsed = ApsFrameControl::parse(raw);
-    assert_eq!(parsed.frame_type, u8::from(ApsFrameType::InterPan));
-    assert_eq!(parsed.delivery_mode, u8::from(ApsDeliveryMode::Group));
-    assert!(parsed.ack_format);
-    assert!(parsed.security);
-    assert!(parsed.ack_request);
-    assert!(parsed.extended_header);
+    assert_eq!(parsed.frame_type(), u8::from(ApsFrameType::InterPan));
+    assert_eq!(parsed.delivery_mode(), u8::from(ApsDeliveryMode::Group));
+    assert!(parsed.ack_format());
+    assert!(parsed.security());
+    assert!(parsed.ack_request());
+    assert!(parsed.extended_header());
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -272,11 +224,11 @@ fn frame_control_all_bits_set() {
 
 #[test]
 fn binding_table_add_and_lookup() {
-    let mut bt = BindingTable::new();
+    let mut bt = binding::Table::new();
     let src = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
     let dst = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18];
 
-    let entry = BindingEntry::unicast(src, 1, 0x0006, dst, 1);
+    let entry = binding::Entry::unicast(src, 1, 0x0006, dst, 1);
     assert_ok!(bt.add(entry));
     assert_eq!(bt.len(), 1);
 
@@ -284,17 +236,17 @@ fn binding_table_add_and_lookup() {
     assert_eq!(results.len(), 1);
     let found = assert_some!(results.first());
     assert_eq!(found.cluster_id, 0x0006);
-    assert_eq!(found.dst, BindingDst::Unicast { dst_addr: dst, dst_endpoint: 1 });
+    assert_eq!(found.dst, binding::Destination::Unicast { dst_addr: dst, dst_endpoint: 1 });
 }
 
 #[test]
 fn binding_table_duplicate_rejected() {
-    let mut bt = BindingTable::new();
+    let mut bt = binding::Table::new();
     let src = [0x01; 8];
     let dst = [0x02; 8];
 
-    let first = BindingEntry::unicast(src, 1, 0x0006, dst, 1);
-    let duplicate = BindingEntry::unicast(src, 1, 0x0006, dst, 1);
+    let first = binding::Entry::unicast(src, 1, 0x0006, dst, 1);
+    let duplicate = binding::Entry::unicast(src, 1, 0x0006, dst, 1);
     assert_ok!(bt.add(first));
     assert_eq!(bt.add(duplicate.clone()), Err(duplicate), "the duplicate comes back");
     assert_eq!(bt.len(), 1);
@@ -302,40 +254,40 @@ fn binding_table_duplicate_rejected() {
 
 #[test]
 fn binding_table_remove() {
-    let mut bt = BindingTable::new();
+    let mut bt = binding::Table::new();
     let src = [0x01; 8];
     let dst = [0x02; 8];
 
-    let entry = BindingEntry::unicast(src, 1, 0x0006, dst, 1);
+    let entry = binding::Entry::unicast(src, 1, 0x0006, dst, 1);
     assert_ok!(bt.add(entry));
     assert_eq!(bt.len(), 1);
 
-    let removed = bt.remove(&src, 1, 0x0006, &BindingDst::Unicast { dst_addr: dst, dst_endpoint: 1 });
+    let removed = bt.remove(&src, 1, 0x0006, &binding::Destination::Unicast { dst_addr: dst, dst_endpoint: 1 });
     assert!(removed);
     assert!(bt.is_empty());
 }
 
 #[test]
 fn binding_table_group_binding() {
-    let mut bt = BindingTable::new();
+    let mut bt = binding::Table::new();
     let src = [0xAA; 8];
-    let group_entry = BindingEntry::group(src, 1, 0x0006, 0x1234);
+    let group_entry = binding::Entry::group(src, 1, 0x0006, 0x1234);
     assert_ok!(bt.add(group_entry));
 
     let results: Vec<_> = bt.find_by_source(&src, 1, 0x0006).collect();
     assert_eq!(results.len(), 1);
-    assert_eq!(results.first().map(|entry| entry.dst), Some(BindingDst::Group(0x1234)));
+    assert_eq!(results.first().map(|entry| entry.dst), Some(binding::Destination::Group(0x1234)));
 }
 
 #[test]
 fn binding_table_find_by_cluster() {
-    let mut bt = BindingTable::new();
+    let mut bt = binding::Table::new();
     let src = [0x01; 8];
     let dst = [0x02; 8];
 
-    assert_ok!(bt.add(BindingEntry::unicast(src, 1, 0x0006, dst, 1)));
-    assert_ok!(bt.add(BindingEntry::unicast(src, 2, 0x0300, dst, 2)));
-    assert_ok!(bt.add(BindingEntry::unicast(src, 3, 0x0006, dst, 3)));
+    assert_ok!(bt.add(binding::Entry::unicast(src, 1, 0x0006, dst, 1)));
+    assert_ok!(bt.add(binding::Entry::unicast(src, 2, 0x0300, dst, 2)));
+    assert_ok!(bt.add(binding::Entry::unicast(src, 3, 0x0006, dst, 3)));
 
     assert_eq!(bt.find_by_cluster(0x0006).count(), 2);
 }
@@ -346,7 +298,7 @@ fn binding_table_find_by_cluster() {
 
 #[test]
 fn group_table_add_and_membership() {
-    let mut gt = GroupTable::new();
+    let mut gt = group::Table::new();
     assert!(gt.add_group(0x1234, 1));
     assert!(gt.is_member(0x1234, 1));
     assert!(!gt.is_member(0x1234, 2));
@@ -355,7 +307,7 @@ fn group_table_add_and_membership() {
 
 #[test]
 fn group_table_multiple_endpoints() {
-    let mut gt = GroupTable::new();
+    let mut gt = group::Table::new();
     assert!(gt.add_group(0x1234, 1));
     assert!(gt.add_group(0x1234, 2));
     assert!(gt.add_group(0x1234, 3));
@@ -367,7 +319,7 @@ fn group_table_multiple_endpoints() {
 
 #[test]
 fn group_table_remove_endpoint() {
-    let mut gt = GroupTable::new();
+    let mut gt = group::Table::new();
     gt.add_group(0x1234, 1);
     gt.add_group(0x1234, 2);
 
@@ -382,7 +334,7 @@ fn group_table_remove_endpoint() {
 
 #[test]
 fn group_table_remove_all_groups() {
-    let mut gt = GroupTable::new();
+    let mut gt = group::Table::new();
     gt.add_group(0x1111, 1);
     gt.add_group(0x2222, 1);
     gt.add_group(0x3333, 2);
@@ -429,12 +381,7 @@ fn broadcast_endpoint_frame() {
 
 #[test]
 fn security_header_round_trip_no_ext_nonce() {
-    let sec_hdr = ApsSecurityHeader {
-        security_control: ApsSecurityHeader::APS_DEFAULT,
-        frame_counter:    0x0000_1234,
-        source_address:   None,
-        key_seq_number:   None,
-    };
+    let sec_hdr = ApsSecurityHeader::new(0x0000_1234, None, ApsSecurityHeader::APS_DEFAULT, None);
 
     let mut buf = [0_u8; 32];
     let len = sec_hdr.serialize(&mut buf);
@@ -450,12 +397,7 @@ fn security_header_round_trip_no_ext_nonce() {
 #[test]
 fn security_header_round_trip_with_ext_nonce() {
     let addr = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
-    let sec_hdr = ApsSecurityHeader {
-        security_control: ApsSecurityHeader::APS_DEFAULT_EXT_NONCE,
-        frame_counter:    0xDEAD_BEEF,
-        source_address:   Some(addr),
-        key_seq_number:   None,
-    };
+    let sec_hdr = ApsSecurityHeader::new(0xDEAD_BEEF, None, ApsSecurityHeader::APS_DEFAULT_EXT_NONCE, Some(addr));
 
     let mut buf = [0_u8; 32];
     let len = sec_hdr.serialize(&mut buf);
@@ -473,19 +415,11 @@ fn security_header_round_trip_with_ext_nonce() {
 
 #[test]
 fn security_add_find_remove_key() {
-    let mut sec = ApsSecurity::new();
+    let mut sec = security::Context::new();
     let partner = [0xAA; 8];
     let key = [0x11; 16];
 
-    let entry = ApsLinkKeyEntry {
-        partner_address: partner,
-        key,
-        key_type: ApsKeyType::TrustCenterLinkKey,
-        outgoing_frame_counter: 0,
-        outgoing_frame_counter_limit: 0x400,
-        incoming_frame_counter: 0,
-        incoming_frame_counter_valid: false,
-    };
+    let entry = ApsLinkKeyEntry::new(0, false, key, ApsKeyType::TrustCenterLinkKey, 0, 0x400, partner);
     assert_ok!(sec.add_key(entry));
     assert_eq!(sec.key_count(), 1);
 
@@ -498,18 +432,10 @@ fn security_add_find_remove_key() {
 
 #[test]
 fn security_frame_counter_replay_protection() {
-    let mut sec = ApsSecurity::new();
+    let mut sec = security::Context::new();
     let partner = [0xBB; 8];
 
-    let entry = ApsLinkKeyEntry {
-        partner_address: partner,
-        key: [0x22; 16],
-        key_type: ApsKeyType::ApplicationLinkKey,
-        outgoing_frame_counter: 0,
-        outgoing_frame_counter_limit: 0x400,
-        incoming_frame_counter: 0,
-        incoming_frame_counter_valid: false,
-    };
+    let entry = ApsLinkKeyEntry::new(0, false, [0x22; 16], ApsKeyType::ApplicationLinkKey, 0, 0x400, partner);
     assert_ok!(sec.add_key(entry));
 
     // Two-phase pattern: check (read-only) then commit after MIC verify
@@ -532,18 +458,10 @@ fn security_frame_counter_replay_protection() {
 
 #[test]
 fn security_outgoing_frame_counter() {
-    let mut sec = ApsSecurity::new();
+    let mut sec = security::Context::new();
     let partner = [0xCC; 8];
 
-    let entry = ApsLinkKeyEntry {
-        partner_address: partner,
-        key: [0x33; 16],
-        key_type: ApsKeyType::TrustCenterLinkKey,
-        outgoing_frame_counter: 0,
-        outgoing_frame_counter_limit: 2,
-        incoming_frame_counter: 0,
-        incoming_frame_counter_valid: false,
-    };
+    let entry = ApsLinkKeyEntry::new(0, false, [0x33; 16], ApsKeyType::TrustCenterLinkKey, 0, 2, partner);
     assert_ok!(sec.add_key(entry));
 
     assert_eq!(sec.next_frame_counter(&partner, ApsKeyType::TrustCenterLinkKey), Some(0));
@@ -553,7 +471,7 @@ fn security_outgoing_frame_counter() {
 
 #[test]
 fn default_tc_link_key() {
-    let sec = ApsSecurity::new();
+    let sec = security::Context::new();
     assert_eq!(*sec.default_tc_link_key(), DEFAULT_TC_LINK_KEY);
     // "ZigBeeAlliance09" in ASCII
     assert_eq!(sec.default_tc_link_key().first(), Some(&b'Z'));

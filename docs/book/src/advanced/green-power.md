@@ -275,7 +275,7 @@ zigbee-mac  (+mac_seq in indication, cfg; optional timed-TX PHY capability)
     `SoftMacCore::accepts_destination` already accepts them.
   - Platforms with hardware address filters (ESP, BL702 parent PHY, EFR32
     RAIL) must be verified to pass frames that have no source address.
-- **NWK/APS alias TX** (feature-gated): `ApsdeDataRequest` already has
+- **NWK/APS alias TX** (feature-gated): `apsde::DataRequest` already has
   `alias_src_addr`/`alias_seq`, but nothing reads them.
   - Add `use_alias`, `alias_src`, `alias_seq` to the NLDE data request.
   - The broadcast transaction table (BTT) entry is keyed by alias

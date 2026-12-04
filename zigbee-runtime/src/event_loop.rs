@@ -50,9 +50,9 @@ use zigbee_aps::{
     ApsAddressMode,
     ApsStatus,
     ApsTxOptions,
-    apsde::{APS_MAX_PAYLOAD, ApsdeDataRequest},
-    apsme::ApsmeSecurityIndication,
-    binding::BindingDst,
+    apsde::{self, APS_MAX_PAYLOAD},
+    apsme,
+    binding,
 };
 use zigbee_bdb::BdbStatus;
 #[cfg(feature = "centralized-tclk")]
@@ -90,7 +90,7 @@ pub enum StackEvent {
     /// The APS layer has already authenticated the transport and validated
     /// the command's wire-level invariants. Coordinator policy decides the
     /// resulting admission, key, or removal action.
-    ApsSecurityIndication(ApsmeSecurityIndication),
+    ApsSecurityIndication(apsme::SecurityIndication),
     /// Attribute report received from another device.
     AttributeReport { src_addr: u16, endpoint: u8, cluster_id: u16, attr_id: u16 },
     /// Basic cluster Reset to Factory Defaults: reset application attributes
@@ -462,7 +462,9 @@ impl ReportDestination {
         match (self.mode, self.address) {
             (ApsAddressMode::Extended, _) => true,
             (ApsAddressMode::Short, ApsAddress::Short(address)) => address.get() < 0xFFF8,
-            (ApsAddressMode::Group | ApsAddressMode::Indirect | ApsAddressMode::Short, _) => false,
+            // Group, indirect and broadcast destinations, and address modes of
+            // a later APS revision, are not unicasts.
+            _other => false,
         }
     }
 }
@@ -655,12 +657,12 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let mut destinations = heapless::Vec::new();
         for entry in aps.binding_table().find_by_source(&local, endpoint, cluster_id) {
             let destination = match entry.dst {
-                BindingDst::Group(group) => ReportDestination {
+                binding::Destination::Group(group) => ReportDestination {
                     mode:     ApsAddressMode::Group,
                     address:  ApsAddress::Group(group),
                     endpoint: 0xFF,
                 },
-                BindingDst::Unicast { dst_addr, dst_endpoint } => {
+                binding::Destination::Unicast { dst_addr, dst_endpoint } => {
                     let resolved = if dst_addr == trust_center {
                         Some(ShortAddress::COORDINATOR)
                     } else {
@@ -915,19 +917,16 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         let mut last_error = ApsStatus::NoBoundDevice;
         let mut accepted = false;
         for dst in &self.report_destinations(endpoint, cluster_id) {
-            let req = ApsdeDataRequest {
-                dst_addr_mode: dst.mode,
-                dst_address: dst.address,
-                dst_endpoint: dst.endpoint,
-                profile_id: HOME_AUTOMATION_PROFILE,
+            let req = apsde::DataRequest::new(
+                dst.mode,
+                dst.address,
+                dst.endpoint,
+                HOME_AUTOMATION_PROFILE,
                 cluster_id,
-                src_endpoint: endpoint,
-                payload: frame,
-                tx_options: ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
-                radius: 0,
-                alias_src_addr: None,
-                alias_seq: None,
-            };
+                endpoint,
+                frame,
+            )
+            .with_tx_options(ApsTxOptions::new().with_use_nwk_key(true));
             match self.bdb.zdo_mut().aps_mut().apsde_data_request(&req).await {
                 Ok(_) => accepted = true,
                 Err(error) => last_error = error,
@@ -1022,23 +1021,20 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             let mut accepted = false;
             let mut last_error = None;
             for dst in &destinations {
-                let req = ApsdeDataRequest {
-                    dst_addr_mode: dst.mode,
-                    dst_address: dst.address,
-                    dst_endpoint: dst.endpoint,
-                    profile_id: HOME_AUTOMATION_PROFILE,
+                let req = apsde::DataRequest::new(
+                    dst.mode,
+                    dst.address,
+                    dst.endpoint,
+                    HOME_AUTOMATION_PROFILE,
                     cluster_id,
-                    src_endpoint: endpoint,
-                    payload: frame,
-                    tx_options: ApsTxOptions {
-                        use_nwk_key: true,
-                        ack_request: self.report_aps_ack && dst.is_unicast(),
-                        ..ApsTxOptions::default()
-                    },
-                    radius: 0,
-                    alias_src_addr: None,
-                    alias_seq: None,
-                };
+                    endpoint,
+                    frame,
+                )
+                .with_tx_options(
+                    ApsTxOptions::new()
+                        .with_use_nwk_key(true)
+                        .with_ack_request(self.report_aps_ack && dst.is_unicast()),
+                );
                 match self.bdb.zdo_mut().aps_mut().apsde_data_request(&req).await {
                     Ok(_) => accepted = true,
                     Err(error) => {
@@ -1306,11 +1302,7 @@ mod commissioning_tick_tests {
             ShortAddress::COORDINATOR,
             30,
             1,
-        )
-        .with_dst_ieee(None)
-        .with_src_ieee(None)
-        .with_multicast_control(None)
-        .with_source_route(None);
+        );
         let mut buf = [0_u8; 32];
         let header_len = header.serialize(&mut buf);
         let aps = [0x00_u8, 0x01, 0x00, 0x00, 0x04, 0x01, 0x01, 0x2A];
@@ -1500,11 +1492,7 @@ mod commissioning_tick_tests {
             ShortAddress::COORDINATOR,
             5,
             frame_counter.to_le_bytes()[0],
-        )
-        .with_dst_ieee(None)
-        .with_src_ieee(None)
-        .with_multicast_control(None)
-        .with_source_route(None);
+        );
         // APS data, unicast to endpoint 1 / cluster 0x0006 / HA profile.
         let aps = [0x00_u8, 0x01, 0x06, 0x00, 0x04, 0x01, 0x01, 0x10];
         let mut buf = [0_u8; 96];

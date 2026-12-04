@@ -288,10 +288,10 @@ Key identifier constants:
 
 ### Link Key Table
 
-The `ApsSecurity` context manages a table of per-device link keys:
+The `security::Context` context manages a table of per-device link keys:
 
 ```rust
-pub struct ApsSecurity {
+pub struct security::Context {
     // MAX_KEY_TABLE_ENTRIES: 16, or 32 with the `trust-center` feature
     key_table: heapless::Vec<ApsLinkKeyEntry, MAX_KEY_TABLE_ENTRIES>,
     default_tc_link_key: AesKey,
@@ -313,7 +313,7 @@ pub struct ApsLinkKeyEntry {
 Key management methods:
 
 ```rust
-let mut aps_sec = ApsSecurity::new();
+let mut aps_sec = security::Context::new();
 
 // The default TC link key is pre-loaded
 assert_eq!(aps_sec.default_tc_link_key(), &DEFAULT_TC_LINK_KEY);

@@ -11,13 +11,7 @@ mod tests {
     use std::thread;
     use zigbee_aps::{
         frames::{ApsCommandId, ApsFrameControl, ApsFrameType, ApsHeader},
-        security::{
-            ApsSecurity,
-            ApsSecurityHeader,
-            KEY_ID_KEY_TRANSPORT,
-            SEC_LEVEL_ENC_MIC_32,
-            derive_key_transport_key,
-        },
+        security::{self, ApsSecurityHeader, KEY_ID_KEY_TRANSPORT, SEC_LEVEL_ENC_MIC_32, derive_key_transport_key},
     };
     use zigbee_mac::{
         PlatformServices as _,
@@ -80,23 +74,13 @@ mod tests {
         *destination = IEEE;
         source.copy_from_slice(&TC);
 
-        let security = ApsSecurity::new();
+        let security = security::Context::new();
         let key = derive_key_transport_key(security.default_tc_link_key());
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: u8::from(ApsFrameType::Command),
-                security: true,
-                ..Default::default()
-            },
-            aps_counter: 1,
-            ..Default::default()
-        };
-        let auxiliary = ApsSecurityHeader {
-            security_control: (KEY_ID_KEY_TRANSPORT << 3_u8) | (1 << 5_u8),
-            frame_counter:    1,
-            source_address:   Some(TC),
-            key_seq_number:   None,
-        };
+        let header = ApsHeader::new(
+            ApsFrameControl::new().with_frame_type(u8::from(ApsFrameType::Command)).with_security(true),
+            1,
+        );
+        let auxiliary = ApsSecurityHeader::new(1, None, (KEY_ID_KEY_TRANSPORT << 3_u8) | (1 << 5_u8), Some(TC));
         let mut aps = [0_u8; 96];
         let header_len = header.serialize(&mut aps);
         let aad_len = header_len.checked_add(auxiliary.serialize(aps.get_mut(header_len..)?))?;
@@ -114,11 +98,7 @@ mod tests {
             ShortAddress::COORDINATOR,
             30,
             1,
-        )
-        .with_dst_ieee(None)
-        .with_src_ieee(None)
-        .with_multicast_control(None)
-        .with_source_route(None);
+        );
         let mut bytes = [0_u8; 128];
         let nwk_len = nwk.serialize(&mut bytes);
         let frame_len = nwk_len.checked_add(aps_len)?;

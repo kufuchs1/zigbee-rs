@@ -4,7 +4,7 @@ use super::*;
 use core::mem::MaybeUninit;
 use heapless::Vec;
 use zigbee_aps::{
-    apsme::{ApsmeRequestKeyIndication, ApsmeUpdateDeviceIndication, ApsmeVerifyKeyIndication},
+    apsme,
     security::{derive_ezsp_hashed_link_key, derive_verify_key_hash},
 };
 use zigbee_crypto::{SoftwareAesProvider, derive_install_code_key, install_code_crc};
@@ -20,13 +20,8 @@ const INSTALL_CODE_KEY: AesKey =
 
 fn policy() -> TrustCenterPolicy { TrustCenterPolicy::from_attributes(&BdbAttributes::default()) }
 
-fn update(status: ApsUpdateDeviceStatus) -> ApsmeUpdateDeviceIndication {
-    ApsmeUpdateDeviceIndication {
-        source_address: PARENT,
-        device_address: DEVICE,
-        device_short_address: ShortAddress::new(0x1234),
-        status,
-    }
+fn update(status: ApsUpdateDeviceStatus) -> apsme::UpdateDeviceIndication {
+    apsme::UpdateDeviceIndication::new(DEVICE, ShortAddress::new(0x1234), PARENT, status)
 }
 
 #[test]
@@ -70,11 +65,7 @@ fn default_join_requires_unique_key_exchange_and_verification() {
     assert_eq!(
         assert_ok!(table.handle_request_key(
             policy(),
-            ApsmeRequestKeyIndication {
-                source_address:  DEVICE,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            },
+            apsme::RequestKeyIndication::new(ApsRequestKeyType::TrustCenterLink, None, DEVICE),
             TC,
         )),
         TrustCenterAction::GenerateTrustCenterLinkKey { device_address: DEVICE }
@@ -82,11 +73,11 @@ fn default_join_requires_unique_key_exchange_and_verification() {
 
     let unique = [0xA5; 16];
     assert_ok!(table.install_generated_trust_center_link_key(DEVICE, unique, 15));
-    let bad = assert_ok!(table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-        source_address: DEVICE,
-        key_type:       0x04,
-        hash:           [0_u8; 16],
-    }));
+    let bad =
+        assert_ok!(table.handle_verify_key(
+            &mut SoftwareAesProvider::new(),
+            apsme::VerifyKeyIndication::new([0_u8; 16], 0x04, DEVICE)
+        ));
     assert_eq!(bad, TrustCenterAction::ConfirmKey { device_address: DEVICE, status: 0xAD });
     assert_eq!(
         table.device(&DEVICE),
@@ -102,11 +93,10 @@ fn default_join_requires_unique_key_exchange_and_verification() {
         })
     );
 
-    let good = assert_ok!(table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-        source_address: DEVICE,
-        key_type:       0x04,
-        hash:           derive_verify_key_hash(&unique),
-    }));
+    let good = assert_ok!(table.handle_verify_key(
+        &mut SoftwareAesProvider::new(),
+        apsme::VerifyKeyIndication::new(derive_verify_key_hash(&unique), 0x04, DEVICE)
+    ));
     assert_eq!(good, TrustCenterAction::ConfirmKey { device_address: DEVICE, status: 0x00 });
     assert_eq!(assert_some!(table.device(&DEVICE)).key_attributes, TrustCenterKeyAttributes::Verified);
     assert_eq!(assert_some!(table.device(&DEVICE)).link_key, unique);
@@ -213,11 +203,10 @@ fn initial_install_code_key_is_not_a_completed_replacement_exchange() {
         }
     ));
     assert_eq!(
-        table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-            source_address: DEVICE,
-            key_type:       0x04,
-            hash:           derive_verify_key_hash(&INSTALL_CODE_KEY),
-        }),
+        table.handle_verify_key(
+            &mut SoftwareAesProvider::new(),
+            apsme::VerifyKeyIndication::new(derive_verify_key_hash(&INSTALL_CODE_KEY), 0x04, DEVICE)
+        ),
         Err(TrustCenterError::RequestNotPermitted)
     );
 
@@ -245,11 +234,10 @@ fn initial_install_code_key_is_not_a_completed_replacement_exchange() {
     assert_eq!(pending.key_attributes, TrustCenterKeyAttributes::Provisional);
 
     assert_eq!(
-        assert_ok!(table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-            source_address: DEVICE,
-            key_type:       0x04,
-            hash:           derive_verify_key_hash(&replacement),
-        })),
+        assert_ok!(table.handle_verify_key(
+            &mut SoftwareAesProvider::new(),
+            apsme::VerifyKeyIndication::new(derive_verify_key_hash(&replacement), 0x04, DEVICE)
+        )),
         TrustCenterAction::ConfirmKey { device_address: DEVICE, status: 0x00 }
     );
     let verified = assert_some!(table.device(&DEVICE));
@@ -280,11 +268,10 @@ fn initial_global_key_is_not_a_completed_replacement_exchange() {
     assert_eq!(initial.key_origin, TrustCenterKeyOrigin::DefaultGlobal);
     assert_eq!(initial.key_attributes, TrustCenterKeyAttributes::Provisional);
     assert_eq!(
-        table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-            source_address: DEVICE,
-            key_type:       0x04,
-            hash:           derive_verify_key_hash(&DEFAULT_TC_LINK_KEY),
-        }),
+        table.handle_verify_key(
+            &mut SoftwareAesProvider::new(),
+            apsme::VerifyKeyIndication::new(derive_verify_key_hash(&DEFAULT_TC_LINK_KEY), 0x04, DEVICE)
+        ),
         Err(TrustCenterError::RequestNotPermitted)
     );
     assert!(matches!(
@@ -390,11 +377,12 @@ fn a_restored_ezsp_hashed_device_rejoins_and_verifies_its_derived_key() {
     // Verify-Key with the derived key succeeds without a replacement.
     let hash = derive_verify_key_hash(&derived);
     assert_eq!(
-        assert_ok!(table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-            source_address: DEVICE,
-            key_type: 0x04,
-            hash,
-        })),
+        assert_ok!(
+            table.handle_verify_key(
+                &mut SoftwareAesProvider::new(),
+                apsme::VerifyKeyIndication::new(hash, 0x04, DEVICE)
+            )
+        ),
         TrustCenterAction::ConfirmKey { device_address: DEVICE, status: 0x00 }
     );
     // A Trust Center rejoin transports the network key under it.
@@ -529,11 +517,7 @@ fn a_legacy_join_without_a_required_exchange_has_no_deadline() {
     assert_eq!(
         table.handle_request_key(
             lenient(),
-            ApsmeRequestKeyIndication {
-                source_address:  DEVICE,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            },
+            apsme::RequestKeyIndication::new(ApsRequestKeyType::TrustCenterLink, None, DEVICE),
             TC,
         ),
         Ok(TrustCenterAction::GenerateTrustCenterLinkKey { device_address: DEVICE })
@@ -558,11 +542,10 @@ fn an_abandoned_exchange_without_a_required_update_keeps_the_device() {
     assert!(device.has_completed_admission());
     // The abandoned key verifies nothing.
     assert_eq!(
-        table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-            source_address: DEVICE,
-            key_type:       0x04,
-            hash:           derive_verify_key_hash(&[0xA7; 16]),
-        },),
+        table.handle_verify_key(
+            &mut SoftwareAesProvider::new(),
+            apsme::VerifyKeyIndication::new(derive_verify_key_hash(&[0xA7; 16]), 0x04, DEVICE),
+        ),
         Err(TrustCenterError::RequestNotPermitted)
     );
 
@@ -570,11 +553,10 @@ fn an_abandoned_exchange_without_a_required_update_keeps_the_device() {
     let unique = [0xB8; 16];
     assert_ok!(table.install_generated_trust_center_link_key(DEVICE, unique, 15));
     assert_eq!(
-        assert_ok!(table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-            source_address: DEVICE,
-            key_type:       0x04,
-            hash:           derive_verify_key_hash(&unique),
-        },)),
+        assert_ok!(table.handle_verify_key(
+            &mut SoftwareAesProvider::new(),
+            apsme::VerifyKeyIndication::new(derive_verify_key_hash(&unique), 0x04, DEVICE),
+        )),
         TrustCenterAction::ConfirmKey { device_address: DEVICE, status: 0x00 }
     );
     let renewed = assert_some!(table.device(&DEVICE));
@@ -606,11 +588,7 @@ fn application_key_request_requires_a_known_non_tc_partner() {
     assert_eq!(
         assert_ok!(table.handle_request_key(
             policy(),
-            ApsmeRequestKeyIndication {
-                source_address:  DEVICE,
-                key_type:        ApsRequestKeyType::ApplicationLink,
-                partner_address: Some(PARTNER),
-            },
+            apsme::RequestKeyIndication::new(ApsRequestKeyType::ApplicationLink, Some(PARTNER), DEVICE),
             TC,
         )),
         TrustCenterAction::GenerateApplicationLinkKey { initiator_address: DEVICE, responder_address: PARTNER }
@@ -629,11 +607,8 @@ fn an_unknown_key_device_gets_no_key_and_verifies_nothing() {
     let mut any = policy();
     any.link_key_requests = TrustCenterLinkKeyRequestPolicy::AnyDevice;
     any.application_key_requests = ApplicationLinkKeyRequestPolicy::AnyPair;
-    let request = |source, key_type, partner_address| ApsmeRequestKeyIndication {
-        source_address: source,
-        key_type,
-        partner_address,
-    };
+    let request =
+        |source, key_type, partner_address| apsme::RequestKeyIndication::new(key_type, partner_address, source);
     for indication in [
         request(DEVICE, ApsRequestKeyType::TrustCenterLink, None),
         request(DEVICE, ApsRequestKeyType::ApplicationLink, Some(PARTNER)),
@@ -649,11 +624,10 @@ fn an_unknown_key_device_gets_no_key_and_verifies_nothing() {
     for key in [[0_u8; 16], DEFAULT_TC_LINK_KEY] {
         let hash = derive_verify_key_hash(&key);
         assert_eq!(
-            table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-                source_address: DEVICE,
-                key_type: 0x04,
-                hash,
-            },),
+            table.handle_verify_key(
+                &mut SoftwareAesProvider::new(),
+                apsme::VerifyKeyIndication::new(hash, 0x04, DEVICE),
+            ),
             Err(TrustCenterError::RequestNotPermitted)
         );
     }
@@ -672,11 +646,7 @@ fn allowlist_policy_fails_closed_without_external_authorization() {
     assert_eq!(
         table.handle_request_key(
             policy,
-            ApsmeRequestKeyIndication {
-                source_address:  DEVICE,
-                key_type:        ApsRequestKeyType::ApplicationLink,
-                partner_address: Some(PARTNER),
-            },
+            apsme::RequestKeyIndication::new(ApsRequestKeyType::ApplicationLink, Some(PARTNER), DEVICE),
             TC,
         ),
         Err(TrustCenterError::RequestNotPermitted)
@@ -699,11 +669,10 @@ fn join_with_default_key(table: &mut TrustCenterTable, policy: TrustCenterPolicy
 fn verify_replacement(table: &mut TrustCenterTable, key: AesKey) {
     assert_ok!(table.install_generated_trust_center_link_key(DEVICE, key, 15));
     assert_eq!(
-        assert_ok!(table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-            source_address: DEVICE,
-            key_type:       0x04,
-            hash:           derive_verify_key_hash(&key),
-        })),
+        assert_ok!(table.handle_verify_key(
+            &mut SoftwareAesProvider::new(),
+            apsme::VerifyKeyIndication::new(derive_verify_key_hash(&key), 0x04, DEVICE)
+        )),
         TrustCenterAction::ConfirmKey { device_address: DEVICE, status: 0x00 }
     );
 }
@@ -789,11 +758,7 @@ fn abandoned_voluntary_rekey_keeps_the_verified_device() {
     assert!(matches!(
         table.handle_request_key(
             any,
-            ApsmeRequestKeyIndication {
-                source_address:  DEVICE,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            },
+            apsme::RequestKeyIndication::new(ApsRequestKeyType::TrustCenterLink, None, DEVICE),
             TC,
         ),
         Ok(TrustCenterAction::GenerateTrustCenterLinkKey { device_address: _ })
@@ -830,11 +795,10 @@ fn association_of_a_reset_device_falls_back_to_the_global_key() {
     assert_ok!(table.handle_update_device(policy(), update(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin)));
     let unique = [0x5C; 16];
     assert_ok!(table.install_generated_trust_center_link_key(DEVICE, unique, 15));
-    assert_ok!(table.handle_verify_key(&mut SoftwareAesProvider::new(), ApsmeVerifyKeyIndication {
-        source_address: DEVICE,
-        key_type:       0x04,
-        hash:           derive_verify_key_hash(&unique),
-    }));
+    assert_ok!(table.handle_verify_key(
+        &mut SoftwareAesProvider::new(),
+        apsme::VerifyKeyIndication::new(derive_verify_key_hash(&unique), 0x04, DEVICE)
+    ));
     assert_eq!(assert_some!(table.device(&DEVICE)).link_key, unique);
 
     // A secured rejoin keeps the verified key.

@@ -455,22 +455,22 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
                 if !matches!(key_type, ApsKeyType::TrustCenterLinkKey | ApsKeyType::ApplicationLinkKey) {
                     return None;
                 }
-                PersistentReplayCounter::Aps(ApsReplayCounter {
+                PersistentReplayCounter::Aps(ApsReplayCounter::new(
                     counter,
                     key_fingerprint,
-                    origin: ApsReplayOrigin::KeyPair { key_type, partner: source },
-                })
+                    ApsReplayOrigin::KeyPair { key_type, partner: source },
+                ))
             },
-            2 if entry[17] == 0 => PersistentReplayCounter::Aps(ApsReplayCounter {
+            2 if entry[17] == 0 => PersistentReplayCounter::Aps(ApsReplayCounter::new(
                 counter,
                 key_fingerprint,
-                origin: ApsReplayOrigin::PreconfiguredGlobal { source },
-            }),
-            3 if entry[17] == 0 => PersistentReplayCounter::Aps(ApsReplayCounter {
+                ApsReplayOrigin::PreconfiguredGlobal { source },
+            )),
+            3 if entry[17] == 0 => PersistentReplayCounter::Aps(ApsReplayCounter::new(
                 counter,
                 key_fingerprint,
-                origin: ApsReplayOrigin::DistributedGlobal { source },
-            }),
+                ApsReplayOrigin::DistributedGlobal { source },
+            )),
             _ => return None,
         };
         Some(replay)
@@ -1144,14 +1144,7 @@ fn encoded_state<const N: usize>(record: &[u8; SECURITY_JOURNAL_SLOT_SIZE]) -> O
 }
 
 /// The replay-entry selector of an APS key type.
-const fn key_type_code(key_type: ApsKeyType) -> u8 {
-    match key_type {
-        ApsKeyType::TrustCenterMasterKey => 0x00,
-        ApsKeyType::TrustCenterLinkKey => 0x01,
-        ApsKeyType::NetworkKey => 0x02,
-        ApsKeyType::ApplicationLinkKey => 0x03,
-    }
-}
+fn key_type_code(key_type: ApsKeyType) -> u8 { u8::from(key_type) }
 
 /// `base + offset` as a flash address.
 fn offset_address(base: u32, offset: usize) -> Result<u32, SecurityStoreError> {
@@ -1317,11 +1310,10 @@ mod tests {
     }
 
     fn durable_replay_for(partner: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {
-        PersistentReplayCounter::Aps(ApsReplayCounter {
-            origin: ApsReplayOrigin::KeyPair { partner, key_type: ApsKeyType::TrustCenterLinkKey },
-            key_fingerprint,
-            counter,
-        })
+        PersistentReplayCounter::Aps(ApsReplayCounter::new(counter, key_fingerprint, ApsReplayOrigin::KeyPair {
+            partner,
+            key_type: ApsKeyType::TrustCenterLinkKey,
+        }))
     }
 
     /// An incoming NWK replay domain. The current firmware never journals
@@ -1331,19 +1323,18 @@ mod tests {
     }
 
     fn aps_key_pair_replay(partner: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {
-        PersistentReplayCounter::Aps(ApsReplayCounter {
-            origin: ApsReplayOrigin::KeyPair { partner, key_type: ApsKeyType::ApplicationLinkKey },
-            key_fingerprint,
-            counter,
-        })
+        PersistentReplayCounter::Aps(ApsReplayCounter::new(counter, key_fingerprint, ApsReplayOrigin::KeyPair {
+            partner,
+            key_type: ApsKeyType::ApplicationLinkKey,
+        }))
     }
 
     fn aps_global_replay(source: [u8; 8], key_fingerprint: u32, counter: u32) -> PersistentReplayCounter {
-        PersistentReplayCounter::Aps(ApsReplayCounter {
-            origin: ApsReplayOrigin::PreconfiguredGlobal { source },
-            key_fingerprint,
+        PersistentReplayCounter::Aps(ApsReplayCounter::new(
             counter,
-        })
+            key_fingerprint,
+            ApsReplayOrigin::PreconfiguredGlobal { source },
+        ))
     }
 
     /// Write a pre-v4 record by hand, exactly as the older firmware did.
@@ -1812,11 +1803,11 @@ mod tests {
         assert_eq!(journal.store(&commissioned_state()), Ok(()));
         assert_eq!(journal.commit_replay_counter(durable_replay(7)), Ok(()));
         assert_eq!(journal.commit_replay_counter(durable_replay(9)), Ok(()));
-        let aps = PersistentReplayCounter::Aps(ApsReplayCounter {
-            origin:          ApsReplayOrigin::PreconfiguredGlobal { source: [0x44; 8] },
-            key_fingerprint: key_fingerprint(&DEFAULT_TC_LINK_KEY),
-            counter:         3,
-        });
+        let aps = PersistentReplayCounter::Aps(ApsReplayCounter::new(
+            3,
+            key_fingerprint(&DEFAULT_TC_LINK_KEY),
+            ApsReplayOrigin::PreconfiguredGlobal { source: [0x44; 8] },
+        ));
         assert_eq!(journal.commit_replay_counter(aps), Ok(()));
 
         journal.storage_mut();

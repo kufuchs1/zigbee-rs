@@ -18,9 +18,9 @@ use core::{
     marker::PhantomData,
     mem,
 };
+use zigbee_aps::apsme;
 #[cfg(feature = "trust-center")]
 use zigbee_aps::apsme::ApsUpdateDeviceStatus;
-use zigbee_aps::apsme::ApsmeSecurityIndication;
 #[cfg(feature = "router")]
 use zigbee_mac::ParentMacDriver;
 use zigbee_mac::{MacDriver, MacError};
@@ -1371,7 +1371,7 @@ where
                 Ok(EventControl::Stop)
             },
             StackEvent::ApsSecurityIndication(indication) => {
-                if let ApsmeSecurityIndication::RemoveDevice(removal) = indication {
+                if let apsme::SecurityIndication::RemoveDevice(removal) = indication {
                     if self.children.stage_removal(&mut self.node, removal.child_address)? {
                         self.parts
                             .diagnostics
@@ -3024,7 +3024,7 @@ where
             if let StackEvent::ApsSecurityIndication(indication) = *event {
                 self.coordinator.core.pending_commits.security_indication = true;
                 let own_address = self.coordinator.node().device().bdb().zdo().nwk().nib().ieee_address;
-                let local_child_departure = if let ApsmeSecurityIndication::UpdateDevice(update) = indication
+                let local_child_departure = if let apsme::SecurityIndication::UpdateDevice(update) = indication
                     && update.status == ApsUpdateDeviceStatus::DeviceLeft
                     && update.source_address == own_address
                 {

@@ -19,12 +19,7 @@ pub const MAX_BINDING_ENTRIES: usize = 32;
     reason = "zigbee-zdo and zigbee-runtime match both destinations without a wildcard; the switch belongs to the \
               integration step"
 )]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-zdo, zigbee-bdb, zigbee-runtime and the stack's tests name `binding::BindingDst`; the rename \
-              belongs to the integration step"
-)]
-pub enum BindingDst {
+pub enum Destination {
     /// Group address (16-bit).
     Group(u16),
     /// Unicast: IEEE address + endpoint.
@@ -39,20 +34,23 @@ pub enum BindingDst {
 /// Destination address mode in a binding entry (Zigbee spec Table 2-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-zdo and zigbee-runtime match both modes and cast them to their wire code with `as`, which a \
-              non-exhaustive enum forbids; the switch belongs to the integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-zdo and zigbee-runtime name `binding::BindingDstMode`; the rename belongs to the integration step"
-)]
-pub enum BindingDstMode {
+#[non_exhaustive]
+pub enum DestinationMode {
     /// 16-bit group address.
     Group    = 0x01,
     /// 64-bit IEEE address + endpoint.
     Extended = 0x03,
+}
+
+impl From<DestinationMode> for u8 {
+    /// The APS destination address mode code of the binding.
+    #[inline]
+    fn from(mode: DestinationMode) -> Self {
+        match mode {
+            DestinationMode::Group => 0x01,
+            DestinationMode::Extended => 0x03,
+        }
+    }
 }
 
 // ── Binding entry ───────────────────────────────────────────────
@@ -63,25 +61,20 @@ pub enum BindingDstMode {
 /// (`src_addr`, `src_endpoint`, `cluster_id`) to a destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-zdo, zigbee-bdb, zigbee-runtime, the router application and the stack's tests name \
-              `binding::BindingEntry`; the rename belongs to the integration step"
-)]
-pub struct BindingEntry {
+pub struct Entry {
     /// Cluster identifier.
     pub cluster_id:    u16,
     /// Destination.
-    pub dst:           BindingDst,
+    pub dst:           Destination,
     /// Destination address mode.
-    pub dst_addr_mode: BindingDstMode,
+    pub dst_addr_mode: DestinationMode,
     /// Source IEEE address (this device, typically).
     pub src_addr:      IeeeAddress,
     /// Source endpoint (1-240).
     pub src_endpoint:  u8,
 }
 
-impl BindingEntry {
+impl Entry {
     /// Whether this entry binds the source endpoint `src_endpoint` of
     /// `src_addr` for the cluster `cluster_id`.
     fn binds_source(&self, src_addr: IeeeAddress, src_endpoint: u8, cluster_id: u16) -> bool {
@@ -96,14 +89,14 @@ impl BindingEntry {
             src_addr,
             src_endpoint,
             cluster_id,
-            dst_addr_mode: BindingDstMode::Group,
-            dst: BindingDst::Group(group_address),
+            dst_addr_mode: DestinationMode::Group,
+            dst: Destination::Group(group_address),
         }
     }
 
     /// Whether this entry binds the source endpoint `src_endpoint` of
     /// `src_addr` for the cluster `cluster_id` to the destination `dst`.
-    fn same_binding(&self, src_addr: IeeeAddress, src_endpoint: u8, cluster_id: u16, dst: &BindingDst) -> bool {
+    fn same_binding(&self, src_addr: IeeeAddress, src_endpoint: u8, cluster_id: u16, dst: &Destination) -> bool {
         self.binds_source(src_addr, src_endpoint, cluster_id) && self.dst == *dst
     }
 
@@ -121,8 +114,8 @@ impl BindingEntry {
             src_addr,
             src_endpoint,
             cluster_id,
-            dst_addr_mode: BindingDstMode::Extended,
-            dst: BindingDst::Unicast { dst_addr, dst_endpoint },
+            dst_addr_mode: DestinationMode::Extended,
+            dst: Destination::Unicast { dst_addr, dst_endpoint },
         }
     }
 }
@@ -131,18 +124,13 @@ impl BindingEntry {
 
 /// Fixed-capacity binding table.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime, the router application and the stack's tests name `binding::BindingTable`; the rename \
-              belongs to the integration step"
-)]
-pub struct BindingTable {
+pub struct Table {
     /// The entries, in insertion order (a removal moves the last entry into
     /// the freed slot).
-    entries: heapless::Vec<BindingEntry, MAX_BINDING_ENTRIES>,
+    entries: heapless::Vec<Entry, MAX_BINDING_ENTRIES>,
 }
 
-impl BindingTable {
+impl Table {
     /// Add a binding entry.
     ///
     /// # Errors
@@ -150,7 +138,7 @@ impl BindingTable {
     /// Hands `entry` back if the table already holds the same binding or is
     /// full.
     #[inline]
-    pub fn add(&mut self, entry: BindingEntry) -> Result<(), BindingEntry> {
+    pub fn add(&mut self, entry: Entry) -> Result<(), Entry> {
         if self.find_exact(&entry).is_some() {
             return Err(entry);
         }
@@ -164,17 +152,17 @@ impl BindingTable {
     /// Get all entries as a slice.
     #[inline]
     #[must_use = "the entries are only read"]
-    pub fn entries(&self) -> &[BindingEntry] { &self.entries }
+    pub fn entries(&self) -> &[Entry] { &self.entries }
 
     /// Find all entries matching a given cluster ID (across all endpoints).
     #[inline]
-    pub fn find_by_cluster(&self, cluster_id: u16) -> impl Iterator<Item = &BindingEntry> {
+    pub fn find_by_cluster(&self, cluster_id: u16) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(move |entry| entry.cluster_id == cluster_id)
     }
 
     /// Find all entries for a given source endpoint.
     #[inline]
-    pub fn find_by_endpoint(&self, src_endpoint: u8) -> impl Iterator<Item = &BindingEntry> {
+    pub fn find_by_endpoint(&self, src_endpoint: u8) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(move |entry| entry.src_endpoint == src_endpoint)
     }
 
@@ -188,12 +176,12 @@ impl BindingTable {
         src_addr: &IeeeAddress,
         src_endpoint: u8,
         cluster_id: u16,
-    ) -> impl Iterator<Item = &BindingEntry> {
+    ) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(move |entry| entry.binds_source(*src_addr, src_endpoint, cluster_id))
     }
 
     /// The index of the entry that holds the same binding as `entry`.
-    fn find_exact(&self, entry: &BindingEntry) -> Option<usize> {
+    fn find_exact(&self, entry: &Entry) -> Option<usize> {
         self.entries
             .iter()
             .position(|held| held.same_binding(entry.src_addr, entry.src_endpoint, entry.cluster_id, &entry.dst))
@@ -221,7 +209,7 @@ impl BindingTable {
 
     /// Remove a binding entry matching all fields. Returns true if found.
     #[inline]
-    pub fn remove(&mut self, src_addr: &IeeeAddress, src_endpoint: u8, cluster_id: u16, dst: &BindingDst) -> bool {
+    pub fn remove(&mut self, src_addr: &IeeeAddress, src_endpoint: u8, cluster_id: u16, dst: &Destination) -> bool {
         let Some(index) =
             self.entries.iter().position(|entry| entry.same_binding(*src_addr, src_endpoint, cluster_id, dst))
         else {
@@ -232,14 +220,14 @@ impl BindingTable {
     }
 }
 
-impl Default for BindingTable {
+impl Default for Table {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BindingDst, BindingEntry, BindingTable, MAX_BINDING_ENTRIES};
+    use super::{Destination, Entry, MAX_BINDING_ENTRIES, Table};
     use zigbee_types::IeeeAddress;
 
     const SOURCE: IeeeAddress = [0x11; 8];
@@ -247,30 +235,30 @@ mod tests {
 
     #[test]
     fn a_binding_is_held_once_and_removed_by_its_destination() {
-        let mut table = BindingTable::new();
-        let entry = BindingEntry::unicast(SOURCE, 1, 0x0006, TARGET, 2);
+        let mut table = Table::new();
+        let entry = Entry::unicast(SOURCE, 1, 0x0006, TARGET, 2);
         assert_ok!(table.add(entry.clone()));
         assert_eq!(table.add(entry.clone()), Err(entry), "a duplicate is handed back");
-        assert_ok!(table.add(BindingEntry::group(SOURCE, 1, 0x0006, 0x1234)));
+        assert_ok!(table.add(Entry::group(SOURCE, 1, 0x0006, 0x1234)));
         assert_eq!(table.find_by_source(&SOURCE, 1, 0x0006).count(), 2);
         assert_eq!(table.find_by_source(&SOURCE, 2, 0x0006).count(), 0);
 
-        assert!(!table.remove(&SOURCE, 1, 0x0006, &BindingDst::Group(0x4321)), "no such binding");
+        assert!(!table.remove(&SOURCE, 1, 0x0006, &Destination::Group(0x4321)), "no such binding");
         assert!(
-            table.remove(&SOURCE, 1, 0x0006, &BindingDst::Unicast { dst_addr: TARGET, dst_endpoint: 2 }),
+            table.remove(&SOURCE, 1, 0x0006, &Destination::Unicast { dst_addr: TARGET, dst_endpoint: 2 }),
             "the unicast binding is removed"
         );
-        assert_eq!(table.entries(), &[BindingEntry::group(SOURCE, 1, 0x0006, 0x1234)]);
+        assert_eq!(table.entries(), &[Entry::group(SOURCE, 1, 0x0006, 0x1234)]);
     }
 
     #[test]
     fn a_full_table_hands_the_entry_back() {
-        let mut table = BindingTable::new();
+        let mut table = Table::new();
         for cluster_id in 0..assert_ok!(u16::try_from(MAX_BINDING_ENTRIES)) {
-            assert_ok!(table.add(BindingEntry::group(SOURCE, 1, cluster_id, 0x1234)));
+            assert_ok!(table.add(Entry::group(SOURCE, 1, cluster_id, 0x1234)));
         }
         assert!(table.is_full(), "every slot is taken");
-        let extra = BindingEntry::group(SOURCE, 1, 0xFFFF, 0x1234);
+        let extra = Entry::group(SOURCE, 1, 0xFFFF, 0x1234);
         assert_eq!(table.add(extra.clone()), Err(extra));
         table.clear();
         assert!(table.is_empty(), "clear empties the table");

@@ -67,11 +67,7 @@ fn nwk_header_serialize_parse_roundtrip() {
         ShortAddress::new(0x5678),
         30,
         42,
-    )
-    .with_dst_ieee(None)
-    .with_src_ieee(None)
-    .with_multicast_control(None)
-    .with_source_route(None);
+    );
 
     let mut buf = [0_u8; 64];
     let len = header.serialize(&mut buf);
@@ -99,10 +95,7 @@ fn nwk_header_with_ieee_addresses() {
         1,
         1,
     )
-    .with_dst_ieee(None)
-    .with_src_ieee(Some(src_ieee))
-    .with_multicast_control(None)
-    .with_source_route(None);
+    .with_src_ieee(Some(src_ieee));
 
     let mut buf = [0_u8; 64];
     let len = header.serialize(&mut buf);

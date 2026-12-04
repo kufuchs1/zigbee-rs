@@ -91,11 +91,7 @@ impl<'buf> Writer<'buf> {
 /// APS frame types (Zigbee spec Table 2-20).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust, zigbee-runtime and the router application cast the frame type to its wire code \
-              with `as`, which a non-exhaustive enum forbids outside this crate"
-)]
+#[non_exhaustive]
 pub enum ApsFrameType {
     /// Data frame — carries application data.
     Data     = 0x00,
@@ -140,11 +136,7 @@ impl From<ApsFrameType> for u8 {
 /// APS delivery modes (Zigbee spec Table 2-21).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "kufuchs1/pmg24_rust, zigbee-runtime and the router application cast the delivery mode to its wire code \
-              with `as`, which a non-exhaustive enum forbids outside this crate"
-)]
+#[non_exhaustive]
 pub enum ApsDeliveryMode {
     /// Normal unicast delivery.
     Unicast   = 0x00,
@@ -195,26 +187,10 @@ impl From<ApsDeliveryMode> for u8 {
 /// - Bit 5:    Security (APS-level encryption enabled)
 /// - Bit 6:    Ack Request
 /// - Bit 7:    Extended Header Present
-#[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    clippy::struct_excessive_bools,
-    reason = "one field per R22 frame control sub-field, which kufuchs1/pmg24_rust and the stack's other crates \
-              build with struct literals"
-)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ApsFrameControl {
-    /// Acknowledgement format: set in an ACK for an APS command frame.
-    pub ack_format:      bool,
-    /// Acknowledgement request.
-    pub ack_request:     bool,
-    /// Delivery mode (2 bits).
-    pub delivery_mode:   u8,
-    /// Extended header present.
-    pub extended_header: bool,
-    /// Frame type (2 bits).
-    pub frame_type:      u8,
-    /// APS security.
-    pub security:        bool,
+    /// The field as it is on the air, reserved bits clear.
+    bits: u8,
 }
 
 impl ApsFrameControl {
@@ -222,43 +198,107 @@ impl ApsFrameControl {
     const ACK_FORMAT: u8 = 1 << 4_u32;
     /// The acknowledgement request bit.
     const ACK_REQUEST: u8 = 1 << 6_u32;
-    /// The extended header bit.
+    /// The delivery mode (bits 2-3) sub-field: shift and mask.
+    const DELIVERY_MODE: (u32, u8) = (2, 0x03);
+    /// The extended header present bit.
     const EXTENDED_HEADER: u8 = 1 << 7_u32;
+    /// The frame type (bits 0-1) sub-field: shift and mask.
+    const FRAME_TYPE: (u32, u8) = (0, 0x03);
+    /// The bits the specification defines.
+    const KNOWN: u8 = 0xFF;
     /// The security bit.
     const SECURITY: u8 = 1 << 5_u32;
 
-    /// Parse from a single byte.
+    /// Whether the acknowledgement format bit is set.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn ack_format(self) -> bool { self.bits & Self::ACK_FORMAT != 0 }
+
+    /// Whether the acknowledgement request bit is set.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn ack_request(self) -> bool { self.bits & Self::ACK_REQUEST != 0 }
+
+    /// The delivery mode (bits 2-3) sub-field.
+    #[inline]
+    #[must_use = "the sub-field is only read"]
+    pub const fn delivery_mode(self) -> u8 { self.sub_field(Self::DELIVERY_MODE) }
+
+    /// Whether the extended header present bit is set.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn extended_header(self) -> bool { self.bits & Self::EXTENDED_HEADER != 0 }
+
+    /// The frame type (bits 0-1) sub-field.
+    #[inline]
+    #[must_use = "the sub-field is only read"]
+    pub const fn frame_type(self) -> u8 { self.sub_field(Self::FRAME_TYPE) }
+
+    /// A frame control with every sub-field zero.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn new() -> Self { Self { bits: 0 } }
+
+    /// Decode the frame control field; reserved bits are dropped.
     #[inline]
     #[must_use = "the frame control says how the rest of the header reads"]
-    pub const fn parse(raw: u8) -> Self {
-        Self {
-            ack_format:      raw & Self::ACK_FORMAT != 0,
-            ack_request:     raw & Self::ACK_REQUEST != 0,
-            delivery_mode:   (raw >> 2_u32) & 0x03,
-            extended_header: raw & Self::EXTENDED_HEADER != 0,
-            frame_type:      raw & 0x03,
-            security:        raw & Self::SECURITY != 0,
-        }
-    }
+    pub const fn parse(raw: u8) -> Self { Self { bits: raw & Self::KNOWN } }
 
-    /// Serialize to a single byte.
+    /// Whether the security bit is set.
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn security(self) -> bool { self.bits & Self::SECURITY != 0 }
+
+    /// Encode the frame control field.
     #[inline]
     #[must_use = "the encoded field is to be written to the frame"]
-    pub const fn serialize(&self) -> u8 {
-        let mut fc = (self.frame_type & 0x03) | ((self.delivery_mode & 0x03) << 2_u32);
-        if self.ack_format {
-            fc |= Self::ACK_FORMAT;
-        }
-        if self.security {
-            fc |= Self::SECURITY;
-        }
-        if self.ack_request {
-            fc |= Self::ACK_REQUEST;
-        }
-        if self.extended_header {
-            fc |= Self::EXTENDED_HEADER;
-        }
-        fc
+    pub const fn serialize(&self) -> u8 { self.bits }
+
+    /// The sub-field at `(shift, mask)`.
+    const fn sub_field(self, (shift, mask): (u32, u8)) -> u8 { (self.bits >> shift) & mask }
+
+    /// The same, with the acknowledgement format bit set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_ack_format(self, on: bool) -> Self { self.with_flag(Self::ACK_FORMAT, on) }
+
+    /// The same, with the acknowledgement request bit set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_ack_request(self, on: bool) -> Self { self.with_flag(Self::ACK_REQUEST, on) }
+
+    /// The same, with the delivery mode (bits 2-3) sub-field set to the low
+    /// bits of `value`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_delivery_mode(self, value: u8) -> Self { self.with_sub_field(Self::DELIVERY_MODE, value) }
+
+    /// The same, with the extended header present bit set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_extended_header(self, on: bool) -> Self { self.with_flag(Self::EXTENDED_HEADER, on) }
+
+    /// The same, with the bit `flag` set to `on`.
+    const fn with_flag(self, flag: u8, on: bool) -> Self {
+        Self { bits: if on { self.bits | flag } else { self.bits & !flag } }
+    }
+
+    /// The same, with the frame type (bits 0-1) sub-field set to the low bits
+    /// of `value`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_frame_type(self, value: u8) -> Self { self.with_sub_field(Self::FRAME_TYPE, value) }
+
+    /// The same, with the security bit set to `on`.
+    #[inline]
+    #[must_use = "the frame control is only built"]
+    pub const fn with_security(self, on: bool) -> Self { self.with_flag(Self::SECURITY, on) }
+
+    /// The same, with the sub-field at `(shift, mask)` set to the low bits of
+    /// `value`.
+    const fn with_sub_field(self, (shift, mask): (u32, u8), value: u8) -> Self {
+        let field = (value & mask) << shift;
+        Self { bits: (self.bits & !(mask << shift)) | field }
     }
 }
 
@@ -269,10 +309,7 @@ impl ApsFrameControl {
 /// Present when the Extended Header bit is set in the frame control.
 /// Used for fragmentation.
 #[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime and the stack's tests build extended headers with struct literals"
-)]
+#[non_exhaustive]
 pub struct ApsExtendedHeader {
     /// Ack bitfield — present only in a fragmented APS *acknowledgement*
     /// (R22 §2.2.5.1.8). Data-frame fragments never carry it; it is ignored
@@ -287,6 +324,13 @@ pub struct ApsExtendedHeader {
 }
 
 impl ApsExtendedHeader {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(ack_bitfield: Option<u8>, block_number: u8, fragmentation: u8) -> Self {
+        Self { ack_bitfield, block_number, fragmentation }
+    }
+
     /// Read the extended header of a frame of type `frame_type`, `None` when
     /// it is truncated or names the reserved fragmentation value.
     fn read(reader: &mut Reader<'_>, frame_type: ApsFrameType) -> Option<Self> {
@@ -319,7 +363,7 @@ impl ApsExtendedHeader {
         writer.byte(self.block_number)?;
         // R22 §2.2.5.1.8: the ACK bitfield is serialised only in a fragmented
         // APS acknowledgement, where it is mandatory.
-        if frame_control.frame_type == u8::from(ApsFrameType::Ack) {
+        if frame_control.frame_type() == u8::from(ApsFrameType::Ack) {
             writer.byte(self.ack_bitfield.unwrap_or(0))?;
         }
         Some(())
@@ -338,10 +382,7 @@ impl ApsExtendedHeader {
 /// - `src_endpoint`: present for Data, Ack, and Command frames
 /// - `aps_counter`: always present
 #[derive(Debug, Clone, Default)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "kufuchs1/pmg24_rust and the stack's other crates build headers with struct literals"
-)]
+#[non_exhaustive]
 pub struct ApsHeader {
     /// APS counter (sequence number).
     pub aps_counter:     u8,
@@ -362,14 +403,31 @@ pub struct ApsHeader {
 }
 
 impl ApsHeader {
+    /// Build it from `frame_control`, `aps_counter`; every other field takes
+    /// its default.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(frame_control: ApsFrameControl, aps_counter: u8) -> Self {
+        Self {
+            frame_control,
+            aps_counter,
+            cluster_id: None,
+            dst_endpoint: None,
+            extended_header: None,
+            group_address: None,
+            profile_id: None,
+            src_endpoint: None,
+        }
+    }
+
     /// Parse an APS header from raw bytes. Returns (header, `bytes_consumed`).
     #[inline]
     #[must_use = "the header is only parsed"]
     pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
         let mut reader = Reader::new(data);
         let frame_control = ApsFrameControl::parse(reader.byte()?);
-        let frame_type = ApsFrameType::from_u8(frame_control.frame_type)?;
-        let delivery_mode = ApsDeliveryMode::from_u8(frame_control.delivery_mode)?;
+        let frame_type = ApsFrameType::from_u8(frame_control.frame_type())?;
+        let delivery_mode = ApsDeliveryMode::from_u8(frame_control.delivery_mode())?;
 
         // R22 §2.2.5.1.1.5: the acknowledgement-format sub-field says whether
         // an ACK carries the addressing fields. An ACK for an APS *command*
@@ -378,7 +436,7 @@ impl ApsHeader {
         // such an ACK is only a frame control byte and an APS counter.
         let addressed = match frame_type {
             ApsFrameType::Data => true,
-            ApsFrameType::Ack => !frame_control.ack_format,
+            ApsFrameType::Ack => !frame_control.ack_format(),
             ApsFrameType::Command | ApsFrameType::InterPan => false,
         };
 
@@ -404,8 +462,11 @@ impl ApsHeader {
         // APS counter: always present.
         let aps_counter = reader.byte()?;
         // Extended header (fragmentation).
-        let extended_header =
-            if frame_control.extended_header { Some(ApsExtendedHeader::read(&mut reader, frame_type)?) } else { None };
+        let extended_header = if frame_control.extended_header() {
+            Some(ApsExtendedHeader::read(&mut reader, frame_type)?)
+        } else {
+            None
+        };
 
         Some((
             Self {
@@ -428,6 +489,54 @@ impl ApsHeader {
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
         let mut writer = Writer::new(buf);
         self.write(&mut writer).map_or(0, |()| writer.len)
+    }
+
+    /// The same, with `cluster_id` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_cluster_id(mut self, value: Option<u16>) -> Self {
+        self.cluster_id = value;
+        self
+    }
+
+    /// The same, with `dst_endpoint` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_dst_endpoint(mut self, value: Option<u8>) -> Self {
+        self.dst_endpoint = value;
+        self
+    }
+
+    /// The same, with `extended_header` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_extended_header(mut self, value: Option<ApsExtendedHeader>) -> Self {
+        self.extended_header = value;
+        self
+    }
+
+    /// The same, with `group_address` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_group_address(mut self, value: Option<u16>) -> Self {
+        self.group_address = value;
+        self
+    }
+
+    /// The same, with `profile_id` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_profile_id(mut self, value: Option<u16>) -> Self {
+        self.profile_id = value;
+        self
+    }
+
+    /// The same, with `src_endpoint` set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_src_endpoint(mut self, value: Option<u8>) -> Self {
+        self.src_endpoint = value;
+        self
     }
 
     /// Write the header, `None` when it does not fit.
@@ -461,11 +570,7 @@ impl ApsHeader {
 /// APS command identifiers (carried in APS command frames).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime and the router application cast the command identifier to its wire code with `as`, \
-              which a non-exhaustive enum forbids outside this crate"
-)]
+#[non_exhaustive]
 pub enum ApsCommandId {
     /// Transport-Key.
     TransportKey = 0x05,
@@ -555,14 +660,10 @@ mod tests {
     #[test]
     fn a_command_format_ack_is_only_frame_control_and_counter() {
         let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Ack),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      true,
-                security:        false,
-                ack_request:     false,
-                extended_header: false,
-            },
+            frame_control: ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Ack))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_ack_format(true),
             aps_counter: 0x5A,
             ..ApsHeader::default()
         };
@@ -573,7 +674,7 @@ mod tests {
 
         let (parsed, consumed) = assert_some!(ApsHeader::parse(assert_some!(buf.get(..len))), "command ACK must parse");
         assert_eq!(consumed, len);
-        assert!(parsed.frame_control.ack_format);
+        assert!(parsed.frame_control.ack_format());
         assert_eq!(parsed.aps_counter, 0x5A);
         assert_eq!(parsed.dst_endpoint, None);
         assert_eq!(parsed.src_endpoint, None);
@@ -585,14 +686,9 @@ mod tests {
     #[test]
     fn a_data_format_ack_still_carries_its_addressing_fields() {
         let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Ack),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        false,
-                ack_request:     false,
-                extended_header: false,
-            },
+            frame_control: ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Ack))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast)),
             dst_endpoint: Some(0x01),
             cluster_id: Some(0x0006),
             profile_id: Some(0x0104),
@@ -605,7 +701,7 @@ mod tests {
         let len = header.serialize(&mut buf);
         let (parsed, consumed) = assert_some!(ApsHeader::parse(assert_some!(buf.get(..len))), "data ACK must parse");
         assert_eq!(consumed, len);
-        assert!(!parsed.frame_control.ack_format);
+        assert!(!parsed.frame_control.ack_format());
         assert_eq!(parsed.dst_endpoint, Some(0x01));
         assert_eq!(parsed.src_endpoint, Some(0x01));
         assert_eq!(parsed.cluster_id, Some(0x0006));
@@ -651,10 +747,10 @@ mod tests {
             assert_some!(ApsHeader::parse(&ZIGATE_COMMAND_ACK), "the ZiGate command ACK must parse");
 
         assert_eq!(consumed, 2, "a command-format ACK header is exactly frame control plus APS counter");
-        assert_eq!(parsed.frame_control.frame_type, u8::from(ApsFrameType::Ack));
-        assert_eq!(parsed.frame_control.delivery_mode, u8::from(ApsDeliveryMode::Unicast));
-        assert!(parsed.frame_control.ack_format);
-        assert!(parsed.frame_control.security, "the Trust Center secures its acknowledgement at the APS layer");
+        assert_eq!(parsed.frame_control.frame_type(), u8::from(ApsFrameType::Ack));
+        assert_eq!(parsed.frame_control.delivery_mode(), u8::from(ApsDeliveryMode::Unicast));
+        assert!(parsed.frame_control.ack_format());
+        assert!(parsed.frame_control.security(), "the Trust Center secures its acknowledgement at the APS layer");
         assert_eq!(parsed.aps_counter, 0x9A);
         assert_eq!(parsed.dst_endpoint, None);
         assert_eq!(parsed.src_endpoint, None);
@@ -690,14 +786,11 @@ mod tests {
 
     fn data_fragment_header(fragmentation: u8, block_number: u8) -> ApsHeader {
         ApsHeader {
-            frame_control:   ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Data),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        false,
-                ack_request:     true,
-                extended_header: true,
-            },
+            frame_control:   ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Data))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_ack_request(true)
+                .with_extended_header(true),
             dst_endpoint:    Some(0x01),
             group_address:   None,
             cluster_id:      Some(0x0019),
@@ -750,7 +843,7 @@ mod tests {
     fn fragment_ack_carries_block_number_and_bitfield() {
         let (parsed, consumed) = assert_some!(ApsHeader::parse(&FRAGMENT_ACK));
         assert_eq!(consumed, FRAGMENT_ACK.len());
-        assert_eq!(parsed.frame_control.frame_type, u8::from(ApsFrameType::Ack));
+        assert_eq!(parsed.frame_control.frame_type(), u8::from(ApsFrameType::Ack));
         let ext = assert_some!(parsed.extended_header);
         assert_eq!(ext.fragmentation, FRAG_FIRST);
         assert_eq!(ext.block_number, 0);

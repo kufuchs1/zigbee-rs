@@ -11,7 +11,7 @@ use crate::{
     ApsLayer,
     ApsStatus,
     aib::Attribute,
-    binding::{BindingDst, BindingDstMode, BindingEntry},
+    binding,
     security::{ApsKeyType, ApsLinkKeyEntry, derive_verify_key_hash_with},
 };
 use zigbee_mac::MacDriver;
@@ -160,11 +160,7 @@ impl VerifyKeyRequest {
 /// Status carried by an APS Update-Device command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-bdb, zigbee-runtime, the router application and kufuchs1/pmg24_rust match every status without \
-              a wildcard; the switch belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum ApsUpdateDeviceStatus {
     /// Standard device secured rejoin.
     StandardDeviceSecuredRejoin = 0x00,
@@ -207,11 +203,7 @@ impl From<ApsUpdateDeviceStatus> for u8 {
 /// Key type accepted in an APS Request-Key command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-bdb and zigbee-runtime match both key types without a wildcard; the switch belongs to the \
-              integration step"
-)]
+#[non_exhaustive]
 pub enum ApsRequestKeyType {
     /// Application link key.
     ApplicationLink = 0x02,
@@ -245,17 +237,8 @@ impl From<ApsRequestKeyType> for u8 {
 
 /// APSME-UPDATE-DEVICE.indication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb and zigbee-runtime build indications with struct literals; the switch to a constructor \
-              belongs to the integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-bdb and zigbee-runtime name `apsme::ApsmeUpdateDeviceIndication`; the rename belongs to the \
-              integration step"
-)]
-pub struct ApsmeUpdateDeviceIndication {
+#[non_exhaustive]
+pub struct UpdateDeviceIndication {
     /// IEEE address of the device whose status changed.
     pub device_address:       IeeeAddress,
     /// Network address of the device whose status changed.
@@ -266,37 +249,43 @@ pub struct ApsmeUpdateDeviceIndication {
     pub status:               ApsUpdateDeviceStatus,
 }
 
+impl UpdateDeviceIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        device_address: IeeeAddress,
+        device_short_address: ShortAddress,
+        source_address: IeeeAddress,
+        status: ApsUpdateDeviceStatus,
+    ) -> Self {
+        Self { device_address, device_short_address, source_address, status }
+    }
+}
+
 /// APSME-REMOVE-DEVICE.indication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds indications with struct literals; the switch to a constructor belongs to the \
-              integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `apsme::ApsmeRemoveDeviceIndication`; the rename belongs to the integration step"
-)]
-pub struct ApsmeRemoveDeviceIndication {
+#[non_exhaustive]
+pub struct RemoveDeviceIndication {
     /// IEEE address of the device to remove.
     pub child_address:  IeeeAddress,
     /// IEEE address of the Trust Center that sent the command.
     pub source_address: IeeeAddress,
 }
 
+impl RemoveDeviceIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(child_address: IeeeAddress, source_address: IeeeAddress) -> Self {
+        Self { child_address, source_address }
+    }
+}
+
 /// APSME-REQUEST-KEY.indication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb and zigbee-runtime build indications with struct literals; the switch to a constructor \
-              belongs to the integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-bdb and zigbee-runtime name `apsme::ApsmeRequestKeyIndication`; the rename belongs to the \
-              integration step"
-)]
-pub struct ApsmeRequestKeyIndication {
+#[non_exhaustive]
+pub struct RequestKeyIndication {
     /// Key type requested.
     pub key_type:        ApsRequestKeyType,
     /// Partner of a requested application link key.
@@ -305,19 +294,23 @@ pub struct ApsmeRequestKeyIndication {
     pub source_address:  IeeeAddress,
 }
 
+impl RequestKeyIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        key_type: ApsRequestKeyType,
+        partner_address: Option<IeeeAddress>,
+        source_address: IeeeAddress,
+    ) -> Self {
+        Self { key_type, partner_address, source_address }
+    }
+}
+
 /// APSME-VERIFY-KEY.indication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb and zigbee-runtime build indications with struct literals; the switch to a constructor \
-              belongs to the integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-bdb and zigbee-runtime name `apsme::ApsmeVerifyKeyIndication`; the rename belongs to the \
-              integration step"
-)]
-pub struct ApsmeVerifyKeyIndication {
+#[non_exhaustive]
+pub struct VerifyKeyIndication {
     /// Keyed hash the device computed over its link key.
     pub hash:           [u8; 16],
     /// Key type octet of the command.
@@ -326,27 +319,27 @@ pub struct ApsmeVerifyKeyIndication {
     pub source_address: IeeeAddress,
 }
 
+impl VerifyKeyIndication {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(hash: [u8; 16], key_type: u8, source_address: IeeeAddress) -> Self {
+        Self { hash, key_type, source_address }
+    }
+}
+
 /// A security indication the APSME hands to the Trust Center.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime and the router application match every indication without a wildcard; the switch \
-              belongs to the integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the router application name `apsme::ApsmeSecurityIndication`; the rename belongs \
-              to the integration step"
-)]
-pub enum ApsmeSecurityIndication {
+#[non_exhaustive]
+pub enum SecurityIndication {
     /// APSME-REMOVE-DEVICE.indication.
-    RemoveDevice(ApsmeRemoveDeviceIndication),
+    RemoveDevice(RemoveDeviceIndication),
     /// APSME-REQUEST-KEY.indication.
-    RequestKey(ApsmeRequestKeyIndication),
+    RequestKey(RequestKeyIndication),
     /// APSME-UPDATE-DEVICE.indication.
-    UpdateDevice(ApsmeUpdateDeviceIndication),
+    UpdateDevice(UpdateDeviceIndication),
     /// APSME-VERIFY-KEY.indication.
-    VerifyKey(ApsmeVerifyKeyIndication),
+    VerifyKey(VerifyKeyIndication),
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -362,7 +355,7 @@ pub struct BindRequest {
     /// Destination address (IEEE or group).
     pub dst_addr:      IeeeAddress,
     /// Destination address mode.
-    pub dst_addr_mode: BindingDstMode,
+    pub dst_addr_mode: binding::DestinationMode,
     /// Destination endpoint (for unicast; ignored for group).
     pub dst_endpoint:  u8,
     /// Group address (for group binding).
@@ -382,7 +375,7 @@ impl BindRequest {
         Self {
             cluster_id,
             dst_addr: [0; 8],
-            dst_addr_mode: BindingDstMode::Group,
+            dst_addr_mode: binding::DestinationMode::Group,
             dst_endpoint: 0,
             group_address,
             src_addr,
@@ -404,7 +397,7 @@ impl BindRequest {
         Self {
             cluster_id,
             dst_addr,
-            dst_addr_mode: BindingDstMode::Extended,
+            dst_addr_mode: binding::DestinationMode::Extended,
             dst_endpoint,
             group_address: 0,
             src_addr,
@@ -433,20 +426,19 @@ pub struct BindConfirm {
 
 /// APSME-ADD-GROUP.request.
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds requests with struct literals; the switch to a constructor belongs to the \
-              integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `apsme::ApsmeAddGroupRequest`; the rename belongs to the integration step"
-)]
-pub struct ApsmeAddGroupRequest {
+#[non_exhaustive]
+pub struct AddGroupRequest {
     /// Endpoint to add to the group.
     pub endpoint:      u8,
     /// Group address to add.
     pub group_address: u16,
+}
+
+impl AddGroupRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(endpoint: u8, group_address: u16) -> Self { Self { endpoint, group_address } }
 }
 
 /// APSME-ADD-GROUP.confirm.
@@ -463,20 +455,19 @@ pub struct AddGroupConfirm {
 
 /// APSME-REMOVE-GROUP.request.
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds requests with struct literals; the switch to a constructor belongs to the \
-              integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `apsme::ApsmeRemoveGroupRequest`; the rename belongs to the integration step"
-)]
-pub struct ApsmeRemoveGroupRequest {
+#[non_exhaustive]
+pub struct RemoveGroupRequest {
     /// Endpoint to remove from the group.
     pub endpoint:      u8,
     /// Group address to remove the endpoint from.
     pub group_address: u16,
+}
+
+impl RemoveGroupRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(endpoint: u8, group_address: u16) -> Self { Self { endpoint, group_address } }
 }
 
 /// APSME-REMOVE-GROUP.confirm.
@@ -493,18 +484,17 @@ pub struct RemoveGroupConfirm {
 
 /// APSME-REMOVE-ALL-GROUPS.request.
 #[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds requests with struct literals; the switch to a constructor belongs to the \
-              integration step"
-)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `apsme::ApsmeRemoveAllGroupsRequest`; the rename belongs to the integration step"
-)]
-pub struct ApsmeRemoveAllGroupsRequest {
+#[non_exhaustive]
+pub struct RemoveAllGroupsRequest {
     /// Endpoint to remove from every group.
     pub endpoint: u8,
+}
+
+impl RemoveAllGroupsRequest {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(endpoint: u8) -> Self { Self { endpoint } }
 }
 
 /// APSME-REMOVE-ALL-GROUPS.confirm.
@@ -528,7 +518,7 @@ pub struct RemoveAllGroupsConfirm {
 impl<M: MacDriver> ApsLayer<M> {
     /// APSME-ADD-GROUP.request — add an endpoint to a group.
     #[inline]
-    pub fn apsme_add_group(&mut self, req: &ApsmeAddGroupRequest) -> AddGroupConfirm {
+    pub fn apsme_add_group(&mut self, req: &AddGroupRequest) -> AddGroupConfirm {
         let added = self.group_table.add_group(req.group_address, req.endpoint);
         AddGroupConfirm {
             status:        if added { ApsStatus::Success } else { ApsStatus::TableFull },
@@ -541,11 +531,11 @@ impl<M: MacDriver> ApsLayer<M> {
     #[inline]
     pub fn apsme_bind(&mut self, req: &BindRequest) -> BindConfirm {
         let entry = match req.dst_addr_mode {
-            BindingDstMode::Group => {
-                BindingEntry::group(req.src_addr, req.src_endpoint, req.cluster_id, req.group_address)
+            binding::DestinationMode::Group => {
+                binding::Entry::group(req.src_addr, req.src_endpoint, req.cluster_id, req.group_address)
             },
-            BindingDstMode::Extended => {
-                BindingEntry::unicast(req.src_addr, req.src_endpoint, req.cluster_id, req.dst_addr, req.dst_endpoint)
+            binding::DestinationMode::Extended => {
+                binding::Entry::unicast(req.src_addr, req.src_endpoint, req.cluster_id, req.dst_addr, req.dst_endpoint)
             },
         };
 
@@ -631,14 +621,14 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// APSME-REMOVE-ALL-GROUPS.request — remove an endpoint from all groups.
     #[inline]
-    pub fn apsme_remove_all_groups(&mut self, req: &ApsmeRemoveAllGroupsRequest) -> RemoveAllGroupsConfirm {
+    pub fn apsme_remove_all_groups(&mut self, req: &RemoveAllGroupsRequest) -> RemoveAllGroupsConfirm {
         self.group_table.remove_all_groups(req.endpoint);
         RemoveAllGroupsConfirm { status: ApsStatus::Success, endpoint: req.endpoint }
     }
 
     /// APSME-REMOVE-GROUP.request — remove an endpoint from a group.
     #[inline]
-    pub fn apsme_remove_group(&mut self, req: &ApsmeRemoveGroupRequest) -> RemoveGroupConfirm {
+    pub fn apsme_remove_group(&mut self, req: &RemoveGroupRequest) -> RemoveGroupConfirm {
         let removed = self.group_table.remove_group(req.group_address, req.endpoint);
         RemoveGroupConfirm {
             status:        if removed { ApsStatus::Success } else { ApsStatus::InvalidParameter },
@@ -803,9 +793,9 @@ impl<M: MacDriver> ApsLayer<M> {
     #[inline]
     pub fn apsme_unbind(&mut self, req: &BindRequest) -> BindConfirm {
         let dst = match req.dst_addr_mode {
-            BindingDstMode::Group => BindingDst::Group(req.group_address),
-            BindingDstMode::Extended => {
-                BindingDst::Unicast { dst_addr: req.dst_addr, dst_endpoint: req.dst_endpoint }
+            binding::DestinationMode::Group => binding::Destination::Group(req.group_address),
+            binding::DestinationMode::Extended => {
+                binding::Destination::Unicast { dst_addr: req.dst_addr, dst_endpoint: req.dst_endpoint }
             },
         };
 

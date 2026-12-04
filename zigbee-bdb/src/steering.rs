@@ -629,15 +629,15 @@ impl<M: MacDriver> BdbLayer<M> {
                 },
             };
             state.outgoing_frame_counter = reservation.current;
-            if let Err(_entry) = self.zdo.aps_mut().security_mut().add_key(ApsLinkKeyEntry {
-                partner_address: ex.tc_ieee,
+            if let Err(_entry) = self.zdo.aps_mut().security_mut().add_key(ApsLinkKeyEntry::new(
+                0,
+                false,
                 key,
-                key_type: ApsKeyType::TrustCenterLinkKey,
-                outgoing_frame_counter: reservation.current,
-                outgoing_frame_counter_limit: reservation.limit,
-                incoming_frame_counter: 0,
-                incoming_frame_counter_valid: false,
-            }) {
+                ApsKeyType::TrustCenterLinkKey,
+                reservation.current,
+                reservation.limit,
+                ex.tc_ieee,
+            )) {
                 log::error!("[BDB:Steering] Failed to install pre-R21 Trust Center key");
                 return self.finalize_persistence_failure(ex).await;
             }

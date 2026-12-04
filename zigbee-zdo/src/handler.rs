@@ -70,12 +70,7 @@ use crate::{
 #[cfg(feature = "router")]
 use crate::{BROADCAST_ROUTERS, PARENT_ANNCE_RSP};
 use heapless::Vec;
-use zigbee_aps::{
-    ApsAddress,
-    ApsAddressMode,
-    apsde::ApsdeDataIndication,
-    binding::{BindingDst, BindingEntry},
-};
+use zigbee_aps::{ApsAddress, ApsAddressMode, apsde, binding};
 use zigbee_mac::MacDriver;
 #[cfg(feature = "router")]
 use zigbee_nwk::neighbor;
@@ -456,7 +451,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// malformed unicast request (a malformed broadcast is dropped), the APS
     /// layer's error when the response cannot be sent.
     #[inline]
-    pub async fn handle_indication(&mut self, ind: &ApsdeDataIndication<'_>) -> Result<(), ZdoError> {
+    pub async fn handle_indication(&mut self, ind: &apsde::DataIndication<'_>) -> Result<(), ZdoError> {
         // Only handle ZDO endpoint
         if ind.dst_endpoint != ZDO_ENDPOINT {
             return Ok(());
@@ -787,7 +782,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     #[cfg(feature = "router")]
     async fn handle_parent_annce_frame(
         &mut self,
-        ind: &ApsdeDataIndication<'_>,
+        ind: &apsde::DataIndication<'_>,
         tsn: u8,
         payload: &[u8],
     ) -> Result<(), ZdoError> {
@@ -895,7 +890,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// — the APS layer reports the NWK destination for unicast and broadcast
     /// alike — checked against this node's short/extended address. Group
     /// deliveries and the four NWK broadcast addresses are never unicast.
-    fn indication_is_unicast(&self, ind: &ApsdeDataIndication<'_>) -> bool {
+    fn indication_is_unicast(&self, ind: &apsde::DataIndication<'_>) -> bool {
         if matches!(ind.dst_addr_mode, ApsAddressMode::Group) {
             return false;
         }
@@ -969,7 +964,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     #[inline]
     pub fn prepare_binding_response(
         &mut self,
-        ind: &ApsdeDataIndication<'_>,
+        ind: &apsde::DataIndication<'_>,
     ) -> Result<Option<PreparedBindingResponse>, ZdoError> {
         if ind.dst_endpoint != ZDO_ENDPOINT {
             return Err(ZdoError::InvalidData);
@@ -1174,11 +1169,11 @@ impl<M: MacDriver> ZdoLayer<M> {
 
 // ── Conversion helpers ──────────────────────────────────────────
 
-/// Convert an APS [`BindingEntry`] into a ZDP [`BindingTableRecord`].
-fn aps_binding_to_record(entry: &BindingEntry) -> BindingTableRecord {
+/// Convert an APS [`binding::Entry`] into a ZDP [`BindingTableRecord`].
+fn aps_binding_to_record(entry: &binding::Entry) -> BindingTableRecord {
     let (dst_addr_mode, dst) = match entry.dst {
-        BindingDst::Group(group) => (BindDstMode::Group.into(), BindTarget::Group(group)),
-        BindingDst::Unicast { dst_addr, dst_endpoint } => {
+        binding::Destination::Group(group) => (BindDstMode::Group.into(), BindTarget::Group(group)),
+        binding::Destination::Unicast { dst_addr, dst_endpoint } => {
             (BindDstMode::Extended.into(), BindTarget::Unicast { dst_addr, dst_endpoint })
         },
     };
@@ -1191,21 +1186,21 @@ fn aps_binding_to_record(entry: &BindingEntry) -> BindingTableRecord {
     }
 }
 
-/// Convert a ZDP [`BindReq`] into an APS [`BindingEntry`].
-const fn bind_req_to_entry(req: &BindReq) -> BindingEntry {
+/// Convert a ZDP [`BindReq`] into an APS [`binding::Entry`].
+const fn bind_req_to_entry(req: &BindReq) -> binding::Entry {
     match req.dst {
-        BindTarget::Group(group) => BindingEntry::group(req.src_addr, req.src_endpoint, req.cluster_id, group),
+        BindTarget::Group(group) => binding::Entry::group(req.src_addr, req.src_endpoint, req.cluster_id, group),
         BindTarget::Unicast { dst_addr, dst_endpoint } => {
-            BindingEntry::unicast(req.src_addr, req.src_endpoint, req.cluster_id, dst_addr, dst_endpoint)
+            binding::Entry::unicast(req.src_addr, req.src_endpoint, req.cluster_id, dst_addr, dst_endpoint)
         },
     }
 }
 
-/// Convert a ZDP [`BindTarget`] to an APS [`BindingDst`].
-const fn bind_target_to_dst(target: &BindTarget) -> BindingDst {
+/// Convert a ZDP [`BindTarget`] to an APS [`binding::Destination`].
+const fn bind_target_to_dst(target: &BindTarget) -> binding::Destination {
     match *target {
-        BindTarget::Group(group) => BindingDst::Group(group),
-        BindTarget::Unicast { dst_addr, dst_endpoint } => BindingDst::Unicast { dst_addr, dst_endpoint },
+        BindTarget::Group(group) => binding::Destination::Group(group),
+        BindTarget::Unicast { dst_addr, dst_endpoint } => binding::Destination::Unicast { dst_addr, dst_endpoint },
     }
 }
 
@@ -1476,36 +1471,36 @@ mod tests {
         dst_addr_mode: ApsAddressMode,
         dst_address: ApsAddress,
         payload: &[u8],
-    ) -> ApsdeDataIndication<'_> {
-        ApsdeDataIndication {
+    ) -> apsde::DataIndication<'_> {
+        apsde::DataIndication::new(
             dst_addr_mode,
             dst_address,
-            dst_endpoint: ZDO_ENDPOINT,
-            src_addr_mode: ApsAddressMode::Short,
-            src_address: ApsAddress::Short(PARENT),
-            src_endpoint: ZDO_ENDPOINT,
-            profile_id: ZDP_PROFILE_ID,
-            cluster_id: cluster,
+            ZDO_ENDPOINT,
+            ApsAddressMode::Short,
+            ApsAddress::Short(PARENT),
+            ZDO_ENDPOINT,
             payload,
-            aps_counter: 1,
-            security_status: true,
-            lqi: 200,
-        }
+        )
+        .with_profile_id(ZDP_PROFILE_ID)
+        .with_cluster_id(cluster)
+        .with_aps_counter(1)
+        .with_security_status(true)
+        .with_lqi(200)
     }
 
     /// A ZDP indication unicast to this node.
-    fn unicast(cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
+    fn unicast(cluster: u16, payload: &[u8]) -> apsde::DataIndication<'_> {
         indication(cluster, ApsAddressMode::Short, ApsAddress::Short(LOCAL_SHORT), payload)
     }
 
     /// A ZDP indication broadcast to every receiver that is on when idle.
-    fn broadcast(cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
+    fn broadcast(cluster: u16, payload: &[u8]) -> apsde::DataIndication<'_> {
         indication(cluster, ApsAddressMode::Short, ApsAddress::Short(ShortAddress::BROADCAST_RX_ON_WHEN_IDLE), payload)
     }
 
     /// A ZDP indication broadcast to all routers.
     #[cfg(feature = "router")]
-    fn router_broadcast(cluster: u16, payload: &[u8]) -> ApsdeDataIndication<'_> {
+    fn router_broadcast(cluster: u16, payload: &[u8]) -> apsde::DataIndication<'_> {
         indication(
             cluster,
             ApsAddressMode::Short,
@@ -1515,7 +1510,7 @@ mod tests {
     }
 
     /// Hand `ind` to the dispatcher and assert that it was handled.
-    fn handle(zdo: &mut ZdoLayer<mock::Mac>, ind: &ApsdeDataIndication<'_>) {
+    fn handle(zdo: &mut ZdoLayer<mock::Mac>, ind: &apsde::DataIndication<'_>) {
         assert_eq!(block_on(zdo.handle_indication(ind)), Ok(()), "cluster 0x{:04X}", ind.cluster_id);
     }
 
@@ -2150,7 +2145,7 @@ mod tests {
         handle(&mut zdo, &unicast(SIMPLE_DESC_REQ, &simple_desc_payload(0x53, 1)));
 
         let aps = assert_some!(last_aps_header(&zdo), "response frame");
-        assert!(aps.frame_control.ack_request, "a unicast ZDP response must request an APS acknowledgement");
+        assert!(aps.frame_control.ack_request(), "a unicast ZDP response must request an APS acknowledgement");
         assert_eq!(aps.cluster_id, Some(SIMPLE_DESC_RSP));
     }
 
@@ -2164,7 +2159,7 @@ mod tests {
 
         let aps = assert_some!(last_aps_header(&zdo), "Device_annce frame");
         assert_eq!(aps.cluster_id, Some(DEVICE_ANNCE));
-        assert!(!aps.frame_control.ack_request, "a broadcast must not request an APS acknowledgement");
+        assert!(!aps.frame_control.ack_request(), "a broadcast must not request an APS acknowledgement");
     }
 
     /// A unicast `Active_EP_req` is answered.
@@ -2388,12 +2383,12 @@ mod tests {
     fn mgmt_bind_response_carries_only_the_records_that_fit_one_frame() {
         let mut zdo = test_zdo();
         for index in 0..6_u8 {
-            let entry = BindingEntry::unicast(LOCAL_IEEE, 1, 0x0006, neighbor_ieee(index), 1);
+            let entry = binding::Entry::unicast(LOCAL_IEEE, 1, 0x0006, neighbor_ieee(index), 1);
             assert_ok!(zdo.aps_mut().binding_table_mut().add(entry));
         }
         // Two short group records after the unicast ones.
         for group in [0x0101_u16, 0x0102] {
-            assert_ok!(zdo.aps_mut().binding_table_mut().add(BindingEntry::group(LOCAL_IEEE, 1, 0x0006, group)));
+            assert_ok!(zdo.aps_mut().binding_table_mut().add(binding::Entry::group(LOCAL_IEEE, 1, 0x0006, group)));
         }
 
         handle(&mut zdo, &unicast(MGMT_BIND_REQ, &[0x72, 0]));
@@ -2633,7 +2628,7 @@ mod tests {
         assert_eq!(ZdpStatus::from_u8(0x87), None);
         let mut zdo = test_zdo();
         let mut group = 0_u16;
-        while zdo.aps_mut().binding_table_mut().add(BindingEntry::group(LOCAL_IEEE, 1, 0x0006, group)).is_ok() {
+        while zdo.aps_mut().binding_table_mut().add(binding::Entry::group(LOCAL_IEEE, 1, 0x0006, group)).is_ok() {
             group = group.strict_add(1);
         }
         let payload = assert_some!(bind_payload(LOCAL_IEEE, 1, BindTarget::Group(0xFFF0)));
@@ -2659,7 +2654,7 @@ mod tests {
     #[expect(deprecated, reason = "covers the deprecated blocking `Active_EP_req` and `Match_Desc_req` clients")]
     fn legacy_client_requests_never_leak_pending_slots() {
         let mut zdo = test_zdo();
-        let entry = BindingEntry::unicast(LOCAL_IEEE, 1, 0x0006, [0x42; 8], 2);
+        let entry = binding::Entry::unicast(LOCAL_IEEE, 1, 0x0006, [0x42; 8], 2);
         for _ in 0..MAX_PENDING_ZDP.strict_mul(2) {
             assert_eq!(block_on(zdo.bind_req(PARENT, &entry)), Ok(()));
             assert_eq!(block_on(zdo.unbind_req(PARENT, &entry)), Ok(()));
@@ -2680,7 +2675,7 @@ mod tests {
     #[test]
     fn bind_req_sends_the_complete_r22_payload() {
         let mut zdo = test_zdo();
-        let entry = BindingEntry::unicast(LOCAL_IEEE, 1, 0x0006, [0x42; 8], 2);
+        let entry = binding::Entry::unicast(LOCAL_IEEE, 1, 0x0006, [0x42; 8], 2);
         assert_eq!(block_on(zdo.bind_req(PARENT, &entry)), Ok(()));
         let (bind_cluster, bind_body) = assert_some!(last_zdp_tx(&zdo));
         assert_eq!(bind_cluster, BIND_REQ);

@@ -17,13 +17,7 @@ use crate::attributes::{
 };
 use core::array;
 use zigbee_aps::{
-    apsme::{
-        ApsRequestKeyType,
-        ApsUpdateDeviceStatus,
-        ApsmeRequestKeyIndication,
-        ApsmeUpdateDeviceIndication,
-        ApsmeVerifyKeyIndication,
-    },
+    apsme::{self, ApsRequestKeyType, ApsUpdateDeviceStatus},
     security::{AesKey, DEFAULT_TC_LINK_KEY, derive_verify_key_hash_with},
 };
 use zigbee_crypto::{ForwardAesProvider, InstallCodeError, derive_install_code_key_with};
@@ -367,7 +361,7 @@ impl TrustCenterTable {
     fn admit_with_network_key(
         &mut self,
         policy: TrustCenterPolicy,
-        indication: ApsmeUpdateDeviceIndication,
+        indication: apsme::UpdateDeviceIndication,
     ) -> Result<TrustCenterAction, TrustCenterError> {
         let index = self.ensure_default_device_index(indication.device_address)?;
         let replacement_pending = self.has_pending_link_key(index);
@@ -456,7 +450,7 @@ impl TrustCenterTable {
     pub fn handle_request_key(
         &self,
         policy: TrustCenterPolicy,
-        indication: ApsmeRequestKeyIndication,
+        indication: apsme::RequestKeyIndication,
         trust_center_address: IeeeAddress,
     ) -> Result<TrustCenterAction, TrustCenterError> {
         let device = self.device(&indication.source_address).ok_or(TrustCenterError::DeviceNotFound)?;
@@ -496,6 +490,9 @@ impl TrustCenterTable {
                     responder_address: responder,
                 })
             },
+            // A key type of a later APS revision is not one this Trust Center
+            // hands out.
+            _unknown => Err(TrustCenterError::RequestNotPermitted),
         }
     }
 
@@ -511,7 +508,7 @@ impl TrustCenterTable {
     pub fn handle_update_device(
         &mut self,
         policy: TrustCenterPolicy,
-        indication: ApsmeUpdateDeviceIndication,
+        indication: apsme::UpdateDeviceIndication,
     ) -> Result<TrustCenterAction, TrustCenterError> {
         validate_device_address(indication.device_address)?;
         validate_device_address(indication.source_address)?;
@@ -569,6 +566,8 @@ impl TrustCenterTable {
                 }
                 self.admit_with_network_key(policy, indication)
             },
+            // A status of a later APS revision admits nothing.
+            _unknown => Ok(TrustCenterAction::RejectedWithoutCommand { device_address: indication.device_address }),
         }
     }
 
@@ -584,7 +583,7 @@ impl TrustCenterTable {
     pub fn handle_verify_key<P>(
         &mut self,
         aes: &mut P,
-        indication: ApsmeVerifyKeyIndication,
+        indication: apsme::VerifyKeyIndication,
     ) -> Result<TrustCenterAction, TrustCenterError>
     where
         P: ForwardAesProvider,
@@ -819,7 +818,7 @@ impl TrustCenterTable {
     fn secured_rejoin(
         &mut self,
         policy: TrustCenterPolicy,
-        indication: ApsmeUpdateDeviceIndication,
+        indication: apsme::UpdateDeviceIndication,
     ) -> Result<TrustCenterAction, TrustCenterError> {
         let admission_key_allowed = self.install_code_policy_allows_admission(policy, indication.device_address);
         let previously_admitted =
@@ -1015,7 +1014,7 @@ const fn pending_mask_position(index: usize) -> (usize, u32) {
 
 /// Record the device's new location from `indication` and its exchange
 /// deadline `timeout`.
-const fn update_location(device: &mut TrustCenterDevice, indication: ApsmeUpdateDeviceIndication, timeout: u8) {
+const fn update_location(device: &mut TrustCenterDevice, indication: apsme::UpdateDeviceIndication, timeout: u8) {
     device.parent_address = indication.source_address;
     device.short_address = indication.device_short_address;
     device.join_timeout_remaining_secs = timeout;

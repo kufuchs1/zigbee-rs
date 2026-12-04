@@ -52,16 +52,16 @@ use zigbee_aps::apsme::ApsUpdateDeviceStatus;
 use zigbee_aps::{
     ApsStatus,
     PROFILE_HOME_AUTOMATION,
-    apsme::ApsmeSecurityIndication,
-    binding::{BindingEntry, BindingTable},
+    apsme,
+    binding,
     frames::{ApsCommandId, ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader},
-    group::GroupTable,
+    group,
     security::{
+        self,
         ApsKeyOrigin,
         ApsKeyType,
         ApsLinkKeyEntry,
         ApsReplayCounter,
-        ApsSecurity,
         ApsSecurityHeader,
         DISTRIBUTED_SECURITY_TEST_LINK_KEY,
         KEY_ID_DATA_KEY,
@@ -95,7 +95,7 @@ use zigbee_nwk::{
     DeviceType,
     IndirectFrameKind,
     frames::{LeaveCommand, NetworkStatusCommand, NwkCommandId, NwkFrameControl, NwkFrameType, NwkHeader},
-    security::{self, NwkSecurityHeader},
+    security::{self as nwk_security, NwkSecurityHeader},
 };
 #[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_runtime::TrustCenterRuntimeError;
@@ -914,22 +914,22 @@ fn aps_frame(header: &ApsHeader, payload: &[u8]) -> Vec<u8> {
 /// An APS table store holding the application link keys `keys` (partner,
 /// key).
 fn application_key_store(keys: &[([u8; 8], [u8; 16])]) -> RamApsTableStore {
-    let mut aps_security = ApsSecurity::new();
+    let mut aps_security = security::Context::new();
     for &(partner_address, key) in keys {
-        assert_ok!(aps_security.add_key(ApsLinkKeyEntry {
-            partner_address,
+        assert_ok!(aps_security.add_key(ApsLinkKeyEntry::new(
+            0,
+            false,
             key,
-            key_type: ApsKeyType::ApplicationLinkKey,
-            outgoing_frame_counter: 0,
-            outgoing_frame_counter_limit: 0,
-            incoming_frame_counter: 0,
-            incoming_frame_counter_valid: false,
-        }));
+            ApsKeyType::ApplicationLinkKey,
+            0,
+            0,
+            partner_address
+        )));
     }
     let snapshot = assert_ok!(ApsTableSnapshot::capture_with_security(
         EXTENDED_PAN_ID,
-        &BindingTable::new(),
-        &GroupTable::new(),
+        &binding::Table::new(),
+        &group::Table::new(),
         &aps_security,
     ));
     let mut aps_store = RamApsTableStore::new();
@@ -944,23 +944,16 @@ fn application_transport_key_frame(partner: [u8; 8], application_key: [u8; 16], 
     command.extend_from_slice(&application_key);
     command.extend_from_slice(&partner);
     command.push(1);
-    let aps_header = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: u8::from(ApsFrameType::Command),
-            delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-            security: true,
-            ack_request: true,
-            ..Default::default()
-        },
-        aps_counter: 7,
-        ..Default::default()
-    };
-    let security_header = ApsSecurityHeader {
-        security_control: (KEY_ID_KEY_LOAD << 3_u8) | (1 << 5_u8),
-        frame_counter:    1,
-        source_address:   Some(COORDINATOR_IEEE),
-        key_seq_number:   None,
-    };
+    let aps_header = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Command))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+            .with_security(true)
+            .with_ack_request(true),
+        7,
+    );
+    let security_header =
+        ApsSecurityHeader::new(1, None, (KEY_ID_KEY_LOAD << 3_u8) | (1 << 5_u8), Some(COORDINATOR_IEEE));
     let aps = secured_aps_frame(&aps_header, &security_header, &derive_key_load_key(&[0x5A; 16]), &command);
     secured_nwk_frame(
         NwkFrameType::Data,
@@ -989,20 +982,17 @@ fn basic_reset_frame() -> MacFrame {
         ZclFrame::new_cluster_specific(0x42, CMD_RESET_TO_FACTORY_DEFAULTS, ClusterDirection::ClientToServer, true);
     let mut zcl_bytes = [0_u8; 16];
     let zcl_len = assert_ok!(zcl.serialize(&mut zcl_bytes));
-    let aps_header = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: u8::from(ApsFrameType::Data),
-            delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-            ack_request: true,
-            ..Default::default()
-        },
-        dst_endpoint: Some(1),
-        cluster_id: Some(ClusterId::BASIC.0),
-        profile_id: Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint: Some(1),
-        aps_counter: 2,
-        ..Default::default()
-    };
+    let aps_header = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Data))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+            .with_ack_request(true),
+        2,
+    )
+    .with_dst_endpoint(Some(1))
+    .with_cluster_id(Some(ClusterId::BASIC.0))
+    .with_profile_id(Some(PROFILE_HOME_AUTOMATION))
+    .with_src_endpoint(Some(1));
     let aps = aps_frame(&aps_header, assert_some!(zcl_bytes.get(..zcl_len)));
     secured_nwk_frame(
         NwkFrameType::Data,
@@ -1018,22 +1008,18 @@ fn basic_reset_frame() -> MacFrame {
 /// A ZDO Bind (or Unbind) request from the coordinator for the On/Off
 /// cluster, optionally APS-secured with the Trust Center link key.
 fn binding_request_frame(unbind: bool, frame_counter: u32, aps_secured: bool) -> MacFrame {
-    let header = ApsHeader {
-        frame_control:   ApsFrameControl {
-            frame_type: u8::from(ApsFrameType::Data),
-            delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-            ack_request: true,
-            security: aps_secured,
-            ..Default::default()
-        },
-        dst_endpoint:    Some(0),
-        group_address:   None,
-        cluster_id:      Some(if unbind { 0x0022 } else { 0x0021 }),
-        profile_id:      Some(0),
-        src_endpoint:    Some(0),
-        aps_counter:     frame_counter.truncate(),
-        extended_header: None,
-    };
+    let header = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Data))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+            .with_ack_request(true)
+            .with_security(aps_secured),
+        frame_counter.truncate(),
+    )
+    .with_dst_endpoint(Some(0))
+    .with_cluster_id(Some(if unbind { 0x0022 } else { 0x0021 }))
+    .with_profile_id(Some(0))
+    .with_src_endpoint(Some(0));
     let mut command = vec![9_u8];
     command.extend_from_slice(&LOCAL_IEEE);
     command.push(1);
@@ -1042,12 +1028,12 @@ fn binding_request_frame(unbind: bool, frame_counter: u32, aps_secured: bool) ->
     command.extend_from_slice(&COORDINATOR_IEEE);
     command.push(1);
     let aps = if aps_secured {
-        let security_header = ApsSecurityHeader {
-            security_control: (KEY_ID_DATA_KEY << 3_u8) | (1 << 5_u8),
+        let security_header = ApsSecurityHeader::new(
             frame_counter,
-            source_address: Some(COORDINATOR_IEEE),
-            key_seq_number: None,
-        };
+            None,
+            (KEY_ID_DATA_KEY << 3_u8) | (1 << 5_u8),
+            Some(COORDINATOR_IEEE),
+        );
         secured_aps_frame(&header, &security_header, &[0x5A; 16], &command)
     } else {
         aps_frame(&header, &command)
@@ -1096,11 +1082,11 @@ fn binding_responses(mac: &mock::Mac, unbind: bool) -> Vec<Vec<u8>> {
 
 /// A RAM APS table store holding one binding if `present`, else none.
 fn binding_store(present: bool) -> RamApsTableStore {
-    let mut bindings = BindingTable::new();
+    let mut bindings = binding::Table::new();
     if present {
-        assert_ok!(bindings.add(BindingEntry::unicast(LOCAL_IEEE, 1, 6, COORDINATOR_IEEE, 1)));
+        assert_ok!(bindings.add(binding::Entry::unicast(LOCAL_IEEE, 1, 6, COORDINATOR_IEEE, 1)));
     }
-    let snapshot = assert_ok!(ApsTableSnapshot::capture(EXTENDED_PAN_ID, &bindings, &GroupTable::new()));
+    let snapshot = assert_ok!(ApsTableSnapshot::capture(EXTENDED_PAN_ID, &bindings, &group::Table::new()));
     let mut store = RamApsTableStore::new();
     assert_ok!(store.store(&snapshot));
     store
@@ -1261,7 +1247,7 @@ fn decrypt_outbound_nwk(frame: &MacFrame) -> Option<(NwkHeader, Vec<u8>)> {
     let (security, security_len) = NwkSecurityHeader::parse(rest)?;
     let (head, ciphertext) = bytes.split_at_checked(header_len.checked_add(security_len)?)?;
     let aad = authenticated_header(head, header_len, 0x05)?;
-    let payload = security::Context::new().decrypt(&aad, ciphertext, &NETWORK_KEY, &security)?;
+    let payload = nwk_security::Context::new().decrypt(&aad, ciphertext, &NETWORK_KEY, &security)?;
     Some((header, payload.to_vec()))
 }
 
@@ -1291,19 +1277,16 @@ fn device_announce_frame(
     counter: u32,
 ) -> MacFrame {
     let sequence = counter.truncate();
-    let header = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: u8::from(ApsFrameType::Data),
-            delivery_mode: u8::from(ApsDeliveryMode::Broadcast),
-            ..Default::default()
-        },
-        dst_endpoint: Some(0),
-        cluster_id: Some(0x0013),
-        profile_id: Some(0),
-        src_endpoint: Some(0),
-        aps_counter: sequence,
-        ..Default::default()
-    };
+    let header = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Data))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Broadcast)),
+        sequence,
+    )
+    .with_dst_endpoint(Some(0))
+    .with_cluster_id(Some(0x0013))
+    .with_profile_id(Some(0))
+    .with_src_endpoint(Some(0));
     let mut payload = vec![sequence];
     payload.extend_from_slice(&short_address.to_le_bytes());
     payload.extend_from_slice(&ieee_address);
@@ -1369,19 +1352,16 @@ fn groups_command_frame(command: CommandId, payload: &[u8], sequence: u8, frame_
     assert_ok!(zcl.payload.extend_from_slice(payload));
     let mut zcl_bytes = [0_u8; 32];
     let zcl_len = assert_ok!(zcl.serialize(&mut zcl_bytes));
-    let aps_header = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: u8::from(ApsFrameType::Data),
-            delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-            ..Default::default()
-        },
-        dst_endpoint: Some(1),
-        cluster_id: Some(ClusterId::GROUPS.0),
-        profile_id: Some(PROFILE_HOME_AUTOMATION),
-        src_endpoint: Some(1),
-        aps_counter: sequence,
-        ..Default::default()
-    };
+    let aps_header = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Data))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast)),
+        sequence,
+    )
+    .with_dst_endpoint(Some(1))
+    .with_cluster_id(Some(ClusterId::GROUPS.0))
+    .with_profile_id(Some(PROFILE_HOME_AUTOMATION))
+    .with_src_endpoint(Some(1));
     let aps = aps_frame(&aps_header, assert_some!(zcl_bytes.get(..zcl_len)));
     secured_nwk_frame(
         NwkFrameType::Data,
@@ -1475,17 +1455,17 @@ fn outbound_aps_command_counters(mac: &mock::Mac, command: ApsCommandId, ack_req
                 return None;
             }
             let (header, header_len) = ApsHeader::parse(&payload)?;
-            if header.frame_control.frame_type != u8::from(ApsFrameType::Command)
-                || header.frame_control.ack_request != ack_request
+            if header.frame_control.frame_type() != u8::from(ApsFrameType::Command)
+                || header.frame_control.ack_request() != ack_request
             {
                 return None;
             }
             let body = payload.get(header_len..)?;
-            let command_id = if header.frame_control.security {
+            let command_id = if header.frame_control.security() {
                 let (security, security_len) = ApsSecurityHeader::parse(body)?;
                 let (head, ciphertext) = payload.split_at_checked(header_len.checked_add(security_len)?)?;
                 let aad = authenticated_header(head, header_len, SEC_LEVEL_ENC_MIC_32)?;
-                ApsSecurity::new().decrypt(&aad, ciphertext, &[0x5A; 16], &security)?.first().copied()
+                security::Context::new().decrypt(&aad, ciphertext, &[0x5A; 16], &security)?.first().copied()
             } else {
                 body.first().copied()
             };
@@ -1502,7 +1482,7 @@ fn outbound_aps_ack_count(mac: &mock::Mac) -> usize {
             decrypt_outbound_nwk(&record.payload).is_some_and(|(nwk, payload)| {
                 nwk.frame_control.frame_type() == u8::from(NwkFrameType::Data)
                     && ApsHeader::parse(&payload)
-                        .is_some_and(|(aps, _)| aps.frame_control.frame_type == u8::from(ApsFrameType::Ack))
+                        .is_some_and(|(aps, _)| aps.frame_control.frame_type() == u8::from(ApsFrameType::Ack))
             })
         })
         .count()
@@ -1711,7 +1691,7 @@ fn secured_aps_frame(header: &ApsHeader, security: &ApsSecurityHeader, key: &[u8
     let security_len = security.serialize(assert_some!(buffer.get_mut(header_len..)));
     let mut frame = assert_some!(buffer.get(..header_len.strict_add(security_len))).to_vec();
     let aad = assert_some!(authenticated_header(&frame, header_len, SEC_LEVEL_ENC_MIC_32));
-    frame.extend_from_slice(&assert_some!(ApsSecurity::new().encrypt(&aad, payload, key, security)));
+    frame.extend_from_slice(&assert_some!(security::Context::new().encrypt(&aad, payload, key, security)));
     frame
 }
 
@@ -1727,23 +1707,16 @@ fn secured_aps_command_frame(
     command: &[u8],
 ) -> MacFrame {
     let (aps_counter, aps_frame_counter, nwk_frame_counter) = counters;
-    let aps_header = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: u8::from(ApsFrameType::Command),
-            delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-            security: true,
-            ack_request: true,
-            ..Default::default()
-        },
+    let aps_header = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Command))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+            .with_security(true)
+            .with_ack_request(true),
         aps_counter,
-        ..Default::default()
-    };
-    let security_header = ApsSecurityHeader {
-        security_control: (KEY_ID_DATA_KEY << 3_u8) | (1 << 5_u8),
-        frame_counter:    aps_frame_counter,
-        source_address:   Some(source_ieee),
-        key_seq_number:   None,
-    };
+    );
+    let security_header =
+        ApsSecurityHeader::new(aps_frame_counter, None, (KEY_ID_DATA_KEY << 3_u8) | (1 << 5_u8), Some(source_ieee));
     let aps = secured_aps_frame(&aps_header, &security_header, &link_key, command);
     secured_nwk_frame(
         NwkFrameType::Data,
@@ -1772,17 +1745,13 @@ fn secured_nwk_frame(
         source_short,
         5,
         sequence,
-    )
-    .with_dst_ieee(None)
-    .with_src_ieee(None)
-    .with_multicast_control(None)
-    .with_source_route(None);
+    );
     let security_header = NwkSecurityHeader::new(frame_counter, 0, NwkSecurityHeader::ZIGBEE_DEFAULT, source_ieee);
     let mut buffer = [0_u8; 128];
     let header_len = header.serialize(&mut buffer);
     let security_len = security_header.serialize(assert_some!(buffer.get_mut(header_len..)));
     let aad = assert_some!(buffer.get(..header_len.strict_add(security_len)));
-    let encrypted = assert_some!(security::Context::new().encrypt(aad, payload, &NETWORK_KEY, &security_header));
+    let encrypted = assert_some!(nwk_security::Context::new().encrypt(aad, payload, &NETWORK_KEY, &security_header));
     let mut frame = aad.to_vec();
     // The security level is authenticated but transmitted as zero.
     *assert_some!(frame.get_mut(header_len)) &= !0x07;
@@ -1806,23 +1775,16 @@ fn transport_key_frame() -> MacFrame {
     command.push(0);
     command.extend_from_slice(&LOCAL_IEEE);
     command.extend_from_slice(&COORDINATOR_IEEE);
-    let aps_header = ApsHeader {
-        frame_control: ApsFrameControl {
-            frame_type: u8::from(ApsFrameType::Command),
-            delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-            security: true,
-            ..Default::default()
-        },
-        aps_counter: 1,
-        ..Default::default()
-    };
-    let security_header = ApsSecurityHeader {
-        security_control: (KEY_ID_KEY_TRANSPORT << 3_u8) | (1 << 5_u8),
-        frame_counter:    1,
-        source_address:   Some(COORDINATOR_IEEE),
-        key_seq_number:   None,
-    };
-    let transport_key = derive_key_transport_key(ApsSecurity::new().default_tc_link_key());
+    let aps_header = ApsHeader::new(
+        ApsFrameControl::new()
+            .with_frame_type(u8::from(ApsFrameType::Command))
+            .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+            .with_security(true),
+        1,
+    );
+    let security_header =
+        ApsSecurityHeader::new(1, None, (KEY_ID_KEY_TRANSPORT << 3_u8) | (1 << 5_u8), Some(COORDINATOR_IEEE));
+    let transport_key = derive_key_transport_key(security::Context::new().default_tc_link_key());
     let aps = secured_aps_frame(&aps_header, &security_header, &transport_key, &command);
     let header = NwkHeader::new(
         NwkFrameControl::new().with_frame_type(u8::from(NwkFrameType::Data)).with_protocol_version(0x02),
@@ -1830,11 +1792,7 @@ fn transport_key_frame() -> MacFrame {
         ShortAddress::COORDINATOR,
         30,
         1,
-    )
-    .with_dst_ieee(None)
-    .with_src_ieee(None)
-    .with_multicast_control(None)
-    .with_source_route(None);
+    );
     let mut buffer = [0_u8; 128];
     let header_len = header.serialize(&mut buffer);
     let mut frame = assert_some!(buffer.get(..header_len)).to_vec();
@@ -1891,7 +1849,7 @@ fn assert_ack_before_binding_response(mac: &mock::Mac, unbind: bool) {
         })
         .collect();
     let ack =
-        assert_some!(frames.iter().position(|header| header.frame_control.frame_type == u8::from(ApsFrameType::Ack)));
+        assert_some!(frames.iter().position(|header| header.frame_control.frame_type() == u8::from(ApsFrameType::Ack)));
     let response =
         assert_some!(frames.iter().position(|header| header.cluster_id == Some(if unbind { 0x8022 } else { 0x8021 })));
     assert!(ack < response, "the binding response leaves before the APS ACK");
@@ -1975,9 +1933,9 @@ fn assert_bind_store_failure_recovers_after_reboot(aps_secured: bool) {
 
 #[test]
 fn failed_initial_aps_restore_blocks_step_and_can_be_retried() {
-    let mut bindings = BindingTable::new();
-    assert_ok!(bindings.add(BindingEntry::unicast(LOCAL_IEEE, 1, 6, COORDINATOR_IEEE, 1)));
-    let snapshot = assert_ok!(ApsTableSnapshot::capture(EXTENDED_PAN_ID, &bindings, &GroupTable::new()));
+    let mut bindings = binding::Table::new();
+    assert_ok!(bindings.add(binding::Entry::unicast(LOCAL_IEEE, 1, 6, COORDINATOR_IEEE, 1)));
+    let snapshot = assert_ok!(ApsTableSnapshot::capture(EXTENDED_PAN_ID, &bindings, &group::Table::new()));
     let mut stored = RamApsTableStore::new();
     assert_ok!(stored.store(&snapshot));
     let mut test_profile = profile();
@@ -2753,7 +2711,7 @@ fn secured_remove_device_store_failure_reboots_before_ack_or_child_leave() {
         let events = assert_ok!(block_on(app.step()));
         assert!(matches!(
             events.incoming,
-            Some(StackEvent::ApsSecurityIndication(ApsmeSecurityIndication::RemoveDevice(_)))
+            Some(StackEvent::ApsSecurityIndication(apsme::SecurityIndication::RemoveDevice(_)))
         ));
         assert_eq!(
             outbound_nwk_command_count(app.node().device().mac(), NwkCommandId::Leave),
@@ -3471,9 +3429,9 @@ fn remove_children_cascade_waits_for_two_sleepy_children_and_device_left_submiss
 
 #[test]
 fn parent_restores_and_clears_durable_aps_tables_with_network_lifecycle() {
-    let mut bindings = BindingTable::new();
-    assert_ok!(bindings.add(BindingEntry::unicast(LOCAL_IEEE, 1, 0x0006, [0x77; 8], 1)));
-    let mut groups = GroupTable::new();
+    let mut bindings = binding::Table::new();
+    assert_ok!(bindings.add(binding::Entry::unicast(LOCAL_IEEE, 1, 0x0006, [0x77; 8], 1)));
+    let mut groups = group::Table::new();
     assert!(groups.add_group(0x1234, 1));
     let snapshot = assert_ok!(ApsTableSnapshot::capture(EXTENDED_PAN_ID, &bindings, &groups));
     let mut aps_store = RamApsTableStore::new();
@@ -4832,7 +4790,7 @@ fn network_key_rotation_rearms_own_sleepy_child_and_honors_profile_window() {
     assert_eq!(nwk.src_addr, ShortAddress::COORDINATOR);
     assert_eq!(nwk.dst_addr, ShortAddress::new(SHORT));
     let (aps, header_len) = assert_some!(ApsHeader::parse(&payload));
-    assert!(!aps.frame_control.ack_request);
+    assert!(!aps.frame_control.ack_request());
     let command = assert_some!(payload.get(header_len..));
     assert_eq!(command.get(..2), Some([u8::from(ApsCommandId::TransportKey), 0x01].as_slice()));
     assert_eq!(command.get(18), Some(&sequence));

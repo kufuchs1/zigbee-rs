@@ -81,7 +81,7 @@ timeout; the table never expires ordinary requests itself.
 The older one-shot `active_ep_req`, `simple_desc_req` and `match_desc_req` are
 deprecated: they send the request, release the slot and always return
 `Err(ZdpStatus::Timeout)`.  `bind_req` / `unbind_req` take a
-`zigbee_aps::binding::BindingEntry` and are fire-and-forget.
+`zigbee_aps::binding::Entry` and are fire-and-forget.
 
 ## ZDP Cluster IDs
 

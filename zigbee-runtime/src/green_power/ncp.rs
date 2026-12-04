@@ -53,7 +53,7 @@ use crate::{ZigbeeDevice, host_passthrough, role::DeviceRole, security_journal::
 use core::cell::RefCell;
 use critical_section::{CriticalSection, Mutex};
 use heapless::{Deque, Vec};
-use zigbee_aps::{ApsAddress, ApsAddressMode, apsde::ApsdeDataIndication};
+use zigbee_aps::{ApsAddress, ApsAddressMode, apsde};
 use zigbee_gp::{
     GP_CLUSTER_ID,
     GP_ENDPOINT,
@@ -229,7 +229,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// reach the runtime's sink; `None` to continue as usual.
     pub(crate) fn gp_ncp_capture(
         &mut self,
-        indication: &ApsdeDataIndication<'_>,
+        indication: &apsde::DataIndication<'_>,
         mac_source: &MacAddress,
         rssi: i8,
         nwk_secured: bool,
@@ -284,7 +284,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// A response to a registered remote GP request (unicast to this node
     /// on endpoint 242, NWK secured on a secured network): handed to the
     /// host, never to the local proxy or sink.
-    fn gp_ncp_capture_remote(&self, indication: &ApsdeDataIndication<'_>, nwk_secured: bool) -> Option<bool> {
+    fn gp_ncp_capture_remote(&self, indication: &apsde::DataIndication<'_>, nwk_secured: bool) -> Option<bool> {
         let ApsAddress::Short(src) = indication.src_address else {
             return None;
         };

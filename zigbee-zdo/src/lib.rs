@@ -57,15 +57,7 @@ use crate::{
     handler::{is_unicast_short, short_address},
 };
 use core::{array, mem, mem::offset_of};
-use zigbee_aps::{
-    ApsAddress,
-    ApsAddressMode,
-    ApsLayer,
-    ApsStatus,
-    ApsTxOptions,
-    apsde::{ApsdeDataIndication, ApsdeDataRequest},
-    binding::{BindingDst, BindingEntry},
-};
+use zigbee_aps::{ApsAddress, ApsAddressMode, ApsLayer, ApsStatus, ApsTxOptions, apsde, binding};
 use zigbee_mac::MacDriver;
 use zigbee_nwk::{
     DeviceType,
@@ -536,7 +528,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     ///
     /// The error of [`Self::start_bind_req`].
     #[inline]
-    pub async fn bind_req(&mut self, dst: ShortAddress, entry: &BindingEntry) -> Result<(), ZdpStatus> {
+    pub async fn bind_req(&mut self, dst: ShortAddress, entry: &binding::Entry) -> Result<(), ZdpStatus> {
         let (slot, _) = self.start_bind_req(dst, &bind_req_from_entry(entry)).await?;
         self.cancel_pending(slot);
         Ok(())
@@ -565,7 +557,7 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// Route an incoming ZDP response into the pending client-request table.
     #[inline]
-    pub fn deliver_client_response(&mut self, indication: &ApsdeDataIndication<'_>) -> bool {
+    pub fn deliver_client_response(&mut self, indication: &apsde::DataIndication<'_>) -> bool {
         if indication.dst_endpoint != ZDO_ENDPOINT || indication.profile_id != ZDP_PROFILE_ID {
             return false;
         }
@@ -972,23 +964,16 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// Broadcasts are never acknowledged; `send_zdp_broadcast` routes through
     /// here with a broadcast address and must not set the bit.
     async fn send_zdp_unicast(&mut self, dst: ShortAddress, cluster_id: u16, payload: &[u8]) -> Result<(), ZdoError> {
-        let req = ApsdeDataRequest {
-            dst_addr_mode: ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(dst),
-            dst_endpoint: ZDO_ENDPOINT,
-            profile_id: ZDP_PROFILE_ID,
+        let req = apsde::DataRequest::new(
+            ApsAddressMode::Short,
+            ApsAddress::Short(dst),
+            ZDO_ENDPOINT,
+            ZDP_PROFILE_ID,
             cluster_id,
-            src_endpoint: ZDO_ENDPOINT,
+            ZDO_ENDPOINT,
             payload,
-            tx_options: ApsTxOptions {
-                use_nwk_key: true,
-                ack_request: is_unicast_short(dst),
-                ..ApsTxOptions::default()
-            },
-            radius: 0,
-            alias_src_addr: None,
-            alias_seq: None,
-        };
+        )
+        .with_tx_options(ApsTxOptions::new().with_use_nwk_key(true).with_ack_request(is_unicast_short(dst)));
         self.aps.apsde_data_request(&req).await.map(drop).map_err(ZdoError::ApsError)
     }
 
@@ -1230,7 +1215,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     ///
     /// The error of [`Self::start_unbind_req`].
     #[inline]
-    pub async fn unbind_req(&mut self, dst: ShortAddress, entry: &BindingEntry) -> Result<(), ZdpStatus> {
+    pub async fn unbind_req(&mut self, dst: ShortAddress, entry: &binding::Entry) -> Result<(), ZdpStatus> {
         let (slot, _) = self.start_unbind_req(dst, &bind_req_from_entry(entry)).await?;
         self.cancel_pending(slot);
         Ok(())
@@ -1310,10 +1295,10 @@ impl<M: MacDriver> ZdoLayer<M> {
 }
 
 /// Convert an APS binding entry into the ZDP `Bind_req`/`Unbind_req` payload.
-const fn bind_req_from_entry(entry: &BindingEntry) -> BindReq {
+const fn bind_req_from_entry(entry: &binding::Entry) -> BindReq {
     let dst = match entry.dst {
-        BindingDst::Group(group) => BindTarget::Group(group),
-        BindingDst::Unicast { dst_addr, dst_endpoint } => BindTarget::Unicast { dst_addr, dst_endpoint },
+        binding::Destination::Group(group) => BindTarget::Group(group),
+        binding::Destination::Unicast { dst_addr, dst_endpoint } => BindTarget::Unicast { dst_addr, dst_endpoint },
     };
     BindReq { cluster_id: entry.cluster_id, dst, src_addr: entry.src_addr, src_endpoint: entry.src_endpoint }
 }

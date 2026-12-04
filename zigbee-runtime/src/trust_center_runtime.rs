@@ -27,15 +27,7 @@ use heapless::Vec;
 use zigbee_aps::security::{AesKey, derive_ezsp_hashed_link_key_with};
 use zigbee_aps::{
     ApsStatus,
-    apsme::{
-        ApsFrameCounterReservation,
-        ApsRequestKeyType,
-        ApsUpdateDeviceStatus,
-        ApsmeRequestKeyIndication,
-        ApsmeSecurityIndication,
-        ApsmeUpdateDeviceIndication,
-        ApsmeVerifyKeyIndication,
-    },
+    apsme::{self, ApsFrameCounterReservation, ApsRequestKeyType, ApsUpdateDeviceStatus},
     security::{ApsKeyType, ApsLinkKeyEntry, DEFAULT_TC_LINK_KEY},
 };
 use zigbee_bdb::{
@@ -320,7 +312,7 @@ impl HostEvents {
 
     /// Report an Update-Device decision. `accepted`: a join was admitted,
     /// or a departure report accepted.
-    fn update_device(&mut self, indication: ApsmeUpdateDeviceIndication, accepted: bool) {
+    fn update_device(&mut self, indication: apsme::UpdateDeviceIndication, accepted: bool) {
         let event = if indication.status == ApsUpdateDeviceStatus::DeviceLeft {
             if !accepted {
                 return;
@@ -1100,7 +1092,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     fn follow_parent_route<M>(
         &self,
         device: &mut ZigbeeDevice<M>,
-        indication: &ApsmeUpdateDeviceIndication,
+        indication: &apsme::UpdateDeviceIndication,
         action: &TrustCenterAction,
     ) where
         M: MacDriver,
@@ -1239,7 +1231,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     pub async fn handle_indication<M>(
         &mut self,
         device: &mut ZigbeeDevice<M>,
-        indication: ApsmeSecurityIndication,
+        indication: apsme::SecurityIndication,
     ) -> Result<(), TrustCenterRuntimeError>
     where
         M: MacDriver,
@@ -1251,23 +1243,26 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let mut policy = TrustCenterPolicy::from_attributes(device.bdb().attributes());
         policy.allow_joins &= device.aps().nwk().nib().permit_joining;
         match indication {
-            ApsmeSecurityIndication::UpdateDevice(update) => {
+            apsme::SecurityIndication::UpdateDevice(update) => {
                 self.handle_update_device(device, policy, update).await?;
             },
-            ApsmeSecurityIndication::RequestKey(request) => {
+            apsme::SecurityIndication::RequestKey(request) => {
                 self.complete_initial_network_key(request.source_address)?;
                 self.handle_request_key(device, policy, request).await?;
             },
-            ApsmeSecurityIndication::VerifyKey(verify) => {
+            apsme::SecurityIndication::VerifyKey(verify) => {
                 self.handle_verify_key(device, verify).await?;
             },
-            ApsmeSecurityIndication::RemoveDevice(remove) => {
+            apsme::SecurityIndication::RemoveDevice(remove) => {
                 log::warn!(
                     "[TC] Ignoring unauthorized Remove-Device from {:02X?} for {:02X?}",
                     remove.source_address,
                     remove.child_address
                 );
             },
+            // An indication of a later APS revision has no Trust Center
+            // procedure here.
+            _unknown => log::warn!("[TC] Ignoring an unknown APSME security indication"),
         }
         self.checkpoint_live_counters(device)?;
         Ok(())
@@ -1278,7 +1273,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         mut policy: TrustCenterPolicy,
-        indication: ApsmeRequestKeyIndication,
+        indication: apsme::RequestKeyIndication,
     ) -> Result<(), TrustCenterRuntimeError>
     where
         M: MacDriver,
@@ -1359,7 +1354,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &mut self,
         device: &mut ZigbeeDevice<M>,
         mut policy: TrustCenterPolicy,
-        indication: ApsmeUpdateDeviceIndication,
+        indication: apsme::UpdateDeviceIndication,
     ) -> Result<(), TrustCenterRuntimeError>
     where
         M: MacDriver,
@@ -1468,7 +1463,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     async fn handle_verify_key<M>(
         &mut self,
         device: &mut ZigbeeDevice<M>,
-        indication: ApsmeVerifyKeyIndication,
+        indication: apsme::VerifyKeyIndication,
     ) -> Result<(), TrustCenterRuntimeError>
     where
         M: MacDriver,
@@ -1913,7 +1908,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         &self,
         device: &mut ZigbeeDevice<M>,
         policy: &mut TrustCenterPolicy,
-        indication: &ApsmeUpdateDeviceIndication,
+        indication: &apsme::UpdateDeviceIndication,
     ) -> Option<[u8; 16]>
     where
         M: MacDriver,
@@ -3166,15 +3161,15 @@ where
     let reservation =
         ApsFrameCounterReservation::new(stored.outgoing_frame_counter, stored.outgoing_frame_counter_limit)
             .ok_or(TrustCenterRuntimeError::CounterExhausted)?;
-    let entry = ApsLinkKeyEntry {
-        partner_address: stored.device.ieee_address,
+    let entry = ApsLinkKeyEntry::new(
+        stored.incoming_frame_counter,
+        stored.incoming_frame_counter_valid,
         key,
-        key_type: ApsKeyType::TrustCenterLinkKey,
-        outgoing_frame_counter: reservation.current(),
-        outgoing_frame_counter_limit: reservation.limit(),
-        incoming_frame_counter: stored.incoming_frame_counter,
-        incoming_frame_counter_valid: stored.incoming_frame_counter_valid,
-    };
+        ApsKeyType::TrustCenterLinkKey,
+        reservation.current(),
+        reservation.limit(),
+        stored.device.ieee_address,
+    );
     device.aps_mut().security_mut().add_key(entry).map_err(|_full| TrustCenterRuntimeError::KeyTableFull)
 }
 
@@ -3335,14 +3330,7 @@ mod tests {
     };
     use std::thread;
     use zigbee_aps::{
-        apsme::{
-            ApsRequestKeyType,
-            ApsUpdateDeviceStatus,
-            ApsmeRemoveDeviceIndication,
-            ApsmeRequestKeyIndication,
-            ApsmeUpdateDeviceIndication,
-            ApsmeVerifyKeyIndication,
-        },
+        apsme::{self, ApsRequestKeyType, ApsUpdateDeviceStatus},
         security::{ApsKeyType, DEFAULT_TC_LINK_KEY, derive_verify_key_hash},
     };
     use zigbee_bdb::trust_center::{TrustCenterKeyAttributes, TrustCenterKeyOrigin};
@@ -3519,12 +3507,12 @@ mod tests {
     {
         assert_ok!(block_on(runtime.handle_indication(
             device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       address,
-                device_short_address: short,
-                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                address,
+                short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+            )),
         )));
     }
 
@@ -3629,12 +3617,12 @@ mod tests {
         assert_eq!(
             block_on(runtime.handle_indication(
                 &mut device,
-                ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address:       TC,
-                    device_address:       CHILD_A,
-                    device_short_address: short,
-                    status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-                }),
+                apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                    CHILD_A,
+                    short,
+                    TC,
+                    ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+                )),
             )),
             Err(TrustCenterRuntimeError::Store(TrustCenterStoreError::Hardware))
         );
@@ -3808,12 +3796,12 @@ mod tests {
         device.mac_mut().clear_tx_history();
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       CHILD_A,
-                device_address:       CHILD_B,
-                device_short_address: child,
-                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_B,
+                child,
+                CHILD_A,
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+            )),
         )));
         assert_eq!(device.mac().tx_history().len(), 1);
         let snapshot = assert_some!(assert_ok!(runtime.store_mut().load()));
@@ -3869,12 +3857,12 @@ mod tests {
         assert_eq!(
             block_on(runtime.handle_indication(
                 device,
-                ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address:       CHILD_A,
-                    device_address:       CHILD_B,
-                    device_short_address: child,
-                    status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-                }),
+                apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                    CHILD_B,
+                    child,
+                    CHILD_A,
+                    ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+                )),
             )),
             Ok(())
         );
@@ -3968,12 +3956,12 @@ mod tests {
         // admitted again and gets the network key (under the global key).
         assert_ok!(block_on(runtime.handle_indication(
             &mut rebooted,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       CHILD_A,
-                device_address:       CHILD_B,
-                device_short_address: child,
-                status:               ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_B,
+                child,
+                CHILD_A,
+                ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin
+            )),
         )));
         assert_eq!(rebooted.mac().tx_history().len(), 1, "the tunnelled key");
         assert_ok!(runtime.handle_device_announce(&rebooted, CHILD_B, child, 0x80));
@@ -4015,12 +4003,7 @@ mod tests {
         assert_eq!(device.aps().nwk().find_ieee_by_short(child), Some(CHILD_B));
 
         let report = |status| {
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address: CHILD_A,
-                device_address: CHILD_B,
-                device_short_address: child,
-                status,
-            })
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(CHILD_B, child, CHILD_A, status))
         };
         assert_ok!(block_on(runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::DeviceLeft))));
         assert_eq!(next_hop(&device, child), None, "gone: no route");
@@ -4045,20 +4028,20 @@ mod tests {
         // The parent completes its own exchange.
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  CHILD_A,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
         )));
         let key = assert_some!(assert_some!(assert_some!(runtime.live_state()).device(&CHILD_A)).pending_link_key).key;
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
-                source_address: CHILD_A,
-                key_type:       0x04,
-                hash:           derive_verify_key_hash(&key),
-            }),
+            apsme::SecurityIndication::VerifyKey(apsme::VerifyKeyIndication::new(
+                derive_verify_key_hash(&key),
+                0x04,
+                CHILD_A
+            )),
         )));
         assert_ok!(block_on(runtime.poll(&mut device)));
         complete_pending_submission(&mut runtime, &mut device);
@@ -4110,11 +4093,11 @@ mod tests {
         );
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  CHILD_A,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
         )));
         let pending = assert_some!(assert_some!(assert_some!(runtime.live_state()).device(&CHILD_A)).pending_link_key);
         assert!(pending.transported);
@@ -4124,11 +4107,11 @@ mod tests {
         run_seconds(&mut runtime, &mut device, 5);
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
-                source_address: CHILD_A,
-                key_type:       0x04,
-                hash:           derive_verify_key_hash(&pending.key),
-            }),
+            apsme::SecurityIndication::VerifyKey(apsme::VerifyKeyIndication::new(
+                derive_verify_key_hash(&pending.key),
+                0x04,
+                CHILD_A
+            )),
         )));
         assert_ok!(block_on(runtime.poll(&mut device)));
         complete_pending_submission(&mut runtime, &mut device);
@@ -4167,11 +4150,11 @@ mod tests {
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
         assert_ok!(block_on(runtime.initialize(&mut device)));
         join(&mut runtime, &mut device, CHILD_A, short);
-        let request_key = ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-            source_address:  CHILD_A,
-            key_type:        ApsRequestKeyType::TrustCenterLink,
-            partner_address: None,
-        });
+        let request_key = apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+            ApsRequestKeyType::TrustCenterLink,
+            None,
+            CHILD_A,
+        ));
         assert_ok!(block_on(runtime.handle_indication(&mut device, request_key)));
         let abandoned = assert_some!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).pending_link_key);
         assert!(abandoned.transported);
@@ -4188,11 +4171,11 @@ mod tests {
         // Its Verify-Key for the abandoned key proves nothing now.
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
-                source_address: CHILD_A,
-                key_type:       0x04,
-                hash:           derive_verify_key_hash(&abandoned.key),
-            }),
+            apsme::SecurityIndication::VerifyKey(apsme::VerifyKeyIndication::new(
+                derive_verify_key_hash(&abandoned.key),
+                0x04,
+                CHILD_A
+            )),
         )));
         assert_admitted_on_the_global_key(&mut runtime, &device, CHILD_A, (TC, short));
 
@@ -4263,8 +4246,8 @@ mod tests {
                 assert_some!(bytes.get(header_len..))
             };
             let (aps, _) = assert_some!(ApsHeader::parse(payload));
-            if aps.frame_control.frame_type == u8::from(ApsFrameType::Command) {
-                assert!(!aps.frame_control.ack_request, "R22 4.4.10 requires AR=0");
+            if aps.frame_control.frame_type() == u8::from(ApsFrameType::Command) {
+                assert!(!aps.frame_control.ack_request(), "R22 4.4.10 requires AR=0");
             }
         }
     }
@@ -4280,11 +4263,11 @@ mod tests {
 
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  CHILD_A,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
         )));
         let pending = assert_some!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).pending_link_key);
         assert!(pending.transported);
@@ -4311,11 +4294,11 @@ mod tests {
 
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  CHILD_A,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
         )));
         let resent = assert_some!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).pending_link_key);
         assert_eq!(resent.key, pending.key);
@@ -4324,11 +4307,11 @@ mod tests {
 
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
-                source_address: CHILD_A,
-                key_type:       0x04,
-                hash:           derive_verify_key_hash(&pending.key),
-            }),
+            apsme::SecurityIndication::VerifyKey(apsme::VerifyKeyIndication::new(
+                derive_verify_key_hash(&pending.key),
+                0x04,
+                CHILD_A
+            )),
         )));
         assert_eq!(assert_some!(assert_some!(runtime.live_state()).device(&CHILD_A)).confirm_key_pending, Some(0));
         assert_ok!(block_on(runtime.poll(&mut device)));
@@ -4349,11 +4332,11 @@ mod tests {
         device.mac_mut().clear_tx_history();
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
-                source_address: CHILD_A,
-                key_type:       0x04,
-                hash:           derive_verify_key_hash(&pending.key),
-            }),
+            apsme::SecurityIndication::VerifyKey(apsme::VerifyKeyIndication::new(
+                derive_verify_key_hash(&pending.key),
+                0x04,
+                CHILD_A
+            )),
         )));
         assert_ok!(block_on(runtime.poll(&mut device)));
         assert_eq!(device.mac().tx_history().len(), 1, "a repeated Verify-Key restages and resends Confirm-Key");
@@ -4377,20 +4360,16 @@ mod tests {
         join(&mut runtime, &mut device, CHILD_A, child_short);
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  CHILD_A,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
         )));
         let key = assert_some!(assert_some!(assert_some!(runtime.live_state()).device(&CHILD_A)).pending_link_key).key;
         device.mac_mut().clear_tx_history();
 
-        let verification = ApsmeVerifyKeyIndication {
-            source_address: CHILD_A,
-            key_type:       0x04,
-            hash:           derive_verify_key_hash(&key),
-        };
+        let verification = apsme::VerifyKeyIndication::new(derive_verify_key_hash(&key), 0x04, CHILD_A);
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
             block_on(runtime.handle_verify_key(&mut device, verification)),
@@ -4404,7 +4383,9 @@ mod tests {
         assert!(device.mac().tx_history().is_empty());
         assert_eq!(assert_ok!(runtime.store_mut().load()).as_ref(), runtime.live_state());
 
-        assert_ok!(block_on(runtime.handle_indication(&mut device, ApsmeSecurityIndication::VerifyKey(verification))));
+        assert_ok!(block_on(
+            runtime.handle_indication(&mut device, apsme::SecurityIndication::VerifyKey(verification))
+        ));
         assert_eq!(assert_some!(assert_some!(runtime.live_state()).device(&CHILD_A)).confirm_key_pending, Some(0));
         runtime.store_mut().fail_next_store = true;
         assert_eq!(
@@ -4469,12 +4450,12 @@ mod tests {
         let child_short = ShortAddress::new(0x3344);
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       CHILD_A,
-                device_address:       CHILD_B,
-                device_short_address: child_short,
-                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_B,
+                child_short,
+                CHILD_A,
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+            )),
         )));
         device.mac_mut().clear_tx_history();
 
@@ -4521,11 +4502,11 @@ mod tests {
 
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  CHILD_A,
-                key_type:        ApsRequestKeyType::ApplicationLink,
-                partner_address: Some(CHILD_B),
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::ApplicationLink,
+                Some(CHILD_B),
+                CHILD_A
+            )),
         )));
 
         assert!(runtime.has_pending_transactions());
@@ -4550,11 +4531,11 @@ mod tests {
         device.mac_mut().clear_tx_history();
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  CHILD_A,
-                key_type:        ApsRequestKeyType::ApplicationLink,
-                partner_address: Some(CHILD_B),
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::ApplicationLink,
+                Some(CHILD_B),
+                CHILD_A
+            )),
         )));
         let generation = assert_some!(assert_some!(runtime.live_state()).pending_application_key()).key;
 
@@ -4590,11 +4571,11 @@ mod tests {
             attributes::ApplicationLinkKeyRequestPolicy::AllowListOnly;
         device.mac_mut().clear_tx_history();
 
-        let request = ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-            source_address:  CHILD_A,
-            key_type:        ApsRequestKeyType::ApplicationLink,
-            partner_address: Some(CHILD_B),
-        });
+        let request = apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+            ApsRequestKeyType::ApplicationLink,
+            Some(CHILD_B),
+            CHILD_A,
+        ));
         assert_ok!(block_on(runtime.handle_indication(&mut device, request)));
         assert!(device.mac().tx_history().is_empty());
 
@@ -4609,11 +4590,11 @@ mod tests {
         );
 
         device.mac_mut().clear_tx_history();
-        let reverse = ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-            source_address:  CHILD_B,
-            key_type:        ApsRequestKeyType::ApplicationLink,
-            partner_address: Some(CHILD_A),
-        });
+        let reverse = apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+            ApsRequestKeyType::ApplicationLink,
+            Some(CHILD_A),
+            CHILD_B,
+        ));
         assert_ok!(block_on(runtime.handle_indication(&mut device, reverse)));
         assert!(device.mac().tx_history().is_empty());
     }
@@ -4953,26 +4934,19 @@ mod tests {
 
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  unknown,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                unknown
+            )),
         )));
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::VerifyKey(ApsmeVerifyKeyIndication {
-                source_address: unknown,
-                key_type:       0x04,
-                hash:           [0; 16],
-            }),
+            apsme::SecurityIndication::VerifyKey(apsme::VerifyKeyIndication::new([0; 16], 0x04, unknown)),
         )));
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RemoveDevice(ApsmeRemoveDeviceIndication {
-                source_address: unknown,
-                child_address:  CHILD_A,
-            }),
+            apsme::SecurityIndication::RemoveDevice(apsme::RemoveDeviceIndication::new(CHILD_A, unknown)),
         )));
 
         assert!(!runtime.has_pending_transactions());
@@ -4996,12 +4970,12 @@ mod tests {
         assert_eq!(
             block_on(runtime.handle_indication(
                 &mut device,
-                ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address:       TC,
-                    device_address:       CHILD_A,
-                    device_short_address: child_short,
-                    status:               ApsUpdateDeviceStatus::DeviceLeft,
-                }),
+                apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                    CHILD_A,
+                    child_short,
+                    TC,
+                    ApsUpdateDeviceStatus::DeviceLeft
+                )),
             )),
             Err(TrustCenterRuntimeError::NotJoined)
         );
@@ -5044,12 +5018,12 @@ mod tests {
         for _ in 0_u8..2 {
             assert_ok!(block_on(runtime.handle_indication(
                 &mut device,
-                ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address:       TC,
-                    device_address:       unknown,
-                    device_short_address: ShortAddress::new(0x4455),
-                    status:               ApsUpdateDeviceStatus::DeviceLeft,
-                }),
+                apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                    unknown,
+                    ShortAddress::new(0x4455),
+                    TC,
+                    ApsUpdateDeviceStatus::DeviceLeft
+                )),
             )));
             assert_eq!(runtime.pending_device_replay_tombstone(), Some(unknown));
             assert_ok!(runtime.complete_pending_device_revocation(&mut device, unknown));
@@ -5070,12 +5044,12 @@ mod tests {
         device.mac_mut().clear_tx_history();
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       CHILD_A,
-                device_short_address: short,
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
         #[cfg(feature = "host-passthrough")]
         assert!(matches!(
@@ -5126,12 +5100,12 @@ mod tests {
         let rogue_short = assert_some!(add_sleepy_child(&mut device, CHILD_A));
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       CHILD_A,
-                device_short_address: rogue_short,
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                rogue_short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
         assert!(!assert_some!(runtime.table().device(&CHILD_A)).link_key_known());
         #[cfg(feature = "host-passthrough")]
@@ -5144,12 +5118,12 @@ mod tests {
         ] {
             assert_ok!(block_on(runtime.handle_indication(
                 &mut device,
-                ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address: CHILD_A,
-                    device_address: CHILD_B,
-                    device_short_address: ShortAddress::new(short),
-                    status,
-                }),
+                apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                    CHILD_B,
+                    ShortAddress::new(short),
+                    CHILD_A,
+                    status
+                )),
             )));
         }
         assert_eq!(runtime.table().device(&CHILD_B), Some(&victim));
@@ -5170,12 +5144,12 @@ mod tests {
         assert_ok!(block_on(runtime.initialize(&mut device)));
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       CHILD_A,
-                device_short_address: short,
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
         let target = assert_ok!(runtime.prepare_network_key_rotation(&mut device));
         assert_ok!(device.refresh_security_state(&mut security_store));
@@ -5201,31 +5175,31 @@ mod tests {
         join(&mut runtime, &mut device, CHILD_B, known);
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       CHILD_A,
-                device_short_address: unknown,
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                unknown,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
         device.mac_mut().clear_tx_history();
         for (source, partner) in [(CHILD_B, CHILD_A), (CHILD_A, CHILD_B)] {
             assert_ok!(block_on(runtime.handle_indication(
                 &mut device,
-                ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                    source_address:  source,
-                    key_type:        ApsRequestKeyType::ApplicationLink,
-                    partner_address: Some(partner),
-                }),
+                apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                    ApsRequestKeyType::ApplicationLink,
+                    Some(partner),
+                    source
+                )),
             )));
         }
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  CHILD_A,
-                key_type:        ApsRequestKeyType::TrustCenterLink,
-                partner_address: None,
-            }),
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
         )));
         let live = assert_some!(runtime.live_state());
         assert!(live.pending_application_key().is_none());
@@ -5249,11 +5223,11 @@ mod tests {
         join(&mut runtime, &mut device, CHILD_B, short_b);
         device.mac_mut().set_tx_failures(u32::MAX);
         let request = |source, partner| {
-            ApsmeSecurityIndication::RequestKey(ApsmeRequestKeyIndication {
-                source_address:  source,
-                key_type:        ApsRequestKeyType::ApplicationLink,
-                partner_address: Some(partner),
-            })
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::ApplicationLink,
+                Some(partner),
+                source,
+            ))
         };
         assert_ok!(block_on(runtime.handle_indication(&mut device, request(CHILD_A, CHILD_B))));
         assert!(assert_some!(runtime.live_state()).pending_application_key().is_some());
@@ -5300,12 +5274,12 @@ mod tests {
         device.mac_mut().clear_tx_history();
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       CHILD_A,
-                device_short_address: short,
-                status:               ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin
+            )),
         )));
         #[cfg(feature = "host-passthrough")]
         assert!(matches!(
@@ -5341,12 +5315,12 @@ mod tests {
         assert_ok!(runtime.set_ezsp_hashed_link_key_root(&device, Some(root)));
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       CHILD_A,
-                device_short_address: short,
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
         let expected = derive_ezsp_hashed_link_key(&root, &CHILD_A);
         let entry = *assert_some!(runtime.table().device(&CHILD_A));
@@ -5379,12 +5353,12 @@ mod tests {
         let unknown = [0x99; 8];
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       CHILD_A,
-                device_address:       unknown,
-                device_short_address: ShortAddress::new(0x4455),
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                unknown,
+                ShortAddress::new(0x4455),
+                CHILD_A,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
 
         assert!(runtime.table().device(&unknown).is_none());
@@ -5409,24 +5383,24 @@ mod tests {
         let new_short = ShortAddress::new(0x4455);
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       CHILD_B,
-                device_address:       CHILD_A,
-                device_short_address: new_short,
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                new_short,
+                CHILD_B,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
         assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).parent_address, CHILD_B);
         let stores = runtime.store().stores;
         for (parent, short) in [(TC, old_short), (CHILD_B, old_short)] {
             assert_ok!(block_on(runtime.handle_indication(
                 &mut device,
-                ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address:       parent,
-                    device_address:       CHILD_A,
-                    device_short_address: short,
-                    status:               ApsUpdateDeviceStatus::DeviceLeft,
-                }),
+                apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                    CHILD_A,
+                    short,
+                    parent,
+                    ApsUpdateDeviceStatus::DeviceLeft
+                )),
             )));
             assert_eq!(runtime.pending_device_replay_tombstone(), None);
             assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).short_address, new_short);
@@ -5434,12 +5408,12 @@ mod tests {
         assert_eq!(runtime.store().stores, stores);
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       CHILD_B,
-                device_address:       CHILD_A,
-                device_short_address: new_short,
-                status:               ApsUpdateDeviceStatus::DeviceLeft,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                new_short,
+                CHILD_B,
+                ApsUpdateDeviceStatus::DeviceLeft
+            )),
         )));
         assert_eq!(runtime.pending_device_replay_tombstone(), Some(CHILD_A));
     }
@@ -5451,12 +5425,12 @@ mod tests {
         let mut runtime = TrustCenterRuntime::new(CountingStore::default());
         assert_ok!(block_on(runtime.initialize(&mut device)));
         join(&mut runtime, &mut device, CHILD_A, child_short);
-        let left = ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-            source_address:       TC,
-            device_address:       CHILD_A,
-            device_short_address: child_short,
-            status:               ApsUpdateDeviceStatus::DeviceLeft,
-        });
+        let left = apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+            CHILD_A,
+            child_short,
+            TC,
+            ApsUpdateDeviceStatus::DeviceLeft,
+        ));
         assert_ok!(block_on(runtime.handle_indication(&mut device, left)));
         assert_ok!(runtime.complete_pending_device_revocation(&mut device, CHILD_A));
         let stores = runtime.store().stores;
@@ -5479,12 +5453,12 @@ mod tests {
         assert_ok!(block_on(runtime.initialize(&mut device)));
         join(&mut runtime, &mut device, CHILD_A, parent_short);
         let unknown = [0x99; 8];
-        let indication = ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-            source_address:       CHILD_A,
-            device_address:       unknown,
-            device_short_address: ShortAddress::new(0x4455),
-            status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-        });
+        let indication = apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+            unknown,
+            ShortAddress::new(0x4455),
+            CHILD_A,
+            ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+        ));
         runtime.store_mut().fail_next_store = true;
         device.mac_mut().clear_tx_history();
         assert_eq!(
@@ -5524,23 +5498,23 @@ mod tests {
         let unknown = [0x99; 8];
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       CHILD_A,
-                device_address:       unknown,
-                device_short_address: ShortAddress::new(0x4455),
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                unknown,
+                ShortAddress::new(0x4455),
+                CHILD_A,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
         assert!(runtime.pending_delivery.is_some());
         device.mac_mut().clear_tx_history();
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       CHILD_A,
-                device_short_address: parent_short,
-                status:               ApsUpdateDeviceStatus::DeviceLeft,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                parent_short,
+                TC,
+                ApsUpdateDeviceStatus::DeviceLeft
+            )),
         )));
         assert_ok!(runtime.complete_pending_device_revocation(&mut device, CHILD_A));
         assert!(runtime.pending_delivery.is_none(), "do not retransmit to a revoked parent");
@@ -5562,12 +5536,12 @@ mod tests {
         for status in [ApsUpdateDeviceStatus::DeviceLeft, ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin] {
             assert_ok!(block_on(runtime.handle_indication(
                 &mut device,
-                ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                    source_address: [0x99; 8],
-                    device_address: CHILD_A,
-                    device_short_address: child_short,
-                    status,
-                }),
+                apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                    CHILD_A,
+                    child_short,
+                    [0x99; 8],
+                    status
+                )),
             )));
         }
         assert_eq!(assert_ok!(runtime.store_mut().load()), before);
@@ -5585,13 +5559,13 @@ mod tests {
         assert_ok!(block_on(runtime.initialize(&mut device)));
         join(&mut runtime, &mut device, CHILD_A, parent_short);
         let unknown = [0x99; 8];
-        let update = ApsmeUpdateDeviceIndication {
-            source_address:       CHILD_A,
-            device_address:       unknown,
-            device_short_address: ShortAddress::new(0x4455),
-            status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-        };
-        assert_ok!(block_on(runtime.handle_indication(&mut device, ApsmeSecurityIndication::UpdateDevice(update))));
+        let update = apsme::UpdateDeviceIndication::new(
+            unknown,
+            ShortAddress::new(0x4455),
+            CHILD_A,
+            ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+        );
+        assert_ok!(block_on(runtime.handle_indication(&mut device, apsme::SecurityIndication::UpdateDevice(update))));
         assert!(runtime.pending_delivery.is_some());
         let store = mem::take(runtime.store_mut());
         drop(runtime);
@@ -5612,10 +5586,12 @@ mod tests {
         // old parent and create an admitted entry while that command is live.
         assert_ok!(block_on(rebooted.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-                ..update
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                update.device_address,
+                update.device_short_address,
+                update.source_address,
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+            )),
         )));
         assert!(rebooted.table().device(&unknown).is_none());
         complete_pending_submission(&mut rebooted, &mut device);
@@ -5678,13 +5654,13 @@ mod tests {
 
         // An unknown device's secured rejoin through CHILD_A is refused.
         let unknown = [0x99; 8];
-        let rejoin = ApsmeUpdateDeviceIndication {
-            source_address:       CHILD_A,
-            device_address:       unknown,
-            device_short_address: ShortAddress::new(0x4455),
-            status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-        };
-        assert_ok!(block_on(runtime.handle_indication(&mut device, ApsmeSecurityIndication::UpdateDevice(rejoin))));
+        let rejoin = apsme::UpdateDeviceIndication::new(
+            unknown,
+            ShortAddress::new(0x4455),
+            CHILD_A,
+            ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+        );
+        assert_ok!(block_on(runtime.handle_indication(&mut device, apsme::SecurityIndication::UpdateDevice(rejoin))));
         assert_eq!(
             runtime.take_host_event(),
             Some(TrustCenterHostEvent::Joined {
@@ -5705,12 +5681,12 @@ mod tests {
         assert_eq!(joined(runtime.take_host_event()), Some((CHILD_B, true)));
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       CHILD_A,
-                device_address:       CHILD_B,
-                device_short_address: short_b,
-                status:               ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_B,
+                short_b,
+                CHILD_A,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
         )));
         assert_eq!(joined(runtime.take_host_event()), Some((CHILD_B, false)));
         assert_eq!(
@@ -5725,12 +5701,12 @@ mod tests {
         // The coordinator reports its own child's departure.
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
-            ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       TC,
-                device_address:       CHILD_A,
-                device_short_address: short_a,
-                status:               ApsUpdateDeviceStatus::DeviceLeft,
-            }),
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                short_a,
+                TC,
+                ApsUpdateDeviceStatus::DeviceLeft
+            )),
         )));
         assert_eq!(
             runtime.take_host_event(),

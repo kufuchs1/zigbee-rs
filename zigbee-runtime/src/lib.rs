@@ -140,11 +140,11 @@ use core::{cell::UnsafeCell, cmp, future::Future, marker::PhantomData, mem};
 use network_key_forwarding::ParentNetworkKeyForwarding;
 #[cfg(feature = "router")]
 pub use network_key_forwarding::{DEFAULT_NETWORK_KEY_MAX_POLL_INTERVAL_US, NETWORK_KEY_DISTRIBUTION_WINDOW_US};
-#[cfg(any(feature = "groups", test))]
-use zigbee_aps::apsme::{ApsmeAddGroupRequest, ApsmeRemoveAllGroupsRequest, ApsmeRemoveGroupRequest};
+#[cfg(any(feature = "groups", feature = "router", test))]
+use zigbee_aps::apsme;
 use zigbee_aps::{
     ApsAddress,
-    apsde::{APS_MAX_PAYLOAD, ApsFrameBuffer, ApsdeDataIndication, IncomingNwkSecurity},
+    apsde::{self, APS_MAX_PAYLOAD, ApsFrameBuffer, IncomingNwkSecurity},
     apsme::ApsUpdateDeviceStatus,
     frames::{ApsFrameType, ApsHeader},
     security::{
@@ -156,11 +156,6 @@ use zigbee_aps::{
         DEFAULT_TC_LINK_KEY,
         MAX_KEY_TABLE_ENTRIES,
     },
-};
-#[cfg(feature = "router")]
-use zigbee_aps::{
-    apsde::ApsdeDataConfirm,
-    apsme::{ApsmeSecurityIndication, ApsmeUpdateDeviceIndication},
 };
 use zigbee_bdb::BdbLayer;
 #[cfg(feature = "green-power")]
@@ -827,7 +822,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     /// APS until the application takes it
     /// ([`ZigbeeDevice::take_fragmented_send_confirm`]).
     #[cfg(feature = "router")]
-    fragmented_send_confirm: Option<ApsdeDataConfirm>,
+    fragmented_send_confirm: Option<apsde::DataConfirm>,
     /// Green Power proxy state (GP 1.1 Proxy Basic).
     #[cfg(feature = "green-power")]
     green_power: green_power::GreenPowerState,
@@ -845,7 +840,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     /// event loop. Incoming commands stay in the APS receive slot only for the
     /// duration of `process_incoming()`.
     #[cfg(feature = "router")]
-    pending_security_indication: Option<ApsmeSecurityIndication>,
+    pending_security_indication: Option<apsme::SecurityIndication>,
     /// Fingerprint of APS binding/group state at the last successful durable
     /// checkpoint.
     persisted_aps_table_fingerprint: u32,
@@ -2835,7 +2830,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     fn dispatch_application_zcl(
         &mut self,
         clusters: &mut [ClusterRef<'_>],
-        aps_indication: &ApsdeDataIndication<'_>,
+        aps_indication: &apsde::DataIndication<'_>,
         dst_ep: u8,
         cluster_id: u16,
         src_addr: u16,
@@ -2889,13 +2884,13 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 let group_aps = self.bdb.zdo_mut().aps_mut();
                 match action {
                     zcl_dispatch::GroupTableAction::Add { group: group_address, endpoint } => {
-                        group_aps.apsme_add_group(&ApsmeAddGroupRequest { group_address, endpoint });
+                        group_aps.apsme_add_group(&apsme::AddGroupRequest::new(endpoint, group_address));
                     },
                     zcl_dispatch::GroupTableAction::Remove { group: group_address, endpoint } => {
-                        group_aps.apsme_remove_group(&ApsmeRemoveGroupRequest { group_address, endpoint });
+                        group_aps.apsme_remove_group(&apsme::RemoveGroupRequest::new(endpoint, group_address));
                     },
                     zcl_dispatch::GroupTableAction::RemoveAll { endpoint } => {
-                        group_aps.apsme_remove_all_groups(&ApsmeRemoveAllGroupsRequest { endpoint });
+                        group_aps.apsme_remove_all_groups(&apsme::RemoveAllGroupsRequest::new(endpoint));
                     },
                 }
             }
@@ -3862,15 +3857,15 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             let aps = self.bdb.zdo_mut().aps_mut();
             aps.aib_mut().aps_trust_center_address = state.trust_center_address;
             aps.security_mut()
-                .add_key(ApsLinkKeyEntry {
-                    partner_address: state.trust_center_address,
-                    key: state.trust_center_link_key,
-                    key_type: ApsKeyType::TrustCenterLinkKey,
-                    outgoing_frame_counter: tclk_current,
-                    outgoing_frame_counter_limit: tclk_limit,
-                    incoming_frame_counter: state.tclk_incoming_counter,
-                    incoming_frame_counter_valid: state.tclk_incoming_counter_valid,
-                })
+                .add_key(ApsLinkKeyEntry::new(
+                    state.tclk_incoming_counter,
+                    state.tclk_incoming_counter_valid,
+                    state.trust_center_link_key,
+                    ApsKeyType::TrustCenterLinkKey,
+                    tclk_current,
+                    tclk_limit,
+                    state.trust_center_address,
+                ))
                 .map_err(|_error| SecurityStoreError::Full)?;
         } else if cfg!(any(feature = "distributed-security", test)) && state.node_join_link_key_type.is_distributed() {
             let aps = self.bdb.zdo_mut().aps_mut();
@@ -4817,7 +4812,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// layer, and acts on an accepted `Mgmt_Leave_req` or `Device_annce`.
     async fn process_zdo_indication(
         &mut self,
-        aps_indication: &ApsdeDataIndication<'_>,
+        aps_indication: &apsde::DataIndication<'_>,
         src: ShortAddress,
         nwk_security: bool,
         defer_binding: bool,
@@ -4968,12 +4963,13 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         if self.pending_security_indication.is_some() {
             return Err(zigbee_aps::ApsStatus::TableFull);
         }
-        self.pending_security_indication = Some(ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-            source_address: self.bdb.zdo().aps().nwk().nib().ieee_address,
-            device_address,
-            device_short_address,
-            status,
-        }));
+        self.pending_security_indication =
+            Some(apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                device_address,
+                device_short_address,
+                self.bdb.zdo().aps().nwk().nib().ieee_address,
+                status,
+            )));
         Ok(())
     }
 
@@ -5256,6 +5252,8 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                 && match intent {
                     zigbee_aps::NetworkKeyForwardingIntent::Stop => false,
                     zigbee_aps::NetworkKeyForwardingIntent::Forward(sequence) => staged_sequence == Some(sequence),
+                    // An intent of a later APS revision forwards nothing.
+                    _unknown => false,
                 };
         }
         let forwarding_changed = old_forwarding_pending != state.network_key_forwarding_pending;
@@ -5711,15 +5709,15 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             state.tclk_counter_limit = tclk_limit;
             state.tclk_incoming_counter = replay.counter;
             state.tclk_incoming_counter_valid = true;
-            Ok(Some(ApsLinkKeyEntry {
-                partner_address: trust_center_address,
-                key: DEFAULT_TC_LINK_KEY,
-                key_type: ApsKeyType::TrustCenterLinkKey,
-                outgoing_frame_counter: tclk_current,
-                outgoing_frame_counter_limit: tclk_limit,
-                incoming_frame_counter: replay.counter,
-                incoming_frame_counter_valid: true,
-            }))
+            Ok(Some(ApsLinkKeyEntry::new(
+                replay.counter,
+                true,
+                DEFAULT_TC_LINK_KEY,
+                ApsKeyType::TrustCenterLinkKey,
+                tclk_current,
+                tclk_limit,
+                trust_center_address,
+            )))
         }
     }
 
@@ -5805,32 +5803,29 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
             (PersistentReplayCounter::Nwk(_), ReplayRetirementScope::Network)
                 | (
                     PersistentReplayCounter::Aps(ApsReplayCounter {
-                        origin:          ApsReplayOrigin::KeyPair {
-                            key_type: ApsKeyType::TrustCenterLinkKey,
-                            partner:  _,
-                        },
-                        counter:         _,
+                        origin: ApsReplayOrigin::KeyPair { key_type: ApsKeyType::TrustCenterLinkKey, partner: _ },
+                        counter: _,
                         key_fingerprint: _,
+                        ..
                     }),
                     ReplayRetirementScope::TrustCenterLink,
                 )
                 | (
                     PersistentReplayCounter::Aps(ApsReplayCounter {
-                        origin:          ApsReplayOrigin::KeyPair {
-                            key_type: ApsKeyType::ApplicationLinkKey,
-                            partner:  _,
-                        },
-                        counter:         _,
+                        origin: ApsReplayOrigin::KeyPair { key_type: ApsKeyType::ApplicationLinkKey, partner: _ },
+                        counter: _,
                         key_fingerprint: _,
+                        ..
                     }),
                     ReplayRetirementScope::ApplicationLink,
                 )
                 | (
                     PersistentReplayCounter::Aps(ApsReplayCounter {
-                        origin:          ApsReplayOrigin::PreconfiguredGlobal { source: _ }
+                        origin: ApsReplayOrigin::PreconfiguredGlobal { source: _ }
                             | ApsReplayOrigin::DistributedGlobal { source: _ },
-                        counter:         _,
+                        counter: _,
                         key_fingerprint: _,
+                        ..
                     }),
                     ReplayRetirementScope::GlobalAps,
                 )
@@ -6047,18 +6042,18 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         aps.security_mut().clear_application_link_keys();
         for stored in snapshot.application_keys() {
             aps.security_mut()
-                .add_key(ApsLinkKeyEntry {
-                    partner_address: stored.partner_address,
-                    key: stored.key,
-                    key_type: ApsKeyType::ApplicationLinkKey,
-                    outgoing_frame_counter: stored
+                .add_key(ApsLinkKeyEntry::new(
+                    stored.incoming_frame_counter,
+                    stored.incoming_frame_counter_valid,
+                    stored.key,
+                    ApsKeyType::ApplicationLinkKey,
+                    stored
                         .outgoing_frame_counter_limit
                         .checked_sub(aps_table_store::APPLICATION_KEY_RESERVATION)
                         .ok_or(aps_table_store::ApsTableStoreError::Corrupt)?,
-                    outgoing_frame_counter_limit: stored.outgoing_frame_counter_limit,
-                    incoming_frame_counter: stored.incoming_frame_counter,
-                    incoming_frame_counter_valid: stored.incoming_frame_counter_valid,
-                })
+                    stored.outgoing_frame_counter_limit,
+                    stored.partner_address,
+                ))
                 .map_err(|_error| aps_table_store::ApsTableStoreError::Full)?;
         }
         self.mark_aps_tables_persisted();
@@ -6967,24 +6962,22 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
         // carry APS fragmentation; elsewhere APS refuses it with
         // ASDU_TOO_LONG.
         let fragmented = cfg!(feature = "router") && zcl_data.len() > APS_MAX_PAYLOAD;
-        let req = zigbee_aps::apsde::ApsdeDataRequest {
-            dst_addr_mode: zigbee_aps::ApsAddressMode::Short,
-            dst_address: ApsAddress::Short(dst_addr),
+        // Profile 0x0104: Home Automation.
+        let req = zigbee_aps::apsde::DataRequest::new(
+            zigbee_aps::ApsAddressMode::Short,
+            ApsAddress::Short(dst_addr),
             dst_endpoint,
-            profile_id: 0x0104, // Home Automation
+            0x0104,
             cluster_id,
             src_endpoint,
-            payload: zcl_data,
-            tx_options: zigbee_aps::ApsTxOptions {
-                use_nwk_key: true,
-                ack_request: fragmented,
-                fragmentation_permitted: fragmented,
-                ..zigbee_aps::ApsTxOptions::default()
-            },
-            radius: 0,
-            alias_src_addr: None,
-            alias_seq: None,
-        };
+            zcl_data,
+        )
+        .with_tx_options(
+            zigbee_aps::ApsTxOptions::new()
+                .with_use_nwk_key(true)
+                .with_ack_request(fragmented)
+                .with_fragmentation_permitted(fragmented),
+        );
 
         match self.bdb.zdo_mut().aps_mut().apsde_data_request(&req).await {
             Ok(_) => Ok(()),
@@ -7658,7 +7651,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// transaction is in flight or after the result was taken.
     #[cfg(feature = "router")]
     #[inline]
-    pub const fn take_fragmented_send_confirm(&mut self) -> Option<ApsdeDataConfirm> {
+    pub const fn take_fragmented_send_confirm(&mut self) -> Option<apsde::DataConfirm> {
         self.fragmented_send_confirm.take()
     }
 
@@ -7675,7 +7668,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// policy.
     #[cfg(feature = "router")]
     #[inline]
-    pub const fn take_pending_security_indication(&mut self) -> Option<ApsmeSecurityIndication> {
+    pub const fn take_pending_security_indication(&mut self) -> Option<apsme::SecurityIndication> {
         self.pending_security_indication.take()
     }
 
@@ -8008,27 +8001,25 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
                         | ApsReplayOrigin::DistributedGlobal { source: _ },
                     counter: _,
                     key_fingerprint: _,
+                    ..
                 }) => true,
                 PersistentReplayCounter::Aps(ApsReplayCounter {
-                    origin:
-                        ApsReplayOrigin::KeyPair {
-                            key_type: ApsKeyType::TrustCenterLinkKey,
-                            partner: _,
-                        },
+                    origin: ApsReplayOrigin::KeyPair { key_type: ApsKeyType::TrustCenterLinkKey, partner: _ },
                     counter: _,
                     key_fingerprint: _,
+                    ..
                 }) => !retain_trust_center_link_keys,
                 PersistentReplayCounter::Aps(ApsReplayCounter {
                     origin:
                         ApsReplayOrigin::KeyPair {
-                            key_type:
-                                ApsKeyType::ApplicationLinkKey
-                                | ApsKeyType::TrustCenterMasterKey
-                                | ApsKeyType::NetworkKey,
+                            // Every other key type, including those of a later
+                            // APS revision.
+                            key_type: _,
                             partner: _,
                         },
                     counter: _,
                     key_fingerprint: _,
+                    ..
                 }) => false,
             };
             !in_scope || self.replay_counter_key_is_live(replay)
@@ -8298,7 +8289,7 @@ const fn reset_store_error(error: event_loop::StartError) -> SecurityStoreError 
 
 /// The short source address of an APS indication; zero for an extended or
 /// group source.
-const fn aps_short_source(aps_indication: &ApsdeDataIndication<'_>) -> u16 {
+const fn aps_short_source(aps_indication: &apsde::DataIndication<'_>) -> u16 {
     match aps_indication.src_address {
         ApsAddress::Short(address) => address.get(),
         ApsAddress::Extended(_) | ApsAddress::Group(_) => 0,
@@ -8314,7 +8305,7 @@ const fn aps_short_source(aps_indication: &ApsdeDataIndication<'_>) -> u16 {
 /// `profile_id` is only observed by the diagnostic lines, so it is consumed
 /// here rather than returned.
 #[inline(never)]
-fn aps_route_metadata(aps_indication: &ApsdeDataIndication<'_>) -> (u8, u16, u16) {
+fn aps_route_metadata(aps_indication: &apsde::DataIndication<'_>) -> (u8, u16, u16) {
     let dst_ep = aps_indication.dst_endpoint;
     let cluster_id = aps_indication.cluster_id;
     let profile_id = aps_indication.profile_id;
@@ -8336,7 +8327,7 @@ fn is_device_announce_aps_frame(payload: &[u8]) -> bool {
     let Some((header, _)) = ApsHeader::parse(payload) else {
         return false;
     };
-    header.frame_control.frame_type == u8::from(ApsFrameType::Data)
+    header.frame_control.frame_type() == u8::from(ApsFrameType::Data)
         && header.dst_endpoint == Some(0)
         && header.cluster_id == Some(zigbee_zdo::DEVICE_ANNCE)
 }
@@ -8344,7 +8335,7 @@ fn is_device_announce_aps_frame(payload: &[u8]) -> bool {
 /// Validate the operational announcement, not the last relay's identity.
 /// NWK authentication can be supplied by a router re-encrypting a broadcast.
 fn authenticated_device_announcement(
-    indication: &ApsdeDataIndication<'_>,
+    indication: &apsde::DataIndication<'_>,
     nwk_source: ShortAddress,
     nwk_authenticated: bool,
 ) -> Option<(IeeeAddress, ShortAddress, u8)> {
@@ -8832,7 +8823,7 @@ mod resume_tests {
     use std::thread;
     use zigbee_aps::{
         apsde::{ApsFrameBuffer, IncomingNwkSecurity},
-        apsme::ApsmeAddGroupRequest,
+        apsme,
         frames::{ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader},
         security::{
             ApsKeyOrigin,
@@ -8844,7 +8835,7 @@ mod resume_tests {
         },
     };
     #[cfg(feature = "router")]
-    use zigbee_aps::{apsme::ApsmeSecurityIndication, fragment::APSC_MAX_FRAME_RETRIES, frames::FRAG_FIRST};
+    use zigbee_aps::{fragment::APSC_MAX_FRAME_RETRIES, frames::FRAG_FIRST};
     use zigbee_mac::{
         EdValue,
         MacDriver as _,
@@ -9036,15 +9027,15 @@ mod resume_tests {
             (PARTNER, ApsKeyType::TrustCenterLinkKey, OLD_KEY),
             (APPLICATION_PARTNER, ApsKeyType::ApplicationLinkKey, OLD_KEY),
         ] {
-            assert_ok!(device.aps_mut().security_mut().add_key(ApsLinkKeyEntry {
-                partner_address,
+            assert_ok!(device.aps_mut().security_mut().add_key(ApsLinkKeyEntry::new(
+                0,
+                false,
                 key,
                 key_type,
-                outgoing_frame_counter: 0,
-                outgoing_frame_counter_limit: 0,
-                incoming_frame_counter: 0,
-                incoming_frame_counter_valid: false,
-            }));
+                0,
+                0,
+                partner_address
+            )));
         }
 
         let retired = PersistentReplayCounter::Aps(ApsReplayCounter::from_verified(
@@ -9070,15 +9061,15 @@ mod resume_tests {
         for replay in [retired, retained_pair, retained_global] {
             assert_ok!(store.commit_replay_counter(replay));
         }
-        assert_ok!(device.aps_mut().security_mut().add_key(ApsLinkKeyEntry {
-            partner_address: PARTNER,
-            key: NEW_KEY,
-            key_type: ApsKeyType::TrustCenterLinkKey,
-            outgoing_frame_counter: 0,
-            outgoing_frame_counter_limit: 0,
-            incoming_frame_counter: 0,
-            incoming_frame_counter_valid: false,
-        }));
+        assert_ok!(device.aps_mut().security_mut().add_key(ApsLinkKeyEntry::new(
+            0,
+            false,
+            NEW_KEY,
+            ApsKeyType::TrustCenterLinkKey,
+            0,
+            0,
+            PARTNER
+        )));
 
         store.fail_tombstone = true;
         assert_eq!(
@@ -9846,15 +9837,15 @@ mod resume_tests {
         assert!(assert_ok!(device.restore_security_state(&mut store)));
 
         // What `Apsde::handle_transport_key` stages for durable adoption.
-        assert_ok!(device.bdb.zdo_mut().aps_mut().security_mut().add_key(ApsLinkKeyEntry {
-            partner_address: TC_ADDRESS,
-            key: [0xDD; 16],
-            key_type: ApsKeyType::TrustCenterLinkKey,
-            outgoing_frame_counter: 0,
-            outgoing_frame_counter_limit: 0,
-            incoming_frame_counter: 7,
-            incoming_frame_counter_valid: true,
-        }));
+        assert_ok!(device.bdb.zdo_mut().aps_mut().security_mut().add_key(ApsLinkKeyEntry::new(
+            7,
+            true,
+            [0xDD; 16],
+            ApsKeyType::TrustCenterLinkKey,
+            0,
+            0,
+            TC_ADDRESS
+        )));
 
         assert!(assert_ok!(device.refresh_security_state(&mut store)));
         let adopted = assert_some!(assert_ok!(store.load()));
@@ -9880,15 +9871,15 @@ mod resume_tests {
         assert!(!assert_ok!(device.refresh_security_state(&mut store)));
         assert_eq!(adopted.validate(), Ok(()));
 
-        assert_ok!(device.bdb.zdo_mut().aps_mut().security_mut().add_key(ApsLinkKeyEntry {
-            partner_address: TC_ADDRESS,
-            key: [0xEE; 16],
-            key_type: ApsKeyType::TrustCenterLinkKey,
-            outgoing_frame_counter: 0,
-            outgoing_frame_counter_limit: 0,
-            incoming_frame_counter: 0,
-            incoming_frame_counter_valid: false,
-        }));
+        assert_ok!(device.bdb.zdo_mut().aps_mut().security_mut().add_key(ApsLinkKeyEntry::new(
+            0,
+            false,
+            [0xEE; 16],
+            ApsKeyType::TrustCenterLinkKey,
+            0,
+            0,
+            TC_ADDRESS
+        )));
         assert!(assert_ok!(device.refresh_security_state(&mut store)));
         let replaced = assert_some!(assert_ok!(store.load()));
         assert_eq!(replaced.trust_center_link_key, [0xEE; 16]);
@@ -10057,23 +10048,18 @@ mod resume_tests {
     /// A secured ZDP `Bind_req` binding cluster 0x0006 on endpoint 1 to the
     /// coordinator's endpoint 1.
     fn bind_req_aps_payload() -> Option<([u8; 48], usize)> {
-        let header = ApsHeader {
-            frame_control:   ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Data),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        false,
-                ack_request:     false,
-                extended_header: false,
-            },
-            dst_endpoint:    Some(0),
-            group_address:   None,
-            cluster_id:      Some(0x0021),
-            profile_id:      Some(zigbee_zdo::ZDP_PROFILE_ID),
-            src_endpoint:    Some(0),
-            aps_counter:     2,
-            extended_header: None,
-        };
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Data))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast)),
+            2,
+        )
+        .with_dst_endpoint(Some(0))
+        .with_group_address(None)
+        .with_cluster_id(Some(0x0021))
+        .with_profile_id(Some(zigbee_zdo::ZDP_PROFILE_ID))
+        .with_src_endpoint(Some(0))
+        .with_extended_header(None);
         let mut payload = [0_u8; 48];
         let mut len = header.serialize(&mut payload);
         *payload.get_mut(len)? = 0x21; // TSN
@@ -10540,7 +10526,7 @@ mod resume_tests {
         ));
         let event =
             assert_ok!(block_on(device.process_incoming_with_security_store(&indication(frame), &mut [], &mut store)));
-        assert!(matches!(event, Some(StackEvent::ApsSecurityIndication(ApsmeSecurityIndication::RemoveDevice(_)))));
+        assert!(matches!(event, Some(StackEvent::ApsSecurityIndication(apsme::SecurityIndication::RemoveDevice(_)))));
         assert!(device.security_indication_persistence_pending());
         assert!(device.mac().tx_history().is_empty());
         assert_ne!(
@@ -11504,10 +11490,7 @@ mod resume_tests {
             1,
             frame_counter.to_le_bytes()[0],
         )
-        .with_dst_ieee(Some([0xA5; 8]))
-        .with_src_ieee(None)
-        .with_multicast_control(None)
-        .with_source_route(None);
+        .with_dst_ieee(Some([0xA5; 8]));
         let security =
             NwkSecurityHeader::new(frame_counter, KEY_SEQUENCE, NwkSecurityHeader::ZIGBEE_DEFAULT, COORDINATOR_IEEE);
         let mut frame = [0_u8; 128];
@@ -11535,29 +11518,21 @@ mod resume_tests {
             security::{ApsSecurityHeader, KEY_ID_KEY_TRANSPORT},
         };
 
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Command),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        true,
-                ack_request:     false,
-                extended_header: false,
-            },
-            dst_endpoint: None,
-            group_address: None,
-            cluster_id: None,
-            profile_id: None,
-            src_endpoint: None,
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Command))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_security(true),
             aps_counter,
-            extended_header: None,
-        };
-        let security = ApsSecurityHeader {
-            security_control: (KEY_ID_KEY_TRANSPORT << 3) | (1 << 5),
-            frame_counter,
-            source_address: Some(source),
-            key_seq_number: None,
-        };
+        )
+        .with_dst_endpoint(None)
+        .with_group_address(None)
+        .with_cluster_id(None)
+        .with_profile_id(None)
+        .with_src_endpoint(None)
+        .with_extended_header(None);
+        let security =
+            ApsSecurityHeader::new(frame_counter, None, (KEY_ID_KEY_TRANSPORT << 3) | (1 << 5), Some(source));
         let mut command = [0_u8; 64];
         let header_len = header.serialize(&mut command);
         let body_start = header_len.checked_add(security.serialize(command.get_mut(header_len..)?))?;
@@ -11577,23 +11552,19 @@ mod resume_tests {
     ) -> Option<([u8; 96], usize)> {
         use zigbee_aps::frames::{ApsCommandId, ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader};
 
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: u8::from(ApsFrameType::Command),
-                delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-                ack_format: false,
-                security: false,
-                ack_request,
-                extended_header: false,
-            },
-            dst_endpoint: None,
-            group_address: None,
-            cluster_id: None,
-            profile_id: None,
-            src_endpoint: None,
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Command))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_ack_request(ack_request),
             aps_counter,
-            extended_header: None,
-        };
+        )
+        .with_dst_endpoint(None)
+        .with_group_address(None)
+        .with_cluster_id(None)
+        .with_profile_id(None)
+        .with_src_endpoint(None)
+        .with_extended_header(None);
         let mut command = [0_u8; 96];
         let header_len = header.serialize(&mut command);
         *command.get_mut(header_len)? = u8::from(ApsCommandId::Tunnel);
@@ -11631,11 +11602,7 @@ mod resume_tests {
             src,
             5,
             frame_counter.to_le_bytes()[0],
-        )
-        .with_dst_ieee(None)
-        .with_src_ieee(None)
-        .with_multicast_control(None)
-        .with_source_route(None);
+        );
 
         let mut buf = [0_u8; 128];
         let hdr_len = header.serialize(&mut buf);
@@ -11744,9 +11711,7 @@ mod resume_tests {
             frame_counter.to_le_bytes()[0],
         )
         .with_dst_ieee(Some(IEEE_ADDRESS))
-        .with_src_ieee(Some(COORDINATOR_IEEE))
-        .with_multicast_control(None)
-        .with_source_route(None);
+        .with_src_ieee(Some(COORDINATOR_IEEE));
         let security =
             NwkSecurityHeader::new(frame_counter, KEY_SEQUENCE, NwkSecurityHeader::ZIGBEE_DEFAULT, COORDINATOR_IEEE);
         let plaintext = [
@@ -11784,9 +11749,7 @@ mod resume_tests {
             0x43,
         )
         .with_dst_ieee(Some(IEEE_ADDRESS))
-        .with_src_ieee(Some(COORDINATOR_IEEE))
-        .with_multicast_control(None)
-        .with_source_route(None);
+        .with_src_ieee(Some(COORDINATOR_IEEE));
         let payload = [
             u8::from(NwkCommandId::RejoinResponse),
             new_address.get().to_le_bytes()[0],
@@ -11829,13 +11792,7 @@ mod resume_tests {
     ) -> Option<([u8; 96], usize)> {
         use zigbee_aps::{
             frames::{ApsCommandId, ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader},
-            security::{
-                ApsSecurity,
-                ApsSecurityHeader,
-                KEY_ID_KEY_TRANSPORT,
-                SEC_LEVEL_ENC_MIC_32,
-                derive_key_transport_key,
-            },
+            security::{self, ApsSecurityHeader, KEY_ID_KEY_TRANSPORT, SEC_LEVEL_ENC_MIC_32, derive_key_transport_key},
         };
 
         let mut command = [0_u8; 35];
@@ -11846,22 +11803,15 @@ mod resume_tests {
         command[19..27].copy_from_slice(&IEEE_ADDRESS);
         command[27..35].copy_from_slice(&tc_ieee);
 
-        let aps_header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: u8::from(ApsFrameType::Command),
-                delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-                security: true,
-                ..Default::default()
-            },
-            aps_counter: 0x31,
-            ..Default::default()
-        };
-        let aps_security = ApsSecurityHeader {
-            security_control: (KEY_ID_KEY_TRANSPORT << 3) | (1 << 5),
-            frame_counter,
-            source_address: Some(tc_ieee),
-            key_seq_number: None,
-        };
+        let aps_header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Command))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_security(true),
+            0x31,
+        );
+        let aps_security =
+            ApsSecurityHeader::new(frame_counter, None, (KEY_ID_KEY_TRANSPORT << 3) | (1 << 5), Some(tc_ieee));
         let mut aps = [0_u8; 96];
         let aps_header_len = aps_header.serialize(&mut aps);
         let aps_security_len = aps_security.serialize(aps.get_mut(aps_header_len..)?);
@@ -11869,7 +11819,7 @@ mod resume_tests {
         let mut authenticated_header = [0_u8; 16];
         authenticated_header.get_mut(..aps_aad_len)?.copy_from_slice(aps.get(..aps_aad_len)?);
         *authenticated_header.get_mut(aps_header_len)? |= SEC_LEVEL_ENC_MIC_32;
-        let encrypted = ApsSecurity::new().encrypt(
+        let encrypted = security::Context::new().encrypt(
             authenticated_header.get(..aps_aad_len)?,
             &command,
             &derive_key_transport_key(&link_key),
@@ -11895,11 +11845,7 @@ mod resume_tests {
             COORDINATOR,
             5,
             0x32,
-        )
-        .with_dst_ieee(None)
-        .with_src_ieee(None)
-        .with_multicast_control(None)
-        .with_source_route(None);
+        );
         let mut frame = [0_u8; 128];
         let nwk_header_len = nwk_header.serialize(&mut frame);
         frame.get_mut(nwk_header_len..nwk_header_len.checked_add(aps_len)?)?.copy_from_slice(aps.get(..aps_len)?);
@@ -11968,23 +11914,19 @@ mod resume_tests {
         aps_counter: u8,
         payload: &[u8],
     ) -> Option<heapless::Vec<u8, 128>> {
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Data),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        false,
-                ack_request:     true,
-                extended_header: false,
-            },
-            dst_endpoint: Some(dst_endpoint),
-            group_address: None,
-            cluster_id: Some(cluster_id),
-            profile_id: Some(profile_id),
-            src_endpoint: Some(src_endpoint),
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Data))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_ack_request(true),
             aps_counter,
-            extended_header: None,
-        };
+        )
+        .with_dst_endpoint(Some(dst_endpoint))
+        .with_group_address(None)
+        .with_cluster_id(Some(cluster_id))
+        .with_profile_id(Some(profile_id))
+        .with_src_endpoint(Some(src_endpoint))
+        .with_extended_header(None);
         let mut frame = [0_u8; 128];
         let header_len = header.serialize(&mut frame);
         frame.get_mut(header_len..header_len.checked_add(payload.len())?)?.copy_from_slice(payload);
@@ -12003,31 +11945,24 @@ mod resume_tests {
         frame_counter: u32,
         payload: &[u8],
     ) -> Option<heapless::Vec<u8, 128>> {
-        use zigbee_aps::security::{ApsSecurity, ApsSecurityHeader, KEY_ID_DATA_KEY, SEC_LEVEL_ENC_MIC_32};
+        use zigbee_aps::security::{self, ApsSecurityHeader, KEY_ID_DATA_KEY, SEC_LEVEL_ENC_MIC_32};
 
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Data),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        true,
-                ack_request:     true,
-                extended_header: false,
-            },
-            dst_endpoint: Some(dst_endpoint),
-            group_address: None,
-            cluster_id: Some(cluster_id),
-            profile_id: Some(profile_id),
-            src_endpoint: Some(src_endpoint),
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Data))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_security(true)
+                .with_ack_request(true),
             aps_counter,
-            extended_header: None,
-        };
-        let security_header = ApsSecurityHeader {
-            security_control: (KEY_ID_DATA_KEY << 3) | (1 << 5),
-            frame_counter,
-            source_address: Some(COORDINATOR_IEEE),
-            key_seq_number: None,
-        };
+        )
+        .with_dst_endpoint(Some(dst_endpoint))
+        .with_group_address(None)
+        .with_cluster_id(Some(cluster_id))
+        .with_profile_id(Some(profile_id))
+        .with_src_endpoint(Some(src_endpoint))
+        .with_extended_header(None);
+        let security_header =
+            ApsSecurityHeader::new(frame_counter, None, (KEY_ID_DATA_KEY << 3) | (1 << 5), Some(COORDINATOR_IEEE));
         let mut frame = [0_u8; 128];
         let header_len = header.serialize(&mut frame);
         let security_len = security_header.serialize(frame.get_mut(header_len..)?);
@@ -12035,7 +11970,7 @@ mod resume_tests {
         let mut aad = [0_u8; 32];
         aad.get_mut(..aad_len)?.copy_from_slice(frame.get(..aad_len)?);
         *aad.get_mut(header_len)? |= SEC_LEVEL_ENC_MIC_32;
-        let encrypted = ApsSecurity::new().encrypt(aad.get(..aad_len)?, payload, &[4; 16], &security_header)?;
+        let encrypted = security::Context::new().encrypt(aad.get(..aad_len)?, payload, &[4; 16], &security_header)?;
         frame.get_mut(aad_len..aad_len.checked_add(encrypted.len())?)?.copy_from_slice(&encrypted);
         heapless::Vec::from_slice(frame.get(..aad_len.checked_add(encrypted.len())?)?).ok()
     }
@@ -12055,32 +11990,25 @@ mod resume_tests {
     fn tc_remove_device_aps_payload(target: [u8; 8], aps_counter: u8, frame_counter: u32) -> Option<([u8; 64], usize)> {
         use zigbee_aps::{
             frames::{ApsCommandId, ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader},
-            security::{ApsSecurity, ApsSecurityHeader, KEY_ID_DATA_KEY, SEC_LEVEL_ENC_MIC_32},
+            security::{self, ApsSecurityHeader, KEY_ID_DATA_KEY, SEC_LEVEL_ENC_MIC_32},
         };
 
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Command),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        true,
-                ack_request:     true,
-                extended_header: false,
-            },
-            dst_endpoint: None,
-            group_address: None,
-            cluster_id: None,
-            profile_id: None,
-            src_endpoint: None,
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Command))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_security(true)
+                .with_ack_request(true),
             aps_counter,
-            extended_header: None,
-        };
-        let security_header = ApsSecurityHeader {
-            security_control: (KEY_ID_DATA_KEY << 3) | (1 << 5),
-            frame_counter,
-            source_address: Some(COORDINATOR_IEEE),
-            key_seq_number: None,
-        };
+        )
+        .with_dst_endpoint(None)
+        .with_group_address(None)
+        .with_cluster_id(None)
+        .with_profile_id(None)
+        .with_src_endpoint(None)
+        .with_extended_header(None);
+        let security_header =
+            ApsSecurityHeader::new(frame_counter, None, (KEY_ID_DATA_KEY << 3) | (1 << 5), Some(COORDINATOR_IEEE));
         let mut frame = [0_u8; 64];
         let header_len = header.serialize(&mut frame);
         let security_len = security_header.serialize(frame.get_mut(header_len..)?);
@@ -12091,7 +12019,7 @@ mod resume_tests {
         let mut command = [0_u8; 9];
         command[0] = u8::from(ApsCommandId::RemoveDevice);
         command[1..].copy_from_slice(&target);
-        let encrypted = ApsSecurity::new().encrypt(aad.get(..aad_len)?, &command, &[4; 16], &security_header)?;
+        let encrypted = security::Context::new().encrypt(aad.get(..aad_len)?, &command, &[4; 16], &security_header)?;
         frame.get_mut(aad_len..aad_len.checked_add(encrypted.len())?)?.copy_from_slice(&encrypted);
         Some((frame, aad_len.checked_add(encrypted.len())?))
     }
@@ -12108,23 +12036,18 @@ mod resume_tests {
     }
 
     fn mgmt_leave_aps_payload(remove_children: bool, rejoin: bool) -> Option<([u8; 32], usize)> {
-        let header = ApsHeader {
-            frame_control:   ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Data),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        false,
-                ack_request:     false,
-                extended_header: false,
-            },
-            dst_endpoint:    Some(0),
-            group_address:   None,
-            cluster_id:      Some(zigbee_zdo::MGMT_LEAVE_REQ),
-            profile_id:      Some(zigbee_zdo::ZDP_PROFILE_ID),
-            src_endpoint:    Some(0),
-            aps_counter:     1,
-            extended_header: None,
-        };
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Data))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast)),
+            1,
+        )
+        .with_dst_endpoint(Some(0))
+        .with_group_address(None)
+        .with_cluster_id(Some(zigbee_zdo::MGMT_LEAVE_REQ))
+        .with_profile_id(Some(zigbee_zdo::ZDP_PROFILE_ID))
+        .with_src_endpoint(Some(0))
+        .with_extended_header(None);
         let mut payload = [0_u8; 32];
         let header_len = header.serialize(&mut payload);
         *payload.get_mut(header_len)? = 0x42;
@@ -12260,7 +12183,7 @@ mod resume_tests {
         assert_eq!(history.len(), 2, "APS ACK must precede the NWK Leave");
         let ack = assert_some!(decrypt_outbound_nwk_payload(&assert_some!(history.first()).payload));
         let (ack_header, _) = assert_some!(ApsHeader::parse(&ack), "APS ACK parses");
-        assert_eq!(ApsFrameType::from_u8(ack_header.frame_control.frame_type), Some(ApsFrameType::Ack));
+        assert_eq!(ApsFrameType::from_u8(ack_header.frame_control.frame_type()), Some(ApsFrameType::Ack));
         assert_eq!(ack_header.aps_counter, APS_COUNTER);
 
         let leave = assert_some!(decrypt_outbound_nwk_payload(&assert_some!(history.get(1)).payload));
@@ -12593,7 +12516,7 @@ mod resume_tests {
     /// address, and a group binding is groupcast.
     #[test]
     fn reports_go_to_every_bound_destination() {
-        use zigbee_aps::binding::BindingEntry;
+        use zigbee_aps::binding;
 
         let mut device = assert_some!(resumed_device(DeviceType::EndDevice));
         let store = assert_some!(wide_report_store(&mut device));
@@ -12603,10 +12526,10 @@ mod resume_tests {
         zdo.nwk_mut().update_address_map(ShortAddress::new(0x1234), peer);
         let table = zdo.aps_mut().binding_table_mut();
         for entry in [
-            BindingEntry::unicast(IEEE_ADDRESS, 1, REPORT_TEST_CLUSTER, tc, 1),
-            BindingEntry::unicast(IEEE_ADDRESS, 1, REPORT_TEST_CLUSTER, peer, 3),
-            BindingEntry::group(IEEE_ADDRESS, 1, REPORT_TEST_CLUSTER, 0x4321),
-            BindingEntry::unicast(IEEE_ADDRESS, 1, 0x0006, peer, 3),
+            binding::Entry::unicast(IEEE_ADDRESS, 1, REPORT_TEST_CLUSTER, tc, 1),
+            binding::Entry::unicast(IEEE_ADDRESS, 1, REPORT_TEST_CLUSTER, peer, 3),
+            binding::Entry::group(IEEE_ADDRESS, 1, REPORT_TEST_CLUSTER, 0x4321),
+            binding::Entry::unicast(IEEE_ADDRESS, 1, 0x0006, peer, 3),
         ] {
             assert_ok!(table.add(entry));
         }
@@ -12657,7 +12580,7 @@ mod resume_tests {
         {
             let aps = device.bdb_mut().zdo_mut().aps_mut();
             for (group, endpoint) in [(0x0007, 1), (0x0007, 2), (0x0008, 2)] {
-                let confirm = aps.apsme_add_group(&ApsmeAddGroupRequest { group_address: group, endpoint });
+                let confirm = aps.apsme_add_group(&apsme::AddGroupRequest::new(endpoint, group));
                 assert_eq!(confirm.status, zigbee_aps::ApsStatus::Success);
             }
         }
@@ -12714,11 +12637,7 @@ mod resume_tests {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
-        let confirm = device
-            .bdb_mut()
-            .zdo_mut()
-            .aps_mut()
-            .apsme_add_group(&ApsmeAddGroupRequest { group_address: 0x0007, endpoint: 1 });
+        let confirm = device.bdb_mut().zdo_mut().aps_mut().apsme_add_group(&apsme::AddGroupRequest::new(1, 0x0007));
         assert_eq!(confirm.status, zigbee_aps::ApsStatus::Success);
         assert!(!device.power_mut().take_inbound_unicast());
 
@@ -13553,27 +13472,19 @@ mod resume_tests {
         nwk_counter: u32,
     ) -> Option<zigbee_mac::MacFrame> {
         use zigbee_aps::frames::{ApsDeliveryMode, ApsExtendedHeader, ApsFrameControl, ApsFrameType, ApsHeader};
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Ack),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        false,
-                ack_request:     false,
-                extended_header: true,
-            },
-            dst_endpoint: Some(1),
-            group_address: None,
-            cluster_id: Some(0x0000),
-            profile_id: Some(0x0104),
-            src_endpoint: Some(1),
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Ack))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_extended_header(true),
             aps_counter,
-            extended_header: Some(ApsExtendedHeader {
-                fragmentation: FRAG_FIRST,
-                block_number:  window_start,
-                ack_bitfield:  Some(bitfield),
-            }),
-        };
+        )
+        .with_dst_endpoint(Some(1))
+        .with_group_address(None)
+        .with_cluster_id(Some(0x0000))
+        .with_profile_id(Some(0x0104))
+        .with_src_endpoint(Some(1))
+        .with_extended_header(Some(ApsExtendedHeader::new(Some(bitfield), window_start, FRAG_FIRST)));
         let mut aps = [0_u8; 32];
         let len = header.serialize(&mut aps);
         nwk_frame(NwkFrameType::Data, ShortAddress::new(OUR_SHORT), aps.get(..len)?, nwk_counter, true)
@@ -13595,7 +13506,7 @@ mod resume_tests {
         let history = device.mac().tx_history();
         assert_eq!(history.len(), 1, "only the first window is sent");
         let first = assert_some!(outbound_aps_header(&assert_some!(history.first()).payload));
-        assert!(first.frame_control.ack_request);
+        assert!(first.frame_control.ack_request());
         let ext = assert_some!(first.extended_header, "fragments carry an extended header");
         assert_eq!(ext.fragmentation, FRAG_FIRST);
         assert_eq!(ext.block_number, 3, "the first block carries the block count");
@@ -14041,8 +13952,8 @@ mod resume_tests {
             "the acknowledgement decrypts under the network key"
         );
         let (ack, _) = assert_some!(ApsHeader::parse(&plaintext), "the APS acknowledgement parses");
-        assert_eq!(ack.frame_control.frame_type, u8::from(ApsFrameType::Ack));
-        assert!(ack.frame_control.ack_format, "an APS command is acknowledged in the command format");
+        assert_eq!(ack.frame_control.frame_type(), u8::from(ApsFrameType::Ack));
+        assert!(ack.frame_control.ack_format(), "an APS command is acknowledged in the command format");
         assert_eq!(ack.aps_counter, TUNNEL_APS_COUNTER, "the acknowledgement echoes the Tunnel's own APS counter");
     }
 
@@ -14711,10 +14622,10 @@ mod parent_router_tests {
     };
     use std::thread;
     use zigbee_aps::{
-        apsme::{ApsUpdateDeviceStatus, ApsmeSecurityIndication, ApsmeUpdateDeviceIndication},
+        apsme::{self, ApsUpdateDeviceStatus},
         frames::{ApsCommandId, ApsDeliveryMode, ApsFrameControl, ApsFrameType, ApsHeader},
         security::{
-            ApsSecurity,
+            self as aps_security,
             ApsSecurityHeader,
             DISTRIBUTED_SECURITY_TEST_LINK_KEY,
             KEY_ID_KEY_TRANSPORT,
@@ -14754,7 +14665,7 @@ mod parent_router_tests {
             ed_timeout_enum_to_seconds,
         },
         nlde::NwkCommandOutcome,
-        security::{self, NwkSecurityHeader},
+        security::{self as nwk_security, NwkSecurityHeader},
     };
     use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
     #[cfg(feature = "green-power-sink")]
@@ -14886,29 +14797,21 @@ mod parent_router_tests {
         source: [u8; 8],
         body: &[u8],
     ) -> Option<([u8; 64], usize)> {
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type:      u8::from(ApsFrameType::Command),
-                delivery_mode:   u8::from(ApsDeliveryMode::Unicast),
-                ack_format:      false,
-                security:        true,
-                ack_request:     false,
-                extended_header: false,
-            },
-            dst_endpoint: None,
-            group_address: None,
-            cluster_id: None,
-            profile_id: None,
-            src_endpoint: None,
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Command))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_security(true),
             aps_counter,
-            extended_header: None,
-        };
-        let security = ApsSecurityHeader {
-            security_control: (KEY_ID_KEY_TRANSPORT << 3) | (1 << 5),
-            frame_counter,
-            source_address: Some(source),
-            key_seq_number: None,
-        };
+        )
+        .with_dst_endpoint(None)
+        .with_group_address(None)
+        .with_cluster_id(None)
+        .with_profile_id(None)
+        .with_src_endpoint(None)
+        .with_extended_header(None);
+        let security =
+            ApsSecurityHeader::new(frame_counter, None, (KEY_ID_KEY_TRANSPORT << 3) | (1 << 5), Some(source));
         let mut command = [0_u8; 64];
         let header_len = header.serialize(&mut command);
         let body_start = header_len.checked_add(security.serialize(command.get_mut(header_len..)?))?;
@@ -14925,23 +14828,19 @@ mod parent_router_tests {
         destination: [u8; 8],
         embedded: &[u8],
     ) -> Option<([u8; 96], usize)> {
-        let header = ApsHeader {
-            frame_control: ApsFrameControl {
-                frame_type: u8::from(ApsFrameType::Command),
-                delivery_mode: u8::from(ApsDeliveryMode::Unicast),
-                ack_format: false,
-                security: false,
-                ack_request,
-                extended_header: false,
-            },
-            dst_endpoint: None,
-            group_address: None,
-            cluster_id: None,
-            profile_id: None,
-            src_endpoint: None,
+        let header = ApsHeader::new(
+            ApsFrameControl::new()
+                .with_frame_type(u8::from(ApsFrameType::Command))
+                .with_delivery_mode(u8::from(ApsDeliveryMode::Unicast))
+                .with_ack_request(ack_request),
             aps_counter,
-            extended_header: None,
-        };
+        )
+        .with_dst_endpoint(None)
+        .with_group_address(None)
+        .with_cluster_id(None)
+        .with_profile_id(None)
+        .with_src_endpoint(None)
+        .with_extended_header(None);
         let mut command = [0_u8; 96];
         let header_len = header.serialize(&mut command);
         *command.get_mut(header_len)? = u8::from(ApsCommandId::Tunnel);
@@ -15271,7 +15170,7 @@ mod parent_router_tests {
         group: u16,
         key: [u8; 16],
     ) -> Option<McpsDataIndication> {
-        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
+        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde};
         use zigbee_gp::{
             cluster::{Pairing, PairingSink, client_cmd},
             types::{CommunicationMode, GpdId, KeyType},
@@ -15297,19 +15196,23 @@ mod parent_router_tests {
         let (header, body) = zcl.split_first_chunk_mut::<3>()?;
         *header = [0x19, 0x42, client_cmd::PAIRING];
         let len = pairing.encode(body).ok()?.checked_add(header.len())?;
-        block_on(sink.bdb.zdo_mut().aps_mut().apsde_data_request(&ApsdeDataRequest {
-            dst_addr_mode:  ApsAddressMode::Short,
-            dst_address:    ApsAddress::Short(ShortAddress::new(0xFFFD)),
-            dst_endpoint:   242,
-            profile_id:     0xA1E0,
-            cluster_id:     0x0021,
-            src_endpoint:   242,
-            payload:        zcl.get(..len)?,
-            tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
-            radius:         0,
-            alias_src_addr: None,
-            alias_seq:      None,
-        }))
+        block_on(
+            sink.bdb.zdo_mut().aps_mut().apsde_data_request(
+                &apsde::DataRequest::new(
+                    ApsAddressMode::Short,
+                    ApsAddress::Short(ShortAddress::new(0xFFFD)),
+                    242,
+                    0xA1E0,
+                    0x0021,
+                    242,
+                    zcl.get(..len)?,
+                )
+                .with_tx_options(ApsTxOptions::new().with_use_nwk_key(true))
+                .with_radius(0)
+                .with_alias_src_addr(None)
+                .with_alias_seq(None),
+            ),
+        )
         .ok()?;
         Some(McpsDataIndication::new(
             MacAddress::Short(PAN, ShortAddress::new(0xFFFF)),
@@ -15583,7 +15486,7 @@ mod parent_router_tests {
     /// GP Notification to the derived group.
     #[cfg(feature = "green-power-sink")]
     fn gp_tunnel(coordinator: &mut ZigbeeDevice<mock::Mac, Router>, frame_counter: u32) -> Option<McpsDataIndication> {
-        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde::ApsdeDataRequest};
+        use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions, apsde};
         use zigbee_gp::{
             cluster::{Notification, ProxyInfo, server_cmd},
             types::{GpdId, KeyType, derive_alias},
@@ -15609,19 +15512,23 @@ mod parent_router_tests {
         let (header, body) = zcl.split_first_chunk_mut::<3>()?;
         *header = [0x11, 0x21, server_cmd::NOTIFICATION];
         let len = notification.encode(body).ok()?.checked_add(header.len())?;
-        block_on(coordinator.bdb.zdo_mut().aps_mut().apsde_data_request(&ApsdeDataRequest {
-            dst_addr_mode:  ApsAddressMode::Group,
-            dst_address:    ApsAddress::Group(derive_alias(&gpd)),
-            dst_endpoint:   242,
-            profile_id:     0xA1E0,
-            cluster_id:     0x0021,
-            src_endpoint:   242,
-            payload:        zcl.get(..len)?,
-            tx_options:     ApsTxOptions { use_nwk_key: true, ..ApsTxOptions::default() },
-            radius:         0,
-            alias_src_addr: None,
-            alias_seq:      None,
-        }))
+        block_on(
+            coordinator.bdb.zdo_mut().aps_mut().apsde_data_request(
+                &apsde::DataRequest::new(
+                    ApsAddressMode::Group,
+                    ApsAddress::Group(derive_alias(&gpd)),
+                    242,
+                    0xA1E0,
+                    0x0021,
+                    242,
+                    zcl.get(..len)?,
+                )
+                .with_tx_options(ApsTxOptions::new().with_use_nwk_key(true))
+                .with_radius(0)
+                .with_alias_src_addr(None)
+                .with_alias_seq(None),
+            ),
+        )
         .ok()?;
         Some(McpsDataIndication::new(
             MacAddress::Short(PAN, ShortAddress::new(0xFFFF)),
@@ -16359,12 +16266,12 @@ mod parent_router_tests {
         assert!(device.mac().tx_history().is_empty(), "the local Trust Center must not send Update-Device to itself");
         assert_eq!(
             device.take_pending_security_indication(),
-            Some(ApsmeSecurityIndication::UpdateDevice(ApsmeUpdateDeviceIndication {
-                source_address:       ROUTER_IEEE,
-                device_address:       CHILD_IEEE,
-                device_short_address: response.short_address,
-                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-            }))
+            Some(apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_IEEE,
+                response.short_address,
+                ROUTER_IEEE,
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+            )))
         );
     }
 
@@ -16477,7 +16384,7 @@ mod parent_router_tests {
 
         let aps_frame = assert_some!(on_air.get(nwk_len..));
         let (aps_header, aps_len) = assert_some!(ApsHeader::parse(aps_frame));
-        assert!(aps_header.frame_control.security);
+        assert!(aps_header.frame_control.security());
         let (security_header, security_len) =
             assert_some!(ApsSecurityHeader::parse(assert_some!(aps_frame.get(aps_len..))));
         assert_eq!(security_header.source_address, Some(ROUTER_IEEE));
@@ -16487,7 +16394,7 @@ mod parent_router_tests {
         *assert_some!(aad.get_mut(aps_len)) = (*assert_some!(aad.get(aps_len)) & !0x07) | SEC_LEVEL_ENC_MIC_32;
         let transport_key = derive_key_transport_key(&DISTRIBUTED_SECURITY_TEST_LINK_KEY);
         let command = assert_some!(
-            ApsSecurity::new().decrypt(
+            aps_security::Context::new().decrypt(
                 assert_some!(aad.get(..aad_len)),
                 assert_some!(aps_frame.get(aad_len..)),
                 &transport_key,
@@ -16523,17 +16430,13 @@ mod parent_router_tests {
             ShortAddress::COORDINATOR,
             5,
             9,
-        )
-        .with_dst_ieee(None)
-        .with_src_ieee(None)
-        .with_multicast_control(None)
-        .with_source_route(None);
+        );
         let mut nwk_frame = [0_u8; 128];
         let nwk_header_len = nwk_header.serialize(&mut nwk_frame);
         let nwk_security = NwkSecurityHeader::new(1, 0, NwkSecurityHeader::ZIGBEE_DEFAULT, TC_IEEE);
         let nwk_security_len = nwk_security.serialize(assert_some!(nwk_frame.get_mut(nwk_header_len..)));
         let aad_len = nwk_header_len + nwk_security_len;
-        let ciphertext = assert_some!(security::Context::new().encrypt(
+        let ciphertext = assert_some!(nwk_security::Context::new().encrypt(
             assert_some!(nwk_frame.get(..aad_len)),
             assert_some!(outer.get(..outer_len)),
             &NETWORK_KEY,
@@ -16569,7 +16472,7 @@ mod parent_router_tests {
     #[test]
     fn aps_tables_are_network_bound_and_persisted_only_when_dirty() {
         use crate::aps_table_store::{ApsTableStore as _, ApsTableStoreError, RamApsTableStore};
-        use zigbee_aps::binding::BindingEntry;
+        use zigbee_aps::binding;
 
         let mut device = assert_some!(centralized_router());
         let mut store = RamApsTableStore::new();
@@ -16580,7 +16483,7 @@ mod parent_router_tests {
         assert!(!assert_ok!(device.save_aps_tables_if_dirty(&mut store)));
 
         let aps = device.bdb_mut().zdo_mut().aps_mut();
-        assert_ok!(aps.binding_table_mut().add(BindingEntry::unicast(ROUTER_IEEE, 1, 0x0006, CHILD_IEEE, 1)));
+        assert_ok!(aps.binding_table_mut().add(binding::Entry::unicast(ROUTER_IEEE, 1, 0x0006, CHILD_IEEE, 1)));
         assert!(aps.group_table_mut().add_group(0x1234, 1));
         assert!(device.aps_tables_dirty());
         assert!(assert_ok!(device.save_aps_tables_if_dirty(&mut store)));
@@ -16612,15 +16515,15 @@ mod parent_router_tests {
         let partner = [0xA6; 8];
         let key = [0x5D; 16];
         let mut device = assert_some!(centralized_router());
-        assert_ok!(device.aps_mut().security_mut().add_key(ApsLinkKeyEntry {
-            partner_address: partner,
+        assert_ok!(device.aps_mut().security_mut().add_key(ApsLinkKeyEntry::new(
+            0,
+            false,
             key,
-            key_type: ApsKeyType::ApplicationLinkKey,
-            outgoing_frame_counter: 0,
-            outgoing_frame_counter_limit: 0,
-            incoming_frame_counter: 0,
-            incoming_frame_counter_valid: false,
-        }));
+            ApsKeyType::ApplicationLinkKey,
+            0,
+            0,
+            partner
+        )));
         let mut store = RamApsTableStore::new();
 
         assert_ok!(device.save_aps_tables(&mut store));
@@ -16689,16 +16592,14 @@ mod parent_router_tests {
             1,
             frame_counter.to_le_bytes()[0],
         )
-        .with_dst_ieee(None)
-        .with_src_ieee(Some(CHILD_IEEE))
-        .with_multicast_control(None)
-        .with_source_route(None);
+        .with_src_ieee(Some(CHILD_IEEE));
         let mut frame = [0_u8; 128];
         let header_len = header.serialize(&mut frame);
         let security = NwkSecurityHeader::new(frame_counter, 0, NwkSecurityHeader::ZIGBEE_DEFAULT, CHILD_IEEE);
         let security_len = security.serialize(frame.get_mut(header_len..)?);
         let aad_len = header_len.checked_add(security_len)?;
-        let ciphertext = security::Context::new().encrypt(frame.get(..aad_len)?, command, &NETWORK_KEY, &security)?;
+        let ciphertext =
+            nwk_security::Context::new().encrypt(frame.get(..aad_len)?, command, &NETWORK_KEY, &security)?;
         frame.get_mut(aad_len..aad_len.checked_add(ciphertext.len())?)?.copy_from_slice(&ciphertext);
         *frame.get_mut(header_len)? &= !0x07;
         let frame_len = aad_len.checked_add(ciphertext.len())?;
@@ -17159,7 +17060,7 @@ mod parent_router_tests {
             assert_ok!(block_on(device.service_pending_child_departure(&mut store))),
             ChildDepartureOutcome::PendingLocal { child_address: CHILD_IEEE, short_address: CHILD.get() }
         );
-        assert!(matches!(device.take_pending_security_indication(), Some(ApsmeSecurityIndication::UpdateDevice(_))));
+        assert!(matches!(device.take_pending_security_indication(), Some(apsme::SecurityIndication::UpdateDevice(_))));
         assert!(assert_some!(assert_ok!(store.load())).pending_departure().is_some());
         drop(device);
 

@@ -32,7 +32,7 @@ use crate::{
     zcl_wire,
 };
 #[cfg(any(feature = "groups", test))]
-use zigbee_aps::group::GroupTable;
+use zigbee_aps::group;
 use zigbee_types::ShortAddress;
 use zigbee_zcl::{
     ClusterDirection,
@@ -175,7 +175,7 @@ pub struct LocalZclCtx<'state, 'clusters, const N: usize> {
     /// APS group table: the group membership Scenes commands are checked
     /// against (ZCL r8 §3.7.2.4).
     #[cfg(any(feature = "groups", test))]
-    group_table:       Option<&'state GroupTable>,
+    group_table:       Option<&'state group::Table>,
     /// The queue the responses go to.
     pending_responses: &'state mut heapless::Vec<PendingZclResponse, N>,
     /// Interview record of clusters a remote client configured in full.
@@ -1046,7 +1046,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
 
     /// Check Scenes group arguments against the APS group table.
     #[cfg(any(feature = "groups", test))]
-    pub(crate) const fn with_group_table(mut self, table: &'state GroupTable) -> Self {
+    pub(crate) const fn with_group_table(mut self, table: &'state group::Table) -> Self {
         self.group_table = Some(table);
         self
     }

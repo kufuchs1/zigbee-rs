@@ -65,12 +65,12 @@ let aps_mut = bdb.zdo_mut().aps_mut();
 | `aps.nwk_mut()` | `&mut NwkLayer<M>` | Send NWK frames, join/leave |
 | `aps.aib()` | `&Aib` | Read APS Information Base attributes |
 | `aps.aib_mut()` | `&mut Aib` | Write AIB attributes |
-| `aps.binding_table()` | `&BindingTable` | Inspect binding entries |
-| `aps.binding_table_mut()` | `&mut BindingTable` | Add/remove bindings |
-| `aps.group_table()` | `&GroupTable` | Inspect group memberships |
-| `aps.group_table_mut()` | `&mut GroupTable` | Add/remove groups |
-| `aps.security()` | `&ApsSecurity` | Inspect link keys |
-| `aps.security_mut()` | `&mut ApsSecurity` | Add/remove link keys |
+| `aps.binding_table()` | `&binding::Table` | Inspect binding entries |
+| `aps.binding_table_mut()` | `&mut binding::Table` | Add/remove bindings |
+| `aps.group_table()` | `&group::Table` | Inspect group memberships |
+| `aps.group_table_mut()` | `&mut group::Table` | Add/remove groups |
+| `aps.security()` | `&security::Context` | Inspect link keys |
+| `aps.security_mut()` | `&mut security::Context` | Add/remove link keys |
 | `aps.fragment_rx()` | `&fragment::Reassembly` | Inspect reassembly state |
 
 ## Addressing Modes
@@ -111,12 +111,12 @@ one device, one endpoint.
 
 ```rust
 use zigbee_aps::{ApsAddress, ApsAddressMode, ApsTxOptions};
-use zigbee_aps::apsde::ApsdeDataRequest;
+use zigbee_aps::apsde::DataRequest;
 use zigbee_types::ShortAddress;
 
 let payload = [0x01, 0x00]; // ZCL frame bytes
 
-let req = ApsdeDataRequest {
+let req = apsde::DataRequest {
     dst_addr_mode: ApsAddressMode::Short,
     dst_address: ApsAddress::Short(ShortAddress::new(0x1A2B)),
     dst_endpoint: 1,
@@ -133,7 +133,7 @@ let req = ApsdeDataRequest {
     alias_seq: None,
 };
 
-// Send — returns Ok(ApsdeDataConfirm) with the APS counter used
+// Send — returns Ok(apsde::DataConfirm) with the APS counter used
 let confirm = aps.apsde_data_request(&req).await?;
 ```
 
@@ -143,7 +143,7 @@ With indirect addressing you don't specify a destination at all; the
 **binding table** decides where the frame belongs.
 
 ```rust
-let req = ApsdeDataRequest {
+let req = apsde::DataRequest {
     dst_addr_mode: ApsAddressMode::Indirect,
     dst_address: ApsAddress::Short(ShortAddress::new(0x0000)), // ignored
     dst_endpoint: 0,  // ignored — determined by binding table
@@ -174,7 +174,7 @@ given group address in its group table.  This is how Zigbee "rooms" and
 "scenes" work — a single frame reaches all the lights in the living room.
 
 ```rust
-let req = ApsdeDataRequest {
+let req = apsde::DataRequest {
     dst_addr_mode: ApsAddressMode::Group,
     dst_address: ApsAddress::Group(0x0001), // group 1
     dst_endpoint: 0xFF,                     // broadcast endpoint
@@ -251,16 +251,16 @@ entries here.
 
 ```rust
 /// A single binding table entry.
-pub struct BindingEntry {
+pub struct binding::Entry {
     pub src_addr: IeeeAddress,     // our IEEE address
     pub src_endpoint: u8,          // our endpoint (1-240)
     pub cluster_id: u16,           // e.g. 0x0006 (On/Off)
-    pub dst_addr_mode: BindingDstMode,
-    pub dst: BindingDst,           // where to send
+    pub dst_addr_mode: binding::DestinationMode,
+    pub dst: binding::Destination,           // where to send
 }
 
 /// Destination can be unicast or group.
-pub enum BindingDst {
+pub enum binding::Destination {
     Group(u16),
     Unicast { dst_addr: IeeeAddress, dst_endpoint: u8 },
 }
@@ -274,10 +274,10 @@ The table holds up to **`MAX_BINDING_ENTRIES` (32)** entries in a fixed-capacity
 There are two convenient constructors:
 
 ```rust
-use zigbee_aps::binding::BindingEntry;
+use zigbee_aps::binding::Entry;
 
 // Unicast binding: our ep 1, On/Off cluster → remote device ep 1
-let entry = BindingEntry::unicast(
+let entry = binding::Entry::unicast(
     our_ieee,           // source IEEE address
     1,                  // source endpoint
     0x0006,             // On/Off cluster
@@ -286,7 +286,7 @@ let entry = BindingEntry::unicast(
 );
 
 // Group binding: our ep 1, On/Off cluster → group 0x0001
-let entry = BindingEntry::group(
+let entry = binding::Entry::group(
     our_ieee,
     1,
     0x0006,
@@ -296,7 +296,7 @@ let entry = BindingEntry::group(
 
 ### Managing Bindings
 
-Through the `BindingTable`:
+Through the `binding::Table`:
 
 ```rust
 let table = aps.binding_table_mut();
@@ -381,15 +381,15 @@ otherwise), each with up to **`MAX_ENDPOINTS_PER_GROUP` (8)** endpoints.
 The formal management primitives:
 
 ```rust
-use zigbee_aps::apsme::{ApsmeAddGroupRequest, ApsmeRemoveGroupRequest};
+use zigbee_aps::apsme::{apsme::AddGroupRequest, apsme::RemoveGroupRequest};
 
-let confirm = aps.apsme_add_group(&ApsmeAddGroupRequest {
+let confirm = aps.apsme_add_group(&apsme::AddGroupRequest {
     group_address: 0x0001,
     endpoint: 1,
 });
 assert_eq!(confirm.status, ApsStatus::Success);
 
-let confirm = aps.apsme_remove_group(&ApsmeRemoveGroupRequest {
+let confirm = aps.apsme_remove_group(&apsme::RemoveGroupRequest {
     group_address: 0x0001,
     endpoint: 1,
 });
@@ -487,7 +487,7 @@ configuration used to derive the initial Key-Transport key; it is never added
 to the APS key table as a fifth `ApsKeyType`.
 
 The **well-known default TC link key** is the ASCII string `"ZigBeeAlliance09"`
-(preloaded by `ApsSecurity::new()`; replace it with
+(preloaded by `security::Context::new()`; replace it with
 `set_default_tc_link_key()`):
 
 ```rust
@@ -513,7 +513,7 @@ must not be shipped as a production credential.
 
 ### Link Key Table
 
-The `ApsSecurity` struct maintains a table of up to
+The `security::Context` struct maintains a table of up to
 **`MAX_KEY_TABLE_ENTRIES`** link keys (16, or 32 with the `trust-center`
 feature):
 
@@ -552,7 +552,7 @@ pub enum ApsKeyOrigin {
 An incoming secured frame does not name the entry that protected it — the key
 identifier only selects the data/key-transport/key-load derivation of *some*
 link key. The receive path therefore walks the candidate entries for the
-source (`ApsSecurity::key_pairs_for`, Trust Center key first), checks each
+source (`security::Context::key_pairs_for`, Trust Center key first), checks each
 candidate's own replay window *before* decrypting with it, and commits the
 counter to the entry whose MIC actually verified
 (`check_frame_counter_for` / `commit_frame_counter_for`).
@@ -826,7 +826,7 @@ aps.security_mut().set_default_tc_link_key(DEFAULT_TC_LINK_KEY);
 //    ... network steering happens ...
 
 // 3. Create a binding for attribute reports
-let entry = BindingEntry::unicast(
+let entry = binding::Entry::unicast(
     our_ieee, 1, 0x0402, // Temperature Measurement cluster
     coordinator_ieee, 1,
 );
@@ -835,7 +835,7 @@ aps.binding_table_mut().add(entry).unwrap();
 // 4. Send a temperature report via indirect addressing
 //    (the runtime's reporting instead resolves each binding to a direct send)
 let report_payload = build_zcl_report(temperature);
-let req = ApsdeDataRequest {
+let req = apsde::DataRequest {
     dst_addr_mode: ApsAddressMode::Indirect,
     dst_address: ApsAddress::Short(ShortAddress::new(0)),
     dst_endpoint: 0,

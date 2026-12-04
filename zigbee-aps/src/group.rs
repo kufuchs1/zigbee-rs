@@ -22,12 +22,7 @@ pub const MAX_ENDPOINTS_PER_GROUP: usize = 8;
 /// that are members of the group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "named like `group::GroupTable`, which zigbee-runtime names; both are renamed together in the \
-              integration step"
-)]
-pub struct GroupEntry {
+pub struct Entry {
     /// Endpoints that belong to this group.
     pub endpoint_list: heapless::Vec<u8, MAX_ENDPOINTS_PER_GROUP>,
     /// 16-bit group address (0x0000-0xFFFF).
@@ -38,17 +33,12 @@ pub struct GroupEntry {
 
 /// Fixed-capacity APS group table.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `group::GroupTable` (its APS table store); the rename belongs to the integration \
-              step"
-)]
-pub struct GroupTable {
+pub struct Table {
     /// The groups, each with at least one member endpoint.
-    groups: heapless::Vec<GroupEntry, MAX_GROUPS>,
+    groups: heapless::Vec<Entry, MAX_GROUPS>,
 }
 
-impl GroupTable {
+impl Table {
     /// Add an endpoint to a group. Creates the group if it doesn't exist.
     ///
     /// Returns `true` if the endpoint was added (or already present).
@@ -69,7 +59,7 @@ impl GroupTable {
         let Ok(endpoint_list) = heapless::Vec::from_slice(&[endpoint]) else {
             return false;
         };
-        self.groups.push(GroupEntry { endpoint_list, group_address }).is_ok()
+        self.groups.push(Entry { endpoint_list, group_address }).is_ok()
     }
 
     /// Remove all groups.
@@ -79,14 +69,14 @@ impl GroupTable {
     /// Find a group by address. Returns the endpoint list.
     #[inline]
     #[must_use = "the group is only looked up"]
-    pub fn find(&self, group_address: u16) -> Option<&GroupEntry> {
+    pub fn find(&self, group_address: u16) -> Option<&Entry> {
         self.groups.iter().find(|group| group.group_address == group_address)
     }
 
     /// Get all groups as a slice.
     #[inline]
     #[must_use = "the groups are only read"]
-    pub fn groups(&self) -> &[GroupEntry] { &self.groups }
+    pub fn groups(&self) -> &[Entry] { &self.groups }
 
     /// Whether the table is empty.
     #[inline]
@@ -152,7 +142,7 @@ impl GroupTable {
     }
 }
 
-impl Default for GroupTable {
+impl Default for Table {
     #[inline]
     fn default() -> Self { Self::new() }
 }

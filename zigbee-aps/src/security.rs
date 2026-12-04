@@ -19,10 +19,10 @@
 //! With `global-aps-counter` (ZRHP decision 2, spec 8.4) every APS-secured
 //! frame takes its counter from one reservation that the owner (the
 //! coordinator's Trust Center runtime) installs after a durable commit:
-//! [`ApsSecurity::next_frame_counter`] still requires the key-pair entry to
+//! [`Context::next_frame_counter`] still requires the key-pair entry to
 //! exist, but the entry's own counter is unused, and the preconfigured global
 //! keys stop sharing the NWK counter. Until a reservation is installed, at its
-//! limit, and after [`ApsSecurity::clear_keys`], every APS-secured send is
+//! limit, and after [`Context::clear_keys`], every APS-secured send is
 //! refused.
 
 use crate::Secret;
@@ -111,11 +111,7 @@ pub type AesKey = zigbee_crypto::AesKey;
 /// APS key types (Zigbee spec Table 4-15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-bdb, zigbee-runtime, the router application and kufuchs1/pmg24_rust match the key types without \
-              a wildcard; the switch belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum ApsKeyType {
     /// Trust Center Master Key (pre-installed).
     TrustCenterMasterKey = 0x00,
@@ -125,6 +121,19 @@ pub enum ApsKeyType {
     NetworkKey           = 0x02,
     /// Application Link Key (between two application devices).
     ApplicationLinkKey   = 0x03,
+}
+
+impl From<ApsKeyType> for u8 {
+    /// The key type code of R22 Table 4-12.
+    #[inline]
+    fn from(key_type: ApsKeyType) -> Self {
+        match key_type {
+            ApsKeyType::TrustCenterMasterKey => 0x00,
+            ApsKeyType::TrustCenterLinkKey => 0x01,
+            ApsKeyType::NetworkKey => 0x02,
+            ApsKeyType::ApplicationLinkKey => 0x03,
+        }
+    }
 }
 
 impl ApsKeyType {
@@ -160,11 +169,7 @@ impl ApsKeyType {
 /// └─────────────────────────────────────────────────────────┘
 /// ```
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust build headers with struct literals; the switch to a \
-              constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct ApsSecurityHeader {
     /// Frame counter (for replay protection).
     pub frame_counter:    u32,
@@ -191,6 +196,18 @@ impl ApsSecurityHeader {
     #[inline]
     #[must_use = "the key identifier is only read"]
     pub const fn key_identifier(sc: u8) -> u8 { (sc >> 3_u32) & 0x03 }
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        frame_counter: u32,
+        key_seq_number: Option<u8>,
+        security_control: u8,
+        source_address: Option<IeeeAddress>,
+    ) -> Self {
+        Self { frame_counter, key_seq_number, security_control, source_address }
+    }
 
     /// Parse from raw bytes. Returns the header and the number of bytes it
     /// took; `None` when `data` is shorter than the header.
@@ -273,11 +290,7 @@ impl ApsSecurityHeader {
 /// preconfigured global keys used before any key-pair entry exists for a
 /// partner. They have no per-partner counter state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "zigbee-runtime and the router application build and match key origins without a wildcard; the switch \
-              belongs to the integration step"
-)]
+#[non_exhaustive]
 pub enum ApsKeyOrigin {
     /// The distributed-security global link key.
     DistributedGlobal,
@@ -296,8 +309,8 @@ pub enum ApsKeyOrigin {
 #[derive(Debug, Clone, Copy, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "zigbee-runtime builds and matches replay origins without a wildcard (its security journal and store); \
-              the switch belongs to the integration step"
+    reason = "zigbee-runtime's security journal stores each origin under its own tag; an origin it has no tag for \
+              could not be journalled, so a wildcard arm there would have no correct body"
 )]
 pub enum ApsReplayOrigin {
     /// Aggregate replay domain for the distributed-security global key.
@@ -346,11 +359,7 @@ impl PartialEq for ApsReplayOrigin {
 
 /// Durable incoming APS replay floor bound to the key that authenticated it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-runtime builds replay floors with struct literals (its security journal); the switch to a \
-              constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct ApsReplayCounter {
     /// The highest frame counter verified in the domain.
     pub counter:         u32,
@@ -373,6 +382,13 @@ impl ApsReplayCounter {
         };
         Self { counter, key_fingerprint: key_fingerprint(key), origin: replay_origin }
     }
+
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(counter: u32, key_fingerprint: u32, origin: ApsReplayOrigin) -> Self {
+        Self { counter, key_fingerprint, origin }
+    }
 }
 
 /// A key-pair entry candidate: which entry it is and the key it holds.
@@ -387,11 +403,7 @@ pub struct ApsKeyPair {
 
 /// APS link key table entry — stores a per-device key.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust build entries with struct literals; the switch to a \
-              constructor belongs to the integration step"
-)]
+#[non_exhaustive]
 pub struct ApsLinkKeyEntry {
     /// Incoming frame counter for replay protection.
     pub incoming_frame_counter: u32,
@@ -407,6 +419,31 @@ pub struct ApsLinkKeyEntry {
     pub outgoing_frame_counter_limit: u32,
     /// Partner device IEEE address.
     pub partner_address: IeeeAddress,
+}
+
+impl ApsLinkKeyEntry {
+    /// Build it from its fields.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn new(
+        incoming_frame_counter: u32,
+        incoming_frame_counter_valid: bool,
+        key: AesKey,
+        key_type: ApsKeyType,
+        outgoing_frame_counter: u32,
+        outgoing_frame_counter_limit: u32,
+        partner_address: IeeeAddress,
+    ) -> Self {
+        Self {
+            incoming_frame_counter,
+            incoming_frame_counter_valid,
+            key,
+            key_type,
+            outgoing_frame_counter,
+            outgoing_frame_counter_limit,
+            partner_address,
+        }
+    }
 }
 
 /// The reserved global outgoing APS frame counter (`global-aps-counter`).
@@ -426,12 +463,7 @@ pub struct GlobalApsCounter {
 // ── APS Security context ────────────────────────────────────────
 
 /// APS security state — manages link keys and APS-level encryption.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-bdb, zigbee-runtime and kufuchs1/pmg24_rust name `security::ApsSecurity`; the rename belongs to \
-              the integration step"
-)]
-pub struct ApsSecurity {
+pub struct Context {
     /// Pre-configured Trust Center link key (default: `ZigBeeAlliance09`).
     default_tc_link_key:           AesKey,
     /// Product-specific distributed-security global key.
@@ -461,7 +493,7 @@ pub struct ApsSecurity {
     stale_incoming_floors:         heapless::Vec<(IeeeAddress, ApsKeyType), MAX_KEY_TABLE_ENTRIES>,
 }
 
-impl ApsSecurity {
+impl Context {
     /// Add a link key to the key table.
     ///
     /// # Errors
@@ -1054,7 +1086,7 @@ impl ApsSecurity {
     }
 }
 
-impl Default for ApsSecurity {
+impl Default for Context {
     #[inline]
     fn default() -> Self { Self::new() }
 }
@@ -1211,7 +1243,7 @@ mod ccm_tests {
 
     /// Key bytes of the first `slots` (previously initialised) table slots,
     /// including slots past `len()` that removal released.
-    fn raw_slot_keys(security: &ApsSecurity, slots: usize) -> heapless::Vec<AesKey, 4> {
+    fn raw_slot_keys(security: &Context, slots: usize) -> heapless::Vec<AesKey, 4> {
         let base = security.key_table.as_ptr();
         (0..slots)
             .map(|index| {
@@ -1227,7 +1259,7 @@ mod ccm_tests {
     /// key material instead of leaving it in released table slots.
     #[test]
     fn removed_link_keys_do_not_linger_in_released_slots() {
-        let mut security = ApsSecurity::new();
+        let mut security = Context::new();
         assert_ok!(security.add_key(link_key_entry(1, 0xA1, ApsKeyType::TrustCenterLinkKey)));
         assert_ok!(security.add_key(link_key_entry(2, 0xA2, ApsKeyType::ApplicationLinkKey)));
         assert_ok!(security.add_key(link_key_entry(3, 0xA3, ApsKeyType::TrustCenterLinkKey)));
@@ -1249,7 +1281,7 @@ mod ccm_tests {
     /// same key value, does not.
     #[test]
     fn replay_floor_is_stale_only_after_a_key_value_change() {
-        let mut security = ApsSecurity::new();
+        let mut security = Context::new();
         let partner = [7; 8];
         let mut entry = link_key_entry(7, 0x11, ApsKeyType::TrustCenterLinkKey);
         entry.incoming_frame_counter = 50;
@@ -1279,7 +1311,7 @@ mod ccm_tests {
         };
         let expected_nonce = [0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35];
 
-        assert_eq!(ApsSecurity::build_nonce(&header), expected_nonce);
+        assert_eq!(Context::build_nonce(&header), expected_nonce);
     }
 
     #[test]
@@ -1302,7 +1334,7 @@ mod ccm_tests {
             0xAB, 0x41, 0xEB,
         ];
 
-        let encrypted = assert_some!(ApsSecurity::new().encrypt(&aad, &plaintext, &key, &header), "encrypt");
+        let encrypted = assert_some!(Context::new().encrypt(&aad, &plaintext, &key, &header), "encrypt");
         assert_eq!(encrypted.as_slice(), expected);
     }
 
@@ -1310,10 +1342,10 @@ mod ccm_tests {
     fn global_key_replay_floor_is_aggregate_and_restorable() {
         let source = [0x33; 8];
         let other = [0x44; 8];
-        let key = *ApsSecurity::new().default_tc_link_key();
+        let key = *Context::new().default_tc_link_key();
         let replay = ApsReplayCounter::from_verified(ApsKeyOrigin::PreconfiguredGlobal, source, &key, 17);
 
-        let mut first = ApsSecurity::new();
+        let mut first = Context::new();
         assert!(first.check_replay_counter(&replay), "the first floor is admitted");
         first.commit_replay_counter(replay);
         assert!(!first.check_replay_counter(&replay), "the committed floor is a replay");
@@ -1323,7 +1355,7 @@ mod ccm_tests {
         assert!(first.check_replay_counter(&newer_other), "a newer counter is admitted");
         first.commit_replay_counter(newer_other);
 
-        let mut rebooted = ApsSecurity::new();
+        let mut rebooted = Context::new();
         assert!(rebooted.restore_replay_counter(newer_other), "the floor is restored");
         assert!(!rebooted.check_replay_counter(&replay), "the restored floor rejects older counters");
         assert!(!rebooted.check_replay_counter(&other_source), "for every source");
@@ -1331,7 +1363,7 @@ mod ccm_tests {
 
     #[test]
     fn arbitrary_sources_cannot_exhaust_global_replay_domains() {
-        let mut security = ApsSecurity::new();
+        let mut security = Context::new();
         let default_key = *security.default_tc_link_key();
         let distributed_key = [0xD7; 16];
         security.set_distributed_security_link_key(distributed_key);
@@ -1521,7 +1553,7 @@ mod key_table_capacity_tests {
         fn the_link_key_table_holds_256_unique_keys_and_then_refuses() {
             assert_eq!(MAX_KEY_TABLE_ENTRIES, 256);
             let capacity = assert_ok!(u16::try_from(MAX_KEY_TABLE_ENTRIES));
-            let mut security = ApsSecurity::new();
+            let mut security = Context::new();
             for index in 0..capacity {
                 assert!(security.add_key(entry(index)).is_ok(), "key {index}");
             }
@@ -1559,7 +1591,7 @@ mod key_table_capacity_tests {
         fn the_link_key_table_holds_128_unique_keys_and_then_refuses() {
             assert_eq!(MAX_KEY_TABLE_ENTRIES, 128);
             let capacity = assert_ok!(u16::try_from(MAX_KEY_TABLE_ENTRIES));
-            let mut security = ApsSecurity::new();
+            let mut security = Context::new();
             for index in 0..capacity {
                 assert!(security.add_key(entry(index)).is_ok(), "key {index}");
             }
