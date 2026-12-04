@@ -199,9 +199,9 @@ pub struct BdbAttributes {
 
     /// `bdbJoinUsesInstallCodeKey` — Trust Center policy (BDB v3.0.1
     /// Table 5): whether the Trust Center admits only nodes provisioned with
-    /// install codes. When `true`,
-    /// [`crate::TrustCenterPolicy::from_attributes`]
-    /// forces [`TrustCenterInstallCodePolicy::Required`].
+    /// install codes. When `true`, `TrustCenterPolicy::from_attributes`
+    /// (feature `trust-center`) forces
+    /// [`TrustCenterInstallCodePolicy::Required`].
     ///
     /// This is *not* a joiner setting: a joiner reports the key it actually
     /// used in [`Self::node_join_link_key_type`]. To join with an install
