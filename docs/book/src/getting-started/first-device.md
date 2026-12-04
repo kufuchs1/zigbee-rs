@@ -104,7 +104,7 @@ SensorSedParts {
 
 Sensor adapters normally wrap a driver from
 [`zigbee-rs-drivers`](https://github.com/faronov/zigbee-rs-drivers), added as
-a git dependency pinned by `rev`; this repository contains no sensor drivers.
+a git dependency on its main branch; this repository contains no sensor drivers.
 
 `WakeController::wait` must preserve the atomic transition:
 

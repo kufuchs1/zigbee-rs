@@ -1,7 +1,7 @@
 # API Reference
 
 This page maps the public crates and the application-model entry points. Use
-`cargo doc --workspace --no-deps --locked` for generated item documentation.
+`cargo doc --workspace --no-deps` for generated item documentation.
 
 ## Application crates
 

@@ -11,7 +11,7 @@ Validation terms in this file are strict:
   capabilities fail explicitly;
 - **host-tested** means portable state-machine or wire behavior passed host
   tests;
-- **cross-compiled/build-tested** means the pinned target image and named
+- **cross-compiled/build-tested** means the named target image and its
   layout/symbol checks passed;
 - **exact-image HIL/packet capture** means that exact byte image was flashed
   and observed on hardware or over the air;
@@ -35,10 +35,16 @@ Every external crate comes from its upstream git `main`/`master` branch
 `[patch.crates-io]` there makes every transitive copy resolve to the same
 git sources: one Embassy (`embassy-time`, `embassy-time-driver`,
 `embassy-time-queue-utils`, `embassy-futures`), one `heapless`, one
-`critical-section`, the RustCrypto `aes`/`cipher` stack. `Cargo.lock`
-records the commits the matrix last passed with; `cargo update` moves
-them to the branches' current heads, after which `ci/check.sh` shows
-whether an upstream change needs the code adapted.
+`critical-section`, the RustCrypto `aes`/`cipher` stack.
+
+As in nrf-ble and nrf-ll, the repository commits no `Cargo.lock`
+(`.gitignore` lists it): a fresh checkout resolves the newest commit of
+every branch, and the local, ignored `Cargo.lock` keeps what it resolved
+until `cargo update` moves it to the branches' current heads. Builds
+therefore follow upstream; `ci/check.sh` (which does not run `cargo update`
+itself, like nrf-ll's) shows whether an upstream change needs the code
+adapted. Run `cargo update` before the matrix to check against the current
+heads.
 
 ## The check matrix
 
@@ -84,12 +90,12 @@ but not a default member, since it needs a chip feature.
 
 Images are not built in this repository. The SONOFF Dongle-PMG24
 coordinator NCP (`kufuchs1/pmg24_rust`, `firmware/`) depends on these
-crates and builds its image with its own lockfile, release profile and
+crates and builds its image with its own resolution, release profile and
 layout checks.
 
 ## Documentation
 
 ```bash
-cargo install mdbook --locked
+cargo install mdbook
 mdbook build docs/book
 ```

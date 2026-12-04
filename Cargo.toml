@@ -69,7 +69,8 @@ tokio = { git = "https://github.com/tokio-rs/tokio", branch = "master" }
 # bitfield 0.13 and embedded-hal 0.2 (nb 0.1), heapless's hash32 0.3,
 # embassy-time's futures-core 0.3, cpufeatures's libc 0.2 (both branches are
 # 1.0 pre-releases), and unitrait-macros' syn 2. unitrait itself comes from
-# the git revision Embassy pins.
+# the git revision Embassy's main branch names (Cargo cannot patch a git
+# dependency with another branch of the same repository).
 [patch.crates-io]
 embassy-executor-timer-queue = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
 embassy-futures = { git = "https://github.com/embassy-rs/embassy", branch = "main" }

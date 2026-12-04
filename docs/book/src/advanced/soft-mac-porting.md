@@ -326,7 +326,8 @@ MAC call chain growth against the parent commit. Without it:
 4. Add host tests with a mock PHY for any new capability the backend
    relies on (see the `soft_mac.rs` tests for the `TestPhy` pattern).
 5. Pass `cargo fmt --check`, workspace clippy and tests (`ci/check.sh`),
-   and build the image with `--locked`.
+   and build the image against the current heads of its dependencies
+   (`cargo update` first).
 6. Hardware: commissioning, interview, reporting, rejoin and polling on the
    real board, with ACK timing confirmed by an independent sniffer for any
    new ACK path. Until that has run, report the backend as build-validated

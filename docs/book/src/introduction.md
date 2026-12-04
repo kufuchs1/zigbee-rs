@@ -46,7 +46,7 @@ Sensor drivers are not part of this repository. They live in
 `zigbee-sensor` core crate (blocking and async `Sensor` traits, units, ZCL
 conversions) plus one `no_std` `embedded-hal` 1.0 crate per part family.
 Upstream's sensor examples (removed, history at `09c8223`) pulled them in as
-git dependencies pinned by `rev`.
+git dependencies.
 
 ## What varies by target
 

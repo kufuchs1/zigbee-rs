@@ -12,6 +12,11 @@
 # Every package takes the owner's lint table from the workspace through its
 # manifest ([lints] workspace = true); Clippy runs once per package in
 # OPTED_IN and again for the HAL's chip feature sets and the image target.
+# Like nrf-ll's ci/check.sh, it does not run `cargo update`: the repository
+# commits no Cargo.lock, so a fresh checkout (CI) resolves the newest commit
+# of every dependency's branch, and a local, git-ignored Cargo.lock keeps
+# what it resolved until `cargo update` (BUILD.md, "Dependencies").
+#
 # Exits non-zero if any step fails; prints one line per step.
 set -u
 cd "$(dirname "$0")/.."
@@ -40,53 +45,53 @@ HAL_IMAGE=efr32mg24-pa20,hfxo-38m4hz,rt,time-driver,isr-ack,usart0-host,$TICK
 MAC_IMAGE=efr32mg24,pan-coordinator,ncp-capacity,efr32s2-hal/efr32mg24-pa20,efr32s2-hal/hfxo-38m4hz
 
 # ---- The default members together (what `cargo test` runs) ----------------
-run cargo test --locked
+run cargo test
 
 # ---- Each stack crate in its own feature graph -----------------------------
-run cargo test --locked -p zigbee-types
-run cargo test --locked -p zigbee-crypto
-run cargo test --locked -p zigbee-crypto --features kat
-run cargo test --locked -p zigbee-mac --features mock
-run cargo test --locked -p zigbee-mac --features green-power,mock --lib
-run cargo test --locked -p zigbee-mac --features pan-coordinator,rx-retransmission-filter --lib
-run cargo test --locked -p zigbee-mac --features rx-rssi,mock --lib
-run cargo test --locked -p zigbee-nwk
-run cargo test --locked -p zigbee-nwk --features router,ncp-capacity
-run cargo test --locked -p zigbee-nwk --features router,green-power
-run cargo test --locked -p zigbee-nwk --features router,host-passthrough
-run cargo test --locked -p zigbee-nwk --features router,adaptive-indirect
-run cargo test --locked -p zigbee-aps
-run cargo test --locked -p zigbee-aps --features ncp-capacity
-run cargo test --locked -p zigbee-aps --all-features
-run cargo test --locked -p zigbee-zdo
-run cargo test --locked -p zigbee-zdo --features router
-run cargo test --locked -p zigbee-zdo --features router,host-passthrough
-run cargo test --locked -p zigbee-bdb
-run cargo test --locked -p zigbee-bdb --no-default-features
-run cargo test --locked -p zigbee-bdb --no-default-features --features formation
-run cargo test --locked -p zigbee-bdb --features ncp-capacity
-run cargo test --locked -p zigbee-bdb --all-features
-run cargo test --locked -p zigbee-zcl
-run cargo test --locked -p zigbee-gp
-run cargo test --locked -p zigbee-gp --no-default-features
-run cargo test --locked -p zigbee-gp --features sink
-run cargo test --locked -p zigbee-gp --all-features
-run cargo test --locked -p zigbee-runtime
-run cargo test --locked -p zigbee-runtime --no-default-features
-run cargo test --locked -p zigbee-runtime --features router
-run cargo test --locked -p zigbee-runtime --features ncp-capacity,green-power-ncp,host-passthrough
-run cargo test --locked -p zigbee-runtime --no-default-features --features "$NCP_RUNTIME_ALL"
-run cargo test --locked -p zigbee-runtime --no-default-features --features "$NCP_RUNTIME_ALL,ncp-capacity-compact"
-run cargo test --locked -p zigbee-runtime --all-features
-run cargo test --locked -p router-app
-run cargo test --locked -p router-app --no-default-features --test production_graph
-run cargo test --locked -p router-app --no-default-features --features "$NCP_ROUTER"
-run cargo test --locked -p router-app --all-features
-run cargo test --locked -p zigbee-tests
-run cargo test --locked -p zigbee-tests --all-features
+run cargo test -p zigbee-types
+run cargo test -p zigbee-crypto
+run cargo test -p zigbee-crypto --features kat
+run cargo test -p zigbee-mac --features mock
+run cargo test -p zigbee-mac --features green-power,mock --lib
+run cargo test -p zigbee-mac --features pan-coordinator,rx-retransmission-filter --lib
+run cargo test -p zigbee-mac --features rx-rssi,mock --lib
+run cargo test -p zigbee-nwk
+run cargo test -p zigbee-nwk --features router,ncp-capacity
+run cargo test -p zigbee-nwk --features router,green-power
+run cargo test -p zigbee-nwk --features router,host-passthrough
+run cargo test -p zigbee-nwk --features router,adaptive-indirect
+run cargo test -p zigbee-aps
+run cargo test -p zigbee-aps --features ncp-capacity
+run cargo test -p zigbee-aps --all-features
+run cargo test -p zigbee-zdo
+run cargo test -p zigbee-zdo --features router
+run cargo test -p zigbee-zdo --features router,host-passthrough
+run cargo test -p zigbee-bdb
+run cargo test -p zigbee-bdb --no-default-features
+run cargo test -p zigbee-bdb --no-default-features --features formation
+run cargo test -p zigbee-bdb --features ncp-capacity
+run cargo test -p zigbee-bdb --all-features
+run cargo test -p zigbee-zcl
+run cargo test -p zigbee-gp
+run cargo test -p zigbee-gp --no-default-features
+run cargo test -p zigbee-gp --features sink
+run cargo test -p zigbee-gp --all-features
+run cargo test -p zigbee-runtime
+run cargo test -p zigbee-runtime --no-default-features
+run cargo test -p zigbee-runtime --features router
+run cargo test -p zigbee-runtime --features ncp-capacity,green-power-ncp,host-passthrough
+run cargo test -p zigbee-runtime --no-default-features --features "$NCP_RUNTIME_ALL"
+run cargo test -p zigbee-runtime --no-default-features --features "$NCP_RUNTIME_ALL,ncp-capacity-compact"
+run cargo test -p zigbee-runtime --all-features
+run cargo test -p router-app
+run cargo test -p router-app --no-default-features --test production_graph
+run cargo test -p router-app --no-default-features --features "$NCP_ROUTER"
+run cargo test -p router-app --all-features
+run cargo test -p zigbee-tests
+run cargo test -p zigbee-tests --all-features
 
 # ---- The GBL packager of the Gecko-bootloader images ----------------------
-run cargo test --locked -p efr32-gbl
+run cargo test -p efr32-gbl
 # The stock SONOFF Dongle-M GBL (not redistributed; pinned by commit and
 # SHA-256): the writer must reproduce it byte for byte and its application
 # must pass the start-up check ours pass. EFR32_GBL_STOCK_DONGLE_M names a
@@ -112,9 +117,9 @@ if [ -z "$STOCK" ]; then
 fi
 # The pinned test, which must run (not return early) and pass.
 stock_gbl_test() {
-    EFR32_GBL_STOCK_DONGLE_M="$1" cargo test --locked -p efr32-gbl --lib -- --exact "$STOCK_TEST" 2>&1 \
+    EFR32_GBL_STOCK_DONGLE_M="$1" cargo test -p efr32-gbl --lib -- --exact "$STOCK_TEST" 2>&1 \
         | tee /dev/stderr | grep -q "test result: ok. 1 passed" \
-        && cargo run --quiet --locked -p efr32-gbl -- parse "$1" | grep -q "program 0x08006000..0x08043754"
+        && cargo run --quiet -p efr32-gbl -- parse "$1" | grep -q "program 0x08006000..0x08043754"
 }
 # The test runs in the package's directory (tools/efr32-gbl): it gets an
 # absolute path, whatever the variable or CARGO_TARGET_DIR held.
@@ -131,21 +136,21 @@ fi
 # ---- EFR32MG24: HAL host tests (register maps, radio tables, SE framing) ---
 for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,isr-ack efr32mg24-pa20,hfxo-39mhz \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE"; do
-    run cargo test --locked -p efr32s2-hal --features "$set"
+    run cargo test -p efr32s2-hal --features "$set"
 done
 # The MAC backend's host tests: ACK filter, error mapping, SE TRNG errors.
 for pa in pa20 pa10; do
-    run cargo test --locked -p zigbee-mac --features "efr32mg24,efr32s2-hal/efr32mg24-$pa" --lib efr32s2
+    run cargo test -p zigbee-mac --features "efr32mg24,efr32s2-hal/efr32mg24-$pa" --lib efr32s2
 done
 
 # ---- EFR32MG24 on the target ----------------------------------------------
-run cargo build --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
-run cargo build --locked -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
-run cargo build --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
-run cargo build --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
-run cargo build --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
-run cargo build --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER"
-run cargo build --locked -p router-app --target $THUMB --features router,green-power
+run cargo build -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
+run cargo build -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
+run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
+run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
+run cargo build -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
+run cargo build -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER"
+run cargo build -p router-app --target $THUMB --features router,green-power
 
 # ---- Clippy ---------------------------------------------------------------
 # Every workspace package; each takes the owner's lint table ([lints] workspace = true).
@@ -153,74 +158,74 @@ OPTED_IN=(zigbee-types zigbee-crypto zigbee-mac zigbee-nwk zigbee-aps zigbee-zdo
 for package in "${OPTED_IN[@]}"; do
     # The HAL needs exactly one chip feature; its feature sets follow below.
     [ "$package" = efr32s2-hal ] && continue
-    run cargo clippy --locked -p "$package" --all-targets
+    run cargo clippy -p "$package" --all-targets
 done
 # The opted-in packages' other feature sets and the image target.
 for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,isr-ack efr32mg24-pa20,hfxo-39mhz \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE" \
     efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack efr32mg24-pa10,hfxo-39mhz; do
-    run cargo clippy --locked -p efr32s2-hal --all-targets --features "$set"
+    run cargo clippy -p efr32s2-hal --all-targets --features "$set"
 done
-run cargo clippy --locked -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
-run cargo clippy --locked -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
-run cargo clippy --locked -p zigbee-crypto --all-targets --features kat
-run cargo clippy --locked -p zigbee-crypto --target $THUMB
-run cargo clippy --locked -p zigbee-mac --all-targets --features mock
-run cargo clippy --locked -p zigbee-mac --all-targets --features green-power,mock
-run cargo clippy --locked -p zigbee-mac --all-targets --features pan-coordinator,ncp-capacity,rx-retransmission-filter,rx-rssi,mock
-run cargo clippy --locked -p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20
-run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
-run cargo clippy --locked -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
+run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
+run cargo clippy -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
+run cargo clippy -p zigbee-crypto --all-targets --features kat
+run cargo clippy -p zigbee-crypto --target $THUMB
+run cargo clippy -p zigbee-mac --all-targets --features mock
+run cargo clippy -p zigbee-mac --all-targets --features green-power,mock
+run cargo clippy -p zigbee-mac --all-targets --features pan-coordinator,ncp-capacity,rx-retransmission-filter,rx-rssi,mock
+run cargo clippy -p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20
+run cargo clippy -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
+run cargo clippy -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
 for set in router,ncp-capacity router,green-power router,host-passthrough router,adaptive-indirect; do
-    run cargo clippy --locked -p zigbee-nwk --all-targets --features "$set"
+    run cargo clippy -p zigbee-nwk --all-targets --features "$set"
 done
-run cargo clippy --locked -p zigbee-nwk --all-targets --all-features
-run cargo clippy --locked -p zigbee-nwk --target $THUMB --features router,ncp-capacity
+run cargo clippy -p zigbee-nwk --all-targets --all-features
+run cargo clippy -p zigbee-nwk --target $THUMB --features router,ncp-capacity
 for set in fragmentation ncp-capacity router,green-power host-passthrough adaptive-indirect; do
-    run cargo clippy --locked -p zigbee-aps --all-targets --features "$set"
+    run cargo clippy -p zigbee-aps --all-targets --features "$set"
 done
-run cargo clippy --locked -p zigbee-aps --all-targets --all-features
-run cargo clippy --locked -p zigbee-aps --target $THUMB --features ncp-capacity,global-aps-counter,host-passthrough
+run cargo clippy -p zigbee-aps --all-targets --all-features
+run cargo clippy -p zigbee-aps --target $THUMB --features ncp-capacity,global-aps-counter,host-passthrough
 for set in router router,host-passthrough; do
-    run cargo clippy --locked -p zigbee-zdo --all-targets --features "$set"
+    run cargo clippy -p zigbee-zdo --all-targets --features "$set"
 done
-run cargo clippy --locked -p zigbee-zdo --target $THUMB --features router,host-passthrough
-run cargo clippy --locked -p zigbee-bdb --all-targets --no-default-features
-run cargo clippy --locked -p zigbee-bdb --all-targets --no-default-features --features formation
-run cargo clippy --locked -p zigbee-bdb --all-targets --features ncp-capacity
-run cargo clippy --locked -p zigbee-bdb --all-targets --features trust-center
-run cargo clippy --locked -p zigbee-bdb --target $THUMB --features trust-center
-run cargo clippy --locked -p zigbee-bdb --all-targets --all-features
-run cargo clippy --locked -p zigbee-zcl --target $THUMB
-run cargo clippy --locked -p zigbee-gp --all-targets --no-default-features
+run cargo clippy -p zigbee-zdo --target $THUMB --features router,host-passthrough
+run cargo clippy -p zigbee-bdb --all-targets --no-default-features
+run cargo clippy -p zigbee-bdb --all-targets --no-default-features --features formation
+run cargo clippy -p zigbee-bdb --all-targets --features ncp-capacity
+run cargo clippy -p zigbee-bdb --all-targets --features trust-center
+run cargo clippy -p zigbee-bdb --target $THUMB --features trust-center
+run cargo clippy -p zigbee-bdb --all-targets --all-features
+run cargo clippy -p zigbee-zcl --target $THUMB
+run cargo clippy -p zigbee-gp --all-targets --no-default-features
 for set in proxy sink channel-request involve-tc key-provisioning app-description pairing-search; do
-    run cargo clippy --locked -p zigbee-gp --all-targets --features "$set"
+    run cargo clippy -p zigbee-gp --all-targets --features "$set"
 done
-run cargo clippy --locked -p zigbee-gp --all-targets --all-features
-run cargo clippy --locked -p zigbee-gp --target $THUMB --all-features
-run cargo clippy --locked -p zigbee-tests --all-targets --all-features
-run cargo clippy --locked -p router-app --all-targets --no-default-features
-run cargo clippy --locked -p router-app --all-targets --no-default-features --features "$NCP_ROUTER"
+run cargo clippy -p zigbee-gp --all-targets --all-features
+run cargo clippy -p zigbee-gp --target $THUMB --all-features
+run cargo clippy -p zigbee-tests --all-targets --all-features
+run cargo clippy -p router-app --all-targets --no-default-features
+run cargo clippy -p router-app --all-targets --no-default-features --features "$NCP_ROUTER"
 for set in router router,green-power; do
-    run cargo clippy --locked -p router-app --all-targets --features "$set"
+    run cargo clippy -p router-app --all-targets --features "$set"
 done
-run cargo clippy --locked -p router-app --all-targets --all-features
-run cargo clippy --locked -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER"
-run cargo clippy --locked -p router-app --target $THUMB --features router,green-power
-run cargo clippy --locked -p zigbee-runtime --all-targets --no-default-features
+run cargo clippy -p router-app --all-targets --all-features
+run cargo clippy -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER"
+run cargo clippy -p router-app --target $THUMB --features router,green-power
+run cargo clippy -p zigbee-runtime --all-targets --no-default-features
 for set in router router,green-power router,green-power-sink ncp-capacity,green-power-ncp,host-passthrough; do
-    run cargo clippy --locked -p zigbee-runtime --all-targets --features "$set"
+    run cargo clippy -p zigbee-runtime --all-targets --features "$set"
 done
-run cargo clippy --locked -p zigbee-runtime --all-targets --no-default-features --features "$NCP_RUNTIME_ALL"
-run cargo clippy --locked -p zigbee-runtime --all-targets --no-default-features --features "$NCP_RUNTIME_ALL,ncp-capacity-compact"
-run cargo clippy --locked -p zigbee-runtime --all-targets --all-features
-run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
-run cargo clippy --locked -p zigbee-runtime --all-targets --features trust-center
-run cargo clippy --locked -p zigbee-runtime --target $THUMB --no-default-features --features journal-pre-erase,router
+run cargo clippy -p zigbee-runtime --all-targets --no-default-features --features "$NCP_RUNTIME_ALL"
+run cargo clippy -p zigbee-runtime --all-targets --no-default-features --features "$NCP_RUNTIME_ALL,ncp-capacity-compact"
+run cargo clippy -p zigbee-runtime --all-targets --all-features
+run cargo clippy -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
+run cargo clippy -p zigbee-runtime --all-targets --features trust-center
+run cargo clippy -p zigbee-runtime --target $THUMB --no-default-features --features journal-pre-erase,router
 
 # ---- Formatting and docs ---------------------------------------------------
 run cargo fmt --all --check
-run cargo doc --locked --no-deps
-run cargo doc --locked --no-deps -p efr32s2-hal --features "$HAL_IMAGE"
-run cargo doc --locked --no-deps -p zigbee-mac --features "$MAC_IMAGE,mock"
+run cargo doc --no-deps
+run cargo doc --no-deps -p efr32s2-hal --features "$HAL_IMAGE"
+run cargo doc --no-deps -p zigbee-mac --features "$MAC_IMAGE,mock"
 exit $FAILED
