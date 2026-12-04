@@ -25,9 +25,9 @@ Identify, Groups, Scenes, On/Off and Poll Control.
 **Commands:** `ResetToFactoryDefaults` (0x00)
 
 ```rust
-use zigbee_zcl::clusters::basic::{BasicCluster, PowerSource};
+use zigbee_zcl::clusters::basic::{basic::Server, PowerSource};
 
-let basic = BasicCluster::new(
+let basic = basic::Server::new(
     "zigbee-rs",     // manufacturer
     "MyDevice",      // model
     "20250101",      // date code
@@ -36,7 +36,7 @@ let basic = BasicCluster::new(
 );
 ```
 
-`BasicCluster::new_with_application_version()` additionally sets
+`basic::Server::new_with_application_version()` additionally sets
 ApplicationVersion (default 1). Strings longer than `MAX_STRING_LEN` are
 truncated at a UTF-8 boundary.
 
@@ -83,9 +83,9 @@ Manages group membership for multicast addressing.
 **Commands:** `AddGroup` (0x00), `ViewGroup` (0x01), `GetGroupMembership` (0x02), `RemoveGroup` (0x03), `RemoveAllGroups` (0x04), `AddGroupIfIdentifying` (0x05)
 
 ```rust
-use zigbee_zcl::clusters::groups::{GroupsCluster, GroupAction};
+use zigbee_zcl::clusters::groups::{groups::Server, GroupAction};
 
-let mut groups = GroupsCluster::new();
+let mut groups = groups::Server::new();
 // After handling a command, check for APS table actions:
 match groups.take_action() {
     GroupAction::Added(id) => aps_add_group(endpoint, id),
@@ -115,9 +115,9 @@ Stores and recalls attribute snapshots (scenes) associated with groups.
 The cluster maintains a fixed-capacity scene table (16 entries) with extension data for attribute snapshots.
 
 ```rust
-use zigbee_zcl::clusters::scenes::ScenesCluster;
+use zigbee_zcl::clusters::scenes::Server;
 
-let scenes = ScenesCluster::new();
+let scenes = scenes::Server::new();
 // scene_count() returns number of active scenes
 ```
 
@@ -138,9 +138,9 @@ The most common actuator cluster — controls a boolean on/off state.
 **Commands:** `Off` (0x00), `On` (0x01), `Toggle` (0x02), `OffWithEffect` (0x40), `OnWithRecallGlobalScene` (0x41), `OnWithTimedOff` (0x42)
 
 ```rust
-use zigbee_zcl::clusters::on_off::OnOffCluster;
+use zigbee_zcl::clusters::on_off::Server;
 
-let mut on_off = OnOffCluster::new();
+let mut on_off = on_off::Server::new();
 assert!(!on_off.is_on());
 
 // In the 100ms timer callback:
@@ -169,15 +169,15 @@ Manages polling intervals for sleepy end devices.
 `SetLongPollInterval` (0x02), `SetShortPollInterval` (0x03); S→C `CheckIn` (0x00).
 
 ```rust
-use zigbee_zcl::clusters::poll_control::PollControlCluster;
+use zigbee_zcl::clusters::poll_control::Server;
 
-let mut poll = PollControlCluster::new();
+let mut poll = poll_control::Server::new();
 if poll.tick() { // call every 250 ms (quarter-second)
     let payload = poll.trigger_checkin(); // send as CheckIn (0x00)
 }
 ```
 
-`PollControlCluster::with_config(PollControlConfig { .. })` sets the
+`poll_control::Server::with_config(poll_control::Config { .. })` sets the
 power-on attribute values and the ranges a client may write or request
 (check-in minimum, long-poll min/max, fast-poll timeout maximum). Commands
 outside those ranges return `INVALID_VALUE`. `take_fast_poll_event()`
@@ -186,9 +186,9 @@ application, which owns the actual poll period. `sensor-sed-app` services
 this through `SensorProfile::poll_control_mut`.
 
 `state()` / `restore_state()` expose the client-changeable values
-(`PollControlState`: CheckInInterval, LongPollInterval, ShortPollInterval,
+(`poll_control::State`: CheckInInterval, LongPollInterval, ShortPollInterval,
 FastPollTimeout). `restore_state` validates them together against the
-product's `PollControlConfig` limits and refuses an inconsistent state.
+product's `poll_control::Config` limits and refuses an inconsistent state.
 `zigbee_runtime::reporting_store::ReportingPersistence::{restore_with,
 sync_with}` persists them as an optional 13-byte section of the reporting
 snapshot, bound to the joined extended PAN ID; without a persistence
@@ -204,7 +204,7 @@ All general clusters follow the same pattern:
 use zigbee_zcl::clusters::Cluster;
 
 // 1. Create the cluster
-let mut cluster = OnOffCluster::new();
+let mut cluster = on_off::Server::new();
 
 // 2. The runtime dispatches foundation commands automatically
 //    (read attributes, write attributes, reporting, discovery)

@@ -9,14 +9,14 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    attribute,
     clusters::{
         AttributeStoreAccess,
         AttributeStoreMutAccess,
         Cluster,
         ClusterRole,
         append,
-        on_off::{ATTR_ON_OFF, OnOffCluster},
+        on_off::{self, ATTR_ON_OFF},
         status_byte,
     },
     data_types::{ZclDataType, ZclValue},
@@ -50,57 +50,57 @@ const USE_SCENE_TRANSITION: u16 = 0xFFFF;
 const DECISECONDS_PER_SECOND: u16 = 10;
 
 /// The attributes of a new cluster with their values, in registration order.
-const ATTRIBUTES: [AttributeValue; 6] = [
-    AttributeValue {
-        definition: AttributeDefinition::new(
+const ATTRIBUTES: [attribute::Value; 6] = [
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_SCENE_COUNT,
             ZclDataType::U8,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "SceneCount",
         ),
         value:      ZclValue::U8(0),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_CURRENT_SCENE,
             ZclDataType::U8,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "CurrentScene",
         ),
         value:      ZclValue::U8(0),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_CURRENT_GROUP,
             ZclDataType::U16,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "CurrentGroup",
         ),
         value:      ZclValue::U16(0),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_SCENE_VALID,
             ZclDataType::Bool,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "SceneValid",
         ),
         value:      ZclValue::Bool(false),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_NAME_SUPPORT,
             ZclDataType::Bitmap8,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "NameSupport",
         ),
         value:      ZclValue::Bitmap8(0),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_LAST_CONFIGURED_BY,
             ZclDataType::IeeeAddr,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "LastConfiguredBy",
         ),
         value:      ZclValue::IeeeAddr(0),
@@ -166,7 +166,7 @@ pub trait SceneCapable: Cluster {
 }
 
 /// On/Off extension field set: `OnOff`.
-impl SceneCapable for OnOffCluster {
+impl SceneCapable for on_off::Server {
     #[inline]
     fn scene_apply(&mut self, id: AttributeId, value: ZclValue, _transition_ds: u16) {
         apply_directly(self.attributes_mut(), id, value);
@@ -177,16 +177,16 @@ impl SceneCapable for OnOffCluster {
 }
 
 /// A scene table driven with endpoint context (implemented by
-/// [`ScenesCluster`]), reachable through [`ClusterRole::SceneTable`].
+/// [`Server`]), reachable through [`ClusterRole::SceneTable`].
 pub trait SceneTable {
     /// Handle a Scenes command for an endpoint whose scene-capable clusters
     /// are `clusters` and whose group membership is `is_member`, so Store
     /// Scene captures and Recall Scene restores their state; see
-    /// [`ScenesCluster::handle_command_with`].
+    /// [`Server::handle_command_with`].
     ///
     /// # Errors
     ///
-    /// As [`ScenesCluster::handle_command_with`].
+    /// As [`Server::handle_command_with`].
     fn handle_endpoint_command(
         &mut self,
         cmd_id: CommandId,
@@ -196,7 +196,7 @@ pub trait SceneTable {
     ) -> Result<heapless::Vec<u8, 64>, ZclStatus>;
 }
 
-impl SceneTable for ScenesCluster {
+impl SceneTable for Server {
     #[inline]
     fn handle_endpoint_command(
         &mut self,
@@ -321,23 +321,19 @@ impl SceneEntry {
 }
 
 /// Scenes cluster — full implementation with scene table.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::scenes::ScenesCluster`; the rename belongs to a follow-up change"
-)]
-pub struct ScenesCluster {
+pub struct Server {
     /// The scene table.
     scenes: [SceneEntry; MAX_SCENES],
     /// The cluster's attributes.
-    store:  AttributeStore<8>,
+    store:  attribute::Store<8>,
 }
 
-impl Default for ScenesCluster {
+impl Default for Server {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
-impl ScenesCluster {
+impl Server {
     /// Add Scene body after group/scene id: `transition_time(2)` + name +
     /// extension field sets.
     fn add_scene(&mut self, group_id: u16, scene_id: u8, body: &[u8]) -> Result<ZclStatus, ZclStatus> {
@@ -458,7 +454,7 @@ impl ScenesCluster {
     #[inline]
     #[must_use = "the cluster is only built"]
     pub const fn new() -> Self {
-        Self { scenes: [const { SceneEntry::empty() }; MAX_SCENES], store: AttributeStore::from_array(ATTRIBUTES) }
+        Self { scenes: [const { SceneEntry::empty() }; MAX_SCENES], store: attribute::Store::from_array(ATTRIBUTES) }
     }
 
     /// Recall Scene: apply the stored extension field sets. `transition`
@@ -559,7 +555,7 @@ impl ScenesCluster {
     }
 }
 
-impl Cluster for ScenesCluster {
+impl Cluster for Server {
     #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
@@ -661,8 +657,8 @@ mod tests {
 
     #[test]
     fn capture_exceeding_capacity_is_insufficient_space() {
-        let mut scenes = ScenesCluster::new();
-        let mut on_off: [OnOffCluster; 9] = array::from_fn(|_| OnOffCluster::new());
+        let mut scenes = Server::new();
+        let mut on_off: [on_off::Server; 9] = array::from_fn(|_| on_off::Server::new());
         let member = |_group: u16| true;
         // 9 × (3 header + 1 value byte) = 36 > MAX_EXTENSION_DATA.
         let mut clusters = on_off.each_mut().map(|cluster| -> &mut dyn SceneCapable { cluster });
@@ -674,7 +670,7 @@ mod tests {
 
     #[test]
     fn oversized_extension_data_is_insufficient_space() {
-        let mut scenes = ScenesCluster::new();
+        let mut scenes = Server::new();
         let rsp = scenes.handle_command(CMD_ADD_SCENE, &add_payload(0, 1, &[0_u8; MAX_EXTENSION_DATA + 1]));
         assert_eq!(status_of(&rsp), Some(status_byte(ZclStatus::InsufficientSpace)));
         assert_eq!(scenes.scene_count(), 0);
@@ -684,7 +680,7 @@ mod tests {
 
     #[test]
     fn plain_handle_command_never_claims_a_store_it_cannot_do() {
-        let mut scenes = ScenesCluster::new();
+        let mut scenes = Server::new();
         let stored = scenes.handle_command(CMD_STORE_SCENE, &[0, 0, 1]);
         assert_eq!(status_of(&stored), Some(status_byte(ZclStatus::Failure)));
         assert_eq!(scenes.scene_count(), 0);
@@ -697,8 +693,8 @@ mod tests {
 
     #[test]
     fn store_and_recall_round_trip_through_scene_capable_clusters() {
-        let mut scenes = ScenesCluster::new();
-        let mut on_off = OnOffCluster::new();
+        let mut scenes = Server::new();
+        let mut on_off = on_off::Server::new();
         let member = |group: u16| group == 0x0010;
         assert_eq!(on_off.handle_command(CMD_ON, &[]).err(), None);
         let mut clusters: [&mut dyn SceneCapable; 1] = [&mut on_off];

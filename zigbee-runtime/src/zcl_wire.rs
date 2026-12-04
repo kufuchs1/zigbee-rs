@@ -25,13 +25,13 @@ use zigbee_zcl::{
     ZclStatus,
     data_types::{self, ZclDataType, ZclValue},
     foundation::{
-        read_attributes::{ReadAttributeRecord, ReadAttributesResponse},
+        read_attributes::{self, ReadAttributeRecord},
         reporting::{
+            self,
             AttributeReport,
             ReadReportingConfigResponse,
             ReadReportingConfigResponseRecord,
             ReportDirection,
-            ReportingConfig,
         },
     },
 };
@@ -129,7 +129,7 @@ fn put_read_attribute_record(writer: &mut Writer<'_>, record: &ReadAttributeReco
 /// Serialize a Read Attributes Response, keeping only whole records that fit.
 ///
 /// Returns `(bytes_written, records_written)`.
-pub fn serialize_read_attributes_response(response: &ReadAttributesResponse, buf: &mut [u8]) -> (usize, usize) {
+pub fn serialize_read_attributes_response(response: &read_attributes::Response, buf: &mut [u8]) -> (usize, usize) {
     let mut writer = Writer::new(buf);
     let mut written = 0_usize;
     for record in &response.records {
@@ -150,7 +150,9 @@ pub fn serialize_read_attributes_response(response: &ReadAttributesResponse, buf
 /// The Send configuration and the Receive timeout a Read Reporting
 /// Configuration record carries: only a successful record has the one of its
 /// direction.
-const fn reporting_record_parts(record: &ReadReportingConfigResponseRecord) -> (Option<&ReportingConfig>, Option<u16>) {
+const fn reporting_record_parts(
+    record: &ReadReportingConfigResponseRecord,
+) -> (Option<&reporting::Config>, Option<u16>) {
     if !matches!(record.status, ZclStatus::Success) {
         return (None, None);
     }
@@ -212,7 +214,7 @@ pub fn serialize_read_reporting_response(response: &ReadReportingConfigResponse,
 /// types are still *framed* correctly — their fixed-size reportable change
 /// is skipped — so the record is reported as `INVALID_DATA_TYPE` by the
 /// caller rather than turning the whole command into a malformed one.
-pub fn parse_configure_reporting_record(payload: &[u8], cursor: &mut usize) -> Option<ReportingConfig> {
+pub fn parse_configure_reporting_record(payload: &[u8], cursor: &mut usize) -> Option<reporting::Config> {
     let mut reader = Reader { rest: payload.get(*cursor..)? };
     let direction = match reader.u8()? {
         0x00 => ReportDirection::Send,
@@ -235,10 +237,10 @@ pub fn parse_configure_reporting_record(payload: &[u8], cursor: &mut usize) -> O
                 reader.skip(data_types::data_type_size(data_type)?)?;
                 None
             };
-            ReportingConfig::new(attribute_id, data_type, direction, max_interval, min_interval, reportable_change)
+            reporting::Config::new(attribute_id, data_type, direction, max_interval, min_interval, reportable_change)
         },
         ReportDirection::Receive => {
-            ReportingConfig::new(attribute_id, ZclDataType::NoData, direction, reader.u16()?, 0, None)
+            reporting::Config::new(attribute_id, ZclDataType::NoData, direction, reader.u16()?, 0, None)
         },
         // The direction byte decodes to the two above only.
         _unknown => return None,
@@ -377,7 +379,7 @@ mod tests {
 
     #[test]
     fn read_attributes_response_keeps_only_whole_records_and_never_panics() {
-        let mut response = ReadAttributesResponse::new(Vec::new());
+        let mut response = read_attributes::Response::new(Vec::new());
         while response.records.len() < response.records.capacity() {
             let id = assert_ok!(u16::try_from(response.records.len()));
             let pushed = response.records.push(ReadAttributeRecord::new(
@@ -401,7 +403,7 @@ mod tests {
 
     #[test]
     fn read_attributes_response_mixes_error_and_value_records() {
-        let mut response = ReadAttributesResponse::new(Vec::new());
+        let mut response = read_attributes::Response::new(Vec::new());
         let unsupported = response.records.push(ReadAttributeRecord::new(
             ZclDataType::NoData,
             AttributeId(0x0001),

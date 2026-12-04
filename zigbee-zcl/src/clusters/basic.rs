@@ -5,7 +5,7 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    attribute,
     clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{MAX_STRING_LEN, ZclDataType, ZclValue},
 };
@@ -34,88 +34,93 @@ pub const CMD_RESET_TO_FACTORY_DEFAULTS: CommandId = CommandId(0x00);
 ///
 /// The constructor replaces the application version, the identity strings
 /// and the power source with the product's own.
-const ATTRIBUTES: [AttributeValue; 10] = [
-    AttributeValue {
-        definition: AttributeDefinition::new(
+const ATTRIBUTES: [attribute::Value; 10] = [
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_ZCL_VERSION,
             ZclDataType::U8,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "ZCLVersion",
         ),
         value:      ZclValue::U8(8), // ZCL Rev 8
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_APPLICATION_VERSION,
             ZclDataType::U8,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "ApplicationVersion",
         ),
         value:      ZclValue::U8(1),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_STACK_VERSION,
             ZclDataType::U8,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "StackVersion",
         ),
         value:      ZclValue::U8(1),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(ATTR_HW_VERSION, ZclDataType::U8, AttributeAccess::ReadOnly, "HWVersion"),
+    attribute::Value {
+        definition: attribute::Definition::new(
+            ATTR_HW_VERSION,
+            ZclDataType::U8,
+            attribute::Access::ReadOnly,
+            "HWVersion",
+        ),
         value:      ZclValue::U8(1),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_MANUFACTURER_NAME,
             ZclDataType::CharString,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "ManufacturerName",
         ),
         value:      ZclValue::CharString(heapless::Vec::new()),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_MODEL_IDENTIFIER,
             ZclDataType::CharString,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "ModelIdentifier",
         ),
         value:      ZclValue::CharString(heapless::Vec::new()),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_DATE_CODE,
             ZclDataType::CharString,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "DateCode",
         ),
         value:      ZclValue::CharString(heapless::Vec::new()),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_POWER_SOURCE,
             ZclDataType::Enum8,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "PowerSource",
         ),
         value:      ZclValue::Enum8(0x00),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_LOCATION_DESCRIPTION,
             ZclDataType::CharString,
-            AttributeAccess::ReadWrite,
+            attribute::Access::ReadWrite,
             "LocationDescription",
         ),
         value:      ZclValue::CharString(heapless::Vec::new()),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_SW_BUILD_ID,
             ZclDataType::CharString,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "SWBuildID",
         ),
         value:      ZclValue::CharString(heapless::Vec::new()),
@@ -181,16 +186,12 @@ impl From<PowerSource> for u8 {
 }
 
 /// Basic cluster implementation.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::basic::BasicCluster`; the rename belongs to a follow-up change"
-)]
-pub struct BasicCluster {
+pub struct Server {
     /// The cluster's attributes.
-    store: AttributeStore<10>,
+    store: attribute::Store<10>,
 }
 
-impl BasicCluster {
+impl Server {
     /// The `DateCode` attribute.
     #[inline]
     #[must_use = "the attribute is only read"]
@@ -227,7 +228,7 @@ impl BasicCluster {
         application_version: u8,
         power_source: PowerSource,
     ) -> Self {
-        let mut store = AttributeStore::from_array(ATTRIBUTES);
+        let mut store = attribute::Store::from_array(ATTRIBUTES);
         store.update(ATTR_APPLICATION_VERSION, ZclValue::U8(application_version));
         store.update(ATTR_MANUFACTURER_NAME, ZclValue::CharString(zcl_string(manufacturer)));
         store.update(ATTR_MODEL_IDENTIFIER, ZclValue::CharString(zcl_string(model)));
@@ -276,7 +277,7 @@ impl BasicCluster {
     pub fn sw_build_id(&self) -> &str { self.string_attribute(ATTR_SW_BUILD_ID) }
 }
 
-impl Cluster for BasicCluster {
+impl Cluster for Server {
     #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
@@ -334,8 +335,7 @@ mod tests {
 
     #[test]
     fn reset_preserves_identity_and_clears_location() {
-        let mut cluster =
-            BasicCluster::new("Acme Corp", "Widget-1000", "20240101", "1.2.3", PowerSource::MainsSinglePhase);
+        let mut cluster = Server::new("Acme Corp", "Widget-1000", "20240101", "1.2.3", PowerSource::MainsSinglePhase);
         assert_eq!(
             cluster
                 .attributes_mut()

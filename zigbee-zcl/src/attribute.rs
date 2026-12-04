@@ -12,12 +12,7 @@ use heapless::vec::VecView;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeAccess`; the rename belongs to a follow-up \
-              change"
-)]
-pub enum AttributeAccess {
+pub enum Access {
     /// Readable and reportable, not writable.
     ReadOnly   = 0,
     /// Writable, not readable.
@@ -28,7 +23,7 @@ pub enum AttributeAccess {
     Reportable = 3,
 }
 
-impl AttributeAccess {
+impl Access {
     /// Whether reads are allowed.
     #[inline]
     #[must_use = "the access mode is only queried"]
@@ -47,15 +42,10 @@ impl AttributeAccess {
 
 /// Static metadata about an attribute (constant, lives in flash).
 #[derive(Debug, Clone, Copy)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeDefinition`; the rename belongs to a \
-              follow-up change"
-)]
 #[non_exhaustive]
-pub struct AttributeDefinition {
+pub struct Definition {
     /// Who may read, write and report the attribute.
-    pub access:    AttributeAccess,
+    pub access:    Access,
     /// The attribute's ZCL data type.
     pub data_type: ZclDataType,
     /// The attribute identifier.
@@ -64,12 +54,12 @@ pub struct AttributeDefinition {
     pub name:      &'static str,
 }
 
-impl AttributeDefinition {
+impl Definition {
     /// The definition of attribute `id`, named `name`, of type `data_type`
     /// with access mode `access`.
     #[inline]
     #[must_use = "the definition is only built"]
-    pub const fn new(id: AttributeId, data_type: ZclDataType, access: AttributeAccess, name: &'static str) -> Self {
+    pub const fn new(id: AttributeId, data_type: ZclDataType, access: Access, name: &'static str) -> Self {
         Self { access, data_type, id, name }
     }
 }
@@ -77,13 +67,9 @@ impl AttributeDefinition {
 /// An attribute entry holding definition metadata and a current value.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`AttributeStore::iter` yields it); the rename belongs to a follow-up change"
-)]
-pub struct AttributeValue {
+pub struct Value {
     /// The attribute's static metadata.
-    pub definition: AttributeDefinition,
+    pub definition: Definition,
     /// The attribute's current value.
     pub value:      ZclValue,
 }
@@ -92,22 +78,17 @@ pub struct AttributeValue {
 ///
 /// The const generic `N` determines the maximum number of attributes.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `attribute::AttributeStore`; the rename belongs to a follow-up \
-              change"
-)]
-pub struct AttributeStore<const N: usize> {
+pub struct Store<const N: usize> {
     /// The registered attributes, in registration order.
-    attrs: heapless::Vec<AttributeValue, N>,
+    attrs: heapless::Vec<Value, N>,
 }
 
-impl<const N: usize> Default for AttributeStore<N> {
+impl<const N: usize> Default for Store<N> {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
-impl<const N: usize> AttributeStore<N> {
+impl<const N: usize> Store<N> {
     /// Find the definition for an attribute.
     #[inline]
     #[must_use = "the store is only queried"]
@@ -116,7 +97,7 @@ impl<const N: usize> AttributeStore<N> {
         reason = "the `AttributeStoreAccess` and `AttributeStoreMutAccess` impls in `clusters` forward to it and other \
                   packages call it without the traits in scope; merging them belongs to a follow-up change"
     )]
-    pub fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> {
+    pub fn find(&self, id: AttributeId) -> Option<&Definition> {
         self.attrs.iter().find(|attr| attr.definition.id == id).map(|attr| &attr.definition)
     }
 
@@ -127,7 +108,7 @@ impl<const N: usize> AttributeStore<N> {
     /// [`Self::register`] would fail at run time.
     #[inline]
     #[must_use = "the store is only built"]
-    pub const fn from_array<const M: usize>(attrs: [AttributeValue; M]) -> Self {
+    pub const fn from_array<const M: usize>(attrs: [Value; M]) -> Self {
         Self { attrs: heapless::Vec::from_array(attrs) }
     }
 
@@ -155,7 +136,7 @@ impl<const N: usize> AttributeStore<N> {
 
     /// Iterate over all stored attribute values.
     #[inline]
-    pub fn iter(&self) -> impl Iterator<Item = &AttributeValue> { self.attrs.iter() }
+    pub fn iter(&self) -> impl Iterator<Item = &Value> { self.attrs.iter() }
 
     /// Number of registered attributes.
     #[inline]
@@ -179,8 +160,8 @@ impl<const N: usize> AttributeStore<N> {
     /// [`ZclStatus::InsufficientSpace`] when the store already holds `N`
     /// attributes.
     #[inline]
-    pub fn register(&mut self, def: AttributeDefinition, initial: ZclValue) -> Result<(), ZclStatus> {
-        push_attr(self.attrs.as_mut_view(), AttributeValue { definition: def, value: initial })
+    pub fn register(&mut self, def: Definition, initial: ZclValue) -> Result<(), ZclStatus> {
+        push_attr(self.attrs.as_mut_view(), Value { definition: def, value: initial })
     }
 
     /// Write a value to an attribute, respecting access control and type.
@@ -257,18 +238,18 @@ impl<const N: usize> AttributeStore<N> {
     }
 }
 
-/// Fail with the exact [`ZclStatus`] that [`AttributeStore::set`] produces
+/// Fail with the exact [`ZclStatus`] that [`Store::set`] produces
 /// when the registered attribute `definition` does not accept a write of
 /// `value`: `ReadOnly` or `InvalidDataType` (a missing attribute is
 /// `UnsupportedAttribute`).
 ///
 /// Free function over the definition (not the capacity-generic store), so
 /// this check — shared by both `set` and `validate_set` — is compiled
-/// exactly once instead of once per `AttributeStore<N>`. Keeping preflight and
+/// exactly once instead of once per `Store<N>`. Keeping preflight and
 /// write funnelled through the same check is what lets Write Attributes
 /// Undivided guarantee its all-or-nothing contract.
 #[inline(never)]
-fn check_writable(def: &AttributeDefinition, value: &ZclValue) -> Result<(), ZclStatus> {
+fn check_writable(def: &Definition, value: &ZclValue) -> Result<(), ZclStatus> {
     if !def.access.is_writable() {
         return Err(ZclStatus::ReadOnly);
     }
@@ -279,8 +260,8 @@ fn check_writable(def: &AttributeDefinition, value: &ZclValue) -> Result<(), Zcl
 }
 
 /// Capacity-independent push: `register` delegates here so it is compiled
-/// once instead of once per `AttributeStore<N>`.
+/// once instead of once per `Store<N>`.
 #[inline(never)]
-fn push_attr(attrs: &mut VecView<AttributeValue>, entry: AttributeValue) -> Result<(), ZclStatus> {
+fn push_attr(attrs: &mut VecView<Value>, entry: Value) -> Result<(), ZclStatus> {
     attrs.push(entry).map_err(|_rejected| ZclStatus::InsufficientSpace)
 }

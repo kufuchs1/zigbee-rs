@@ -65,21 +65,21 @@ pub trait Cluster {
 
 ## The Attribute Store
 
-`AttributeStore<N>` is a fixed-capacity, `#![no_std]`-friendly container for attribute values. The const generic `N` determines how many attributes the cluster can hold.
+`attribute::Store<N>` is a fixed-capacity, `#![no_std]`-friendly container for attribute values. The const generic `N` determines how many attributes the cluster can hold.
 
 ### Attribute Definition
 
 Each attribute needs a definition with metadata:
 
 ```rust
-use zigbee_zcl::attribute::{AttributeAccess, AttributeDefinition};
+use zigbee_zcl::attribute::{attribute::Access, attribute::Definition};
 use zigbee_zcl::data_types::{ZclDataType, ZclValue};
 use zigbee_zcl::AttributeId;
 
-let def = AttributeDefinition {
+let def = attribute::Definition {
     id: AttributeId(0x0000),
     data_type: ZclDataType::U16,
-    access: AttributeAccess::Reportable,
+    access: attribute::Access::Reportable,
     name: "MyMeasuredValue",
 };
 ```
@@ -96,9 +96,9 @@ let def = AttributeDefinition {
 ### Store Operations
 
 ```rust
-use zigbee_zcl::attribute::AttributeStore;
+use zigbee_zcl::attribute::Store;
 
-let mut store = AttributeStore::<8>::new();
+let mut store = attribute::Store::<8>::new();
 
 // Register attribute with initial value:
 store.register(def, ZclValue::U16(0))?;
@@ -128,7 +128,7 @@ The `Cluster` trait returns attribute stores through two type-erased traits:
 /// Read access
 pub trait AttributeStoreAccess {
     fn get(&self, id: AttributeId) -> Option<&ZclValue>;
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition>;
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition>;
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool;
     fn all_ids(&self) -> heapless::Vec<AttributeId, 32>;
@@ -138,13 +138,13 @@ pub trait AttributeStoreAccess {
 pub trait AttributeStoreMutAccess {
     fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus>;
     fn set_raw(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus>;
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition>;
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition>;
     /// Dry-run of `set()`; used to preflight Write Attributes Undivided.
     fn validate_set(&self, id: AttributeId, value: &ZclValue) -> Result<(), ZclStatus>;
 }
 ```
 
-Both traits are automatically implemented for any `AttributeStore<N>`, so you just return `&self.store` and `&mut self.store` from your cluster.
+Both traits are automatically implemented for any `attribute::Store<N>`, so you just return `&self.store` and `&mut self.store` from your cluster.
 
 ---
 
@@ -153,7 +153,7 @@ Both traits are automatically implemented for any `AttributeStore<N>`, so you ju
 Here's a complete custom cluster for a UV index sensor:
 
 ```rust
-use zigbee_zcl::attribute::{AttributeAccess, AttributeDefinition, AttributeStore};
+use zigbee_zcl::attribute::{attribute::Access, attribute::Definition, attribute::Store};
 use zigbee_zcl::clusters::{
     AttributeStoreAccess, AttributeStoreMutAccess, Cluster,
 };
@@ -172,35 +172,35 @@ pub const ATTR_UV_INDEX_MAX: AttributeId = AttributeId(0x0002);
 pub const CMD_RESET_MAX: CommandId = CommandId(0x00);
 
 pub struct UvIndexCluster {
-    store: AttributeStore<4>,
+    store: attribute::Store<4>,
 }
 
 impl UvIndexCluster {
     pub fn new() -> Self {
-        let mut store = AttributeStore::new();
+        let mut store = attribute::Store::new();
         let _ = store.register(
-            AttributeDefinition {
+            attribute::Definition {
                 id: ATTR_UV_INDEX,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::Reportable,
+                access: attribute::Access::Reportable,
                 name: "UVIndex",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
-            AttributeDefinition {
+            attribute::Definition {
                 id: ATTR_UV_INDEX_MIN,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
+                access: attribute::Access::ReadOnly,
                 name: "MinUVIndex",
             },
             ZclValue::U8(0),
         );
         let _ = store.register(
-            AttributeDefinition {
+            attribute::Definition {
                 id: ATTR_UV_INDEX_MAX,
                 data_type: ZclDataType::U8,
-                access: AttributeAccess::ReadOnly,
+                access: attribute::Access::ReadOnly,
                 name: "MaxUVIndex",
             },
             ZclValue::U8(0),
@@ -344,7 +344,7 @@ When you implement `Cluster`, the runtime provides these features for free:
 | **Read Attributes** | Calls `attributes().get()` for each requested ID |
 | **Write Attributes** | Calls `attributes_mut().set()` with access control |
 | **Write Undivided** | Validates all writes first, then applies atomically |
-| **Configure Reporting** | Stores config in `ReportingEngine` |
+| **Configure Reporting** | Stores config in `reporting::Engine` |
 | **Report Attributes** | Checks values via `attributes()` on each tick |
 | **Discover Attributes** | Enumerates from `attributes().all_ids()` |
 | **Discover Commands** | Calls `received_commands()` / `generated_commands()` |

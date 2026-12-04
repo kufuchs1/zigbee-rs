@@ -5,7 +5,7 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    attribute,
     clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
@@ -22,26 +22,21 @@ pub const CMD_TRIGGER_EFFECT: CommandId = CommandId(0x40);
 pub const CMD_IDENTIFY_QUERY_RESPONSE: CommandId = CommandId(0x00);
 
 /// Identify cluster implementation.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `identify::IdentifyCluster`; the rename of the cluster servers \
-              belongs to a follow-up change"
-)]
-pub struct IdentifyCluster {
+pub struct Server {
     /// Pending trigger effect: (`effect_id`, `effect_variant`).
     /// Set by `TriggerEffect` command, cleared by application via
     /// `take_pending_effect()`.
     pending_effect: Option<(u8, u8)>,
     /// The cluster's attributes.
-    store:          AttributeStore<1>,
+    store:          attribute::Store<1>,
 }
 
-impl Default for IdentifyCluster {
+impl Default for Server {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
-impl IdentifyCluster {
+impl Server {
     /// Check if there is a pending trigger effect (without consuming it).
     #[inline]
     #[must_use = "the state is only read"]
@@ -57,10 +52,15 @@ impl IdentifyCluster {
     #[inline]
     #[must_use = "the cluster is only built"]
     pub fn new() -> Self {
-        let mut store = AttributeStore::new();
+        let mut store = attribute::Store::new();
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_IDENTIFY_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "IdentifyTime"),
+            attribute::Definition::new(
+                ATTR_IDENTIFY_TIME,
+                ZclDataType::U16,
+                attribute::Access::ReadWrite,
+                "IdentifyTime",
+            ),
             ZclValue::U16(0),
         );
         Self { pending_effect: None, store }
@@ -81,7 +81,7 @@ impl IdentifyCluster {
     }
 }
 
-impl Cluster for IdentifyCluster {
+impl Cluster for Server {
     #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn reset_clears_identify_timer_and_pending_effect() {
-        let mut cluster = IdentifyCluster::new();
+        let mut cluster = Server::new();
         // Start identifying and queue a trigger-effect command.
         assert_eq!(cluster.handle_command(CMD_IDENTIFY, &30_u16.to_le_bytes()), Ok(heapless::Vec::new()));
         assert_eq!(cluster.handle_command(CMD_TRIGGER_EFFECT, &[0x00, 0x00]), Ok(heapless::Vec::new()));

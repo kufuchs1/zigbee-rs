@@ -5,20 +5,20 @@ use zigbee_zcl::{
     ZclStatus,
     clusters::{
         Cluster as _,
-        identify::{ATTR_IDENTIFY_TIME, CMD_IDENTIFY, CMD_IDENTIFY_QUERY, CMD_TRIGGER_EFFECT, IdentifyCluster},
+        identify::{self, ATTR_IDENTIFY_TIME, CMD_IDENTIFY, CMD_IDENTIFY_QUERY, CMD_TRIGGER_EFFECT},
     },
     data_types::ZclValue,
 };
 
 #[test]
 fn initial_state_not_identifying() {
-    let cluster = IdentifyCluster::new();
+    let cluster = identify::Server::new();
     assert!(!cluster.is_identifying());
 }
 
 #[test]
 fn identify_command_starts_identifying() {
-    let mut cluster = IdentifyCluster::new();
+    let mut cluster = identify::Server::new();
     let time: u16 = 60;
     assert_ok!(cluster.handle_command(CMD_IDENTIFY, &time.to_le_bytes()));
     assert!(cluster.is_identifying());
@@ -26,7 +26,7 @@ fn identify_command_starts_identifying() {
 
 #[test]
 fn identify_tick_counts_down() {
-    let mut cluster = IdentifyCluster::new();
+    let mut cluster = identify::Server::new();
     assert_ok!(cluster.handle_command(CMD_IDENTIFY, &30_u16.to_le_bytes()));
     assert!(cluster.is_identifying());
 
@@ -39,7 +39,7 @@ fn identify_tick_counts_down() {
 
 #[test]
 fn tick_saturates_at_zero() {
-    let mut cluster = IdentifyCluster::new();
+    let mut cluster = identify::Server::new();
     assert_ok!(cluster.handle_command(CMD_IDENTIFY, &5_u16.to_le_bytes()));
     cluster.tick(100); // way more than 5
     assert!(!cluster.is_identifying());
@@ -50,7 +50,7 @@ fn tick_saturates_at_zero() {
 
 #[test]
 fn identify_query_responds_when_identifying() {
-    let mut cluster = IdentifyCluster::new();
+    let mut cluster = identify::Server::new();
     assert_ok!(cluster.handle_command(CMD_IDENTIFY, &120_u16.to_le_bytes()));
 
     let resp = assert_ok!(cluster.handle_command(CMD_IDENTIFY_QUERY, &[]));
@@ -61,21 +61,21 @@ fn identify_query_responds_when_identifying() {
 
 #[test]
 fn identify_query_empty_when_not_identifying() {
-    let mut cluster = IdentifyCluster::new();
+    let mut cluster = identify::Server::new();
     let resp = assert_ok!(cluster.handle_command(CMD_IDENTIFY_QUERY, &[]));
     assert!(resp.is_empty());
 }
 
 #[test]
 fn trigger_effect_accepted() {
-    let mut cluster = IdentifyCluster::new();
+    let mut cluster = identify::Server::new();
     let resp = assert_ok!(cluster.handle_command(CMD_TRIGGER_EFFECT, &[0x01, 0x00]));
     assert!(resp.is_empty());
 }
 
 #[test]
 fn identify_malformed_payload() {
-    let mut cluster = IdentifyCluster::new();
+    let mut cluster = identify::Server::new();
     assert_eq!(
         cluster.handle_command(CMD_IDENTIFY, &[0x01]), // only 1 byte
         Err(ZclStatus::MalformedCommand)
@@ -84,6 +84,6 @@ fn identify_malformed_payload() {
 
 #[test]
 fn unsupported_command() {
-    let mut cluster = IdentifyCluster::new();
+    let mut cluster = identify::Server::new();
     assert_eq!(cluster.handle_command(CommandId(0xFE), &[]), Err(ZclStatus::UnsupClusterCommand));
 }

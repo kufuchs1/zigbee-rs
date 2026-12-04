@@ -74,7 +74,7 @@ Device                           CIE
 use zigbee_zcl::clusters::ias_zone::*;
 
 // Motion sensor
-let mut zone = IasZoneCluster::new(ZONE_TYPE_MOTION_SENSOR);
+let mut zone = ias_zone::Server::new(ZONE_TYPE_MOTION_SENSOR);
 
 // CIE writes its address during setup:
 zone.set_cie_address(0x00124B0012345678);

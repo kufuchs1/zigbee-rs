@@ -92,7 +92,7 @@ use zigbee_types::{MacAddress, ShortAddress};
 use zigbee_zcl::data_types::ZclValue;
 use zigbee_zcl::{
     ZclStatus,
-    foundation::write_attributes::{WriteAttributeStatusRecord, WriteAttributesRequest, WriteAttributesResponse},
+    foundation::write_attributes::{self, WriteAttributeStatusRecord},
 };
 
 /// Proxy Table capacity of a router built with `green-power`.
@@ -1021,7 +1021,7 @@ fn malformed_write_attributes() -> (u8, GpCommandPayload) {
 }
 
 /// The Write Attributes Response command and payload for `response`.
-fn write_attributes_response(response: &WriteAttributesResponse) -> (u8, GpCommandPayload) {
+fn write_attributes_response(response: &write_attributes::Response) -> (u8, GpCommandPayload) {
     let mut encoded = [0_u8; MAX_GP_COMMAND_LEN];
     let len = response.serialize(&mut encoded);
     let payload = encoded.get(..len).and_then(|bytes| Vec::from_slice(bytes).ok()).unwrap_or_default();
@@ -1032,10 +1032,10 @@ fn write_attributes_response(response: &WriteAttributesResponse) -> (u8, GpComma
 /// command and payload.
 #[cfg(feature = "green-power-sink")]
 fn gp_sink_write_attributes_response(sink: &mut GpSink, request: &[u8]) -> (u8, GpCommandPayload) {
-    let Ok(parsed) = WriteAttributesRequest::parse_checked(request) else {
+    let Ok(parsed) = write_attributes::Request::parse_checked(request) else {
         return malformed_write_attributes();
     };
-    let mut applied = WriteAttributesResponse::new(Vec::new());
+    let mut applied = write_attributes::Response::new(Vec::new());
     for record in &parsed.request.records {
         let mut raw = [0_u8; 2];
         let value: &[u8] = if let ZclValue::Bitmap8(byte) | ZclValue::U8(byte) = record.value {
@@ -1060,11 +1060,11 @@ fn gp_sink_write_attributes_response(sink: &mut GpSink, request: &[u8]) -> (u8, 
 /// `READ_ONLY`, an unknown one `UNSUPPORTED_ATTRIBUTE`, and malformed records
 /// are rejected as a whole.
 fn gp_write_attributes_response(proxy: &GpProxy, request: &[u8]) -> (u8, GpCommandPayload) {
-    let Ok(parsed) = WriteAttributesRequest::parse_checked(request) else {
+    let Ok(parsed) = write_attributes::Request::parse_checked(request) else {
         return malformed_write_attributes();
     };
 
-    let mut response = WriteAttributesResponse::new(Vec::new());
+    let mut response = write_attributes::Response::new(Vec::new());
     let mut valid_records = parsed.request.records.iter();
     let mut invalid_records = parsed.invalid_data_types.iter().peekable();
     let record_count = parsed.request.records.len().saturating_add(parsed.invalid_data_types.len());

@@ -7,6 +7,7 @@ use zigbee_zcl::{
     clusters::{
         Cluster as _,
         groups::{
+            self,
             CMD_ADD_GROUP,
             CMD_ADD_GROUP_IF_IDENTIFYING,
             CMD_GET_GROUP_MEMBERSHIP,
@@ -14,7 +15,6 @@ use zigbee_zcl::{
             CMD_REMOVE_GROUP,
             CMD_VIEW_GROUP,
             GroupAction,
-            GroupsCluster,
             MAX_GROUPS,
         },
     },
@@ -36,13 +36,13 @@ fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
 
 #[test]
 fn cluster_id_is_groups() {
-    let cluster = GroupsCluster::new();
+    let cluster = groups::Server::new();
     assert_eq!(cluster.cluster_id(), ClusterId::GROUPS);
 }
 
 #[test]
 fn add_group_success_and_response() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     let resp = assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001)));
     assert_eq!(status(&resp), Some(u8::from(ZclStatus::Success)));
     assert_eq!(u16_at(&resp, 1), Some(0x0001));
@@ -50,7 +50,7 @@ fn add_group_success_and_response() {
 
 #[test]
 fn add_duplicate_group_returns_duplicate_exists() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001)));
     let resp = assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001)));
     assert_eq!(status(&resp), Some(DUPLICATE_EXISTS));
@@ -58,7 +58,7 @@ fn add_duplicate_group_returns_duplicate_exists() {
 
 #[test]
 fn add_group_triggers_added_action() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x0042)));
     let action = cluster.take_action();
     assert!(matches!(action, GroupAction::Added(0x0042)), "expected Added(0x0042), got {action:?}");
@@ -68,7 +68,7 @@ fn add_group_triggers_added_action() {
 
 #[test]
 fn view_group_found_and_not_found() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A)));
 
     let found = assert_ok!(cluster.handle_command(CMD_VIEW_GROUP, &gid_payload(0x000A)));
@@ -80,7 +80,7 @@ fn view_group_found_and_not_found() {
 
 #[test]
 fn remove_group_success_and_not_found() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x0005)));
 
     let removed = assert_ok!(cluster.handle_command(CMD_REMOVE_GROUP, &gid_payload(0x0005)));
@@ -94,7 +94,7 @@ fn remove_group_success_and_not_found() {
 
 #[test]
 fn remove_all_groups_clears_and_triggers_action() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x0001)));
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x0002)));
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x0003)));
@@ -109,7 +109,7 @@ fn remove_all_groups_clears_and_triggers_action() {
 
 #[test]
 fn get_group_membership_all() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A)));
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x000B)));
 
@@ -121,7 +121,7 @@ fn get_group_membership_all() {
 
 #[test]
 fn get_group_membership_filtered() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x000A)));
     assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(0x000B)));
 
@@ -136,14 +136,14 @@ fn get_group_membership_filtered() {
 
 #[test]
 fn add_group_malformed_payload() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     let result = cluster.handle_command(CMD_ADD_GROUP, &[0x01]); // only 1 byte
     assert_eq!(result, Err(ZclStatus::MalformedCommand));
 }
 
 #[test]
 fn add_group_if_identifying_no_response() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     let resp = assert_ok!(cluster.handle_command(CMD_ADD_GROUP_IF_IDENTIFYING, &gid_payload(0x0010)));
     assert!(resp.is_empty(), "no response per spec");
     assert!(matches!(cluster.take_action(), GroupAction::None));
@@ -151,14 +151,14 @@ fn add_group_if_identifying_no_response() {
 
 #[test]
 fn add_group_external_duplicate() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_eq!(cluster.add_group_external(0x0001), u8::from(ZclStatus::Success));
     assert_eq!(cluster.add_group_external(0x0001), DUPLICATE_EXISTS);
 }
 
 #[test]
 fn group_table_full_returns_insufficient_space() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     let capacity = assert_ok!(u16::try_from(MAX_GROUPS));
     for gid in 1..=capacity {
         assert_ok!(cluster.handle_command(CMD_ADD_GROUP, &gid_payload(gid)));
@@ -170,6 +170,6 @@ fn group_table_full_returns_insufficient_space() {
 
 #[test]
 fn unsupported_command_rejected() {
-    let mut cluster = GroupsCluster::new();
+    let mut cluster = groups::Server::new();
     assert_eq!(cluster.handle_command(CommandId(0xFF), &[]), Err(ZclStatus::UnsupClusterCommand));
 }

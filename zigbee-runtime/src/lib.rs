@@ -195,11 +195,11 @@ use zigbee_zcl::{
     clusters::{
         AttributeStoreAccess,
         Cluster,
-        basic::BasicCluster,
-        identify::{ATTR_IDENTIFY_TIME, IdentifyCluster},
+        basic,
+        identify::{self, ATTR_IDENTIFY_TIME},
     },
     data_types::ZclValue,
-    foundation::reporting::{AttributeReport, ReportingEngine},
+    foundation::reporting::{self, AttributeReport},
 };
 use zigbee_zdo::network_mgmt::MgmtLeaveReq;
 
@@ -287,7 +287,7 @@ pub(crate) struct PendingZclResponse {
 /// ticked down by the device and cleared when it leaves a network.
 pub(crate) struct EndpointIdentifyCluster {
     /// The cluster's state.
-    cluster:  IdentifyCluster,
+    cluster:  identify::Server,
     /// The endpoint it belongs to.
     endpoint: u8,
 }
@@ -802,7 +802,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     /// Whether `tick()` owns sleepy-end-device parent polling.
     automatic_polling: bool,
     /// Standard clusters owned and configured by `DeviceBuilder`.
-    basic_cluster: BasicCluster,
+    basic_cluster: basic::Server,
     /// BDB layer (transitively owns ZDO → APS → NWK → MAC).
     bdb: BdbLayer<M>,
     /// The binding request whose APS snapshot the application must save before
@@ -861,7 +861,7 @@ pub struct ZigbeeDevice<M: MacDriver, R: role::DeviceRole = role::EndDevice> {
     /// Holds *every* reporting configuration — the product's own defaults as
     /// well as anything a remote client configured. Interview completion is
     /// therefore tracked separately in `remote_reporting`.
-    reporting: ReportingEngine,
+    reporting: reporting::Engine,
     /// Per-role runtime state (see [`crate::role::RoleState`]).
     ///
     /// This is where every role-specific runtime field now lives, keeping each
@@ -5871,11 +5871,11 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
 
     /// Access the reporting engine (e.g., to configure reports).
     #[inline]
-    pub const fn reporting(&self) -> &ReportingEngine { &self.reporting }
+    pub const fn reporting(&self) -> &reporting::Engine { &self.reporting }
 
     /// Mutable access to the reporting engine.
     #[inline]
-    pub const fn reporting_mut(&mut self) -> &mut ReportingEngine { &mut self.reporting }
+    pub const fn reporting_mut(&mut self) -> &mut reporting::Engine { &mut self.reporting }
 
     /// Restarts the keepalive interval of an end device.
     fn reset_end_device_keepalive(&mut self)
@@ -5889,7 +5889,7 @@ impl<M: MacDriver, R: role::DeviceRole> ZigbeeDevice<M, R> {
     /// Resets the Identify cluster of every endpoint.
     fn reset_identify_clusters(&mut self) {
         for entry in &mut self.identify_clusters {
-            entry.cluster = IdentifyCluster::new();
+            entry.cluster = identify::Server::new();
         }
     }
 
@@ -8500,7 +8500,7 @@ mod builder_cluster_tests {
             identify::{CMD_IDENTIFY, CMD_TRIGGER_EFFECT},
         },
         data_types::ZclValue,
-        frame::ZclFrame,
+        frame,
     };
 
     #[test]
@@ -8788,10 +8788,11 @@ mod builder_cluster_tests {
             dst_endpoint: 1,
             src_endpoint: 1,
         };
-        let request = ZclFrame::new_global(7, CommandId(0x55), ClusterDirection::ServerToClient, false);
+        let request = frame::Frame::new_global(7, CommandId(0x55), ClusterDirection::ServerToClient, false);
         queue_default_response(&mut device.pending_responses, route, &request.header, ZclStatus::UnsupGeneralCommand);
 
-        let response = assert_ok!(ZclFrame::parse(assert_some!(device.pending_responses.first()).zcl_data.as_slice()));
+        let response =
+            assert_ok!(frame::Frame::parse(assert_some!(device.pending_responses.first()).zcl_data.as_slice()));
         assert_eq!(response.header.direction(), ClusterDirection::ClientToServer);
     }
 }
@@ -8863,10 +8864,10 @@ mod resume_tests {
     #[cfg(feature = "router")]
     use zigbee_zcl::clusters::{Cluster, on_off::CMD_OFF};
     use zigbee_zcl::{
-        attribute::AttributeStore,
-        clusters::on_off::{CMD_ON, OnOffCluster},
+        attribute,
+        clusters::on_off::{self, CMD_ON},
         data_types::{ZclDataType, ZclValue},
-        frame::ZclFrame,
+        frame,
     };
 
     // ── Shared NWK receive path ──────────────────────────────
@@ -10085,10 +10086,10 @@ mod resume_tests {
     #[test]
     fn reporting_persistence_restores_matching_network_and_writes_on_change() {
         use crate::reporting_store::{RamReportingStore, ReportingPersistence};
-        use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
+        use zigbee_zcl::foundation::reporting::{self, ReportDirection};
 
         let temperature = |max_interval| {
-            ReportingConfig::new(
+            reporting::Config::new(
                 zigbee_zcl::AttributeId(0),
                 ZclDataType::I16,
                 ReportDirection::Send,
@@ -10160,12 +10161,12 @@ mod resume_tests {
         use zigbee_zcl::{
             clusters::{
                 Cluster as _,
-                poll_control::{ATTR_CHECK_IN_INTERVAL, PollControlCluster, PollControlConfig, PollControlState},
+                poll_control::{self, ATTR_CHECK_IN_INTERVAL},
             },
             data_types::ZclValue,
         };
 
-        const PRODUCT: PollControlConfig = PollControlConfig::DEFAULT
+        const PRODUCT: poll_control::Config = poll_control::Config::DEFAULT
             .with_check_in_interval(14400)
             .with_long_poll_interval(120)
             .with_short_poll_interval(1)
@@ -10183,7 +10184,7 @@ mod resume_tests {
         assert_ok!(security.store(&commissioned_state()));
 
         let mut device = assert_ok!(joined(&mut security));
-        let mut poll = PollControlCluster::with_config(PRODUCT);
+        let mut poll = poll_control::Server::with_config(PRODUCT);
         let mut persistence = ReportingPersistence::new(RamReportingStore::new());
         assert_eq!(persistence.restore_with(&mut device, Some(&mut poll)), Ok(0));
         // Defaults are not written; a coordinator write is, once.
@@ -10196,7 +10197,7 @@ mod resume_tests {
         // Reboot on the same network: restored.
         let store = mem::take(persistence.store_mut());
         let mut rebooted = assert_ok!(joined(&mut security));
-        let mut fresh = PollControlCluster::with_config(PRODUCT);
+        let mut fresh = poll_control::Server::with_config(PRODUCT);
         let mut rebooted_persistence = ReportingPersistence::new(store);
         assert_eq!(rebooted_persistence.restore_with(&mut rebooted, Some(&mut fresh)), Ok(0));
         assert_eq!(fresh.state(), changed);
@@ -10205,7 +10206,7 @@ mod resume_tests {
         // A product with tighter limits refuses the stored state.
         let strict_store = mem::take(rebooted_persistence.store_mut());
         let mut strict_device = assert_ok!(joined(&mut security));
-        let mut strict = PollControlCluster::with_config(PRODUCT.with_check_in_interval_min(9600));
+        let mut strict = poll_control::Server::with_config(PRODUCT.with_check_in_interval_min(9600));
         let mut strict_persistence = ReportingPersistence::new(strict_store);
         assert_ok!(strict_persistence.restore_with(&mut strict_device, Some(&mut strict)));
         assert_eq!(strict.state().check_in_interval, 14400);
@@ -10217,10 +10218,10 @@ mod resume_tests {
         let mut foreign_security = RamSecurityStateStore::new();
         assert_ok!(foreign_security.store(&foreign_state));
         let mut foreign = assert_ok!(joined(&mut foreign_security));
-        let mut other = PollControlCluster::with_config(PRODUCT);
+        let mut other = poll_control::Server::with_config(PRODUCT);
         let mut foreign_persistence = ReportingPersistence::new(foreign_store);
         assert_ok!(foreign_persistence.restore_with(&mut foreign, Some(&mut other)));
-        assert_eq!(other.state(), PollControlState::new(14400, 40, 120, 1));
+        assert_eq!(other.state(), poll_control::State::new(14400, 40, 120, 1));
     }
 
     /// A device holding a prepared (not yet committed) Bind response.
@@ -10593,10 +10594,10 @@ mod resume_tests {
         device.mac_mut().clear_tx_history();
         store.fail_replay = true;
 
-        let mut on_off = OnOffCluster::new();
+        let mut on_off = on_off::Server::new();
         assert_ok!(Cluster::handle_command(&mut on_off, CMD_ON, &[]));
         let request =
-            ZclFrame::new_cluster_specific(0x52, CMD_OFF, zigbee_zcl::ClusterDirection::ClientToServer, false);
+            frame::Frame::new_cluster_specific(0x52, CMD_OFF, zigbee_zcl::ClusterDirection::ClientToServer, false);
         let mut zcl = [0_u8; 16];
         let zcl_len = assert_ok!(request.serialize(&mut zcl));
         // NWK floors are RAM-only, so the durable replay commit that gates
@@ -11374,9 +11375,10 @@ mod resume_tests {
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
         device.mac_mut().clear_tx_history();
 
-        let mut on_off = OnOffCluster::new();
+        let mut on_off = on_off::Server::new();
         assert!(!on_off.is_on());
-        let request = ZclFrame::new_cluster_specific(0x52, CMD_ON, zigbee_zcl::ClusterDirection::ClientToServer, false);
+        let request =
+            frame::Frame::new_cluster_specific(0x52, CMD_ON, zigbee_zcl::ClusterDirection::ClientToServer, false);
         let mut zcl = [0_u8; 16];
         let zcl_len = assert_ok!(request.serialize(&mut zcl));
         let aps = assert_some!(aps_unicast_payload(
@@ -12438,14 +12440,14 @@ mod resume_tests {
 
     /// Four 30-character string attributes, each configured to report on
     /// change: 34 bytes per record, so at most two fit one APS payload.
-    fn wide_report_store(device: &mut ZigbeeDevice<mock::Mac>) -> Option<AttributeStore<4>> {
+    fn wide_report_store(device: &mut ZigbeeDevice<mock::Mac>) -> Option<attribute::Store<4>> {
         use zigbee_zcl::{
-            attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+            attribute,
             data_types::{ZclDataType, ZclValue},
-            foundation::reporting::{ReportDirection, ReportingConfig},
+            foundation::reporting::{self, ReportDirection},
         };
 
-        let mut store = AttributeStore::new();
+        let mut store = attribute::Store::new();
         for (id, first) in (0..4_u16).zip(0_u8..) {
             let mut text = heapless::Vec::new();
             for n in 0..30_u8 {
@@ -12453,10 +12455,10 @@ mod resume_tests {
             }
             store
                 .register(
-                    AttributeDefinition::new(
+                    attribute::Definition::new(
                         zigbee_zcl::AttributeId(id),
                         ZclDataType::CharString,
-                        AttributeAccess::ReadOnly,
+                        attribute::Access::ReadOnly,
                         "wide",
                     ),
                     ZclValue::CharString(text),
@@ -12467,7 +12469,7 @@ mod resume_tests {
                 .configure_for_cluster(
                     1,
                     REPORT_TEST_CLUSTER,
-                    ReportingConfig::new(
+                    reporting::Config::new(
                         zigbee_zcl::AttributeId(id),
                         ZclDataType::CharString,
                         ReportDirection::Send,
@@ -12758,7 +12760,7 @@ mod resume_tests {
     /// the CIE written to `IAS_CIE_Address` (ZCL r8 §8.2.2.3.1).
     #[test]
     fn ias_zone_enrolls_only_on_a_response_from_its_cie() {
-        use zigbee_zcl::clusters::ias_zone::{CMD_ZONE_ENROLL_RESPONSE, IasZoneCluster, ZONE_TYPE_CONTACT_SWITCH};
+        use zigbee_zcl::clusters::ias_zone::{self, CMD_ZONE_ENROLL_RESPONSE, ZONE_TYPE_CONTACT_SWITCH};
 
         let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, crate::DeviceId::IAS_ZONE, |endpoint| {
@@ -12768,10 +12770,10 @@ mod resume_tests {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
-        let mut zone = IasZoneCluster::new(ZONE_TYPE_CONTACT_SWITCH);
+        let mut zone = ias_zone::Server::new(ZONE_TYPE_CONTACT_SWITCH);
         zone.set_cie_address(u64::from_le_bytes(COORDINATOR_IEEE));
         let enroll = |receiver: &mut ZigbeeDevice<mock::Mac>,
-                      zone_server: &mut IasZoneCluster,
+                      zone_server: &mut ias_zone::Server,
                       source: (ShortAddress, [u8; 8]),
                       counter: u8| {
             let mut clusters = [crate::ClusterRef { endpoint: 1, cluster: zone_server }];
@@ -12804,9 +12806,9 @@ mod resume_tests {
         use zigbee_zcl::{
             clusters::{
                 Cluster as _,
-                groups::{CMD_ADD_GROUP, GroupsCluster},
-                on_off::{ATTR_ON_OFF, CMD_OFF, CMD_ON, OnOffCluster},
-                scenes::{CMD_RECALL_SCENE, CMD_STORE_SCENE, ScenesCluster},
+                groups::{self, CMD_ADD_GROUP},
+                on_off::{self, ATTR_ON_OFF, CMD_OFF, CMD_ON},
+                scenes::{self, CMD_RECALL_SCENE, CMD_STORE_SCENE},
             },
             data_types::ZclValue,
         };
@@ -12823,14 +12825,14 @@ mod resume_tests {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
-        let mut groups = GroupsCluster::new();
-        let mut scenes = ScenesCluster::new();
-        let mut on_off = OnOffCluster::new();
+        let mut groups = groups::Server::new();
+        let mut scenes = scenes::Server::new();
+        let mut on_off = on_off::Server::new();
         let mut counter = 1_u8;
         let mut send = |receiver: &mut ZigbeeDevice<mock::Mac>,
-                        groups_server: &mut GroupsCluster,
-                        scenes_server: &mut ScenesCluster,
-                        on_off_server: &mut OnOffCluster,
+                        groups_server: &mut groups::Server,
+                        scenes_server: &mut scenes::Server,
+                        on_off_server: &mut on_off::Server,
                         cluster: u16,
                         command: u8,
                         args: &[u8]| {
@@ -12847,7 +12849,7 @@ mod resume_tests {
             counter += 1;
             block_on(receiver.process_incoming(&indication(frame), &mut clusters));
         };
-        let on = |cluster: &OnOffCluster| cluster.attributes().get(ATTR_ON_OFF).cloned();
+        let on = |cluster: &on_off::Server| cluster.attributes().get(ATTR_ON_OFF).cloned();
         let scenes_id = crate::ClusterId::SCENES.0;
         let on_off_id = crate::ClusterId::ON_OFF.0;
 
@@ -12877,7 +12879,7 @@ mod resume_tests {
     #[test]
     #[cfg(feature = "groups")]
     fn zcl_group_membership_drives_aps_group_delivery() {
-        use zigbee_zcl::clusters::groups::{CMD_ADD_GROUP, CMD_REMOVE_ALL_GROUPS, CMD_REMOVE_GROUP, GroupsCluster};
+        use zigbee_zcl::clusters::groups::{self, CMD_ADD_GROUP, CMD_REMOVE_ALL_GROUPS, CMD_REMOVE_GROUP};
         let mut device = ZigbeeDevice::builder(mock::Mac::new(IEEE_ADDRESS))
             .endpoint(1, 0x0104, crate::DeviceId::ON_OFF_LIGHT, |endpoint| {
                 endpoint.cluster_server(crate::ClusterId::IDENTIFY).cluster_server(crate::ClusterId::GROUPS)
@@ -12889,14 +12891,14 @@ mod resume_tests {
         let mut store = RamSecurityStateStore::new();
         assert_ok!(store.store(&commissioned_state()));
         assert_ok!(block_on(device.start_or_resume_with_security_store(&mut store)));
-        let mut groups_1 = GroupsCluster::new();
-        let mut groups_2 = GroupsCluster::new();
+        let mut groups_1 = groups::Server::new();
+        let mut groups_2 = groups::Server::new();
         let zero = Some(ZclValue::U16(0));
         let five = Some(ZclValue::U16(5));
         let mut counter = 1_u8;
         let mut send = |receiver: &mut ZigbeeDevice<mock::Mac>,
-                        first_groups: &mut GroupsCluster,
-                        second_groups: &mut GroupsCluster,
+                        first_groups: &mut groups::Server,
+                        second_groups: &mut groups::Server,
                         make_frame: &dyn Fn(u8) -> Option<zigbee_mac::MacFrame>| {
             let mut clusters = [crate::ClusterRef { endpoint: 1, cluster: first_groups }, crate::ClusterRef {
                 endpoint: 2,
@@ -13415,10 +13417,10 @@ mod resume_tests {
 
         // A secured genOnOff.off reaches endpoint 1, changes the actuator, and
         // emits the command-0x0B Success Default Response expected by ZiGate.
-        let mut on_off = OnOffCluster::new();
+        let mut on_off = on_off::Server::new();
         assert_ok!(Cluster::handle_command(&mut on_off, CMD_ON, &[]));
         let zcl_request =
-            ZclFrame::new_cluster_specific(0x52, CMD_OFF, zigbee_zcl::ClusterDirection::ClientToServer, false);
+            frame::Frame::new_cluster_specific(0x52, CMD_OFF, zigbee_zcl::ClusterDirection::ClientToServer, false);
         let mut zcl_bytes = [0_u8; 16];
         let zcl_len = assert_ok!(zcl_request.serialize(&mut zcl_bytes));
         let on_off_request = assert_some!(aps_unicast_payload(
@@ -13451,7 +13453,7 @@ mod resume_tests {
         assert_eq!(on_off_aps.src_endpoint, Some(1));
         assert_eq!(on_off_aps.dst_endpoint, Some(1));
         let zcl = assert_ok!(
-            ZclFrame::parse(assert_some!(on_off_response.get(on_off_consumed..))),
+            frame::Frame::parse(assert_some!(on_off_response.get(on_off_consumed..))),
             "On/Off Default Response parses"
         );
         assert_eq!(zcl.header.seq_number, 0x52);
@@ -14673,7 +14675,7 @@ mod parent_router_tests {
     };
     use zigbee_types::{IeeeAddress, MacAddress, PanId, ShortAddress};
     #[cfg(feature = "green-power-sink")]
-    use zigbee_zcl::clusters::on_off::OnOffCluster;
+    use zigbee_zcl::clusters::on_off;
     use zigbee_zdo::parent_annce::{APS_PARENT_ANNOUNCE_BASE_TIMER_SECS, APS_PARENT_ANNOUNCE_JITTER_MAX_SECS};
 
     const PAN: PanId = PanId::new(0x1234);
@@ -15464,7 +15466,7 @@ mod parent_router_tests {
     #[cfg(feature = "green-power-sink")]
     fn gp_combo_process(
         router: &mut ZigbeeDevice<mock::Mac, Router>,
-        on_off: &mut OnOffCluster,
+        on_off: &mut on_off::Server,
         frame: &McpsDataIndication,
     ) -> Option<StackEvent> {
         let mut clusters = [ClusterRef { endpoint: 1, cluster: on_off }];
@@ -15549,7 +15551,7 @@ mod parent_router_tests {
     #[cfg(feature = "green-power-sink")]
     fn gp_combo_commission(
         router: &mut ZigbeeDevice<mock::Mac, Router>,
-        on_off: &mut OnOffCluster,
+        on_off: &mut on_off::Server,
         coordinator: &mut ZigbeeDevice<mock::Mac, Router>,
     ) {
         use zigbee_gp::{
@@ -15617,7 +15619,7 @@ mod parent_router_tests {
         assert_eq!(restored.frame_counter, 12);
         let alias = derive_alias(&GpdId::SrcId(GP_COMBO_SRC));
         assert!(rebooted.bdb.zdo().aps().group_member_endpoints(alias).contains(&242));
-        let mut light = OnOffCluster::new();
+        let mut light = on_off::Server::new();
         assert!(gp_combo_process(&mut rebooted, &mut light, toggle).is_none());
         assert!(!light.is_on());
         // The very next press is accepted and journalled (a compact counter
@@ -15642,7 +15644,7 @@ mod parent_router_tests {
     #[test]
     fn gp_combo_commissions_a_switch_and_toggles_the_local_light() {
         let mut router = gp_combo_router();
-        let mut on_off = OnOffCluster::new();
+        let mut on_off = on_off::Server::new();
         let mut coordinator = assert_some!(centralized_coordinator());
         gp_combo_commission(&mut router, &mut on_off, &mut coordinator);
 

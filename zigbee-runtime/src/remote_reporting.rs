@@ -8,7 +8,7 @@
 //! return to bounded long polling.
 //!
 //! That question cannot be answered from
-//! [`ReportingEngine`](zigbee_zcl::foundation::reporting::ReportingEngine):
+//! [`reporting::Engine`](zigbee_zcl::foundation::reporting::Engine):
 //! the engine holds *every* configuration, including the local defaults a
 //! product installs itself through
 //! [`ApplicationProfile::configure_default_reporting`](crate::profile::ApplicationProfile::configure_default_reporting)

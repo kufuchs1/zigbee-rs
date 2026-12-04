@@ -3,7 +3,7 @@
 use crate::{
     AttributeId,
     ZclStatus,
-    attribute::AttributeStore,
+    attribute,
     clusters::AttributeStoreAccess,
     data_types::{ZclDataType, ZclValue, is_analog_type},
     foundation::PayloadWriter,
@@ -47,13 +47,8 @@ const impl From<ReportDirection> for u8 {
 
 /// Reporting configuration for a single attribute.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingConfig`; the rename belongs to a follow-up \
-              change"
-)]
 #[non_exhaustive]
-pub struct ReportingConfig {
+pub struct Config {
     /// The attribute reported.
     pub attribute_id:      AttributeId,
     /// The attribute's data type (`NoData` for a Receive configuration).
@@ -74,7 +69,7 @@ pub struct ReportingConfig {
 #[non_exhaustive]
 pub struct ConfigureReportingRequest {
     /// The configuration records, in request order.
-    pub configs: heapless::Vec<ReportingConfig, MAX_REPORT_CONFIGS>,
+    pub configs: heapless::Vec<Config, MAX_REPORT_CONFIGS>,
 }
 
 /// A single status record in the Configure Reporting Response.
@@ -139,7 +134,7 @@ struct ReportState {
     /// The cluster of the reported attribute.
     cluster_id: u16,
     /// The reporting configuration.
-    config:     ReportingConfig,
+    config:     Config,
     /// Seconds elapsed since the last report was sent.
     elapsed:    u16,
     /// The endpoint of the reported attribute.
@@ -152,12 +147,7 @@ struct ReportState {
 
 /// Engine that tracks configured reports and decides when to generate them.
 #[derive(Debug)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `reporting::ReportingEngine`; the rename belongs to a follow-up \
-              change"
-)]
-pub struct ReportingEngine {
+pub struct Engine {
     /// The configured reports, in configuration order.
     states: heapless::Vec<ReportState, MAX_REPORT_CONFIGS>,
 }
@@ -195,7 +185,7 @@ pub struct ReadReportingConfigResponseRecord {
     /// The attribute whose configuration is read.
     pub attribute_id: AttributeId,
     /// Present only when status == Success and direction == Send.
-    pub config:       Option<ReportingConfig>,
+    pub config:       Option<Config>,
     /// The direction of the configuration.
     pub direction:    ReportDirection,
     /// The outcome of the read.
@@ -282,7 +272,7 @@ impl ConfigureReportingRequest {
         let mut configs = heapless::Vec::new();
         let mut rest = data;
         while !rest.is_empty() {
-            let (config, consumed) = ReportingConfig::parse_record(rest)?;
+            let (config, consumed) = Config::parse_record(rest)?;
             rest = rest.get(consumed..)?;
             configs.push(config).ok()?;
         }
@@ -290,7 +280,7 @@ impl ConfigureReportingRequest {
     }
 }
 
-impl ReportingConfig {
+impl Config {
     /// Serialize this configuration as one Configure Reporting attribute
     /// record (the exact inverse of [`parse_record`](Self::parse_record)).
     ///
@@ -405,12 +395,12 @@ impl ReportState {
     }
 }
 
-impl Default for ReportingEngine {
+impl Default for Engine {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
-impl ReportingEngine {
+impl Engine {
     /// Check reports for a cluster using a type-erased attribute store (trait
     /// object).
     ///
@@ -453,7 +443,7 @@ impl ReportingEngine {
     /// Check all configured reports and generate a `ReportAttributes` payload
     /// if any reports are due.
     #[inline]
-    pub fn check_and_report<const N: usize>(&mut self, store: &AttributeStore<N>) -> Option<ReportAttributes> {
+    pub fn check_and_report<const N: usize>(&mut self, store: &attribute::Store<N>) -> Option<ReportAttributes> {
         self.check_and_report_filtered(None, None, store)
     }
 
@@ -464,7 +454,7 @@ impl ReportingEngine {
         &mut self,
         endpoint: u8,
         cluster_id: u16,
-        store: &AttributeStore<N>,
+        store: &attribute::Store<N>,
     ) -> Option<ReportAttributes> {
         self.check_and_report_filtered(Some(endpoint), Some(cluster_id), store)
     }
@@ -476,7 +466,7 @@ impl ReportingEngine {
         &mut self,
         filter_ep: Option<u8>,
         filter_cluster: Option<u16>,
-        store: &AttributeStore<N>,
+        store: &attribute::Store<N>,
     ) -> Option<ReportAttributes> {
         // As many reports as configurations.
         let mut reports: heapless::Vec<AttributeReport, MAX_REPORT_CONFIGS> = heapless::Vec::new();
@@ -520,7 +510,7 @@ impl ReportingEngine {
     /// Every stored configuration as `(endpoint, cluster_id, config)`, in
     /// insertion order. Used to snapshot the engine for persistence.
     #[inline]
-    pub fn configs(&self) -> impl Iterator<Item = (u8, u16, &ReportingConfig)> {
+    pub fn configs(&self) -> impl Iterator<Item = (u8, u16, &Config)> {
         self.states.iter().map(|state| (state.endpoint, state.cluster_id, &state.config))
     }
 
@@ -531,9 +521,7 @@ impl ReportingEngine {
     /// `InsufficientSpace` when [`MAX_REPORT_CONFIGS`] other configurations
     /// are stored.
     #[inline]
-    pub fn configure(&mut self, config: ReportingConfig) -> Result<(), ZclStatus> {
-        self.configure_for_cluster(0, 0, config)
-    }
+    pub fn configure(&mut self, config: Config) -> Result<(), ZclStatus> { self.configure_for_cluster(0, 0, config) }
 
     /// Add or replace a reporting configuration for a specific cluster.
     ///
@@ -542,12 +530,7 @@ impl ReportingEngine {
     /// `InsufficientSpace` when [`MAX_REPORT_CONFIGS`] other configurations
     /// are stored.
     #[inline]
-    pub fn configure_for_cluster(
-        &mut self,
-        endpoint: u8,
-        cluster_id: u16,
-        config: ReportingConfig,
-    ) -> Result<(), ZclStatus> {
+    pub fn configure_for_cluster(&mut self, endpoint: u8, cluster_id: u16, config: Config) -> Result<(), ZclStatus> {
         // Replace existing config for the same attribute on the same cluster
         for state in &mut self.states {
             if state.endpoint == endpoint
@@ -606,7 +589,7 @@ impl ReportingEngine {
         cluster_id: u16,
         direction: ReportDirection,
         attr_id: AttributeId,
-    ) -> Option<&ReportingConfig> {
+    ) -> Option<&Config> {
         self.states
             .iter()
             .find(|state| {
@@ -695,7 +678,7 @@ impl ReadReportingConfigResponseRecord {
     #[must_use = "the value is only built"]
     pub const fn new(
         attribute_id: AttributeId,
-        config: Option<ReportingConfig>,
+        config: Option<Config>,
         direction: ReportDirection,
         status: ZclStatus,
         timeout: Option<u16>,
@@ -753,12 +736,12 @@ impl ReadReportingConfigResponseRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attribute::{AttributeAccess, AttributeDefinition};
+    use crate::attribute;
 
     /// A Send configuration of U16 attribute `attribute_id`: 1 s minimum,
     /// 60 s maximum, a change of 1.
-    const fn config(attribute_id: u16) -> ReportingConfig {
-        ReportingConfig {
+    const fn config(attribute_id: u16) -> Config {
+        Config {
             attribute_id:      AttributeId(attribute_id),
             data_type:         ZclDataType::U16,
             direction:         ReportDirection::Send,
@@ -801,22 +784,22 @@ mod tests {
 
     /// An engine reporting attribute 0 of endpoint 1, cluster 0x0402 with
     /// the intervals `min` and `max`, and the store holding it (100).
-    fn fixture(min: u16, max: u16) -> (ReportingEngine, AttributeStore<1>) {
+    fn fixture(min: u16, max: u16) -> (Engine, attribute::Store<1>) {
         let mut cfg = config(0);
         cfg.min_interval = min;
         cfg.max_interval = max;
-        let mut engine = ReportingEngine::new();
+        let mut engine = Engine::new();
         assert_eq!(engine.configure_for_cluster(1, 0x0402, cfg), Ok(()));
-        let mut store = AttributeStore::new();
+        let mut store = attribute::Store::new();
         let measured =
-            AttributeDefinition::new(AttributeId(0), ZclDataType::U16, AttributeAccess::Reportable, "measured");
+            attribute::Definition::new(AttributeId(0), ZclDataType::U16, attribute::Access::Reportable, "measured");
         assert_eq!(store.register(measured, ZclValue::U16(100)), Ok(()));
         (engine, store)
     }
 
     /// Whether a report of endpoint 1, cluster 0x0402 is due, through the
     /// type-erased path when `dynamic`.
-    fn reports_due(engine: &mut ReportingEngine, store: &AttributeStore<1>, dynamic: bool) -> bool {
+    fn reports_due(engine: &mut Engine, store: &attribute::Store<1>, dynamic: bool) -> bool {
         if dynamic {
             let mut out = heapless::Vec::new();
             engine.check_and_collect_dyn(1, 0x0402, store, &mut out);
@@ -905,7 +888,7 @@ mod tests {
 
     #[test]
     fn reporting_overflow_is_explicit() {
-        let mut engine = ReportingEngine::new();
+        let mut engine = Engine::new();
         let max = assert_ok!(u16::try_from(MAX_REPORT_CONFIGS));
         for index in 0..max {
             assert_eq!(engine.configure_for_cluster(1, index, config(index)), Ok(()));
@@ -1026,7 +1009,7 @@ mod tests {
 
     #[test]
     fn reporting_record_encode_is_the_inverse_of_parse() {
-        let send = ReportingConfig {
+        let send = Config {
             attribute_id:      AttributeId(0),
             data_type:         ZclDataType::I16,
             direction:         ReportDirection::Send,
@@ -1034,8 +1017,8 @@ mod tests {
             min_interval:      30,
             reportable_change: Some(ZclValue::I16(50)),
         };
-        let digital = ReportingConfig { data_type: ZclDataType::Bool, reportable_change: None, ..send };
-        let receive = ReportingConfig {
+        let digital = Config { data_type: ZclDataType::Bool, reportable_change: None, ..send };
+        let receive = Config {
             attribute_id:      AttributeId(7),
             data_type:         ZclDataType::NoData,
             direction:         ReportDirection::Receive,
@@ -1047,7 +1030,7 @@ mod tests {
             let mut buf = [0_u8; 16];
             let len = assert_some!(config.encode_record(&mut buf));
             assert_eq!(len, expected_len);
-            let (parsed, consumed) = assert_some!(ReportingConfig::parse_record(assert_some!(buf.get(..len))));
+            let (parsed, consumed) = assert_some!(Config::parse_record(assert_some!(buf.get(..len))));
             assert_eq!(consumed, len);
             assert_eq!(parsed.direction, config.direction);
             assert_eq!(parsed.attribute_id, config.attribute_id);
@@ -1070,7 +1053,7 @@ mod tests {
 
     #[test]
     fn engine_lists_every_configuration_in_insertion_order() {
-        let mut engine = ReportingEngine::new();
+        let mut engine = Engine::new();
         assert_ok!(engine.configure_for_cluster(1, 0x0402, config(0)));
         assert_ok!(engine.configure_for_cluster(2, 0x0405, config(1)));
         let mut replacement = config(0);

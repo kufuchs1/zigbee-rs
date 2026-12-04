@@ -9,7 +9,7 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    attribute,
     clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
@@ -47,13 +47,8 @@ const MIN_LONG_POLL_INTERVAL: u32 = 4;
 /// (for example its parent child-timeout or bounded sleep), and a
 /// `SetLongPollInterval` above it is refused with `INVALID_VALUE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::poll_control::PollControlConfig`; the rename belongs to a follow-up \
-              change"
-)]
 #[non_exhaustive]
-pub struct PollControlConfig {
+pub struct Config {
     /// `CheckInInterval`; 0 disables check-ins.
     pub check_in_interval:         u32,
     /// `CheckInIntervalMin`: the shortest `CheckInInterval` a client may set.
@@ -76,7 +71,7 @@ pub struct PollControlConfig {
     pub short_poll_interval:       u16,
 }
 
-impl PollControlConfig {
+impl Config {
     /// The cluster's historical defaults: 1 h check-in, 6 s long poll,
     /// 1 s short poll, 10 s fast-poll timeout, no product minimums.
     pub const DEFAULT: Self = Self {
@@ -185,7 +180,7 @@ impl PollControlConfig {
     }
 }
 
-impl Default for PollControlConfig {
+impl Default for Config {
     #[inline]
     fn default() -> Self { Self::DEFAULT }
 }
@@ -196,13 +191,8 @@ impl Default for PollControlConfig {
 /// `LongPollInterval` and `ShortPollInterval` by command; products persist
 /// them across a reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::poll_control::PollControlState`; the rename belongs to a follow-up \
-              change"
-)]
 #[non_exhaustive]
-pub struct PollControlState {
+pub struct State {
     /// `CheckInInterval`.
     pub check_in_interval:   u32,
     /// `FastPollTimeout`.
@@ -213,7 +203,7 @@ pub struct PollControlState {
     pub short_poll_interval: u16,
 }
 
-impl PollControlState {
+impl State {
     /// Encoded length: two little-endian `u32` and two `u16`.
     pub const ENCODED_LEN: usize = 12;
 
@@ -258,7 +248,7 @@ impl PollControlState {
 }
 
 /// A client's fast-poll decision, for products that run their own poll
-/// timing instead of [`PollControlCluster::tick`].
+/// timing instead of [`Server::tick`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FastPollEvent {
@@ -274,14 +264,9 @@ pub enum FastPollEvent {
 }
 
 /// Poll Control cluster implementation.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::poll_control::PollControlCluster`; the rename belongs to a follow-up \
-              change"
-)]
-pub struct PollControlCluster {
+pub struct Server {
     /// The product's power-on values and limits.
-    config:              PollControlConfig,
+    config:              Config,
     /// Latest unconsumed client fast-poll decision.
     fast_poll_event:     Option<FastPollEvent>,
     /// Remaining fast-poll ticks (quarter-seconds).
@@ -289,17 +274,17 @@ pub struct PollControlCluster {
     /// Whether the device is fast-polling.
     fast_polling:        bool,
     /// The cluster's attributes.
-    store:               AttributeStore<7>,
+    store:               attribute::Store<7>,
     /// Ticks since last check-in (1 tick = 1 quarter-second = 250ms).
     ticks_since_checkin: u32,
 }
 
-impl Default for PollControlCluster {
+impl Default for Server {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
-impl PollControlCluster {
+impl Server {
     /// `CheckInInterval` in quarter-seconds; 0 = check-ins disabled.
     #[inline]
     #[must_use = "the interval is only read"]
@@ -379,20 +364,20 @@ impl PollControlCluster {
     #[must_use = "the interval is only read"]
     pub fn long_poll_interval_qs(&self) -> u32 { self.u32_attr(ATTR_LONG_POLL_INTERVAL) }
 
-    /// A server with the historical defaults ([`PollControlConfig::DEFAULT`]).
+    /// A server with the historical defaults ([`Config::DEFAULT`]).
     #[inline]
     #[must_use = "the cluster is only built"]
-    pub const fn new() -> Self { Self::with_config(PollControlConfig::DEFAULT) }
+    pub const fn new() -> Self { Self::with_config(Config::DEFAULT) }
 
     /// Apply persisted client-changeable values.
     ///
     /// The values are validated together against this product's limits
-    /// (the same ranges and orderings [`PollControlConfig::is_valid`]
+    /// (the same ranges and orderings [`Config::is_valid`]
     /// enforces); an inconsistent or out-of-range state is refused and the
     /// cluster keeps its current values. Returns whether it was applied.
     #[inline]
-    pub fn restore_state(&mut self, state: PollControlState) -> bool {
-        let candidate = PollControlConfig {
+    pub fn restore_state(&mut self, state: State) -> bool {
+        let candidate = Config {
             check_in_interval: state.check_in_interval,
             fast_poll_timeout: state.fast_poll_timeout,
             long_poll_interval: state.long_poll_interval,
@@ -456,11 +441,11 @@ impl PollControlCluster {
     #[must_use = "the interval is only read"]
     pub fn short_poll_interval_qs(&self) -> u16 { self.u16_attr(ATTR_SHORT_POLL_INTERVAL) }
 
-    /// Current client-changeable values; see [`PollControlState`].
+    /// Current client-changeable values; see [`State`].
     #[inline]
     #[must_use = "the state is only read"]
-    pub fn state(&self) -> PollControlState {
-        PollControlState {
+    pub fn state(&self) -> State {
+        State {
             check_in_interval:   self.u32_attr(ATTR_CHECK_IN_INTERVAL),
             fast_poll_timeout:   self.u16_attr(ATTR_FAST_POLL_TIMEOUT),
             long_poll_interval:  self.u32_attr(ATTR_LONG_POLL_INTERVAL),
@@ -489,7 +474,7 @@ impl PollControlCluster {
         // Check-in interval countdown
         let check_in_interval = match self.store.get(ATTR_CHECK_IN_INTERVAL) {
             Some(&ZclValue::U32(interval)) => interval,
-            _ => PollControlConfig::DEFAULT.check_in_interval,
+            _ => Config::DEFAULT.check_in_interval,
         };
         if check_in_interval == 0 {
             return false; // disabled
@@ -527,17 +512,17 @@ impl PollControlCluster {
     }
 
     /// A server with product power-on values and limits. An invalid
-    /// configuration (see [`PollControlConfig::is_valid`]) is a product bug;
+    /// configuration (see [`Config::is_valid`]) is a product bug;
     /// callers should check it at compile time.
     #[inline]
     #[must_use = "the cluster is only built"]
-    pub const fn with_config(config: PollControlConfig) -> Self {
+    pub const fn with_config(config: Config) -> Self {
         Self {
             config,
             fast_poll_event: None,
             fast_poll_remaining: 0,
             fast_polling: false,
-            store: AttributeStore::from_array(attributes(&config)),
+            store: attribute::Store::from_array(attributes(&config)),
             ticks_since_checkin: 0,
         }
     }
@@ -545,9 +530,9 @@ impl PollControlCluster {
 
 /// Attribute writes go through the cluster so range/ordering rules are
 /// enforced (`INVALID_VALUE`), not just the data type.
-impl AttributeStoreMutAccess for PollControlCluster {
+impl AttributeStoreMutAccess for Server {
     #[inline]
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> { self.store.find(id) }
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { self.store.find(id) }
 
     #[inline]
     fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
@@ -565,7 +550,7 @@ impl AttributeStoreMutAccess for PollControlCluster {
     }
 }
 
-impl Cluster for PollControlCluster {
+impl Cluster for Server {
     #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
@@ -635,67 +620,67 @@ impl Cluster for PollControlCluster {
 
 /// The attributes of a new cluster with the power-on values of `config`, in
 /// registration order.
-const fn attributes(config: &PollControlConfig) -> [AttributeValue; 7] {
+const fn attributes(config: &Config) -> [attribute::Value; 7] {
     [
-        AttributeValue {
-            definition: AttributeDefinition::new(
+        attribute::Value {
+            definition: attribute::Definition::new(
                 ATTR_CHECK_IN_INTERVAL,
                 ZclDataType::U32,
-                AttributeAccess::ReadWrite,
+                attribute::Access::ReadWrite,
                 "CheckInInterval",
             ),
             value:      ZclValue::U32(config.check_in_interval),
         },
-        AttributeValue {
-            definition: AttributeDefinition::new(
+        attribute::Value {
+            definition: attribute::Definition::new(
                 ATTR_LONG_POLL_INTERVAL,
                 ZclDataType::U32,
-                AttributeAccess::ReadOnly,
+                attribute::Access::ReadOnly,
                 "LongPollInterval",
             ),
             value:      ZclValue::U32(config.long_poll_interval),
         },
-        AttributeValue {
-            definition: AttributeDefinition::new(
+        attribute::Value {
+            definition: attribute::Definition::new(
                 ATTR_SHORT_POLL_INTERVAL,
                 ZclDataType::U16,
-                AttributeAccess::ReadOnly,
+                attribute::Access::ReadOnly,
                 "ShortPollInterval",
             ),
             value:      ZclValue::U16(config.short_poll_interval),
         },
-        AttributeValue {
-            definition: AttributeDefinition::new(
+        attribute::Value {
+            definition: attribute::Definition::new(
                 ATTR_FAST_POLL_TIMEOUT,
                 ZclDataType::U16,
-                AttributeAccess::ReadWrite,
+                attribute::Access::ReadWrite,
                 "FastPollTimeout",
             ),
             value:      ZclValue::U16(config.fast_poll_timeout),
         },
-        AttributeValue {
-            definition: AttributeDefinition::new(
+        attribute::Value {
+            definition: attribute::Definition::new(
                 ATTR_CHECK_IN_INTERVAL_MIN,
                 ZclDataType::U32,
-                AttributeAccess::ReadOnly,
+                attribute::Access::ReadOnly,
                 "CheckInIntervalMin",
             ),
             value:      ZclValue::U32(config.check_in_interval_min),
         },
-        AttributeValue {
-            definition: AttributeDefinition::new(
+        attribute::Value {
+            definition: attribute::Definition::new(
                 ATTR_LONG_POLL_INTERVAL_MIN,
                 ZclDataType::U32,
-                AttributeAccess::ReadOnly,
+                attribute::Access::ReadOnly,
                 "LongPollIntervalMin",
             ),
             value:      ZclValue::U32(config.long_poll_interval_min),
         },
-        AttributeValue {
-            definition: AttributeDefinition::new(
+        attribute::Value {
+            definition: attribute::Definition::new(
                 ATTR_FAST_POLL_TIMEOUT_MAX,
                 ZclDataType::U16,
-                AttributeAccess::ReadOnly,
+                attribute::Access::ReadOnly,
                 "FastPollTimeoutMax",
             ),
             value:      ZclValue::U16(config.fast_poll_timeout_max),
@@ -710,7 +695,7 @@ mod tests {
     /// The answer of a command that has no response payload.
     const DONE: Result<heapless::Vec<u8, 64>, ZclStatus> = Ok(heapless::Vec::new());
 
-    const PRODUCT: PollControlConfig = PollControlConfig {
+    const PRODUCT: Config = Config {
         check_in_interval:         14_400,
         check_in_interval_min:     480,
         check_in_response_timeout: 32,
@@ -723,11 +708,11 @@ mod tests {
     };
 
     /// The value of attribute `id` of `cluster`.
-    fn get(cluster: &PollControlCluster, id: AttributeId) -> Option<ZclValue> { cluster.attributes().get(id).cloned() }
+    fn get(cluster: &Server, id: AttributeId) -> Option<ZclValue> { cluster.attributes().get(id).cloned() }
 
     #[test]
     fn check_in_response_zero_timeout_uses_fast_poll_timeout_attribute() {
-        let mut cluster = PollControlCluster::new();
+        let mut cluster = Server::new();
         assert_eq!(cluster.handle_command(CMD_CHECK_IN_RESPONSE, &[1, 0, 0]), DONE);
         assert!(cluster.is_fast_polling());
         // Default FastPollTimeout is 40 quarter-seconds: ends after 40 ticks.
@@ -744,7 +729,7 @@ mod tests {
 
     #[test]
     fn fast_poll_timeout_max_is_enforced() {
-        let mut cluster = PollControlCluster::new();
+        let mut cluster = Server::new();
         assert_eq!(cluster.store.set_raw(ATTR_FAST_POLL_TIMEOUT_MAX, ZclValue::U16(100)), Ok(()));
         assert_eq!(cluster.handle_command(CMD_CHECK_IN_RESPONSE, &[1, 101, 0]), Err(ZclStatus::InvalidField));
         assert!(!cluster.is_fast_polling());
@@ -761,7 +746,7 @@ mod tests {
 
     #[test]
     fn poll_interval_commands_validate_range_and_ordering() {
-        let mut cluster = PollControlCluster::new();
+        let mut cluster = Server::new();
         let long = |interval: u32| interval.to_le_bytes();
         for bad in [0_u32, 3, 2 /* < short (4) */, 14_401 /* > check-in */] {
             assert_eq!(
@@ -790,8 +775,8 @@ mod tests {
     #[test]
     fn product_config_sets_power_on_values_limits_and_factory_defaults() {
         assert!(PRODUCT.is_valid());
-        assert!(PollControlConfig::DEFAULT.is_valid());
-        let mut cluster = PollControlCluster::with_config(PRODUCT);
+        assert!(Config::DEFAULT.is_valid());
+        let mut cluster = Server::with_config(PRODUCT);
         assert_eq!(cluster.check_in_interval_qs(), 14_400);
         assert_eq!(cluster.long_poll_interval_qs(), 120);
         assert_eq!(cluster.short_poll_interval_qs(), 1);
@@ -824,23 +809,23 @@ mod tests {
     #[test]
     fn invalid_product_configs_are_detected() {
         for bad in [
-            PollControlConfig { long_poll_interval: 3, ..PRODUCT },
-            PollControlConfig { long_poll_interval: 241, ..PRODUCT },
-            PollControlConfig { long_poll_interval_min: 121, ..PRODUCT },
-            PollControlConfig { short_poll_interval: 121, ..PRODUCT },
-            PollControlConfig { check_in_interval: 100, check_in_interval_min: 0, ..PRODUCT },
-            PollControlConfig { check_in_interval: 479, ..PRODUCT },
-            PollControlConfig { fast_poll_timeout: 241, ..PRODUCT },
-            PollControlConfig { fast_poll_timeout: 0, ..PRODUCT },
+            Config { long_poll_interval: 3, ..PRODUCT },
+            Config { long_poll_interval: 241, ..PRODUCT },
+            Config { long_poll_interval_min: 121, ..PRODUCT },
+            Config { short_poll_interval: 121, ..PRODUCT },
+            Config { check_in_interval: 100, check_in_interval_min: 0, ..PRODUCT },
+            Config { check_in_interval: 479, ..PRODUCT },
+            Config { fast_poll_timeout: 241, ..PRODUCT },
+            Config { fast_poll_timeout: 0, ..PRODUCT },
         ] {
             assert!(!bad.is_valid(), "{bad:?}");
         }
-        assert!(PollControlConfig { check_in_interval: 0, ..PRODUCT }.is_valid());
+        assert!(Config { check_in_interval: 0, ..PRODUCT }.is_valid());
     }
 
     #[test]
     fn client_fast_poll_decisions_are_reported_once() {
-        let mut cluster = PollControlCluster::with_config(PRODUCT);
+        let mut cluster = Server::with_config(PRODUCT);
         assert_eq!(cluster.take_fast_poll_event(), None);
         // ZHA: Check-in Response (start, 8 qs), then Fast Poll Stop.
         assert_eq!(cluster.handle_command(CMD_CHECK_IN_RESPONSE, &[1, 8, 0]), DONE);
@@ -860,25 +845,25 @@ mod tests {
 
     #[test]
     fn client_state_round_trips_and_restores_within_product_limits() {
-        let mut cluster = PollControlCluster::with_config(PRODUCT);
+        let mut cluster = Server::with_config(PRODUCT);
         // A coordinator's writes and commands.
         assert_eq!(cluster.set(ATTR_CHECK_IN_INTERVAL, ZclValue::U32(13_200)), Ok(()));
         assert_eq!(cluster.set(ATTR_FAST_POLL_TIMEOUT, ZclValue::U16(80)), Ok(()));
         assert_eq!(cluster.handle_command(CMD_SET_LONG_POLL_INTERVAL, &240_u32.to_le_bytes()), DONE);
         assert_eq!(cluster.handle_command(CMD_SET_SHORT_POLL_INTERVAL, &2_u16.to_le_bytes()), DONE);
         let state = cluster.state();
-        assert_eq!(state, PollControlState {
+        assert_eq!(state, State {
             check_in_interval:   13_200,
             fast_poll_timeout:   80,
             long_poll_interval:  240,
             short_poll_interval: 2,
         });
         let encoded = state.encode();
-        assert_eq!(PollControlState::decode(&encoded), Some(state));
+        assert_eq!(State::decode(&encoded), Some(state));
         let truncated = encoded.first_chunk::<11>().copied();
-        assert_eq!(truncated.map(|bytes| PollControlState::decode(&bytes)), Some(None));
+        assert_eq!(truncated.map(|bytes| State::decode(&bytes)), Some(None));
 
-        let mut fresh = PollControlCluster::with_config(PRODUCT);
+        let mut fresh = Server::with_config(PRODUCT);
         assert!(fresh.restore_state(state));
         assert_eq!(fresh.state(), state);
         assert_eq!(fresh.long_poll_interval_qs(), 240);
@@ -886,12 +871,12 @@ mod tests {
         // Out of this product's limits (long poll above its maximum, check-in
         // below its minimum, short above long): refused, values unchanged.
         for bad in [
-            PollControlState { long_poll_interval: 241, ..state },
-            PollControlState { check_in_interval: 479, ..state },
-            PollControlState { short_poll_interval: 241, ..state },
-            PollControlState { fast_poll_timeout: 0, ..state },
+            State { long_poll_interval: 241, ..state },
+            State { check_in_interval: 479, ..state },
+            State { short_poll_interval: 241, ..state },
+            State { fast_poll_timeout: 0, ..state },
         ] {
-            let mut restored = PollControlCluster::with_config(PRODUCT);
+            let mut restored = Server::with_config(PRODUCT);
             let before = restored.state();
             assert!(!restored.restore_state(bad));
             assert_eq!(restored.state(), before);

@@ -6,13 +6,13 @@ use zigbee_zcl::{
     clusters::{
         Cluster as _,
         basic::{
+            self,
             ATTR_APPLICATION_VERSION,
             ATTR_LOCATION_DESCRIPTION,
             ATTR_MANUFACTURER_NAME,
             ATTR_MODEL_IDENTIFIER,
             ATTR_POWER_SOURCE,
             ATTR_ZCL_VERSION,
-            BasicCluster,
             CMD_RESET_TO_FACTORY_DEFAULTS,
             PowerSource,
         },
@@ -22,7 +22,7 @@ use zigbee_zcl::{
 
 #[test]
 fn attributes_set_from_constructor() {
-    let cluster = BasicCluster::new("TestMfr", "Model-X", "20260101", "1.0.0", PowerSource::MainsSinglePhase);
+    let cluster = basic::Server::new("TestMfr", "Model-X", "20260101", "1.0.0", PowerSource::MainsSinglePhase);
     let manufacturer = assert_ok!(heapless::Vec::from_slice(b"TestMfr"));
     assert_eq!(
         cluster.attributes().get(ATTR_MANUFACTURER_NAME),
@@ -37,20 +37,20 @@ fn attributes_set_from_constructor() {
 #[test]
 fn explicit_application_version_is_reported() {
     let cluster =
-        BasicCluster::new_with_application_version("TestMfr", "Model-X", "20260101", "3", 3, PowerSource::Battery);
+        basic::Server::new_with_application_version("TestMfr", "Model-X", "20260101", "3", 3, PowerSource::Battery);
     assert_eq!(cluster.attributes().get(ATTR_APPLICATION_VERSION), Some(&ZclValue::U8(3)));
 }
 
 #[test]
 fn set_power_source() {
-    let mut cluster = BasicCluster::new("", "", "", "", PowerSource::Unknown);
+    let mut cluster = basic::Server::new("", "", "", "", PowerSource::Unknown);
     cluster.set_power_source(PowerSource::MainsSinglePhaseWithBatteryBackup);
     assert_eq!(cluster.attributes().get(ATTR_POWER_SOURCE), Some(&ZclValue::Enum8(0x81)));
 }
 
 #[test]
 fn oversized_strings_are_truncated_at_utf8_boundaries() {
-    let cluster = BasicCluster::new(
+    let cluster = basic::Server::new(
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
         "1234567890123456789012345678901\u{e9}",
         "",
@@ -70,7 +70,7 @@ fn oversized_strings_are_truncated_at_utf8_boundaries() {
 
 #[test]
 fn reset_to_factory_defaults_accepted() {
-    let mut cluster = BasicCluster::new("", "", "", "", PowerSource::Unknown);
+    let mut cluster = basic::Server::new("", "", "", "", PowerSource::Unknown);
     let office = assert_ok!(heapless::Vec::from_slice(b"Office"));
     assert_ok!(cluster.attributes_mut().set(ATTR_LOCATION_DESCRIPTION, ZclValue::CharString(office)));
     let resp = assert_ok!(cluster.handle_command(CMD_RESET_TO_FACTORY_DEFAULTS, &[]));
@@ -80,6 +80,6 @@ fn reset_to_factory_defaults_accepted() {
 
 #[test]
 fn unsupported_command() {
-    let mut cluster = BasicCluster::new("", "", "", "", PowerSource::Unknown);
+    let mut cluster = basic::Server::new("", "", "", "", PowerSource::Unknown);
     assert_eq!(cluster.handle_command(CommandId(0x01), &[]), Err(ZclStatus::UnsupClusterCommand));
 }

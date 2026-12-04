@@ -41,26 +41,25 @@ use zigbee_zcl::{
     ZclStatus,
     clusters::{
         Cluster,
-        basic::{BasicCluster, CMD_RESET_TO_FACTORY_DEFAULTS},
+        basic::{self, CMD_RESET_TO_FACTORY_DEFAULTS},
         identify::{CMD_IDENTIFY_QUERY, CMD_IDENTIFY_QUERY_RESPONSE},
     },
     data_types::is_data_type_enabled,
     foundation::{
-        FoundationCommandId,
-        discover::{self, DiscoverAttributesRequest, DiscoverCommandsRequest},
-        read_attributes::{self, ReadAttributesRequest},
+        self,
+        discover,
+        read_attributes,
         reporting::{
+            self,
             ReadReportingConfigRecord,
             ReadReportingConfigRequest,
             ReadReportingConfigResponse,
             ReadReportingConfigResponseRecord,
             ReportDirection,
-            ReportingConfig,
-            ReportingEngine,
         },
-        write_attributes::{self, WriteAttributesRequest},
+        write_attributes,
     },
-    frame::{MAX_ZCL_PAYLOAD, ZclFrame, ZclFrameHeader, ZclFrameType},
+    frame::{self, MAX_ZCL_PAYLOAD, ZclFrameHeader, ZclFrameType},
 };
 #[cfg(any(feature = "groups", test))]
 use zigbee_zcl::{
@@ -78,7 +77,7 @@ use zigbee_zcl::{
 const CLUSTER_RESPONSE_PAYLOAD_CAP: usize = 64;
 
 /// Maximum ZCL header length of a cluster-specific response frame. Such frames
-/// are built with [`ZclFrame::new_cluster_specific`], which never sets a
+/// are built with [`frame::Frame::new_cluster_specific`], which never sets a
 /// manufacturer code, so the header is frame-control + sequence + command = 3
 /// bytes.
 const CLUSTER_RESPONSE_HEADER_LEN: usize = 3;
@@ -152,7 +151,7 @@ pub struct LocalClusters<'state, 'clusters> {
     /// The application's clusters, each on its endpoint.
     pub application: &'state mut [ClusterRef<'clusters>],
     /// The Basic cluster the runtime hosts for every endpoint.
-    pub basic:       &'state mut BasicCluster,
+    pub basic:       &'state mut basic::Server,
     /// The Identify cluster the runtime hosts on each endpoint.
     pub identify:    &'state mut [EndpointIdentifyCluster],
 }
@@ -184,7 +183,7 @@ pub struct LocalZclCtx<'state, 'clusters, const N: usize> {
     /// also contains the product's own default configurations.
     remote_reporting:  &'state mut RemoteReportingState,
     /// The reporting engine the Configure Reporting commands configure.
-    reporting:         &'state mut ReportingEngine,
+    reporting:         &'state mut reporting::Engine,
     /// IEEE address of the sender when known: a Zone Enroll Response is only
     /// accepted from the zone's CIE (ZCL r8 §8.2.2.3.1).
     src_ieee:          Option<u64>,
@@ -214,7 +213,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
         if !identifying {
             return None;
         }
-        // Add to the GroupsCluster internal list via CMD_ADD_GROUP (the
+        // Add to the groups::Server internal list via CMD_ADD_GROUP (the
         // cluster's handle_command for 0x05 is a no-op), and mirror it into
         // the APS group table only if the cluster took it.
         let add_payload = group.to_le_bytes();
@@ -319,7 +318,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     ///   configuration is replaced by the disabled one (the reporting engine
     ///   never reports it automatically); when none exists nothing is stored,
     ///   so a "stop reporting" request can never fail for table capacity.
-    fn configure_record_status(&mut self, dst_ep: u8, cluster_id: u16, cfg: &ReportingConfig) -> ZclStatus {
+    fn configure_record_status(&mut self, dst_ep: u8, cluster_id: u16, cfg: &reporting::Config) -> ZclStatus {
         if !is_data_type_enabled(cfg.data_type) {
             return ZclStatus::InvalidDataType;
         }
@@ -432,7 +431,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
             src_addr,
             payload.len()
         );
-        let Ok(frame) = ZclFrame::parse(payload) else {
+        let Ok(frame) = frame::Frame::parse(payload) else {
             log::warn!("[Runtime] Failed to parse ZCL frame on ep {dst_ep}");
             return None;
         };
@@ -459,16 +458,16 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     /// Dispatch a foundation (global) command.
     fn dispatch_global(&mut self, rx: &Received) -> StackEvent {
         let client_to_server = rx.frame.header.direction() == ClusterDirection::ClientToServer;
-        match FoundationCommandId::from_u8(rx.cmd_id()) {
+        match foundation::GeneralCommand::from_u8(rx.cmd_id()) {
             // An incoming report from a remote.
-            Some(FoundationCommandId::ReportAttributes) => StackEvent::AttributeReport {
+            Some(foundation::GeneralCommand::ReportAttributes) => StackEvent::AttributeReport {
                 src_addr:   rx.src_addr,
                 endpoint:   rx.dst_ep,
                 cluster_id: rx.cluster_id,
                 attr_id:    rx.frame.payload.first_chunk().map_or(0, |id| u16::from_le_bytes(*id)),
             },
             // A Default Response received from a remote.
-            Some(FoundationCommandId::DefaultResponse) => {
+            Some(foundation::GeneralCommand::DefaultResponse) => {
                 let [command_id, status] = rx.frame.payload.first_chunk::<2>().copied().unwrap_or_default();
                 log::debug!(
                     "[Runtime] Default Response for cmd 0x{command_id:02X} status=0x{status:02X} from 0x{:04X}",
@@ -482,7 +481,9 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
                     status,
                 }
             },
-            Some(FoundationCommandId::ConfigureReporting) if client_to_server => self.handle_configure_reporting(rx),
+            Some(foundation::GeneralCommand::ConfigureReporting) if client_to_server => {
+                self.handle_configure_reporting(rx)
+            },
             command => {
                 self.handle_foundation_request(rx, command, client_to_server);
                 rx.event(ZclFrameType::Global)
@@ -513,7 +514,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     /// malformed, or `INSUFFICIENT_SPACE` because the cluster table is full —
     /// must not make APS deliver a group the cluster does not have.
     ///
-    /// `GroupsCluster::take_action()` cannot be reached through the trait
+    /// `groups::Server::take_action()` cannot be reached through the trait
     /// object, so the action is inferred from the ZCL command directly.
     #[cfg(any(feature = "groups", test))]
     fn group_table_action(&mut self, rx: &Received, result: &ClusterCommandResult) -> Option<GroupTableAction> {
@@ -573,7 +574,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
             return rx.event(ZclFrameType::Global);
         };
         let applied = self.apply_configure_reporting(rx.dst_ep, rx.cluster_id, payload);
-        self.queue_scratch_response(rx, FoundationCommandId::ConfigureReportingResponse, applied.response_len);
+        self.queue_scratch_response(rx, foundation::GeneralCommand::ConfigureReportingResponse, applied.response_len);
         let (dst_ep, cluster_id) = (rx.dst_ep, rx.cluster_id);
         log::info!("[Runtime] Configure Reporting: ep={dst_ep} cluster=0x{cluster_id:04X} ({records} attrs)");
 
@@ -609,26 +610,26 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     /// Discover Attributes (0x0C), answered with a Discover Attributes
     /// Response (0x0D).
     fn handle_discover_attributes(&mut self, rx: &Received) {
-        if let Some(request) = DiscoverAttributesRequest::parse(rx.frame.payload.as_slice())
+        if let Some(request) = discover::AttributesRequest::parse(rx.frame.payload.as_slice())
             && let Some(response) = self.with_cluster(rx.dst_ep, ClusterId(rx.cluster_id), |cluster| {
                 discover::process_discover_dyn(cluster.attributes(), &request)
             })
         {
             let len = response.serialize(self.zcl_scratch);
-            self.queue_scratch_response(rx, FoundationCommandId::DiscoverAttributesResponse, len);
+            self.queue_scratch_response(rx, foundation::GeneralCommand::DiscoverAttributesResponse, len);
         }
     }
 
     /// Discover Attributes Extended (0x15), answered with a Discover
     /// Attributes Extended Response (0x16).
     fn handle_discover_attributes_extended(&mut self, rx: &Received) {
-        if let Some(request) = DiscoverAttributesRequest::parse(rx.frame.payload.as_slice())
+        if let Some(request) = discover::AttributesRequest::parse(rx.frame.payload.as_slice())
             && let Some(response) = self.with_cluster(rx.dst_ep, ClusterId(rx.cluster_id), |cluster| {
                 discover::process_discover_extended_dyn(cluster.attributes(), &request)
             })
         {
             let len = response.serialize(self.zcl_scratch);
-            self.queue_scratch_response(rx, FoundationCommandId::DiscoverAttributesExtendedResponse, len);
+            self.queue_scratch_response(rx, foundation::GeneralCommand::DiscoverAttributesExtendedResponse, len);
         }
     }
 
@@ -638,7 +639,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     /// id, so they share one handler to avoid emitting the parse → collect →
     /// serialize → queue scaffolding (and the `with_cluster` closure) twice.
     fn handle_discover_commands(&mut self, rx: &Received, generated: bool) {
-        if let Some(request) = DiscoverCommandsRequest::parse(rx.frame.payload.as_slice())
+        if let Some(request) = discover::CommandsRequest::parse(rx.frame.payload.as_slice())
             && let Some(all) = self.with_cluster(rx.dst_ep, ClusterId(rx.cluster_id), |cluster| {
                 if generated { cluster.generated_commands() } else { cluster.received_commands() }
             })
@@ -646,9 +647,9 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
             let response = discover::process_discover_commands(&all, request.start_command_id, request.max_results);
             let len = response.serialize(self.zcl_scratch);
             let response_command = if generated {
-                FoundationCommandId::DiscoverCommandsGeneratedResponse
+                foundation::GeneralCommand::DiscoverCommandsGeneratedResponse
             } else {
-                FoundationCommandId::DiscoverCommandsReceivedResponse
+                foundation::GeneralCommand::DiscoverCommandsReceivedResponse
             };
             self.queue_scratch_response(rx, response_command, len);
         }
@@ -659,30 +660,34 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     fn handle_foundation_request(
         &mut self,
         rx: &Received,
-        command: Option<FoundationCommandId>,
+        command: Option<foundation::GeneralCommand>,
         client_to_server: bool,
     ) {
         match command {
-            Some(FoundationCommandId::ReadAttributes) => self.handle_read_attributes(rx),
-            Some(FoundationCommandId::ReadReportingConfig) if client_to_server => {
+            Some(foundation::GeneralCommand::ReadAttributes) => self.handle_read_attributes(rx),
+            Some(foundation::GeneralCommand::ReadReportingConfig) if client_to_server => {
                 self.handle_read_reporting_config(rx);
             },
-            Some(FoundationCommandId::WriteAttributes) if client_to_server => self.handle_write_attributes(rx, false),
+            Some(foundation::GeneralCommand::WriteAttributes) if client_to_server => {
+                self.handle_write_attributes(rx, false)
+            },
             // All-or-nothing: if any attribute fails, none are written.
-            Some(FoundationCommandId::WriteAttributesUndivided) if client_to_server => {
+            Some(foundation::GeneralCommand::WriteAttributesUndivided) if client_to_server => {
                 self.handle_write_attributes(rx, true);
             },
-            Some(FoundationCommandId::WriteAttributesNoResponse) if client_to_server => {
+            Some(foundation::GeneralCommand::WriteAttributesNoResponse) if client_to_server => {
                 self.handle_write_attributes_no_response(rx);
             },
-            Some(FoundationCommandId::DiscoverAttributes) if client_to_server => self.handle_discover_attributes(rx),
-            Some(FoundationCommandId::DiscoverCommandsReceived) if client_to_server => {
+            Some(foundation::GeneralCommand::DiscoverAttributes) if client_to_server => {
+                self.handle_discover_attributes(rx)
+            },
+            Some(foundation::GeneralCommand::DiscoverCommandsReceived) if client_to_server => {
                 self.handle_discover_commands(rx, false);
             },
-            Some(FoundationCommandId::DiscoverCommandsGenerated) if client_to_server => {
+            Some(foundation::GeneralCommand::DiscoverCommandsGenerated) if client_to_server => {
                 self.handle_discover_commands(rx, true);
             },
-            Some(FoundationCommandId::DiscoverAttributesExtended) if client_to_server => {
+            Some(foundation::GeneralCommand::DiscoverAttributesExtended) if client_to_server => {
                 self.handle_discover_attributes_extended(rx);
             },
             // Other global commands. Foundation *responses* (to requests an
@@ -707,7 +712,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     /// in the opposite direction.
     fn handle_read_attributes(&mut self, rx: &Received) {
         let request_direction = rx.frame.header.direction();
-        let Some(request) = ReadAttributesRequest::parse(rx.frame.payload.as_slice()) else {
+        let Some(request) = read_attributes::Request::parse(rx.frame.payload.as_slice()) else {
             return;
         };
         let (dst_ep, cluster_id, src_addr) = (rx.dst_ep, rx.cluster_id, rx.src_addr);
@@ -740,7 +745,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
                 self.pending_responses,
                 rx.reply_route(),
                 rx.seq(),
-                foundation_command(FoundationCommandId::ReadAttributesResponse),
+                foundation_command(foundation::GeneralCommand::ReadAttributesResponse),
                 reversed(request_direction),
                 payload,
             );
@@ -805,7 +810,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     /// Write Attributes (0x02) and Write Attributes Undivided (0x03), answered
     /// with a Write Attributes Response (0x04).
     fn handle_write_attributes(&mut self, rx: &Received, undivided: bool) {
-        let Ok(outcome) = WriteAttributesRequest::parse_checked(rx.frame.payload.as_slice()) else {
+        let Ok(outcome) = write_attributes::Request::parse_checked(rx.frame.payload.as_slice()) else {
             return;
         };
         let has_invalid_data_types = !outcome.invalid_data_types.is_empty();
@@ -828,12 +833,12 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
         // statuses in exact request order.
         let response = outcome.merge_in_request_order(&applied);
         let len = response.serialize(self.zcl_scratch);
-        self.queue_scratch_response(rx, FoundationCommandId::WriteAttributesResponse, len);
+        self.queue_scratch_response(rx, foundation::GeneralCommand::WriteAttributesResponse, len);
     }
 
     /// Write Attributes No Response (0x05): applied, never answered.
     fn handle_write_attributes_no_response(&mut self, rx: &Received) {
-        if let Ok(outcome) = WriteAttributesRequest::parse_checked(rx.frame.payload.as_slice()) {
+        if let Ok(outcome) = write_attributes::Request::parse_checked(rx.frame.payload.as_slice()) {
             self.with_cluster_mut(rx.dst_ep, ClusterId(rx.cluster_id), |cluster| {
                 write_attributes::process_write_no_response_dyn(cluster.attributes_mut(), &outcome.request);
             });
@@ -846,7 +851,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
     pub(crate) const fn new(
         endpoints: &'state [EndpointConfig],
         clusters: LocalClusters<'state, 'clusters>,
-        reporting: &'state mut ReportingEngine,
+        reporting: &'state mut reporting::Engine,
         remote_reporting: &'state mut RemoteReportingState,
         pending_responses: &'state mut heapless::Vec<PendingZclResponse, N>,
         zcl_scratch: &'state mut [u8; 253],
@@ -883,7 +888,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
 
     /// Queue the first `len` bytes of `zcl_scratch` as the payload of the
     /// global response `command` to `rx`.
-    fn queue_scratch_response(&mut self, rx: &Received, command: FoundationCommandId, len: usize) {
+    fn queue_scratch_response(&mut self, rx: &Received, command: foundation::GeneralCommand, len: usize) {
         if let Some(payload) = self.zcl_scratch.get(..len) {
             queue_global_response_inner(
                 self.pending_responses,
@@ -1081,7 +1086,7 @@ struct Received {
     /// Local endpoint the frame is addressed to.
     dst_ep:       u8,
     /// The parsed frame.
-    frame:        ZclFrame,
+    frame:        frame::Frame,
     /// Short address of the sender.
     src_addr:     u16,
     /// Endpoint of the sender.
@@ -1188,7 +1193,7 @@ pub fn delivery_endpoints(
 }
 
 /// The command id of the foundation command `command`.
-const fn foundation_command(command: FoundationCommandId) -> CommandId { CommandId(u8::from(command)) }
+const fn foundation_command(command: foundation::GeneralCommand) -> CommandId { CommandId(u8::from(command)) }
 
 /// Foundation response commands a client-side application consumes from the
 /// pass-through event (Read Attributes / Write Attributes / Configure
@@ -1212,7 +1217,8 @@ fn queue_cluster_response<const N: usize>(
     } else {
         command
     };
-    let mut frame = ZclFrame::new_cluster_specific(rx.seq(), response_command, ClusterDirection::ServerToClient, true);
+    let mut frame =
+        frame::Frame::new_cluster_specific(rx.seq(), response_command, ClusterDirection::ServerToClient, true);
     append_bytes(&mut frame.payload, payload);
     // Provably never overflows (see the module-level `const _` bound), so it
     // is always queued whole.
@@ -1228,9 +1234,9 @@ pub fn queue_default_response<const N: usize>(
     status: ZclStatus,
 ) {
     let response_direction = reversed(header.direction());
-    let mut frame = ZclFrame::new_global(
+    let mut frame = frame::Frame::new_global(
         header.seq_number,
-        foundation_command(FoundationCommandId::DefaultResponse),
+        foundation_command(foundation::GeneralCommand::DefaultResponse),
         response_direction,
         true,
     );
@@ -1249,9 +1255,9 @@ pub fn queue_default_response<const N: usize>(
 /// Serialize a built ZCL response frame and enqueue it for the next tick.
 ///
 /// The foundation queue helpers below differ only in how they build the
-/// outgoing [`ZclFrame`]; the serialize → bounded copy → `pending_responses`
-/// push tail is identical, so it lives here exactly once (generic only over the
-/// queue depth `N`).
+/// outgoing [`frame::Frame`]; the serialize → bounded copy →
+/// `pending_responses` push tail is identical, so it lives here exactly once
+/// (generic only over the queue depth `N`).
 ///
 /// If the serialized frame does not fit the [`PENDING_ZCL_DATA_CAP`]-byte
 /// `PendingZclResponse` buffer, the whole frame is dropped (`return`). A
@@ -1271,7 +1277,7 @@ pub fn queue_default_response<const N: usize>(
 fn queue_frame<const N: usize>(
     pending_responses: &mut heapless::Vec<PendingZclResponse, N>,
     route: ResponseRoute,
-    frame: &ZclFrame,
+    frame: &frame::Frame,
 ) {
     let mut zcl_buf = [0_u8; 256];
     let Ok(len) = frame.serialize(&mut zcl_buf) else {
@@ -1301,7 +1307,7 @@ fn queue_global_response_for_direction_inner<const N: usize>(
     direction: ClusterDirection,
     payload: &[u8],
 ) {
-    let mut frame = ZclFrame::new_global(seq, response_cmd, direction, true);
+    let mut frame = frame::Frame::new_global(seq, response_cmd, direction, true);
     append_bytes(&mut frame.payload, payload);
     queue_frame(pending_responses, route, &frame);
 }
@@ -1344,7 +1350,7 @@ pub fn queue_read_reporting_response<const N: usize>(
         pending_responses,
         route,
         seq,
-        foundation_command(FoundationCommandId::ReadReportingConfigResponse),
+        foundation_command(foundation::GeneralCommand::ReadReportingConfigResponse),
         payload,
     );
 }
@@ -1381,18 +1387,18 @@ mod tests {
             self,
             Cluster,
             ClusterRole,
-            basic::{ATTR_LOCATION_DESCRIPTION, BasicCluster, CMD_RESET_TO_FACTORY_DEFAULTS, PowerSource},
-            groups::GroupsCluster,
-            identify::IdentifyCluster,
-            on_off::{ATTR_START_UP_ON_OFF, CMD_ON, OnOffCluster},
-            temperature::TemperatureCluster,
+            basic::{self, ATTR_LOCATION_DESCRIPTION, CMD_RESET_TO_FACTORY_DEFAULTS, PowerSource},
+            groups,
+            identify,
+            on_off::{self, ATTR_START_UP_ON_OFF, CMD_ON},
+            temperature,
         },
         data_types::{self, ZclValue},
         foundation::{
             self,
-            reporting::{ReportDirection, ReportingConfig, ReportingEngine},
+            reporting::{self, ReportDirection},
         },
-        frame::ZclFrame,
+        frame,
     };
 
     const EP: u8 = 1;
@@ -1406,7 +1412,7 @@ mod tests {
     /// split is that local ZCL dispatch needs none.
     struct Fixture {
         /// The Basic cluster.
-        basic:            BasicCluster,
+        basic:            basic::Server,
         /// The configured endpoints.
         endpoints:        heapless::Vec<EndpointConfig, { crate::MAX_ENDPOINTS }>,
         /// The Identify cluster of each endpoint.
@@ -1416,7 +1422,7 @@ mod tests {
         /// The remote-reporting interview record.
         remote_reporting: RemoteReportingState,
         /// The reporting engine.
-        reporting:        ReportingEngine,
+        reporting:        reporting::Engine,
         /// The serialization scratch.
         scratch:          [u8; 253],
     }
@@ -1494,14 +1500,14 @@ mod tests {
                 })
                 .ok()?;
             let mut identify = heapless::Vec::new();
-            identify.push(EndpointIdentifyCluster { endpoint: EP, cluster: IdentifyCluster::new() }).ok()?;
+            identify.push(EndpointIdentifyCluster { endpoint: EP, cluster: identify::Server::new() }).ok()?;
             Some(Self {
-                basic: BasicCluster::new("TestCo", "M1", "20240101", "1.0", PowerSource::Battery),
+                basic: basic::Server::new("TestCo", "M1", "20240101", "1.0", PowerSource::Battery),
                 endpoints,
                 identify,
                 pending: heapless::Vec::new(),
                 remote_reporting: RemoteReportingState::new(),
-                reporting: ReportingEngine::new(),
+                reporting: reporting::Engine::new(),
                 scratch: [0_u8; 253],
             })
         }
@@ -1521,7 +1527,7 @@ mod tests {
                     client_clusters: heapless::Vec::new(),
                 })
                 .ok()?;
-            fx.identify.push(EndpointIdentifyCluster { endpoint: EP2, cluster: IdentifyCluster::new() }).ok()?;
+            fx.identify.push(EndpointIdentifyCluster { endpoint: EP2, cluster: identify::Server::new() }).ok()?;
             Some(fx)
         }
     }
@@ -1532,7 +1538,7 @@ mod tests {
     /// whole (never dropped, never truncated) through the shared `queue_frame`.
     struct MaxRespCluster {
         /// The (empty) attribute store.
-        store: attribute::AttributeStore<1>,
+        store: attribute::Store<1>,
     }
 
     impl MaxRespCluster {
@@ -1540,7 +1546,7 @@ mod tests {
         const CID: ClusterId = ClusterId(0xFC00);
 
         /// The cluster.
-        fn new() -> Self { Self { store: attribute::AttributeStore::new() } }
+        fn new() -> Self { Self { store: attribute::Store::new() } }
     }
 
     impl Cluster for MaxRespCluster {
@@ -1583,7 +1589,7 @@ mod tests {
     /// of the standard measurement clusters is reportable.
     struct WriteOnlyCluster {
         /// The store with the write-only attribute.
-        store: attribute::AttributeStore<1>,
+        store: attribute::Store<1>,
     }
 
     impl WriteOnlyCluster {
@@ -1594,13 +1600,13 @@ mod tests {
 
         /// The cluster.
         fn new() -> Option<Self> {
-            let mut store = attribute::AttributeStore::new();
+            let mut store = attribute::Store::new();
             store
                 .register(
-                    attribute::AttributeDefinition::new(
+                    attribute::Definition::new(
                         Self::ATTR,
                         data_types::ZclDataType::I16,
-                        attribute::AttributeAccess::WriteOnly,
+                        attribute::Access::WriteOnly,
                         "WriteOnly",
                     ),
                     ZclValue::I16(0),
@@ -1641,7 +1647,7 @@ mod tests {
 
     /// The serialized client-to-server cluster-specific request `cmd`.
     fn cluster_request(cmd: u8, ddr: bool, payload: &[u8]) -> Option<heapless::Vec<u8, 64>> {
-        let mut frame = ZclFrame::new_cluster_specific(SEQ, CommandId(cmd), ClusterDirection::ClientToServer, ddr);
+        let mut frame = frame::Frame::new_cluster_specific(SEQ, CommandId(cmd), ClusterDirection::ClientToServer, ddr);
         frame.payload.extend_from_slice(payload).ok()?;
         serialized(&frame)
     }
@@ -1650,20 +1656,20 @@ mod tests {
     /// same header builder the stack uses, so equality is a real byte-for-byte
     /// oracle over command id, direction, sequence and payload.
     fn expected_global_response(cmd: u8, payload: &[u8]) -> Option<heapless::Vec<u8, 128>> {
-        let mut frame = ZclFrame::new_global(SEQ, CommandId(cmd), ClusterDirection::ServerToClient, true);
+        let mut frame = frame::Frame::new_global(SEQ, CommandId(cmd), ClusterDirection::ServerToClient, true);
         frame.payload.extend_from_slice(payload).ok()?;
         serialized(&frame)
     }
 
     /// The serialized client-to-server global request `cmd`.
     fn global_request(cmd: u8, ddr: bool, payload: &[u8]) -> Option<heapless::Vec<u8, 64>> {
-        let mut frame = ZclFrame::new_global(SEQ, CommandId(cmd), ClusterDirection::ClientToServer, ddr);
+        let mut frame = frame::Frame::new_global(SEQ, CommandId(cmd), ClusterDirection::ClientToServer, ddr);
         frame.payload.extend_from_slice(payload).ok()?;
         serialized(&frame)
     }
 
     /// The bytes of `frame`, when they fit `N`.
-    fn serialized<const N: usize>(frame: &ZclFrame) -> Option<heapless::Vec<u8, N>> {
+    fn serialized<const N: usize>(frame: &frame::Frame) -> Option<heapless::Vec<u8, N>> {
         let mut buf = [0_u8; N];
         let len = frame.serialize(&mut buf).ok()?;
         heapless::Vec::from_slice(buf.get(..len)?).ok()
@@ -1684,7 +1690,7 @@ mod tests {
                 .cluster
                 .handle_command(clusters::identify::CMD_TRIGGER_EFFECT, &[0x00, 0x00])
         );
-        let mut on_off = OnOffCluster::new();
+        let mut on_off = on_off::Server::new();
         assert_ok!(on_off.handle_command(CMD_ON, &[]));
         assert_ok!(on_off.attributes_mut().set(ATTR_START_UP_ON_OFF, ZclValue::Enum8(0x01)));
         let request = assert_some!(cluster_request(CMD_RESET_TO_FACTORY_DEFAULTS.0, true, &[]));
@@ -1728,7 +1734,8 @@ mod tests {
 
         // The maximal payload arrives whole behind the 3-byte cluster-specific
         // header — neither truncated to the buffer nor dropped.
-        let mut expected = ZclFrame::new_cluster_specific(SEQ, CommandId(0x00), ClusterDirection::ServerToClient, true);
+        let mut expected =
+            frame::Frame::new_cluster_specific(SEQ, CommandId(0x00), ClusterDirection::ServerToClient, true);
         for value in (0_u8..).take(super::CLUSTER_RESPONSE_PAYLOAD_CAP) {
             assert_ok!(expected.payload.push(value));
         }
@@ -1747,10 +1754,10 @@ mod tests {
         use zigbee_zcl::{
             data_types::{ZclDataType, ZclValue},
             foundation::reporting::{
+                self,
                 ReadReportingConfigResponse,
                 ReadReportingConfigResponseRecord,
                 ReportDirection,
-                ReportingConfig,
             },
         };
 
@@ -1764,7 +1771,7 @@ mod tests {
         for n in 0..assert_ok!(u16::try_from(response.records.capacity())) {
             assert_ok!(response.records.push(ReadReportingConfigResponseRecord::new(
                 AttributeId(n),
-                Some(ReportingConfig::new(
+                Some(reporting::Config::new(
                     AttributeId(n),
                     ZclDataType::U64,
                     ReportDirection::Send,
@@ -1790,7 +1797,7 @@ mod tests {
         let fits = super::GLOBAL_RESPONSE_PAYLOAD_CAP.div_euclid(RECORD).min(response.records.len());
         assert_eq!(pending.len(), 1);
         assert!(assert_some!(pending.first()).zcl_data.len() <= crate::PENDING_ZCL_DATA_CAP);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x09);
         assert_eq!(resp.payload.len(), fits * RECORD);
         for (n, rec) in (0_u16..).zip(resp.payload.chunks(RECORD)) {
@@ -1839,7 +1846,7 @@ mod tests {
         // with a status record but still produces a 0x04 Write Attributes
         // Response — exercising parse_checked + process_write_dyn + queue.
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let mut clusters = [ClusterRef { endpoint: EP, cluster: &mut temp }];
         // attr 0x0000, type I16 (0x29), value 0x0064.
         let req = assert_some!(global_request(0x02, true, &[0x00, 0x00, 0x29, 0x64, 0x00]));
@@ -1847,7 +1854,7 @@ mod tests {
 
         assert!(outcome.event.is_some());
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x04);
         assert_eq!(resp.header.direction(), ClusterDirection::ServerToClient);
         // Read-only attribute → non-success status in the record.
@@ -1857,7 +1864,7 @@ mod tests {
     #[test]
     fn configure_reporting_configures_engine_and_queues_response() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let mut clusters = [ClusterRef { endpoint: EP, cluster: &mut temp }];
         // Configure Reporting (0x06): dir=Send(0), attr 0x0000, type I16(0x29),
         // min 10, max 60, reportable change I16 = 5.
@@ -1867,7 +1874,7 @@ mod tests {
 
         assert!(outcome.event.is_some());
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07); // Configure Reporting Response
         // A Success record for a reportable attribute must have registered a
         // config in the reporting engine.
@@ -1899,7 +1906,7 @@ mod tests {
         [0x00, attr[0], attr[1], data_type, 0x0A, 0x00, 0x3C, 0x00, 0x05, 0x00]
     }
 
-    fn temperature_clusters(cluster: &mut TemperatureCluster) -> [ClusterRef<'_>; 1] {
+    fn temperature_clusters(cluster: &mut temperature::Server) -> [ClusterRef<'_>; 1] {
         [ClusterRef { endpoint: EP, cluster }]
     }
 
@@ -1908,7 +1915,7 @@ mod tests {
     #[test]
     fn successful_remote_configure_reporting_records_one_cluster() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &configure_reporting_record(0x0000, 0x29)));
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
@@ -1928,7 +1935,7 @@ mod tests {
         // Standards behavior unchanged: an all-Success command still answers
         // with a 0x07 response.
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
     }
 
@@ -1937,7 +1944,7 @@ mod tests {
     #[test]
     fn repeated_remote_configure_reporting_does_not_double_count() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &configure_reporting_record(0x0000, 0x29)));
         for _ in 0_u8..3 {
             fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
@@ -1964,13 +1971,13 @@ mod tests {
     /// a remote interview — the historical bug this state exists to fix.
     #[test]
     fn local_default_reporting_does_not_affect_the_remote_count() {
-        use zigbee_zcl::foundation::reporting::{ReportDirection, ReportingConfig};
+        use zigbee_zcl::foundation::reporting::{self, ReportDirection};
 
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
         assert_ok!(fx.reporting.configure_for_cluster(
             EP,
             ClusterId::TEMPERATURE.0,
-            ReportingConfig::new(
+            reporting::Config::new(
                 AttributeId(0x0000),
                 data_types::ZclDataType::I16,
                 ReportDirection::Send,
@@ -1989,11 +1996,11 @@ mod tests {
     #[test]
     fn unsupported_attribute_is_not_counted() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &configure_reporting_record(0x00FF, 0x29)));
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::UnsupportedAttribute)));
         assert_eq!(fx.remote_reporting.cluster_count(EP), 0);
@@ -2022,7 +2029,7 @@ mod tests {
         let outcome =
             fx.dispatch(&mut [ClusterRef { endpoint: EP, cluster: &mut cluster }], WriteOnlyCluster::CID.0, &req);
 
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::UnreportableAttribute)));
         assert_eq!(fx.remote_reporting.cluster_count(EP), 0);
@@ -2049,11 +2056,11 @@ mod tests {
         use zigbee_zcl::foundation::reporting::ReportDirection;
 
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &configure_reporting_record(0x0000, 0x21)));
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::InvalidDataType)));
         assert_eq!(fx.remote_reporting.cluster_count(EP), 0);
@@ -2085,14 +2092,14 @@ mod tests {
     #[test]
     fn disabled_data_type_is_not_counted() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         // Float32 (0x39) with a 4-byte reportable change.
         let req = assert_some!(global_request(0x06, true, &[
             0x00, 0x00, 0x00, 0x39, 0x0A, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x00, 0x00
         ]));
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::InvalidDataType)));
         assert_eq!(fx.remote_reporting.cluster_count(EP), 0);
@@ -2117,7 +2124,7 @@ mod tests {
     #[test]
     fn unknown_data_type_is_not_counted() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &configure_reporting_record(0x0000, 0xFE)));
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
@@ -2142,7 +2149,7 @@ mod tests {
     /// `MALFORMED_COMMAND` for `cmd`.
     fn assert_malformed_default_response(fx: &Fixture, cmd: u8) {
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x0B);
         assert_eq!(resp.payload.as_slice(), &[cmd, u8::from(ZclStatus::MalformedCommand)]);
     }
@@ -2152,7 +2159,7 @@ mod tests {
     #[test]
     fn malformed_and_empty_commands_are_not_counted() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
 
         // Truncated: direction + attribute + type, then nothing.
         let truncated = assert_some!(global_request(0x06, true, &[0x00, 0x00, 0x00, 0x29, 0x0A]));
@@ -2203,7 +2210,7 @@ mod tests {
         use zigbee_zcl::foundation::reporting::ReportDirection;
 
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let mut payload = heapless::Vec::<u8, 32>::new();
         assert_ok!(payload.extend_from_slice(&configure_reporting_record(0x0000, 0x29)));
         assert_ok!(payload.extend_from_slice(&configure_reporting_record(0x00FF, 0x29)));
@@ -2212,7 +2219,7 @@ mod tests {
 
         // ZCL r8 §2.5.8.1: status records are only included for attributes
         // whose configuration failed — exactly one record, for 0x00FF.
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
         assert_eq!(resp.payload.as_slice(), &[u8::from(ZclStatus::UnsupportedAttribute), 0x00, 0xFF, 0x00]);
         assert!(
@@ -2241,7 +2248,7 @@ mod tests {
     /// configuration.
     #[test]
     fn reporting_capacity_failure_is_not_counted() {
-        use zigbee_zcl::foundation::reporting::{MAX_REPORT_CONFIGS, ReportDirection, ReportingConfig};
+        use zigbee_zcl::foundation::reporting::{self, MAX_REPORT_CONFIGS, ReportDirection};
 
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
         // Fill the engine with unrelated configurations.
@@ -2249,15 +2256,22 @@ mod tests {
             assert_ok!(fx.reporting.configure_for_cluster(
                 EP,
                 0x1000 + n,
-                ReportingConfig::new(AttributeId(n), data_types::ZclDataType::I16, ReportDirection::Send, 60, 10, None)
+                reporting::Config::new(
+                    AttributeId(n),
+                    data_types::ZclDataType::I16,
+                    ReportDirection::Send,
+                    60,
+                    10,
+                    None
+                )
             ));
         }
 
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &configure_reporting_record(0x0000, 0x29)));
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::InsufficientSpace)));
         assert_eq!(fx.remote_reporting.cluster_count(EP), 0);
         assert!(matches!(
@@ -2279,8 +2293,8 @@ mod tests {
     #[test]
     fn remote_reporting_separates_endpoints() {
         let mut fx = assert_some!(Fixture::with_second_endpoint(&[ClusterId::TEMPERATURE]));
-        let mut temp1 = TemperatureCluster::new(-4000, 12500);
-        let mut temp2 = TemperatureCluster::new(-4000, 12500);
+        let mut temp1 = temperature::Server::new(-4000, 12500);
+        let mut temp2 = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &configure_reporting_record(0x0000, 0x29)));
 
         fx.dispatch_to_endpoint(
@@ -2315,7 +2329,7 @@ mod tests {
     #[test]
     fn resetting_clears_the_remote_interview_record() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &configure_reporting_record(0x0000, 0x29)));
         fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
         assert_eq!(fx.remote_reporting.cluster_count(EP), 1);
@@ -2347,13 +2361,13 @@ mod tests {
     #[test]
     fn receive_only_configure_reporting_is_not_counted() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(global_request(0x06, true, &receive_reporting_record(0x0000, 0x003C)));
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
         // Standards behavior unchanged: the per-record status is Success and a
         // 0x07 response is still queued …
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::Success)));
         // … but outbound reporting progress is untouched, and this is not the
@@ -2382,7 +2396,7 @@ mod tests {
         use zigbee_zcl::foundation::reporting::ReportDirection;
 
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let mut payload = heapless::Vec::<u8, 32>::new();
         assert_ok!(payload.extend_from_slice(&configure_reporting_record(0x0000, 0x29)));
         assert_ok!(payload.extend_from_slice(&receive_reporting_record(0x0000, 0x003C)));
@@ -2390,7 +2404,7 @@ mod tests {
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
         // Both records are individually accepted …
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::Success)));
         // … and the Send record still lands in the engine (per-record
@@ -2441,7 +2455,7 @@ mod tests {
 
         assert!(outcome.event.is_some());
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x0B);
         assert_eq!(resp.payload.first().copied(), Some(0x00)); // triggering command
         assert_eq!(resp.payload.get(1).copied(), Some(u8::from(ZclStatus::Success)));
@@ -2457,7 +2471,7 @@ mod tests {
 
         assert!(outcome.event.is_some());
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x0B);
         assert_eq!(resp.payload.first().copied(), Some(0x77));
         assert_eq!(resp.payload.get(1).copied(), Some(u8::from(ZclStatus::UnsupClusterCommand)));
@@ -2474,7 +2488,7 @@ mod tests {
 
         assert!(outcome.event.is_some());
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         // Identify Query (0x01) response command is remapped to 0x00.
         assert_eq!(resp.header.command_id.0, 0x00);
         assert_eq!(resp.header.direction(), ClusterDirection::ServerToClient);
@@ -2484,7 +2498,7 @@ mod tests {
     #[test]
     fn add_group_returns_group_table_action_and_syncs_cluster() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::GROUPS]));
-        let mut groups = GroupsCluster::new();
+        let mut groups = groups::Server::new();
         let mut clusters = [ClusterRef { endpoint: EP, cluster: &mut groups }];
         // Add Group 0x0007 with empty name.
         let req = assert_some!(cluster_request(0x00, true, &[0x07, 0x00, 0x00]));
@@ -2497,7 +2511,7 @@ mod tests {
         );
         // Add Group Response (cmd 0x00) is queued with success + group id.
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x00);
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::Success)));
         assert_eq!(resp.payload.get(1..3), Some([0x07, 0x00].as_slice()));
@@ -2505,7 +2519,7 @@ mod tests {
 
     // ── Configure Reporting validation (F3) ────────────────────────────
 
-    fn send_config(fx: &Fixture, attr: u16) -> Option<ReportingConfig> {
+    fn send_config(fx: &Fixture, attr: u16) -> Option<reporting::Config> {
         fx.reporting.get_config(EP, ClusterId::TEMPERATURE.0, ReportDirection::Send, AttributeId(attr)).cloned()
     }
 
@@ -2515,7 +2529,7 @@ mod tests {
     #[test]
     fn configure_reporting_malformed_tail_applies_nothing() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let mut payload = heapless::Vec::<u8, 32>::new();
         assert_ok!(payload.extend_from_slice(&configure_reporting_record(0x0000, 0x29)));
         assert_ok!(payload.extend_from_slice(&[0x00, 0x01, 0x00, 0x29, 0x0A]));
@@ -2544,13 +2558,13 @@ mod tests {
     #[test]
     fn configure_reporting_min_above_max_is_invalid_value() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         // min 60 s, max 10 s.
         let req =
             assert_some!(global_request(0x06, true, &[0x00, 0x00, 0x00, 0x29, 0x3C, 0x00, 0x0A, 0x00, 0x05, 0x00]));
         fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x07);
         assert_eq!(resp.payload.as_slice(), &[u8::from(ZclStatus::InvalidValue), 0x00, 0x00, 0x00]);
         assert!(send_config(&fx, 0x0000).is_none());
@@ -2562,12 +2576,12 @@ mod tests {
     #[test]
     fn configure_reporting_max_ffff_disables_reporting() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let disable = [0x00, 0x00, 0x00, 0x29, 0x0A, 0x00, 0xFF, 0xFF, 0x05, 0x00];
 
         let req = assert_some!(global_request(0x06, true, &disable));
         fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.payload.as_slice(), &[u8::from(ZclStatus::Success)]);
         assert!(send_config(&fx, 0x0000).is_none());
         fx.pending.clear();
@@ -2579,7 +2593,7 @@ mod tests {
 
         let disable_again = assert_some!(global_request(0x06, true, &disable));
         fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &disable_again);
-        let disabled_resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let disabled_resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(disabled_resp.payload.as_slice(), &[u8::from(ZclStatus::Success)]);
         assert_eq!(assert_some!(send_config(&fx, 0x0000)).max_interval, 0xFFFF);
     }
@@ -2601,14 +2615,14 @@ mod tests {
     #[test]
     fn manufacturer_specific_global_command_is_rejected() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let req = assert_some!(manufacturer_frame(false, 0x06, &configure_reporting_record(0x0000, 0x29)));
         let outcome = fx.dispatch(&mut temperature_clusters(&mut temp), ClusterId::TEMPERATURE.0, &req);
 
         assert!(outcome.event.is_none());
         assert!(send_config(&fx, 0x0000).is_none());
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x0B);
         assert_eq!(resp.header.manufacturer_code, Some(0x1234));
         assert_eq!(resp.payload.as_slice(), &[0x06, u8::from(ZclStatus::UnsupManufacturerGeneralCommand)]);
@@ -2627,7 +2641,7 @@ mod tests {
             assert_some!(fx.identify.first()).cluster.attributes().get(AttributeId(0x0000)),
             Some(&data_types::ZclValue::U16(0))
         );
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.payload.as_slice(), &[0x00, u8::from(ZclStatus::UnsupManufacturerClusterCommand)]);
     }
 
@@ -2671,7 +2685,7 @@ mod tests {
         assert!(fx.pending.is_empty());
 
         let mut groups_fx = assert_some!(Fixture::new(&[ClusterId::GROUPS]));
-        let mut groups = GroupsCluster::new();
+        let mut groups = groups::Server::new();
         let mut clusters = [ClusterRef { endpoint: EP, cluster: &mut groups }];
         let add_group = assert_some!(cluster_request(0x00, false, &[0x07, 0x00, 0x00]));
         let outcome = groups_fx.dispatch_groupcast(&mut clusters, ClusterId::GROUPS.0, &add_group);
@@ -2685,7 +2699,7 @@ mod tests {
     #[test]
     fn add_group_failure_does_not_touch_aps_group_table() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::GROUPS]));
-        let mut groups = GroupsCluster::new();
+        let mut groups = groups::Server::new();
         for group in 0..assert_ok!(u16::try_from(clusters::groups::MAX_GROUPS)) {
             let [lo, hi] = (0x0100 + group).to_le_bytes();
             assert_ok!(groups.handle_command(CommandId(0x00), &[lo, hi, 0x00]));
@@ -2695,14 +2709,14 @@ mod tests {
         let outcome = fx.dispatch(&mut clusters, ClusterId::GROUPS.0, &req);
 
         assert!(outcome.group_action.is_none());
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.payload.first().copied(), Some(u8::from(ZclStatus::InsufficientSpace)));
     }
 
     #[test]
     fn remove_unknown_group_still_syncs_but_malformed_add_does_not() {
         let mut fx = assert_some!(Fixture::new(&[ClusterId::GROUPS]));
-        let mut groups = GroupsCluster::new();
+        let mut groups = groups::Server::new();
         let mut clusters = [ClusterRef { endpoint: EP, cluster: &mut groups }];
         // Malformed Add Group (no group id) → no action.
         let req = assert_some!(cluster_request(0x00, true, &[0x07]));
@@ -2738,7 +2752,7 @@ mod tests {
         let outcome = fx.dispatch(&mut [], ClusterId::IDENTIFY.0, &req);
         assert!(outcome.event.is_some());
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x12);
         assert_eq!(resp.header.direction(), ClusterDirection::ServerToClient);
 
@@ -2747,7 +2761,7 @@ mod tests {
         let req2 = assert_some!(global_request(0x13, true, &[0x00, 0xFF]));
         fx2.dispatch(&mut [], ClusterId::IDENTIFY.0, &req2);
         assert_eq!(fx2.pending.len(), 1);
-        let resp2 = assert_ok!(ZclFrame::parse(assert_some!(fx2.pending.first()).zcl_data.as_slice()));
+        let resp2 = assert_ok!(frame::Frame::parse(assert_some!(fx2.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp2.header.command_id.0, 0x14);
         assert_eq!(resp2.header.direction(), ClusterDirection::ServerToClient);
     }
@@ -2778,7 +2792,7 @@ mod tests {
         // store untouched and still queue a 0x04 response with a failure
         // record.
         let mut fx = assert_some!(Fixture::new(&[ClusterId::TEMPERATURE]));
-        let mut temp = TemperatureCluster::new(-4000, 12500);
+        let mut temp = temperature::Server::new(-4000, 12500);
         let mut clusters = [ClusterRef { endpoint: EP, cluster: &mut temp }];
         // MeasuredValue (0x0000) is read-only; type I16 (0x29), value 0x0064.
         let req = assert_some!(global_request(0x03, true, &[0x00, 0x00, 0x29, 0x64, 0x00]));
@@ -2786,7 +2800,7 @@ mod tests {
 
         assert!(outcome.event.is_some());
         assert_eq!(fx.pending.len(), 1);
-        let resp = assert_ok!(ZclFrame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
+        let resp = assert_ok!(frame::Frame::parse(assert_some!(fx.pending.first()).zcl_data.as_slice()));
         assert_eq!(resp.header.command_id.0, 0x04);
         // Read-only attribute → non-success status, nothing applied.
         assert_ne!(assert_some!(resp.payload.first().copied()), u8::from(ZclStatus::Success));

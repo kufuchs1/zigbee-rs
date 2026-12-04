@@ -19,9 +19,9 @@ Values in **0.01°C** units (e.g. 2250 = 22.50°C).
 | Tolerance | `0x0003` | U16 | Read | Measurement tolerance |
 
 ```rust
-use zigbee_zcl::clusters::temperature::TemperatureCluster;
+use zigbee_zcl::clusters::temperature::Server;
 
-let mut temp = TemperatureCluster::new(-4000, 8500); // -40°C to 85°C
+let mut temp = temperature::Server::new(-4000, 8500); // -40°C to 85°C
 temp.set_temperature(2250); // 22.50°C
 ```
 
@@ -40,7 +40,7 @@ let mut device = ZigbeeDevice::builder(mac)
     .build();
 
 // 2. Create the cluster instance with min/max bounds
-let mut sensor = TemperatureCluster::new(-4000, 8500);
+let mut sensor = temperature::Server::new(-4000, 8500);
 
 // 3. In your sensor read callback, update the value:
 sensor.set_temperature(read_adc_temperature());
@@ -68,6 +68,6 @@ Configure Reporting for TemperatureMeasurement (0x0402):
   Reportable Change: 50 (= 0.50°C)
 ```
 
-The `ReportingEngine` tracks the last reported value and sends a new report when:
+The `reporting::Engine` tracks the last reported value and sends a new report when:
 - The value changes by more than 0.50°C **and** at least 30 seconds have passed, **or**
 - 300 seconds have passed regardless of change

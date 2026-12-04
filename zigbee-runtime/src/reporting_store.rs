@@ -1,6 +1,6 @@
 //! Durable ZCL attribute-reporting configuration.
 //!
-//! [`ReportingEngine`] state is RAM-only: without this module a sleepy sensor
+//! [`reporting::Engine`] state is RAM-only: without this module a sleepy sensor
 //! forgets every coordinator `Configure Reporting` (0x06) on reset and falls
 //! back to its product defaults until the coordinator happens to re-run its
 //! interview. This module is the opt-in persistence for that state:
@@ -17,7 +17,7 @@
 //!   configuration actually changed while joined.
 //!
 //! A snapshot may also carry the client-changeable Poll Control (0x0020)
-//! values ([`PollControlState`]) a coordinator wrote, bound to the same
+//! values ([`poll_control::State`]) a coordinator wrote, bound to the same
 //! extended PAN ID; see [`ReportingPersistence::restore_with`].
 //!
 //! Reporting timers and last reported values are not persisted: a restored
@@ -29,8 +29,8 @@ use embedded_storage::nor_flash::NorFlash;
 use zigbee_mac::MacDriver;
 use zigbee_types::IeeeAddress;
 use zigbee_zcl::{
-    clusters::poll_control::{PollControlCluster, PollControlState},
-    foundation::reporting::{MAX_REPORT_CONFIGS, ReportingConfig, ReportingEngine},
+    clusters::poll_control,
+    foundation::reporting::{self, MAX_REPORT_CONFIGS},
 };
 
 /// Largest encoded record: endpoint (1), cluster (2), direction (1),
@@ -39,8 +39,8 @@ use zigbee_zcl::{
 pub const MAX_ENCODED_REPORTING_RECORD_LEN: usize = 3 + 8 + 8;
 /// Tag of the optional trailing Poll Control section.
 const POLL_CONTROL_TAG: u8 = 0x20;
-/// Encoded Poll Control section: tag and [`PollControlState`].
-const POLL_CONTROL_SECTION_LEN: usize = 1 + PollControlState::ENCODED_LEN;
+/// Encoded Poll Control section: tag and [`poll_control::State`].
+const POLL_CONTROL_SECTION_LEN: usize = 1 + poll_control::State::ENCODED_LEN;
 /// Largest encoded snapshot payload: a record count, every record and the
 /// optional Poll Control section.
 pub const MAX_ENCODED_REPORTING_LEN: usize =
@@ -89,7 +89,7 @@ pub enum ReportingStoreError {
     Hardware,
 }
 
-/// Bounded, network-bound snapshot of a [`ReportingEngine`].
+/// Bounded, network-bound snapshot of a [`reporting::Engine`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct PersistentReporting {
     /// The encoded payload, zero-padded past `len`.
@@ -120,7 +120,7 @@ impl PersistentReporting {
     /// [`ReportingStoreError::Corrupt`] if the snapshot is malformed or the
     /// engine refuses a configuration.
     #[inline]
-    pub fn apply(&self, engine: &mut ReportingEngine) -> Result<usize, ReportingStoreError> {
+    pub fn apply(&self, engine: &mut reporting::Engine) -> Result<usize, ReportingStoreError> {
         self.for_each_record(|_, _, _| {})?;
         let mut applied = 0_usize;
         let mut result = Ok(());
@@ -142,7 +142,7 @@ impl PersistentReporting {
     /// [`ReportingStoreError::Corrupt`] if a configuration cannot be encoded
     /// (an analog configuration without a reportable change).
     #[inline]
-    pub fn capture(engine: &ReportingEngine, extended_pan_id: IeeeAddress) -> Result<Self, ReportingStoreError> {
+    pub fn capture(engine: &reporting::Engine, extended_pan_id: IeeeAddress) -> Result<Self, ReportingStoreError> {
         let mut bytes = [0_u8; MAX_ENCODED_REPORTING_LEN];
         let mut count = 0_u8;
         let mut pos = 1_usize;
@@ -186,7 +186,7 @@ impl PersistentReporting {
     /// than a complete Poll Control section. Returns where the records end.
     fn for_each_record<V>(&self, mut visit: V) -> Result<usize, ReportingStoreError>
     where
-        V: FnMut(u8, u16, ReportingConfig),
+        V: FnMut(u8, u16, reporting::Config),
     {
         let count = self.len();
         if count > MAX_REPORT_CONFIGS || self.extended_pan_id == [0; 8] {
@@ -197,7 +197,7 @@ impl PersistentReporting {
         for _ in 0..count {
             let (&[endpoint, cluster_low, cluster_high], record) =
                 rest.split_first_chunk::<3>().ok_or(ReportingStoreError::Corrupt)?;
-            let (config, consumed) = ReportingConfig::parse_record(record).ok_or(ReportingStoreError::Corrupt)?;
+            let (config, consumed) = reporting::Config::parse_record(record).ok_or(ReportingStoreError::Corrupt)?;
             rest = record.get(consumed..).ok_or(ReportingStoreError::Corrupt)?;
             visit(endpoint, u16::from_le_bytes([cluster_low, cluster_high]), config);
         }
@@ -238,9 +238,9 @@ impl PersistentReporting {
     /// Stored Poll Control values, if the snapshot carries them.
     #[must_use = "the values are only decoded"]
     #[inline]
-    pub fn poll_control(&self) -> Option<PollControlState> {
+    pub fn poll_control(&self) -> Option<poll_control::State> {
         let offset = self.poll_control_offset()?;
-        PollControlState::decode(self.payload().get(offset.checked_add(1)?..)?)
+        poll_control::State::decode(self.payload().get(offset.checked_add(1)?..)?)
     }
 
     /// Offset of a well-formed trailing Poll Control section.
@@ -256,7 +256,7 @@ impl PersistentReporting {
     /// [`ReportingStoreError::Corrupt`] if the snapshot already carries them
     /// or is malformed.
     #[inline]
-    pub fn with_poll_control(mut self, state: PollControlState) -> Result<Self, ReportingStoreError> {
+    pub fn with_poll_control(mut self, state: poll_control::State) -> Result<Self, ReportingStoreError> {
         if self.poll_control_offset().is_some() {
             return Err(ReportingStoreError::Corrupt);
         }
@@ -592,7 +592,7 @@ where
     fn capture<M, R>(
         device: &ZigbeeDevice<M, R>,
         epid: IeeeAddress,
-        poll_control: Option<PollControlState>,
+        poll_control: Option<poll_control::State>,
     ) -> Result<PersistentReporting, ReportingStoreError>
     where
         M: MacDriver,
@@ -639,7 +639,7 @@ where
     pub fn restore_with<M, R>(
         &mut self,
         device: &mut ZigbeeDevice<M, R>,
-        mut poll_control: Option<&mut PollControlCluster>,
+        mut poll_control: Option<&mut poll_control::Server>,
     ) -> Result<usize, ReportingStoreError>
     where
         M: MacDriver,
@@ -695,7 +695,7 @@ where
     pub fn sync_with<M, R>(
         &mut self,
         device: &ZigbeeDevice<M, R>,
-        poll_control: Option<&PollControlCluster>,
+        poll_control: Option<&poll_control::Server>,
     ) -> Result<bool, ReportingStoreError>
     where
         M: MacDriver,
@@ -704,7 +704,7 @@ where
         let Some(epid) = device.joined_extended_pan_id() else {
             return Ok(false);
         };
-        let snapshot = Self::capture(device, epid, poll_control.map(PollControlCluster::state))?;
+        let snapshot = Self::capture(device, epid, poll_control.map(poll_control::Server::state))?;
         let fingerprint = snapshot.fingerprint();
         if self.saved == Some(fingerprint) {
             return Ok(false);
@@ -761,7 +761,7 @@ mod tests {
     /// Slots per sector.
     const SLOTS: usize = SECTOR.div_euclid(REPORTING_JOURNAL_SLOT_SIZE);
     /// Client-written Poll Control values.
-    const POLL: PollControlState = PollControlState::new(13200, 80, 120, 2);
+    const POLL: poll_control::State = poll_control::State::new(13200, 80, 120, 2);
 
     /// The journal over the mock flash.
     type Journal = ReportingJournal<MockFlash, SECTOR>;
@@ -834,8 +834,8 @@ mod tests {
     }
 
     /// A temperature Send configuration.
-    const fn temperature(min: u16, max: u16, change: i16) -> ReportingConfig {
-        ReportingConfig::new(
+    const fn temperature(min: u16, max: u16, change: i16) -> reporting::Config {
+        reporting::Config::new(
             AttributeId(0),
             ZclDataType::I16,
             ReportDirection::Send,
@@ -847,11 +847,11 @@ mod tests {
 
     /// An engine with a temperature Send configuration of maximum interval
     /// `max` and a battery Receive configuration.
-    fn engine(max: u16) -> ReportingEngine {
-        let mut engine = ReportingEngine::new();
+    fn engine(max: u16) -> reporting::Engine {
+        let mut engine = reporting::Engine::new();
         assert_eq!(engine.configure_for_cluster(1, 0x0402, temperature(30, max, 50)), Ok(()));
         let receive =
-            ReportingConfig::new(AttributeId(0x21), ZclDataType::NoData, ReportDirection::Receive, 600, 0, None);
+            reporting::Config::new(AttributeId(0x21), ZclDataType::NoData, ReportDirection::Receive, 600, 0, None);
         assert_eq!(engine.configure_for_cluster(1, 0x0001, receive), Ok(()));
         engine
     }
@@ -860,7 +860,7 @@ mod tests {
     fn snapshot(max: u16) -> Option<PersistentReporting> { PersistentReporting::capture(&engine(max), EPID).ok() }
 
     /// Maximum interval of the temperature configuration in `engine`.
-    fn max_interval(engine: &ReportingEngine) -> Option<u16> {
+    fn max_interval(engine: &reporting::Engine) -> Option<u16> {
         engine.get_config(1, 0x0402, ReportDirection::Send, AttributeId(0)).map(|config| config.max_interval)
     }
 
@@ -870,7 +870,7 @@ mod tests {
         S: ReportingStore,
     {
         let loaded = store.load().ok()??;
-        let mut restored = ReportingEngine::new();
+        let mut restored = reporting::Engine::new();
         loaded.apply(&mut restored).ok()?;
         max_interval(&restored)
     }
@@ -882,7 +882,7 @@ mod tests {
     fn snapshot_round_trips_through_the_engine() {
         let captured = assert_some!(snapshot(900));
         assert_eq!(captured.len(), 2);
-        let mut restored = ReportingEngine::new();
+        let mut restored = reporting::Engine::new();
         assert_eq!(restored.configure_for_cluster(1, 0x0402, temperature(10, 300, 50)), Ok(()));
         assert_eq!(captured.apply(&mut restored), Ok(2));
         assert_eq!(max_interval(&restored), Some(900));
@@ -918,7 +918,7 @@ mod tests {
         // Only one section.
         assert_eq!(with_poll.clone().with_poll_control(POLL), Err(ReportingStoreError::Corrupt));
         // Records still apply with the section present.
-        let mut restored = ReportingEngine::new();
+        let mut restored = reporting::Engine::new();
         assert_eq!(with_poll.apply(&mut restored), Ok(2));
         assert_eq!(max_interval(&restored), Some(900));
 
@@ -932,7 +932,7 @@ mod tests {
         assert_eq!(loaded, with_poll);
 
         // An empty engine still carries Poll Control.
-        let empty_engine = assert_ok!(PersistentReporting::capture(&ReportingEngine::new(), EPID));
+        let empty_engine = assert_ok!(PersistentReporting::capture(&reporting::Engine::new(), EPID));
         let empty = assert_ok!(empty_engine.with_poll_control(POLL));
         assert_eq!(empty.poll_control(), Some(POLL));
         assert_eq!(
@@ -971,7 +971,7 @@ mod tests {
 
     #[test]
     fn analog_configuration_without_change_cannot_be_captured() {
-        let mut changeless = ReportingEngine::new();
+        let mut changeless = reporting::Engine::new();
         let mut config = temperature(1, 2, 3);
         config.reportable_change = None;
         assert_eq!(changeless.configure_for_cluster(1, 0x0402, config), Ok(()));

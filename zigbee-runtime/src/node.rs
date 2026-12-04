@@ -377,7 +377,7 @@ where
     /// substituted by an unexpected one.
     ///
     /// This replaced the old `reporting_is_configured`, which counted the
-    /// [`ReportingEngine`](zigbee_zcl::foundation::reporting::ReportingEngine)
+    /// [`reporting::Engine`](zigbee_zcl::foundation::reporting::Engine)
     /// and therefore returned `true` for a device that had only configured
     /// its own defaults (including via an interview-timeout fallback).
     #[must_use = "the coverage is only queried"]

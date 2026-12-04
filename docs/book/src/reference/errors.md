@@ -251,11 +251,11 @@ Errors when parsing an OTA Upgrade image header.
 | `BadHeaderLength` | Header length field does not match actual data |
 | `ImageTooLarge` | Image size exceeds available storage |
 
-### `WriteAttributesParseError`
+### `write_attributes::ParseError`
 
 **Crate:** `zigbee-zcl` · **File:** `foundation/write_attributes.rs`
 
-Returned by `WriteAttributesRequest::parse_checked()`.
+Returned by `write_attributes::Request::parse_checked()`.
 
 | Variant | Meaning |
 |---------|---------|

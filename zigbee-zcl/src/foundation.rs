@@ -12,11 +12,7 @@ use crate::data_types::ZclValue;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-tests names `foundation::FoundationCommandId`; the rename belongs to a follow-up change"
-)]
-pub enum FoundationCommandId {
+pub enum GeneralCommand {
     ReadAttributes      = 0x00,
     ReadAttributesResponse = 0x01,
     WriteAttributes     = 0x02,
@@ -39,7 +35,7 @@ pub enum FoundationCommandId {
     DiscoverAttributesExtendedResponse = 0x16,
 }
 
-impl FoundationCommandId {
+impl GeneralCommand {
     /// Try to map a raw byte to a foundation command.
     #[inline]
     #[must_use = "the command identifier is only decoded"]
@@ -70,31 +66,31 @@ impl FoundationCommandId {
     }
 }
 
-const impl From<FoundationCommandId> for u8 {
+const impl From<GeneralCommand> for u8 {
     /// The command identifier on the wire (ZCL r8 Table 2-3).
     #[inline]
-    fn from(command: FoundationCommandId) -> Self {
+    fn from(command: GeneralCommand) -> Self {
         match command {
-            FoundationCommandId::ReadAttributes => 0x00,
-            FoundationCommandId::ReadAttributesResponse => 0x01,
-            FoundationCommandId::WriteAttributes => 0x02,
-            FoundationCommandId::WriteAttributesUndivided => 0x03,
-            FoundationCommandId::WriteAttributesResponse => 0x04,
-            FoundationCommandId::WriteAttributesNoResponse => 0x05,
-            FoundationCommandId::ConfigureReporting => 0x06,
-            FoundationCommandId::ConfigureReportingResponse => 0x07,
-            FoundationCommandId::ReadReportingConfig => 0x08,
-            FoundationCommandId::ReadReportingConfigResponse => 0x09,
-            FoundationCommandId::ReportAttributes => 0x0A,
-            FoundationCommandId::DefaultResponse => 0x0B,
-            FoundationCommandId::DiscoverAttributes => 0x0C,
-            FoundationCommandId::DiscoverAttributesResponse => 0x0D,
-            FoundationCommandId::DiscoverCommandsReceived => 0x11,
-            FoundationCommandId::DiscoverCommandsReceivedResponse => 0x12,
-            FoundationCommandId::DiscoverCommandsGenerated => 0x13,
-            FoundationCommandId::DiscoverCommandsGeneratedResponse => 0x14,
-            FoundationCommandId::DiscoverAttributesExtended => 0x15,
-            FoundationCommandId::DiscoverAttributesExtendedResponse => 0x16,
+            GeneralCommand::ReadAttributes => 0x00,
+            GeneralCommand::ReadAttributesResponse => 0x01,
+            GeneralCommand::WriteAttributes => 0x02,
+            GeneralCommand::WriteAttributesUndivided => 0x03,
+            GeneralCommand::WriteAttributesResponse => 0x04,
+            GeneralCommand::WriteAttributesNoResponse => 0x05,
+            GeneralCommand::ConfigureReporting => 0x06,
+            GeneralCommand::ConfigureReportingResponse => 0x07,
+            GeneralCommand::ReadReportingConfig => 0x08,
+            GeneralCommand::ReadReportingConfigResponse => 0x09,
+            GeneralCommand::ReportAttributes => 0x0A,
+            GeneralCommand::DefaultResponse => 0x0B,
+            GeneralCommand::DiscoverAttributes => 0x0C,
+            GeneralCommand::DiscoverAttributesResponse => 0x0D,
+            GeneralCommand::DiscoverCommandsReceived => 0x11,
+            GeneralCommand::DiscoverCommandsReceivedResponse => 0x12,
+            GeneralCommand::DiscoverCommandsGenerated => 0x13,
+            GeneralCommand::DiscoverCommandsGeneratedResponse => 0x14,
+            GeneralCommand::DiscoverAttributesExtended => 0x15,
+            GeneralCommand::DiscoverAttributesExtendedResponse => 0x16,
         }
     }
 }

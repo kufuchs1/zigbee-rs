@@ -5,7 +5,7 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    attribute,
     clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
@@ -46,17 +46,12 @@ pub const CMD_ZONE_STATUS_CHANGE_NOTIFICATION: CommandId = CommandId(0x00);
 pub const CMD_ZONE_ENROLL_REQUEST: CommandId = CommandId(0x01);
 
 /// IAS Zone cluster implementation.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `ias_zone::IasZoneCluster`; the rename of the cluster servers belongs to a \
-              follow-up change"
-)]
-pub struct IasZoneCluster {
+pub struct Server {
     /// The cluster's attributes.
-    store: AttributeStore<10>,
+    store: attribute::Store<10>,
 }
 
-impl IasZoneCluster {
+impl Server {
     /// Build a Zone Enroll Request (command ID 0x01, server → client).
     /// Returns the payload bytes: zone type (2 octets) and manufacturer code
     /// (2 octets). The device sends this to CIE to request enrollment.
@@ -150,53 +145,58 @@ impl IasZoneCluster {
     #[inline]
     #[must_use = "the cluster is only built"]
     pub fn new(zone_type: u16) -> Self {
-        let mut store = AttributeStore::new();
+        let mut store = attribute::Store::new();
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_ZONE_STATE, ZclDataType::Enum8, AttributeAccess::ReadOnly, "ZoneState"),
+            attribute::Definition::new(ATTR_ZONE_STATE, ZclDataType::Enum8, attribute::Access::ReadOnly, "ZoneState"),
             ZclValue::Enum8(ZONE_STATE_NOT_ENROLLED),
         );
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_ZONE_TYPE, ZclDataType::Enum16, AttributeAccess::ReadOnly, "ZoneType"),
+            attribute::Definition::new(ATTR_ZONE_TYPE, ZclDataType::Enum16, attribute::Access::ReadOnly, "ZoneType"),
             ZclValue::Enum16(zone_type),
         );
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_ZONE_STATUS, ZclDataType::Bitmap16, AttributeAccess::ReadOnly, "ZoneStatus"),
+            attribute::Definition::new(
+                ATTR_ZONE_STATUS,
+                ZclDataType::Bitmap16,
+                attribute::Access::ReadOnly,
+                "ZoneStatus",
+            ),
             ZclValue::Bitmap16(0),
         );
         register(
             &mut store,
-            AttributeDefinition::new(
+            attribute::Definition::new(
                 ATTR_IAS_CIE_ADDRESS,
                 ZclDataType::IeeeAddr,
-                AttributeAccess::ReadWrite,
+                attribute::Access::ReadWrite,
                 "IAS_CIE_Address",
             ),
             ZclValue::IeeeAddr(0),
         );
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_ZONE_ID, ZclDataType::U8, AttributeAccess::ReadOnly, "ZoneID"),
+            attribute::Definition::new(ATTR_ZONE_ID, ZclDataType::U8, attribute::Access::ReadOnly, "ZoneID"),
             ZclValue::U8(0xFF),
         );
         register(
             &mut store,
-            AttributeDefinition::new(
+            attribute::Definition::new(
                 ATTR_NUM_ZONE_SENSITIVITY_LEVELS,
                 ZclDataType::U8,
-                AttributeAccess::ReadOnly,
+                attribute::Access::ReadOnly,
                 "NumberOfZoneSensitivityLevelsSupported",
             ),
             ZclValue::U8(2),
         );
         register(
             &mut store,
-            AttributeDefinition::new(
+            attribute::Definition::new(
                 ATTR_CURRENT_ZONE_SENSITIVITY_LEVEL,
                 ZclDataType::U8,
-                AttributeAccess::ReadWrite,
+                attribute::Access::ReadWrite,
                 "CurrentZoneSensitivityLevel",
             ),
             ZclValue::U8(0),
@@ -221,9 +221,9 @@ impl IasZoneCluster {
     pub fn set_zone_status(&mut self, status: u16) { self.store.update(ATTR_ZONE_STATUS, ZclValue::Bitmap16(status)); }
 }
 
-impl AttributeStoreMutAccess for IasZoneCluster {
+impl AttributeStoreMutAccess for Server {
     #[inline]
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> { self.store.find(id) }
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { self.store.find(id) }
 
     #[inline]
     fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
@@ -246,7 +246,7 @@ impl AttributeStoreMutAccess for IasZoneCluster {
     }
 }
 
-impl Cluster for IasZoneCluster {
+impl Cluster for Server {
     #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
@@ -350,13 +350,13 @@ mod tests {
     const ACCEPTED: Result<heapless::Vec<u8, 64>, ZclStatus> = Ok(heapless::Vec::new());
 
     /// `ZoneState` and `ZoneID` of `zone`.
-    fn state(zone: &IasZoneCluster) -> (Option<&ZclValue>, Option<&ZclValue>) {
+    fn state(zone: &Server) -> (Option<&ZclValue>, Option<&ZclValue>) {
         (zone.attributes().get(ATTR_ZONE_STATE), zone.attributes().get(ATTR_ZONE_ID))
     }
 
     #[test]
     fn enroll_response_is_accepted_only_from_the_cie() {
-        let mut zone = IasZoneCluster::new(ZONE_TYPE_CONTACT_SWITCH);
+        let mut zone = Server::new(ZONE_TYPE_CONTACT_SWITCH);
         // No CIE address configured yet.
         assert_eq!(zone.handle_enroll_response_from(CIE, &[0, 7]), Err(ZclStatus::Failure));
         zone.set_cie_address(CIE);
@@ -372,7 +372,7 @@ mod tests {
     /// through unchanged.
     #[test]
     fn dyn_dispatch_enrolls_only_from_the_cie() {
-        let mut zone = IasZoneCluster::new(ZONE_TYPE_CONTACT_SWITCH);
+        let mut zone = Server::new(ZONE_TYPE_CONTACT_SWITCH);
         zone.set_cie_address(CIE);
         let cluster: &mut dyn Cluster = &mut zone;
         assert_eq!(cluster.handle_command_from(None, CMD_ZONE_ENROLL_RESPONSE, &[0, 7]), Err(ZclStatus::Failure));
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn failed_enroll_response_unenrolls() {
-        let mut zone = IasZoneCluster::new(ZONE_TYPE_CONTACT_SWITCH);
+        let mut zone = Server::new(ZONE_TYPE_CONTACT_SWITCH);
         assert_eq!(zone.handle_command(CMD_ZONE_ENROLL_RESPONSE, &[0, 7]), ACCEPTED);
         assert!(zone.is_enrolled());
         assert_eq!(zone.handle_command(CMD_ZONE_ENROLL_RESPONSE, &[0x02, 9]), ACCEPTED);
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn sensitivity_level_is_limited_to_supported_levels() {
-        let mut zone = IasZoneCluster::new(ZONE_TYPE_MOTION_SENSOR);
+        let mut zone = Server::new(ZONE_TYPE_MOTION_SENSOR);
         // Default: 2 levels supported (0, 1).
         assert_eq!(zone.handle_command(CMD_INITIATE_TEST_MODE, &[10, 5]), ACCEPTED);
         assert_eq!(zone.attributes().get(ATTR_CURRENT_ZONE_SENSITIVITY_LEVEL), Some(&ZclValue::U8(0)));
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn payloads_carry_the_zone_state() {
-        let mut zone = IasZoneCluster::new(ZONE_TYPE_CONTACT_SWITCH);
+        let mut zone = Server::new(ZONE_TYPE_CONTACT_SWITCH);
         assert_eq!(zone.build_zone_enroll_request(0x1234).as_slice(), &[0x15, 0x00, 0x34, 0x12]);
         zone.set_zone_status(0x0102);
         assert_eq!(zone.handle_command(CMD_ZONE_ENROLL_RESPONSE, &[0, 7]), ACCEPTED);

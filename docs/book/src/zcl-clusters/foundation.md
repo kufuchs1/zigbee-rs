@@ -29,12 +29,12 @@ All foundation types live in `zigbee_zcl::foundation`.
 These are defined as a Rust enum:
 
 ```rust
-pub enum FoundationCommandId {
+pub enum foundation::GeneralCommand {
     ReadAttributes           = 0x00,
-    ReadAttributesResponse   = 0x01,
+    read_attributes::Response   = 0x01,
     WriteAttributes          = 0x02,
     WriteAttributesUndivided = 0x03,
-    WriteAttributesResponse  = 0x04,
+    write_attributes::Response  = 0x04,
     WriteAttributesNoResponse = 0x05,
     ConfigureReporting       = 0x06,
     ConfigureReportingResponse = 0x07,
@@ -43,13 +43,13 @@ pub enum FoundationCommandId {
     ReportAttributes         = 0x0A,
     DefaultResponse          = 0x0B,
     DiscoverAttributes       = 0x0C,
-    DiscoverAttributesResponse = 0x0D,
+    discover::AttributesResponse = 0x0D,
     DiscoverCommandsReceived = 0x11,
     DiscoverCommandsReceivedResponse = 0x12,
     DiscoverCommandsGenerated = 0x13,
     DiscoverCommandsGeneratedResponse = 0x14,
     DiscoverAttributesExtended = 0x15,
-    DiscoverAttributesExtendedResponse = 0x16,
+    discover::AttributesExtendedResponse = 0x16,
 }
 ```
 
@@ -64,7 +64,7 @@ The most common foundation command. A coordinator or binding partner reads attri
 ```rust
 use zigbee_zcl::foundation::read_attributes::*;
 
-let req = ReadAttributesRequest::parse(&payload)?;
+let req = read_attributes::Request::parse(&payload)?;
 // req.attributes: Vec<AttributeId, 16>
 ```
 
@@ -91,14 +91,14 @@ Writes one or more attributes. The runtime enforces **access control** (read-onl
 ```rust
 use zigbee_zcl::foundation::write_attributes::*;
 
-let req = WriteAttributesRequest::parse(&payload)?;
+let req = write_attributes::Request::parse(&payload)?;
 let resp = process_write_dyn(cluster.attributes_mut(), &req);
 // resp.records: Vec<WriteAttributeStatusRecord, 16>
 ```
 
 `parse()` returns `None` if any record uses a disabled/unsupported data type.
-The runtime instead uses `WriteAttributesRequest::parse_checked()`, which
-returns a `WriteAttributesParseOutcome` holding the decodable records plus
+The runtime instead uses `write_attributes::Request::parse_checked()`, which
+returns a `write_attributes::ParseOutcome` holding the decodable records plus
 per-record `INVALID_DATA_TYPE` / `INVALID_VALUE` failures; these are merged back
 in request order with `merge_in_request_order()`. An empty payload is rejected
 as malformed.
@@ -121,7 +121,7 @@ Per the ZCL spec, if all writes succeed the response is a single byte `0x00` (Su
 
 ## Configure Reporting (0x06 / 0x07)
 
-Configures periodic and change-triggered attribute reports. The `ReportingEngine` stores these configurations and decides when to generate `ReportAttributes` (0x0A) frames.
+Configures periodic and change-triggered attribute reports. The `reporting::Engine` stores these configurations and decides when to generate `ReportAttributes` (0x0A) frames.
 
 ```rust
 use zigbee_zcl::foundation::reporting::*;
@@ -136,7 +136,7 @@ The engine holds up to `MAX_REPORT_CONFIGS` entries across all endpoints and
 clusters: 16 by default, 8 with the `constrained-memory` feature, 4 with
 `compact-single-endpoint`.
 
-Each `ReportingConfig` contains:
+Each `reporting::Config` contains:
 
 | Field | Description |
 |-------|-------------|
@@ -170,7 +170,7 @@ request rather than returning only its valid prefix.
 `zigbee-runtime` additionally records which `(endpoint, cluster)` pairs a
 **remote** client configured, in
 [`remote_reporting`](https://github.com/kufuchs1/zigbee-rs/blob/main/zigbee-runtime/src/remote_reporting.rs) — separate from the
-`ReportingEngine`, which also holds the product's own default configurations.
+`reporting::Engine`, which also holds the product's own default configurations.
 A cluster is recorded only when the whole command was well formed *and every
 record returned `SUCCESS`*, the command was non-empty, and every record used
 the Send direction. Receive-only and mixed-direction commands do not advance
@@ -185,7 +185,7 @@ cannot replace a missing reportable cluster. See
 
 ## Report Attributes (0x0A)
 
-Sent by the server when a configured report triggers. The `ReportingEngine` handles this:
+Sent by the server when a configured report triggers. The `reporting::Engine` handles this:
 
 ```rust
 // In the main loop, advance timers:
@@ -236,10 +236,10 @@ Lets a client enumerate which attributes a cluster supports, starting from a giv
 ```rust
 use zigbee_zcl::foundation::discover::*;
 
-let req = DiscoverAttributesRequest::parse(&payload)?;
+let req = discover::AttributesRequest::parse(&payload)?;
 let resp = process_discover_dyn(cluster.attributes(), &req);
 // resp.complete: bool (true = all attributes returned)
-// resp.attributes: Vec<DiscoverAttributeInfo, 16>
+// resp.attributes: Vec<discover::AttributeInfo, 16>
 //   each: { id: AttributeId, data_type: ZclDataType }
 ```
 
@@ -251,7 +251,7 @@ Like Discover Attributes, but also returns access control flags per attribute:
 
 ```rust
 let resp = process_discover_extended_dyn(cluster.attributes(), &req);
-// resp.attributes: Vec<DiscoverAttributeExtendedInfo, 16>
+// resp.attributes: Vec<discover::AttributeExtendedInfo, 16>
 //   each: { id, data_type, access_control }
 //   access_control bits: 0x01=readable, 0x02=writable, 0x04=reportable
 ```
@@ -279,17 +279,17 @@ let resp = process_discover_commands(
 
 You almost never handle foundation commands yourself. The zigbee-rs runtime:
 
-1. **Parses** the incoming ZCL frame (`ZclFrame::parse`) and checks `header.frame_type()`
+1. **Parses** the incoming ZCL frame (`frame::Frame::parse`) and checks `header.frame_type()`
 2. **Foundation frames** (`ZclFrameType::Global`, 0b00) are dispatched to the appropriate handler:
    - Read Attributes → `process_read_dyn()`
    - Write Attributes → `process_write_dyn()` or `process_write_undivided_dyn()`
-   - Configure Reporting → `ReportingEngine::configure_for_cluster()`
+   - Configure Reporting → `reporting::Engine::configure_for_cluster()`
    - Discover → `process_discover_dyn()` / `process_discover_extended_dyn()`
 3. **Cluster-specific frames** (`ZclFrameType::ClusterSpecific`, 0b01) are dispatched to your cluster's `handle_command_from()`, whose default implementation forwards to `handle_command()`
 4. **Reporting** is driven by the event loop calling `engine.tick()` + `check_and_collect_dyn()` periodically
 
 This means your `Cluster` implementation only needs to:
-- Register attributes with correct `AttributeAccess` modes
+- Register attributes with correct `attribute::Access` modes
 - Implement `handle_command()` for cluster-specific commands
 - Implement `received_commands()` / `generated_commands()` for discovery
 - Implement `reset_to_factory_defaults()` (required; used by Basic `ResetToFactoryDefaults`)

@@ -3,7 +3,7 @@
 //! A ZCL frame consists of a header (frame control, optional manufacturer code,
 //! sequence number, command ID) followed by a variable-length payload.
 
-use crate::{ClusterDirection, CommandId, ZclStatus, foundation::FoundationCommandId};
+use crate::{ClusterDirection, CommandId, ZclStatus, foundation};
 
 /// Maximum ZCL payload size (conservative for Zigbee frames).
 pub const MAX_ZCL_PAYLOAD: usize = 128;
@@ -101,7 +101,7 @@ impl ZclFrameHeader {
     #[must_use = "the header is only queried"]
     pub fn default_response_required(&self, status: ZclStatus) -> bool {
         let is_default_rsp = self.frame_type() == ZclFrameType::Global
-            && self.command_id.0 == u8::from(FoundationCommandId::DefaultResponse);
+            && self.command_id.0 == u8::from(foundation::GeneralCommand::DefaultResponse);
         !is_default_rsp && (status != ZclStatus::Success || !self.disable_default_response())
     }
 
@@ -123,7 +123,7 @@ impl ZclFrameHeader {
 
     /// Frame type (global vs. cluster-specific).
     ///
-    /// Frames with a reserved frame type are rejected by [`ZclFrame::parse`];
+    /// Frames with a reserved frame type are rejected by [`Frame::parse`];
     /// for a hand-built header carrying reserved bits this returns
     /// `ClusterSpecific` so the frame is never treated as a foundation
     /// command. Use [`try_frame_type`](Self::try_frame_type) to detect them.
@@ -172,12 +172,8 @@ impl ZclFrameHeader {
 
 /// A parsed ZCL frame.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the stack crates and zigbee-tests name `frame::ZclFrame`; the rename belongs to a follow-up change"
-)]
 #[non_exhaustive]
-pub struct ZclFrame {
+pub struct Frame {
     /// The frame header.
     pub header:  ZclFrameHeader,
     /// Payload bytes (excluding the header).
@@ -196,7 +192,7 @@ pub enum ZclFrameError {
     TooShort,
 }
 
-impl ZclFrame {
+impl Frame {
     /// Build it from its fields.
     #[inline]
     #[must_use = "the value is only built"]
@@ -318,9 +314,9 @@ mod tests {
     #[test]
     fn reserved_frame_types_are_rejected() {
         for fc in [0x02_u8, 0x03, 0x12, 0x1B] {
-            assert_eq!(ZclFrame::parse(&[fc, 1, 0x00]).err(), Some(ZclFrameError::InvalidFrameType));
+            assert_eq!(Frame::parse(&[fc, 1, 0x00]).err(), Some(ZclFrameError::InvalidFrameType));
         }
-        let frame = assert_ok!(ZclFrame::parse(&[0x00, 1, 0x00]));
+        let frame = assert_ok!(Frame::parse(&[0x00, 1, 0x00]));
         assert_eq!(frame.header.try_frame_type(), Some(ZclFrameType::Global));
         let hand_built = ZclFrameHeader {
             command_id:        CommandId(0),
@@ -334,30 +330,30 @@ mod tests {
 
     #[test]
     fn manufacturer_specific_frames_report_unsupported_status() {
-        let global = assert_ok!(ZclFrame::parse(&[0x04, 0x34, 0x12, 1, 0x00]));
+        let global = assert_ok!(Frame::parse(&[0x04, 0x34, 0x12, 1, 0x00]));
         assert_eq!(global.header.manufacturer_code, Some(0x1234));
         assert_eq!(
             global.header.manufacturer_specific_unsupported_status(),
             Some(ZclStatus::UnsupManufacturerGeneralCommand)
         );
-        let cluster = assert_ok!(ZclFrame::parse(&[0x05, 0x34, 0x12, 1, 0x00]));
+        let cluster = assert_ok!(Frame::parse(&[0x05, 0x34, 0x12, 1, 0x00]));
         assert_eq!(
             cluster.header.manufacturer_specific_unsupported_status(),
             Some(ZclStatus::UnsupManufacturerClusterCommand)
         );
-        let standard = assert_ok!(ZclFrame::parse(&[0x01, 1, 0x00]));
+        let standard = assert_ok!(Frame::parse(&[0x01, 1, 0x00]));
         assert_eq!(standard.header.manufacturer_specific_unsupported_status(), None);
     }
 
     #[test]
     fn disable_default_response_only_suppresses_success() {
-        let ddr = assert_ok!(ZclFrame::parse(&[0x11, 1, 0x00])).header;
+        let ddr = assert_ok!(Frame::parse(&[0x11, 1, 0x00])).header;
         assert!(!ddr.default_response_required(ZclStatus::Success));
         assert!(ddr.default_response_required(ZclStatus::UnsupClusterCommand));
-        let plain = assert_ok!(ZclFrame::parse(&[0x01, 1, 0x00])).header;
+        let plain = assert_ok!(Frame::parse(&[0x01, 1, 0x00])).header;
         assert!(plain.default_response_required(ZclStatus::Success));
         // Never answer a Default Response with a Default Response.
-        let dr = assert_ok!(ZclFrame::parse(&[0x00, 1, 0x0B, 0x00, 0x81])).header;
+        let dr = assert_ok!(Frame::parse(&[0x00, 1, 0x0B, 0x00, 0x81])).header;
         assert!(!dr.default_response_required(ZclStatus::Failure));
     }
 }

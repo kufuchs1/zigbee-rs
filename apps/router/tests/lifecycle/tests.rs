@@ -145,9 +145,9 @@ use zigbee_zcl::{
     DeviceId,
     clusters::{
         basic::CMD_RESET_TO_FACTORY_DEFAULTS,
-        groups::{CMD_ADD_GROUP, CMD_REMOVE_GROUP, GroupsCluster},
+        groups::{self, CMD_ADD_GROUP, CMD_REMOVE_GROUP},
     },
-    frame::ZclFrame,
+    frame,
 };
 
 /// The radio channel of the test network.
@@ -558,7 +558,7 @@ type GroupsApp<'app> = ParentRouterApp<
 #[derive(Default)]
 struct GroupsRangeExtender {
     /// The Groups server.
-    groups: GroupsCluster,
+    groups: groups::Server,
 }
 
 impl ProfileComponent for GroupsRangeExtender {
@@ -979,7 +979,7 @@ fn authenticated_header(header: &[u8], control: usize, level: u8) -> Option<Vec<
 /// A ZCL Basic Reset to Factory Defaults from the coordinator.
 fn basic_reset_frame() -> MacFrame {
     let zcl =
-        ZclFrame::new_cluster_specific(0x42, CMD_RESET_TO_FACTORY_DEFAULTS, ClusterDirection::ClientToServer, true);
+        frame::Frame::new_cluster_specific(0x42, CMD_RESET_TO_FACTORY_DEFAULTS, ClusterDirection::ClientToServer, true);
     let mut zcl_bytes = [0_u8; 16];
     let zcl_len = assert_ok!(zcl.serialize(&mut zcl_bytes));
     let aps_header = ApsHeader::new(
@@ -1348,7 +1348,7 @@ fn factory_resets(events: &[DiagnosticEvent]) -> usize {
 /// A NWK-secured unicast ZCL Groups command from the coordinator to endpoint
 /// 1.
 fn groups_command_frame(command: CommandId, payload: &[u8], sequence: u8, frame_counter: u32) -> MacFrame {
-    let mut zcl = ZclFrame::new_cluster_specific(sequence, command, ClusterDirection::ClientToServer, true);
+    let mut zcl = frame::Frame::new_cluster_specific(sequence, command, ClusterDirection::ClientToServer, true);
     assert_ok!(zcl.payload.extend_from_slice(payload));
     let mut zcl_bytes = [0_u8; 32];
     let zcl_len = assert_ok!(zcl.serialize(&mut zcl_bytes));

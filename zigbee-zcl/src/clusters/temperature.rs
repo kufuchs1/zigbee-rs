@@ -5,7 +5,7 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore, AttributeValue},
+    attribute,
     clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole},
     data_types::{ZclDataType, ZclValue},
 };
@@ -17,57 +17,58 @@ pub const ATTR_MAX_MEASURED_VALUE: AttributeId = AttributeId(0x0002);
 pub const ATTR_TOLERANCE: AttributeId = AttributeId(0x0003);
 
 /// The attributes of a new cluster with their values, in registration order.
-const ATTRIBUTES: [AttributeValue; 4] = [
-    AttributeValue {
-        definition: AttributeDefinition::new(
+const ATTRIBUTES: [attribute::Value; 4] = [
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_MEASURED_VALUE,
             ZclDataType::I16,
-            AttributeAccess::Reportable,
+            attribute::Access::Reportable,
             "MeasuredValue",
         ),
         value:      ZclValue::I16(0),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_MIN_MEASURED_VALUE,
             ZclDataType::I16,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "MinMeasuredValue",
         ),
         value:      ZclValue::I16(0),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(
+    attribute::Value {
+        definition: attribute::Definition::new(
             ATTR_MAX_MEASURED_VALUE,
             ZclDataType::I16,
-            AttributeAccess::ReadOnly,
+            attribute::Access::ReadOnly,
             "MaxMeasuredValue",
         ),
         value:      ZclValue::I16(0),
     },
-    AttributeValue {
-        definition: AttributeDefinition::new(ATTR_TOLERANCE, ZclDataType::U16, AttributeAccess::ReadOnly, "Tolerance"),
+    attribute::Value {
+        definition: attribute::Definition::new(
+            ATTR_TOLERANCE,
+            ZclDataType::U16,
+            attribute::Access::ReadOnly,
+            "Tolerance",
+        ),
         value:      ZclValue::U16(0),
     },
 ];
 
 /// Temperature Measurement cluster (server, read-only).
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `clusters::temperature::TemperatureCluster`; the rename belongs to a follow-up change"
-)]
-pub struct TemperatureCluster {
+pub struct Server {
     /// The cluster's attributes.
-    store: AttributeStore<4>,
+    store: attribute::Store<4>,
 }
 
-impl TemperatureCluster {
+impl Server {
     /// A cluster measuring from `min_hundredths` to `max_hundredths` (in
     /// 0.01°C units).
     #[inline]
     #[must_use = "the cluster is only built"]
     pub fn new(min_hundredths: i16, max_hundredths: i16) -> Self {
-        let mut store = AttributeStore::from_array(ATTRIBUTES);
+        let mut store = attribute::Store::from_array(ATTRIBUTES);
         store.update(ATTR_MIN_MEASURED_VALUE, ZclValue::I16(min_hundredths));
         store.update(ATTR_MAX_MEASURED_VALUE, ZclValue::I16(max_hundredths));
         Self { store }
@@ -80,7 +81,7 @@ impl TemperatureCluster {
     }
 }
 
-impl Cluster for TemperatureCluster {
+impl Cluster for Server {
     #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 

@@ -5,7 +5,7 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    attribute,
     clusters::{AttributeStoreAccess, AttributeStoreMutAccess, Cluster, ClusterRole, register},
     data_types::{ZclDataType, ZclValue},
 };
@@ -26,22 +26,17 @@ pub const CMD_ON_WITH_RECALL_GLOBAL_SCENE: CommandId = CommandId(0x41);
 pub const CMD_ON_WITH_TIMED_OFF: CommandId = CommandId(0x42);
 
 /// On/Off cluster implementation.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `on_off::OnOffCluster`; the rename of the cluster servers belongs \
-              to a follow-up change"
-)]
-pub struct OnOffCluster {
+pub struct Server {
     /// The cluster's attributes.
-    store: AttributeStore<8>,
+    store: attribute::Store<8>,
 }
 
-impl Default for OnOffCluster {
+impl Default for Server {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
-impl OnOffCluster {
+impl Server {
     /// Apply `StartUpOnOff` on device power-on (ZCL spec §3.8.2.2.5).
     ///
     /// 0x00 = Off, 0x01 = On, 0x02 = Toggle, 0xFF = Previous (no change).
@@ -67,38 +62,43 @@ impl OnOffCluster {
     #[inline]
     #[must_use = "the cluster is only built"]
     pub fn new() -> Self {
-        let mut store = AttributeStore::new();
+        let mut store = attribute::Store::new();
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_ON_OFF, ZclDataType::Bool, AttributeAccess::Reportable, "OnOff"),
+            attribute::Definition::new(ATTR_ON_OFF, ZclDataType::Bool, attribute::Access::Reportable, "OnOff"),
             ZclValue::Bool(false),
         );
         register(
             &mut store,
-            AttributeDefinition::new(
+            attribute::Definition::new(
                 ATTR_GLOBAL_SCENE_CONTROL,
                 ZclDataType::Bool,
-                AttributeAccess::ReadOnly,
+                attribute::Access::ReadOnly,
                 "GlobalSceneControl",
             ),
             ZclValue::Bool(true),
         );
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_ON_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "OnTime"),
+            attribute::Definition::new(ATTR_ON_TIME, ZclDataType::U16, attribute::Access::ReadWrite, "OnTime"),
             ZclValue::U16(0),
         );
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_OFF_WAIT_TIME, ZclDataType::U16, AttributeAccess::ReadWrite, "OffWaitTime"),
+            attribute::Definition::new(
+                ATTR_OFF_WAIT_TIME,
+                ZclDataType::U16,
+                attribute::Access::ReadWrite,
+                "OffWaitTime",
+            ),
             ZclValue::U16(0),
         );
         register(
             &mut store,
-            AttributeDefinition::new(
+            attribute::Definition::new(
                 ATTR_START_UP_ON_OFF,
                 ZclDataType::Enum8,
-                AttributeAccess::ReadWrite,
+                attribute::Access::ReadWrite,
                 "StartUpOnOff",
             ),
             ZclValue::Enum8(0xFF), // Previous
@@ -175,9 +175,9 @@ impl OnOffCluster {
 
 /// Attribute writes go through the cluster so `StartUpOnOff` is restricted to
 /// its defined values (0x00 Off, 0x01 On, 0x02 Toggle, 0xFF Previous).
-impl AttributeStoreMutAccess for OnOffCluster {
+impl AttributeStoreMutAccess for Server {
     #[inline]
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> { self.store.find(id) }
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { self.store.find(id) }
 
     #[inline]
     fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> {
@@ -198,7 +198,7 @@ impl AttributeStoreMutAccess for OnOffCluster {
     }
 }
 
-impl Cluster for OnOffCluster {
+impl Cluster for Server {
     #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn reset_restores_nonzero_defaults_and_clears_timers() {
-        let mut cluster = OnOffCluster::new();
+        let mut cluster = Server::new();
         assert_eq!(cluster.handle_command(CMD_ON, &[]), ACCEPTED);
         // On With Timed Off sets GlobalSceneControl (OnOff becomes TRUE);
         // Off With Effect then clears it while OffWaitTime keeps running.
@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn elapsed_tick_consumes_on_time_and_remaining_off_wait_time() {
-        let mut cluster = OnOffCluster::new();
+        let mut cluster = Server::new();
         assert_eq!(cluster.handle_command(CMD_ON_WITH_TIMED_OFF, &[0x00, 0x03, 0x00, 0x05, 0x00]), ACCEPTED);
 
         cluster.tick_by(4);
@@ -345,7 +345,7 @@ mod tests {
     }
 
     /// Send On With Timed Off with `control`, `on_time` and `off_wait`.
-    fn timed(cluster: &mut OnOffCluster, control: u8, on_time: u16, off_wait: u16) {
+    fn timed(cluster: &mut Server, control: u8, on_time: u16, off_wait: u16) {
         let [on_low, on_high] = on_time.to_le_bytes();
         let [wait_low, wait_high] = off_wait.to_le_bytes();
         let payload = [control, on_low, on_high, wait_low, wait_high];
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn off_clears_on_time_and_on_clears_off_wait_when_on_time_is_zero() {
-        let mut cluster = OnOffCluster::new();
+        let mut cluster = Server::new();
         timed(&mut cluster, 0, 50, 30);
         assert_eq!((cluster.u16_attr(ATTR_ON_TIME), cluster.u16_attr(ATTR_OFF_WAIT_TIME)), (50, 30));
         assert_eq!(cluster.handle_command(CMD_OFF, &[]), ACCEPTED);
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn on_with_timed_off_follows_the_spec_rules() {
-        let mut cluster = OnOffCluster::new();
+        let mut cluster = Server::new();
         // Accept-only-when-on while off: discarded.
         timed(&mut cluster, 1, 50, 30);
         assert!(!cluster.is_on());
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn start_up_on_off_rejects_reserved_values() {
-        let mut cluster = OnOffCluster::new();
+        let mut cluster = Server::new();
         for value in [0x00, 0x01, 0x02, 0xFF] {
             assert_eq!(cluster.attributes_mut().set(ATTR_START_UP_ON_OFF, ZclValue::Enum8(value)), Ok(()));
         }
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn long_ticks_saturate_the_timers() {
-        let mut cluster = OnOffCluster::new();
+        let mut cluster = Server::new();
         timed(&mut cluster, 0, 10, 0xFFF0);
         cluster.tick_by(0x1_0000);
         assert!(!cluster.is_on());

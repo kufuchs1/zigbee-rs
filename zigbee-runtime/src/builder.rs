@@ -30,10 +30,10 @@ use zigbee_zcl::{
     ClusterId,
     DeviceId,
     clusters::{
-        basic::{BasicCluster, PowerSource},
-        identify::IdentifyCluster,
+        basic::{self, PowerSource},
+        identify,
     },
-    foundation::reporting::ReportingEngine,
+    foundation::reporting,
 };
 use zigbee_zdo::{
     ZdoLayer,
@@ -62,7 +62,7 @@ macro_rules! zigbee_device_fields {
     ) => {
         $emit!($($ctx)*;
             endpoints: $endpoints,
-            reporting: ReportingEngine::new(),
+            reporting: reporting::Engine::new(),
             remote_reporting: RemoteReportingState::new(),
             power: PowerManager::new($power_mode),
             power_now_ms: 0,
@@ -273,7 +273,7 @@ impl<M: MacDriver> DeviceBuilder<M> {
         bdb.attributes_mut().primary_channel_set = self.channel_mask;
         bdb.attributes_mut().secondary_channel_set = ChannelMask::new(0);
         let identify_clusters = build_identify_clusters(&self.endpoints);
-        let basic_cluster = BasicCluster::new_with_application_version(
+        let basic_cluster = basic::Server::new_with_application_version(
             self.manufacturer_name,
             self.model_identifier,
             self.date_code,
@@ -358,7 +358,7 @@ impl<M: MacDriver> DeviceBuilder<M> {
             endpoints: endpoints,
             power_mode: power_mode,
             automatic_polling: automatic_polling,
-            basic_cluster: BasicCluster::new_with_application_version(
+            basic_cluster: basic::Server::new_with_application_version(
                 manufacturer_name,
                 model_identifier,
                 date_code,
@@ -890,7 +890,7 @@ fn build_identify_clusters(endpoints: &[EndpointConfig]) -> Vec<EndpointIdentify
         if endpoint.server_clusters.contains(&ClusterId::IDENTIFY) {
             // At most one per endpoint, so the endpoint capacity holds them.
             clusters
-                .push(EndpointIdentifyCluster { endpoint: endpoint.endpoint, cluster: IdentifyCluster::new() })
+                .push(EndpointIdentifyCluster { endpoint: endpoint.endpoint, cluster: identify::Server::new() })
                 .unwrap_or_else(drop);
         }
     }

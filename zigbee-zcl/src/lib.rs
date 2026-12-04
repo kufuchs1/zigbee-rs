@@ -25,7 +25,6 @@ pub mod clusters;
 pub mod data_types;
 pub mod foundation;
 pub mod frame;
-pub mod reporting;
 
 /// A 16-bit Zigbee Cluster identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

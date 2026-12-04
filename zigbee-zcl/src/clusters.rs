@@ -12,14 +12,7 @@ pub mod poll_control;
 pub mod scenes;
 pub mod temperature;
 
-use crate::{
-    AttributeId,
-    ClusterId,
-    CommandId,
-    ZclStatus,
-    attribute::{AttributeDefinition, AttributeStore},
-    data_types::ZclValue,
-};
+use crate::{AttributeId, ClusterId, CommandId, ZclStatus, attribute, data_types::ZclValue};
 
 /// A cluster's part in behaviour that spans more than one cluster or needs
 /// context only the endpoint dispatcher has, reachable through a
@@ -122,7 +115,7 @@ pub trait AttributeStoreAccess {
         heapless::Vec::new() // default empty, overridden by real stores
     }
     /// The definition of attribute `id`, if the store holds it.
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition>;
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition>;
     /// The current value of attribute `id`, if the store holds it.
     fn get(&self, id: AttributeId) -> Option<&ZclValue>;
     /// Whether the store holds no attribute.
@@ -135,7 +128,7 @@ pub trait AttributeStoreAccess {
 pub trait AttributeStoreMutAccess {
     /// Look up an attribute definition for validation (needed by Write
     /// Undivided).
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition>;
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition>;
     /// Write `value` into attribute `id`, respecting access control and type.
     ///
     /// # Errors
@@ -159,7 +152,7 @@ pub trait AttributeStoreMutAccess {
     /// commit.
     ///
     /// The default reproduces the documented store contract enforced by
-    /// [`AttributeStore::set`]: the attribute must exist
+    /// [`attribute::Store::set`]: the attribute must exist
     /// (`UnsupportedAttribute`), be writable (`ReadOnly`), and the supplied
     /// value's data type must match the attribute's declared type
     /// (`InvalidDataType`). A store whose `set` can fail for any additional
@@ -185,7 +178,7 @@ pub trait AttributeStoreMutAccess {
     }
 }
 
-impl<const N: usize> AttributeStoreAccess for AttributeStore<N> {
+impl<const N: usize> AttributeStoreAccess for attribute::Store<N> {
     #[inline]
     fn all_ids(&self) -> heapless::Vec<AttributeId, 32> {
         // Discovery lists at most 32 attributes; a larger store is cut short
@@ -194,7 +187,7 @@ impl<const N: usize> AttributeStoreAccess for AttributeStore<N> {
     }
 
     #[inline]
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> { self.find(id) }
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { self.find(id) }
 
     #[inline]
     fn get(&self, id: AttributeId) -> Option<&ZclValue> { self.get(id) }
@@ -206,9 +199,9 @@ impl<const N: usize> AttributeStoreAccess for AttributeStore<N> {
     fn len(&self) -> usize { self.len() }
 }
 
-impl<const N: usize> AttributeStoreMutAccess for AttributeStore<N> {
+impl<const N: usize> AttributeStoreMutAccess for attribute::Store<N> {
     #[inline]
-    fn find(&self, id: AttributeId) -> Option<&AttributeDefinition> { self.find(id) }
+    fn find(&self, id: AttributeId) -> Option<&attribute::Definition> { self.find(id) }
 
     #[inline]
     fn set(&mut self, id: AttributeId, value: ZclValue) -> Result<(), ZclStatus> { self.set(id, value) }
@@ -231,8 +224,8 @@ impl<const N: usize> AttributeStoreMutAccess for AttributeStore<N> {
 /// A server sizes its store for the attributes it registers, each once, so
 /// the registration cannot fail; a debug build checks it.
 pub(crate) fn register<const N: usize>(
-    store: &mut AttributeStore<N>,
-    definition: AttributeDefinition,
+    store: &mut attribute::Store<N>,
+    definition: attribute::Definition,
     initial: ZclValue,
 ) {
     let registered = store.register(definition, initial);

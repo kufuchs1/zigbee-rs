@@ -3,7 +3,7 @@
 
 use crate::{
     AttributeId,
-    attribute::AttributeAccess,
+    attribute,
     clusters::AttributeStoreAccess,
     data_types::ZclDataType,
     foundation::PayloadWriter,
@@ -17,13 +17,8 @@ pub const MAX_DISCOVER_COMMANDS: usize = 32;
 
 /// Discover Attributes request.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `discover::DiscoverAttributesRequest`; the rename belongs to a \
-              follow-up change"
-)]
 #[non_exhaustive]
-pub struct DiscoverAttributesRequest {
+pub struct AttributesRequest {
     /// Maximum number of attribute IDs to return.
     pub max_results: u8,
     /// Start attribute identifier.
@@ -33,12 +28,7 @@ pub struct DiscoverAttributesRequest {
 /// A single entry in the Discover Attributes Response.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`DiscoverAttributesResponse::attributes` holds it); the rename belongs to \
-              a follow-up change"
-)]
-pub struct DiscoverAttributeInfo {
+pub struct AttributeInfo {
     /// The attribute's data type.
     pub data_type: ZclDataType,
     /// The attribute identifier.
@@ -48,14 +38,9 @@ pub struct DiscoverAttributeInfo {
 /// Discover Attributes Response.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`process_discover_dyn` returns it); the rename belongs to a follow-up \
-              change"
-)]
-pub struct DiscoverAttributesResponse {
+pub struct AttributesResponse {
     /// The discovered attributes, in ascending ID order.
-    pub attributes: heapless::Vec<DiscoverAttributeInfo, MAX_DISCOVER>,
+    pub attributes: heapless::Vec<AttributeInfo, MAX_DISCOVER>,
     /// `true` when the entire attribute list has been returned.
     pub complete:   bool,
 }
@@ -64,11 +49,7 @@ pub struct DiscoverAttributesResponse {
 /// format.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `discover::DiscoverCommandsRequest`; the rename belongs to a follow-up change"
-)]
-pub struct DiscoverCommandsRequest {
+pub struct CommandsRequest {
     /// Maximum number of command IDs to return.
     pub max_results:      u8,
     /// First command identifier to return.
@@ -79,12 +60,7 @@ pub struct DiscoverCommandsRequest {
 /// format.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`process_discover_commands` returns it); the rename belongs to a \
-              follow-up change"
-)]
-pub struct DiscoverCommandsResponse {
+pub struct CommandsResponse {
     /// The matching command identifiers.
     pub command_ids: heapless::Vec<u8, MAX_DISCOVER_COMMANDS>,
     /// `true` when the entire command list has been returned.
@@ -95,12 +71,7 @@ pub struct DiscoverCommandsResponse {
 /// Includes access control flags per ZCL spec §2.5.14.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`DiscoverAttributesExtendedResponse::attributes` holds it); the rename \
-              belongs to a follow-up change"
-)]
-pub struct DiscoverAttributeExtendedInfo {
+pub struct AttributeExtendedInfo {
     /// Bit 0: readable, Bit 1: writable, Bit 2: reportable.
     pub access_control: u8,
     /// The attribute's data type.
@@ -112,19 +83,14 @@ pub struct DiscoverAttributeExtendedInfo {
 /// Discover Attributes Extended Response.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "public name of zigbee-zcl (`process_discover_extended_dyn` returns it); the rename belongs to a \
-              follow-up change"
-)]
-pub struct DiscoverAttributesExtendedResponse {
+pub struct AttributesExtendedResponse {
     /// The discovered attributes, in ascending ID order.
-    pub attributes: heapless::Vec<DiscoverAttributeExtendedInfo, MAX_DISCOVER>,
+    pub attributes: heapless::Vec<AttributeExtendedInfo, MAX_DISCOVER>,
     /// `true` when the entire attribute list has been returned.
     pub complete:   bool,
 }
 
-impl DiscoverAttributesRequest {
+impl AttributesRequest {
     /// Build it from its fields.
     #[inline]
     #[must_use = "the value is only built"]
@@ -149,7 +115,7 @@ impl DiscoverAttributesRequest {
     }
 }
 
-impl DiscoverAttributesResponse {
+impl AttributesResponse {
     /// Serialize the response to ZCL payload bytes.
     #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
@@ -169,7 +135,7 @@ impl DiscoverAttributesResponse {
     }
 }
 
-impl DiscoverCommandsRequest {
+impl CommandsRequest {
     /// Parse from ZCL payload (1 byte `start_id` + 1 byte max).
     #[inline]
     #[must_use = "the request is only parsed"]
@@ -188,7 +154,7 @@ impl DiscoverCommandsRequest {
     }
 }
 
-impl DiscoverCommandsResponse {
+impl CommandsResponse {
     /// Serialize the response: 1 byte complete flag + N command-ID bytes.
     #[inline]
     pub fn serialize(&self, buf: &mut [u8]) -> usize {
@@ -202,7 +168,7 @@ impl DiscoverCommandsResponse {
     }
 }
 
-impl DiscoverAttributesExtendedResponse {
+impl AttributesExtendedResponse {
     /// Serialize: 1 byte complete + N*(2 id + 1 type + 1 access) = 4 bytes per
     /// entry.
     #[inline]
@@ -224,28 +190,25 @@ impl DiscoverAttributesExtendedResponse {
 
 /// The access control field of an attribute with access mode `access`
 /// (ZCL r8 §2.5.24): bit 0 readable, bit 1 writable, bit 2 reportable.
-const fn access_control(access: AttributeAccess) -> u8 {
+const fn access_control(access: attribute::Access) -> u8 {
     match access {
-        AttributeAccess::ReadOnly | AttributeAccess::Reportable => 0b101,
-        AttributeAccess::WriteOnly => 0b010,
-        AttributeAccess::ReadWrite => 0b111,
+        attribute::Access::ReadOnly | attribute::Access::Reportable => 0b101,
+        attribute::Access::WriteOnly => 0b010,
+        attribute::Access::ReadWrite => 0b111,
     }
 }
 
 /// Process a discover request using a type-erased attribute store.
 #[inline]
-pub fn process_discover_dyn(
-    store: &dyn AttributeStoreAccess,
-    request: &DiscoverAttributesRequest,
-) -> DiscoverAttributesResponse {
+pub fn process_discover_dyn(store: &dyn AttributeStoreAccess, request: &AttributesRequest) -> AttributesResponse {
     // Same selection as the extended variant, without the access flags; both
     // responses hold `MAX_DISCOVER` entries.
     let extended = process_discover_extended_dyn(store, request);
-    DiscoverAttributesResponse {
+    AttributesResponse {
         attributes: extended
             .attributes
             .iter()
-            .map(|info| DiscoverAttributeInfo { data_type: info.data_type, id: info.id })
+            .map(|info| AttributeInfo { data_type: info.data_type, id: info.id })
             .collect(),
         complete:   extended.complete,
     }
@@ -255,7 +218,7 @@ pub fn process_discover_dyn(
 /// ascending order, up to `max_results` (ZCL r8 §2.5.19/§2.5.21).
 #[inline]
 #[must_use = "the commands are only listed"]
-pub fn process_discover_commands(all_commands: &[u8], start_id: u8, max_results: u8) -> DiscoverCommandsResponse {
+pub fn process_discover_commands(all_commands: &[u8], start_id: u8, max_results: u8) -> CommandsResponse {
     let mut command_ids: heapless::Vec<u8, MAX_DISCOVER_COMMANDS> = heapless::Vec::new();
     // The smallest command ID still to list; 0x100 once 0xFF is listed.
     let mut floor = start_id.widen::<u16>();
@@ -269,7 +232,7 @@ pub fn process_discover_commands(all_commands: &[u8], start_id: u8, max_results:
         floor = id.widen::<u16>().saturating_add(1);
     };
 
-    DiscoverCommandsResponse { command_ids, complete }
+    CommandsResponse { command_ids, complete }
 }
 
 /// Process a Discover Attributes Extended request.
@@ -277,8 +240,8 @@ pub fn process_discover_commands(all_commands: &[u8], start_id: u8, max_results:
 #[inline]
 pub fn process_discover_extended_dyn(
     store: &dyn AttributeStoreAccess,
-    request: &DiscoverAttributesRequest,
-) -> DiscoverAttributesExtendedResponse {
+    request: &AttributesRequest,
+) -> AttributesExtendedResponse {
     // Attributes are reported in ascending ID order starting at the start
     // ID (ZCL r8 §2.5.13/§2.5.23); a selection pass per entry keeps this
     // allocation-free. `complete` is false whenever any attribute remains.
@@ -294,7 +257,7 @@ pub fn process_discover_extended_dyn(
             break false;
         }
         if let Some(definition) = store.find(AttributeId(id)) {
-            let info = DiscoverAttributeExtendedInfo {
+            let info = AttributeExtendedInfo {
                 access_control: access_control(definition.access),
                 data_type:      definition.data_type,
                 id:             definition.id,
@@ -306,35 +269,33 @@ pub fn process_discover_extended_dyn(
         floor = id.widen::<u32>().saturating_add(1);
     };
 
-    DiscoverAttributesExtendedResponse { attributes, complete }
+    AttributesExtendedResponse { attributes, complete }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
-        data_types::ZclValue,
-    };
+    use crate::{attribute, data_types::ZclValue};
 
     /// A store of read-only U8 attributes with the IDs `ids`.
-    fn store(ids: &[u16]) -> AttributeStore<24> {
-        let mut store = AttributeStore::new();
+    fn store(ids: &[u16]) -> attribute::Store<24> {
+        let mut store = attribute::Store::new();
         for &id in ids {
-            let definition = AttributeDefinition::new(AttributeId(id), ZclDataType::U8, AttributeAccess::ReadOnly, "a");
+            let definition =
+                attribute::Definition::new(AttributeId(id), ZclDataType::U8, attribute::Access::ReadOnly, "a");
             assert_eq!(store.register(definition, ZclValue::U8(0)), Ok(()));
         }
         store
     }
 
     /// The attribute IDs of `response`, in order.
-    fn ids(response: &DiscoverAttributesResponse) -> heapless::Vec<u16, MAX_DISCOVER> {
+    fn ids(response: &AttributesResponse) -> heapless::Vec<u16, MAX_DISCOVER> {
         response.attributes.iter().map(|info| info.id.0).collect()
     }
 
     /// A request for up to `max_results` attributes from `start`.
-    const fn request(start: u16, max_results: u8) -> DiscoverAttributesRequest {
-        DiscoverAttributesRequest { max_results, start_id: AttributeId(start) }
+    const fn request(start: u16, max_results: u8) -> AttributesRequest {
+        AttributesRequest { max_results, start_id: AttributeId(start) }
     }
 
     #[test]
@@ -390,14 +351,14 @@ mod tests {
     #[test]
     fn access_control_bits_match_access_predicates_and_edge_ids() {
         for access in [
-            AttributeAccess::ReadOnly,
-            AttributeAccess::WriteOnly,
-            AttributeAccess::ReadWrite,
-            AttributeAccess::Reportable,
+            attribute::Access::ReadOnly,
+            attribute::Access::WriteOnly,
+            attribute::Access::ReadWrite,
+            attribute::Access::Reportable,
         ] {
-            let mut store: AttributeStore<2> = AttributeStore::new();
+            let mut store: attribute::Store<2> = attribute::Store::new();
             for id in [0xFFFF, 0] {
-                let definition = AttributeDefinition::new(AttributeId(id), ZclDataType::U8, access, "a");
+                let definition = attribute::Definition::new(AttributeId(id), ZclDataType::U8, access, "a");
                 assert_eq!(store.register(definition, ZclValue::U8(0)), Ok(()));
             }
             let response = process_discover_extended_dyn(&store, &request(0, 10));

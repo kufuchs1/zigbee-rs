@@ -13,13 +13,8 @@ pub const MAX_READ_ATTRS: usize = 16;
 
 /// Read Attributes request — a list of attribute IDs to read.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and zigbee-tests name `read_attributes::ReadAttributesRequest`; the rename belongs to a \
-              follow-up change"
-)]
 #[non_exhaustive]
-pub struct ReadAttributesRequest {
+pub struct Request {
     /// The attributes to read, in request order.
     pub attributes: heapless::Vec<AttributeId, MAX_READ_ATTRS>,
 }
@@ -40,18 +35,13 @@ pub struct ReadAttributeRecord {
 
 /// Read Attributes Response.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `read_attributes::ReadAttributesResponse`; the rename belongs to a follow-up \
-              change"
-)]
 #[non_exhaustive]
-pub struct ReadAttributesResponse {
+pub struct Response {
     /// One record per attribute read, in request order.
     pub records: heapless::Vec<ReadAttributeRecord, MAX_READ_ATTRS>,
 }
 
-impl ReadAttributesRequest {
+impl Request {
     /// Build it from its fields.
     #[inline]
     #[must_use = "the value is only built"]
@@ -110,7 +100,7 @@ impl ReadAttributeRecord {
     }
 }
 
-impl ReadAttributesResponse {
+impl Response {
     /// Build it from its fields.
     #[inline]
     #[must_use = "the value is only built"]
@@ -164,7 +154,7 @@ impl ReadAttributesResponse {
 
 /// Process a Read Attributes request using a type-erased attribute store.
 #[inline]
-pub fn process_read_dyn(store: &dyn AttributeStoreAccess, request: &ReadAttributesRequest) -> ReadAttributesResponse {
+pub fn process_read_dyn(store: &dyn AttributeStoreAccess, request: &Request) -> Response {
     // A response holds as many records as a request names attributes.
     let records = request
         .attributes
@@ -182,7 +172,7 @@ pub fn process_read_dyn(store: &dyn AttributeStoreAccess, request: &ReadAttribut
             ReadAttributeRecord { data_type, id, status, value }
         })
         .collect();
-    ReadAttributesResponse { records }
+    Response { records }
 }
 
 #[cfg(test)]
@@ -191,7 +181,7 @@ mod tests {
 
     /// Four successful 32-byte string records followed by an unsupported
     /// attribute.
-    fn long_string_response() -> ReadAttributesResponse {
+    fn long_string_response() -> Response {
         let string = ZclValue::CharString(heapless::Vec::from_slice(&[b'x'; 32]).unwrap_or_default());
         let mut records = heapless::Vec::new();
         for id in 0..4_u16 {
@@ -210,7 +200,7 @@ mod tests {
             value:     None,
         };
         assert_eq!(records.push(unsupported).ok(), Some(()));
-        ReadAttributesResponse { records }
+        Response { records }
     }
 
     #[test]
@@ -226,7 +216,7 @@ mod tests {
             assert!(len <= cap);
             // Each emitted record is complete: the output parses and the
             // record count matches the number of 37-byte records that fit.
-            let parsed = assert_some!(ReadAttributesResponse::parse(assert_some!(buf.get(..len))));
+            let parsed = assert_some!(Response::parse(assert_some!(buf.get(..len))));
             let expected = cap.div_euclid(37).min(4).saturating_add(usize::from(cap >= 151));
             assert_eq!(parsed.records.len(), expected, "cap {cap}");
             assert_eq!(buf.get(..len), full.get(..len));
@@ -243,7 +233,7 @@ mod tests {
             value:     None,
         }));
         let mut buf = [0_u8; 8];
-        let len = ReadAttributesResponse { records }.serialize(&mut buf);
+        let len = Response { records }.serialize(&mut buf);
         assert_eq!(buf.get(..len), Some(&[0x01, 0x00, u8::from(ZclStatus::Failure)][..]));
     }
 
@@ -253,9 +243,9 @@ mod tests {
         for (id, chunk) in (0_u16..).zip(payload.as_chunks_mut::<2>().0.iter_mut()) {
             *chunk = id.to_le_bytes();
         }
-        let req = assert_some!(ReadAttributesRequest::parse(&payload));
+        let req = assert_some!(Request::parse(&payload));
         assert_eq!(req.attributes.len(), MAX_READ_ATTRS);
         assert_eq!(req.attributes.get(15), Some(&AttributeId(15)));
-        assert!(ReadAttributesRequest::parse(assert_some!(payload.get(..3))).is_none());
+        assert!(Request::parse(assert_some!(payload.get(..3))).is_none());
     }
 }

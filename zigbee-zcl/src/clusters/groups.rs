@@ -5,7 +5,7 @@ use crate::{
     ClusterId,
     CommandId,
     ZclStatus,
-    attribute::{AttributeAccess, AttributeDefinition, AttributeStore},
+    attribute,
     clusters::{
         AttributeStoreAccess,
         AttributeStoreMutAccess,
@@ -56,26 +56,21 @@ pub enum GroupAction {
 }
 
 /// Groups cluster implementation.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime, zigbee-tests and router-app name `groups::GroupsCluster`; the rename of the cluster \
-              servers belongs to a follow-up change"
-)]
-pub struct GroupsCluster {
+pub struct Server {
     /// List of group IDs this endpoint belongs to.
     groups:      heapless::Vec<u16, MAX_GROUPS>,
     /// Last group action — consumed by runtime to sync APS group table.
     last_action: GroupAction,
     /// The cluster's attributes.
-    store:       AttributeStore<4>,
+    store:       attribute::Store<4>,
 }
 
-impl Default for GroupsCluster {
+impl Default for Server {
     #[inline]
     fn default() -> Self { Self::new() }
 }
 
-impl GroupsCluster {
+impl Server {
     /// Add `group_id` to the endpoint's groups and record the APS action;
     /// returns the status of the Add Group Response.
     fn add_group(&mut self, group_id: u16) -> u8 {
@@ -130,10 +125,15 @@ impl GroupsCluster {
     #[inline]
     #[must_use = "the cluster is only built"]
     pub fn new() -> Self {
-        let mut store = AttributeStore::new();
+        let mut store = attribute::Store::new();
         register(
             &mut store,
-            AttributeDefinition::new(ATTR_NAME_SUPPORT, ZclDataType::Bitmap8, AttributeAccess::ReadOnly, "NameSupport"),
+            attribute::Definition::new(
+                ATTR_NAME_SUPPORT,
+                ZclDataType::Bitmap8,
+                attribute::Access::ReadOnly,
+                "NameSupport",
+            ),
             ZclValue::Bitmap8(0x00), // Group names not supported
         );
         Self { groups: heapless::Vec::new(), last_action: GroupAction::None, store }
@@ -161,7 +161,7 @@ impl GroupsCluster {
     pub const fn take_action(&mut self) -> GroupAction { mem::replace(&mut self.last_action, GroupAction::None) }
 }
 
-impl Cluster for GroupsCluster {
+impl Cluster for Server {
     #[inline]
     fn attributes(&self) -> &dyn AttributeStoreAccess { &self.store }
 
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn group_ids_outside_valid_range_are_invalid_value() {
-        let mut groups = GroupsCluster::new();
+        let mut groups = Server::new();
         let invalid_value = Ok(Some(status_byte(ZclStatus::InvalidValue)));
         for group_id in [0x0000_u16, 0xFFF8, 0xFFFF] {
             let payload = group_id.to_le_bytes();
@@ -286,14 +286,14 @@ mod tests {
 
     #[test]
     fn name_support_is_a_bitmap8() {
-        let groups = GroupsCluster::new();
+        let groups = Server::new();
         assert_eq!(groups.attributes().find(ATTR_NAME_SUPPORT).map(|def| def.data_type), Some(ZclDataType::Bitmap8));
         assert_eq!(groups.attributes().get(ATTR_NAME_SUPPORT), Some(&ZclValue::Bitmap8(0)));
     }
 
     #[test]
     fn group_membership_lists_all_or_the_requested_groups() {
-        let mut groups = GroupsCluster::new();
+        let mut groups = Server::new();
         for group_id in [0x0001_u16, 0x0002, 0x0003] {
             assert_eq!(groups.add_group_external(group_id), status_byte(ZclStatus::Success));
         }

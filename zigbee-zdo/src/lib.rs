@@ -39,7 +39,6 @@
 mod test_assert;
 
 pub mod binding_mgmt;
-pub mod cluster_id;
 mod codec;
 pub mod descriptors;
 pub mod device_announce;
