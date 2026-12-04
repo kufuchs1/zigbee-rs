@@ -34,7 +34,8 @@ const MAC_DST_MODE_SHIFT: u16 = 10;
 const MAC_SRC_MODE_SHIFT: u16 = 14;
 
 /// GPDF frame type (NWK FC bits 0-1 with protocol version 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum Kind {
     /// Data frame.
@@ -94,7 +95,7 @@ impl Gpdf<'_> {
     /// GPD `CommandID` if the payload is in the clear (level < 0b11).
     #[inline]
     #[must_use = "the command identifier is only read"]
-    pub fn clear_command_id(&self) -> Option<u8> {
+    pub const fn clear_command_id(&self) -> Option<u8> {
         if self.header.security_level == SecurityLevel::Encrypted { None } else { self.payload.first().copied() }
     }
 }
@@ -131,7 +132,7 @@ impl GpdfParams {
     /// The NWK FC and Extended NWK FC bytes.
     #[inline]
     #[must_use = "the control bytes are only computed"]
-    pub fn control_bytes(&self) -> (u8, Option<u8>) {
+    pub const fn control_bytes(&self) -> (u8, Option<u8>) {
         let ext = self.needs_ext();
         let frame_type = match self.frame_type {
             Kind::Data => 0,
@@ -154,7 +155,7 @@ impl GpdfParams {
     /// Whether the Extended NWK FC must be present (A.1.4.1.3).
     #[inline]
     #[must_use = "the requirement is only computed"]
-    pub fn needs_ext(&self) -> bool {
+    pub const fn needs_ext(&self) -> bool {
         self.security_level != SecurityLevel::None
             || self.rx_after_tx
             || self.to_gpd
@@ -199,7 +200,7 @@ pub const fn is_gpdf(msdu: &[u8]) -> bool {
 /// (deprecated), a protected maintenance frame or an IEEE-addressed frame
 /// without `mac_src_ieee`.
 #[inline]
-pub fn parse(msdu: &[u8], mac_seq: u8, mac_src_ieee: Option<IeeeAddress>) -> Result<Gpdf<'_>> {
+pub const fn parse(msdu: &[u8], mac_seq: u8, mac_src_ieee: Option<IeeeAddress>) -> Result<Gpdf<'_>> {
     let mut reader = Reader::new(msdu);
     let fc = reader.u8()?;
     if (fc >> PROTOCOL_VERSION_SHIFT) & 0x0F != GP_PROTOCOL_VERSION {
@@ -280,7 +281,7 @@ pub fn parse(msdu: &[u8], mac_seq: u8, mac_src_ieee: Option<IeeeAddress>) -> Res
 /// if the header is cut short, and [`Error::Unsupported`] for a secured frame
 /// or a reserved addressing mode.
 #[inline]
-pub fn parse_mac(frame: &[u8]) -> Result<MacFrameInfo> {
+pub const fn parse_mac(frame: &[u8]) -> Result<MacFrameInfo> {
     let mut reader = Reader::new(frame);
     let fc = reader.u16()?;
     if fc & 0x07 != 0x01 {
@@ -338,7 +339,7 @@ pub(crate) const fn security_level_bits(level: SecurityLevel) -> u8 {
 /// [`Error::Unsupported`] for security level 0b01 or a data frame without a
 /// `SrcID`, and [`Error::BufferFull`] if `out` is too short.
 #[inline]
-pub fn write_header(out: &mut [u8], params: &GpdfParams) -> Result<usize> {
+pub const fn write_header(out: &mut [u8], params: &GpdfParams) -> Result<usize> {
     if params.security_level == SecurityLevel::Reserved {
         return Err(Error::Unsupported);
     }
@@ -367,7 +368,7 @@ pub fn write_header(out: &mut [u8], params: &GpdfParams) -> Result<usize> {
 ///
 /// [`Error::BufferFull`] if `out` is shorter than [`GPD_MAC_HEADER_LEN`].
 #[inline]
-pub fn write_mac_header(out: &mut [u8], seq: u8) -> Result<usize> {
+pub const fn write_mac_header(out: &mut [u8], seq: u8) -> Result<usize> {
     let mut writer = Writer::new(out);
     writer.bytes(&[0x01, 0x08, seq, 0xFF, 0xFF, 0xFF, 0xFF])?;
     Ok(writer.len())
@@ -453,6 +454,38 @@ mod tests {
         assert_eq!(frame.payload, &[0xAA]);
         assert_eq!(frame.mic, Some([0xBB, 0xCC, 0xDD, 0xEE]));
     }
+
+    /// The spec header of [`header_builder_round_trips`], built at compile
+    /// time.
+    const _: () = {
+        let params = GpdfParams {
+            auto_commissioning: false,
+            frame_counter:      2,
+            frame_type:         Kind::Data,
+            individual_key:     false,
+            rx_after_tx:        false,
+            security_level:     SecurityLevel::Encrypted,
+            src_id:             Some(0x8765_4321),
+            to_gpd:             false,
+        };
+        assert!(params.needs_ext(), "a protected frame needs the Extended NWK FC");
+        assert!(matches!(params.control_bytes(), (0x8C, Some(0x18))), "the control bytes differ");
+        let mut buf = [0_u8; 16];
+        assert!(matches!(write_header(&mut buf, &params), Ok(10)), "the header length differs");
+        assert!(
+            matches!(buf.first_chunk::<10>(), Some(&[0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00])),
+            "the header bytes differ"
+        );
+        let maintenance =
+            GpdfParams { frame_type: Kind::Maintenance, security_level: SecurityLevel::None, src_id: None, ..params };
+        assert!(!maintenance.needs_ext(), "an unprotected maintenance frame needs no Extended NWK FC");
+        assert!(matches!(write_header(&mut buf, &maintenance), Ok(1)), "a maintenance header is one byte");
+        let unaddressed = GpdfParams { src_id: None, ..params };
+        assert!(
+            matches!(write_header(&mut buf, &unaddressed), Err(Error::Unsupported)),
+            "a data frame needs its SrcID"
+        );
+    };
 
     #[test]
     fn header_builder_round_trips() {

@@ -9,11 +9,28 @@
 //! float type are rejected with `InvalidDataType`.
 
 #![no_std]
-// Integer conversions that cannot lose bits (`widen`) or keep the low bits on
-// purpose (`truncate`), and the wire codes of the enums (`From<_> for u8`),
-// also in constant contexts (`integer_widen_truncate`, `const_trait_impl`,
-// `const_convert`).
-#![feature(const_convert, const_trait_impl, integer_widen_truncate)]
+// Const trait implementations of the standard library, so that const
+// functions use `?`, the methods of Option and Result with const closures,
+// `From`, `Ord`, slice ranges and `RangeInclusive::contains` like the rest of
+// the code: the frame header queries, the attribute write check and the group
+// ID checks are const functions. The wire codes of the enums
+// (`From<_> for u8`) and `==` on the data type, the status and the frame type
+// (`derive_const`) in const functions. Integer conversions that cannot lose
+// bits (`widen`) or keep the low bits on purpose (`truncate`), also in constant
+// contexts (`integer_widen_truncate`).
+#![feature(
+    const_closures,
+    const_cmp,
+    const_convert,
+    const_index,
+    const_option_ops,
+    const_range,
+    const_result_trait_fn,
+    const_trait_impl,
+    const_try,
+    derive_const,
+    integer_widen_truncate
+)]
 
 /// The assertions of the tests that hand back the value they check.
 #[cfg(test)]
@@ -140,7 +157,8 @@ pub enum ClusterDirection {
 }
 
 /// Standard ZCL status codes (ZCL Rev 8, Table 2-12).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum ZclStatus {

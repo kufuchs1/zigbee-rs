@@ -105,7 +105,7 @@ pub struct Security {
 
 impl Security {
     /// Decode the extended options and the fields they announce.
-    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+    const fn read(reader: &mut Reader<'_>) -> Result<Self> {
         let extended = reader.u8()?;
         let level = SecurityLevel::from_bits(extended);
         if level == SecurityLevel::Reserved {
@@ -369,7 +369,7 @@ impl Reply {
     /// when bytes follow the last field and [`Error::Unsupported`] for a
     /// reserved key type.
     #[inline]
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    pub const fn decode(buf: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u8()?;
         let security_level = SecurityLevel::from_bits(options >> REPLY_SECURITY_LEVEL_SHIFT);
@@ -441,7 +441,7 @@ impl<'buf> AttributeReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the record does not fit.
     #[inline]
-    pub fn int16(self, attr_id: u16, value: i16) -> Result<Self> {
+    pub const fn int16(self, attr_id: u16, value: i16) -> Result<Self> {
         self.record(attr_id, ZCL_INT16, &value.to_le_bytes())
     }
 
@@ -451,7 +451,7 @@ impl<'buf> AttributeReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the cluster ID does not fit.
     #[inline]
-    pub fn new(out: &'buf mut [u8], cluster_id: u16) -> Result<Self> {
+    pub const fn new(out: &'buf mut [u8], cluster_id: u16) -> Result<Self> {
         let mut writer = Writer::new(out);
         writer.u16(cluster_id)?;
         Ok(Self { writer })
@@ -463,7 +463,7 @@ impl<'buf> AttributeReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the header does not fit.
     #[inline]
-    pub fn new_manufacturer(out: &'buf mut [u8], manufacturer: u16, cluster_id: u16) -> Result<Self> {
+    pub const fn new_manufacturer(out: &'buf mut [u8], manufacturer: u16, cluster_id: u16) -> Result<Self> {
         let mut writer = Writer::new(out);
         writer.u16(manufacturer)?;
         writer.u16(cluster_id)?;
@@ -476,7 +476,7 @@ impl<'buf> AttributeReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the record does not fit.
     #[inline]
-    pub fn record(mut self, attr_id: u16, data_type: u8, value: &[u8]) -> Result<Self> {
+    pub const fn record(mut self, attr_id: u16, data_type: u8, value: &[u8]) -> Result<Self> {
         self.writer.u16(attr_id)?;
         self.writer.u8(data_type)?;
         self.writer.bytes(value)?;
@@ -489,7 +489,7 @@ impl<'buf> AttributeReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the record does not fit.
     #[inline]
-    pub fn uint16(self, attr_id: u16, value: u16) -> Result<Self> {
+    pub const fn uint16(self, attr_id: u16, value: u16) -> Result<Self> {
         self.record(attr_id, ZCL_UINT16, &value.to_le_bytes())
     }
 
@@ -499,7 +499,7 @@ impl<'buf> AttributeReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the record does not fit.
     #[inline]
-    pub fn uint8(self, attr_id: u16, value: u8) -> Result<Self> { self.record(attr_id, ZCL_UINT8, &[value]) }
+    pub const fn uint8(self, attr_id: u16, value: u8) -> Result<Self> { self.record(attr_id, ZCL_UINT8, &[value]) }
 }
 
 /// Builder for GPD Multi-Cluster Reporting (0xA2) / Manufacturer-specific
@@ -525,7 +525,7 @@ impl<'buf> MultiClusterReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the record does not fit.
     #[inline]
-    pub fn int16(self, cluster_id: u16, attr_id: u16, value: i16) -> Result<Self> {
+    pub const fn int16(self, cluster_id: u16, attr_id: u16, value: i16) -> Result<Self> {
         self.record(cluster_id, attr_id, ZCL_INT16, &value.to_le_bytes())
     }
 
@@ -540,7 +540,7 @@ impl<'buf> MultiClusterReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the manufacturer code does not fit.
     #[inline]
-    pub fn new_manufacturer(out: &'buf mut [u8], manufacturer: u16) -> Result<Self> {
+    pub const fn new_manufacturer(out: &'buf mut [u8], manufacturer: u16) -> Result<Self> {
         let mut writer = Writer::new(out);
         writer.u16(manufacturer)?;
         Ok(Self { writer })
@@ -552,7 +552,7 @@ impl<'buf> MultiClusterReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the record does not fit.
     #[inline]
-    pub fn record(mut self, cluster_id: u16, attr_id: u16, data_type: u8, value: &[u8]) -> Result<Self> {
+    pub const fn record(mut self, cluster_id: u16, attr_id: u16, data_type: u8, value: &[u8]) -> Result<Self> {
         self.writer.u16(cluster_id)?;
         self.writer.u16(attr_id)?;
         self.writer.u8(data_type)?;
@@ -566,7 +566,7 @@ impl<'buf> MultiClusterReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the record does not fit.
     #[inline]
-    pub fn uint16(self, cluster_id: u16, attr_id: u16, value: u16) -> Result<Self> {
+    pub const fn uint16(self, cluster_id: u16, attr_id: u16, value: u16) -> Result<Self> {
         self.record(cluster_id, attr_id, ZCL_UINT16, &value.to_le_bytes())
     }
 
@@ -576,7 +576,7 @@ impl<'buf> MultiClusterReport<'buf> {
     ///
     /// [`Error::BufferFull`] when the record does not fit.
     #[inline]
-    pub fn uint8(self, cluster_id: u16, attr_id: u16, value: u8) -> Result<Self> {
+    pub const fn uint8(self, cluster_id: u16, attr_id: u16, value: u8) -> Result<Self> {
         self.record(cluster_id, attr_id, ZCL_UINT8, &[value])
     }
 }
@@ -604,7 +604,7 @@ const fn channel_offset(channel: u8) -> Result<u8> {
 ///
 /// [`Error::Unsupported`] when a channel is outside 11..=26.
 #[inline]
-pub fn channel_request(next_channel: u8, second_next_channel: u8) -> Result<u8> {
+pub const fn channel_request(next_channel: u8, second_next_channel: u8) -> Result<u8> {
     let next = channel_offset(next_channel)?;
     let second = channel_offset(second_next_channel)?;
     Ok(next | (second << CHANNEL_SECOND_SHIFT))

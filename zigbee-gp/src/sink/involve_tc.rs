@@ -23,7 +23,8 @@
 use super::{Sink, security_level_attr::INVOLVE_TC};
 
 /// How this node joined its network, for [`Sink::derive_involve_tc`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum JoinKind {
     /// Centralized network, default global Trust Center link key.
@@ -46,7 +47,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// `writeInvolveTCBit`); call once per join. Returns whether the bit
     /// is now set.
     #[inline]
-    pub fn derive_involve_tc(&mut self, join: JoinKind) -> bool {
+    pub const fn derive_involve_tc(&mut self, join: JoinKind) -> bool {
         let level = &mut self.config.security_level;
         match join {
             JoinKind::Distributed => *level &= !INVOLVE_TC,

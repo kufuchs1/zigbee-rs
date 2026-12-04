@@ -234,7 +234,7 @@ impl<'palette> StatusIndicator<'palette> {
     /// The indication selected at `now_ms` (without advancing blink phase).
     #[inline]
     #[must_use = "the indication is only computed"]
-    pub fn indication(&self, now_ms: u32) -> Indication {
+    pub const fn indication(&self, now_ms: u32) -> Indication {
         match self.lifecycle {
             Lifecycle::Fault => Indication::Error,
             Lifecycle::Booting => Indication::Booting,
@@ -253,9 +253,9 @@ impl<'palette> StatusIndicator<'palette> {
     }
 
     /// Whether the joined hold expired by `now_ms`.
-    fn joined_hold_expired(&self, now_ms: u32) -> bool {
+    const fn joined_hold_expired(&self, now_ms: u32) -> bool {
         self.joined_expired
-            || self.palette.joined_hold_ms.is_some_and(|hold| now_ms.wrapping_sub(self.online_since_ms) >= hold)
+            || self.palette.joined_hold_ms.is_some_and(const |hold| now_ms.wrapping_sub(self.online_since_ms) >= hold)
     }
 
     /// Starts in [`Indication::Booting`] at `now_ms`.

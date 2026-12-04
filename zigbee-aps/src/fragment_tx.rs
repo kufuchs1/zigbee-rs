@@ -152,7 +152,7 @@ impl FragmentTxSession {
     }
 
     /// The ASDU octets of `block`.
-    fn block(&self, block: u8) -> &[u8] {
+    const fn block(&self, block: u8) -> &[u8] {
         let size = usize::from(self.block_size);
         let start = usize::from(block).saturating_mul(size);
         let end = start.saturating_add(size).min(usize::from(self.len));
@@ -163,7 +163,7 @@ impl FragmentTxSession {
     fn complete(&self) -> bool { self.acked == self.all_mask() }
 
     /// The APS header of `block`.
-    fn header(&self, block: u8) -> ApsHeader {
+    const fn header(&self, block: u8) -> ApsHeader {
         ApsHeader {
             aps_counter:     self.confirm.aps_counter,
             cluster_id:      Some(self.cluster_id),
@@ -191,7 +191,7 @@ impl FragmentTxSession {
     }
 
     /// End (exclusive) of the current transmission window.
-    fn window_end(&self) -> u8 { self.window_start.saturating_add(self.window_size).min(self.total) }
+    const fn window_end(&self) -> u8 { self.window_start.saturating_add(self.window_size).min(self.total) }
 
     /// Bits of the blocks of the current transmission window.
     fn window_mask(&self) -> u16 {

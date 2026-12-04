@@ -60,7 +60,9 @@ impl SpareErase {
     /// Whether all `size` bytes of `sector` are erased since boot (asked by
     /// the streamed Trust Center journal before it compacts).
     #[cfg(feature = "ncp-capacity")]
-    pub fn is_complete(&self, sector: usize, size: u32) -> bool { self.sector == Some(sector) && self.erased >= size }
+    pub const fn is_complete(&self, sector: usize, size: u32) -> bool {
+        self.sector == Some(sector) && self.erased >= size
+    }
 
     /// No pre-erase progress.
     pub const fn new() -> Self { Self { erased: 0, sector: None } }

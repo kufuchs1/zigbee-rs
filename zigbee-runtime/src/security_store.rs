@@ -670,7 +670,7 @@ impl PersistentSecurityState {
     /// [`Error::Corrupt`] for a combination of fields no valid
     /// state has.
     #[inline]
-    pub fn validate(&self) -> Result<(), Error> {
+    pub const fn validate(&self) -> Result<(), Error> {
         let formed_network = self.is_formed_network();
         let distributed = self.node_join_link_key_type.is_distributed();
         if self.commissioned
@@ -726,13 +726,14 @@ impl PersistentSecurityState {
         if !self.update_id_valid && self.update_id != 0 {
             return Err(Error::Corrupt);
         }
-        let pending_pan_id_corrupt = self.pending_pan_id.map_or(self.pending_pan_id_broadcast, |pending_pan_id| {
-            !self.commissioned
-                || !self.update_id_valid
-                || pending_pan_id == 0
-                || pending_pan_id == 0xFFFF
-                || pending_pan_id == self.pan_id
-        });
+        let pending_pan_id_corrupt =
+            self.pending_pan_id.map_or(self.pending_pan_id_broadcast, const |pending_pan_id| {
+                !self.commissioned
+                    || !self.update_id_valid
+                    || pending_pan_id == 0
+                    || pending_pan_id == 0xFFFF
+                    || pending_pan_id == self.pan_id
+            });
         if pending_pan_id_corrupt {
             return Err(Error::Corrupt);
         }
@@ -747,7 +748,7 @@ impl PersistentSecurityState {
 
     /// Check the Trust Center representation: a coordinator's, a distributed
     /// network's, a legacy default-TCLK network's or a unique TCLK's.
-    fn validate_trust_center(&self, formed_network: bool, distributed: bool) -> Result<(), Error> {
+    const fn validate_trust_center(&self, formed_network: bool, distributed: bool) -> Result<(), Error> {
         // The coordinator is the Trust Center; it never holds a unique TCLK
         // with itself and never has an end-device parent relationship. Keep
         // those representations disjoint so a corrupt leaf record cannot be
@@ -912,7 +913,7 @@ impl<'store, S: SecurityStateStore> CommissioningSecurityPersistence<'store, S> 
     }
 
     /// The reservation of the next frame counters from `current`.
-    fn reserve_from(current: u32) -> Result<CounterReservation, security_persistence::Error> {
+    const fn reserve_from(current: u32) -> Result<CounterReservation, security_persistence::Error> {
         let limit =
             current.checked_add(FRAME_COUNTER_RESERVATION_SIZE).ok_or(security_persistence::Error::CounterExhausted)?;
         Ok(CounterReservation::new(current, limit))
@@ -1135,7 +1136,7 @@ impl SecurityStateStore for RamSecurityStateStore {
 }
 
 /// The persisted code of `kind`.
-fn node_join_link_key_type_code(kind: NodeJoinLinkKeyType) -> u8 { u8::from(kind) }
+const fn node_join_link_key_type_code(kind: NodeJoinLinkKeyType) -> u8 { u8::from(kind) }
 
 #[cfg(test)]
 mod tests {

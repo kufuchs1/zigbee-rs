@@ -27,10 +27,18 @@
 //! ```
 
 #![no_std]
-// Integer conversions that say whether they can lose bits (`widen`,
-// `truncate`), also in constant contexts (`integer_widen_truncate`,
-// `const_trait_impl`).
-#![feature(const_trait_impl, integer_widen_truncate)]
+// Const trait implementations of the standard library, so that const
+// functions use the methods of Option with const closures and `From` like the
+// rest of the code: the TCLK exchange queries are const functions, and the
+// wire codes of the BDB enums (`From<_> for u8`) are const. Integer
+// conversions that say whether they can lose bits (`widen`, `truncate`), also
+// in constant contexts (`integer_widen_truncate`).
+#![feature(const_closures, const_convert, const_option_ops, const_trait_impl, integer_widen_truncate)]
+// `Ord::clamp` on the TCLK exchange's attempt budget in a const fn (`const_cmp`).
+#![cfg_attr(feature = "centralized-tclk", feature(const_cmp))]
+// The Trust Center's device table predicates: `?` and slice ranges in const
+// functions, and `==` on the key origin (`derive_const`).
+#![cfg_attr(feature = "trust-center", feature(const_index, const_try, derive_const))]
 // The commissioning API's types are re-exported at the root, where the
 // runtime and the applications name them; the lint on `pub use` sits on the
 // crate, as a lint attribute on the `use` itself has no effect.
@@ -325,8 +333,8 @@ impl<M: MacDriver> BdbLayer<M> {
     /// slot it may still own (`Node_Desc_req`) so the bounded pending table
     /// cannot leak across steering attempts or resets.
     #[cfg(feature = "centralized-tclk")]
-    pub(crate) fn discard_tclk_exchange(&mut self) {
-        if let Some(slot) = self.tclk_exchange.as_mut().and_then(|exchange| exchange.node_desc_slot.take()) {
+    pub(crate) const fn discard_tclk_exchange(&mut self) {
+        if let Some(slot) = self.tclk_exchange.as_mut().and_then(const |exchange| exchange.node_desc_slot.take()) {
             self.zdo.cancel_pending(slot);
         }
         self.tclk_exchange = None;
@@ -434,8 +442,8 @@ impl<M: MacDriver> BdbLayer<M> {
     /// The current stage of the in-flight unique-TCLK exchange, if any.
     #[cfg(feature = "centralized-tclk")]
     #[inline]
-    pub fn tclk_exchange_stage(&self) -> Option<TclkStage> {
-        self.tclk_exchange.as_ref().map(|exchange| exchange.stage)
+    pub const fn tclk_exchange_stage(&self) -> Option<TclkStage> {
+        self.tclk_exchange.as_ref().map(const |exchange| exchange.stage)
     }
 
     /// Construct a BDB layer directly into caller-provided storage.

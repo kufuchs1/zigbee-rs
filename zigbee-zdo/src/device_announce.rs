@@ -48,7 +48,7 @@ impl DeviceAnnounce {
     /// [`ZdoError::InvalidLength`] when the payload is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let nwk_addr = reader.short_address()?;
         let ieee_addr = reader.array()?;
@@ -62,7 +62,7 @@ impl DeviceAnnounce {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::WIRE_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -119,4 +119,27 @@ impl<M: MacDriver> ZdoLayer<M> {
 
         self.send_zdp_broadcast(DEVICE_ANNCE, &buf).await
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeviceAnnounce, ShortAddress, ZdoError};
+
+    /// A `Device_annce` written and read back at compile time.
+    const _: () = {
+        let annce = DeviceAnnounce::new(0x8E, [1, 2, 3, 4, 5, 6, 7, 8], ShortAddress::new(0x1234));
+        let mut buf = [0_u8; DeviceAnnounce::WIRE_SIZE];
+        assert!(matches!(annce.serialize(&mut buf), Ok(DeviceAnnounce::WIRE_SIZE)), "the announcement size differs");
+        assert!(buf == [0x34, 0x12, 1, 2, 3, 4, 5, 6, 7, 8, 0x8E], "the announcement is written differently");
+        assert!(
+            matches!(
+                DeviceAnnounce::parse(&buf),
+                Ok(DeviceAnnounce { capability: 0x8E, ieee_addr: [1, 2, 3, 4, 5, 6, 7, 8], nwk_addr })
+                    if nwk_addr.get() == 0x1234
+            ),
+            "the announcement is read differently"
+        );
+        assert!(matches!(DeviceAnnounce::parse(&buf[..10]), Err(ZdoError::InvalidLength)), "a cut one parses");
+        assert!(matches!(annce.serialize(&mut [0; 10]), Err(ZdoError::BufferTooSmall)), "a short buffer is filled");
+    };
 }

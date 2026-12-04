@@ -177,7 +177,7 @@ where
 }
 
 /// `first` followed by `second`, written to the start of `buf`.
-fn concat<'buf>(buf: &'buf mut [u8], first: &[u8], second: &[u8]) -> Result<&'buf [u8]> {
+const fn concat<'buf>(buf: &'buf mut [u8], first: &[u8], second: &[u8]) -> Result<&'buf [u8]> {
     let mut writer = Writer::new(buf);
     writer.bytes(first)?;
     writer.bytes(second)?;

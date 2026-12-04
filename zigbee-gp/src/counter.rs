@@ -89,7 +89,7 @@ impl ExactBudget {
 
     /// Take one exact write at `now_ms`, if the budget allows it.
     #[inline]
-    pub fn take(&mut self, now_ms: u32, policy: &Policy) -> bool {
+    pub const fn take(&mut self, now_ms: u32, policy: &Policy) -> bool {
         let burst = policy.exact_burst;
         if burst == 0 {
             return false;
@@ -98,7 +98,7 @@ impl ExactBudget {
             if let Some(gained) = now_ms.wrapping_sub(self.refilled_ms).checked_div(policy.exact_refill_ms) {
                 if gained != 0 {
                     let room = burst.saturating_sub(self.tokens);
-                    let refill = u8::try_from(gained).map_or(room, |whole| whole.min(room));
+                    let refill = u8::try_from(gained).map_or(room, const |whole| whole.min(room));
                     self.tokens = burst.min(self.tokens.saturating_add(refill));
                     self.refilled_ms = self.refilled_ms.wrapping_add(gained.wrapping_mul(policy.exact_refill_ms));
                 }
@@ -131,7 +131,7 @@ pub const fn is_event_command(command_id: u8) -> bool { command_id < 0xA0 }
 /// `persisted` in mode `exact`. Returns whether the entry must be written
 /// now; `persisted` and `exact` then describe that write.
 #[inline]
-pub fn on_accepted(
+pub const fn on_accepted(
     persisted: &mut u32,
     exact: &mut bool,
     counter: u32,

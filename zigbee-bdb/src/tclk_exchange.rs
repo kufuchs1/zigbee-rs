@@ -334,7 +334,7 @@ impl TclkExchange {
     /// The value is clamped to `1..=TCLK_MESSAGE_ATTEMPTS` so the strict
     /// overall deadline, which is sized for the maximum budget, always leaves
     /// every permitted attempt its full BDB response window.
-    pub(crate) fn with_attempts_max(mut self, attempts_max: u8) -> Self {
+    pub(crate) const fn with_attempts_max(mut self, attempts_max: u8) -> Self {
         let clamped = attempts_max.clamp(1, TCLK_MESSAGE_ATTEMPTS);
         self.attempts_max = clamped;
         self.node_desc_budget = clamped;

@@ -50,7 +50,7 @@ pub enum NodeJoinLinkKeyType {
     TouchlinkPreconfiguredLinkKey = 0x03,
 }
 
-impl From<NodeJoinLinkKeyType> for u8 {
+const impl From<NodeJoinLinkKeyType> for u8 {
     /// The `bdbNodeJoinLinkKeyType` value of BDB v3.0.1 Table 6.
     #[inline]
     fn from(value: NodeJoinLinkKeyType) -> Self {
@@ -140,7 +140,7 @@ pub enum NetworkKeyUpdateMethod {
     Unicast   = 0x01,
 }
 
-impl From<NetworkKeyUpdateMethod> for u8 {
+const impl From<NetworkKeyUpdateMethod> for u8 {
     /// The update method's code.
     #[inline]
     fn from(value: NetworkKeyUpdateMethod) -> Self {

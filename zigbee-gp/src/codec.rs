@@ -14,7 +14,7 @@ pub struct Reader<'buf> {
 
 impl<'buf> Reader<'buf> {
     /// The next `N` bytes, [`Error::Truncated`] when the payload is shorter.
-    pub fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+    pub const fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
         let (head, rest) = self.rest.split_first_chunk::<N>().ok_or(Error::Truncated)?;
         self.rest = rest;
         Ok(*head)
@@ -32,7 +32,7 @@ impl<'buf> Reader<'buf> {
 
     /// The GPD ID of a GP cluster command for `app`: a 4-byte `SrcID`, or an
     /// IEEE address and an endpoint.
-    pub fn gpd_id(&mut self, app: ApplicationId) -> Result<GpdId> {
+    pub const fn gpd_id(&mut self, app: ApplicationId) -> Result<GpdId> {
         match app {
             ApplicationId::SrcId => Ok(GpdId::SrcId(self.u32()?)),
             ApplicationId::Ieee => {
@@ -57,19 +57,19 @@ impl<'buf> Reader<'buf> {
     }
 
     /// The next little-endian 16-bit field.
-    pub fn u16(&mut self) -> Result<u16> { self.array().map(u16::from_le_bytes) }
+    pub const fn u16(&mut self) -> Result<u16> { self.array().map(u16::from_le_bytes) }
 
     /// The next little-endian 24-bit field.
-    pub fn u24(&mut self) -> Result<u32> {
+    pub const fn u24(&mut self) -> Result<u32> {
         let [low, middle, high] = self.array()?;
         Ok(u32::from_le_bytes([low, middle, high, 0]))
     }
 
     /// The next little-endian 32-bit field.
-    pub fn u32(&mut self) -> Result<u32> { self.array().map(u32::from_le_bytes) }
+    pub const fn u32(&mut self) -> Result<u32> { self.array().map(u32::from_le_bytes) }
 
     /// The next byte.
-    pub fn u8(&mut self) -> Result<u8> { self.array().map(|[byte]| byte) }
+    pub const fn u8(&mut self) -> Result<u8> { self.array().map(const |[byte]| byte) }
 }
 
 /// Writes the fields of a payload front to back, never past the end of its
@@ -83,7 +83,7 @@ pub struct Writer<'buf> {
 
 impl<'buf> Writer<'buf> {
     /// Write `data`, [`Error::BufferFull`] when it does not fit.
-    pub fn bytes(&mut self, data: &[u8]) -> Result<()> {
+    pub const fn bytes(&mut self, data: &[u8]) -> Result<()> {
         let end = self.len.checked_add(data.len()).ok_or(Error::BufferFull)?;
         self.buf.get_mut(self.len..end).ok_or(Error::BufferFull)?.copy_from_slice(data);
         self.len = end;
@@ -92,7 +92,7 @@ impl<'buf> Writer<'buf> {
 
     /// Write the GPD ID of a GP cluster command: the `SrcID`, or the IEEE
     /// address and the endpoint.
-    pub fn gpd_id(&mut self, id: &GpdId) -> Result<()> {
+    pub const fn gpd_id(&mut self, id: &GpdId) -> Result<()> {
         match *id {
             GpdId::SrcId(src_id) => self.u32(src_id),
             GpdId::Ieee { ieee, endpoint } => {
@@ -109,19 +109,19 @@ impl<'buf> Writer<'buf> {
     pub const fn new(buf: &'buf mut [u8]) -> Self { Self { buf, len: 0 } }
 
     /// Write `value` little-endian.
-    pub fn u16(&mut self, value: u16) -> Result<()> { self.bytes(&value.to_le_bytes()) }
+    pub const fn u16(&mut self, value: u16) -> Result<()> { self.bytes(&value.to_le_bytes()) }
 
     /// Write the low 24 bits of `value` little-endian.
-    pub fn u24(&mut self, value: u32) -> Result<()> {
+    pub const fn u24(&mut self, value: u32) -> Result<()> {
         let [low, middle, high, _] = value.to_le_bytes();
         self.bytes(&[low, middle, high])
     }
 
     /// Write `value` little-endian.
-    pub fn u32(&mut self, value: u32) -> Result<()> { self.bytes(&value.to_le_bytes()) }
+    pub const fn u32(&mut self, value: u32) -> Result<()> { self.bytes(&value.to_le_bytes()) }
 
     /// Write one byte.
-    pub fn u8(&mut self, value: u8) -> Result<()> { self.bytes(&[value]) }
+    pub const fn u8(&mut self, value: u8) -> Result<()> { self.bytes(&[value]) }
 }
 
 /// `mask` when `set`, no bit otherwise: one flag of an options field.

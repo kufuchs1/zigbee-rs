@@ -206,7 +206,7 @@ impl<const N: usize> AttributeStoreMutAccess for Store<N> {
 /// write funnelled through the same check is what lets Write Attributes
 /// Undivided guarantee its all-or-nothing contract.
 #[inline(never)]
-fn check_writable(def: &Definition, value: &ZclValue) -> Result<(), ZclStatus> {
+const fn check_writable(def: &Definition, value: &ZclValue) -> Result<(), ZclStatus> {
     if !def.access.is_writable() {
         return Err(ZclStatus::ReadOnly);
     }

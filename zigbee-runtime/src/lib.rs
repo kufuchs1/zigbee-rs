@@ -29,9 +29,27 @@
 // The builder tests poison an uninitialised device's bytes through
 // `MaybeUninit::as_bytes_mut`, which needs no `unsafe`.
 #![cfg_attr(test, feature(maybe_uninit_as_bytes))]
-// `usize::from` and the other lossless integer conversions in const fns
-// (stored counts and lengths), as zigbee-zcl does.
-#![feature(const_convert, const_trait_impl)]
+// Const trait implementations of the standard library, so that const
+// functions use `?`, the methods of Option, Result and bool with const
+// closures, `From`, `usize::from` and the other lossless integer conversions,
+// `Ord`, slice ranges and `RangeInclusive::contains` like the rest of the code:
+// the journal record codecs, the flash address helpers, the power decisions and
+// the Trust Center predicates are const functions.
+#![feature(
+    const_bool,
+    const_closures,
+    const_cmp,
+    const_convert,
+    const_index,
+    const_option_ops,
+    const_range,
+    const_result_trait_fn,
+    const_trait_impl,
+    const_try
+)]
+// `==` on the delivery kind of a Trust Center frame in const functions
+// (`derive_const`).
+#![cfg_attr(feature = "trust-center", feature(derive_const))]
 // Re-exports at the root: `emplace_future` for the backends'
 // `await_in_place!` and the router's Network-Key distribution constants. The
 // lint on `pub use` sits on the crate, as a lint attribute on the `use`
@@ -2411,7 +2429,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
 
     /// Checks that a persisted record belongs to the configured IEEE address;
     /// an unconfigured (all-zeroes) address accepts any record.
-    fn check_restored_ieee(&self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
+    const fn check_restored_ieee(&self, state: &PersistentSecurityState) -> Result<(), security_store::Error> {
         let configured_ieee = self.bdb.zdo().nwk().nib().ieee_address;
         if configured_ieee != [0; 8] && configured_ieee != state.ieee_address {
             return Err(security_store::Error::Corrupt);
@@ -3242,6 +3260,13 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
 
     /// Applies the BDB attributes and rejoin intent of a restored security
     /// record.
+    #[cfg_attr(
+        not(feature = "router"),
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "const only without `router`, whose Network Key snapshot goes through the role trait"
+        )
+    )]
     fn finish_restored_security_state(&mut self, state: &PersistentSecurityState) {
         self.bdb.attributes_mut().node_is_on_a_network = true;
         self.bdb.attributes_mut().node_join_link_key_type = state.node_join_link_key_type;
@@ -8040,7 +8065,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     }
 
     /// The security model selected by the APS Trust Center address.
-    fn trust_center_mode(&self) -> TrustCenterMode {
+    const fn trust_center_mode(&self) -> TrustCenterMode {
         let address = self.bdb.zdo().aps().aib().aps_trust_center_address;
         if address == [0; 8] {
             TrustCenterMode::Unknown
@@ -8270,7 +8295,7 @@ fn unpack_nwk_indication(
 
 /// Copy as much of `payload` as fits into the NWK receive scratch, and
 /// return how many bytes that is.
-fn copy_into_scratch(scratch_nwk: &mut [u8; 128], payload: &[u8]) -> Option<usize> {
+const fn copy_into_scratch(scratch_nwk: &mut [u8; 128], payload: &[u8]) -> Option<usize> {
     let len = payload.len().min(scratch_nwk.len());
     scratch_nwk.get_mut(..len)?.copy_from_slice(payload.get(..len)?);
     Some(len)
@@ -8323,7 +8348,7 @@ fn aps_route_metadata(aps_indication: &apsde::DataIndication<'_>) -> (u8, u16, u
 }
 
 /// Whether an APS frame is a `Device_annce` data frame to the ZDO endpoint.
-fn is_device_announce_aps_frame(payload: &[u8]) -> bool {
+const fn is_device_announce_aps_frame(payload: &[u8]) -> bool {
     let Some((header, _)) = ApsHeader::parse(payload) else {
         return false;
     };
@@ -8334,7 +8359,7 @@ fn is_device_announce_aps_frame(payload: &[u8]) -> bool {
 
 /// Validate the operational announcement, not the last relay's identity.
 /// NWK authentication can be supplied by a router re-encrypting a broadcast.
-fn authenticated_device_announcement(
+const fn authenticated_device_announcement(
     indication: &apsde::DataIndication<'_>,
     nwk_source: ShortAddress,
     nwk_authenticated: bool,

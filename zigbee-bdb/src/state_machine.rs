@@ -102,7 +102,7 @@ struct CommissioningOutcome {
 
 impl CommissioningOutcome {
     /// `Ok` once at least one method succeeded, otherwise the last failure.
-    fn into_result(self) -> Result<(), BdbStatus> {
+    const fn into_result(self) -> Result<(), BdbStatus> {
         if self.any_success { Ok(()) } else { Err(self.last_error.unwrap_or(BdbStatus::SteeringFailure)) }
     }
 

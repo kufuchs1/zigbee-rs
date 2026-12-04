@@ -20,7 +20,7 @@ impl<'data> Reader<'data> {
     /// # Errors
     ///
     /// [`ZdoError::InvalidLength`] when fewer than `N` bytes are left.
-    pub fn array<const N: usize>(&mut self) -> Result<[u8; N], ZdoError> {
+    pub const fn array<const N: usize>(&mut self) -> Result<[u8; N], ZdoError> {
         let (&head, rest) = self.rest.split_first_chunk::<N>().ok_or(ZdoError::InvalidLength)?;
         self.rest = rest;
         Ok(head)
@@ -31,7 +31,7 @@ impl<'data> Reader<'data> {
     /// # Errors
     ///
     /// [`ZdoError::InvalidLength`] when the frame is exhausted.
-    pub fn byte(&mut self) -> Result<u8, ZdoError> {
+    pub const fn byte(&mut self) -> Result<u8, ZdoError> {
         let (&byte, rest) = self.rest.split_first().ok_or(ZdoError::InvalidLength)?;
         self.rest = rest;
         Ok(byte)
@@ -48,14 +48,14 @@ impl<'data> Reader<'data> {
     /// # Errors
     ///
     /// [`ZdoError::InvalidLength`] when fewer than two bytes are left.
-    pub fn short_address(&mut self) -> Result<ShortAddress, ZdoError> { self.u16().map(ShortAddress::new) }
+    pub const fn short_address(&mut self) -> Result<ShortAddress, ZdoError> { self.u16().map(ShortAddress::new) }
 
     /// The next `len` bytes.
     ///
     /// # Errors
     ///
     /// [`ZdoError::InvalidLength`] when fewer than `len` bytes are left.
-    pub fn take(&mut self, len: usize) -> Result<&'data [u8], ZdoError> {
+    pub const fn take(&mut self, len: usize) -> Result<&'data [u8], ZdoError> {
         let (head, rest) = self.rest.split_at_checked(len).ok_or(ZdoError::InvalidLength)?;
         self.rest = rest;
         Ok(head)
@@ -66,7 +66,7 @@ impl<'data> Reader<'data> {
     /// # Errors
     ///
     /// [`ZdoError::InvalidLength`] when fewer than two bytes are left.
-    pub fn u16(&mut self) -> Result<u16, ZdoError> { self.array().map(u16::from_le_bytes) }
+    pub const fn u16(&mut self) -> Result<u16, ZdoError> { self.array().map(u16::from_le_bytes) }
 }
 
 /// Writes the fields of a frame front to back, never past the end of its
@@ -84,10 +84,10 @@ impl<'buf> Writer<'buf> {
     /// # Errors
     ///
     /// [`ZdoError::BufferTooSmall`] when the buffer is full.
-    pub fn byte(&mut self, byte: u8) -> Result<(), ZdoError> { self.put(&[byte]) }
+    pub const fn byte(&mut self, byte: u8) -> Result<(), ZdoError> { self.put(&[byte]) }
 
     /// The written part of the buffer, which outlives the writer.
-    pub fn into_written(self) -> &'buf [u8] {
+    pub const fn into_written(self) -> &'buf [u8] {
         let Self { buf, len } = self;
         let written: &'buf [u8] = buf;
         written.get(..len).unwrap_or_default()
@@ -104,7 +104,7 @@ impl<'buf> Writer<'buf> {
     /// # Errors
     ///
     /// [`ZdoError::BufferTooSmall`] when they do not fit.
-    pub fn put(&mut self, bytes: &[u8]) -> Result<(), ZdoError> {
+    pub const fn put(&mut self, bytes: &[u8]) -> Result<(), ZdoError> {
         let end = self.len.checked_add(bytes.len()).ok_or(ZdoError::BufferTooSmall)?;
         self.buf.get_mut(self.len..end).ok_or(ZdoError::BufferTooSmall)?.copy_from_slice(bytes);
         self.len = end;
@@ -116,7 +116,7 @@ impl<'buf> Writer<'buf> {
     /// # Errors
     ///
     /// [`ZdoError::BufferTooSmall`] when it does not fit.
-    pub fn short_address(&mut self, address: ShortAddress) -> Result<(), ZdoError> { self.u16(address.get()) }
+    pub const fn short_address(&mut self, address: ShortAddress) -> Result<(), ZdoError> { self.u16(address.get()) }
 
     /// Count `len` bytes a nested serializer wrote into [`Self::tail`].
     ///
@@ -124,20 +124,21 @@ impl<'buf> Writer<'buf> {
     ///
     /// [`ZdoError::BufferTooSmall`] when the buffer has fewer than `len`
     /// unwritten bytes.
-    pub fn skip(&mut self, len: usize) -> Result<(), ZdoError> {
-        let end = self.len.checked_add(len).filter(|&end| end <= self.buf.len()).ok_or(ZdoError::BufferTooSmall)?;
+    pub const fn skip(&mut self, len: usize) -> Result<(), ZdoError> {
+        let end =
+            self.len.checked_add(len).filter(const |&end| end <= self.buf.len()).ok_or(ZdoError::BufferTooSmall)?;
         self.len = end;
         Ok(())
     }
 
     /// The unwritten rest of the buffer, for a nested serializer that reports
     /// how much of it it used through [`Self::skip`].
-    pub fn tail(&mut self) -> &mut [u8] { self.buf.get_mut(self.len..).unwrap_or_default() }
+    pub const fn tail(&mut self) -> &mut [u8] { self.buf.get_mut(self.len..).unwrap_or_default() }
 
     /// Write `value` little-endian.
     ///
     /// # Errors
     ///
     /// [`ZdoError::BufferTooSmall`] when it does not fit.
-    pub fn u16(&mut self, value: u16) -> Result<(), ZdoError> { self.put(&value.to_le_bytes()) }
+    pub const fn u16(&mut self, value: u16) -> Result<(), ZdoError> { self.put(&value.to_le_bytes()) }
 }

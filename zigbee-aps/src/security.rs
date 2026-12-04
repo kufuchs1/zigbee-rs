@@ -125,7 +125,7 @@ pub enum ApsKeyType {
     ApplicationLinkKey   = 0x03,
 }
 
-impl From<ApsKeyType> for u8 {
+const impl From<ApsKeyType> for u8 {
     /// The key type code of R22 Table 4-12.
     #[inline]
     fn from(key_type: ApsKeyType) -> Self {
@@ -215,7 +215,7 @@ impl ApsSecurityHeader {
     /// took; `None` when `data` is shorter than the header.
     #[inline]
     #[must_use = "the header is only parsed"]
-    pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
+    pub const fn parse(data: &[u8]) -> Option<(Self, usize)> {
         let (&security_control, after_control) = data.split_first()?;
         let (frame_counter, mut rest) = after_control.split_first_chunk::<4>()?;
 
@@ -531,8 +531,8 @@ impl Context {
     /// Per Zigbee spec B.4.1: the `SecurityLevel` in the nonce must use the
     /// ACTUAL security level (5 = ENC-MIC-32), not the OTA value (always 0 on
     /// the wire).
-    fn build_nonce(header: &ApsSecurityHeader) -> [u8; 13] {
-        let [a0, a1, a2, a3, a4, a5, a6, a7] = header.source_address.unwrap_or_default();
+    const fn build_nonce(header: &ApsSecurityHeader) -> [u8; 13] {
+        let [a0, a1, a2, a3, a4, a5, a6, a7] = header.source_address.unwrap_or([0; 8]);
         let [c0, c1, c2, c3] = header.frame_counter.to_le_bytes();
         // Replace OTA security level (0) with actual level (5 = ENC-MIC-32)
         let actual_sc = (header.security_control & !0x07) | SEC_LEVEL_ENC_MIC_32;
@@ -1349,6 +1349,22 @@ mod ccm_tests {
         let committed = assert_some!(security.find_key(&partner, ApsKeyType::TrustCenterLinkKey));
         assert_eq!(committed.incoming_frame_counter, 51);
     }
+
+    /// The auxiliary header of [`aps_security_builds_the_expected_nonce`]
+    /// read from the wire and turned into its nonce at compile time.
+    const _: () = {
+        let wire = [0x30, 0x53, 0x50, 0x0B, 0x00, 0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84];
+        let parsed = ApsSecurityHeader::parse(&wire);
+        assert!(matches!(parsed, Some((_, 13))), "the header length differs");
+        if let Some((header, _)) = parsed {
+            assert!(
+                Context::build_nonce(&header)
+                    == [0xF2, 0xA6, 0xC9, 0xFE, 0xFF, 0x27, 0x71, 0x84, 0x53, 0x50, 0x0B, 0x00, 0x35],
+                "the nonce is built differently at compile time"
+            );
+        }
+        assert!(ApsSecurityHeader::parse(&[0x30, 0x53, 0x50, 0x0B, 0x00, 0xF2]).is_none(), "a cut header parses");
+    };
 
     #[test]
     fn aps_security_builds_the_expected_nonce() {

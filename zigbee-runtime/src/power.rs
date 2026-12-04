@@ -73,7 +73,7 @@ impl Manager {
     /// Decide whether to sleep based on current state.
     #[must_use = "the decision is only computed"]
     #[inline]
-    pub fn decide(&self, now_ms: u32) -> SleepDecision {
+    pub const fn decide(&self, now_ms: u32) -> SleepDecision {
         // Never sleep if pending work
         if self.pending_tx || self.pending_reports {
             return SleepDecision::StayAwake;
@@ -109,7 +109,7 @@ impl Manager {
     }
 
     /// Delay from the last poll attempt to the next due poll.
-    fn effective_poll_interval(&self, poll_interval_ms: u32) -> u32 {
+    const fn effective_poll_interval(&self, poll_interval_ms: u32) -> u32 {
         if self.failed_polls == 0 {
             return poll_interval_ms;
         }
@@ -188,7 +188,7 @@ impl Manager {
     /// Check if it's time to send a MAC poll (for SEDs).
     #[must_use = "the answer is only computed"]
     #[inline]
-    pub fn should_poll(&self, now_ms: u32) -> bool {
+    pub const fn should_poll(&self, now_ms: u32) -> bool {
         match self.mode {
             Mode::Sleepy { poll_interval_ms, wake_duration_ms: _ } => {
                 now_ms.wrapping_sub(self.last_poll_ms) >= self.effective_poll_interval(poll_interval_ms)

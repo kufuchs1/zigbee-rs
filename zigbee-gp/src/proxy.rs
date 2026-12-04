@@ -364,7 +364,7 @@ impl Entry {
     /// The alias used for groupcast forwarding of this GPD.
     #[inline]
     #[must_use = "the alias is only computed"]
-    pub fn alias(&self) -> u16 { self.assigned_alias.unwrap_or_else(|| derive_alias(&self.gpd_id)) }
+    pub const fn alias(&self) -> u16 { self.assigned_alias.unwrap_or_else(const || derive_alias(&self.gpd_id)) }
 
     /// Whether the frame counter is stored exactly (written on every
     /// accepted frame) rather than batched; persistence stores this with
@@ -1940,7 +1940,7 @@ const fn key_type_bits(key_type: KeyType) -> u8 {
 /// (0, 32, 64 or 96 ms).
 #[inline]
 #[must_use = "the delay is only computed"]
-pub fn tunneling_delay_ms(rx_after_tx: bool, shortest: bool, no_route: bool, link: GppGpdLink) -> u32 {
+pub const fn tunneling_delay_ms(rx_after_tx: bool, shortest: bool, no_route: bool, link: GppGpdLink) -> u32 {
     let d_min = if rx_after_tx { D_MIN_B_MS } else { D_MIN_U_MS };
     if no_route {
         return d_min.saturating_add(D_MAX_MS);

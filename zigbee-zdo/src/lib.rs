@@ -25,10 +25,26 @@
 //! ```
 
 #![no_std]
-// Integer conversions that cannot lose bits (`widen`) or keep the low bits on
-// purpose (`truncate`), also in constant contexts (`integer_widen_truncate`,
-// `const_trait_impl`).
-#![feature(const_trait_impl, integer_widen_truncate)]
+// Const trait implementations of the standard library, so that const
+// functions use `?`, the methods of Option and Result with const closures,
+// `From`, `Ord` and slice ranges like the rest of the code: the ZDP reader and
+// writer and the request and response codecs are const functions. The wire
+// codes of the ZDP enums (`From<_> for u8`) and `==` on the ZDP status in const
+// functions (`derive_const`). Integer conversions that cannot lose bits
+// (`widen`) or keep the low bits on purpose (`truncate`), also in constant
+// contexts (`integer_widen_truncate`).
+#![feature(
+    const_closures,
+    const_cmp,
+    const_convert,
+    const_index,
+    const_option_ops,
+    const_result_trait_fn,
+    const_trait_impl,
+    const_try,
+    derive_const,
+    integer_widen_truncate
+)]
 
 #[cfg(test)] extern crate alloc;
 #[cfg(test)] extern crate std;
@@ -221,7 +237,8 @@ const _: () = assert!(ZDP_MAX_RX_PAYLOAD == 100, "the ZDP budget of an unsecured
 // ── ZDP response status codes (Zigbee spec Table 2-138) ────────
 
 /// ZDP status returned in every ZDP response frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum ZdpStatus {
@@ -279,7 +296,7 @@ impl ZdpStatus {
     }
 }
 
-impl From<ZdpStatus> for u8 {
+const impl From<ZdpStatus> for u8 {
     /// The status code on the wire.
     #[inline]
     fn from(status: ZdpStatus) -> Self {
@@ -548,7 +565,7 @@ impl<M: MacDriver> ZdoLayer<M> {
 
     /// Cancel a pending request slot.
     #[inline]
-    pub fn cancel_pending(&mut self, slot: usize) {
+    pub const fn cancel_pending(&mut self, slot: usize) {
         if let Some(pending) = self.pending_responses.get_mut(slot) {
             pending.release();
         }
@@ -1309,7 +1326,7 @@ const fn bind_req_from_entry(entry: &binding::Entry) -> Result<BindReq, ZdpStatu
 /// # Errors
 ///
 /// [`ZdoError::BufferTooSmall`] if the announcement outgrew its frame.
-fn device_annce_frame(tsn: u8, annce: &DeviceAnnounce) -> Result<[u8; 1 + DeviceAnnounce::WIRE_SIZE], ZdoError> {
+const fn device_annce_frame(tsn: u8, annce: &DeviceAnnounce) -> Result<[u8; 1 + DeviceAnnounce::WIRE_SIZE], ZdoError> {
     let mut frame = [0_u8; 1 + DeviceAnnounce::WIRE_SIZE];
     let mut writer = Writer::new(&mut frame);
     writer.byte(tsn)?;
@@ -1357,7 +1374,7 @@ fn match_desc_req_body(
 /// # Errors
 ///
 /// [`ZdoError::BufferTooSmall`] when the frame does not fit `frame`.
-fn zdp_frame<'frame>(frame: &'frame mut [u8], tsn: u8, body: &[u8]) -> Result<&'frame [u8], ZdoError> {
+const fn zdp_frame<'frame>(frame: &'frame mut [u8], tsn: u8, body: &[u8]) -> Result<&'frame [u8], ZdoError> {
     let mut writer = Writer::new(frame);
     writer.byte(tsn)?;
     writer.put(body)?;

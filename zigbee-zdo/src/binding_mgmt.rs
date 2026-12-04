@@ -23,7 +23,7 @@ pub enum BindDstMode {
     Extended = 0x03,
 }
 
-impl From<BindDstMode> for u8 {
+const impl From<BindDstMode> for u8 {
     /// The `DstAddrMode` field on the wire.
     #[inline]
     fn from(mode: BindDstMode) -> Self {
@@ -89,7 +89,7 @@ impl BindReq {
     /// destination mode needs, [`ZdoError::InvalidData`] for a reserved
     /// destination mode.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         if data.len() < Self::MIN_SIZE {
             return Err(ZdoError::InvalidLength);
         }
@@ -111,7 +111,7 @@ impl BindReq {
     ///
     /// [`ZdoError::BufferTooSmall`] when `buf` cannot hold the request.
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < self.wire_size() {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -169,7 +169,7 @@ impl BindRsp {
     /// [`ZdoError::InvalidLength`] for an empty payload,
     /// [`ZdoError::InvalidData`] for an unknown status.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let status = Reader::new(data).byte()?;
         Ok(Self { status: ZdpStatus::from_u8(status).ok_or(ZdoError::InvalidData)? })
     }
@@ -180,7 +180,7 @@ impl BindRsp {
     ///
     /// [`ZdoError::BufferTooSmall`] when `buf` is empty.
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let mut writer = Writer::new(buf);
         writer.byte(self.status.into())?;
         Ok(writer.len())

@@ -757,7 +757,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 
     /// `Node_Desc_req`: the node descriptor of this node.
-    fn handle_node_desc_req(&self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
+    const fn handle_node_desc_req(&self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
         let req = NodeDescReq::parse(payload)?;
         let rsp_data = if req.nwk_addr_of_interest == self.local_short_address() {
             NodeDescRsp {
@@ -829,7 +829,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     }
 
     /// `Power_Desc_req`: the power descriptor of this node.
-    fn handle_power_desc_req(&self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
+    const fn handle_power_desc_req(&self, payload: &[u8], rsp: &mut [u8]) -> Result<usize, ZdoError> {
         let req = NodeDescReq::parse(payload)?; // same layout as PowerDescReq
         let rsp_data = if req.nwk_addr_of_interest == self.local_short_address() {
             PowerDescRsp {
@@ -893,7 +893,7 @@ impl<M: MacDriver> ZdoLayer<M> {
     /// — the APS layer reports the NWK destination for unicast and broadcast
     /// alike — checked against this node's short/extended address. Group
     /// deliveries and the four NWK broadcast addresses are never unicast.
-    fn indication_is_unicast(&self, ind: &apsde::DataIndication<'_>) -> bool {
+    const fn indication_is_unicast(&self, ind: &apsde::DataIndication<'_>) -> bool {
         if matches!(ind.dst_addr_mode, ApsAddressMode::Group) {
             return false;
         }
@@ -1174,7 +1174,7 @@ impl<M: MacDriver> ZdoLayer<M> {
 
 /// Convert an APS [`binding::Entry`] into a ZDP [`BindingTableRecord`];
 /// `None` for a destination kind ZDP cannot describe.
-fn aps_binding_to_record(entry: &binding::Entry) -> Option<BindingTableRecord> {
+const fn aps_binding_to_record(entry: &binding::Entry) -> Option<BindingTableRecord> {
     let (dst_addr_mode, dst) = match entry.dst {
         binding::Destination::Group(group) => (BindDstMode::Group.into(), BindTarget::Group(group)),
         binding::Destination::Unicast { dst_addr, dst_endpoint } => {
@@ -1235,7 +1235,7 @@ fn log_zdp_exception(cluster: u16, reason: &str) {
 /// # Errors
 ///
 /// [`ZdoError::BufferTooSmall`] when `rsp` cannot hold the header.
-fn mgmt_list(rsp: &mut [u8]) -> Result<(&mut [u8; MGMT_LIST_HEADER_LEN], Writer<'_>), ZdoError> {
+const fn mgmt_list(rsp: &mut [u8]) -> Result<(&mut [u8; MGMT_LIST_HEADER_LEN], Writer<'_>), ZdoError> {
     let (header, records) = rsp.split_first_chunk_mut().ok_or(ZdoError::BufferTooSmall)?;
     Ok((header, Writer::new(records)))
 }
@@ -1243,7 +1243,7 @@ fn mgmt_list(rsp: &mut [u8]) -> Result<(&mut [u8; MGMT_LIST_HEADER_LEN], Writer<
 /// The common `Status | TotalEntries | StartIndex | ListCount` header of a
 /// Mgmt list response (R22 2.4.4.3.2-4); a table of more than 255 entries
 /// reports 255.
-fn mgmt_list_header(total: usize, start: u8, count: u8) -> [u8; MGMT_LIST_HEADER_LEN] {
+const fn mgmt_list_header(total: usize, start: u8, count: u8) -> [u8; MGMT_LIST_HEADER_LEN] {
     [ZdpStatus::Success.into(), u8::try_from(total).unwrap_or(u8::MAX), start, count]
 }
 
@@ -1321,7 +1321,7 @@ pub(crate) const fn short_address(address: ApsAddress) -> Option<ShortAddress> {
 /// # Errors
 ///
 /// [`ZdoError::BufferTooSmall`] when `rsp` is empty.
-fn write_status(rsp: &mut [u8], status: ZdpStatus) -> Result<usize, ZdoError> {
+const fn write_status(rsp: &mut [u8], status: ZdpStatus) -> Result<usize, ZdoError> {
     let mut writer = Writer::new(rsp);
     writer.byte(status.into())?;
     Ok(writer.len())

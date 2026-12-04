@@ -1117,7 +1117,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// lets the large `TickResult` be constructed directly into the caller
     /// rather than copied back through an extra call frame.
     #[inline(never)]
-    pub(crate) fn tick_power_state(&self, now_ms: u32) -> TickResult {
+    pub(crate) const fn tick_power_state(&self, now_ms: u32) -> TickResult {
         sleep_decision_to_tick(self.power.decide(now_ms))
     }
 

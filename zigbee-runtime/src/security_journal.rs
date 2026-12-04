@@ -628,14 +628,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     /// Sector offsets are relative to `storage`; the product owns any
     /// translation from those offsets to physical flash partitions.
     ///
-    /// # Panics
-    ///
-    /// If `SECTOR_SIZE` is not a whole number of record slots (at least
-    /// one); in a constant context, the build fails instead.
+    /// `SECTOR_SIZE` must be a whole number of record slots (at least one). The
+    /// check runs at compile time, when the journal is instantiated: a journal
+    /// of another sector size does not build.
     #[inline]
     pub const fn new_with_sector_size(storage: S, first_sector: u32, second_sector: u32) -> Self {
-        assert!(SECTOR_SIZE >= SECURITY_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
-        assert!(SECTOR_SIZE.is_multiple_of(SECURITY_JOURNAL_SLOT_SIZE), "a sector is a whole number of slots");
+        const {
+            assert!(SECTOR_SIZE >= SECURITY_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
+            assert!(SECTOR_SIZE.is_multiple_of(SECURITY_JOURNAL_SLOT_SIZE), "a sector is a whole number of slots");
+        }
         Self {
             cached: None,
             cached_replay: Vec::new(),
@@ -843,7 +844,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     pub const fn set_product_tag(&mut self, tag: u16) { self.product_tag = Some(tag); }
 
     /// Flash address of slot `slot` of `sector`.
-    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, security_store::Error> {
+    const fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, security_store::Error> {
         let start = self.sectors.get(sector).copied().ok_or(security_store::Error::Hardware)?;
         offset_address(start, slot.checked_mul(SECURITY_JOURNAL_SLOT_SIZE).ok_or(security_store::Error::Hardware)?)
     }
@@ -1149,18 +1150,18 @@ fn encoded_state<const N: usize>(record: &[u8; SECURITY_JOURNAL_SLOT_SIZE]) -> O
 }
 
 /// The replay-entry selector of an APS key type.
-fn key_type_code(key_type: ApsKeyType) -> u8 { u8::from(key_type) }
+const fn key_type_code(key_type: ApsKeyType) -> u8 { u8::from(key_type) }
 
 /// `base + offset` as a flash address.
-fn offset_address(base: u32, offset: usize) -> Result<u32, security_store::Error> {
-    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(security_store::Error::Hardware)
+const fn offset_address(base: u32, offset: usize) -> Result<u32, security_store::Error> {
+    u32::try_from(offset).ok().and_then(const |delta| base.checked_add(delta)).ok_or(security_store::Error::Hardware)
 }
 
 /// The logical sector (0 or 1) that is not `sector`.
 const fn other_sector(sector: usize) -> usize { if sector == 0 { 1 } else { 0 } }
 
 /// The replay entries of a replay record, after its header.
-fn replay_entries(record: &[u8; SECURITY_JOURNAL_SLOT_SIZE]) -> &[[u8; REPLAY_ENTRY_LEN]] {
+const fn replay_entries(record: &[u8; SECURITY_JOURNAL_SLOT_SIZE]) -> &[[u8; REPLAY_ENTRY_LEN]] {
     record[REPLAY_HEADER_LEN..].as_chunks().0
 }
 

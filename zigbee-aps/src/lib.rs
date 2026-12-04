@@ -30,10 +30,25 @@
 //! ```
 
 #![no_std]
+// Const trait implementations of the standard library, so that const
+// functions use `?`, the methods of Option and bool, `From`, `Ord` and slice
+// ranges like the rest of the code: the APS header and command codecs, the
+// auxiliary security header and its CCM* nonce, the fragment windows and the
+// binding predicates are const functions. `==` on the frame type, the delivery
+// mode and the binding destination in const functions (`derive_const`).
 // Integer conversions that cannot lose bits (`widen`) or keep the low bits on
-// purpose (`truncate`), also in constant contexts (`integer_widen_truncate`,
-// `const_trait_impl`).
-#![feature(const_trait_impl, integer_widen_truncate)]
+// purpose (`truncate`), also in constant contexts (`integer_widen_truncate`).
+#![feature(
+    const_bool,
+    const_cmp,
+    const_convert,
+    const_index,
+    const_option_ops,
+    const_trait_impl,
+    const_try,
+    derive_const,
+    integer_widen_truncate
+)]
 
 #[cfg(test)] extern crate alloc;
 #[cfg(test)] extern crate std;
@@ -1278,7 +1293,7 @@ impl<M: MacDriver> ApsLayer<M> {
     }
 
     /// `apsDuplicateRejectionTimeout` in microseconds of the monotonic clock.
-    fn duplicate_rejection_timeout_us(&self) -> u32 {
+    const fn duplicate_rejection_timeout_us(&self) -> u32 {
         u32::from(self.aib.aps_duplicate_rejection_timeout).saturating_mul(1000)
     }
 

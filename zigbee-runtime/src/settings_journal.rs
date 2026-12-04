@@ -76,7 +76,7 @@ impl SettingsRecord {
     /// The payload.
     #[must_use = "the payload is only borrowed"]
     #[inline]
-    pub fn as_slice(&self) -> &[u8] { self.bytes.get(..usize::from(self.len)).unwrap_or_default() }
+    pub const fn as_slice(&self) -> &[u8] { self.bytes.get(..usize::from(self.len)).unwrap_or_default() }
 
     /// A record holding `payload` (1..=[`MAX_SETTINGS_PAYLOAD`] bytes).
     ///
@@ -84,11 +84,11 @@ impl SettingsRecord {
     ///
     /// [`SettingsError::InvalidLength`] for an empty or overlong payload.
     #[inline]
-    pub fn new(payload: &[u8]) -> Result<Self, SettingsError> {
+    pub const fn new(payload: &[u8]) -> Result<Self, SettingsError> {
         let mut bytes = [0_u8; MAX_SETTINGS_PAYLOAD];
         let stored = bytes.get_mut(..payload.len()).ok_or(SettingsError::InvalidLength)?;
         stored.copy_from_slice(payload);
-        let len = u8::try_from(payload.len()).ok().filter(|len| *len != 0).ok_or(SettingsError::InvalidLength)?;
+        let len = u8::try_from(payload.len()).ok().filter(const |len| *len != 0).ok_or(SettingsError::InvalidLength)?;
         Ok(Self { bytes, len })
     }
 }
@@ -259,14 +259,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
     /// Journal over the two erase sectors at `first_sector` and
     /// `second_sector` (offsets into `storage`).
     ///
-    /// # Panics
-    ///
-    /// At compile time in a const context, otherwise when called, if
-    /// `SECTOR_SIZE` is not a whole number (at least one) of slots.
+    /// `SECTOR_SIZE` must be a whole number (at least one) of slots. The check
+    /// runs at compile time, when the journal is instantiated: a journal of
+    /// another sector size does not build.
     #[inline]
     pub const fn new(storage: S, first_sector: u32, second_sector: u32) -> Self {
-        assert!(SECTOR_SIZE >= SETTINGS_SLOT_SIZE, "a sector holds at least one slot");
-        assert!(SECTOR_SIZE.is_multiple_of(SETTINGS_SLOT_SIZE), "a sector holds whole slots");
+        const {
+            assert!(SECTOR_SIZE >= SETTINGS_SLOT_SIZE, "a sector holds at least one slot");
+            assert!(SECTOR_SIZE.is_multiple_of(SETTINGS_SLOT_SIZE), "a sector holds whole slots");
+        }
         Self { current: None, scanned: false, sectors: [first_sector, second_sector], storage }
     }
 
@@ -305,7 +306,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
     }
 
     /// Start address of the logical `sector`.
-    fn sector_start(&self, sector: usize) -> Result<u32, SettingsError> {
+    const fn sector_start(&self, sector: usize) -> Result<u32, SettingsError> {
         self.sectors.get(sector).copied().ok_or(SettingsError::Hardware)
     }
 

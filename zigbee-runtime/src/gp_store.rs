@@ -474,12 +474,12 @@ impl PersistentGpProxyTable {
     /// The encoded Proxy Table.
     #[inline]
     #[must_use = "the payload is only read"]
-    pub fn payload(&self) -> &[u8] { self.payload.get(..self.len).unwrap_or_default() }
+    pub const fn payload(&self) -> &[u8] { self.payload.get(..self.len).unwrap_or_default() }
 
     /// Overwrite the Sink Table with a payload
     /// [`validate_sink_payload`](Self::validate_sink_payload) accepted.
     #[cfg(feature = "green-power-sink")]
-    fn set_sink_validated(&mut self, payload: &[u8]) {
+    const fn set_sink_validated(&mut self, payload: &[u8]) {
         if let Some(target) = self.sink_payload.get_mut(..payload.len()) {
             target.copy_from_slice(payload);
             self.sink_len = payload.len();
@@ -489,7 +489,7 @@ impl PersistentGpProxyTable {
 
     /// Overwrite with a payload [`validate_payload`](Self::validate_payload)
     /// accepted.
-    fn set_validated(&mut self, extended_pan_id: IeeeAddress, payload: &[u8]) {
+    const fn set_validated(&mut self, extended_pan_id: IeeeAddress, payload: &[u8]) {
         self.extended_pan_id = extended_pan_id;
         if let Some(target) = self.payload.get_mut(..payload.len()) {
             target.copy_from_slice(payload);
@@ -523,7 +523,7 @@ impl PersistentGpProxyTable {
     #[cfg(feature = "green-power-sink")]
     #[inline]
     #[must_use = "the payload is only read"]
-    pub fn sink_payload(&self) -> &[u8] { self.sink_payload.get(..self.sink_len).unwrap_or_default() }
+    pub const fn sink_payload(&self) -> &[u8] { self.sink_payload.get(..self.sink_len).unwrap_or_default() }
 
     /// Validate a stored payload in place, without a snapshot-sized copy.
     fn validate_payload(payload: &[u8]) -> Result<(), Error> {
@@ -1018,15 +1018,17 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
     /// A journal over the two sectors of `storage` starting at
     /// `first_sector` and `second_sector`.
     ///
-    /// # Panics
-    ///
-    /// If `SECTOR_SIZE` is not a whole number of slots, or too large for
-    /// the 16-bit sector offsets of the journal.
+    /// `SECTOR_SIZE` must be a whole number of slots, small enough for the
+    /// 16-bit sector offsets of the journal. The check runs at compile time,
+    /// when the journal is instantiated: a journal of another sector size does
+    /// not build.
     #[inline]
     pub const fn new(storage: S, first_sector: u32, second_sector: u32) -> Self {
-        assert!(SECTOR_SIZE >= GP_PROXY_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
-        assert!(SECTOR_SIZE.is_multiple_of(GP_PROXY_JOURNAL_SLOT_SIZE), "a sector holds whole slots");
-        assert!(SECTOR_SIZE < 1 << u16::BITS, "a sector offset fits 16 bits");
+        const {
+            assert!(SECTOR_SIZE >= GP_PROXY_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
+            assert!(SECTOR_SIZE.is_multiple_of(GP_PROXY_JOURNAL_SLOT_SIZE), "a sector holds whole slots");
+            assert!(SECTOR_SIZE < 1 << u16::BITS, "a sector offset fits 16 bits");
+        }
         Self { current: None, scanned: false, sectors: [first_sector, second_sector], storage }
     }
 
@@ -1604,7 +1606,7 @@ fn overlay_counters(payload: &mut [u8], layout: &EntryLayout, counters: &[u32]) 
 }
 
 /// The `len`-byte payload of a full record.
-fn record_payload(record: &[u8; GP_PROXY_JOURNAL_SLOT_SIZE], len: usize) -> Option<&[u8]> {
+const fn record_payload(record: &[u8; GP_PROXY_JOURNAL_SLOT_SIZE], len: usize) -> Option<&[u8]> {
     record.get(RECORD_PAYLOAD_OFFSET..)?.get(..len)
 }
 
@@ -1621,7 +1623,7 @@ const fn sink_record_flags(_: &PersistentGpProxyTable) -> u8 { 0 }
 const fn sink_record_tail(_: &PersistentGpProxyTable) -> &[u8] { &[] }
 
 /// Offset of the entry after the one at `at` with a `len`-byte encoding.
-fn skip(at: usize, len: usize) -> Option<usize> { at.checked_add(1)?.checked_add(len) }
+const fn skip(at: usize, len: usize) -> Option<usize> { at.checked_add(1)?.checked_add(len) }
 
 /// Validate an encoded payload of at most `max_len` bytes and `max_entries`
 /// entries, each decoded by `decode`, in place.

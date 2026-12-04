@@ -422,7 +422,7 @@ impl ApsFrameBuffer {
     /// The payload held in the buffer.
     #[inline]
     #[must_use = "the payload is only read"]
-    pub fn payload(&self) -> &[u8] {
+    pub const fn payload(&self) -> &[u8] {
         // A length past the capacity names the whole buffer.
         self.data.get(..self.len).unwrap_or(&self.data)
     }
@@ -926,7 +926,7 @@ impl<M: MacDriver> ApsLayer<M> {
     /// The authenticated end-to-end source of a Trust Center or parent
     /// command, `None` (and the command counted as ignored) when there is
     /// none.
-    fn authenticated_command_source(&mut self, security: IncomingCommandSecurity) -> Option<IeeeAddress> {
+    const fn authenticated_command_source(&mut self, security: IncomingCommandSecurity) -> Option<IeeeAddress> {
         // APS security authenticates the end-to-end command originator. NWK
         // security only proves that the last relay holds the network key, so
         // the auxiliary header source is a relay for any multi-hop frame; the
@@ -2196,13 +2196,13 @@ impl<M: MacDriver> ApsLayer<M> {
     /// key that verified the frame (`aps_security`), so the originator can
     /// tell it apart from an acknowledgement forged by a device that only
     /// holds the network key.
-    fn queue_data_ack(&mut self, header: &ApsHeader, nwk_src: ShortAddress, aps_security: Option<ApsKeyOrigin>) {
+    const fn queue_data_ack(&mut self, header: &ApsHeader, nwk_src: ShortAddress, aps_security: Option<ApsKeyOrigin>) {
         self.queue_data_ack_inner(header, nwk_src, aps_security, None);
     }
 
     /// [`Self::queue_data_ack`] with the windowed acknowledgement `fragment`
     /// of a fragmented transaction.
-    fn queue_data_ack_inner(
+    const fn queue_data_ack_inner(
         &mut self,
         header: &ApsHeader,
         nwk_src: ShortAddress,
@@ -2412,7 +2412,7 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// Which verified replay floor of an incoming frame of `frame_type` waits
     /// for a durable upper-layer write.
-    fn replay_deferral(&self, frame_type: u8, defer_data_replay: bool) -> ReplayDeferral {
+    const fn replay_deferral(&self, frame_type: u8, defer_data_replay: bool) -> ReplayDeferral {
         if frame_type == u8::from(ApsFrameType::Command) {
             ReplayDeferral::Command {
                 application_key: self.application_key_persistence.enabled,
@@ -3330,7 +3330,7 @@ impl<M: MacDriver> ApsLayer<M> {
 
 /// Copy `bytes` into `buf` at `offset` and return the end of the copy, `None`
 /// when they do not fit.
-fn append(buf: &mut [u8], offset: usize, bytes: &[u8]) -> Option<usize> {
+const fn append(buf: &mut [u8], offset: usize, bytes: &[u8]) -> Option<usize> {
     let end = offset.checked_add(bytes.len())?;
     buf.get_mut(offset..end)?.copy_from_slice(bytes);
     Some(end)
@@ -3535,7 +3535,7 @@ fn centralized_trust_center(address: IeeeAddress) -> Option<IeeeAddress> {
 }
 
 /// Header of an unacknowledged APS command frame (no addressing fields).
-fn command_header(aps_counter: u8, security: bool, ack_request: bool) -> ApsHeader {
+const fn command_header(aps_counter: u8, security: bool, ack_request: bool) -> ApsHeader {
     ApsHeader {
         aps_counter,
         cluster_id: None,
@@ -3553,7 +3553,12 @@ fn command_header(aps_counter: u8, security: bool, ack_request: bool) -> ApsHead
 }
 
 /// The standard APS data header of `req`.
-fn data_header(delivery_mode: ApsDeliveryMode, req: &DataRequest<'_>, aps_counter: u8, security: bool) -> ApsHeader {
+const fn data_header(
+    delivery_mode: ApsDeliveryMode,
+    req: &DataRequest<'_>,
+    aps_counter: u8,
+    security: bool,
+) -> ApsHeader {
     ApsHeader {
         aps_counter,
         cluster_id: Some(req.cluster_id),
@@ -3575,7 +3580,7 @@ fn data_header(delivery_mode: ApsDeliveryMode, req: &DataRequest<'_>, aps_counte
 }
 
 /// The APSDE-DATA.indication of an accepted data frame with `payload`.
-fn data_indication<'payload>(
+const fn data_indication<'payload>(
     frame: &ReceivedFrame<'_>,
     payload: &'payload [u8],
     nwk_dst: ShortAddress,
@@ -3699,7 +3704,7 @@ where
 }
 
 /// Whether `address` names one device: neither unassigned nor broadcast.
-fn is_device_ieee(address: IeeeAddress) -> bool { address != [0; 8] && address != BROADCAST_IEEE }
+const fn is_device_ieee(address: IeeeAddress) -> bool { address != [0; 8] && address != BROADCAST_IEEE }
 
 /// Whether `address` is the short address of one device other than the
 /// coordinator.
@@ -3734,7 +3739,7 @@ fn link_key_candidates(
 }
 
 /// `address` unless it is the all-zero placeholder of an unknown device.
-fn nonzero_ieee(address: IeeeAddress) -> Option<IeeeAddress> { (address != [0_u8; 8]).then_some(address) }
+const fn nonzero_ieee(address: IeeeAddress) -> Option<IeeeAddress> { (address != [0_u8; 8]).then_some(address) }
 
 /// Convert an NLDE-DATA.confirm failure to the APSDE-DATA.confirm status.
 /// Route failures pass through with their NWK value (R22 2.2.4.1.2); the
@@ -3766,7 +3771,7 @@ pub(crate) const fn nwk_status_to_aps(nwk_err: NwkStatus) -> ApsStatus {
 }
 
 /// The Confirm-Key command in `data`, `None` when it is too short.
-fn parse_confirm_key_command(data: &[u8]) -> Option<ConfirmKeyCommand> {
+const fn parse_confirm_key_command(data: &[u8]) -> Option<ConfirmKeyCommand> {
     let (&[status, key_type], rest) = data.split_first_chunk()?;
     let (&destination, _) = rest.split_first_chunk()?;
     Some(ConfirmKeyCommand { destination, key_type, status })

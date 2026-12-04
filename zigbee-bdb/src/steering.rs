@@ -382,7 +382,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// only clears NWK state; explicitly cancel the slot so repeated failed
     /// steering attempts cannot exhaust the bounded ZDO pending-response table.
     #[cfg(feature = "centralized-tclk")]
-    fn cancel_pending_tclk_response(&mut self, ex: &mut TclkExchange) {
+    const fn cancel_pending_tclk_response(&mut self, ex: &mut TclkExchange) {
         if let Some(slot) = ex.node_desc_slot.take() {
             self.zdo.cancel_pending(slot);
         }

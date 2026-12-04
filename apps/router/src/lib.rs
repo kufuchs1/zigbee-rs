@@ -30,9 +30,11 @@
 // where the products name them; the lint on `pub use` sits on the crate, as a
 // lint attribute on the `use` itself has no effect.
 #![expect(clippy::pub_use, reason = "the application's types are re-exported at the root")]
-// Integer conversions that cannot lose bits (`widen`), also in constant
-// contexts (`integer_widen_truncate`, `const_trait_impl`).
-#![feature(const_trait_impl, integer_widen_truncate)]
+// `Option::is_some_and` with a const closure in the indicator's const
+// functions (`const_option_ops`, `const_closures`). Integer conversions that
+// cannot lose bits (`widen`), also in constant contexts
+// (`integer_widen_truncate`, `const_trait_impl`).
+#![feature(const_closures, const_option_ops, const_trait_impl, integer_widen_truncate)]
 
 // First, because its macros serve the modules after it.
 #[macro_use]

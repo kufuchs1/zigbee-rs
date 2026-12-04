@@ -9,7 +9,8 @@ use crate::{ClusterDirection, CommandId, ZclStatus, foundation};
 pub const MAX_ZCL_PAYLOAD: usize = 128;
 
 /// ZCL frame type encoded in bits 0–1 of frame control.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum ZclFrameType {
@@ -99,7 +100,7 @@ impl ZclFrameHeader {
     /// never sent in reply to a Default Response.
     #[inline]
     #[must_use = "the header is only queried"]
-    pub fn default_response_required(&self, status: ZclStatus) -> bool {
+    pub const fn default_response_required(&self, status: ZclStatus) -> bool {
         let is_default_rsp = self.frame_type() == ZclFrameType::Global
             && self.command_id.0 == u8::from(foundation::GeneralCommand::DefaultResponse);
         !is_default_rsp && (status != ZclStatus::Success || !self.disable_default_response())
@@ -129,7 +130,7 @@ impl ZclFrameHeader {
     /// command. Use [`try_frame_type`](Self::try_frame_type) to detect them.
     #[inline]
     #[must_use = "the header is only queried"]
-    pub fn frame_type(&self) -> ZclFrameType { self.try_frame_type().unwrap_or(ZclFrameType::ClusterSpecific) }
+    pub const fn frame_type(&self) -> ZclFrameType { self.try_frame_type().unwrap_or(ZclFrameType::ClusterSpecific) }
 
     /// Whether the manufacturer code field is present.
     #[inline]
@@ -145,7 +146,7 @@ impl ZclFrameHeader {
     /// with this status instead of processing them as standard commands.
     #[inline]
     #[must_use = "the header is only queried"]
-    pub fn manufacturer_specific_unsupported_status(&self) -> Option<ZclStatus> {
+    pub const fn manufacturer_specific_unsupported_status(&self) -> Option<ZclStatus> {
         if !self.is_manufacturer_specific() {
             return None;
         }
@@ -310,6 +311,39 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Default Response rules, evaluated at compile time: a successful
+    /// command honours the disable bit, an error is always answered and a
+    /// Default Response never is.
+    const _: () = {
+        let quiet = ZclFrameHeader::new(
+            CommandId(0x00),
+            ZclFrameHeader::build_frame_control(
+                ZclFrameType::ClusterSpecific,
+                false,
+                ClusterDirection::ClientToServer,
+                true,
+            ),
+            None,
+            1,
+        );
+        assert!(!quiet.default_response_required(ZclStatus::Success), "the disable bit is ignored");
+        assert!(quiet.default_response_required(ZclStatus::Failure), "an error goes unanswered");
+        let default_rsp = ZclFrameHeader::new(
+            CommandId(u8::from(foundation::GeneralCommand::DefaultResponse)),
+            ZclFrameHeader::build_frame_control(ZclFrameType::Global, true, ClusterDirection::ServerToClient, false),
+            Some(0x1234),
+            2,
+        );
+        assert!(!default_rsp.default_response_required(ZclStatus::Failure), "a Default Response is answered");
+        assert!(
+            matches!(
+                default_rsp.manufacturer_specific_unsupported_status(),
+                Some(ZclStatus::UnsupManufacturerGeneralCommand)
+            ),
+            "a manufacturer-specific global frame is refused differently"
+        );
+    };
 
     #[test]
     fn reserved_frame_types_are_rejected() {

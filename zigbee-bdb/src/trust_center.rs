@@ -45,7 +45,8 @@ const CONFIRM_KEY_SUCCESS: u8 = 0x00;
 const CONFIRM_KEY_SECURITY_FAIL: u8 = 0xAD;
 
 /// Where a device's link key came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-runtime's Trust Center store and the PMG24 coordinator (kufuchs1/pmg24_rust) map every origin to \
@@ -91,7 +92,7 @@ pub enum KeyAttributes {
     Verified    = 0x02,
 }
 
-impl From<KeyAttributes> for u8 {
+const impl From<KeyAttributes> for u8 {
     /// The key attribute code of the Trust Center table.
     #[inline]
     fn from(value: KeyAttributes) -> Self {
@@ -129,7 +130,7 @@ pub struct Device {
 impl Device {
     /// Whether the device finished its admission: no exchange deadline is
     /// running and its location (parent, unicast short address) is known.
-    fn has_completed_admission(&self) -> bool {
+    const fn has_completed_admission(&self) -> bool {
         self.join_timeout_remaining_secs == 0
             && self.parent_address != [0_u8; 8]
             && self.parent_address != [0xFF_u8; 8]
@@ -148,7 +149,7 @@ impl Device {
     /// The Trust Center knows the device's link key.
     #[inline]
     #[must_use = "the key's state is only read"]
-    pub fn link_key_known(&self) -> bool { self.key_origin != KeyOrigin::Unknown }
+    pub const fn link_key_known(&self) -> bool { self.key_origin != KeyOrigin::Unknown }
 
     /// A newly provisioned device with `link_key` and no known location.
     #[inline]
@@ -395,7 +396,7 @@ impl Table {
     }
 
     /// Drop the pending replacement key of slot `index`.
-    fn clear_pending_link_key(&mut self, index: usize) {
+    const fn clear_pending_link_key(&mut self, index: usize) {
         clear_pending(&mut self.pending_link_keys, &mut self.pending_link_key_mask, index);
     }
 
@@ -407,7 +408,7 @@ impl Table {
     }
 
     /// The device in slot `index`.
-    fn device_at_mut(&mut self, index: usize) -> Result<&mut Device, Error> {
+    const fn device_at_mut(&mut self, index: usize) -> Result<&mut Device, Error> {
         self.devices.get_mut(index).and_then(Option::as_mut).ok_or(Error::DeviceNotFound)
     }
 
@@ -723,7 +724,7 @@ impl Table {
     }
 
     /// Store `device` in slot `index` without a pending replacement.
-    fn put(&mut self, index: usize, device: Device) -> Result<(), Error> {
+    const fn put(&mut self, index: usize, device: Device) -> Result<(), Error> {
         *self.devices.get_mut(index).ok_or(Error::DeviceTableFull)? = Some(device);
         self.clear_pending_link_key(index);
         Ok(())
@@ -859,7 +860,7 @@ impl Table {
     }
 
     /// Hold `key` as the replacement key of slot `index`.
-    fn set_pending_link_key(&mut self, index: usize, key: AesKey) {
+    const fn set_pending_link_key(&mut self, index: usize, key: AesKey) {
         let (word, bit) = pending_mask_position(index);
         if let (Some(pending), Some(mask)) =
             (self.pending_link_keys.get_mut(index), self.pending_link_key_mask.get_mut(word))
@@ -964,7 +965,7 @@ impl Default for Table {
 
 /// Drop the replacement key of slot `index` from `pending_link_keys` and
 /// `mask`.
-fn clear_pending(
+const fn clear_pending(
     pending_link_keys: &mut [AesKey; MAX_TRUST_CENTER_DEVICES],
     mask: &mut [u32; PENDING_MASK_WORDS],
     index: usize,
@@ -1004,6 +1005,6 @@ const fn update_location(device: &mut Device, indication: apsme::UpdateDeviceInd
 }
 
 /// Refuse the all-zero and the all-ones IEEE address.
-fn validate_device_address(address: IeeeAddress) -> Result<(), Error> {
+const fn validate_device_address(address: IeeeAddress) -> Result<(), Error> {
     if address == [0_u8; 8] || address == [0xFF_u8; 8] { Err(Error::InvalidAddress) } else { Ok(()) }
 }

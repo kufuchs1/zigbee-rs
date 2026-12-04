@@ -171,7 +171,7 @@ pub struct AttributeRecord<'desc> {
 
 /// Decode the attribute record at the start of `buf`, returning it and the
 /// bytes after it.
-fn attribute(buf: &[u8]) -> Result<(AttributeRecord<'_>, &[u8])> {
+const fn attribute(buf: &[u8]) -> Result<(AttributeRecord<'_>, &[u8])> {
     let mut reader = Reader::new(buf);
     let attribute_id = reader.u16()?;
     let data_type = reader.u8()?;
@@ -225,7 +225,7 @@ fn report(buf: &[u8]) -> Result<(ReportDescriptor<'_>, &[u8])> {
 }
 
 /// Split `buf` after its first `len` octets.
-fn split(buf: &[u8], len: usize) -> Result<(&[u8], &[u8])> { buf.split_at_checked(len).ok_or(Error::Truncated) }
+const fn split(buf: &[u8], len: usize) -> Result<(&[u8], &[u8])> { buf.split_at_checked(len).ok_or(Error::Truncated) }
 
 /// The items `parse` decodes from `buf` one after the other, until one does
 /// not decode.

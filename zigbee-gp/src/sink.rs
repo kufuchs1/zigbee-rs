@@ -588,7 +588,7 @@ impl CommissioningMode {
     /// [`Error::Truncated`] when a field is cut short and
     /// [`Error::TrailingBytes`] when bytes follow the last field.
     #[inline]
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    pub const fn decode(buf: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u8()?;
         let gpm_addr_for_security = reader.u16()?;
@@ -604,7 +604,7 @@ impl CommissioningMode {
     ///
     /// [`Error::BufferFull`] when `out` is too small.
     #[inline]
-    pub fn encode(&self, out: &mut [u8]) -> Result<usize> {
+    pub const fn encode(&self, out: &mut [u8]) -> Result<usize> {
         let mut writer = Writer::new(out);
         writer.u8(self.options)?;
         writer.u16(self.gpm_addr_for_security)?;
@@ -644,7 +644,7 @@ impl TableRequest {
     /// [`Error::Unsupported`] for an unsupported request type or
     /// `ApplicationID`.
     #[inline]
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    pub const fn decode(buf: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u8()?;
         let request = match (options >> Self::REQUEST_TYPE_SHIFT) & Self::REQUEST_TYPE_MASK {
@@ -662,7 +662,7 @@ impl TableRequest {
     ///
     /// [`Error::BufferFull`] when `out` is too small.
     #[inline]
-    pub fn encode(&self, out: &mut [u8]) -> Result<usize> {
+    pub const fn encode(&self, out: &mut [u8]) -> Result<usize> {
         let mut writer = Writer::new(out);
         match *self {
             Self::ByGpdId(id) => {
@@ -2366,7 +2366,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// refused. Written values are volatile: the product configuration
     /// applies after a reboot.
     #[inline]
-    pub fn write_attribute(&mut self, id: u16, data_type: u8, value: &[u8]) -> u8 {
+    pub const fn write_attribute(&mut self, id: u16, data_type: u8, value: &[u8]) -> u8 {
         #[cfg(feature = "key-provisioning")]
         if let Some(response_status) = self.write_key_attribute(id, data_type, value) {
             return response_status;

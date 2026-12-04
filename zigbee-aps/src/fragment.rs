@@ -296,13 +296,13 @@ impl ReassemblyEntry {
     }
 
     /// Whether the session holds `block`.
-    fn has(&self, block: u8) -> bool { usize::from(block) < MAX_BLOCKS && self.received & (1_u16 << block) != 0 }
+    const fn has(&self, block: u8) -> bool { usize::from(block) < MAX_BLOCKS && self.received & (1_u16 << block) != 0 }
 
     /// Whether the session holds every block of the transaction.
     fn is_complete(&self) -> bool { self.total_blocks != 0 && (0..self.total_blocks).all(|block| self.has(block)) }
 
     /// Whether the slot holds the session of the transaction `transaction`.
-    fn matches(&self, transaction: &Transaction) -> bool {
+    const fn matches(&self, transaction: &Transaction) -> bool {
         self.active
             && self.src_addr == transaction.src_addr
             && self.aps_counter == transaction.aps_counter
@@ -360,7 +360,7 @@ impl ReassemblyEntry {
     }
 
     /// Append `block` to the session's data, `None` when it does not fit.
-    fn store(&mut self, now_us: u32, block: &Block<'_>) -> Option<()> {
+    const fn store(&mut self, now_us: u32, block: &Block<'_>) -> Option<()> {
         let index = usize::from(block.number);
         let offset = self.data_len;
         let end = offset.checked_add(u16::from(block.payload_len))?;
@@ -380,7 +380,7 @@ impl ReassemblyEntry {
     }
 
     /// End (exclusive) of the current receive window.
-    fn window_end(&self, window_size: u8) -> u8 {
+    const fn window_end(&self, window_size: u8) -> u8 {
         let end = self.window_start.saturating_add(window_size);
         if self.total_blocks != 0 { end.min(self.total_blocks) } else { end.min(APS_MAX_FRAGMENT_BLOCKS) }
     }

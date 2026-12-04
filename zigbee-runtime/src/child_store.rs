@@ -292,7 +292,7 @@ pub struct PersistentChild {
 
 impl PersistentChild {
     /// Decode a current (version 4 and 5) child record.
-    fn decode(bytes: &[u8; CHILD_ENTRY_LEN]) -> Result<Self, Error> {
+    const fn decode(bytes: &[u8; CHILD_ENTRY_LEN]) -> Result<Self, Error> {
         let flags = bytes[10];
         let reassignment_pending = flags & CHILD_FLAG_REASSIGNMENT_PENDING != 0;
         let departure_pending = flags & CHILD_FLAG_DEPARTURE_PENDING != 0;
@@ -311,7 +311,7 @@ impl PersistentChild {
     }
 
     /// Decode the fields shared by every record version.
-    fn decode_fields(
+    const fn decode_fields(
         bytes: &[u8; LEGACY_CHILD_ENTRY_LEN],
         removal_state_supported: bool,
         reassignment_address: Option<u16>,
@@ -345,15 +345,17 @@ impl PersistentChild {
     }
 
     /// Decode a version-2 child record (no removal state).
-    fn decode_v2(bytes: &[u8; LEGACY_CHILD_ENTRY_LEN]) -> Result<Self, Error> {
+    const fn decode_v2(bytes: &[u8; LEGACY_CHILD_ENTRY_LEN]) -> Result<Self, Error> {
         Self::decode_fields(bytes, false, None)
     }
 
     /// Decode a version-3 child record (no reassignment intent).
-    fn decode_v3(bytes: &[u8; LEGACY_CHILD_ENTRY_LEN]) -> Result<Self, Error> { Self::decode_fields(bytes, true, None) }
+    const fn decode_v3(bytes: &[u8; LEGACY_CHILD_ENTRY_LEN]) -> Result<Self, Error> {
+        Self::decode_fields(bytes, true, None)
+    }
 
     /// Encode as a current child record.
-    fn encode(&self, out: &mut [u8; CHILD_ENTRY_LEN]) {
+    const fn encode(&self, out: &mut [u8; CHILD_ENTRY_LEN]) {
         out[0..8].copy_from_slice(&self.ieee_address);
         out[8..10].copy_from_slice(&self.short_address.to_le_bytes());
         let mut flags = flag(self.rx_on_when_idle, CHILD_FLAG_RX_ON_WHEN_IDLE)
@@ -390,7 +392,7 @@ impl PersistentChild {
     }
 
     /// Check the structural invariants of one child.
-    fn validate(&self) -> Result<(), Error> {
+    const fn validate(&self) -> Result<(), Error> {
         // A child that never negotiated is stored at the R22 default; anything
         // above the highest defined enumeration is a corrupt record rather
         // than a value to clamp.
@@ -712,7 +714,9 @@ impl PersistentChildTable {
     /// Whether this table describes children of `extended_pan_id`.
     #[inline]
     #[must_use = "the table is only queried"]
-    pub fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool { self.extended_pan_id == *extended_pan_id }
+    pub const fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool {
+        self.extended_pan_id == *extended_pan_id
+    }
 
     /// An empty table (no children) bound to `extended_pan_id`.
     #[inline]
@@ -1163,15 +1167,16 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
 
     /// Create a journal whose two logical sectors are `SECTOR_SIZE` bytes.
     ///
-    /// # Panics
-    ///
-    /// In constant evaluation (or at run time) when `SECTOR_SIZE` is not a
-    /// whole number of journal slots.
+    /// `SECTOR_SIZE` must be a whole number of journal slots. The check runs at
+    /// compile time, when the journal is instantiated: a journal of another
+    /// sector size does not build.
     #[inline]
     #[must_use = "the journal is only built"]
     pub const fn new_with_sector_size(storage: S, first_sector: u32, second_sector: u32) -> Self {
-        assert!(SECTOR_SIZE >= CHILD_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
-        assert!(SECTOR_SIZE.is_multiple_of(CHILD_JOURNAL_SLOT_SIZE), "slots tile a sector");
+        const {
+            assert!(SECTOR_SIZE >= CHILD_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
+            assert!(SECTOR_SIZE.is_multiple_of(CHILD_JOURNAL_SLOT_SIZE), "slots tile a sector");
+        }
         Self {
             cached: None,
             scanned: false,
@@ -1224,12 +1229,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
     }
 
     /// Start address of the logical `sector`.
-    fn sector_start(&self, sector: usize) -> Result<u32, Error> {
+    const fn sector_start(&self, sector: usize) -> Result<u32, Error> {
         self.sectors.get(sector).copied().ok_or(Error::Hardware)
     }
 
     /// Address of `slot` in the logical `sector`.
-    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
+    const fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
         let offset = slot.checked_mul(CHILD_JOURNAL_SLOT_SIZE).ok_or(Error::Hardware)?;
         offset_address(self.sector_start(sector)?, offset)
     }
@@ -1371,8 +1376,8 @@ const fn low_byte(value: usize) -> u8 {
 }
 
 /// `offset` bytes after the flash address `base`.
-fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
-    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(Error::Hardware)
+const fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
+    u32::try_from(offset).ok().and_then(const |delta| base.checked_add(delta)).ok_or(Error::Hardware)
 }
 
 /// The logical sector (0 or 1) that is not `sector`.

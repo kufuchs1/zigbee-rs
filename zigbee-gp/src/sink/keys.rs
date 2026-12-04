@@ -162,7 +162,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// Read `gpSharedSecurityKeyType`; the keys are write-only.
-    pub(super) fn read_key_attribute(&self, id: u16, writer: &mut Writer<'_>) -> Result<Option<u8>> {
+    pub(super) const fn read_key_attribute(&self, id: u16, writer: &mut Writer<'_>) -> Result<Option<u8>> {
         match id {
             attr::GP_SHARED_SECURITY_KEY_TYPE => {
                 writer.u8(u8::from(self.keys.shared_key_type))?;
@@ -229,7 +229,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// Write one of the key attributes; `None` for another attribute.
-    pub(super) fn write_key_attribute(&mut self, id: u16, data_type: u8, value: &[u8]) -> Option<u8> {
+    pub(super) const fn write_key_attribute(&mut self, id: u16, data_type: u8, value: &[u8]) -> Option<u8> {
         match id {
             attr::GP_SHARED_SECURITY_KEY_TYPE => Some(match (data_type, value) {
                 (BITMAP8, &[bits]) => match KeyType::from_bits(bits) {

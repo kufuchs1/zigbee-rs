@@ -918,7 +918,9 @@ impl PersistentTrustCenterState {
     /// Whether the state belongs to the network `extended_pan_id`.
     #[inline]
     #[must_use = "the state is only queried"]
-    pub fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool { self.extended_pan_id == *extended_pan_id }
+    pub const fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool {
+        self.extended_pan_id == *extended_pan_id
+    }
 
     /// Whether the state holds what record version 6 cannot (an EZSP
     /// hashed-TCLK root, an EZSP-hashed or unknown key).
@@ -1407,7 +1409,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
     }
 
     /// Flash address of slot `slot` of `sector`.
-    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
+    const fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
         let start = self.sectors.get(sector).copied().ok_or(Error::Hardware)?;
         offset_address(start, slot.checked_mul(TRUST_CENTER_JOURNAL_SLOT_SIZE).ok_or(Error::Hardware)?)
     }
@@ -1787,7 +1789,7 @@ fn decode_pending_application_key(header: &[u8; STATE_HEADER_LEN]) -> Result<Opt
 }
 
 /// The network key rotation of a rotation trailer.
-fn decode_rotation(rotation: [u8; ROTATION_TRAILER_LEN]) -> Result<Option<NetworkKeyRotation>, Error> {
+const fn decode_rotation(rotation: [u8; ROTATION_TRAILER_LEN]) -> Result<Option<NetworkKeyRotation>, Error> {
     match rotation {
         [0, 0, 0] => Ok(None),
         [0, _, _] => Err(Error::Corrupt),
@@ -1847,10 +1849,10 @@ fn device_is_valid(stored: &PersistentTrustCenterDevice) -> bool {
 }
 
 /// Key attribute codes of a device record.
-fn encode_attributes(attributes: trust_center::KeyAttributes) -> u8 { u8::from(attributes) }
+const fn encode_attributes(attributes: trust_center::KeyAttributes) -> u8 { u8::from(attributes) }
 
 /// Encode one device record.
-fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LEN] {
+const fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LEN] {
     let mut output = [0_u8; DEVICE_ENCODED_LEN];
     let device = stored.device;
     output[0..8].copy_from_slice(&device.ieee_address);
@@ -1865,7 +1867,7 @@ fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LE
         | (u8::from(stored.network_key_pending) << 2_u32)
         | (u8::from(stored.confirm_key_pending.is_some()) << 3_u32)
         | (u8::from(stored.removal_pending) << 4_u32)
-        | (u8::from(stored.pending_link_key.is_some_and(|pending| pending.transported)) << 5_u32)
+        | (u8::from(stored.pending_link_key.is_some_and(const |pending| pending.transported)) << 5_u32)
         | (u8::from(stored.new_network_key_delivered) << 6_u32)
         | (u8::from(stored.is_router.is_some()) << 7_u32);
     output[38..42].copy_from_slice(&stored.outgoing_frame_counter.to_le_bytes());
@@ -1893,15 +1895,15 @@ const fn encode_origin(origin: trust_center::KeyOrigin) -> u8 {
 }
 
 /// `base + offset` as a flash address.
-fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
-    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(Error::Hardware)
+const fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
+    u32::try_from(offset).ok().and_then(const |delta| base.checked_add(delta)).ok_or(Error::Hardware)
 }
 
 /// The logical sector (0 or 1) that is not `sector`.
 const fn other_sector(sector: usize) -> usize { if sector == 0 { 1 } else { 0 } }
 
 /// The persisted code of a network key update method.
-fn update_method_code(method: NetworkKeyUpdateMethod) -> u8 { u8::from(method) }
+const fn update_method_code(method: NetworkKeyUpdateMethod) -> u8 { u8::from(method) }
 
 #[cfg(test)]
 mod tests {

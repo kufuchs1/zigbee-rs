@@ -49,7 +49,7 @@ pub enum NvItemId {
     AppCustomBase        = 0x0200,
 }
 
-impl From<NvItemId> for u16 {
+const impl From<NvItemId> for u16 {
     /// The item's record ID.
     #[inline]
     fn from(value: NvItemId) -> Self {

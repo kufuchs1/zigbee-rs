@@ -34,9 +34,28 @@
     any(feature = "app-description", feature = "involve-tc", feature = "key-provisioning"),
     expect(clippy::pub_use, reason = "the sink's feature modules are re-exported in `sink`")
 )]
-// Integer conversions that keep the low bits on purpose (`truncate`) or
-// cannot lose bits (`widen`).
-#![feature(integer_widen_truncate)]
+// Const trait implementations of the standard library, so that const
+// functions use `?`, the methods of Option, Result and bool with const
+// closures, `From`, `Ord` and slice ranges like the rest of the code: the GPDF
+// header builder, the payload reader and writer, the commissioning and
+// cluster encoders and the InvolveTC derivation are const functions. `==` on
+// the frame kind, the security level, the communication mode and the join kind
+// in const functions (`derive_const`). Integer conversions that keep the low
+// bits on purpose (`truncate`) or cannot lose bits (`widen`), also in constant
+// contexts (`integer_widen_truncate`).
+#![feature(
+    const_bool,
+    const_closures,
+    const_cmp,
+    const_convert,
+    const_index,
+    const_option_ops,
+    const_result_trait_fn,
+    const_trait_impl,
+    const_try,
+    derive_const,
+    integer_widen_truncate
+)]
 
 /// The assertions of the tests that hand back the value they check.
 #[cfg(test)]

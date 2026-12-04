@@ -77,7 +77,8 @@ pub type NetworkKeyUpdateMethod = attributes::NetworkKeyUpdateMethod;
 type ZigbeeDevice<M> = crate::ZigbeeDevice<M, Router>;
 
 /// The kind of a Trust Center frame awaiting its MAC/APS outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 enum TrustCenterDeliveryKind {
     /// The application link key to the requesting initiator.
     ApplicationKeyInitiator,
@@ -757,7 +758,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// Where the delivery of `kind` to `address` stands.
-    fn delivery_progress(&self, kind: TrustCenterDeliveryKind, address: IeeeAddress) -> DeliveryProgress {
+    const fn delivery_progress(&self, kind: TrustCenterDeliveryKind, address: IeeeAddress) -> DeliveryProgress {
         let Some(pending) = self.pending_delivery else {
             return DeliveryProgress::Ready;
         };
@@ -1039,7 +1040,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// The EZSP hashed link-key root kept from a restore.
     #[cfg(feature = "ncp-capacity")]
     #[inline]
-    pub fn ezsp_hashed_link_key_root(&self) -> Option<AesKey> {
+    pub const fn ezsp_hashed_link_key_root(&self) -> Option<AesKey> {
         live_ref(&self.state, self.live)?.ezsp_hashed_link_key_root()
     }
 
@@ -1112,7 +1113,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// The global outgoing APS counter, once a reservation is installed.
     #[cfg(feature = "global-aps-counter")]
     #[inline]
-    pub fn global_aps_counter<M>(&self, device: &ZigbeeDevice<M>) -> Option<GlobalApsCheckpoint>
+    pub const fn global_aps_counter<M>(&self, device: &ZigbeeDevice<M>) -> Option<GlobalApsCheckpoint>
     where
         M: MacDriver,
     {
@@ -2958,11 +2959,11 @@ where
 
 /// The extended PAN ID of the coordinator's network; an error when
 /// `device` is not a joined coordinator.
-fn validate_coordinator<M>(device: &ZigbeeDevice<M>) -> Result<IeeeAddress, Error>
+const fn validate_coordinator<M>(device: &ZigbeeDevice<M>) -> Result<IeeeAddress, Error>
 where
     M: MacDriver,
 {
-    if device.device_type() != DeviceType::Coordinator {
+    if !matches!(device.device_type(), DeviceType::Coordinator) {
         return Err(Error::NotCoordinator);
     }
     if !device.is_joined() {
@@ -3018,14 +3019,14 @@ where
 }
 
 /// The end of a fresh reservation starting at `start`.
-fn reserve_end(start: u32) -> Result<u32, Error> {
+const fn reserve_end(start: u32) -> Result<u32, Error> {
     start.checked_add(APS_COUNTER_RESERVATION).ok_or(Error::CounterExhausted)
 }
 
 /// A device with an unknown key still gets an APS entry, under its private
 /// key: without one, APS would fall back to the default global key for it
 /// in both directions.
-fn needs_private_key(entry: &trust_center::Device) -> bool {
+const fn needs_private_key(entry: &trust_center::Device) -> bool {
     !entry.link_key_known() && (entry.link_key == [0; 16] || entry.link_key == DEFAULT_TC_LINK_KEY)
 }
 
@@ -3033,7 +3034,7 @@ fn needs_private_key(entry: &trust_center::Device) -> bool {
 /// key of its own (install code, provisioned, generated, derived), not the
 /// default global key.
 #[cfg(feature = "host-passthrough")]
-fn holds_unique_link_key(entry: &trust_center::Device) -> bool {
+const fn holds_unique_link_key(entry: &trust_center::Device) -> bool {
     entry.key_origin != trust_center::KeyOrigin::DefaultGlobal
 }
 

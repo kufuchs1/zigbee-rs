@@ -115,7 +115,7 @@ impl<'buf> PayloadWriter<'buf> {
     pub(crate) const fn new(buf: &'buf mut [u8]) -> Self { Self { buf, len: 0 } }
 
     /// Append `bytes`; `None`, writing nothing, when they do not fit.
-    pub(crate) fn put(&mut self, bytes: &[u8]) -> Option<()> {
+    pub(crate) const fn put(&mut self, bytes: &[u8]) -> Option<()> {
         let end = self.len.checked_add(bytes.len())?;
         self.buf.get_mut(self.len..end)?.copy_from_slice(bytes);
         self.len = end;

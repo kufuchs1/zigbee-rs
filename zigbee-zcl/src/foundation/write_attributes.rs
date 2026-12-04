@@ -256,7 +256,7 @@ impl Response {
 }
 
 /// The status of a write that returned `result`.
-fn write_status(result: Result<(), ZclStatus>) -> ZclStatus { result.err().unwrap_or(ZclStatus::Success) }
+const fn write_status(result: Result<(), ZclStatus>) -> ZclStatus { result.err().unwrap_or(ZclStatus::Success) }
 
 /// Process a Write Attributes request against an attribute store.
 #[inline]

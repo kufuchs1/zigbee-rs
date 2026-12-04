@@ -63,7 +63,7 @@ impl LogicalType {
     }
 }
 
-impl From<LogicalType> for u8 {
+const impl From<LogicalType> for u8 {
     /// The 3-bit logical type field on the wire.
     #[inline]
     fn from(logical_type: LogicalType) -> Self {
@@ -176,7 +176,7 @@ impl NodeDescriptor {
     /// [`Self::WIRE_SIZE`], [`ZdoError::InvalidData`] for a reserved logical
     /// type.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let flags = reader.byte()?;
         let band = reader.byte()?;
@@ -210,7 +210,7 @@ impl NodeDescriptor {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::WIRE_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -409,7 +409,7 @@ impl PowerDescriptor {
     /// [`ZdoError::InvalidLength`] when `data` is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let [mode, source] = Reader::new(data).array()?;
         Ok(Self {
             available_power_sources: (mode >> 4_u32) & 0x0F,
@@ -426,7 +426,7 @@ impl PowerDescriptor {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let mut writer = Writer::new(buf);
         writer.put(&[
             (self.current_power_mode & 0x0F) | ((self.available_power_sources & 0x0F) << 4_u32),
@@ -637,7 +637,7 @@ impl UserDescriptor {
 
 /// Read a cluster count and that many little-endian cluster identifiers, as
 /// raw bytes.
-fn cluster_list<'data>(reader: &mut Reader<'data>) -> Result<&'data [u8], ZdoError> {
+const fn cluster_list<'data>(reader: &mut Reader<'data>) -> Result<&'data [u8], ZdoError> {
     let count = reader.byte()?;
     reader.take(count.widen::<usize>().saturating_mul(2))
 }

@@ -77,7 +77,7 @@ impl MgmtLqiReq {
     ///
     /// [`ZdoError::InvalidLength`] for an empty payload.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> { Ok(Self { start_index: Reader::new(data).byte()? }) }
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> { Ok(Self { start_index: Reader::new(data).byte()? }) }
 
     /// Serialize into `buf`, returning the number of bytes written.
     ///
@@ -85,7 +85,7 @@ impl MgmtLqiReq {
     ///
     /// [`ZdoError::BufferTooSmall`] when `buf` is empty.
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let mut writer = Writer::new(buf);
         writer.byte(self.start_index)?;
         Ok(writer.len())
@@ -154,7 +154,7 @@ impl NeighborTableRecord {
     /// [`ZdoError::InvalidLength`] when `data` is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let extended_pan_id = reader.array()?;
         let extended_addr = reader.array()?;
@@ -183,7 +183,7 @@ impl NeighborTableRecord {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::WIRE_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -382,7 +382,7 @@ impl RoutingTableRecord {
     /// [`ZdoError::InvalidLength`] when `data` is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let dst_addr = reader.short_address()?;
         let flags = reader.byte()?;
@@ -403,7 +403,7 @@ impl RoutingTableRecord {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::WIRE_SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::WIRE_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -527,7 +527,7 @@ impl BindingTableRecord {
     /// destination mode needs, [`ZdoError::InvalidData`] for a reserved
     /// destination mode.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<(Self, usize), ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<(Self, usize), ZdoError> {
         let mut reader = Reader::new(data);
         let src_addr = reader.array()?;
         let src_endpoint = reader.byte()?;
@@ -553,7 +553,7 @@ impl BindingTableRecord {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::wire_size`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < self.wire_size() {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -686,7 +686,7 @@ impl MgmtLeaveReq {
     /// [`ZdoError::InvalidLength`] when the payload is shorter than
     /// [`Self::SIZE`].
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let device_address = reader.array()?;
         let options = reader.byte()?;
@@ -704,7 +704,7 @@ impl MgmtLeaveReq {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -732,7 +732,9 @@ impl MgmtLeaveRsp {
     /// [`ZdoError::InvalidLength`] for an empty payload,
     /// [`ZdoError::InvalidData`] for an unknown status.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> { Ok(Self { status: read_status(&mut Reader::new(data))? }) }
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+        Ok(Self { status: read_status(&mut Reader::new(data))? })
+    }
 
     /// Serialize into `buf`, returning the number of bytes written.
     ///
@@ -740,7 +742,7 @@ impl MgmtLeaveRsp {
     ///
     /// [`ZdoError::BufferTooSmall`] when `buf` is empty.
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let mut writer = Writer::new(buf);
         writer.byte(self.status.into())?;
         Ok(writer.len())
@@ -775,7 +777,7 @@ impl MgmtPermitJoiningReq {
     /// [`ZdoError::InvalidLength`] when the payload is shorter than
     /// [`Self::SIZE`].
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let [permit_duration, tc_significance] = Reader::new(data).array()?;
         Ok(Self { permit_duration, tc_significance })
     }
@@ -787,7 +789,7 @@ impl MgmtPermitJoiningReq {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let mut writer = Writer::new(buf);
         writer.put(&[self.permit_duration, self.tc_significance])?;
         Ok(writer.len())
@@ -841,7 +843,7 @@ impl MgmtNwkUpdateReq {
     /// [`ZdoError::InvalidLength`] when the payload is shorter than its form
     /// needs, [`ZdoError::InvalidData`] for a reserved scan duration.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let scan_channels = u32::from_le_bytes(reader.array()?);
         match reader.byte()? {
@@ -864,7 +866,7 @@ impl MgmtNwkUpdateReq {
     ///
     /// [`ZdoError::BufferTooSmall`] when the request does not fit `buf`.
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let (scan_channels, len) = match *self {
             Self::EdScan { scan_channels, scan_duration: _, scan_count: _ }
             | Self::ChannelChange { scan_channels, nwk_update_id: _ } => (scan_channels, 6),
@@ -977,7 +979,7 @@ struct ListRspHeader {
 ///
 /// [`ZdoError::InvalidLength`] when the payload is shorter than the header,
 /// [`ZdoError::InvalidData`] for an unknown status.
-fn list_rsp_header(data: &[u8]) -> Result<(Reader<'_>, ListRspHeader), ZdoError> {
+const fn list_rsp_header(data: &[u8]) -> Result<(Reader<'_>, ListRspHeader), ZdoError> {
     if data.len() < LIST_RSP_HEADER_LEN {
         return Err(ZdoError::InvalidLength);
     }

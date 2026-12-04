@@ -40,7 +40,7 @@ struct Reader<'data> {
 
 impl<'data> Reader<'data> {
     /// The next byte, `None` when the frame is shorter.
-    fn byte(&mut self) -> Option<u8> {
+    const fn byte(&mut self) -> Option<u8> {
         let (&byte, rest) = self.rest.split_first()?;
         self.rest = rest;
         Some(byte)
@@ -51,7 +51,7 @@ impl<'data> Reader<'data> {
 
     /// The next little-endian 16-bit field, `None` when the frame is
     /// truncated.
-    fn u16(&mut self) -> Option<u16> {
+    const fn u16(&mut self) -> Option<u16> {
         let (&head, rest) = self.rest.split_first_chunk::<2>()?;
         self.rest = rest;
         Some(u16::from_le_bytes(head))
@@ -69,13 +69,13 @@ struct Writer<'buf> {
 
 impl<'buf> Writer<'buf> {
     /// Write `byte`, `None` when the buffer is full.
-    fn byte(&mut self, byte: u8) -> Option<()> { self.put(&[byte]) }
+    const fn byte(&mut self, byte: u8) -> Option<()> { self.put(&[byte]) }
 
     /// A writer at the start of `buf`.
     const fn new(buf: &'buf mut [u8]) -> Self { Self { buf, len: 0 } }
 
     /// Write `bytes`, `None` when they do not fit.
-    fn put(&mut self, bytes: &[u8]) -> Option<()> {
+    const fn put(&mut self, bytes: &[u8]) -> Option<()> {
         let end = self.len.checked_add(bytes.len())?;
         self.buf.get_mut(self.len..end)?.copy_from_slice(bytes);
         self.len = end;
@@ -83,13 +83,14 @@ impl<'buf> Writer<'buf> {
     }
 
     /// Write `value` little-endian, `None` when it does not fit.
-    fn u16(&mut self, value: u16) -> Option<()> { self.put(&value.to_le_bytes()) }
+    const fn u16(&mut self, value: u16) -> Option<()> { self.put(&value.to_le_bytes()) }
 }
 
 // ── Frame types (2 bits) ────────────────────────────────────────
 
 /// APS frame types (Zigbee spec Table 2-20).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum ApsFrameType {
@@ -118,7 +119,7 @@ impl ApsFrameType {
     }
 }
 
-impl From<ApsFrameType> for u8 {
+const impl From<ApsFrameType> for u8 {
     /// The 2-bit frame type field on the wire.
     #[inline]
     fn from(frame_type: ApsFrameType) -> Self {
@@ -134,7 +135,8 @@ impl From<ApsFrameType> for u8 {
 // ── Delivery modes (2 bits) ─────────────────────────────────────
 
 /// APS delivery modes (Zigbee spec Table 2-21).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum ApsDeliveryMode {
@@ -163,7 +165,7 @@ impl ApsDeliveryMode {
     }
 }
 
-impl From<ApsDeliveryMode> for u8 {
+const impl From<ApsDeliveryMode> for u8 {
     /// The 2-bit delivery mode field on the wire.
     #[inline]
     fn from(mode: ApsDeliveryMode) -> Self {
@@ -333,7 +335,7 @@ impl ApsExtendedHeader {
 
     /// Read the extended header of a frame of type `frame_type`, `None` when
     /// it is truncated or names the reserved fragmentation value.
-    fn read(reader: &mut Reader<'_>, frame_type: ApsFrameType) -> Option<Self> {
+    const fn read(reader: &mut Reader<'_>, frame_type: ApsFrameType) -> Option<Self> {
         let fragmentation = reader.byte()? & 0x03;
         // R22 §2.2.5.1.8 / Table 2-22: 0b11 is reserved; frames whose
         // parameters fall outside the fragmentation protocol are rejected
@@ -355,7 +357,7 @@ impl ApsExtendedHeader {
 
     /// Write the extended header of a frame whose frame control is
     /// `frame_control`, `None` when it does not fit.
-    fn write(self, writer: &mut Writer<'_>, frame_control: ApsFrameControl) -> Option<()> {
+    const fn write(self, writer: &mut Writer<'_>, frame_control: ApsFrameControl) -> Option<()> {
         writer.byte(self.fragmentation & 0x03)?;
         if self.fragmentation == FRAG_NONE {
             return Some(());
@@ -423,7 +425,7 @@ impl ApsHeader {
     /// Parse an APS header from raw bytes. Returns (header, `bytes_consumed`).
     #[inline]
     #[must_use = "the header is only parsed"]
-    pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
+    pub const fn parse(data: &[u8]) -> Option<(Self, usize)> {
         let mut reader = Reader::new(data);
         let frame_control = ApsFrameControl::parse(reader.byte()?);
         let frame_type = ApsFrameType::from_u8(frame_control.frame_type())?;
@@ -540,7 +542,7 @@ impl ApsHeader {
     }
 
     /// Write the header, `None` when it does not fit.
-    fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
+    const fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
         writer.byte(self.frame_control.serialize())?;
         if let Some(endpoint) = self.dst_endpoint {
             writer.byte(endpoint)?;

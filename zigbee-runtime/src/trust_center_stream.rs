@@ -240,15 +240,16 @@ impl<S, const SECTOR_SIZE: usize> Journal<S, SECTOR_SIZE> {
 
     /// Create a journal over two distinct logical sectors of `storage`.
     ///
-    /// # Panics
-    ///
-    /// If `SECTOR_SIZE` is smaller than
-    /// [`TRUST_CENTER_STREAM_MIN_SECTOR_SIZE`] or not a whole number of
-    /// slots.
+    /// `SECTOR_SIZE` must be at least [`TRUST_CENTER_STREAM_MIN_SECTOR_SIZE`]
+    /// and a whole number of slots. The check runs at compile time, when the
+    /// journal is instantiated: a journal of another sector size does not
+    /// build.
     #[inline]
     pub const fn new(storage: S, first_sector: u32, second_sector: u32) -> Self {
-        assert!(SECTOR_SIZE >= TRUST_CENTER_STREAM_MIN_SECTOR_SIZE, "a sector holds the largest snapshot");
-        assert!(SECTOR_SIZE.is_multiple_of(SLOT), "a sector holds whole slots");
+        const {
+            assert!(SECTOR_SIZE >= TRUST_CENTER_STREAM_MIN_SECTOR_SIZE, "a sector holds the largest snapshot");
+            assert!(SECTOR_SIZE.is_multiple_of(SLOT), "a sector holds whole slots");
+        }
         Self {
             current: None,
             scanned: false,
@@ -870,7 +871,7 @@ fn candidate_generation(header: &[u8; READBACK]) -> Option<u32> {
 }
 
 /// Snapshot geometry announced by chunk `index`'s header (no CRC check).
-fn chunk_header(slot: &[u8; SLOT], index: usize) -> Option<Stream> {
+const fn chunk_header(slot: &[u8; SLOT], index: usize) -> Option<Stream> {
     if slot[0..4] != CHUNK_MAGIC || !readable_version(slot[4]) || usize::from(slot[5]) != index {
         return None;
     }
@@ -948,7 +949,7 @@ fn offset_address(base: u32, offset: usize) -> Result<u32, trust_center_store::E
 const fn other_sector(sector: usize) -> usize { if sector == 0 { 1 } else { 0 } }
 
 /// The first `len` payload bytes of the chunk image `slot`.
-fn payload(slot: &[u8; SLOT], len: usize) -> Option<&[u8]> { slot.get(HEADER_LEN..)?.get(..len) }
+const fn payload(slot: &[u8; SLOT], len: usize) -> Option<&[u8]> { slot.get(HEADER_LEN..)?.get(..len) }
 
 /// Chunk encodings this build reads: the current one, and version 6 (before
 /// the EZSP hashed link-key root), so an update keeps the Trust Center
@@ -956,8 +957,8 @@ fn payload(slot: &[u8; SLOT], len: usize) -> Option<&[u8]> { slot.get(HEADER_LEN
 const fn readable_version(version: u8) -> bool { version == RECORD_VERSION || version == NCP_COUNT_HIGH_RECORD_VERSION }
 
 /// `SECTOR_SIZE` as a flash length.
-fn sector_len<const SECTOR_SIZE: usize>() -> Result<u32, trust_center_store::Error> {
-    u32::try_from(SECTOR_SIZE).map_err(|_overflow| trust_center_store::Error::Hardware)
+const fn sector_len<const SECTOR_SIZE: usize>() -> Result<u32, trust_center_store::Error> {
+    u32::try_from(SECTOR_SIZE).map_err(const |_overflow| trust_center_store::Error::Hardware)
 }
 
 #[cfg(test)]

@@ -428,12 +428,12 @@ impl<F: NorFlash> NvStorage for LogStructuredNv<F> {
 const fn align4(n: usize) -> usize { n.next_multiple_of(4) }
 
 /// The flash address of `offset` in `page`.
-fn flash_address(page: u32, offset: usize) -> Result<u32, NvError> {
-    u32::try_from(offset).ok().and_then(|offset_u32| page.checked_add(offset_u32)).ok_or(NvError::HardwareError)
+const fn flash_address(page: u32, offset: usize) -> Result<u32, NvError> {
+    u32::try_from(offset).ok().and_then(const |offset_u32| page.checked_add(offset_u32)).ok_or(NvError::HardwareError)
 }
 
 /// The raw value of `id`, as stored in a record header.
-fn raw_id(id: NvItemId) -> u16 { u16::from(id) }
+const fn raw_id(id: NvItemId) -> u16 { u16::from(id) }
 
 /// The item ID of a raw record ID; IDs from 0x0200 up are
 /// [`NvItemId::AppCustomBase`].

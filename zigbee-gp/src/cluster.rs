@@ -68,7 +68,7 @@ impl GppGpdLink {
     /// [`LQ_MODERATE_DBM`], Poor below.
     #[inline]
     #[must_use = "the link byte is only built"]
-    pub fn from_rssi(rssi_dbm: i16) -> Self {
+    pub const fn from_rssi(rssi_dbm: i16) -> Self {
         let quality: u8 = match rssi_dbm {
             LQ_EXCELLENT_DBM.. => 0b11,
             LQ_HIGH_DBM.. => 0b10,
@@ -84,7 +84,7 @@ impl GppGpdLink {
     /// 2-bit link quality is the LQI quartile.
     #[inline]
     #[must_use = "the link byte is only built"]
-    pub fn from_rssi_lqi(rssi_dbm: i8, lqi: u8) -> Self {
+    pub const fn from_rssi_lqi(rssi_dbm: i8, lqi: u8) -> Self {
         Self(Self::rssi_field(i16::from(rssi_dbm)) | (lqi & Self::QUALITY_MASK))
     }
 
@@ -96,13 +96,13 @@ impl GppGpdLink {
     /// Encoded RSSI part converted back to dBm.
     #[inline]
     #[must_use = "the RSSI is only read"]
-    pub fn rssi_dbm(self) -> i16 {
+    pub const fn rssi_dbm(self) -> i16 {
         i16::from(self.0 & Self::RSSI_MASK).saturating_mul(2).saturating_sub(Self::RSSI_OFFSET)
     }
 
     /// The RSSI sub-field: `rssi_dbm` capped to −109..=+8 dBm, offset by
     /// 110 and halved.
-    fn rssi_field(rssi_dbm: i16) -> u8 {
+    const fn rssi_field(rssi_dbm: i16) -> u8 {
         let halved = i16::midpoint(rssi_dbm.clamp(-109, 8), Self::RSSI_OFFSET);
         u8::try_from(halved).unwrap_or_default() & Self::RSSI_MASK
     }
@@ -138,7 +138,7 @@ impl ProxyInfo {
     const fn proxy_info_present(self) -> bool { matches!(self, Self::Link { gpp_short: _, link: _ }) }
 
     /// Decode the proxy information the options announce.
-    fn read(reader: &mut Reader<'_>, proxy_info_present: bool, rx_after_tx: bool) -> Result<Self> {
+    const fn read(reader: &mut Reader<'_>, proxy_info_present: bool, rx_after_tx: bool) -> Result<Self> {
         if proxy_info_present {
             let gpp_short = reader.u16()?;
             Ok(Self::Link { gpp_short, link: GppGpdLink(reader.u8()?) })
@@ -162,7 +162,7 @@ impl ProxyInfo {
     }
 
     /// Encode the proxy information.
-    fn write(self, writer: &mut Writer<'_>) -> Result<()> {
+    const fn write(self, writer: &mut Writer<'_>) -> Result<()> {
         match self {
             Self::Distance { distance, gpp_short } => {
                 writer.u16(gpp_short)?;
@@ -244,7 +244,7 @@ impl<'payload> Notification<'payload> {
     /// when bytes follow the last field and [`Error::Unsupported`] for an
     /// unsupported `ApplicationID` or key type.
     #[inline]
-    pub fn decode(buf: &'payload [u8]) -> Result<Self> {
+    pub const fn decode(buf: &'payload [u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u16()?;
         let gpd_id = reader.gpd_id(ApplicationId::from_bits(options.truncate())?)?;
@@ -360,7 +360,7 @@ impl<'payload> CommissioningNotification<'payload> {
     /// when bytes follow the last field and [`Error::Unsupported`] for an
     /// unsupported `ApplicationID` or key type.
     #[inline]
-    pub fn decode(buf: &'payload [u8]) -> Result<Self> {
+    pub const fn decode(buf: &'payload [u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u16()?;
         let gpd_id = reader.gpd_id(ApplicationId::from_bits(options.truncate())?)?;
@@ -662,7 +662,7 @@ impl ProxyCommissioningMode {
     /// [`Error::Truncated`] when a field is cut short and
     /// [`Error::TrailingBytes`] when bytes follow the last field.
     #[inline]
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    pub const fn decode(buf: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u8()?;
         let window_s = if options & Self::WINDOW_PRESENT != 0 { Some(reader.u16()?) } else { None };
@@ -733,7 +733,7 @@ impl<'payload> Response<'payload> {
     /// when bytes follow the last field and [`Error::Unsupported`] for an
     /// unsupported `ApplicationID`.
     #[inline]
-    pub fn decode(buf: &'payload [u8]) -> Result<Self> {
+    pub const fn decode(buf: &'payload [u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u8()?;
         let app = ApplicationId::from_bits(options)?;
@@ -806,7 +806,7 @@ impl NotificationResponse {
     /// when bytes follow the last field and [`Error::Unsupported`] for an
     /// unsupported `ApplicationID`.
     #[inline]
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    pub const fn decode(buf: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u8()?;
         let gpd_id = reader.gpd_id(ApplicationId::from_bits(options)?)?;
@@ -862,7 +862,7 @@ impl TunnelingStop {
     /// when bytes follow the last field and [`Error::Unsupported`] for an
     /// unsupported `ApplicationID`.
     #[inline]
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    pub const fn decode(buf: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u8()?;
         let gpd_id = reader.gpd_id(ApplicationId::from_bits(options)?)?;
@@ -881,7 +881,7 @@ impl TunnelingStop {
     /// [`Error::Unsupported`] when the options do not carry the GPD's
     /// `ApplicationID`.
     #[inline]
-    pub fn encode(&self, out: &mut [u8]) -> Result<usize> {
+    pub const fn encode(&self, out: &mut [u8]) -> Result<usize> {
         if self.options & APPLICATION_ID_MASK != u8::from(self.gpd_id.application_id()) {
             return Err(Error::Unsupported);
         }
@@ -937,7 +937,7 @@ impl PairingSearch {
     /// when bytes follow the last field and [`Error::Unsupported`] for an
     /// unsupported `ApplicationID`.
     #[inline]
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    pub const fn decode(buf: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u16()?;
         let gpd_id = reader.gpd_id(ApplicationId::from_bits(options.truncate())?)?;
@@ -997,7 +997,7 @@ impl ProxyTableRequest {
     /// when bytes follow the last field and [`Error::Unsupported`] for a
     /// reserved request type or an unsupported `ApplicationID`.
     #[inline]
-    pub fn decode(buf: &[u8]) -> Result<Self> {
+    pub const fn decode(buf: &[u8]) -> Result<Self> {
         let mut reader = Reader::new(buf);
         let options = reader.u8()?;
         let request = match options & Self::REQUEST_TYPE_MASK {
@@ -1015,7 +1015,7 @@ impl ProxyTableRequest {
     ///
     /// [`Error::BufferFull`] when `out` is too small.
     #[inline]
-    pub fn encode(&self, out: &mut [u8]) -> Result<usize> {
+    pub const fn encode(&self, out: &mut [u8]) -> Result<usize> {
         let mut writer = Writer::new(out);
         match *self {
             Self::ByGpdId(id) => {
@@ -1033,7 +1033,7 @@ impl ProxyTableRequest {
 
 /// Decode a GPD command payload with its length byte; `None` when the length
 /// is the unspecified 0xFF.
-fn read_payload<'payload>(reader: &mut Reader<'payload>) -> Result<Option<&'payload [u8]>> {
+const fn read_payload<'payload>(reader: &mut Reader<'payload>) -> Result<Option<&'payload [u8]>> {
     let len = reader.u8()?;
     if len == UNSPECIFIED_PAYLOAD {
         return Ok(None);
@@ -1043,9 +1043,9 @@ fn read_payload<'payload>(reader: &mut Reader<'payload>) -> Result<Option<&'payl
 
 /// Encode a GPD command payload with its length byte; `None` is the
 /// unspecified length 0xFF.
-fn write_payload(writer: &mut Writer<'_>, payload: Option<&[u8]>) -> Result<()> {
+const fn write_payload(writer: &mut Writer<'_>, payload: Option<&[u8]>) -> Result<()> {
     let Some(data) = payload else { return writer.u8(UNSPECIFIED_PAYLOAD) };
-    let len = u8::try_from(data.len()).ok().filter(|&len| len != UNSPECIFIED_PAYLOAD).ok_or(Error::BufferFull)?;
+    let len = u8::try_from(data.len()).ok().filter(const |&len| len != UNSPECIFIED_PAYLOAD).ok_or(Error::BufferFull)?;
     writer.u8(len)?;
     writer.bytes(data)
 }

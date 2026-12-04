@@ -9,7 +9,8 @@ use core::mem;
 pub const MAX_STRING_LEN: usize = 32;
 
 /// Standard ZCL data type identifiers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum ZclDataType {

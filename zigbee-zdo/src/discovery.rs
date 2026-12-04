@@ -61,7 +61,7 @@ impl RequestType {
     }
 }
 
-impl From<RequestType> for u8 {
+const impl From<RequestType> for u8 {
     /// The request type field on the wire.
     #[inline]
     fn from(request_type: RequestType) -> Self {
@@ -107,7 +107,7 @@ impl NwkAddrReq {
     /// [`Self::MIN_SIZE`], [`ZdoError::InvalidData`] for a reserved request
     /// type.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let ieee_addr = reader.array()?;
         let [request_type, start_index] = reader.array()?;
@@ -121,7 +121,7 @@ impl NwkAddrReq {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::MIN_SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::MIN_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -284,7 +284,7 @@ impl IeeeAddrReq {
     /// [`Self::MIN_SIZE`], [`ZdoError::InvalidData`] for a reserved request
     /// type.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let nwk_addr_of_interest = reader.short_address()?;
         let [request_type, start_index] = reader.array()?;
@@ -298,7 +298,7 @@ impl IeeeAddrReq {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::MIN_SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::MIN_SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -338,7 +338,7 @@ impl NodeDescReq {
     /// [`ZdoError::InvalidLength`] when `data` is shorter than
     /// [`Self::SIZE`].
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         Ok(Self { nwk_addr_of_interest: Reader::new(data).short_address()? })
     }
 
@@ -349,7 +349,7 @@ impl NodeDescReq {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let mut writer = Writer::new(buf);
         writer.short_address(self.nwk_addr_of_interest)?;
         Ok(writer.len())
@@ -391,7 +391,7 @@ impl NodeDescRsp {
     /// [`ZdoError::InvalidData`] for an unknown status or a malformed
     /// descriptor.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let (status, nwk_addr_of_interest, descriptor) = read_rsp_header(data)?;
         let node_descriptor = if status == ZdpStatus::Success && descriptor.len() >= NodeDescriptor::WIRE_SIZE {
             Some(NodeDescriptor::parse(descriptor)?)
@@ -407,7 +407,7 @@ impl NodeDescRsp {
     ///
     /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let mut writer = write_rsp_header(buf, self.status, self.nwk_addr_of_interest)?;
         if let Some(descriptor) = self.node_descriptor {
             let len = descriptor.serialize(writer.tail())?;
@@ -456,7 +456,7 @@ impl PowerDescRsp {
     /// [`ZdoError::InvalidLength`] when `data` is shorter than three bytes,
     /// [`ZdoError::InvalidData`] for an unknown status.
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let (status, nwk_addr_of_interest, descriptor) = read_rsp_header(data)?;
         let power_descriptor = if status == ZdpStatus::Success && descriptor.len() >= PowerDescriptor::WIRE_SIZE {
             Some(PowerDescriptor::parse(descriptor)?)
@@ -472,7 +472,7 @@ impl PowerDescRsp {
     ///
     /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         let mut writer = write_rsp_header(buf, self.status, self.nwk_addr_of_interest)?;
         if let Some(descriptor) = self.power_descriptor {
             let len = descriptor.serialize(writer.tail())?;
@@ -512,7 +512,7 @@ impl SimpleDescReq {
     /// [`ZdoError::InvalidLength`] when `data` is shorter than
     /// [`Self::SIZE`].
     #[inline]
-    pub fn parse(data: &[u8]) -> Result<Self, ZdoError> {
+    pub const fn parse(data: &[u8]) -> Result<Self, ZdoError> {
         let mut reader = Reader::new(data);
         let nwk_addr_of_interest = reader.short_address()?;
         Ok(Self { endpoint: reader.byte()?, nwk_addr_of_interest })
@@ -525,7 +525,7 @@ impl SimpleDescReq {
     /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than
     /// [`Self::SIZE`].
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Result<usize, ZdoError> {
         if buf.len() < Self::SIZE {
             return Err(ZdoError::BufferTooSmall);
         }
@@ -821,7 +821,7 @@ fn parse_endpoint_list_rsp(data: &[u8]) -> Result<(ZdpStatus, ShortAddress, Vec<
 ///
 /// [`ZdoError::InvalidLength`] when `data` is shorter than three bytes,
 /// [`ZdoError::InvalidData`] for an unknown status.
-fn read_rsp_header(data: &[u8]) -> Result<(ZdpStatus, ShortAddress, &[u8]), ZdoError> {
+const fn read_rsp_header(data: &[u8]) -> Result<(ZdpStatus, ShortAddress, &[u8]), ZdoError> {
     if data.len() < RSP_HEADER_LEN {
         return Err(ZdoError::InvalidLength);
     }
@@ -837,7 +837,7 @@ fn read_rsp_header(data: &[u8]) -> Result<(ZdpStatus, ShortAddress, &[u8]), ZdoE
 ///
 /// [`ZdoError::InvalidLength`] when the frame is exhausted,
 /// [`ZdoError::InvalidData`] for an unknown status.
-pub(crate) fn read_status(reader: &mut Reader<'_>) -> Result<ZdpStatus, ZdoError> {
+pub(crate) const fn read_status(reader: &mut Reader<'_>) -> Result<ZdpStatus, ZdoError> {
     ZdpStatus::from_u8(reader.byte()?).ok_or(ZdoError::InvalidData)
 }
 
@@ -846,7 +846,7 @@ pub(crate) fn read_status(reader: &mut Reader<'_>) -> Result<ZdpStatus, ZdoError
 /// # Errors
 ///
 /// [`ZdoError::BufferTooSmall`] when the response does not fit `buf`.
-fn serialize_endpoint_list_rsp(
+const fn serialize_endpoint_list_rsp(
     buf: &mut [u8],
     status: ZdpStatus,
     nwk_addr_of_interest: ShortAddress,
@@ -867,7 +867,7 @@ fn serialize_endpoint_list_rsp(
 /// # Errors
 ///
 /// [`ZdoError::BufferTooSmall`] when `buf` is shorter than three bytes.
-fn write_rsp_header(
+const fn write_rsp_header(
     buf: &mut [u8],
     status: ZdpStatus,
     nwk_addr_of_interest: ShortAddress,

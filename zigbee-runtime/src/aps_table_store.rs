@@ -448,7 +448,9 @@ impl PersistentApsTables {
     /// Whether the tables belong to the network `extended_pan_id`.
     #[inline]
     #[must_use = "the snapshot is only queried"]
-    pub fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool { self.extended_pan_id == *extended_pan_id }
+    pub const fn matches_network(&self, extended_pan_id: &IeeeAddress) -> bool {
+        self.extended_pan_id == *extended_pan_id
+    }
 
     /// Empty snapshot bound to `extended_pan_id`.
     #[inline]
@@ -776,15 +778,16 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
 
     /// Construct a journal whose two logical sectors are `SECTOR_SIZE` bytes.
     ///
-    /// # Panics
-    ///
-    /// In constant evaluation (or at run time) when `SECTOR_SIZE` is not a
-    /// whole number of journal slots.
+    /// `SECTOR_SIZE` must be a whole number of journal slots. The check runs at
+    /// compile time, when the journal is instantiated: a journal of another
+    /// sector size does not build.
     #[inline]
     #[must_use = "the journal is only built"]
     pub const fn new_with_sector_size(storage: S, first_sector: u32, second_sector: u32) -> Self {
-        assert!(SECTOR_SIZE >= APS_TABLE_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
-        assert!(SECTOR_SIZE.is_multiple_of(APS_TABLE_JOURNAL_SLOT_SIZE), "slots tile a sector");
+        const {
+            assert!(SECTOR_SIZE >= APS_TABLE_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
+            assert!(SECTOR_SIZE.is_multiple_of(APS_TABLE_JOURNAL_SLOT_SIZE), "slots tile a sector");
+        }
         Self { cached: None, scanned: false, sectors: [first_sector, second_sector], storage }
     }
 
@@ -869,12 +872,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ApsTableJournal<S, SECTOR_SIZE> {
     }
 
     /// Start address of the logical `sector`.
-    fn sector_start(&self, sector: usize) -> Result<u32, Error> {
+    const fn sector_start(&self, sector: usize) -> Result<u32, Error> {
         self.sectors.get(sector).copied().ok_or(Error::Hardware)
     }
 
     /// Address of `slot` of `slot_size` bytes in the logical `sector`.
-    fn slot_address(&self, sector: usize, slot: usize, slot_size: usize) -> Result<u32, Error> {
+    const fn slot_address(&self, sector: usize, slot: usize, slot_size: usize) -> Result<u32, Error> {
         let offset = slot.checked_mul(slot_size).ok_or(Error::Hardware)?;
         offset_address(self.sector_start(sector)?, offset)
     }
@@ -978,21 +981,21 @@ struct Reader<'data> {
 
 impl<'data> Reader<'data> {
     /// The next `N` bytes.
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+    const fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
         let (head, rest) = self.rest.split_first_chunk::<N>().ok_or(Error::Corrupt)?;
         self.rest = rest;
         Ok(*head)
     }
 
     /// The next byte.
-    fn byte(&mut self) -> Result<u8, Error> {
+    const fn byte(&mut self) -> Result<u8, Error> {
         let (&byte, rest) = self.rest.split_first().ok_or(Error::Corrupt)?;
         self.rest = rest;
         Ok(byte)
     }
 
     /// The next `len` bytes.
-    fn bytes(&mut self, len: usize) -> Result<&'data [u8], Error> {
+    const fn bytes(&mut self, len: usize) -> Result<&'data [u8], Error> {
         let (head, rest) = self.rest.split_at_checked(len).ok_or(Error::Corrupt)?;
         self.rest = rest;
         Ok(head)
@@ -1005,10 +1008,10 @@ impl<'data> Reader<'data> {
     const fn new(data: &'data [u8]) -> Self { Self { rest: data } }
 
     /// The next little-endian 16-bit field.
-    fn u16(&mut self) -> Result<u16, Error> { self.array().map(u16::from_le_bytes) }
+    const fn u16(&mut self) -> Result<u16, Error> { self.array().map(u16::from_le_bytes) }
 
     /// The next little-endian 32-bit field.
-    fn u32(&mut self) -> Result<u32, Error> { self.array().map(u32::from_le_bytes) }
+    const fn u32(&mut self) -> Result<u32, Error> { self.array().map(u32::from_le_bytes) }
 }
 
 /// Writes the fields of an encoded snapshot front to back, never past the end
@@ -1022,13 +1025,13 @@ struct Writer<'buf> {
 
 impl<'buf> Writer<'buf> {
     /// Write `byte`, `None` when the buffer is full.
-    fn byte(&mut self, byte: u8) -> Option<()> { self.put(&[byte]) }
+    const fn byte(&mut self, byte: u8) -> Option<()> { self.put(&[byte]) }
 
     /// A writer at the start of `buf`.
     const fn new(buf: &'buf mut [u8]) -> Self { Self { buf, len: 0 } }
 
     /// Write `bytes`, `None` when they do not fit.
-    fn put(&mut self, bytes: &[u8]) -> Option<()> {
+    const fn put(&mut self, bytes: &[u8]) -> Option<()> {
         let end = self.len.checked_add(bytes.len())?;
         self.buf.get_mut(self.len..end)?.copy_from_slice(bytes);
         self.len = end;
@@ -1088,7 +1091,7 @@ pub fn aps_table_fingerprint(
 }
 
 /// Decode one encoded binding entry.
-fn decode_binding(encoded: &[u8; BINDING_ENTRY_LEN]) -> Result<binding::Entry, Error> {
+const fn decode_binding(encoded: &[u8; BINDING_ENTRY_LEN]) -> Result<binding::Entry, Error> {
     let mut fields = Reader::new(encoded);
     let src_addr = fields.array()?;
     let src_endpoint = fields.byte()?;
@@ -1110,7 +1113,7 @@ fn decode_binding(encoded: &[u8; BINDING_ENTRY_LEN]) -> Result<binding::Entry, E
 }
 
 /// The wire code of a binding destination address mode (Table 2-13).
-fn dst_mode_code(mode: binding::DestinationMode) -> u8 { u8::from(mode) }
+const fn dst_mode_code(mode: binding::DestinationMode) -> u8 { u8::from(mode) }
 
 /// `N` bytes of `record` at `offset`, `None` past its end.
 fn field<const N: usize>(record: &[u8], offset: usize) -> Option<[u8; N]> {
@@ -1154,8 +1157,8 @@ const fn low_byte(value: usize) -> u8 {
 }
 
 /// `offset` bytes after the flash address `base`.
-fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
-    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(Error::Hardware)
+const fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
+    u32::try_from(offset).ok().and_then(const |delta| base.checked_add(delta)).ok_or(Error::Hardware)
 }
 
 /// The logical sector (0 or 1) that is not `sector`.

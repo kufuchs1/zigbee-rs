@@ -13,7 +13,8 @@ pub const MAX_BINDING_ENTRIES: usize = 32;
 // ── Destination address in a binding entry ──────────────────────
 
 /// Binding destination — either a group or a specific device+endpoint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum Destination {
     /// Group address (16-bit).
@@ -38,7 +39,7 @@ pub enum DestinationMode {
     Extended = 0x03,
 }
 
-impl From<DestinationMode> for u8 {
+const impl From<DestinationMode> for u8 {
     /// The APS destination address mode code of the binding.
     #[inline]
     fn from(mode: DestinationMode) -> Self {
@@ -73,7 +74,7 @@ pub struct Entry {
 impl Entry {
     /// Whether this entry binds the source endpoint `src_endpoint` of
     /// `src_addr` for the cluster `cluster_id`.
-    fn binds_source(&self, src_addr: IeeeAddress, src_endpoint: u8, cluster_id: u16) -> bool {
+    const fn binds_source(&self, src_addr: IeeeAddress, src_endpoint: u8, cluster_id: u16) -> bool {
         self.src_addr == src_addr && self.src_endpoint == src_endpoint && self.cluster_id == cluster_id
     }
 
@@ -92,7 +93,7 @@ impl Entry {
 
     /// Whether this entry binds the source endpoint `src_endpoint` of
     /// `src_addr` for the cluster `cluster_id` to the destination `dst`.
-    fn same_binding(&self, src_addr: IeeeAddress, src_endpoint: u8, cluster_id: u16, dst: &Destination) -> bool {
+    const fn same_binding(&self, src_addr: IeeeAddress, src_endpoint: u8, cluster_id: u16, dst: &Destination) -> bool {
         self.binds_source(src_addr, src_endpoint, cluster_id) && self.dst == *dst
     }
 

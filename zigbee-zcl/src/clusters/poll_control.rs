@@ -211,7 +211,7 @@ impl State {
     /// [`Self::ENCODED_LEN`] long.
     #[inline]
     #[must_use = "the state is only decoded"]
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
+    pub const fn decode(bytes: &[u8]) -> Option<Self> {
         let &[ci0, ci1, ci2, ci3, lp0, lp1, lp2, lp3, sp0, sp1, fp0, fp1] =
             <&[u8; Self::ENCODED_LEN]>::try_from(bytes).ok()?;
         Some(Self {

@@ -226,7 +226,7 @@ impl PersistentReporting {
     /// Encoded payload: record count followed by every record.
     #[must_use = "the payload is only borrowed"]
     #[inline]
-    pub fn payload(&self) -> &[u8] { self.bytes.get(..self.len).unwrap_or_default() }
+    pub const fn payload(&self) -> &[u8] { self.bytes.get(..self.len).unwrap_or_default() }
 
     /// Stored Poll Control values, if the snapshot carries them.
     #[must_use = "the values are only decoded"]
@@ -438,15 +438,16 @@ where
     /// Journal over the two erase sectors at `first_sector` and
     /// `second_sector` (offsets into `storage`).
     ///
-    /// # Panics
-    ///
-    /// At compile time in a const context, otherwise when called, if
-    /// `SECTOR_SIZE` is not a whole number (at least one) of slots.
+    /// `SECTOR_SIZE` must be a whole number (at least one) of slots. The check
+    /// runs at compile time, when the journal is instantiated: a journal of
+    /// another sector size does not build.
     #[must_use = "the journal is only created"]
     #[inline]
     pub const fn new(storage: S, first_sector: u32, second_sector: u32) -> Self {
-        assert!(SECTOR_SIZE >= REPORTING_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
-        assert!(SECTOR_SIZE.is_multiple_of(REPORTING_JOURNAL_SLOT_SIZE), "a sector holds whole slots");
+        const {
+            assert!(SECTOR_SIZE >= REPORTING_JOURNAL_SLOT_SIZE, "a sector holds at least one slot");
+            assert!(SECTOR_SIZE.is_multiple_of(REPORTING_JOURNAL_SLOT_SIZE), "a sector holds whole slots");
+        }
         Self { current: None, scanned: false, sectors: [first_sector, second_sector], storage }
     }
 
@@ -488,12 +489,12 @@ where
     }
 
     /// Start address of the logical `sector`.
-    fn sector_start(&self, sector: usize) -> Result<u32, Error> {
+    const fn sector_start(&self, sector: usize) -> Result<u32, Error> {
         self.sectors.get(sector).copied().ok_or(Error::Hardware)
     }
 
     /// Address of `slot` in the logical `sector`.
-    fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
+    const fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
         let offset = slot.checked_mul(REPORTING_JOURNAL_SLOT_SIZE).ok_or(Error::Hardware)?;
         offset_address(self.sector_start(sector)?, offset)
     }
@@ -718,8 +719,8 @@ where
 }
 
 /// `base` advanced by `offset` bytes.
-fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
-    u32::try_from(offset).ok().and_then(|delta| base.checked_add(delta)).ok_or(Error::Hardware)
+const fn offset_address(base: u32, offset: usize) -> Result<u32, Error> {
+    u32::try_from(offset).ok().and_then(const |delta| base.checked_add(delta)).ok_or(Error::Hardware)
 }
 
 /// The logical sector (0 or 1) that is not `sector`.

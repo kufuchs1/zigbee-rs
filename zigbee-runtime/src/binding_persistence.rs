@@ -102,8 +102,8 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
 }
 
 /// Whether the APS frame `payload` is a ZDO Bind or Unbind request.
-pub(crate) fn is_binding_request(payload: &[u8]) -> bool {
-    ApsHeader::parse(payload).is_some_and(|(header, _)| {
+pub(crate) const fn is_binding_request(payload: &[u8]) -> bool {
+    ApsHeader::parse(payload).is_some_and(const |(header, _)| {
         header.frame_control.frame_type() == u8::from(ApsFrameType::Data)
             && header.dst_endpoint == Some(0)
             && matches!(header.cluster_id, Some(BIND_REQ | UNBIND_REQ))

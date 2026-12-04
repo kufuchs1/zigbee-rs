@@ -254,16 +254,24 @@ impl Cluster for Server {
 /// answered with `INVALID_VALUE`.
 #[inline]
 #[must_use = "the check is only computed"]
-pub fn valid_group_id(group_id: u16) -> bool { (0x0001..=0xFFF7).contains(&group_id) }
+pub const fn valid_group_id(group_id: u16) -> bool { (0x0001..=0xFFF7).contains(&group_id) }
 
 /// The group ID a command `payload` starts with.
-fn group_id_of(payload: &[u8]) -> Result<u16, ZclStatus> {
-    payload.first_chunk::<2>().map(|&group_id| u16::from_le_bytes(group_id)).ok_or(ZclStatus::MalformedCommand)
+const fn group_id_of(payload: &[u8]) -> Result<u16, ZclStatus> {
+    payload.first_chunk::<2>().map(const |&group_id| u16::from_le_bytes(group_id)).ok_or(ZclStatus::MalformedCommand)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The group ID range and the group ID field, checked at compile time.
+    const _: () = {
+        assert!(!valid_group_id(0x0000) && valid_group_id(0x0001), "the range starts elsewhere");
+        assert!(valid_group_id(0xFFF7) && !valid_group_id(0xFFF8), "the range ends elsewhere");
+        assert!(matches!(group_id_of(&[0x34, 0x12, 0x00]), Ok(0x1234)), "the group ID is read differently");
+        assert!(matches!(group_id_of(&[0x34]), Err(ZclStatus::MalformedCommand)), "a short payload is accepted");
+    };
 
     #[test]
     fn group_ids_outside_valid_range_are_invalid_value() {

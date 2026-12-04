@@ -54,7 +54,7 @@ impl ApplicationId {
     }
 }
 
-impl From<ApplicationId> for u8 {
+const impl From<ApplicationId> for u8 {
     /// The 3-bit `ApplicationID` sub-field.
     #[inline]
     fn from(app: ApplicationId) -> Self {
@@ -96,7 +96,7 @@ impl GpdId {
     /// (0, 0xFFFFFFF9-0xFFFFFFFF).
     #[inline]
     #[must_use = "the identifier is only classified"]
-    pub fn is_reserved(&self) -> bool {
+    pub const fn is_reserved(&self) -> bool {
         match *self {
             Self::Ieee { endpoint: _, ieee } => ieee == [0; 8] || ieee == [0xFF; 8],
             Self::SrcId(id) => id == SRC_ID_UNSPECIFIED || id >= SRC_ID_FIRST_RESERVED,
@@ -120,7 +120,7 @@ impl GpdId {
     /// wildcards.
     #[inline]
     #[must_use = "the identities are only compared"]
-    pub fn matches(&self, other: &Self) -> bool {
+    pub const fn matches(&self, other: &Self) -> bool {
         match (*self, *other) {
             (Self::SrcId(own), Self::SrcId(theirs)) => own == theirs,
             (
@@ -150,7 +150,8 @@ impl GpdId {
 }
 
 /// GP security level (Extended NWK Frame Control bits 3-4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Eq, PartialOrd, Ord)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 #[repr(u8)]
 pub enum SecurityLevel {
@@ -183,7 +184,7 @@ impl SecurityLevel {
     pub const fn is_protected(self) -> bool { matches!(self, Self::FullCounterMic | Self::Encrypted) }
 }
 
-impl From<SecurityLevel> for u8 {
+const impl From<SecurityLevel> for u8 {
     /// The 2-bit security level sub-field.
     #[inline]
     fn from(level: SecurityLevel) -> Self {
@@ -241,7 +242,7 @@ impl KeyType {
     pub const fn is_individual(self) -> bool { matches!(self, Self::IndividualKey | Self::DerivedIndividualKey) }
 }
 
-impl From<KeyType> for u8 {
+const impl From<KeyType> for u8 {
     /// The 3-bit key type sub-field.
     #[inline]
     fn from(key_type: KeyType) -> Self {
@@ -257,7 +258,8 @@ impl From<KeyType> for u8 {
 }
 
 /// GP communication mode (Pairing options / sink tables).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 #[repr(u8)]
 pub enum CommunicationMode {

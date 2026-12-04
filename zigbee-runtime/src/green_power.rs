@@ -271,9 +271,9 @@ impl State {
 )]
 impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// Whether this node currently acts as a GP proxy: a joined router.
-    fn gp_active(&self) -> bool {
+    const fn gp_active(&self) -> bool {
         let nwk = self.bdb.zdo().nwk();
-        nwk.is_joined() && nwk.device_type() != DeviceType::EndDevice
+        nwk.is_joined() && !matches!(nwk.device_type(), DeviceType::EndDevice)
     }
 
     /// Apply the group and commissioning effects of a GP client command.
@@ -935,12 +935,12 @@ where
 /// It inverts the stack-wide RSSI-derived LQI policy
 /// (`zigbee_mac::lqi::from_rssi_dbm`, linear over −100..−20 dBm), and the
 /// Link quality follows the RSSI bands of [`GppGpdLink::from_rssi`].
-fn link_from_lqi(lqi: u8) -> GppGpdLink {
+const fn link_from_lqi(lqi: u8) -> GppGpdLink {
     GppGpdLink::from_rssi((-100_i16).saturating_add_unsigned(u16::from(lqi).saturating_mul(80).div_euclid(255)))
 }
 
 /// Split a ZCL frame into (frame control, TSN, command, payload).
-fn parse_zcl(frame: &[u8]) -> Option<(u8, u8, u8, &[u8])> {
+const fn parse_zcl(frame: &[u8]) -> Option<(u8, u8, u8, &[u8])> {
     let fc = *frame.first()?;
     let header_len = if fc & ZCL_MANUFACTURER_SPECIFIC != 0 { 5 } else { 3 };
     let (header, payload) = frame.split_at_checked(header_len)?;
@@ -952,7 +952,7 @@ fn parse_zcl(frame: &[u8]) -> Option<(u8, u8, u8, &[u8])> {
 
 /// Write a ZCL frame of `header` and `payload` to the start of `buffer`;
 /// `None` when it does not fit.
-fn put_zcl_frame<'buf>(buffer: &'buf mut [u8], header: [u8; 3], payload: &[u8]) -> Option<&'buf [u8]> {
+const fn put_zcl_frame<'buf>(buffer: &'buf mut [u8], header: [u8; 3], payload: &[u8]) -> Option<&'buf [u8]> {
     let len = payload.len().checked_add(header.len())?;
     let frame = buffer.get_mut(..len)?;
     let (head, body) = frame.split_first_chunk_mut::<3>()?;

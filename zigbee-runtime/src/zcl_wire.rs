@@ -49,7 +49,7 @@ impl<'buf> Writer<'buf> {
     const fn new(buf: &'buf mut [u8]) -> Self { Self { buf, pos: 0 } }
 
     /// Append `bytes` when they fit.
-    fn put(&mut self, bytes: &[u8]) -> Option<()> {
+    const fn put(&mut self, bytes: &[u8]) -> Option<()> {
         let end = self.pos.checked_add(bytes.len())?;
         self.buf.get_mut(self.pos..end)?.copy_from_slice(bytes);
         self.pos = end;
@@ -74,23 +74,23 @@ struct Reader<'payload> {
 
 impl Reader<'_> {
     /// The next `N` bytes.
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+    const fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (bytes, rest) = self.rest.split_first_chunk::<N>()?;
         self.rest = rest;
         Some(*bytes)
     }
 
     /// Skip `len` bytes.
-    fn skip(&mut self, len: usize) -> Option<()> {
+    const fn skip(&mut self, len: usize) -> Option<()> {
         self.rest = self.rest.get(len..)?;
         Some(())
     }
 
     /// The next little-endian `u16`.
-    fn u16(&mut self) -> Option<u16> { self.array().map(u16::from_le_bytes) }
+    const fn u16(&mut self) -> Option<u16> { self.array().map(u16::from_le_bytes) }
 
     /// The next byte.
-    fn u8(&mut self) -> Option<u8> {
+    const fn u8(&mut self) -> Option<u8> {
         let (&byte, rest) = self.rest.split_first()?;
         self.rest = rest;
         Some(byte)
@@ -111,7 +111,7 @@ fn put_value(buf: &mut [u8], pos: usize, value: &ZclValue) -> Option<usize> {
 }
 
 /// The value a Read Attributes record carries: only a successful read has one.
-fn read_record_value(record: &ReadAttributeRecord) -> Option<&ZclValue> {
+const fn read_record_value(record: &ReadAttributeRecord) -> Option<&ZclValue> {
     if record.status == ZclStatus::Success { record.value.as_ref() } else { None }
 }
 

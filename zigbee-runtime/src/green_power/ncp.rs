@@ -798,7 +798,7 @@ fn fill_command_parts(report: &mut GpFrameReport, command_id: u8, payload: &[u8]
 
 /// A report of a proxy-forwarded frame: `security` is (GPD, level, key
 /// type, counter), `hop` is (proxy, GPP-GPD link byte, APS LQI).
-fn notification_report(
+const fn notification_report(
     origin: u8,
     result: u8,
     security: (GpdId, SecurityLevel, KeyType, u32),
