@@ -3,8 +3,8 @@
 use super::*;
 use crate::{
     CounterReservation,
-    SecurityPersistenceError,
     attributes::{BdbCommissioningStatus, NodeJoinLinkKeyType, TcLinkKeyExchangeMethod},
+    security_persistence,
     tclk_exchange::{
         TCLK_EXCHANGE_DEADLINE_US,
         TCLK_EXCHANGE_START_DELAY_US,
@@ -144,7 +144,7 @@ struct TestPersistence {
 }
 
 impl SecurityPersistence for TestPersistence {
-    fn commit_distributed_network(&mut self) -> Result<(), SecurityPersistenceError> {
+    fn commit_distributed_network(&mut self) -> Result<(), security_persistence::Error> {
         self.distributed_committed = true;
         Ok(())
     }
@@ -152,7 +152,7 @@ impl SecurityPersistence for TestPersistence {
     fn commit_network(
         &mut self,
         trust_center_link_key: &TrustCenterLinkKeyState,
-    ) -> Result<(), SecurityPersistenceError> {
+    ) -> Result<(), security_persistence::Error> {
         self.committed = Some(*trust_center_link_key);
         Ok(())
     }
@@ -160,7 +160,7 @@ impl SecurityPersistence for TestPersistence {
     fn reserve_network_security(
         &mut self,
         state: &NetworkSecurityState,
-    ) -> Result<CounterReservation, SecurityPersistenceError> {
+    ) -> Result<CounterReservation, security_persistence::Error> {
         self.network_reserved = Some(*state);
         Ok(CounterReservation { current: 0x100, limit: 0x200 })
     }
@@ -168,7 +168,7 @@ impl SecurityPersistence for TestPersistence {
     fn reserve_trust_center_link_key(
         &mut self,
         state: &TrustCenterLinkKeyState,
-    ) -> Result<CounterReservation, SecurityPersistenceError> {
+    ) -> Result<CounterReservation, security_persistence::Error> {
         self.reserved = Some(*state);
         Ok(CounterReservation { current: 0x400, limit: 0x800 })
     }

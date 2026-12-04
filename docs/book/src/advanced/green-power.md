@@ -357,7 +357,7 @@ same sector:
   it are walked up to the first fully erased unit. A record is applied
   only if its CRC and commit marker are valid and its generation, index
   and GPD tag match an entry that carries a counter
-  (`ProxyEntry::encoded_layout`). Torn, corrupt or foreign records are
+  (`proxy::Entry::encoded_layout`). Torn, corrupt or foreign records are
   skipped; a later valid record wins.
 - `commit` compares the new snapshot with the stored one with the counter
   bytes masked. Identical: nothing is written. Only counters differ: one
@@ -501,14 +501,14 @@ built-in GPD → ZCL map. `zigbee-runtime` (`green-power-sink`) owns a
   commands (source: own NWK address, endpoint 242; Disable Default
   Response), so no ZCL response goes on air and the application sees the
   usual `CommandReceived` event. Untranslated commands (attribute reports,
-  scenes, generic switch, …) are `SinkEvent::GpdCommand` events.
+  scenes, generic switch, …) are `sink::Event::GpdCommand` events.
 - Group membership of GPEP is shared: neither table leaves a group the
   other still needs.
 - Defaults are the gecko_sdk attribute defaults: derived groupcast, exit on
   first pairing, 180 s window and **gpsSecurityLevel 0x01: only GPDs with
   security level 2 or 3 are commissioned. A level-0 (unsecured) GPD is
   refused (`SecurityPolicy`) unless the product opts in by setting
-  `SinkConfig::security_level` to 0** (or a sink writes attribute 0x0005).
+  `sink::Config::security_level` to 0** (or a sink writes attribute 0x0005).
   This is a deliberate choice (user decision 2026-11-15): an unsecured
   switch can be replayed or spoofed by anyone in radio range. Commissioned
   groupcast requires a product-configured group. Written attributes are
@@ -633,7 +633,7 @@ that talks to Silicon Labs tools behaves the same way here:
   until the next join.
 - **Effect:** GP Sink Commissioning Mode is answered with UNSUP_COMMAND,
   the local commissioning API fails and Commissioning GPDFs (direct or
-  tunnelled) are dropped with `SinkDrop::InvolveTc`.
+  tunnelled) are dropped with `sink::Discard::InvolveTc`.
 - **Trust Center sinks:** a sink that is itself the Trust Center is not
   stopped (`Sink::set_trust_center`; a coordinator network co-processor sets it). The TC is
   involved by construction; its host decides which GPDs it keeps. This
@@ -710,7 +710,7 @@ and `saveReportDescriptor`):
   with the pending entry's key when protected. Report IDs must be below the
   total (at most `MAX_REPORTS` 32), the total must not change. Each frame
   with reports not seen before becomes one
-  `SinkEvent::ApplicationDescription` (GPD, total, the new descriptors as
+  `sink::Event::ApplicationDescription` (GPD, total, the new descriptors as
   received); repetitions add nothing.
 - When all reports are known the pairing completes (GP Pairing, events as
   any commissioning). If the frame that completed it had rxAfterTx, the
@@ -721,7 +721,7 @@ and `saveReportDescriptor`):
   in §3.11 with the Commissioning command's counter + 1. Other GPD
   commands do not complete a collecting commissioning.
 - After the timeout the pending entry is dropped and
-  `SinkEvent::CommissioningFailed` reports `SinkDrop::DescriptionTimeout`
+  `sink::Event::CommissioningFailed` reports `sink::Discard::DescriptionTimeout`
   (ZRHP reason 15). Leaving commissioning mode ends the collection.
 - The sink does not interpret the descriptors (no CAR translation): the
   application or the ZRHP host does, from the events. CAR frames of the

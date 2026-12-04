@@ -91,12 +91,7 @@ const ZCL_UINT8: u8 = 0x20;
     clippy::exhaustive_structs,
     reason = "zigbee-runtime, kufuchs1/pmg24_rust and the golden-vector tests build it with struct literals"
 )]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the name of the GPD Commissioning command's security fields, which zigbee-runtime and kufuchs1/pmg24_rust \
-              import as `CommissioningSecurity`"
-)]
-pub struct CommissioningSecurity {
+pub struct Security {
     /// The GPD key: `(key, Some(mic))` when TC-LK protected, `(key, None)`
     /// when sent in the clear.
     pub key:              Option<(AesKey, Option<u32>)>,
@@ -108,7 +103,7 @@ pub struct CommissioningSecurity {
     pub outgoing_counter: Option<u32>,
 }
 
-impl CommissioningSecurity {
+impl Security {
     /// Decode the extended options and the fields they announce.
     fn read(reader: &mut Reader<'_>) -> Result<Self> {
         let extended = reader.u8()?;
@@ -272,15 +267,10 @@ impl ApplicationInfo {
     reason = "zigbee-runtime, kufuchs1/pmg24_rust and the golden-vector tests build it with struct literals"
 )]
 #[expect(
-    clippy::module_name_repetitions,
-    reason = "the payload of the GPD Commissioning command, which zigbee-runtime and kufuchs1/pmg24_rust import as \
-              `CommissioningPayload`"
-)]
-#[expect(
     clippy::struct_excessive_bools,
     reason = "one field per option bit of the command; zigbee-runtime and kufuchs1/pmg24_rust set them by name"
 )]
-pub struct CommissioningPayload {
+pub struct Payload {
     /// Application information.
     pub app_info:               Option<ApplicationInfo>,
     /// GPD `DeviceID`.
@@ -294,12 +284,12 @@ pub struct CommissioningPayload {
     /// GPD can receive (bidirectional).
     pub rx_on_capability:       bool,
     /// Security information (Extended Options).
-    pub security:               Option<CommissioningSecurity>,
+    pub security:               Option<Security>,
     /// GPD requests a GP security key.
     pub security_key_request:   bool,
 }
 
-impl CommissioningPayload {
+impl Payload {
     /// Strictly decode a Commissioning command payload (without 0xE0).
     ///
     /// # Errors
@@ -313,7 +303,7 @@ impl CommissioningPayload {
         let mut reader = Reader::new(buf);
         let device_id = reader.u8()?;
         let options = reader.u8()?;
-        let security = if options & OPT_EXTENDED != 0 { Some(CommissioningSecurity::read(&mut reader)?) } else { None };
+        let security = if options & OPT_EXTENDED != 0 { Some(Security::read(&mut reader)?) } else { None };
         let app_info = if options & OPT_APP_INFO != 0 { Some(ApplicationInfo::read(&mut reader)?) } else { None };
         reader.finish()?;
         Ok(Self {
@@ -359,11 +349,7 @@ impl CommissioningPayload {
 /// GPD Commissioning Reply command (0xF0) payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the GPD Commissioning Reply command, which zigbee-runtime's tests import as `CommissioningReply`"
-)]
-pub struct CommissioningReply {
+pub struct Reply {
     /// Key: `(key, Some((mic, frame_counter)))` when TC-LK protected.
     pub key:            Option<(AesKey, Option<(u32, u32)>)>,
     /// Key type.
@@ -374,7 +360,7 @@ pub struct CommissioningReply {
     pub security_level: SecurityLevel,
 }
 
-impl CommissioningReply {
+impl Reply {
     /// Strictly decode (without the 0xF0 command ID).
     ///
     /// # Errors
@@ -648,12 +634,12 @@ mod tests {
     use super::{
         ApplicationInfo,
         AttributeReport,
-        CommissioningPayload,
-        CommissioningReply,
-        CommissioningSecurity,
         Error,
         KeyType,
         MultiClusterReport,
+        Payload,
+        Reply,
+        Security,
         SecurityLevel,
         channel_configuration,
         channel_request,
@@ -677,7 +663,7 @@ mod tests {
     fn commissioning_round_trip() {
         let mut commands = heapless::Vec::new();
         assert!(commands.extend_from_slice(&[0xA0, 0xA1]).is_ok(), "two commands fit");
-        let payload = CommissioningPayload {
+        let payload = Payload {
             app_info:               Some(ApplicationInfo {
                 gpd_commands: Some(commands),
                 manufacturer_id: Some(0x6D6B),
@@ -689,7 +675,7 @@ mod tests {
             mac_seq_num_capability: true,
             pan_id_request:         false,
             rx_on_capability:       false,
-            security:               Some(CommissioningSecurity {
+            security:               Some(Security {
                 key:              Some(([0x11; 16], Some(0xDEAD_BEEF))),
                 key_type:         KeyType::IndividualKey,
                 level:            SecurityLevel::Encrypted,
@@ -700,12 +686,12 @@ mod tests {
         let mut buf = [0_u8; 64];
         let len = assert_ok!(payload.encode(&mut buf));
         assert_eq!(buf.get(..3), Some(&[0xFE, 0xC5, 0xF3][..]));
-        assert_eq!(CommissioningPayload::decode(assert_some!(buf.get(..len))), Ok(payload));
+        assert_eq!(Payload::decode(assert_some!(buf.get(..len))), Ok(payload));
     }
 
     #[test]
     fn reply_round_trip() {
-        let reply = CommissioningReply {
+        let reply = Reply {
             key:            Some(([7; 16], Some((1, 2)))),
             key_type:       KeyType::IndividualKey,
             pan_id:         None,
@@ -714,7 +700,7 @@ mod tests {
         let mut buf = [0_u8; 32];
         let len = assert_ok!(reply.encode(&mut buf));
         assert_eq!(len, 1 + 16 + 4 + 4);
-        assert_eq!(CommissioningReply::decode(assert_some!(buf.get(..len))), Ok(reply));
+        assert_eq!(Reply::decode(assert_some!(buf.get(..len))), Ok(reply));
     }
 
     #[test]

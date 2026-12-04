@@ -350,7 +350,7 @@ one-shot return value.
 | `NotOnANetwork` | `0x0B` | Procedure required the node to be on a network |
 | `OnANetwork` | `0x0C` | Procedure required the node to be off-network |
 
-### `SecurityPersistenceError`
+### `security_persistence::Error`
 
 **Crate:** `zigbee-bdb` · **File:** `security_persistence.rs`
 
@@ -363,7 +363,7 @@ Persistence failure reported synchronously to commissioning (surfaces as
 | `CounterExhausted` | An outgoing frame counter cannot be advanced further |
 | `InvalidState` | The security state to persist is inconsistent |
 
-### `TrustCenterError`
+### `trust_center::Error`
 
 **Crate:** `zigbee-bdb` · **File:** `trust_center.rs`
 

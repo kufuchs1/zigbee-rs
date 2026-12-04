@@ -215,15 +215,11 @@ impl From<BdbCommissioningStatus> for u8 {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 #[expect(
-    clippy::module_name_repetitions,
-    reason = "re-exported at the crate root under this name, which zigbee-runtime and the stack tests use"
-)]
-#[expect(
     clippy::struct_excessive_bools,
     reason = "BDB v3.0.1 Table 5 defines these as independent boolean attributes, which zigbee-runtime and the \
               router application read and write as public fields"
 )]
-pub struct BdbAttributes {
+pub struct Set {
     /// Group ID used for group bindings during Finding & Binding.
     /// 0xFFFF means no group binding.
     pub commissioning_group_id: u16,
@@ -350,7 +346,7 @@ pub struct BdbAttributes {
     pub trust_center_use_whitelist: bool,
 }
 
-impl Default for BdbAttributes {
+impl Default for Set {
     #[inline]
     fn default() -> Self {
         Self {

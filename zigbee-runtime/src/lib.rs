@@ -15353,7 +15353,7 @@ mod parent_router_tests {
     #[cfg(feature = "green-power-sink")]
     fn gp_combo_router() -> ZigbeeDevice<mock::Mac, Router> {
         use crate::{ClusterId, DeviceId};
-        use zigbee_gp::sink::SinkConfig;
+        use zigbee_gp::sink;
 
         let mut device = ZigbeeDevice::builder(mock::Mac::new(ROUTER_IEEE))
             .device_type(DeviceType::Router)
@@ -15377,7 +15377,7 @@ mod parent_router_tests {
         nib.active_key_seq_number = 0;
         nib.outgoing_frame_counter_limit = 0x400;
         nib.logical_channel = 15;
-        device.gp_sink_mut().set_config(SinkConfig { endpoint: Some(1), ..SinkConfig::default() });
+        device.gp_sink_mut().set_config(sink::Config { endpoint: Some(1), ..sink::Config::default() });
         device
     }
 
@@ -15386,7 +15386,7 @@ mod parent_router_tests {
     #[cfg(feature = "green-power-sink")]
     fn gp_combo_gpdf(level: SecurityLevel, counter: u32, command: u8, payload: &[u8]) -> Option<McpsDataIndication> {
         use zigbee_gp::{
-            frame::{FrameType, GpdfParams},
+            frame::{self, GpdfParams},
             security,
         };
 
@@ -15398,7 +15398,7 @@ mod parent_router_tests {
             &mut aes,
             level.is_protected().then_some(&GPD_KEY),
             &GpdfParams {
-                frame_type:         FrameType::Data,
+                frame_type:         frame::Kind::Data,
                 auto_commissioning: false,
                 src_id:             Some(GP_COMBO_SRC),
                 security_level:     level,
@@ -15427,7 +15427,7 @@ mod parent_router_tests {
     #[cfg(feature = "green-power-sink")]
     fn gp_combo_commissioning() -> Option<McpsDataIndication> {
         use zigbee_gp::{
-            commissioning::{CommissioningPayload, CommissioningSecurity},
+            commissioning,
             security::{self, DEFAULT_TC_LINK_KEY, Direction},
             types::{GpdId, KeyType},
         };
@@ -15442,14 +15442,14 @@ mod parent_router_tests {
             &GPD_KEY,
         )
         .ok()?;
-        let commissioning = CommissioningPayload {
+        let commissioning = commissioning::Payload {
             device_id:              0x02,
             mac_seq_num_capability: true,
             rx_on_capability:       false,
             pan_id_request:         false,
             security_key_request:   false,
             fixed_location:         true,
-            security:               Some(CommissioningSecurity {
+            security:               Some(commissioning::Security {
                 level:            SecurityLevel::Encrypted,
                 key_type:         KeyType::IndividualKey,
                 key:              Some((wrapped.key, Some(u32::from_le_bytes(wrapped.mic)))),
@@ -15556,7 +15556,7 @@ mod parent_router_tests {
     ) {
         use zigbee_gp::{
             cluster::{Pairing, client_cmd},
-            sink::SinkEvent,
+            sink,
             types::{GpdId, derive_alias},
         };
 
@@ -15596,7 +15596,7 @@ mod parent_router_tests {
         assert_eq!(pairing.key, Some(GPD_KEY));
         let mut commissioned = false;
         while let Some(event) = router.gp_sink_take_event() {
-            commissioned |= matches!(event, SinkEvent::Commissioned { gpd_id: _, device_id: _ });
+            commissioned |= matches!(event, sink::Event::Commissioned { gpd_id: _, device_id: _ });
         }
         assert!(commissioned);
     }

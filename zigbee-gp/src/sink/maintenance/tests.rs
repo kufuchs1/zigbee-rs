@@ -1,5 +1,5 @@
 use super::{
-    super::{MAINTENANCE_FUNCTIONALITY, ServerCommand, Sink, SinkConfig, SinkDrop, SinkOutcome, zcl_status},
+    super::{Config, Discard, MAINTENANCE_FUNCTIONALITY, Outcome, ServerCommand, Sink, zcl_status},
     REPEAT_SUPPRESSION_MS,
 };
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
         server_cmd,
     },
     commissioning::channel_request,
-    frame::{FrameType, GpdfParams, parse, parse_mac},
+    frame::{self, GpdfParams, parse, parse_mac},
     proxy::TxFrame,
     security,
     types::{GpdId, KeyType, SecurityLevel, cmd},
@@ -33,7 +33,7 @@ type Answer = (u16, u8, u8, [u8; 1]);
 
 /// A sink on channel 15.
 fn sink() -> TestSink {
-    let mut sink = TestSink::new(SinkConfig { endpoint: Some(1), ..SinkConfig::default() });
+    let mut sink = TestSink::new(Config { endpoint: Some(1), ..Config::default() });
     sink.set_own_address(OWN, [1, 2, 3, 4, 5, 6, 7, 8], 0x1A62);
     sink.set_operational_channel(15);
     sink
@@ -58,7 +58,7 @@ const fn answer(temp_master: u16, channel: u8, config: u8) -> Answer {
 fn channel_request_gpdf(seq: u8, next: u8, second: u8) -> Result<([u8; 127], usize)> {
     let mut raw = [0_u8; 127];
     let params = GpdfParams {
-        frame_type:         FrameType::Maintenance,
+        frame_type:         frame::Kind::Maintenance,
         auto_commissioning: false,
         src_id:             None,
         security_level:     SecurityLevel::None,
@@ -81,7 +81,7 @@ fn channel_request_gpdf(seq: u8, next: u8, second: u8) -> Result<([u8; 127], usi
 }
 
 /// A Channel Request for `next` heard directly at `now`.
-fn direct(sink: &mut TestSink, seq: u8, next: u8, now: u32) -> Result<SinkOutcome> {
+fn direct(sink: &mut TestSink, seq: u8, next: u8, now: u32) -> Result<Outcome> {
     let (raw, len) = channel_request_gpdf(seq, next, 26)?;
     let mac = parse_mac(raw.get(..len).ok_or(Error::Truncated)?)?;
     let frame = parse(raw.get(mac.payload_offset..len).ok_or(Error::Truncated)?, mac.seq, None)?;
@@ -111,29 +111,29 @@ fn a_direct_channel_request_gets_the_operational_channel_through_the_own_proxy()
     let mut sink = sink();
     sink.set_direct_bidirectional(true);
     // Outside commissioning mode the request is ignored.
-    assert_eq!(direct(&mut sink, 1, 20, 0), Ok(SinkOutcome::Dropped(SinkDrop::NotCommissioning)));
+    assert_eq!(direct(&mut sink, 1, 20, 0), Ok(Outcome::Dropped(Discard::NotCommissioning)));
     assert_ok!(sink.enter_commissioning(0, false));
     while sink.poll(0).is_some() {}
     // The GPD listens next on channel 20: the own proxy delivers there
     // the operational channel 15 (0x04) with the Basic bit.
-    assert_eq!(direct(&mut sink, 2, 20, 10), Ok(SinkOutcome::ChannelConfigurationSent));
+    assert_eq!(direct(&mut sink, 2, 20, 10), Ok(Outcome::ChannelConfigurationSent));
     assert_eq!(assert_some!(responses(&mut sink, 10)).as_slice(), [answer(OWN, 20, 0x14)]);
     // The GPD repeats its request: one GP Response serves them.
-    assert_eq!(direct(&mut sink, 3, 20, 200), Ok(SinkOutcome::ChannelConfigurationSent));
+    assert_eq!(direct(&mut sink, 3, 20, 200), Ok(Outcome::ChannelConfigurationSent));
     assert_eq!(assert_some!(responses(&mut sink, 200)).as_slice(), []);
     // The same sequence number again is a duplicate.
-    assert_eq!(direct(&mut sink, 3, 20, 210), Ok(SinkOutcome::Dropped(SinkDrop::Duplicate)));
+    assert_eq!(direct(&mut sink, 3, 20, 210), Ok(Outcome::Dropped(Discard::Duplicate)));
     // After the window, or for another channel, a new answer.
-    assert_eq!(direct(&mut sink, 4, 20, 200 + REPEAT_SUPPRESSION_MS), Ok(SinkOutcome::ChannelConfigurationSent));
+    assert_eq!(direct(&mut sink, 4, 20, 200 + REPEAT_SUPPRESSION_MS), Ok(Outcome::ChannelConfigurationSent));
     assert_eq!(assert_some!(responses(&mut sink, 1_300)).len(), 1);
-    assert_eq!(direct(&mut sink, 5, 11, 1_300), Ok(SinkOutcome::ChannelConfigurationSent));
+    assert_eq!(direct(&mut sink, 5, 11, 1_300), Ok(Outcome::ChannelConfigurationSent));
     assert_eq!(assert_some!(responses(&mut sink, 1_300)).as_slice(), [answer(OWN, 11, 0x14)]);
 }
 
 #[test]
 fn a_direct_channel_request_needs_a_local_temp_master() {
     let mut sink = assert_ok!(commissioning_sink());
-    assert_eq!(direct(&mut sink, 1, 15, 0), Ok(SinkOutcome::Dropped(SinkDrop::NoTempMaster)));
+    assert_eq!(direct(&mut sink, 1, 15, 0), Ok(Outcome::Dropped(Discard::NoTempMaster)));
     assert_eq!(assert_some!(responses(&mut sink, 0)).as_slice(), []);
 }
 
@@ -159,7 +159,7 @@ fn commissioning_notification(gpd: GpdId, rx_after_tx: bool, counter: u32) -> Re
 }
 
 /// The ZCL status and outcome of the GP command `command_id` from `PROXY`.
-fn server(sink: &mut TestSink, command_id: u8, payload: &[u8], now: u32) -> Result<(u8, Option<SinkOutcome>)> {
+fn server(sink: &mut TestSink, command_id: u8, payload: &[u8], now: u32) -> Result<(u8, Option<Outcome>)> {
     let command = ServerCommand { src_nwk: PROXY, unicast: false, tsn: 7, command_id, payload };
     sink.on_server_command(&mut SoftwareAesProvider::new(), &command, now)
 }
@@ -170,13 +170,13 @@ fn a_tunnelled_channel_request_is_answered_through_the_forwarding_proxy() {
     let notification = assert_ok!(commissioning_notification(GpdId::SrcId(0), true, 9));
     assert_eq!(
         server(&mut sink, server_cmd::COMMISSIONING_NOTIFICATION, &notification, 0),
-        Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::NotCommissioning))))
+        Ok((zcl_status::SUCCESS, Some(Outcome::Dropped(Discard::NotCommissioning))))
     );
     assert_ok!(sink.enter_commissioning(0, false));
     while sink.poll(0).is_some() {}
     assert_eq!(
         server(&mut sink, server_cmd::COMMISSIONING_NOTIFICATION, &notification, 10),
-        Ok((zcl_status::SUCCESS, Some(SinkOutcome::ChannelConfigurationSent)))
+        Ok((zcl_status::SUCCESS, Some(Outcome::ChannelConfigurationSent)))
     );
     assert_eq!(assert_some!(responses(&mut sink, 10)).as_slice(), [answer(PROXY, 25, 0x14)]);
     // Only GPD ID 0 sends Channel Requests; a proxy that saw no receive
@@ -184,12 +184,12 @@ fn a_tunnelled_channel_request_is_answered_through_the_forwarding_proxy() {
     let other_gpd = assert_ok!(commissioning_notification(GpdId::SrcId(0x1234_5678), true, 10));
     assert_eq!(
         server(&mut sink, server_cmd::COMMISSIONING_NOTIFICATION, &other_gpd, 20),
-        Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::Invalid))))
+        Ok((zcl_status::SUCCESS, Some(Outcome::Dropped(Discard::Invalid))))
     );
     let no_window = assert_ok!(commissioning_notification(GpdId::SrcId(0), false, 11));
     assert_eq!(
         server(&mut sink, server_cmd::COMMISSIONING_NOTIFICATION, &no_window, 30),
-        Ok((zcl_status::SUCCESS, Some(SinkOutcome::Dropped(SinkDrop::NoTempMaster))))
+        Ok((zcl_status::SUCCESS, Some(Outcome::Dropped(Discard::NoTempMaster))))
     );
     assert_eq!(assert_some!(responses(&mut sink, 30)).as_slice(), []);
 }
@@ -218,7 +218,7 @@ fn a_channel_request_in_a_notification_is_answered_too() {
     let encoded = assert_some!(buf.get(..len));
     assert_eq!(
         server(&mut sink, server_cmd::NOTIFICATION, encoded, 5),
-        Ok((zcl_status::SUCCESS, Some(SinkOutcome::ChannelConfigurationSent)))
+        Ok((zcl_status::SUCCESS, Some(Outcome::ChannelConfigurationSent)))
     );
     assert_eq!(assert_some!(responses(&mut sink, 5)).as_slice(), [answer(PROXY, 12, 0x14)]);
 }

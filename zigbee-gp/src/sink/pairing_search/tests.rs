@@ -1,5 +1,5 @@
 use super::{
-    super::{ServerCommand, SinkConfig, SinkEntry},
+    super::{Config, Entry, ServerCommand},
     CommunicationMode,
     Sink,
     zcl_status,
@@ -21,9 +21,9 @@ type TestSink = Sink<4, 4>;
 
 /// A sink paired with `GPD` in `mode`.
 fn paired(mode: CommunicationMode) -> Option<TestSink> {
-    let mut sink = TestSink::new(SinkConfig::default());
+    let mut sink = TestSink::new(Config::default());
     sink.set_own_address(0x6A1D, [1, 2, 3, 4, 5, 6, 7, 8], 0x1A62);
-    let mut entry = SinkEntry::new(GPD);
+    let mut entry = Entry::new(GPD);
     entry.communication_mode = mode;
     entry.device_id = 0x02;
     entry.security_level = SecurityLevel::Encrypted;

@@ -59,11 +59,11 @@ use zigbee_gp::{
     GP_ENDPOINT,
     GP_PROFILE_ID,
     cluster::{CommissioningNotification, Notification, ProxyInfo, client_cmd, server_cmd},
-    commissioning::CommissioningPayload,
+    commissioning,
     frame::{Gpdf, MAX_GPD_PAYLOAD},
     proxy::{CancelledForward, DestAddr, GpTx, MAX_TX_PAYLOAD, TxFrame},
     security::{self, Direction},
-    sink::{ImportError, SinkConfig, SinkDrop, SinkEntry, SinkEvent, SinkOutcome},
+    sink::{self, ImportError},
     types::{GpdId, KeyType, SecurityLevel, cmd},
 };
 use zigbee_mac::MacDriver;
@@ -74,7 +74,7 @@ pub const REPORT_QUEUE_LEN: usize = 6;
 /// Largest local proxy frame copied to the host: ZCL header and the GP
 /// command.
 pub const MAX_LOCAL_FRAME: usize = 3 + MAX_TX_PAYLOAD;
-/// [`SinkDrop`] reason codes 1..=15 as in `EVT_GP_COMMISSIONING_FAILED`
+/// [`sink::Discard`] reason codes 1..=15 as in `EVT_GP_COMMISSIONING_FAILED`
 /// (counters `0x0801`–`0x080F`; codes a build cannot produce stay zero).
 pub const SINK_DROP_REASONS: usize = 15;
 /// Largest remote GP response payload kept for the host (after the ZCL
@@ -179,7 +179,7 @@ pub enum GpNcpEvent {
     /// A response to a remote GP request.
     Remote(GpRemoteFrame),
     /// A sink event other than a GPD command (those are reported as frames).
-    Sink(SinkEvent),
+    Sink(sink::Event),
 }
 
 /// Diagnostic counters (ZRHP DIAG group `0x08xx`).
@@ -322,7 +322,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// endpoint is always `None`: no local translation). Entering
     /// `HOST_SINK` leaves the NCP sink's commissioning mode.
     #[inline]
-    pub fn gp_ncp_configure(&mut self, host_sink: bool, mut config: SinkConfig) {
+    pub fn gp_ncp_configure(&mut self, host_sink: bool, mut config: sink::Config) {
         config.endpoint = None;
         if host_sink {
             self.green_power.sink.exit_commissioning();
@@ -357,11 +357,11 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     #[expect(
         clippy::pattern_type_mismatch,
         reason = "`ref_patterns` and `needless_borrowed_reference` reject the explicit \
-                  `Some(&SinkEvent::GpdCommand { ref payload, .. })`, so the payload borrows through the default \
+                  `Some(&sink::Event::GpdCommand { ref payload, .. })`, so the payload borrows through the default \
                   binding mode"
     )]
     fn gp_ncp_fill_from_event(&self, report: &mut GpFrameReport) -> bool {
-        let Some(SinkEvent::GpdCommand { gpd_id, device_id, command_id, payload }) =
+        let Some(sink::Event::GpdCommand { gpd_id, device_id, command_id, payload }) =
             self.green_power.sink.events().last()
         else {
             return false;
@@ -390,7 +390,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     ///
     /// The sink's [`ImportError`] when the entry is refused.
     #[inline]
-    pub fn gp_ncp_import(&mut self, entry: SinkEntry, announce: bool) -> Result<(), ImportError> {
+    pub fn gp_ncp_import(&mut self, entry: sink::Entry, announce: bool) -> Result<(), ImportError> {
         self.gp_sink_sync();
         let result = self.green_power.sink.import(entry, announce);
         self.gp_sink_apply_groups();
@@ -456,7 +456,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
             return Some(event);
         }
         while let Some(event) = self.green_power.sink.take_event() {
-            if !matches!(event, SinkEvent::GpdCommand { gpd_id: _, device_id: _, command_id: _, payload: _ }) {
+            if !matches!(event, sink::Event::GpdCommand { gpd_id: _, device_id: _, command_id: _, payload: _ }) {
                 return Some(GpNcpEvent::Sink(event));
             }
         }
@@ -516,7 +516,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 
     /// Log, and report a GP Notification or Commissioning Notification the
     /// sink accepted.
-    pub(super) fn gp_sink_command_outcome(&self, src: u16, command: u8, payload: &[u8], outcome: SinkOutcome) {
+    pub(super) fn gp_sink_command_outcome(&self, src: u16, command: u8, payload: &[u8], outcome: sink::Outcome) {
         gp_log_sink_command(src, command, outcome);
         let Some(result) = accepted_result(outcome) else {
             return;
@@ -573,7 +573,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         {
             report.device_id = paired.device_id;
         }
-        if matches!(outcome, SinkOutcome::PassedThrough | SinkOutcome::Translated) {
+        if matches!(outcome, sink::Outcome::PassedThrough | sink::Outcome::Translated) {
             self.gp_ncp_fill_from_event(&mut report);
         }
         push(GpNcpEvent::Frame(report));
@@ -583,7 +583,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     pub(super) fn gp_sink_enabled() -> bool { !host_sink() }
 
     /// Report a GPDF heard directly that the sink accepted.
-    pub(super) fn gp_sink_report_gpdf(&mut self, frame: &Gpdf<'_>, outcome: SinkOutcome, lqi: u8) {
+    pub(super) fn gp_sink_report_gpdf(&mut self, frame: &Gpdf<'_>, outcome: sink::Outcome, lqi: u8) {
         let Some(result) = accepted_result(outcome) else {
             return;
         };
@@ -622,7 +622,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         };
         // The command as the sink saw it: from its GPD command event, or the
         // frame itself (decrypted with the paired key when encrypted).
-        let from_event = matches!(outcome, SinkOutcome::PassedThrough | SinkOutcome::Translated)
+        let from_event = matches!(outcome, sink::Outcome::PassedThrough | sink::Outcome::Translated)
             && self.gp_ncp_fill_from_event(&mut report);
         if !from_event {
             if level == SecurityLevel::Encrypted {
@@ -632,7 +632,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
                 {
                     report.flags |= frame_flags::DECRYPTED;
                     fill_command(&mut report, &clear);
-                } else if outcome == SinkOutcome::Decommissioned {
+                } else if outcome == sink::Outcome::Decommissioned {
                     // Only Decommissioning decommissions; it has no payload.
                     report.command_id = cmd::DECOMMISSIONING;
                 } else {
@@ -649,43 +649,43 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
 /// `EVT_GP_FRAME.result` of an accepted frame; `None` for a drop.
 #[must_use = "the result code is only computed"]
 #[inline]
-pub const fn sink_result(outcome: SinkOutcome) -> Option<u8> {
+pub const fn sink_result(outcome: sink::Outcome) -> Option<u8> {
     match outcome {
-        SinkOutcome::Translated => Some(0),
-        SinkOutcome::PassedThrough => Some(1),
-        SinkOutcome::Commissioned => Some(2),
-        SinkOutcome::CommissioningReplySent => Some(3),
-        SinkOutcome::Decommissioned => Some(4),
+        sink::Outcome::Translated => Some(0),
+        sink::Outcome::PassedThrough => Some(1),
+        sink::Outcome::Commissioned => Some(2),
+        sink::Outcome::CommissioningReplySent => Some(3),
+        sink::Outcome::Decommissioned => Some(4),
         #[cfg(feature = "green-power-app-description")]
-        SinkOutcome::CommissioningStep => Some(5),
+        sink::Outcome::CommissioningStep => Some(5),
         #[cfg(feature = "green-power-channel-request")]
-        SinkOutcome::ChannelConfigurationSent => Some(6),
-        SinkOutcome::Dropped(_) => None,
+        sink::Outcome::ChannelConfigurationSent => Some(6),
+        sink::Outcome::Dropped(_) => None,
     }
 }
 
 /// `EVT_GP_COMMISSIONING_FAILED.reason` (1 Invalid … 13 `QueueFull`).
 #[must_use = "the reason code is only computed"]
 #[inline]
-pub const fn sink_drop_code(reason: SinkDrop) -> u8 {
+pub const fn sink_drop_code(reason: sink::Discard) -> u8 {
     match reason {
-        SinkDrop::Invalid => 1,
-        SinkDrop::NotCommissioning => 2,
-        SinkDrop::NoEntry => 3,
-        SinkDrop::SecurityMismatch => 4,
-        SinkDrop::AuthFailed => 5,
-        SinkDrop::Stale => 6,
-        SinkDrop::Duplicate => 7,
-        SinkDrop::SecurityPolicy => 8,
-        SinkDrop::NoKey => 9,
-        SinkDrop::NoTempMaster => 10,
-        SinkDrop::TableFull => 11,
-        SinkDrop::Unsupported => 12,
-        SinkDrop::QueueFull => 13,
+        sink::Discard::Invalid => 1,
+        sink::Discard::NotCommissioning => 2,
+        sink::Discard::NoEntry => 3,
+        sink::Discard::SecurityMismatch => 4,
+        sink::Discard::AuthFailed => 5,
+        sink::Discard::Stale => 6,
+        sink::Discard::Duplicate => 7,
+        sink::Discard::SecurityPolicy => 8,
+        sink::Discard::NoKey => 9,
+        sink::Discard::NoTempMaster => 10,
+        sink::Discard::TableFull => 11,
+        sink::Discard::Unsupported => 12,
+        sink::Discard::QueueFull => 13,
         #[cfg(feature = "green-power-involve-tc")]
-        SinkDrop::InvolveTc => 14,
+        sink::Discard::InvolveTc => 14,
         #[cfg(feature = "green-power-app-description")]
-        SinkDrop::DescriptionTimeout => 15,
+        sink::Discard::DescriptionTimeout => 15,
     }
 }
 
@@ -698,7 +698,9 @@ pub const fn sink_drop_code(reason: SinkDrop) -> u8 {
     clippy::module_name_repetitions,
     reason = "public zigbee-runtime API, kept stable in this step; a rename belongs to a follow-up change"
 )]
-pub fn ncp_sink_config() -> SinkConfig { SinkConfig { security_level: 0x00, endpoint: None, ..SinkConfig::default() } }
+pub fn ncp_sink_config() -> sink::Config {
+    sink::Config { security_level: 0x00, endpoint: None, ..sink::Config::default() }
+}
 
 /// Run `access` on the NCP state inside a critical section.
 fn with<T>(access: impl FnOnce(&mut State) -> T) -> T {
@@ -724,15 +726,15 @@ pub fn reset_counters() { with(|state| state.counters = GpNcpCounters::default()
 pub fn note_conflict() { with(|state| state.counters.conflicts = state.counters.conflicts.saturating_add(1)); }
 
 /// The result code of an accepted `outcome`; a drop is counted instead.
-fn accepted_result(outcome: SinkOutcome) -> Option<u8> {
-    if let SinkOutcome::Dropped(reason) = outcome {
+fn accepted_result(outcome: sink::Outcome) -> Option<u8> {
+    if let sink::Outcome::Dropped(reason) = outcome {
         count_drop(reason);
     }
     sink_result(outcome)
 }
 
 /// Count a frame the sink dropped for `reason`.
-fn count_drop(reason: SinkDrop) {
+fn count_drop(reason: sink::Discard) {
     let Some(index) = usize::from(sink_drop_code(reason)).checked_sub(1) else {
         return;
     };
@@ -763,7 +765,7 @@ fn forget_remote(remote: &mut Deque<(u16, u8), REMOTE_PENDING>, pending: (u16, u
 /// Whether a GPD Commissioning payload carries a TC-LK wrapped key.
 fn key_wrapped(command_id: u8, payload: &[u8]) -> bool {
     command_id == cmd::COMMISSIONING
-        && CommissioningPayload::decode(payload)
+        && commissioning::Payload::decode(payload)
             .is_ok_and(|parsed| parsed.security.and_then(|security| security.key).is_some_and(|(_, mic)| mic.is_some()))
 }
 
@@ -833,18 +835,18 @@ mod tests {
 
     #[test]
     fn outcome_and_drop_codes_follow_the_spec_numbering() {
-        assert_eq!(sink_result(SinkOutcome::Translated), Some(0));
-        assert_eq!(sink_result(SinkOutcome::Decommissioned), Some(4));
-        assert_eq!(sink_result(SinkOutcome::Dropped(SinkDrop::Stale)), None);
-        assert_eq!(sink_drop_code(SinkDrop::Invalid), 1);
-        assert_eq!(sink_drop_code(SinkDrop::Duplicate), 7);
-        assert_eq!(sink_drop_code(SinkDrop::QueueFull), 13);
+        assert_eq!(sink_result(sink::Outcome::Translated), Some(0));
+        assert_eq!(sink_result(sink::Outcome::Decommissioned), Some(4));
+        assert_eq!(sink_result(sink::Outcome::Dropped(sink::Discard::Stale)), None);
+        assert_eq!(sink_drop_code(sink::Discard::Invalid), 1);
+        assert_eq!(sink_drop_code(sink::Discard::Duplicate), 7);
+        assert_eq!(sink_drop_code(sink::Discard::QueueFull), 13);
         #[cfg(feature = "green-power-involve-tc")]
-        assert_eq!(sink_drop_code(SinkDrop::InvolveTc), 14);
+        assert_eq!(sink_drop_code(sink::Discard::InvolveTc), 14);
         #[cfg(feature = "green-power-app-description")]
         {
-            assert_eq!(sink_result(SinkOutcome::CommissioningStep), Some(5));
-            assert_eq!(usize::from(sink_drop_code(SinkDrop::DescriptionTimeout)), SINK_DROP_REASONS);
+            assert_eq!(sink_result(sink::Outcome::CommissioningStep), Some(5));
+            assert_eq!(usize::from(sink_drop_code(sink::Discard::DescriptionTimeout)), SINK_DROP_REASONS);
         }
     }
 
@@ -853,21 +855,21 @@ mod tests {
         let config = ncp_sink_config();
         assert_eq!(config.security_level, 0x00);
         assert_eq!(config.endpoint, None);
-        assert_eq!(SinkConfig::default().security_level, 0x01, "router combo");
+        assert_eq!(sink::Config::default().security_level, 0x01, "router combo");
     }
 
     #[test]
     fn commissioning_payloads_report_a_wrapped_key() {
-        use zigbee_gp::commissioning::CommissioningSecurity;
+        use zigbee_gp::commissioning;
         let encode = |mic: Option<u32>| {
-            let commissioning = CommissioningPayload {
+            let commissioning = commissioning::Payload {
                 device_id:              0x02,
                 mac_seq_num_capability: true,
                 rx_on_capability:       false,
                 pan_id_request:         false,
                 security_key_request:   false,
                 fixed_location:         false,
-                security:               Some(CommissioningSecurity {
+                security:               Some(commissioning::Security {
                     level:            SecurityLevel::Encrypted,
                     key_type:         KeyType::IndividualKey,
                     key:              Some(([7; 16], mic)),

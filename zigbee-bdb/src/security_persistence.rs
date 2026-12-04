@@ -76,11 +76,7 @@ pub struct TrustCenterLinkKeyState {
 /// Persistence failure reported synchronously to commissioning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "re-exported at the crate root under this name, which zigbee-runtime implements against"
-)]
-pub enum SecurityPersistenceError {
+pub enum Error {
     /// The reserved counter range would pass the counter's maximum.
     CounterExhausted,
     /// The state to persist contradicts the persisted one.
@@ -99,7 +95,7 @@ pub trait SecurityPersistence {
     /// # Errors
     ///
     /// The commit could not be made durable.
-    fn commit_distributed_network(&mut self) -> Result<(), SecurityPersistenceError>;
+    fn commit_distributed_network(&mut self) -> Result<(), Error>;
 
     /// Persist final TCLK counters and mark the network valid after
     /// Confirm-Key.
@@ -107,10 +103,7 @@ pub trait SecurityPersistence {
     /// # Errors
     ///
     /// The state could not be made durable, or contradicts the persisted one.
-    fn commit_network(
-        &mut self,
-        trust_center_link_key: &TrustCenterLinkKeyState,
-    ) -> Result<(), SecurityPersistenceError>;
+    fn commit_network(&mut self, trust_center_link_key: &TrustCenterLinkKeyState) -> Result<(), Error>;
 
     /// Persist the network identity/key and reserve the global outgoing range.
     ///
@@ -118,10 +111,7 @@ pub trait SecurityPersistence {
     ///
     /// The state could not be made durable, contradicts the persisted one, or
     /// the counter range is exhausted.
-    fn reserve_network_security(
-        &mut self,
-        state: &NetworkSecurityState,
-    ) -> Result<CounterReservation, SecurityPersistenceError>;
+    fn reserve_network_security(&mut self, state: &NetworkSecurityState) -> Result<CounterReservation, Error>;
 
     /// Persist the unique TCLK and reserve its per-key outgoing range.
     ///
@@ -129,8 +119,5 @@ pub trait SecurityPersistence {
     ///
     /// The state could not be made durable, contradicts the persisted one, or
     /// the counter range is exhausted.
-    fn reserve_trust_center_link_key(
-        &mut self,
-        state: &TrustCenterLinkKeyState,
-    ) -> Result<CounterReservation, SecurityPersistenceError>;
+    fn reserve_trust_center_link_key(&mut self, state: &TrustCenterLinkKeyState) -> Result<CounterReservation, Error>;
 }

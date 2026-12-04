@@ -24,7 +24,7 @@
 //!              └───────────────┴────────────────────────┘
 //! ```
 
-use crate::{BdbLayer, BdbStatus, attributes::BdbCommissioningStatus, formation::FormationPersistence};
+use crate::{BdbLayer, BdbStatus, attributes::BdbCommissioningStatus, formation};
 use zigbee_aps::NetworkKeyJoinMethod;
 use zigbee_mac::MacDriver;
 use zigbee_nwk::{DeviceType, security::NwkReplayCounter};
@@ -150,7 +150,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// `formation_persistence` for Network Formation.
     async fn commission_inner(
         &mut self,
-        formation_persistence: Option<&mut dyn FormationPersistence>,
+        formation_persistence: Option<&mut dyn formation::Persistence>,
     ) -> Result<(), BdbStatus> {
         let mode = self.attributes.commissioning_mode;
         let cap = self.attributes.node_commissioning_capability;
@@ -208,7 +208,7 @@ impl<M: MacDriver> BdbLayer<M> {
     #[inline]
     pub async fn commission_with_formation_persistence(
         &mut self,
-        persistence: &mut dyn FormationPersistence,
+        persistence: &mut dyn formation::Persistence,
     ) -> Result<(), BdbStatus> {
         self.commission_inner(Some(persistence)).await
     }

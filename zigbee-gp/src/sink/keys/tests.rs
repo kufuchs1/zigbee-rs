@@ -1,5 +1,5 @@
 use super::{
-    super::{Sink, SinkConfig, SinkDrop, SinkOutcome, zcl_status},
+    super::{Config, Discard, Outcome, Sink, zcl_status},
     MAX_OOB_KEYS,
     derive_shared_key,
     gpd_key_encryption,
@@ -8,8 +8,8 @@ use crate::{
     Error,
     Result,
     cluster::{Response, attr, client_cmd},
-    commissioning::{CommissioningPayload, CommissioningReply, CommissioningSecurity},
-    frame::{FrameType, GpdfParams, parse, parse_mac},
+    commissioning,
+    frame::{self, GpdfParams, parse, parse_mac},
     proxy::TxFrame,
     security::{self, DEFAULT_TC_LINK_KEY, Direction, WrappedKey},
     types::{GpdId, KeyType, SecurityLevel, cmd},
@@ -26,7 +26,7 @@ type TestSink = Sink<4, 4>;
 
 /// A sink on channel 15.
 fn sink() -> TestSink {
-    let mut sink = TestSink::new(SinkConfig { endpoint: Some(1), ..SinkConfig::default() });
+    let mut sink = TestSink::new(Config { endpoint: Some(1), ..Config::default() });
     sink.set_own_address(OWN, [1, 2, 3, 4, 5, 6, 7, 8], 0x1A62);
     sink.set_operational_channel(15);
     sink
@@ -96,7 +96,7 @@ fn key_attributes_are_writable_and_the_keys_write_only() {
 }
 
 /// The MAC frame `raw` (`len` bytes) as the sink receives it at `now_ms`.
-fn receive(sink: &mut TestSink, raw: &[u8], len: usize, now_ms: u32) -> Result<SinkOutcome> {
+fn receive(sink: &mut TestSink, raw: &[u8], len: usize, now_ms: u32) -> Result<Outcome> {
     let mac = parse_mac(raw.get(..len).ok_or(Error::Truncated)?)?;
     let frame = parse(raw.get(mac.payload_offset..len).ok_or(Error::Truncated)?, mac.seq, None)?;
     Ok(sink.on_gpdf(&mut SoftwareAesProvider::new(), &frame, now_ms))
@@ -107,8 +107,8 @@ fn commissioning_gpdf(
     sink: &mut TestSink,
     seq: u8,
     rx_after_tx: bool,
-    payload: &CommissioningPayload,
-) -> Result<SinkOutcome> {
+    payload: &commissioning::Payload,
+) -> Result<Outcome> {
     let mut buf = [0_u8; 64];
     let payload_len = payload.encode(&mut buf)?;
     let mut raw = [0_u8; 127];
@@ -116,7 +116,7 @@ fn commissioning_gpdf(
         &mut SoftwareAesProvider::new(),
         None,
         &GpdfParams {
-            frame_type: FrameType::Data,
+            frame_type: frame::Kind::Data,
             auto_commissioning: false,
             src_id: Some(SRC),
             security_level: SecurityLevel::None,
@@ -134,13 +134,13 @@ fn commissioning_gpdf(
 }
 
 /// A level 3 GPDF protected with `key`.
-fn protected_gpdf(sink: &mut TestSink, key: &AesKey, counter: u32, command: u8) -> Result<SinkOutcome> {
+fn protected_gpdf(sink: &mut TestSink, key: &AesKey, counter: u32, command: u8) -> Result<Outcome> {
     let mut raw = [0_u8; 127];
     let len = security::build_gpdf(
         &mut SoftwareAesProvider::new(),
         Some(key),
         &GpdfParams {
-            frame_type:         FrameType::Data,
+            frame_type:         frame::Kind::Data,
             auto_commissioning: false,
             src_id:             Some(SRC),
             security_level:     SecurityLevel::Encrypted,
@@ -158,15 +158,15 @@ fn protected_gpdf(sink: &mut TestSink, key: &AesKey, counter: u32, command: u8) 
 }
 
 /// A Commissioning payload of a level 3 GPD with an individual key.
-const fn payload(key: Option<(AesKey, Option<u32>)>, key_request: bool) -> CommissioningPayload {
-    CommissioningPayload {
+const fn payload(key: Option<(AesKey, Option<u32>)>, key_request: bool) -> commissioning::Payload {
+    commissioning::Payload {
         device_id:              0x02,
         mac_seq_num_capability: true,
         rx_on_capability:       key_request,
         pan_id_request:         false,
         security_key_request:   key_request,
         fixed_location:         true,
-        security:               Some(CommissioningSecurity {
+        security:               Some(commissioning::Security {
             level: SecurityLevel::Encrypted,
             key_type: KeyType::IndividualKey,
             key,
@@ -177,12 +177,12 @@ const fn payload(key: Option<(AesKey, Option<u32>)>, key_request: bool) -> Commi
 }
 
 /// The Commissioning Reply in the sink's GP Response.
-fn reply(sink: &mut TestSink) -> Option<CommissioningReply> {
+fn reply(sink: &mut TestSink) -> Option<commissioning::Reply> {
     while let Some(tx) = sink.poll(100) {
         if let TxFrame::GpCommand { command_id: client_cmd::RESPONSE, payload } = tx.tx.frame {
             let response = Response::decode(&payload).ok()?;
             assert_eq!(response.command_id, cmd::COMMISSIONING_REPLY);
-            return CommissioningReply::decode(response.payload).ok();
+            return commissioning::Reply::decode(response.payload).ok();
         }
     }
     None
@@ -211,7 +211,7 @@ fn a_gpd_asking_for_a_key_gets_the_derived_individual_key() {
         &GPD_KEY
     ));
     let proposal = payload(Some((wrapped.key, Some(u32::from_le_bytes(wrapped.mic)))), true);
-    assert_eq!(commissioning_gpdf(&mut sink, 1, true, &proposal), Ok(SinkOutcome::CommissioningReplySent));
+    assert_eq!(commissioning_gpdf(&mut sink, 1, true, &proposal), Ok(Outcome::CommissioningReplySent));
     let sent = assert_some!(reply(&mut sink), "no GP Response");
     assert_eq!(sent.key_type, KeyType::DerivedIndividualKey);
     // Protected like the GPD's own key, with its outgoing counter + 1.
@@ -228,7 +228,7 @@ fn a_gpd_asking_for_a_key_gets_the_derived_individual_key() {
     ));
     assert_eq!(clear, expected);
     // The GPD's Success, protected with the provided key, completes it.
-    assert_eq!(protected_gpdf(&mut sink, &expected, 21, cmd::SUCCESS), Ok(SinkOutcome::Commissioned));
+    assert_eq!(protected_gpdf(&mut sink, &expected, 21, cmd::SUCCESS), Ok(Outcome::Commissioned));
     let entry = assert_some!(sink.entries().first());
     assert_eq!((entry.key, entry.key_type), (Some(expected), KeyType::DerivedIndividualKey));
 }
@@ -240,7 +240,7 @@ fn a_gpd_without_a_key_request_keeps_its_own_key() {
     sink.set_shared_key(KeyType::GpdGroupKey, KEY_C0);
     assert_ok!(commissioning(&mut sink));
     let proposal = payload(Some((GPD_KEY, None)), false);
-    assert_eq!(commissioning_gpdf(&mut sink, 1, true, &proposal), Ok(SinkOutcome::CommissioningReplySent));
+    assert_eq!(commissioning_gpdf(&mut sink, 1, true, &proposal), Ok(Outcome::CommissioningReplySent));
     let sent = assert_some!(reply(&mut sink), "no GP Response");
     assert_eq!((sent.key, sent.key_type), (None, KeyType::IndividualKey));
 }
@@ -250,17 +250,14 @@ fn an_out_of_band_key_commissions_a_gpd_that_sends_none() {
     let mut sink = sink();
     assert_ok!(commissioning(&mut sink));
     // Without its key the protected GPD cannot commission.
-    assert_eq!(
-        commissioning_gpdf(&mut sink, 1, false, &payload(None, false)),
-        Ok(SinkOutcome::Dropped(SinkDrop::NoKey))
-    );
+    assert_eq!(commissioning_gpdf(&mut sink, 1, false, &payload(None, false)), Ok(Outcome::Dropped(Discard::NoKey)));
     assert_ok!(sink.provision_oob_key(GPD, GPD_KEY));
-    assert_eq!(commissioning_gpdf(&mut sink, 2, false, &payload(None, false)), Ok(SinkOutcome::Commissioned));
+    assert_eq!(commissioning_gpdf(&mut sink, 2, false, &payload(None, false)), Ok(Outcome::Commissioned));
     assert_eq!(assert_some!(sink.entries().first()).key, Some(GPD_KEY));
     // Used once; a re-commissioning without a key keeps the entry's key.
     assert!(!sink.forget_oob_key(&GPD));
     assert_ok!(commissioning(&mut sink));
-    assert_eq!(commissioning_gpdf(&mut sink, 3, false, &payload(None, false)), Ok(SinkOutcome::Commissioned));
+    assert_eq!(commissioning_gpdf(&mut sink, 3, false, &payload(None, false)), Ok(Outcome::Commissioned));
     assert_eq!(assert_some!(sink.entries().first()).key, Some(GPD_KEY));
     // The store is bounded and refuses reserved GPD IDs.
     for src_id in (0x1000_u32..).take(MAX_OOB_KEYS) {

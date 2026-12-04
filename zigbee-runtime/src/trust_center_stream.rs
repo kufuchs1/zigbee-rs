@@ -979,7 +979,7 @@ mod tests {
     use embedded_storage::nor_flash::{ErrorType, NorFlashError, NorFlashErrorKind, ReadNorFlash};
     use zigbee_bdb::{
         attributes::NetworkKeyUpdateMethod,
-        trust_center::{MAX_TRUST_CENTER_DEVICES, TrustCenterDevice, TrustCenterKeyAttributes, TrustCenterKeyOrigin},
+        trust_center::{self, MAX_TRUST_CENTER_DEVICES},
     };
     use zigbee_types::ShortAddress;
 
@@ -1093,10 +1093,10 @@ mod tests {
     fn device(index: usize, tag: u8) -> PersistentTrustCenterDevice {
         let [low, ..] = index.to_le_bytes();
         PersistentTrustCenterDevice {
-            device: TrustCenterDevice::new(ieee(index), [tag ^ low; 16], TrustCenterKeyOrigin::GeneratedUnique)
+            device: trust_center::Device::new(ieee(index), [tag ^ low; 16], trust_center::KeyOrigin::GeneratedUnique)
                 .with_parent_address([0x33; 8])
                 .with_short_address(ShortAddress::new(u16::try_from(index).unwrap_or(u16::MAX).wrapping_add(0x1000)))
-                .with_key_attributes(TrustCenterKeyAttributes::Verified)
+                .with_key_attributes(trust_center::KeyAttributes::Verified)
                 .with_join_timeout_remaining_secs(0)
                 .with_active(true),
             outgoing_frame_counter: 0x10,
@@ -1545,7 +1545,7 @@ mod tests {
         // An unknown key needs version 7, and so does a root.
         let mut unknown = expected.clone();
         let mut unknown_device = *assert_some!(unknown.devices().first());
-        unknown_device.device.key_origin = TrustCenterKeyOrigin::Unknown;
+        unknown_device.device.key_origin = trust_center::KeyOrigin::Unknown;
         assert_ok!(unknown.upsert(unknown_device));
         assert_ok!(journal.store(&unknown));
         assert_eq!(version_at(&journal), Some(RECORD_VERSION));

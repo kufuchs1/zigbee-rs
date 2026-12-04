@@ -24,7 +24,7 @@ mod tests {
         use zigbee_gp::{
             cluster::{client_cmd, server_cmd},
             frame::{parse, parse_mac},
-            proxy::{BROADCAST_RX_ON_WHEN_IDLE, D_MIN_U_MS, DestAddr, GpdfOutcome, Proxy, ProxyConfig, TxFrame},
+            proxy::{self, BROADCAST_RX_ON_WHEN_IDLE, D_MIN_U_MS, DestAddr, GpdfOutcome, Proxy, TxFrame},
             types::{GpdId, cmd, derive_alias},
         };
 
@@ -38,7 +38,7 @@ mod tests {
 
         #[test]
         fn zha_paired_sensor_report_is_tunnelled_byte_exact() {
-            let mut proxy: Proxy<4, 4> = Proxy::new(ProxyConfig::default());
+            let mut proxy: Proxy<4, 4> = Proxy::new(proxy::Config::default());
             proxy.set_own_nwk(0x1234);
             let mut reply = None;
             assert_ok!(proxy.on_client_command(0x0000, client_cmd::PAIRING, vectors::PAIRING_ADD_L3, 0, &mut reply));
@@ -68,7 +68,7 @@ mod tests {
 
         #[test]
         fn zha_commissioning_window_forwards_commissioning_byte_exact() {
-            let mut proxy: Proxy<4, 4> = Proxy::new(ProxyConfig::default());
+            let mut proxy: Proxy<4, 4> = Proxy::new(proxy::Config::default());
             proxy.set_own_nwk(0x1234);
             let mut reply = None;
             assert_ok!(proxy.on_client_command(
@@ -107,7 +107,7 @@ mod tests {
 
         #[test]
         fn zha_remove_pairing_drops_entry() {
-            let mut proxy: Proxy<4, 4> = Proxy::new(ProxyConfig::default());
+            let mut proxy: Proxy<4, 4> = Proxy::new(proxy::Config::default());
             let mut reply = None;
             assert_ok!(proxy.on_client_command(0, client_cmd::PAIRING, vectors::PAIRING_ADD_L3, 0, &mut reply));
             assert_eq!(proxy.entries().len(), 1);
@@ -129,20 +129,20 @@ mod tests {
             cluster::{CommissioningNotification, ProxyInfo, client_cmd, server_cmd},
             frame::{parse, parse_mac},
             proxy::TxFrame,
-            sink::{ServerCommand, Sink, SinkConfig, SinkEvent, SinkOutcome, exit_mode_attr, zcl_status},
+            sink::{self, ServerCommand, Sink, exit_mode_attr, zcl_status},
             types::{CommunicationMode, GpdId, KeyType, SecurityLevel, cmd},
         };
 
         /// Configured like ZHA: commissioned groupcast to 0x0B84, window
         /// 180 s, exit on window or explicit exit.
         fn zha_like_sink() -> Sink<4, 4> {
-            let mut sink = Sink::new(SinkConfig {
+            let mut sink = Sink::new(sink::Config {
                 commissioned_group: Some(0x0B84),
                 commissioning_window_s: 180,
                 communication_mode: CommunicationMode::CommissionedGroupcast,
                 endpoint: Some(1),
                 exit_mode: exit_mode_attr::ON_WINDOW_EXPIRATION | exit_mode_attr::ON_PROXY_COMMISSIONING_MODE_EXIT,
-                ..SinkConfig::default()
+                ..sink::Config::default()
             });
             sink.set_own_address(0x0000, [0x11; 8], 0x1A62);
             sink.set_operational_channel(25);
@@ -172,7 +172,7 @@ mod tests {
                     &from_proxy(server_cmd::COMMISSIONING_NOTIFICATION, vectors::COMMISSIONING_NOTIFICATION_PROXY_INFO),
                     10
                 ),
-                Ok((zcl_status::SUCCESS, Some(SinkOutcome::Commissioned)))
+                Ok((zcl_status::SUCCESS, Some(sink::Outcome::Commissioned)))
             );
             let pairing = assert_some!(sink.poll(10)).tx;
             assert_eq!(gp_command(pairing.frame), Some((client_cmd::PAIRING, vectors::PAIRING_ADD_L3.to_vec())));
@@ -186,9 +186,9 @@ mod tests {
                     &from_proxy(server_cmd::NOTIFICATION, vectors::NOTIFICATION_COMM_GROUP_L3),
                     20
                 ),
-                Ok((zcl_status::SUCCESS, Some(SinkOutcome::PassedThrough)))
+                Ok((zcl_status::SUCCESS, Some(sink::Outcome::PassedThrough)))
             );
-            assert!(iter::from_fn(|| sink.take_event()).any(|event| matches!(event, SinkEvent::GpdCommand {
+            assert!(iter::from_fn(|| sink.take_event()).any(|event| matches!(event, sink::Event::GpdCommand {
                 command_id: cmd::ATTRIBUTE_REPORTING,
                 device_id:  _,
                 gpd_id:     _,
@@ -200,13 +200,13 @@ mod tests {
                     &from_proxy(server_cmd::NOTIFICATION, vectors::NOTIFICATION_RX_AFTER_TX_PROXY_INFO),
                     30
                 ),
-                Ok((zcl_status::SUCCESS, Some(SinkOutcome::Translated)))
+                Ok((zcl_status::SUCCESS, Some(sink::Outcome::Translated)))
             );
             assert_eq!(assert_some!(sink.take_command()).translation.command_id, 0x02);
             let mac = assert_ok!(parse_mac(vectors::GPDF_L3_TOGGLE));
             let frame =
                 assert_ok!(parse(assert_some!(vectors::GPDF_L3_TOGGLE.get(mac.payload_offset..)), mac.seq, None));
-            assert_eq!(sink.on_gpdf(&mut aes, &frame, 40), SinkOutcome::Translated);
+            assert_eq!(sink.on_gpdf(&mut aes, &frame, 40), sink::Outcome::Translated);
             assert_eq!(sink.entries().first().map(|entry| entry.frame_counter), Some(0x13));
 
             sink.exit_commissioning();
@@ -237,7 +237,7 @@ mod tests {
             let payload = assert_some!(encode::<96, _>(|out| notification.encode(out)));
             assert_eq!(
                 sink.on_server_command(&mut aes, &from_proxy(server_cmd::COMMISSIONING_NOTIFICATION, &payload), 10),
-                Ok((zcl_status::SUCCESS, Some(SinkOutcome::CommissioningReplySent)))
+                Ok((zcl_status::SUCCESS, Some(sink::Outcome::CommissioningReplySent)))
             );
             let tx = assert_some!(sink.poll(10)).tx;
             assert_eq!(
@@ -262,17 +262,15 @@ mod tests {
             exit_mode,
         },
         commissioning::{
+            self,
             ApplicationInfo,
             AttributeReport,
-            CommissioningPayload,
-            CommissioningReply,
-            CommissioningSecurity,
             MultiClusterReport,
             channel_configuration,
             channel_request,
             encode_channel_configuration,
         },
-        frame::{FrameType, GpdfParams, parse, parse_mac},
+        frame::{self, GpdfParams, parse, parse_mac},
         security::{self, DEFAULT_TC_LINK_KEY, Direction, WrappedKey},
         types::{CommunicationMode, GpdId, KeyType, SecurityLevel, cmd},
     };
@@ -283,10 +281,10 @@ mod tests {
     const LINK: GppGpdLink = GppGpdLink(0xE8);
 
     /// The Commissioning payload of the zigpy test sensor.
-    fn sensor_commissioning() -> Option<CommissioningPayload> {
+    fn sensor_commissioning() -> Option<commissioning::Payload> {
         let (key, mic_bytes) = vectors::COMMISSIONING_WRAPPED_KEY.split_first_chunk::<16>()?;
         let mic = u32::from_le_bytes(*mic_bytes.first_chunk::<4>()?);
-        Some(CommissioningPayload {
+        Some(commissioning::Payload {
             app_info:               Some(ApplicationInfo {
                 manufacturer_id: Some(0x6D6B),
                 model_id: Some(0xF300),
@@ -297,7 +295,7 @@ mod tests {
             mac_seq_num_capability: true,
             pan_id_request:         false,
             rx_on_capability:       false,
-            security:               Some(CommissioningSecurity {
+            security:               Some(commissioning::Security {
                 key:              Some((*key, Some(mic))),
                 key_type:         KeyType::IndividualKey,
                 level:            SecurityLevel::Encrypted,
@@ -323,7 +321,7 @@ mod tests {
         GpdfParams {
             auto_commissioning: false,
             frame_counter,
-            frame_type: FrameType::Data,
+            frame_type: frame::Kind::Data,
             individual_key: true,
             rx_after_tx,
             security_level: SecurityLevel::Encrypted,
@@ -382,14 +380,14 @@ mod tests {
             ..ApplicationInfo::default()
         });
         assert_eq!(encode::<64, _>(|out| payload.encode(out)).as_deref(), Some(vectors::COMMISSIONING_SWITCH_L3));
-        assert_eq!(CommissioningPayload::decode(vectors::COMMISSIONING_SWITCH_L3), Ok(payload));
+        assert_eq!(commissioning::Payload::decode(vectors::COMMISSIONING_SWITCH_L3), Ok(payload));
     }
 
     #[test]
     fn commissioning_payload_matches_zigpy() {
         let payload = assert_some!(sensor_commissioning());
         assert_eq!(encode::<64, _>(|out| payload.encode(out)).as_deref(), Some(vectors::COMMISSIONING_SENSOR_L3));
-        assert_eq!(CommissioningPayload::decode(vectors::COMMISSIONING_SENSOR_L3), Ok(payload));
+        assert_eq!(commissioning::Payload::decode(vectors::COMMISSIONING_SENSOR_L3), Ok(payload));
     }
 
     #[test]
@@ -414,7 +412,7 @@ mod tests {
 
     #[test]
     fn commissioning_reply_and_channel_payloads_match_zigpy() {
-        let reply = assert_ok!(CommissioningReply::decode(vectors::COMMISSIONING_REPLY_ZIGPY));
+        let reply = assert_ok!(commissioning::Reply::decode(vectors::COMMISSIONING_REPLY_ZIGPY));
         assert_eq!(reply.pan_id, None);
         assert_eq!(reply.key, None);
         assert_eq!(reply.security_level, SecurityLevel::Encrypted);

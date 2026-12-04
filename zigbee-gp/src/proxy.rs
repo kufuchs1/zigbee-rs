@@ -37,9 +37,9 @@ use crate::{
         status,
     },
     codec::{Reader, Writer},
-    counter::{self, CounterPolicy, DEFAULT_EXACT_COUNTER_BURST, DEFAULT_EXACT_COUNTER_REFILL_MS, ExactBudget},
+    counter::{self, DEFAULT_EXACT_COUNTER_BURST, DEFAULT_EXACT_COUNTER_REFILL_MS, ExactBudget},
     dup::{DUPLICATE_TIMEOUT_MS, DuplicateFilter},
-    frame::{self, FrameType, Gpdf},
+    frame::{self, Gpdf},
     security::{self, Direction, GpdPayload},
     types::{
         ApplicationId,
@@ -116,7 +116,7 @@ pub const DEFAULT_TX_QUEUE_LIFETIME_MS: u32 = 10_000;
 /// `GP_RX_OFFSET_USEC` 20500 from the RX time stamp.
 pub const GP_TX_OFFSET_US: u32 = 20_000;
 
-/// Default [`ProxyConfig::counter_persist_stride`].
+/// Default [`Config::counter_persist_stride`].
 pub const DEFAULT_COUNTER_PERSIST_STRIDE: u32 = 64;
 
 /// Options of a Proxy Table entry (GP 1.1 Table 39): `EntryActive`.
@@ -172,13 +172,8 @@ const EXCELLENT: u32 = 3;
 
 /// Proxy configuration selected by the product.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime names `proxy::ProxyConfig` and builds it with struct update syntax from `DEFAULT`; the \
-              rename and a builder belong to a follow-up change"
-)]
 #[non_exhaustive]
-pub struct ProxyConfig {
+pub struct Config {
     /// Persist a protected GPD's frame counter only after it advanced by
     /// this many values since the last persisted value, and on
     /// [`Proxy::restore`] skip it ahead by `stride - 1`: every counter
@@ -208,12 +203,12 @@ pub struct ProxyConfig {
     pub tx_queue_lifetime_ms:           u32,
 }
 
-impl Default for ProxyConfig {
+impl Default for Config {
     #[inline]
     fn default() -> Self { Self::DEFAULT }
 }
 
-impl ProxyConfig {
+impl Config {
     /// The defaults, usable in constants.
     pub const DEFAULT: Self = Self {
         counter_persist_stride:         DEFAULT_COUNTER_PERSIST_STRIDE,
@@ -316,14 +311,13 @@ impl SinkGroup {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[expect(
-    clippy::module_name_repetitions,
     clippy::partial_pub_fields,
     clippy::struct_excessive_bools,
-    reason = "zigbee-runtime and kufuchs1/pmg24_rust name `proxy::ProxyEntry` and read and set the Proxy Table \
+    reason = "zigbee-runtime and kufuchs1/pmg24_rust name `proxy::Entry` and read and set the Proxy Table \
               options (the one-bit flags of GP 1.1 Table 39) by field, while the counter persistence state stays \
               private; the rename and accessors belong to a follow-up change"
 )]
-pub struct ProxyEntry {
+pub struct Entry {
     /// `EntryActive`.
     pub active:                 bool,
     /// Assigned alias.
@@ -366,7 +360,7 @@ pub struct ProxyEntry {
     pub valid:                  bool,
 }
 
-impl ProxyEntry {
+impl Entry {
     /// The alias used for groupcast forwarding of this GPD.
     #[inline]
     #[must_use = "the alias is only computed"]
@@ -863,7 +857,7 @@ pub struct Proxy<const N: usize, const Q: usize> {
     /// The commissioning window elapsed and the owner was not told yet.
     commissioning_timed_out: bool,
     /// The product's configuration.
-    config:                  ProxyConfig,
+    config:                  Config,
     /// The table changed and the owner was not told yet.
     dirty:                   bool,
     /// Received GPDFs, for the duplicate filter.
@@ -877,7 +871,7 @@ pub struct Proxy<const N: usize, const Q: usize> {
     /// Forwarding counters.
     stats:                   ForwardStats,
     /// The Proxy Table.
-    table:                   heapless::Vec<ProxyEntry, N>,
+    table:                   heapless::Vec<Entry, N>,
 }
 
 impl<const N: usize, const Q: usize> Proxy<N, Q> {
@@ -962,7 +956,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             index
         } else {
             let index = self.table.len();
-            self.table.push(ProxyEntry::new(pairing.gpd_id)).or(Err(Error::BufferFull))?;
+            self.table.push(Entry::new(pairing.gpd_id)).or(Err(Error::BufferFull))?;
             index
         };
         let stride = self.config.counter_persist_stride.max(1);
@@ -1128,7 +1122,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         } else if header.rx_after_tx {
             (DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE), None)
         } else {
-            let alias = self.entry(gpd).map_or_else(|| derive_alias(gpd), ProxyEntry::alias);
+            let alias = self.entry(gpd).map_or_else(|| derive_alias(gpd), Entry::alias);
             (
                 DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE),
                 Some((alias, alias_seq::derive(frame.mac_seq, alias_seq::COMMISSIONING_NOTIFICATION))),
@@ -1160,11 +1154,11 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// Active configuration.
     #[inline]
     #[must_use = "the configuration is only read"]
-    pub const fn config(&self) -> &ProxyConfig { &self.config }
+    pub const fn config(&self) -> &Config { &self.config }
 
     /// The frame counter persistence policy of the configuration.
-    const fn counter_policy(&self) -> CounterPolicy {
-        CounterPolicy {
+    const fn counter_policy(&self) -> counter::Policy {
+        counter::Policy {
             exact_burst:     self.config.exact_counter_burst,
             exact_refill_ms: self.config.exact_counter_refill_ms,
             stride:          if self.config.counter_persist_stride == 0 {
@@ -1196,13 +1190,13 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// Proxy Table entries.
     #[inline]
     #[must_use = "the table is only read"]
-    pub fn entries(&self) -> &[ProxyEntry] { &self.table }
+    pub fn entries(&self) -> &[Entry] { &self.table }
 
     /// The Proxy Table entry of `gpd`.
-    fn entry(&self, gpd: &GpdId) -> Option<&ProxyEntry> { self.table.iter().find(|entry| entry.gpd_id.matches(gpd)) }
+    fn entry(&self, gpd: &GpdId) -> Option<&Entry> { self.table.iter().find(|entry| entry.gpd_id.matches(gpd)) }
 
     /// The Proxy Table entry of `gpd`, to change it.
-    fn entry_mut(&mut self, gpd: &GpdId) -> Option<&mut ProxyEntry> {
+    fn entry_mut(&mut self, gpd: &GpdId) -> Option<&mut Entry> {
         self.table.iter_mut().find(|entry| entry.gpd_id.matches(gpd))
     }
 
@@ -1240,7 +1234,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// Create an empty proxy.
     #[inline]
     #[must_use = "the proxy is only built"]
-    pub const fn new(config: ProxyConfig) -> Self {
+    pub const fn new(config: Config) -> Self {
         Self {
             commissioning: None,
             commissioning_timed_out: false,
@@ -1492,7 +1486,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         let clear = self.decrypt(aes, frame, found);
         let command_id = clear.as_ref().and_then(|payload| payload.first().copied());
         let commissioning_cmd =
-            command_id.is_some_and(cmd::is_commissioning) || header.frame_type == FrameType::Maintenance;
+            command_id.is_some_and(cmd::is_commissioning) || header.frame_type == frame::Kind::Maintenance;
 
         if self.commissioning.is_some() && (clear.is_none() || commissioning_cmd || header.auto_commissioning) {
             if gpd.is_reserved() && command_id != Some(cmd::CHANNEL_REQUEST) {
@@ -1693,7 +1687,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// The GP Proxy Table Response to a GP Proxy Table Request from `dst`.
     fn proxy_table_response(&self, dst: u16, request: &ProxyTableRequest) -> Result<GpTx> {
         let total = u8::try_from(self.table.len()).unwrap_or(u8::MAX);
-        let (response_status, start, listed): (u8, u8, &[ProxyEntry]) = match *request {
+        let (response_status, start, listed): (u8, u8, &[Entry]) = match *request {
             ProxyTableRequest::ByGpdId(id) => self
                 .entry(&id)
                 .map_or((status::NOT_FOUND, 0xFF, &[]), |entry| (status::SUCCESS, 0xFF, slice::from_ref(entry))),
@@ -1862,7 +1856,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     ///
     /// [`Error::BufferFull`] when the Proxy Table is full.
     #[inline]
-    pub fn restore(&mut self, mut entry: ProxyEntry) -> Result<()> {
+    pub fn restore(&mut self, mut entry: Entry) -> Result<()> {
         if entry.security_level.is_protected() {
             entry.frame_counter = self.counter_policy().restore_floor(entry.persisted_counter, entry.counter_exact);
         }
@@ -1878,7 +1872,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
 
     /// Replace the configuration (product policy).
     #[inline]
-    pub const fn set_config(&mut self, config: ProxyConfig) { self.config = config; }
+    pub const fn set_config(&mut self, config: Config) { self.config = config; }
 
     /// Update this node's NWK address (after join / rejoin / conflict).
     #[inline]
@@ -1972,7 +1966,7 @@ mod tests {
     const L3_SHARED: [u8; 15] =
         [0x8C, 0x18, 0x21, 0x43, 0x65, 0x87, 0x02, 0x00, 0x00, 0x00, 0x83, 0xCA, 0x43, 0x24, 0xDD];
     /// Batched counter persistence only (the original behaviour).
-    const BATCHED: ProxyConfig = ProxyConfig { exact_counter_burst: 0, ..ProxyConfig::DEFAULT };
+    const BATCHED: Config = Config { exact_counter_burst: 0, ..Config::DEFAULT };
     /// The counter persistence stride of the default configuration.
     const STRIDE: u32 = DEFAULT_COUNTER_PERSIST_STRIDE;
 
@@ -2056,14 +2050,14 @@ mod tests {
     }
 
     /// A proxy paired by ZHA with `SRC` at frame counter `counter`.
-    fn paired_proxy(counter: u32) -> Option<TestProxy> { paired_proxy_with(ProxyConfig::default(), counter) }
+    fn paired_proxy(counter: u32) -> Option<TestProxy> { paired_proxy_with(Config::default(), counter) }
 
     /// A paired proxy with batched counter persistence only.
     fn batched_proxy(counter: u32) -> Option<TestProxy> { paired_proxy_with(BATCHED, counter) }
 
     /// A proxy with `config`, paired by ZHA with `SRC` at frame counter
     /// `counter`.
-    fn paired_proxy_with(config: ProxyConfig, counter: u32) -> Option<TestProxy> {
+    fn paired_proxy_with(config: Config, counter: u32) -> Option<TestProxy> {
         let mut proxy = TestProxy::new(config);
         proxy.set_own_nwk(0x1234);
         let mut reply = None;
@@ -2088,7 +2082,7 @@ mod tests {
     /// Encrypted GPDF of `SRC` with `KEY_C0`, NWK part (no MAC header).
     fn secure_command(counter: u32, rx_after_tx: bool, command: u8, payload: &[u8]) -> Result<heapless::Vec<u8, 64>> {
         let params = GpdfParams {
-            frame_type: FrameType::Data,
+            frame_type: frame::Kind::Data,
             auto_commissioning: false,
             src_id: Some(SRC),
             security_level: SecurityLevel::Encrypted,
@@ -2155,11 +2149,11 @@ mod tests {
     }
 
     /// A fresh (rebooted) proxy restored from `flash`.
-    fn reboot(config: ProxyConfig, flash: &Flash) -> Option<TestProxy> {
+    fn reboot(config: Config, flash: &Flash) -> Option<TestProxy> {
         let mut rebooted = TestProxy::new(config);
         rebooted.set_own_nwk(0x1234);
         for (bytes, exact) in flash.iter().map(|record| (record.0.as_slice(), record.1)) {
-            let (entry, used) = ProxyEntry::decode(bytes).ok()?;
+            let (entry, used) = Entry::decode(bytes).ok()?;
             assert_eq!(used, bytes.len());
             rebooted.restore(entry.with_counter_exact(exact)).ok()?;
         }
@@ -2199,7 +2193,7 @@ mod tests {
         assert_eq!(attr_type, 0x43);
         let body = usize::from(u16::from_le_bytes(*assert_some!(out.first_chunk::<2>())));
         assert_eq!(len, body.strict_add(2));
-        let (entry, used) = assert_ok!(ProxyEntry::decode(assert_some!(out.get(2..len))));
+        let (entry, used) = assert_ok!(Entry::decode(assert_some!(out.get(2..len))));
         assert_eq!(used, body);
         assert_eq!(entry.gpd_id, GpdId::SrcId(SRC));
         assert_eq!(proxy.read_attribute(attr::GP_LINK_KEY, &mut out), Ok(None));
@@ -2209,9 +2203,9 @@ mod tests {
 
     #[test]
     fn proxy_table_response_fits_one_unfragmented_frame() {
-        let mut proxy = TestProxy::new(ProxyConfig::default());
+        let mut proxy = TestProxy::new(Config::default());
         for src in 0x1000_u32..0x1004 {
-            let mut entry = ProxyEntry::new(GpdId::SrcId(src));
+            let mut entry = Entry::new(GpdId::SrcId(src));
             entry.security_level = SecurityLevel::Encrypted;
             entry.key_type = KeyType::IndividualKey;
             entry.key = Some(KEY_C0);
@@ -2264,7 +2258,7 @@ mod tests {
     fn wrong_key_and_unpaired_are_dropped() {
         let mut aes = SoftwareAesProvider::new();
         let frame = assert_ok!(parse(&L3_SHARED, 0x20, None));
-        let mut unpaired = TestProxy::new(ProxyConfig::default());
+        let mut unpaired = TestProxy::new(Config::default());
         assert_eq!(unpaired.on_gpdf(&mut aes, &frame, GppGpdLink(0), 0), GpdfOutcome::Dropped(DropReason::NoEntry));
         let mut wrong_key = assert_some!(paired_proxy(0));
         assert_some!(wrong_key.table.first_mut()).key = Some([0; 16]);
@@ -2284,7 +2278,7 @@ mod tests {
         // 0x00.
         let msdu = [0x0C, 0x78, 0x56, 0x34, 0x12, 0xE0, 0x02, 0x00];
         let frame = assert_ok!(parse(&msdu, 7, None));
-        let mut proxy = TestProxy::new(ProxyConfig::default());
+        let mut proxy = TestProxy::new(Config::default());
         proxy.set_own_nwk(0x1234);
         assert_eq!(
             proxy.on_gpdf(&mut aes, &frame, GppGpdLink(0), 0),
@@ -2323,7 +2317,7 @@ mod tests {
 
     #[test]
     fn commissioning_window_expires() {
-        let mut proxy = TestProxy::new(ProxyConfig::default());
+        let mut proxy = TestProxy::new(Config::default());
         let mut reply = None;
         let enter = assert_ok!(zha_pcm(true));
         assert_ok!(proxy.on_client_command(0, client_cmd::PROXY_COMMISSIONING_MODE, &enter, 100, &mut reply));
@@ -2341,7 +2335,7 @@ mod tests {
 
     #[test]
     fn commissioning_window_replaced_then_left_on_first_pairing() {
-        let mut proxy = TestProxy::new(ProxyConfig::default());
+        let mut proxy = TestProxy::new(Config::default());
         proxy.set_own_nwk(0x1234);
         let mut reply = None;
         let pcm_cmd = client_cmd::PROXY_COMMISSIONING_MODE;
@@ -2367,7 +2361,7 @@ mod tests {
 
     #[test]
     fn elapsed_window_is_a_timeout_not_a_replacement() {
-        let mut proxy = TestProxy::new(ProxyConfig::default());
+        let mut proxy = TestProxy::new(Config::default());
         let mut reply = None;
         let pcm_cmd = client_cmd::PROXY_COMMISSIONING_MODE;
         let ten_seconds = assert_ok!(pcm(true, 0, Some(10)));
@@ -2576,7 +2570,7 @@ mod tests {
 
     #[test]
     fn stride_one_restores_the_exact_counter() {
-        let mut proxy = TestProxy::new(ProxyConfig { counter_persist_stride: 1, ..ProxyConfig::default() });
+        let mut proxy = TestProxy::new(Config { counter_persist_stride: 1, ..Config::default() });
         proxy.set_own_nwk(0x1234);
         assert_ok!(pair(&mut proxy, &assert_ok!(zha_pairing(1000))));
         assert!(proxy.take_dirty());
@@ -2731,7 +2725,7 @@ mod tests {
     #[test]
     fn encoded_layout_locates_id_and_counter() {
         let mut buf = [0_u8; MAX_ENTRY_ENCODED_LEN];
-        let mut entry = ProxyEntry::new(GpdId::Ieee { endpoint: 9, ieee: [1, 2, 3, 4, 5, 6, 7, 8] });
+        let mut entry = Entry::new(GpdId::Ieee { endpoint: 9, ieee: [1, 2, 3, 4, 5, 6, 7, 8] });
         entry.assigned_alias = Some(0x1234);
         entry.security_level = SecurityLevel::Encrypted;
         entry.key_type = KeyType::IndividualKey;
@@ -2739,19 +2733,19 @@ mod tests {
         entry.frame_counter = 0xDEAD_BEEF;
         entry.derived_group = true;
         let entry_len = assert_ok!(entry.encode(&mut buf));
-        let (entry_id, entry_counter) = assert_ok!(ProxyEntry::encoded_layout(assert_some!(buf.get(..entry_len))));
+        let (entry_id, entry_counter) = assert_ok!(Entry::encoded_layout(assert_some!(buf.get(..entry_len))));
         assert_eq!(buf.get(entry_id), Some(&[1, 2, 3, 4, 5, 6, 7, 8, 9][..]));
         let counter_at = assert_some!(entry_counter);
         let counter_end = counter_at.strict_add(4);
         assert_eq!(buf.get(counter_at..counter_end), Some(0xDEAD_BEEF_u32.to_le_bytes().as_slice()));
         let short = assert_some!(buf.get(..counter_end.strict_sub(1)));
-        assert_eq!(ProxyEntry::encoded_layout(short), Err(Error::Truncated));
+        assert_eq!(Entry::encoded_layout(short), Err(Error::Truncated));
 
         // Unsecured, no MAC sequence capability: no counter.
-        let mut plain = ProxyEntry::new(GpdId::SrcId(0x0102_0304));
+        let mut plain = Entry::new(GpdId::SrcId(0x0102_0304));
         plain.derived_group = true;
         let plain_len = assert_ok!(plain.encode(&mut buf));
-        let (plain_id, plain_counter) = assert_ok!(ProxyEntry::encoded_layout(assert_some!(buf.get(..plain_len))));
+        let (plain_id, plain_counter) = assert_ok!(Entry::encoded_layout(assert_some!(buf.get(..plain_len))));
         assert_eq!(buf.get(plain_id), Some(0x0102_0304_u32.to_le_bytes().as_slice()));
         assert_eq!(plain_counter, None);
 
@@ -2759,7 +2753,7 @@ mod tests {
         plain.mac_seq_cap = true;
         plain.frame_counter = 77;
         let sequenced_len = assert_ok!(plain.encode(&mut buf));
-        let (_, sequenced_counter) = assert_ok!(ProxyEntry::encoded_layout(assert_some!(buf.get(..sequenced_len))));
+        let (_, sequenced_counter) = assert_ok!(Entry::encoded_layout(assert_some!(buf.get(..sequenced_len))));
         let sequenced_at = assert_some!(sequenced_counter);
         assert_eq!(buf.get(sequenced_at..sequenced_at.strict_add(4)), Some(77_u32.to_le_bytes().as_slice()));
     }
@@ -2769,7 +2763,7 @@ mod tests {
         let mut proxy = assert_some!(paired_proxy(5));
         let mut buf = [0_u8; MAX_ENTRY_ENCODED_LEN];
         let len = assert_ok!(assert_some!(proxy.entries().first()).encode(&mut buf));
-        let (entry, used) = assert_ok!(ProxyEntry::decode(assert_some!(buf.get(..len))));
+        let (entry, used) = assert_ok!(Entry::decode(assert_some!(buf.get(..len))));
         assert_eq!(used, len);
         // The counter mode is stored next to the entry, not in it.
         assert!(!entry.counter_exact());
@@ -2801,7 +2795,7 @@ mod tests {
         let (command_id, payload) = assert_some!(gp_command(assert_some!(reply).frame));
         assert_eq!(command_id, server_cmd::PROXY_TABLE_RESPONSE);
         assert_eq!(payload.get(..4), Some(&[0x00, 1, 0, 1][..]));
-        let (entry, _) = assert_ok!(ProxyEntry::decode(assert_some!(payload.get(4..))));
+        let (entry, _) = assert_ok!(Entry::decode(assert_some!(payload.get(4..))));
         assert_eq!(entry.gpd_id, GpdId::SrcId(SRC));
     }
 
@@ -2829,7 +2823,7 @@ mod tests {
     fn basic_proxy_rejects_ieee_addressed_gpdfs() {
         let ieee = [0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE];
         let frame = assert_ok!(parse(&[0x8C, 0x02, 0x0B, cmd::TOGGLE], 7, Some(ieee)));
-        let mut proxy = TestProxy::new(ProxyConfig::default());
+        let mut proxy = TestProxy::new(Config::default());
         assert_eq!(
             proxy.on_gpdf(&mut SoftwareAesProvider::new(), &frame, GppGpdLink(0xC0), 0),
             GpdfOutcome::Dropped(DropReason::UnsupportedApplicationId)

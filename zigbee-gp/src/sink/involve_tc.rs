@@ -13,7 +13,7 @@
 //!
 //! While set, GP Sink Commissioning Mode is answered with `UNSUP_COMMAND`, the
 //! local commissioning API fails and GPD Commissioning frames are dropped
-//! with [`SinkDrop::InvolveTc`](super::SinkDrop::InvolveTc).
+//! with [`Discard::InvolveTc`](super::Discard::InvolveTc).
 //!
 //! Difference from `gecko_sdk`: a sink that is itself the network's Trust
 //! Center (the ZRHP NCP) is not stopped by the bit. The Trust Center is

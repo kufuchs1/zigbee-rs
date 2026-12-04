@@ -10,8 +10,8 @@ mod ncp_capacity_tests;
 #[cfg(test)] mod verify_key_provider_tests;
 
 use crate::attributes::{
+    self,
     ApplicationLinkKeyRequestPolicy,
-    BdbAttributes,
     TrustCenterInstallCodePolicy,
     TrustCenterLinkKeyRequestPolicy,
 };
@@ -47,16 +47,11 @@ const CONFIRM_KEY_SECURITY_FAIL: u8 = 0xAD;
 /// Where a device's link key came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to a \
-              follow-up change"
-)]
-#[expect(
     clippy::exhaustive_enums,
     reason = "zigbee-runtime's Trust Center store and the PMG24 coordinator (kufuchs1/pmg24_rust) map every origin to \
               its persisted code without a wildcard arm"
 )]
-pub enum TrustCenterKeyOrigin {
+pub enum KeyOrigin {
     /// A key the application provisioned for the device.
     ApplicationProvisioned,
     /// The default global Trust Center link key (`ZigBeeAlliance09`).
@@ -86,13 +81,8 @@ pub enum TrustCenterKeyOrigin {
 /// Verification state of a device's link key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to a \
-              follow-up change"
-)]
 #[non_exhaustive]
-pub enum TrustCenterKeyAttributes {
+pub enum KeyAttributes {
     /// Admitted with the key, which is not verified yet.
     Provisional = 0x00,
     /// The key is installed but not verified.
@@ -101,23 +91,22 @@ pub enum TrustCenterKeyAttributes {
     Verified    = 0x02,
 }
 
-impl From<TrustCenterKeyAttributes> for u8 {
+impl From<KeyAttributes> for u8 {
     /// The key attribute code of the Trust Center table.
     #[inline]
-    fn from(value: TrustCenterKeyAttributes) -> Self {
+    fn from(value: KeyAttributes) -> Self {
         match value {
-            TrustCenterKeyAttributes::Provisional => 0x00,
-            TrustCenterKeyAttributes::Unverified => 0x01,
-            TrustCenterKeyAttributes::Verified => 0x02,
+            KeyAttributes::Provisional => 0x00,
+            KeyAttributes::Unverified => 0x01,
+            KeyAttributes::Verified => 0x02,
         }
     }
 }
 
 /// One device in the Trust Center table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime names it; the rename belongs to a follow-up change")]
 #[non_exhaustive]
-pub struct TrustCenterDevice {
+pub struct Device {
     /// Whether the slot holds an admitted device.
     pub active: bool,
     /// The device's IEEE address.
@@ -126,9 +115,9 @@ pub struct TrustCenterDevice {
     /// (`bdbTrustCenterNodeJoinTimeout`); 0 without a running exchange.
     pub join_timeout_remaining_secs: u8,
     /// Verification state of [`Self::link_key`].
-    pub key_attributes: TrustCenterKeyAttributes,
+    pub key_attributes: KeyAttributes,
     /// Where [`Self::link_key`] came from.
-    pub key_origin: TrustCenterKeyOrigin,
+    pub key_origin: KeyOrigin,
     /// The committed link key of the device.
     pub link_key: AesKey,
     /// IEEE address of the device's parent.
@@ -137,7 +126,7 @@ pub struct TrustCenterDevice {
     pub short_address: ShortAddress,
 }
 
-impl TrustCenterDevice {
+impl Device {
     /// Whether the device finished its admission: no exchange deadline is
     /// running and its location (parent, unicast short address) is known.
     fn has_completed_admission(&self) -> bool {
@@ -152,27 +141,24 @@ impl TrustCenterDevice {
     const fn has_verified_replacement_key(&self) -> bool {
         matches!(
             (self.key_origin, self.key_attributes),
-            (
-                TrustCenterKeyOrigin::GeneratedUnique | TrustCenterKeyOrigin::EzspHashed,
-                TrustCenterKeyAttributes::Verified
-            )
+            (KeyOrigin::GeneratedUnique | KeyOrigin::EzspHashed, KeyAttributes::Verified)
         )
     }
 
     /// The Trust Center knows the device's link key.
     #[inline]
     #[must_use = "the key's state is only read"]
-    pub fn link_key_known(&self) -> bool { self.key_origin != TrustCenterKeyOrigin::Unknown }
+    pub fn link_key_known(&self) -> bool { self.key_origin != KeyOrigin::Unknown }
 
     /// A newly provisioned device with `link_key` and no known location.
     #[inline]
     #[must_use = "the device is only built"]
-    pub const fn new(ieee_address: IeeeAddress, link_key: AesKey, key_origin: TrustCenterKeyOrigin) -> Self {
+    pub const fn new(ieee_address: IeeeAddress, link_key: AesKey, key_origin: KeyOrigin) -> Self {
         Self {
             active: true,
             ieee_address,
             join_timeout_remaining_secs: 0,
-            key_attributes: TrustCenterKeyAttributes::Provisional,
+            key_attributes: KeyAttributes::Provisional,
             key_origin,
             link_key,
             parent_address: [0_u8; 8],
@@ -199,7 +185,7 @@ impl TrustCenterDevice {
     /// It with `key_attributes` set to `value`.
     #[inline]
     #[must_use = "the value is only built"]
-    pub const fn with_key_attributes(mut self, value: TrustCenterKeyAttributes) -> Self {
+    pub const fn with_key_attributes(mut self, value: KeyAttributes) -> Self {
         self.key_attributes = value;
         self
     }
@@ -225,17 +211,16 @@ impl TrustCenterDevice {
 /// attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime names it; the rename belongs to a follow-up change")]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "BDB v3.0.1 Table 5 defines these as independent boolean attributes, which zigbee-runtime sets one by one"
 )]
-pub struct TrustCenterPolicy {
+pub struct Policy {
     /// Admit a standard secured rejoin of a device this Trust Center has
     /// not admitted (not in its table, or without a known location): the
     /// device proved the current network key, since its parent decrypted the
     /// network-secured Rejoin Request. It is registered with its link key
-    /// [`TrustCenterKeyOrigin::Unknown`] (a key already in the table stays):
+    /// [`KeyOrigin::Unknown`] (a key already in the table stays):
     /// network-level membership without APS standing, and no key exchange
     /// (it could not complete one). `EmberZNet` admits such rejoins too; it
     /// keeps devices of a restored network that carries no per-device keys
@@ -259,11 +244,11 @@ pub struct TrustCenterPolicy {
     pub use_whitelist:            bool,
 }
 
-impl TrustCenterPolicy {
+impl Policy {
     /// The policy the BDB `attributes` select.
     #[inline]
     #[must_use = "the policy is only built"]
-    pub const fn from_attributes(attributes: &BdbAttributes) -> Self {
+    pub const fn from_attributes(attributes: &attributes::Set) -> Self {
         Self {
             admit_secured_rejoins:    attributes.trust_center_admit_secured_rejoins,
             allow_joins:              attributes.trust_center_allow_joins,
@@ -287,9 +272,8 @@ impl TrustCenterPolicy {
 
 /// What the runtime has to do after a Trust Center decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime names it; the rename belongs to a follow-up change")]
 #[non_exhaustive]
-pub enum TrustCenterAction {
+pub enum Action {
     /// Answer a Verify-Key with a Confirm-Key of `status`.
     ConfirmKey {
         /// The device that sent the Verify-Key.
@@ -348,12 +332,7 @@ pub enum TrustCenterAction {
 /// Why the Trust Center refused an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to a \
-              follow-up change"
-)]
-pub enum TrustCenterError {
+pub enum Error {
     /// The platform AES engine failed while hashing or deriving a key. The
     /// operation is rejected; there is no software fall-back.
     CipherFailure,
@@ -371,15 +350,10 @@ pub enum TrustCenterError {
 
 /// The Trust Center's device table with the replacement keys awaiting
 /// Verify-Key.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and the PMG24 coordinator (kufuchs1/pmg24_rust) name it; the rename belongs to a \
-              follow-up change"
-)]
-pub struct TrustCenterTable {
+pub struct Table {
     /// Committed admission/current keys. A generated replacement stays out of
     /// this table until Verify-Key proves that the joining device received it.
-    devices:               [Option<TrustCenterDevice>; MAX_TRUST_CENTER_DEVICES],
+    devices:               [Option<Device>; MAX_TRUST_CENTER_DEVICES],
     /// One bit per device slot: whether `pending_link_keys` holds a
     /// replacement for it.
     pending_link_key_mask: [u32; PENDING_MASK_WORDS],
@@ -387,15 +361,15 @@ pub struct TrustCenterTable {
     pending_link_keys:     [AesKey; MAX_TRUST_CENTER_DEVICES],
 }
 
-impl TrustCenterTable {
+impl Table {
     /// Admit the device of `indication` and hand it the network key under
     /// its link key, requiring a link-key update where the policy or a
     /// pending replacement says so.
     fn admit_with_network_key(
         &mut self,
-        policy: TrustCenterPolicy,
+        policy: Policy,
         indication: apsme::UpdateDeviceIndication,
-    ) -> Result<TrustCenterAction, TrustCenterError> {
+    ) -> Result<Action, Error> {
         let index = self.ensure_default_device_index(indication.device_address)?;
         let replacement_pending = self.has_pending_link_key(index);
         let device = self.device_at_mut(index)?;
@@ -403,7 +377,7 @@ impl TrustCenterTable {
             replacement_pending || (policy.require_link_key_update && !device.has_verified_replacement_key());
         let timeout = if require_link_key_update { policy.join_timeout_secs.max(1) } else { 0 };
         update_location(device, indication, timeout);
-        Ok(TrustCenterAction::TransportNetworkKey {
+        Ok(Action::TransportNetworkKey {
             device_address: indication.device_address,
             device_short_address: indication.device_short_address,
             link_key: device.link_key,
@@ -428,13 +402,13 @@ impl TrustCenterTable {
     /// The admitted device with IEEE address `address`.
     #[inline]
     #[must_use = "the device is only read"]
-    pub fn device(&self, address: &IeeeAddress) -> Option<&TrustCenterDevice> {
+    pub fn device(&self, address: &IeeeAddress) -> Option<&Device> {
         self.devices().find(|device| device.ieee_address == *address)
     }
 
     /// The device in slot `index`.
-    fn device_at_mut(&mut self, index: usize) -> Result<&mut TrustCenterDevice, TrustCenterError> {
-        self.devices.get_mut(index).and_then(Option::as_mut).ok_or(TrustCenterError::DeviceNotFound)
+    fn device_at_mut(&mut self, index: usize) -> Result<&mut Device, Error> {
+        self.devices.get_mut(index).and_then(Option::as_mut).ok_or(Error::DeviceNotFound)
     }
 
     /// The slot of the admitted device with IEEE address `address`.
@@ -444,53 +418,50 @@ impl TrustCenterTable {
 
     /// The admitted device with IEEE address `address`, for changes.
     #[inline]
-    pub fn device_mut(&mut self, address: &IeeeAddress) -> Option<&mut TrustCenterDevice> {
+    pub fn device_mut(&mut self, address: &IeeeAddress) -> Option<&mut Device> {
         self.devices.iter_mut().flatten().find(|device| device.active && device.ieee_address == *address)
     }
 
     /// The admitted devices.
     #[inline]
-    pub fn devices(&self) -> impl Iterator<Item = &TrustCenterDevice> {
+    pub fn devices(&self) -> impl Iterator<Item = &Device> {
         self.devices.iter().flatten().filter(|device| device.active)
     }
 
     /// The slot of `address`, provisioned with the default global key if the
     /// device is not in the table yet.
-    fn ensure_default_device_index(&mut self, address: IeeeAddress) -> Result<usize, TrustCenterError> {
+    fn ensure_default_device_index(&mut self, address: IeeeAddress) -> Result<usize, Error> {
         if self.device_index(address).is_none() {
-            self.provision_link_key(address, DEFAULT_TC_LINK_KEY, TrustCenterKeyOrigin::DefaultGlobal)?;
+            self.provision_link_key(address, DEFAULT_TC_LINK_KEY, KeyOrigin::DefaultGlobal)?;
         }
-        self.device_index(address).ok_or(TrustCenterError::DeviceTableFull)
+        self.device_index(address).ok_or(Error::DeviceTableFull)
     }
 
     /// A free slot: never used, or of a device that is no longer admitted.
-    fn free_slot(&self) -> Result<usize, TrustCenterError> {
-        self.devices
-            .iter()
-            .position(|slot| slot.is_none_or(|device| !device.active))
-            .ok_or(TrustCenterError::DeviceTableFull)
+    fn free_slot(&self) -> Result<usize, Error> {
+        self.devices.iter().position(|slot| slot.is_none_or(|device| !device.active)).ok_or(Error::DeviceTableFull)
     }
 
     /// Decide on an APS Request-Key of a device.
     ///
     /// # Errors
     ///
-    /// [`TrustCenterError::DeviceNotFound`] for a requester that is not
-    /// admitted, [`TrustCenterError::InvalidAddress`] for an application key
-    /// request without a partner, and [`TrustCenterError::RequestNotPermitted`]
+    /// [`Error::DeviceNotFound`] for a requester that is not
+    /// admitted, [`Error::InvalidAddress`] for an application key
+    /// request without a partner, and [`Error::RequestNotPermitted`]
     /// where the policy or an unknown key forbids the request.
     #[inline]
     pub fn handle_request_key(
         &self,
-        policy: TrustCenterPolicy,
+        policy: Policy,
         indication: apsme::RequestKeyIndication,
         trust_center_address: IeeeAddress,
-    ) -> Result<TrustCenterAction, TrustCenterError> {
-        let device = self.device(&indication.source_address).ok_or(TrustCenterError::DeviceNotFound)?;
+    ) -> Result<Action, Error> {
+        let device = self.device(&indication.source_address).ok_or(Error::DeviceNotFound)?;
         // A device whose key is unknown shares no key with this Trust
         // Center: nothing could reach it (or its partner) securely.
         if !device.link_key_known() {
-            return Err(TrustCenterError::RequestNotPermitted);
+            return Err(Error::RequestNotPermitted);
         }
         match indication.key_type {
             ApsRequestKeyType::TrustCenterLink => {
@@ -498,16 +469,16 @@ impl TrustCenterTable {
                     TrustCenterLinkKeyRequestPolicy::Never => false,
                     TrustCenterLinkKeyRequestPolicy::AnyDevice => true,
                     TrustCenterLinkKeyRequestPolicy::ProvisionalOnly => {
-                        device.key_attributes == TrustCenterKeyAttributes::Provisional
+                        device.key_attributes == KeyAttributes::Provisional
                     },
                 };
                 if !allowed {
-                    return Err(TrustCenterError::RequestNotPermitted);
+                    return Err(Error::RequestNotPermitted);
                 }
-                Ok(TrustCenterAction::GenerateTrustCenterLinkKey { device_address: indication.source_address })
+                Ok(Action::GenerateTrustCenterLinkKey { device_address: indication.source_address })
             },
             ApsRequestKeyType::ApplicationLink => {
-                let responder = indication.partner_address.ok_or(TrustCenterError::InvalidAddress)?;
+                let responder = indication.partner_address.ok_or(Error::InvalidAddress)?;
                 let policy_allows = match policy.application_key_requests {
                     ApplicationLinkKeyRequestPolicy::Never | ApplicationLinkKeyRequestPolicy::AllowListOnly => false,
                     ApplicationLinkKeyRequestPolicy::AnyPair => true,
@@ -516,16 +487,16 @@ impl TrustCenterTable {
                     || self.device(&responder).is_none_or(|partner| !partner.link_key_known())
                     || !policy_allows
                 {
-                    return Err(TrustCenterError::RequestNotPermitted);
+                    return Err(Error::RequestNotPermitted);
                 }
-                Ok(TrustCenterAction::GenerateApplicationLinkKey {
+                Ok(Action::GenerateApplicationLinkKey {
                     initiator_address: indication.source_address,
                     responder_address: responder,
                 })
             },
             // A key type of a later APS revision is not one this Trust Center
             // hands out.
-            _unknown => Err(TrustCenterError::RequestNotPermitted),
+            _unknown => Err(Error::RequestNotPermitted),
         }
     }
 
@@ -534,28 +505,26 @@ impl TrustCenterTable {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterError::InvalidAddress`] for an invalid device or parent
-    /// address, [`TrustCenterError::DeviceTableFull`] when a device to admit
+    /// [`Error::InvalidAddress`] for an invalid device or parent
+    /// address, [`Error::DeviceTableFull`] when a device to admit
     /// finds no free slot.
     #[inline]
     pub fn handle_update_device(
         &mut self,
-        policy: TrustCenterPolicy,
+        policy: Policy,
         indication: apsme::UpdateDeviceIndication,
-    ) -> Result<TrustCenterAction, TrustCenterError> {
+    ) -> Result<Action, Error> {
         validate_device_address(indication.device_address)?;
         validate_device_address(indication.source_address)?;
         match indication.status {
-            ApsUpdateDeviceStatus::DeviceLeft => {
-                Ok(TrustCenterAction::RevokeDevice { device_address: indication.device_address })
-            },
+            ApsUpdateDeviceStatus::DeviceLeft => Ok(Action::RevokeDevice { device_address: indication.device_address }),
             ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin => self.secured_rejoin(policy, indication),
             ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin => {
                 if !policy.allow_joins
                     || (policy.use_whitelist && self.device(&indication.device_address).is_none())
                     || !self.install_code_policy_allows_admission(policy, indication.device_address)
                 {
-                    return Ok(TrustCenterAction::RejectedWithoutCommand { device_address: indication.device_address });
+                    return Ok(Action::RejectedWithoutCommand { device_address: indication.device_address });
                 }
                 // A MAC association comes from a factory-new device: the
                 // unique key this Trust Center generated for an earlier
@@ -568,39 +537,33 @@ impl TrustCenterTable {
                     && self.device(&indication.device_address).is_some_and(|device| {
                         matches!(
                             device.key_origin,
-                            TrustCenterKeyOrigin::GeneratedUnique
-                                | TrustCenterKeyOrigin::EzspHashed
-                                | TrustCenterKeyOrigin::Unknown
+                            KeyOrigin::GeneratedUnique | KeyOrigin::EzspHashed | KeyOrigin::Unknown
                         )
                     })
                 {
-                    self.provision_link_key(
-                        indication.device_address,
-                        DEFAULT_TC_LINK_KEY,
-                        TrustCenterKeyOrigin::DefaultGlobal,
-                    )?;
+                    self.provision_link_key(indication.device_address, DEFAULT_TC_LINK_KEY, KeyOrigin::DefaultGlobal)?;
                 }
                 self.admit_with_network_key(policy, indication)
             },
             ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin => {
                 let known_admitted =
-                    self.device(&indication.device_address).is_some_and(TrustCenterDevice::has_completed_admission);
+                    self.device(&indication.device_address).is_some_and(Device::has_completed_admission);
                 // The network key would go out under a key this Trust Center
                 // does not know: refuse without removing the device, which
                 // keeps its entry (and its parent its child slot) for a
                 // secured rejoin with the current network key.
                 if self.device(&indication.device_address).is_some_and(|device| !device.link_key_known()) {
-                    return Ok(TrustCenterAction::RejectedWithoutCommand { device_address: indication.device_address });
+                    return Ok(Action::RejectedWithoutCommand { device_address: indication.device_address });
                 }
                 if !self.install_code_policy_allows_admission(policy, indication.device_address)
                     || (!known_admitted && !policy.allow_rejoins)
                 {
-                    return Ok(TrustCenterAction::RejectedWithoutCommand { device_address: indication.device_address });
+                    return Ok(Action::RejectedWithoutCommand { device_address: indication.device_address });
                 }
                 self.admit_with_network_key(policy, indication)
             },
             // A status of a later APS revision admits nothing.
-            _unknown => Ok(TrustCenterAction::RejectedWithoutCommand { device_address: indication.device_address }),
+            _unknown => Ok(Action::RejectedWithoutCommand { device_address: indication.device_address }),
         }
     }
 
@@ -609,25 +572,21 @@ impl TrustCenterTable {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterError::DeviceNotFound`] for a device that is not
-    /// admitted, [`TrustCenterError::RequestNotPermitted`] for one that has
+    /// [`Error::DeviceNotFound`] for a device that is not
+    /// admitted, [`Error::RequestNotPermitted`] for one that has
     /// neither a pending replacement nor a verified unique key.
     #[inline]
-    pub fn handle_verify_key<P>(
-        &mut self,
-        aes: &mut P,
-        indication: apsme::VerifyKeyIndication,
-    ) -> Result<TrustCenterAction, TrustCenterError>
+    pub fn handle_verify_key<P>(&mut self, aes: &mut P, indication: apsme::VerifyKeyIndication) -> Result<Action, Error>
     where
         P: ForwardAesProvider,
     {
-        let index = self.device_index(indication.source_address).ok_or(TrustCenterError::DeviceNotFound)?;
+        let index = self.device_index(indication.source_address).ok_or(Error::DeviceNotFound)?;
         let (key, commits_replacement) = if let Some(pending) = self.pending_link_key(index) {
             (pending, true)
         } else {
             let device = self.device_at_mut(index)?;
             if !device.has_verified_replacement_key() {
-                return Err(TrustCenterError::RequestNotPermitted);
+                return Err(Error::RequestNotPermitted);
             }
             (device.link_key, false)
         };
@@ -638,12 +597,12 @@ impl TrustCenterTable {
         if success && commits_replacement {
             let device = self.device_at_mut(index)?;
             device.link_key = key;
-            device.key_origin = TrustCenterKeyOrigin::GeneratedUnique;
-            device.key_attributes = TrustCenterKeyAttributes::Verified;
+            device.key_origin = KeyOrigin::GeneratedUnique;
+            device.key_attributes = KeyAttributes::Verified;
             device.join_timeout_remaining_secs = 0;
             self.clear_pending_link_key(index);
         }
-        Ok(TrustCenterAction::ConfirmKey {
+        Ok(Action::ConfirmKey {
             device_address: indication.source_address,
             status:         if success { CONFIRM_KEY_SUCCESS } else { CONFIRM_KEY_SECURITY_FAIL },
         })
@@ -664,10 +623,10 @@ impl TrustCenterTable {
     /// Whether the install-code policy lets `address` be admitted: install
     /// codes are not required, or it holds an install-code or a verified
     /// unique key.
-    fn install_code_policy_allows_admission(&self, policy: TrustCenterPolicy, address: IeeeAddress) -> bool {
+    fn install_code_policy_allows_admission(&self, policy: Policy, address: IeeeAddress) -> bool {
         policy.install_codes != TrustCenterInstallCodePolicy::Required
             || self.device(&address).is_some_and(|device| {
-                device.key_origin == TrustCenterKeyOrigin::InstallCode || device.has_verified_replacement_key()
+                device.key_origin == KeyOrigin::InstallCode || device.has_verified_replacement_key()
             })
     }
 
@@ -676,7 +635,7 @@ impl TrustCenterTable {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterError::DeviceNotFound`] for a device that is not
+    /// [`Error::DeviceNotFound`] for a device that is not
     /// admitted.
     #[inline]
     pub fn install_generated_trust_center_link_key(
@@ -684,8 +643,8 @@ impl TrustCenterTable {
         address: IeeeAddress,
         key: AesKey,
         join_timeout_secs: u8,
-    ) -> Result<(), TrustCenterError> {
-        let index = self.device_index(address).ok_or(TrustCenterError::DeviceNotFound)?;
+    ) -> Result<(), Error> {
+        let index = self.device_index(address).ok_or(Error::DeviceNotFound)?;
         self.set_pending_link_key(index, key);
         let device = self.device_at_mut(index)?;
         device.join_timeout_remaining_secs = join_timeout_secs.max(1);
@@ -713,8 +672,8 @@ impl TrustCenterTable {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterError::InvalidInstallCode`] for a code with an invalid
-    /// length or CRC, [`TrustCenterError::CipherFailure`] when the AES engine
+    /// [`Error::InvalidInstallCode`] for a code with an invalid
+    /// length or CRC, [`Error::CipherFailure`] when the AES engine
     /// fails, and the errors of [`Self::provision_link_key`].
     #[inline]
     pub fn provision_install_code<P>(
@@ -722,7 +681,7 @@ impl TrustCenterTable {
         aes: &mut P,
         address: IeeeAddress,
         install_code: &[u8],
-    ) -> Result<AesKey, TrustCenterError>
+    ) -> Result<AesKey, Error>
     where
         P: ForwardAesProvider,
     {
@@ -731,12 +690,12 @@ impl TrustCenterTable {
         // length (8/10/14/18 bytes) and the CRC.
         let key = derive_install_code_key_with(aes, install_code).map_err(|error| {
             if error == InstallCodeError::CipherFailure {
-                TrustCenterError::CipherFailure
+                Error::CipherFailure
             } else {
-                TrustCenterError::InvalidInstallCode(error)
+                Error::InvalidInstallCode(error)
             }
         })?;
-        self.provision_link_key(address, key, TrustCenterKeyOrigin::InstallCode)?;
+        self.provision_link_key(address, key, KeyOrigin::InstallCode)?;
         Ok(key)
     }
 
@@ -745,32 +704,27 @@ impl TrustCenterTable {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterError::InvalidAddress`] for the all-zero or all-ones
-    /// address, [`TrustCenterError::DeviceTableFull`] without a free slot.
+    /// [`Error::InvalidAddress`] for the all-zero or all-ones
+    /// address, [`Error::DeviceTableFull`] without a free slot.
     #[inline]
-    pub fn provision_link_key(
-        &mut self,
-        address: IeeeAddress,
-        key: AesKey,
-        origin: TrustCenterKeyOrigin,
-    ) -> Result<(), TrustCenterError> {
+    pub fn provision_link_key(&mut self, address: IeeeAddress, key: AesKey, origin: KeyOrigin) -> Result<(), Error> {
         validate_device_address(address)?;
         if let Some(index) = self.device_index(address) {
             let device = self.device_at_mut(index)?;
             device.link_key = key;
             device.key_origin = origin;
-            device.key_attributes = TrustCenterKeyAttributes::Provisional;
+            device.key_attributes = KeyAttributes::Provisional;
             device.join_timeout_remaining_secs = 0;
             self.clear_pending_link_key(index);
             return Ok(());
         }
         let index = self.free_slot()?;
-        self.put(index, TrustCenterDevice::new(address, key, origin))
+        self.put(index, Device::new(address, key, origin))
     }
 
     /// Store `device` in slot `index` without a pending replacement.
-    fn put(&mut self, index: usize, device: TrustCenterDevice) -> Result<(), TrustCenterError> {
-        *self.devices.get_mut(index).ok_or(TrustCenterError::DeviceTableFull)? = Some(device);
+    fn put(&mut self, index: usize, device: Device) -> Result<(), Error> {
+        *self.devices.get_mut(index).ok_or(Error::DeviceTableFull)? = Some(device);
         self.clear_pending_link_key(index);
         Ok(())
     }
@@ -779,10 +733,10 @@ impl TrustCenterTable {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterError::InvalidAddress`] for the all-zero or all-ones
-    /// address, [`TrustCenterError::DeviceTableFull`] without a free slot.
+    /// [`Error::InvalidAddress`] for the all-zero or all-ones
+    /// address, [`Error::DeviceTableFull`] without a free slot.
     #[inline]
-    pub fn restore_device(&mut self, device: TrustCenterDevice) -> Result<(), TrustCenterError> {
+    pub fn restore_device(&mut self, device: Device) -> Result<(), Error> {
         validate_device_address(device.ieee_address)?;
         let index = match self.device_index(device.ieee_address) {
             Some(index) => index,
@@ -800,7 +754,7 @@ impl TrustCenterTable {
     ///
     /// # Errors
     ///
-    /// [`TrustCenterError::InvalidAddress`] for an invalid device or parent
+    /// [`Error::InvalidAddress`] for an invalid device or parent
     /// address or a non-unicast short address, and the errors of
     /// [`Self::provision_link_key`].
     #[inline]
@@ -808,18 +762,18 @@ impl TrustCenterTable {
         &mut self,
         address: IeeeAddress,
         key: AesKey,
-        origin: TrustCenterKeyOrigin,
-        attributes: TrustCenterKeyAttributes,
+        origin: KeyOrigin,
+        attributes: KeyAttributes,
         location: Option<(IeeeAddress, ShortAddress)>,
-    ) -> Result<(), TrustCenterError> {
+    ) -> Result<(), Error> {
         if let Some((parent, short)) = location {
             validate_device_address(parent)?;
             if short.get() > MAX_UNICAST_SHORT_ADDRESS {
-                return Err(TrustCenterError::InvalidAddress);
+                return Err(Error::InvalidAddress);
             }
         }
         self.provision_link_key(address, key, origin)?;
-        let index = self.device_index(address).ok_or(TrustCenterError::DeviceNotFound)?;
+        let index = self.device_index(address).ok_or(Error::DeviceNotFound)?;
         let device = self.device_at_mut(index)?;
         device.key_attributes = attributes;
         if let Some((parent, short)) = location {
@@ -848,16 +802,11 @@ impl TrustCenterTable {
     /// Decide on a standard secured rejoin: the device proved the current
     /// network key, so it changes only its location, unless the policy
     /// refuses it.
-    fn secured_rejoin(
-        &mut self,
-        policy: TrustCenterPolicy,
-        indication: apsme::UpdateDeviceIndication,
-    ) -> Result<TrustCenterAction, TrustCenterError> {
+    fn secured_rejoin(&mut self, policy: Policy, indication: apsme::UpdateDeviceIndication) -> Result<Action, Error> {
         let admission_key_allowed = self.install_code_policy_allows_admission(policy, indication.device_address);
-        let previously_admitted =
-            self.device(&indication.device_address).is_some_and(TrustCenterDevice::has_completed_admission);
+        let previously_admitted = self.device(&indication.device_address).is_some_and(Device::has_completed_admission);
         if !admission_key_allowed || !(previously_admitted || policy.allow_rejoins || policy.admit_secured_rejoins) {
-            return Ok(TrustCenterAction::RemoveDevice {
+            return Ok(Action::RemoveDevice {
                 device_address:       indication.device_address,
                 device_short_address: indication.device_short_address,
                 parent_address:       indication.source_address,
@@ -867,12 +816,12 @@ impl TrustCenterTable {
             // `admit_secured_rejoins`: the network key is the proof;
             // the link key stays what the table holds, or unknown.
             if self.device_index(indication.device_address).is_none() {
-                self.provision_link_key(indication.device_address, [0_u8; 16], TrustCenterKeyOrigin::Unknown)?;
+                self.provision_link_key(indication.device_address, [0_u8; 16], KeyOrigin::Unknown)?;
             }
-            let index = self.device_index(indication.device_address).ok_or(TrustCenterError::DeviceTableFull)?;
+            let index = self.device_index(indication.device_address).ok_or(Error::DeviceTableFull)?;
             let device = self.device_at_mut(index)?;
-            if device.key_origin == TrustCenterKeyOrigin::Unknown {
-                device.key_attributes = TrustCenterKeyAttributes::Verified;
+            if device.key_origin == KeyOrigin::Unknown {
+                device.key_attributes = KeyAttributes::Verified;
             }
             // An exchange still running keeps its deadline; a known
             // key that is not a verified unique one must still be
@@ -888,7 +837,7 @@ impl TrustCenterTable {
                 0
             };
             update_location(device, indication, timeout);
-            return Ok(TrustCenterAction::None);
+            return Ok(Action::None);
         }
         let index = self.ensure_default_device_index(indication.device_address)?;
         let device = self.device_at_mut(index)?;
@@ -906,7 +855,7 @@ impl TrustCenterTable {
             0
         };
         update_location(device, indication, timeout);
-        Ok(TrustCenterAction::None)
+        Ok(Action::None)
     }
 
     /// Hold `key` as the replacement key of slot `index`.
@@ -926,26 +875,26 @@ impl TrustCenterTable {
     /// still has to start its link-key update and a generated replacement
     /// key that is still waiting for Verify-Key. What expiry means depends
     /// on `bdbTrustCenterRequireKeyExchange`
-    /// ([`TrustCenterPolicy::require_link_key_update`]):
+    /// ([`Policy::require_link_key_update`]):
     ///
     /// * required: a device that has not finished the exchange (and holds no
-    ///   verified unique key) is removed ([`TrustCenterAction::RemoveDevice`]);
+    ///   verified unique key) is removed ([`Action::RemoveDevice`]);
     /// * not required: only the unfinished replacement is abandoned. The device
     ///   stays admitted on the key it was admitted with (the default global key
     ///   of a legacy, pre-R21 device that never requests one, an install-code
     ///   or provisioned key), exactly as a verified device that abandons a
     ///   voluntary re-key keeps its verified key.
     #[inline]
-    pub fn tick(&mut self, policy: TrustCenterPolicy, elapsed_secs: u8) -> TrustCenterAction {
+    pub fn tick(&mut self, policy: Policy, elapsed_secs: u8) -> Action {
         if elapsed_secs == 0 {
-            return TrustCenterAction::None;
+            return Action::None;
         }
         for (index, slot) in self.devices.iter_mut().enumerate() {
             let Some(device) = slot.as_mut().filter(|device| device.active) else {
                 continue;
             };
-            let initial_exchange_pending = device.join_timeout_remaining_secs != 0
-                && device.key_attributes == TrustCenterKeyAttributes::Provisional;
+            let initial_exchange_pending =
+                device.join_timeout_remaining_secs != 0 && device.key_attributes == KeyAttributes::Provisional;
             let replacement_pending = pending_bit(&self.pending_link_key_mask, index);
             if !initial_exchange_pending && !replacement_pending {
                 continue;
@@ -961,7 +910,7 @@ impl TrustCenterTable {
                     clear_pending(&mut self.pending_link_keys, &mut self.pending_link_key_mask, index);
                     continue;
                 }
-                let action = TrustCenterAction::RemoveDevice {
+                let action = Action::RemoveDevice {
                     device_address:       device.ieee_address,
                     device_short_address: device.short_address,
                     parent_address:       device.parent_address,
@@ -971,7 +920,7 @@ impl TrustCenterTable {
                 return action;
             }
         }
-        TrustCenterAction::None
+        Action::None
     }
 
     /// [`Self::new`] directly into caller-provided storage, slot by slot:
@@ -988,7 +937,7 @@ impl TrustCenterTable {
         // new one fails it until it is written here too.
         // SAFETY: the caller guarantees that `slot` is valid and aligned, so
         // is the place of its `devices` field.
-        let devices = unsafe { &raw mut (*slot).devices }.cast::<Option<TrustCenterDevice>>();
+        let devices = unsafe { &raw mut (*slot).devices }.cast::<Option<Device>>();
         for index in 0..MAX_TRUST_CENTER_DEVICES {
             // SAFETY: `index` is inside the `devices` array.
             let device = unsafe { devices.add(index) };
@@ -1008,7 +957,7 @@ impl TrustCenterTable {
     }
 }
 
-impl Default for TrustCenterTable {
+impl Default for Table {
     #[inline]
     fn default() -> Self { Self::new() }
 }
@@ -1047,7 +996,7 @@ const fn pending_mask_position(index: usize) -> (usize, u32) {
 
 /// Record the device's new location from `indication` and its exchange
 /// deadline `timeout`.
-const fn update_location(device: &mut TrustCenterDevice, indication: apsme::UpdateDeviceIndication, timeout: u8) {
+const fn update_location(device: &mut Device, indication: apsme::UpdateDeviceIndication, timeout: u8) {
     device.parent_address = indication.source_address;
     device.short_address = indication.device_short_address;
     device.join_timeout_remaining_secs = timeout;
@@ -1055,6 +1004,6 @@ const fn update_location(device: &mut TrustCenterDevice, indication: apsme::Upda
 }
 
 /// Refuse the all-zero and the all-ones IEEE address.
-fn validate_device_address(address: IeeeAddress) -> Result<(), TrustCenterError> {
-    if address == [0_u8; 8] || address == [0xFF_u8; 8] { Err(TrustCenterError::InvalidAddress) } else { Ok(()) }
+fn validate_device_address(address: IeeeAddress) -> Result<(), Error> {
+    if address == [0_u8; 8] || address == [0xFF_u8; 8] { Err(Error::InvalidAddress) } else { Ok(()) }
 }

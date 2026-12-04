@@ -36,11 +36,7 @@ const MAC_SRC_MODE_SHIFT: u16 = 14;
 /// GPDF frame type (NWK FC bits 0-1 with protocol version 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime and kufuchs1/pmg24_rust name `frame::FrameType`; the rename belongs to a follow-up change"
-)]
-pub enum FrameType {
+pub enum Kind {
     /// Data frame.
     Data,
     /// Maintenance frame.
@@ -65,7 +61,7 @@ pub struct GpdfHeader {
     /// Security frame counter (0 when not present).
     pub frame_counter:      u32,
     /// Frame type.
-    pub frame_type:         FrameType,
+    pub frame_type:         Kind,
     /// GPD identity, if carried by the frame.
     pub gpd_id:             Option<GpdId>,
     /// `SecurityKey` sub-field (1 = individual key).
@@ -117,7 +113,7 @@ pub struct GpdfParams {
     /// Security frame counter (protected levels only).
     pub frame_counter:      u32,
     /// Frame type.
-    pub frame_type:         FrameType,
+    pub frame_type:         Kind,
     /// `SecurityKey` sub-field.
     pub individual_key:     bool,
     /// `RxAfterTx` sub-field.
@@ -138,8 +134,8 @@ impl GpdfParams {
     pub fn control_bytes(&self) -> (u8, Option<u8>) {
         let ext = self.needs_ext();
         let frame_type = match self.frame_type {
-            FrameType::Data => 0,
-            FrameType::Maintenance => 1,
+            Kind::Data => 0,
+            Kind::Maintenance => 1,
         };
         let fc = frame_type
             | (GP_PROTOCOL_VERSION << PROTOCOL_VERSION_SHIFT)
@@ -162,7 +158,7 @@ impl GpdfParams {
         self.security_level != SecurityLevel::None
             || self.rx_after_tx
             || self.to_gpd
-            || (self.frame_type == FrameType::Maintenance && self.src_id.is_some())
+            || (self.frame_type == Kind::Maintenance && self.src_id.is_some())
     }
 }
 
@@ -210,8 +206,8 @@ pub fn parse(msdu: &[u8], mac_seq: u8, mac_src_ieee: Option<IeeeAddress>) -> Res
         return Err(Error::NotGpdf);
     }
     let frame_type = match fc & 0x03 {
-        0 => FrameType::Data,
-        1 => FrameType::Maintenance,
+        0 => Kind::Data,
+        1 => Kind::Maintenance,
         _ => return Err(Error::Unsupported),
     };
     let auto_commissioning = fc & 0x40 != 0;
@@ -240,13 +236,13 @@ pub fn parse(msdu: &[u8], mac_seq: u8, mac_src_ieee: Option<IeeeAddress>) -> Res
     if header.security_level == SecurityLevel::Reserved {
         return Err(Error::Unsupported);
     }
-    if frame_type == FrameType::Maintenance && header.security_level != SecurityLevel::None {
+    if frame_type == Kind::Maintenance && header.security_level != SecurityLevel::None {
         return Err(Error::Unsupported);
     }
 
     match header.app_id {
         ApplicationId::SrcId => {
-            if frame_type == FrameType::Data || ext_present {
+            if frame_type == Kind::Data || ext_present {
                 header.gpd_id = Some(GpdId::SrcId(reader.u32()?));
             }
         },
@@ -346,7 +342,7 @@ pub fn write_header(out: &mut [u8], params: &GpdfParams) -> Result<usize> {
     if params.security_level == SecurityLevel::Reserved {
         return Err(Error::Unsupported);
     }
-    if params.frame_type == FrameType::Data && params.src_id.is_none() {
+    if params.frame_type == Kind::Data && params.src_id.is_none() {
         return Err(Error::Unsupported);
     }
     let mut writer = Writer::new(out);
@@ -382,9 +378,9 @@ mod tests {
     use super::{
         ApplicationId,
         Error,
-        FrameType,
         GpdId,
         GpdfParams,
+        Kind,
         SecurityLevel,
         is_gpdf,
         parse,
@@ -434,7 +430,7 @@ mod tests {
         assert_eq!(toggle.mic, None);
         // Maintenance frame without ext FC: no SrcID (Channel Request).
         let maintenance = assert_ok!(parse(&[0x0D, 0xE3, 0x45], 1, None));
-        assert_eq!(maintenance.header.frame_type, FrameType::Maintenance);
+        assert_eq!(maintenance.header.frame_type, Kind::Maintenance);
         assert_eq!(maintenance.header.gpd_id, None);
         assert_eq!(maintenance.payload, &[0xE3, 0x45]);
     }
@@ -463,7 +459,7 @@ mod tests {
         let params = GpdfParams {
             auto_commissioning: false,
             frame_counter:      2,
-            frame_type:         FrameType::Data,
+            frame_type:         Kind::Data,
             individual_key:     false,
             rx_after_tx:        false,
             security_level:     SecurityLevel::Encrypted,

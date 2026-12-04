@@ -45,14 +45,9 @@
 //! `involve-tc` it is writable, derivable from the join (`involve_tc`) and
 //! does not stop a sink that is itself the Trust Center.
 
+pub mod commissioning_options;
 pub mod exit_mode_attr;
 pub mod security_level_attr;
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the GP Sink Commissioning Mode options (`GpSinkCommissioningModeOptions`); the module path \
-              `sink::sink_commissioning_options` is public API of zigbee-gp"
-)]
-pub mod sink_commissioning_options;
 pub mod zcl_status;
 
 mod descriptions;
@@ -86,10 +81,10 @@ use crate::{
         status,
     },
     codec::{Reader, Writer, flag},
-    commissioning::{CommissioningPayload, CommissioningReply},
-    counter::{self, CounterPolicy, DEFAULT_EXACT_COUNTER_BURST, DEFAULT_EXACT_COUNTER_REFILL_MS, ExactBudget},
+    commissioning,
+    counter::{self, DEFAULT_EXACT_COUNTER_BURST, DEFAULT_EXACT_COUNTER_REFILL_MS, ExactBudget},
     dup::{DUPLICATE_TIMEOUT_MS, DuplicateFilter},
-    frame::{FrameType, Gpdf, GpdfHeader, GpdfParams, MAX_GPD_PAYLOAD, MIC_LEN, write_header},
+    frame::{self, Gpdf, GpdfHeader, GpdfParams, MAX_GPD_PAYLOAD, MIC_LEN, write_header},
     proxy::{
         BROADCAST_RX_ON_WHEN_IDLE,
         DestAddr,
@@ -131,7 +126,7 @@ pub const CONFIGURATION_FUNCTIONALITY: u32 = 0;
 /// `gpsCommissioningWindow` default, s (`gecko_sdk` `green-power.xml`,
 /// 0x00B4).
 pub const DEFAULT_SINK_COMMISSIONING_WINDOW_S: u16 = 180;
-/// Default [`SinkConfig::counter_persist_stride`] (as the proxy).
+/// Default [`Config::counter_persist_stride`] (as the proxy).
 pub const DEFAULT_SINK_COUNTER_PERSIST_STRIDE: u32 = 64;
 /// `gpsCommissioningExitMode` bits a write may set.
 const EXIT_MODE_BITS: u8 = 0x07;
@@ -219,8 +214,7 @@ const WRITABLE_SECURITY_LEVEL_BITS: u8 = 0x07;
 /// writable GP server attributes and local policy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "zigbee-runtime builds it with struct literals that update the defaults")]
-#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime and kufuchs1/pmg24_rust import it as `SinkConfig`")]
-pub struct SinkConfig {
+pub struct Config {
     /// Group of [`CommunicationMode::CommissionedGroupcast`] pairings. The
     /// mode cannot be used without one.
     pub commissioned_group:      Option<u16>,
@@ -230,7 +224,7 @@ pub struct SinkConfig {
     pub communication_mode:      CommunicationMode,
     /// Persist a protected GPD's frame counter after it advanced by this
     /// many values; restore skips ahead by `stride - 1` (as the proxy, see
-    /// [`crate::proxy::ProxyConfig::counter_persist_stride`]). Batched
+    /// [`crate::proxy::Config::counter_persist_stride`]). Batched
     /// persistence applies to reports; event commands are written exactly
     /// within the budget below ([`crate::counter`]).
     pub counter_persist_stride:  u32,
@@ -251,7 +245,7 @@ pub struct SinkConfig {
     pub security_level:          u8,
 }
 
-impl Default for SinkConfig {
+impl Default for Config {
     /// `gecko_sdk` `green-power.xml` attribute defaults: derived groupcast
     /// (0x01), exit on first pairing (0x02), 180 s window, minimal security
     /// level 0b01 (0x01: only levels 2 and 3 are commissioned).
@@ -274,7 +268,6 @@ impl Default for SinkConfig {
 
 /// One Sink Table entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime and kufuchs1/pmg24_rust import it as `SinkEntry`")]
 #[expect(
     clippy::partial_pub_fields,
     reason = "zigbee-runtime and kufuchs1/pmg24_rust read and set the entry's public fields; the persisted counter \
@@ -283,9 +276,9 @@ impl Default for SinkConfig {
 #[expect(
     clippy::struct_excessive_bools,
     reason = "one public field per option bit of the entry, which zigbee-runtime and kufuchs1/pmg24_rust set by \
-              name, beside the private counter mode of the counter persistence (as `proxy::ProxyEntry`)"
+              name, beside the private counter mode of the counter persistence (as `proxy::Entry`)"
 )]
-pub struct SinkEntry {
+pub struct Entry {
     /// Assigned alias (`None` = derived alias).
     pub assigned_alias:     Option<u16>,
     /// Communication mode of the pairing.
@@ -318,7 +311,7 @@ pub struct SinkEntry {
     pub security_level:     SecurityLevel,
 }
 
-impl SinkEntry {
+impl Entry {
     /// Options: assigned alias present.
     const ASSIGNED_ALIAS: u16 = 1 << 8_u32;
     /// Options: shift of the communication mode sub-field (bits 3-4).
@@ -343,25 +336,25 @@ impl SinkEntry {
     /// (`gecko_sdk` `emberAfGreenPowerClusterGpNotificationCallback`). A
     /// directly received frame was already authenticated with the entry's
     /// key; a tunnelled one by the proxy.
-    fn check_operational(&self, rx: &Received<'_>) -> result::Result<(), SinkDrop> {
+    fn check_operational(&self, rx: &Received<'_>) -> result::Result<(), Discard> {
         if self.security_level.is_protected() {
             let key_mismatch = rx.key_type.is_some_and(|key_type| key_type != self.key_type);
             if rx.level < self.security_level || key_mismatch {
-                return Err(SinkDrop::SecurityMismatch);
+                return Err(Discard::SecurityMismatch);
             }
             if rx.counter <= self.frame_counter {
-                return Err(SinkDrop::Stale);
+                return Err(Discard::Stale);
             }
             Ok(())
         } else if rx.source == Source::Direct && rx.level.is_protected() {
-            Err(SinkDrop::SecurityMismatch)
+            Err(Discard::SecurityMismatch)
         } else {
             Ok(())
         }
     }
 
     /// Whether the frame counter is stored exactly (see
-    /// [`crate::proxy::ProxyEntry::counter_exact`]).
+    /// [`crate::proxy::Entry::counter_exact`]).
     #[inline]
     #[must_use = "the counter mode is only read"]
     pub const fn counter_exact(&self) -> bool { self.counter_exact }
@@ -576,22 +569,18 @@ impl SinkEntry {
 /// GP Sink Commissioning Mode (client → server 0x05).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the GP command's name, GP Sink Commissioning Mode; the type name is public API of zigbee-gp"
-)]
-pub struct SinkCommissioningMode {
+pub struct CommissioningMode {
     /// GPM address for pairing (0xFFFF = none).
     pub gpm_addr_for_pairing:  u16,
     /// GPM address for security (0xFFFF = none).
     pub gpm_addr_for_security: u16,
-    /// Options ([`sink_commissioning_options`]).
+    /// Options ([`commissioning_options`]).
     pub options:               u8,
     /// Sink endpoint (0xFF = all).
     pub sink_endpoint:         u8,
 }
 
-impl SinkCommissioningMode {
+impl CommissioningMode {
     /// Strictly decode.
     ///
     /// # Errors
@@ -628,18 +617,14 @@ impl SinkCommissioningMode {
 /// GP Sink Table Request (client → server 0x0A).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the GP command's name, GP Sink Table Request; the type name is public API of zigbee-gp"
-)]
-pub enum SinkTableRequest {
+pub enum TableRequest {
     /// Request type 0b00: the entry of one GPD.
     ByGpdId(GpdId),
     /// Request type 0b01: entries from an index.
     ByIndex(u8),
 }
 
-impl SinkTableRequest {
+impl TableRequest {
     /// Request type 0b00, by GPD ID.
     const BY_GPD_ID: u8 = 0b00;
     /// Request type 0b01, by index.
@@ -718,8 +703,7 @@ pub struct ServerCommand<'payload> {
     clippy::exhaustive_enums,
     reason = "zigbee-runtime maps every reason to its NCP reason code with an exhaustive match"
 )]
-#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime imports it as `SinkDrop`")]
-pub enum SinkDrop {
+pub enum Discard {
     /// MIC verification or key unwrapping failed, or no key is known.
     AuthFailed,
     /// The Application Description did not complete in time.
@@ -761,8 +745,7 @@ pub enum SinkDrop {
     clippy::exhaustive_enums,
     reason = "zigbee-runtime maps every outcome to its NCP result code with an exhaustive match"
 )]
-#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime imports it as `SinkOutcome`")]
-pub enum SinkOutcome {
+pub enum Outcome {
     /// A GPD's Channel Request was answered with a GP Response carrying a
     /// Channel Configuration (`channel-request`).
     #[cfg(feature = "channel-request")]
@@ -777,8 +760,8 @@ pub enum SinkOutcome {
     /// A GPD was decommissioned.
     Decommissioned,
     /// The frame was dropped.
-    Dropped(SinkDrop),
-    /// The GPD command was queued as a [`SinkEvent::GpdCommand`].
+    Dropped(Discard),
+    /// The GPD command was queued as a [`Event::GpdCommand`].
     PassedThrough,
     /// A translated ZCL command was queued for the application endpoint.
     Translated,
@@ -787,12 +770,7 @@ pub enum SinkOutcome {
 /// Why sink commissioning mode ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "carried by `SinkEvent::CommissioningLeft`, which kufuchs1/pmg24_rust matches; the type name is public \
-              API of zigbee-gp"
-)]
-pub enum SinkCommissioningExit {
+pub enum CommissioningExit {
     /// Local API or GP Sink Commissioning Mode (exit).
     Explicit,
     /// First pairing with `gpsCommissioningExitMode` "on first pairing".
@@ -804,8 +782,7 @@ pub enum SinkCommissioningExit {
 /// Event for the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(clippy::module_name_repetitions, reason = "zigbee-runtime and kufuchs1/pmg24_rust import it as `SinkEvent`")]
-pub enum SinkEvent {
+pub enum Event {
     /// Report descriptors of a GPD's Application Description.
     #[cfg(feature = "app-description")]
     ApplicationDescription(descriptions::ApplicationDescriptionReports),
@@ -828,10 +805,10 @@ pub enum SinkEvent {
         /// GPD identity.
         gpd_id: GpdId,
         /// Reason.
-        reason: SinkDrop,
+        reason: Discard,
     },
     /// Sink commissioning mode left.
-    CommissioningLeft(SinkCommissioningExit),
+    CommissioningLeft(CommissioningExit),
     /// A GPD was removed from the Sink Table.
     Decommissioned {
         /// GPD identity.
@@ -853,11 +830,7 @@ pub enum SinkEvent {
 /// A translated command for the local application endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "returned by `Sink::take_command`; the type name is public API of zigbee-gp"
-)]
-pub struct SinkCommand {
+pub struct Command {
     /// Local application endpoint.
     pub endpoint:    u8,
     /// GPD that sent it.
@@ -871,11 +844,7 @@ pub struct SinkCommand {
 /// (`None`: caller picks).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "returned by `Sink::poll`, beside the proxy's `GpTx`; the type name is public API of zigbee-gp"
-)]
-pub struct SinkTx {
+pub struct Tx {
     /// ZCL TSN to reuse.
     pub tsn: Option<u8>,
     /// The frame.
@@ -885,8 +854,7 @@ pub struct SinkTx {
 /// Sink counters (wrapping), for diagnostics.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(clippy::module_name_repetitions, reason = "kufuchs1/pmg24_rust imports it as `SinkStats`")]
-pub struct SinkStats {
+pub struct Stats {
     /// Events dropped because the application did not take them.
     pub events_dropped: u32,
     /// Frames that could not be queued for transmission.
@@ -989,7 +957,7 @@ enum Out {
         /// The requester.
         dst:     u16,
         /// The request.
-        request: SinkTableRequest,
+        request: TableRequest,
         /// ZCL TSN of the request.
         tsn:     u8,
     },
@@ -1014,7 +982,7 @@ struct ReplyParams {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pending {
     /// The Sink Table entry stored on Success.
-    entry: SinkEntry,
+    entry: Entry,
 }
 
 /// Where a GPD command came from: this node, a GP Notification or a GP
@@ -1077,11 +1045,11 @@ struct Tunnelled<'payload> {
 /// transmissions.
 pub struct Sink<const N: usize, const Q: usize> {
     /// Translated commands for the application endpoint.
-    commands: heapless::Deque<SinkCommand, SINK_COMMAND_QUEUE_LEN>,
+    commands: heapless::Deque<Command, SINK_COMMAND_QUEUE_LEN>,
     /// Sink commissioning mode, when on.
     commissioning: Option<CommissioningState>,
     /// Active configuration.
-    config: SinkConfig,
+    config: Config,
     /// This node's own proxy can act as `TempMaster` for a GPD it hears.
     direct_bidirectional: bool,
     /// The Sink Table changed since it was last persisted.
@@ -1089,7 +1057,7 @@ pub struct Sink<const N: usize, const Q: usize> {
     /// The duplicate filter.
     dup: DuplicateFilter<8>,
     /// Events for the application.
-    events: heapless::Deque<SinkEvent, SINK_EVENT_QUEUE_LEN>,
+    events: heapless::Deque<Event, SINK_EVENT_QUEUE_LEN>,
     /// Bounds exact frame-counter writes ([`crate::counter`]).
     exact_budget: ExactBudget,
     /// First GP Notification sender per (GPD, counter), for
@@ -1114,9 +1082,9 @@ pub struct Sink<const N: usize, const Q: usize> {
     /// Commissionings waiting for the GPD's Success.
     pending: descriptions::PendingState,
     /// Diagnostic counters.
-    stats: SinkStats,
+    stats: Stats,
     /// The Sink Table.
-    table: heapless::Vec<SinkEntry, N>,
+    table: heapless::Vec<Entry, N>,
     /// This node is the network's Trust Center (`involve-tc`).
     #[cfg(feature = "involve-tc")]
     trust_center: bool,
@@ -1148,18 +1116,18 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     /// GPD Commissioning (`gecko_sdk`
     /// `gpCommissioningNotificationCommissioningGpdf`).
-    fn commission<P>(&mut self, aes: &mut P, rx: &Received<'_>) -> SinkOutcome
+    fn commission<P>(&mut self, aes: &mut P, rx: &Received<'_>) -> Outcome
     where
         P: ForwardAesProvider,
     {
-        let Ok(payload) = CommissioningPayload::decode(rx.payload) else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+        let Ok(payload) = commissioning::Payload::decode(rx.payload) else {
+            return Outcome::Dropped(Discard::Invalid);
         };
         if self.involve_tc_blocks() {
             #[cfg(feature = "involve-tc")]
-            return SinkOutcome::Dropped(SinkDrop::InvolveTc);
+            return Outcome::Dropped(Discard::InvolveTc);
             #[cfg(not(feature = "involve-tc"))]
-            return SinkOutcome::Dropped(SinkDrop::SecurityPolicy);
+            return Outcome::Dropped(Discard::SecurityPolicy);
         }
         let (level, offered_type, offered, outgoing) =
             payload.security.map_or((SecurityLevel::None, KeyType::NoKey, None, None), |security| {
@@ -1170,7 +1138,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             || (policy & security_level_attr::PROTECTION_WITH_GP_LINK_KEY != 0
                 && offered.is_some_and(|(_, mic)| mic.is_none()))
         {
-            return SinkOutcome::Dropped(SinkDrop::SecurityPolicy);
+            return Outcome::Dropped(Discard::SecurityPolicy);
         }
         let received = match offered {
             Some((wrapped_key, Some(mic))) => {
@@ -1181,7 +1149,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                 let link_key = DEFAULT_TC_LINK_KEY;
                 let Ok(unwrapped) = security::unwrap_key(aes, &link_key, &rx.gpd, Direction::FromGpd, 0, &wrapped)
                 else {
-                    return SinkOutcome::Dropped(SinkDrop::AuthFailed);
+                    return Outcome::Dropped(Discard::AuthFailed);
                 };
                 Some(unwrapped)
             },
@@ -1212,12 +1180,12 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         #[cfg(not(feature = "key-provisioning"))]
         let (key_type, key) = (offered_type, received);
         if protected && key.is_none() {
-            return SinkOutcome::Dropped(SinkDrop::NoKey);
+            return Outcome::Dropped(Discard::NoKey);
         }
         if rx.rx_after_tx && payload.app_info.as_ref().is_some_and(|info| info.app_description_follows) {
-            return SinkOutcome::Dropped(SinkDrop::Unsupported);
+            return Outcome::Dropped(Discard::Unsupported);
         }
-        let mut entry = SinkEntry::new(rx.gpd);
+        let mut entry = Entry::new(rx.gpd);
         entry.communication_mode = self.config.communication_mode;
         entry.mac_seq_cap = payload.mac_seq_num_capability;
         entry.rx_on_cap = payload.rx_on_capability;
@@ -1233,7 +1201,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         entry.frame_counter = outgoing.filter(|_| protected).unwrap_or(rx.counter);
         if entry.communication_mode == CommunicationMode::CommissionedGroupcast {
             let Some(group) = self.config.commissioned_group else {
-                return SinkOutcome::Dropped(SinkDrop::Unsupported);
+                return Outcome::Dropped(Discard::Unsupported);
             };
             entry.groups.push(SinkGroup { group, alias: None }).unwrap_or_else(drop);
         }
@@ -1261,18 +1229,18 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// `gecko_sdk` `gpCommissioningNotificationSuccessGpdf`: Success, or any
     /// other command protected with the new key, completes a bidirectional
     /// commissioning.
-    fn complete_pending(&mut self, rx: &Received<'_>) -> SinkOutcome {
+    fn complete_pending(&mut self, rx: &Received<'_>) -> Outcome {
         let Some(index) = self.pending_index(&rx.gpd) else {
-            return SinkOutcome::Dropped(SinkDrop::NoEntry);
+            return Outcome::Dropped(Discard::NoEntry);
         };
         let Some(pending) = self.pending.get(index) else {
-            return SinkOutcome::Dropped(SinkDrop::NoEntry);
+            return Outcome::Dropped(Discard::NoEntry);
         };
         if rx.level != pending.entry.security_level {
-            return SinkOutcome::Dropped(SinkDrop::SecurityMismatch);
+            return Outcome::Dropped(Discard::SecurityMismatch);
         }
         if pending.entry.frame_counter > rx.counter {
-            return SinkOutcome::Dropped(SinkDrop::Stale);
+            return Outcome::Dropped(Discard::Stale);
         }
         let mut entry = self.pending.swap_remove(index).entry;
         entry.frame_counter = rx.counter;
@@ -1282,11 +1250,11 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Active configuration.
     #[inline]
     #[must_use = "the configuration is only read"]
-    pub const fn config(&self) -> &SinkConfig { &self.config }
+    pub const fn config(&self) -> &Config { &self.config }
 
     /// The counter persistence policy of the configuration.
-    const fn counter_policy(&self) -> CounterPolicy {
-        CounterPolicy {
+    const fn counter_policy(&self) -> counter::Policy {
+        counter::Policy {
             stride:          if self.config.counter_persist_stride == 0 {
                 1
             } else {
@@ -1300,7 +1268,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Encode a queued frame; `None` when it no longer applies (the GPD of
     /// a queued GP Pairing was removed) or does not encode.
     #[inline(never)]
-    fn encode(&self, out: &Out) -> Option<SinkTx> {
+    fn encode(&self, out: &Out) -> Option<Tx> {
         let broadcast = DestAddr::Broadcast(BROADCAST_RX_ON_WHEN_IDLE);
         let unicast = |nwk| DestAddr::Unicast { nwk, ieee: None };
         let mut payload = heapless::Vec::<u8, MAX_GP_COMMAND_LEN>::new();
@@ -1321,7 +1289,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             Out::DeviceAnnce(alias) => {
                 let frame = TxFrame::DeviceAnnce { alias };
                 let tx = GpTx { dest: broadcast, alias: Some((alias, 0)), radius: 0, frame };
-                return Some(SinkTx { tsn: None, tx });
+                return Some(Tx { tsn: None, tx });
             },
             Out::NotificationResponse { dst, response, tsn } => {
                 (unicast(dst), client_cmd::NOTIFICATION_RESPONSE, Some(tsn), response.encode(&mut payload))
@@ -1364,10 +1332,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             ),
         };
         payload.truncate(len.ok()?);
-        Some(SinkTx {
-            tsn,
-            tx: GpTx { dest, alias: None, radius: 0, frame: TxFrame::GpCommand { command_id, payload } },
-        })
+        Some(Tx { tsn, tx: GpTx { dest, alias: None, radius: 0, frame: TxFrame::GpCommand { command_id, payload } } })
     }
 
     /// Enter commissioning mode; `local` arms `gpsCommissioningWindow` even
@@ -1391,7 +1356,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         if involve_proxies {
             self.queue(Out::ProxyCommissioningMode(mode));
         }
-        self.event(SinkEvent::CommissioningEntered { involve_proxies, window_s: window });
+        self.event(Event::CommissioningEntered { involve_proxies, window_s: window });
         Ok(())
     }
 
@@ -1416,14 +1381,14 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Sink Table entries.
     #[inline]
     #[must_use = "the entries are only read"]
-    pub fn entries(&self) -> &[SinkEntry] { &self.table }
+    pub fn entries(&self) -> &[Entry] { &self.table }
 
     /// The Sink Table entry of `gpd`.
-    fn entry(&self, gpd: &GpdId) -> Option<&SinkEntry> { self.table.iter().find(|entry| entry.gpd_id.matches(gpd)) }
+    fn entry(&self, gpd: &GpdId) -> Option<&Entry> { self.table.iter().find(|entry| entry.gpd_id.matches(gpd)) }
 
     /// Queue an application event, dropping the oldest when the queue is
     /// full.
-    fn event(&mut self, event: SinkEvent) {
+    fn event(&mut self, event: Event) {
         if self.events.is_full() {
             self.events.pop_front();
             self.stats.events_dropped = self.stats.events_dropped.wrapping_add(1);
@@ -1434,20 +1399,20 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Queued application events, oldest first, without taking them (the
     /// newest is the one the last processed frame produced).
     #[inline]
-    pub fn events(&self) -> impl Iterator<Item = &SinkEvent> { self.events.iter() }
+    pub fn events(&self) -> impl Iterator<Item = &Event> { self.events.iter() }
 
     /// Leave sink commissioning mode (local API).
     #[inline]
     pub fn exit_commissioning(&mut self) {
         if self.commissioning.is_some() {
-            self.leave_commissioning(SinkCommissioningExit::Explicit);
+            self.leave_commissioning(CommissioningExit::Explicit);
         }
     }
 
     /// Store a commissioned GPD, join its groups, announce the pairing
     /// (`gecko_sdk` `handleSinkEntryAndPairing`, `sendGpPairingFromSinkEntry`,
     /// `handleClosingCommissioningSessionOnFirstPairing`).
-    fn finalize(&mut self, mut entry: SinkEntry) -> SinkOutcome {
+    fn finalize(&mut self, mut entry: Entry) -> Outcome {
         let gpd_id = entry.gpd_id;
         let device_id = entry.device_id;
         let new_groups = entry.group_ids();
@@ -1474,8 +1439,8 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             old_groups
         } else {
             if self.table.push(entry).is_err() {
-                self.event(SinkEvent::CommissioningFailed { gpd_id, reason: SinkDrop::TableFull });
-                return SinkOutcome::Dropped(SinkDrop::TableFull);
+                self.event(Event::CommissioningFailed { gpd_id, reason: Discard::TableFull });
+                return Outcome::Dropped(Discard::TableFull);
             }
             self.dirty = true;
             heapless::Vec::new()
@@ -1496,11 +1461,11 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         if let Some(alias) = announce {
             self.queue(Out::DeviceAnnce(alias));
         }
-        self.event(SinkEvent::Commissioned { device_id, gpd_id });
+        self.event(Event::Commissioned { device_id, gpd_id });
         if self.config.exit_mode & exit_mode_attr::ON_FIRST_PAIRING != 0 {
-            self.leave_commissioning(SinkCommissioningExit::FirstPairing);
+            self.leave_commissioning(CommissioningExit::FirstPairing);
         }
-        SinkOutcome::Commissioned
+        Outcome::Commissioned
     }
 
     /// Index of the Sink Table entry of `gpd`.
@@ -1546,7 +1511,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// [`ImportError::AlreadyExists`] when the GPD has an entry and
     /// [`ImportError::TableFull`] when the Sink Table is full.
     #[inline]
-    pub fn import(&mut self, mut entry: SinkEntry, announce: bool) -> result::Result<(), ImportError> {
+    pub fn import(&mut self, mut entry: Entry, announce: bool) -> result::Result<(), ImportError> {
         let protected = entry.security_level.is_protected();
         if entry.gpd_id.is_reserved()
             || entry.security_level == SecurityLevel::Reserved
@@ -1598,7 +1563,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Key for a protected GPDF of `gpd`: the Sink Table entry's or a
     /// pending commissioning's, when level and key kind match.
     fn key_for(&self, gpd: &GpdId, level: SecurityLevel, individual: bool) -> Option<AesKey> {
-        let matching = |entry: &SinkEntry| {
+        let matching = |entry: &Entry| {
             entry.key.filter(|_| entry.security_level == level && entry.key_type.is_individual() == individual)
         };
         self.entry(gpd).and_then(matching).or_else(|| matching(self.pending_for(gpd)?))
@@ -1606,17 +1571,17 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     /// Leave sink commissioning mode for `reason`, telling the proxies that
     /// need it.
-    fn leave_commissioning(&mut self, reason: SinkCommissioningExit) {
+    fn leave_commissioning(&mut self, reason: CommissioningExit) {
         let Some(state) = self.commissioning.take() else {
             return;
         };
         self.pending.clear();
         // Proxies time out on their own when they were given the window.
-        if state.involve_proxies && !(reason == SinkCommissioningExit::Timeout && state.proxies_have_window) {
+        if state.involve_proxies && !(reason == CommissioningExit::Timeout && state.proxies_have_window) {
             let mode = self.proxy_commissioning_mode(false);
             self.queue(Out::ProxyCommissioningMode(mode));
         }
-        self.event(SinkEvent::CommissioningLeft(reason));
+        self.event(Event::CommissioningLeft(reason));
     }
 
     /// Set the "table changed" flag again (failed persistence).
@@ -1626,7 +1591,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Create an empty sink.
     #[inline]
     #[must_use = "the sink is only built"]
-    pub const fn new(config: SinkConfig) -> Self {
+    pub const fn new(config: Config) -> Self {
         Self {
             commands: heapless::Deque::new(),
             commissioning: None,
@@ -1647,7 +1612,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             own_nwk: 0xFFFE,
             pan_id: 0xFFFF,
             pending: descriptions::PendingState::new(),
-            stats: SinkStats { events_dropped: 0, tx_dropped: 0 },
+            stats: Stats { events_dropped: 0, tx_dropped: 0 },
             table: heapless::Vec::new(),
             #[cfg(feature = "involve-tc")]
             trust_center: false,
@@ -1668,12 +1633,12 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         aes: &mut P,
         notification: &CommissioningNotification<'_>,
         now_ms: u32,
-    ) -> SinkOutcome
+    ) -> Outcome
     where
         P: ForwardAesProvider,
     {
         if self.commissioning.is_none() {
-            return SinkOutcome::Dropped(SinkDrop::NotCommissioning);
+            return Outcome::Dropped(Discard::NotCommissioning);
         }
         #[cfg(feature = "channel-request")]
         if notification.command_id == cmd::CHANNEL_REQUEST {
@@ -1687,10 +1652,10 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             );
         }
         if notification.gpd_id.is_reserved() {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         }
         let Some(raw) = notification.payload else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         let clear = if let Some(mic) = notification.security_failed {
             // The proxy had no key: verify (and decrypt) with the key of the
@@ -1698,10 +1663,10 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             // `processCommNotificationsWithSecurityProcessingFailedFlag`
             // does.
             let Some(pending) = self.pending_for(&notification.gpd_id) else {
-                return SinkOutcome::Dropped(SinkDrop::AuthFailed);
+                return Outcome::Dropped(Discard::AuthFailed);
             };
             let (Some(key), GpdId::SrcId(src_id)) = (pending.key, notification.gpd_id) else {
-                return SinkOutcome::Dropped(SinkDrop::AuthFailed);
+                return Outcome::Dropped(Discard::AuthFailed);
             };
             let tunnelled = Tunnelled {
                 command_id: notification.command_id,
@@ -1714,21 +1679,21 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                 src_id,
             };
             let Ok(opened) = open_tunnelled(aes, &key, &tunnelled) else {
-                return SinkOutcome::Dropped(SinkDrop::AuthFailed);
+                return Outcome::Dropped(Discard::AuthFailed);
             };
             opened
         } else {
             let mut copied = GpdPayload::new();
             if copied.push(notification.command_id).is_err() || copied.extend_from_slice(raw).is_err() {
-                return SinkOutcome::Dropped(SinkDrop::Invalid);
+                return Outcome::Dropped(Discard::Invalid);
             }
             copied
         };
         let Some((&command_id, payload)) = clear.split_first() else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         if self.dup.check_and_record(&notification.gpd_id, notification.frame_counter, now_ms) {
-            return SinkOutcome::Dropped(SinkDrop::Duplicate);
+            return Outcome::Dropped(Discard::Duplicate);
         }
         let temp_master = match notification.proxy_info {
             ProxyInfo::Link { gpp_short, link: _ } | ProxyInfo::Distance { distance: _, gpp_short } => {
@@ -1755,45 +1720,45 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// is authenticated with the Sink Table (or pending commissioning) key
     /// and is never tunnelled to this node.
     #[inline]
-    pub fn on_gpdf<P>(&mut self, aes: &mut P, frame: &Gpdf<'_>, now_ms: u32) -> SinkOutcome
+    pub fn on_gpdf<P>(&mut self, aes: &mut P, frame: &Gpdf<'_>, now_ms: u32) -> Outcome
     where
         P: ForwardAesProvider,
     {
         let header = &frame.header;
         if header.to_gpd {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         }
         // Maintenance frames without a SrcID carry only a Channel Request.
         let Some(gpd) = header.gpd_id else {
             #[cfg(feature = "channel-request")]
             return self.on_maintenance_gpdf(frame, now_ms);
             #[cfg(not(feature = "channel-request"))]
-            return SinkOutcome::Dropped(SinkDrop::Unsupported);
+            return Outcome::Dropped(Discard::Unsupported);
         };
         if gpd.is_reserved() {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         }
         let protected = header.security_level.is_protected();
         let clear = if protected {
             let Some(key) = self.key_for(&gpd, header.security_level, header.individual_key) else {
-                return SinkOutcome::Dropped(SinkDrop::AuthFailed);
+                return Outcome::Dropped(Discard::AuthFailed);
             };
             let Ok(opened) = security::open(aes, &key, frame, Direction::FromGpd) else {
-                return SinkOutcome::Dropped(SinkDrop::AuthFailed);
+                return Outcome::Dropped(Discard::AuthFailed);
             };
             opened
         } else {
             let Ok(copied) = GpdPayload::from_slice(frame.payload) else {
-                return SinkOutcome::Dropped(SinkDrop::Invalid);
+                return Outcome::Dropped(Discard::Invalid);
             };
             copied
         };
         let Some((&command_id, payload)) = clear.split_first() else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         let counter = if protected { header.frame_counter } else { u32::from(frame.mac_seq) };
         if self.dup.check_and_record(&gpd, counter, now_ms) {
-            return SinkOutcome::Dropped(SinkDrop::Duplicate);
+            return Outcome::Dropped(Discard::Duplicate);
         }
         let rx = Received {
             command_id,
@@ -1817,7 +1782,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         command: &ServerCommand<'_>,
         notification: &Notification<'_>,
         now_ms: u32,
-    ) -> SinkOutcome
+    ) -> Outcome
     where
         P: ForwardAesProvider,
     {
@@ -1833,7 +1798,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             );
         }
         if notification.gpd_id.is_reserved() {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         }
         let paired = self.entry(&notification.gpd_id).map(|entry| entry.communication_mode);
         // GP Notification Response to a unicast GP Notification: in full
@@ -1852,10 +1817,10 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             self.queue(Out::NotificationResponse { dst: command.src_nwk, response, tsn: command.tsn });
         }
         let Some(payload) = notification.payload else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         if self.dup.check_and_record(&notification.gpd_id, notification.frame_counter, now_ms) {
-            return SinkOutcome::Dropped(SinkDrop::Duplicate);
+            return Outcome::Dropped(Discard::Duplicate);
         }
         let rx = Received {
             command_id: notification.command_id,
@@ -1890,7 +1855,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         aes: &mut P,
         command: &ServerCommand<'_>,
         now_ms: u32,
-    ) -> Result<(u8, Option<SinkOutcome>)>
+    ) -> Result<(u8, Option<Outcome>)>
     where
         P: ForwardAesProvider,
     {
@@ -1904,11 +1869,11 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
                 Ok((zcl_status::SUCCESS, Some(self.on_commissioning_notification(aes, &notification, now_ms))))
             },
             server_cmd::SINK_COMMISSIONING_MODE => {
-                let mode = SinkCommissioningMode::decode(command.payload)?;
+                let mode = CommissioningMode::decode(command.payload)?;
                 Ok((self.on_sink_commissioning_mode(mode, now_ms), None))
             },
             server_cmd::SINK_TABLE_REQUEST => {
-                let request = SinkTableRequest::decode(command.payload)?;
+                let request = TableRequest::decode(command.payload)?;
                 // gecko_sdk answers unicast requests only.
                 if command.unicast {
                     self.queue(Out::SinkTableResponse { dst: command.src_nwk, request, tsn: command.tsn });
@@ -1926,23 +1891,23 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     /// GP Sink Commissioning Mode (`gecko_sdk`
     /// `sli_zigbee_af_green_power_server_gp_sink_commissioning_mode_command_handler`).
-    fn on_sink_commissioning_mode(&mut self, mode: SinkCommissioningMode, now_ms: u32) -> u8 {
+    fn on_sink_commissioning_mode(&mut self, mode: CommissioningMode, now_ms: u32) -> u8 {
         if mode.sink_endpoint != ALL_ENDPOINTS && Some(mode.sink_endpoint) != self.config.endpoint {
             return zcl_status::NOT_FOUND;
         }
         let involve_gpm =
-            sink_commissioning_options::INVOLVE_GPM_IN_SECURITY | sink_commissioning_options::INVOLVE_GPM_IN_PAIRING;
+            commissioning_options::INVOLVE_GPM_IN_SECURITY | commissioning_options::INVOLVE_GPM_IN_PAIRING;
         if mode.options & involve_gpm != 0 || self.involve_tc_blocks() {
             return zcl_status::UNSUP_COMMAND;
         }
-        if mode.options & sink_commissioning_options::ACTION == 0 {
+        if mode.options & commissioning_options::ACTION == 0 {
             self.exit_commissioning();
             return zcl_status::SUCCESS;
         }
         if mode.gpm_addr_for_security != NO_GPM || mode.gpm_addr_for_pairing != NO_GPM {
             return zcl_status::INVALID_FIELD;
         }
-        let involve_proxies = mode.options & sink_commissioning_options::INVOLVE_PROXIES != 0;
+        let involve_proxies = mode.options & commissioning_options::INVOLVE_PROXIES != 0;
         if self.enter(now_ms, involve_proxies, false).is_err() {
             return zcl_status::UNSUP_COMMAND;
         }
@@ -1951,16 +1916,16 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     /// An operational GPD command: freshness, counter persistence, then a
     /// translation or an application event.
-    fn operational(&mut self, rx: &Received<'_>) -> SinkOutcome {
+    fn operational(&mut self, rx: &Received<'_>) -> Outcome {
         let Some(index) = self.find(&rx.gpd) else {
-            return SinkOutcome::Dropped(SinkDrop::NoEntry);
+            return Outcome::Dropped(Discard::NoEntry);
         };
         let policy = self.counter_policy();
         let Some(entry) = self.table.get_mut(index) else {
-            return SinkOutcome::Dropped(SinkDrop::NoEntry);
+            return Outcome::Dropped(Discard::NoEntry);
         };
         if let Err(reason) = entry.check_operational(rx) {
-            return SinkOutcome::Dropped(reason);
+            return Outcome::Dropped(reason);
         }
         entry.frame_counter = rx.counter;
         if entry.security_level.is_protected()
@@ -1983,19 +1948,19 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             if self.commands.is_full() {
                 self.commands.pop_front();
             }
-            self.commands.push_back(SinkCommand { endpoint, gpd_id: rx.gpd, translation }).unwrap_or_else(drop);
-            return SinkOutcome::Translated;
+            self.commands.push_back(Command { endpoint, gpd_id: rx.gpd, translation }).unwrap_or_else(drop);
+            return Outcome::Translated;
         }
         let Ok(payload) = heapless::Vec::from_slice(rx.payload) else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
-        self.event(SinkEvent::GpdCommand { command_id: rx.command_id, device_id, gpd_id: rx.gpd, payload });
-        SinkOutcome::PassedThrough
+        self.event(Event::GpdCommand { command_id: rx.command_id, device_id, gpd_id: rx.gpd, payload });
+        Outcome::PassedThrough
     }
 
     /// GP Pairing (`AddSink`) for a Sink Table entry (`gecko_sdk`
     /// `sendGpPairingFromSinkEntry`).
-    fn pairing(&self, entry: &SinkEntry) -> Pairing {
+    fn pairing(&self, entry: &Entry) -> Pairing {
         let protected = entry.security_level.is_protected();
         let sink = match entry.communication_mode {
             CommunicationMode::DerivedGroupcast => PairingSink::Group(derive_alias(&entry.gpd_id)),
@@ -2026,7 +1991,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// The Sink Table entry a pending commissioning of `gpd` will store.
-    fn pending_for(&self, gpd: &GpdId) -> Option<&SinkEntry> {
+    fn pending_for(&self, gpd: &GpdId) -> Option<&Entry> {
         self.pending.iter().map(|pending| &pending.entry).find(|entry| entry.gpd_id.matches(gpd))
     }
 
@@ -2038,11 +2003,11 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Process timers and return the next network frame, if any. Call
     /// repeatedly until it returns `None`.
     #[inline]
-    pub fn poll(&mut self, now_ms: u32) -> Option<SinkTx> {
+    pub fn poll(&mut self, now_ms: u32) -> Option<Tx> {
         if let Some(state) = self.description_timers(now_ms).copied()
             && state.deadline_ms.is_some_and(|deadline| due(now_ms, deadline))
         {
-            self.leave_commissioning(SinkCommissioningExit::Timeout);
+            self.leave_commissioning(CommissioningExit::Timeout);
         }
         while let Some(out) = self.tx.pop_front() {
             if let Some(tx) = self.encode(&out) {
@@ -2053,7 +2018,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// Dispatch a received GPD command.
-    fn process<P>(&mut self, aes: &mut P, rx: &Received<'_>) -> SinkOutcome
+    fn process<P>(&mut self, aes: &mut P, rx: &Received<'_>) -> Outcome
     where
         P: ForwardAesProvider,
     {
@@ -2061,26 +2026,26 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             cmd::COMMISSIONING => {
                 // gecko_sdk drops Commissioning tunnelled in a Notification.
                 if rx.source == Source::Notification || self.commissioning.is_none() {
-                    return SinkOutcome::Dropped(SinkDrop::NotCommissioning);
+                    return Outcome::Dropped(Discard::NotCommissioning);
                 }
                 self.commission(aes, rx)
             },
             cmd::DECOMMISSIONING => {
                 let Some(entry) = self.entry(&rx.gpd) else {
-                    return SinkOutcome::Dropped(SinkDrop::NoEntry);
+                    return Outcome::Dropped(Discard::NoEntry);
                 };
                 if let Err(reason) = entry.check_operational(rx) {
-                    return SinkOutcome::Dropped(reason);
+                    return Outcome::Dropped(reason);
                 }
                 self.remove(&rx.gpd);
-                SinkOutcome::Decommissioned
+                Outcome::Decommissioned
             },
             // A Channel Request comes from SrcID 0 and is answered before
             // this point (`channel-request`); with a real GPD ID it is
             // invalid.
             cmd::CHANNEL_REQUEST | cmd::APPLICATION_DESCRIPTION => self.on_application_description(aes, rx),
             _ if self.commissioning.is_some() && self.completable_index(&rx.gpd).is_some() => self.complete_pending(rx),
-            cmd::SUCCESS => SinkOutcome::Dropped(SinkDrop::NoEntry),
+            cmd::SUCCESS => Outcome::Dropped(Discard::NoEntry),
             _ => self.operational(rx),
         }
     }
@@ -2218,13 +2183,13 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             mode:     entry.communication_mode,
         });
         self.dirty = true;
-        self.event(SinkEvent::Decommissioned { gpd_id: entry.gpd_id });
+        self.event(Event::Decommissioned { gpd_id: entry.gpd_id });
         true
     }
 
     /// Remove a GPD from the Sink Table without GP Pairing (`RemoveGPD`):
     /// the proxies keep forwarding for it (e.g. another sink takes over).
-    /// Reports [`SinkEvent::Decommissioned`] like [`remove`](Self::remove).
+    /// Reports [`Event::Decommissioned`] like [`remove`](Self::remove).
     #[inline]
     pub fn remove_quietly(&mut self, gpd: &GpdId) -> bool {
         let Some(index) = self.find(gpd) else {
@@ -2234,13 +2199,13 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         self.dup.forget(&entry.gpd_id);
         self.release_groups(&entry.group_ids());
         self.dirty = true;
-        self.event(SinkEvent::Decommissioned { gpd_id: entry.gpd_id });
+        self.event(Event::Decommissioned { gpd_id: entry.gpd_id });
         true
     }
 
     /// GPEP groups required by the Sink Table.
     #[inline]
-    pub fn required_groups(&self) -> impl Iterator<Item = u16> + '_ { self.table.iter().flat_map(SinkEntry::group_ids) }
+    pub fn required_groups(&self) -> impl Iterator<Item = u16> + '_ { self.table.iter().flat_map(Entry::group_ids) }
 
     /// Restore an entry from persistent storage: a protected entry's counter
     /// moves to the highest value accepted before the reboot (the stored
@@ -2251,7 +2216,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     ///
     /// [`Error::BufferFull`] when the Sink Table is full.
     #[inline]
-    pub fn restore(&mut self, mut entry: SinkEntry) -> Result<()> {
+    pub fn restore(&mut self, mut entry: Entry) -> Result<()> {
         if entry.security_level.is_protected() {
             entry.frame_counter = self.counter_policy().restore_floor(entry.persisted_counter, entry.counter_exact);
         }
@@ -2265,25 +2230,25 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Bidirectional commissioning: GP Response with a Commissioning Reply
     /// through the `TempMaster` of `rx` (`gecko_sdk` `sendCommissioningReply`);
     /// the pairing completes on the GPD's Success.
-    fn send_reply<P>(&mut self, aes: &mut P, entry: SinkEntry, rx: &Received<'_>, params: ReplyParams) -> SinkOutcome
+    fn send_reply<P>(&mut self, aes: &mut P, entry: Entry, rx: &Received<'_>, params: ReplyParams) -> Outcome
     where
         P: ForwardAesProvider,
     {
         #[cfg(not(feature = "key-provisioning"))]
         let _: &mut P = aes;
         let Some(temp_master) = rx.temp_master else {
-            return SinkOutcome::Dropped(SinkDrop::NoTempMaster);
+            return Outcome::Dropped(Discard::NoTempMaster);
         };
         let Some(tx_channel) =
             self.operational_channel.checked_sub(FIRST_CHANNEL).filter(|_| self.operational_channel <= LAST_CHANNEL)
         else {
-            return SinkOutcome::Dropped(SinkDrop::NoTempMaster);
+            return Outcome::Dropped(Discard::NoTempMaster);
         };
         #[cfg(feature = "key-provisioning")]
         let reply_key = match params.provided {
             Some((key, encrypt)) => {
                 let Some(protected) = self.reply_key(aes, &rx.gpd, &key, encrypt, entry.frame_counter) else {
-                    return SinkOutcome::Dropped(SinkDrop::Invalid);
+                    return Outcome::Dropped(Discard::Invalid);
                 };
                 Some(protected)
             },
@@ -2291,7 +2256,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         };
         #[cfg(not(feature = "key-provisioning"))]
         let reply_key = None;
-        let reply = CommissioningReply {
+        let reply = commissioning::Reply {
             key:            reply_key,
             key_type:       params.key_type,
             pan_id:         params.pan_id_request.then_some(self.pan_id),
@@ -2299,7 +2264,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         };
         let mut reply_buf = [0_u8; MAX_REPLY_LEN];
         let Some(reply_len) = reply.encode(&mut reply_buf).ok().and_then(|len| u8::try_from(len).ok()) else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         if let Some(index) = self.pending_index(&rx.gpd) {
             self.pending.swap_remove(index);
@@ -2308,15 +2273,15 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             self.pending.remove(0);
         }
         if !self.queue(Out::Response { gpd_id: rx.gpd, reply: reply_buf, reply_len, temp_master, tx_channel }) {
-            return SinkOutcome::Dropped(SinkDrop::QueueFull);
+            return Outcome::Dropped(Discard::QueueFull);
         }
         self.pending.push(Pending { entry }).unwrap_or_else(drop);
-        SinkOutcome::CommissioningReplySent
+        Outcome::CommissioningReplySent
     }
 
     /// Replace the configuration (product policy).
     #[inline]
-    pub const fn set_config(&mut self, config: SinkConfig) { self.config = config; }
+    pub const fn set_config(&mut self, config: Config) { self.config = config; }
 
     /// Declare whether this node's own proxy can act as `TempMaster` for a
     /// GPD it hears directly (bidirectional proxy with timed transmission).
@@ -2343,13 +2308,13 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// GP Sink Table Response payload (`gecko_sdk`
     /// `emberAfGreenPowerClusterGpSinkTableRequestCallback`): status, total,
     /// start index, count, then the entries that fit one frame.
-    fn sink_table_response(&self, request: &SinkTableRequest, out: &mut [u8]) -> Result<usize> {
-        let (response_status, start, entries): (u8, u8, &[SinkEntry]) = match *request {
-            SinkTableRequest::ByGpdId(id) => match self.entry(&id) {
+    fn sink_table_response(&self, request: &TableRequest, out: &mut [u8]) -> Result<usize> {
+        let (response_status, start, entries): (u8, u8, &[Entry]) = match *request {
+            TableRequest::ByGpdId(id) => match self.entry(&id) {
                 Some(entry) if !id.is_reserved() => (status::SUCCESS, NO_INDEX, slice::from_ref(entry)),
                 _ => (status::NOT_FOUND, NO_INDEX, &[]),
             },
-            SinkTableRequest::ByIndex(index) => match self.table.get(usize::from(index)..) {
+            TableRequest::ByIndex(index) => match self.table.get(usize::from(index)..) {
                 Some(rest) if !rest.is_empty() => (status::SUCCESS, index, rest),
                 _ => (status::NOT_FOUND, index, &[]),
             },
@@ -2374,11 +2339,11 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Diagnostic counters.
     #[inline]
     #[must_use = "the counters are only read"]
-    pub const fn stats(&self) -> SinkStats { self.stats }
+    pub const fn stats(&self) -> Stats { self.stats }
 
     /// Next translated command for the application endpoint.
     #[inline]
-    pub fn take_command(&mut self) -> Option<SinkCommand> { self.commands.pop_front() }
+    pub fn take_command(&mut self) -> Option<Command> { self.commands.pop_front() }
 
     /// Returns and clears the "table changed, persist it" flag.
     #[inline]
@@ -2386,7 +2351,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 
     /// Next application event.
     #[inline]
-    pub fn take_event(&mut self) -> Option<SinkEvent> { self.events.pop_front() }
+    pub fn take_event(&mut self) -> Option<Event> { self.events.pop_front() }
 
     /// Next GPEP group membership change.
     #[inline]
@@ -2397,7 +2362,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Returns the ZCL status. Writable: `gpsCommunicationMode`,
     /// `gpsCommissioningExitMode`, `gpsCommissioningWindow` and
     /// `gpsSecurityLevel` (`gecko_sdk` `green-power.xml`); commissioned
-    /// groupcast needs [`SinkConfig::commissioned_group`] and involve-TC is
+    /// groupcast needs [`Config::commissioned_group`] and involve-TC is
     /// refused. Written values are volatile: the product configuration
     /// applies after a reboot.
     #[inline]
@@ -2466,7 +2431,7 @@ where
         return Err(Error::Unsupported);
     }
     let params = GpdfParams {
-        frame_type:         FrameType::Data,
+        frame_type:         frame::Kind::Data,
         auto_commissioning: false,
         src_id:             Some(tunnelled.src_id),
         security_level:     tunnelled.level,
@@ -2482,7 +2447,7 @@ where
     body.extend_from_slice(tunnelled.payload).ok().ok_or(Error::BufferFull)?;
     let frame = Gpdf {
         header:     GpdfHeader {
-            frame_type:         FrameType::Data,
+            frame_type:         frame::Kind::Data,
             auto_commissioning: false,
             ext_present:        true,
             app_id:             ApplicationId::SrcId,

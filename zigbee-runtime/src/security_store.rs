@@ -9,15 +9,15 @@ use zigbee_aps::security::{
     MAX_KEY_TABLE_ENTRIES,
 };
 #[cfg(any(feature = "router", test))]
-use zigbee_bdb::formation::FormationPersistence;
+use zigbee_bdb::formation;
 use zigbee_bdb::{
     CounterReservation,
     FRAME_COUNTER_RESERVATION_SIZE,
     NetworkSecurityState,
     NodeJoinLinkKeyType,
     SecurityPersistence,
-    SecurityPersistenceError,
     TrustCenterLinkKeyState,
+    security_persistence,
 };
 use zigbee_nwk::{
     frames::{ED_TIMEOUT_ENUM_DEFAULT, ED_TIMEOUT_ENUM_MAX, PARENT_INFO_MASK},
@@ -897,7 +897,8 @@ pub trait SecurityStateStore {
 
 /// The BDB commissioning persistence over a [`SecurityStateStore`].
 pub(crate) struct CommissioningSecurityPersistence<'store, S: SecurityStateStore> {
-    /// The store error behind the last [`SecurityPersistenceError::Storage`].
+    /// The store error behind the last
+    /// [`security_persistence::Error::Storage`].
     last_error: Option<SecurityStoreError>,
     /// The snapshot being built.
     state:      PersistentSecurityState,
@@ -914,17 +915,17 @@ impl<'store, S: SecurityStateStore> CommissioningSecurityPersistence<'store, S> 
 
     /// Persist the snapshot, keeping the store's error for
     /// [`Self::take_error`].
-    fn persist(&mut self) -> Result<(), SecurityPersistenceError> {
+    fn persist(&mut self) -> Result<(), security_persistence::Error> {
         self.store.store(&self.state).map_err(|error| {
             self.last_error = Some(error);
-            SecurityPersistenceError::Storage
+            security_persistence::Error::Storage
         })
     }
 
     /// The reservation of the next frame counters from `current`.
-    fn reserve_from(current: u32) -> Result<CounterReservation, SecurityPersistenceError> {
+    fn reserve_from(current: u32) -> Result<CounterReservation, security_persistence::Error> {
         let limit =
-            current.checked_add(FRAME_COUNTER_RESERVATION_SIZE).ok_or(SecurityPersistenceError::CounterExhausted)?;
+            current.checked_add(FRAME_COUNTER_RESERVATION_SIZE).ok_or(security_persistence::Error::CounterExhausted)?;
         Ok(CounterReservation::new(current, limit))
     }
 
@@ -933,22 +934,22 @@ impl<'store, S: SecurityStateStore> CommissioningSecurityPersistence<'store, S> 
 }
 
 #[cfg(any(feature = "router", test))]
-impl<S: SecurityStateStore> FormationPersistence for CommissioningSecurityPersistence<'_, S> {
+impl<S: SecurityStateStore> formation::Persistence for CommissioningSecurityPersistence<'_, S> {
     fn commit_formed_network(
         &mut self,
         state: &NetworkSecurityState,
-    ) -> Result<CounterReservation, SecurityPersistenceError> {
+    ) -> Result<CounterReservation, security_persistence::Error> {
         let reservation = <Self as SecurityPersistence>::reserve_network_security(self, state)?;
 
         if state.node_join_link_key_type.is_distributed() {
             <Self as SecurityPersistence>::commit_distributed_network(self)?;
         } else {
             if !self.state.is_coordinator_network() || self.state.tclk_present || self.state.legacy_default_tclk {
-                return Err(SecurityPersistenceError::InvalidState);
+                return Err(security_persistence::Error::InvalidState);
             }
             self.state.commissioned = true;
             self.state.rejoin_pending = false;
-            self.state.validate().or(Err(SecurityPersistenceError::InvalidState))?;
+            self.state.validate().or(Err(security_persistence::Error::InvalidState))?;
             self.persist()?;
         }
 
@@ -957,31 +958,31 @@ impl<S: SecurityStateStore> FormationPersistence for CommissioningSecurityPersis
 }
 
 impl<S: SecurityStateStore> SecurityPersistence for CommissioningSecurityPersistence<'_, S> {
-    fn commit_distributed_network(&mut self) -> Result<(), SecurityPersistenceError> {
+    fn commit_distributed_network(&mut self) -> Result<(), security_persistence::Error> {
         if !self.state.node_join_link_key_type.is_distributed()
             || self.state.trust_center_address != [0xFF; 8]
             || self.state.tclk_present
             || self.state.legacy_default_tclk
         {
-            return Err(SecurityPersistenceError::InvalidState);
+            return Err(security_persistence::Error::InvalidState);
         }
         self.state.commissioned = true;
         self.state.rejoin_pending = false;
-        self.state.validate().or(Err(SecurityPersistenceError::InvalidState))?;
+        self.state.validate().or(Err(security_persistence::Error::InvalidState))?;
         self.persist()
     }
 
     fn commit_network(
         &mut self,
         trust_center_link_key: &TrustCenterLinkKeyState,
-    ) -> Result<(), SecurityPersistenceError> {
+    ) -> Result<(), security_persistence::Error> {
         if self.state.node_join_link_key_type.is_distributed()
             || !self.state.tclk_present
             || self.state.trust_center_address != trust_center_link_key.partner_address
             || self.state.trust_center_link_key != trust_center_link_key.key
             || trust_center_link_key.outgoing_frame_counter > self.state.tclk_counter_limit
         {
-            return Err(SecurityPersistenceError::InvalidState);
+            return Err(security_persistence::Error::InvalidState);
         }
         self.state.tclk_incoming_counter = trust_center_link_key.incoming_frame_counter;
         self.state.tclk_incoming_counter_valid = trust_center_link_key.incoming_frame_counter_valid;
@@ -993,7 +994,7 @@ impl<S: SecurityStateStore> SecurityPersistence for CommissioningSecurityPersist
     fn reserve_network_security(
         &mut self,
         state: &NetworkSecurityState,
-    ) -> Result<CounterReservation, SecurityPersistenceError> {
+    ) -> Result<CounterReservation, security_persistence::Error> {
         let current = max(state.outgoing_frame_counter, self.state.global_counter_limit);
         let reservation = Self::reserve_from(current)?;
 
@@ -1044,12 +1045,12 @@ impl<S: SecurityStateStore> SecurityPersistence for CommissioningSecurityPersist
     fn reserve_trust_center_link_key(
         &mut self,
         state: &TrustCenterLinkKeyState,
-    ) -> Result<CounterReservation, SecurityPersistenceError> {
+    ) -> Result<CounterReservation, security_persistence::Error> {
         if state.key_type != ApsKeyType::TrustCenterLinkKey {
-            return Err(SecurityPersistenceError::InvalidState);
+            return Err(security_persistence::Error::InvalidState);
         }
         if self.state.node_join_link_key_type.is_distributed() {
-            return Err(SecurityPersistenceError::InvalidState);
+            return Err(security_persistence::Error::InvalidState);
         }
         // Keep one monotonic reservation space across replacement TCLKs. This
         // avoids nonce reuse if commissioning is interrupted or a factory-new

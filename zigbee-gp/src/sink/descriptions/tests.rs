@@ -1,20 +1,20 @@
 //! Application Description collection on the sink.
 
 use super::*;
+#[cfg(feature = "key-provisioning")]
+use crate::security::WrappedKey;
 use crate::{
     Error,
     Result,
     app_description::tests::{HUMIDITY, TEMPERATURE, frame as adcf},
     cluster::{CommissioningNotification, GppGpdLink, ProxyInfo, Response, client_cmd, server_cmd},
-    commissioning::{ApplicationInfo, CommissioningSecurity},
-    frame::{FrameType, GpdfParams, parse, parse_mac},
+    commissioning::{self, ApplicationInfo},
+    frame::{self, GpdfParams, parse, parse_mac},
     proxy::TxFrame,
     security::{self, Direction},
-    sink::{ServerCommand, SinkCommissioningExit, SinkConfig, zcl_status},
+    sink::{CommissioningExit, Config, ServerCommand, zcl_status},
     types::{KeyType, SecurityLevel},
 };
-#[cfg(feature = "key-provisioning")]
-use crate::{commissioning::CommissioningReply, security::WrappedKey};
 use zigbee_crypto::{AesKey, SoftwareAesProvider};
 
 const KEY: AesKey = [0xC5; 16];
@@ -26,7 +26,7 @@ type TestSink = Sink<4, 4>;
 
 /// A sink in commissioning mode on channel 15.
 fn sink() -> Result<TestSink> {
-    let mut sink = TestSink::new(SinkConfig::default());
+    let mut sink = TestSink::new(Config::default());
     sink.set_own_address(0x5B1C, [1, 2, 3, 4, 5, 6, 7, 8], 0x1A62);
     sink.set_operational_channel(15);
     sink.enter_commissioning(0, false)?;
@@ -44,14 +44,14 @@ fn commissioning() -> Result<heapless::Vec<u8, 64>> {
         0,
         &KEY,
     )?;
-    let payload = CommissioningPayload {
+    let payload = commissioning::Payload {
         device_id:              0x07,
         mac_seq_num_capability: true,
         rx_on_capability:       false,
         pan_id_request:         false,
         security_key_request:   false,
         fixed_location:         true,
-        security:               Some(CommissioningSecurity {
+        security:               Some(commissioning::Security {
             level:            SecurityLevel::Encrypted,
             key_type:         KeyType::IndividualKey,
             key:              Some((wrapped.key, Some(u32::from_le_bytes(wrapped.mic)))),
@@ -65,17 +65,17 @@ fn commissioning() -> Result<heapless::Vec<u8, 64>> {
 }
 
 /// The MAC frame `raw` (`len` bytes) as the sink receives it at `now_ms`.
-fn receive(sink: &mut TestSink, raw: &[u8], len: usize, now_ms: u32) -> Result<SinkOutcome> {
+fn receive(sink: &mut TestSink, raw: &[u8], len: usize, now_ms: u32) -> Result<Outcome> {
     let mac = parse_mac(raw.get(..len).ok_or(Error::Truncated)?)?;
     let gpdf = parse(raw.get(mac.payload_offset..len).ok_or(Error::Truncated)?, mac.seq, None)?;
     Ok(sink.on_gpdf(&mut SoftwareAesProvider::new(), &gpdf, now_ms))
 }
 
 /// A GPDF from the test GPD as received directly.
-fn direct(sink: &mut TestSink, level: SecurityLevel, counter: u32, command: u8, payload: &[u8]) -> Result<SinkOutcome> {
+fn direct(sink: &mut TestSink, level: SecurityLevel, counter: u32, command: u8, payload: &[u8]) -> Result<Outcome> {
     let mut raw = [0_u8; 127];
     let params = GpdfParams {
-        frame_type:         FrameType::Data,
+        frame_type:         frame::Kind::Data,
         auto_commissioning: false,
         src_id:             Some(SRC),
         security_level:     level,
@@ -98,7 +98,7 @@ fn direct(sink: &mut TestSink, level: SecurityLevel, counter: u32, command: u8, 
 
 /// The same command tunnelled by a proxy in commissioning mode; `None`
 /// unless the sink answers SUCCESS with an outcome.
-fn tunnelled(sink: &mut TestSink, counter: u32, rx_after_tx: bool, command: u8, payload: &[u8]) -> Option<SinkOutcome> {
+fn tunnelled(sink: &mut TestSink, counter: u32, rx_after_tx: bool, command: u8, payload: &[u8]) -> Option<Outcome> {
     let notification = CommissioningNotification {
         gpd_id: GPD,
         rx_after_tx,
@@ -130,7 +130,7 @@ fn tunnelled(sink: &mut TestSink, counter: u32, rx_after_tx: bool, command: u8, 
 fn drain_events(sink: &mut TestSink) { while sink.take_event().is_some() {} }
 
 /// The queued application events, oldest first.
-fn events(sink: &mut TestSink) -> Option<heapless::Vec<SinkEvent, 4>> {
+fn events(sink: &mut TestSink) -> Option<heapless::Vec<Event, 4>> {
     let mut queued = heapless::Vec::new();
     while let Some(event) = sink.take_event() {
         queued.push(event).ok()?;
@@ -139,12 +139,12 @@ fn events(sink: &mut TestSink) -> Option<heapless::Vec<SinkEvent, 4>> {
 }
 
 /// The event reporting the descriptors `raw` (`count` of `total`).
-fn reports(total: u8, count: u8, raw: &[&[u8]]) -> Option<SinkEvent> {
+fn reports(total: u8, count: u8, raw: &[&[u8]]) -> Option<Event> {
     let mut reports = heapless::Vec::new();
     for report in raw {
         reports.extend_from_slice(report).ok()?;
     }
-    Some(SinkEvent::ApplicationDescription(ApplicationDescriptionReports {
+    Some(Event::ApplicationDescription(ApplicationDescriptionReports {
         gpd_id: GPD,
         report_count: count,
         reports,
@@ -169,7 +169,7 @@ fn pairing_waits_for_all_reports() {
     let commissioning = assert_ok!(commissioning());
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 1, cmd::COMMISSIONING, &commissioning),
-        Ok(SinkOutcome::CommissioningStep)
+        Ok(Outcome::CommissioningStep)
     );
     assert_eq!(sink.entries(), []);
     assert_eq!(sink.collecting_application_description(), Some(GPD));
@@ -180,33 +180,33 @@ fn pairing_waits_for_all_reports() {
     let one = adcf(2, &[&HUMIDITY]);
     assert_eq!(
         direct(&mut sink, SecurityLevel::Encrypted, 11, cmd::APPLICATION_DESCRIPTION, &one),
-        Ok(SinkOutcome::CommissioningStep)
+        Ok(Outcome::CommissioningStep)
     );
     assert_eq!(assert_some!(events(&mut sink)).as_slice(), [assert_some!(reports(2, 1, &[&HUMIDITY]))]);
     // Other commands do not complete a collecting commissioning.
     assert_eq!(
         direct(&mut sink, SecurityLevel::Encrypted, 12, cmd::SUCCESS, &[]),
-        Ok(SinkOutcome::Dropped(SinkDrop::NoEntry))
+        Ok(Outcome::Dropped(Discard::NoEntry))
     );
     // A repetition adds nothing; the remaining report completes the pairing.
     let both = adcf(2, &[&TEMPERATURE, &HUMIDITY]);
     assert_eq!(
         direct(&mut sink, SecurityLevel::Encrypted, 13, cmd::APPLICATION_DESCRIPTION, &both),
-        Ok(SinkOutcome::Commissioned)
+        Ok(Outcome::Commissioned)
     );
     assert_eq!(sink.entries().len(), 1);
     let entry = assert_some!(sink.entries().first());
     assert_eq!((entry.device_id, entry.key, entry.frame_counter), (0x07, Some(KEY), 10));
     assert_eq!(assert_some!(events(&mut sink)).as_slice(), [
         assert_some!(reports(2, 1, &[&TEMPERATURE])),
-        SinkEvent::Commissioned { gpd_id: GPD, device_id: 0x07 },
-        SinkEvent::CommissioningLeft(SinkCommissioningExit::FirstPairing),
+        Event::Commissioned { gpd_id: GPD, device_id: 0x07 },
+        Event::CommissioningLeft(CommissioningExit::FirstPairing),
     ]);
     assert_eq!(sink.collecting_application_description(), None);
     // Further descriptions are not collected.
     assert_eq!(
         direct(&mut sink, SecurityLevel::Encrypted, 14, cmd::APPLICATION_DESCRIPTION, &both),
-        Ok(SinkOutcome::Dropped(SinkDrop::NoEntry))
+        Ok(Outcome::Dropped(Discard::NoEntry))
     );
 }
 
@@ -216,7 +216,7 @@ fn collection_times_out() {
     let commissioning = assert_ok!(commissioning());
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 1, cmd::COMMISSIONING, &commissioning),
-        Ok(SinkOutcome::CommissioningStep)
+        Ok(Outcome::CommissioningStep)
     );
     drain_events(&mut sink);
     let deadline = 100 + APP_DESCRIPTION_TIMEOUT_MS;
@@ -224,15 +224,15 @@ fn collection_times_out() {
     assert_eq!(sink.collecting_application_description(), Some(GPD));
     assert!(sink.poll(deadline).is_none());
     assert_eq!(sink.collecting_application_description(), None);
-    assert_eq!(assert_some!(events(&mut sink)).as_slice(), [SinkEvent::CommissioningFailed {
+    assert_eq!(assert_some!(events(&mut sink)).as_slice(), [Event::CommissioningFailed {
         gpd_id: GPD,
-        reason: SinkDrop::DescriptionTimeout,
+        reason: Discard::DescriptionTimeout,
     }]);
     assert_eq!(sink.entries(), []);
     // The pending entry went with it: its key no longer opens frames.
     assert_eq!(
         direct(&mut sink, SecurityLevel::Encrypted, 11, cmd::APPLICATION_DESCRIPTION, &adcf(1, &[&TEMPERATURE])),
-        Ok(SinkOutcome::Dropped(SinkDrop::AuthFailed))
+        Ok(Outcome::Dropped(Discard::AuthFailed))
     );
 }
 
@@ -242,35 +242,35 @@ fn rejects_inconsistent_descriptions() {
     let commissioning = assert_ok!(commissioning());
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 1, cmd::COMMISSIONING, &commissioning),
-        Ok(SinkOutcome::CommissioningStep)
+        Ok(Outcome::CommissioningStep)
     );
     // Report ID 1 of 1 total.
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 2, cmd::APPLICATION_DESCRIPTION, &adcf(1, &[&HUMIDITY])),
-        Ok(SinkOutcome::Dropped(SinkDrop::Invalid))
+        Ok(Outcome::Dropped(Discard::Invalid))
     );
     // Malformed, then a total that changes.
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 3, cmd::APPLICATION_DESCRIPTION, &[2, 1, 0]),
-        Ok(SinkOutcome::Dropped(SinkDrop::Invalid))
+        Ok(Outcome::Dropped(Discard::Invalid))
     );
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 4, cmd::APPLICATION_DESCRIPTION, &adcf(2, &[&TEMPERATURE])),
-        Ok(SinkOutcome::CommissioningStep)
+        Ok(Outcome::CommissioningStep)
     );
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 5, cmd::APPLICATION_DESCRIPTION, &adcf(3, &[&HUMIDITY])),
-        Ok(SinkOutcome::Dropped(SinkDrop::Invalid))
+        Ok(Outcome::Dropped(Discard::Invalid))
     );
     // More than `MAX_REPORTS`.
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 6, cmd::APPLICATION_DESCRIPTION, &adcf(33, &[&TEMPERATURE])),
-        Ok(SinkOutcome::Dropped(SinkDrop::Unsupported))
+        Ok(Outcome::Dropped(Discard::Unsupported))
     );
     // A description of no reports.
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 7, cmd::APPLICATION_DESCRIPTION, &adcf(0, &[])),
-        Ok(SinkOutcome::Dropped(SinkDrop::Invalid))
+        Ok(Outcome::Dropped(Discard::Invalid))
     );
     assert_eq!(sink.entries(), []);
 }
@@ -281,12 +281,12 @@ fn descriptions_outside_a_collection_are_dropped() {
     let one = adcf(1, &[&TEMPERATURE]);
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 1, cmd::APPLICATION_DESCRIPTION, &one),
-        Ok(SinkOutcome::Dropped(SinkDrop::NoEntry))
+        Ok(Outcome::Dropped(Discard::NoEntry))
     );
     // A Channel Request is not an Application Description: unsupported, or
     // with `channel-request` invalid from a GPD other than `SrcID` 0.
-    let expected = if cfg!(feature = "channel-request") { SinkDrop::Invalid } else { SinkDrop::Unsupported };
-    assert_eq!(tunnelled(&mut sink, 2, true, cmd::CHANNEL_REQUEST, &[0x44]), Some(SinkOutcome::Dropped(expected)));
+    let expected = if cfg!(feature = "channel-request") { Discard::Invalid } else { Discard::Unsupported };
+    assert_eq!(tunnelled(&mut sink, 2, true, cmd::CHANNEL_REQUEST, &[0x44]), Some(Outcome::Dropped(expected)));
 }
 
 /// Through a proxy: the last report asks for a Commissioning Reply, the
@@ -299,16 +299,13 @@ fn bidirectional_reply_after_the_last_report() {
     // `RxAfterTx` with "application description follows" is dropped.
     assert_eq!(
         tunnelled(&mut sink, 1, true, cmd::COMMISSIONING, &commissioning),
-        Some(SinkOutcome::Dropped(SinkDrop::Unsupported))
+        Some(Outcome::Dropped(Discard::Unsupported))
     );
-    assert_eq!(
-        tunnelled(&mut sink, 2, false, cmd::COMMISSIONING, &commissioning),
-        Some(SinkOutcome::CommissioningStep)
-    );
+    assert_eq!(tunnelled(&mut sink, 2, false, cmd::COMMISSIONING, &commissioning), Some(Outcome::CommissioningStep));
     let both = adcf(2, &[&TEMPERATURE, &HUMIDITY]);
     assert_eq!(
         tunnelled(&mut sink, 3, true, cmd::APPLICATION_DESCRIPTION, &both),
-        Some(SinkOutcome::CommissioningReplySent)
+        Some(Outcome::CommissioningReplySent)
     );
     assert_eq!(sink.entries(), []);
     let payload = assert_some!(response_payload(&mut sink));
@@ -316,7 +313,7 @@ fn bidirectional_reply_after_the_last_report() {
     assert_eq!((response.temp_master_short, response.command_id), (PROXY, cmd::COMMISSIONING_REPLY));
     assert_eq!(response.payload, &[0x98]);
     // The GPD's Success, protected with its new key.
-    assert_eq!(direct(&mut sink, SecurityLevel::Encrypted, 11, cmd::SUCCESS, &[]), Ok(SinkOutcome::Commissioned));
+    assert_eq!(direct(&mut sink, SecurityLevel::Encrypted, 11, cmd::SUCCESS, &[]), Ok(Outcome::Commissioned));
     assert_eq!(assert_some!(sink.entries().first()).key, Some(KEY));
 }
 
@@ -326,7 +323,7 @@ fn leaving_commissioning_ends_the_collection() {
     let commissioning = assert_ok!(commissioning());
     assert_eq!(
         direct(&mut sink, SecurityLevel::None, 1, cmd::COMMISSIONING, &commissioning),
-        Ok(SinkOutcome::CommissioningStep)
+        Ok(Outcome::CommissioningStep)
     );
     sink.exit_commissioning();
     assert_eq!(sink.collecting_application_description(), None);
@@ -343,20 +340,20 @@ fn the_reply_after_the_last_report_provides_the_key() {
     sink.set_shared_key(KeyType::GpdGroupKey, shared);
     // L3 individual key (TC-LK wrapped), asks for a key, descriptions follow.
     let commissioning = assert_ok!(commissioning());
-    let mut asking = assert_ok!(CommissioningPayload::decode(&commissioning));
+    let mut asking = assert_ok!(commissioning::Payload::decode(&commissioning));
     asking.security_key_request = true;
     let mut buf = [0_u8; 64];
     let len = assert_ok!(asking.encode(&mut buf));
     let encoded = assert_some!(buf.get(..len));
-    assert_eq!(tunnelled(&mut sink, 2, false, cmd::COMMISSIONING, encoded), Some(SinkOutcome::CommissioningStep));
+    assert_eq!(tunnelled(&mut sink, 2, false, cmd::COMMISSIONING, encoded), Some(Outcome::CommissioningStep));
     let both = adcf(2, &[&TEMPERATURE, &HUMIDITY]);
     assert_eq!(
         tunnelled(&mut sink, 3, true, cmd::APPLICATION_DESCRIPTION, &both),
-        Some(SinkOutcome::CommissioningReplySent)
+        Some(Outcome::CommissioningReplySent)
     );
     let payload = assert_some!(response_payload(&mut sink));
     let response = assert_ok!(Response::decode(&payload));
-    let reply = assert_ok!(CommissioningReply::decode(response.payload));
+    let reply = assert_ok!(commissioning::Reply::decode(response.payload));
     assert_eq!(reply.key_type, KeyType::GpdGroupKey);
     // Protected with `gpLinkKey` like the GPD's own key, counter 10 + 1.
     let (key, protection) = assert_some!(reply.key);
@@ -374,7 +371,7 @@ fn the_reply_after_the_last_report_provides_the_key() {
     // The GPD's Success under the provided key completes the pairing.
     let mut raw = [0_u8; 127];
     let params = GpdfParams {
-        frame_type:         FrameType::Data,
+        frame_type:         frame::Kind::Data,
         auto_commissioning: false,
         src_id:             Some(SRC),
         security_level:     SecurityLevel::Encrypted,
@@ -392,7 +389,7 @@ fn the_reply_after_the_last_report_provides_the_key() {
         &[],
         &mut raw
     ));
-    assert_eq!(receive(&mut sink, &raw, raw_len, 400), Ok(SinkOutcome::Commissioned));
+    assert_eq!(receive(&mut sink, &raw, raw_len, 400), Ok(Outcome::Commissioned));
     let entry = assert_some!(sink.entries().first());
     assert_eq!((entry.key, entry.key_type), (Some(shared), KeyType::GpdGroupKey));
 }

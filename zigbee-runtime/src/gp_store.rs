@@ -23,7 +23,7 @@
 //!
 //! The proxy marks its table dirty when an entry changes and, for incoming
 //! GPD frame counters, only every
-//! [`ProxyConfig::counter_persist_stride`](zigbee_gp::proxy::ProxyConfig)
+//! [`proxy::Config::counter_persist_stride`](zigbee_gp::proxy::Config)
 //! frames, which bounds flash wear. On restore it skips each protected
 //! entry's counter ahead by `stride - 1`, the most it can have accepted
 //! since the last write, so no frame seen before a power loss is accepted
@@ -37,9 +37,9 @@ use crate::green_power::GP_SINK_TABLE_ENTRIES;
 use crate::{ZigbeeDevice, green_power::GP_PROXY_TABLE_ENTRIES, role::DeviceRole, security_journal::crc32};
 use core::{fmt, iter, ops::Range};
 use embedded_storage::nor_flash::NorFlash;
-use zigbee_gp::proxy::{MAX_ENTRY_ENCODED_LEN, ProxyEntry};
+use zigbee_gp::proxy::{self, MAX_ENTRY_ENCODED_LEN};
 #[cfg(feature = "green-power-sink")]
-use zigbee_gp::sink::{MAX_SINK_ENTRY_ENCODED_LEN, SinkEntry};
+use zigbee_gp::sink::{self, MAX_SINK_ENTRY_ENCODED_LEN};
 use zigbee_mac::MacDriver;
 use zigbee_types::IeeeAddress;
 
@@ -382,7 +382,7 @@ impl PersistentGpProxyTable {
     /// [`GpStoreError::Full`] if there are more entries than the Proxy Table
     /// holds, or [`GpStoreError::Corrupt`] if an entry cannot be encoded.
     #[inline]
-    pub fn capture(extended_pan_id: IeeeAddress, entries: &[ProxyEntry]) -> Result<Self, GpStoreError> {
+    pub fn capture(extended_pan_id: IeeeAddress, entries: &[proxy::Entry]) -> Result<Self, GpStoreError> {
         let mut snapshot = Self::empty(extended_pan_id);
         if entries.len() > GP_PROXY_TABLE_ENTRIES {
             return Err(GpStoreError::Full);
@@ -390,8 +390,8 @@ impl PersistentGpProxyTable {
         (snapshot.len, snapshot.exact) = encode_entries(
             &mut snapshot.payload,
             entries,
-            (ProxyEntry::encode, MAX_ENTRY_ENCODED_LEN),
-            ProxyEntry::counter_exact,
+            (proxy::Entry::encode, MAX_ENTRY_ENCODED_LEN),
+            proxy::Entry::counter_exact,
         )?;
         Ok(snapshot)
     }
@@ -417,8 +417,8 @@ impl PersistentGpProxyTable {
     /// Decode the stored entries. Trailing bytes or a malformed entry yield
     /// [`GpStoreError::Corrupt`].
     #[inline]
-    pub fn entries(&self) -> impl Iterator<Item = Result<ProxyEntry, GpStoreError>> + '_ {
-        decode_entries(self.payload(), ProxyEntry::decode)
+    pub fn entries(&self) -> impl Iterator<Item = Result<proxy::Entry, GpStoreError>> + '_ {
+        decode_entries(self.payload(), proxy::Entry::decode)
             .enumerate()
             .map(|(index, entry)| entry.map(|decoded| decoded.with_counter_exact(bit_set(self.exact, index))))
     }
@@ -505,8 +505,8 @@ impl PersistentGpProxyTable {
     /// Decode the stored Sink Table entries.
     #[cfg(feature = "green-power-sink")]
     #[inline]
-    pub fn sink_entries(&self) -> impl Iterator<Item = Result<SinkEntry, GpStoreError>> + '_ {
-        decode_entries(self.sink_payload(), SinkEntry::decode)
+    pub fn sink_entries(&self) -> impl Iterator<Item = Result<sink::Entry, GpStoreError>> + '_ {
+        decode_entries(self.sink_payload(), sink::Entry::decode)
             .enumerate()
             .map(|(index, entry)| entry.map(|decoded| decoded.with_counter_exact(bit_set(self.sink_exact, index))))
     }
@@ -531,13 +531,13 @@ impl PersistentGpProxyTable {
 
     /// Validate a stored payload in place, without a snapshot-sized copy.
     fn validate_payload(payload: &[u8]) -> Result<(), GpStoreError> {
-        validate_entries(payload, (MAX_ENCODED_GP_PROXY_TABLE_LEN, GP_PROXY_TABLE_ENTRIES), ProxyEntry::decode)
+        validate_entries(payload, (MAX_ENCODED_GP_PROXY_TABLE_LEN, GP_PROXY_TABLE_ENTRIES), proxy::Entry::decode)
     }
 
     /// Validate a stored Sink Table payload in place.
     #[cfg(feature = "green-power-sink")]
     fn validate_sink_payload(payload: &[u8]) -> Result<(), GpStoreError> {
-        validate_entries(payload, (MAX_ENCODED_GP_SINK_TABLE_LEN, GP_SINK_TABLE_ENTRIES), SinkEntry::decode)
+        validate_entries(payload, (MAX_ENCODED_GP_SINK_TABLE_LEN, GP_SINK_TABLE_ENTRIES), sink::Entry::decode)
     }
 
     /// Add the Sink Table `entries` to a snapshot.
@@ -548,15 +548,15 @@ impl PersistentGpProxyTable {
     /// holds, or [`GpStoreError::Corrupt`] if an entry cannot be encoded.
     #[cfg(feature = "green-power-sink")]
     #[inline]
-    pub fn with_sink(mut self, entries: &[SinkEntry]) -> Result<Self, GpStoreError> {
+    pub fn with_sink(mut self, entries: &[sink::Entry]) -> Result<Self, GpStoreError> {
         if entries.len() > GP_SINK_TABLE_ENTRIES {
             return Err(GpStoreError::Full);
         }
         (self.sink_len, self.sink_exact) = encode_entries(
             &mut self.sink_payload,
             entries,
-            (SinkEntry::encode, MAX_SINK_ENTRY_ENCODED_LEN),
-            SinkEntry::counter_exact,
+            (sink::Entry::encode, MAX_SINK_ENTRY_ENCODED_LEN),
+            sink::Entry::counter_exact,
         )?;
         Ok(self)
     }
@@ -634,13 +634,13 @@ impl EntryLayout {
 
     /// Lay out a Proxy Table payload.
     fn of(payload: &[u8]) -> Result<Self, GpStoreError> {
-        Self::walk(payload, GP_PROXY_TABLE_ENTRIES, ProxyEntry::encoded_layout)
+        Self::walk(payload, GP_PROXY_TABLE_ENTRIES, proxy::Entry::encoded_layout)
     }
 
     /// Lay out a Sink Table payload.
     #[cfg(feature = "green-power-sink")]
     fn of_sink(payload: &[u8]) -> Result<Self, GpStoreError> {
-        Self::walk(payload, GP_SINK_TABLE_ENTRIES, SinkEntry::encoded_layout)
+        Self::walk(payload, GP_SINK_TABLE_ENTRIES, sink::Entry::encoded_layout)
     }
 
     /// Lay out a payload of at most `max` entries, each located by `locate`.
@@ -1653,11 +1653,11 @@ fn validate_entries<T>(
 #[cfg(test)]
 pub(crate) mod tests {
     #[cfg(feature = "green-power-sink")]
-    mod sink {
+    mod sink_table {
         use super::*;
 
-        fn sink_entry(src_id: u32, counter: u32) -> SinkEntry {
-            let mut entry = SinkEntry::new(GpdId::SrcId(src_id));
+        fn sink_entry(src_id: u32, counter: u32) -> sink::Entry {
+            let mut entry = sink::Entry::new(GpdId::SrcId(src_id));
             entry.security_level = SecurityLevel::Encrypted;
             entry.key_type = KeyType::IndividualKey;
             entry.key = Some([0x5A; 16]);
@@ -1666,7 +1666,7 @@ pub(crate) mod tests {
             entry
         }
 
-        fn combo(proxy: &[ProxyEntry], sink: &[SinkEntry]) -> Result<PersistentGpProxyTable, GpStoreError> {
+        fn combo(proxy: &[proxy::Entry], sink: &[sink::Entry]) -> Result<PersistentGpProxyTable, GpStoreError> {
             capture(proxy)?.with_sink(sink)
         }
 
@@ -1704,11 +1704,11 @@ pub(crate) mod tests {
             assert_eq!(snapshot.sink_len(), 2);
             assert_eq!(sink_counters(&snapshot), [Ok(7), Ok(9)]);
             assert!(PersistentGpProxyTable::default().is_empty());
-            let full: heapless::Vec<SinkEntry, GP_SINK_TABLE_ENTRIES> = (1_u32..)
+            let full: heapless::Vec<sink::Entry, GP_SINK_TABLE_ENTRIES> = (1_u32..)
                 .take(GP_SINK_TABLE_ENTRIES)
                 .map(|src_id| sink_entry(src_id, src_id.saturating_sub(1)))
                 .collect();
-            let over: heapless::Vec<SinkEntry, { GP_SINK_TABLE_ENTRIES + 1 }> =
+            let over: heapless::Vec<sink::Entry, { GP_SINK_TABLE_ENTRIES + 1 }> =
                 full.iter().cloned().chain([sink_entry(0x99, 9)]).collect();
             assert_eq!(combo(&[], &over).err(), Some(GpStoreError::Full));
             assert_ok!(combo(&[], &full));
@@ -1900,8 +1900,8 @@ pub(crate) mod tests {
         }
     }
 
-    fn entry(src_id: u32, counter: u32) -> ProxyEntry {
-        let mut entry = ProxyEntry::new(GpdId::SrcId(src_id));
+    fn entry(src_id: u32, counter: u32) -> proxy::Entry {
+        let mut entry = proxy::Entry::new(GpdId::SrcId(src_id));
         entry.derived_group = true;
         entry.security_level = SecurityLevel::Encrypted;
         entry.key_type = KeyType::IndividualKey;
@@ -1912,20 +1912,20 @@ pub(crate) mod tests {
     }
 
     /// `entry` with a structural (non-counter) difference.
-    fn entry_radius(src_id: u32, counter: u32, radius: u8) -> ProxyEntry {
+    fn entry_radius(src_id: u32, counter: u32, radius: u8) -> proxy::Entry {
         let mut entry = entry(src_id, counter);
         entry.groupcast_radius = radius;
         entry
     }
 
-    fn exact_entry(src_id: u32, counter: u32) -> ProxyEntry { entry(src_id, counter).with_counter_exact(true) }
+    fn exact_entry(src_id: u32, counter: u32) -> proxy::Entry { entry(src_id, counter).with_counter_exact(true) }
 
-    fn capture(entries: &[ProxyEntry]) -> Result<PersistentGpProxyTable, GpStoreError> {
+    fn capture(entries: &[proxy::Entry]) -> Result<PersistentGpProxyTable, GpStoreError> {
         PersistentGpProxyTable::capture(EPID, entries)
     }
 
     /// Store a snapshot of `entries`.
-    fn store(journal: &mut GpProxyJournal<MockFlash>, entries: &[ProxyEntry]) -> Result<(), GpStoreError> {
+    fn store(journal: &mut GpProxyJournal<MockFlash>, entries: &[proxy::Entry]) -> Result<(), GpStoreError> {
         journal.store(&capture(entries)?)
     }
 
@@ -2069,7 +2069,7 @@ pub(crate) mod tests {
         let snapshot = assert_ok!(PersistentGpProxyTable::capture(EPID, &entries));
         let parsed = assert_ok!(PersistentGpProxyTable::from_parts(EPID, snapshot.payload()));
         assert_eq!(parsed.len(), 2);
-        let decoded: heapless::Vec<ProxyEntry, 2> = assert_ok!(parsed.entries().collect::<Result<_, _>>());
+        let decoded: heapless::Vec<proxy::Entry, 2> = assert_ok!(parsed.entries().collect::<Result<_, _>>());
         assert_eq!(assert_some!(decoded.first()).gpd_id, GpdId::SrcId(0x1111_1111));
         let second = assert_some!(decoded.get(1));
         assert_eq!(second.key, Some([0xA5; 16]));
@@ -2078,7 +2078,7 @@ pub(crate) mod tests {
 
     #[test]
     fn maximal_table_fits_one_slot() {
-        let entries: heapless::Vec<ProxyEntry, GP_PROXY_TABLE_ENTRIES> =
+        let entries: heapless::Vec<proxy::Entry, GP_PROXY_TABLE_ENTRIES> =
             (0_u32..).take(GP_PROXY_TABLE_ENTRIES).map(|index| entry(index.saturating_add(0x1000), index)).collect();
         let snapshot = assert_ok!(PersistentGpProxyTable::capture(EPID, &entries));
         assert_eq!(snapshot.len(), GP_PROXY_TABLE_ENTRIES);
@@ -2345,8 +2345,8 @@ pub(crate) mod tests {
     fn reboot_from_counter_records_skips_ahead_and_rejects_replays() {
         use zigbee_gp::{
             cluster::{GppGpdLink, Pairing, PairingSink, client_cmd},
-            frame::{FrameType, GpdfParams, parse, parse_mac},
-            proxy::{DEFAULT_COUNTER_PERSIST_STRIDE, DropReason, GpdfOutcome, Proxy, ProxyConfig},
+            frame::{self, GpdfParams, parse, parse_mac},
+            proxy::{self, DEFAULT_COUNTER_PERSIST_STRIDE, DropReason, GpdfOutcome, Proxy},
             security::build_gpdf,
             types::{CommunicationMode, cmd},
         };
@@ -2357,7 +2357,7 @@ pub(crate) mod tests {
         const KEY: [u8; 16] = [0x5C; 16];
         const STRIDE: u32 = DEFAULT_COUNTER_PERSIST_STRIDE;
         // Batched persistence only (exact writes are covered separately).
-        const BATCHED: ProxyConfig = ProxyConfig::DEFAULT.with_exact_counter_burst(0);
+        const BATCHED: proxy::Config = proxy::Config::DEFAULT.with_exact_counter_burst(0);
         const LAST: u32 = 1000 + 3 * STRIDE + 5;
         const FLOOR: u32 = 1000 + 3 * STRIDE + STRIDE - 1;
         const REPLAYED: [u32; 5] = [1000, 1001, 1000 + 3 * STRIDE, LAST, FLOOR];
@@ -2365,7 +2365,7 @@ pub(crate) mod tests {
 
         let mut gpdf = |proxy: &mut TestProxy, fc: u32, now_ms: u32| -> Option<GpdfOutcome> {
             let params = GpdfParams {
-                frame_type:         FrameType::Data,
+                frame_type:         frame::Kind::Data,
                 auto_commissioning: false,
                 src_id:             Some(SRC),
                 security_level:     SecurityLevel::Encrypted,

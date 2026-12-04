@@ -104,8 +104,8 @@ println!("State: {:?}", bdb.state());
 |---|---|---|
 | `bdb.zdo()` | `&ZdoLayer<M>` | Access ZDO and below |
 | `bdb.zdo_mut()` | `&mut ZdoLayer<M>` | Mutable ZDO access |
-| `bdb.attributes()` | `&BdbAttributes` | Read BDB attributes |
-| `bdb.attributes_mut()` | `&mut BdbAttributes` | Configure BDB behavior |
+| `bdb.attributes()` | `&attributes::Set` | Read BDB attributes |
+| `bdb.attributes_mut()` | `&mut attributes::Set` | Configure BDB behavior |
 | `bdb.state()` | `&BdbState` | Current state machine state |
 | `bdb.is_on_network()` | `bool` | Whether device has joined |
 
@@ -351,7 +351,7 @@ Permit Joining or any other on-network success becomes visible.
 // Configure as coordinator
 bdb.attributes_mut().commissioning_mode = CommissioningMode::FORMATION;
 
-// Form the network; `store` implements FormationPersistence
+// Form the network; `store` implements formation::Persistence
 // (or is a closure returning a CounterReservation)
 bdb.network_formation_with_persistence(&mut store).await?;
 ```
@@ -380,11 +380,11 @@ Formation supports two security models:
 
 ## BDB Attributes
 
-The `BdbAttributes` struct controls all BDB behavior.  You configure these
+The `attributes::Set` struct controls all BDB behavior.  You configure these
 before calling `commission()`:
 
 ```rust
-pub struct BdbAttributes {
+pub struct attributes::Set {
     /// Group ID for F&B group bindings (0xFFFF = disabled)
     pub commissioning_group_id: u16,
 
@@ -680,6 +680,6 @@ devices onto the network:
 - The **state machine** runs methods in priority order and handles fallbacks.
 - **Factory reset** and **rejoin** provide recovery paths when things go wrong.
 
-All of this is driven by the `BdbLayer` struct and its `BdbAttributes`
+All of this is driven by the `BdbLayer` struct and its `attributes::Set`
 configuration.  Set the attributes, call `commission()`, and zigbee-rs handles
 the rest.

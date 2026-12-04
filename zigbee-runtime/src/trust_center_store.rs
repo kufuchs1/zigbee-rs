@@ -5,7 +5,7 @@ use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use zigbee_bdb::{
     attributes::NetworkKeyUpdateMethod,
-    trust_center::{MAX_TRUST_CENTER_DEVICES, TrustCenterDevice, TrustCenterKeyAttributes, TrustCenterKeyOrigin},
+    trust_center::{self, MAX_TRUST_CENTER_DEVICES},
 };
 use zigbee_types::{IeeeAddress, ShortAddress};
 
@@ -187,7 +187,7 @@ pub struct PersistentTrustCenterDevice {
     /// Confirm-Key local submission has not been durably recorded.
     pub confirm_key_pending: Option<u8>,
     /// The device's Trust Center table entry.
-    pub device: TrustCenterDevice,
+    pub device: trust_center::Device,
     /// The highest incoming APS frame counter accepted from the device.
     pub incoming_frame_counter: u32,
     /// `incoming_frame_counter` holds a received counter.
@@ -956,7 +956,7 @@ impl PersistentTrustCenterState {
             return true;
         }
         self.devices.iter().any(|stored| {
-            matches!(stored.device.key_origin, TrustCenterKeyOrigin::EzspHashed | TrustCenterKeyOrigin::Unknown)
+            matches!(stored.device.key_origin, trust_center::KeyOrigin::EzspHashed | trust_center::KeyOrigin::Unknown)
         })
     }
 
@@ -1708,11 +1708,11 @@ impl SnapshotSource for SliceSource<'_> {
 }
 
 /// Key attribute codes of a device record.
-const fn decode_attributes(value: u8) -> Result<TrustCenterKeyAttributes, TrustCenterStoreError> {
+const fn decode_attributes(value: u8) -> Result<trust_center::KeyAttributes, TrustCenterStoreError> {
     match value {
-        0 => Ok(TrustCenterKeyAttributes::Provisional),
-        1 => Ok(TrustCenterKeyAttributes::Unverified),
-        2 => Ok(TrustCenterKeyAttributes::Verified),
+        0 => Ok(trust_center::KeyAttributes::Provisional),
+        1 => Ok(trust_center::KeyAttributes::Unverified),
+        2 => Ok(trust_center::KeyAttributes::Verified),
         _ => Err(TrustCenterStoreError::Corrupt),
     }
 }
@@ -1775,7 +1775,7 @@ fn decode_device(
     };
     Ok(PersistentTrustCenterDevice {
         confirm_key_pending,
-        device: TrustCenterDevice::new(ieee_address, link_key, key_origin)
+        device: trust_center::Device::new(ieee_address, link_key, key_origin)
             .with_parent_address(parent_address)
             .with_short_address(ShortAddress::new(u16::from_le_bytes([encoded[16], encoded[17]])))
             .with_key_attributes(key_attributes)
@@ -1797,14 +1797,14 @@ fn decode_device(
 /// appear only once a device of a restored `EmberZNet` network or one
 /// admitted by a secured rejoin exists; earlier firmware reads such a
 /// snapshot as corrupt.
-const fn decode_origin(value: u8) -> Result<TrustCenterKeyOrigin, TrustCenterStoreError> {
+const fn decode_origin(value: u8) -> Result<trust_center::KeyOrigin, TrustCenterStoreError> {
     match value {
-        0 => Ok(TrustCenterKeyOrigin::DefaultGlobal),
-        1 => Ok(TrustCenterKeyOrigin::InstallCode),
-        2 => Ok(TrustCenterKeyOrigin::ApplicationProvisioned),
-        3 => Ok(TrustCenterKeyOrigin::GeneratedUnique),
-        4 => Ok(TrustCenterKeyOrigin::EzspHashed),
-        5 => Ok(TrustCenterKeyOrigin::Unknown),
+        0 => Ok(trust_center::KeyOrigin::DefaultGlobal),
+        1 => Ok(trust_center::KeyOrigin::InstallCode),
+        2 => Ok(trust_center::KeyOrigin::ApplicationProvisioned),
+        3 => Ok(trust_center::KeyOrigin::GeneratedUnique),
+        4 => Ok(trust_center::KeyOrigin::EzspHashed),
+        5 => Ok(trust_center::KeyOrigin::Unknown),
         _ => Err(TrustCenterStoreError::Corrupt),
     }
 }
@@ -1906,7 +1906,7 @@ fn device_is_valid(stored: &PersistentTrustCenterDevice) -> bool {
 }
 
 /// Key attribute codes of a device record.
-fn encode_attributes(attributes: TrustCenterKeyAttributes) -> u8 { u8::from(attributes) }
+fn encode_attributes(attributes: trust_center::KeyAttributes) -> u8 { u8::from(attributes) }
 
 /// Encode one device record.
 fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LEN] {
@@ -1940,14 +1940,14 @@ fn encode_device(stored: &PersistentTrustCenterDevice) -> [u8; DEVICE_ENCODED_LE
 }
 
 /// Key origin codes of a device record (see [`decode_origin`]).
-const fn encode_origin(origin: TrustCenterKeyOrigin) -> u8 {
+const fn encode_origin(origin: trust_center::KeyOrigin) -> u8 {
     match origin {
-        TrustCenterKeyOrigin::DefaultGlobal => 0,
-        TrustCenterKeyOrigin::InstallCode => 1,
-        TrustCenterKeyOrigin::ApplicationProvisioned => 2,
-        TrustCenterKeyOrigin::GeneratedUnique => 3,
-        TrustCenterKeyOrigin::EzspHashed => 4,
-        TrustCenterKeyOrigin::Unknown => 5,
+        trust_center::KeyOrigin::DefaultGlobal => 0,
+        trust_center::KeyOrigin::InstallCode => 1,
+        trust_center::KeyOrigin::ApplicationProvisioned => 2,
+        trust_center::KeyOrigin::GeneratedUnique => 3,
+        trust_center::KeyOrigin::EzspHashed => 4,
+        trust_center::KeyOrigin::Unknown => 5,
     }
 }
 
@@ -2088,10 +2088,10 @@ mod tests {
         assert_eq!(
             state.upsert(PersistentTrustCenterDevice {
                 confirm_key_pending: None,
-                device: TrustCenterDevice::new(DEVICE, [0x44; 16], TrustCenterKeyOrigin::GeneratedUnique)
+                device: trust_center::Device::new(DEVICE, [0x44; 16], trust_center::KeyOrigin::GeneratedUnique)
                     .with_parent_address(PARENT)
                     .with_short_address(ShortAddress::new(0x1234))
-                    .with_key_attributes(TrustCenterKeyAttributes::Verified)
+                    .with_key_attributes(trust_center::KeyAttributes::Verified)
                     .with_join_timeout_remaining_secs(0)
                     .with_active(true),
                 incoming_frame_counter: 0x200,
@@ -2174,7 +2174,7 @@ mod tests {
 
     #[test]
     fn hashed_and_unknown_key_origins_round_trip() {
-        for origin in [TrustCenterKeyOrigin::EzspHashed, TrustCenterKeyOrigin::Unknown] {
+        for origin in [trust_center::KeyOrigin::EzspHashed, trust_center::KeyOrigin::Unknown] {
             let mut state = state();
             assert_some!(state.device_mut(&DEVICE)).device.key_origin = origin;
             let decoded = assert_ok!(PersistentTrustCenterState::decode(encode_state(&state).bytes()));

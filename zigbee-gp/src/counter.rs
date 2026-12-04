@@ -36,20 +36,16 @@
 
 use core::mem;
 
-/// Default [`CounterPolicy::exact_burst`]: up to 16 exact writes in a burst.
+/// Default [`Policy::exact_burst`]: up to 16 exact writes in a burst.
 pub const DEFAULT_EXACT_COUNTER_BURST: u8 = 16;
-/// Default [`CounterPolicy::exact_refill_ms`]: one exact write per minute
+/// Default [`Policy::exact_refill_ms`]: one exact write per minute
 /// sustained (at most 1,440 a day per table).
 pub const DEFAULT_EXACT_COUNTER_REFILL_MS: u32 = 60_000;
 
 /// Counter persistence policy of a table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "the proxy's and the sink's counter persistence policy; the type name is public API of zigbee-gp"
-)]
-pub struct CounterPolicy {
+pub struct Policy {
     /// Exact writes allowed in a burst; 0 disables exact persistence.
     pub exact_burst:     u8,
     /// One exact write is refilled per this many milliseconds.
@@ -58,7 +54,7 @@ pub struct CounterPolicy {
     pub stride:          u32,
 }
 
-impl CounterPolicy {
+impl Policy {
     /// Lowest counter a restored entry may accept next minus one: the stored
     /// counter itself when it was written exactly, otherwise skipped ahead
     /// by `stride - 1`.
@@ -93,7 +89,7 @@ impl ExactBudget {
 
     /// Take one exact write at `now_ms`, if the budget allows it.
     #[inline]
-    pub fn take(&mut self, now_ms: u32, policy: &CounterPolicy) -> bool {
+    pub fn take(&mut self, now_ms: u32, policy: &Policy) -> bool {
         let burst = policy.exact_burst;
         if burst == 0 {
             return false;
@@ -141,7 +137,7 @@ pub fn on_accepted(
     counter: u32,
     event: bool,
     budget: &mut ExactBudget,
-    policy: &CounterPolicy,
+    policy: &Policy,
     now_ms: u32,
 ) -> bool {
     let write = if event && budget.take(now_ms, policy) {
@@ -161,10 +157,10 @@ pub fn on_accepted(
 
 #[cfg(test)]
 mod tests {
-    use super::{CounterPolicy, ExactBudget, is_event_command, on_accepted};
+    use super::{ExactBudget, Policy, is_event_command, on_accepted};
     use core::iter;
 
-    const POLICY: CounterPolicy = CounterPolicy { exact_burst: 4, exact_refill_ms: 1_000, stride: 64 };
+    const POLICY: Policy = Policy { exact_burst: 4, exact_refill_ms: 1_000, stride: 64 };
 
     /// A table entry backed by a simulated journal: `stored` is what flash
     /// holds (counter, exact).
@@ -227,7 +223,7 @@ mod tests {
         }
         assert!(!budget.take(1_000_000, &POLICY));
         // Disabled.
-        let off = CounterPolicy { exact_burst: 0, ..POLICY };
+        let off = Policy { exact_burst: 0, ..POLICY };
         assert!(!ExactBudget::new().take(0, &off));
     }
 

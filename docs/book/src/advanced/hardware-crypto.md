@@ -19,7 +19,7 @@ platform HardwareAes128 / engine driver   <- owns the peripheral (token)
 
 - `PlatformServices: ForwardAesProvider`, so the MAC is the provider. The
   protocol crates call only the `*_with(provider, ..)` functions.
-- The Trust Center table (`TrustCenterTable::handle_verify_key`,
+- The Trust Center table (`trust_center::Table::handle_verify_key`,
   `provision_install_code`) and `BdbLayer::set_install_code` take the provider
   as well. Before this, coordinator and NCP images linked the software core
   through these two paths even when their CCM\* ran on hardware.

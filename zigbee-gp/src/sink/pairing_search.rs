@@ -8,7 +8,7 @@
 //! answer is its GP Pairing for a Sink Table entry
 //! (`sendGpPairingFromSinkEntry`).
 
-use super::{CommunicationMode, Out, Result, Sink, SinkOutcome, zcl_status};
+use super::{CommunicationMode, Out, Outcome, Result, Sink, zcl_status};
 use crate::cluster::PairingSearch;
 
 #[expect(
@@ -17,7 +17,7 @@ use crate::cluster::PairingSearch;
 )]
 impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// GP Pairing Search from `src_nwk`.
-    pub(super) fn on_pairing_search(&mut self, src_nwk: u16, payload: &[u8]) -> Result<(u8, Option<SinkOutcome>)> {
+    pub(super) fn on_pairing_search(&mut self, src_nwk: u16, payload: &[u8]) -> Result<(u8, Option<Outcome>)> {
         let search = PairingSearch::decode(payload)?;
         if src_nwk == self.own_nwk {
             return Ok((zcl_status::SUCCESS, None));

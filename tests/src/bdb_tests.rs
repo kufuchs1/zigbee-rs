@@ -5,10 +5,10 @@ use zigbee_bdb::{
     BdbLayer,
     BdbStatus,
     attributes::{
+        self,
         BDB_MIN_COMMISSIONING_TIME,
         BDB_PRIMARY_CHANNEL_SET,
         BDB_SECONDARY_CHANNEL_SET,
-        BdbAttributes,
         BdbCommissioningStatus,
         NetworkKeyUpdateMethod,
         NodeJoinLinkKeyType,
@@ -95,7 +95,7 @@ fn commissioning_mode_empty() {
 
 #[test]
 fn bdb_attributes_defaults() {
-    let attrs = BdbAttributes::default();
+    let attrs = attributes::Set::default();
 
     assert_eq!(attrs.commissioning_group_id, 0xFFFF);
     assert_eq!(attrs.commissioning_mode, CommissioningMode::STEERING);
@@ -168,7 +168,7 @@ fn bdb_primary_channel_set_correct() {
     let expected = (1_u32 << 11_u32) | (1_u32 << 15_u32) | (1_u32 << 20_u32) | (1_u32 << 25_u32);
     assert_eq!(BDB_PRIMARY_CHANNEL_SET.bits(), expected);
 
-    let attrs = BdbAttributes::default();
+    let attrs = attributes::Set::default();
     assert_eq!(attrs.primary_channel_set, BDB_PRIMARY_CHANNEL_SET);
 }
 

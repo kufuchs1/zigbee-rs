@@ -3475,7 +3475,7 @@ fn parent_restores_and_clears_durable_aps_tables_with_network_lifecycle() {
 #[test]
 fn parent_restores_and_clears_durable_gp_proxy_table_with_network_lifecycle() {
     use zigbee_gp::{
-        proxy::{DEFAULT_COUNTER_PERSIST_STRIDE, ProxyEntry, SinkGroup},
+        proxy::{self, DEFAULT_COUNTER_PERSIST_STRIDE, SinkGroup},
         types::{GpdId, KeyType, SecurityLevel},
     };
     use zigbee_runtime::gp_store::{GpProxyStore as _, PersistentGpProxyTable, RamGpProxyStore};
@@ -3499,7 +3499,7 @@ fn parent_restores_and_clears_durable_gp_proxy_table_with_network_lifecycle() {
         assert!(matches!(block_on(app.initialize()), Err(RouterAppError::GreenPowerStoreMissing)));
     };
 
-    let mut entry = ProxyEntry::new(GpdId::SrcId(0x8765_4321));
+    let mut entry = proxy::Entry::new(GpdId::SrcId(0x8765_4321));
     entry.security_level = SecurityLevel::Encrypted;
     entry.key_type = KeyType::IndividualKey;
     entry.key = Some([0x5A; 16]);
@@ -3969,7 +3969,7 @@ fn runtime_run_again_shortens_the_next_monotonic_receive_window() {
 #[cfg(feature = "green-power")]
 #[test]
 fn coordinator_clears_the_gp_proxy_table_on_request() {
-    use zigbee_gp::{proxy::ProxyEntry, types::GpdId};
+    use zigbee_gp::{proxy, types::GpdId};
     use zigbee_runtime::gp_store::{GpProxyStore as _, PersistentGpProxyTable, RamGpProxyStore};
 
     let mut security = RamSecurityStateStore::new();
@@ -3986,7 +3986,7 @@ fn coordinator_clears_the_gp_proxy_table_on_request() {
     ));
     app.set_green_power_store(&mut gp_store);
     assert_ok!(block_on(app.initialize()));
-    assert_ok!(app.node_mut().device_mut().gp_proxy_mut().restore(ProxyEntry::new(GpdId::SrcId(0x1234_5678))));
+    assert_ok!(app.node_mut().device_mut().gp_proxy_mut().restore(proxy::Entry::new(GpdId::SrcId(0x1234_5678))));
     assert_eq!(app.node().device().gp_proxy().entries().len(), 1);
 
     assert_ok!(app.clear_gp_proxy_table());

@@ -32,10 +32,10 @@ use crate::{
     KeyFrameResult,
     NetworkSecurityState,
     SecurityPersistence,
-    SecurityPersistenceError,
     SteeringDiagnostics,
     SteeringStage,
     attributes::{BDB_MIN_COMMISSIONING_TIME, BdbCommissioningStatus, NodeJoinLinkKeyType},
+    security_persistence,
 };
 use core::{fmt::Write as _, ops::ControlFlow};
 #[cfg(feature = "centralized-tclk")]
@@ -479,7 +479,7 @@ impl<M: MacDriver> BdbLayer<M> {
         &self,
         persistence: &mut dyn SecurityPersistence,
         trust_center: IeeeAddress,
-    ) -> Result<(), SecurityPersistenceError> {
+    ) -> Result<(), security_persistence::Error> {
         persistence.commit_network(&self.trust_center_link_key_state(trust_center)?)
     }
 
@@ -1184,14 +1184,14 @@ impl<M: MacDriver> BdbLayer<M> {
     fn reserve_network_security(
         &mut self,
         persistence: &mut dyn SecurityPersistence,
-    ) -> Result<(), SecurityPersistenceError> {
+    ) -> Result<(), security_persistence::Error> {
         let (network_key, key_sequence) = self
             .zdo
             .nwk()
             .security()
             .active_key()
             .map(|entry| (entry.key, entry.seq_number))
-            .ok_or(SecurityPersistenceError::InvalidState)?;
+            .ok_or(security_persistence::Error::InvalidState)?;
         let nib = self.zdo.nwk().nib();
         let state = NetworkSecurityState {
             extended_pan_id: nib.extended_pan_id,
@@ -1211,10 +1211,10 @@ impl<M: MacDriver> BdbLayer<M> {
         };
         let reservation = persistence.reserve_network_security(&state)?;
         if !reservation.is_valid() || reservation.current < state.outgoing_frame_counter {
-            return Err(SecurityPersistenceError::InvalidState);
+            return Err(security_persistence::Error::InvalidState);
         }
         if !self.zdo.nwk_mut().nib_mut().set_frame_counter_reservation(reservation.current, reservation.limit) {
-            return Err(SecurityPersistenceError::InvalidState);
+            return Err(security_persistence::Error::InvalidState);
         }
         Ok(())
     }
@@ -1226,18 +1226,18 @@ impl<M: MacDriver> BdbLayer<M> {
         &mut self,
         persistence: &mut dyn SecurityPersistence,
         trust_center: IeeeAddress,
-    ) -> Result<(), SecurityPersistenceError> {
+    ) -> Result<(), security_persistence::Error> {
         let state = self.trust_center_link_key_state(trust_center)?;
         let reservation = persistence.reserve_trust_center_link_key(&state)?;
         if !reservation.is_valid() || reservation.current < state.outgoing_frame_counter {
-            return Err(SecurityPersistenceError::InvalidState);
+            return Err(security_persistence::Error::InvalidState);
         }
         let entry = self
             .zdo
             .aps_mut()
             .security_mut()
             .find_key_mut(&trust_center, ApsKeyType::TrustCenterLinkKey)
-            .ok_or(SecurityPersistenceError::InvalidState)?;
+            .ok_or(security_persistence::Error::InvalidState)?;
         entry.outgoing_frame_counter = reservation.current;
         entry.outgoing_frame_counter_limit = reservation.limit;
         Ok(())
@@ -1651,7 +1651,7 @@ impl<M: MacDriver> BdbLayer<M> {
     fn trust_center_link_key_state(
         &self,
         trust_center: IeeeAddress,
-    ) -> Result<TrustCenterLinkKeyState, SecurityPersistenceError> {
+    ) -> Result<TrustCenterLinkKeyState, security_persistence::Error> {
         self.zdo
             .aps()
             .security()
@@ -1664,7 +1664,7 @@ impl<M: MacDriver> BdbLayer<M> {
                 incoming_frame_counter: entry.incoming_frame_counter,
                 incoming_frame_counter_valid: entry.incoming_frame_counter_valid,
             })
-            .ok_or(SecurityPersistenceError::InvalidState)
+            .ok_or(security_persistence::Error::InvalidState)
     }
 
     /// Record a MAC payload as the last received frame, parse it, log

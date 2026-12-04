@@ -384,7 +384,7 @@ mod tests {
         wrap_key,
     };
     use crate::{
-        frame::{FrameType, Gpdf, GpdfHeader, GpdfParams, MIC_LEN, parse, write_header},
+        frame::{self, Gpdf, GpdfHeader, GpdfParams, MIC_LEN, parse, write_header},
         types::{ApplicationId, cmd},
     };
     use zigbee_crypto::SoftwareAesProvider;
@@ -414,7 +414,7 @@ mod tests {
                 auto_commissioning: false,
                 ext_present:        true,
                 frame_counter:      u32::from_le_bytes(counter),
-                frame_type:         FrameType::Data,
+                frame_type:         frame::Kind::Data,
                 gpd_id:             Some(GpdId::SrcId(0x8765_4321)),
                 individual_key:     false,
                 rx_after_tx:        false,
@@ -536,7 +536,7 @@ mod tests {
         let params = GpdfParams {
             auto_commissioning: false,
             frame_counter:      77,
-            frame_type:         FrameType::Data,
+            frame_type:         frame::Kind::Data,
             individual_key:     true,
             rx_after_tx:        false,
             security_level:     SecurityLevel::Encrypted,

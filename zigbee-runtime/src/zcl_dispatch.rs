@@ -669,7 +669,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
                 self.handle_read_reporting_config(rx);
             },
             Some(foundation::GeneralCommand::WriteAttributes) if client_to_server => {
-                self.handle_write_attributes(rx, false)
+                self.handle_write_attributes(rx, false);
             },
             // All-or-nothing: if any attribute fails, none are written.
             Some(foundation::GeneralCommand::WriteAttributesUndivided) if client_to_server => {
@@ -679,7 +679,7 @@ impl<'state, 'clusters, const N: usize> LocalZclCtx<'state, 'clusters, N> {
                 self.handle_write_attributes_no_response(rx);
             },
             Some(foundation::GeneralCommand::DiscoverAttributes) if client_to_server => {
-                self.handle_discover_attributes(rx)
+                self.handle_discover_attributes(rx);
             },
             Some(foundation::GeneralCommand::DiscoverCommandsReceived) if client_to_server => {
                 self.handle_discover_commands(rx, false);

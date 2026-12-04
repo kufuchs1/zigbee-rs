@@ -65,6 +65,7 @@ use zigbee_gp::{
     cluster::GppGpdLink,
     frame::parse as parse_gpdf,
     proxy::{
+        self,
         CommandEffects,
         CommissioningEvent,
         CommissioningExit,
@@ -75,13 +76,12 @@ use zigbee_gp::{
         MAX_GP_COMMAND_LEN,
         MAX_TX_PAYLOAD,
         Proxy,
-        ProxyConfig,
         TxFrame,
     },
 };
 #[cfg(feature = "green-power-sink")]
 use zigbee_gp::{
-    sink::{ServerCommand, Sink, SinkConfig, SinkEvent, SinkOutcome},
+    sink::{self, ServerCommand, Sink},
     translation::MAX_TRANSLATED_PAYLOAD,
     types::GpdId,
 };
@@ -230,12 +230,12 @@ impl GreenPowerState {
     pub(crate) fn new() -> Self {
         Self {
             clock: GpClock::new(),
-            proxy: Proxy::new(ProxyConfig::default()),
+            proxy: Proxy::new(proxy::Config::default()),
             reply: None,
             #[cfg(feature = "green-power-sink")]
             rx_unicast: false,
             #[cfg(feature = "green-power-sink")]
-            sink: GpSink::new(SinkConfig::default()),
+            sink: GpSink::new(sink::Config::default()),
             tsn: 0,
         }
     }
@@ -775,7 +775,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     pub fn gp_sink_exit_commissioning(&mut self) { self.green_power.sink.exit_commissioning(); }
 
     /// Mutable access to the sink, e.g. to apply the product's
-    /// [`SinkConfig`] at boot.
+    /// [`sink::Config`] at boot.
     #[inline]
     pub const fn gp_sink_mut(&mut self) -> &mut GpSink { &mut self.green_power.sink }
 
@@ -864,7 +864,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
     /// Next sink event (commissioning, decommissioning, untranslated GPD
     /// commands such as attribute reports).
     #[inline]
-    pub fn gp_sink_take_event(&mut self) -> Option<SinkEvent> { self.green_power.sink.take_event() }
+    pub fn gp_sink_take_event(&mut self) -> Option<sink::Event> { self.green_power.sink.take_event() }
 
     /// Apply Write Attributes to the writable GP server attributes.
     fn gp_sink_write_attributes(&mut self, src_addr: u16, tsn: u8, request: &[u8]) {
@@ -900,7 +900,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         clippy::unused_self,
         reason = "the seam's signature is the `green-power-ncp` one, which reports to the host"
     )]
-    fn gp_sink_command_outcome(&self, src: u16, command: u8, _payload: &[u8], outcome: SinkOutcome) {
+    fn gp_sink_command_outcome(&self, src: u16, command: u8, _payload: &[u8], outcome: sink::Outcome) {
         gp_log_sink_command(src, command, outcome);
     }
 
@@ -914,7 +914,7 @@ impl<M: MacDriver, R: DeviceRole> ZigbeeDevice<M, R> {
         clippy::unused_self,
         reason = "the seam's signature is the `green-power-ncp` one, which reports to the host"
     )]
-    const fn gp_sink_report_gpdf(&self, _frame: &Gpdf<'_>, _outcome: SinkOutcome, _lqi: u8) {}
+    const fn gp_sink_report_gpdf(&self, _frame: &Gpdf<'_>, _outcome: sink::Outcome, _lqi: u8) {}
 }
 
 /// Add the GP endpoint to `group`; a full group table is left as it is.
@@ -967,8 +967,8 @@ fn put_zcl_frame<'buf>(buffer: &'buf mut [u8], header: [u8; 3], payload: &[u8]) 
 
 /// Log what the sink made of a GPDF heard directly.
 #[cfg(feature = "green-power-sink")]
-fn gp_log_sink_outcome(gpd: Option<GpdId>, outcome: SinkOutcome) {
-    if let SinkOutcome::Dropped(reason) = outcome {
+fn gp_log_sink_outcome(gpd: Option<GpdId>, outcome: sink::Outcome) {
+    if let sink::Outcome::Dropped(reason) = outcome {
         log::debug!("[GP] sink {gpd:?} dropped: {reason:?}");
     } else {
         log::info!("[GP] sink {gpd:?}: {outcome:?}");
@@ -977,8 +977,8 @@ fn gp_log_sink_outcome(gpd: Option<GpdId>, outcome: SinkOutcome) {
 
 /// Log what the sink made of a GP server command.
 #[cfg(feature = "green-power-sink")]
-fn gp_log_sink_command(src: u16, command: u8, outcome: SinkOutcome) {
-    if let SinkOutcome::Dropped(reason) = outcome {
+fn gp_log_sink_command(src: u16, command: u8, outcome: sink::Outcome) {
+    if let sink::Outcome::Dropped(reason) = outcome {
         log::debug!("[GP] sink cmd 0x{command:02X} from 0x{src:04X} dropped: {reason:?}");
     } else {
         log::info!("[GP] sink cmd 0x{command:02X} from 0x{src:04X}: {outcome:?}");

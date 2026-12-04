@@ -16,10 +16,10 @@
 //! repeated within [`REPEAT_SUPPRESSION_MS`] (a GPD sends several Channel
 //! Requests per channel; one queued GP Response serves them all).
 
-use super::{FIRST_CHANNEL, LAST_CHANNEL, Out, Sink, SinkDrop, SinkOutcome};
+use super::{Discard, FIRST_CHANNEL, LAST_CHANNEL, Out, Outcome, Sink};
 use crate::{
     cluster::ProxyInfo,
-    frame::{FrameType, Gpdf},
+    frame::{self, Gpdf},
     types::{GpdId, SecurityLevel, cmd},
 };
 
@@ -39,19 +39,19 @@ const RX_CHANNEL: u8 = 0x0F;
 impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Queue the Channel Configuration for `temp_master` (`gecko_sdk`
     /// `handleChannelRequest`).
-    fn channel_request(&mut self, temp_master: Option<u16>, payload: &[u8], now_ms: u32) -> SinkOutcome {
+    fn channel_request(&mut self, temp_master: Option<u16>, payload: &[u8], now_ms: u32) -> Outcome {
         if self.commissioning.is_none() {
-            return SinkOutcome::Dropped(SinkDrop::NotCommissioning);
+            return Outcome::Dropped(Discard::NotCommissioning);
         }
         let [request] = *payload else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         let Some(master) = temp_master else {
-            return SinkOutcome::Dropped(SinkDrop::NoTempMaster);
+            return Outcome::Dropped(Discard::NoTempMaster);
         };
         let channel = self.operational_channel;
         let Some(channel_offset) = channel.checked_sub(FIRST_CHANNEL).filter(|_| channel <= LAST_CHANNEL) else {
-            return SinkOutcome::Dropped(SinkDrop::NoTempMaster);
+            return Outcome::Dropped(Discard::NoTempMaster);
         };
         // The GPD listens next on the channel of the low nibble.
         let tx_channel = request & RX_CHANNEL;
@@ -60,30 +60,30 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             && last_channel == tx_channel
             && now_ms.wrapping_sub(at) < REPEAT_SUPPRESSION_MS
         {
-            return SinkOutcome::ChannelConfigurationSent;
+            return Outcome::ChannelConfigurationSent;
         }
         let config = channel_offset | BASIC;
         if !self.queue(Out::ChannelConfiguration { config, temp_master: master, tx_channel }) {
-            return SinkOutcome::Dropped(SinkDrop::QueueFull);
+            return Outcome::Dropped(Discard::QueueFull);
         }
         self.last_channel_configuration = Some((master, tx_channel, now_ms));
-        SinkOutcome::ChannelConfigurationSent
+        Outcome::ChannelConfigurationSent
     }
 
     /// A Maintenance GPDF without a GPD ID heard directly (combo device).
-    pub(super) fn on_maintenance_gpdf(&mut self, frame: &Gpdf<'_>, now_ms: u32) -> SinkOutcome {
+    pub(super) fn on_maintenance_gpdf(&mut self, frame: &Gpdf<'_>, now_ms: u32) -> Outcome {
         let header = &frame.header;
-        if header.frame_type != FrameType::Maintenance || header.security_level != SecurityLevel::None {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+        if header.frame_type != frame::Kind::Maintenance || header.security_level != SecurityLevel::None {
+            return Outcome::Dropped(Discard::Invalid);
         }
         let Some((&command_id, payload)) = frame.payload.split_first() else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         if command_id != cmd::CHANNEL_REQUEST {
-            return SinkOutcome::Dropped(SinkDrop::Unsupported);
+            return Outcome::Dropped(Discard::Unsupported);
         }
         if self.dup.check_and_record(&GpdId::SrcId(0), u32::from(frame.mac_seq), now_ms) {
-            return SinkOutcome::Dropped(SinkDrop::Duplicate);
+            return Outcome::Dropped(Discard::Duplicate);
         }
         // This combo's own proxy is the `TempMaster`; it needs timed
         // transmission (`set_direct_bidirectional`).
@@ -101,14 +101,14 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         payload: Option<&[u8]>,
         counter: u32,
         now_ms: u32,
-    ) -> SinkOutcome {
+    ) -> Outcome {
         // `gecko_sdk`: a Channel Request comes from GPD ID 0 only, and the
         // proxy must have signalled the GPD's receive window.
         if *gpd != GpdId::SrcId(0) {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         }
         let Some(request) = payload else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         let temp_master = match proxy_info {
             ProxyInfo::Link { gpp_short, link: _ } | ProxyInfo::Distance { gpp_short, distance: _ } if rx_after_tx => {
@@ -119,7 +119,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             | ProxyInfo::None => None,
         };
         if self.dup.check_and_record(gpd, counter, now_ms) {
-            return SinkOutcome::Dropped(SinkDrop::Duplicate);
+            return Outcome::Dropped(Discard::Duplicate);
         }
         self.channel_request(temp_master, request, now_ms)
     }

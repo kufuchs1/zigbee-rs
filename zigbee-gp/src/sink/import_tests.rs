@@ -9,15 +9,15 @@ type TestSink = Sink<2, 4>;
 
 /// A sink with room for two entries.
 fn sink() -> TestSink {
-    let mut sink = TestSink::new(SinkConfig::default());
+    let mut sink = TestSink::new(Config::default());
     sink.set_own_address(OWN, [1, 2, 3, 4, 5, 6, 7, 8], 0x1A62);
     sink
 }
 
 /// A level 3 entry of `src` with an individual key at frame counter
 /// `counter`.
-fn protected(src: u32, counter: u32) -> SinkEntry {
-    let mut entry = SinkEntry::new(GpdId::SrcId(src));
+fn protected(src: u32, counter: u32) -> Entry {
+    let mut entry = Entry::new(GpdId::SrcId(src));
     entry.security_level = SecurityLevel::Encrypted;
     entry.key_type = KeyType::IndividualKey;
     entry.key = Some(KEY);
@@ -75,6 +75,6 @@ fn quiet_removal_sends_nothing_but_reports_and_releases_groups() {
     assert!(!sink.remove_quietly(&GpdId::SrcId(0x1111_2222)));
     assert!(!sink.has_tx());
     assert!(matches!(sink.take_group_change(), Some(GroupChange::Leave(_))));
-    assert_eq!(sink.events().last(), Some(&SinkEvent::Decommissioned { gpd_id: GpdId::SrcId(0x1111_2222) }));
+    assert_eq!(sink.events().last(), Some(&Event::Decommissioned { gpd_id: GpdId::SrcId(0x1111_2222) }));
     assert_eq!(sink.entries(), []);
 }

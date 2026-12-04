@@ -51,14 +51,13 @@ pub mod tclk_exchange;
 #[cfg(feature = "trust-center")]
 pub mod trust_center;
 
-pub use attributes::{BdbAttributes, NodeJoinLinkKeyType};
+pub use attributes::NodeJoinLinkKeyType;
 use core::mem::offset_of;
 pub use security_persistence::{
     CounterReservation,
     FRAME_COUNTER_RESERVATION_SIZE,
     NetworkSecurityState,
     SecurityPersistence,
-    SecurityPersistenceError,
     TrustCenterLinkKeyState,
 };
 pub use state_machine::{BdbState, CommissioningMode};
@@ -272,7 +271,7 @@ impl SteeringDiagnostics {
 )]
 pub struct BdbLayer<M: MacDriver> {
     /// The BDB attributes and the implementation-owned commissioning state.
-    attributes:           BdbAttributes,
+    attributes:           attributes::Set,
     /// The next previous-network rejoin scans the widened BDB channel sets
     /// instead of only the last operating channel (set after a failure).
     rejoin_scan_widened:  bool,
@@ -311,11 +310,11 @@ impl<M: MacDriver> BdbLayer<M> {
 
     /// The BDB attributes.
     #[inline]
-    pub const fn attributes(&self) -> &BdbAttributes { &self.attributes }
+    pub const fn attributes(&self) -> &attributes::Set { &self.attributes }
 
     /// The BDB attributes, for the application to configure.
     #[inline]
-    pub const fn attributes_mut(&mut self) -> &mut BdbAttributes { &mut self.attributes }
+    pub const fn attributes_mut(&mut self) -> &mut attributes::Set { &mut self.attributes }
 
     /// Restore the well-known `ZigBeeAlliance09` preconfigured link key.
     #[cfg(feature = "centralized-tclk")]
@@ -341,7 +340,7 @@ impl<M: MacDriver> BdbLayer<M> {
     #[inline(never)]
     pub fn new(zdo: ZdoLayer<M>) -> Self {
         Self {
-            attributes: BdbAttributes::default(),
+            attributes: attributes::Set::default(),
             rejoin_scan_widened: false,
             state: BdbState::Idle,
             steering_diagnostics: SteeringDiagnostics::default(),
@@ -357,7 +356,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// to their default values.
     #[inline]
     pub fn reset_attributes(&mut self) {
-        self.attributes = BdbAttributes::default();
+        self.attributes = attributes::Set::default();
         #[cfg(feature = "centralized-tclk")]
         self.discard_tclk_exchange();
         self.state = BdbState::Idle;
@@ -457,7 +456,7 @@ impl<M: MacDriver> BdbLayer<M> {
             }};
         }
 
-        write_field!(attributes, BdbAttributes::default());
+        write_field!(attributes, attributes::Set::default());
         write_field!(rejoin_scan_widened, false);
         write_field!(state, BdbState::Idle);
         write_field!(steering_diagnostics, SteeringDiagnostics::default());

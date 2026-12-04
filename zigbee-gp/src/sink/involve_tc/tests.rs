@@ -1,13 +1,13 @@
 use super::{
     super::{
+        CommissioningMode,
+        Config,
+        Discard,
+        Outcome,
         ServerCommand,
         Sink,
-        SinkCommissioningMode,
-        SinkConfig,
-        SinkDrop,
-        SinkOutcome,
+        commissioning_options,
         security_level_attr,
-        sink_commissioning_options,
         zcl_status,
     },
     JoinKind,
@@ -16,8 +16,8 @@ use crate::{
     Error,
     Result,
     cluster::{attr, server_cmd},
-    commissioning::CommissioningPayload,
-    frame::{FrameType, GpdfParams, parse, parse_mac},
+    commissioning,
+    frame::{self, GpdfParams, parse, parse_mac},
     security,
     types::{SecurityLevel, cmd},
 };
@@ -30,7 +30,7 @@ type TestSink = Sink<4, 4>;
 
 /// A sink with gpsSecurityLevel 0 on channel 15.
 fn sink() -> TestSink {
-    let mut sink = TestSink::new(SinkConfig { endpoint: Some(1), security_level: 0x00, ..SinkConfig::default() });
+    let mut sink = TestSink::new(Config { endpoint: Some(1), security_level: 0x00, ..Config::default() });
     sink.set_own_address(0x5B1C, [1, 2, 3, 4, 5, 6, 7, 8], 0x1A62);
     sink.set_operational_channel(15);
     sink
@@ -44,8 +44,8 @@ fn security_level(sink: &TestSink) -> Result<u8> {
 }
 
 /// An unprotected Commissioning GPDF (no key) heard directly.
-fn commission(sink: &mut TestSink, seq: u8) -> Result<SinkOutcome> {
-    let payload = CommissioningPayload {
+fn commission(sink: &mut TestSink, seq: u8) -> Result<Outcome> {
+    let payload = commissioning::Payload {
         device_id:              0x02,
         mac_seq_num_capability: true,
         rx_on_capability:       false,
@@ -62,7 +62,7 @@ fn commission(sink: &mut TestSink, seq: u8) -> Result<SinkOutcome> {
         &mut SoftwareAesProvider::new(),
         None,
         &GpdfParams {
-            frame_type:         FrameType::Data,
+            frame_type:         frame::Kind::Data,
             auto_commissioning: false,
             src_id:             Some(SRC),
             security_level:     SecurityLevel::None,
@@ -83,8 +83,8 @@ fn commission(sink: &mut TestSink, seq: u8) -> Result<SinkOutcome> {
 
 /// The ZCL status a GP Sink Commissioning Mode (enter) is answered with.
 fn sink_commissioning_mode(sink: &mut TestSink) -> Result<u8> {
-    let mode = SinkCommissioningMode {
-        options:               sink_commissioning_options::ACTION,
+    let mode = CommissioningMode {
+        options:               commissioning_options::ACTION,
         gpm_addr_for_security: 0xFFFF,
         gpm_addr_for_pairing:  0xFFFF,
         sink_endpoint:         0xFF,
@@ -109,7 +109,7 @@ fn involve_tc_is_writable_and_stops_commissioning() {
     // A tool sets `InvolveTC` during the window: the GPD is refused.
     assert_eq!(sink.write_attribute(attr::GPS_SECURITY_LEVEL, BITMAP8, &[0x08]), zcl_status::SUCCESS);
     assert_eq!(security_level(&sink), Ok(security_level_attr::INVOLVE_TC));
-    assert_eq!(commission(&mut sink, 1), Ok(SinkOutcome::Dropped(SinkDrop::InvolveTc)));
+    assert_eq!(commission(&mut sink, 1), Ok(Outcome::Dropped(Discard::InvolveTc)));
     assert_eq!(sink.entries(), []);
     sink.exit_commissioning();
     assert_eq!(sink.enter_commissioning(0, false), Err(Error::Unsupported));
@@ -119,7 +119,7 @@ fn involve_tc_is_writable_and_stops_commissioning() {
     // Cleared again, commissioning works.
     assert_eq!(sink.write_attribute(attr::GPS_SECURITY_LEVEL, BITMAP8, &[0x00]), zcl_status::SUCCESS);
     assert_eq!(sink_commissioning_mode(&mut sink), Ok(zcl_status::SUCCESS));
-    assert_eq!(commission(&mut sink, 2), Ok(SinkOutcome::Commissioned));
+    assert_eq!(commission(&mut sink, 2), Ok(Outcome::Commissioned));
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn a_trust_center_sink_commissions_with_involve_tc_set() {
     assert!(sink.derive_involve_tc(JoinKind::TrustCenter));
     assert!(sink.is_trust_center());
     assert_eq!(sink_commissioning_mode(&mut sink), Ok(zcl_status::SUCCESS));
-    assert_eq!(commission(&mut sink, 1), Ok(SinkOutcome::Commissioned));
+    assert_eq!(commission(&mut sink, 1), Ok(Outcome::Commissioned));
 }
 
 #[test]

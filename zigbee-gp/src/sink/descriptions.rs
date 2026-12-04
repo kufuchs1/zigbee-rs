@@ -8,7 +8,7 @@
 //! while the sink collects the report descriptors of its Application
 //! Description commands (direct or in GP Commissioning Notifications) for
 //! [`APP_DESCRIPTION_TIMEOUT_MS`]. Every frame with new reports becomes a
-//! [`SinkEvent::ApplicationDescription`]; once all `total_reports` are known
+//! [`Event::ApplicationDescription`]; once all `total_reports` are known
 //! the pairing completes, with a Commissioning Reply when the frame holding
 //! the last report asked for one (`RxAfterTx`). One GPD is collected at a
 //! time, as `gecko_sdk`'s single multi-sensor timer does. The sink does not
@@ -20,21 +20,21 @@
 //! Configuration action 0b101 fails) and compile to the same code.
 
 use super::{
-    CommissioningPayload,
     CommissioningState,
+    Discard,
+    Entry,
     ForwardAesProvider,
     GpdId,
     MAX_PENDING_COMMISSIONING,
+    Outcome,
     Pending,
     Received,
     ReplyParams,
     Sink,
-    SinkDrop,
-    SinkEntry,
-    SinkOutcome,
 };
 #[cfg(feature = "app-description")]
-use super::{SinkEvent, Source, cmd, due};
+use super::{Event, Source, cmd, due};
+use crate::commissioning;
 #[cfg(feature = "app-description")]
 use crate::{app_description::ApplicationDescription, frame::MAX_GPD_PAYLOAD};
 #[cfg(feature = "app-description")]
@@ -149,21 +149,21 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Unidirectional Commissioning: pair.
     pub(super) fn finish_unidirectional(
         &mut self,
-        entry: SinkEntry,
-        _payload: &CommissioningPayload,
+        entry: Entry,
+        _payload: &commissioning::Payload,
         _rx: &Received<'_>,
         _params: ReplyParams,
-    ) -> SinkOutcome {
+    ) -> Outcome {
         self.finalize(entry)
     }
 
     /// Application Descriptions are not supported.
     #[expect(clippy::unused_self, reason = "the hook has the signature of the `app-description` one, which reads it")]
-    pub(super) const fn on_application_description<P>(&self, _aes: &mut P, _rx: &Received<'_>) -> SinkOutcome
+    pub(super) const fn on_application_description<P>(&self, _aes: &mut P, _rx: &Received<'_>) -> Outcome
     where
         P: ForwardAesProvider,
     {
-        SinkOutcome::Dropped(SinkDrop::Unsupported)
+        Outcome::Dropped(Discard::Unsupported)
     }
 }
 
@@ -171,13 +171,13 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
 impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// Record the reports of `desc` for the GPD being collected and report
     /// the new ones; `Ok(true)` once all are known.
-    fn absorb(&mut self, desc: &ApplicationDescription<'_>) -> result::Result<bool, SinkDrop> {
+    fn absorb(&mut self, desc: &ApplicationDescription<'_>) -> result::Result<bool, Discard> {
         let Some(collecting) = self.pending.collecting.as_mut() else {
-            return Err(SinkDrop::NoEntry);
+            return Err(Discard::NoEntry);
         };
         let total = desc.total_reports;
         if total > MAX_REPORTS {
-            return Err(SinkDrop::Unsupported);
+            return Err(Discard::Unsupported);
         }
         // A description of no reports describes nothing to wait for; the
         // collection runs into its timeout, as before.
@@ -185,7 +185,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             || (collecting.total != 0 && collecting.total != total)
             || desc.iter().any(|report| report.report_id >= total)
         {
-            return Err(SinkDrop::Invalid);
+            return Err(Discard::Invalid);
         }
         collecting.total = total;
         let mut reports = heapless::Vec::new();
@@ -200,7 +200,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
         let complete = collecting.received == all_reports(total);
         let gpd_id = collecting.gpd;
         if new_reports != 0 {
-            self.event(SinkEvent::ApplicationDescription(ApplicationDescriptionReports {
+            self.event(Event::ApplicationDescription(ApplicationDescriptionReports {
                 gpd_id,
                 report_count: new_reports.count_ones().truncate(),
                 reports,
@@ -246,7 +246,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             let gpd_id = collecting.gpd;
             self.pending.collecting = None;
             self.drop_pending(&gpd_id);
-            self.event(SinkEvent::CommissioningFailed { gpd_id, reason: SinkDrop::DescriptionTimeout });
+            self.event(Event::CommissioningFailed { gpd_id, reason: Discard::DescriptionTimeout });
         }
         self.commissioning.as_ref()
     }
@@ -262,11 +262,11 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// announced Application Description.
     pub(super) fn finish_unidirectional(
         &mut self,
-        entry: SinkEntry,
-        payload: &CommissioningPayload,
+        entry: Entry,
+        payload: &commissioning::Payload,
         rx: &Received<'_>,
         params: ReplyParams,
-    ) -> SinkOutcome {
+    ) -> Outcome {
         if !payload.app_info.as_ref().is_some_and(|info| info.app_description_follows) {
             return self.finalize(entry);
         }
@@ -294,7 +294,7 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
             received,
             total,
         });
-        SinkOutcome::CommissioningStep
+        Outcome::CommissioningStep
     }
 
     /// Whether the descriptors of `gpd` are being collected.
@@ -303,30 +303,30 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     }
 
     /// GPD command 0xE4 (and the unsupported Channel Request).
-    pub(super) fn on_application_description<P>(&mut self, aes: &mut P, rx: &Received<'_>) -> SinkOutcome
+    pub(super) fn on_application_description<P>(&mut self, aes: &mut P, rx: &Received<'_>) -> Outcome
     where
         P: ForwardAesProvider,
     {
         if rx.command_id != cmd::APPLICATION_DESCRIPTION {
-            return SinkOutcome::Dropped(SinkDrop::Unsupported);
+            return Outcome::Dropped(Discard::Unsupported);
         }
         // `gecko_sdk` processes Application Descriptions received directly
         // or in Commissioning Notifications only.
         if rx.source == Source::Notification {
-            return SinkOutcome::Dropped(SinkDrop::NotCommissioning);
+            return Outcome::Dropped(Discard::NotCommissioning);
         }
         if !self.is_collecting(&rx.gpd) {
-            return SinkOutcome::Dropped(SinkDrop::NoEntry);
+            return Outcome::Dropped(Discard::NoEntry);
         }
         let Ok(desc) = ApplicationDescription::decode(rx.payload) else {
-            return SinkOutcome::Dropped(SinkDrop::Invalid);
+            return Outcome::Dropped(Discard::Invalid);
         };
         match self.absorb(&desc) {
-            Err(drop) => SinkOutcome::Dropped(drop),
-            Ok(false) => SinkOutcome::CommissioningStep,
+            Err(drop) => Outcome::Dropped(drop),
+            Ok(false) => Outcome::CommissioningStep,
             Ok(true) => {
                 let Some((entry, params)) = self.take_collected() else {
-                    return SinkOutcome::Dropped(SinkDrop::NoEntry);
+                    return Outcome::Dropped(Discard::NoEntry);
                 };
                 if rx.rx_after_tx { self.send_reply(aes, entry, rx, params) } else { self.finalize(entry) }
             },
@@ -338,10 +338,10 @@ impl<const N: usize, const Q: usize> Sink<N, Q> {
     /// for a report.
     #[inline]
     #[must_use = "the entry is only looked up"]
-    pub fn pending_entry(&self, gpd: &GpdId) -> Option<&SinkEntry> { self.pending_for(gpd) }
+    pub fn pending_entry(&self, gpd: &GpdId) -> Option<&Entry> { self.pending_for(gpd) }
 
     /// End the collection, taking the waiting entry.
-    fn take_collected(&mut self) -> Option<(SinkEntry, ReplyParams)> {
+    fn take_collected(&mut self) -> Option<(Entry, ReplyParams)> {
         let collecting = self.pending.collecting.take()?;
         let index = self.pending_index(&collecting.gpd)?;
         Some((self.pending.swap_remove(index).entry, collecting.params))

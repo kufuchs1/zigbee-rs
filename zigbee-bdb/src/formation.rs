@@ -21,8 +21,8 @@ use crate::{
     BdbStatus,
     CounterReservation,
     NetworkSecurityState,
-    SecurityPersistenceError,
     attributes::{BDB_MIN_COMMISSIONING_TIME, BdbCommissioningStatus, NodeJoinLinkKeyType},
+    security_persistence,
 };
 use core::future::ready;
 use zigbee_mac::MacDriver;
@@ -50,12 +50,7 @@ const FORMATION_PERMIT_JOIN_S: u8 = if cfg!(feature = "formation-joining-closed"
 /// returned outgoing NWK frame-counter range, and mark the formed network
 /// committed before returning `Ok`. BDB does not expose the network or open
 /// permit joining until this operation succeeds.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "zigbee-runtime implements `formation::FormationPersistence` for its security store; the rename belongs \
-              to a follow-up change"
-)]
-pub trait FormationPersistence {
+pub trait Persistence {
     /// Persist the formed network `state` and reserve its outgoing NWK
     /// frame counters.
     ///
@@ -65,18 +60,18 @@ pub trait FormationPersistence {
     fn commit_formed_network(
         &mut self,
         state: &NetworkSecurityState,
-    ) -> Result<CounterReservation, SecurityPersistenceError>;
+    ) -> Result<CounterReservation, security_persistence::Error>;
 }
 
-impl<F> FormationPersistence for F
+impl<F> Persistence for F
 where
-    F: FnMut(&NetworkSecurityState) -> Result<CounterReservation, SecurityPersistenceError>,
+    F: FnMut(&NetworkSecurityState) -> Result<CounterReservation, security_persistence::Error>,
 {
     #[inline]
     fn commit_formed_network(
         &mut self,
         state: &NetworkSecurityState,
-    ) -> Result<CounterReservation, SecurityPersistenceError> {
+    ) -> Result<CounterReservation, security_persistence::Error> {
         self(state)
     }
 }
@@ -122,7 +117,7 @@ impl<M: MacDriver> BdbLayer<M> {
     #[inline]
     pub async fn network_formation_with_persistence<P>(&mut self, persistence: &mut P) -> Result<(), BdbStatus>
     where
-        P: FormationPersistence + ?Sized,
+        P: Persistence + ?Sized,
     {
         self.attributes.commissioning_status = BdbCommissioningStatus::InProgress;
 
@@ -184,7 +179,7 @@ impl<M: MacDriver> BdbLayer<M> {
     /// Post-formation setup: key, durable commit, TC policy, permit joining.
     async fn post_formation_setup<P>(&mut self, nwk_key: [u8; 16], persistence: &mut P) -> Result<(), BdbStatus>
     where
-        P: FormationPersistence + ?Sized,
+        P: Persistence + ?Sized,
     {
         let ieee = self.zdo.nwk().nib().ieee_address;
         let centralized = self.zdo.nwk().device_type() == DeviceType::Coordinator;
@@ -341,7 +336,7 @@ mod tests {
             assert_eq!(state.short_address, ShortAddress::COORDINATOR.get());
             assert_eq!(state.ieee_address, IEEE);
             assert_eq!(state.trust_center_address, IEEE);
-            Err(SecurityPersistenceError::Storage)
+            Err(security_persistence::Error::Storage)
         };
 
         assert_eq!(
