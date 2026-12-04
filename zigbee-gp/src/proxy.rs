@@ -113,8 +113,7 @@ pub const DEFAULT_TX_QUEUE_LIFETIME_MS: u32 = 10_000;
 /// inside that window, and a GPD that listens for gpdMinRxWindow (5 ms + the
 /// GPDF duration, A.1.6.3.2) from 20 ms after the start receives it.
 /// Reference stacks agree: ZBOSS `ZB_GPD_RX_OFFSET_MS` 20, `EmberZNet`
-/// `GP_RX_OFFSET_USEC` 20500 from the RX time stamp. Default of
-/// [`ProxyConfig::tx_offset_us`].
+/// `GP_RX_OFFSET_USEC` 20500 from the RX time stamp.
 pub const GP_TX_OFFSET_US: u32 = 20_000;
 
 /// Default [`ProxyConfig::counter_persist_stride`].

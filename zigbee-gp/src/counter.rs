@@ -47,7 +47,7 @@ pub const DEFAULT_EXACT_COUNTER_REFILL_MS: u32 = 60_000;
 #[non_exhaustive]
 #[expect(
     clippy::module_name_repetitions,
-    reason = "the sink names `counter::CounterPolicy`; the rename belongs to the integration step"
+    reason = "the proxy's and the sink's counter persistence policy; the type name is public API of zigbee-gp"
 )]
 pub struct CounterPolicy {
     /// Exact writes allowed in a burst; 0 disables exact persistence.

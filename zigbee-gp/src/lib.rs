@@ -12,9 +12,9 @@
 //! * [`commissioning`] – GPD commissioning-related command payloads
 //!   (Commissioning, Commissioning Reply, Channel Request/Configuration);
 //! * [`dup`] – the GP duplicate filter;
-//! * [`proxy`] (feature `proxy`) – the Proxy Basic state machine and proxy
+//! * `proxy` (feature `proxy`) – the Proxy Basic state machine and proxy
 //!   table;
-//! * [`sink`] and [`translation`] (feature `sink`) – the GP sink / combo state
+//! * `sink` and `translation` (feature `sink`) – the GP sink / combo state
 //!   machine, Sink Table and GPD → ZCL command translation.
 //!
 //! The crate never touches a radio, a clock or flash directly. Callers feed
@@ -27,6 +27,14 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+// The sink's feature modules (`app-description`, `involve-tc`,
+// `key-provisioning`) re-export their public items in `sink`, where the
+// sink's API stands; the lint on `pub use` sits on the crate, as a lint
+// attribute on the `use` itself has no effect.
+#![cfg_attr(
+    any(feature = "app-description", feature = "involve-tc", feature = "key-provisioning"),
+    expect(clippy::pub_use, reason = "the sink's feature modules are re-exported in `sink`")
+)]
 // Integer conversions that keep the low bits on purpose (`truncate`) or
 // cannot lose bits (`widen`).
 #![feature(integer_widen_truncate)]
