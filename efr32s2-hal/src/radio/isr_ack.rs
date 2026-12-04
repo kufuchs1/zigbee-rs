@@ -473,6 +473,9 @@ impl RxQueue {
             }
         }
         self.put(rssi);
+        // The record is complete: wake the task waiting for it
+        // (`Radio::receive_until`).
+        super::op::wake();
     }
 
     /// Append one byte.
@@ -1326,7 +1329,14 @@ mod tests {
         tx_start_due,
         us_to_cycles,
     };
-    use core::array;
+    use core::{
+        array,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    extern crate alloc;
+
+    use alloc::{sync::Arc, task::Wake};
 
     /// The node's PAN.
     const PAN: u16 = 0x1A62;
@@ -1338,6 +1348,15 @@ mod tests {
     const CHILD_EXT: u64 = 0x086B_D7FF_FE44_5566;
     /// A broadcast data frame without an ACK request.
     const BROADCAST: [u8; 10] = [0x41, 0x88, 0x01, 0x62, 0x1A, 0xFF, 0xFF, 0x01, 0x7C, 0x08];
+
+    /// A waker that counts its wakes.
+    struct Counter(AtomicUsize);
+
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) { self.wake_by_ref(); }
+
+        fn wake_by_ref(self: &Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); }
+    }
 
     /// The joined node's filter.
     const fn filter() -> AckFilter {
@@ -1671,6 +1690,20 @@ mod tests {
         assert_eq!(next_poll(&mut rx_queue), Some((0x7A01, true)));
         assert_eq!(next_poll(&mut rx_queue), Some((0x7A01, false)));
         assert_eq!(next_poll(&mut rx_queue), None);
+    }
+
+    #[test]
+    fn a_queued_frame_wakes_the_receiving_task() {
+        // `Radio::receive_until` registered and sleeps; the interrupt then
+        // completes a record: the task is woken, after the record is whole.
+        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        super::super::op::register(&Arc::clone(&counter).into());
+        let mut rx_queue = empty_queue();
+        rx_queue.push([&BROADCAST, &[]], 0x40, 0);
+        // Other tests' queues share the waker slot: at least this wake.
+        assert!(counter.0.load(Ordering::SeqCst) >= 1, "the receiving task was woken");
+        let mut out = [0_u8; MAX_FRAME];
+        assert_eq!(rx_queue.pop(&mut out), Some((BROADCAST.len(), 0x40, 0)));
     }
 
     #[test]

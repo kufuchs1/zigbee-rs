@@ -44,6 +44,27 @@
 //!   source-match table, and timer interrupts send it at the turnaround time
 //!   (see `isr_ack.rs`).
 //!
+//! # Waiting
+//!
+//! The operations that wait for the air are futures woken by interrupts
+//! (`radio/op.rs`): the `RAC_RSM` handler wakes the waiting task on every
+//! state change of the radio state machine (the end of a transmission, the
+//! start and end of a received frame), the `isr-ack` interrupt wakes it
+//! when it queued a frame, and every wait ends at an `embassy-time`
+//! deadline. The transmission ([`Radio::transmit`]), the ACK wait
+//! ([`Radio::transmit_cca`]), CSMA-CA backoffs ([`Radio::transmit_csma`]),
+//! energy detection ([`Radio::energy_detect`], sampled every
+//! [`ED_SAMPLE_US`]) and the receive window ([`Radio::receive_until`]) never
+//! spin. What stays a busy-wait is short and bounded: the warm-up of the
+//! synthesizer and the PA (`warm_up`: `WARM_SETTLE_US`, the VCO search
+//! and lock within `SYNTH_TIMEOUT_US`, the PA ramp of at most 100 us), the
+//! RSM's state hand-shakes (each bounded at 20..=200 us, normally a few
+//! microseconds), the 8-symbol energy measurement of a CCA
+//! ([`Radio::cca`], at most 2 x [`CCA_US`]), and, without `isr-ack`, the
+//! software Imm-Ack [`Radio::receive`] transmits (at most
+//! `TX_TIMEOUT_US`, 0.4 ms in practice). Without the `rt` feature no
+//! handler wakes the futures: they wake themselves on every poll instead.
+//!
 //! The per-chip tables and the radio state hand-shake live in one module per
 //! die, included as `chip` by its chip feature: `xg24.rs`. Another xG2x die
 //! adds its own (`xg21.rs`/`xg22.rs` at commit 09c8223 are templates).
@@ -54,6 +75,7 @@
 mod chip;
 
 #[cfg(feature = "isr-ack")] mod isr_ack;
+mod op;
 // The `FRC` handler only reaches the vector table through `rt`.
 #[cfg(all(feature = "isr-ack", not(feature = "rt"), target_os = "none"))]
 compile_error!("efr32s2-hal: `isr-ack` firmware needs the `rt` feature");
@@ -70,6 +92,8 @@ use core::{
 };
 #[cfg(feature = "isr-ack")]
 use core::{slice::from_raw_parts, sync::atomic::compiler_fence};
+use embassy_time::{Duration, Instant, Timer};
+use op::Op;
 
 /// The body of a public radio operation. With `isr-ack` it runs with the
 /// `FRC` interrupt masked, so the interrupt never sees the radio
@@ -128,6 +152,17 @@ pub const CCA_US: u32 = 8 * SYMBOL_US;
 
 /// macAckWaitDuration for O-QPSK 2.4 GHz (54 symbols).
 pub const ACK_WAIT_US: u32 = 54 * SYMBOL_US;
+
+/// The interval between the RSSI samples of [`Radio::energy_detect`]: one
+/// CCA measurement period (8 symbols), the averaging window of the AGC's
+/// RSSI.
+pub const ED_SAMPLE_US: u32 = CCA_US;
+
+/// The interval [`Radio::receive_until`] looks at the RX buffer again while
+/// a frame is still arriving (without `isr-ack`, whose interrupt queues
+/// only complete frames): its end may become visible just after the state
+/// change that woke the task.
+const RX_RECHECK_US: u64 = 64;
 
 /// The register layout of the die built for.
 const REGS: Layout = chip::LAYOUT;
@@ -715,6 +750,7 @@ impl Token {
             rng:               seed(),
             rx_enabled:        false,
             stats:             Stats::default(),
+            tx_open:           false,
         };
         apply_state(&chip::IDLE);
         #[cfg(feature = "isr-ack")]
@@ -768,6 +804,9 @@ pub struct Radio {
     rx_enabled:        bool,
     /// Debug counters ([`Radio::stats`]).
     stats:             Stats,
+    /// A transmission was started and not finished: only a dropped
+    /// transmit future leaves it set, and its guard (`op::Op`) stops it.
+    tx_open:           bool,
 }
 
 impl Radio {
@@ -783,7 +822,56 @@ impl Radio {
         AckStats::default()
     }
 
+    /// Load `frame` (at most [`MAX_FRAME`] bytes) and start transmitting it
+    /// from `OFF`: on success the transmission is open
+    /// (`tx_open`) until [`Self::finish_tx`].
+    fn begin_tx(&mut self, frame: &[u8]) -> Result<(), Error> {
+        // Leave RX without discarding already stored frames; a frame
+        // still arriving is aborted since the caller decided to transmit.
+        if !self.force_off() {
+            self.idle();
+            self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
+            return Err(Error::TxTimeout);
+        }
+
+        // The PHR: the PSDU length, with the FCS that FRC appends.
+        let Ok(phr) = u8::try_from(frame.len().strict_add(2)) else { return Err(Error::FrameTooLong) };
+        // SAFETY: BUFC buffer 0's `CMD`, a radio register.
+        unsafe { write(TX_BUF + BUF_CMD, BUF_CMD_CLEAR) }
+        // SAFETY: its `WRITEDATA`; BUFC stores the byte in `TX_RAM`.
+        unsafe { write(TX_BUF + BUF_WRITEDATA, u32::from(phr)) }
+        for &byte in frame {
+            // SAFETY: as for the PHR.
+            unsafe { write(TX_BUF + BUF_WRITEDATA, u32::from(byte)) }
+        }
+        // SAFETY: the clear alias of `FRC.IF`, a radio register.
+        unsafe { write(REGS.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF) }
+        apply_state(&chip::TX);
+        chip::tx_state_power(self.power_ddbm);
+        chip::seq_arm(Warm::Tx);
+        chip::seq_arm(Warm::TxPd);
+        // SAFETY: `RAC.CMD`, a radio register.
+        unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_TXEN) }
+        let warmed = self
+            .fcal_slot(1)
+            .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot));
+        if let Err(error) = warmed {
+            self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
+            self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
+            // SAFETY: `RAC.CMD`, a radio register.
+            unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) }
+            self.idle();
+            return Err(error);
+        }
+        self.tx_open = true;
+        Ok(())
+    }
+
     /// Energy-above-threshold CCA over 8 symbols. `true` = channel clear.
+    ///
+    /// A busy-wait of [`CCA_US`], at most twice that while the AGC has no
+    /// valid RSSI yet after the receiver started: too short to sleep
+    /// through (four ticks of the 32 kHz time base).
     ///
     /// # Errors
     ///
@@ -791,10 +879,11 @@ impl Radio {
     #[inline]
     pub fn cca(&mut self) -> Result<bool, Error> {
         radio_op!(self, {
+            self.rx_on()?;
             // The AGC needs a few us after RX entry before RSSI is valid.
             let deadline = Deadline::after_us(CCA_US * 2);
             loop {
-                match self.energy_detect(CCA_US)? {
+                match self.peak_rssi(CCA_US) {
                     Some(peak) => return Ok(peak < self.cca_threshold_dbm),
                     None if deadline.expired() => return Ok(false),
                     None => {},
@@ -819,34 +908,59 @@ impl Radio {
         isr_ack::clear_frame_pending();
     }
 
-    /// Peak RSSI over `duration_us` (receiver must be on). Used for both
-    /// energy detection and CCA.
+    /// Peak RSSI over `duration_us`, with the receiver turned on first: the
+    /// energy detection of a scan. Samples the RSSI every [`ED_SAMPLE_US`]
+    /// (at least once) and sleeps in between.
     ///
     /// # Errors
     ///
     /// The errors of [`Radio::rx_on`].
     #[inline]
-    pub fn energy_detect(&mut self, duration_us: u32) -> Result<Option<i8>, Error> {
-        radio_op!(self, {
-            self.rx_on()?;
-            let deadline = Deadline::after_us(duration_us);
-            let mut peak: Option<i8> = None;
-            loop {
-                service_sequencer();
-                if let Some(rssi) = self.rssi_dbm() {
-                    peak = Some(peak.map_or(rssi, |previous| previous.max(rssi)));
-                }
-                if deadline.expired() {
-                    return Ok(peak);
-                }
+    pub async fn energy_detect(&mut self, duration_us: u32) -> Result<Option<i8>, Error> {
+        let mut op = Op::begin(self);
+        op.radio().rx_on()?;
+        let deadline = after_us(u64::from(duration_us));
+        let mut peak: Option<i8> = None;
+        loop {
+            service_sequencer();
+            if let Some(rssi) = op.radio().rssi_dbm() {
+                peak = Some(peak.map_or(rssi, |previous| previous.max(rssi)));
             }
-        })
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(peak);
+            }
+            let sample = now.saturating_add(Duration::from_micros(u64::from(ED_SAMPLE_US)));
+            Timer::at(sample.min(deadline)).await;
+        }
     }
 
     /// The cached `VCOTUNING` of the current channel, for RX (`0`) or TX
     /// (`1`); `None` off the O-QPSK channels.
     fn fcal_slot(&mut self, direction: usize) -> Option<&mut u16> {
         self.fcal.get_mut(usize::from(self.channel.checked_sub(11)?))?.get_mut(direction)
+    }
+
+    /// Finish the transmission [`Self::begin_tx`] started (`sent`: `FRC`
+    /// reported its end): ramp the PA down, disable the transmitter, wait
+    /// for `OFF` (at most 200 us of RSM hand-shake, normally a few us) and
+    /// count it.
+    fn finish_tx(&mut self, sent: bool) {
+        self.tx_open = false;
+        tx_power_down();
+        // SAFETY: the clear alias of `FRC.IF`, a radio register.
+        unsafe { write(REGS.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF) }
+        // SAFETY: `RAC.CMD`, a radio register.
+        unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) }
+        let off_deadline = Deadline::after_us(200);
+        while self.rac_state() != RacState::Off && !off_deadline.expired() {
+            service_sequencer();
+        }
+        if sent {
+            self.stats.tx_frames = self.stats.tx_frames.wrapping_add(1);
+        } else {
+            self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
+        }
     }
 
     /// Bring the RSM to `OFF` (bounded). `RXDIS` alone only takes effect at
@@ -916,6 +1030,22 @@ impl Radio {
         state ^= state << 5_u32;
         self.rng = state;
         state
+    }
+
+    /// Peak RSSI over `duration_us` of busy-waiting (the receiver is on):
+    /// only for the 8 symbols of a CCA.
+    fn peak_rssi(&self, duration_us: u32) -> Option<i8> {
+        let deadline = Deadline::after_us(duration_us);
+        let mut peak: Option<i8> = None;
+        loop {
+            service_sequencer();
+            if let Some(rssi) = self.rssi_dbm() {
+                peak = Some(peak.map_or(rssi, |previous| previous.max(rssi)));
+            }
+            if deadline.expired() {
+                return peak;
+            }
+        }
     }
 
     /// The radio state machine's state.
@@ -1013,6 +1143,35 @@ impl Radio {
         Some(RxFrame { acked_without_frame_pending, len, lqi: lqi_from_rssi(rssi), rssi_dbm: rssi })
     }
 
+    /// Wait for the next received frame ([`Self::receive`]) until
+    /// `deadline`; `None` when none arrived by then. Sleeps until the
+    /// `isr-ack` interrupt queues a frame or, without it, until the radio
+    /// state machine reports the end of a frame.
+    ///
+    /// Cancel-safe: a frame is only taken in the poll that returns it.
+    #[inline]
+    pub async fn receive_until(&mut self, out: &mut [u8; MAX_FRAME], deadline: Instant) -> Option<RxFrame> {
+        loop {
+            // `Some(None)`: a frame is still arriving (see `RX_RECHECK_US`).
+            let found = op::wait(deadline, || match self.receive(out) {
+                Some(frame) => Some(Some(frame)),
+                None if self.rx_arriving() => Some(None),
+                None => None,
+            })
+            .await;
+            match found {
+                Some(Some(frame)) => return Some(frame),
+                None => return None,
+                Some(None) => {
+                    Timer::at(after_us(RX_RECHECK_US).min(deadline)).await;
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                },
+            }
+        }
+    }
+
     /// Re-program the radio after EM2 before any other radio call.
     ///
     /// On xG22 the PHY register file survives EM2 except for a few
@@ -1045,6 +1204,16 @@ impl Radio {
         // SAFETY: `AGC.RSSI`, a radio register.
         rssi_from_reg(unsafe { read(REGS.agc + REGS.agc_rssi) })
     }
+
+    /// Part of a frame waits in the RX buffer for its end: never with
+    /// `isr-ack`, whose interrupt queues complete frames only.
+    #[cfg(feature = "isr-ack")]
+    #[expect(clippy::unused_self, reason = "the interrupt queues complete frames only: nothing is ever arriving")]
+    const fn rx_arriving(&self) -> bool { false }
+
+    /// Part of a frame waits in the RX buffer for its end.
+    #[cfg(not(feature = "isr-ack"))]
+    fn rx_arriving(&self) -> bool { self.rx_buffered() != 0 }
 
     /// Bytes queued in the RX buffer (debug).
     #[inline]
@@ -1085,13 +1254,13 @@ impl Radio {
     ///
     /// The errors of [`Radio::transmit`].
     #[inline]
-    pub fn send_ack(&mut self, sequence: u8, frame_pending: bool) -> Result<(), Error> {
-        radio_op!(self, {
-            let ack = [0x02 | u8::from(frame_pending).strict_shl(4), 0x00, sequence];
-            self.transmit(&ack)?;
-            self.stats.acks_sent = self.stats.acks_sent.wrapping_add(1);
-            Ok(())
-        })
+    pub async fn send_ack(&mut self, sequence: u8, frame_pending: bool) -> Result<(), Error> {
+        let mut op = Op::begin(self);
+        let ack = [0x02 | u8::from(frame_pending).strict_shl(4), 0x00, sequence];
+        let radio = op.radio();
+        radio.transmit_locked(&ack).await?;
+        radio.stats.acks_sent = radio.stats.acks_sent.wrapping_add(1);
+        Ok(())
     }
 
     /// Recover from an RX buffer overflow: abort the frame, empty the
@@ -1233,19 +1402,20 @@ impl Radio {
     /// [`Error::TxTimeout`] or [`Error::SynthLock`] when the
     /// transmission fails, and the errors of [`Radio::rx_on`].
     #[inline]
-    pub fn transmit(&mut self, frame: &[u8]) -> Result<(), Error> {
-        radio_op!(self, {
-            if frame.len() > MAX_FRAME {
-                return Err(Error::FrameTooLong);
-            }
-            let resume_rx = self.rx_enabled;
-            let result = self.transmit_raw(frame);
-            if resume_rx {
-                self.rx_enabled = false;
-                self.rx_on()?;
-            }
-            result
-        })
+    pub async fn transmit(&mut self, frame: &[u8]) -> Result<(), Error> {
+        let mut op = Op::begin(self);
+        op.radio().transmit_locked(frame).await
+    }
+
+    /// Transmit `frame` (at most [`MAX_FRAME`] bytes) from `OFF` and sleep
+    /// until the end of the transmission (the `RAC_RSM` interrupt of its
+    /// end), at most [`TX_TIMEOUT_US`].
+    async fn transmit_air(&mut self, frame: &[u8]) -> Result<(), Error> {
+        self.begin_tx(frame)?;
+        let deadline = after_us(u64::from(TX_TIMEOUT_US));
+        let result = op::wait(deadline, tx_result).await.unwrap_or(Err(Error::TxTimeout));
+        self.finish_tx(result.is_ok());
+        result
     }
 
     /// One clear-channel assessment, then transmit `frame` and, when it
@@ -1263,138 +1433,103 @@ impl Radio {
     /// [`Error::FrameTooLong`], [`Error::ChannelBusy`],
     /// [`Error::NoAck`], and the errors of [`Radio::transmit`].
     #[inline]
-    pub fn transmit_cca(&mut self, frame: &[u8]) -> Result<TxOutcome, Error> {
-        radio_op!(self, {
-            if frame.len() > MAX_FRAME {
-                return Err(Error::FrameTooLong);
-            }
-            // Nothing drains the RX buffer while the MAC waits before a TX
-            // (e.g. RREQ relay jitter). A receiver left in RXOVERFLOW has no
-            // valid RSSI, so CCA would report a busy channel indefinitely.
+    pub async fn transmit_cca(&mut self, frame: &[u8]) -> Result<TxOutcome, Error> {
+        let mut op = Op::begin(self);
+        op.radio().transmit_cca_locked(frame).await
+    }
+
+    /// The body of [`Self::transmit_cca`], under the operation lock.
+    async fn transmit_cca_locked(&mut self, frame: &[u8]) -> Result<TxOutcome, Error> {
+        if frame.len() > MAX_FRAME {
+            return Err(Error::FrameTooLong);
+        }
+        // Nothing drains the RX buffer while the MAC waits before a TX
+        // (e.g. RREQ relay jitter). A receiver left in RXOVERFLOW has no
+        // valid RSSI, so CCA would report a busy channel indefinitely.
+        self.service_overflow();
+        if !self.cca()? {
+            return Err(Error::ChannelBusy);
+        }
+        let ack_requested = frame.len() >= 3 && frame.first().is_some_and(|&fcf0| fcf0 & 0x20 != 0);
+        let sequence = frame.get(2).copied().unwrap_or(0);
+        self.transmit_air(frame).await?;
+        self.start_rx()?;
+        self.rx_enabled = true;
+        if !ack_requested {
+            return Ok(TxOutcome { ack_frame_pending: None });
+        }
+        // ACK must start within macAckWaitDuration; allow its 352 us
+        // airtime.
+        let deadline = after_us(u64::from(ACK_WAIT_US + 12 * 32));
+        let found = op::wait(deadline, || {
             self.service_overflow();
-            self.rx_on()?;
-            if !self.cca()? {
-                return Err(Error::ChannelBusy);
-            }
-            let ack_requested = frame.len() >= 3 && frame.first().is_some_and(|&fcf0| fcf0 & 0x20 != 0);
-            let sequence = frame.get(2).copied().unwrap_or(0);
-            self.transmit_raw(frame)?;
-            self.start_rx()?;
-            self.rx_enabled = true;
-            if !ack_requested {
-                return Ok(TxOutcome { ack_frame_pending: None });
-            }
-            // ACK must start within macAckWaitDuration; allow its 352 us
-            // airtime.
-            let deadline = Deadline::after_us(ACK_WAIT_US + 12 * 32);
-            loop {
-                service_sequencer();
-                self.service_overflow();
-                if let Some(found) = find_ack(sequence) {
-                    return Ok(TxOutcome { ack_frame_pending: Some(found) });
-                }
-                if deadline.expired() {
-                    return Err(Error::NoAck);
-                }
-            }
+            find_ack(sequence)
         })
+        .await;
+        found.map(|frame_pending| TxOutcome { ack_frame_pending: Some(frame_pending) }).ok_or(Error::NoAck)
     }
 
     /// Unslotted CSMA-CA (IEEE 802.15.4-2015 6.2.5.1) around
     /// [`transmit_cca`](Self::transmit_cca), without retries. For lab
-    /// binaries; a MAC layer runs its own CSMA-CA.
+    /// binaries; a MAC layer runs its own CSMA-CA. The backoffs are timer
+    /// waits.
     ///
     /// # Errors
     ///
     /// The errors of [`Radio::transmit_cca`]; [`Error::ChannelBusy`]
     /// after `max_backoffs` busy assessments.
     #[inline]
-    pub fn transmit_csma(&mut self, frame: &[u8], csma: CsmaConfig) -> Result<TxOutcome, Error> {
-        radio_op!(self, {
-            let mut be = csma.min_be;
-            let mut backoffs = 0_u8;
-            loop {
-                let slots = self.next_random() & 1_u32.strict_shl(u32::from(be)).strict_sub(1);
-                self.rx_on()?;
-                spin_cycles(us_to_cycles(slots.strict_mul(UNIT_BACKOFF_US)));
-                match self.transmit_cca(frame) {
-                    Err(Error::ChannelBusy) => {},
-                    other => return other,
-                }
-                backoffs = backoffs.strict_add(1);
-                if backoffs > csma.max_backoffs {
-                    return Err(Error::ChannelBusy);
-                }
-                be = be.saturating_add(1).min(csma.max_be);
+    pub async fn transmit_csma(&mut self, frame: &[u8], csma: CsmaConfig) -> Result<TxOutcome, Error> {
+        let mut op = Op::begin(self);
+        let mut be = csma.min_be;
+        let mut backoffs = 0_u8;
+        loop {
+            let slots = op.radio().next_random() & 1_u32.strict_shl(u32::from(be)).strict_sub(1);
+            op.radio().rx_on()?;
+            Timer::after_micros(u64::from(slots.strict_mul(UNIT_BACKOFF_US))).await;
+            match op.radio().transmit_cca_locked(frame).await {
+                Err(Error::ChannelBusy) => {},
+                other => return other,
             }
-        })
+            backoffs = backoffs.strict_add(1);
+            if backoffs > csma.max_backoffs {
+                return Err(Error::ChannelBusy);
+            }
+            be = be.saturating_add(1).min(csma.max_be);
+        }
     }
 
-    /// Transmit `frame` (at most [`MAX_FRAME`] bytes) from `OFF` and wait
-    /// for the end of the transmission.
-    fn transmit_raw(&mut self, frame: &[u8]) -> Result<(), Error> {
-        // Leave RX without discarding already stored frames; a frame
-        // still arriving is aborted since the caller decided to transmit.
-        if !self.force_off() {
-            self.idle();
-            self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
-            return Err(Error::TxTimeout);
+    /// The body of [`Self::transmit`], under the operation lock.
+    async fn transmit_locked(&mut self, frame: &[u8]) -> Result<(), Error> {
+        if frame.len() > MAX_FRAME {
+            return Err(Error::FrameTooLong);
         }
+        let resume_rx = self.rx_enabled;
+        let result = self.transmit_air(frame).await;
+        if resume_rx {
+            self.rx_enabled = false;
+            self.rx_on()?;
+        }
+        result
+    }
 
-        // The PHR: the PSDU length, with the FCS that FRC appends.
-        let Ok(phr) = u8::try_from(frame.len().strict_add(2)) else { return Err(Error::FrameTooLong) };
-        // SAFETY: BUFC buffer 0's `CMD`, a radio register.
-        unsafe { write(TX_BUF + BUF_CMD, BUF_CMD_CLEAR) }
-        // SAFETY: its `WRITEDATA`; BUFC stores the byte in `TX_RAM`.
-        unsafe { write(TX_BUF + BUF_WRITEDATA, u32::from(phr)) }
-        for &byte in frame {
-            // SAFETY: as for the PHR.
-            unsafe { write(TX_BUF + BUF_WRITEDATA, u32::from(byte)) }
-        }
-        // SAFETY: the clear alias of `FRC.IF`, a radio register.
-        unsafe { write(REGS.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF) }
-        apply_state(&chip::TX);
-        chip::tx_state_power(self.power_ddbm);
-        chip::seq_arm(Warm::Tx);
-        chip::seq_arm(Warm::TxPd);
-        // SAFETY: `RAC.CMD`, a radio register.
-        unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_TXEN) }
-        let warmed = self
-            .fcal_slot(1)
-            .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot));
-        if let Err(error) = warmed {
-            self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
-            self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
-            // SAFETY: `RAC.CMD`, a radio register.
-            unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) }
-            self.idle();
-            return Err(error);
-        }
+    /// Transmit `frame` (at most [`MAX_FRAME`] bytes) from `OFF` and busy-wait
+    /// for the end of the transmission: only the software Imm-Ack of
+    /// [`Self::receive`] without `isr-ack` (3 bytes, about 0.2 ms of air).
+    #[cfg(not(feature = "isr-ack"))]
+    fn transmit_raw(&mut self, frame: &[u8]) -> Result<(), Error> {
+        self.begin_tx(frame)?;
         let deadline = Deadline::after_us(TX_TIMEOUT_US);
         let result = loop {
             service_sequencer();
-            // SAFETY: `FRC.IF`, a radio register.
-            let flags = unsafe { read(REGS.frc + FRC_IF) };
-            if flags & FRC_IF_TXDONE != 0 {
-                break Ok(());
+            if let Some(result) = tx_result() {
+                break result;
             }
-            if flags & (FRC_IF_TXABORTED | FRC_IF_TXUF) != 0 || deadline.expired() {
+            if deadline.expired() {
                 break Err(Error::TxTimeout);
             }
         };
-        tx_power_down();
-        // SAFETY: the clear alias of `FRC.IF`, a radio register.
-        unsafe { write(REGS.frc + FRC_IF + CLR, FRC_IF_TXDONE | FRC_IF_TXABORTED | FRC_IF_TXUF) }
-        // SAFETY: `RAC.CMD`, a radio register.
-        unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS) }
-        let off_deadline = Deadline::after_us(200);
-        while self.rac_state() != RacState::Off && !off_deadline.expired() {
-            service_sequencer();
-        }
-        match result {
-            Ok(()) => self.stats.tx_frames = self.stats.tx_frames.wrapping_add(1),
-            Err(_) => self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1),
-        }
+        self.finish_tx(result.is_ok());
         result
     }
 
@@ -1671,10 +1806,31 @@ fn tx_power_down() {
     chip::tx_done();
 }
 
+/// The `embassy-time` instant `us` from now (rounded up to the time base).
+fn after_us(us: u64) -> Instant { Instant::now().saturating_add(Duration::from_micros(us)) }
+
+/// How the open transmission ended, from the `FRC` flags: `None` while it
+/// is still on air.
+fn tx_result() -> Option<Result<(), Error>> {
+    // SAFETY: `FRC.IF`, a radio register; reading it has no side effect.
+    let flags = unsafe { read(REGS.frc + FRC_IF) };
+    if flags & FRC_IF_TXDONE != 0 {
+        Some(Ok(()))
+    } else if flags & (FRC_IF_TXABORTED | FRC_IF_TXUF) != 0 {
+        Some(Err(Error::TxTimeout))
+    } else {
+        None
+    }
+}
+
 /// `RAC_RSM` interrupt: radio state change.
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
-extern "C" fn RAC_RSM() { service_sequencer(); }
+extern "C" fn RAC_RSM() {
+    service_sequencer();
+    // After the state change is serviced: the woken task sees it.
+    op::wake();
+}
 
 /// `FRC` interrupt: RX done / RX overflow; starts Imm-Acks (`isr-ack`).
 #[cfg(all(feature = "isr-ack", target_arch = "arm", target_os = "none"))]

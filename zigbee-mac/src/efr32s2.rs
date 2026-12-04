@@ -10,8 +10,9 @@
 //! software MAC:
 //!
 //! - **TX** — [`AckWaitTx`]: one CCA, TX and the ACK wait per attempt
-//!   (`Radio::transmit_cca`); CSMA-CA backoff and retries stay in
-//!   `SoftMacCore`.
+//!   (`Radio::transmit_cca`, a future that sleeps until the radio interrupt of
+//!   the transmission's end and of the ACK); CSMA-CA backoff and retries stay
+//!   in `SoftMacCore`.
 //! - **ACK** — the HAL owns the Imm-Ack, so the PHY reports
 //!   `hardware_auto_ack`:
 //!   - end devices: the HAL acknowledges matching frames while
@@ -27,10 +28,13 @@
 //!     with FP = 0 reaches the MAC marked as such
 //!     ([`PhyRxFrame::acked_without_frame_pending`]), so a frame queued after
 //!     that ACK waits for the child's next poll.
-//! - **RX** — polled from the executor (`yield_now`) inside the receive window.
-//!   With `isr-ack` the interrupt also drops ACKs, frames for other nodes and
-//!   frames it could not acknowledge in time, which keeps the (2 KiB) RX buffer
-//!   drained between receive windows.
+//! - **RX** — `Radio::receive_until`: the task sleeps inside the receive window
+//!   until a radio interrupt reports a frame (the `isr-ack` queue, or the end
+//!   of a frame) or the window ends.
+//! - **ED** — `Radio::energy_detect` samples the RSSI on a timer and sleeps in
+//!   between. With `isr-ack` the interrupt also drops ACKs, frames for other
+//!   nodes and frames it could not acknowledge in time, which keeps the (2 KiB)
+//!   RX buffer drained between receive windows.
 //! - **AES** — software AES (`zigbee-crypto`) until a Secure Engine backend is
 //!   hardware-proven.
 //!
@@ -62,7 +66,6 @@ use core::future::{self, Future};
 use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio};
 #[cfg(feature = "efr32mg24")]
 use efr32s2_hal::{devinfo, se};
-use embassy_futures::yield_now;
 use embassy_time::{Duration, Instant, Timer};
 use zigbee_crypto::{Aes128Forward, AesKey, ForwardAesProvider, SoftwareAes128};
 use zigbee_types::{IeeeAddress, MacAddress};
@@ -256,12 +259,10 @@ impl<const D: i8> RadioPhy for Phy<D> {
     fn default_tx_power_dbm(&self) -> i8 { Self::DEFAULT_TX_POWER_DBM }
 
     #[inline]
-    fn energy_detect(&mut self, duration_us: u32) -> impl Future<Output = Result<u8, PhyError>> {
-        let energy = self.radio.energy_detect(duration_us).map_err(|error| self.fail(error)).map(|rssi| {
-            self.settle();
-            rssi.map_or(0, lqi::from_rssi_dbm)
-        });
-        future::ready(energy)
+    async fn energy_detect(&mut self, duration_us: u32) -> Result<u8, PhyError> {
+        let peak = self.radio.energy_detect(duration_us).await.map_err(|error| self.fail(error))?;
+        self.settle();
+        Ok(peak.map_or(0, lqi::from_rssi_dbm))
     }
 
     #[inline]
@@ -271,21 +272,16 @@ impl<const D: i8> RadioPhy for Phy<D> {
     async fn receive(&mut self, timeout_us: u32, frame: &mut PhyRxFrame) -> Result<bool, PhyError> {
         self.ensure_rx()?;
         let deadline = Instant::now().saturating_add(Duration::from_micros(u64::from(timeout_us)));
-        loop {
-            if let Some(rx) = self.radio.receive(frame.buffer_mut()) {
-                frame.set_len(rx.len, rx.lqi)?;
-                // The HAL's per-frame RSSI (the RX trailer, dBm): reported to
-                // a ZRHP host with every indication (`rx-rssi`).
-                rx_rssi!(frame, rx.rssi_dbm);
-                frame.set_acked_without_frame_pending(rx.acked_without_frame_pending);
-                return Ok(true);
-            }
-            if Instant::now() >= deadline {
-                self.settle();
-                return Ok(false);
-            }
-            yield_now().await;
-        }
+        let Some(rx) = self.radio.receive_until(frame.buffer_mut(), deadline).await else {
+            self.settle();
+            return Ok(false);
+        };
+        frame.set_len(rx.len, rx.lqi)?;
+        // The HAL's per-frame RSSI (the RX trailer, dBm): reported to a ZRHP
+        // host with every indication (`rx-rssi`).
+        rx_rssi!(frame, rx.rssi_dbm);
+        frame.set_acked_without_frame_pending(rx.acked_without_frame_pending);
+        Ok(true)
     }
 
     /// Never called: the HAL owns the Imm-Ack (`hardware_auto_ack`).
@@ -369,17 +365,17 @@ impl<const D: i8> RadioPhy for Phy<D> {
     }
 
     #[inline]
-    fn try_transmit(&mut self, frame: &[u8]) -> impl Future<Output = Result<(), PhyError>> {
+    async fn try_transmit(&mut self, frame: &[u8]) -> Result<(), PhyError> {
         // `transmit_cca` only waits for an ACK when the frame requests one;
         // the software MAC calls this path for frames that do not.
-        let result = self.radio.transmit_cca(frame).map(|_outcome| ());
+        let result = self.radio.transmit_cca(frame).await.map(|_outcome| ());
         self.settle();
-        future::ready(result.map_err(|error| self.fail(error)))
+        result.map_err(|error| self.fail(error))
     }
 
     #[inline]
-    fn try_transmit_acknowledged(&mut self, frame: &[u8]) -> impl Future<Output = Result<Option<AckResult>, PhyError>> {
-        future::ready(match self.radio.transmit_cca(frame) {
+    async fn try_transmit_acknowledged(&mut self, frame: &[u8]) -> Result<Option<AckResult>, PhyError> {
+        match self.radio.transmit_cca(frame).await {
             Ok(outcome) => {
                 let ack = outcome.ack_frame_pending.map(|frame_pending| AckResult { frame_pending });
                 // A Frame Pending ACK is followed by a receive window: keep
@@ -397,7 +393,7 @@ impl<const D: i8> RadioPhy for Phy<D> {
                 self.settle();
                 Err(self.fail(error))
             },
-        })
+        }
     }
 
     /// Re-initialize the radio after [`RadioPhy::sleep`] (`Radio::resume`,

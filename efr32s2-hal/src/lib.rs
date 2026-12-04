@@ -50,4 +50,5 @@ pub mod rtcc;
 pub mod time_driver;
 pub mod usart;
 pub mod vectors;
+mod waker;
 pub mod watchdog;

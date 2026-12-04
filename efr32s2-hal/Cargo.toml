@@ -52,11 +52,19 @@ usart0-host = []
 
 [dependencies]
 cortex-m = { workspace = true }
+# The waker slot the interrupt handlers wake the waiting task through
+# (`waker::IrqWaker`).
+critical-section = { workspace = true }
 embedded-hal = { workspace = true }
 embedded-storage = { workspace = true }
+# The deadlines of the radio's and the host link's futures.
+embassy-futures = { workspace = true }
+embassy-time = { workspace = true }
 embassy-time-driver = { workspace = true, optional = true }
 embassy-time-queue-utils = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Host tests of the interrupt hand-offs: a critical section.
+critical-section = { workspace = true, features = ["std"] }
 # Host-only: reference AES for the engine models and the shared KAT suite.
 zigbee-crypto = { path = "../zigbee-crypto", features = ["kat"] }

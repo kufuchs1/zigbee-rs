@@ -104,6 +104,9 @@ name = "efr32s2-hal"
 version = "0.1.0"
 dependencies = [
  "cortex-m",
+ "critical-section",
+ "embassy-futures",
+ "embassy-time",
  "embassy-time-driver",
  "embassy-time-queue-utils",
  "embedded-hal 1.0.0",
