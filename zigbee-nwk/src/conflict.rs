@@ -126,7 +126,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// rather than by tree assignment.
     #[inline]
     #[must_use = "a conflict check only matters when detection is enabled"]
-    pub fn address_conflict_detection_enabled(&self) -> bool {
+    pub const fn address_conflict_detection_enabled(&self) -> bool {
         self.nib.address_assign == AddressAssignMethod::Stochastic
     }
 
@@ -544,25 +544,21 @@ impl<M: MacDriver> NwkLayer<M> {
     #[inline]
     #[must_use = "a pending channel is the operating channel to persist"]
     pub const fn pending_channel_change(&self) -> Option<u8> {
-        match self.pending_channel_change {
-            Some(pending) => Some(pending.channel),
-            None => None,
-        }
+        self.pending_channel_change.map(const |pending| pending.channel)
     }
 
     /// The PAN identifier this device is about to move to, if any.
     #[inline]
     #[must_use = "a pending PAN identifier is the network this device is moving to"]
-    pub fn pending_pan_id(&self) -> Option<PanId> { self.pending_pan_id_update.map(|pending| pending.new_pan_id) }
+    pub const fn pending_pan_id(&self) -> Option<PanId> {
+        self.pending_pan_id_update.map(const |pending| pending.new_pan_id)
+    }
 
     /// Short PAN identifier waiting for `nwkNetworkBroadcastDeliveryTime`.
     #[inline]
     #[must_use = "a pending PAN identifier is to be persisted"]
     pub const fn pending_pan_id_update(&self) -> Option<PanId> {
-        match self.pending_pan_id_update {
-            Some(pending) => Some(pending.new_pan_id),
-            None => None,
-        }
+        self.pending_pan_id_update.map(const |pending| pending.new_pan_id)
     }
 
     /// Queue an address-conflict broadcast after a random jitter bounded by

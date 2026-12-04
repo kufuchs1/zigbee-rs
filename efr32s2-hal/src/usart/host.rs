@@ -485,7 +485,7 @@ impl<const N: usize> Ring<N> {
 
     /// The slot of the free-running index `index` (`None` only for an
     /// empty ring, `N == 0`).
-    fn slot(&self, index: usize) -> Option<&UnsafeCell<u8>> { self.buf.get(index.checked_rem(N)?) }
+    const fn slot(&self, index: usize) -> Option<&UnsafeCell<u8>> { self.buf.get(index.checked_rem(N)?) }
 }
 
 impl RxReader {

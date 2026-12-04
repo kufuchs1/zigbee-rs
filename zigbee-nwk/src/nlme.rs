@@ -196,10 +196,7 @@ impl RejoinParentCriteria {
     #[inline]
     #[must_use = "the distance is the only result"]
     pub const fn freshness(&self, candidate: &NetworkDescriptor) -> Option<u8> {
-        match self.nwk_update_id {
-            Some(local) => Some(candidate.update_id.wrapping_sub(local)),
-            None => None,
-        }
+        self.nwk_update_id.map(const |local| candidate.update_id.wrapping_sub(local))
     }
 
     /// Whether `candidate` advertises capacity for the requested device type.
@@ -224,7 +221,7 @@ impl RejoinParentCriteria {
     /// of this; see [`Self::is_suitable`].
     #[inline]
     #[must_use = "the check is the only result"]
-    pub fn is_base_eligible(&self, candidate: &NetworkDescriptor) -> bool {
+    pub const fn is_base_eligible(&self, candidate: &NetworkDescriptor) -> bool {
         candidate.extended_pan_id == self.extended_pan_id
             && self.has_required_capacity(candidate)
             && self.update_id_is_acceptable(candidate)
@@ -238,7 +235,7 @@ impl RejoinParentCriteria {
     /// update ID are excluded: R22 keeps only the most recent one.
     #[inline]
     #[must_use = "the check is the only result"]
-    pub fn is_suitable(&self, candidate: &NetworkDescriptor, most_recent_update_id: u8) -> bool {
+    pub const fn is_suitable(&self, candidate: &NetworkDescriptor, most_recent_update_id: u8) -> bool {
         self.is_base_eligible(candidate) && candidate.update_id == most_recent_update_id
     }
 
@@ -395,10 +392,7 @@ impl RejoinParentCriteria {
     #[inline]
     #[must_use = "the check is the only result"]
     pub const fn update_id_is_acceptable(&self, candidate: &NetworkDescriptor) -> bool {
-        match self.nwk_update_id {
-            Some(local) => nwk_update_id_is_current(candidate.update_id, local),
-            None => true,
-        }
+        self.nwk_update_id.is_none_or(const |local| nwk_update_id_is_current(candidate.update_id, local))
     }
 
     /// Enable or disable the poor-link fallback of [`Self::select`].
@@ -1298,7 +1292,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Rejoin criteria for the network `extended_pan_id`, as the device type
     /// of this device, preferring the previous parent on ties.
-    fn rejoin_criteria_for(&self, extended_pan_id: IeeeAddress) -> RejoinParentCriteria {
+    const fn rejoin_criteria_for(&self, extended_pan_id: IeeeAddress) -> RejoinParentCriteria {
         let criteria = RejoinParentCriteria::new(extended_pan_id, self.nib.nwk_update_id(), self.device_type);
         if self.nib.parent_address == ShortAddress::new(0xFFFF) {
             criteria
@@ -1316,7 +1310,9 @@ impl<M: MacDriver> NwkLayer<M> {
     /// tie-break.
     #[inline]
     #[must_use = "criteria do nothing until candidates are checked against them"]
-    pub fn rejoin_parent_criteria(&self) -> RejoinParentCriteria { self.rejoin_criteria_for(self.nib.extended_pan_id) }
+    pub const fn rejoin_parent_criteria(&self) -> RejoinParentCriteria {
+        self.rejoin_criteria_for(self.nib.extended_pan_id)
+    }
 
     /// The command that `data`, received while waiting for a Rejoin Response
     /// from the candidate `network`, carries from it, with the sender's short
@@ -1674,14 +1670,15 @@ where
 
 /// The capability information this device requests when it joins as
 /// `device_type`.
-fn zigbee_capability_info(device_type: DeviceType, rx_on_when_idle: bool) -> CapabilityInfo {
+const fn zigbee_capability_info(device_type: DeviceType, rx_on_when_idle: bool) -> CapabilityInfo {
     // Zigbee PRO uses NWK/APS security, not IEEE 802.15.4 MAC security, so the
     // security capability stays clear. This matches the official Telink stack
     // and the working nRF backend.
+    let full_function = !matches!(device_type, DeviceType::EndDevice);
     CapabilityInfo::new()
         .with_allocate_address(true)
-        .with_device_type_ffd(device_type != DeviceType::EndDevice)
-        .with_mains_powered(device_type != DeviceType::EndDevice)
+        .with_device_type_ffd(full_function)
+        .with_mains_powered(full_function)
         .with_rx_on_when_idle(rx_on_when_idle)
 }
 

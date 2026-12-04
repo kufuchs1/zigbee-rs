@@ -83,31 +83,31 @@ struct Reader<'data> {
 
 impl<'data> Reader<'data> {
     /// The next `N` bytes, `None` when the frame is shorter.
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+    const fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (head, rest) = self.rest.split_first_chunk::<N>()?;
         self.rest = rest;
         Some(*head)
     }
 
     /// The next byte, `None` when the frame is shorter.
-    fn byte(&mut self) -> Option<u8> {
+    const fn byte(&mut self) -> Option<u8> {
         let (&byte, rest) = self.rest.split_first()?;
         self.rest = rest;
         Some(byte)
     }
 
     /// The next 64-bit IEEE address, `None` when the frame is truncated.
-    fn ieee(&mut self) -> Option<IeeeAddress> { self.array() }
+    const fn ieee(&mut self) -> Option<IeeeAddress> { self.array() }
 
     /// A reader of `data`.
     const fn new(data: &'data [u8]) -> Self { Self { rest: data } }
 
     /// The next short address, `None` when the frame is truncated.
-    fn short(&mut self) -> Option<ShortAddress> { self.u16().map(ShortAddress::new) }
+    const fn short(&mut self) -> Option<ShortAddress> { self.u16().map(ShortAddress::new) }
 
     /// The next little-endian 16-bit field, `None` when the frame is
     /// truncated.
-    fn u16(&mut self) -> Option<u16> { self.array().map(u16::from_le_bytes) }
+    const fn u16(&mut self) -> Option<u16> { self.array().map(u16::from_le_bytes) }
 }
 
 /// Writes the fields of a frame front to back, never past the end of its
@@ -121,13 +121,13 @@ struct Writer<'buf> {
 
 impl<'buf> Writer<'buf> {
     /// Write `byte`, `None` when the buffer is full.
-    fn byte(&mut self, byte: u8) -> Option<()> { self.put(&[byte]) }
+    const fn byte(&mut self, byte: u8) -> Option<()> { self.put(&[byte]) }
 
     /// A writer at the start of `buf`.
     const fn new(buf: &'buf mut [u8]) -> Self { Self { buf, len: 0 } }
 
     /// Write `bytes`, `None` when they do not fit.
-    fn put(&mut self, bytes: &[u8]) -> Option<()> {
+    const fn put(&mut self, bytes: &[u8]) -> Option<()> {
         let end = self.len.checked_add(bytes.len())?;
         self.buf.get_mut(self.len..end)?.copy_from_slice(bytes);
         self.len = end;
@@ -135,7 +135,7 @@ impl<'buf> Writer<'buf> {
     }
 
     /// Write `value` little-endian, `None` when it does not fit.
-    fn u16(&mut self, value: u16) -> Option<()> { self.put(&value.to_le_bytes()) }
+    const fn u16(&mut self, value: u16) -> Option<()> { self.put(&value.to_le_bytes()) }
 }
 
 /// NWK frame types (2-bit field in Frame Control).
@@ -719,7 +719,7 @@ impl RouteRequest {
     /// Parse a Route Request from the payload (after command ID byte).
     #[inline]
     #[must_use = "a Route Request that does not parse is dropped"]
-    pub fn parse(data: &[u8]) -> Option<Self> {
+    pub const fn parse(data: &[u8]) -> Option<Self> {
         let mut reader = Reader::new(data);
         let command_options = reader.byte()?;
         let route_request_id = reader.byte()?;
@@ -742,7 +742,7 @@ impl RouteRequest {
     }
 
     /// Write the payload, `None` when it does not fit.
-    fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
+    const fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
         let ieee_option = if self.dst_ieee.is_some() { Self::OPTION_DST_IEEE } else { 0 };
         writer.byte((self.command_options & !Self::OPTION_DST_IEEE) | ieee_option)?;
         writer.byte(self.route_request_id)?;
@@ -786,7 +786,7 @@ impl RouteReply {
     /// Parse a Route Reply from the payload (after command ID byte).
     #[inline]
     #[must_use = "a Route Reply that does not parse is dropped"]
-    pub fn parse(data: &[u8]) -> Option<Self> {
+    pub const fn parse(data: &[u8]) -> Option<Self> {
         let mut reader = Reader::new(data);
         let command_options = reader.byte()?;
         let route_request_id = reader.byte()?;
@@ -817,7 +817,7 @@ impl RouteReply {
     }
 
     /// Write the payload, `None` when it does not fit.
-    fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
+    const fn write(&self, writer: &mut Writer<'_>) -> Option<()> {
         writer.byte(self.command_options)?;
         writer.byte(self.route_request_id)?;
         writer.u16(self.originator.get())?;
@@ -1074,7 +1074,7 @@ impl<'frame> LinkStatusReport<'frame> {
     /// "cost unknown" or "this frame says nothing about me".
     #[inline]
     #[must_use = "a Link Status that does not parse is dropped"]
-    pub fn parse(data: &'frame [u8]) -> Option<Self> {
+    pub const fn parse(data: &'frame [u8]) -> Option<Self> {
         let (&options, rest) = data.split_first()?;
         let count = usize::from(options & LINK_STATUS_COUNT_MASK);
         Some(Self {
@@ -1190,7 +1190,7 @@ impl PanIdUpdate {
     /// single record R22 §3.4.10.3.4 mandates for that type.
     #[inline]
     #[must_use = "a Network Update that does not parse is dropped"]
-    pub fn parse(data: &[u8]) -> Option<Self> {
+    pub const fn parse(data: &[u8]) -> Option<Self> {
         let mut reader = Reader::new(data);
         let options = reader.byte()?;
         let epid = reader.ieee()?;
@@ -1205,7 +1205,7 @@ impl PanIdUpdate {
     /// Serialize to buffer. Returns bytes written, or `None` if `buf` is too
     /// small.
     #[inline]
-    pub fn serialize(&self, buf: &mut [u8]) -> Option<usize> {
+    pub const fn serialize(&self, buf: &mut [u8]) -> Option<usize> {
         let mut writer = Writer::new(buf);
         // R22 §3.4.10.3.4: a PAN identifier update carries exactly one record.
         writer.byte(1 | (NWK_UPDATE_PAN_ID_UPDATE << NWK_REPORT_ID_SHIFT))?;
@@ -1703,6 +1703,23 @@ mod tests {
         assert!(PanIdConflictReport::parse(&truncated).is_none());
         assert!(PanIdConflictReport::parse(&[0x00; 8]).is_none());
     }
+
+    // A PAN identifier update is written and read back at compile time.
+    const _: () = {
+        let update = PanIdUpdate::new([0x22; 8], PanId::new(0xBEEF), 7);
+        let mut buf = [0xAA_u8; PanIdUpdate::WIRE_SIZE];
+        assert!(
+            matches!(update.serialize(&mut buf), Some(PanIdUpdate::WIRE_SIZE)),
+            "the update does not fill its size"
+        );
+        let Some(parsed) = PanIdUpdate::parse(&buf) else { panic!("the written update does not parse") };
+        assert!(
+            parsed.epid == update.epid
+                && parsed.new_pan_id == update.new_pan_id
+                && parsed.update_id == update.update_id,
+            "the update does not round-trip"
+        );
+    };
 
     #[test]
     fn pan_id_update_round_trips_with_the_r22_field_order() {

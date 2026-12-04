@@ -27,7 +27,7 @@ struct Segment {
 
 impl Segment {
     /// The end (exclusive) of its load addresses.
-    fn end(self) -> u64 { word::end(self.load, self.len) }
+    const fn end(self) -> u64 { word::end(self.load, self.len) }
 }
 
 /// Every `PT_LOAD` segment of `elf` with file contents.

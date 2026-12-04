@@ -284,7 +284,8 @@ pub enum NwkCommandOutcome {
 }
 
 /// Journal that must precede completion of a deferred NWK replay floor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum NwkLifecyclePersistence {
     /// The parent-owned durable child table owns the mutation. Any concurrent
@@ -420,11 +421,11 @@ struct AdmittedFrame {
 
 impl AdmittedFrame {
     /// Whether the frame arrived straight from its NWK source.
-    fn heard_from_source(&self) -> bool { self.previous_hop() == self.header.src_addr }
+    const fn heard_from_source(&self) -> bool { self.previous_hop() == self.header.src_addr }
 
     /// The neighbour the frame was received from; its NWK source when the
     /// caller cannot name the MAC transmitter.
-    fn previous_hop(&self) -> ShortAddress { self.prev_hop.unwrap_or(self.header.src_addr) }
+    const fn previous_hop(&self) -> ShortAddress { self.prev_hop.unwrap_or(self.header.src_addr) }
 }
 
 /// What the router path learned about an authenticated frame.
@@ -697,7 +698,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// authorization as local processing: only `nwkManagerAddr` may originate
     /// the network-wide transition.
     #[cfg(feature = "router")]
-    fn broadcast_command_is_relayable(&self, src: ShortAddress, command_id: Option<u8>) -> bool {
+    const fn broadcast_command_is_relayable(&self, src: ShortAddress, command_id: Option<u8>) -> bool {
         match command_id.and_then(NwkCommandId::from_u8) {
             Some(NwkCommandId::NetworkStatus | NwkCommandId::NetworkReport) => true,
             Some(NwkCommandId::NetworkUpdate) => src == self.nib.nwk_manager_addr,
@@ -727,10 +728,10 @@ impl<M: MacDriver> NwkLayer<M> {
     /// on seeing those ZDO broadcasts. `0xFFFB` and the reserved values are
     /// not claimed by this stack — they are still relayed by routers, but are
     /// not delivered locally.
-    fn broadcast_is_for_us(&self, dst: ShortAddress) -> bool {
+    const fn broadcast_is_for_us(&self, dst: ShortAddress) -> bool {
         match dst.get() {
             0xFFFF | 0xFFFD => true,
-            0xFFFC => self.device_type != DeviceType::EndDevice,
+            0xFFFC => !matches!(self.device_type, DeviceType::EndDevice),
             _ => false,
         }
     }
@@ -892,7 +893,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Reclassify a deferred local data frame after upper-layer dispatch.
     #[inline]
-    pub fn classify_pending_lifecycle_replay(&mut self, kind: NwkLifecyclePersistence) {
+    pub const fn classify_pending_lifecycle_replay(&mut self, kind: NwkLifecyclePersistence) {
         if let Some((replay, pending_kind)) = self.pending_lifecycle_replay
             && pending_kind == NwkLifecyclePersistence::LocalData
         {
@@ -2181,7 +2182,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// MAC request carrying one NWK frame to `hop`, acknowledged unless it
     /// is a broadcast.
-    pub(crate) fn hop_request<'frame>(
+    pub(crate) const fn hop_request<'frame>(
         &self,
         hop: ShortAddress,
         frame: &'frame [u8],
@@ -2273,7 +2274,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Whether `src` is this device's parent. Only a unicast parent counts:
     /// a coordinator, or a router whose parent left, has none (0xFFFF), so a
     /// Leave indication with that source address cannot end its membership.
-    fn is_parent(&self, src: ShortAddress) -> bool {
+    const fn is_parent(&self, src: ShortAddress) -> bool {
         is_unicast_address(self.nib.parent_address) && src == self.nib.parent_address
     }
 
@@ -4291,7 +4292,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// and a parent that is the coordinator itself adds nothing: the
     /// best-effort direct hop above already covers it, and a retry straight
     /// to it would reopen the one-way coordinator link.
-    fn toward_root(&self, destination: ShortAddress) -> Option<ShortAddress> {
+    const fn toward_root(&self, destination: ShortAddress) -> Option<ShortAddress> {
         let parent = self.nib.parent_address;
         (destination == ShortAddress::COORDINATOR && parent != destination && is_unicast_address(parent))
             .then_some(parent)

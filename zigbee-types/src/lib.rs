@@ -4,6 +4,11 @@
 //! addressing, channel, and PIB types used by the MAC trait.
 
 #![no_std]
+// Const trait implementations of the standard library, so that const
+// functions use the methods of Option, `From` and slice indexing like the
+// rest of the code, and `==` on the address and channel types
+// (`derive_const`), instead of matches.
+#![feature(const_closures, const_cmp, const_convert, const_index, const_option_ops, const_trait_impl, derive_const)]
 
 use core::{future::Future, mem::MaybeUninit, pin::Pin};
 
@@ -61,7 +66,8 @@ macro_rules! await_in_place {
 pub type IeeeAddress = [u8; 8];
 
 /// IEEE 802.15.4 short address (16-bit network address).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, Eq, Hash, Default)]
+#[derive_const(PartialEq)]
 #[repr(transparent)]
 pub struct ShortAddress(u16);
 
@@ -89,7 +95,8 @@ impl ShortAddress {
 }
 
 /// PAN identifier (16-bit).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, Eq, Hash, Default)]
+#[derive_const(PartialEq)]
 #[repr(transparent)]
 pub struct PanId(u16);
 
@@ -109,7 +116,8 @@ impl PanId {
 }
 
 /// MAC address — either short (16-bit) or extended (64-bit).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum MacAddress {
     /// An extended address in a PAN.
@@ -130,7 +138,8 @@ impl MacAddress {
 }
 
 /// 802.15.4 channel number (11-26 for 2.4 GHz Zigbee).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum Channel {
@@ -193,25 +202,7 @@ impl Channel {
     #[inline]
     #[must_use = "the channel is only looked up"]
     pub const fn from_number(n: u8) -> Option<Self> {
-        match n {
-            11 => Some(Self::Ch11),
-            12 => Some(Self::Ch12),
-            13 => Some(Self::Ch13),
-            14 => Some(Self::Ch14),
-            15 => Some(Self::Ch15),
-            16 => Some(Self::Ch16),
-            17 => Some(Self::Ch17),
-            18 => Some(Self::Ch18),
-            19 => Some(Self::Ch19),
-            20 => Some(Self::Ch20),
-            21 => Some(Self::Ch21),
-            22 => Some(Self::Ch22),
-            23 => Some(Self::Ch23),
-            24 => Some(Self::Ch24),
-            25 => Some(Self::Ch25),
-            26 => Some(Self::Ch26),
-            _ => None,
-        }
+        n.checked_sub(Self::Ch11.number()).and_then(const |index| Self::ALL.get(usize::from(index))).copied()
     }
 
     /// The channel's number (11 to 26).
@@ -239,8 +230,28 @@ impl Channel {
     }
 }
 
+// `from_number` hands back the channel of each number from 11 to 26, with
+// that number, and no channel for every other octet.
+const _: () = {
+    let mut number: u8 = 0;
+    loop {
+        assert!(
+            match Channel::from_number(number) {
+                Some(found) => found.number() == number,
+                None => number < 11 || number > 26,
+            },
+            "a channel number does not round-trip"
+        );
+        if number == u8::MAX {
+            break;
+        }
+        number = number.strict_add(1);
+    }
+};
+
 /// Bitmask of channels (bits 11..26 for 2.4 GHz).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Eq, Default)]
+#[derive_const(PartialEq)]
 pub struct ChannelMask(u32);
 
 impl ChannelMask {
@@ -272,7 +283,8 @@ impl ChannelMask {
 }
 
 /// Transmit power in dBm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Eq, Default)]
+#[derive_const(PartialEq)]
 pub struct TxPower(i8);
 
 impl TxPower {

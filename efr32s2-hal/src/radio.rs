@@ -937,7 +937,7 @@ impl Radio {
 
     /// The cached `VCOTUNING` of the current channel, for RX (`0`) or TX
     /// (`1`); `None` off the O-QPSK channels.
-    fn fcal_slot(&mut self, direction: usize) -> Option<&mut u16> {
+    const fn fcal_slot(&mut self, direction: usize) -> Option<&mut u16> {
         self.fcal.get_mut(usize::from(self.channel.checked_sub(11)?))?.get_mut(direction)
     }
 

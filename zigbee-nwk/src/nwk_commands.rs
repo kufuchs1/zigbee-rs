@@ -1325,7 +1325,9 @@ fn transmit_failure(error: MacError) -> NwkStatus {
 }
 
 /// The first `len` bytes of `payload`: the part a serializer wrote.
-fn written(payload: &[u8], len: usize) -> Result<&[u8], NwkStatus> { payload.get(..len).ok_or(NwkStatus::FrameTooLong) }
+const fn written(payload: &[u8], len: usize) -> Result<&[u8], NwkStatus> {
+    payload.get(..len).ok_or(NwkStatus::FrameTooLong)
+}
 
 #[cfg(test)]
 mod tests {

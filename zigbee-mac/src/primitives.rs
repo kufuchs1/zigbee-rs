@@ -804,7 +804,8 @@ impl PanDescriptor {
 pub type PanDescriptorList = Vec<PanDescriptor, MAX_PAN_DESCRIPTORS>;
 
 /// Type of MAC scan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[repr(u8)]
 #[non_exhaustive]
 pub enum ScanType {
@@ -1093,7 +1094,7 @@ impl ZigbeeBeaconPayload {
 /// error from a missing capability, every other request as
 /// [`MacError::Unsupported`].
 #[inline]
-pub fn start_requires_parent_capability(req: &MlmeStartRequest) -> Result<(), MacError> {
+pub const fn start_requires_parent_capability(req: &MlmeStartRequest) -> Result<(), MacError> {
     validate_router_start(req)?;
     Err(MacError::Unsupported)
 }
@@ -1106,7 +1107,7 @@ pub fn start_requires_parent_capability(req: &MlmeStartRequest) -> Result<(), Ma
 /// PAN Coordinator beacon bit (supplied by the NWK beacon response) and its
 /// fixed short address `0x0000`, which must already be programmed.
 #[inline]
-pub(crate) fn validate_parent_start(req: &MlmeStartRequest, short_address: ShortAddress) -> Result<(), MacError> {
+pub(crate) const fn validate_parent_start(req: &MlmeStartRequest, short_address: ShortAddress) -> Result<(), MacError> {
     if cfg!(feature = "pan-coordinator") && req.pan_coordinator {
         if short_address.get() != 0x0000 {
             return Err(MacError::InvalidParameter);
@@ -1135,7 +1136,7 @@ pub(crate) fn validate_parent_start(req: &MlmeStartRequest, short_address: Short
 /// - [`MacError::InvalidParameter`] — channel outside the 2.4 GHz O-QPSK page-0
 ///   range 11..=26, or the broadcast PAN ID `0xFFFF`.
 #[inline]
-pub fn validate_router_start(req: &MlmeStartRequest) -> Result<(), MacError> {
+pub const fn validate_router_start(req: &MlmeStartRequest) -> Result<(), MacError> {
     if req.pan_coordinator {
         return Err(MacError::Unsupported);
     }

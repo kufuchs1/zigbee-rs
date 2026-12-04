@@ -76,7 +76,7 @@ impl ApplicationData {
     /// The record of `bytes` (at least [`APPLICATION_DATA_LEN`] long).
     #[inline]
     #[must_use = "it only decodes the record"]
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+    pub const fn from_bytes(bytes: &[u8]) -> Option<Self> {
         Some(Self {
             app_type:     word::read(bytes, 0)?,
             capabilities: word::read(bytes, 8)?,
@@ -128,7 +128,7 @@ pub struct Properties {
 
 impl Properties {
     /// The record at byte offset `at` of `image`, which is loaded at `base`.
-    fn at(image: &[u8], base: u32, at: usize) -> Option<Self> {
+    const fn at(image: &[u8], base: u32, at: usize) -> Option<Self> {
         let record = image.get(at..at.checked_add(APP_PROPERTIES_LEN)?)?;
         if record.get(..APP_PROPERTIES_MAGIC.len())? != APP_PROPERTIES_MAGIC {
             return None;

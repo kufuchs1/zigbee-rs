@@ -9,11 +9,17 @@
 //! device headers; see `docs/book/src/platform-guides/efr32.md`.
 
 #![no_std]
-// `widen`/`truncate` (`integer_widen_truncate`) for the conversions that
-// cannot lose bits or keep the low bits on purpose, `saturating_cast`
-// (`integer_casts`) for register addresses taken as pointers, and both and
-// `From` in const fns (`const_convert`, `const_trait_impl`).
-#![feature(const_convert, const_trait_impl, integer_casts, integer_widen_truncate)]
+// Const trait implementations of the standard library, so that const
+// functions use `?`, `From` and slice ranges like the rest of the code: the
+// radio's calibration slots, the receive ring and the host link's ring are
+// const functions. `widen`/`truncate` (`integer_widen_truncate`) for the
+// conversions that cannot lose bits or keep the low bits on purpose,
+// `saturating_cast` (`integer_casts`) for register addresses taken as
+// pointers.
+#![feature(const_convert, const_index, const_trait_impl, const_try, integer_casts, integer_widen_truncate)]
+// The ACK-in-ISR receive path reads its frame fields and takes its ACK start
+// in const functions, with the methods of Option and bool and `Ord`.
+#![cfg_attr(feature = "isr-ack", feature(const_bool, const_cmp, const_option_ops))]
 
 #[cfg(not(feature = "efr32mg24"))]
 compile_error!("efr32s2-hal: enable one chip feature (`efr32mg24`)");

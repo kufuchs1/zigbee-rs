@@ -168,7 +168,7 @@ impl SourceRouteEntry {
     }
 
     /// Whether this entry holds the route to `destination`.
-    fn routes_to(&self, destination: ShortAddress) -> bool { self.active && self.destination == destination }
+    const fn routes_to(&self, destination: ShortAddress) -> bool { self.active && self.destination == destination }
 }
 
 /// Source Route Table — the relay paths a concentrator learned.
@@ -276,7 +276,8 @@ impl Default for SourceRouteTable {
 }
 
 /// Route table entry status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum RouteStatus {
     /// The route is usable.
@@ -355,16 +356,16 @@ impl RouteEntry {
     }
 
     /// Whether this entry is occupied by `destination`, whatever its status.
-    fn holds(&self, destination: ShortAddress) -> bool { self.active && self.destination == destination }
+    const fn holds(&self, destination: ShortAddress) -> bool { self.active && self.destination == destination }
 
     /// Whether this entry holds a usable route to `destination`.
-    fn is_active_route_to(&self, destination: ShortAddress) -> bool {
+    const fn is_active_route_to(&self, destination: ShortAddress) -> bool {
         self.holds(destination) && self.status == RouteStatus::Active
     }
 
     /// Whether this entry is the route to `destination` its discovery is
     /// still underway for.
-    fn is_discovering(&self, destination: ShortAddress) -> bool {
+    const fn is_discovering(&self, destination: ShortAddress) -> bool {
         self.destination == destination && self.status == RouteStatus::DiscoveryUnderway
     }
 }
@@ -1112,7 +1113,7 @@ impl RreqRecord {
     }
 
     /// Whether this is the live record of (`originator`, `route_request_id`).
-    fn is(&self, originator: ShortAddress, route_request_id: u8) -> bool {
+    const fn is(&self, originator: ShortAddress, route_request_id: u8) -> bool {
         self.active && self.originator == originator && self.route_request_id == route_request_id
     }
 }

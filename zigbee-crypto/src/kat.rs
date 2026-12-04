@@ -26,6 +26,7 @@ use crate::{
     derive_install_code_key_with,
     xor_into,
 };
+use core::marker::Destruct;
 use heapless::Vec;
 
 /// FIPS-197 Appendix B and C.1, SP 800-38A F.1.1 (first block) and the
@@ -291,7 +292,11 @@ where
 ///
 /// The engine's own error is opaque to the generic suite, which reports only
 /// which vector it failed.
-fn engine<T, E>(result: Result<T, E>, name: &'static str) -> Result<T, Failure> {
+const fn engine<T, E>(result: Result<T, E>, name: &'static str) -> Result<T, Failure>
+where
+    T: [const] Destruct,
+    E: [const] Destruct,
+{
     result.or(Err(Failure::Engine(name)))
 }
 

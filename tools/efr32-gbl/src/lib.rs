@@ -35,6 +35,13 @@
 //! Restored from zigbee-rs commit 09c82238 (`tools/efr32-gbl`) without the
 //! ZRHP build record; the CLI is [`cli`].
 
+// Const trait implementations of the standard library, so that const
+// functions use `?`, the methods of Result, `TryFrom` and slice
+// ranges like the rest of the code: the word readers and writers, the
+// address arithmetic and the decoding of `ApplicationProperties_t` are const
+// functions, and the word helpers are checked when the crate is built.
+#![feature(const_cmp, const_convert, const_index, const_result_trait_fn, const_trait_impl, const_try)]
+
 extern crate alloc;
 
 /// The assertions of the tests that hand back the value they check.

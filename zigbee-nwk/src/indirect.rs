@@ -46,7 +46,7 @@ struct Entry {
 
 impl Entry {
     /// The bytes of the frame.
-    fn bytes(&self) -> &[u8] { self.frame.get(..self.len).unwrap_or_default() }
+    const fn bytes(&self) -> &[u8] { self.frame.get(..self.len).unwrap_or_default() }
 
     /// A free slot.
     const fn empty() -> Self {
@@ -62,7 +62,7 @@ impl Entry {
     }
 
     /// Whether the slot holds a transaction for `child`.
-    fn holds(&self, child: ShortAddress) -> bool { self.active && self.dst_addr == child }
+    const fn holds(&self, child: ShortAddress) -> bool { self.active && self.dst_addr == child }
 }
 
 /// Owned snapshot of the oldest frame waiting for one child.
@@ -79,7 +79,7 @@ impl PendingIndirectFrame {
     /// The bytes of the frame.
     #[inline]
     #[must_use = "the frame is the one to send to the polling child"]
-    pub fn as_slice(&self) -> &[u8] { self.frame.get(..self.len).unwrap_or_default() }
+    pub const fn as_slice(&self) -> &[u8] { self.frame.get(..self.len).unwrap_or_default() }
 
     /// What the frame carries.
     #[inline]
@@ -241,7 +241,7 @@ impl Queue {
     }
 
     /// Free the slot `index`.
-    pub(crate) fn remove_slot(&mut self, index: usize) {
+    pub(crate) const fn remove_slot(&mut self, index: usize) {
         if let Some(entry) = self.entries.get_mut(index) {
             entry.active = false;
         }
@@ -249,7 +249,7 @@ impl Queue {
 
     /// Override the lifetime of one queued transaction (`adaptive-indirect`).
     #[cfg(feature = "adaptive-indirect")]
-    pub(crate) fn set_ttl(&mut self, index: usize, ttl_secs: u8) {
+    pub(crate) const fn set_ttl(&mut self, index: usize, ttl_secs: u8) {
         if let Some(entry) = self.entries.get_mut(index) {
             entry.ttl = ttl_secs;
         }

@@ -25,13 +25,30 @@
 // on `pub use` sits on the crate, as a lint attribute on the `use` itself has
 // no effect.
 #![expect(clippy::pub_use, reason = "the MAC's building blocks are re-exported at the root")]
-// `clamp` and `abs_diff` of the LQI scale in a const fn (`const_cmp`,
-// `const_trait_impl`), and `widen`/`truncate` (`integer_widen_truncate`) for
-// the conversions that cannot lose bits or keep the low bits on purpose.
-// Default values on struct fields (`default_field_values`), so the PIB's
-// IEEE 802.15.4 defaults stand at their fields and its constructor writes
-// `..`.
-#![feature(const_cmp, const_trait_impl, default_field_values, integer_widen_truncate)]
+// Const trait implementations of the standard library, so that const
+// functions use the methods of Option, Result and bool, `?`, `From`, slice
+// ranges and `RangeInclusive::contains` like the rest of the code: the frame
+// parsers, the MLME-START checks, the receive queue and the PIB accessors are
+// const functions. `clamp` and `abs_diff` of the LQI scale in a const fn
+// (`const_cmp`), and `==` on the scan type in const functions
+// (`derive_const`). `widen`/`truncate` (`integer_widen_truncate`) for the
+// conversions that cannot lose bits or keep the low bits on purpose. Default
+// values on struct fields (`default_field_values`), so the PIB's IEEE
+// 802.15.4 defaults stand at their fields and its constructor writes `..`.
+#![feature(
+    const_bool,
+    const_cmp,
+    const_convert,
+    const_index,
+    const_option_ops,
+    const_range,
+    const_result_trait_fn,
+    const_trait_impl,
+    const_try,
+    default_field_values,
+    derive_const,
+    integer_widen_truncate
+)]
 
 /// The assertions of the tests that hand back the value they check.
 #[cfg(test)]

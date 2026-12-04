@@ -48,7 +48,7 @@ pub struct Table<const N: usize> {
 
 impl<const N: usize> Table<N> {
     /// The armed sources.
-    fn armed(&self) -> &[MacAddress] { self.entries.get(..self.len).unwrap_or_default() }
+    const fn armed(&self) -> &[MacAddress] { self.entries.get(..self.len).unwrap_or_default() }
 
     /// Disarm every source (MLME-RESET).
     #[inline]
@@ -139,7 +139,7 @@ struct Decision {
 impl Decision {
     /// Whether this is the decision for the Data Request `sequence` from
     /// `source`.
-    fn answered(&self, source: &MacAddress, sequence: u8) -> bool {
+    const fn answered(&self, source: &MacAddress, sequence: u8) -> bool {
         self.source == *source && self.sequence == sequence
     }
 }
@@ -174,7 +174,7 @@ impl<const N: usize> PollAckLog<N> {
     }
 
     /// The `nth` oldest decision, if recorded.
-    fn entry(&self, nth: usize) -> Option<&Decision> { self.entries.get(self.slot(nth)?) }
+    const fn entry(&self, nth: usize) -> Option<&Decision> { self.entries.get(self.slot(nth)?) }
 
     /// An empty log.
     #[inline]
@@ -238,7 +238,7 @@ impl<const N: usize> Default for PollAckLog<N> {
 /// PAN under PAN-ID compression and must otherwise equal it.
 #[inline]
 #[must_use = "the source is only parsed"]
-pub fn data_request_source(frame: &[u8]) -> Option<MacAddress> {
+pub const fn data_request_source(frame: &[u8]) -> Option<MacAddress> {
     let (&frame_control, header) = frame.split_first_chunk::<2>()?;
     let fc = u16::from_le_bytes(frame_control);
     // A MAC command (type 3) without security (bit 3) and with the ACK
@@ -344,6 +344,18 @@ mod tests {
         foreign[3] ^= 1;
         assert!(!table.frame_pending(&foreign));
     }
+
+    // The source of a Data Request is read the same way in a const context.
+    const _: () = {
+        let [p0, p1] = PAN.to_le_bytes();
+        let request = [0x63, 0x88, 1, p0, p1, 0x01, 0x00, 0x44, 0x33, CMD_DATA_REQUEST];
+        assert!(
+            data_request_source(&request) == Some(MacAddress::Short(PanId::new(PAN), ShortAddress::new(0x3344))),
+            "a Data Request's source is read differently at compile time"
+        );
+        let secured = [0x6B, 0x88, 1, p0, p1, 0x01, 0x00, 0x44, 0x33, CMD_DATA_REQUEST];
+        assert!(data_request_source(&secured).is_none(), "a secured Data Request is accepted at compile time");
+    };
 
     #[test]
     fn rejects_secured_unacknowledged_and_malformed_requests() {

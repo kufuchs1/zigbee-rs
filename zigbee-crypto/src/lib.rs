@@ -8,6 +8,15 @@
 //! core is the default.
 
 #![no_std]
+// Const trait implementations of the standard library, so that the counter
+// block of CCM* and the install-code CRC are const functions with `From` and
+// slice ranges like the rest of the code; the CRC vectors are checked when
+// the crate is built.
+#![feature(const_convert, const_index, const_trait_impl)]
+// The known-answer suite replaces an engine's error, of the engine's own
+// type, in a const function: `Result::or` drops the error and the unused
+// alternative (`const_destruct`).
+#![cfg_attr(any(test, feature = "kat"), feature(const_destruct, const_result_trait_fn))]
 
 /// The assertions of the tests that hand back the value they check.
 #[cfg(test)]
@@ -283,13 +292,32 @@ where
 /// `init=0xFFFF`, `xorout=0xFFFF`) and stores the result little-endian.
 #[inline]
 #[must_use = "the CRC is only computed"]
-pub fn install_code_crc(data: &[u8]) -> u16 {
-    !data.iter().fold(0xFFFF_u16, |crc, &byte| {
-        (0..8_u8).fold(crc ^ u16::from(byte), |register, _| {
-            if register & 1 == 0 { register >> 1_u32 } else { (register >> 1_u32) ^ 0x8408 }
-        })
-    })
+pub const fn install_code_crc(data: &[u8]) -> u16 {
+    let mut crc = 0xFFFF_u16;
+    let mut rest = data;
+    while let Some((&byte, tail)) = rest.split_first() {
+        crc ^= u16::from(byte);
+        let mut bit = 0_u8;
+        while bit < 8 {
+            crc = if crc & 1 == 0 { crc >> 1_u32 } else { (crc >> 1_u32) ^ 0x8408 };
+            bit = bit.strict_add(1);
+        }
+        rest = tail;
+    }
+    !crc
 }
+
+// The CRCs of the Silicon Labs install-code examples, checked when the crate
+// is built; the CRC of no data is `init ^ xorout`.
+const _: () = assert!(
+    install_code_crc(&[0x83, 0xFE, 0xD3, 0x40, 0x7A, 0x93, 0x97, 0x23, 0xA5, 0xC6, 0x39, 0xB2, 0x69, 0x16, 0xD5, 0x05])
+        == 0xB5C3
+        && install_code_crc(&[
+            0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88
+        ]) == 0x90D4
+        && install_code_crc(&[]) == 0,
+    "the install-code CRC is not CRC-16/X-25"
+);
 
 /// Validate an installation code and derive its preconfigured link key.
 ///
@@ -450,7 +478,7 @@ where
 }
 
 /// The counter block `A_i` for `counter = i`.
-fn build_ai(nonce: &[u8; CCM_STAR_NONCE_LEN], counter: u16) -> [u8; 16] {
+const fn build_ai(nonce: &[u8; CCM_STAR_NONCE_LEN], counter: u16) -> [u8; 16] {
     let mut block = [0_u8; 16];
     block[0] = CCM_AI_FLAGS;
     block[1..14].copy_from_slice(nonce);

@@ -287,7 +287,7 @@ impl Entry {
     #[cfg(feature = "router")]
     #[inline]
     #[must_use = "the link is only judged"]
-    pub fn is_confirmed_direct_hop(&self) -> bool {
+    pub const fn is_confirmed_direct_hop(&self) -> bool {
         let bidirectional = (1..7).contains(&self.outgoing_cost) && (1..7).contains(&self.incoming_cost);
         match self.relationship {
             Relationship::Child | Relationship::UnauthenticatedChild if !self.is_router() => true,
@@ -688,10 +688,10 @@ impl Table {
     pub const fn new() -> Self { Self { count: 0, entries: [const { Entry::empty() }; MAX_NEIGHBORS] } }
 
     /// The slots that may be occupied.
-    fn occupied(&self) -> &[Entry] { self.entries.get(..self.count).unwrap_or(&[]) }
+    const fn occupied(&self) -> &[Entry] { self.entries.get(..self.count).unwrap_or(&[]) }
 
     /// The slots that may be occupied (mutable).
-    fn occupied_mut(&mut self) -> &mut [Entry] { self.entries.get_mut(..self.count).unwrap_or(&mut []) }
+    const fn occupied_mut(&mut self) -> &mut [Entry] { self.entries.get_mut(..self.count).unwrap_or(&mut []) }
 
     /// Get our parent entry.
     #[inline]

@@ -152,7 +152,8 @@ pub struct Nib {
 }
 
 /// How short addresses are assigned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[derive_const(PartialEq)]
 #[non_exhaustive]
 pub enum AddressAssignMethod {
     /// Stochastic (random, check for conflicts).

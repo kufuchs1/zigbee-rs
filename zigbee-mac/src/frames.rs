@@ -444,7 +444,7 @@ pub fn build_orphan_notification(seq: u8, own_extended: &IeeeAddress) -> heaples
 /// would let an unidentifiable device solicit a realignment) is rejected.
 #[inline]
 #[must_use = "the frame is only parsed"]
-pub fn parse_orphan_notification(data: &[u8]) -> Option<IeeeAddress> {
+pub const fn parse_orphan_notification(data: &[u8]) -> Option<IeeeAddress> {
     let [fc0, fc1, _sequence, pan0, pan1, dst0, dst1, orphan @ .., command] = *<&[u8; 16]>::try_from(data).ok()?;
     (u16::from_le_bytes([fc0, fc1]) == 0xC843
         && u16::from_le_bytes([pan0, pan1]) == PanId::BROADCAST.get()
@@ -519,7 +519,7 @@ pub fn build_coordinator_realignment_orphan_response(
 /// can verify the frame was addressed to it before adopting the parameters.
 #[inline]
 #[must_use = "the frame is only parsed"]
-pub fn parse_coordinator_realignment_orphan_response(
+pub const fn parse_coordinator_realignment_orphan_response(
     data: &[u8],
 ) -> Option<(CoordinatorRealignment, IeeeAddress, IeeeAddress)> {
     let (&[fc0, fc1, _sequence, destination_pan0, destination_pan1], addresses) = data.split_first_chunk::<5>()?;
@@ -942,7 +942,7 @@ pub fn parse_association_response(data: &[u8]) -> Option<(ShortAddress, u8)> {
 /// Return the sequence number if `data` is an IEEE 802.15.4 ACK frame.
 #[inline]
 #[must_use = "the sequence number is only read"]
-pub fn ack_sequence(data: &[u8]) -> Option<u8> {
+pub const fn ack_sequence(data: &[u8]) -> Option<u8> {
     let &[fc0, _, sequence] = data.first_chunk::<3>()?;
     (fc0 & 0x07 == 0x02).then_some(sequence)
 }
@@ -1292,6 +1292,14 @@ mod tests {
         assert_eq!(descriptor.zigbee_beacon.extended_pan_id, [1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(descriptor.zigbee_beacon.update_id, 9);
     }
+
+    // The ACK detection gives the same answers in a const context.
+    const _: () = assert!(
+        matches!(ack_sequence(&[0x02, 0x00, 0x42]), Some(0x42))
+            && ack_sequence(&[0x61, 0x88, 0x42, 0x34, 0x12]).is_none()
+            && ack_sequence(&[0x02, 0x00]).is_none(),
+        "an ACK is told from other frames differently at compile time"
+    );
 
     #[test]
     fn ack_frames_are_detected_by_sequence() {

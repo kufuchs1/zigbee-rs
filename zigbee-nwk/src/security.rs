@@ -137,7 +137,7 @@ impl NwkSecurityHeader {
     /// shorter.
     #[inline]
     #[must_use = "the header is only parsed"]
-    pub fn parse(data: &[u8]) -> Option<(Self, usize)> {
+    pub const fn parse(data: &[u8]) -> Option<(Self, usize)> {
         let (&[security_control], after_control) = data.split_first_chunk::<1>()?;
         let (frame_counter, after_counter) = after_control.split_first_chunk::<4>()?;
         let (source_address, after_source) = after_counter.split_first_chunk::<8>()?;
@@ -234,7 +234,7 @@ struct FrameCounterEntry {
 
 impl FrameCounterEntry {
     /// Whether this is the floor of `(source, key_sequence)`.
-    fn is(&self, source: IeeeAddress, key_sequence: u8) -> bool {
+    const fn is(&self, source: IeeeAddress, key_sequence: u8) -> bool {
         self.source == source && self.key_sequence == key_sequence
     }
 }

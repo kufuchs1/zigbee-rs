@@ -30,10 +30,28 @@
 //! ```
 
 #![no_std]
-// Integer conversions that cannot lose bits (`widen`) or keep the low bits on
-// purpose (`truncate`), also in constant contexts (`integer_widen_truncate`,
-// `const_trait_impl`).
-#![feature(const_trait_impl, integer_widen_truncate)]
+// Const trait implementations of the standard library, so that const
+// functions use `?`, the methods of Option, Result and bool with const
+// closures, `From`, `Ord`, slice ranges and `RangeInclusive::contains` like
+// the rest of the code: the frame readers and writers, the route, neighbor
+// and indirect table predicates and the network selection checks are const
+// functions. `==` on the NIB's address assignment method, the route status
+// and the lifecycle persistence in const functions (`derive_const`). Integer
+// conversions that cannot lose bits (`widen`) or keep the low bits on purpose
+// (`truncate`), also in constant contexts (`integer_widen_truncate`).
+#![feature(
+    const_bool,
+    const_closures,
+    const_cmp,
+    const_convert,
+    const_index,
+    const_option_ops,
+    const_range,
+    const_trait_impl,
+    const_try,
+    derive_const,
+    integer_widen_truncate
+)]
 // Saturating integer conversions (`saturating_cast`), used by the routing code.
 #![cfg_attr(feature = "router", feature(integer_casts))]
 
@@ -928,8 +946,8 @@ impl<M: MacDriver> NwkLayer<M> {
     /// it is not part of and burn durably reserved outgoing frame counters
     /// doing it.
     #[inline]
-    pub fn can_route(&self) -> bool {
-        cfg!(feature = "router") && self.device_type != DeviceType::EndDevice && self.joined
+    pub const fn can_route(&self) -> bool {
+        cfg!(feature = "router") && !matches!(self.device_type, DeviceType::EndDevice) && self.joined
     }
 
     /// Cancel queued indirect Rejoin Responses for one child.
@@ -1028,6 +1046,10 @@ impl<M: MacDriver> NwkLayer<M> {
     ///
     /// [`Child`]: Relationship::Child
     #[inline]
+    #[cfg_attr(
+        not(feature = "router"),
+        expect(clippy::missing_const_for_fn, reason = "a routing build reads the MAC's clock, through a trait method")
+    )]
     pub fn child_is_live(&self, entry: &neighbor::Entry) -> bool {
         if !entry.active || entry.relationship != Relationship::Child {
             return false;
@@ -1446,7 +1468,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Whether `address` is a unicast device address other than this
     /// device's own, so a child may hold it.
-    fn is_assignable_child_address(&self, address: ShortAddress) -> bool {
+    const fn is_assignable_child_address(&self, address: ShortAddress) -> bool {
         (0x0001..=0xFFF7).contains(&address.get()) && address != self.nib.network_address
     }
 
@@ -2019,7 +2041,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// not joined.
     #[cfg(feature = "router")]
     #[inline]
-    pub fn request_many_to_one_route(
+    pub const fn request_many_to_one_route(
         &mut self,
         concentrator_type: routing::ConcentratorType,
         radius: u8,

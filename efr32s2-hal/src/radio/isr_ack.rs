@@ -431,7 +431,7 @@ impl RxQueue {
     const fn free(&self) -> usize { RX_QUEUE_LEN.strict_sub(usize::from(self.used)) }
 
     /// Remove the oldest record into `out`: `(len, raw RSSI, flags)`.
-    fn pop(&mut self, out: &mut [u8; MAX_FRAME]) -> Option<(usize, i8, u8)> {
+    const fn pop(&mut self, out: &mut [u8; MAX_FRAME]) -> Option<(usize, i8, u8)> {
         if self.used == 0 {
             return None;
         }
@@ -479,7 +479,7 @@ impl RxQueue {
     }
 
     /// Append one byte.
-    fn put(&mut self, byte: u8) {
+    const fn put(&mut self, byte: u8) {
         let at = self.end();
         if let Some(slot) = self.bytes.get_mut(at) {
             *slot = byte;
@@ -488,7 +488,7 @@ impl RxQueue {
     }
 
     /// Remove the oldest byte.
-    fn take(&mut self) -> u8 {
+    const fn take(&mut self) -> u8 {
         let byte = self.bytes.get(usize::from(self.head)).copied().unwrap_or_default();
         self.head = usize::from(self.head).strict_add(1).rem_euclid(RX_QUEUE_LEN).truncate();
         self.used = self.used.strict_sub(1);
@@ -832,7 +832,7 @@ const fn later(first: u32, second: u32) -> u32 { if after(second, first) { secon
 /// never starts before aTurnaroundTime. `None` when that is more than
 /// [`ACK_LATEST_US`] after the earliest end: the frame is then left
 /// unacknowledged and the sender retries.
-fn ack_start(earliest: u32, latest: u32) -> Option<u32> {
+const fn ack_start(earliest: u32, latest: u32) -> Option<u32> {
     let start = latest.wrapping_add(us_to_cycles(ACK_START_US));
     (start.wrapping_sub(earliest) <= us_to_cycles(ACK_LATEST_US)).then_some(start)
 }
@@ -1206,15 +1206,15 @@ fn lose_rx(state: &mut Shared) {
 }
 
 /// The little-endian `u16` at `at` of `header`.
-fn le_u16(header: &[u8], at: usize) -> Option<u16> {
-    let bytes = header.get(at..at.checked_add(2)?)?;
-    Some(u16::from_le_bytes(bytes.try_into().ok()?))
+const fn le_u16(header: &[u8], at: usize) -> Option<u16> {
+    let (&bytes, _) = header.get(at..)?.split_first_chunk()?;
+    Some(u16::from_le_bytes(bytes))
 }
 
 /// The little-endian `u64` at `at` of `header`.
-fn le_u64(header: &[u8], at: usize) -> Option<u64> {
-    let bytes = header.get(at..at.checked_add(8)?)?;
-    Some(u64::from_le_bytes(bytes.try_into().ok()?))
+const fn le_u64(header: &[u8], at: usize) -> Option<u64> {
+    let (&bytes, _) = header.get(at..)?.split_first_chunk()?;
+    Some(u64::from_le_bytes(bytes))
 }
 
 /// Whether a frame drops out as foreign: an MHR whose destination PAN or
@@ -1254,7 +1254,7 @@ fn foreign(header: &[u8], filter: &AckFilter) -> bool {
 /// other frame. Mirrors the strict parse of the TLSR8258 HAL: unsecured
 /// command frame with an ACK request, short or extended destination and
 /// source, one PAN, and exactly the command identifier as payload.
-fn data_request_source(header: &[u8], stored: usize) -> Option<FpAddress> {
+const fn data_request_source(header: &[u8], stored: usize) -> Option<FpAddress> {
     if header.len() < 3 {
         return None;
     }

@@ -478,7 +478,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
     /// broadcast on our PAN, or anything in promiscuous mode.
     #[inline]
     #[must_use = "the address is only checked"]
-    pub fn accepts_destination(&self, destination: &MacAddress) -> bool {
+    pub const fn accepts_destination(&self, destination: &MacAddress) -> bool {
         if self.pib.promiscuous() {
             return true;
         }
@@ -583,7 +583,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
     /// Whether `destination` is exactly this device (not a broadcast).
     #[inline]
     #[must_use = "the address is only checked"]
-    pub fn is_exact_destination(&self, destination: &MacAddress) -> bool {
+    pub const fn is_exact_destination(&self, destination: &MacAddress) -> bool {
         match *destination {
             MacAddress::Short(pan_id, address) => {
                 address != ShortAddress::BROADCAST && pan_id == self.pib.pan_id() && address == self.pib.short_address()
@@ -689,7 +689,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
     /// The oldest retained received frame, removed from the queue.
     #[inline]
     #[must_use = "the frame is removed from the queue"]
-    pub fn take_pending_rx(&mut self) -> Option<PhyRxFrame> { self.pending_rx.pop_front() }
+    pub const fn take_pending_rx(&mut self) -> Option<PhyRxFrame> { self.pending_rx.pop_front() }
 
     /// The PIB's CSMA-CA and retransmission parameters for a PHY that
     /// offloads them.
@@ -1069,7 +1069,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
     }
 
     /// Whether `source` is our parent.
-    fn is_from_coordinator(&self, source: &MacAddress) -> bool {
+    const fn is_from_coordinator(&self, source: &MacAddress) -> bool {
         let coordinator_short = self.pib.coord_short_address();
         let coordinator_extended = self.pib.coord_extended_address();
         match *source {
@@ -1827,7 +1827,7 @@ impl<const N: usize> RxQueue<N> {
     const fn commit_back(&mut self) { self.len = self.len.strict_add(1); }
 
     /// Retain the received frame as the oldest one (consumed next).
-    fn commit_front(&mut self) {
+    const fn commit_front(&mut self) {
         let tail = self.tail();
         let head = Self::wrap(self.slot(N).strict_sub(1));
         // The free slots run from the tail to just before the head, so the
@@ -1839,7 +1839,7 @@ impl<const N: usize> RxQueue<N> {
     }
 
     /// Copy the frame in slot `from` to slot `to`.
-    fn copy(&mut self, from: usize, to: usize) {
+    const fn copy(&mut self, from: usize, to: usize) {
         if let Some(&frame) = self.frames.get(from)
             && let Some(slot) = self.frames.get_mut(to)
         {
@@ -1856,10 +1856,10 @@ impl<const N: usize> RxQueue<N> {
     }
 
     /// The oldest frame.
-    fn front(&self) -> Option<&PhyRxFrame> { self.get(0) }
+    const fn front(&self) -> Option<&PhyRxFrame> { self.get(0) }
 
     /// The `index`-th oldest frame.
-    fn get(&self, index: usize) -> Option<&PhyRxFrame> {
+    const fn get(&self, index: usize) -> Option<&PhyRxFrame> {
         if index < self.len() { self.frames.get(Self::wrap(self.slot(index))) } else { None }
     }
 
@@ -1877,7 +1877,7 @@ impl<const N: usize> RxQueue<N> {
     }
 
     /// Remove the oldest frame.
-    fn pop_front(&mut self) -> Option<PhyRxFrame> {
+    const fn pop_front(&mut self) -> Option<PhyRxFrame> {
         let frame = self.front().copied()?;
         self.drop_front();
         Some(frame)
@@ -1885,7 +1885,7 @@ impl<const N: usize> RxQueue<N> {
 
     /// Retain `frame` as the newest one.
     #[cfg(test)]
-    fn push_back(&mut self, frame: PhyRxFrame) {
+    const fn push_back(&mut self, frame: PhyRxFrame) {
         if let Some(slot) = self.rx_slot() {
             *slot = frame;
             self.commit_back();
@@ -1894,7 +1894,7 @@ impl<const N: usize> RxQueue<N> {
 
     /// Retain `frame` as the oldest one.
     #[cfg(test)]
-    fn push_front(&mut self, frame: PhyRxFrame) {
+    const fn push_front(&mut self, frame: PhyRxFrame) {
         if let Some(slot) = self.rx_slot() {
             *slot = frame;
             self.commit_front();
@@ -1902,7 +1902,7 @@ impl<const N: usize> RxQueue<N> {
     }
 
     /// The frame last written to [`Self::rx_slot`].
-    fn received(&self) -> Option<&PhyRxFrame> { self.frames.get(self.tail()) }
+    const fn received(&self) -> Option<&PhyRxFrame> { self.frames.get(self.tail()) }
 
     /// Remove the `index`-th oldest frame, keeping the others in order.
     fn remove(&mut self, index: usize) {
@@ -1919,7 +1919,7 @@ impl<const N: usize> RxQueue<N> {
 
     /// The free slot the next received frame is written to. A full queue
     /// evicts its oldest frame to make room.
-    fn rx_slot(&mut self) -> Option<&mut PhyRxFrame> {
+    const fn rx_slot(&mut self) -> Option<&mut PhyRxFrame> {
         if self.len() == N {
             self.drop_front();
         }
@@ -2100,7 +2100,7 @@ const fn pib_error(error: PibError) -> MacError {
 
 /// The CSMA-CA generator's seed: the IEEE address mixed with the DSN and BSN
 /// (never 0).
-fn random_seed(pib: &MacPib) -> u32 {
+const fn random_seed(pib: &MacPib) -> u32 {
     let [a0, a1, a2, a3, a4, a5, a6, a7] = pib.extended_address();
     let seed = u32::from_le_bytes([a0, a1, a2, a3])
         ^ u32::from_le_bytes([a4, a5, a6, a7])
@@ -2111,7 +2111,7 @@ fn random_seed(pib: &MacPib) -> u32 {
 }
 
 /// The listen window of each channel of `request`'s scan.
-fn scan_window_us(request: &MlmeScanRequest) -> Result<u32, MacError> {
+const fn scan_window_us(request: &MlmeScanRequest) -> Result<u32, MacError> {
     if request.scan_duration > 14 {
         return Err(MacError::InvalidParameter);
     }

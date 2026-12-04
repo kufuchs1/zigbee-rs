@@ -143,7 +143,7 @@ impl RxFrame {
     /// The received MAC header and payload, without the FCS.
     #[inline]
     #[must_use = "the bytes are only read"]
-    pub fn as_slice(&self) -> &[u8] { self.data.get(..self.len()).unwrap_or_default() }
+    pub const fn as_slice(&self) -> &[u8] { self.data.get(..self.len()).unwrap_or_default() }
 
     /// Writable storage for a PHY that copies its received bytes in pieces
     /// (for example word by word from a FIFO). Commit them with
@@ -158,7 +158,7 @@ impl RxFrame {
     /// [`Error::FrameTooLong`] when `data` is longer than
     /// [`MAX_PHY_FRAME_LEN`].
     #[inline]
-    pub fn from_slice(data: &[u8], lqi: u8) -> Result<Self, Error> {
+    pub const fn from_slice(data: &[u8], lqi: u8) -> Result<Self, Error> {
         let mut frame = Self::EMPTY;
         frame.set(data, lqi)?;
         Ok(frame)
@@ -198,7 +198,7 @@ impl RxFrame {
     /// [`Error::FrameTooLong`] when `data` is longer than
     /// [`MAX_PHY_FRAME_LEN`]; the frame is then left unchanged.
     #[inline]
-    pub fn set(&mut self, data: &[u8], lqi: u8) -> Result<(), Error> {
+    pub const fn set(&mut self, data: &[u8], lqi: u8) -> Result<(), Error> {
         self.data.get_mut(..data.len()).ok_or(Error::FrameTooLong)?.copy_from_slice(data);
         self.set_len(data.len(), lqi)
     }
