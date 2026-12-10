@@ -46,6 +46,22 @@
 //! | 4       | v3 + pending child-address reassignment intent         |
 //! | 5       | v4 + `DeviceLeft` notification and remove-children intents |
 //!
+//! # Slot geometry
+//!
+//! Records sit in fixed-size slots ([`CHILD_JOURNAL_SLOT_SIZE`]). The
+//! coordinator NCP (`ncp-capacity`) keeps 128 children in 2 048-byte slots;
+//! before, it kept 64 in 1 024-byte slots. The record format is the same in
+//! both (header, encoded table, CRC 12 bytes and commit marker 8 bytes before
+//! the slot's end), so the scan reads the earlier geometry as well: a record
+//! committed in a 1 024-byte slot is a candidate like any other, and the
+//! newest generation of either geometry is the table. The next store writes
+//! a 2 048-byte record behind every programmed byte of the sector, or rolls
+//! over, so the earlier records are superseded, never rewritten. A record of
+//! one geometry never validates in the other: its commit marker and CRC are
+//! not where the other geometry looks for them. Firmware of the earlier
+//! geometry finds no record of its own in a sector the new one wrote, and
+//! starts with an empty child table, as with an unknown version (below).
+//!
 //! A record whose version this firmware does not recognise is skipped while
 //! scanning, exactly like a corrupt one, so **downgrading** to firmware that
 //! predates a version simply drops the persisted child table: children then
@@ -70,10 +86,10 @@ use zigbee_types::IeeeAddress;
 
 /// Largest child table this store persists.
 ///
-/// Matches the router neighbour-table capacity so a full child table always
-/// fits (64 children in 1 024-byte slots with `ncp-capacity`, ZRHP spec 8.9);
+/// Matches the router's child capacity so a full child table always fits
+/// (128 children in 2 048-byte slots with `ncp-capacity`, ZRHP spec 8.9);
 /// the encoded form still fits one journal slot (see the layout asserts below).
-pub const MAX_PERSISTED_CHILDREN: usize = ncp_capacity(32, 64);
+pub const MAX_PERSISTED_CHILDREN: usize = ncp_capacity(32, 128);
 
 /// Encoded size of one version-2/version-3 child record.
 const LEGACY_CHILD_ENTRY_LEN: usize = 12;
@@ -136,7 +152,12 @@ pub const DEFAULT_END_DEVICE_TIMEOUT: u8 = ED_TIMEOUT_ENUM_DEFAULT;
 /// Erase-unit size the journal assumes for each of its two sectors.
 pub const CHILD_JOURNAL_SECTOR_SIZE: usize = 4096;
 /// Size of one journal record slot.
-pub const CHILD_JOURNAL_SLOT_SIZE: usize = ncp_capacity(512, 1024);
+pub const CHILD_JOURNAL_SLOT_SIZE: usize = ncp_capacity(512, 2048);
+/// Size of the slots of the records the journal reads but no longer writes:
+/// the coordinator NCP's 1 024-byte slots of 64 children (`ncp-capacity`).
+/// Without `ncp-capacity` the slot never changed and there is no earlier
+/// geometry.
+const LEGACY_SLOT_SIZE: usize = ncp_capacity(CHILD_JOURNAL_SLOT_SIZE, 1024);
 /// Slots that fit in one sector.
 pub const CHILD_JOURNAL_SLOTS_PER_SECTOR: usize = CHILD_JOURNAL_SECTOR_SIZE.div_euclid(CHILD_JOURNAL_SLOT_SIZE);
 
@@ -147,8 +168,11 @@ const RECORD_VERSION: u8 = 5;
 /// Encoded table starts here (magic 4 + version 1 + len 2 + reserved 1 +
 /// generation 4).
 const RECORD_ENCODED_OFFSET: usize = 12;
+/// Bytes behind the encoded table at the end of a slot: the CRC, the commit
+/// marker and 4 erased bytes.
+const SLOT_TAIL_LEN: usize = 12;
 /// Offset of the CRC over everything before it.
-const RECORD_CRC_OFFSET: usize = CHILD_JOURNAL_SLOT_SIZE - 12;
+const RECORD_CRC_OFFSET: usize = CHILD_JOURNAL_SLOT_SIZE - SLOT_TAIL_LEN;
 /// Bytes programmed before the commit marker.
 const RECORD_PREFIX_LEN: usize = CHILD_JOURNAL_SLOT_SIZE - 8;
 /// Offset of the commit marker, programmed last.
@@ -166,6 +190,8 @@ const _: () = assert!(RECORD_COMMIT_OFFSET + RECORD_COMMIT.len() <= CHILD_JOURNA
 const _: () = assert!(RECORD_CRC_OFFSET + 4 <= RECORD_PREFIX_LEN + 4, "the CRC is programmed with the prefix");
 const _: () = assert!(CHILD_JOURNAL_SLOT_SIZE.is_multiple_of(READBACK_CHUNK), "chunks tile a slot");
 const _: () = assert!(MAX_PERSISTED_CHILDREN <= 0xFF, "the child count fits its count byte");
+const _: () = assert!(LEGACY_SLOT_SIZE <= CHILD_JOURNAL_SLOT_SIZE, "a slot buffer holds an earlier slot");
+const _: () = assert!(LEGACY_SLOT_SIZE.is_multiple_of(READBACK_CHUNK), "chunks tile an earlier slot");
 
 /// Errors from the child-table store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1041,6 +1067,10 @@ struct LocatedTable {
 }
 
 impl<S, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
+    /// Slots of the earlier geometry ([`LEGACY_SLOT_SIZE`]) in one sector,
+    /// none where the geometry never changed.
+    const LEGACY_SLOTS_PER_SECTOR: usize =
+        if LEGACY_SLOT_SIZE == CHILD_JOURNAL_SLOT_SIZE { 0 } else { SECTOR_SIZE.div_euclid(LEGACY_SLOT_SIZE) };
     /// Bytes in one configured logical journal sector.
     pub const SECTOR_SIZE: usize = SECTOR_SIZE;
     /// Committed-record slots in one configured journal sector.
@@ -1126,7 +1156,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
     fn first_erased_slot(&mut self, sector: usize) -> Result<Option<usize>, Error> {
         let mut chunk = [0_u8; READBACK_CHUNK];
         'slots: for slot in 0..Self::SLOTS_PER_SECTOR {
-            let base = self.slot_address(sector, slot)?;
+            let base = self.slot_address(sector, slot, CHILD_JOURNAL_SLOT_SIZE)?;
             for offset in (0..CHILD_JOURNAL_SLOT_SIZE).step_by(READBACK_CHUNK) {
                 self.storage.read(offset_address(base, offset)?, &mut chunk).or(Err(Error::Hardware))?;
                 if chunk.iter().any(|byte| *byte != 0xFF) {
@@ -1187,14 +1217,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         }
     }
 
-    /// Read `slot` of the logical `sector` into `output`.
-    fn read_slot(
-        &mut self,
-        sector: usize,
-        slot: usize,
-        output: &mut [u8; CHILD_JOURNAL_SLOT_SIZE],
-    ) -> Result<(), Error> {
-        let address = self.slot_address(sector, slot)?;
+    /// Read `slot` of the logical `sector`, in the geometry of `output.len()`
+    /// byte slots, into `output`.
+    fn read_slot(&mut self, sector: usize, slot: usize, output: &mut [u8]) -> Result<(), Error> {
+        let address = self.slot_address(sector, slot, output.len())?;
         self.storage.read(address, output).or(Err(Error::Hardware))
     }
 
@@ -1206,23 +1232,37 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
     /// generation is strictly newer than the best decoded so far, so an
     /// equal or older record (decodable or not) can never be selected, and a
     /// malformed newer record is skipped exactly as before.
+    ///
+    /// The slots of the current geometry are scanned first, then those of
+    /// the earlier one ([`LEGACY_SLOT_SIZE`]), so a record of the current
+    /// geometry wins a tie.
     #[inline(never)]
     fn scan_into_cache(&mut self) -> Result<(), Error> {
         self.cached = None;
-        let mut record = [0_u8; CHILD_JOURNAL_SLOT_SIZE];
-        for sector in 0..2 {
-            for slot in 0..Self::SLOTS_PER_SECTOR {
-                self.read_slot(sector, slot, &mut record)?;
-                let Some((generation, version, encoded_len)) = record_header(&record) else {
-                    continue;
-                };
-                if self.cached.as_ref().is_some_and(|best| generation <= best.generation) {
-                    continue;
+        let mut buffer = [0_u8; CHILD_JOURNAL_SLOT_SIZE];
+        let legacy_readable = LEGACY_SLOT_SIZE.is_multiple_of(S::READ_SIZE);
+        let geometries = [
+            (CHILD_JOURNAL_SLOT_SIZE, Self::SLOTS_PER_SECTOR),
+            (LEGACY_SLOT_SIZE, if legacy_readable { Self::LEGACY_SLOTS_PER_SECTOR } else { 0 }),
+        ];
+        for (slot_size, slots) in geometries {
+            let Some((record, _)) = buffer.split_at_mut_checked(slot_size) else {
+                continue;
+            };
+            for sector in 0..2 {
+                for slot in 0..slots {
+                    self.read_slot(sector, slot, record)?;
+                    let Some((generation, version, encoded_len)) = record_header(record) else {
+                        continue;
+                    };
+                    if self.cached.as_ref().is_some_and(|best| generation <= best.generation) {
+                        continue;
+                    }
+                    let Some(table) = decode_table(record, version, encoded_len) else {
+                        continue;
+                    };
+                    self.cached = Some(LocatedTable { generation, sector, table });
                 }
-                let Some(table) = decode_table(&record, version, encoded_len) else {
-                    continue;
-                };
-                self.cached = Some(LocatedTable { generation, sector, table });
             }
         }
         Ok(())
@@ -1233,9 +1273,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         self.sectors.get(sector).copied().ok_or(Error::Hardware)
     }
 
-    /// Address of `slot` in the logical `sector`.
-    const fn slot_address(&self, sector: usize, slot: usize) -> Result<u32, Error> {
-        let offset = slot.checked_mul(CHILD_JOURNAL_SLOT_SIZE).ok_or(Error::Hardware)?;
+    /// Address of `slot` of `slot_size` bytes in the logical `sector`.
+    const fn slot_address(&self, sector: usize, slot: usize, slot_size: usize) -> Result<u32, Error> {
+        let offset = slot.checked_mul(slot_size).ok_or(Error::Hardware)?;
         offset_address(self.sector_start(sector)?, offset)
     }
 
@@ -1270,7 +1310,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         let crc = crc32(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
-        let address = self.slot_address(sector, slot)?;
+        let address = self.slot_address(sector, slot, CHILD_JOURNAL_SLOT_SIZE)?;
         // The commit marker is written *after* the prefix, so a crash between
         // the two leaves an uncommitted record that the scan ignores.
         self.storage.write(address, &record[..RECORD_PREFIX_LEN]).or(Err(Error::Hardware))?;
@@ -1351,12 +1391,8 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableStore for ChildTableJourna
 
 /// Decode the table of a committed record whose header announced `version`
 /// and `encoded_len`.
-fn decode_table(
-    record: &[u8; CHILD_JOURNAL_SLOT_SIZE],
-    version: u8,
-    encoded_len: usize,
-) -> Option<PersistentChildTable> {
-    let encoded = record[RECORD_ENCODED_OFFSET..].get(..encoded_len)?;
+fn decode_table(record: &[u8], version: u8, encoded_len: usize) -> Option<PersistentChildTable> {
+    let encoded = record.get(RECORD_ENCODED_OFFSET..)?.get(..encoded_len)?;
     match version {
         2 => PersistentChildTable::decode_v2(encoded),
         3 => PersistentChildTable::decode_v3(encoded),
@@ -1385,29 +1421,33 @@ const fn other_sector(sector: usize) -> usize { if sector == 0 { 1 } else { 0 } 
 
 /// Validate a committed record's framing and CRC, returning its
 /// generation, version and encoded length without decoding the table.
-fn record_header(record: &[u8; CHILD_JOURNAL_SLOT_SIZE]) -> Option<(u32, u8, usize)> {
-    if record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4] != RECORD_COMMIT || record[0..4] != RECORD_MAGIC {
+///
+/// `record` is one whole slot, of either geometry: the CRC and the commit
+/// marker sit 12 and 8 bytes before its end.
+fn record_header(record: &[u8]) -> Option<(u32, u8, usize)> {
+    let crc_offset = record.len().checked_sub(SLOT_TAIL_LEN)?;
+    // The commit marker follows the 4-byte CRC.
+    let commit_offset = crc_offset.checked_add(4)?;
+    let (Some(magic), Some(commit)) = (record.first_chunk::<4>(), record.get(commit_offset..)?.first_chunk::<4>())
+    else {
+        return None;
+    };
+    if *commit != RECORD_COMMIT || *magic != RECORD_MAGIC {
         return None;
     }
-    let version = record[4];
+    let version = *record.get(4)?;
     if !matches!(version, 2..=4 | RECORD_VERSION) {
         return None;
     }
-    let encoded_len = usize::from(u16::from_le_bytes([record[5], record[6]]));
-    if encoded_len > MAX_ENCODED_CHILD_TABLE_LEN || RECORD_ENCODED_OFFSET.checked_add(encoded_len)? > RECORD_CRC_OFFSET
-    {
+    let encoded_len = usize::from(u16::from_le_bytes(*record.get(5..)?.first_chunk::<2>()?));
+    if encoded_len > MAX_ENCODED_CHILD_TABLE_LEN || RECORD_ENCODED_OFFSET.checked_add(encoded_len)? > crc_offset {
         return None;
     }
-    let expected_crc = u32::from_le_bytes([
-        record[RECORD_CRC_OFFSET],
-        record[RECORD_CRC_OFFSET + 1],
-        record[RECORD_CRC_OFFSET + 2],
-        record[RECORD_CRC_OFFSET + 3],
-    ]);
-    if crc32(&record[..RECORD_CRC_OFFSET]) != expected_crc {
+    let expected_crc = u32::from_le_bytes(*record.get(crc_offset..)?.first_chunk::<4>()?);
+    if crc32(record.get(..crc_offset)?) != expected_crc {
         return None;
     }
-    let generation = u32::from_le_bytes([record[8], record[9], record[10], record[11]]);
+    let generation = u32::from_le_bytes(*record.get(8..)?.first_chunk::<4>()?);
     Some((generation, version, encoded_len))
 }
 
@@ -1467,6 +1507,9 @@ mod tests {
     const SECOND_SECTOR: u32 = 4096;
     /// Start address of the second sector of an 8 KiB-page journal.
     const SECOND_PAGE: u32 = 8192;
+    /// Slot size of the earlier `ncp-capacity` geometry.
+    #[cfg(feature = "ncp-capacity")]
+    const LEGACY_SLOT: usize = 1024;
 
     /// An 8 KiB-page journal.
     type Journal8K = ChildTableJournal<PageFlash8K, PAGE_8K>;
@@ -1834,7 +1877,10 @@ mod tests {
         let second_record = assert_some!(reference_record(4, &second), "the table fits a slot");
         assert_some!(place(&mut flash, 1, 0, &second_record), "the slot exists");
         let first_record = assert_some!(reference_record(4, &first), "the table fits a slot");
-        assert_some!(place(&mut flash, 0, 3, &first_record), "the slot exists");
+        // The last slot of sector 0, behind erased ones: the next store takes
+        // slot 0 (`ncp-capacity` has two 2 048-byte slots per 4 KiB sector).
+        let last_slot = ChildTableJournal::<MockFlash>::SLOTS_PER_SECTOR.saturating_sub(1);
+        assert_some!(place(&mut flash, 0, last_slot, &first_record), "the slot exists");
         // A newer record with a valid CRC whose payload does not decode.
         let mut malformed = [0_u8; 10];
         malformed[..8].copy_from_slice(&EPID);
@@ -2021,6 +2067,41 @@ mod tests {
         assert!(original.leave_cascade_pending(), "the cascade is still pending");
     }
 
+    /// A committed record of the earlier `ncp-capacity` geometry (64
+    /// children in 1 024-byte slots), as that firmware wrote it.
+    #[cfg(feature = "ncp-capacity")]
+    fn legacy_record(generation: u32, table: &PersistentChildTable) -> Option<[u8; LEGACY_SLOT]> {
+        let mut encoded = [0_u8; MAX_ENCODED_CHILD_TABLE_LEN];
+        let encoded_len = table.encode(&mut encoded);
+        let mut record = [0xFF_u8; LEGACY_SLOT];
+        record[0..4].copy_from_slice(&RECORD_MAGIC);
+        record[4] = RECORD_VERSION;
+        record[5..7].copy_from_slice(&u16::try_from(encoded_len).ok()?.to_le_bytes());
+        record[7] = 0;
+        record[8..12].copy_from_slice(&generation.to_le_bytes());
+        record.get_mut(RECORD_ENCODED_OFFSET..)?.get_mut(..encoded_len)?.copy_from_slice(encoded.get(..encoded_len)?);
+        let crc = crc32(&record[..LEGACY_SLOT - 12]);
+        record[LEGACY_SLOT - 12..LEGACY_SLOT - 8].copy_from_slice(&crc.to_le_bytes());
+        record[LEGACY_SLOT - 8..LEGACY_SLOT - 4].copy_from_slice(&RECORD_COMMIT);
+        Some(record)
+    }
+
+    /// `len` distinct children, the last IEEE byte `tag`.
+    #[cfg(feature = "ncp-capacity")]
+    fn ncp_table(len: usize, tag: u8) -> PersistentChildTable {
+        let children: Vec<PersistentChild, MAX_PERSISTED_CHILDREN> = (0_u8..)
+            .zip(0x0100_u16..)
+            .zip((0..=14_u8).cycle())
+            .take(len)
+            .map(|((seed, short), timeout)| {
+                let mut entry = child(seed, short, timeout);
+                entry.ieee_address[7] = tag;
+                entry
+            })
+            .collect();
+        table(&children)
+    }
+
     /// A full table of distinct children.
     fn maximal_table() -> PersistentChildTable {
         let children: Vec<PersistentChild, MAX_PERSISTED_CHILDREN> = (1_u8..)
@@ -2032,25 +2113,15 @@ mod tests {
         table(&children)
     }
 
-    /// Coordinator NCP: 64 children in one 1 024-byte slot (ZRHP spec 8.9).
+    /// Coordinator NCP: 128 children in one 2 048-byte slot (ZRHP spec 8.9).
     #[cfg(feature = "ncp-capacity")]
     #[test]
-    fn ncp_capacity_persists_64_children_in_1024_byte_slots() {
-        assert_eq!(MAX_PERSISTED_CHILDREN, 64);
-        assert_eq!(CHILD_JOURNAL_SLOT_SIZE, 1024);
-        assert_eq!(MAX_ENCODED_CHILD_TABLE_LEN, 906);
+    fn ncp_capacity_persists_128_children_in_2048_byte_slots() {
+        assert_eq!(MAX_PERSISTED_CHILDREN, 128);
+        assert_eq!(CHILD_JOURNAL_SLOT_SIZE, 2048);
+        assert_eq!(MAX_ENCODED_CHILD_TABLE_LEN, 1802);
         const { assert!(RECORD_ENCODED_OFFSET + MAX_ENCODED_CHILD_TABLE_LEN <= RECORD_CRC_OFFSET) };
-        let children: Vec<PersistentChild, MAX_PERSISTED_CHILDREN> = (0_u8..)
-            .zip(0x0100_u16..)
-            .zip((0..=14_u8).cycle())
-            .take(MAX_PERSISTED_CHILDREN)
-            .map(|((seed, short), timeout)| {
-                let mut entry = child(seed, short, timeout);
-                entry.ieee_address[7] = 0x5C;
-                entry
-            })
-            .collect();
-        let full = table(&children);
+        let full = ncp_table(MAX_PERSISTED_CHILDREN, 0x5C);
         let mut overflow = full.clone();
         let mut extra = child(0xFE, 0x7FFE, 8);
         extra.ieee_address[7] = 0x5D;
@@ -2062,6 +2133,78 @@ mod tests {
         }
         let mut reopened = journal_8k(store.into_storage());
         assert_eq!(reopened.load(), Ok(Some(full)));
+    }
+
+    /// Coordinator NCP: the 1 024-byte records of 64 children that the
+    /// earlier geometry wrote are read; the next store writes a 2 048-byte
+    /// record behind them and leaves them as they are, and a later one rolls
+    /// over to the other sector.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn ncp_capacity_reads_the_1024_byte_records_of_64_children() {
+        let mut earlier_flash = PageFlash8K::new();
+        // Generations 0..=5 in the first six earlier slots of sector 0; the
+        // newest holds the 64 children the earlier build kept at most.
+        let earlier = ncp_table(64, 0x5C);
+        for generation in 0..6_u8 {
+            let stored = if generation == 5 { earlier.clone() } else { table(&[child(generation, 0x0100, 8)]) };
+            let record = assert_some!(legacy_record(u32::from(generation), &stored), "the table fits an earlier slot");
+            let start = usize::from(generation).saturating_mul(LEGACY_SLOT);
+            assert_some!(earlier_flash.data.get_mut(start..start.saturating_add(LEGACY_SLOT)), "the slot exists")
+                .copy_from_slice(&record);
+        }
+        let programmed = assert_some!(earlier_flash.data.get(..6 * LEGACY_SLOT), "six earlier slots").to_vec();
+        let mut migrating = journal_8k(earlier_flash);
+        assert_eq!(migrating.load(), Ok(Some(earlier)));
+
+        // 128 children: the first 2 048-byte slot behind the earlier records
+        // (bytes 6 144..8 192) takes generation 6.
+        let full = ncp_table(MAX_PERSISTED_CHILDREN, 0x5D);
+        assert_ok!(migrating.store(&full));
+        let migrated = migrating.into_storage();
+        assert_eq!(migrated.data.get(..6 * LEGACY_SLOT), Some(programmed.as_slice()), "earlier records untouched");
+        let record = assert_some!(migrated.data.get(3 * CHILD_JOURNAL_SLOT_SIZE..PAGE_8K), "slot 3 of sector 0");
+        assert_eq!(super::record_header(record).map(|(generation, ..)| generation), Some(6));
+        let mut reopened = journal_8k(migrated);
+        assert_eq!(reopened.load(), Ok(Some(full)));
+
+        // Sector 0 has no erased slot left: generation 7 rolls over.
+        let next = ncp_table(MAX_PERSISTED_CHILDREN, 0x5E);
+        assert_ok!(reopened.store(&next));
+        let rolled_over = reopened.into_storage();
+        let rolled =
+            assert_some!(rolled_over.data.get(PAGE_8K..PAGE_8K + CHILD_JOURNAL_SLOT_SIZE), "slot 0 of sector 1");
+        assert_eq!(super::record_header(rolled).map(|(generation, ..)| generation), Some(7));
+        assert_eq!(journal_8k(rolled_over).load(), Ok(Some(next)));
+    }
+
+    /// Coordinator NCP: the newest generation wins across the geometries, and
+    /// a record of one geometry never validates in the other.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn ncp_capacity_geometries_never_mistake_each_other() {
+        let current = ncp_table(MAX_PERSISTED_CHILDREN, 0x5C);
+        let earlier = ncp_table(64, 0x5D);
+        // Generations 0..=3 in the 2 048-byte slots of sector 0, generation 4
+        // in an earlier slot of sector 1: the earlier record is the newer.
+        let mut writer = journal_8k(PageFlash8K::new());
+        for _ in 0..4_u8 {
+            assert_ok!(writer.store(&current));
+        }
+        let mut flash = writer.into_storage();
+        let record = assert_some!(legacy_record(4, &earlier), "the table fits an earlier slot");
+        assert_some!(flash.data.get_mut(PAGE_8K..PAGE_8K + LEGACY_SLOT), "sector 1").copy_from_slice(&record);
+        let mut reader = journal_8k(flash);
+        assert_eq!(reader.load(), Ok(Some(earlier)));
+
+        // Firmware of the earlier geometry finds no record in a 2 048-byte
+        // slot, and the current geometry none in a pair of earlier slots.
+        let scanned = reader.into_storage();
+        for (slot, bytes) in assert_some!(scanned.data.get(..PAGE_8K), "sector 0").chunks(LEGACY_SLOT).enumerate() {
+            assert_eq!(super::record_header(bytes), None, "earlier slot {slot}");
+        }
+        let pair = assert_some!(scanned.data.get(PAGE_8K..PAGE_8K + CHILD_JOURNAL_SLOT_SIZE), "sector 1");
+        assert_eq!(super::record_header(pair), None);
     }
 
     #[test]
