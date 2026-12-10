@@ -6,6 +6,8 @@
 //! Its queues and histories have fixed capacities; an entry that does not
 //! fit any more is dropped, as a radio's full receive queue drops a frame.
 
+#[cfg(test)] mod tests;
+
 use crate::{
     AssociationStatus,
     EdList,
@@ -194,6 +196,12 @@ impl Mac {
     #[inline]
     #[must_use = "the responses are only read"]
     pub fn beacon_responses(&self) -> &[MlmeBeaconResponse] { &self.beacon_responses }
+
+    /// Forget the recorded Frame Pending updates (a long run makes more of
+    /// them than [`Self::indirect_pending_history`] holds, and a full history
+    /// fails the next update with `MacError::TransactionOverflow`).
+    #[inline]
+    pub fn clear_indirect_pending_history(&mut self) { self.indirect_pending_history.clear(); }
 
     /// Clear TX history (also [`Self::tx_history_before_reset`]).
     #[inline]
@@ -416,6 +424,17 @@ impl Mac {
     /// their bounded transmit-failure recovery without hardware.
     #[inline]
     pub const fn set_tx_failures(&mut self, count: u32) { self.tx_failures = count; }
+
+    /// The recorded MLME-ASSOCIATE.responses, oldest first, which the MAC
+    /// then forgets: a run with more joins than
+    /// [`Self::association_responses`] holds takes them as they come, as a
+    /// full record refuses the next response with
+    /// `MacError::TransactionOverflow`.
+    #[inline]
+    #[must_use = "the responses are taken to be read"]
+    pub fn take_association_responses(&mut self) -> Vec<MlmeAssociateResponse, 8> {
+        mem::take(&mut self.association_responses)
+    }
 
     /// MCPS-DATA: record the frame, or fail it while failures are pending.
     fn transmit(&mut self, req: &McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
