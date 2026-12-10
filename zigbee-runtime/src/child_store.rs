@@ -58,9 +58,17 @@
 //! a 2 048-byte record behind every programmed byte of the sector, or rolls
 //! over, so the earlier records are superseded, never rewritten. A record of
 //! one geometry never validates in the other: its commit marker and CRC are
-//! not where the other geometry looks for them. Firmware of the earlier
-//! geometry finds no record of its own in a sector the new one wrote, and
-//! starts with an empty child table, as with an unknown version (below).
+//! not where the other geometry looks for them.
+//!
+//! **Downgrading** after the first 2 048-byte store: firmware of the earlier
+//! geometry skips the 2 048-byte records, but the 1 024-byte records the
+//! migration left in front of them in the same sector are still there. Until
+//! the new geometry rolls over to the other sector (erasing them), the
+//! earlier firmware therefore loads the **last pre-upgrade child table**:
+//! children that left since come back until they age out, and the ones that
+//! joined since are missing until they rejoin. Once both sectors hold only
+//! 2 048-byte records it finds none and starts with an empty child table,
+//! as with an unknown version (below).
 //!
 //! A record whose version this firmware does not recognise is skipped while
 //! scanning, exactly like a corrupt one, so **downgrading** to firmware that

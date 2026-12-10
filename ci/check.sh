@@ -34,10 +34,11 @@ run() {
 THUMB=thumbv8m.main-none-eabihf
 
 # Feature sets of the PMG24 coordinator NCP (kufuchs1/pmg24_rust,
-# crates/ncp-core and firmware/Cargo.toml).
-NCP_RUNTIME=centralized-tclk,trust-center,global-aps-counter,host-passthrough,ncp-capacity,green-power-ncp
+# crates/ncp-core and firmware/Cargo.toml), with the coordinator policies
+# ncp-core enables on zigbee-aps (`adaptive-policy`, which takes zigbee-nwk's).
+NCP_RUNTIME=centralized-tclk,trust-center,global-aps-counter,host-passthrough,ncp-capacity,green-power-ncp,zigbee-aps/adaptive-policy
 NCP_RUNTIME_ALL=$NCP_RUNTIME,green-power-channel-request,green-power-involve-tc,green-power-key-provisioning,green-power-app-description,green-power-sink-pairing-search,journal-pre-erase
-NCP_ROUTER=centralized-tclk,global-aps-counter,ncp-capacity,green-power-sink
+NCP_ROUTER=centralized-tclk,global-aps-counter,ncp-capacity,green-power-sink,zigbee-aps/adaptive-policy
 # The EFR32MG24 as on the SONOFF Dongle-PMG24: 20 dBm PA, 38.4 MHz HFXO. The
 # image sets the time driver's tick rate (the RTCC's 32 768 Hz).
 TICK=embassy-time-driver/tick-hz-32_768
@@ -61,6 +62,7 @@ run cargo test -p zigbee-nwk --features router,green-power
 run cargo test -p zigbee-nwk --features router,host-passthrough
 run cargo test -p zigbee-nwk --features router,adaptive-indirect
 run cargo test -p zigbee-nwk --features router,adaptive-policy
+run cargo test -p zigbee-nwk --features router,ncp-capacity,adaptive-policy
 run cargo test -p zigbee-aps
 run cargo test -p zigbee-aps --features ncp-capacity
 run cargo test -p zigbee-aps --features adaptive-policy
@@ -136,7 +138,8 @@ else
 fi
 
 # ---- EFR32MG24: HAL host tests (register maps, radio tables, SE framing) ---
-for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,isr-ack efr32mg24-pa20,hfxo-39mhz \
+for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,sdk2026-agc efr32mg24-pa20,isr-ack \
+    efr32mg24-pa20,hfxo-39mhz \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE"; do
     run cargo test -p efr32s2-hal --features "$set"
 done
@@ -163,12 +166,14 @@ for package in "${OPTED_IN[@]}"; do
     run cargo clippy -p "$package" --all-targets
 done
 # The opted-in packages' other feature sets and the image target.
-for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,isr-ack efr32mg24-pa20,hfxo-39mhz \
+for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,sdk2026-agc efr32mg24-pa20,isr-ack \
+    efr32mg24-pa20,hfxo-39mhz \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE" \
     efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack efr32mg24-pa10,hfxo-39mhz; do
     run cargo clippy -p efr32s2-hal --all-targets --features "$set"
 done
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
+run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,sdk2026-agc"
 run cargo clippy -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
 run cargo clippy -p zigbee-crypto --all-targets --features kat
 run cargo clippy -p zigbee-crypto --target $THUMB
@@ -183,6 +188,8 @@ for set in router,ncp-capacity router,green-power router,host-passthrough router
 done
 run cargo clippy -p zigbee-nwk --all-targets --all-features
 run cargo clippy -p zigbee-nwk --target $THUMB --features router,ncp-capacity
+run cargo clippy -p zigbee-nwk --target $THUMB --features router,ncp-capacity,adaptive-policy
+run cargo clippy -p zigbee-nwk --all-targets --features router,ncp-capacity,adaptive-policy
 for set in fragmentation ncp-capacity router,green-power host-passthrough adaptive-indirect adaptive-policy; do
     run cargo clippy -p zigbee-aps --all-targets --features "$set"
 done

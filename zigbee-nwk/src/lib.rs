@@ -536,9 +536,9 @@ pub struct NwkLayer<M: MacDriver> {
     concentrator: Concentrator,
     /// The role this device has in the network.
     device_type: DeviceType,
-    /// Token bucket of the broadcasts the host originates.
+    /// The broadcasts the host originated, and their threshold.
     #[cfg(feature = "adaptive-policy")]
-    host_broadcasts: adaptive::BroadcastBudget,
+    host_broadcasts: adaptive::HostBroadcasts,
     /// Departures and child polls for a network co-processor host.
     host_events: host_events::HostNwkEvents,
     /// Indirect frame queue for sleeping end device children.
@@ -631,6 +631,9 @@ pub struct NwkLayer<M: MacDriver> {
     security: security::Context,
     /// Source route table — stores full relay paths from Route Records.
     source_route_table: routing::SourceRouteTable,
+    /// Links source route failures reported broken once.
+    #[cfg(feature = "adaptive-policy")]
+    suspect_links: adaptive::LinkSuspicion,
     /// One-shot Green Power alias (GP 1.1 A.3.6.3.3) applied to the next
     /// `nlde_data_request` only: NWK source address and sequence number are
     /// replaced, while NIB address, sequence and NWK security frame counter
@@ -1601,7 +1604,7 @@ impl<M: MacDriver> NwkLayer<M> {
             concentrator: Concentrator::new(),
             device_type,
             #[cfg(feature = "adaptive-policy")]
-            host_broadcasts: adaptive::BroadcastBudget::new(),
+            host_broadcasts: adaptive::HostBroadcasts::new(),
             host_events: host_events::HostNwkEvents::new(),
             indirect: indirect::Queue::new(),
             joined: false,
@@ -1637,6 +1640,8 @@ impl<M: MacDriver> NwkLayer<M> {
             rx_security_stats: NwkRxSecurityStats::default(),
             security: security::Context::new(),
             source_route_table: routing::SourceRouteTable::new(),
+            #[cfg(feature = "adaptive-policy")]
+            suspect_links: adaptive::LinkSuspicion::new(),
             #[cfg(feature = "green-power")]
             tx_alias: None,
         }
@@ -2702,7 +2707,7 @@ impl<M: MacDriver> NwkLayer<M> {
         write_field!(concentrator, Concentrator::new());
         write_field!(device_type, device_type);
         #[cfg(feature = "adaptive-policy")]
-        write_field!(host_broadcasts, adaptive::BroadcastBudget::new());
+        write_field!(host_broadcasts, adaptive::HostBroadcasts::new());
         init_field!(host_events, host_events::HostNwkEvents::new);
         init_field!(indirect, indirect::Queue::new);
         write_field!(joined, false);
@@ -2741,6 +2746,8 @@ impl<M: MacDriver> NwkLayer<M> {
         write_field!(rx_security_stats, NwkRxSecurityStats::default());
         init_field!(security, security::Context::new);
         init_field!(source_route_table, routing::SourceRouteTable::new);
+        #[cfg(feature = "adaptive-policy")]
+        write_field!(suspect_links, adaptive::LinkSuspicion::new());
         #[cfg(feature = "green-power")]
         write_field!(tx_alias, None);
     }
@@ -2802,8 +2809,8 @@ mod tests {
         #[cfg(feature = "adaptive-indirect")]
         #[test]
         fn every_child_has_a_poll_estimate() {
-            assert_eq!(crate::poll_estimate::MAX_TRACKED, 128);
-            const { assert!(crate::poll_estimate::MAX_TRACKED >= 128) };
+            assert_eq!(poll_estimate::MAX_TRACKED, 128);
+            const { assert!(poll_estimate::MAX_TRACKED >= 128) };
         }
 
         #[test]

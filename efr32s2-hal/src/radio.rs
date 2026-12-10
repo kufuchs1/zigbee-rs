@@ -345,7 +345,11 @@ const WARM_SETTLE_US: u32 = 50;
 /// found at another temperature still locks but leaves the loop off the
 /// middle of its range. A fresh search once the die has moved by this much
 /// keeps the operating point where RAIL's per-warm-up calibration puts it,
-/// at the cost of one search (under 0.1 ms) per channel and direction.
+/// at the cost of one search per channel and direction (a binary search of
+/// up to 11 steps of [`VCO_SETTLE_US`] plus an LO count each; estimated, not
+/// measured). Each direction ages on its own warm-up ([`age_vco_direction`]),
+/// so an RX warm-up never takes away the TX code the interrupt-driven Imm-Ack
+/// uses within `aTurnaroundTime`.
 const VCO_RECAL_CENTI_C: u16 = 500;
 
 /// `BUFC.EN` offset.
@@ -766,7 +770,7 @@ impl Token {
             cca_threshold_dbm: DEFAULT_CCA_THRESHOLD_DBM,
             channel:           11,
             fcal:              [[0; 2]; 16],
-            fcal_centi_c:      die_temperature_centi_celsius(),
+            fcal_centi_c:      [die_temperature_centi_celsius(); 2],
             power_ddbm:        0,
             rng:               seed(),
             rx_enabled:        false,
@@ -817,9 +821,9 @@ pub struct Radio {
     channel:           u8,
     /// Last good `VCOTUNING` per channel, `[rx, tx]`; 0 = not calibrated.
     fcal:              [[u16; 2]; 16],
-    /// The die temperature (0.01 °C) since which [`Self::fcal`] has been
-    /// filled ([`Radio::age_vco_codes`]).
-    fcal_centi_c:      i16,
+    /// The die temperature (0.01 °C) since which each direction of
+    /// [`Self::fcal`], `[rx, tx]`, has been filled ([`Radio::age_vco_codes`]).
+    fcal_centi_c:      [i16; 2],
     /// The applied TX power in deci-dBm.
     power_ddbm:        i16,
     /// xorshift state of [`Radio::next_random`].
@@ -846,16 +850,12 @@ impl Radio {
         AckStats::default()
     }
 
-    /// Drop the cached `VCOTUNING` codes once the die temperature has moved
-    /// by [`VCO_RECAL_CENTI_C`] since they were found: the next warm-up on
-    /// each channel searches again, as RAIL calibrates the VCO at every
-    /// warm-up.
-    fn age_vco_codes(&mut self) {
-        let now = die_temperature_centi_celsius();
-        if vco_codes_stale(self.fcal_centi_c, now) {
-            self.fcal = [[0; 2]; 16];
-            self.fcal_centi_c = now;
-        }
+    /// Drop the cached `VCOTUNING` codes of `direction` (0 RX, 1 TX) once the
+    /// die temperature has moved by [`VCO_RECAL_CENTI_C`] since they were
+    /// found: the next warm-up in that direction on each channel searches
+    /// again, as RAIL calibrates the VCO at every warm-up.
+    fn age_vco_codes(&mut self, direction: usize) {
+        age_vco_direction(&mut self.fcal, &mut self.fcal_centi_c, direction, die_temperature_centi_celsius());
     }
 
     /// Load `frame` (at most [`MAX_FRAME`] bytes) and start transmitting it
@@ -888,7 +888,7 @@ impl Radio {
         chip::seq_arm(Warm::TxPd);
         // SAFETY: `RAC.CMD`, a radio register.
         unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_TXEN) }
-        self.age_vco_codes();
+        self.age_vco_codes(1);
         let warmed = self
             .fcal_slot(1)
             .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot));
@@ -1407,7 +1407,7 @@ impl Radio {
         chip::seq_arm(Warm::Rx);
         // SAFETY: `RAC.RXENSRCEN`, a radio register.
         unsafe { write(REGS.rac + RAC_RXENSRCEN, RAC_SWRXEN) }
-        self.age_vco_codes();
+        self.age_vco_codes(0);
         let Some(slot) = self.fcal_slot(0) else { return Err(Error::InvalidChannel) };
         let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot);
         if result.is_err() {
@@ -1884,6 +1884,22 @@ extern "C" fn TIMER0() { isr_ack::on_timer_interrupt(); }
 /// Whether `VCOTUNING` codes found at the die temperature `calibrated` are
 /// to be searched again at `now` (both in 0.01 °C, [`VCO_RECAL_CENTI_C`]).
 const fn vco_codes_stale(calibrated: i16, now: i16) -> bool { calibrated.abs_diff(now) >= VCO_RECAL_CENTI_C }
+
+/// Age the cached `VCOTUNING` codes of one `direction` (0 RX, 1 TX) of
+/// `fcal` at die temperature `now`: when they are stale against that
+/// direction's stamp, every channel's code of that direction is dropped and
+/// the stamp restarts. The other direction is left alone.
+fn age_vco_direction(fcal: &mut [[u16; 2]; 16], stamps: &mut [i16; 2], direction: usize, now: i16) {
+    let Some(stamp) = stamps.get_mut(direction) else { return };
+    if vco_codes_stale(*stamp, now) {
+        for channel in fcal.iter_mut() {
+            if let Some(code) = channel.get_mut(direction) {
+                *code = 0;
+            }
+        }
+        *stamp = now;
+    }
+}
 
 /// LO-counter target for the programmed channel, matching the hardware's
 /// `SYNTH.LOCNTTARGET` at `NUMCYCLE = 4`: `(FREQ ± IFFREQ) >> 13`.
@@ -2409,10 +2425,27 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "efr32mg24", not(feature = "hfxo-39mhz")))]
+    #[cfg(all(feature = "efr32mg24", not(feature = "hfxo-39mhz"), not(feature = "sdk2026-agc")))]
+    fn xg24_38m4_phy_keeps_the_hardware_run_gsdk_words() {
+        // GSDK 4.5.0 (stock Dongle-M EmberZNet 7.4.5): the words of the first
+        // hardware run on a Dongle-PMG24.
+        assert_eq!(init_value(0xB800_C030), Some(0xF800_0FA0), "AGC.CTRL4");
+        assert_eq!(init_value(0xB800_C054), Some(0x0030_3151), "AGC.GAINRANGE");
+        let lnamixtrim4 = init_value(0xB802_0110);
+        assert_eq!(lnamixtrim4.map(|value| value & !0x000F_FF00), Some(0x3100_0002), "RAC.LNAMIXTRIM4");
+        #[cfg(feature = "efr32mg24-pa20")]
+        assert_eq!(lnamixtrim4, Some(0x3109_E702));
+        #[cfg(feature = "efr32mg24-pa10")]
+        assert_eq!(lnamixtrim4, Some(0x3109_2402));
+        assert_eq!(init_value(0xB800_C02C), Some(0x5140_7543), "AGC.CTRL3");
+        assert_eq!(init_value(0xB800_C06C), Some(0x0000_0740), "AGC.GAINSTEPLIM0");
+    }
+
+    #[test]
+    #[cfg(all(feature = "efr32mg24", feature = "sdk2026-agc"))]
     fn xg24_38m4_phy_is_the_stock_pmg24_one() {
         // The SDK 2026.6 / stock EmberZNet 9.1 (Dongle-PMG24) values of the
-        // three words that changed since GSDK 4.5.0.
+        // three words that changed since GSDK 4.5.0 (`sdk2026-agc`).
         assert_eq!(init_value(0xB800_C030), Some(0xF800_07D0), "AGC.CTRL4");
         assert_eq!(init_value(0xB800_C054), Some(0x0030_2251), "AGC.GAINRANGE");
         let lnamixtrim4 = init_value(0xB802_0110);
@@ -2517,6 +2550,30 @@ mod tests {
         // A cold start far below the first reading, and the extremes.
         assert!(vco_codes_stale(-27_315, 2_500));
         assert!(vco_codes_stale(i16::MIN, i16::MAX));
+    }
+
+    #[test]
+    fn rx_ageing_leaves_the_tx_codes_for_the_imm_ack() {
+        let mut fcal = [[0x1234_u16, 0x5678]; 16];
+        let mut stamps = [2_500_i16; 2];
+        // An RX warm-up 5 °C later: the RX codes go, the TX codes the
+        // interrupt's Imm-Ack uses stay.
+        age_vco_direction(&mut fcal, &mut stamps, 0, 3_000);
+        assert!(fcal.iter().all(|&[rx, tx]| rx == 0 && tx == 0x5678));
+        assert_eq!(stamps, [3_000, 2_500]);
+        // The task's own TX ages the TX codes.
+        age_vco_direction(&mut fcal, &mut stamps, 1, 3_000);
+        assert!(fcal.iter().all(|&[rx, tx]| rx == 0 && tx == 0));
+        assert_eq!(stamps, [3_000, 3_000]);
+        // Within 5 °C nothing is dropped.
+        fcal = [[0x1111, 0x2222]; 16];
+        age_vco_direction(&mut fcal, &mut stamps, 0, 3_499);
+        age_vco_direction(&mut fcal, &mut stamps, 1, 2_501);
+        assert!(fcal.iter().all(|&codes| codes == [0x1111, 0x2222]));
+        // An unknown direction changes nothing.
+        age_vco_direction(&mut fcal, &mut stamps, 2, -27_315);
+        assert!(fcal.iter().all(|&codes| codes == [0x1111, 0x2222]));
+        assert_eq!(stamps, [3_000, 3_000]);
     }
 
     #[test]

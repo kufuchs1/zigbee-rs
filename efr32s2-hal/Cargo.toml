@@ -29,9 +29,15 @@ hfxo-39mhz = []
 # EFR32MG24 board with a 38.4 MHz crystal (the default frequency): enables
 # the xG24 38.4 MHz radio PHY. The board crate opts in explicitly, so an
 # xG24 build that names no crystal keeps the radio `Unsupported`. The PHY
-# equals the RAIL configuration of the stock EmberZNet 9.1 image of the
-# Dongle-PMG24 (Simplicity SDK 2026.6 `config_38M4Hz`).
+# is GSDK 4.5.0's `config_38M4Hz` (the stock Dongle-M EmberZNet 7.4.5
+# image), which runs a Dongle-PMG24's network.
 hfxo-38m4hz = []
+# With `hfxo-38m4hz`: the three AGC/LNA words of Simplicity SDK 2026.6's
+# `config_38M4Hz` (the stock EmberZNet 9.1 image of the Dongle-PMG24:
+# AGC.CTRL4, AGC.GAINRANGE, RAC.LNAMIXTRIM4) instead of GSDK 4.5.0's. Not
+# yet run on silicon with this driver. Off by default: images without it are
+# unchanged.
+sdk2026-agc = ["hfxo-38m4hz"]
 # Provide `__INTERRUPTS` for cortex-m-rt's `device` feature; the build script
 # puts the chip's `link/<chip>/device.x` on the linker's search path.
 rt = []

@@ -46,14 +46,16 @@
 //! differs from the 39 MHz one ([`XTAL`]). GSDK 4.5.0's
 //! `sl_rail_ieee802154_config_38M4Hz.c` is byte-identical (304 of 304
 //! configuration words, plus the `phyInfo` words) to the one inside the
-//! stock Dongle-M `EmberZNet` 7.4.5 image; the 38.4 MHz table follows the
-//! newer Simplicity SDK 2026.6 configuration, which the stock `EmberZNet`
-//! 9.1 image of the Dongle-PMG24 runs (three AGC/LNA words differ, see
-//! [`XTAL`]). The per-channel `SRCRATIO2`/`DIGMIXFREQ` are not stored in
-//! either: RAIL computes them per channel, and [`channel_words`] reproduces
-//! that computation (exact on all 16 channels of the 39 MHz silicon). The
-//! 38.4 MHz path runs one Dongle-PMG24's network (first hardware run
-//! 2026-12-04); it carries the 39 MHz B220 die's runtime trims ([`PaPhy`]).
+//! stock Dongle-M `EmberZNet` 7.4.5 image, and the 38.4 MHz table holds it.
+//! The newer Simplicity SDK 2026.6 configuration, which the stock
+//! `EmberZNet` 9.1 image of the Dongle-PMG24 runs, differs in three AGC/LNA
+//! words; feature `sdk2026-agc` selects them ([`XTAL`]). The per-channel
+//! `SRCRATIO2`/`DIGMIXFREQ` are not stored in either: RAIL computes them per
+//! channel, and [`channel_words`] reproduces that computation (exact on all
+//! 16 channels of the 39 MHz silicon). The 38.4 MHz path with the GSDK 4.5.0
+//! words runs one Dongle-PMG24's network (first hardware run 2026-12-04);
+//! the SDK 2026.6 words have not run on silicon with this driver. Both carry
+//! the 39 MHz B220 die's runtime trims ([`PaPhy`]).
 //! An xG24 build that selects neither crystal feature keeps [`SUPPORTED`]
 //! `false`.
 //!
@@ -105,11 +107,14 @@ use core::ptr::{read_volatile, with_exposed_provenance};
 ///
 /// - `hfxo-39mhz`: tables captured on the silicon and hardware-verified, the 20
 ///   dBm (HP) PA on the BRD4187A and the 10 dBm (MP) PA on the EK2703A;
-/// - `hfxo-38m4hz` (Dongle-PMG24, Dongle-M): the SDK/stock-`EmberZNet` 38.4 MHz
-///   PHY with RAIL's per-channel words ([`channel_words`]) and the 39 MHz B220
-///   die's runtime trims. It runs a Dongle-PMG24's network; output power,
-///   sensitivity and CTUNE offset against the stock image on the same unit are
-///   not measured yet (platform guide, hardware gates).
+/// - `hfxo-38m4hz` (Dongle-PMG24, Dongle-M): the GSDK 4.5.0 38.4 MHz PHY (that
+///   of the stock Dongle-M `EmberZNet` 7.4.5 image) with RAIL's per-channel
+///   words ([`channel_words`]) and the 39 MHz B220 die's runtime trims. It runs
+///   a Dongle-PMG24's network; output power, sensitivity and CTUNE offset
+///   against the stock image on the same unit are not measured yet (platform
+///   guide, hardware gates). With `sdk2026-agc` the three AGC/LNA words of the
+///   SDK 2026.6 configuration replace GSDK 4.5.0's; they are untested on
+///   silicon with this driver.
 ///
 /// Any other xG24 build fails `Token::init` with `Unsupported` before
 /// touching the radio.
@@ -188,28 +193,33 @@ pub(super) const XTAL: XtalPhy = XtalPhy {
     txbr:             0x00F0_0249,
 };
 
-/// 38.4 MHz (SONOFF Dongle-PMG24, Dongle Max, Dongle-M): the Simplicity
-/// SDK 2026.6 `config_38M4Hz` values, which are those of the stock
-/// `EmberZNet` 9.1 image of the Dongle-PMG24 (decoded from its RAIL channel
-/// configuration: 207 of 207 registers equal). They differ from GSDK 4.5.0
-/// (the stock Dongle-M `EmberZNet` 7.4.5 image) only in the AGC's
-/// `CTRL4.PERIODRFPKD` and `GAINRANGE`, and in the configured bits of
-/// `RAC.LNAMIXTRIM4` ([`XtalPhy::lnamixtrim4`]). Per-channel columns from
-/// [`channel_words`] with that configuration's `phyInfo` (`src2Denominator`
-/// 60 MHz) and `MODEM.CF` (`DEC0` = 0: decimation 3).
+/// 38.4 MHz (SONOFF Dongle-PMG24, Dongle Max, Dongle-M): the GSDK 4.5.0
+/// `config_38M4Hz` values, equal to the RAIL configuration of the stock
+/// Dongle-M `EmberZNet` 7.4.5 image; these ran the first hardware run
+/// (2026-12-04). The Simplicity SDK 2026.6 `config_38M4Hz`, which the stock
+/// `EmberZNet` 9.1 image of the Dongle-PMG24 runs (decoded from its RAIL
+/// channel configuration: 207 of 207 registers equal), differs only in the
+/// AGC's `CTRL4.PERIODRFPKD` (4000 -> 2000) and `GAINRANGE` (`GAININCSTEP`
+/// 1 -> 2, `PNGAINSTEP` 3 -> 2), and in the configured bits of
+/// `RAC.LNAMIXTRIM4` (`RFPKDTHRESHSELHI` 3 -> 4, [`XtalPhy::lnamixtrim4`]);
+/// feature `sdk2026-agc` takes those three words. They have not run on
+/// silicon with this driver: RAIL calibrates the RF peak detector per die,
+/// and the table carries another die's calibration bits. Per-channel columns
+/// from [`channel_words`] with that configuration's `phyInfo`
+/// (`src2Denominator` 60 MHz) and `MODEM.CF` (`DEC0` = 0: decimation 3).
 #[cfg(not(feature = "hfxo-39mhz"))]
 pub(super) const XTAL: XtalPhy = {
     let (srcratio, digmixfreq) = channel_words(38_400_000, 0x4911, 60_000_000, 3);
     XtalPhy {
-        agc_ctrl4: 0xF800_07D0,
-        agc_gainrange: 0x0030_2251,
+        agc_ctrl4: if cfg!(feature = "sdk2026-agc") { 0xF800_07D0 } else { 0xF800_0FA0 },
+        agc_gainrange: if cfg!(feature = "sdk2026-agc") { 0x0030_2251 } else { 0x0030_3151 },
         agc_gainsteplim0: 0x0000_0740,
         antswctrl1: 0x0006_AAAA,
         cf: 0x0000_0008,
         chfcoe: [0x0BFF_E7E6, 0x000A_A1CD, 0x006A_06BD, 0x004D_B05E, 0x0E42_027D, 0x0222_B6A5, 0x34B2_25FF],
         digmixfreq,
         iffreq: 0x0010_4911,
-        lnamixtrim4: 0x4100_0002,
+        lnamixtrim4: if cfg!(feature = "sdk2026-agc") { 0x4100_0002 } else { 0x3100_0002 },
         srcratio,
         txbr: 0x00FF_0264,
     }

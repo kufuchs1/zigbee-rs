@@ -11,27 +11,46 @@
 //!   the previous request set off have stopped arriving. A large network, whose
 //!   records take longer to come in, is therefore not asked again while it is
 //!   still answering.
-//! - [`BroadcastBudget`]: a token bucket for broadcasts the host originates, so
-//!   a host cannot fill the broadcast transaction tables of the mesh faster
-//!   than they drain (R22 §3.6.5, `nwkNetworkBroadcastDeliveryTime`).
+//! - [`HostBroadcasts`]: a host broadcast is refused only while the broadcast
+//!   transactions this node keeps (the ones it relays and the host's own of the
+//!   last `nwkNetworkBroadcastDeliveryTime`) reach the threshold of EZSP
+//!   `CONFIG_NEW_BROADCAST_ENTRY_THRESHOLD`, as an `EmberZNet` coordinator
+//!   refuses one: the rest of the table stays reserved for relaying.
+//! - [`LinkSuspicion`]: a source route failure invalidates the other source
+//!   routes over the same link only when that link was reported broken twice
+//!   within [`LINK_FAILURE_WINDOW_US`]; one transient failure costs only the
+//!   named destination's route, as without the policy.
 //! - [`indirect_fair_share`]: how many of the indirect queue's slots one sleepy
 //!   child may take while other children may still need one.
 
-use crate::{NwkLayer, indirect::MAX_INDIRECT, routing::ConcentratorType};
+use crate::{
+    NwkLayer,
+    conflict::NETWORK_BROADCAST_DELIVERY_TIME_US,
+    indirect::MAX_INDIRECT,
+    routing::{ConcentratorType, MAX_BTR},
+};
 use zigbee_mac::MacDriver;
 use zigbee_types::ShortAddress;
 
-/// Broadcasts a host may originate back to back.
-///
-/// An `EmberZNet` coordinator refuses a broadcast once its 15-entry broadcast
-/// table (`SL_ZIGBEE_BROADCAST_TABLE_SIZE`) is full, every entry living
-/// `nwkNetworkBroadcastDeliveryTime` (9 s). Twelve leaves three entries of
-/// such a table to the broadcasts the coordinator relays and its own stack's.
-pub const HOST_BROADCAST_BURST: u8 = 12;
+/// Broadcast transactions kept for relaying only: the default threshold of
+/// [`HostBroadcasts`] leaves this many of the broadcast transaction table to
+/// the broadcasts other devices originate.
+pub const BROADCAST_RELAY_RESERVE: usize = 4;
 
-/// One host broadcast token is earned back every 750 ms: the burst per
-/// `nwkNetworkBroadcastDeliveryTime` (12 per 9 s).
-pub const HOST_BROADCAST_REFILL_US: u32 = 750_000;
+/// Default of EZSP `CONFIG_NEW_BROADCAST_ENTRY_THRESHOLD`.
+///
+/// The host may originate a broadcast while fewer broadcast transactions
+/// than this are kept. With the coordinator's 32-entry table
+/// (`ncp-capacity`) that is 28, more than an `EmberZNet` coordinator's whole
+/// 15-entry table.
+pub const DEFAULT_NEW_BROADCAST_ENTRY_THRESHOLD: u8 = MAX_BTR.saturating_sub(BROADCAST_RELAY_RESERVE).saturating_cast();
+
+/// Two source route failures over one link within this window invalidate
+/// every source route over it (30 s).
+pub const LINK_FAILURE_WINDOW_US: u32 = 30_000_000;
+
+/// Links reported broken that are remembered at once.
+const SUSPECT_LINKS: usize = 4;
 
 /// How long no Route Record must have arrived before an early many-to-one
 /// Route Request goes out: the records of the previous request are still
@@ -65,48 +84,87 @@ impl ConcentratorPolicy {
     }
 }
 
-/// The host broadcast token bucket.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct BroadcastBudget {
-    /// Clock (µs) up to which tokens were earned.
-    refill_mark_us: u32,
-    /// Broadcasts the host may originate now.
-    tokens:         u8,
+/// The broadcasts the host originated within
+/// `nwkNetworkBroadcastDeliveryTime`, and the threshold they are admitted
+/// against.
+///
+/// This node's broadcast transaction table records the broadcasts it
+/// receives and relays; the host's own broadcasts are kept here for the
+/// same 9 s, so the two together are the broadcast transactions an
+/// `EmberZNet` coordinator would hold in its table.
+#[derive(Debug, Clone)]
+pub(crate) struct HostBroadcasts {
+    /// When each live host broadcast was sent (µs).
+    sent_us:   heapless::Vec<u32, MAX_BTR>,
+    /// EZSP `CONFIG_NEW_BROADCAST_ENTRY_THRESHOLD`.
+    threshold: u8,
 }
 
-impl BroadcastBudget {
-    /// A full bucket.
-    pub(crate) const fn new() -> Self { Self { refill_mark_us: 0, tokens: HOST_BROADCAST_BURST } }
-
-    /// Earn the tokens due by `now_us`. Called from the maintenance pass as
-    /// well, so the wrapping clock never hides more than a second.
-    pub(crate) fn refill(&mut self, now_us: u32) {
-        if self.tokens >= HOST_BROADCAST_BURST {
-            self.refill_mark_us = now_us;
-            return;
-        }
-        let earned = now_us.wrapping_sub(self.refill_mark_us).div_euclid(HOST_BROADCAST_REFILL_US);
-        if earned == 0 {
-            return;
-        }
-        let tokens = u32::from(self.tokens).saturating_add(earned);
-        self.tokens = u8::try_from(tokens).unwrap_or(HOST_BROADCAST_BURST).min(HOST_BROADCAST_BURST);
-        self.refill_mark_us = if self.tokens >= HOST_BROADCAST_BURST {
-            now_us
-        } else {
-            self.refill_mark_us.wrapping_add(earned.saturating_mul(HOST_BROADCAST_REFILL_US))
-        };
-    }
-
-    /// Take one token at `now_us`; `false` when the bucket is empty.
-    pub(crate) fn take(&mut self, now_us: u32) -> bool {
-        self.refill(now_us);
-        let Some(left) = self.tokens.checked_sub(1) else {
+impl HostBroadcasts {
+    /// Admit a host broadcast at `now_us` while `relayed` other broadcast
+    /// transactions are kept: `false` once the kept transactions reach the
+    /// threshold. A threshold of at least the table size never refuses, as
+    /// in `EmberZNet`.
+    pub(crate) fn admit(&mut self, relayed: usize, now_us: u32) -> bool {
+        self.expire(now_us);
+        let threshold = usize::from(self.threshold);
+        if threshold < MAX_BTR && relayed.saturating_add(self.sent_us.len()) >= threshold {
             return false;
-        };
-        self.tokens = left;
+        }
+        if self.sent_us.is_full() {
+            // Only past the table size: drop the oldest record.
+            self.sent_us.remove(0);
+        }
+        self.sent_us.push(now_us).unwrap_or_default();
         true
     }
+
+    /// Forget the broadcasts older than `nwkNetworkBroadcastDeliveryTime`.
+    /// Called from the maintenance pass as well, so the wrapping clock never
+    /// hides an old record.
+    pub(crate) fn expire(&mut self, now_us: u32) {
+        self.sent_us.retain(|&sent| now_us.wrapping_sub(sent) < NETWORK_BROADCAST_DELIVERY_TIME_US);
+    }
+
+    /// None sent, the default threshold.
+    pub(crate) const fn new() -> Self {
+        Self { sent_us: heapless::Vec::new(), threshold: DEFAULT_NEW_BROADCAST_ENTRY_THRESHOLD }
+    }
+
+    /// Set the threshold.
+    pub(crate) const fn set_threshold(&mut self, threshold: u8) { self.threshold = threshold; }
+
+    /// The threshold.
+    pub(crate) const fn threshold(&self) -> u8 { self.threshold }
+}
+
+/// Links a source route failure reported broken, remembered for
+/// [`LINK_FAILURE_WINDOW_US`].
+#[derive(Debug, Clone)]
+pub(crate) struct LinkSuspicion {
+    /// (relay, next hop, when reported) of each suspect link.
+    links: heapless::Vec<(ShortAddress, ShortAddress, u32), SUSPECT_LINKS>,
+}
+
+impl LinkSuspicion {
+    /// The link `from` -> `to` was reported broken at `now_us`: `true` when
+    /// it already was within [`LINK_FAILURE_WINDOW_US`] (it is then
+    /// forgotten), `false` when this is the first report (it is remembered).
+    pub(crate) fn confirm(&mut self, from: ShortAddress, to: ShortAddress, now_us: u32) -> bool {
+        self.links.retain(|&(_, _, at)| now_us.wrapping_sub(at) < LINK_FAILURE_WINDOW_US);
+        if let Some(index) = self.links.iter().position(|&(reporter, next, _)| reporter == from && next == to) {
+            self.links.remove(index);
+            return true;
+        }
+        if self.links.is_full() {
+            self.links.remove(0);
+        }
+        self.links.push((from, to, now_us)).unwrap_or_default();
+        false
+    }
+
+    /// Nothing suspected.
+    pub(crate) const fn new() -> Self { Self { links: heapless::Vec::new() } }
 }
 
 /// When the next early many-to-one Route Request is due.
@@ -172,31 +230,43 @@ impl MtorrPacer {
     reason = "the NWK layer's services live in one module each (NLDE, NLME, NWK commands, conflicts, host events, policies)"
 )]
 impl<M: MacDriver> NwkLayer<M> {
-    /// Take one of the host's broadcast tokens ([`BroadcastBudget`]): `false`
-    /// when the host has used up its burst and has to wait for the next
-    /// token. Only for broadcasts and groupcasts the host originates; the
-    /// stack's own and relayed broadcasts are not counted.
+    /// Admit a broadcast or groupcast the host originates ([`HostBroadcasts`]):
+    /// `false` while the broadcast transactions this node keeps — the ones
+    /// in its broadcast transaction table and the host's own of the last
+    /// `nwkNetworkBroadcastDeliveryTime` — reach
+    /// [`Self::new_broadcast_entry_threshold`]. The stack's own broadcasts
+    /// are not refused.
     #[inline]
     #[must_use = "a refused broadcast must not be sent"]
     pub fn admit_host_broadcast(&mut self) -> bool {
         let now_us = self.mac.monotonic_micros();
-        self.host_broadcasts.take(now_us)
+        let relayed = self.btr.occupied();
+        self.host_broadcasts.admit(relayed, now_us)
     }
 
     /// Invalidate every source route that runs over the link a Network
-    /// Status from `reporter` about `destination` reports broken.
+    /// Status from `reporter` about `destination` reports broken, once that
+    /// link was reported broken twice within [`LINK_FAILURE_WINDOW_US`].
     ///
     /// The relay that sends a source route failure could not hand the frame
-    /// to the next hop of the route it was carrying (R22 §3.6.3.3.2): that
-    /// link is gone for every destination behind it, not only for the one
-    /// named. Each such route is dropped with its routing entry, as the
-    /// named destination's is, so the next frame to any of them looks for a
-    /// new path instead of dying at the same relay. Returns how many routes
-    /// beyond the named one were dropped.
+    /// to the next hop of the route it was carrying (R22 §3.6.3.3.2). One
+    /// failure may be transient (interference, a relay that rebooted), and
+    /// dropping every route behind a busy relay would start one route
+    /// discovery per destination, so the first report only marks the link
+    /// ([`LinkSuspicion`]); the caller drops the named destination's route
+    /// as without the policy. A second report confirms the link is gone for
+    /// every destination behind it: each such route is dropped with its
+    /// routing entry, so the next frame to any of them looks for a new path
+    /// instead of dying at the same relay. Returns how many routes beyond
+    /// the named one were dropped.
     pub(crate) fn invalidate_source_routes_over(&mut self, reporter: ShortAddress, destination: ShortAddress) -> usize {
         let Some(next) = self.source_route_table.hop_after(destination, reporter) else {
             return 0;
         };
+        let now_us = self.mac.monotonic_micros();
+        if !self.suspect_links.confirm(reporter, next, now_us) {
+            return 0;
+        }
         let mut others = 0_usize;
         let routing = &mut self.routing;
         self.source_route_table.remove_over_link(reporter, next, |gone| {
@@ -215,6 +285,12 @@ impl<M: MacDriver> NwkLayer<M> {
         }
         others
     }
+
+    /// EZSP `CONFIG_NEW_BROADCAST_ENTRY_THRESHOLD`: the broadcast
+    /// transactions below which the host may originate a broadcast.
+    #[inline]
+    #[must_use = "the threshold is only read"]
+    pub const fn new_broadcast_entry_threshold(&self) -> u8 { self.host_broadcasts.threshold() }
 
     /// Count an APS delivery failure (an acknowledged unicast that ran out
     /// of retries) towards the concentrator's next early many-to-one Route
@@ -241,11 +317,12 @@ impl<M: MacDriver> NwkLayer<M> {
         }
     }
 
-    /// Maintenance: earn host broadcast tokens and schedule an early
-    /// many-to-one Route Request when [`MtorrPacer::early_due`] says so.
+    /// Maintenance: forget host broadcasts older than
+    /// `nwkNetworkBroadcastDeliveryTime` and schedule an early many-to-one
+    /// Route Request when [`MtorrPacer::early_due`] says so.
     pub(crate) fn pace_concentrator(&mut self, elapsed_secs: u16) {
         let now_us = self.mac.monotonic_micros();
-        self.host_broadcasts.refill(now_us);
+        self.host_broadcasts.expire(now_us);
         if !(self.concentrator.active && self.joined) || self.concentrator.rreq_due {
             return;
         }
@@ -258,6 +335,13 @@ impl<M: MacDriver> NwkLayer<M> {
             log::info!("[NWK] Route errors or delivery failures: early many-to-one Route Request");
             self.concentrator.rreq_due = true;
         }
+    }
+
+    /// Set EZSP `CONFIG_NEW_BROADCAST_ENTRY_THRESHOLD`; at least the
+    /// broadcast transaction table's size ([`MAX_BTR`]) never refuses.
+    #[inline]
+    pub const fn set_new_broadcast_entry_threshold(&mut self, threshold: u8) {
+        self.host_broadcasts.set_threshold(threshold);
     }
 
     /// Start concentrator mode paced by `policy`: a many-to-one Route Request
@@ -302,37 +386,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_broadcast_budget_allows_a_burst_then_paces() {
-        let mut budget = BroadcastBudget::new();
+    fn host_broadcasts_are_refused_only_at_the_threshold() {
+        let mut host = HostBroadcasts::new();
+        let threshold = usize::from(DEFAULT_NEW_BROADCAST_ENTRY_THRESHOLD);
+        assert!(threshold >= 12, "at least an EmberZNet table less its relays");
         let mut now = 5_000_000;
-        for _ in 0..HOST_BROADCAST_BURST {
-            assert!(budget.take(now));
+        for _ in 0..threshold {
+            assert!(host.admit(0, now), "below the threshold");
         }
-        assert!(!budget.take(now), "the burst is spent");
-        now += HOST_BROADCAST_REFILL_US - 1;
-        assert!(!budget.take(now), "no token before a refill period");
+        assert!(!host.admit(0, now), "the threshold is reached");
+        // Relayed broadcasts count as well: with 4 kept, 4 fewer.
+        now += NETWORK_BROADCAST_DELIVERY_TIME_US;
+        for _ in 0..threshold - 4 {
+            assert!(host.admit(4, now));
+        }
+        assert!(!host.admit(4, now));
+        // Each record lives nwkNetworkBroadcastDeliveryTime.
+        now += NETWORK_BROADCAST_DELIVERY_TIME_US - 1;
+        assert!(!host.admit(4, now));
         now += 1;
-        assert!(budget.take(now));
-        assert!(!budget.take(now));
-        // A long silence refills the burst, never more.
-        now += 60_000_000;
-        for _ in 0..HOST_BROADCAST_BURST {
-            assert!(budget.take(now));
-        }
-        assert!(!budget.take(now));
+        assert!(host.admit(4, now));
     }
 
     #[test]
-    fn the_broadcast_budget_survives_the_clock_wrap() {
-        let mut budget = BroadcastBudget::new();
-        let start = u32::MAX - 100_000;
-        for _ in 0..HOST_BROADCAST_BURST {
-            assert!(budget.take(start));
+    fn a_threshold_of_the_table_size_never_refuses() {
+        let mut host = HostBroadcasts::new();
+        host.set_threshold(u8::try_from(MAX_BTR).unwrap_or(u8::MAX));
+        for _ in 0..3 * MAX_BTR {
+            assert!(host.admit(MAX_BTR, 1_000));
         }
-        let later = start.wrapping_add(HOST_BROADCAST_REFILL_US.saturating_mul(2));
-        assert!(budget.take(later));
-        assert!(budget.take(later));
-        assert!(!budget.take(later));
+        host.set_threshold(0);
+        assert!(!host.admit(0, 1_000), "a threshold of 0 refuses every host broadcast");
+    }
+
+    #[test]
+    fn host_broadcast_records_survive_the_clock_wrap() {
+        let mut host = HostBroadcasts::new();
+        host.set_threshold(2);
+        let start = u32::MAX - 100_000;
+        assert!(host.admit(0, start));
+        assert!(host.admit(0, start));
+        assert!(!host.admit(0, start.wrapping_add(200_000)), "still live after the wrap");
+        assert!(host.admit(0, start.wrapping_add(NETWORK_BROADCAST_DELIVERY_TIME_US)));
+    }
+
+    #[test]
+    fn a_link_is_confirmed_broken_by_a_second_report_within_the_window() {
+        const R1: ShortAddress = ShortAddress::new(0x0001);
+        const R2: ShortAddress = ShortAddress::new(0x0002);
+        let mut links = LinkSuspicion::new();
+        assert!(!links.confirm(R2, R1, 1_000_000), "the first report only marks the link");
+        assert!(!links.confirm(R1, R2, 1_000_000), "another direction is another link");
+        assert!(links.confirm(R2, R1, 1_000_000 + LINK_FAILURE_WINDOW_US - 1), "the second report confirms it");
+        assert!(!links.confirm(R2, R1, 50_000_000), "confirmed links are forgotten");
+        assert!(!links.confirm(R2, R1, 50_000_000 + LINK_FAILURE_WINDOW_US), "a stale report is a first one again");
     }
 
     #[test]

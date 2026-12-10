@@ -80,13 +80,15 @@ See [Radio](#radio-captured-xg24-tables),
 Not proven on hardware (upstream's validation record, commit `09c8223`):
 
 - **38.4 MHz crystal (20 dBm PA)**: the radio is enabled (`hfxo-38m4hz`)
-  with the Simplicity SDK 2026.6 38.4 MHz 802.15.4 configuration (that of
-  the stock EmberZNet 9.1 image of the SONOFF Dongle-PMG24) and RAIL's
-  per-channel words. A SONOFF Dongle-PMG24 runs a home network with it
-  (pmg24_rust, first run 2026-12-04); the output power, the sensitivity
-  and the CTUNE offset are not yet measured against the stock image, and
-  the table still carries the 39 MHz B220 die's runtime trims. An xG24
-  build that names no crystal keeps the radio `Unsupported`.
+  with the GSDK 4.5.0 38.4 MHz 802.15.4 configuration (that of the stock
+  Dongle-M EmberZNet 7.4.5 image) and RAIL's per-channel words. A SONOFF
+  Dongle-PMG24 runs a home network with it (pmg24_rust, first run
+  2026-12-04); the output power, the sensitivity and the CTUNE offset are
+  not yet measured against the stock image, and the table still carries
+  the 39 MHz B220 die's runtime trims. The three AGC/LNA words of the
+  Simplicity SDK 2026.6 configuration (feature `sdk2026-agc`, below) have
+  not run on silicon with this driver. An xG24 build that names no crystal
+  keeps the radio `Unsupported`.
 - **Power**: EM2 and the DC-DC converter are untested.
 
 ### HAL: what changes on xG24
@@ -227,15 +229,21 @@ configuration for 2.4 GHz O-QPSK at 38.4 MHz, decoded from the image,
 equals SDK 2026.6's `config_38M4Hz` on all 207 registers and differs from
 GSDK 4.5.0 in `AGC.CTRL4` (`PERIODRFPKD` 4000 → 2000, `0xF80007D0`),
 `AGC.GAINRANGE` (`0x00302251`) and the configured bits of
-`RAC.LNAMIXTRIM4` (`0x41…02`). The 38.4 MHz table takes those three
-words; the 39 MHz table keeps its captured values. Every other register
-that both the table and that configuration write holds the
-configuration's value, except the run-time ones listed in `xg24.rs`.
+`RAC.LNAMIXTRIM4` (`0x41…02`). Feature `sdk2026-agc` takes those three
+words; without it the 38.4 MHz table keeps GSDK 4.5.0's
+(`0xF8000FA0`, `0x00303151`, `0x31…02`), and the 39 MHz table keeps its
+captured values either way. Every other register that both the table and
+the SDK 2026.6 configuration write holds the configuration's value, except
+the run-time ones listed in `xg24.rs`.
 
-**On silicon** the 38.4 MHz build runs a Dongle-PMG24's network; it
-carries the 39 MHz B220 die's runtime trims (below). Still open: output
-power, sensitivity and the CTUNE offset against the stock image on the
-same unit, and RAIL's per-state values at 38.4 MHz.
+**On silicon** the 38.4 MHz build with the GSDK 4.5.0 words runs a
+Dongle-PMG24's network; it carries the 39 MHz B220 die's runtime trims
+(below). The SDK 2026.6 words (`sdk2026-agc`) are untested on silicon:
+RAIL calibrates the RF peak detector per die, and the table carries
+another die's calibration bits, so they stay opt-in until RSSI, CCA and
+delivery have been compared on hardware. Still open: output power,
+sensitivity and the CTUNE offset against the stock image on the same
+unit, and RAIL's per-state values at 38.4 MHz.
 
 **Die-specific values.** RAIL computes some trims at run time:
 `SYNTH.LPFCTRL2RX/TX`, `RAC.IFADCTRIM0`, `LNAMIXTRIM4`, `SYTRIM1`,

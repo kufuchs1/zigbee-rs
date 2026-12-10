@@ -4509,8 +4509,15 @@ mod tests {
     mod adaptive_policy {
         use super::*;
         use crate::{
-            adaptive::{ConcentratorPolicy, HOST_BROADCAST_BURST, HOST_BROADCAST_REFILL_US, ROUTE_RECORD_QUIET_US},
+            adaptive::{
+                ConcentratorPolicy,
+                DEFAULT_NEW_BROADCAST_ENTRY_THRESHOLD,
+                LINK_FAILURE_WINDOW_US,
+                ROUTE_RECORD_QUIET_US,
+            },
+            conflict::NETWORK_BROADCAST_DELIVERY_TIME_US,
             indirect::MAX_INDIRECT,
+            routing::MAX_SOURCE_ROUTES,
         };
 
         const R1: ShortAddress = ShortAddress::new(0x5101);
@@ -4554,8 +4561,10 @@ mod tests {
 
         /// Two nodes on the air: the concentrator source-routes a frame, the
         /// first relay cannot hand it on, and its Network Status reaches the
-        /// concentrator, which drops every route over that link and, at its
-        /// threshold of one route error, schedules an early request.
+        /// concentrator, which drops the named destination's route and, at its
+        /// threshold of one route error, schedules an early request. A second
+        /// failure over the same link within the window drops every route
+        /// over that link.
         #[test]
         fn a_relay_that_loses_its_next_hop_repairs_every_route_behind_it() {
             let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
@@ -4595,10 +4604,36 @@ mod tests {
             );
 
             assert!(concentrator.source_route_table.lookup(D1).is_none());
-            assert!(concentrator.source_route_table.lookup(D2).is_none(), "D2 is behind the same link");
+            assert_eq!(
+                concentrator.source_route_table.lookup(D2),
+                Some(&[RX, R1, R2][..]),
+                "one failure may be transient: D2 keeps its route"
+            );
             assert_eq!(concentrator.source_route_table.lookup(D3), Some(&[R2][..]));
             concentrator.tick_router_maintenance(10);
             assert!(concentrator.concentrator.rreq_due, "one route error of one, 10 s after the last request");
+
+            // The link fails again for D2: now it is gone for everything
+            // behind it.
+            assert_ok!(block_on(concentrator.nlde_data_request(D2, 10, &[0x02], false, false)));
+            let to_relay_again: Vec<u8, 128> =
+                assert_ok!(Vec::from_slice(assert_some!(concentrator.mac.tx_history().last()).payload.as_slice()));
+            relay.mac.set_tx_failures(1);
+            assert!(
+                block_on(relay.process_incoming_nwk_frame_from(to_relay_again.as_slice(), 200, Some(CONCENTRATOR)))
+                    .is_none()
+            );
+            block_on(relay.process_pending_routing());
+            let second_report: Vec<u8, 128> =
+                assert_ok!(Vec::from_slice(assert_some!(relay.mac.tx_history().last()).payload.as_slice()));
+            concentrator.source_route_table.insert(D1, &[R1, R2]);
+            assert!(
+                block_on(concentrator.process_incoming_nwk_frame_from(second_report.as_slice(), 200, Some(R2)))
+                    .is_none()
+            );
+            assert!(concentrator.source_route_table.lookup(D2).is_none());
+            assert!(concentrator.source_route_table.lookup(D1).is_none(), "D1 is behind the same link");
+            assert_eq!(concentrator.source_route_table.lookup(D3), Some(&[R2][..]));
         }
 
         #[test]
@@ -4614,9 +4649,20 @@ mod tests {
                 assert_ok!(concentrator.routing.update_route(destination, R2, 2));
             }
 
-            // R2 could not hand a frame for D1 to R1: the link R2 -> R1 is
-            // gone.
+            // R2 could not hand a frame for D1 to R1, once: only D1's route
+            // goes.
             network_status(&mut concentrator, R2, NetworkStatusCommand::SOURCE_ROUTE_FAILURE, D1);
+            assert!(concentrator.source_route_table.lookup(D1).is_none());
+            assert!(concentrator.routing.get_entry(D1).is_none());
+            for kept in [D2, R1, D3] {
+                assert!(concentrator.source_route_table.lookup(kept).is_some(), "0x{:04X} is kept", kept.get());
+                assert!(concentrator.routing.get_entry(kept).is_some());
+            }
+
+            // Again within the window, for D2: the link R2 -> R1 is gone.
+            let now = concentrator.mac.monotonic_micros();
+            concentrator.mac.set_time_micros(now.wrapping_add(LINK_FAILURE_WINDOW_US - 1));
+            network_status(&mut concentrator, R2, NetworkStatusCommand::SOURCE_ROUTE_FAILURE, D2);
 
             for gone in [D1, D2, R1] {
                 assert!(
@@ -4628,6 +4674,44 @@ mod tests {
             }
             assert_eq!(concentrator.source_route_table.lookup(D3), Some(&[R2][..]), "R2 -> D3 is another link");
             assert!(concentrator.routing.get_entry(D3).is_some());
+        }
+
+        /// One transient failure at a central relay with every stored
+        /// destination behind it (50 with `ncp-capacity`) costs one route,
+        /// not one route discovery per destination; reports over one link
+        /// further apart than the window never confirm it.
+        #[test]
+        fn one_transient_failure_at_a_busy_relay_keeps_the_other_routes() {
+            let mut concentrator = paced_concentrator();
+            neighbour_with_cost(&mut concentrator, R2, 1);
+            let behind = MAX_SOURCE_ROUTES.min(50);
+            let fan_out = || (0x7000_u16..).take(behind).map(ShortAddress::new);
+            for destination in fan_out() {
+                concentrator.source_route_table.insert(destination, &[R1, R2]);
+            }
+            let first = ShortAddress::new(0x7000);
+            network_status(&mut concentrator, R2, NetworkStatusCommand::SOURCE_ROUTE_FAILURE, first);
+            let kept = fan_out().filter(|&destination| concentrator.source_route_table.lookup(destination).is_some());
+            assert_eq!(kept.count(), behind - 1, "only the named route went");
+            // The next frame to another destination behind the relay still
+            // takes its source route, no Route Request.
+            let sent_before = concentrator.mac.tx_history().len();
+            assert_ok!(block_on(concentrator.nlde_data_request(ShortAddress::new(0x7001), 10, &[0x01], false, false)));
+            assert_eq!(concentrator.mac.tx_history().len(), sent_before + 1, "one frame, no discovery");
+            let frame = assert_some!(concentrator.mac.tx_history().last()).payload.as_slice();
+            assert!(assert_some!(NwkHeader::parse(frame)).0.source_route.is_some(), "source-routed");
+
+            let now = concentrator.mac.monotonic_micros();
+            concentrator.mac.set_time_micros(now.wrapping_add(LINK_FAILURE_WINDOW_US));
+            network_status(
+                &mut concentrator,
+                R2,
+                NetworkStatusCommand::SOURCE_ROUTE_FAILURE,
+                ShortAddress::new(0x7001),
+            );
+            let still_kept =
+                fan_out().filter(|&destination| concentrator.source_route_table.lookup(destination).is_some());
+            assert_eq!(still_kept.count(), behind - 2, "30 s later a report is a first one again");
         }
 
         #[test]
@@ -4701,24 +4785,43 @@ mod tests {
             assert!(concentrator.concentrator.rreq_due);
         }
 
+        /// The host may originate a broadcast while the broadcast
+        /// transactions kept — its own of the last 9 s and the relayed ones
+        /// in the BTR — stay below `CONFIG_NEW_BROADCAST_ENTRY_THRESHOLD`.
         #[test]
-        fn host_broadcasts_are_paced_by_the_budget() {
+        fn host_broadcasts_are_refused_only_near_a_full_broadcast_table() {
             let mut coordinator = node(DeviceType::Coordinator, CONCENTRATOR);
-            for _ in 0..HOST_BROADCAST_BURST {
+            assert_eq!(coordinator.new_broadcast_entry_threshold(), DEFAULT_NEW_BROADCAST_ENTRY_THRESHOLD);
+            assert!(usize::from(DEFAULT_NEW_BROADCAST_ENTRY_THRESHOLD) < MAX_BTR, "some entries stay for relays");
+            for _ in 0..DEFAULT_NEW_BROADCAST_ENTRY_THRESHOLD {
+                assert!(coordinator.admit_host_broadcast());
+            }
+            assert!(!coordinator.admit_host_broadcast(), "the threshold is reached");
+            let now = coordinator.mac.monotonic_micros();
+            coordinator.mac.set_time_micros(now.wrapping_add(NETWORK_BROADCAST_DELIVERY_TIME_US));
+            coordinator.tick_router_maintenance(1);
+
+            // Relayed broadcasts take their share of the table.
+            for seq in 0..4_u8 {
+                assert!(coordinator.btr.record(ORIGIN, seq));
+            }
+            for _ in 4..DEFAULT_NEW_BROADCAST_ENTRY_THRESHOLD {
                 assert!(coordinator.admit_host_broadcast());
             }
             assert!(!coordinator.admit_host_broadcast());
-            let now = coordinator.mac.monotonic_micros();
-            coordinator.mac.set_time_micros(now.wrapping_add(HOST_BROADCAST_REFILL_US));
-            coordinator.tick_router_maintenance(1);
+
+            // A threshold of the table size never refuses.
+            coordinator.set_new_broadcast_entry_threshold(MAX_BTR.saturating_cast());
             assert!(coordinator.admit_host_broadcast());
-            assert!(!coordinator.admit_host_broadcast());
         }
 
         #[test]
         fn the_only_sleepy_child_may_fill_the_indirect_queue() {
             let mut parent = parent_with_sleepy_child();
             for _ in 0..MAX_INDIRECT {
+                // The mock records 16 Frame Pending updates; the coordinator's
+                // queue (`ncp-capacity`) holds 32 frames.
+                parent.mac.clear_indirect_pending_history();
                 assert_ok!(parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]));
             }
             assert_eq!(parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]), Err(NwkStatus::FrameNotBuffered), "full");
@@ -4734,13 +4837,17 @@ mod tests {
             );
             let quarter = MAX_INDIRECT.div_euclid(4);
             let mut taken = 0_usize;
-            while parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]).is_ok() {
+            while {
+                parent.mac.clear_indirect_pending_history();
+                parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]).is_ok()
+            } {
                 taken += 1;
             }
             assert_eq!(taken, MAX_INDIRECT - quarter, "a quarter stays free");
             assert_eq!(parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]), Err(NwkStatus::FrameNotBuffered));
             // The other child still gets its share, up to the last slot.
             for _ in 0..quarter {
+                parent.mac.clear_indirect_pending_history();
                 assert_ok!(parent.enqueue_indirect_for_child(SECOND, &[0xBB]));
             }
             assert_eq!(parent.indirect_queue().pending_count(SECOND), quarter);

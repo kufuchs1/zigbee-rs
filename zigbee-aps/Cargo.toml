@@ -45,11 +45,10 @@ ncp-capacity = ["trust-center", "zigbee-nwk/ncp-capacity"]
 # `adaptive-indirect`) or a remote parent's default 7.68 s. Off by default:
 # images without it are unchanged.
 adaptive-indirect = ["router", "zigbee-nwk/adaptive-indirect"]
-# Coordinator policies within Zigbee PRO (`round_trip`, NWK `adaptive`): the
-# APS ACK wait of a destination learned from its round trips (at least
-# 500 ms, at most apscAckWaitDuration; sleepy destinations as with
-# `adaptive-indirect`), and every exhausted APS retry counted towards the
-# concentrator's next early many-to-one Route Request. Off by default:
+# Coordinator policies within Zigbee PRO (NWK `adaptive`): every exhausted
+# APS retry counts towards the concentrator's next early many-to-one Route
+# Request; ACK waits stay apscAckWaitDuration (sleepy destinations as with
+# `adaptive-indirect`), so no retry goes out before it. Off by default:
 # images without it are unchanged.
 adaptive-policy = ["adaptive-indirect", "zigbee-nwk/adaptive-policy"]
 # Compact coordinator NCP: 128 link keys and the compact NWK tables.

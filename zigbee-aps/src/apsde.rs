@@ -6775,77 +6775,35 @@ mod tests {
         assert!(due_for(&mut aps, 0x4444));
     }
 
-    /// `adaptive-policy`: a destination whose ACKs come back quickly is
-    /// retried after its learned wait (at least 500 ms) instead of the full
-    /// `apscAckWaitDuration`; each retry doubles the wait, and the number of
-    /// retries is unchanged. A destination never timed waits 1.5 s.
+    /// `adaptive-policy`: no destination is ever retried before
+    /// `apscAckWaitDuration` has passed (R22 §2.2.8.4.4), however quickly its
+    /// earlier ACKs came back, and every retry gets a full window again.
     #[test]
     #[cfg(feature = "adaptive-policy")]
-    fn a_quick_destination_is_retried_after_its_learned_wait() {
-        use crate::round_trip::MIN_ACK_WAIT_US;
+    fn no_retry_goes_out_before_the_ack_wait_duration() {
         const QUICK: u16 = 0x4444;
-        const UNTIMED: u16 = 0x5555;
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
-        assert!(aps.register_ack_pending(0x41, QUICK, &[0xAA]).is_some(), "a free ACK slot");
-        advance_aps_clock(&mut aps, 40_000);
-        assert!(aps.confirm_ack(QUICK, 0x41));
-        assert!(aps.age_ack_table().is_empty());
+        for counter in 0x41..0x49_u8 {
+            assert!(aps.register_ack_pending(counter, QUICK, &[0xAA]).is_some(), "a free ACK slot");
+            advance_aps_clock(&mut aps, 40_000);
+            assert!(aps.confirm_ack(QUICK, counter), "answered within 40 ms");
+            assert!(aps.age_ack_table().is_empty());
+        }
 
-        assert!(aps.register_ack_pending(0x42, QUICK, &[0xAA]).is_some(), "a free ACK slot");
-        assert!(aps.register_ack_pending(0x43, UNTIMED, &[0xBB]).is_some(), "a free ACK slot");
+        assert!(aps.register_ack_pending(0x50, QUICK, &[0xAA]).is_some(), "a free ACK slot");
         let mut retries = 0_u32;
-        // Which of (QUICK, UNTIMED) the next aging pass retries.
-        let mut due = |layer: &mut ApsLayer<mock::Mac>| {
-            let list = layer.age_ack_table();
-            let for_dst = |dst| list.iter().any(|retry| retry.dst_addr == ShortAddress::new(dst));
-            retries += u32::from(for_dst(QUICK));
-            (for_dst(QUICK), for_dst(UNTIMED))
-        };
-        advance_aps_clock(&mut aps, MIN_ACK_WAIT_US - 1);
-        assert_eq!(due(&mut aps), (false, false));
-        advance_aps_clock(&mut aps, 1);
-        assert_eq!(due(&mut aps), (true, false), "retried after 500 ms, not 1.5 s");
-        // The retry waits twice as long: its ACK may still be on the way.
-        advance_aps_clock(&mut aps, 2 * MIN_ACK_WAIT_US - 1);
-        assert_eq!(due(&mut aps), (false, false));
-        advance_aps_clock(&mut aps, 1);
-        assert_eq!(due(&mut aps), (true, true), "the untimed destination waited the full 1.5 s");
-        // Then 1.5 s (the ceiling) for the last retry, and the transaction
-        // ends one window later: three retries, as without the policy.
+        for _ in 0..crate::APS_ACK_RETRIES {
+            advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US - 1);
+            assert!(aps.age_ack_table().is_empty(), "not before apscAckWaitDuration");
+            advance_aps_clock(&mut aps, 1);
+            let due = aps.age_ack_table();
+            assert_eq!(due.len(), 1, "retried after apscAckWaitDuration");
+            retries += 1;
+        }
         advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
-        assert_eq!(due(&mut aps), (true, true));
-        advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
-        assert_eq!(due(&mut aps), (false, true));
+        assert!(aps.age_ack_table().is_empty(), "no fourth retry");
         assert_eq!(retries, 3);
         assert_eq!(aps.consecutive_ack_failures(), 1);
-    }
-
-    /// `adaptive-policy`: an ACK that answers a retry is not a sample (it
-    /// cannot tell which copy it answers), so the destination keeps the
-    /// longer wait it backed off to until a first transmission is answered.
-    #[test]
-    #[cfg(feature = "adaptive-policy")]
-    fn an_ack_after_a_retry_keeps_the_backed_off_wait() {
-        use crate::round_trip::MIN_ACK_WAIT_US;
-        const PEER: u16 = 0x4444;
-        let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
-        assert!(aps.register_ack_pending(0x41, PEER, &[0xAA]).is_some(), "a free ACK slot");
-        advance_aps_clock(&mut aps, 40_000);
-        assert!(aps.confirm_ack(PEER, 0x41));
-        assert!(aps.age_ack_table().is_empty());
-
-        assert!(aps.register_ack_pending(0x42, PEER, &[0xAA]).is_some(), "a free ACK slot");
-        advance_aps_clock(&mut aps, MIN_ACK_WAIT_US);
-        assert_eq!(aps.age_ack_table().len(), 1, "retried");
-        advance_aps_clock(&mut aps, 10_000);
-        assert!(aps.confirm_ack(PEER, 0x42), "the retry is answered");
-        assert!(aps.age_ack_table().is_empty());
-
-        assert!(aps.register_ack_pending(0x43, PEER, &[0xAA]).is_some(), "a free ACK slot");
-        advance_aps_clock(&mut aps, MIN_ACK_WAIT_US);
-        assert!(aps.age_ack_table().is_empty(), "backed off to 1 s");
-        advance_aps_clock(&mut aps, MIN_ACK_WAIT_US);
-        assert_eq!(aps.age_ack_table().len(), 1);
     }
 
     /// `adaptive-policy`: an acknowledged unicast that runs out of retries

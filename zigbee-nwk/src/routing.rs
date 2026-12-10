@@ -995,6 +995,11 @@ impl BtrTable {
     #[must_use = "the table is only built"]
     pub fn new() -> Self { Self { entries: array::from_fn(|_| BtrEntry::empty()) } }
 
+    /// How many entries are live.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn occupied(&self) -> usize { self.entries.iter().filter(|entry| entry.active).count() }
+
     /// Record a broadcast (must call after `is_duplicate` check).
     ///
     /// Returns `false` when the table is full. A live entry is never evicted

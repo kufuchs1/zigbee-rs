@@ -31,12 +31,13 @@ ncp-capacity = ["router"]
 # parent learns each child's poll interval from its Data Requests
 # (`poll_estimate`). Off by default: images without it are unchanged.
 adaptive-indirect = ["router"]
-# Coordinator policies within Zigbee PRO (`policy`): many-to-one Route
+# Coordinator policies within Zigbee PRO (`adaptive`): many-to-one Route
 # Requests paced by route errors, delivery failures and Route Record
 # activity between the host's least and most interval; every source route
-# over a link a Network Status reports broken is invalidated; a token
-# bucket for host-originated broadcasts; a fair share of the indirect queue
-# per sleepy child. Off by default: images without it are unchanged.
+# over a link that Network Status reports broken twice within 30 s is
+# invalidated; host-originated broadcasts refused only near a full broadcast
+# table (EZSP NEW_BROADCAST_ENTRY_THRESHOLD); a fair share of the indirect
+# queue per sleepy child. Off by default: images without it are unchanged.
 adaptive-policy = ["adaptive-indirect"]
 # Compact coordinator NCP tables (address map 256, 64 neighbors with 32
 # children, 64 source routes, 64 replay floors) for parts with less RAM.
