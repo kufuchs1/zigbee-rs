@@ -83,6 +83,7 @@ compile_error!("efr32s2-hal: `isr-ack` firmware needs the `rt` feature");
 use crate::{
     clock::{HFXO_HZ, enable_radio_clocks},
     delay::{Deadline, cycles, enable_cycle_counter, spin_cycles, us_to_cycles},
+    power::die_temperature_centi_celsius,
 };
 use core::{
     cell::UnsafeCell,
@@ -333,6 +334,19 @@ const CACHED_LOCK_US: u32 = 40;
 
 /// Settling of the LO path after the RSM reached a warm state.
 const WARM_SETTLE_US: u32 = 50;
+
+/// Die-temperature change (0.01 °C) after which the cached `VCOTUNING`
+/// codes are searched again ([`vco_codes_stale`]).
+///
+/// RAIL's sequencer calibrates the VCO capacitor bank at every warm-up; this
+/// driver reuses the code it found last on a channel while the closed loop
+/// still locks with it, which keeps the Imm-Ack turnaround short. The loop
+/// absorbs the VCO's temperature drift with its control voltage, so a code
+/// found at another temperature still locks but leaves the loop off the
+/// middle of its range. A fresh search once the die has moved by this much
+/// keeps the operating point where RAIL's per-warm-up calibration puts it,
+/// at the cost of one search (under 0.1 ms) per channel and direction.
+const VCO_RECAL_CENTI_C: u16 = 500;
 
 /// `BUFC.EN` offset.
 const BUFC_EN: u32 = 0x04;
@@ -746,6 +760,7 @@ impl Token {
             cca_threshold_dbm: DEFAULT_CCA_THRESHOLD_DBM,
             channel:           11,
             fcal:              [[0; 2]; 16],
+            fcal_centi_c:      die_temperature_centi_celsius(),
             power_ddbm:        0,
             rng:               seed(),
             rx_enabled:        false,
@@ -796,6 +811,9 @@ pub struct Radio {
     channel:           u8,
     /// Last good `VCOTUNING` per channel, `[rx, tx]`; 0 = not calibrated.
     fcal:              [[u16; 2]; 16],
+    /// The die temperature (0.01 °C) since which [`Self::fcal`] has been
+    /// filled ([`Radio::age_vco_codes`]).
+    fcal_centi_c:      i16,
     /// The applied TX power in deci-dBm.
     power_ddbm:        i16,
     /// xorshift state of [`Radio::next_random`].
@@ -820,6 +838,18 @@ impl Radio {
         }
         #[cfg(not(feature = "isr-ack"))]
         AckStats::default()
+    }
+
+    /// Drop the cached `VCOTUNING` codes once the die temperature has moved
+    /// by [`VCO_RECAL_CENTI_C`] since they were found: the next warm-up on
+    /// each channel searches again, as RAIL calibrates the VCO at every
+    /// warm-up.
+    fn age_vco_codes(&mut self) {
+        let now = die_temperature_centi_celsius();
+        if vco_codes_stale(self.fcal_centi_c, now) {
+            self.fcal = [[0; 2]; 16];
+            self.fcal_centi_c = now;
+        }
     }
 
     /// Load `frame` (at most [`MAX_FRAME`] bytes) and start transmitting it
@@ -852,6 +882,7 @@ impl Radio {
         chip::seq_arm(Warm::TxPd);
         // SAFETY: `RAC.CMD`, a radio register.
         unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_TXEN) }
+        self.age_vco_codes();
         let warmed = self
             .fcal_slot(1)
             .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot));
@@ -1370,6 +1401,7 @@ impl Radio {
         chip::seq_arm(Warm::Rx);
         // SAFETY: `RAC.RXENSRCEN`, a radio register.
         unsafe { write(REGS.rac + RAC_RXENSRCEN, RAC_SWRXEN) }
+        self.age_vco_codes();
         let Some(slot) = self.fcal_slot(0) else { return Err(Error::InvalidChannel) };
         let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot);
         if result.is_err() {
@@ -1842,6 +1874,10 @@ extern "C" fn FRC() { isr_ack::on_frc_interrupt(); }
 #[cfg(all(feature = "isr-ack", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
 extern "C" fn TIMER0() { isr_ack::on_timer_interrupt(); }
+
+/// Whether `VCOTUNING` codes found at the die temperature `calibrated` are
+/// to be searched again at `now` (both in 0.01 °C, [`VCO_RECAL_CENTI_C`]).
+const fn vco_codes_stale(calibrated: i16, now: i16) -> bool { calibrated.abs_diff(now) >= VCO_RECAL_CENTI_C }
 
 /// LO-counter target for the programmed channel, matching the hardware's
 /// `SYNTH.LOCNTTARGET` at `NUMCYCLE = 4`: `(FREQ ± IFFREQ) >> 13`.
@@ -2360,6 +2396,42 @@ mod tests {
         assert!(chip::TX_POWER.is_sorted_by(|left, right| left.0 < right.0), "TX_POWER is sorted by level");
     }
 
+    /// The value `INIT` programs into the register at `address`.
+    #[cfg(feature = "efr32mg24")]
+    fn init_value(address: u32) -> Option<u32> {
+        chip::INIT.iter().find(|entry| entry.0 == address).map(|entry| entry.1)
+    }
+
+    #[test]
+    #[cfg(all(feature = "efr32mg24", not(feature = "hfxo-39mhz")))]
+    fn xg24_38m4_phy_is_the_stock_pmg24_one() {
+        // The SDK 2026.6 / stock EmberZNet 9.1 (Dongle-PMG24) values of the
+        // three words that changed since GSDK 4.5.0.
+        assert_eq!(init_value(0xB800_C030), Some(0xF800_07D0), "AGC.CTRL4");
+        assert_eq!(init_value(0xB800_C054), Some(0x0030_2251), "AGC.GAINRANGE");
+        let lnamixtrim4 = init_value(0xB802_0110);
+        // The PHY's bits; the kept bits stay the captured die's.
+        assert_eq!(lnamixtrim4.map(|value| value & !0x000F_FF00), Some(0x4100_0002), "RAC.LNAMIXTRIM4");
+        #[cfg(feature = "efr32mg24-pa20")]
+        assert_eq!(lnamixtrim4, Some(0x4109_E702));
+        #[cfg(feature = "efr32mg24-pa10")]
+        assert_eq!(lnamixtrim4, Some(0x4109_2402));
+        // Unchanged words around them.
+        assert_eq!(init_value(0xB800_C02C), Some(0x5140_7543), "AGC.CTRL3");
+        assert_eq!(init_value(0xB800_C06C), Some(0x0000_0740), "AGC.GAINSTEPLIM0");
+    }
+
+    #[test]
+    #[cfg(all(feature = "efr32mg24", feature = "hfxo-39mhz"))]
+    fn xg24_39mhz_phy_keeps_the_captured_values() {
+        assert_eq!(init_value(0xB800_C030), Some(0xF800_0FA0), "AGC.CTRL4");
+        assert_eq!(init_value(0xB800_C054), Some(0x0030_3151), "AGC.GAINRANGE");
+        #[cfg(feature = "efr32mg24-pa20")]
+        assert_eq!(init_value(0xB802_0110), Some(0x3109_E702), "RAC.LNAMIXTRIM4");
+        #[cfg(feature = "efr32mg24-pa10")]
+        assert_eq!(init_value(0xB802_0110), Some(0x3109_2402), "RAC.LNAMIXTRIM4");
+    }
+
     #[test]
     #[cfg(feature = "efr32mg24-pa20")]
     fn xg24_hp_power_table() {
@@ -2426,6 +2498,19 @@ mod tests {
                 synth_freq(channel)
             );
         }
+    }
+
+    #[test]
+    fn vco_codes_age_with_the_die_temperature() {
+        // 25.00 °C: unchanged, within 4.99 °C either way, then stale.
+        assert!(!vco_codes_stale(2_500, 2_500));
+        assert!(!vco_codes_stale(2_500, 2_999));
+        assert!(!vco_codes_stale(2_500, 2_001));
+        assert!(vco_codes_stale(2_500, 3_000));
+        assert!(vco_codes_stale(2_500, 2_000));
+        // A cold start far below the first reading, and the extremes.
+        assert!(vco_codes_stale(-27_315, 2_500));
+        assert!(vco_codes_stale(i16::MIN, i16::MAX));
     }
 
     #[test]

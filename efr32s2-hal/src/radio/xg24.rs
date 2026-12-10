@@ -41,17 +41,21 @@
 //!   `RACTX10DBM`: only the 20 dBm PA is usable) and is never written here.
 //!
 //! Crystal: the BRD4187A capture is at 39 MHz (feature `hfxo-39mhz`). The
-//! 38.4 MHz table (feature `hfxo-38m4hz`, SONOFF Dongle-M) differs only in
-//! the 21 registers in which GSDK's `sl_rail_ieee802154_config_38M4Hz.c`
-//! differs from the 39 MHz file ([`XTAL`]). That GSDK configuration is
-//! byte-identical (304 of 304 configuration words, plus the `phyInfo`
-//! words) to the one inside the stock Dongle-M `EmberZNet` 7.4.5 image. The
-//! per-channel `SRCRATIO2`/`DIGMIXFREQ` are not stored in either: RAIL
-//! computes them per channel, and [`channel_words`] reproduces that
-//! computation (exact on all 16 channels of the 39 MHz silicon). The
-//! 38.4 MHz path has **not run on our stack** (first HIL pending): it also
-//! carries the 39 MHz B220 die's runtime trims ([`PaPhy`]). An xG24 build
-//! that selects neither crystal feature keeps [`SUPPORTED`] `false`.
+//! 38.4 MHz table (feature `hfxo-38m4hz`, SONOFF Dongle-PMG24 and Dongle-M)
+//! differs only in the registers in which the 38.4 MHz configuration
+//! differs from the 39 MHz one ([`XTAL`]). GSDK 4.5.0's
+//! `sl_rail_ieee802154_config_38M4Hz.c` is byte-identical (304 of 304
+//! configuration words, plus the `phyInfo` words) to the one inside the
+//! stock Dongle-M `EmberZNet` 7.4.5 image; the 38.4 MHz table follows the
+//! newer Simplicity SDK 2026.6 configuration, which the stock `EmberZNet`
+//! 9.1 image of the Dongle-PMG24 runs (three AGC/LNA words differ, see
+//! [`XTAL`]). The per-channel `SRCRATIO2`/`DIGMIXFREQ` are not stored in
+//! either: RAIL computes them per channel, and [`channel_words`] reproduces
+//! that computation (exact on all 16 channels of the 39 MHz silicon). The
+//! 38.4 MHz path runs one Dongle-PMG24's network (first hardware run
+//! 2026-12-04); it carries the 39 MHz B220 die's runtime trims ([`PaPhy`]).
+//! An xG24 build that selects neither crystal feature keeps [`SUPPORTED`]
+//! `false`.
 //!
 //! PA variants: the HP PA (`efr32mg24-pa20`, BRD4187A, B220) and the MP PA
 //! (`efr32mg24-pa10`, EK2703A, B210) were each captured on one die. They
@@ -69,6 +73,14 @@
 //! - `FRC.TRAILRXDATA` is overridden after the table (RSSI trailer byte).
 //! - `MODEM.IRCALCOEFWR0/1` are replaced by the per-die DEVINFO word at
 //!   [`DEVINFO_IRCAL`] when it is programmed (RAIL writes that word).
+//! - Registers RAIL owns at run time keep the silicon's value, not the PHY
+//!   configuration's: `FRC.CTRL` bit 18 and `FRC.WCNTCMP0` (`0xFF`),
+//!   `RAC.SYNTHREGCTRL.CHPLDOVREFTRIM` (2; the configuration writes 4), the
+//!   RSSI shift of `AGC.CTRL0` (38 = 28 less the PHY's -10 dB RSSI offset, as
+//!   RAIL computes it with no board offset), and the bits the configuration's
+//!   AND records keep in `SYNTH.LPFCTRL2RX/TX`, `RAC.IFADCTRIM0`, `RAC.SYTRIM1`
+//!   and `RAC.LNAMIXTRIM4` (the captured die's). Every other register both
+//!   write holds the configuration's value.
 
 use super::{
     AnalogState,
@@ -93,11 +105,11 @@ use core::ptr::{read_volatile, with_exposed_provenance};
 ///
 /// - `hfxo-39mhz`: tables captured on the silicon and hardware-verified, the 20
 ///   dBm (HP) PA on the BRD4187A and the 10 dBm (MP) PA on the EK2703A;
-/// - `hfxo-38m4hz` (Dongle-M): the GSDK/stock-`EmberZNet` 38.4 MHz PHY with
-///   RAIL's per-channel words ([`channel_words`]) and the 39 MHz B220 die's
-///   runtime trims. **First HIL pending**: raw TX/RX, ACK, output and CTUNE
-///   offset against the stock image on a real unit (platform guide, hardware
-///   gates).
+/// - `hfxo-38m4hz` (Dongle-PMG24, Dongle-M): the SDK/stock-`EmberZNet` 38.4 MHz
+///   PHY with RAIL's per-channel words ([`channel_words`]) and the 39 MHz B220
+///   die's runtime trims. It runs a Dongle-PMG24's network; output power,
+///   sensitivity and CTUNE offset against the stock image on the same unit are
+///   not measured yet (platform guide, hardware gates).
 ///
 /// Any other xG24 build fails `Token::init` with `Unsupported` before
 /// touching the radio.
@@ -157,6 +169,8 @@ pub(super) const LOCNT_FCALRUNCLKEN: u32 = 1 << 11;
 /// columns are the RAIL values read on every channel.
 #[cfg(feature = "hfxo-39mhz")]
 pub(super) const XTAL: XtalPhy = XtalPhy {
+    agc_ctrl4:        0xF800_0FA0,
+    agc_gainrange:    0x0030_3151,
     agc_gainsteplim0: 0x0000_06C0,
     antswctrl1:       0x0006_9069,
     cf:               0x0000_0002,
@@ -166,6 +180,7 @@ pub(super) const XTAL: XtalPhy = XtalPhy {
         0x24672, 0x24544, 0x24418, 0x242ED,
     ],
     iffreq:           0x0010_47F1,
+    lnamixtrim4:      0x3100_0002,
     srcratio:         [
         0x3C29, 0x3C49, 0x3C69, 0x3C89, 0x3CA9, 0x3CC9, 0x3CE9, 0x3D09, 0x3D29, 0x3D49, 0x3D69, 0x3D89, 0x3DA9, 0x3DC9,
         0x3DE9, 0x3E09,
@@ -173,21 +188,28 @@ pub(super) const XTAL: XtalPhy = XtalPhy {
     txbr:             0x00F0_0249,
 };
 
-/// 38.4 MHz (SONOFF Dongle Max, Dongle-M): GSDK 4.5.0 `config_38M4Hz`
-/// values, equal to the RAIL configuration of the stock Dongle-M `EmberZNet`
-/// 7.4.5 image; per-channel columns from [`channel_words`] with that
-/// configuration's `phyInfo` (`src2Denominator` 60 MHz) and `MODEM.CF`
-/// (`DEC0` = 0: decimation 3). Not run on our stack yet.
+/// 38.4 MHz (SONOFF Dongle-PMG24, Dongle Max, Dongle-M): the Simplicity
+/// SDK 2026.6 `config_38M4Hz` values, which are those of the stock
+/// `EmberZNet` 9.1 image of the Dongle-PMG24 (decoded from its RAIL channel
+/// configuration: 207 of 207 registers equal). They differ from GSDK 4.5.0
+/// (the stock Dongle-M `EmberZNet` 7.4.5 image) only in the AGC's
+/// `CTRL4.PERIODRFPKD` and `GAINRANGE`, and in the configured bits of
+/// `RAC.LNAMIXTRIM4` ([`XtalPhy::lnamixtrim4`]). Per-channel columns from
+/// [`channel_words`] with that configuration's `phyInfo` (`src2Denominator`
+/// 60 MHz) and `MODEM.CF` (`DEC0` = 0: decimation 3).
 #[cfg(not(feature = "hfxo-39mhz"))]
 pub(super) const XTAL: XtalPhy = {
     let (srcratio, digmixfreq) = channel_words(38_400_000, 0x4911, 60_000_000, 3);
     XtalPhy {
+        agc_ctrl4: 0xF800_07D0,
+        agc_gainrange: 0x0030_2251,
         agc_gainsteplim0: 0x0000_0740,
         antswctrl1: 0x0006_AAAA,
         cf: 0x0000_0008,
         chfcoe: [0x0BFF_E7E6, 0x000A_A1CD, 0x006A_06BD, 0x004D_B05E, 0x0E42_027D, 0x0222_B6A5, 0x34B2_25FF],
         digmixfreq,
         iffreq: 0x0010_4911,
+        lnamixtrim4: 0x4100_0002,
         srcratio,
         txbr: 0x00FF_0264,
     }
@@ -248,6 +270,10 @@ const PA: PaPhy = PaPhy {
 /// [`PaPhy::ircal`] (RAIL does on the HP part only).
 pub(super) const DEVINFO_IRCAL_APPLIES: bool = cfg!(not(feature = "efr32mg24-pa10"));
 
+/// The bits of `RAC.LNAMIXTRIM4` that no PHY configuration writes (its
+/// records keep them): RAIL's runtime values of the captured die.
+const LNAMIXTRIM4_DIE: u32 = 0x000F_FF00;
+
 /// `MODEM.SRCCHF`: the sample rate converter of the channel filter.
 const MODEM_SRCCHF: u32 = 0xB801_411C;
 
@@ -282,11 +308,11 @@ pub(super) const INIT: &[(u32, u32)] = &[
     (0xB800_C024, 0x0000_4300),           // AGC.CTRL1
     (0xB800_C028, 0x03B3_80EC),           // AGC.CTRL2
     (0xB800_C02C, 0x5140_7543),           // AGC.CTRL3
-    (0xB800_C030, 0xF800_0FA0),           // AGC.CTRL4
+    (0xB800_C030, XTAL.agc_ctrl4),        // AGC.CTRL4 (crystal)
     (0xB800_C034, 0x0000_4000),           // AGC.CTRL5
     (0xB800_C038, 0x0007_AAA8),           // AGC.CTRL6
     (0xB800_C044, 0x0000_022E),           // AGC.MANGAIN
-    (0xB800_C054, 0x0030_3151),           // AGC.GAINRANGE
+    (0xB800_C054, XTAL.agc_gainrange),    // AGC.GAINRANGE (crystal)
     (0xB800_C058, 0xE60D_000E),           // AGC.AGCPERIOD0
     (0xB800_C05C, 0x0000_002A),           // AGC.AGCPERIOD1
     (0xB800_C060, 0x0D0C_0B08),           // AGC.HICNTREGION0
@@ -403,7 +429,7 @@ pub(super) const INIT: &[(u32, u32)] = &[
     (0xB802_0104, 0x0000_0150), // RAC.LNAMIXTRIM1 (RF path 1)
     (0xB802_0108, 0x5450_43D0),           // RAC.LNAMIXTRIM2
     (0xB802_010C, PA.lnamixtrim3),        // RAC.LNAMIXTRIM3 (die)
-    (0xB802_0110, PA.lnamixtrim4),        // RAC.LNAMIXTRIM4 (die)
+    (0xB802_0110, lnamixtrim4()),         // RAC.LNAMIXTRIM4 (die and crystal)
     #[cfg(feature = "efr32mg24-pa10")]
     (0xB802_0120, 0x0000_00A4), // RAC.PATRIM0 (MP PA)
     (0xB802_0124, 0x0003_4373),           // RAC.PATRIM1
@@ -777,6 +803,11 @@ const RAC_SEQIF_HELD: u32 = RAC_SEQIF_RXWARM | RAC_SEQIF_TXWARM | RAC_SEQIF_TXPD
 /// 4.5.0 `rail_util_built_in_phys/efr32xg24`: the 38.4 and 39 MHz tables
 /// differ in exactly these).
 pub(super) struct XtalPhy {
+    /// `AGC.CTRL4` (`PERIODRFPKD` 4000 in the GSDK 4.5.0 PHY, 2000 in the
+    /// SDK 2026.6 one).
+    agc_ctrl4:        u32,
+    /// `AGC.GAINRANGE`.
+    agc_gainrange:    u32,
     /// `AGC.GAINSTEPLIM0`.
     agc_gainsteplim0: u32,
     /// `MODEM.ANTSWCTRL1`.
@@ -789,6 +820,10 @@ pub(super) struct XtalPhy {
     digmixfreq:       [u32; 16],
     /// `SYNTH.IFFREQ`.
     iffreq:           u32,
+    /// The bits of `RAC.LNAMIXTRIM4` the PHY configures (outside
+    /// [`LNAMIXTRIM4_DIE`]): `0x31..02` in the GSDK 4.5.0 PHY (and the
+    /// 39 MHz captures), `0x41..02` in the SDK 2026.6 one.
+    lnamixtrim4:      u32,
     /// `MODEM.SRCCHF.SRCRATIO2` per channel 11..=26.
     srcratio:         [u16; 16],
     /// `MODEM.TXBR`.
@@ -816,7 +851,8 @@ pub(super) struct PaPhy {
     lnamixtrim0:      u32,
     /// `RAC.LNAMIXTRIM3` (die).
     lnamixtrim3:      u32,
-    /// `RAC.LNAMIXTRIM4` (die).
+    /// `RAC.LNAMIXTRIM4` as RAIL left it on the captured die; only its
+    /// [`LNAMIXTRIM4_DIE`] bits are used ([`lnamixtrim4`]).
     lnamixtrim4:      u32,
     /// `SYNTH.LPFCTRL2RX` (die).
     lpfctrl2rx:       u32,
@@ -892,6 +928,10 @@ pub(super) const fn channel_words(
     }
     (src, mix)
 }
+
+/// `RAC.LNAMIXTRIM4`: the captured die's [`LNAMIXTRIM4_DIE`] bits with the
+/// crystal's PHY bits ([`XtalPhy::lnamixtrim4`]).
+const fn lnamixtrim4() -> u32 { (PA.lnamixtrim4 & LNAMIXTRIM4_DIE) | (XTAL.lnamixtrim4 & !LNAMIXTRIM4_DIE) }
 
 /// `SYNTH.FREQ` word of an O-QPSK channel (same formula as `synth_freq`).
 #[cfg_attr(all(feature = "hfxo-39mhz", not(test)), expect(dead_code, reason = "only `channel_words` uses it"))]

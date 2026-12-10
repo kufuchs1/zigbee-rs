@@ -43,7 +43,8 @@ work:
 - releases the radio state machine (RSM) SEQIF hand-shakes;
 - writes the per-state analog values (idle/RX/TX);
 - calibrates the VCO with the SYNTH LO counter, caching the result per
-  channel.
+  channel and searching again once the die temperature has moved by 5 °C
+  (RAIL's sequencer calibrates at every warm-up).
 
 The sequencer microcode is therefore not needed. The cost is CPU time during
 warm-up, about 82 µs from idle to RX.
@@ -79,12 +80,13 @@ See [Radio](#radio-captured-xg24-tables),
 Not proven on hardware (upstream's validation record, commit `09c8223`):
 
 - **38.4 MHz crystal (20 dBm PA)**: the radio is enabled (`hfxo-38m4hz`)
-  with GSDK's 38.4 MHz 802.15.4 configuration byte for byte and RAIL's
-  per-channel words. A first partial run on a SONOFF Dongle-M received and
-  decrypted NWK-secured frames; transmission to a device, the output and
-  the CTUNE offset are not yet measured, and the table still carries the
-  39 MHz B220 die's runtime trims. An xG24 build that names no crystal
-  keeps the radio `Unsupported`.
+  with the Simplicity SDK 2026.6 38.4 MHz 802.15.4 configuration (that of
+  the stock EmberZNet 9.1 image of the SONOFF Dongle-PMG24) and RAIL's
+  per-channel words. A SONOFF Dongle-PMG24 runs a home network with it
+  (pmg24_rust, first run 2026-12-04); the output power, the sensitivity
+  and the CTUNE offset are not yet measured against the stock image, and
+  the table still carries the 39 MHz B220 die's runtime trims. An xG24
+  build that names no crystal keeps the radio `Unsupported`.
 - **Power**: EM2 and the DC-DC converter are untested.
 
 ### HAL: what changes on xG24
@@ -195,6 +197,7 @@ summaries are in `tools/efr32s2-lab/captures/xg24-brd4187a`.
 | HP PA | RAIL's 29 levels from −24.9 to +20.0 dBm. `RAC.PACTRL` = slice<<12 \| power<<4 (+ bit 10 in TX). `MODEM.RAMPLEV` = the DEVINFO byte of the slice (`0x0FE0_8250..5B`, `D6..D0` on this die). |
 | PA power-up | RAIL's order, sampled on the target: see the PA current fix below |
 | RSSI | offset −50 dB: RAIL reports `floor(FRAMERSSI/4) − 50`, and the driver's trailer RSSI matches |
+| LQI | EmberZNet registers RAIL's 802.15.4 RSSI→LQI map: 0 below −99 dBm, 255 from −36 dBm, `(RSSI + 100) · 4` in between. The stack's own LQI stays linear over −100..−20 dBm (`zigbee_mac::lqi::from_rssi_dbm`, NWK link costs); `lqi::to_rail_scale` converts it losslessly for EmberZNet-compatible host interfaces |
 | IR calibration | DEVINFO `0x0FE0_8248/824C` → `MODEM.IRCALCOEFWR0/1` (0x80FBFFEF on this die) |
 | `RAC.RFLOCK0` | `0x0006_0000` is set at boot (0 and 10 dBm PAs locked on this part); the driver never writes it |
 
@@ -218,10 +221,21 @@ which GSDK's `…_38M4Hz.c` differs from the 39 MHz file. Evidence for it:
   silicon exactly, and GSDK's channel-11 words at both crystals. The
   earlier proportional scaling was within one LSB.
 
-**It has not run on silicon**, and it carries the 39 MHz B220 die's
-runtime trims (below). The first run on a Dongle-M must compare raw TX/RX,
-ACKs, output and the CTUNE offset against the stock image, and capture
-RAIL's per-state values at 38.4 MHz to confirm the shared analog states.
+**SDK 2026.6.** The stock EmberZNet 9.1 image of the Dongle-PMG24
+(Simplicity SDK 2026.6) holds a newer configuration: its RAIL channel
+configuration for 2.4 GHz O-QPSK at 38.4 MHz, decoded from the image,
+equals SDK 2026.6's `config_38M4Hz` on all 207 registers and differs from
+GSDK 4.5.0 in `AGC.CTRL4` (`PERIODRFPKD` 4000 → 2000, `0xF80007D0`),
+`AGC.GAINRANGE` (`0x00302251`) and the configured bits of
+`RAC.LNAMIXTRIM4` (`0x41…02`). The 38.4 MHz table takes those three
+words; the 39 MHz table keeps its captured values. Every other register
+that both the table and that configuration write holds the
+configuration's value, except the run-time ones listed in `xg24.rs`.
+
+**On silicon** the 38.4 MHz build runs a Dongle-PMG24's network; it
+carries the 39 MHz B220 die's runtime trims (below). Still open: output
+power, sensitivity and the CTUNE offset against the stock image on the
+same unit, and RAIL's per-state values at 38.4 MHz.
 
 **Die-specific values.** RAIL computes some trims at run time:
 `SYNTH.LPFCTRL2RX/TX`, `RAC.IFADCTRIM0`, `LNAMIXTRIM4`, `SYTRIM1`,
@@ -375,7 +389,8 @@ built for `brd2703a`:
 
 - the 10 dBm tables on an RF-BM-MG24B1 (A410) or any other MP die;
 - MP TX current (the EK2703A has no AEM);
-- the 38.4 MHz tables (Dongle-M);
+- the 38.4 MHz tables' output power, sensitivity and CTUNE offset against
+  the stock image (they run a Dongle-PMG24's network);
 - CCA against a jammer (the Routers' CSMA ran without failure);
 - EM2 and DC-DC;
 - end-device children and Frame Pending through an xG24 Router (the EK2703A
