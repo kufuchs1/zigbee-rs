@@ -17,7 +17,7 @@ pub const LINK_STATUS_PERIOD_SECS: u16 = 15;
 
 /// Maximum number of neighbors we track.
 #[cfg(feature = "router")]
-pub const MAX_NEIGHBORS: usize = crate::ncp_capacity_tier(32, 96, 64);
+pub const MAX_NEIGHBORS: usize = crate::ncp_capacity_tier(32, 160, 64);
 /// Maximum number of neighbors we track: an end device's small cache.
 #[cfg(not(feature = "router"))]
 pub const MAX_NEIGHBORS: usize = 8;

@@ -2750,36 +2750,46 @@ mod tests {
 
         #[test]
         fn tables_have_the_coordinator_ncp_capacities() {
-            assert_eq!(neighbor::MAX_NEIGHBORS, 96);
+            assert_eq!(neighbor::MAX_NEIGHBORS, 160);
             assert_eq!(address_map::MAX_ADDRESS_MAP_ENTRIES, 512);
-            assert_eq!(routing::MAX_SOURCE_ROUTES, 128);
-            assert_eq!(indirect::MAX_INDIRECT, 16);
-            assert_eq!(security::MAX_FRAME_COUNTER_ENTRIES, 128);
-            // 64 children plus room for router neighbors; every neighbor (and a
-            // margin) has an NWK replay floor that is never displaced.
-            assert_eq!(nib::Nib::new().max_children, 64);
-            const { assert!(neighbor::MAX_NEIGHBORS >= 64 + 32) };
+            assert_eq!(routing::MAX_SOURCE_ROUTES, 256);
+            assert_eq!(indirect::MAX_INDIRECT, 32);
+            assert_eq!(routing::MAX_BTR, 32);
+            assert_eq!(security::MAX_FRAME_COUNTER_ENTRIES, 192);
+            // 128 children plus room for 32 router neighbors; every neighbor
+            // (and a margin) has an NWK replay floor that is never displaced.
+            assert_eq!(nib::Nib::new().max_children, 128);
+            const { assert!(neighbor::MAX_NEIGHBORS >= 128 + 32) };
             const { assert!(security::MAX_FRAME_COUNTER_ENTRIES > neighbor::MAX_NEIGHBORS) };
+            // What bellows asks for (`CONFIG_SOURCE_ROUTE_TABLE_SIZE` 200).
+            const { assert!(routing::MAX_SOURCE_ROUTES >= 200) };
+        }
+
+        #[cfg(feature = "adaptive-indirect")]
+        #[test]
+        fn every_child_has_a_poll_estimate() {
+            assert_eq!(crate::poll_estimate::MAX_TRACKED, 128);
+            const { assert!(crate::poll_estimate::MAX_TRACKED >= 128) };
         }
 
         #[test]
-        fn the_neighbor_table_holds_64_children_and_32_routers() {
+        fn the_neighbor_table_holds_128_children_and_32_routers() {
             let mut table = neighbor::Table::new();
             for index in (0_u16..).take(neighbor::MAX_NEIGHBORS) {
                 let [lo, hi] = index.to_le_bytes();
                 let mut entry = neighbor::Entry::new_from_annce(ShortAddress::new(0x1000 + index), [
                     lo, hi, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5,
                 ]);
-                entry.relationship = if index < 64 { Relationship::Child } else { Relationship::Sibling };
+                entry.relationship = if index < 128 { Relationship::Child } else { Relationship::Sibling };
                 assert!(table.add_or_update(entry).is_ok(), "slot {index}");
             }
             assert_eq!(table.len(), neighbor::MAX_NEIGHBORS);
-            assert_eq!(table.children().count(), 64);
-            assert!(table.find_by_short(ShortAddress::new(0x1000 + 95)).is_some());
+            assert_eq!(table.children().count(), 128);
+            assert!(table.find_by_short(ShortAddress::new(0x1000 + 159)).is_some());
         }
 
         #[test]
-        fn the_source_route_cache_keeps_128_destinations() {
+        fn the_source_route_cache_keeps_256_destinations() {
             let mut table = routing::SourceRouteTable::new();
             for index in (0_u16..).take(routing::MAX_SOURCE_ROUTES) {
                 table.insert(ShortAddress::new(0x2000 + index), &[ShortAddress::new(index + 1)]);
@@ -2790,7 +2800,7 @@ mod tests {
         }
 
         #[test]
-        fn the_indirect_queue_buffers_16_frames() {
+        fn the_indirect_queue_buffers_32_frames() {
             let mut queue = indirect::Queue::new();
             for index in (0_u16..).take(indirect::MAX_INDIRECT) {
                 assert!(queue.enqueue(ShortAddress::new(0x3000 + index), &[0x41, 0x88]));

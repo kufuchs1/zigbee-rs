@@ -7912,11 +7912,19 @@ mod tests {
         assert_eq!(relay.mac.tx_history().len(), 1);
     }
 
-    /// Fill `nwk`'s RAM replay table with floors for sources `[1; 8]` ..
-    /// `[MAX; 8]` under the shared key.
+    /// The `index`-th source of [`fill_replay_table`]: its 16-bit number
+    /// (from 1) in the first two bytes, then `0x5E`, so that no table size
+    /// makes it collide with the test nodes' IEEE addresses.
+    fn replay_source(index: usize) -> IeeeAddress {
+        let [lo, hi] = index.truncate::<u16>().wrapping_add(1).to_le_bytes();
+        [lo, hi, 0x5E, 0x5E, 0x5E, 0x5E, 0x5E, 0x5E]
+    }
+
+    /// Fill `nwk`'s RAM replay table with floors for sources
+    /// `replay_source(0)` .. `replay_source(MAX - 1)` under the shared key.
     fn fill_replay_table(nwk: &mut NwkLayer<mock::Mac>) {
         for i in 0..MAX_FRAME_COUNTER_ENTRIES {
-            assert!(nwk.security.commit_frame_counter_for_key(&[i.truncate::<u8>().wrapping_add(1); 8], KEY_SEQ, 100));
+            assert!(nwk.security.commit_frame_counter_for_key(&replay_source(i), KEY_SEQ, 100));
         }
     }
 
@@ -7927,7 +7935,7 @@ mod tests {
         let mut router = secured_node(DeviceType::Router, ShortAddress::new(0x6666), DEST_IEEE);
         fill_replay_table(&mut router);
         for (short, ieee, relationship) in
-            [(0x0001, [1_u8; 8], Relationship::Parent), (0x0002, [2_u8; 8], Relationship::Child)]
+            [(0x0001, replay_source(0), Relationship::Parent), (0x0002, replay_source(1), Relationship::Child)]
         {
             let mut entry = neighbor::Entry::new_from_annce(ShortAddress::new(short), ieee);
             entry.relationship = relationship;
@@ -7938,11 +7946,7 @@ mod tests {
         // source was heard just now.
         router.tick_router_maintenance(u16::MAX);
         for i in 2..MAX_FRAME_COUNTER_ENTRIES {
-            assert!(router.security.commit_frame_counter_for_key(
-                &[i.truncate::<u8>().wrapping_add(1); 8],
-                KEY_SEQ,
-                101
-            ));
+            assert!(router.security.commit_frame_counter_for_key(&replay_source(i), KEY_SEQ, 101));
         }
 
         // Nothing is evictable: the new source is refused as table-full, not
@@ -7952,8 +7956,8 @@ mod tests {
         assert_eq!(stats.replay_table_full, 1);
         assert_eq!(stats.replay_rejections, 0);
         assert_eq!(stats.decrypt_successes, 0);
-        assert!(router.security.has_frame_counter_for_key(&[1; 8], KEY_SEQ));
-        assert!(router.security.has_frame_counter_for_key(&[2; 8], KEY_SEQ));
+        assert!(router.security.has_frame_counter_for_key(&replay_source(0), KEY_SEQ));
+        assert!(router.security.has_frame_counter_for_key(&replay_source(1), KEY_SEQ));
 
         // After the stale timeout the other sources become evictable and the
         // newcomer is admitted, still without touching the parent or child.
@@ -7961,8 +7965,8 @@ mod tests {
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_some());
         assert_eq!(router.rx_security_stats().decrypt_successes, 1);
         assert!(router.security.has_frame_counter_for_key(&ORIGIN_IEEE, KEY_SEQ));
-        assert!(router.security.has_frame_counter_for_key(&[1; 8], KEY_SEQ));
-        assert!(router.security.has_frame_counter_for_key(&[2; 8], KEY_SEQ));
+        assert!(router.security.has_frame_counter_for_key(&replay_source(0), KEY_SEQ));
+        assert!(router.security.has_frame_counter_for_key(&replay_source(1), KEY_SEQ));
 
         // The newcomer's floor is now authoritative: the same frame replays.
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
@@ -8026,9 +8030,9 @@ mod tests {
         assert_eq!(stats.decrypt_successes, 1);
         assert_eq!(stats.replay_table_full, 0);
         // The earliest-admitted other floor made room; the rest survive.
-        assert!(!device.security.has_frame_counter_for_key(&[1; 8], KEY_SEQ));
+        assert!(!device.security.has_frame_counter_for_key(&replay_source(0), KEY_SEQ));
         for i in 1..MAX_FRAME_COUNTER_ENTRIES {
-            assert!(device.security.has_frame_counter_for_key(&[i.truncate::<u8>().wrapping_add(1); 8], KEY_SEQ));
+            assert!(device.security.has_frame_counter_for_key(&replay_source(i), KEY_SEQ));
         }
         // The parent's floor is authoritative: the same frame now replays.
         assert!(block_on(device.process_incoming_nwk_frame(&on_air, 42)).is_none());

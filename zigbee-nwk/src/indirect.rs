@@ -6,14 +6,14 @@
 
 use crate::IndirectFrameKind;
 #[cfg(feature = "router")]
-use crate::ncp_capacity;
+use crate::ncp_capacity_tier;
 use heapless::Vec;
 use zigbee_types::ShortAddress;
 
 /// The most indirect transactions a router buffers for its sleeping
 /// children at once.
 #[cfg(feature = "router")]
-pub const MAX_INDIRECT: usize = ncp_capacity(8, 16);
+pub const MAX_INDIRECT: usize = ncp_capacity_tier(8, 32, 16);
 /// A device that parents no children buffers no indirect transaction.
 #[cfg(not(feature = "router"))]
 pub const MAX_INDIRECT: usize = 0;

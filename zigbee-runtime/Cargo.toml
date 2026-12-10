@@ -47,10 +47,11 @@ global-aps-counter = ["trust-center", "zigbee-aps/global-aps-counter"]
 # their rollover, in owner-chosen quiet moments (`pre_erase_step`), instead
 # of inside the store. Off by default: images without it are unchanged.
 journal-pre-erase = []
-# Coordinator network co-processor capacity (ZRHP spec 8.2/8.9): 256 Trust
-# Center devices and APS link keys, a 512-entry address map, 96 neighbors
-# with 64 persisted children (1 024-byte child-journal slots), a 128-entry
-# source-route cache, 16 indirect frames, a 64-entry ESP Frame Pending table,
+# Coordinator network co-processor capacity (ZRHP spec 8.2/8.9): 320 Trust
+# Center devices, 256 APS link keys, a 512-entry address map, 160 neighbors
+# with 128 persisted children (2 048-byte child-journal slots; the 1 024-byte
+# slots of the earlier 64 are still read), a 256-entry source-route cache, 32
+# indirect frames, a 64-entry ESP Frame Pending table,
 # and Trust Center journal record version 6 (16-bit device count, at most 32
 # removal intents) with the streamed multi-slot journal
 # `trust_center_stream::TrustCenterStreamJournal`. Needs the global APS

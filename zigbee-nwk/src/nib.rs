@@ -237,7 +237,7 @@ impl Nib {
             depth: 0,
             max_depth: 15,
             max_routers: 5,
-            max_children: const { crate::ncp_capacity_tier(20, 64, 32).truncate() },
+            max_children: const { crate::ncp_capacity_tier(20, 128, 32).truncate() },
             update_id: 0,
             // Factory-new: no authoritative network update state is held.
             update_id_valid: false,

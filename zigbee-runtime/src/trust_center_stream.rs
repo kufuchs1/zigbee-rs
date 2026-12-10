@@ -1,7 +1,7 @@
 //! Streamed multi-slot Trust Center device journal (`ncp-capacity`).
 //!
-//! The coordinator NCP keeps up to 256 Trust Center devices (ZRHP spec 8.9).
-//! A full version-6 snapshot is about 19.9 KiB, so it cannot use the
+//! The coordinator NCP keeps up to 320 Trust Center devices (ZRHP spec 8.9).
+//! A full snapshot is 24 710 bytes (24.1 KiB), so it cannot use the
 //! single-slot [`TrustCenterDeviceJournal`] (one 4 KiB record). This journal
 //! streams one snapshot across consecutive 4 KiB chunk slots of a logical
 //! sector (2 × 32 KiB on the ESP32-H2 NCP) without a full-size RAM buffer.
@@ -62,7 +62,7 @@
 //!
 //! A snapshot of `d` devices uses `ceil((d · 75 + ~700) / 4 060)` slots, so
 //! a 32 KiB sector holds 8 one-slot snapshots (≤ 44 devices), and a full
-//! 256-device snapshot (5 slots) causes one 32 KiB erase per store. Products
+//! 320-device snapshot (7 slots) causes one 32 KiB erase per store. Products
 //! with sustained Trust Center churn must budget erase cycles accordingly;
 //! delta records (spec 8.9 "appends") are not implemented.
 
@@ -1278,10 +1278,10 @@ mod tests {
     }
 
     #[test]
-    fn a_full_256_device_snapshot_streams_across_five_chunks_and_round_trips() {
+    fn a_full_320_device_snapshot_streams_across_seven_chunks_and_round_trips() {
         const { assert!(TRUST_CENTER_STREAM_MIN_SECTOR_SIZE <= SECTOR, "a sector holds the largest snapshot") };
-        // 256 devices in five chunks; `ncp-capacity-compact`: 128 in three.
-        let (devices, chunks) = if cfg!(feature = "ncp-capacity-compact") { (128, 3) } else { (256, 5) };
+        // 320 devices in seven chunks; `ncp-capacity-compact`: 128 in three.
+        let (devices, chunks) = if cfg!(feature = "ncp-capacity-compact") { (128, 3) } else { (320, 7) };
         assert_eq!(MAX_TRUST_CENTER_DEVICES, devices);
         let full = state(MAX_TRUST_CENTER_DEVICES, 1, true);
         assert_eq!(full.encoded_len(), MAX_ENCODED_TRUST_CENTER_STATE_LEN);

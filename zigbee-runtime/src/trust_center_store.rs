@@ -43,7 +43,7 @@ const HASHED_ROOT_TRAILER_LEN: usize = 17;
 /// Trailer the current record version appends to the version-4 encoding:
 /// the durable global outgoing APS counter limit (version 5,
 /// `global-aps-counter`), preceded by the high byte of the device count
-/// (version 6, `ncp-capacity`: up to 256 devices) and followed by the EZSP
+/// (version 6, `ncp-capacity`: more than 255 devices) and followed by the EZSP
 /// hashed link-key root (version 7, `ncp-capacity`: a flag byte and 16
 /// bytes, [`HASHED_ROOT_TRAILER_LEN`]).
 #[cfg(all(feature = "global-aps-counter", not(feature = "ncp-capacity")))]
@@ -139,7 +139,7 @@ const _: () = assert!(MAX_APPLICATION_KEY_REQUESTS < 1 << u8::BITS, "the allowli
 const _: () = assert!(MAX_TRUST_CENTER_DEVICES < 1 << u8::BITS, "the device count is one byte");
 #[cfg(feature = "ncp-capacity")]
 const _: () = assert!(MAX_TRUST_CENTER_DEVICES < 1 << u16::BITS, "the device count is two bytes");
-// Without `ncp-capacity` every state fits one slot. The 256-device NCP state
+// Without `ncp-capacity` every state fits one slot. The 320-device NCP state
 // does not: this journal then refuses (`Full`) a state that does not fit,
 // and the NCP uses the streamed journal instead.
 #[cfg(not(feature = "ncp-capacity"))]
