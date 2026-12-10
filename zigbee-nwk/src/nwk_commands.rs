@@ -778,6 +778,8 @@ impl<M: MacDriver> NwkLayer<M> {
     pub async fn send_many_to_one_rreq(&mut self) -> Result<(), NwkStatus> {
         self.concentrator.rreq_due = false;
         self.concentrator.counter = 0;
+        #[cfg(feature = "adaptive-policy")]
+        self.mtorr.restart();
         let rreq_id = self.nib.next_route_request_id();
         let rreq = RouteRequest {
             command_options:  self.concentrator.kind.rreq_options(),

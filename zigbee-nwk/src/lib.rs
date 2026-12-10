@@ -66,6 +66,8 @@ mod test_assert;
 // First, because its `host_event!` hook serves the modules after it.
 #[macro_use]
 pub mod host_events;
+#[cfg(feature = "adaptive-policy")]
+pub mod adaptive;
 pub mod address_map;
 pub mod conflict;
 pub mod frames;
@@ -534,6 +536,9 @@ pub struct NwkLayer<M: MacDriver> {
     concentrator: Concentrator,
     /// The role this device has in the network.
     device_type: DeviceType,
+    /// Token bucket of the broadcasts the host originates.
+    #[cfg(feature = "adaptive-policy")]
+    host_broadcasts: adaptive::BroadcastBudget,
     /// Departures and child polls for a network co-processor host.
     host_events: host_events::HostNwkEvents,
     /// Indirect frame queue for sleeping end device children.
@@ -546,6 +551,9 @@ pub struct NwkLayer<M: MacDriver> {
     link_status: LinkStatusTimer,
     /// The MAC driver.
     mac: M,
+    /// When the next early many-to-one Route Request is due.
+    #[cfg(feature = "adaptive-policy")]
+    mtorr: adaptive::MtorrPacer,
     /// The neighbor table.
     neighbors: neighbor::Table,
     /// Counter for stochastic child address assignment.
@@ -1229,6 +1237,20 @@ impl<M: MacDriver> NwkLayer<M> {
         if !is_sleepy_child {
             return Err(NwkStatus::UnknownDevice);
         }
+        // Data waits its turn behind a fair share (`adaptive-policy`); what the
+        // parent owes the child itself (key, leave, rejoin, address) never
+        // does.
+        #[cfg(feature = "adaptive-policy")]
+        if kind == IndirectFrameKind::Data
+            && !adaptive::indirect_fair_share(
+                self.indirect.pending_count(child),
+                self.indirect.free_slots(),
+                self.neighbors.children().any(|entry| !entry.rx_on_when_idle && entry.network_address != child),
+            )
+        {
+            log::debug!("[NWK] Indirect fair share of 0x{:04X} taken; frame not buffered", child.get());
+            return Err(NwkStatus::FrameNotBuffered);
+        }
         let Some(slot) = self.indirect.enqueue_tagged_with_slot(child, frame, kind) else {
             return Err(NwkStatus::FrameNotBuffered);
         };
@@ -1578,12 +1600,16 @@ impl<M: MacDriver> NwkLayer<M> {
             child_countdown_mark_us: 0,
             concentrator: Concentrator::new(),
             device_type,
+            #[cfg(feature = "adaptive-policy")]
+            host_broadcasts: adaptive::BroadcastBudget::new(),
             host_events: host_events::HostNwkEvents::new(),
             indirect: indirect::Queue::new(),
             joined: false,
             lifecycle_persistence_enabled: false,
             link_status: LinkStatusTimer::new(),
             mac,
+            #[cfg(feature = "adaptive-policy")]
+            mtorr: adaptive::MtorrPacer::new(),
             neighbors: neighbor::Table::new(),
             next_child_addr_offset: 1,
             nib: nib::Nib::new(),
@@ -2339,6 +2365,8 @@ impl<M: MacDriver> NwkLayer<M> {
     pub fn stop_concentrator(&mut self) {
         self.concentrator.active = false;
         self.concentrator.rreq_due = false;
+        #[cfg(feature = "adaptive-policy")]
+        self.mtorr.set_policy(None);
         log::info!("[NWK] Concentrator mode disabled");
     }
 
@@ -2521,6 +2549,8 @@ impl<M: MacDriver> NwkLayer<M> {
                 self.concentrator.rreq_due = true;
             }
         }
+        #[cfg(feature = "adaptive-policy")]
+        self.pace_concentrator(elapsed_secs);
     }
 
     /// Whole seconds that no End Device Timeout countdown has been charged
@@ -2671,12 +2701,16 @@ impl<M: MacDriver> NwkLayer<M> {
         write_field!(child_countdown_mark_us, 0);
         write_field!(concentrator, Concentrator::new());
         write_field!(device_type, device_type);
+        #[cfg(feature = "adaptive-policy")]
+        write_field!(host_broadcasts, adaptive::BroadcastBudget::new());
         init_field!(host_events, host_events::HostNwkEvents::new);
         init_field!(indirect, indirect::Queue::new);
         write_field!(joined, false);
         write_field!(lifecycle_persistence_enabled, false);
         write_field!(link_status, LinkStatusTimer::new());
         write_field!(mac, mac);
+        #[cfg(feature = "adaptive-policy")]
+        write_field!(mtorr, adaptive::MtorrPacer::new());
         let neighbors = field_ptr(slot, offset_of!(Self, neighbors), |layer: &Self| &layer.neighbors);
         // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
         // contract), so `neighbors` is valid and aligned for writes.

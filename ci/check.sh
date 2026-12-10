@@ -60,8 +60,10 @@ run cargo test -p zigbee-nwk --features router,ncp-capacity
 run cargo test -p zigbee-nwk --features router,green-power
 run cargo test -p zigbee-nwk --features router,host-passthrough
 run cargo test -p zigbee-nwk --features router,adaptive-indirect
+run cargo test -p zigbee-nwk --features router,adaptive-policy
 run cargo test -p zigbee-aps
 run cargo test -p zigbee-aps --features ncp-capacity
+run cargo test -p zigbee-aps --features adaptive-policy
 run cargo test -p zigbee-aps --all-features
 run cargo test -p zigbee-zdo
 run cargo test -p zigbee-zdo --features router
@@ -176,16 +178,17 @@ run cargo clippy -p zigbee-mac --all-targets --features pan-coordinator,ncp-capa
 run cargo clippy -p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20
 run cargo clippy -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
 run cargo clippy -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
-for set in router,ncp-capacity router,green-power router,host-passthrough router,adaptive-indirect; do
+for set in router,ncp-capacity router,green-power router,host-passthrough router,adaptive-indirect router,adaptive-policy; do
     run cargo clippy -p zigbee-nwk --all-targets --features "$set"
 done
 run cargo clippy -p zigbee-nwk --all-targets --all-features
 run cargo clippy -p zigbee-nwk --target $THUMB --features router,ncp-capacity
-for set in fragmentation ncp-capacity router,green-power host-passthrough adaptive-indirect; do
+for set in fragmentation ncp-capacity router,green-power host-passthrough adaptive-indirect adaptive-policy; do
     run cargo clippy -p zigbee-aps --all-targets --features "$set"
 done
 run cargo clippy -p zigbee-aps --all-targets --all-features
 run cargo clippy -p zigbee-aps --target $THUMB --features ncp-capacity,global-aps-counter,host-passthrough
+run cargo clippy -p zigbee-aps --target $THUMB --features ncp-capacity,global-aps-counter,host-passthrough,adaptive-policy
 for set in router router,host-passthrough; do
     run cargo clippy -p zigbee-zdo --all-targets --features "$set"
 done

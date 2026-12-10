@@ -1529,9 +1529,18 @@ impl<M: MacDriver> NwkLayer<M> {
             NetworkStatusCommand::NO_ROUTE_AVAILABLE
             | NetworkStatusCommand::TREE_LINK_FAILURE
             | NetworkStatusCommand::NON_TREE_LINK_FAILURE => {
+                #[cfg(feature = "adaptive-policy")]
+                self.note_route_error();
                 self.routing.remove(ns.destination);
             },
             NetworkStatusCommand::SOURCE_ROUTE_FAILURE | NetworkStatusCommand::MANY_TO_ONE_ROUTE_FAILURE => {
+                #[cfg(feature = "adaptive-policy")]
+                {
+                    self.note_route_error();
+                    if ns.status_code == NetworkStatusCommand::SOURCE_ROUTE_FAILURE {
+                        let _: usize = self.invalidate_source_routes_over(src, ns.destination);
+                    }
+                }
                 self.source_route_table.remove(ns.destination);
                 self.routing.remove(ns.destination);
             },
@@ -1780,6 +1789,8 @@ impl<M: MacDriver> NwkLayer<M> {
         // Store the full relay path in the source route table (for concentrator
         // TX)
         self.source_route_table.insert(src, relay_list.as_slice());
+        #[cfg(feature = "adaptive-policy")]
+        self.note_route_record();
         host_event!(self.host_note_route_record(src, header.src_ieee, lqi, &relay_list));
 
         // Also update the regular routing table with the relay closest to us;
@@ -4257,6 +4268,8 @@ impl<M: MacDriver> NwkLayer<M> {
         } else {
             let many_to_one = self.routing.get_entry(dst_addr).is_some_and(|route| route.many_to_one);
             if has_source_route {
+                #[cfg(feature = "adaptive-policy")]
+                self.note_route_error();
                 self.source_route_table.remove(dst_addr);
             }
             if has_source_route || many_to_one {
@@ -4491,6 +4504,256 @@ fn process_source_route(
 
 #[cfg(test)]
 mod tests {
+    /// Coordinator policies (`adaptive-policy`).
+    #[cfg(feature = "adaptive-policy")]
+    mod adaptive_policy {
+        use super::*;
+        use crate::{
+            adaptive::{ConcentratorPolicy, HOST_BROADCAST_BURST, HOST_BROADCAST_REFILL_US, ROUTE_RECORD_QUIET_US},
+            indirect::MAX_INDIRECT,
+        };
+
+        const R1: ShortAddress = ShortAddress::new(0x5101);
+        const R2: ShortAddress = ShortAddress::new(0x5102);
+        const RX: ShortAddress = ShortAddress::new(0x5103);
+        const D1: ShortAddress = ShortAddress::new(0x6101);
+        const D2: ShortAddress = ShortAddress::new(0x6102);
+        const D3: ShortAddress = ShortAddress::new(0x6103);
+
+        /// Hand `concentrator` a Network Status `status_code` about
+        /// `destination` from `reporter`.
+        fn network_status(
+            concentrator: &mut NwkLayer<mock::Mac>,
+            reporter: ShortAddress,
+            status_code: u8,
+            destination: ShortAddress,
+        ) {
+            let status = NetworkStatusCommand { destination, status_code };
+            let mut payload = [0_u8; 4];
+            let len = status.serialize(&mut payload);
+            assert!(concentrator.handle_network_status(reporter, assert_some!(payload.get(..len))).is_none());
+        }
+
+        /// A coordinator that is a high-RAM concentrator paced like bellows
+        /// asks (10 s to 60 s, 3 route errors, 1 delivery failure), its
+        /// start-up request sent.
+        fn paced_concentrator() -> NwkLayer<mock::Mac> {
+            let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+            concentrator.nib.parent_address = ShortAddress::BROADCAST;
+            concentrator.start_concentrator_with_policy(
+                ConcentratorType::HighRam,
+                ConcentratorPolicy::new(10, 60, 3, 1),
+                30,
+            );
+            assert!(concentrator.concentrator.rreq_due, "a request on start");
+            let sent = block_on(concentrator.send_many_to_one_rreq());
+            assert!(matches!(sent, Ok(())), "the start-up request is sent");
+            assert!(!concentrator.concentrator.rreq_due);
+            concentrator
+        }
+
+        /// Two nodes on the air: the concentrator source-routes a frame, the
+        /// first relay cannot hand it on, and its Network Status reaches the
+        /// concentrator, which drops every route over that link and, at its
+        /// threshold of one route error, schedules an early request.
+        #[test]
+        fn a_relay_that_loses_its_next_hop_repairs_every_route_behind_it() {
+            let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+            concentrator.nib.parent_address = ShortAddress::BROADCAST;
+            concentrator.start_concentrator_with_policy(
+                ConcentratorType::HighRam,
+                ConcentratorPolicy::new(10, 60, 1, 0),
+                30,
+            );
+            block_on(concentrator.process_pending_routing());
+            neighbour_with_cost(&mut concentrator, R2, 1);
+            concentrator.source_route_table.insert(D1, &[R1, R2]);
+            concentrator.source_route_table.insert(D2, &[RX, R1, R2]);
+            concentrator.source_route_table.insert(D3, &[R2]);
+            let mut relay = node(DeviceType::Router, R2);
+            relay.nib.parent_address = CONCENTRATOR;
+            neighbour_with_cost(&mut relay, CONCENTRATOR, 1);
+            neighbour_with_cost(&mut relay, R1, 1);
+
+            assert_ok!(block_on(concentrator.nlde_data_request(D1, 10, &[0x01], false, false)));
+            let to_relay: Vec<u8, 128> =
+                assert_ok!(Vec::from_slice(assert_some!(concentrator.mac.tx_history().last()).payload.as_slice()));
+            assert!(assert_some!(NwkHeader::parse(to_relay.as_slice())).0.source_route.is_some());
+
+            // R1 is gone: the relay's transmission fails, it reports back.
+            relay.mac.set_tx_failures(1);
+            assert!(
+                block_on(relay.process_incoming_nwk_frame_from(to_relay.as_slice(), 200, Some(CONCENTRATOR))).is_none(),
+                "a relayed frame is not indicated"
+            );
+            block_on(relay.process_pending_routing());
+            let report: Vec<u8, 128> =
+                assert_ok!(Vec::from_slice(assert_some!(relay.mac.tx_history().last()).payload.as_slice()));
+            assert!(
+                block_on(concentrator.process_incoming_nwk_frame_from(report.as_slice(), 200, Some(R2))).is_none(),
+                "a Network Status is the NWK layer's own"
+            );
+
+            assert!(concentrator.source_route_table.lookup(D1).is_none());
+            assert!(concentrator.source_route_table.lookup(D2).is_none(), "D2 is behind the same link");
+            assert_eq!(concentrator.source_route_table.lookup(D3), Some(&[R2][..]));
+            concentrator.tick_router_maintenance(10);
+            assert!(concentrator.concentrator.rreq_due, "one route error of one, 10 s after the last request");
+        }
+
+        #[test]
+        fn a_source_route_failure_invalidates_every_route_over_the_broken_link() {
+            let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+            // Concentrator -> R2 -> R1 -> D1, -> R2 -> R1 -> X -> D2, -> R2 ->
+            // D3, and R1 itself through R2 (relays listed from the
+            // destination's side).
+            for (destination, relays) in
+                [(D1, &[R1, R2][..]), (D2, &[RX, R1, R2][..]), (D3, &[R2][..]), (R1, &[R2][..])]
+            {
+                concentrator.source_route_table.insert(destination, relays);
+                assert_ok!(concentrator.routing.update_route(destination, R2, 2));
+            }
+
+            // R2 could not hand a frame for D1 to R1: the link R2 -> R1 is
+            // gone.
+            network_status(&mut concentrator, R2, NetworkStatusCommand::SOURCE_ROUTE_FAILURE, D1);
+
+            for gone in [D1, D2, R1] {
+                assert!(
+                    concentrator.source_route_table.lookup(gone).is_none(),
+                    "0x{:04X} ran over R2 -> R1",
+                    gone.get()
+                );
+                assert!(concentrator.routing.get_entry(gone).is_none());
+            }
+            assert_eq!(concentrator.source_route_table.lookup(D3), Some(&[R2][..]), "R2 -> D3 is another link");
+            assert!(concentrator.routing.get_entry(D3).is_some());
+        }
+
+        #[test]
+        fn a_failure_reported_beyond_the_shared_relays_keeps_the_other_routes() {
+            let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+            concentrator.source_route_table.insert(D1, &[R1, R2]);
+            concentrator.source_route_table.insert(D2, &[RX, R1, R2]);
+            // R1 could not reach D1; R1 -> X still works.
+            network_status(&mut concentrator, R1, NetworkStatusCommand::SOURCE_ROUTE_FAILURE, D1);
+            assert!(concentrator.source_route_table.lookup(D1).is_none());
+            assert_eq!(concentrator.source_route_table.lookup(D2), Some(&[RX, R1, R2][..]));
+            // A reporter that is not on the stored route only drops the named
+            // one.
+            concentrator.source_route_table.insert(D1, &[R1, R2]);
+            network_status(&mut concentrator, RX, NetworkStatusCommand::SOURCE_ROUTE_FAILURE, D1);
+            assert!(concentrator.source_route_table.lookup(D1).is_none());
+            assert_eq!(concentrator.source_route_table.lookup(D2), Some(&[RX, R1, R2][..]));
+        }
+
+        #[test]
+        fn route_errors_bring_the_many_to_one_request_forward_after_the_least_interval() {
+            let mut concentrator = paced_concentrator();
+            for _ in 0..3_u8 {
+                network_status(&mut concentrator, R2, NetworkStatusCommand::SOURCE_ROUTE_FAILURE, D1);
+            }
+            concentrator.tick_router_maintenance(5);
+            assert!(!concentrator.concentrator.rreq_due, "within the least interval");
+            concentrator.tick_router_maintenance(5);
+            assert!(concentrator.concentrator.rreq_due, "10 s after the last request, not 60 s");
+            assert_ok!(block_on(concentrator.send_many_to_one_rreq()));
+
+            // Counted afresh after the request: two errors are below the
+            // threshold.
+            for _ in 0..2_u8 {
+                network_status(&mut concentrator, R2, NetworkStatusCommand::NO_ROUTE_AVAILABLE, D1);
+            }
+            concentrator.tick_router_maintenance(30);
+            assert!(!concentrator.concentrator.rreq_due);
+            concentrator.tick_router_maintenance(30);
+            assert!(concentrator.concentrator.rreq_due, "the most interval still applies");
+        }
+
+        #[test]
+        fn a_delivery_failure_brings_the_request_forward_once_route_records_stop() {
+            let mut concentrator = paced_concentrator();
+            concentrator.note_delivery_failure();
+            // A Route Record arrives: the routes of the last request are still
+            // being repaired.
+            concentrator.note_route_record();
+            concentrator.tick_router_maintenance(12);
+            assert!(!concentrator.concentrator.rreq_due, "records are still arriving");
+            let now = concentrator.mac.monotonic_micros();
+            concentrator.mac.set_time_micros(now.wrapping_add(ROUTE_RECORD_QUIET_US));
+            concentrator.tick_router_maintenance(1);
+            assert!(concentrator.concentrator.rreq_due);
+        }
+
+        #[test]
+        fn a_fixed_interval_concentrator_ignores_errors() {
+            let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+            concentrator.nib.parent_address = ShortAddress::BROADCAST;
+            concentrator.start_concentrator(ConcentratorType::HighRam, 60, 30);
+            assert_ok!(block_on(concentrator.send_many_to_one_rreq()));
+            for _ in 0..5_u8 {
+                network_status(&mut concentrator, R2, NetworkStatusCommand::SOURCE_ROUTE_FAILURE, D1);
+                concentrator.note_delivery_failure();
+            }
+            concentrator.tick_router_maintenance(59);
+            assert!(!concentrator.concentrator.rreq_due);
+            concentrator.tick_router_maintenance(1);
+            assert!(concentrator.concentrator.rreq_due);
+        }
+
+        #[test]
+        fn host_broadcasts_are_paced_by_the_budget() {
+            let mut coordinator = node(DeviceType::Coordinator, CONCENTRATOR);
+            for _ in 0..HOST_BROADCAST_BURST {
+                assert!(coordinator.admit_host_broadcast());
+            }
+            assert!(!coordinator.admit_host_broadcast());
+            let now = coordinator.mac.monotonic_micros();
+            coordinator.mac.set_time_micros(now.wrapping_add(HOST_BROADCAST_REFILL_US));
+            coordinator.tick_router_maintenance(1);
+            assert!(coordinator.admit_host_broadcast());
+            assert!(!coordinator.admit_host_broadcast());
+        }
+
+        #[test]
+        fn the_only_sleepy_child_may_fill_the_indirect_queue() {
+            let mut parent = parent_with_sleepy_child();
+            for _ in 0..MAX_INDIRECT {
+                assert_ok!(parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]));
+            }
+            assert_eq!(parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]), Err(NwkStatus::FrameNotBuffered), "full");
+        }
+
+        #[test]
+        fn one_sleepy_child_cannot_take_the_last_indirect_slots() {
+            const SECOND: ShortAddress = ShortAddress::new(0x7778);
+            let mut parent = parent_with_sleepy_child();
+            assert_eq!(
+                parent.handle_child_rejoin(SECOND, [0xA1; 8], sleepy_end_device_capability().to_byte(), true),
+                Ok(SECOND)
+            );
+            let quarter = MAX_INDIRECT.div_euclid(4);
+            let mut taken = 0_usize;
+            while parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]).is_ok() {
+                taken += 1;
+            }
+            assert_eq!(taken, MAX_INDIRECT - quarter, "a quarter stays free");
+            assert_eq!(parent.enqueue_indirect_for_child(ORIGIN, &[0xAA]), Err(NwkStatus::FrameNotBuffered));
+            // The other child still gets its share, up to the last slot.
+            for _ in 0..quarter {
+                assert_ok!(parent.enqueue_indirect_for_child(SECOND, &[0xBB]));
+            }
+            assert_eq!(parent.indirect_queue().pending_count(SECOND), quarter);
+            // What the parent owes the first child itself is never held back
+            // by the share: only a full queue refuses it.
+            assert_eq!(
+                parent.enqueue_tagged_indirect_for_child(ORIGIN, &[0xCC], IndirectFrameKind::Leave),
+                Err(NwkStatus::FrameNotBuffered),
+                "the queue is full"
+            );
+        }
+    }
+
     use super::*;
     #[cfg(feature = "router")]
     use crate::frames::{PanIdConflictReport, PanIdUpdate};
@@ -12554,5 +12817,27 @@ mod tests {
             Some(NwkStatus::RouteDiscoveryFailed)
         );
         assert_eq!(sent_route_requests(&tc), 1);
+    }
+
+    /// Persistent interference is the host's to act on: a coordinator whose
+    /// transmissions keep failing neither moves the network to another
+    /// channel nor schedules a move, so the channel the host stored (zigpy
+    /// compares it with its backup at every start) stays the network's.
+    #[test]
+    #[cfg(feature = "router")]
+    fn failing_transmissions_never_move_the_network_to_another_channel() {
+        let mut coordinator = node(DeviceType::Coordinator, CONCENTRATOR);
+        coordinator.nib.parent_address = ShortAddress::BROADCAST;
+        coordinator.nib.logical_channel = 15;
+        neighbour_with_cost(&mut coordinator, PEER, 1);
+        coordinator.mac.set_tx_failures(u32::MAX);
+        for _ in 0..40_u8 {
+            let sent = block_on(coordinator.nlde_data_request(PEER, 5, &[0x01], false, false));
+            assert!(sent.is_err(), "every transmission fails");
+            coordinator.tick_router_maintenance(15);
+        }
+        assert_eq!(coordinator.nib.logical_channel, 15);
+        assert_eq!(coordinator.pending_channel_change(), None);
+        assert_eq!(coordinator.nib.update_id, 0, "no network update was issued");
     }
 }

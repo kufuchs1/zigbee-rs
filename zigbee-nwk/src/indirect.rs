@@ -170,6 +170,10 @@ impl Queue {
         self.enqueue_tagged_with_slot(dst, frame, IndirectFrameKind::Data)
     }
 
+    /// Slots that hold no transaction (`adaptive-policy`).
+    #[cfg(feature = "adaptive-policy")]
+    pub(crate) fn free_slots(&self) -> usize { self.entries.iter().filter(|entry| !entry.active).count() }
+
     /// Check if there are pending frames for a child.
     #[inline]
     #[must_use = "pending frames keep the child's frame pending bit set"]

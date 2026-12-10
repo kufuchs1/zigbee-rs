@@ -66,6 +66,8 @@ pub mod fragment;
 #[cfg(feature = "fragmentation")] mod fragment_tx;
 pub mod frames;
 pub mod group;
+#[cfg(feature = "adaptive-policy")]
+pub mod round_trip;
 pub mod security;
 
 use core::{
@@ -821,6 +823,9 @@ pub struct ApsLayer<M: MacDriver> {
     ack_completions: heapless::Vec<ApsAckHandle, APS_ACK_TABLE_SIZE>,
     /// Outbound APS ACK tracking (frames awaiting ACK confirmation).
     ack_table: heapless::Vec<PendingApsAckEntry, APS_ACK_TABLE_SIZE>,
+    /// Learned acknowledgement waits of recent destinations.
+    #[cfg(feature = "adaptive-policy")]
+    ack_timers: round_trip::AckTimers,
     /// APS Information Base.
     aib: aib::Aib,
     /// Durable storage of application link keys installed by Transport-Key.
@@ -974,6 +979,11 @@ impl<M: MacDriver> ApsLayer<M> {
     ///   delivered or expired, never queued beside it;
     /// - for another sleepy destination (`set_extended_timeout`), the default
     ///   transaction persistence of its parent (7.68 s).
+    ///
+    /// With `adaptive-policy` any other destination waits what its round
+    /// trips call for ([`round_trip`]), at most `apscAckWaitDuration`: a wait
+    /// of at most [`APS_ACK_WAIT_DURATION_US`] is a timed one, a longer one
+    /// covers an indirect queue.
     #[cfg(feature = "adaptive-indirect")]
     fn ack_wait_us(&mut self, dst_addr: u16) -> u32 {
         let extended = mem::take(&mut self.next_ack.extended_timeout);
@@ -982,6 +992,10 @@ impl<M: MacDriver> ApsLayer<M> {
             None if extended => REMOTE_INDIRECT_HOLD_US,
             None => 0,
         };
+        #[cfg(feature = "adaptive-policy")]
+        if hold_us == 0 {
+            return self.ack_timers.wait_us(ShortAddress::new(dst_addr));
+        }
         APS_ACK_WAIT_DURATION_US.saturating_add(hold_us)
     }
 
@@ -1046,7 +1060,19 @@ impl<M: MacDriver> ApsLayer<M> {
                 entry.active = false;
                 entry.original_frame.clear();
                 self.consecutive_ack_failures = self.consecutive_ack_failures.saturating_add(1);
+                #[cfg(feature = "adaptive-policy")]
+                self.nwk.note_delivery_failure();
             } else {
+                // A timed wait doubles with every retry (the ACK may still
+                // be on its way), and the destination keeps a longer one
+                // until a clean sample.
+                #[cfg(feature = "adaptive-policy")]
+                if entry.wait_us <= APS_ACK_WAIT_DURATION_US {
+                    if entry.retries == APS_ACK_RETRIES {
+                        self.ack_timers.back_off(ShortAddress::new(entry.dst_addr));
+                    }
+                    entry.wait_us = entry.wait_us.saturating_mul(2).min(APS_ACK_WAIT_DURATION_US);
+                }
                 entry.retries = entry.retries.saturating_sub(1);
                 entry.waiting_since_us = now;
                 if !entry.original_frame.is_empty() {
@@ -1265,6 +1291,12 @@ impl<M: MacDriver> ApsLayer<M> {
             return false;
         }
         entry.confirmed = true;
+        // Karn's rule: only the ACK of a first transmission is a sample.
+        #[cfg(feature = "adaptive-policy")]
+        if entry.wait_us <= APS_ACK_WAIT_DURATION_US && entry.retries == APS_ACK_RETRIES {
+            let round_trip_us = self.nwk.mac().monotonic_micros().wrapping_sub(entry.waiting_since_us);
+            self.ack_timers.sample(ShortAddress::new(src_addr), round_trip_us);
+        }
         self.consecutive_ack_failures = 0;
         let handle = ApsAckHandle::new(src_addr, aps_counter, entry.generation);
         if !self.ack_completions.contains(&handle)
@@ -1428,6 +1460,8 @@ impl<M: MacDriver> ApsLayer<M> {
         Self {
             ack_completions: heapless::Vec::new(),
             ack_table: heapless::Vec::new(),
+            #[cfg(feature = "adaptive-policy")]
+            ack_timers: round_trip::AckTimers::new(),
             aib: aib::Aib::new(),
             application_key_persistence: KeyPersistence::new(),
             aps_counter: 0,
@@ -1763,6 +1797,8 @@ impl<M: MacDriver> ApsLayer<M> {
 
         write_field!(ack_completions, heapless::Vec::new());
         init_field!(ack_table, heapless::Vec::new);
+        #[cfg(feature = "adaptive-policy")]
+        write_field!(ack_timers, round_trip::AckTimers::new());
         write_field!(aib, aib::Aib::new());
         write_field!(application_key_persistence, KeyPersistence::new());
         write_field!(aps_counter, 0);

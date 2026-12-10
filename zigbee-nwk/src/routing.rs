@@ -214,6 +214,25 @@ impl SourceRouteTable {
         self.entries.iter().find(|entry| entry.routes_to(destination)).map(|entry| entry.age)
     }
 
+    /// The hop after `relay` on the stored route to `destination`: the relay
+    /// on the destination's side of it, or the destination itself
+    /// (`adaptive-policy`). `None` when the route does not run through
+    /// `relay`.
+    #[cfg(feature = "adaptive-policy")]
+    #[inline]
+    #[must_use = "the hop is only looked up"]
+    pub fn hop_after(&self, destination: ShortAddress, relay: ShortAddress) -> Option<ShortAddress> {
+        let relays = self.lookup(destination)?;
+        let mut toward_destination = destination;
+        for &hop in relays {
+            if hop == relay {
+                return Some(toward_destination);
+            }
+            toward_destination = hop;
+        }
+        None
+    }
+
     /// Insert or update a source route for a destination.
     #[inline]
     pub fn insert(&mut self, destination: ShortAddress, relay_list: &[ShortAddress]) {
@@ -266,6 +285,33 @@ impl SourceRouteTable {
     pub fn remove(&mut self, destination: ShortAddress) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.routes_to(destination)) {
             entry.active = false;
+        }
+    }
+
+    /// Remove every source route on which `from` hands the frame to `to`,
+    /// telling `on_removed` each destination (`adaptive-policy`).
+    #[cfg(feature = "adaptive-policy")]
+    #[inline]
+    pub fn remove_over_link<F>(&mut self, from: ShortAddress, to: ShortAddress, mut on_removed: F)
+    where
+        F: FnMut(ShortAddress),
+    {
+        for entry in self.entries.iter_mut().filter(|entry| entry.active) {
+            // The path from the destination's side: the destination, then
+            // each relay towards this concentrator.
+            let mut toward_destination = entry.destination;
+            let mut crosses = false;
+            for &hop in &entry.relay_list {
+                if hop == from && toward_destination == to {
+                    crosses = true;
+                    break;
+                }
+                toward_destination = hop;
+            }
+            if crosses {
+                entry.active = false;
+                on_removed(entry.destination);
+            }
         }
     }
 }

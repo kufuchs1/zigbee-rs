@@ -261,6 +261,30 @@ Host/runtime tests cover role splitting and protocol vectors. Timing-sensitive
 forwarding, child admission, indirect delivery, and multi-router behavior
 still require independent packet captures and HIL.
 
+## Coordinator policies (`adaptive-policy`)
+
+The `adaptive-policy` features of `zigbee-nwk` and `zigbee-aps` (off by
+default; the PMG24 coordinator NCP enables them) change *when* and *whether*
+the coordinator sends a frame, never a frame's contents, so every device that
+works without them works with them. Each is within Zigbee PRO R22/R23.
+
+| policy | what changed | why |
+|---|---|---|
+| APS ACK wait | Each destination's wait is learned from its APS ACK round trips (`SRTT + 4·RTTVAR`, RFC 6298), at least 500 ms and at most `apscAckWaitDuration` (1.5 s). Only an ACK to a first transmission is a sample; each retry doubles its wait; a destination that needed a retry keeps the longer wait until a clean sample. Sleepy children and extended-timeout sends keep `apscAckWaitDuration` plus their indirect hold. Three retries, as before. | `EmberZNet` waits a fixed 1.6 s (50 ms × 30 hops + 100 ms) for every destination; a lost frame to a neighbour now gets its retry after ~0.5 s. A destination never timed waits 1.5 s, as without the feature. |
+| many-to-one Route Requests | `start_concentrator_with_policy` honours all of EZSP `setConcentrator`: a request every `maxTime`, an earlier one once `routeErrorThreshold` route errors (Network Status, failed source-routed hops) or `deliveryFailureThreshold` exhausted APS retries were counted, never within `minTime` of the last, and not while Route Records from the last request still arrive (2 s quiet). | The stack used to send only every `maxTime` (bellows: 60 s) and kept no thresholds, so a broken route stayed broken for up to a minute. The Route Record gate keeps a large network, whose records take longer, from being asked again while it is still answering. |
+| source routes | A source route failure reported by relay R about D invalidates every stored source route (and its routing entry) that uses the link R → next hop towards D, not only D's. | Every other route over that link would fail at the same relay, costing APS retries and another Network Status each. |
+| host broadcasts | `NwkLayer::admit_host_broadcast`: a token bucket of 12 broadcasts, one earned back every 750 ms (12 per `nwkNetworkBroadcastDeliveryTime`). The NCP refuses a host broadcast or groupcast beyond it with `ZIGBEE_MAX_MESSAGE_LIMIT_REACHED` (bellows raises a delivery error, as for a full `EmberZNet` broadcast table). The stack's own and relayed broadcasts are not counted. | An `EmberZNet` coordinator refuses once its 15-entry broadcast table is full; 12 leaves room for relays, so a host burst cannot fill the routers' broadcast tables faster than they drain. |
+| indirect queue | A sleepy child's data takes any free slot while it holds less than a quarter of the queue; beyond that, while the parent has other sleepy children, only while a quarter stays free (an only sleepy child may fill the queue). Frames the parent owes the child itself (key, Leave, Rejoin Response) are never held back. Expiry, poll handling and the R22 keepalive are unchanged (`adaptive-indirect`). | One child that stopped polling, or a host burst to one sensor, can no longer take the slots every other child needs. |
+
+Channel changes stay with the host. The stack never moves the network or
+schedules a move on its own (a test guards this): zigpy compares the
+coordinator's channel with its last backup at every start and refuses to run
+on a mismatch (`NetworkSettingsInconsistent`), and it moves channels itself
+(`move_network_to_channel`: Mgmt_NWK_Update_req broadcasts, then the
+coordinator, then a new backup). Transmission and CCA failures are therefore
+not turned into channel changes, and no new report was added: nothing in
+bellows or ZHA acts on interference counters.
+
 ## Validation status
 
 | product | validation |
