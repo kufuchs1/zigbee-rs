@@ -17,12 +17,12 @@ use zigbee_mac::MacDriver;
 use zigbee_nwk::{IndirectFrameKind, neighbor::MAX_NEIGHBORS};
 use zigbee_types::ShortAddress;
 
+/// Bits in one word (a `u32`) of a [`DeliveredMask`].
+const WORD_BITS: usize = size_of::<u32>().strict_mul(8);
+/// Words of a [`DeliveredMask`]: one bit per neighbor-table position.
+const MASK_WORDS: usize = MAX_NEIGHBORS.div_ceil(WORD_BITS);
 /// Bits in a [`DeliveredMask`].
-#[expect(
-    clippy::as_conversions,
-    reason = "a const item: `usize::try_from` is not const, and `DeliveredMask::BITS` (at most 128) always fits a `usize`"
-)]
-const MASK_BITS: usize = DeliveredMask::BITS as usize;
+const MASK_BITS: usize = MASK_WORDS.strict_mul(WORD_BITS);
 const _: () = assert!(MAX_NEIGHBORS <= MASK_BITS, "every child position needs a delivery bit");
 const _: () = assert!(MASK_BITS <= 1_usize << u8::BITS, "the round-robin cursor is stored in a `u8`");
 
@@ -73,7 +73,7 @@ impl ParentNetworkKeyForwarding {
             armed:             false,
             child_fingerprint: 0,
             cursor:            0,
-            delivered:         0,
+            delivered:         [0; MASK_WORDS],
             expired:           false,
             key:               [0; 16],
             sequence:          0,
@@ -162,7 +162,7 @@ impl<M: MacDriver, R: role::Parenting> ZigbeeDevice<M, R> {
             && state.sequence == sequence
             && let Some(index) = position
         {
-            state.delivered |= 1 << index;
+            set_delivered(&mut state.delivered, index);
         }
     }
 
@@ -263,7 +263,7 @@ impl<M: MacDriver, R: role::Parenting> ZigbeeDevice<M, R> {
         let state = &mut R::parent_state_mut(&mut self.role_state).network_key_forwarding;
         if state.child_fingerprint != fingerprint {
             state.child_fingerprint = fingerprint;
-            state.delivered = 0;
+            state.delivered = [0; MASK_WORDS];
         }
     }
 
@@ -290,7 +290,7 @@ impl<M: MacDriver, R: role::Parenting> ZigbeeDevice<M, R> {
             .enumerate()
             .filter(|&(index, entry)| {
                 !entry.rx_on_when_idle
-                    && delivered & (1 << index) == 0
+                    && !is_delivered(delivered, index)
                     && !self.bdb.zdo().nwk().has_pending_indirect_kind(entry.network_address, kind)
             })
             // Round-robin from the cursor: positions at or after it first.
@@ -332,11 +332,23 @@ impl<M: MacDriver, R: role::Parenting> ZigbeeDevice<M, R> {
     }
 }
 
-/// One delivery bit per neighbor-table child position: a `u32` for router
-/// images, a `u128` for the 96-entry coordinator NCP table (`ncp-capacity`).
-#[cfg(not(feature = "ncp-capacity"))]
-type DeliveredMask = u32;
-/// One delivery bit per neighbor-table child position: a `u32` for router
-/// images, a `u128` for the 96-entry coordinator NCP table (`ncp-capacity`).
-#[cfg(feature = "ncp-capacity")]
-type DeliveredMask = u128;
+/// One delivery bit per neighbor-table child position: one word for router
+/// images (32 neighbors), five for the 160-entry coordinator NCP table
+/// (`ncp-capacity`).
+type DeliveredMask = [u32; MASK_WORDS];
+
+/// Whether the child at `index` acknowledged the key (a position beyond the
+/// mask never did).
+const fn is_delivered(mask: DeliveredMask, index: usize) -> bool {
+    match mask.get(index.div_euclid(WORD_BITS)) {
+        Some(word) => *word & (1 << index.rem_euclid(WORD_BITS)) != 0,
+        None => false,
+    }
+}
+
+/// Record that the child at `index` acknowledged the key.
+const fn set_delivered(mask: &mut DeliveredMask, index: usize) {
+    if let Some(word) = mask.get_mut(index.div_euclid(WORD_BITS)) {
+        *word |= 1 << index.rem_euclid(WORD_BITS);
+    }
+}

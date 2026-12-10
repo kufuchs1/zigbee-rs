@@ -428,7 +428,13 @@ const TXPD_WAIT_US: u32 = 100;
 pub const ISR_ACK: bool = cfg!(feature = "isr-ack");
 
 /// Capacity of each Frame Pending source-match table (short and extended).
-pub const FP_TABLE_LEN: usize = 8;
+///
+/// The children with queued indirect data at once: 32, as many as a
+/// coordinator NCP's indirect queue holds frames (zigbee-nwk `MAX_INDIRECT`
+/// with `ncp-capacity`), so with many sleepy children the table never
+/// refuses a frame the queue would take. The `FRC` interrupt's look-up of a
+/// polling child scans it (32 compares of a short address).
+pub const FP_TABLE_LEN: usize = 32;
 
 /// BUFC buffer 0 (TX).
 static TX_RAM: TxRam = TxRam(UnsafeCell::new([0; 256]));

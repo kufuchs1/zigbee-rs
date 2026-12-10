@@ -12,7 +12,7 @@ pub const MAX_SOURCE_ROUTE_RELAYS: usize = 8;
 
 /// Maximum number of source route table entries.
 #[cfg(feature = "router")]
-pub const MAX_SOURCE_ROUTES: usize = crate::ncp_capacity_tier(32, 128, 64);
+pub const MAX_SOURCE_ROUTES: usize = crate::ncp_capacity_tier(32, 256, 64);
 
 #[cfg(not(feature = "router"))]
 pub const MAX_SOURCE_ROUTES: usize = 0;
@@ -51,8 +51,13 @@ pub const ROUTE_EVICTION_MIN_AGE_SECS: u16 = 10;
 pub const ROUTE_DISCOVERY_TIMEOUT_US: u32 = 10_000_000;
 
 /// Maximum BTR entries for broadcast deduplication.
+///
+/// The broadcasts this router has seen within `nwkBroadcastDeliveryTime`
+/// (9 s). A full table drops the next new broadcast (R22 3.6.5), so the
+/// coordinator NCP of a large network (`ncp-capacity`) keeps twice the
+/// default.
 #[cfg(feature = "router")]
-pub const MAX_BTR: usize = 16;
+pub const MAX_BTR: usize = crate::ncp_capacity_tier(16, 32, 16);
 
 #[cfg(not(feature = "router"))]
 pub const MAX_BTR: usize = 0;

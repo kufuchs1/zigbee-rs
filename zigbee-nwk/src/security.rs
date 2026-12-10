@@ -22,7 +22,7 @@ pub const MAX_NETWORK_KEYS: usize = 2;
 
 /// Incoming NWK replay floors kept at once.
 #[cfg(feature = "router")]
-pub const MAX_FRAME_COUNTER_ENTRIES: usize = crate::ncp_capacity_tier(64, 128, 96);
+pub const MAX_FRAME_COUNTER_ENTRIES: usize = crate::ncp_capacity_tier(64, 192, 96);
 
 /// Incoming NWK replay floors kept at once.
 #[cfg(not(feature = "router"))]

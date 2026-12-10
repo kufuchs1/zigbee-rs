@@ -1658,32 +1658,29 @@ mod tests {
         let mut rx_queue = empty_queue();
         let table_len: u16 = FP_TABLE_LEN.truncate();
         let children = 0x1000_u16..0x1000 + 3 * table_len;
-        // Every child polls without data, twice.
+        // Every child polls without data, twice (each round read before the
+        // next, as the stack drains the queue: three tables' worth of polls
+        // is more than the receive queue holds at once).
         for _ in 0..2_u8 {
             for child in children.clone() {
                 interrupt_keeps(&mut rx_queue, &poll_short(child), &own, &table);
-            }
-        }
-        for _ in 0..2_u8 {
-            for child in children.clone() {
                 assert_eq!(next_poll(&mut rx_queue), Some((child, true)));
             }
         }
-        // Data queued for the last eight children fills the table.
+        // Data queued for the last table's worth of children fills the
+        // table.
         for child in children.clone().skip(2 * FP_TABLE_LEN) {
             assert_eq!(table.set(FpAddress::Short(child), true), Ok(()));
         }
-        for child in children.clone() {
-            interrupt_keeps(&mut rx_queue, &poll_short(child), &own, &table);
-        }
         for child in children {
+            interrupt_keeps(&mut rx_queue, &poll_short(child), &own, &table);
             let armed = child >= 0x1000 + 2 * table_len;
             assert_eq!(next_poll(&mut rx_queue), Some((child, !armed)));
         }
-        // Child 0x1003 rejoined as 0x7A01 and child 0x1010 left with its
-        // data dropped: the new address's polls carry their own decisions,
-        // and nothing of the old addresses is left to release.
-        assert_eq!(table.set(FpAddress::Short(0x1010), false), Ok(()));
+        // Child 0x1003 rejoined as 0x7A01 and the first child with data left
+        // with its data dropped: the new address's polls carry their own
+        // decisions, and nothing of the old addresses is left to release.
+        assert_eq!(table.set(FpAddress::Short(0x1000 + 2 * table_len), false), Ok(()));
         interrupt_keeps(&mut rx_queue, &poll_short(0x7A01), &own, &table);
         assert_eq!(table.set(FpAddress::Short(0x7A01), true), Ok(()));
         interrupt_keeps(&mut rx_queue, &poll_short(0x7A01), &own, &table);

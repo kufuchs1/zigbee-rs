@@ -56,8 +56,12 @@ const NETWORK_KEY_PROPAGATION_DELAY_US: u32 = 30_000_000;
 #[cfg(feature = "global-aps-counter")]
 pub const GLOBAL_APS_LOW_WATER: u32 = APS_COUNTER_RESERVATION.div_euclid(2);
 /// Trust Center host events held until the owner drains them.
+///
+/// 32 on the coordinator NCP (`ncp-capacity`), so a burst of joins and
+/// rejoins (a large network coming back after a power cut) waits for a busy
+/// host link instead of being dropped.
 #[cfg(feature = "host-passthrough")]
-pub const TRUST_CENTER_HOST_EVENTS: usize = 8;
+pub const TRUST_CENTER_HOST_EVENTS: usize = crate::ncp_capacity(8, 32);
 /// How long the single pending application link key may wait for both
 /// deliveries before it is dropped (the partners then ask again).
 pub const APPLICATION_LINK_KEY_TIMEOUT_SECS: u32 = 60;

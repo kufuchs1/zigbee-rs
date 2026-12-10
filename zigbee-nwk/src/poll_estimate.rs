@@ -43,7 +43,7 @@ pub const WINDOW_US: u32 = 600_000_000;
 const SEED_INTERVAL_MS: u32 = MAX_HOLD_SECS.widen::<u32>().saturating_mul(1_000);
 
 /// Children tracked at once (the NCP's `max_children`).
-pub const MAX_TRACKED: usize = crate::ncp_capacity(16, 64);
+pub const MAX_TRACKED: usize = crate::ncp_capacity_tier(16, 128, 64);
 
 /// The poll-interval estimate of one child.
 #[derive(Clone, Copy)]

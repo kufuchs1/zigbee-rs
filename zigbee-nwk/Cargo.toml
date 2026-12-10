@@ -22,9 +22,10 @@ router = []
 # Green Power alias transmission (GP 1.1 A.3.6.3.3). Off by default.
 green-power = []
 # Coordinator network co-processor table sizes (ZRHP spec 8.2/8.9):
-# neighbor table 96 (64 children), address map 512, source-route cache 128,
-# indirect queue 16 frames, NWK replay-floor table 128 and a NIB default of
-# `max_children = 64`. Off by default: images without it are unchanged.
+# neighbor table 160 (128 children), address map 512, source-route cache 256,
+# indirect queue 32 frames, 128 poll estimates, broadcast transaction table
+# 32, NWK replay-floor table 192 and a NIB default of `max_children = 128`.
+# Off by default: images without it are unchanged.
 ncp-capacity = ["router"]
 # Hold indirect data for a sleepy child until its next expected poll: the
 # parent learns each child's poll interval from its Data Requests

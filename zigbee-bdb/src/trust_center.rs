@@ -23,12 +23,12 @@ use zigbee_aps::{
 use zigbee_crypto::{ForwardAesProvider, InstallCodeError, derive_install_code_key_with};
 use zigbee_types::{IeeeAddress, ShortAddress};
 
-/// Trust Center device table size: 32, or 256 for the coordinator NCP
+/// Trust Center device table size: 32, or 320 for the coordinator NCP
 /// (`ncp-capacity`, ZRHP spec 8.9).
 #[cfg(not(feature = "ncp-capacity"))]
 pub const MAX_TRUST_CENTER_DEVICES: usize = 32;
 #[cfg(feature = "ncp-capacity")]
-pub const MAX_TRUST_CENTER_DEVICES: usize = if COMPACT_TABLES { 128 } else { 256 };
+pub const MAX_TRUST_CENTER_DEVICES: usize = if COMPACT_TABLES { 128 } else { 320 };
 /// `ncp-capacity-compact`: 128 Trust Center devices.
 #[cfg(feature = "ncp-capacity")]
 const COMPACT_TABLES: bool = cfg!(feature = "ncp-capacity-compact");

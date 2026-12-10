@@ -180,7 +180,7 @@ pub const SECURITY_JOURNAL_MIN_SECTOR_SIZE: usize =
 /// Replay domains a full snapshot of the default 4 KiB sector can hold.
 const DEFAULT_SECTOR_REPLAY_CAPACITY: usize =
     (SECURITY_JOURNAL_SLOTS_PER_SECTOR - 1) * SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT;
-/// The coordinator NCP (`ncp-capacity`: 256 APS keys, 128 NWK floors) has
+/// The coordinator NCP (`ncp-capacity`: 256 APS keys, 192 NWK floors) has
 /// more replay domains than a default 4 KiB sector holds, so it must select
 /// larger logical sectors; [`SecurityStateJournal::NCP_SECTOR_FITS`] is the
 /// product's compile-time check. A snapshot that does not fit a sector is
