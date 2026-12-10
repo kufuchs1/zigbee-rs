@@ -47,9 +47,9 @@ rx-retransmission-filter = []
 pan-coordinator = []
 # Coordinator network co-processor capacity, set by `zigbee-runtime`'s
 # `ncp-capacity` with the other layers' table sizes. No MAC table depends on
-# it yet (the EFR32 Series 2 Frame Pending table is the HAL's, fixed at 8
-# short + 8 extended); a backend with a software Frame Pending table sizes it
-# here. Off by default: images without it are unchanged.
+# it yet (the EFR32 Series 2 Frame Pending table is the HAL's,
+# `efr32s2_hal::radio::FP_TABLE_LEN` = 32 short + 32 extended); a backend
+# with a software Frame Pending table sizes it here. Off by default: images without it are unchanged.
 ncp-capacity = []
 
 # EFR32 Series 2 `Efr32s2RadioPhy` on `SoftMacCore` (pure-Rust radio in
