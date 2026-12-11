@@ -270,6 +270,12 @@ impl<const D: i8> RadioPhy for Phy<D> {
 
     #[inline]
     async fn receive(&mut self, timeout_us: u32, frame: &mut PhyRxFrame) -> Result<bool, PhyError> {
+        // RAIL's temperature calibration of a receiver left on (a no-op
+        // unless the die temperature moved since its last warm-up). A failed
+        // restart leaves the receiver off: `ensure_rx` starts it again.
+        if let Err(error) = self.radio.calibrate_temperature() {
+            self.note(error);
+        }
         self.ensure_rx()?;
         let deadline = Instant::now().saturating_add(Duration::from_micros(u64::from(timeout_us)));
         let Some(rx) = self.radio.receive_until(frame.buffer_mut(), deadline).await else {

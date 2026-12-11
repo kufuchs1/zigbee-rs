@@ -18,6 +18,10 @@
 #[cfg(feature = "isr-ack")]
 pub(crate) mod alarm;
 
+/// The time base off the target (see [`cycles`]).
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+mod host_clock;
+
 use crate::{
     chip::{BusClock, base},
     clock::{self, HFXO_HZ},
@@ -41,6 +45,10 @@ const TIMER_STATUS: Register = Register::new(TIMER0 + 0x10);
 /// `TIMER_TOP`: the counter's wrap value.
 const TIMER_TOP: Register = Register::new(TIMER0 + 0x1C);
 /// `TIMER_CNT`: the counter.
+#[cfg_attr(
+    not(all(target_arch = "arm", target_os = "none")),
+    expect(dead_code, reason = "off the target the time base is `host_clock`")
+)]
 const TIMER_CNT: Register = Register::new(TIMER0 + 0x24);
 /// `TIMER_EN`.
 const TIMER_EN: Register = Register::new(TIMER0 + 0x30);
@@ -174,9 +182,18 @@ pub fn enable_cycle_counter() {
 }
 
 /// Raw 32-bit cycle count (wraps every ~111.8 s at 38.4 MHz).
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
 #[must_use = "the counter is only read"]
 pub fn cycles() -> u32 { TIMER_CNT.read() }
+
+/// Off the target (host tests): a per-thread time base that advances by one
+/// microsecond on every read, so the bounded busy-waits end
+/// (module `host_clock`).
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+#[inline]
+#[must_use = "the counter is only read"]
+pub fn cycles() -> u32 { host_clock::tick() }
 
 /// Microseconds to time-base cycles, saturating.
 #[inline]

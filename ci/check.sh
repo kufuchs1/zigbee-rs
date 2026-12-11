@@ -138,7 +138,7 @@ else
 fi
 
 # ---- EFR32MG24: HAL host tests (register maps, radio tables, SE framing) ---
-for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,sdk2026-agc efr32mg24-pa20,isr-ack \
+for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,gsdk450-agc efr32mg24-pa20,isr-ack \
     efr32mg24-pa20,hfxo-39mhz \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE"; do
     run cargo test -p efr32s2-hal --features "$set"
@@ -166,14 +166,14 @@ for package in "${OPTED_IN[@]}"; do
     run cargo clippy -p "$package" --all-targets
 done
 # The opted-in packages' other feature sets and the image target.
-for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,sdk2026-agc efr32mg24-pa20,isr-ack \
+for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,gsdk450-agc efr32mg24-pa20,isr-ack \
     efr32mg24-pa20,hfxo-39mhz \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE" \
     efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack efr32mg24-pa10,hfxo-39mhz; do
     run cargo clippy -p efr32s2-hal --all-targets --features "$set"
 done
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
-run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,sdk2026-agc"
+run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,gsdk450-agc"
 run cargo clippy -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
 run cargo clippy -p zigbee-crypto --all-targets --features kat
 run cargo clippy -p zigbee-crypto --target $THUMB

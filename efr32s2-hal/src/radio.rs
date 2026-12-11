@@ -75,6 +75,9 @@
 mod chip;
 
 #[cfg(feature = "isr-ack")] mod isr_ack;
+// Off the target: the register model the host tests drive.
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+mod mock;
 mod op;
 // The `FRC` handler only reaches the vector table through `rt`.
 #[cfg(all(feature = "isr-ack", not(feature = "rt"), target_os = "none"))]
@@ -85,10 +88,12 @@ use crate::{
     delay::{Deadline, cycles, enable_cycle_counter, spin_cycles, us_to_cycles},
     power::die_temperature_centi_celsius,
 };
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+use core::ptr::{with_exposed_provenance, with_exposed_provenance_mut, write_volatile};
 use core::{
     cell::UnsafeCell,
     hint::black_box,
-    ptr::{read_volatile, with_exposed_provenance, with_exposed_provenance_mut, write_volatile},
+    ptr::read_volatile,
     sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
 };
 #[cfg(feature = "isr-ack")]
@@ -499,11 +504,14 @@ pub(crate) enum Warm {
 pub(crate) struct AnalogState {
     /// Further `(address, value)` writes of the state (SYNTH VCO DAC/range,
     /// and on xG21 the AGC TX overrides), applied after `regs`.
-    extra:  &'static [(u32, u32)],
+    extra:     &'static [(u32, u32)],
     /// The registers the sequencer would switch.
-    regs:   &'static [u32; chip::STATE_REGS],
+    regs:      &'static [u32; chip::STATE_REGS],
+    /// The state transmits: on the xG24 20 dBm PA the crystal takes RAIL's
+    /// TX setting while it is applied (`chip::hfxo_tx`).
+    transmits: bool,
     /// Their values in this state, in the order of `regs`.
-    values: [u32; chip::STATE_REGS],
+    values:    [u32; chip::STATE_REGS],
 }
 
 /// RAC radio-state-machine states (`RAC.STATUS.STATE`).
@@ -771,6 +779,7 @@ impl Token {
             channel:           11,
             fcal:              [[0; 2]; 16],
             fcal_centi_c:      [die_temperature_centi_celsius(); 2],
+            pga_cal_due:       true,
             power_ddbm:        0,
             rng:               seed(),
             rx_enabled:        false,
@@ -824,6 +833,9 @@ pub struct Radio {
     /// The die temperature (0.01 °C) since which each direction of
     /// [`Self::fcal`], `[rx, tx]`, has been filled ([`Radio::age_vco_codes`]).
     fcal_centi_c:      [i16; 2],
+    /// RAIL's PGA DC-offset calibration is due at the next RX warm-up: set
+    /// whenever the PHY is programmed (init, resume).
+    pga_cal_due:       bool,
     /// The applied TX power in deci-dBm.
     power_ddbm:        i16,
     /// xorshift state of [`Radio::next_random`].
@@ -891,7 +903,7 @@ impl Radio {
         self.age_vco_codes(1);
         let warmed = self
             .fcal_slot(1)
-            .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot));
+            .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot, false));
         if let Err(error) = warmed {
             self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
             self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
@@ -904,8 +916,43 @@ impl Radio {
         Ok(())
     }
 
+    /// RAIL's temperature calibration (`RAIL_EVENT_CAL_NEEDED`, which the
+    /// stock NCP answers by calibrating the current channel): when the
+    /// receiver has stayed on while the die temperature moved by
+    /// 5 °C since its VCO code was found, restart it, which searches the code
+    /// again (`rx_recal_due`). Only while it is searching
+    /// for a preamble, never during a frame; the restart costs one RX
+    /// warm-up (normally under 0.5 ms). Every TX already re-warms RX, so this
+    /// only acts on a receiver left on without transmitting. Cheap when
+    /// nothing is due: one temperature read, no radio lock.
+    ///
+    /// Returns whether the receiver was restarted.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Radio::rx_on`]; the receiver is then off.
+    #[inline]
+    pub fn calibrate_temperature(&mut self) -> Result<bool, Error> {
+        let Some(&stamp) = self.fcal_centi_c.first() else { return Ok(false) };
+        if !rx_recal_due(self.is_rx_on(), stamp, die_temperature_centi_celsius()) {
+            return Ok(false);
+        }
+        radio_op!(self, {
+            if rac_state_raw() != RacState::RxSearch {
+                return Ok(false);
+            }
+            self.rx_enabled = false;
+            self.start_rx()?;
+            self.rx_enabled = true;
+            Ok(true)
+        })
+    }
+
     /// Energy-above-threshold CCA over 8 symbols. `true` = channel clear.
     ///
+    /// As RAIL's 802.15.4 CCA: the channel is busy when the RSSI averaged
+    /// over [`CCA_US`] reaches the threshold (`average_rssi`); a short
+    /// burst inside the window counts by its share of it, not by its peak.
     /// A busy-wait of [`CCA_US`], at most twice that while the AGC has no
     /// valid RSSI yet after the receiver started: too short to sleep
     /// through (four ticks of the 32 kHz time base).
@@ -920,8 +967,8 @@ impl Radio {
             // The AGC needs a few us after RX entry before RSSI is valid.
             let deadline = Deadline::after_us(CCA_US * 2);
             loop {
-                match self.peak_rssi(CCA_US) {
-                    Some(peak) => return Ok(peak < self.cca_threshold_dbm),
+                match average_rssi(CCA_US) {
+                    Some(average) => return Ok(average < self.cca_threshold_dbm),
                     None if deadline.expired() => return Ok(false),
                     None => {},
                 }
@@ -1069,22 +1116,6 @@ impl Radio {
         state
     }
 
-    /// Peak RSSI over `duration_us` of busy-waiting (the receiver is on):
-    /// only for the 8 symbols of a CCA.
-    fn peak_rssi(&self, duration_us: u32) -> Option<i8> {
-        let deadline = Deadline::after_us(duration_us);
-        let mut peak: Option<i8> = None;
-        loop {
-            service_sequencer();
-            if let Some(rssi) = self.rssi_dbm() {
-                peak = Some(peak.map_or(rssi, |previous| previous.max(rssi)));
-            }
-            if deadline.expired() {
-                return peak;
-            }
-        }
-    }
-
     /// The radio state machine's state.
     #[inline]
     #[must_use = "the state is only read"]
@@ -1226,6 +1257,7 @@ impl Radio {
         radio_op!(self, {
             self.rx_enabled = false;
             program_phy();
+            self.pga_cal_due = true;
             leave_shutdown()?;
             apply_state(&chip::IDLE);
             let power = self.power_ddbm;
@@ -1408,9 +1440,12 @@ impl Radio {
         // SAFETY: `RAC.RXENSRCEN`, a radio register.
         unsafe { write(REGS.rac + RAC_RXENSRCEN, RAC_SWRXEN) }
         self.age_vco_codes(0);
+        let pga_cal = self.pga_cal_due;
         let Some(slot) = self.fcal_slot(0) else { return Err(Error::InvalidChannel) };
-        let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot);
-        if result.is_err() {
+        let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot, pga_cal);
+        if result.is_ok() {
+            self.pga_cal_due = false;
+        } else {
             self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
             self.idle();
         }
@@ -1670,8 +1705,11 @@ fn program_phy() {
         unsafe { write(address, value) }
     }
     // SAFETY: a word of DEVINFO, a read-only information page.
-    let ircal = unsafe { read(chip::DEVINFO_IRCAL) };
-    if chip::DEVINFO_IRCAL_APPLIES && ircal != u32::MAX {
+    let first = unsafe { read(chip::DEVINFO_IRCAL) };
+    // SAFETY: likewise.
+    let second = unsafe { read(chip::DEVINFO_IRCAL_ALT) };
+    let ircal = chip::ircal_word(first, second);
+    if chip::DEVINFO_IRCAL_APPLIES {
         // SAFETY: `MODEM.IRCALCOEFWR0`, a radio register.
         unsafe { write(chip::MODEM_IRCALCOEFWR0, ircal) }
         // SAFETY: `MODEM.IRCALCOEFWR1`, a radio register.
@@ -1746,6 +1784,7 @@ fn apply_state(state: &AnalogState) {
         // SAFETY: as above.
         unsafe { write(address, value) }
     }
+    chip::hfxo_tx(state.transmits);
 }
 
 /// Release the radio state machine from its per-state sequencer wait.
@@ -1794,13 +1833,18 @@ fn release_warm(state: RacState, warm: Warm) {
 
 /// Wait for the RSM to reach `state` (a warm state held by
 /// [`service_sequencer`]), lock the synthesizer, then release the state.
+/// With `pga_cal` (an RX warm-up) RAIL's PGA DC-offset calibration runs in
+/// the held state once the synthesizer is locked (`chip::pga_calibrate`).
 /// The warm state is released even on failure so the RSM can be disabled.
-fn warm_up(state: RacState, warm: Warm, rx_if: bool, cached: &mut u16) -> Result<(), Error> {
+fn warm_up(state: RacState, warm: Warm, rx_if: bool, cached: &mut u16, pga_cal: bool) -> Result<(), Error> {
     enter_warm(state, warm)?;
     spin_cycles(us_to_cycles(WARM_SETTLE_US));
     let result = start_synth(rx_if, cached);
     if result.is_ok() && matches!(warm, Warm::Tx) {
         chip::pa_ramp_up();
+    }
+    if result.is_ok() && pga_cal && matches!(warm, Warm::Rx) {
+        chip::pga_calibrate();
     }
     release_warm(state, warm);
     result
@@ -1880,6 +1924,33 @@ extern "C" fn FRC() { isr_ack::on_frc_interrupt(); }
 #[cfg(all(feature = "isr-ack", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
 extern "C" fn TIMER0() { isr_ack::on_timer_interrupt(); }
+
+/// Whether a receiver that is on (`rx_on`) and whose VCO code was found at
+/// the die temperature `calibrated` is due for a restart at `now` (both in
+/// 0.01 °C): RAIL's `CAL_NEEDED` with this driver's threshold.
+const fn rx_recal_due(rx_on: bool, calibrated: i16, now: i16) -> bool { rx_on && vco_codes_stale(calibrated, now) }
+
+/// The RSSI averaged over `duration_us` of busy-waiting (the receiver is
+/// on): the mean of every valid `AGC.RSSI` reading in quarter-dB, then
+/// rounded down to dBm and adjusted like [`rssi_from_reg`]. `None` without a
+/// valid reading. Only for the 8 symbols of a CCA.
+fn average_rssi(duration_us: u32) -> Option<i8> {
+    let deadline = Deadline::after_us(duration_us);
+    let (mut sum, mut count) = (0_i64, 0_i64);
+    loop {
+        service_sequencer();
+        // SAFETY: `AGC.RSSI`, a radio register.
+        if let Some(quarter) = rssi_quarter_dbm(unsafe { read(REGS.agc + REGS.agc_rssi) }) {
+            sum = sum.strict_add(i64::from(quarter));
+            count = count.strict_add(1);
+        }
+        if deadline.expired() {
+            break;
+        }
+    }
+    let mean = sum.checked_div_euclid(count)?;
+    Some(rssi_adjust(mean.div_euclid(4).truncate()))
+}
 
 /// Whether `VCOTUNING` codes found at the die temperature `calibrated` are
 /// to be searched again at `now` (both in 0.01 °C, [`VCO_RECAL_CENTI_C`]).
@@ -2116,12 +2187,16 @@ fn tx_power_entry(ddbm: i16) -> (i16, u8, u16) {
 #[inline]
 #[must_use = "the RSSI is only decoded"]
 pub const fn rssi_from_reg(raw: u32) -> Option<i8> {
+    let Some(quarter) = rssi_quarter_dbm(raw) else { return None };
+    Some(rssi_adjust(quarter >> 2_u32))
+}
+
+/// The raw quarter-dB RSSI of `AGC.RSSI`/`AGC.FRAMERSSI` (`[15:6]`, signed),
+/// without the chip's adjustment; `None` while invalid (0x8000).
+const fn rssi_quarter_dbm(raw: u32) -> Option<i32> {
     // Sign-extend the 10-bit field.
     let quarter = ((raw << 16_u32) & 0xFFC0_0000).cast_signed() >> 22_u32;
-    if quarter == -512_i32 {
-        return None;
-    }
-    Some(rssi_adjust(quarter >> 2_u32))
+    if quarter == -512_i32 { None } else { Some(quarter) }
 }
 
 /// Apply [`RSSI_ADJUST_DBM`] to a raw integer RSSI (AGC or RX trailer byte).
@@ -2268,11 +2343,20 @@ fn bus_address<T>(buffer: *mut T) -> u32 { buffer.expose_provenance().saturating
 ///
 /// `address` is a word-aligned, readable register or information-page word,
 /// and reading it has no side effect the caller does not intend.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
 unsafe fn read(address: u32) -> u32 {
     // SAFETY: the caller's contract.
     unsafe { read_volatile(with_exposed_provenance::<u32>(address.saturating_cast())) }
 }
+
+/// Off the target: the register model ([`mock`]).
+///
+/// # Safety
+///
+/// None needed; the signature is the target's.
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+unsafe fn read(address: u32) -> u32 { mock::read(address) }
 
 /// Write `value` to the 32-bit register at `address`.
 ///
@@ -2280,15 +2364,32 @@ unsafe fn read(address: u32) -> u32 {
 ///
 /// `address` is a word-aligned, writable register, and the write is one the
 /// caller intends (registers act on writes).
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 #[inline]
 unsafe fn write(address: u32, value: u32) {
     // SAFETY: the caller's contract.
     unsafe { write_volatile(with_exposed_provenance_mut::<u32>(address.saturating_cast()), value) }
 }
 
+/// Off the target: the register model ([`mock`]).
+///
+/// # Safety
+///
+/// None needed; the signature is the target's.
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+unsafe fn write(address: u32, value: u32) { mock::write(address, value) }
+
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use core::cell::Cell;
+
+    std::thread_local! {
+        /// `AGC.RSSI` reads so far ([`burst_then_quiet`]).
+        static RSSI_READS: Cell<u32> = const { Cell::new(0) };
+    }
 
     #[test]
     #[cfg(not(feature = "hfxo-39mhz"))]
@@ -2425,10 +2526,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "efr32mg24", not(feature = "hfxo-39mhz"), not(feature = "sdk2026-agc")))]
-    fn xg24_38m4_phy_keeps_the_hardware_run_gsdk_words() {
-        // GSDK 4.5.0 (stock Dongle-M EmberZNet 7.4.5): the words of the first
-        // hardware run on a Dongle-PMG24.
+    #[cfg(all(feature = "efr32mg24", feature = "gsdk450-agc"))]
+    fn xg24_38m4_phy_falls_back_to_the_gsdk_words() {
+        // GSDK 4.5.0 (stock Dongle-M EmberZNet 7.4.5, `gsdk450-agc`): the
+        // words of the first hardware run on a Dongle-PMG24.
         assert_eq!(init_value(0xB800_C030), Some(0xF800_0FA0), "AGC.CTRL4");
         assert_eq!(init_value(0xB800_C054), Some(0x0030_3151), "AGC.GAINRANGE");
         let lnamixtrim4 = init_value(0xB802_0110);
@@ -2442,10 +2543,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "efr32mg24", feature = "sdk2026-agc"))]
+    #[cfg(all(feature = "efr32mg24", not(feature = "hfxo-39mhz"), not(feature = "gsdk450-agc")))]
     fn xg24_38m4_phy_is_the_stock_pmg24_one() {
         // The SDK 2026.6 / stock EmberZNet 9.1 (Dongle-PMG24) values of the
-        // three words that changed since GSDK 4.5.0 (`sdk2026-agc`).
+        // three words that changed since GSDK 4.5.0: the default.
         assert_eq!(init_value(0xB800_C030), Some(0xF800_07D0), "AGC.CTRL4");
         assert_eq!(init_value(0xB800_C054), Some(0x0030_2251), "AGC.GAINRANGE");
         let lnamixtrim4 = init_value(0xB802_0110);
@@ -2623,5 +2724,296 @@ mod tests {
         assert_eq!(freq, Some(0x01F9_3555));
         assert_eq!(freq.map(|word| locnt_target(word, 0x0010_4911, true)), Some(0xFCB));
         assert_eq!(freq.map(|word| locnt_target(word, 0x0010_4911, false)), Some(0xFC9));
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
+    fn xg24_frc_runs_its_low_power_mode_as_without_pti() {
+        // RAIL's sequencer sets FRC.CTRL.LPMODEDIS only while PTI sniffs; the
+        // stock NCP configures PTI disabled, so the PHY's value stays.
+        assert_eq!(init_value(0xB800_4048), Some(0x0300_07A0), "FRC.CTRL");
+        assert!(init_value(0xB800_4048).is_some_and(|ctrl| ctrl & (1 << 18_u32) == 0), "LPMODEDIS clear");
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
+    fn ir_calibration_word_follows_rail() {
+        // Programmed die: the first word (both are equal on the captured die).
+        assert_eq!(chip::ircal_word(0x80FB_FFEF, 0x80FB_FFEF), 0x80FB_FFEF);
+        assert_eq!(chip::ircal_word(0x1111_1111, 0x2222_2222), 0x1111_1111);
+        // First word erased or 0: the second.
+        assert_eq!(chip::ircal_word(u32::MAX, 0x2222_2222), 0x2222_2222);
+        assert_eq!(chip::ircal_word(0, 0x2222_2222), 0x2222_2222);
+        // Second erased: the first; both erased: no correction.
+        assert_eq!(chip::ircal_word(0x1111_1111, u32::MAX), 0x1111_1111);
+        assert_eq!(chip::ircal_word(u32::MAX, u32::MAX), 0);
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24-pa20")]
+    fn program_phy_writes_rail_s_ir_word() {
+        mock::reset();
+        mock::preset(0x0FE0_8248, 0);
+        mock::preset(0x0FE0_824C, 0x80FB_FFEF);
+        program_phy();
+        for register in [chip::MODEM_IRCALCOEFWR0, chip::MODEM_IRCALCOEFWR1] {
+            // The table's word, then RAIL's DEVINFO choice over it.
+            assert_eq!(mock::writes_to(register).last(), Some(&0x80FB_FFEF));
+            assert_eq!(mock::value(register), 0x80FB_FFEF);
+        }
+        mock::reset();
+        mock::preset(0x0FE0_8248, u32::MAX);
+        mock::preset(0x0FE0_824C, u32::MAX);
+        program_phy();
+        assert_eq!(mock::value(chip::MODEM_IRCALCOEFWR0), 0, "no factory word: no correction, as RAIL");
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
+    fn pa_ramp_rate_is_rail_s() {
+        // 10 us at 39 MHz: the MP captures (RAMPLEV 0x10..0x64).
+        assert_eq!(chip::ramp_rate(0x10, 10, 39_000_000), 0x999);
+        assert_eq!(chip::ramp_rate(0x15, 10, 39_000_000), 0x999);
+        assert_eq!(chip::ramp_rate(0x16, 10, 39_000_000), 0x888);
+        assert_eq!(chip::ramp_rate(0x2B, 10, 39_000_000), 0x888);
+        assert_eq!(chip::ramp_rate(0x31, 10, 39_000_000), 0x777);
+        assert_eq!(chip::ramp_rate(0x64, 10, 39_000_000), 0x666);
+        // The HP captures' 0x555 at the DEVINFO levels: a 10 us ramp.
+        for level in 0xD0..=0xD6 {
+            assert_eq!(chip::ramp_rate(level, 10, 39_000_000), 0x555);
+        }
+        // 38.4 MHz, 10 us: every HP level from 173 up.
+        for level in 173..=255 {
+            assert_eq!(chip::ramp_rate(level, 10, 38_400_000), 0x555, "level {level}");
+        }
+        assert_eq!(chip::ramp_rate(172, 10, 38_400_000), 0x666);
+        // Faster ramps step up the rate; the minimum ramp time is 2 us.
+        assert_eq!(chip::ramp_rate(0xD5, 6, 39_000_000), 0x444);
+        assert_eq!(chip::ramp_rate(0xD5, 0, 38_400_000), chip::ramp_rate(0xD5, 2, 38_400_000));
+        assert_eq!(chip::ramp_rate(0, 10, 38_400_000), 0xFFF, "level 0: RAIL's slowest rate");
+    }
+
+    #[test]
+    #[cfg(all(feature = "efr32mg24-pa10", feature = "hfxo-39mhz"))]
+    fn mp_ramp_table_is_rail_s_rule() {
+        for &(ddbm, level, rampctrl) in chip::TX_POWER {
+            assert_eq!(chip::ramp_rate(level, 10, 39_000_000), u32::from(rampctrl), "{ddbm} deci-dBm");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24-pa20")]
+    fn hp_power_takes_rail_s_devinfo_levels_and_ramp() {
+        const RAMPLEV: u32 = 0xB801_40DC;
+        const RAMPCTRL: u32 = 0xB801_40D8;
+        const PACTRL: u32 = 0xB802_01C8;
+        mock::reset();
+        mock::preset(0x0FE0_8000, 0x0B19_29A7);
+        mock::preset(0x0FE0_8250, 0xD5D5_D5D6);
+        mock::preset(0x0FE0_8254, 0xD3D3_D4D5);
+        mock::preset(0x0FE0_8258, 0xD0D1_D2D2);
+        // Slice 3: the DEVINFO byte, not the table's.
+        chip::write_tx_power(0xAA, 0x3060);
+        assert_eq!(mock::value(RAMPLEV), 0x00D5_D5D5);
+        assert_eq!(mock::value(RAMPCTRL), 0x555, "a 10 us ramp");
+        assert_eq!(mock::value(PACTRL), 0x3060);
+        // Slice 11.
+        chip::write_tx_power(0xAA, 0xB0E0);
+        assert_eq!(mock::value(RAMPLEV), 0x00D1_D1D1);
+        // DEVINFO revision below 5: RAIL keeps its own levels for every slice.
+        mock::preset(0x0FE0_8000, 0x0419_29A7);
+        chip::write_tx_power(0xD4, 0x3060);
+        assert_eq!(mock::value(RAMPLEV), 0x00D4_D4D4);
+        // An erased table likewise.
+        mock::preset(0x0FE0_8000, 0x0B19_29A7);
+        mock::preset(0x0FE0_8250, u32::MAX);
+        chip::write_tx_power(0xD3, 0x3060);
+        assert_eq!(mock::value(RAMPLEV), 0x00D3_D3D3);
+    }
+
+    #[test]
+    fn crystal_takes_rail_s_tx_setting_while_transmitting() {
+        const HFXO_TXCFG: u32 = 0x4A00_4030;
+        mock::reset();
+        mock::preset(HFXO_TXCFG, 0x0000_532F);
+        apply_state(&chip::TX);
+        let tx = mock::value(HFXO_TXCFG);
+        apply_state(&chip::RX);
+        let rx = mock::value(HFXO_TXCFG);
+        apply_state(&chip::TX);
+        chip::tx_done();
+        let done = mock::value(HFXO_TXCFG);
+        apply_state(&chip::IDLE);
+        let idle = mock::value(HFXO_TXCFG);
+        if cfg!(feature = "efr32mg24-pa10") {
+            // The MP PA's sequencer never touches it.
+            assert_eq!(mock::writes_to(HFXO_TXCFG), []);
+        } else {
+            // Bits [10:8]: 7 in TX, 3 otherwise; the die's other bits kept.
+            assert_eq!((tx, rx, done, idle), (0x572F, 0x532F, 0x532F, 0x532F));
+            // Only a change is written.
+            assert_eq!(mock::writes_to(HFXO_TXCFG), [0x572F, 0x532F, 0x572F, 0x532F]);
+        }
+    }
+
+    /// A DC estimate word (`I[14:0]`, `Q[29:15]`).
+    const fn dcesti(in_phase: i32, quadrature: i32) -> u32 {
+        (in_phase.cast_unsigned() & 0x7FFF) | ((quadrature.cast_unsigned() & 0x7FFF) << 15_u32)
+    }
+
+    /// `MODEM.DCESTI` of a PGA whose DC falls by 100 (I) and 80 (Q) per
+    /// offset code and crosses zero at codes 34 and 29.
+    fn linear_pga(address: u32, stored: u32) -> u32 {
+        if address != 0xB801_4118 {
+            return stored;
+        }
+        let pgacal = mock::value(0xB802_014C);
+        let in_phase = (pgacal & 0x3F).cast_signed();
+        let quadrature = ((pgacal >> 8_u32) & 0x3F).cast_signed();
+        dcesti(in_phase.strict_sub(34).strict_mul(-100), quadrature.strict_sub(29).strict_mul(-80))
+    }
+
+    /// `MODEM.DCESTI` that does not follow the offset code.
+    const fn stuck_pga(address: u32, stored: u32) -> u32 { if address == 0xB801_4118 { 0x0123_4567 } else { stored } }
+
+    /// The RX state's registers the PGA calibration overrides.
+    fn rx_state_for_pga_cal() {
+        mock::reset();
+        for (address, value) in [
+            (0xB802_014C, 0x0000_1F22),
+            (0xB801_4110, 0x0005_1E33),
+            (0xB802_00B4, 0x0E20_0000),
+            (0xB802_01A0, 0x0000_1400),
+            (0xB802_01A4, 0x3FFF_0000),
+            (0xB802_0160, 0x0000_000F),
+            (0xB802_0164, 0x0000_0002),
+            (0xB800_C020, 0x0129_3214),
+        ] {
+            mock::preset(address, value);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
+    fn pga_offset_codes_are_rail_s_interpolation() {
+        // Zero crossing at 34 (I) and 29 (Q): the codes, a quarter code up
+        // and rounded down.
+        let (low, high) = (dcesti(1800, 1040), dcesti(-1400, -1520));
+        assert_eq!(chip::pga_offset_code(low, high, 0), Some(34));
+        assert_eq!(chip::pga_offset_code(low, high, 15), Some(29));
+        assert_eq!(chip::pgacal_word(low, high), Some(0x1D22));
+        // A rising or flat estimate is not RAIL's case.
+        assert_eq!(chip::pga_offset_code(high, low, 0), None);
+        assert_eq!(chip::pgacal_word(low, low), None);
+        // A crossing outside the codes saturates: refused.
+        assert_eq!(chip::pgacal_word(dcesti(9000, 1040), dcesti(6000, -1520)), None);
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
+    fn pga_calibration_is_rail_s_sequence() {
+        rx_state_for_pga_cal();
+        mock::hook(linear_pga);
+        chip::pga_calibrate();
+        assert_eq!(mock::value(0xB802_014C), 0x1D22, "the measured offsets");
+        assert_eq!(mock::writes_to(0xB802_014C), [0x3030, 0x1010, 0x2020, 0x1D22]);
+        // Fixed gain and both paths' bit 6 during it, the RX values after.
+        assert_eq!(mock::writes_to(0xB802_01A0), [0x1457]);
+        assert_eq!(mock::writes_to(0xB802_01A4), [0x3FFF_3FFF]);
+        assert_eq!(mock::writes_to(0xB802_1160), [0x40]);
+        assert_eq!(mock::writes_to(0xB802_2160), [0x40]);
+        assert_eq!(mock::writes_to(0xB802_10B4), [0x0E38_0000]);
+        // The estimate is frozen for each of the two reads.
+        assert_eq!(mock::writes_to(0xB801_5110), [0x8, 0x8]);
+        assert_eq!(mock::writes_to(0xB801_6110), [0x8, 0x8]);
+        for (address, value) in [
+            (0xB801_4110, 0x0005_1E33),
+            (0xB802_00B4, 0x0E20_0000),
+            (0xB802_01A0, 0x0000_1400),
+            (0xB802_01A4, 0x3FFF_0000),
+            (0xB802_0160, 0x0000_000F),
+            (0xB802_0164, 0x0000_0002),
+            (0xB800_C020, 0x0129_3214),
+        ] {
+            assert_eq!(mock::value(address), value, "{address:#x} restored");
+        }
+        // The settling, estimate and freeze times, each at least RAIL's.
+        let order = mock::writes();
+        let first_estimate = order.iter().position(|write| write.0 == 0xB802_014C);
+        let set_up = order.iter().position(|write| write.0 == 0xB802_1164);
+        assert!(set_up < first_estimate, "paths and gain before the estimates");
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
+    fn failed_pga_calibration_keeps_the_previous_offsets() {
+        rx_state_for_pga_cal();
+        mock::hook(stuck_pga);
+        chip::pga_calibrate();
+        assert_eq!(mock::value(0xB802_014C), 0x1F22);
+        assert_eq!(mock::value(0xB802_01A0), 0x1400);
+        assert_eq!(mock::value(0xB802_00B4), 0x0E20_0000);
+    }
+
+    /// The `AGC.RSSI` word of `dbm` (after the chip's adjustment).
+    fn rssi_word(dbm: i32) -> u32 {
+        (dbm.strict_sub(i32::from(RSSI_ADJUST_DBM)).strict_mul(4).cast_unsigned() << 6_u32) & 0xFFC0
+    }
+
+    /// `AGC.RSSI`: -40 dBm for the first 16 reads (16 us of the test
+    /// clock), -100 dBm after.
+    fn burst_then_quiet(address: u32, stored: u32) -> u32 {
+        if address != 0xB800_C018 {
+            return stored;
+        }
+        let reads = RSSI_READS.get();
+        RSSI_READS.set(reads.strict_add(1));
+        rssi_word(if reads < 16 { -40 } else { -100 })
+    }
+
+    /// `AGC.RSSI`: -60 dBm throughout.
+    fn steady(address: u32, stored: u32) -> u32 { if address == 0xB800_C018 { rssi_word(-60) } else { stored } }
+
+    /// `AGC.RSSI`: invalid (0x8000).
+    const fn invalid(address: u32, stored: u32) -> u32 { if address == 0xB800_C018 { 0x8000 } else { stored } }
+
+    #[test]
+    fn cca_averages_the_rssi_over_its_window() {
+        mock::reset();
+        RSSI_READS.set(0);
+        mock::hook(burst_then_quiet);
+        // A 16 us burst at -40 dBm in an otherwise quiet 128 us window: its
+        // peak is above -75 dBm, its average is not.
+        let average = average_rssi(CCA_US);
+        assert!(average.is_some_and(|dbm| dbm < DEFAULT_CCA_THRESHOLD_DBM && dbm > -100), "{average:?}");
+        mock::hook(steady);
+        assert_eq!(average_rssi(CCA_US), Some(-60));
+        mock::hook(invalid);
+        assert_eq!(average_rssi(CCA_US), None);
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24-pa20")]
+    fn whole_dbm_requests_select_rail_s_pa_settings() {
+        // RAIL_SetTxPowerDbm's PACTRL for each whole dBm from -15 to +20
+        // (`setPower` sweep on the BRD4187A, `captures/xg24-brd4187a` cap2).
+        const RAIL: [u16; 36] = [
+            0x1020, 0x1020, 0x1020, 0x1020, 0x1020, 0x1020, 0x1020, 0x1020, 0x1040, 0x1050, 0x1050, 0x1060, 0x1070,
+            0x1080, 0x1090, 0x10A0, 0x10C0, 0x10D0, 0x10F0, 0x2020, 0x2040, 0x2070, 0x2090, 0x20C0, 0x3020, 0x3060,
+            0x30A0, 0x30E0, 0x4080, 0x5010, 0x5080, 0x6010, 0x7060, 0x80E0, 0xA060, 0xB0E0,
+        ];
+        for (dbm, &pactrl) in (-15_i16..=20).zip(RAIL.iter()) {
+            assert_eq!(tx_power_entry(dbm.strict_mul(10)).2, pactrl, "{dbm} dBm");
+        }
+    }
+
+    #[test]
+    fn a_receiver_left_on_recalibrates_after_a_temperature_change() {
+        // RAIL's CAL_NEEDED with this driver's 5 °C threshold, only for a
+        // receiver that is on.
+        assert!(!rx_recal_due(true, 2_000, 2_499));
+        assert!(rx_recal_due(true, 2_000, 2_500));
+        assert!(rx_recal_due(true, 2_000, 1_500));
+        assert!(!rx_recal_due(false, 2_000, 4_000));
     }
 }

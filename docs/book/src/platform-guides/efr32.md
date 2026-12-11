@@ -80,15 +80,16 @@ See [Radio](#radio-captured-xg24-tables),
 Not proven on hardware (upstream's validation record, commit `09c8223`):
 
 - **38.4 MHz crystal (20 dBm PA)**: the radio is enabled (`hfxo-38m4hz`)
-  with the GSDK 4.5.0 38.4 MHz 802.15.4 configuration (that of the stock
-  Dongle-M EmberZNet 7.4.5 image) and RAIL's per-channel words. A SONOFF
-  Dongle-PMG24 runs a home network with it (pmg24_rust, first run
-  2026-12-04); the output power, the sensitivity and the CTUNE offset are
-  not yet measured against the stock image, and the table still carries
-  the 39 MHz B220 die's runtime trims. The three AGC/LNA words of the
-  Simplicity SDK 2026.6 configuration (feature `sdk2026-agc`, below) have
-  not run on silicon with this driver. An xG24 build that names no crystal
-  keeps the radio `Unsupported`.
+  with the Simplicity SDK 2026.6 38.4 MHz 802.15.4 configuration (that of
+  the stock Dongle-PMG24 EmberZNet 9.1 image) and RAIL's per-channel words.
+  A SONOFF Dongle-PMG24 ran a home network with the same configuration
+  apart from three AGC/LNA words (GSDK 4.5.0's, kept behind `gsdk450-agc`;
+  pmg24_rust, first run 2026-12-04). The SDK 2026.6 words and the RAIL
+  run-time behaviours rebuilt below have not yet run on silicon; the output
+  power, the sensitivity and the CTUNE offset are not yet measured against
+  the stock image, and the table still carries the 39 MHz B220 die's
+  runtime trims except the PGA DC offset. An xG24 build that names no
+  crystal keeps the radio `Unsupported`.
 - **Power**: EM2 and the DC-DC converter are untested.
 
 ### HAL: what changes on xG24
@@ -229,26 +230,95 @@ configuration for 2.4 GHz O-QPSK at 38.4 MHz, decoded from the image,
 equals SDK 2026.6's `config_38M4Hz` on all 207 registers and differs from
 GSDK 4.5.0 in `AGC.CTRL4` (`PERIODRFPKD` 4000 → 2000, `0xF80007D0`),
 `AGC.GAINRANGE` (`0x00302251`) and the configured bits of
-`RAC.LNAMIXTRIM4` (`0x41…02`). Feature `sdk2026-agc` takes those three
-words; without it the 38.4 MHz table keeps GSDK 4.5.0's
-(`0xF8000FA0`, `0x00303151`, `0x31…02`), and the 39 MHz table keeps its
-captured values either way. Every other register that both the table and
+`RAC.LNAMIXTRIM4` (`0x41…02`). The 38.4 MHz table takes those three
+words; feature `gsdk450-agc` keeps GSDK 4.5.0's instead
+(`0xF8000FA0`, `0x00303151`, `0x31…02`) for an A/B comparison, and the
+39 MHz table keeps its captured values either way. No RAIL run-time code
+writes `AGC.CTRL4` or `LNAMIXTRIM4` (the stock image's RAIL and sequencer
+were searched), and `GAINRANGE` only inside RAIL's IR-calibration
+measurement, which the 2.4 GHz path does not run: the configuration words
+are all of it. Every other register that both the table and
 the SDK 2026.6 configuration write holds the configuration's value, except
 the run-time ones listed in `xg24.rs`.
 
-**On silicon** the 38.4 MHz build with the GSDK 4.5.0 words runs a
-Dongle-PMG24's network; it carries the 39 MHz B220 die's runtime trims
-(below). The SDK 2026.6 words (`sdk2026-agc`) are untested on silicon:
-RAIL calibrates the RF peak detector per die, and the table carries
-another die's calibration bits, so they stay opt-in until RSSI, CCA and
-delivery have been compared on hardware. Still open: output power,
-sensitivity and the CTUNE offset against the stock image on the same
-unit, and RAIL's per-state values at 38.4 MHz.
+**On silicon** the 38.4 MHz build with the GSDK 4.5.0 words
+(`gsdk450-agc`) ran a Dongle-PMG24's network; it carries the 39 MHz B220
+die's runtime trims (below). The SDK 2026.6 words are the default since the
+owner of that network decided to run the stock image's configuration; the
+RF peak detector's per-die calibration bits (`LNAMIXTRIM4[19:8]`) stay
+another die's. Still open: output power, sensitivity and the CTUNE offset
+against the stock image on the same unit, and RAIL's per-state values at
+38.4 MHz.
 
 **Die-specific values.** RAIL computes some trims at run time:
 `SYNTH.LPFCTRL2RX/TX`, `RAC.IFADCTRIM0`, `LNAMIXTRIM4`, `SYTRIM1`,
-`SYNTHREGCTRL` and the `AGC.CTRL0` RSSI shift. The table carries this die's
-values. Whether other dies need their own values is open.
+`SYNTHREGCTRL`, `RAC.PGACAL` and the `AGC.CTRL0` RSSI shift. The table
+carries this die's values; the driver measures `PGACAL` itself as RAIL does
+(below). Whether other dies need their own values for the rest is open.
+
+### RAIL's run-time behaviours on xG24
+
+RAIL is more than its configuration words: its host library and the
+radio-sequencer image change radio registers at run time. Two fact sweeps
+went through them for a single-protocol 802.15.4 coordinator on the
+Dongle-PMG24 (EFR32MG24A420, 20 dBm PA, 38.4 MHz, one antenna): one over
+the RAIL library of Simplicity SDK 2026.6 and the sequencer image (which the
+stock EmberZNet 9.1 image of the dongle contains byte for byte, so its
+sequencer facts describe the stock dongle), one over the SDK sources,
+headers and radio-configurator data. Where they disagreed, the stock
+binary and the BRD4187A captures decided. Only facts were taken (register
+values, bit meanings, sequences); the code below is this driver's own.
+
+Decision per behaviour: **implemented** (now done as RAIL does),
+**equivalent** (already the same in effect), **not applicable** (not
+needed for this product).
+
+| behaviour | what RAIL does (evidence) | decision |
+|---|---|---|
+| SDK 2026.6 AGC/LNA words | `AGC.CTRL4`, `AGC.GAINRANGE`, `RAC.LNAMIXTRIM4` from the configuration only; no run-time writer (stock image, sequencer) | implemented: default of `hfxo-38m4hz`, GSDK 4.5.0 words behind `gsdk450-agc` |
+| `FRC.CTRL.LPMODEDIS` | the sequencer sets it only while PTI sniffs (`FRC.SNIFFCTRL[1:0]`); the stock NCP calls `RAIL_ConfigPti` with PTI disabled. The capture had PTI on | implemented: clear (`0x030007A0`, the configuration's value) |
+| HFXO `+0x30[10:8]` | the 20 dBm PA's sequencer sets 7 at the start of every TX and 3 at its end (`0x532F` idle/RX, `0x572F` TX on the BRD4187A); the 10 dBm one never | implemented: `xg24::hfxo_tx`, read-modify-write of those three bits with every TX state and at the end of a TX, HP only |
+| CCA | energy over `ccaDuration` 128 µs against -75 dBm, **averaged** (peak detection is a deprecated option) | implemented: `average_rssi`, the mean of the `AGC.RSSI` readings over 8 symbols (was the peak) |
+| PGA DC-offset calibration | sequencer, first RX warm-up after configuration: fixed gain, both RF paths' bit 6, `IFPGACTRL` DC-cal fields, DC estimate at offset codes 48 and 16, interpolated zero crossing into `PGACAL` | implemented: `xg24::pga_calibrate` in the held `RXWARM` after the lock, once per PHY programming; an unusable measurement keeps the table's word |
+| IR-calibration word | DEVINFO `0x248`, fallback `0x24C` (erased counts as 0, 0 takes the other word, both erased writes 0) | implemented: `xg24::ircal_word` (was: `0x248` only, else another die's word) |
+| HP-PA ramp levels | DEVINFO table only with `DEVINFOREV` ≥ 5 and its first word programmed, else RAIL's own levels | implemented: `devinfo_ramp_levels` (was: per byte) |
+| PA ramp rate | `MODEM.RAMPCTRL` from the ramp time (stock: 10 µs) and the level | implemented: `xg24::ramp_rate` written with every power change (`0x555`, the reset value the capture kept, now RAIL's own rule; it reproduces all MP captures) |
+| temperature calibration | `EMU.TEMPLIMITS` window, `EMUDG` interrupt raises `CAL_NEEDED`; the stock NCP then calibrates the current channel | implemented: `Radio::calibrate_temperature`, a receiver left on is restarted (new VCO search) after a 5 °C change; the MAC calls it before each receive |
+| VCO calibration | capacitor-bank search at every warm-up | equivalent: cached LO-counter search per channel and direction, searched again after 5 °C |
+| PA power | dBm → raw level by the 3.3 V curve, raw → `PACTRL` slice/power, ramp level per slice | equivalent: the table is RAIL's sweep; every whole dBm from -15 to +20 selects RAIL's setting (test) |
+| PA power-up order | slices in reset, manual slice/power, regulators, ramp, steady | equivalent (`pa_ramp_up`) |
+| RSSI shift and offset | `AGC.CTRL0.RSSISHIFT` = 28 − PHY offset − board offset (0) | equivalent (`0x01293214`, −50 dB) |
+| AGC loop | no run-time AGC changes for 802.15.4 beyond CCA, LBT, average RSSI and calibrations | equivalent |
+| per-channel IF words | `SRCRATIO2`, `DIGMIXFREQ` per channel | equivalent (`channel_words`) |
+| retiming limits | `XORETIMECTRL`/`DIGCLKRETIMECTRL` from the PHY's retiming table by LO frequency; the table's entry for the crystal is the same at 38.4 and 39 MHz and covers 2405–2480 MHz | equivalent: `0x770` / 0 (all 16 channels captured) |
+| `SYTRIM1` die trim (DEVINFO `0x260`) and 20 dBm LO delay | written to `RAC.SCRATCH6`; the sequencer swaps it into `SYTRIM1` only while it powers the synthesizer and restores the configured value before the VCO calibration | equivalent in steady state: the captured `SYTRIM1` is the same in idle, RX and TX on every channel; the start-up transient is not reproduced |
+| `SYNTHREGCTRL`, `LPFCTRL2` CAL bits, `LNAMIXTRIM4[19:8]` | run-time values whose writer neither sweep found | equivalent: the captured die's values |
+| `SYCAL` from `LPFCTRL2` | the sequencer picks `SYCAL` from `CAVAL` | equivalent (follows the table) |
+| `VCOCTRL`, `VCORANGE`, `RAC.RX/TX` idle bits | radio init | equivalent (table) |
+| HFXO CTUNE | from the `MFG_CTUNE` token, else 130 | equivalent (`clock.rs`, board) |
+| auto-ACK, turnaround, Frame Pending | sequencer, 192 µs | equivalent (`isr-ack`, 192 µs) |
+| ACK wait | 672 µs to the ACK's sync word | equivalent: the driver's window is longer (864 µs + air time), never shorter |
+| address filtering | sequencer filter before the ACK decision | equivalent (`needs_ack`, `foreign`) |
+| CSMA-CA | min BE 3, max BE 5, 5 tries, -75 dBm | equivalent (MAC) |
+| FIFO error recovery | abort, buffer clear, `RXOVERFLOW` cleared, back to RX | equivalent (`force_off`, `service_overflow`) |
+| RX after TX and after a frame | back to RX | equivalent |
+| `FRC.WCNTCMP0` | fixed-length mode only | not applicable (802.15.4 length from the PHR) |
+| PAN-coordinator ACK of frames without destination | ACKed when the source PAN matches | not applicable: Zigbee frames that request an ACK carry a destination address |
+| energy detect averaging | `RAIL_StartAverageRssi` | not applicable: the stack reports the peak of a scan, as EmberZNet |
+| `RFLOCK1` PA cap, module `PHYLIMITED`, FENOTCH | fused PA, modules, other PHYs | not applicable (bare A420, 20 dBm unlocked) |
+| DC-DC PFMX timeout, EM2/power manager | low-power configurations | not applicable (mains powered, DC-DC off) |
+| PTI, coexistence, antenna diversity, RFSENSE, FEM, signal-identifier CCA, channel switching, BLE, sub-GHz, multiprotocol | features and other protocols | not applicable (diagnostics or not on this board) |
+| IR calibration by measurement | `RAIL_CalibrateIr` | not applicable (the 2.4 GHz path uses the factory word) |
+
+Counts: 9 implemented, 18 equivalent, 7 not applicable. Timing: the
+calibration runs once (about 40 µs), the crystal setting is one
+read-modify-write per state change, CCA keeps its 128 µs window, and the
+interrupt-driven Imm-Ack keeps its 192 µs turnaround (its path gains the
+one crystal read-modify-write, well under 1 µs). The host tests check each
+implemented behaviour's register sequence and values against a register
+model (`radio/mock.rs`). Only hardware can tell whether the PGA offsets the
+driver measures equal RAIL's on the same die, and whether the crystal
+setting changes anything measurable.
 
 **PA current: found and fixed on hardware.** The first PA ramp followed the
 xG21 order: regulators, then stages, then slice and power enables, then the
