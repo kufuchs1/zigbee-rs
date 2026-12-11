@@ -37,6 +37,27 @@ hfxo-38m4hz = []
 # AGC.CTRL4, AGC.GAINRANGE, RAC.LNAMIXTRIM4) instead of SDK 2026.6's. These
 # ran the first Dongle-PMG24 network with this driver (2026-12-04).
 gsdk450-agc = ["hfxo-38m4hz"]
+# Opt-outs of the RAIL run-time behaviours the xG24 driver rebuilds, one per
+# behaviour, for an A/B comparison on hardware (the default has every
+# behaviour; none changes NV or the host protocol):
+# - keep `FRC.CTRL.LPMODEDIS` set, the silicon value of the BRD4187A capture
+#   (taken with PTI on);
+keep-lpmodedis = []
+# - leave the HFXO word RAIL's 20 dBm sequencer switches for TX alone;
+no-hfxo-tx = []
+# - judge CCA by the peak RSSI of the window instead of its mean energy;
+peak-cca = []
+# - keep the table's `RAC.PGACAL` instead of measuring the PGA DC offset;
+no-pga-cal = []
+# - never restart a receiver left on after a die-temperature change;
+no-temp-restart = []
+# - keep the 20 dBm LO delay (`SYTRIM1[20:18]`) at the table's value instead
+#   of the die's start-up value moved by RAIL's temperature bands.
+fixed-lo-delay = []
+# All of them: the radio's run-time behaviour of zigbee-rs b8fdfc91 (the
+# rules that only differ on a die with unprogrammed DEVINFO words stay).
+# With `gsdk450-agc` too, the radio runs as with b8fdfc91's defaults.
+rail-runtime-off = ["fixed-lo-delay", "keep-lpmodedis", "no-hfxo-tx", "no-pga-cal", "no-temp-restart", "peak-cca"]
 # Provide `__INTERRUPTS` for cortex-m-rt's `device` feature; the build script
 # puts the chip's `link/<chip>/device.x` on the linker's search path.
 rt = []

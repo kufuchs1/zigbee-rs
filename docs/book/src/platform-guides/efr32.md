@@ -253,8 +253,10 @@ against the stock image on the same unit, and RAIL's per-state values at
 **Die-specific values.** RAIL computes some trims at run time:
 `SYNTH.LPFCTRL2RX/TX`, `RAC.IFADCTRIM0`, `LNAMIXTRIM4`, `SYTRIM1`,
 `SYNTHREGCTRL`, `RAC.PGACAL` and the `AGC.CTRL0` RSSI shift. The table
-carries this die's values; the driver measures `PGACAL` itself as RAIL does
-(below). Whether other dies need their own values for the rest is open.
+carries this die's values; the driver measures `PGACAL` itself and takes
+the 20 dBm LO delay (`SYTRIM1[20:18]`) from the die's start-up value, as
+RAIL does (below). Whether other dies need their own values for the rest
+is open.
 
 ### RAIL's run-time behaviours on xG24
 
@@ -276,14 +278,15 @@ needed for this product).
 | behaviour | what RAIL does (evidence) | decision |
 |---|---|---|
 | SDK 2026.6 AGC/LNA words | `AGC.CTRL4`, `AGC.GAINRANGE`, `RAC.LNAMIXTRIM4` from the configuration only; no run-time writer (stock image, sequencer) | implemented: default of `hfxo-38m4hz`, GSDK 4.5.0 words behind `gsdk450-agc` |
-| `FRC.CTRL.LPMODEDIS` | the sequencer sets it only while PTI sniffs (`FRC.SNIFFCTRL[1:0]`); the stock NCP calls `RAIL_ConfigPti` with PTI disabled. The capture had PTI on | implemented: clear (`0x030007A0`, the configuration's value) |
-| HFXO `+0x30[10:8]` | the 20 dBm PA's sequencer sets 7 at the start of every TX and 3 at its end (`0x532F` idle/RX, `0x572F` TX on the BRD4187A); the 10 dBm one never | implemented: `xg24::hfxo_tx`, read-modify-write of those three bits with every TX state and at the end of a TX, HP only |
-| CCA | energy over `ccaDuration` 128 µs against -75 dBm, **averaged** (peak detection is a deprecated option) | implemented: `average_rssi`, the mean of the `AGC.RSSI` readings over 8 symbols (was the peak) |
-| PGA DC-offset calibration | sequencer, first RX warm-up after configuration: fixed gain, both RF paths' bit 6, `IFPGACTRL` DC-cal fields, DC estimate at offset codes 48 and 16, interpolated zero crossing into `PGACAL` | implemented: `xg24::pga_calibrate` in the held `RXWARM` after the lock, once per PHY programming; an unusable measurement keeps the table's word |
+| `FRC.CTRL.LPMODEDIS` | the sequencer sets it on its state transitions while PTI sniffs (`FRC.SNIFFCTRL[1:0]` non-zero) and clears it otherwise. The stock NCP project has no PTI component, so `SNIFFCTRL` stays at reset; the capture had PTI on | implemented: clear (`0x030007A0`, the configuration's value); `keep-lpmodedis` keeps the capture's |
+| HFXO `+0x30[10:8]` | the 20 dBm PA's sequencer sets 7 at the start of every TX and 3 at its end (`0x532F` idle/RX, `0x572F` TX on the BRD4187A); the 10 dBm one never | implemented: `xg24::hfxo_tx`, read-modify-write of those three bits with every TX state and at the end of a TX, HP only; `no-hfxo-tx` leaves the word |
+| CCA | RSSI **energy** averaged over `ccaDuration` 128 µs against -75 dBm (`rail_types.h`: the peak option uses "peak rather than average RSSI energy" and is the default only on xG23/25/28) | implemented: `cca_rssi`, the mean power of the `AGC.RSSI` readings over 8 symbols, back in dB (was the peak; `peak-cca` keeps it). A -50 dBm frame in the last quarter of the window over a -100 dBm floor reads -56 dBm: busy |
+| PGA DC-offset calibration | sequencer, RX warm-up after the VCO calibration: fixed gain, both RF paths' bit 6, `IFPGACTRL` DC-cal fields, DC estimate at offset codes 48 and 16, interpolated zero crossing into `PGACAL`; RAIL applies any result | implemented: `xg24::pga_calibrate` in the held `RXWARM` after the lock, once per PHY programming. Applied only when both channels' estimates change sign between the two codes and fall by at least 16 LSB, else the table's word stays; `no-pga-cal` keeps the table's word. RAIL's run condition (`RAC.SR3` bit 0, `SR0` bit 0, a calibration mask from the configuration) was not traced to all its writers, so whether RAIL repeats it, for example after a temperature calibration, is open |
 | IR-calibration word | DEVINFO `0x248`, fallback `0x24C` (erased counts as 0, 0 takes the other word, both erased writes 0) | implemented: `xg24::ircal_word` (was: `0x248` only, else another die's word) |
-| HP-PA ramp levels | DEVINFO table only with `DEVINFOREV` ≥ 5 and its first word programmed, else RAIL's own levels | implemented: `devinfo_ramp_levels` (was: per byte) |
-| PA ramp rate | `MODEM.RAMPCTRL` from the ramp time (stock: 10 µs) and the level | implemented: `xg24::ramp_rate` written with every power change (`0x555`, the reset value the capture kept, now RAIL's own rule; it reproduces all MP captures) |
-| temperature calibration | `EMU.TEMPLIMITS` window, `EMUDG` interrupt raises `CAL_NEEDED`; the stock NCP then calibrates the current channel | implemented: `Radio::calibrate_temperature`, a receiver left on is restarted (new VCO search) after a 5 °C change; the MAC calls it before each receive |
+| HP-PA ramp levels | DEVINFO table only with `DEVINFOREV` ≥ 5 and its first word programmed, else RAIL's built-in level 0xC8 for every slice | implemented: `xg24::ramp_level` (was: the DEVINFO byte per slice, the captured die's byte when erased) |
+| PA ramp rate | `MODEM.RAMPCTRL` from the ramp time (stock: 10 µs) and the level: 0x555 at every HP level (0xC8 and the DEVINFO levels alike) | equivalent: `HP_RAMPCTRL` 0x555 (the value of every HP capture and the reset value) written with every power change; the MP table keeps its captured column |
+| temperature calibration | `EMU.TEMPLIMITS` window, `EMUDG` interrupt raises `CAL_NEEDED`; the stock NCP then calibrates the current channel | implemented: `Radio::calibrate_temperature`, a receiver left on and searching is restarted (new VCO search, LO delay of the new temperature) after a 5 °C change, with the temperature read once; the MAC calls it before each receive. A frame whose sync word is not yet detected when it restarts is lost, as on any receiver restart. `no-temp-restart` turns it off |
+| 20 dBm LO delay `SYTRIM1[20:18]` | the configuration never writes the field. RAIL reads the die's start-up value at its init; on the 20 dBm PA the sequencer adds a die-temperature band offset (+2, +1, 0, 0, −1, −2, −3 for bands of 32 K from 202 K, folded into 0..7) at every synthesizer start, and the field keeps that value after the VCO calibration. Captured die: 6, so 6 from −7 to 56 °C, 5 from 57 °C, 4 from 89 °C, 7 below −7 °C | implemented: `xg24::lo_delay`, base read before the PHY is first programmed, set before every RX and TX warm-up (was: the captured die's 6 at every temperature); `fixed-lo-delay` keeps 6. The PMG24 die's start-up value is not recorded: the SWD check in pmg24's `RF-parity.md` compares it with the stock image's |
 | VCO calibration | capacitor-bank search at every warm-up | equivalent: cached LO-counter search per channel and direction, searched again after 5 °C |
 | PA power | dBm → raw level by the 3.3 V curve, raw → `PACTRL` slice/power, ramp level per slice | equivalent: the table is RAIL's sweep; every whole dBm from -15 to +20 selects RAIL's setting (test) |
 | PA power-up order | slices in reset, manual slice/power, regulators, ramp, steady | equivalent (`pa_ramp_up`) |
@@ -291,7 +294,7 @@ needed for this product).
 | AGC loop | no run-time AGC changes for 802.15.4 beyond CCA, LBT, average RSSI and calibrations | equivalent |
 | per-channel IF words | `SRCRATIO2`, `DIGMIXFREQ` per channel | equivalent (`channel_words`) |
 | retiming limits | `XORETIMECTRL`/`DIGCLKRETIMECTRL` from the PHY's retiming table by LO frequency; the table's entry for the crystal is the same at 38.4 and 39 MHz and covers 2405–2480 MHz | equivalent: `0x770` / 0 (all 16 channels captured) |
-| `SYTRIM1` die trim (DEVINFO `0x260`) and 20 dBm LO delay | written to `RAC.SCRATCH6`; the sequencer swaps it into `SYTRIM1` only while it powers the synthesizer and restores the configured value before the VCO calibration | equivalent in steady state: the captured `SYTRIM1` is the same in idle, RX and TX on every channel; the start-up transient is not reproduced |
+| `SYTRIM1` LO-divider LDO trims during the VCO calibration | RAIL writes `SYTRIM1` with `[11:4]` from DEVINFO `0x260` into `RAC.SCRATCH6`; the sequencer saves `SYTRIM1`, loads `SCRATCH6`, runs the whole VCO calibration with it and only then restores the saved value (keeping the LO delay). BRD4187A: `0x260` = 0x03, so 3/3 during the calibration, 4/1 after | not reproduced: the driver's VCO search runs with the configured 4/1; the steady state is the same. Open: whether the VCO codes found differ |
 | `SYNTHREGCTRL`, `LPFCTRL2` CAL bits, `LNAMIXTRIM4[19:8]` | run-time values whose writer neither sweep found | equivalent: the captured die's values |
 | `SYCAL` from `LPFCTRL2` | the sequencer picks `SYCAL` from `CAVAL` | equivalent (follows the table) |
 | `VCOCTRL`, `VCORANGE`, `RAC.RX/TX` idle bits | radio init | equivalent (table) |
@@ -310,15 +313,25 @@ needed for this product).
 | PTI, coexistence, antenna diversity, RFSENSE, FEM, signal-identifier CCA, channel switching, BLE, sub-GHz, multiprotocol | features and other protocols | not applicable (diagnostics or not on this board) |
 | IR calibration by measurement | `RAIL_CalibrateIr` | not applicable (the 2.4 GHz path uses the factory word) |
 
-Counts: 9 implemented, 18 equivalent, 7 not applicable. Timing: the
-calibration runs once (about 40 µs), the crystal setting is one
-read-modify-write per state change, CCA keeps its 128 µs window, and the
+Counts: 9 implemented, 18 equivalent, 7 not applicable, 1 not reproduced.
+Timing: the PGA calibration runs once (about 40 µs), the crystal setting is
+one read-modify-write per state change, the LO delay one read-modify-write
+per warm-up when its band changed, CCA keeps its 128 µs window, and the
 interrupt-driven Imm-Ack keeps its 192 µs turnaround (its path gains the
 one crystal read-modify-write, well under 1 µs). The host tests check each
-implemented behaviour's register sequence and values against a register
-model (`radio/mock.rs`). Only hardware can tell whether the PGA offsets the
-driver measures equal RAIL's on the same die, and whether the crystal
-setting changes anything measurable.
+implemented behaviour's register sequence, values and (for the PGA
+calibration) its waits against a register model (`radio/mock.rs`). Only
+hardware can tell whether the PGA offsets the driver measures equal RAIL's
+on the same die, and whether the crystal setting changes anything
+measurable.
+
+**A/B switches.** None of the implemented behaviours has run on silicon
+with this driver yet, so each can be turned off on its own for a
+comparison on hardware: `keep-lpmodedis`, `no-hfxo-tx`, `peak-cca`,
+`no-pga-cal`, `no-temp-restart` and `fixed-lo-delay`, all of them together
+with `rail-runtime-off`. `rail-runtime-off` with `gsdk450-agc` runs the
+radio as zigbee-rs b8fdfc91 did, except for the rules that differ only on
+a die with unprogrammed DEVINFO words (IR word, HP ramp levels).
 
 **PA current: found and fixed on hardware.** The first PA ramp followed the
 xG21 order: regulators, then stages, then slice and power enables, then the

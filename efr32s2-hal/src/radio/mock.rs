@@ -6,12 +6,14 @@
 //! in order. A Series 2 radio or HFXO register has set, clear and toggle
 //! aliases at `+0x1000`, `+0x2000` and `+0x3000` of its 16 KiB block;
 //! writes to them change the stored register as the silicon would and are
-//! logged at the address written. An optional hook answers reads (a
+//! logged at the address written, with the host time base's count
+//! (`delay::host_now`). An optional hook answers reads (a
 //! register the hardware computes, such as a DC estimate or an RSSI).
 
 extern crate alloc;
 extern crate std;
 
+use crate::delay::host_now;
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::cell::{Cell, RefCell};
 
@@ -23,8 +25,9 @@ std::thread_local! {
     static FILE: RefCell<BTreeMap<u32, u32>> = const { RefCell::new(BTreeMap::new()) };
     /// Answers reads before the register file.
     static HOOK: Cell<Option<ReadHook>> = const { Cell::new(None) };
-    /// Every write of this thread, in order, at the address written.
-    static LOG: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
+    /// Every write of this thread, in order: the address written, the value
+    /// and the time base's count.
+    static LOG: RefCell<Vec<(u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The register an alias of `address` names, and which alias it is (0 the
@@ -46,7 +49,7 @@ pub(super) fn read(address: u32) -> u32 {
 
 /// Write `value` to `address` (through its alias, if it is one).
 pub(super) fn write(address: u32, value: u32) {
-    LOG.with_borrow_mut(|log| log.push((address, value)));
+    LOG.with_borrow_mut(|log| log.push((address, value, host_now())));
     let (register, kind) = alias(address);
     FILE.with_borrow_mut(|file| {
         let stored = file.entry(register).or_default();
@@ -81,9 +84,9 @@ pub(super) fn reset() {
 #[cfg(test)]
 pub(super) fn value(address: u32) -> u32 { FILE.with_borrow(|file| file.get(&address).copied().unwrap_or_default()) }
 
-/// Every write so far, in order.
+/// Every write so far, in order: `(address, value, time base count)`.
 #[cfg(test)]
-pub(super) fn writes() -> Vec<(u32, u32)> { LOG.with_borrow(Clone::clone) }
+pub(super) fn writes() -> Vec<(u32, u32, u32)> { LOG.with_borrow(Clone::clone) }
 
 /// The values written to `address`, in order.
 #[cfg(test)]

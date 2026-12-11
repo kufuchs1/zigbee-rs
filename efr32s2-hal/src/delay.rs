@@ -44,11 +44,8 @@ const TIMER_CMD: Register = Register::new(TIMER0 + 0x0C);
 const TIMER_STATUS: Register = Register::new(TIMER0 + 0x10);
 /// `TIMER_TOP`: the counter's wrap value.
 const TIMER_TOP: Register = Register::new(TIMER0 + 0x1C);
-/// `TIMER_CNT`: the counter.
-#[cfg_attr(
-    not(all(target_arch = "arm", target_os = "none")),
-    expect(dead_code, reason = "off the target the time base is `host_clock`")
-)]
+/// `TIMER_CNT`: the counter (off the target the time base is `host_clock`).
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 const TIMER_CNT: Register = Register::new(TIMER0 + 0x24);
 /// `TIMER_EN`.
 const TIMER_EN: Register = Register::new(TIMER0 + 0x30);
@@ -194,6 +191,11 @@ pub fn cycles() -> u32 { TIMER_CNT.read() }
 #[inline]
 #[must_use = "the counter is only read"]
 pub fn cycles() -> u32 { host_clock::tick() }
+
+/// Off the target: the time base's count without advancing it (the radio's
+/// register model stamps each write with it).
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+pub(crate) fn host_now() -> u32 { host_clock::now() }
 
 /// Microseconds to time-base cycles, saturating.
 #[inline]

@@ -70,23 +70,26 @@
 //! Deviations from the snapshot:
 //! - `RAC.CTRL` sets `SEQCLKDIS` and clears `CPUWAITDIS` (RAIL: `0x0400_0380`).
 //! - Sequencer scratch (`RAC.SRn`, `SCRATCHn`), interrupt enables/flags,
-//!   `FRC.SNIFFCTRL` (PTI, left at reset, as the stock NCP configures PTI
-//!   disabled), `FRC.WCNTCMP2` (RAIL keeps the channel index there) and
+//!   `FRC.SNIFFCTRL` (PTI, left at reset: the stock NCP has no PTI component),
+//!   `FRC.WCNTCMP2` (RAIL keeps the channel index there) and
 //!   `SYNTH.CHSP`/`FREQ` (programmed by the driver) are not taken from RAIL.
 //! - `FRC.TRAILRXDATA` is overridden after the table (RSSI trailer byte).
 //! - `MODEM.IRCALCOEFWR0/1` are replaced by the per-die DEVINFO word at
 //!   [`DEVINFO_IRCAL`] when it is programmed (RAIL writes that word).
 //! - `FRC.CTRL.LPMODEDIS` (bit 18) is clear, the configuration's value: RAIL's
 //!   sequencer sets it only while PTI sniffing is on (`FRC.SNIFFCTRL[1:0]`),
-//!   which it was in the capture and is not on the stock NCP.
+//!   which it was in the capture and is not on the stock NCP ([`FRC_CTRL`]).
+//! - `RAC.SYTRIM1[20:18]` (the 20 dBm LO delay) follows the die temperature
+//!   from the die's start-up value, as RAIL's sequencer moves it
+//!   ([`lo_delay`]); the table holds the captured die's value.
 //! - Registers RAIL owns at run time keep the silicon's value, not the PHY
 //!   configuration's: `FRC.WCNTCMP0` (`0xFF`),
 //!   `RAC.SYNTHREGCTRL.CHPLDOVREFTRIM` (2; the configuration writes 4), the
 //!   RSSI shift of `AGC.CTRL0` (38 = 28 less the PHY's -10 dB RSSI offset, as
 //!   RAIL computes it with no board offset), and the bits the configuration's
-//!   AND records keep in `SYNTH.LPFCTRL2RX/TX`, `RAC.IFADCTRIM0`, `RAC.SYTRIM1`
-//!   and `RAC.LNAMIXTRIM4` (the captured die's). Every other register both
-//!   write holds the configuration's value.
+//!   AND records keep in `SYNTH.LPFCTRL2RX/TX`, `RAC.IFADCTRIM0` and
+//!   `RAC.LNAMIXTRIM4` (the captured die's). Every other register both write
+//!   holds the configuration's value.
 
 use super::{
     AnalogState,
@@ -103,8 +106,6 @@ use super::{
     read,
     write,
 };
-#[cfg(not(feature = "efr32mg24-pa10"))]
-use crate::clock::HFXO_HZ;
 use crate::delay::{cycles, us_to_cycles};
 
 /// The radio runs only when the board names its crystal:
@@ -303,6 +304,13 @@ const MODEM_DIGMIXCTRL: u32 = 0xB801_413C;
 /// `DIGMIXCTRL`: `DIGMIXFB` | `DIGMIXMODE`, frequency in `[19:0]`.
 const DIGMIXCTRL_FIXED: u32 = 0x0050_0000;
 
+/// `FRC.CTRL`: the configuration's value, `LPMODEDIS` (bit 18) clear. RAIL's
+/// sequencer sets that bit on its state transitions only while PTI sniffs
+/// (`FRC.SNIFFCTRL[1:0]` non-zero) and clears it otherwise; the stock NCP has
+/// no PTI component, so `SNIFFCTRL` stays at reset. `keep-lpmodedis` keeps
+/// the BRD4187A capture's value (taken with PTI on) for an A/B comparison.
+const FRC_CTRL: u32 = if cfg!(feature = "keep-lpmodedis") { 0x0304_07A0 } else { 0x0300_07A0 };
+
 /// Static PHY + MAC-framing configuration, in ascending address order.
 /// `MODEM.SRCCHF`/`DIGMIXCTRL` are per channel ([`select_channel`]).
 pub(super) const INIT: &[(u32, u32)] = &[
@@ -311,7 +319,7 @@ pub(super) const INIT: &[(u32, u32)] = &[
     (0xB800_4010, 0x0000_407F),           // FRC.MAXLENGTH
     (0xB800_4020, 0x0000_00FF),           // FRC.WCNTCMP0
     (0xB800_4040, 0x0000_0000),           // FRC.BLOCKRAMADDR
-    (0xB800_4048, 0x0300_07A0),           // FRC.CTRL (LPMODEDIS clear: no PTI)
+    (0xB800_4048, FRC_CTRL),              // FRC.CTRL (LPMODEDIS clear: no PTI)
     (0xB800_404C, 0x0000_0060),           // FRC.RXCTRL
     (0xB800_4054, 0x0000_001B),           // FRC.TRAILRXDATA
     (0xB800_4060, 0x0000_0000),           // FRC.PUNCTCTRL
@@ -578,15 +586,15 @@ pub(super) const TX: AnalogState = AnalogState {
 
 /// `(deci-dBm, MODEM.RAMPLEV, RAC.PACTRL)` as programmed by GSDK 4.5.0
 /// `RAIL_SetTxPowerDbm` on the BRD4187A (`2P4GIG_HP`, 3.3 V, `MODEM.RAMPCTRL`
-/// 0x555, RAIL's rate for a 10 us ramp, [`ramp_rate`]), with RAIL's reported
-/// output power. For every whole dBm from -15 to +20 the entry the driver
-/// selects ([`super::Radio::set_tx_power_ddbm`]) is the one RAIL selected in
-/// that capture's sweep (at -16 dBm RAIL takes the -15.8 dBm entry). `PACTRL`
-/// holds `TXPASELSLICE[15:12]` and `TXPAPOWER[7:4]`; the ramp level is the
-/// per-die DEVINFO byte of that slice ([`DEVINFO_RAMPLEV`]), the column is the
-/// captured die's value and the fallback for an erased DEVINFO. Ascending
-/// power. The dBm column is RAIL's PA-curve estimate, not a conducted
-/// measurement.
+/// [`HP_RAMPCTRL`]), with RAIL's reported output power. For every whole dBm
+/// from -15 to +20 the entry the driver selects
+/// ([`super::Radio::set_tx_power_ddbm`]) is the one RAIL selected in that
+/// capture's sweep (at -16 dBm RAIL takes the -15.8 dBm entry). `PACTRL`
+/// holds `TXPASELSLICE[15:12]` and `TXPAPOWER[7:4]`. The ramp level column is
+/// the captured die's DEVINFO byte of that slice, for reference only: the
+/// driver programs what RAIL takes on the running die ([`ramp_level`]).
+/// Ascending power. The dBm column is RAIL's PA-curve estimate, not a
+/// conducted measurement.
 #[cfg(feature = "efr32mg24-pa20")]
 pub(super) const TX_POWER: &[(i16, u8, u16)] = &[
     (-249, 0xD6, 0x1010),
@@ -665,10 +673,18 @@ const DEVINFO_INFO: u32 = 0x0FE0_8000;
 #[cfg(not(feature = "efr32mg24-pa10"))]
 const DEVINFO_RAMPLEV_REV: u32 = 5;
 
-/// RAIL's PA ramp time on the stock NCP (`SL_RAIL_UTIL_PA_RAMP_TIME_US`, the
-/// xG24 default; the stock manifest leaves it).
+/// RAIL's HP-PA ramp level for every slice on a die whose DEVINFO table it
+/// does not use ([`devinfo_ramp_levels`]): its built-in default.
 #[cfg(not(feature = "efr32mg24-pa10"))]
-const PA_RAMP_TIME_US: u32 = 10;
+const RAMPLEV_DEFAULT: u8 = 0xC8;
+
+/// `MODEM.RAMPCTRL` of the HP PA: RAIL's value for its 10 us ramp
+/// (`SL_RAIL_UTIL_PA_RAMP_TIME_US`, the xG24 default, which the stock
+/// manifest leaves) at every HP ramp level, DEVINFO's (about 0xD0..0xD6) and
+/// [`RAMPLEV_DEFAULT`] alike, at 38.4 and 39 MHz: the value of every HP
+/// capture, and the register's reset value.
+#[cfg(not(feature = "efr32mg24-pa10"))]
+const HP_RAMPCTRL: u32 = 0x555;
 
 /// `MODEM.RAMPLEV` offset (0xCC on xG22).
 const MODEM_RAMPLEV: u32 = 0xDC;
@@ -688,20 +704,37 @@ const MODEM_RAMPCTRL: u32 = 0xD8;
 /// 10 dBm PA's sequencer never touches it. Read on the BRD4187A under RAIL:
 /// `0x532F` in idle and RX, `0x572F` while transmitting. Only those three
 /// bits are changed ([`hfxo_tx`]); the rest keeps this die's value.
-#[cfg(not(feature = "efr32mg24-pa10"))]
+/// `no-hfxo-tx` leaves the word alone, for an A/B comparison.
+#[cfg(not(any(feature = "efr32mg24-pa10", feature = "no-hfxo-tx")))]
 const HFXO_TXCFG: u32 = 0x4A00_4030;
 
 /// The bits of [`HFXO_TXCFG`] RAIL switches.
-#[cfg(not(feature = "efr32mg24-pa10"))]
+#[cfg(not(any(feature = "efr32mg24-pa10", feature = "no-hfxo-tx")))]
 const HFXO_TXCFG_MASK: u32 = 0x700;
 
 /// [`HFXO_TXCFG_MASK`] while transmitting.
-#[cfg(not(feature = "efr32mg24-pa10"))]
+#[cfg(not(any(feature = "efr32mg24-pa10", feature = "no-hfxo-tx")))]
 const HFXO_TXCFG_TX: u32 = 0x700;
 
 /// [`HFXO_TXCFG_MASK`] otherwise.
-#[cfg(not(feature = "efr32mg24-pa10"))]
+#[cfg(not(any(feature = "efr32mg24-pa10", feature = "no-hfxo-tx")))]
 const HFXO_TXCFG_IDLE: u32 = 0x300;
+
+// ---- 20 dBm LO delay -------------------------------------------------------
+
+/// `RAC.SYTRIM1`.
+const RAC_SYTRIM1: u32 = 0xB802_0178;
+
+/// `SYTRIM1.SYLODIVTLO20DBM2G4DELAY` (`[20:18]`): the 20 dBm LO delay.
+const SYTRIM1_LO_DELAY: u32 = 0x001C_0000;
+
+/// Position of [`SYTRIM1_LO_DELAY`].
+const SYTRIM1_LO_DELAY_SHIFT: u32 = 18;
+
+/// RAIL's offsets of the LO delay by die-temperature band: band `n` starts
+/// at `202 + 32 * n` K (about -71, -39, -7, 25, 57, 89 and 121 °C).
+#[cfg(any(test, not(any(feature = "efr32mg24-pa10", feature = "fixed-lo-delay"))))]
+const LO_DELAY_BANDS: [i32; 7] = [2, 1, 0, 0, -1, -2, -3];
 
 // ---- PA power ramp ----------------------------------------------------------
 //
@@ -739,7 +772,7 @@ const PAENCTRL_PARAMP: u32 = 1 << 8;
 const RAC_TX: u32 = 0xB802_016C;
 
 /// Bounded wait for `MODRAMPUPDONE`. HP: RAIL's 10 us ramp (`MODEM.RAMPCTRL`
-/// 0x555, [`ramp_rate`]; `RAILtest` reports about 6 us for it). MP: RAIL ramps
+/// [`HP_RAMPCTRL`]; `RAILtest` reports about 6 us for it). MP: RAIL ramps
 /// over 10 us and slower at low levels (`RAMPCTRL` 0x999; up to 36 us between
 /// sampled steps).
 #[cfg(not(feature = "efr32mg24-pa10"))]
@@ -857,13 +890,18 @@ const RAC_SEQIF_HELD: u32 = RAC_SEQIF_RXWARM | RAC_SEQIF_TXWARM | RAC_SEQIF_TXPD
 
 // ---- PGA DC-offset calibration ---------------------------------------------
 //
-// RAIL's sequencer calibrates the IF PGA's DC offset once per configuration,
-// in the first RX warm-up (`RAC.PGACAL.PGAOFFCALI/Q`): with the gain fixed and
+// RAIL's sequencer calibrates the IF PGA's DC offset in an RX warm-up after
+// the VCO calibration (`RAC.PGACAL.PGAOFFCALI/Q`): with the gain fixed and
 // the LNA path held off it measures the modem's DC estimate at two offset
 // codes and interpolates the code at which the estimate crosses zero. The
 // steps below are that sequence (the stock dongle's sequencer image is
-// RAIL's, byte for byte), in this driver's code and with its own delays,
-// each at least as long as RAIL's.
+// RAIL's, byte for byte), in this driver's code and with its own delays
+// (`PGACAL_SETTLE_US` and the next two). The driver runs it in the first RX
+// warm-up after each PHY programming. RAIL's run condition reads sequencer
+// flags (`RAC.SR3` bit 0, `SR0` bit 0, a calibration mask the configuration
+// loads) whose writers were not all traced, so whether RAIL repeats it, for
+// example after a temperature calibration, is not established.
+// `no-pga-cal` keeps the table's word, for an A/B comparison.
 
 /// `AGC.CTRL0`.
 const AGC_CTRL0: u32 = 0xB800_C020;
@@ -930,18 +968,26 @@ const DCCOMP_FREEZE: u32 = 1 << 3;
 /// `MODEM.DCESTI`: the DC estimate, `I[14:0]` and `Q[29:15]`, signed.
 const MODEM_DCESTI: u32 = 0xB801_4118;
 
+/// The smallest fall of a channel's DC estimate from code 16 to code 48, in
+/// LSB of `MODEM.DCESTI`, that this driver takes as a measurement: half an
+/// LSB per offset code, above the noise of a few LSB. A flatter estimate
+/// does not follow the offset (a stale or saturated estimator).
+const PGACAL_MIN_FALL: i32 = 16;
+
 /// Offset of a register's set alias.
 const SET: u32 = 0x1000;
 
-/// Settling with the calibration's paths and gain set (RAIL: 16 units of
-/// its sequencer delay loop, under 16 us).
-const PGACAL_SETTLE_US: u32 = 16;
+/// Settling with the calibration's paths and gain set. RAIL: 16 units of
+/// its sequencer's delay loop, about 19.5 sequencer cycles per unit (6.5
+/// passes of a two-instruction loop; the sequencer clock and so the time
+/// were not measured). This driver waits 1 us per unit.
+pub(super) const PGACAL_SETTLE_US: u32 = 16;
 
 /// Estimator run time at each offset code (RAIL: 8 units).
-const PGACAL_ESTIMATE_US: u32 = 8;
+pub(super) const PGACAL_ESTIMATE_US: u32 = 8;
 
 /// Hold time of the frozen estimate before it is read (RAIL: 1 unit).
-const PGACAL_FREEZE_US: u32 = 1;
+pub(super) const PGACAL_FREEZE_US: u32 = 1;
 
 // ---- Crystal-dependent PHY values ----------------------------------------
 
@@ -1100,7 +1146,7 @@ pub(super) fn select_channel(channel: u8) {
 
 /// Whether RAIL takes the HP-PA ramp levels from DEVINFO on this die: its
 /// `DEVINFOREV` is at least [`DEVINFO_RAMPLEV_REV`] and the table's first
-/// word is programmed. Otherwise every slice keeps the table's level.
+/// word is programmed. Otherwise every slice takes [`RAMPLEV_DEFAULT`].
 #[cfg(not(feature = "efr32mg24-pa10"))]
 fn devinfo_ramp_levels() -> bool {
     // SAFETY: a word of DEVINFO, a read-only information page.
@@ -1110,14 +1156,15 @@ fn devinfo_ramp_levels() -> bool {
     info.strict_shr(24) >= DEVINFO_RAMPLEV_REV && first != u32::MAX
 }
 
-/// Ramp level of a `PACTRL` setting: the slice's DEVINFO byte when RAIL
-/// uses the DEVINFO table ([`devinfo_ramp_levels`]), else `fallback`.
+/// Ramp level of a `PACTRL` setting, as RAIL programs it: the slice's
+/// DEVINFO byte when RAIL uses the DEVINFO table ([`devinfo_ramp_levels`]),
+/// else (or for slice 0) [`RAMPLEV_DEFAULT`].
 #[cfg(not(feature = "efr32mg24-pa10"))]
-fn ramp_level(pa: u16, fallback: u8) -> u8 {
+fn ramp_level(pa: u16) -> u8 {
     let slice = u32::from(pa.strict_shr(12) & 0xF);
-    let Some(index) = slice.checked_sub(1) else { return fallback };
+    let Some(index) = slice.checked_sub(1) else { return RAMPLEV_DEFAULT };
     if !devinfo_ramp_levels() {
-        return fallback;
+        return RAMPLEV_DEFAULT;
     }
     // SAFETY: a word of DEVINFO, a read-only information page (slices
     // 1..=15 stay inside 0x250..0x25F).
@@ -1125,17 +1172,17 @@ fn ramp_level(pa: u16, fallback: u8) -> u8 {
     word.strict_shr((index & 3).strict_mul(8)).truncate()
 }
 
-/// Program a [`TX_POWER`] entry: all three ramp levels, RAIL's ramp rate
-/// for its 10 us ramp ([`ramp_rate`]) and the idle `PACTRL` (slice and
-/// power).
+/// Program a [`TX_POWER`] entry: all three ramp levels ([`ramp_level`];
+/// the entry's captured level is not used), RAIL's ramp rate
+/// ([`HP_RAMPCTRL`]) and the idle `PACTRL` (slice and power).
 #[cfg(not(feature = "efr32mg24-pa10"))]
-pub(super) fn write_tx_power(ramplev: u8, pa: u16) {
-    let level = ramp_level(pa, ramplev);
+pub(super) fn write_tx_power(_captured_level: u8, pa: u16) {
+    let level = ramp_level(pa);
     // SAFETY: `MODEM.RAMPLEV`, a radio register: the level of all three
     // ramps.
     unsafe { write(REGS.modem + MODEM_RAMPLEV, u32::from_le_bytes([level, level, level, 0])) }
     // SAFETY: `MODEM.RAMPCTRL`, a radio register.
-    unsafe { write(REGS.modem + MODEM_RAMPCTRL, ramp_rate(level, PA_RAMP_TIME_US, HFXO_HZ)) }
+    unsafe { write(REGS.modem + MODEM_RAMPCTRL, HP_RAMPCTRL) }
     // SAFETY: `RAC.PACTRL`, a radio register.
     unsafe { write(RAC_PACTRL, u32::from(pa)) }
 }
@@ -1143,7 +1190,7 @@ pub(super) fn write_tx_power(ramplev: u8, pa: u16) {
 /// RAIL's crystal setting for the 20 dBm PA ([`HFXO_TXCFG`]): the TX value
 /// while a TX state is applied (`on`), the idle value otherwise. A
 /// read-modify-write of three bits of an HFXO register (well under 1 us).
-#[cfg(not(feature = "efr32mg24-pa10"))]
+#[cfg(not(any(feature = "efr32mg24-pa10", feature = "no-hfxo-tx")))]
 pub(super) fn hfxo_tx(on: bool) {
     // SAFETY: an HFXO word, readable and writable (the HFXO registers stay
     // unlocked after `configure_hfxo`); RAIL writes the same bits.
@@ -1156,8 +1203,9 @@ pub(super) fn hfxo_tx(on: bool) {
     }
 }
 
-/// The 10 dBm PA leaves the crystal alone (its RAIL sequencer does).
-#[cfg(feature = "efr32mg24-pa10")]
+/// The 10 dBm PA leaves the crystal alone (its RAIL sequencer does), and so
+/// does `no-hfxo-tx`.
+#[cfg(any(feature = "efr32mg24-pa10", feature = "no-hfxo-tx"))]
 pub(super) const fn hfxo_tx(_on: bool) {}
 
 /// `PACTRL` for TX (after [`TX`] was applied).
@@ -1356,38 +1404,6 @@ pub(super) const fn ircal_word(first: u32, second: u32) -> u32 {
     if primary == 0 { fallback } else { primary }
 }
 
-/// RAIL's `MODEM.RAMPCTRL` for a ramp of `ramp_us` microseconds to `level`
-/// (`MODEM.RAMPLEV`) with the radio clocked at `clock_hz`: one rate for all
-/// three ramps, the largest that reaches `level` within the ramp time
-/// (each step down doubles the slope). Reproduces RAIL's arithmetic on the
-/// 802.15.4 (non-APC) path: the MP captures' `0x999..0x666` at 10 us and
-/// 39 MHz, and the HP captures' `0x555`. At 38.4 MHz and 10 us every HP
-/// level from 173 up (the DEVINFO levels are about 208..214) gives `0x555`.
-#[cfg_attr(
-    all(feature = "efr32mg24-pa10", not(test)),
-    expect(dead_code, reason = "the MP table holds RAIL's captured rates; the tests check them against this rule")
-)]
-pub(super) const fn ramp_rate(level: u8, ramp_us: u32, clock_hz: u32) -> u32 {
-    let steps = if ramp_us < 2 { 1_u32 } else { ramp_us.strict_sub(1) };
-    let budget = clock_hz.strict_div(625).strict_mul(steps);
-    let window = budget.strict_div(25);
-    let window_zeros = if budget > 0x18 { window.leading_zeros() } else { 32_u32 };
-    let scaled = u32::from(level).strict_shl(16);
-    let rate = if scaled == 0 {
-        15_u32
-    } else {
-        let shift = window_zeros.cast_signed().strict_sub(scaled.leading_zeros().cast_signed());
-        let (rate, top) = if shift <= 0_i32 {
-            (15_u32, scaled)
-        } else {
-            let rate = 15_i32.strict_sub(shift);
-            (if rate < 1_i32 { 1_u32 } else { rate.cast_unsigned() }, scaled.strict_shr(shift.cast_unsigned()))
-        };
-        if window < top { rate.strict_sub(1) } else { rate }
-    };
-    rate.strict_shl(8) | rate.strict_shl(4) | rate
-}
-
 /// The 15-bit signed field of `value` at `shift`, times 2^14 (RAIL works on
 /// the estimate scaled that way).
 const fn dc_estimate(value: u32, shift: u32) -> i32 { value.strict_shr(shift).strict_shl(17).cast_signed() >> 3_u32 }
@@ -1420,19 +1436,28 @@ pub(super) const fn pga_offset_code(low: u32, high: u32, shift: u32) -> Option<u
     Some(code)
 }
 
+/// Whether one channel's estimates (field at `shift` of `MODEM.DCESTI`) are
+/// a measurement this driver applies: the estimate falls by at least
+/// [`PGACAL_MIN_FALL`] and changes sign between the two codes, so the zero
+/// crossing is interpolated between them, not extrapolated beyond them.
+/// RAIL applies any result; this driver keeps the table's word otherwise.
+const fn pga_channel_usable(low: u32, high: u32, shift: u32) -> bool {
+    let (at_low, at_high) = (dc_estimate(low, shift) >> 14_u32, dc_estimate(high, shift) >> 14_u32);
+    at_low.strict_sub(at_high) >= PGACAL_MIN_FALL && at_low >= 0_i32 && at_high <= 0_i32
+}
+
 /// The `PGACAL` word of the estimates at codes 16 (`low`) and 48 (`high`):
-/// both channels' codes ([`pga_offset_code`]), `None` unless both are
-/// defined and inside 1..=62 (an end code means the estimate never crossed
-/// zero in range: a failed measurement, which keeps the previous word).
+/// both channels' codes ([`pga_offset_code`]), `None` unless both channels
+/// are usable ([`pga_channel_usable`]): a failed measurement, which keeps
+/// the previous word.
 pub(super) const fn pgacal_word(low: u32, high: u32) -> Option<u32> {
+    if !pga_channel_usable(low, high, 0) || !pga_channel_usable(low, high, 15) {
+        return None;
+    }
     let (Some(in_phase), Some(quadrature)) = (pga_offset_code(low, high, 0), pga_offset_code(low, high, 15)) else {
         return None;
     };
-    if matches!(in_phase, 1..=62) && matches!(quadrature, 1..=62) {
-        Some(quadrature.strict_shl(8) | in_phase)
-    } else {
-        None
-    }
+    Some(quadrature.strict_shl(8) | in_phase)
 }
 
 /// The frozen DC estimate after [`PGACAL_ESTIMATE_US`] at offset `code`.
@@ -1498,3 +1523,62 @@ pub(super) fn pga_calibrate() {
         unsafe { write(address, value) }
     }
 }
+
+/// The die's LO delay as it reads now: before the PHY is first programmed
+/// it is the die's start-up value, which RAIL reads at its init and keeps
+/// as the base of [`lo_delay`] (the PHY configuration never writes the
+/// field: its `SYTRIM1` write keeps these bits).
+pub(super) fn lo_delay_now() -> u8 {
+    // SAFETY: `RAC.SYTRIM1`, a radio register; reading has no side effect.
+    let sytrim1 = unsafe { read(RAC_SYTRIM1) };
+    ((sytrim1 & SYTRIM1_LO_DELAY) >> SYTRIM1_LO_DELAY_SHIFT).truncate()
+}
+
+/// RAIL's 20 dBm LO delay at the die temperature `centi_celsius` (0.01 °C)
+/// for the start-up value `base`: RAIL's sequencer, on the 20 dBm PA, adds
+/// [`LO_DELAY_BANDS`] for the band of the whole-kelvin temperature (clamped
+/// to 213..=418 K) and folds a sum of 8 or more down by 5 and a negative
+/// one up by 5, at every synthesizer start; the field keeps that value
+/// after the VCO calibration. For the captured die (base 6) that is 6 from
+/// -7 to 56 °C, 5 from 57 °C, 4 from 89 °C and 7 below -7 °C.
+#[cfg(any(test, not(any(feature = "efr32mg24-pa10", feature = "fixed-lo-delay"))))]
+pub(super) const fn lo_delay(base: u8, centi_celsius: i16) -> u32 {
+    let kelvin = i32::from(centi_celsius).strict_add(27_315).div_euclid(100);
+    let clamped = if kelvin < 213_i32 {
+        213_i32
+    } else if kelvin > 418_i32 {
+        418_i32
+    } else {
+        kelvin
+    };
+    let band = (clamped.strict_sub(202) >> 5_u32).cast_unsigned();
+    let offset = if let Some(&offset) = LO_DELAY_BANDS.get(band.saturating_cast::<usize>()) { offset } else { 0_i32 };
+    let delay = i32::from(base).strict_add(offset);
+    let folded = if delay >= 8_i32 {
+        delay.strict_sub(5)
+    } else if delay < 0_i32 {
+        delay.strict_add(5)
+    } else {
+        delay
+    };
+    folded.cast_unsigned()
+}
+
+/// Set the 20 dBm LO delay to [`lo_delay`] (`base`, `centi_celsius`) before a
+/// warm-up: a read-modify-write of `RAC.SYTRIM1` when the value changes.
+/// The 10 dBm PA's sequencer does not move it, and `fixed-lo-delay` keeps
+/// the table's value, for an A/B comparison.
+#[cfg(not(any(feature = "efr32mg24-pa10", feature = "fixed-lo-delay")))]
+pub(super) fn set_lo_delay(base: u8, centi_celsius: i16) {
+    // SAFETY: `RAC.SYTRIM1`, a radio register; reading has no side effect.
+    let value = unsafe { read(RAC_SYTRIM1) };
+    let next = (value & !SYTRIM1_LO_DELAY) | (lo_delay(base, centi_celsius) << SYTRIM1_LO_DELAY_SHIFT);
+    if next != value {
+        // SAFETY: as for the read; RAIL's sequencer writes the same field.
+        unsafe { write(RAC_SYTRIM1, next) }
+    }
+}
+
+/// The 10 dBm PA, or `fixed-lo-delay`: the table's LO delay stays.
+#[cfg(any(feature = "efr32mg24-pa10", feature = "fixed-lo-delay"))]
+pub(super) const fn set_lo_delay(_base: u8, _centi_celsius: i16) {}

@@ -357,6 +357,16 @@ const WARM_SETTLE_US: u32 = 50;
 /// uses within `aTurnaroundTime`.
 const VCO_RECAL_CENTI_C: u16 = 500;
 
+/// The power of an RSSI reading at the reference of an [`EnergyMean`]: 2^16.
+const POWER_UNIT: u64 = 1 << 16;
+
+/// 10^(-1/40), the power ratio of a quarter dB, in Q32.
+const QUARTER_DB_RATIO_Q32: u64 = 0xF1AD_F93D;
+
+/// `QUARTER_DB_POWER[i]`: the power of a reading `i` quarter-dB below the
+/// reference, `2^16 * 10^(-i / 40)` rounded: one decade of quarter dBs.
+const QUARTER_DB_POWER: [u32; 40] = quarter_db_powers();
+
 /// `BUFC.EN` offset.
 const BUFC_EN: u32 = 0x04;
 
@@ -770,6 +780,7 @@ impl Token {
             return Err(Error::Unsupported);
         }
         enable_cycle_counter();
+        let lo_delay = startup_lo_delay();
         program_phy();
         leave_shutdown()?;
         let mut radio = Radio {
@@ -779,6 +790,7 @@ impl Token {
             channel:           11,
             fcal:              [[0; 2]; 16],
             fcal_centi_c:      [die_temperature_centi_celsius(); 2],
+            lo_delay_base:     lo_delay,
             pga_cal_due:       true,
             power_ddbm:        0,
             rng:               seed(),
@@ -833,6 +845,9 @@ pub struct Radio {
     /// The die temperature (0.01 °C) since which each direction of
     /// [`Self::fcal`], `[rx, tx]`, has been filled ([`Radio::age_vco_codes`]).
     fcal_centi_c:      [i16; 2],
+    /// The die's 20 dBm LO delay at start-up, the base of RAIL's
+    /// temperature bands (`chip::lo_delay`).
+    lo_delay_base:     u8,
     /// RAIL's PGA DC-offset calibration is due at the next RX warm-up: set
     /// whenever the PHY is programmed (init, resume).
     pga_cal_due:       bool,
@@ -865,9 +880,10 @@ impl Radio {
     /// Drop the cached `VCOTUNING` codes of `direction` (0 RX, 1 TX) once the
     /// die temperature has moved by [`VCO_RECAL_CENTI_C`] since they were
     /// found: the next warm-up in that direction on each channel searches
-    /// again, as RAIL calibrates the VCO at every warm-up.
-    fn age_vco_codes(&mut self, direction: usize) {
-        age_vco_direction(&mut self.fcal, &mut self.fcal_centi_c, direction, die_temperature_centi_celsius());
+    /// again, as RAIL calibrates the VCO at every warm-up. `now` is the die
+    /// temperature (0.01 °C), read once per warm-up.
+    fn age_vco_codes(&mut self, direction: usize, now: i16) {
+        age_vco_direction(&mut self.fcal, &mut self.fcal_centi_c, direction, now);
     }
 
     /// Load `frame` (at most [`MAX_FRAME`] bytes) and start transmitting it
@@ -900,7 +916,9 @@ impl Radio {
         chip::seq_arm(Warm::TxPd);
         // SAFETY: `RAC.CMD`, a radio register.
         unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_TXEN) }
-        self.age_vco_codes(1);
+        let now = die_temperature_centi_celsius();
+        chip::set_lo_delay(self.lo_delay_base, now);
+        self.age_vco_codes(1, now);
         let warmed = self
             .fcal_slot(1)
             .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot, false));
@@ -920,11 +938,18 @@ impl Radio {
     /// stock NCP answers by calibrating the current channel): when the
     /// receiver has stayed on while the die temperature moved by
     /// 5 °C since its VCO code was found, restart it, which searches the code
-    /// again (`rx_recal_due`). Only while it is searching
-    /// for a preamble, never during a frame; the restart costs one RX
+    /// again and moves the 20 dBm LO delay to the new temperature
+    /// (`rx_recal_due`, `chip::lo_delay`). The temperature is read once and
+    /// both use that reading, so the restart re-stamps the codes and is not
+    /// repeated at the next call. Only while the radio state machine is
+    /// searching (checked again under the radio lock just before it is
+    /// stopped): a frame already past its sync word is never cut, but one
+    /// whose preamble has started and whose sync word is not yet detected is
+    /// lost, as on any restart of the receiver. The restart costs one RX
     /// warm-up (normally under 0.5 ms). Every TX already re-warms RX, so this
     /// only acts on a receiver left on without transmitting. Cheap when
-    /// nothing is due: one temperature read, no radio lock.
+    /// nothing is due: one temperature read, no radio lock. With
+    /// `no-temp-restart` it never restarts, for an A/B comparison.
     ///
     /// Returns whether the receiver was restarted.
     ///
@@ -933,8 +958,12 @@ impl Radio {
     /// The errors of [`Radio::rx_on`]; the receiver is then off.
     #[inline]
     pub fn calibrate_temperature(&mut self) -> Result<bool, Error> {
+        if cfg!(feature = "no-temp-restart") {
+            return Ok(false);
+        }
         let Some(&stamp) = self.fcal_centi_c.first() else { return Ok(false) };
-        if !rx_recal_due(self.is_rx_on(), stamp, die_temperature_centi_celsius()) {
+        let now = die_temperature_centi_celsius();
+        if !rx_recal_due(self.is_rx_on(), stamp, now) {
             return Ok(false);
         }
         radio_op!(self, {
@@ -942,7 +971,7 @@ impl Radio {
                 return Ok(false);
             }
             self.rx_enabled = false;
-            self.start_rx()?;
+            self.start_rx_at(now)?;
             self.rx_enabled = true;
             Ok(true)
         })
@@ -950,9 +979,13 @@ impl Radio {
 
     /// Energy-above-threshold CCA over 8 symbols. `true` = channel clear.
     ///
-    /// As RAIL's 802.15.4 CCA: the channel is busy when the RSSI averaged
-    /// over [`CCA_US`] reaches the threshold (`average_rssi`); a short
-    /// burst inside the window counts by its share of it, not by its peak.
+    /// As RAIL's 802.15.4 CCA ("average RSSI energy" over the CCA duration):
+    /// the channel is busy when the mean power of the RSSI readings over
+    /// [`CCA_US`] reaches the threshold (`cca_rssi`); a burst inside the
+    /// window counts by its energy share (a quarter of the window at
+    /// -50 dBm over a -100 dBm floor is about -56 dBm: busy). With
+    /// `peak-cca` the peak reading decides instead (the earlier rule, for
+    /// an A/B comparison).
     /// A busy-wait of [`CCA_US`], at most twice that while the AGC has no
     /// valid RSSI yet after the receiver started: too short to sleep
     /// through (four ticks of the 32 kHz time base).
@@ -967,7 +1000,7 @@ impl Radio {
             // The AGC needs a few us after RX entry before RSSI is valid.
             let deadline = Deadline::after_us(CCA_US * 2);
             loop {
-                match average_rssi(CCA_US) {
+                match cca_rssi(CCA_US) {
                     Some(average) => return Ok(average < self.cca_threshold_dbm),
                     None if deadline.expired() => return Ok(false),
                     None => {},
@@ -1430,7 +1463,10 @@ impl Radio {
     }
 
     /// Warm up RX search from `OFF`; the receiver is idle again on failure.
-    fn start_rx(&mut self) -> Result<(), Error> {
+    fn start_rx(&mut self) -> Result<(), Error> { self.start_rx_at(die_temperature_centi_celsius()) }
+
+    /// [`Self::start_rx`] at the die temperature `now` (0.01 °C).
+    fn start_rx_at(&mut self, now: i16) -> Result<(), Error> {
         if rac_state_raw() != RacState::Off && !self.force_off() {
             self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
             return Err(Error::SynthLock);
@@ -1439,8 +1475,9 @@ impl Radio {
         chip::seq_arm(Warm::Rx);
         // SAFETY: `RAC.RXENSRCEN`, a radio register.
         unsafe { write(REGS.rac + RAC_RXENSRCEN, RAC_SWRXEN) }
-        self.age_vco_codes(0);
-        let pga_cal = self.pga_cal_due;
+        chip::set_lo_delay(self.lo_delay_base, now);
+        self.age_vco_codes(0, now);
+        let pga_cal = self.pga_cal_due && !cfg!(feature = "no-pga-cal");
         let Some(slot) = self.fcal_slot(0) else { return Err(Error::InvalidChannel) };
         let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot, pga_cal);
         if result.is_ok() {
@@ -1643,6 +1680,48 @@ struct DiagCell {
     tuning: AtomicU32,
 }
 
+/// The mean power of RSSI readings (quarter-dB), summed relative to the
+/// strongest reading so far: each reading adds [`POWER_UNIT`] lowered by its
+/// distance below it, and a new strongest reading lowers the sum by its rise.
+#[derive(Clone, Copy, Default)]
+struct EnergyMean {
+    /// The readings so far.
+    count: u32,
+    /// Their power, [`POWER_UNIT`] per reading at `top`.
+    sum:   u64,
+    /// The strongest reading, in quarter-dB.
+    top:   i32,
+}
+
+impl EnergyMean {
+    /// Add a reading of `quarter` quarter-dB.
+    const fn add(&mut self, quarter: i32) {
+        if self.count == 0 || quarter > self.top {
+            self.sum = attenuate(self.sum, quarter.abs_diff(self.top));
+            self.top = quarter;
+        }
+        self.sum = self.sum.saturating_add(attenuate(POWER_UNIT, self.top.abs_diff(quarter)));
+        self.count = self.count.saturating_add(1);
+    }
+
+    /// The mean power in quarter-dB (rounded down to the quarter dB below
+    /// it), `None` without a reading.
+    fn mean(&self) -> Option<i32> {
+        let mut mean = self.sum.checked_div(u64::from(self.count))?.max(1);
+        let mut below = 0_i32;
+        while mean.saturating_mul(10) <= POWER_UNIT {
+            mean = mean.saturating_mul(10);
+            below = below.strict_add(40);
+        }
+        let step = QUARTER_DB_POWER
+            .iter()
+            .zip(0_i32..)
+            .find(|entry| u64::from(*entry.0) <= mean)
+            .map_or(40_i32, |entry| entry.1);
+        Some(self.top.strict_sub(below.strict_add(step)))
+    }
+}
+
 /// The whole-dBm transmit power a request of `dbm` really selects, for a
 /// host-facing power API (ZRHP `NWK_SET_TX_POWER.applied_dbm`).
 ///
@@ -1694,6 +1773,13 @@ fn seed() -> u32 {
     let eui = unsafe { read(DEVINFO_EUI64_LOW) };
     let mixed = eui ^ cycles() ^ 0x9E37_79B9;
     if mixed == 0 { 0x1234_5678 } else { mixed }
+}
+
+/// The die's 20 dBm LO delay before the PHY is first programmed, the base
+/// RAIL reads at its init (`chip::lo_delay_now`).
+fn startup_lo_delay() -> u8 {
+    enable_radio_clocks();
+    chip::lo_delay_now()
 }
 
 /// Program every PHY, framing, buffer and interrupt register (not the
@@ -1930,26 +2016,54 @@ extern "C" fn TIMER0() { isr_ack::on_timer_interrupt(); }
 /// 0.01 °C): RAIL's `CAL_NEEDED` with this driver's threshold.
 const fn rx_recal_due(rx_on: bool, calibrated: i16, now: i16) -> bool { rx_on && vco_codes_stale(calibrated, now) }
 
-/// The RSSI averaged over `duration_us` of busy-waiting (the receiver is
-/// on): the mean of every valid `AGC.RSSI` reading in quarter-dB, then
-/// rounded down to dBm and adjusted like [`rssi_from_reg`]. `None` without a
-/// valid reading. Only for the 8 symbols of a CCA.
-fn average_rssi(duration_us: u32) -> Option<i8> {
+/// [`QUARTER_DB_POWER`], by repeated multiplication with
+/// [`QUARTER_DB_RATIO_Q32`] in Q32 (exact to the rounding of each entry).
+const fn quarter_db_powers() -> [u32; 40] {
+    let mut table = [0_u32; 40];
+    let mut power = POWER_UNIT << 32_u32;
+    let mut index = 0_usize;
+    while let Some(entry) = table.get_mut(index) {
+        *entry = power.strict_add(1 << 31_u32).strict_shr(32).truncate();
+        power = power.strict_shr(16).strict_mul(QUARTER_DB_RATIO_Q32).strict_shr(16);
+        index = index.strict_add(1);
+    }
+    table
+}
+
+/// `power` lowered by `quarter_db` quarter-dB ([`QUARTER_DB_POWER`] for the
+/// part below one decade, a division by 10 for each decade).
+const fn attenuate(power: u64, quarter_db: u32) -> u64 {
+    let step = quarter_db.strict_rem(40);
+    let factor = if let Some(&factor) = QUARTER_DB_POWER.get(step.saturating_cast::<usize>()) { factor } else { 0 };
+    let mut lowered = power.saturating_mul(u64::from(factor)) >> 16_u32;
+    let mut decades = quarter_db.strict_div(40);
+    while decades > 0 && lowered != 0 {
+        lowered = lowered.strict_div(10);
+        decades = decades.strict_sub(1);
+    }
+    lowered
+}
+
+/// The RSSI a CCA judges over `duration_us` of busy-waiting (the receiver is
+/// on): the mean power of every valid `AGC.RSSI` reading ([`EnergyMean`]),
+/// or with `peak-cca` the strongest reading, rounded down to dBm and
+/// adjusted like [`rssi_from_reg`]. `None` without a valid reading. Only for
+/// the 8 symbols of a CCA.
+fn cca_rssi(duration_us: u32) -> Option<i8> {
     let deadline = Deadline::after_us(duration_us);
-    let (mut sum, mut count) = (0_i64, 0_i64);
+    let mut energy = EnergyMean::default();
     loop {
         service_sequencer();
         // SAFETY: `AGC.RSSI`, a radio register.
         if let Some(quarter) = rssi_quarter_dbm(unsafe { read(REGS.agc + REGS.agc_rssi) }) {
-            sum = sum.strict_add(i64::from(quarter));
-            count = count.strict_add(1);
+            energy.add(quarter);
         }
         if deadline.expired() {
             break;
         }
     }
-    let mean = sum.checked_div_euclid(count)?;
-    Some(rssi_adjust(mean.div_euclid(4).truncate()))
+    let quarter = if cfg!(feature = "peak-cca") { (energy.count > 0).then_some(energy.top) } else { energy.mean() }?;
+    Some(rssi_adjust(quarter >> 2_u32))
 }
 
 /// Whether `VCOTUNING` codes found at the die temperature `calibrated` are
@@ -2387,7 +2501,7 @@ mod tests {
     use core::cell::Cell;
 
     std::thread_local! {
-        /// `AGC.RSSI` reads so far ([`burst_then_quiet`]).
+        /// `AGC.RSSI` reads so far ([`late_burst`], [`alternating`]).
         static RSSI_READS: Cell<u32> = const { Cell::new(0) };
     }
 
@@ -2730,9 +2844,14 @@ mod tests {
     #[cfg(feature = "efr32mg24")]
     fn xg24_frc_runs_its_low_power_mode_as_without_pti() {
         // RAIL's sequencer sets FRC.CTRL.LPMODEDIS only while PTI sniffs; the
-        // stock NCP configures PTI disabled, so the PHY's value stays.
-        assert_eq!(init_value(0xB800_4048), Some(0x0300_07A0), "FRC.CTRL");
-        assert!(init_value(0xB800_4048).is_some_and(|ctrl| ctrl & (1 << 18_u32) == 0), "LPMODEDIS clear");
+        // stock NCP has no PTI, so the PHY's value stays. `keep-lpmodedis`:
+        // the BRD4187A capture's value (PTI on).
+        if cfg!(feature = "keep-lpmodedis") {
+            assert_eq!(init_value(0xB800_4048), Some(0x0304_07A0), "FRC.CTRL as captured");
+        } else {
+            assert_eq!(init_value(0xB800_4048), Some(0x0300_07A0), "FRC.CTRL");
+            assert!(init_value(0xB800_4048).is_some_and(|ctrl| ctrl & (1 << 18_u32) == 0), "LPMODEDIS clear");
+        }
     }
 
     #[test]
@@ -2769,39 +2888,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "efr32mg24")]
-    fn pa_ramp_rate_is_rail_s() {
-        // 10 us at 39 MHz: the MP captures (RAMPLEV 0x10..0x64).
-        assert_eq!(chip::ramp_rate(0x10, 10, 39_000_000), 0x999);
-        assert_eq!(chip::ramp_rate(0x15, 10, 39_000_000), 0x999);
-        assert_eq!(chip::ramp_rate(0x16, 10, 39_000_000), 0x888);
-        assert_eq!(chip::ramp_rate(0x2B, 10, 39_000_000), 0x888);
-        assert_eq!(chip::ramp_rate(0x31, 10, 39_000_000), 0x777);
-        assert_eq!(chip::ramp_rate(0x64, 10, 39_000_000), 0x666);
-        // The HP captures' 0x555 at the DEVINFO levels: a 10 us ramp.
-        for level in 0xD0..=0xD6 {
-            assert_eq!(chip::ramp_rate(level, 10, 39_000_000), 0x555);
-        }
-        // 38.4 MHz, 10 us: every HP level from 173 up.
-        for level in 173..=255 {
-            assert_eq!(chip::ramp_rate(level, 10, 38_400_000), 0x555, "level {level}");
-        }
-        assert_eq!(chip::ramp_rate(172, 10, 38_400_000), 0x666);
-        // Faster ramps step up the rate; the minimum ramp time is 2 us.
-        assert_eq!(chip::ramp_rate(0xD5, 6, 39_000_000), 0x444);
-        assert_eq!(chip::ramp_rate(0xD5, 0, 38_400_000), chip::ramp_rate(0xD5, 2, 38_400_000));
-        assert_eq!(chip::ramp_rate(0, 10, 38_400_000), 0xFFF, "level 0: RAIL's slowest rate");
-    }
-
-    #[test]
-    #[cfg(all(feature = "efr32mg24-pa10", feature = "hfxo-39mhz"))]
-    fn mp_ramp_table_is_rail_s_rule() {
-        for &(ddbm, level, rampctrl) in chip::TX_POWER {
-            assert_eq!(chip::ramp_rate(level, 10, 39_000_000), u32::from(rampctrl), "{ddbm} deci-dBm");
-        }
-    }
-
-    #[test]
     #[cfg(feature = "efr32mg24-pa20")]
     fn hp_power_takes_rail_s_devinfo_levels_and_ramp() {
         const RAMPLEV: u32 = 0xB801_40DC;
@@ -2815,20 +2901,26 @@ mod tests {
         // Slice 3: the DEVINFO byte, not the table's.
         chip::write_tx_power(0xAA, 0x3060);
         assert_eq!(mock::value(RAMPLEV), 0x00D5_D5D5);
-        assert_eq!(mock::value(RAMPCTRL), 0x555, "a 10 us ramp");
+        assert_eq!(mock::value(RAMPCTRL), 0x555, "RAIL's 10 us ramp");
         assert_eq!(mock::value(PACTRL), 0x3060);
         // Slice 11.
         chip::write_tx_power(0xAA, 0xB0E0);
         assert_eq!(mock::value(RAMPLEV), 0x00D1_D1D1);
-        // DEVINFO revision below 5: RAIL keeps its own levels for every slice.
+        // DEVINFO revision below 5: RAIL's built-in level 0xC8 for every
+        // slice, not the table's captured bytes.
         mock::preset(0x0FE0_8000, 0x0419_29A7);
         chip::write_tx_power(0xD4, 0x3060);
-        assert_eq!(mock::value(RAMPLEV), 0x00D4_D4D4);
+        assert_eq!(mock::value(RAMPLEV), 0x00C8_C8C8);
+        chip::write_tx_power(0xD1, 0xB0E0);
+        assert_eq!(mock::value(RAMPLEV), 0x00C8_C8C8);
+        assert_eq!(mock::value(RAMPCTRL), 0x555, "the same ramp rate at 0xC8");
         // An erased table likewise.
         mock::preset(0x0FE0_8000, 0x0B19_29A7);
         mock::preset(0x0FE0_8250, u32::MAX);
         chip::write_tx_power(0xD3, 0x3060);
-        assert_eq!(mock::value(RAMPLEV), 0x00D3_D3D3);
+        assert_eq!(mock::value(RAMPLEV), 0x00C8_C8C8);
+        // Every RAMPCTRL write is RAIL's 0x555.
+        assert!(mock::writes_to(RAMPCTRL).iter().all(|&rate| rate == 0x555));
     }
 
     #[test]
@@ -2845,9 +2937,10 @@ mod tests {
         let done = mock::value(HFXO_TXCFG);
         apply_state(&chip::IDLE);
         let idle = mock::value(HFXO_TXCFG);
-        if cfg!(feature = "efr32mg24-pa10") {
-            // The MP PA's sequencer never touches it.
+        if cfg!(any(feature = "efr32mg24-pa10", feature = "no-hfxo-tx")) {
+            // The MP PA's sequencer never touches it; `no-hfxo-tx` neither.
             assert_eq!(mock::writes_to(HFXO_TXCFG), []);
+            assert_eq!((tx, rx, done, idle), (0x532F, 0x532F, 0x532F, 0x532F));
         } else {
             // Bits [10:8]: 7 in TX, 3 otherwise; the die's other bits kept.
             assert_eq!((tx, rx, done, idle), (0x572F, 0x532F, 0x532F, 0x532F));
@@ -2911,6 +3004,23 @@ mod tests {
 
     #[test]
     #[cfg(feature = "efr32mg24")]
+    fn pga_calibration_applies_only_an_interpolated_crossing() {
+        // Zero crossing at 47 (I): inside the measured codes, applied.
+        let inside = chip::pgacal_word(dcesti(3100, 1040), dcesti(-100, -1520));
+        assert_eq!(inside.map(|word| word & 0x3F), Some(47));
+        // At 50 (I) the estimate never changes sign between codes 16 and 48:
+        // RAIL would extrapolate, the driver keeps the table's word.
+        assert_eq!(chip::pgacal_word(dcesti(3400, 1040), dcesti(200, -1520)), None);
+        // Below code 16 likewise (Q here).
+        assert_eq!(chip::pgacal_word(dcesti(1800, -200), dcesti(-1400, -2760)), None);
+        // An estimate that barely follows the code (15 LSB over 32 codes) is
+        // noise: refused; 16 LSB is taken.
+        assert_eq!(chip::pgacal_word(dcesti(8, 1040), dcesti(-7, -1520)), None);
+        assert!(chip::pgacal_word(dcesti(8, 1040), dcesti(-8, -1520)).is_some());
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
     fn pga_calibration_is_rail_s_sequence() {
         rx_state_for_pga_cal();
         mock::hook(linear_pga);
@@ -2937,11 +3047,28 @@ mod tests {
         ] {
             assert_eq!(mock::value(address), value, "{address:#x} restored");
         }
-        // The settling, estimate and freeze times, each at least RAIL's.
+        // The paths and gain are set before the estimates, and the driver's
+        // settling, estimate and freeze times (one microsecond per unit of
+        // RAIL's delay loop) elapse between the writes that bound them.
         let order = mock::writes();
         let first_estimate = order.iter().position(|write| write.0 == 0xB802_014C);
         let set_up = order.iter().position(|write| write.0 == 0xB802_1164);
         assert!(set_up < first_estimate, "paths and gain before the estimates");
+        let time_of = |address: u32, nth: usize| {
+            order.iter().filter(|write| write.0 == address).nth(nth).map_or(0, |write| write.2)
+        };
+        let elapsed = |from: u32, to: u32| to.wrapping_sub(from);
+        // Settling: from the last path write to the estimator's set-up.
+        assert!(elapsed(time_of(0xB802_1164, 0), time_of(0xB802_20B4, 0)) >= us_to_cycles(chip::PGACAL_SETTLE_US));
+        for code in 0_usize..2 {
+            // Estimate: from releasing the DC reset to freezing the estimate.
+            let released = time_of(0xB802_20B4, code.strict_add(1));
+            let frozen = time_of(0xB801_5110, code);
+            assert!(elapsed(released, frozen) >= us_to_cycles(chip::PGACAL_ESTIMATE_US), "estimate {code}");
+            // Freeze: from freezing to releasing it (the read lies between).
+            let thawed = time_of(0xB801_6110, code);
+            assert!(elapsed(frozen, thawed) >= us_to_cycles(chip::PGACAL_FREEZE_US), "freeze {code}");
+        }
     }
 
     #[test]
@@ -2960,15 +3087,25 @@ mod tests {
         (dbm.strict_sub(i32::from(RSSI_ADJUST_DBM)).strict_mul(4).cast_unsigned() << 6_u32) & 0xFFC0
     }
 
-    /// `AGC.RSSI`: -40 dBm for the first 16 reads (16 us of the test
-    /// clock), -100 dBm after.
-    fn burst_then_quiet(address: u32, stored: u32) -> u32 {
+    /// `AGC.RSSI`: -100 dBm for 96 reads (96 us of the test clock), then
+    /// -50 dBm: a frame starting in the last quarter of a CCA window.
+    fn late_burst(address: u32, stored: u32) -> u32 {
         if address != 0xB800_C018 {
             return stored;
         }
         let reads = RSSI_READS.get();
         RSSI_READS.set(reads.strict_add(1));
-        rssi_word(if reads < 16 { -40 } else { -100 })
+        rssi_word(if reads < 96 { -100 } else { -50 })
+    }
+
+    /// `AGC.RSSI`: -60 and -70 dBm in turn.
+    fn alternating(address: u32, stored: u32) -> u32 {
+        if address != 0xB800_C018 {
+            return stored;
+        }
+        let reads = RSSI_READS.get();
+        RSSI_READS.set(reads.strict_add(1));
+        rssi_word(if reads & 1 == 0 { -60 } else { -70 })
     }
 
     /// `AGC.RSSI`: -60 dBm throughout.
@@ -2978,18 +3115,68 @@ mod tests {
     const fn invalid(address: u32, stored: u32) -> u32 { if address == 0xB800_C018 { 0x8000 } else { stored } }
 
     #[test]
-    fn cca_averages_the_rssi_over_its_window() {
+    fn quarter_db_powers_are_one_decade() {
+        assert_eq!(QUARTER_DB_POWER.first(), Some(&0x0001_0000));
+        assert_eq!(QUARTER_DB_POWER.get(1), Some(&61_870), "-0.25 dB");
+        assert_eq!(QUARTER_DB_POWER.get(12), Some(&32_846), "-3 dB");
+        assert_eq!(QUARTER_DB_POWER.get(20), Some(&20_724), "-5 dB");
+        assert_eq!(QUARTER_DB_POWER.last(), Some(&6_942), "-9.75 dB");
+        // One more quarter dB is a tenth of the reference.
+        let next = QUARTER_DB_POWER.last().map(|&last| u64::from(last).strict_mul(QUARTER_DB_RATIO_Q32) >> 32_u32);
+        assert_eq!(next, Some(6_553));
+        assert_eq!(attenuate(POWER_UNIT, 40), 6_553, "-10 dB");
+        assert_eq!(attenuate(POWER_UNIT, 92), 328, "-23 dB");
+        assert_eq!(attenuate(POWER_UNIT, 800), 0, "-200 dB");
+    }
+
+    #[test]
+    fn energy_mean_is_the_mean_power() {
+        let mut energy = EnergyMean::default();
+        assert_eq!(energy.mean(), None);
+        energy.add(-240);
+        assert_eq!(energy.mean(), Some(-240_i32), "one reading");
+        // -60 and -70 dBm (quarter-dB): 10 log10((1 + 0.1) / 2) = -2.6 dB
+        // below -60 dBm, whichever comes first.
+        let mut rising = EnergyMean::default();
+        rising.add(-280);
+        rising.add(-240);
+        let mut falling = EnergyMean::default();
+        falling.add(-240);
+        falling.add(-280);
+        assert_eq!(rising.mean(), Some(-251_i32));
+        assert_eq!(falling.mean(), Some(-251_i32));
+        // A quarter of the readings at -50 dBm over -100 dBm: -56 dBm, 44 dB
+        // above their mean in dB.
+        let mut burst = EnergyMean::default();
+        for reading in 0_u32..128 {
+            burst.add(if reading < 96 { -400 } else { -200 });
+        }
+        assert_eq!(burst.mean(), Some(-225_i32));
+    }
+
+    #[test]
+    fn cca_judges_the_energy_of_its_window() {
         mock::reset();
         RSSI_READS.set(0);
-        mock::hook(burst_then_quiet);
-        // A 16 us burst at -40 dBm in an otherwise quiet 128 us window: its
-        // peak is above -75 dBm, its average is not.
-        let average = average_rssi(CCA_US);
-        assert!(average.is_some_and(|dbm| dbm < DEFAULT_CCA_THRESHOLD_DBM && dbm > -100), "{average:?}");
+        mock::hook(late_burst);
+        // A -50 dBm frame starting in the last quarter of the 128 us window
+        // over a -100 dBm floor: its energy share is -56 dBm, busy at the
+        // default -75 dBm threshold (the mean of the dB values, about
+        // -87.5 dBm, would call it clear); its peak is -50 dBm.
+        let judged = cca_rssi(CCA_US);
+        if cfg!(feature = "peak-cca") {
+            assert_eq!(judged, Some(-50));
+        } else {
+            assert!(judged.is_some_and(|dbm| (-58..=-55).contains(&dbm)), "{judged:?}");
+        }
+        assert!(judged.is_some_and(|dbm| dbm >= DEFAULT_CCA_THRESHOLD_DBM), "busy");
+        RSSI_READS.set(0);
+        mock::hook(alternating);
+        assert_eq!(cca_rssi(CCA_US), Some(if cfg!(feature = "peak-cca") { -60 } else { -63 }));
         mock::hook(steady);
-        assert_eq!(average_rssi(CCA_US), Some(-60));
+        assert_eq!(cca_rssi(CCA_US), Some(-60));
         mock::hook(invalid);
-        assert_eq!(average_rssi(CCA_US), None);
+        assert_eq!(cca_rssi(CCA_US), None);
     }
 
     #[test]
@@ -3015,5 +3202,59 @@ mod tests {
         assert!(rx_recal_due(true, 2_000, 2_500));
         assert!(rx_recal_due(true, 2_000, 1_500));
         assert!(!rx_recal_due(false, 2_000, 4_000));
+        // The restart ages the RX codes with the temperature that made it
+        // due: re-stamped, so the next check with that reading is not due.
+        let mut fcal = [[0x55_u16; 2]; 16];
+        let mut stamps = [2_000_i16, 2_000];
+        let now = 2_600;
+        assert!(rx_recal_due(true, stamps[0], now));
+        age_vco_direction(&mut fcal, &mut stamps, 0, now);
+        assert_eq!(stamps, [now, 2_000]);
+        assert!(fcal.iter().all(|codes| codes == &[0, 0x55]));
+        assert!(!rx_recal_due(true, stamps[0], now));
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
+    fn lo_delay_follows_rail_s_temperature_bands() {
+        // The captured die (base 6): 6 from -7 to 56 °C.
+        assert_eq!(chip::lo_delay(6, 2_500), 6, "25 C");
+        assert_eq!(chip::lo_delay(6, -715), 6, "266 K = -7.15 C");
+        assert_eq!(chip::lo_delay(6, 5_684), 6, "56.84 C = 329 K");
+        // 57 °C (330 K) and up: 5; 89 °C (362 K): 4; 121 °C (394 K): 3.
+        assert_eq!(chip::lo_delay(6, 5_685), 5, "330 K");
+        assert_eq!(chip::lo_delay(6, 8_885), 4, "362 K");
+        assert_eq!(chip::lo_delay(6, 12_085), 3, "394 K");
+        assert_eq!(chip::lo_delay(6, 20_000), 3, "clamped at 418 K");
+        // Below -7 °C (265 K): 7; below -39 °C (234 K): 8, folded to 3.
+        assert_eq!(chip::lo_delay(6, -716), 7, "265 K");
+        assert_eq!(chip::lo_delay(6, -3_916), 3, "233 K");
+        assert_eq!(chip::lo_delay(6, -27_315), 3, "clamped at 213 K");
+        // A negative sum folds up by 5.
+        assert_eq!(chip::lo_delay(0, 5_685), 4);
+        assert_eq!(chip::lo_delay(1, 12_085), 3);
+        assert_eq!(chip::lo_delay(0, 2_500), 0);
+    }
+
+    #[test]
+    #[cfg(feature = "efr32mg24")]
+    fn lo_delay_is_set_in_sytrim1() {
+        const SYTRIM1: u32 = 0xB802_0178;
+        mock::reset();
+        mock::preset(SYTRIM1, 0xCFF8_0410);
+        assert_eq!(chip::lo_delay_now(), 6, "the field as it reads");
+        chip::set_lo_delay(6, 2_500);
+        chip::set_lo_delay(6, 6_000);
+        let hot = mock::value(SYTRIM1);
+        chip::set_lo_delay(6, 6_100);
+        chip::set_lo_delay(6, 2_500);
+        if cfg!(any(feature = "efr32mg24-pa10", feature = "fixed-lo-delay")) {
+            // The MP PA's sequencer leaves it; `fixed-lo-delay` too.
+            assert_eq!(mock::writes_to(SYTRIM1), []);
+        } else {
+            // Only [20:18] changes, and only a change is written.
+            assert_eq!(hot, 0xCFF4_0410);
+            assert_eq!(mock::writes_to(SYTRIM1), [0xCFF4_0410, 0xCFF8_0410]);
+        }
     }
 }

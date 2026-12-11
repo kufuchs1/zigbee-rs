@@ -11,6 +11,9 @@ std::thread_local! {
     static NOW: Cell<u32> = const { Cell::new(0) };
 }
 
+/// The time, without advancing it.
+pub(super) fn now() -> u32 { NOW.get() }
+
 /// The time, then one microsecond later.
 pub(super) fn tick() -> u32 {
     NOW.with(|now| {
