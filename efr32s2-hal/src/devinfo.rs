@@ -27,6 +27,10 @@ const MFG_CUSTOM_EUI_64: Info = Info(USERDATA_BASE.strict_add(0x002));
 /// Silicon Labs manufacturing token `MFG_CTUNE` (GSDK `USERDATA_BASE +
 /// 0x100`, `sl_device_init_hfxo_s2.c`).
 const MFG_CTUNE: Info = Info(USERDATA_BASE.strict_add(0x100));
+/// `MFG_MANUF_ID` (`USERDATA_TOKENS | 0x030`, 2 bytes).
+const MFG_MANUF_ID: Info = Info(USERDATA_BASE.strict_add(0x030));
+/// `MFG_PHY_CONFIG` (`USERDATA_TOKENS | 0x034`, 2 bytes).
+const MFG_PHY_CONFIG: Info = Info(USERDATA_BASE.strict_add(0x034));
 
 /// Where the HFXO CTUNE came from ([`hfxo_ctune`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +42,19 @@ pub enum CtuneSource {
     MfgToken,
     /// `DEVINFO.MODXOCAL` (module calibration).
     Module,
+}
+
+/// A two-byte manufacturing token of the user-data page, read raw by
+/// [`mfg_token`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MfgToken {
+    /// `MFG_CTUNE` (`USERDATA_TOKENS | 0x100`).
+    Ctune,
+    /// `MFG_MANUF_ID` (`USERDATA_TOKENS | 0x030`).
+    ManufacturerId,
+    /// `MFG_PHY_CONFIG` (`USERDATA_TOKENS | 0x034`).
+    PhyConfig,
 }
 
 /// Where the IEEE address came from ([`ieee_address`]).
@@ -115,6 +132,19 @@ pub fn ieee_address() -> ([u8; 8], EuiSource) {
 #[inline]
 #[must_use = "the token is only read"]
 pub fn mfg_ctune() -> Option<u8> { ctune_from_token(MFG_CTUNE.half_word()) }
+
+/// The two bytes of the manufacturing token `token` as they are stored
+/// (`0xFF 0xFF` when erased), the way `EmberZNet`'s `getMfgToken` reports
+/// them.
+#[inline]
+#[must_use = "the token is only read"]
+pub fn mfg_token(token: MfgToken) -> [u8; 2] {
+    match token {
+        MfgToken::Ctune => MFG_CTUNE.bytes(),
+        MfgToken::ManufacturerId => MFG_MANUF_ID.bytes(),
+        MfgToken::PhyConfig => MFG_PHY_CONFIG.bytes(),
+    }
+}
 
 /// The module calibration `DEVINFO.MODXOCAL.HFXOCTUNEXIANA`, when
 /// `MODULEINFO.HFXOCALVAL` marks it valid (Silicon Labs modules; erased on

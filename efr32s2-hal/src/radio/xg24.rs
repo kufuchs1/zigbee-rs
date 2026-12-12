@@ -7,22 +7,25 @@
 //! taken in idle, RX search and TX (CW tone and 127-byte frames) on every
 //! channel and at every HP-PA level RAIL selects for -25..+20 dBm, plus an
 //! on-target sampler of RAIL's PA transitions (every ~11 us). The raw
-//! dumps, the capture method and a decoded summary are in
-//! `tools/efr32s2-lab/captures/xg24-brd4187a`. The 10 dBm (MP) PA values
-//! ([`PaPhy`], the MP [`TX_POWER`] table and PA words) come from the same
-//! captures on an EFR32MG24B210F1536IM48 (xG24 Explorer Kit EK2703A,
-//! BRD2703A A02, 39 MHz, CTUNE 100, DC-DC in bypass, RAIL ramp 10 us):
-//! `tools/efr32s2-lab/captures/xg24-ek2703a`. The static table is reduced
-//! to the read-write registers whose value differs from the GSDK radio
-//! configurator register map (`efr32xg24` rev A1) reset value; 192 of the
-//! 208 registers of GSDK's `sl_rail_ieee802154_config_39MHz.c` match the
-//! silicon exactly, the other 16 are per-state, per-channel or RAIL runtime
-//! calibrations (listed in the capture summary). The values are register
-//! *settings*, not code: no RAIL object code or sequencer microcode is used.
+//! dumps, the capture method and a decoded summary were in
+//! `tools/efr32s2-lab/captures/xg24-brd4187a`, which is in the history at
+//! commit 09c82238 (the lab tools left the tree in 8a44b3c9). The 10 dBm
+//! (MP) PA values ([`PaPhy`], the MP [`TX_POWER`] table and PA words) come
+//! from the same captures on an EFR32MG24B210F1536IM48 (xG24 Explorer Kit
+//! EK2703A, BRD2703A A02, 39 MHz, CTUNE 100, DC-DC in bypass, RAIL ramp
+//! 10 us): `tools/efr32s2-lab/captures/xg24-ek2703a` at the same commit.
+//! The static table is reduced to the read-write registers whose value
+//! differs from the GSDK radio configurator register map (`efr32xg24` rev
+//! A1) reset value; 192 of the 208 registers of GSDK's
+//! `sl_rail_ieee802154_config_39MHz.c` match the silicon exactly, the other
+//! 16 are per-state, per-channel or RAIL runtime calibrations (listed in
+//! the capture summary). The values are register *settings*, not code: no
+//! RAIL object code or sequencer microcode is used.
 //!
 //! The radio state machine has the xG22 hand-shake (`RAC.CTRL.SEQCLKDIS`,
 //! `RAC.SEQIF`, identical state bits), so the clock-gated sequencer
-//! approach of `xg22.rs` carries over. Differences from xG22:
+//! approach of the xG22 driver (`radio/xg22.rs`, removed in 8a44b3c9 with
+//! the other chips) carries over. Differences from xG22:
 //! - `MODEM` registers moved (`RAMPLEV` 0xDC, `IRCALCOEFWR0/1` 0x278/0x27C);
 //!   BUFC is at `0xBA00_0000` with the xG22 buffer layout.
 //! - The IF ADC clock follows the LO, so RAIL rescales `MODEM.SRCCHF`

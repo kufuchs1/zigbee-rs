@@ -73,9 +73,19 @@ It prints one `ok`/`FAIL` line per step and exits non-zero on a failure:
   `isr-ack,usart0-host`), the MAC backend (`efr32mg24,pan-coordinator,`
   `ncp-capacity`), the runtime and router-app with the NCP features, and a
   router graph;
-- **Clippy** with `-D warnings` over the same graphs on the host and the
-  target; every package opts into the workspace lint table (`[lints]
-  workspace = true`), so each step applies the owner's full table;
+- **the RAIL run-time opt-outs** of the HAL, in two combined sets and alone
+  where they interact: `gsdk450-agc`, `rail-runtime-off`, `peak-cca`,
+  `no-pga-cal`, `no-temp-restart` (`RAIL_OFF_A`), `keep-lpmodedis`,
+  `no-hfxo-tx`, `fixed-lo-delay` (`RAIL_OFF_B`), host-tested and linted;
+- **the GBL packager** (`efr32-gbl`): its tests, and the stock SONOFF
+  Dongle-M GBL (pinned by commit and SHA-256, downloaded once or named by
+  `EFR32_GBL_STOCK_DONGLE_M`), which the writer must reproduce byte for byte
+  and whose application must pass the start-up check; without the file the
+  step is skipped with a note;
+- **Clippy** over the same graphs on the host and the target, with no `-D`
+  flag: every package opts into the workspace lint table (`[lints]
+  workspace = true`), whose `warnings = "deny"` makes any lint an error, so
+  each step applies the owner's full table;
 - `cargo fmt --all --check` and `cargo doc --no-deps` (with the HAL and
   the MAC backend documented under the image features).
 
