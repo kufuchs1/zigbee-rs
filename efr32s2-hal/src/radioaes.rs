@@ -34,7 +34,8 @@
 //! full known-answer suite, `zigbee-mac`'s EFR32 backend) decide on the
 //! silicon.
 //!
-//! Faults: a request that does not finish within [`POLLS`] status reads, or
+//! Faults: a request that does not finish within a bounded number of status
+//! reads, or
 //! that raises a fetcher or pusher error, is reported ([`Error`]) after a
 //! software reset of the block; a block that does not leave its reset is
 //! never used again ([`Error::Poisoned`]). The owner decides what follows
@@ -167,7 +168,7 @@ pub enum Error {
     Poisoned,
     /// The engine was taken before.
     Taken,
-    /// The request did not finish within [`POLLS`] status reads.
+    /// The request did not finish within the bounded status poll.
     Timeout,
     /// Host build: there is no RADIOAES.
     Unavailable,

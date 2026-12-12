@@ -21,7 +21,7 @@
 //! started while an ACK was in flight would put it on air late, or leave the
 //! PA ramped in the held `TXPD` for the whole stall. Each operation therefore
 //! first waits, interrupts on, until the radio's ACK path is quiet
-//! ([`crate::radio::ack_idle`]), at most [`RADIO_QUIET_US`]; it then checks
+//! ([`crate::radio::ack_idle`]), at most 6 ms; it then checks
 //! again with interrupts masked and issues the MSC command before it
 //! unmasks them, so no ACK can start in between. Frames that complete
 //! during the operation are aged from its start and left unacknowledged

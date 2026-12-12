@@ -48,10 +48,10 @@
 //!   uses one engine from its first block to its last. Feature `soft-aes` keeps
 //!   software AES throughout, for an A/B comparison.
 //! - **Supervision** — the CPU replaces RAIL's sequencer, so a radio that looks
-//!   on but stays deaf, or keeps failing in hardware, re-initializes itself
-//!   ([`Liveness`]): the PHY is reprogrammed (`Radio::resume`, which keeps the
-//!   channel, TX power and VCO codes) and the receiver restarted, at most once
-//!   per back-off interval. Nothing persistent is touched.
+//!   on but stays deaf, or keeps failing in hardware, re-initializes itself:
+//!   the PHY is reprogrammed (`Radio::resume`, which keeps the channel, TX
+//!   power and VCO codes) and the receiver restarted, at most once per back-off
+//!   interval. Nothing persistent is touched.
 //!
 //! The board/product selects the default `phyTransmitPower` with the const
 //! parameter of [`Phy`] (e.g. a 20 dBm-capable module that is
