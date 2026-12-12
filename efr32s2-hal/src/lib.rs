@@ -49,6 +49,7 @@ mod mmio;
 pub mod peripherals;
 pub mod power;
 pub mod radio;
+#[cfg(feature = "efr32mg24")] pub mod radioaes;
 pub mod reset;
 pub mod rtcc;
 #[cfg(feature = "efr32mg24")] pub mod se;

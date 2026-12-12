@@ -148,16 +148,20 @@ for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,gsdk450-agc efr
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE"; do
     run cargo test -p efr32s2-hal --features "$set"
 done
-# The MAC backend's host tests: ACK filter, error mapping, SE TRNG errors.
+# The MAC backend's host tests: ACK filter, error mapping, SE TRNG errors,
+# radio supervision, the AES engine's selection (and `soft-aes`, the A/B
+# opt-out of the RADIOAES).
 for pa in pa20 pa10; do
     run cargo test -p zigbee-mac --features "efr32mg24,efr32s2-hal/efr32mg24-$pa" --lib efr32s2
 done
+run cargo test -p zigbee-mac --features "efr32mg24,soft-aes,efr32s2-hal/efr32mg24-pa20" --lib efr32s2
 
 # ---- EFR32MG24 on the target ----------------------------------------------
 run cargo build -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
 run cargo build -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
 run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
 run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
+run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,soft-aes"
 run cargo build -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
 run cargo build -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER"
 run cargo build -p router-app --target $THUMB --features router,green-power
@@ -189,6 +193,8 @@ run cargo clippy -p zigbee-mac --all-targets --features green-power,mock
 run cargo clippy -p zigbee-mac --all-targets --features timed-tx,green-power,mock
 run cargo clippy -p zigbee-mac --all-targets --features pan-coordinator,ncp-capacity,rx-retransmission-filter,rx-rssi,mock
 run cargo clippy -p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20
+run cargo clippy -p zigbee-mac --all-targets --features efr32mg24,soft-aes,efr32s2-hal/efr32mg24-pa20
+run cargo clippy -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,soft-aes"
 run cargo clippy -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
 run cargo clippy -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
 for set in router,ncp-capacity router,green-power router,host-passthrough router,adaptive-indirect router,adaptive-policy; do

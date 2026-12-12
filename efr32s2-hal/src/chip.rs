@@ -90,6 +90,9 @@ impl BusClock {
     pub const LFXO: Self = Self::clken0(23);
     #[cfg(feature = "efr32mg24")]
     pub const MSC: Self = Self::clken1(16);
+    /// The radio's AES block (`_CMU_CLKEN0_RADIOAES_SHIFT`).
+    #[cfg(feature = "efr32mg24")]
+    pub const RADIOAES: Self = Self::clken0(2);
     /// SYSRTC0, the xG24 replacement of the RTCC (named `RTCC` here so the
     /// time base keeps one name across dies).
     #[cfg(feature = "efr32mg24")]
@@ -140,6 +143,9 @@ mod tests {
         assert_eq!(clken0, (1_u32 << 26_u32) | (1_u32 << 20_u32) | (1_u32 << 16_u32));
         assert_eq!((BusClock::USART0.register, BusClock::USART0.bit), (0, 9));
         assert_eq!((BusClock::MSC.register, BusClock::MSC.bit), (1, 16));
+        // efr32mg24_cmu.h: CMU_CLKEN0_RADIOAES (0x1UL << 2).
+        assert_eq!(BusClock::RADIOAES.mask(), 0x4);
+        assert!(!BusClock::RADIOAES.in_clken1());
         assert_eq!(CLKEN1_RADIO_MASK & (1_u32 << 10_u32), 0, "SE mailbox is not radio");
     }
 }

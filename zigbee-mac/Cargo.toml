@@ -72,4 +72,9 @@ _efr32s2 = ["dep:efr32s2-hal", "dep:embassy-time", "dep:embassy-futures", "dep:l
 # `RadioError::Unsupported`), while the stack above it builds and links. The
 # IEEE address follows EmberZNet's precedence on xG24 (`MFG_CUSTOM_EUI_64`
 # token, else DEVINFO).
-efr32mg24 = ["_efr32s2", "efr32s2-hal/efr32mg24"]
+efr32mg24 = ["_efr32s2", "efr32s2-hal/efr32mg24", "zigbee-crypto/kat"]
+# EFR32 Series 2: CCM* and AES-MMO on the CPU (`SoftwareAes128`) instead of
+# the radio's AES block (RADIOAES), for an A/B comparison. Without it the
+# backend uses the RADIOAES once it passed `zigbee-crypto`'s known-answer
+# suite at start-up (the `kat` vectors; software AES when it fails).
+soft-aes = []
