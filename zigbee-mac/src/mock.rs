@@ -136,6 +136,13 @@ pub struct Mac {
     short_address:               ShortAddress = ShortAddress::new(0xFFFF),
     /// The mock clock in µs.
     time_micros:                 u32 = 0,
+    /// Timed transmission (`timed-tx`): `None` unsupported, else whether
+    /// every instant is met.
+    #[cfg(feature = "timed-tx")]
+    timed_tx:                    Option<bool> = None,
+    /// Frames sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
+    #[cfg(feature = "timed-tx")]
+    timed_tx_history:            Vec<TimedTxRecord, 8> = Vec::new(),
     /// MCPS-DATA requests still to fail.
     tx_failures:                 u32 = 0,
     /// Transmitted frames.
@@ -145,6 +152,19 @@ pub struct Mac {
     tx_history_before_reset:     Vec<TxRecord, 16> = Vec::new(),
     /// `phyTransmitPower` in dBm.
     tx_power:                    i8 = 0,
+}
+
+/// A frame sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
+#[cfg(feature = "timed-tx")]
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct TimedTxRecord {
+    /// Requested start instant.
+    pub at_us:     u32,
+    /// Mock clock when the call was made.
+    pub called_us: u32,
+    /// Complete MAC frame without FCS.
+    pub frame:     Vec<u8, 127>,
 }
 
 /// Record of a transmitted frame (for test assertions).
@@ -418,6 +438,13 @@ impl Mac {
     #[inline]
     pub const fn set_time_micros(&mut self, now_us: u32) { self.time_micros = now_us; }
 
+    /// Enable timed transmission (`timed-tx`). `meets_instants` is `true`
+    /// for a radio that meets every instant; `false` makes every
+    /// [`MacDriver::transmit_raw_at`] report a missed instant.
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    pub const fn set_timed_tx(&mut self, meets_instants: bool) { self.timed_tx = Some(meets_instants); }
+
     /// Fail the next `count` MCPS-DATA transmissions with `MacError::NoAck`.
     ///
     /// Models a parent that has gone out of range, so callers can exercise
@@ -435,6 +462,19 @@ impl Mac {
     pub fn take_association_responses(&mut self) -> Vec<MlmeAssociateResponse, 8> {
         mem::take(&mut self.association_responses)
     }
+
+    /// The frames sent with [`MacDriver::transmit_raw_at`], oldest first,
+    /// which the MAC then forgets (`timed-tx`).
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    #[must_use = "the frames are taken to be read"]
+    pub fn take_timed_tx_history(&mut self) -> Vec<TimedTxRecord, 8> { mem::take(&mut self.timed_tx_history) }
+
+    /// Frames sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    #[must_use = "the history is only read"]
+    pub fn timed_tx_history(&self) -> &[TimedTxRecord] { &self.timed_tx_history }
 
     /// MCPS-DATA: record the frame, or fail it while failures are pending.
     fn transmit(&mut self, req: &McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
@@ -542,7 +582,19 @@ impl MacDriver for Mac {
     #[inline]
     fn mcps_data_indication(&mut self) -> impl Future<Output = Result<McpsDataIndication, MacError>> {
         // In a real impl this would block. Mock just returns error.
-        future::ready(if self.rx_queue.is_empty() { Err(MacError::Other) } else { Ok(self.rx_queue.swap_remove(0)) })
+        let queued = if self.rx_queue.is_empty() { Err(MacError::Other) } else { Ok(self.rx_queue.swap_remove(0)) };
+        // A timed MAC stamps the end of every frame it hands over: here the
+        // mock clock at delivery, unless the frame carries its own time.
+        #[cfg(feature = "timed-tx")]
+        let delivered = queued.map(|mut indication| {
+            if self.timed_tx.is_some() && indication.payload.rx_end_us() == 0 {
+                indication.payload = indication.payload.with_rx_end_us(self.time_micros);
+            }
+            indication
+        });
+        #[cfg(not(feature = "timed-tx"))]
+        let delivered = queued;
+        future::ready(delivered)
     }
 
     #[inline]
@@ -719,6 +771,31 @@ impl MacDriver for Mac {
     #[inline]
     fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {
         self.indirect_pending_history.push((child, pending)).or(Err(MacError::TransactionOverflow))
+    }
+
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn timed_tx_supported(&self) -> bool { self.timed_tx.is_some() }
+
+    /// Record the frame and advance the mock clock to its instant; an
+    /// instant already passed is missed.
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn transmit_raw_at(&mut self, frame: &[u8], at_us: u32) -> impl Future<Output = Result<(), MacError>> {
+        let sent = match self.timed_tx {
+            None => Err(MacError::Unsupported),
+            Some(false) => Err(MacError::TransactionExpired),
+            Some(true) if at_us.wrapping_sub(self.time_micros).cast_signed() < 0_i32 => {
+                Err(MacError::TransactionExpired)
+            },
+            Some(true) => Vec::from_slice(frame).or(Err(MacError::FrameTooLong)).and_then(|bytes| {
+                let record = TimedTxRecord { at_us, called_us: self.time_micros, frame: bytes };
+                self.timed_tx_history.push(record).or(Err(MacError::TransactionOverflow))?;
+                self.time_micros = at_us;
+                Ok(())
+            }),
+        };
+        future::ready(sent)
     }
 }
 

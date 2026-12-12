@@ -45,6 +45,8 @@ use crate::{
     zcl_dispatch::{LocalClusters, LocalZclCtx},
 };
 use crate::{ZigbeeDevice, role};
+#[cfg(not(feature = "green-power-bidirectional"))]
+use core::future::{self, Future};
 use heapless::Vec;
 use zigbee_aps::{
     ApsAddress,
@@ -56,6 +58,8 @@ use zigbee_aps::{
 };
 #[cfg(all(feature = "green-power-sink", not(feature = "green-power-ncp")))]
 use zigbee_gp::frame::Gpdf;
+#[cfg(feature = "green-power-bidirectional")]
+use zigbee_gp::proxy::{GP_TX_OFFSET_US, MAX_DOWNLINK_FRAME_LEN};
 use zigbee_gp::{
     Error as GpError,
     GP_CLUSTER_ID,
@@ -181,6 +185,16 @@ impl GpClock {
 
     /// A clock at zero.
     const fn new() -> Self { Self { last_us: 0, now_ms: 0, remainder_us: 0 } }
+}
+
+/// A GPDF from the gpTxQueue, due in a GPD's receive window
+/// (`green-power-bidirectional`).
+#[cfg(feature = "green-power-bidirectional")]
+struct GpDownlink {
+    /// Start instant ([`zigbee_mac::PlatformServices::monotonic_micros`]).
+    at_us: u32,
+    /// The MAC frame without FCS.
+    frame: Vec<u8, MAX_DOWNLINK_FRAME_LEN>,
 }
 
 /// One frame waiting for [`ZigbeeDevice::gp_poll`].
@@ -468,8 +482,13 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
         Some(if remaining_ms >= 0x8000_0000 { 0 } else { remaining_ms.saturating_mul(1_000) })
     }
 
-    /// The millisecond clock of the proxy and the sink.
+    /// The millisecond clock of the proxy and the sink. The proxy's view of
+    /// the radio (timed transmission) and of the channel is refreshed with
+    /// it (`green-power-bidirectional`), so every GPDF and GP command it
+    /// handles sees them current.
     fn gp_now_ms(&mut self) -> u32 {
+        #[cfg(feature = "green-power-bidirectional")]
+        self.gp_sync_bidirectional();
         let now_us = self.bdb.zdo().nwk().mac().monotonic_micros();
         self.green_power.clock.advance(now_us)
     }
@@ -521,6 +540,24 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
         let proxy = &self.green_power.proxy;
         let payload = gp_read_attributes_payload(request, |id, out| proxy.read_attribute(id, out));
         self.gp_reply(src_addr, tsn, ZCL_READ_ATTRIBUTES_RESPONSE, payload);
+    }
+
+    /// Handle a received GPDF (NWK protocol version 3): as `TempMaster`
+    /// first send the gpTxQueue GPDF it releases, at its instant, then
+    /// process it.
+    #[cfg(feature = "green-power-bidirectional")]
+    pub(crate) async fn gp_receive(&mut self, indication: &McpsDataIndication) {
+        if let Some(downlink) = self.gp_take_downlink(indication) {
+            self.gp_send_downlink(downlink).await;
+        }
+        self.gp_receive_gpdf(indication);
+    }
+
+    /// Handle a received GPDF (NWK protocol version 3).
+    #[cfg(not(feature = "green-power-bidirectional"))]
+    pub(crate) fn gp_receive(&mut self, indication: &McpsDataIndication) -> impl Future<Output = ()> {
+        self.gp_receive_gpdf(indication);
+        future::ready(())
     }
 
     /// Handle a received GPDF (NWK protocol version 3). Never reaches the
@@ -590,6 +627,39 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
         }
     }
 
+    /// Send a `TempMaster` GPDF at its instant, with the next macDSN, without
+    /// CSMA-CA and without an ACK request (GP 1.1 A.1.5.2.1).
+    #[cfg(feature = "green-power-bidirectional")]
+    async fn gp_send_downlink(&mut self, mut downlink: GpDownlink) {
+        use zigbee_mac::pib::{Attribute, Value};
+        let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
+        if let Ok(Value::U8(dsn)) = mac.mlme_get(Attribute::MacDsn).await
+            && let Some(sequence) = downlink.frame.get_mut(2)
+        {
+            *sequence = dsn;
+            if mac.mlme_set(Attribute::MacDsn, Value::U8(dsn.wrapping_add(1))).await.is_err() {
+                log::warn!("[GP] macDSN not advanced after a TempMaster GPDF");
+            }
+        }
+        match mac.transmit_raw_at(&downlink.frame, downlink.at_us).await {
+            Ok(()) => log::info!("[GP] TempMaster GPDF sent ({} B)", downlink.frame.len()),
+            Err(error) => log::warn!("[GP] TempMaster GPDF not sent: {error:?}"),
+        }
+    }
+
+    /// Tell the proxy whether it can act as `TempMaster` (the MAC transmits
+    /// at an instant) and on which channel it operates.
+    #[cfg(feature = "green-power-bidirectional")]
+    fn gp_sync_bidirectional(&mut self) {
+        let capable = self.bdb.zdo().nwk().mac().timed_tx_supported();
+        let channel = self.bdb.zdo().nwk().nib().logical_channel;
+        let proxy = &mut self.green_power.proxy;
+        if proxy.bidirectional() != capable {
+            proxy.set_bidirectional_capable(capable);
+        }
+        proxy.set_operational_channel(channel);
+    }
+
     /// Whether the Proxy Table (or, with `green-power-sink`, the Sink Table)
     /// changed since the last call (persist it).
     #[inline]
@@ -600,6 +670,31 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
             return true;
         }
         self.green_power.proxy.take_dirty()
+    }
+
+    /// The gpTxQueue GPDF a received GPDF releases, built before
+    /// `Proxy::on_gpdf` advances the GPD's frame counter (a protected trigger
+    /// is verified against, and the reply protected with, the Proxy Table
+    /// entry) and due gpTxOffset after the end of `indication`.
+    #[cfg(feature = "green-power-bidirectional")]
+    fn gp_take_downlink(&mut self, indication: &McpsDataIndication) -> Option<GpDownlink> {
+        if !self.gp_active() {
+            return None;
+        }
+        let now_ms = self.gp_now_ms();
+        if !self.green_power.proxy.bidirectional() {
+            return None;
+        }
+        let mac_src_ieee = if let MacAddress::Extended(_, ieee) = indication.src_address { Some(ieee) } else { None };
+        let frame = parse_gpdf(indication.payload.as_slice(), indication.payload.mac_sequence(), mac_src_ieee).ok()?;
+        let mut out = [0_u8; MAX_DOWNLINK_FRAME_LEN];
+        let mac = self.bdb.zdo_mut().aps_mut().nwk_mut().mac_mut();
+        // The MAC sequence number is the macDSN at transmission.
+        let len = self.green_power.proxy.take_downlink(mac, &frame, now_ms, 0, &mut out)?;
+        Some(GpDownlink {
+            at_us: indication.payload.rx_end_us().wrapping_add(GP_TX_OFFSET_US),
+            frame: Vec::from_slice(out.get(..len)?).ok()?,
+        })
     }
 
     /// Send one frame through APS (ZCL on the GP endpoint, or an alias

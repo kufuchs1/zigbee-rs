@@ -103,6 +103,19 @@ pub const DEFAULT_COMMISSIONING_WINDOW_S: u16 = 180;
 pub const BROADCAST_RX_ON_WHEN_IDLE: u16 = 0xFFFD;
 /// Default gpTxQueueEntryLifetime, ms.
 pub const DEFAULT_TX_QUEUE_LIFETIME_MS: u32 = 10_000;
+/// gpTxQueue length: the GP 1.0a A.1.5.2.1.1 minimum.
+#[cfg(feature = "proxy-bidirectional")]
+pub const GP_TX_QUEUE_LEN: usize = 5;
+/// Largest GPD command payload a GP Response can queue for a GPD: a
+/// Commissioning Reply with PAN ID, protected key, key MIC and frame counter
+/// is 27 bytes.
+#[cfg(feature = "proxy-bidirectional")]
+pub const MAX_DOWNLINK_PAYLOAD: usize = 32;
+/// Largest GPDF the `TempMaster` sends to a GPD: the 7-byte MAC header, the
+/// NWK header with `SrcID` and frame counter (10), the command ID, its
+/// payload and the MIC (4).
+#[cfg(feature = "proxy-bidirectional")]
+pub const MAX_DOWNLINK_FRAME_LEN: usize = 7 + 10 + 1 + MAX_DOWNLINK_PAYLOAD + 4;
 /// gpTxOffset: a queued GPDF starts (first preamble symbol) this long after
 /// the *end* of the triggering GPDF, in µs.
 ///
@@ -698,6 +711,37 @@ impl Dest {
     const fn new(addr: DestAddr, alias: Option<(u16, u8)>, radius: u8) -> Self { Self { addr, alias, radius } }
 }
 
+/// `TempMaster` state of a bidirectional proxy (`proxy-bidirectional`).
+#[cfg(feature = "proxy-bidirectional")]
+#[derive(Debug)]
+struct Bidirectional {
+    /// The owner's radio transmits a GPDF at gpTxOffset after a received one.
+    capable:             bool,
+    /// IEEE 802.15.4 channel of the network (0 = unknown).
+    operational_channel: u8,
+    /// GPD this proxy was last appointed `TempMaster` for: it tunnels that
+    /// GPD's commissioning GPDFs with the shortest delay (A.3.9.1 step 12).
+    temp_master_for:     Option<GpdId>,
+    /// The gpTxQueue.
+    tx_queue:            heapless::Vec<TxQueueEntry, GP_TX_QUEUE_LEN>,
+}
+
+/// One gpTxQueue entry: a GPDF waiting for the GPD's next `rxAfterTx`
+/// window (`proxy-bidirectional`).
+#[cfg(feature = "proxy-bidirectional")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TxQueueEntry {
+    /// The GPD command.
+    command_id: u8,
+    /// When the entry expires (gpTxQueueEntryLifetime).
+    expires_ms: u32,
+    /// The GPD the frame is for; `SrcID` 0 for a Maintenance frame (Channel
+    /// Configuration).
+    gpd_id:     GpdId,
+    /// The GPD command payload.
+    payload:    heapless::Vec<u8, MAX_DOWNLINK_PAYLOAD>,
+}
+
 /// A scheduled transmission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pending {
@@ -852,6 +896,9 @@ pub struct CancelledForward {
 /// The Green Power proxy state machine with `N` Proxy Table entries and a
 /// transmission queue of `Q` scheduled GPDF forwards.
 pub struct Proxy<const N: usize, const Q: usize> {
+    /// `TempMaster` state (`proxy-bidirectional`).
+    #[cfg(feature = "proxy-bidirectional")]
+    bidi:                    Bidirectional,
     /// Commissioning mode, while it lasts.
     commissioning:           Option<CommissioningState>,
     /// The commissioning window elapsed and the owner was not told yet.
@@ -1025,9 +1072,18 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         Ok(())
     }
 
-    /// Whether this proxy acts as `TempMaster`: never (this proxy has no
-    /// gpTxQueue; it cannot transmit a GPDF at gpTxOffset after a received
-    /// one).
+    /// Whether this proxy acts as `TempMaster`: built with
+    /// `proxy-bidirectional`, and the owner declared that its radio transmits
+    /// a GPDF at gpTxOffset after a received one
+    /// ([`Self::set_bidirectional_capable`]).
+    #[cfg(feature = "proxy-bidirectional")]
+    #[inline]
+    #[must_use = "the capability is only read"]
+    pub const fn bidirectional(&self) -> bool { self.bidi.capable }
+
+    /// Whether this proxy acts as `TempMaster`: never (built without
+    /// `proxy-bidirectional`, it has no gpTxQueue).
+    #[cfg(not(feature = "proxy-bidirectional"))]
     #[inline]
     #[must_use = "the capability is only read"]
     pub const fn bidirectional(&self) -> bool { false }
@@ -1066,6 +1122,11 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
         self.commissioning_timed_out = false;
         self.dup = DuplicateFilter::new(DUPLICATE_TIMEOUT_MS);
         self.dirty = true;
+        #[cfg(feature = "proxy-bidirectional")]
+        {
+            self.bidi.tx_queue.clear();
+            self.bidi.temp_master_for = None;
+        }
     }
 
     /// Schedule a GP Commissioning Notification for a GPDF received in
@@ -1129,9 +1190,9 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             )
         };
         let delay = if header.rx_after_tx {
-            // Not the shortest delay: this proxy is never the GPD's
-            // TempMaster (A.3.9.1 step 12).
-            tunneling_delay_ms(true, false, false, link)
+            // The shortest delay for the GPD's current TempMaster (A.3.9.1
+            // step 12).
+            tunneling_delay_ms(true, self.is_temp_master_for(gpd), false, link)
         } else {
             D_MIN_U_MS
         };
@@ -1223,6 +1284,20 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     #[must_use = "the mode is only read"]
     pub const fn in_commissioning_mode(&self) -> bool { self.commissioning.is_some() }
 
+    /// Whether this proxy is the GPD's current `TempMaster`.
+    #[cfg(feature = "proxy-bidirectional")]
+    fn is_temp_master_for(&self, gpd: &GpdId) -> bool {
+        self.bidi.temp_master_for.is_some_and(|master_for| master_for.matches(gpd))
+    }
+
+    /// Whether this proxy is the GPD's current `TempMaster`: never without a
+    /// gpTxQueue.
+    #[cfg(not(feature = "proxy-bidirectional"))]
+    const fn is_temp_master_for(&self, gpd: &GpdId) -> bool {
+        let _: (&Self, &GpdId) = (self, gpd);
+        false
+    }
+
     /// Set the "table changed, persist it" flag again, e.g. after the owner
     /// failed to persist a snapshot.
     #[inline]
@@ -1236,6 +1311,13 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     #[must_use = "the proxy is only built"]
     pub const fn new(config: Config) -> Self {
         Self {
+            #[cfg(feature = "proxy-bidirectional")]
+            bidi: Bidirectional {
+                capable:             false,
+                operational_channel: 0,
+                temp_master_for:     None,
+                tx_queue:            heapless::Vec::new(),
+            },
             commissioning: None,
             commissioning_timed_out: false,
             config,
@@ -1288,9 +1370,9 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             security_level: header.security_level,
             key_type: if header.security_level.is_protected() { entry.key_type } else { KeyType::NoKey },
             rx_after_tx: header.rx_after_tx,
-            // gppTxQueueFull (A.3.5.2.1): without a gpTxQueue there is no
-            // room for any GPD.
-            tx_queue_full: header.rx_after_tx,
+            // gppTxQueueFull (A.3.5.2.1): no gpTxQueue room for the GPD
+            // (none at all without a gpTxQueue).
+            tx_queue_full: header.rx_after_tx && self.tx_queue_full_for(&entry.gpd_id, now_ms),
             bidirectional_cap: self.bidirectional(),
             frame_counter: if header.security_level.is_protected() {
                 header.frame_counter
@@ -1395,7 +1477,7 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             },
             client_cmd::RESPONSE => {
                 let response = Response::decode(payload)?;
-                self.on_response(&response)?;
+                self.on_response(&response, now_ms)?;
             },
             client_cmd::NOTIFICATION_RESPONSE => {
                 let response = NotificationResponse::decode(payload)?;
@@ -1587,13 +1669,32 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
 
     /// GP Response (A.3.5.2.1 / A.3.9.1 steps 8 and 14).
     ///
-    /// This proxy cannot act as `TempMaster` (it has no gpTxQueue): a Response
-    /// appointing it fails with [`Error::Unsupported`]. A Response appointing
-    /// another proxy clears `FirstToForward` for that GPD.
-    fn on_response(&mut self, response: &Response<'_>) -> Result<()> {
+    /// A Response appointing this proxy `TempMaster` queues the GPDF for the
+    /// GPD's next `rxAfterTx` window ([`Self::take_downlink`]) and sets
+    /// `FirstToForward`; it fails with [`Error::Unsupported`] when this
+    /// proxy cannot act as `TempMaster` (built without
+    /// `proxy-bidirectional`, a radio without timed transmission, an IEEE
+    /// GPD or another channel than the operational one) and with
+    /// [`Error::BufferFull`] for a full gpTxQueue or a payload longer than
+    /// [`MAX_DOWNLINK_PAYLOAD`] (`proxy-bidirectional`). A Response
+    /// appointing another proxy drops our queued GPDF for that GPD and clears
+    /// `FirstToForward`.
+    fn on_response(&mut self, response: &Response<'_>, now_ms: u32) -> Result<()> {
         if response.temp_master_short == self.own_nwk {
+            #[cfg(feature = "proxy-bidirectional")]
+            return self.queue_response(response, now_ms);
+            #[cfg(not(feature = "proxy-bidirectional"))]
             return Err(Error::Unsupported);
         }
+        #[cfg(feature = "proxy-bidirectional")]
+        {
+            self.bidi.tx_queue.retain(|queued| !queued.gpd_id.matches(&response.gpd_id));
+            if self.is_temp_master_for(&response.gpd_id) {
+                self.bidi.temp_master_for = None;
+            }
+        }
+        #[cfg(not(feature = "proxy-bidirectional"))]
+        let _: u32 = now_ms;
         if let Some(entry) = self.entry_mut(&response.gpd_id) {
             entry.first_to_forward = false;
         }
@@ -1726,6 +1827,43 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
             frame:  TxFrame::GpCommand { command_id: server_cmd::PROXY_TABLE_RESPONSE, payload },
             radius: 0,
         })
+    }
+
+    /// Queue the GPDF of a GP Response appointing this proxy `TempMaster`
+    /// (A.3.5.2.1): replaces a queued GPDF for the same GPD, starts its
+    /// gpTxQueueEntryLifetime and sets `FirstToForward`.
+    #[cfg(feature = "proxy-bidirectional")]
+    fn queue_response(&mut self, response: &Response<'_>, now_ms: u32) -> Result<()> {
+        // A.3.9.1 step 8: only a Maintenance Channel Configuration is sent
+        // off the operational channel, which this proxy does not do; an IEEE
+        // GPD is not served by the TempMaster.
+        if !self.bidi.capable
+            || response.transmit_on_endpoint_match
+            || self.bidi.operational_channel == 0
+            || response.tx_channel() != self.bidi.operational_channel
+            || !matches!(response.gpd_id, GpdId::SrcId(_))
+        {
+            return Err(Error::Unsupported);
+        }
+        let payload = heapless::Vec::from_slice(response.payload).or(Err(Error::BufferFull))?;
+        let entry = TxQueueEntry {
+            command_id: response.command_id,
+            expires_ms: now_ms.wrapping_add(self.config.tx_queue_lifetime_ms),
+            gpd_id: response.gpd_id,
+            payload,
+        };
+        let queue = &mut self.bidi.tx_queue;
+        queue.retain(|queued| !due(now_ms, queued.expires_ms));
+        if let Some(queued) = queue.iter_mut().find(|queued| queued.gpd_id.matches(&response.gpd_id)) {
+            *queued = entry;
+        } else {
+            queue.push(entry).or(Err(Error::BufferFull))?;
+        }
+        self.bidi.temp_master_for = Some(response.gpd_id);
+        if let Some(found) = self.entry_mut(&response.gpd_id) {
+            found.first_to_forward = true;
+        }
+        Ok(())
     }
 
     /// Encode a GP *client* cluster attribute served by this proxy (GP 1.1
@@ -1870,9 +2008,35 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// Schedule a transmission.
     fn schedule(&mut self, pending: Pending) -> Result<()> { self.pending.push(pending).or(Err(Error::BufferFull)) }
 
+    /// Declare whether the owner's radio transmits a queued GPDF
+    /// [`GP_TX_OFFSET_US`] after the end of a received GPDF, without CSMA-CA
+    /// (`zigbee_mac` `timed-tx`). Without it the proxy stays unidirectional:
+    /// it advertises no bidirectional capability and refuses GP Responses
+    /// that appoint it `TempMaster`.
+    #[cfg(feature = "proxy-bidirectional")]
+    #[inline]
+    pub fn set_bidirectional_capable(&mut self, capable: bool) {
+        self.bidi.capable = capable;
+        if !capable {
+            self.bidi.tx_queue.clear();
+            self.bidi.temp_master_for = None;
+        }
+    }
+
     /// Replace the configuration (product policy).
     #[inline]
     pub const fn set_config(&mut self, config: Config) { self.config = config; }
+
+    /// Update the network's IEEE 802.15.4 channel (11..=26): a channel
+    /// change drops the gpTxQueue.
+    #[cfg(feature = "proxy-bidirectional")]
+    #[inline]
+    pub fn set_operational_channel(&mut self, channel: u8) {
+        if self.bidi.operational_channel != channel {
+            self.bidi.operational_channel = channel;
+            self.bidi.tx_queue.clear();
+        }
+    }
 
     /// Update this node's NWK address (after join / rejoin / conflict).
     #[inline]
@@ -1889,6 +2053,113 @@ impl<const N: usize, const Q: usize> Proxy<N, Q> {
     /// Returns and clears the "table changed, persist it" flag.
     #[inline]
     pub const fn take_dirty(&mut self) -> bool { mem::replace(&mut self.dirty, false) }
+
+    /// `TempMaster` transmission (GP 1.1 A.1.5.2.1, A.3.9.1 steps 8 and 14).
+    ///
+    /// Call for every received GPDF *before* [`Self::on_gpdf`], which
+    /// advances the GPD's frame counter. When the GPDF opens a receive
+    /// window (`rxAfterTx`, or a Channel Request) and the gpTxQueue holds a
+    /// GPDF for its GPD, the queued GPDF is built into `out` (a MAC frame
+    /// without FCS, MAC sequence number `mac_seq`) and leaves the queue; the
+    /// owner starts it [`GP_TX_OFFSET_US`] after the end of the received
+    /// GPDF, without CSMA-CA and without an ACK request.
+    ///
+    /// The reply takes the security of the triggering GPDF: a protected
+    /// trigger must pass the Proxy Table entry's MIC and freshness checks,
+    /// and the reply is protected with the same key and frame counter
+    /// (direction GPP → GPD). A GPDF queued for `SrcID` 0 goes out as an
+    /// unprotected Maintenance frame after a Channel Request.
+    #[cfg(feature = "proxy-bidirectional")]
+    #[inline]
+    pub fn take_downlink<P>(
+        &mut self,
+        aes: &mut P,
+        frame: &Gpdf<'_>,
+        now_ms: u32,
+        mac_seq: u8,
+        out: &mut [u8],
+    ) -> Option<usize>
+    where
+        P: ForwardAesProvider,
+    {
+        let header = &frame.header;
+        let channel_request = frame.clear_command_id() == Some(cmd::CHANNEL_REQUEST);
+        if !self.bidi.capable || header.to_gpd || (!header.rx_after_tx && !channel_request) {
+            return None;
+        }
+        self.bidi.tx_queue.retain(|queued| !due(now_ms, queued.expires_ms));
+        let gpd = header.gpd_id.unwrap_or(GpdId::SrcId(0));
+        let queue = &self.bidi.tx_queue;
+        let index = queue.iter().position(|queued| queued.gpd_id.matches(&gpd)).or_else(|| {
+            channel_request.then(|| queue.iter().position(|queued| queued.gpd_id == GpdId::SrcId(0))).flatten()
+        })?;
+        let queued = queue.get(index)?;
+        let maintenance = queued.gpd_id == GpdId::SrcId(0);
+        let GpdId::SrcId(src_id) = gpd else {
+            return None;
+        };
+        let key = if header.security_level.is_protected() && !maintenance {
+            let entry = self.entry(&gpd)?;
+            if !entry.active
+                || !entry.valid
+                || entry.security_level != header.security_level
+                || entry.key_type.is_individual() != header.individual_key
+                || header.frame_counter <= entry.frame_counter
+            {
+                return None;
+            }
+            let key = entry.key?;
+            security::open(aes, &key, frame, Direction::FromGpd).ok()?;
+            Some(key)
+        } else {
+            None
+        };
+        let params = if maintenance {
+            frame::GpdfParams {
+                auto_commissioning: false,
+                frame_counter:      0,
+                frame_type:         frame::Kind::Maintenance,
+                individual_key:     false,
+                rx_after_tx:        false,
+                security_level:     SecurityLevel::None,
+                src_id:             None,
+                to_gpd:             false,
+            }
+        } else {
+            frame::GpdfParams {
+                auto_commissioning: false,
+                frame_counter:      if key.is_some() { header.frame_counter } else { 0 },
+                frame_type:         frame::Kind::Data,
+                individual_key:     key.is_some() && header.individual_key,
+                rx_after_tx:        false,
+                security_level:     if key.is_some() { header.security_level } else { SecurityLevel::None },
+                src_id:             Some(src_id),
+                to_gpd:             true,
+            }
+        };
+        let len =
+            security::build_gpdf(aes, key.as_ref(), &params, mac_seq, queued.command_id, &queued.payload, out).ok()?;
+        self.bidi.tx_queue.swap_remove(index);
+        Some(len)
+    }
+
+    /// Whether this proxy has no gpTxQueue room for `gpd` (Notification
+    /// option gppTxQueueFull, A.3.5.2.1).
+    #[cfg(feature = "proxy-bidirectional")]
+    fn tx_queue_full_for(&self, gpd: &GpdId, now_ms: u32) -> bool {
+        let queue = &self.bidi.tx_queue;
+        !self.bidi.capable
+            || (!queue.iter().any(|queued| queued.gpd_id.matches(gpd))
+                && queue.iter().filter(|queued| !due(now_ms, queued.expires_ms)).count() >= GP_TX_QUEUE_LEN)
+    }
+
+    /// Whether this proxy has no gpTxQueue room for `gpd`: without a
+    /// gpTxQueue there is room for no GPD.
+    #[cfg(not(feature = "proxy-bidirectional"))]
+    const fn tx_queue_full_for(&self, gpd: &GpdId, now_ms: u32) -> bool {
+        let _: (&Self, &GpdId, u32) = (self, gpd, now_ms);
+        true
+    }
 }
 
 /// The three-bit wire code of an `ApplicationID` (Extended NWK FC bits 0-2,
@@ -2827,6 +3098,163 @@ mod tests {
         assert_eq!(
             proxy.on_gpdf(&mut SoftwareAesProvider::new(), &frame, GppGpdLink(0xC0), 0),
             GpdfOutcome::Dropped(DropReason::UnsupportedApplicationId)
+        );
+    }
+
+    /// An unprotected Commissioning GPDF of `SRC` with `rxAfterTx`, NWK part.
+    #[cfg(feature = "proxy-bidirectional")]
+    fn commissioning_gpdf(seq: u8) -> Result<heapless::Vec<u8, 64>> {
+        let params = GpdfParams {
+            frame_type:         frame::Kind::Data,
+            auto_commissioning: false,
+            src_id:             Some(SRC),
+            security_level:     SecurityLevel::None,
+            individual_key:     false,
+            rx_after_tx:        true,
+            to_gpd:             false,
+            frame_counter:      0,
+        };
+        let mut out = [0_u8; 64];
+        // Device ID 0x02 (on/off switch), options: MAC sequence number
+        // capability, RxOnCapability.
+        let payload = [0x02, 0x81, 0x00];
+        let len = security::build_gpdf(
+            &mut SoftwareAesProvider::new(),
+            None,
+            &params,
+            seq,
+            cmd::COMMISSIONING,
+            &payload,
+            &mut out,
+        )?;
+        let built = out.get(..len).ok_or(Error::Truncated)?;
+        let mac = parse_mac(built)?;
+        heapless::Vec::from_slice(built.get(mac.payload_offset..).ok_or(Error::Truncated)?).map_err(Error::from)
+    }
+
+    /// A GP Response (sink to proxies) appointing `temp_master` on `channel`
+    /// to send `SRC` a Commissioning Reply.
+    #[cfg(feature = "proxy-bidirectional")]
+    fn commissioning_reply_response(temp_master: u16, channel: u8) -> Result<heapless::Vec<u8, 32>> {
+        let response = Response {
+            command_id:                 cmd::COMMISSIONING_REPLY,
+            gpd_id:                     GpdId::SrcId(SRC),
+            payload:                    &[0x00],
+            temp_master_short:          temp_master,
+            temp_master_tx_channel:     channel.saturating_sub(11),
+            transmit_on_endpoint_match: false,
+        };
+        encoded(|out| response.encode(out))
+    }
+
+    /// A proxy at 0x0000 on channel 15, in commissioning mode, whose radio
+    /// transmits at an instant when `capable`.
+    #[cfg(feature = "proxy-bidirectional")]
+    fn commissioning_proxy(capable: bool) -> Option<TestProxy> {
+        let mut proxy = TestProxy::new(Config::default());
+        proxy.set_own_nwk(0x0000);
+        proxy.set_operational_channel(15);
+        proxy.set_bidirectional_capable(capable);
+        let mut reply = None;
+        let mode = zha_pcm(true).ok()?;
+        proxy.on_client_command(0x0000, client_cmd::PROXY_COMMISSIONING_MODE, &mode, 0, &mut reply).ok()?;
+        assert!(proxy.in_commissioning_mode());
+        Some(proxy)
+    }
+
+    /// The Commissioning Notification the proxy tunnels for a Commissioning
+    /// GPDF.
+    #[cfg(feature = "proxy-bidirectional")]
+    fn tunnelled(proxy: &mut TestProxy, seq: u8, now_ms: u32) -> Option<(bool, u16)> {
+        let gpdf = commissioning_gpdf(seq).ok()?;
+        let frame = parse(&gpdf, seq, None).ok()?;
+        let outcome = proxy.on_gpdf(&mut SoftwareAesProvider::new(), &frame, GppGpdLink(0xC0 | 0x14), now_ms);
+        assert_eq!(outcome, GpdfOutcome::CommissioningNotification);
+        let tx = proxy.poll(now_ms.wrapping_add(D_MAX_MS + 200))?;
+        let (command, payload) = gp_command(tx.frame)?;
+        assert_eq!(command, server_cmd::COMMISSIONING_NOTIFICATION);
+        let notification = CommissioningNotification::decode(&payload).ok()?;
+        let ProxyInfo::Link { gpp_short, link: _ } = notification.proxy_info else { return None };
+        Some((notification.bidirectional_cap, gpp_short))
+    }
+
+    /// Without a radio that transmits at an instant the proxy stays
+    /// unidirectional: no capability on the air, and a GP Response that
+    /// appoints it is refused (the sink elects another `TempMaster`).
+    #[cfg(feature = "proxy-bidirectional")]
+    #[test]
+    fn without_timed_transmission_the_proxy_refuses_to_be_temp_master() {
+        let mut proxy = assert_some!(commissioning_proxy(false));
+        assert_eq!(tunnelled(&mut proxy, 1, 1_000), Some((false, 0x0000)));
+        let response = assert_ok!(commissioning_reply_response(0x0000, 15));
+        let mut reply = None;
+        assert_eq!(
+            proxy.on_client_command(0x0000, client_cmd::RESPONSE, &response, 1_100, &mut reply).err(),
+            Some(Error::Unsupported)
+        );
+        let mut out = [0_u8; MAX_DOWNLINK_FRAME_LEN];
+        let gpdf = assert_ok!(commissioning_gpdf(2));
+        let frame = assert_ok!(parse(&gpdf, 2, None));
+        assert_eq!(proxy.take_downlink(&mut SoftwareAesProvider::new(), &frame, 1_200, 9, &mut out), None);
+    }
+
+    /// GP 1.1 A.3.9.1 steps 8-14 through this proxy as `TempMaster`: it
+    /// advertises the capability, queues the Commissioning Reply a GP
+    /// Response appoints it for, and builds it (to the GPD, unprotected) when
+    /// the GPD's next `rxAfterTx` GPDF arrives, once.
+    #[cfg(feature = "proxy-bidirectional")]
+    #[test]
+    fn a_temp_master_queues_the_reply_and_sends_it_after_the_next_rx_after_tx_gpdf() {
+        let mut proxy = assert_some!(commissioning_proxy(true));
+        assert_eq!(tunnelled(&mut proxy, 1, 1_000), Some((true, 0x0000)));
+        let response = assert_ok!(commissioning_reply_response(0x0000, 15));
+        let mut reply = None;
+        assert_ok!(proxy.on_client_command(0x0000, client_cmd::RESPONSE, &response, 1_100, &mut reply));
+
+        let mut out = [0_u8; MAX_DOWNLINK_FRAME_LEN];
+        let gpdf = assert_ok!(commissioning_gpdf(2));
+        let frame = assert_ok!(parse(&gpdf, 2, None));
+        let len = assert_some!(proxy.take_downlink(&mut SoftwareAesProvider::new(), &frame, 1_200, 9, &mut out));
+        let sent = assert_some!(out.get(..len));
+        assert_eq!(sent.get(..7), Some([0x01, 0x08, 9, 0xFF, 0xFF, 0xFF, 0xFF].as_slice()), "GPDF MAC header");
+        let mac = assert_ok!(parse_mac(sent));
+        let downlink = assert_ok!(parse(assert_some!(sent.get(mac.payload_offset..)), 9, None));
+        assert!(downlink.header.to_gpd, "direction GPP to GPD");
+        assert_eq!(downlink.header.gpd_id, Some(GpdId::SrcId(SRC)));
+        assert_eq!(downlink.header.security_level, SecurityLevel::None);
+        assert_eq!(downlink.payload, [cmd::COMMISSIONING_REPLY, 0x00].as_slice());
+        // Sent once: the queue is empty again.
+        assert_eq!(proxy.take_downlink(&mut SoftwareAesProvider::new(), &frame, 1_300, 10, &mut out), None);
+    }
+
+    /// The gpTxQueue entry lives gpTxQueueEntryLifetime; a Response that
+    /// appoints another proxy, or names another channel, leaves nothing
+    /// queued here.
+    #[cfg(feature = "proxy-bidirectional")]
+    #[test]
+    fn queued_replies_expire_and_yield_to_another_temp_master() {
+        let mut out = [0_u8; MAX_DOWNLINK_FRAME_LEN];
+        let gpdf = assert_ok!(commissioning_gpdf(2));
+        let frame = assert_ok!(parse(&gpdf, 2, None));
+        let mut reply = None;
+
+        let mut expiring = assert_some!(commissioning_proxy(true));
+        let ours = assert_ok!(commissioning_reply_response(0x0000, 15));
+        assert_ok!(expiring.on_client_command(0x0000, client_cmd::RESPONSE, &ours, 1_000, &mut reply));
+        let late = 1_000 + DEFAULT_TX_QUEUE_LIFETIME_MS + 1;
+        assert_eq!(expiring.take_downlink(&mut SoftwareAesProvider::new(), &frame, late, 3, &mut out), None);
+
+        let mut replaced = assert_some!(commissioning_proxy(true));
+        assert_ok!(replaced.on_client_command(0x0000, client_cmd::RESPONSE, &ours, 1_000, &mut reply));
+        let other = assert_ok!(commissioning_reply_response(0x4321, 15));
+        assert_ok!(replaced.on_client_command(0x0000, client_cmd::RESPONSE, &other, 1_050, &mut reply));
+        assert_eq!(replaced.take_downlink(&mut SoftwareAesProvider::new(), &frame, 1_100, 3, &mut out), None);
+
+        let mut off_channel = assert_some!(commissioning_proxy(true));
+        let elsewhere = assert_ok!(commissioning_reply_response(0x0000, 20));
+        assert_eq!(
+            off_channel.on_client_command(0x0000, client_cmd::RESPONSE, &elsewhere, 1_000, &mut reply).err(),
+            Some(Error::Unsupported)
         );
     }
 }

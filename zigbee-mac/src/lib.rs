@@ -337,6 +337,30 @@ pub trait MacDriver: PlatformServices {
     fn set_indirect_data_pending(&mut self, _child: MacAddress, _pending: bool) -> Result<(), MacError> {
         Err(MacError::Unsupported)
     }
+
+    /// Whether [`Self::transmit_raw_at`] works and received payloads carry
+    /// [`primitives::MacFrame::rx_end_us`] (`timed-tx`).
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn timed_tx_supported(&self) -> bool { false }
+
+    /// Transmit a complete MAC frame (without FCS) whose first preamble
+    /// symbol goes on air at `at_us` ([`PlatformServices::monotonic_micros`]
+    /// time), without CSMA-CA and without an ACK request (`timed-tx`): a
+    /// transmission into a receive window the peer opens at a fixed offset
+    /// after its own frame, as a Green Power proxy answers a GPD's
+    /// `rxAfterTx` GPDF (GP 1.1 A.1.5.2.1, gpTxOffset).
+    ///
+    /// # Errors
+    ///
+    /// [`MacError::TransactionExpired`] without transmitting when the
+    /// instant has passed or lies further ahead than the backend waits,
+    /// [`MacError::Unsupported`] by default.
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn transmit_raw_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), MacError>> {
+        future::ready(Err(MacError::Unsupported))
+    }
 }
 
 // ── Capability descriptor ───────────────────────────────────────

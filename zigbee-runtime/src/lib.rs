@@ -4530,7 +4530,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
         // NWK layer, which only speaks protocol version 2.
         #[cfg(feature = "green-power")]
         if is_gpdf(indication.payload.as_slice()) {
-            self.gp_receive_gpdf(indication);
+            self.gp_receive(indication).await;
             // Combo: the sink's translation of a GPDF heard directly.
             #[cfg(feature = "green-power-sink")]
             return self.gp_sink_deliver(clusters);

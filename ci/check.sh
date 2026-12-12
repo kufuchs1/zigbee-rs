@@ -36,7 +36,7 @@ THUMB=thumbv8m.main-none-eabihf
 # Feature sets of the PMG24 coordinator NCP (kufuchs1/pmg24_rust,
 # crates/ncp-core and firmware/Cargo.toml), with the coordinator policies
 # ncp-core enables on zigbee-aps (`adaptive-policy`, which takes zigbee-nwk's).
-NCP_RUNTIME=centralized-tclk,trust-center,global-aps-counter,host-passthrough,ncp-capacity,green-power-ncp,zigbee-aps/adaptive-policy
+NCP_RUNTIME=centralized-tclk,trust-center,global-aps-counter,host-passthrough,ncp-capacity,green-power-ncp,green-power-bidirectional,zigbee-aps/adaptive-policy
 NCP_RUNTIME_ALL=$NCP_RUNTIME,green-power-channel-request,green-power-involve-tc,green-power-key-provisioning,green-power-app-description,green-power-sink-pairing-search,journal-pre-erase
 NCP_ROUTER=centralized-tclk,global-aps-counter,ncp-capacity,green-power-sink,zigbee-aps/adaptive-policy
 # The EFR32MG24 as on the SONOFF Dongle-PMG24: 20 dBm PA, 38.4 MHz HFXO. The
@@ -56,6 +56,7 @@ run cargo test -p zigbee-mac --features mock
 run cargo test -p zigbee-mac --features green-power,mock --lib
 run cargo test -p zigbee-mac --features pan-coordinator,rx-retransmission-filter --lib
 run cargo test -p zigbee-mac --features rx-rssi,mock --lib
+run cargo test -p zigbee-mac --features timed-tx,green-power,mock --lib
 run cargo test -p zigbee-nwk
 run cargo test -p zigbee-nwk --features router,ncp-capacity
 run cargo test -p zigbee-nwk --features router,green-power
@@ -79,6 +80,7 @@ run cargo test -p zigbee-zcl
 run cargo test -p zigbee-gp
 run cargo test -p zigbee-gp --no-default-features
 run cargo test -p zigbee-gp --features sink
+run cargo test -p zigbee-gp --features proxy-bidirectional
 run cargo test -p zigbee-gp --all-features
 run cargo test -p zigbee-runtime
 run cargo test -p zigbee-runtime --no-default-features
@@ -184,6 +186,7 @@ run cargo clippy -p zigbee-crypto --all-targets --features kat
 run cargo clippy -p zigbee-crypto --target $THUMB
 run cargo clippy -p zigbee-mac --all-targets --features mock
 run cargo clippy -p zigbee-mac --all-targets --features green-power,mock
+run cargo clippy -p zigbee-mac --all-targets --features timed-tx,green-power,mock
 run cargo clippy -p zigbee-mac --all-targets --features pan-coordinator,ncp-capacity,rx-retransmission-filter,rx-rssi,mock
 run cargo clippy -p zigbee-mac --all-targets --features efr32mg24,efr32s2-hal/efr32mg24-pa20
 run cargo clippy -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
@@ -213,7 +216,7 @@ run cargo clippy -p zigbee-bdb --target $THUMB --features trust-center
 run cargo clippy -p zigbee-bdb --all-targets --all-features
 run cargo clippy -p zigbee-zcl --target $THUMB
 run cargo clippy -p zigbee-gp --all-targets --no-default-features
-for set in proxy sink channel-request involve-tc key-provisioning app-description pairing-search; do
+for set in proxy proxy-bidirectional sink channel-request involve-tc key-provisioning app-description pairing-search; do
     run cargo clippy -p zigbee-gp --all-targets --features "$set"
 done
 run cargo clippy -p zigbee-gp --all-targets --all-features

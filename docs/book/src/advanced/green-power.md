@@ -72,8 +72,13 @@ network co-processor speaks EZSP, so this applies to it.
   - it then waits for Success (0xE2);
   - a Channel Request is answered with Channel Configuration (0xF3) in the
     same way;
-  - the coordinator never transmits a GPDF itself, so **bidirectional
-    commissioning only works through a proxy** that has a gpTxQueue.
+  - with `green-power-bidirectional` and a MAC that transmits at an
+    instant (`zigbee-mac` `timed-tx`) the coordinator's own proxy reports
+    the bidirectional capability, so zigpy may elect it TempMaster: the
+    Response it loops back is queued in its gpTxQueue and sent gpTxOffset
+    after the GPD's next `rxAfterTx` GPDF. Without timed transmission
+    (the EFR32 Series 2 backend for now) bidirectional commissioning only
+    works through another proxy that has a gpTxQueue.
 
 **Operation**
 
@@ -177,8 +182,11 @@ zigbee-mac  (+mac_seq in indication, cfg)
     source/sequence, so several proxies' copies collapse.
   - Address-conflict detection must not treat frames sourced from an alias
     as a conflict *(test item)*.
-- **Timed TX (bidirectional only):** removed with bidirectional
-  commissioning in the PMG24 prune. Without it the proxy clears the
+- **Timed TX (bidirectional only):** `zigbee-mac` `timed-tx`
+  (`MacDriver::transmit_raw_at`, `MacFrame::rx_end_us`) with
+  `zigbee-gp` `proxy-bidirectional` and `zigbee-runtime`
+  `green-power-bidirectional`. The mock MAC implements it; the soft MAC and
+  so the EFR32 Series 2 backend do not yet. Without it the proxy clears the
   bidirectional bits in gppFunctionality and Commissioning Notification and
   rejects a GP Response that appoints it TempMaster, so it never claims
   support it lacks.

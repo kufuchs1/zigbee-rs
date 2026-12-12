@@ -53,3 +53,44 @@ fn a_cleared_pending_history_takes_more_updates() {
     assert_eq!(mac.set_indirect_data_pending(child, true), Ok(()));
     assert_eq!(mac.indirect_pending_history(), [(child, true)]);
 }
+
+/// Timed transmission (`timed-tx`): unsupported until enabled; then a frame
+/// goes out at its instant (the clock moves there), a passed instant is
+/// missed, and a delivered frame carries the time it ended.
+#[cfg(feature = "timed-tx")]
+#[test]
+fn timed_transmission_meets_its_instant_or_reports_it_missed() {
+    let mut mac = Mac::new([0xA0; 8]);
+    assert!(!mac.timed_tx_supported());
+    assert_eq!(ready(mac.transmit_raw_at(&[1, 2, 3], 100)), Some(Err(MacError::Unsupported)));
+    mac.set_timed_tx(true);
+    assert!(mac.timed_tx_supported());
+    mac.set_time_micros(1_000);
+    assert_eq!(ready(mac.transmit_raw_at(&[1, 2, 3], 21_000)), Some(Ok(())));
+    assert_eq!(mac.monotonic_micros(), 21_000, "the clock moved to the instant");
+    assert_eq!(ready(mac.transmit_raw_at(&[4], 20_999)), Some(Err(MacError::TransactionExpired)), "passed");
+    let sent = mac.take_timed_tx_history();
+    assert_eq!(sent.len(), 1);
+    let first = sent.first().map(|record| (record.at_us, record.called_us, record.frame.as_slice()));
+    assert_eq!(first, Some((21_000, 1_000, [1_u8, 2, 3].as_slice())));
+    assert!(mac.timed_tx_history().is_empty());
+
+    let pan = PanId::new(0x1A62);
+    let frame = MacFrame::from_slice(&[0x0C, 0x00]).unwrap_or_default();
+    mac.enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(pan, ShortAddress::new(0xFFFF)),
+        200,
+        frame,
+        false,
+        MacAddress::Short(pan, ShortAddress::new(0x1234)),
+    ));
+    let delivered =
+        ready(mac.mcps_data_indication()).and_then(Result::ok).map(|indication| indication.payload.rx_end_us());
+    assert_eq!(delivered, Some(21_000), "stamped with the delivery time");
+    mac.set_timed_tx(false);
+    assert_eq!(
+        ready(mac.transmit_raw_at(&[5], 30_000)),
+        Some(Err(MacError::TransactionExpired)),
+        "a radio that misses"
+    );
+}

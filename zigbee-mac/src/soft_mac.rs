@@ -1666,6 +1666,18 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
     fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {
         R::set_frame_pending(self, child, pending)
     }
+
+    /// The soft MAC's PHYs start a frame only through CSMA-CA (`timed-tx`).
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn timed_tx_supported(&self) -> bool { false }
+
+    /// No PHY of the soft MAC transmits at an instant (`timed-tx`).
+    #[cfg(feature = "timed-tx")]
+    #[inline]
+    fn transmit_raw_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), MacError>> {
+        future::ready(Err(MacError::Unsupported))
+    }
 }
 
 impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> PlatformServices for Core<P, R, RX> {

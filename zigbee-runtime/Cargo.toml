@@ -96,9 +96,17 @@ green-power = [
 # GPDFs heard directly processed locally, and translated GPD commands
 # delivered to one local application endpoint. Sink Table persistence shares
 # the GP journal. Bidirectional commissioning works through other proxies
-# acting as TempMaster (this proxy has no timed transmission). Off by
-# default: images built without it are unchanged.
+# acting as TempMaster, and through this one with `green-power-bidirectional`
+# on a MAC with timed transmission. Off by default: images built without it
+# are unchanged.
 green-power-sink = ["green-power", "zigbee-gp/sink"]
+# Green Power TempMaster (bidirectional proxy, GP 1.1 A.3.9.1): a GP Response
+# that appoints this node queues its GPDF in the proxy's gpTxQueue, and the
+# GPD's next rxAfterTx GPDF releases it gpTxOffset (20 ms) after its end,
+# through the MAC's timed transmission (`zigbee-mac/timed-tx`). On a MAC
+# without timed transmission the proxy stays unidirectional, as without the
+# feature. Off by default: images without it are unchanged.
+green-power-bidirectional = ["green-power", "zigbee-gp/proxy-bidirectional", "zigbee-mac/timed-tx"]
 # The sink answers a GPD's Channel Request during commissioning with a
 # Channel Configuration (GP Response through a TempMaster).
 green-power-channel-request = ["green-power-sink", "zigbee-gp/channel-request"]
