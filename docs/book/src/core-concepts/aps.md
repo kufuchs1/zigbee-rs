@@ -373,8 +373,11 @@ for group in gt.groups() {
 }
 ```
 
-Capacity: up to **`MAX_GROUPS`** groups (16 with the `router` feature, 4
-otherwise), each with up to **`MAX_ENDPOINTS_PER_GROUP` (8)** endpoints.
+Capacity: up to **`MAX_GROUPS`** groups (26 with `ncp-capacity`, as the
+stock EmberZNet NCP's multicast table; 16 with the `router` feature, 4
+otherwise), each with up to **`MAX_ENDPOINTS_PER_GROUP` (8)** endpoints. The
+APS-table journal persists at most 16 of them (`MAX_PERSISTED_GROUPS`, the
+record bound of earlier images).
 
 ### APSME Group Management
 
@@ -666,8 +669,9 @@ Every APS operation returns an `ApsStatus` code:
 
 ## Duplicate Rejection
 
-The APS layer maintains a **duplicate rejection table** (16 entries with the
-`router` feature, 4 otherwise) that remembers recently seen
+The APS layer maintains a **duplicate rejection table** (64 entries with
+`ncp-capacity` as on the stock EmberZNet NCP, 32 with `ncp-capacity-compact`,
+16 with the `router` feature, 4 otherwise) that remembers recently seen
 `(src_addr, aps_counter)` pairs with the monotonic time they were accepted.
 This prevents delivering the same frame twice when NWK-level retransmission is
 active.
