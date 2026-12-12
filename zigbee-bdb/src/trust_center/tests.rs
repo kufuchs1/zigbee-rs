@@ -859,3 +859,59 @@ fn key_attribute_codes_follow_the_trust_center_table() {
     assert_eq!(u8::from(KeyAttributes::Unverified), 0x01);
     assert_eq!(u8::from(KeyAttributes::Verified), 0x02);
 }
+
+/// An install-code-only window (`bdbJoinUsesInstallCodeKey`): a device
+/// whose key the host provisioned (an NCP host derives the install-code key
+/// itself and imports the key) is admitted under it; a device on the
+/// well-known key is refused.
+#[test]
+fn required_install_codes_admit_a_provisioned_key_and_refuse_the_global_key() {
+    let mut strict = policy();
+    strict.install_codes = TrustCenterInstallCodePolicy::Required;
+    let mut table = Table::new();
+    assert_ok!(table.provision_link_key(DEVICE, INSTALL_CODE_KEY, KeyOrigin::ApplicationProvisioned));
+    assert!(matches!(
+        assert_ok!(table.handle_update_device(strict, update(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin))),
+        Action::TransportNetworkKey { link_key, parent_address: _, device_address: _, device_short_address: _, require_link_key_update: _ }
+            if link_key == INSTALL_CODE_KEY
+    ));
+    let stranger = apsme::UpdateDeviceIndication::new(
+        PARTNER,
+        ShortAddress::new(0x4321),
+        PARENT,
+        ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+    );
+    assert_eq!(assert_ok!(table.handle_update_device(strict, stranger)), Action::RejectedWithoutCommand {
+        device_address: PARTNER,
+    });
+    assert!(table.device(&PARTNER).is_none());
+}
+
+/// A verified device that asks again for its key gets its current key
+/// (staged as the replacement); verifying it keeps the key's origin.
+#[test]
+fn verifying_the_current_key_again_keeps_its_origin() {
+    for origin in [KeyOrigin::InstallCode, KeyOrigin::EzspHashed, KeyOrigin::ApplicationProvisioned] {
+        let mut table = Table::new();
+        let key = [0x6B; 16];
+        assert_ok!(table.restore_link_key(
+            DEVICE,
+            key,
+            origin,
+            KeyAttributes::Verified,
+            Some((PARENT, ShortAddress::new(0x1234)))
+        ));
+        assert_ok!(table.install_generated_trust_center_link_key(DEVICE, key, 15));
+        assert_eq!(
+            assert_ok!(table.handle_verify_key(
+                &mut SoftwareAesProvider::new(),
+                apsme::VerifyKeyIndication::new(derive_verify_key_hash(&key), 0x04, DEVICE),
+            )),
+            Action::ConfirmKey { device_address: DEVICE, status: 0x00 }
+        );
+        let device = assert_some!(table.device(&DEVICE));
+        assert_eq!(device.key_origin, origin);
+        assert_eq!(device.link_key, key);
+        assert_eq!(device.key_attributes, KeyAttributes::Verified);
+    }
+}
