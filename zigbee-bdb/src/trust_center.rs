@@ -597,8 +597,13 @@ impl Table {
             .is_some_and(|expected| constant_time_eq(&expected, &indication.hash));
         if success && commits_replacement {
             let device = self.device_at_mut(index)?;
+            // A device that asked again for the key it holds keeps its origin
+            // (install code, derived, provisioned): only a new key is one
+            // this Trust Center generated.
+            if device.link_key != key || !device.link_key_known() {
+                device.key_origin = KeyOrigin::GeneratedUnique;
+            }
             device.link_key = key;
-            device.key_origin = KeyOrigin::GeneratedUnique;
             device.key_attributes = KeyAttributes::Verified;
             device.join_timeout_remaining_secs = 0;
             self.clear_pending_link_key(index);
@@ -622,12 +627,15 @@ impl Table {
     }
 
     /// Whether the install-code policy lets `address` be admitted: install
-    /// codes are not required, or it holds an install-code or a verified
-    /// unique key.
+    /// codes are not required, or it holds an install-code key, a key the
+    /// application provisioned for it before it joined (a host that derives
+    /// the install-code key itself hands over the key, not the code) or a
+    /// verified unique key.
     fn install_code_policy_allows_admission(&self, policy: Policy, address: IeeeAddress) -> bool {
         policy.install_codes != TrustCenterInstallCodePolicy::Required
             || self.device(&address).is_some_and(|device| {
-                device.key_origin == KeyOrigin::InstallCode || device.has_verified_replacement_key()
+                matches!(device.key_origin, KeyOrigin::InstallCode | KeyOrigin::ApplicationProvisioned)
+                    || device.has_verified_replacement_key()
             })
     }
 

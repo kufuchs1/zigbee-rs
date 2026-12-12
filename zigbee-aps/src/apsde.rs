@@ -43,6 +43,7 @@ use crate::{
         KEY_ID_KEY_TRANSPORT,
         MAX_KEY_PAIRS_PER_PARTNER,
         SEC_LEVEL_ENC_MIC_32,
+        derive_ezsp_hashed_link_key_with,
         derive_key_load_key_with,
         derive_key_transport_key_with,
         derive_verify_key_hash_with,
@@ -1110,7 +1111,7 @@ impl<M: MacDriver> ApsLayer<M> {
             #[cfg(feature = "router")]
             Some(ApsCommandId::Tunnel) => self.handle_tunnel(cmd_data, nwk_src, security),
             #[cfg(feature = "router")]
-            Some(ApsCommandId::UpdateDevice) => self.handle_update_device(cmd_data, security),
+            Some(ApsCommandId::UpdateDevice) => self.handle_update_device(cmd_data, nwk_src, security),
             Some(ApsCommandId::RemoveDevice) => self.handle_remove_device(cmd_data, security),
             #[cfg(feature = "router")]
             Some(ApsCommandId::RequestKey) => self.handle_request_key(cmd_data, security),
@@ -1740,7 +1741,7 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// Handle an incoming APS Update-Device command at the Trust Center.
     #[cfg(feature = "router")]
-    fn handle_update_device(&mut self, data: &[u8], security: IncomingCommandSecurity) {
+    fn handle_update_device(&mut self, data: &[u8], nwk_src: ShortAddress, security: IncomingCommandSecurity) {
         if !self.is_trust_center() {
             self.ignore_security_command();
             return;
@@ -1771,13 +1772,17 @@ impl<M: MacDriver> ApsLayer<M> {
             self.ignore_security_command();
             return;
         }
-        let _: bool =
-            self.queue_security_indication(apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication {
-                device_address,
-                device_short_address,
-                source_address,
-                status,
-            }));
+        let source_security = if !security.aps_secured {
+            apsme::UpdateDeviceSecurity::NetworkOnly
+        } else if security.used_default_link_key() {
+            apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey
+        } else {
+            apsme::UpdateDeviceSecurity::LinkKey
+        };
+        let indication =
+            apsme::UpdateDeviceIndication::new(device_address, device_short_address, source_address, status)
+                .with_source(source_security, nwk_src);
+        let _: bool = self.queue_security_indication(apsme::SecurityIndication::UpdateDevice(indication));
     }
 
     /// Handle an incoming APS Verify-Key command at the Trust Center.
@@ -1847,12 +1852,15 @@ impl<M: MacDriver> ApsLayer<M> {
         {
             return Err(ApsStatus::InvalidParameter);
         }
-        let indication = apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication {
-            device_address,
-            device_short_address,
-            source_address: self.nwk.nib().ieee_address,
-            status,
-        });
+        let indication = apsme::SecurityIndication::UpdateDevice(
+            apsme::UpdateDeviceIndication::new(
+                device_address,
+                device_short_address,
+                self.nwk.nib().ieee_address,
+                status,
+            )
+            .with_source(apsme::UpdateDeviceSecurity::Local, self.nwk.nib().network_address),
+        );
         if self.queue_security_indication(indication) { Ok(()) } else { Err(ApsStatus::TableFull) }
     }
 
@@ -3409,7 +3417,9 @@ where
         nwk_has_active_key: frame.nwk_has_active_key,
         security_header: &sec_hdr,
     };
-    let Some(accepted) = verify_candidates(provider, security, &payload, &candidates, decrypted_buf) else {
+    let Some(accepted) = verify_candidates(provider, security, &payload, &candidates, decrypted_buf)
+        .or_else(|| verify_ezsp_hashed_key(provider, security, &payload, source, decrypted_buf))
+    else {
         log::debug!("[APS] decrypt ALL FAILED key_id={key_id} ct_len={}", ciphertext.len());
         return None;
     };
@@ -3703,6 +3713,26 @@ where
     false
 }
 
+/// The key-pair candidate of `source` under its `EmberZNet` hashed link key
+/// (the Trust Center's root, see
+/// [`security::Context::set_ezsp_hashed_link_key_root`]): `None` without a
+/// root, for a source that has a key-pair entry, and on an AES failure.
+fn ezsp_hashed_candidate<P>(
+    provider: &mut P,
+    security: &security::Context,
+    source: IeeeAddress,
+) -> Option<(ApsKeyOrigin, AesKey)>
+where
+    P: ForwardAesProvider,
+{
+    let root = *security.ezsp_hashed_link_key_root()?;
+    if !is_device_ieee(source) || !security.key_pairs_for(&source).is_empty() {
+        return None;
+    }
+    let key = derive_ezsp_hashed_link_key_with(provider, &root, &source)?;
+    Some((ApsKeyOrigin::KeyPair { partner: source, key_type: ApsKeyType::TrustCenterLinkKey }, key))
+}
+
 /// Whether `address` names one device: neither unassigned nor broadcast.
 const fn is_device_ieee(address: IeeeAddress) -> bool { address != [0; 8] && address != BROADCAST_IEEE }
 
@@ -3820,6 +3850,34 @@ where
         }
     }
     None
+}
+
+/// Verify the frame of `source` under the key the `EmberZNet` hashed
+/// link-key root derives for it ([`ezsp_hashed_candidate`]): a router of a
+/// network this Trust Center took over holds it and has no key-pair entry
+/// here. Tried only after the global keys. On success the key becomes the
+/// source's key-pair entry (the Trust Center registers the source), so the
+/// frame's replay floor and acknowledgement have an entry to use.
+fn verify_ezsp_hashed_key<P>(
+    provider: &mut P,
+    security: &mut security::Context,
+    payload: &SecuredPayload<'_>,
+    source: IeeeAddress,
+    decrypted_buf: &mut ApsFrameBuffer,
+) -> Option<AcceptedKey>
+where
+    P: ForwardAesProvider,
+{
+    let hashed = ezsp_hashed_candidate(provider, security, source)?;
+    let accepted = verify_candidates(provider, security, payload, &[hashed], decrypted_buf)?;
+    let (_, key) = hashed;
+    let entry = ApsLinkKeyEntry::new(0, false, key, ApsKeyType::TrustCenterLinkKey, 0, 0, source);
+    if security.add_key(entry).is_err() {
+        log::warn!("[APS] no key-table room for the derived link key of {source:02X?}");
+        return None;
+    }
+    log::info!("[APS] {source:02X?} authenticated with its EZSP hashed link key");
+    Some(accepted)
 }
 
 /// Copy `parts` one after another into `buf` and return the written prefix,
@@ -5357,12 +5415,15 @@ mod tests {
         command[9..11].copy_from_slice(&CHILD_SHORT.get().to_le_bytes());
         command[11] = u8::from(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
         let expected = |source_address| {
-            Some(apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication {
-                source_address,
-                device_address: CHILD_IEEE,
-                device_short_address: CHILD_SHORT,
-                status: ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-            }))
+            Some(apsme::SecurityIndication::UpdateDevice(
+                apsme::UpdateDeviceIndication::new(
+                    CHILD_IEEE,
+                    CHILD_SHORT,
+                    source_address,
+                    ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                )
+                .with_source(apsme::UpdateDeviceSecurity::NetworkOnly, ShortAddress::new(0x4455)),
+            ))
         };
         let tc = || {
             let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
@@ -5434,12 +5495,15 @@ mod tests {
         );
         assert_eq!(
             aps.take_pending_security_indication(),
-            Some(apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication {
-                source_address:       UPDATE_ORIGINATOR,
-                device_address:       CHILD_IEEE,
-                device_short_address: CHILD_SHORT,
-                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-            }))
+            Some(apsme::SecurityIndication::UpdateDevice(
+                apsme::UpdateDeviceIndication::new(
+                    CHILD_IEEE,
+                    CHILD_SHORT,
+                    UPDATE_ORIGINATOR,
+                    ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                )
+                .with_source(apsme::UpdateDeviceSecurity::NetworkOnly, ShortAddress::new(0x4455)),
+            ))
         );
         aps.complete_security_indication_persistence();
 
@@ -5545,6 +5609,100 @@ mod tests {
         assert!(aps.take_pending_security_indication().is_none());
     }
 
+    /// A router of a network taken over from an `EmberZNet` Trust Center in
+    /// hashed link-key mode has no key-pair entry here: its Update-Device,
+    /// secured with the key derived from the root, authenticates once the
+    /// root is installed, the key becomes its entry, and the indication names
+    /// how the router authenticated. A legacy router's global-key Update-Device
+    /// is reported as such; without the root the derived key is not tried.
+    #[test]
+    #[cfg(feature = "router")]
+    fn update_device_under_the_ezsp_hashed_key_of_an_unknown_router_authenticates() {
+        const ROUTER_SHORT: ShortAddress = ShortAddress::new(0x4455);
+        let root = [0x5A; 16];
+        let derived = security::derive_ezsp_hashed_link_key(&root, &UPDATE_ORIGINATOR);
+        let mut command = [0_u8; 12];
+        command[0] = u8::from(ApsCommandId::UpdateDevice);
+        command[1..9].copy_from_slice(&CHILD_IEEE);
+        command[9..11].copy_from_slice(&CHILD_SHORT.get().to_le_bytes());
+        command[11] = u8::from(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
+        let secured = |aps: &ApsLayer<mock::Mac>, key: &AesKey, frame_counter: u32| {
+            let mut frame = [0_u8; 80];
+            let written = build_tc_secured_command_frame(
+                aps.security(),
+                &SecuredCommand {
+                    ack_request: false,
+                    aps_counter: 3,
+                    command: &command,
+                    frame_counter,
+                    key_identifier: KEY_ID_DATA_KEY,
+                    link_key: key,
+                    src_ieee: UPDATE_ORIGINATOR,
+                },
+                &mut frame,
+            );
+            written.and_then(|len| frame.get(..len)).map(<[u8]>::to_vec)
+        };
+        let receive = |aps: &mut ApsLayer<mock::Mac>, frame: &[u8]| {
+            let mut scratch = ApsFrameBuffer::new();
+            aps.process_incoming_aps_frame(
+                frame,
+                ROUTER_SHORT,
+                ShortAddress::COORDINATOR,
+                200,
+                IncomingNwkSecurity::new(true, Some(UPDATE_ORIGINATOR)),
+                &mut scratch,
+            );
+            let indication = aps.take_pending_security_indication();
+            aps.complete_security_indication_persistence();
+            indication
+        };
+        let tc = || {
+            let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+            aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
+            aps
+        };
+        let expected = |security| {
+            Some(apsme::SecurityIndication::UpdateDevice(
+                apsme::UpdateDeviceIndication::new(
+                    CHILD_IEEE,
+                    CHILD_SHORT,
+                    UPDATE_ORIGINATOR,
+                    ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                )
+                .with_source(security, ROUTER_SHORT),
+            ))
+        };
+
+        // Without the root the derived key is nobody's key.
+        let mut plain = tc();
+        let unknown = assert_some!(secured(&plain, &derived, 10));
+        assert_eq!(receive(&mut plain, &unknown), None);
+        assert!(plain.security().find_key(&UPDATE_ORIGINATOR, ApsKeyType::TrustCenterLinkKey).is_none());
+
+        let mut hashed = tc();
+        hashed.security_mut().set_ezsp_hashed_link_key_root(Some(root));
+        let frame = assert_some!(secured(&hashed, &derived, 10));
+        assert_eq!(receive(&mut hashed, &frame), expected(apsme::UpdateDeviceSecurity::LinkKey));
+        let entry = assert_some!(hashed.security().find_key(&UPDATE_ORIGINATOR, ApsKeyType::TrustCenterLinkKey));
+        assert_eq!(entry.key, derived);
+        assert!(entry.incoming_frame_counter_valid && entry.incoming_frame_counter == 10);
+        // The same frame again is a replay of the new entry.
+        assert_eq!(receive(&mut hashed, &frame), None);
+
+        // A legacy router keeps the global key: reported as such, no entry.
+        let mut legacy = tc();
+        legacy.security_mut().set_ezsp_hashed_link_key_root(Some(root));
+        let global = *legacy.security().default_tc_link_key();
+        let global_frame = assert_some!(secured(&legacy, &global, 11));
+        assert_eq!(receive(&mut legacy, &global_frame), expected(apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey));
+        assert!(legacy.security().find_key(&UPDATE_ORIGINATOR, ApsKeyType::TrustCenterLinkKey).is_none());
+
+        // `clear_keys` (the network is left) forgets the root.
+        hashed.security_mut().clear_keys();
+        assert!(hashed.security().ezsp_hashed_link_key_root().is_none());
+    }
+
     #[test]
     #[cfg(feature = "router")]
     fn verify_key_must_be_aps_unsecured_and_bind_its_declared_source() {
@@ -5612,12 +5770,15 @@ mod tests {
         assert!(aps.nwk().mac().tx_history().is_empty());
         assert_eq!(
             aps.take_pending_security_indication(),
-            Some(apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication {
-                source_address:       LOCAL_IEEE,
-                device_address:       CHILD_IEEE,
-                device_short_address: CHILD_SHORT,
-                status:               ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
-            }))
+            Some(apsme::SecurityIndication::UpdateDevice(
+                apsme::UpdateDeviceIndication::new(
+                    CHILD_IEEE,
+                    CHILD_SHORT,
+                    LOCAL_IEEE,
+                    ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                )
+                .with_source(apsme::UpdateDeviceSecurity::Local, ShortAddress::COORDINATOR),
+            ))
         );
     }
 

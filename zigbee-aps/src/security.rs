@@ -473,6 +473,11 @@ pub struct Context {
     /// It is absent by default because the public BDB test key must never be
     /// mistaken for production provisioning.
     distributed_security_link_key: Option<AesKey>,
+    /// The root key of an `EmberZNet` Trust Center in hashed link-key mode
+    /// whose network this Trust Center took over: a partner without a
+    /// key-pair entry may hold `derive_ezsp_hashed_link_key(root, partner)`
+    /// (see [`Self::set_ezsp_hashed_link_key_root`]).
+    ezsp_hashed_link_key_root:     Option<AesKey>,
     /// The global outgoing counter reservation (`global-aps-counter`).
     #[cfg(feature = "global-aps-counter")]
     global_outgoing:               Option<GlobalApsCounter>,
@@ -616,10 +621,10 @@ impl Context {
     #[inline]
     pub const fn clear_global_outgoing_counter(&mut self) { self.global_outgoing = None; }
 
-    /// Remove all negotiated link keys while retaining the configured default
-    /// Trust Center key, and (`global-aps-counter`) drop the global outgoing
-    /// counter reservation. Key material is wiped before the slots are
-    /// released.
+    /// Remove all negotiated link keys and the `EmberZNet` hashed link-key
+    /// root while retaining the configured default Trust Center key, and
+    /// (`global-aps-counter`) drop the global outgoing counter reservation.
+    /// Key material is wiped before the slots are released.
     #[inline]
     pub fn clear_keys(&mut self) {
         for entry in &mut self.key_table {
@@ -628,6 +633,7 @@ impl Context {
         self.key_table.clear();
         self.global_replay_table.clear();
         self.stale_incoming_floors.clear();
+        self.set_ezsp_hashed_link_key_root(None);
         #[cfg(feature = "global-aps-counter")]
         {
             self.global_outgoing = None;
@@ -784,6 +790,12 @@ impl Context {
         }
     }
 
+    /// The `EmberZNet` hashed link-key root this Trust Center derives the
+    /// keys of partners without a key-pair entry from, if any.
+    #[inline]
+    #[must_use = "the root is only read"]
+    pub const fn ezsp_hashed_link_key_root(&self) -> Option<&AesKey> { self.ezsp_hashed_link_key_root.as_ref() }
+
     /// Find any link key for a partner device (TC link key preferred).
     #[inline]
     #[must_use = "the entry is only looked up"]
@@ -899,6 +911,7 @@ impl Context {
             key_table: heapless::Vec::new(),
             default_tc_link_key: DEFAULT_TC_LINK_KEY,
             distributed_security_link_key: None,
+            ezsp_hashed_link_key_root: None,
             global_replay_table: heapless::Vec::new(),
             stale_incoming_floors: heapless::Vec::new(),
             #[cfg(feature = "global-aps-counter")]
@@ -1027,6 +1040,19 @@ impl Context {
                 .retain(|entry| !matches!(entry.origin, ApsReplayOrigin::DistributedGlobal { source: _ }));
         }
         self.distributed_security_link_key = Some(key);
+    }
+
+    /// Keep (`Some`) or forget the root key of the `EmberZNet` Trust Center
+    /// in hashed link-key mode whose network this Trust Center runs. With a
+    /// root, an APS-secured frame from a partner without a key-pair entry is
+    /// also tried under the partner's derived key, which that Trust Center
+    /// gave it ([`derive_ezsp_hashed_link_key`]).
+    #[inline]
+    pub fn set_ezsp_hashed_link_key_root(&mut self, root: Option<AesKey>) {
+        if let Some(mut previous) = self.ezsp_hashed_link_key_root.take() {
+            zeroize_key(&mut previous);
+        }
+        self.ezsp_hashed_link_key_root = root;
     }
 
     /// Install (or advance) the global outgoing counter reservation

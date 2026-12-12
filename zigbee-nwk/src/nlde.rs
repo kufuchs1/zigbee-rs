@@ -1210,7 +1210,7 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         match NwkCommandId::from_u8(cmd_id_byte) {
-            Some(NwkCommandId::Leave) => return self.handle_nwk_leave(src, dst, cmd_payload),
+            Some(NwkCommandId::Leave) => return self.handle_nwk_leave(src, dst, security_source, cmd_payload),
             #[cfg(feature = "router")]
             Some(NwkCommandId::RouteRequest) => self.handle_route_request(header, prev_hop, lqi, cmd_payload),
             // A Route Reply installs a next hop, so it uses the neighbour the
@@ -1560,7 +1560,19 @@ impl<M: MacDriver> NwkLayer<M> {
     /// [`Self::leave_request_authorized`]. A Leave *indication* (a device
     /// announcing that it left) is honoured when addressed to this device or
     /// to the rx-on-when-idle broadcast address.
-    fn handle_nwk_leave(&mut self, src: ShortAddress, dst: ShortAddress, payload: &[u8]) -> Option<NwkCommandOutcome> {
+    ///
+    /// A neighbor that announces its departure under its own NWK security
+    /// also loses its incoming replay floors here: it starts again from frame
+    /// counter 0 when it joins again (factory reset and re-pairing, through
+    /// any parent), and a floor of its earlier membership would silently
+    /// drop its frames. Children lose theirs with their eviction.
+    fn handle_nwk_leave(
+        &mut self,
+        src: ShortAddress,
+        dst: ShortAddress,
+        security_source: Option<IeeeAddress>,
+        payload: &[u8],
+    ) -> Option<NwkCommandOutcome> {
         let Some(leave) = LeaveCommand::parse(payload) else {
             log::warn!("[NWK] Malformed Leave command from 0x{:04X}", src.get());
             return None;
@@ -1608,6 +1620,14 @@ impl<M: MacDriver> NwkLayer<M> {
             matches!(entry.relationship, Relationship::Child | Relationship::UnauthenticatedChild)
                 .then_some(entry.ieee_address)
         });
+        if let Some(departed) = self
+            .neighbors
+            .find_by_short(src)
+            .map(|entry| entry.ieee_address)
+            .filter(|ieee| security_source == Some(*ieee))
+        {
+            self.security.clear_frame_counters_for_source(&departed);
+        }
         self.neighbors.remove(src);
         // The departed device's address is free for reuse: routes to it or
         // through it are stale from now on.
@@ -9440,6 +9460,46 @@ mod tests {
         assert_eq!(router.routing.next_hop(PEER), None);
         assert_eq!(router.routing.next_hop(FAR), None);
         assert_eq!(router.routing.next_hop(BEYOND), Some(NEXT_HOP));
+    }
+
+    /// A router neighbor that leaves (and is factory reset, then re-paired
+    /// through another parent) restarts its NWK frame counter: its Leave,
+    /// secured by itself, drops the floor of its earlier membership, so its
+    /// first frames after the new join are not taken for replays. A Leave
+    /// that another device secured does not touch the floor.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_neighbor_leave_secured_by_the_leaver_drops_its_replay_floor() {
+        let data = |counter| {
+            frame_with_network_key(&frame(NwkFrameType::Data, ORIGIN, OUR_ADDR), &[0x5A], NETWORK_KEY, KEY_SEQ, counter)
+        };
+        let leave_payload = command_payload(NwkCommandId::Leave, &[LEAVE_INDICATION.serialize()]);
+        let leave = assert_some!(frame_with_network_key(
+            &frame(NwkFrameType::Command, ORIGIN, ShortAddress::BROADCAST_RX_ON_WHEN_IDLE),
+            &leave_payload,
+            NETWORK_KEY,
+            KEY_SEQ,
+            501,
+        ));
+
+        let mut router = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
+        neighbour_with_cost(&mut router, ORIGIN, 1);
+        assert!(block_on(router.process_incoming_nwk_frame(&assert_some!(data(500)), 200)).is_some());
+        assert!(block_on(router.process_incoming_nwk_frame(&assert_some!(data(1)), 200)).is_none(), "a replay");
+        let _: Option<NwkIndication<'_>> = block_on(router.process_incoming_nwk_frame(&leave, 200));
+        assert!(router.neighbors.find_by_short(ORIGIN).is_none());
+        assert!(router.security.check_frame_counter_for_key(&ORIGIN_IEEE, KEY_SEQ, 1));
+        assert!(
+            block_on(router.process_incoming_nwk_frame(&assert_some!(data(1)), 200)).is_some(),
+            "the re-paired router starts again at 1"
+        );
+
+        // The neighbor at that address is another device: its floor stays.
+        let mut other = secured_node(DeviceType::Router, OUR_ADDR, RELAY_IEEE);
+        other.update_neighbor_address(ORIGIN, [0xB1; 8]);
+        other.security.commit_frame_counter_for_key(&[0xB1; 8], KEY_SEQ, 900);
+        let _: Option<NwkIndication<'_>> = block_on(other.process_incoming_nwk_frame(&leave, 200));
+        assert!(!other.security.check_frame_counter_for_key(&[0xB1; 8], KEY_SEQ, 900));
     }
 
     #[test]

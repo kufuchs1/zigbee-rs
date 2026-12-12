@@ -235,6 +235,22 @@ impl From<ApsRequestKeyType> for u8 {
     }
 }
 
+/// How an Update-Device authenticated the router that sent it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UpdateDeviceSecurity {
+    /// APS-secured with the default global Trust Center link key
+    /// (`ZigBeeAlliance09`): a router that holds the network key and no key
+    /// of its own (a legacy router, or one that never asked for one).
+    DefaultGlobalLinkKey,
+    /// APS-secured with the router's own key-pair entry.
+    LinkKey,
+    /// This Trust Center's own report about its child.
+    Local,
+    /// NWK security only.
+    NetworkOnly,
+}
+
 /// APSME-UPDATE-DEVICE.indication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -245,12 +261,19 @@ pub struct UpdateDeviceIndication {
     pub device_short_address: ShortAddress,
     /// IEEE address of the router that sent the command.
     pub source_address:       IeeeAddress,
+    /// How the command authenticated [`Self::source_address`].
+    pub source_security:      UpdateDeviceSecurity,
+    /// Network address of the router that sent the command (`0xFFFF` when
+    /// not known).
+    pub source_short_address: ShortAddress,
     /// The device's new status.
     pub status:               ApsUpdateDeviceStatus,
 }
 
 impl UpdateDeviceIndication {
-    /// Build it from its fields.
+    /// Build it from its fields, as this Trust Center's own report
+    /// ([`UpdateDeviceSecurity::Local`], the source's network address not
+    /// known); [`Self::with_source`] sets both.
     #[inline]
     #[must_use = "the value is only built"]
     pub const fn new(
@@ -259,7 +282,21 @@ impl UpdateDeviceIndication {
         source_address: IeeeAddress,
         status: ApsUpdateDeviceStatus,
     ) -> Self {
-        Self { device_address, device_short_address, source_address, status }
+        Self {
+            device_address,
+            device_short_address,
+            source_address,
+            source_security: UpdateDeviceSecurity::Local,
+            source_short_address: ShortAddress::new(0xFFFF),
+            status,
+        }
+    }
+
+    /// It with the sending router's authentication and network address.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_source(self, security: UpdateDeviceSecurity, short_address: ShortAddress) -> Self {
+        Self { source_security: security, source_short_address: short_address, ..self }
     }
 }
 

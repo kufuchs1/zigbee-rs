@@ -63,8 +63,10 @@
 //! A snapshot of `d` devices uses `ceil((d · 75 + ~700) / 4 060)` slots, so
 //! a 32 KiB sector holds 8 one-slot snapshots (≤ 44 devices), and a full
 //! 320-device snapshot (7 slots) causes one 32 KiB erase per store. Products
-//! with sustained Trust Center churn must budget erase cycles accordingly;
-//! delta records (spec 8.9 "appends") are not implemented.
+//! with sustained Trust Center churn must budget erase cycles accordingly
+//! (what stores a snapshot, and a stores-per-day budget:
+//! [`crate::trust_center_runtime`]); delta records (spec 8.9 "appends") are
+//! not implemented.
 
 #[cfg(feature = "journal-pre-erase")]
 use crate::spare_erase::SpareErase;
