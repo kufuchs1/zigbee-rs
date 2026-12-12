@@ -40,8 +40,8 @@
 //!
 //! Recovery is the product's decision, not this driver's: a poisoned
 //! mailbox ([`is_poisoned`]) only comes back with a reset, and the
-//! EFR32MG24 product turns it into a reported, controlled reset
-//! (`products/efr32mg24/src/fatal.rs`).
+//! EFR32MG24 coordinator NCP of `kufuchs1/pmg24_rust` turns it into a
+//! reported, controlled reset (`products/pmg24/src/fatal.rs` there).
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use crate::{chip::BusClock, clock};

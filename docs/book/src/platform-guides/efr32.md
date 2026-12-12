@@ -132,38 +132,36 @@ a non-OK SE result is `SecurityError`; a mailbox
 held by another caller is `Other`. Every stack caller fails closed on any of
 them (formation, PAN ID, Trust Center keys).
 
-**Poisoned Secure Engine is fatal** (product policy, `fatal` module of
-`products/efr32mg24`). A poisoned mailbox only recovers with a reset; on
-xG24 the TRNG is the NCP's only entropy source, so the NCP could never form
-a network or generate a key again while it kept answering the host. Both
-compositions check `se::is_poisoned()` after every main-loop step. On a
-fault the NCP logs it to the ZRHP LOG ring and serves the host link for
-100 ms; the Router logs it on its UART and flushes it. Both then reset with
-the cause recorded in the Gecko `BootloaderResetCause_t` word at
-`SRAM_BASE` (reason `0x0980`, the EmberZNet `RESET_FATAL` group with a
-zigbee-rs extension code; not a bootload reason, so the resident bootloader
-starts the application). The next boot takes and clears the record: the
-NCP reports `EVT_NCP_READY.reset_reason` 6 (fatal) and both images log the
-cause. The product linker script starts RAM at `0x2000_0004` so start-up
-never overwrites that word (asserted in `link/memory.x` and by
-`verify-layout.py`). The Router links no SE client today, so the compiler
-removes its check; it becomes live if one is added.
+**Poisoned Secure Engine is fatal** (product policy). A poisoned mailbox
+only recovers with a reset; on xG24 the TRNG is the NCP's only entropy
+source, so the NCP could never form a network or generate a key again
+while it kept answering the host. The products live outside this
+repository: the SONOFF Dongle-PMG24 coordinator NCP (`kufuchs1/pmg24_rust`,
+`products/pmg24/src/fatal.rs`) checks `se::is_poisoned()` after every
+main-loop step. On a fault it logs the cause to its RAM log ring, serves
+the host link briefly and resets with the cause recorded in the Gecko
+`BootloaderResetCause_t` word at `SRAM_BASE` (reason `0x0980`, the
+EmberZNet `RESET_FATAL` group with a zigbee-rs extension code; not a
+bootload reason, so a resident bootloader starts the application). The
+next boot takes and clears the record and answers the host's first ASH
+`RST` with `RSTACK` reset code `0x06` (fatal) instead of `0x0B` (the
+host's own reset). The product's linker script keeps that word (and the
+product's other retained records) out of `.data`/`.bss`, checked by its
+`tools/verify-layout.py`.
 
-The other fatal resets use the same record, so the host can tell them from
-its own `SYS_RESET` (`reset_reason` 2):
+The other fatal resets of that product use the same record:
 
 | cause | recorded reason | where |
 |---|---|---|
-| poisoned Secure Engine | `0x0980` | main loop of both images (logged first) |
-| panic | `0x0981` | `#[panic_handler]` of both images |
-| HardFault | `0x0982` | `HardFault` handler of both images (`verify-layout.py` rejects cortex-m-rt's spinning default) |
-| unrecoverable router-app error | `0x0983` | the Router's `Supervisor::reset`, after the app's `Fatal` diagnostic |
+| poisoned Secure Engine | `0x0980` | main loop (logged first) |
+| panic | `0x0981` | the image builds with `panic = "immediate-abort"`: a panic is a trap instruction, which the `HardFault` handler classifies |
+| HardFault | `0x0982` | `HardFault` handler (the product's layout check rejects cortex-m-rt's spinning default) |
+| unrecoverable application error | `0x0983` | the product's main loop |
+| unexpected interrupt | `0x0984` | `DefaultHandler` |
 
-The NCP reports each as `reset_reason` 6 and logs the cause to the ZRHP LOG
-ring at boot; the Router logs it. The policy, the reason encoding (every
-code decodes to itself and is outside the bootload set, const-asserted) and
-the ZRHP reset-reason mapping are host-tested; no MG24 has run any of these
-paths.
+The reason encoding (every code decodes to itself and is outside the
+bootload set) is const-asserted and host-tested there; how the NCP reports
+repeated fatal resets to the host is documented in that repository.
 
 Not changed and not yet checked on xG24 silicon: EM2 entry (`power`), DC-DC
 (left in bypass), the LFXO (the RF-BM module has one; the time base still uses
@@ -189,7 +187,7 @@ The values that only silicon can give were captured on the BRD4187A.
 GSDK 4.5.0 RAILtest (`config2p4GHz802154`, 39 MHz) ran on the board and was
 read over SWD in idle, RX on every channel, CW and packet TX at every HP
 level, and during RAIL's PA transitions. The method, raw dumps and decoded
-summaries are in `tools/efr32s2-lab/captures/xg24-brd4187a`.
+summaries are in `tools/efr32s2-lab/captures/xg24-brd4187a` (at commit 09c82238; the lab tools left the tree in 8a44b3c9).
 
 | value | xG24 (BRD4187A, EFR32MG24B220) |
 |---|---|
@@ -214,7 +212,7 @@ which GSDK's `…_38M4Hz.c` differs from the 39 MHz file. Evidence for it:
   pointers differ) and the same `phyInfo` (`src2Denominator` 60 MHz,
   `synthCache` `0x02104911`). The FEM and antenna-diversity variants
   match only partly, and no 39 MHz value occurs
-  (`tools/efr32s2-lab/captures/dongle-m-stock`, reproducible with
+  (`tools/efr32s2-lab/captures/dongle-m-stock` (at commit 09c82238; the lab tools left the tree in 8a44b3c9), reproducible with
   `efr32_radio_capture.py stock-gbl`).
 - RAIL computes `SRCRATIO2` and `DIGMIXFREQ` per channel at run time; they
   are not in the image. `xg24::channel_words` reproduces the computation:
@@ -374,7 +372,7 @@ current and output now match RAIL (see the table below).
 - BRD4187A Rev A01 on a BRD4001A, driven through hwlab: J-Link OB, VCOM,
   and AEM at 3.3 V with DC-DC bypassed.
 - nRF52840 802.15.4 sniffer and injector.
-- Lab binary `s2-mg24-air` (`tools/efr32s2-lab`, `--features brd4187`,
+- Lab binary `s2-mg24-air` (`tools/efr32s2-lab` at commit 09c82238, `--features brd4187`,
   linked at `0x0800_0000`): a VCOM console for channel, power, TX bursts,
   RX with Imm-Ack, ED and register dumps.
 - Router image `examples/efr32mg24-router --features wstk-brd4187` (upstream,
@@ -438,7 +436,7 @@ Explorer Kit EK2703A (BRD2703A A02, EFR32MG24B210F1536IM48, 39 MHz,
 CTUNE 100). The kit has no current monitor, so the comparison with RAIL
 uses the nRF sniffer only. The method, raw dumps and decoded summaries,
 including a register-by-register comparison with the HP capture, are in
-`tools/efr32s2-lab/captures/xg24-ek2703a`.
+`tools/efr32s2-lab/captures/xg24-ek2703a` (at commit 09c82238; the lab tools left the tree in 8a44b3c9).
 
 **What `efr32mg24-pa10` changes (`xg24::PaPhy`, MP `TX_POWER`)**
 
