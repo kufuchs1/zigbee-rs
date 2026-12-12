@@ -1,0 +1,172 @@
+//! The CRC-32 of every NV journal: IEEE 802.3 as zlib computes it
+//! (reflected polynomial `0xEDB8_8320`, initial value and final XOR
+//! `0xFFFF_FFFF`), one byte per step through a 256-entry table.
+//!
+//! Every journal (child table, APS tables, Green Power, reporting, settings,
+//! security, the Trust Center record and its streamed snapshot) checks its
+//! records with this one function. The table (1 KiB of flash) replaces the
+//! bit-serial loop each journal had: the result is the same for every input
+//! (tests below, against the bit-serial form and zlib's check values), so
+//! records written by earlier firmware read unchanged and the records this
+//! firmware writes stay readable by it. Byte for byte the table costs about
+//! an eighth of the bit-serial loop's cycles on the Cortex-M33, which every
+//! store and every boot scan pays over whole slots (2 KiB child and APS
+//! records, 4 KiB Trust Center stream slots, three passes per Trust Center
+//! store: the stream CRC, the chunk CRCs written and the chunk CRCs
+//! verified).
+
+/// Initial value of a streamed CRC: `!crc32_update(CRC_INIT, data)` equals
+/// `crc32(data)`, however `data` is split between the calls.
+pub const CRC_INIT: u32 = 0xFFFF_FFFF;
+/// The reflected IEEE 802.3 polynomial.
+const POLYNOMIAL: u32 = 0xEDB8_8320;
+/// `TABLE[n]` is the CRC register after shifting the byte `n` through it
+/// eight times (no initial value, no final XOR). A `static`, so the image
+/// holds exactly one copy.
+static TABLE: [u32; 256] = table();
+
+/// The 256 entries of [`TABLE`].
+const fn table() -> [u32; 256] {
+    let mut table = [0_u32; 256];
+    let mut entry = 0_u32;
+    let mut rest = table.as_mut_slice();
+    while let Some((slot, tail)) = rest.split_first_mut() {
+        let mut crc = entry;
+        let mut bit = 0_u8;
+        while bit < 8 {
+            let mask = 0_u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1_u32) ^ (POLYNOMIAL & mask);
+            bit = bit.wrapping_add(1);
+        }
+        *slot = crc;
+        entry = entry.wrapping_add(1);
+        rest = tail;
+    }
+    table
+}
+
+/// Continue the CRC register `crc` over `data` (start from [`CRC_INIT`];
+/// the final XOR is the caller's).
+#[inline]
+pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    for byte in data {
+        let [low, ..] = crc.to_le_bytes();
+        // A `u8` index into a 256-entry table: never `None`, and the bound
+        // check folds away.
+        let step = TABLE.get(usize::from(low ^ *byte)).copied().unwrap_or_default();
+        crc = (crc >> 8_u32) ^ step;
+    }
+    crc
+}
+
+/// CRC-32 (IEEE 802.3, reflected, as zlib) of `data`.
+#[inline]
+#[must_use = "the checksum is only computed"]
+pub fn crc32(data: &[u8]) -> u32 { !crc32_update(CRC_INIT, data) }
+
+#[cfg(test)]
+mod tests {
+    use super::{CRC_INIT, TABLE, crc32, crc32_update};
+    use alloc::vec::Vec;
+    use core::iter;
+
+    /// The bit-serial CRC-32 every journal used before the table: the
+    /// reference the table must reproduce bit for bit.
+    fn bit_serial(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for byte in data {
+            crc ^= u32::from(*byte);
+            for _ in 0_u8..8 {
+                let mask = 0_u32.wrapping_sub(crc & 1);
+                crc = (crc >> 1_u32) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    /// Deterministic pseudo-random bytes (xorshift32).
+    fn noise(len: usize, mut state: u32) -> Vec<u8> {
+        iter::repeat_with(|| {
+            state ^= state << 13_u32;
+            state ^= state >> 17_u32;
+            state ^= state << 5_u32;
+            let [low, ..] = state.to_le_bytes();
+            low
+        })
+        .take(len)
+        .collect()
+    }
+
+    /// zlib's `crc32` of the same inputs (`python3 -c 'import zlib; ...'`).
+    #[test]
+    fn matches_zlib() {
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b"a"), 0xE8B7_BE43);
+        assert_eq!(crc32(b"The quick brown fox jumps over the lazy dog"), 0x414F_A339);
+        assert_eq!(crc32(&[0_u8; 32]), 0x190A_55AD);
+        assert_eq!(crc32(&[0xFF_u8; 32]), 0xFF6C_AB0B);
+        assert_eq!(crc32(&[0xFF_u8; 2036]), 0xEE24_012E);
+        let ramp: Vec<u8> = (0..=255_u8).collect();
+        assert_eq!(crc32(&ramp), 0x2905_8C73);
+        // The CRC of data followed by its own little-endian CRC is zlib's
+        // residue.
+        let mut framed = b"123456789".to_vec();
+        framed.extend_from_slice(&crc32(b"123456789").to_le_bytes());
+        assert_eq!(crc32(&framed), 0x2144_DF1C);
+    }
+
+    #[test]
+    fn table_is_the_bit_serial_register_of_each_byte() {
+        for (byte, entry) in (0..=255_u8).zip(TABLE.iter()) {
+            let mut crc = u32::from(byte);
+            for _ in 0_u8..8 {
+                let mask = 0_u32.wrapping_sub(crc & 1);
+                crc = (crc >> 1_u32) ^ (0xEDB8_8320 & mask);
+            }
+            assert_eq!(*entry, crc, "entry {byte:#04X}");
+        }
+        assert_eq!(TABLE.get(1).copied(), Some(0x7707_3096));
+        assert_eq!(TABLE.get(255).copied(), Some(0x2D02_EF8D));
+    }
+
+    #[test]
+    fn every_single_byte_matches_the_bit_serial_form() {
+        for byte in 0..=255_u8 {
+            assert_eq!(crc32(&[byte]), bit_serial(&[byte]), "byte {byte:#04X}");
+        }
+    }
+
+    /// Every length a journal record or chunk can cover (up to a 4 KiB Trust
+    /// Center stream slot), on random data, erased flash and zeros.
+    #[test]
+    fn every_length_up_to_a_stream_slot_matches_the_bit_serial_form() {
+        let random = noise(4096, 0x1234_5678);
+        for len in 0..=4096_usize {
+            let data = random.get(..len).unwrap_or_default();
+            assert_eq!(crc32(data), bit_serial(data), "random, {len} bytes");
+        }
+        for fill in [0x00_u8, 0xFF, 0x5A] {
+            let data = [fill; 4096];
+            for len in [1_usize, 12, 20, 116, 1012, 2036, 4084, 4096] {
+                let covered = data.get(..len).unwrap_or_default();
+                assert_eq!(crc32(covered), bit_serial(covered), "{fill:#04X} x {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_in_any_split_matches_one_pass() {
+        let data = noise(5000, 0xCAFE_F00D);
+        let whole = crc32(&data);
+        for split in [0_usize, 1, 3, 4, 7, 1234, 4084, 4999, 5000] {
+            let (head, tail) = data.split_at(split);
+            assert_eq!(!crc32_update(crc32_update(CRC_INIT, head), tail), whole, "split at {split}");
+        }
+        // Three pieces, as the Trust Center stream feeds its chunks.
+        let (first, rest) = data.split_at(1700);
+        let (second, third) = rest.split_at(1800);
+        let streamed = crc32_update(crc32_update(crc32_update(CRC_INIT, first), second), third);
+        assert_eq!(!streamed, whole);
+    }
+}

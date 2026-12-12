@@ -19,7 +19,7 @@
 //! [`SettingsStore`] abstracts the journal for host tests
 //! ([`RamSettingsStore`]).
 
-use crate::security_journal::crc32;
+use crate::nv_crc::crc32;
 use core::fmt::{self, Debug, Formatter};
 use embedded_storage::nor_flash::NorFlash;
 

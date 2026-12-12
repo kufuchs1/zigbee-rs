@@ -34,7 +34,7 @@
 
 #[cfg(feature = "green-power-sink")]
 use crate::green_power::GP_SINK_TABLE_ENTRIES;
-use crate::{ZigbeeDevice, green_power::GP_PROXY_TABLE_ENTRIES, role, security_journal::crc32};
+use crate::{ZigbeeDevice, green_power::GP_PROXY_TABLE_ENTRIES, nv_crc::crc32, role};
 use core::{fmt, iter, ops::Range};
 use embedded_storage::nor_flash::NorFlash;
 use zigbee_gp::proxy::{self, MAX_ENTRY_ENCODED_LEN};

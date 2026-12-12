@@ -23,7 +23,7 @@
 //! Reporting timers and last reported values are not persisted: a restored
 //! configuration starts a fresh minimum/maximum interval.
 
-use crate::{ZigbeeDevice, role, security_journal::crc32};
+use crate::{ZigbeeDevice, nv_crc::crc32, role};
 use core::fmt::{self, Debug, Formatter};
 use embedded_storage::nor_flash::NorFlash;
 use zigbee_mac::MacDriver;

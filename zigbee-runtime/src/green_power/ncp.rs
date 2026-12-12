@@ -49,7 +49,7 @@ use super::{
     link_from_lqi,
     parse_zcl,
 };
-use crate::{ZigbeeDevice, host_passthrough, role, security_journal::crc32};
+use crate::{ZigbeeDevice, host_passthrough, nv_crc::crc32, role};
 use core::cell::RefCell;
 use critical_section::{CriticalSection, Mutex};
 use heapless::{Deque, Vec};

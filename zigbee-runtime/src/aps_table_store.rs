@@ -5,7 +5,7 @@
 //! extended PAN ID, so stale bindings from a previous network are never
 //! restored into a newly commissioned one.
 
-use crate::{ncp_capacity, security_journal::crc32};
+use crate::{ncp_capacity, nv_crc::crc32};
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use zigbee_aps::{

@@ -1,6 +1,6 @@
 //! Network-bound, crash-safe Trust Center device/key persistence.
 
-use crate::security_journal::crc32;
+use crate::nv_crc::crc32;
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use zigbee_bdb::{

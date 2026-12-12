@@ -69,7 +69,7 @@
 #[cfg(feature = "journal-pre-erase")]
 use crate::spare_erase::SpareErase;
 use crate::{
-    security_journal::crc32,
+    nv_crc::{CRC_INIT, crc32, crc32_update},
     trust_center_store::{
         self,
         MAX_ENCODED_TRUST_CENTER_STATE_LEN,
@@ -114,9 +114,6 @@ pub const TRUST_CENTER_STREAM_MAX_CHUNKS: usize =
 pub const TRUST_CENTER_STREAM_MIN_SECTOR_SIZE: usize = TRUST_CENTER_STREAM_MAX_CHUNKS * SLOT;
 /// Read-back granularity for erased-slot checks and verification.
 const READBACK: usize = 128;
-/// Incremental form of `security_journal::crc32` (same polynomial):
-/// `!crc32_update(CRC_INIT, data) == crc32(data)`.
-const CRC_INIT: u32 = 0xFFFF_FFFF;
 
 const _: () = assert!(TRUST_CENTER_STREAM_MAX_CHUNKS <= 0xFF, "a chunk index and count fit a byte");
 const _: () = assert!(SLOT.is_multiple_of(READBACK), "a slot is read back in whole units");
@@ -926,18 +923,6 @@ fn chunk_matches(slot: &[u8; SLOT], stream: &Stream, index: usize) -> bool {
             .is_some_and(|erased| erased.iter().all(|byte| *byte == 0xFF))
         && chunk_crc == crc32(&slot[..CHUNK_CRC_OFFSET])
         && (!last || slot[COMMIT_OFFSET..COMMIT_OFFSET + 4] == COMMIT)
-}
-
-/// Continue the CRC-32 `crc` over `data` (see [`CRC_INIT`]).
-fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0_u8..8 {
-            let mask = 0_u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1_u32) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    crc
 }
 
 /// `base + offset`, if it fits the 32-bit flash address space.

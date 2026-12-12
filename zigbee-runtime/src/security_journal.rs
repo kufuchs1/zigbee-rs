@@ -82,20 +82,23 @@
 //! reservations would replay NWK/APS frame counters. Recommission the device
 //! instead of downgrading.
 
-use crate::security_store::{
-    self,
-    ENCODED_SECURITY_STATE_LEN,
-    LEGACY_ENCODED_SECURITY_STATE_LEN,
-    MAX_PERSISTENT_REPLAY_COUNTERS,
-    PersistentReplayCounter,
-    PersistentSecurityState,
-    ReplayCounterTombstone,
-    SecurityStateStore,
-    StateFormat,
-    V2_ENCODED_SECURITY_STATE_LEN,
-    V4_ENCODED_SECURITY_STATE_LEN,
-    V5_ENCODED_SECURITY_STATE_LEN,
-    V6_ENCODED_SECURITY_STATE_LEN,
+use crate::{
+    nv_crc::crc32,
+    security_store::{
+        self,
+        ENCODED_SECURITY_STATE_LEN,
+        LEGACY_ENCODED_SECURITY_STATE_LEN,
+        MAX_PERSISTENT_REPLAY_COUNTERS,
+        PersistentReplayCounter,
+        PersistentSecurityState,
+        ReplayCounterTombstone,
+        SecurityStateStore,
+        StateFormat,
+        V2_ENCODED_SECURITY_STATE_LEN,
+        V4_ENCODED_SECURITY_STATE_LEN,
+        V5_ENCODED_SECURITY_STATE_LEN,
+        V6_ENCODED_SECURITY_STATE_LEN,
+    },
 };
 use core::cmp::Ordering;
 use embedded_storage::nor_flash::NorFlash;
@@ -1129,19 +1132,6 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
         }
         Ok(())
     }
-}
-
-/// CRC-32 (IEEE 802.3, reflected, as zlib) of `data`.
-pub(crate) fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFF_u32;
-    for byte in data {
-        crc ^= u32::from(*byte);
-        for _ in 0_u8..8 {
-            let mask = 0_u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1_u32) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
 }
 
 /// The encoded state of a state record, in the layout `N` bytes long.

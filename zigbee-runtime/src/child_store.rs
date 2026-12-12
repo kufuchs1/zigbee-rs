@@ -81,7 +81,7 @@
 
 #[cfg(feature = "journal-pre-erase")]
 use crate::spare_erase::SpareErase;
-use crate::{ncp_capacity, security_journal::crc32};
+use crate::{ncp_capacity, nv_crc::crc32};
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use zigbee_aps::ApsStatus;
