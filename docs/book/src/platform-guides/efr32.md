@@ -108,12 +108,12 @@ A420F1536IM48) with `offsetof()` dumps from the headers.
 | bus clocks | xG22 `CLKEN0/1` | `CLKEN0/1` at other bit positions (GPIO 26, HFXO0 20, USART0 9, LFRCO 22, SYSRTC0 30, MSC 16 in CLKEN1, SE mailbox 10) |
 | GPIO | ports at `+0x00` | ports at `+0x30`; USART0 route at `0x720` |
 | time base | RTCC | **SYSRTC0** group 0 (compare 0/1, OVF/CMP0/CMP1 at bits 0/1/2), same `rtcc` API and time driver (`SYSRTC_APP` IRQ 67) |
-| UART | USART0/1 | USART0 only (+ EUSART0/1, not supported); host link `usart::host` (feature `usart0-host`): LDMA receive into an 8 KiB ring with SYNC-gated quarters (no RX interrupt), interrupt-driven 2 KiB TX ring, overrun and framing counters |
-| LDMA | — | `ldma`: register map and descriptors (same on xG21/xG22/xG24 except the LDMAXBAR `REQSEL` offset); one user, the host UART receiver (channel 0, `SYNCTRIG` bits 0..=3) |
+| UART | USART0/1 | USART0 only (+ EUSART0/1, not supported); host link `usart::host` (feature `usart0-host`): LDMA receive into an 8 KiB ring with SYNC-gated quarters (no RX interrupt), LDMA transmit (channel 1 on `TXBL`) from a 2 KiB ring (`uart-tx-irq`: the interrupt transmitter, A/B), the host's XON/XOFF at a byte boundary from the receiver's interrupts (an XOFF holds at most 500 ms), overrun and framing counters |
+| LDMA | — | `ldma`: register map and descriptors (same on xG21/xG22/xG24 except the LDMAXBAR `REQSEL` offset); one user, the host UART: receiver on channel 0 (`SYNCTRIG` bits 0..=3), transmitter on channel 1 |
 | IRQs | 61 / 64 | 76 (15 and 64 reserved); FRC 33, RAC_RSM 36, USART0_RX/TX 9/10 |
 | WDOG0, I2C0 | `0x4A01_8000`, `0x4A01_0000` | `0x4B00_4000`, `0x4B00_0000` |
 | TRNG | xG22 CRYPTOACC; xG21 none | Secure Engine mailbox `TRNG_GET_RANDOM` (`se`), wired to `PlatformServices::fill_random` on xG24 only |
-| AES (NWK/APS CCM*, MMO) | xG22 CRYPTOACC hardware; xG21 software | software (`zigbee-crypto`), like xG21, until a Secure Engine AES backend (branch `aes-hw-efr32mg24`) is proven on hardware |
+| AES (NWK/APS CCM*, MMO) | xG22 CRYPTOACC hardware; xG21 software | `radioaes`: the radio's BA411E AES block (`RADIOAES`, own fetcher/pusher DMA), one ECB block per request as GSDK's `sli_aes_crypt_ecb_radio`, behind the MAC's `ForwardAesProvider`; checked at start-up with `zigbee-crypto`'s known-answer suite, software AES for the run when it fails; `zigbee-mac` feature `soft-aes` keeps software AES (A/B) |
 | reset cause | — | `reset::take_reset_cause` (`EMU_RSTCAUSE`, same bits on all three dies) |
 
 The SE writes the TRNG output descriptor and buffer by DMA, possibly after
@@ -280,7 +280,7 @@ needed for this product).
 | SDK 2026.6 AGC/LNA words | `AGC.CTRL4`, `AGC.GAINRANGE`, `RAC.LNAMIXTRIM4` from the configuration only; no run-time writer (stock image, sequencer) | implemented: default of `hfxo-38m4hz`, GSDK 4.5.0 words behind `gsdk450-agc` |
 | `FRC.CTRL.LPMODEDIS` | the sequencer sets it on its state transitions while PTI sniffs (`FRC.SNIFFCTRL[1:0]` non-zero) and clears it otherwise. The stock NCP project has no PTI component, so `SNIFFCTRL` stays at reset; the capture had PTI on | implemented: clear (`0x030007A0`, the configuration's value); `keep-lpmodedis` keeps the capture's |
 | HFXO `+0x30[10:8]` | the 20 dBm PA's sequencer sets 7 at the start of every TX and 3 at its end (`0x532F` idle/RX, `0x572F` TX on the BRD4187A); the 10 dBm one never | implemented: `xg24::hfxo_tx`, read-modify-write of those three bits with every TX state and at the end of a TX, HP only; `no-hfxo-tx` leaves the word |
-| CCA | RSSI **energy** averaged over `ccaDuration` 128 µs against -75 dBm (`rail_types.h`: the peak option uses "peak rather than average RSSI energy" and is the default only on xG23/25/28) | implemented: `cca_rssi`, the mean power of the `AGC.RSSI` readings over 8 symbols, back in dB (was the peak; `peak-cca` keeps it). A -50 dBm frame in the last quarter of the window over a -100 dBm floor reads -56 dBm: busy |
+| CCA | RSSI **energy** averaged over `ccaDuration` 128 µs against -75 dBm (`rail_types.h`: the peak option uses "peak rather than average RSSI energy" and is the default only on xG23/25/28); busy also "if radio is actively receiving" (`RAIL_CsmaConfig_t`) | implemented: `cca_rssi`, the mean power of the `AGC.RSSI` readings over 8 symbols, back in dB (was the peak; `peak-cca` keeps it). A -50 dBm frame in the last quarter of the window over a -100 dBm floor reads -56 dBm: busy. Busy too while `RAC.STATUS` is in `RXFRAME` when the window opens or closes (`cca_window`), so a frame from a weak neighbour is not cut off by our transmission |
 | PGA DC-offset calibration | sequencer, RX warm-up after the VCO calibration: fixed gain, both RF paths' bit 6, `IFPGACTRL` DC-cal fields, DC estimate at offset codes 48 and 16, interpolated zero crossing into `PGACAL`; RAIL applies any result | implemented: `xg24::pga_calibrate` in the held `RXWARM` after the lock, once per PHY programming. Applied only when both channels' estimates change sign between the two codes and fall by at least 16 LSB, else the table's word stays; `no-pga-cal` keeps the table's word. RAIL's run condition (`RAC.SR3` bit 0, `SR0` bit 0, a calibration mask from the configuration) was not traced to all its writers, so whether RAIL repeats it, for example after a temperature calibration, is open |
 | IR-calibration word | DEVINFO `0x248`, fallback `0x24C` (erased counts as 0, 0 takes the other word, both erased writes 0) | implemented: `xg24::ircal_word` (was: `0x248` only, else another die's word) |
 | HP-PA ramp levels | DEVINFO table only with `DEVINFOREV` ≥ 5 and its first word programmed, else RAIL's built-in level 0xC8 for every slice | implemented: `xg24::ramp_level` (was: the DEVINFO byte per slice, the captured die's byte when erased) |
@@ -302,7 +302,7 @@ needed for this product).
 | auto-ACK, turnaround, Frame Pending | sequencer, 192 µs | equivalent (`isr-ack`, 192 µs) |
 | ACK wait | 672 µs to the ACK's sync word | equivalent: the driver's window is longer (864 µs + air time), never shorter |
 | address filtering | sequencer filter before the ACK decision | equivalent (`needs_ack`, `foreign`) |
-| CSMA-CA | min BE 3, max BE 5, 5 tries, -75 dBm | equivalent (MAC) |
+| CSMA-CA | min BE 3, max BE 5, 5 tries, -75 dBm; EmberZNet's `forceTxAfterFailedCca(n)` (bellows sets 1) sends a frame with CCA off after `n` failed CSMA rounds | equivalent (MAC): `MacDriver::set_force_tx_after_failed_cca`, the PHY's `transmit_without_cca` |
 | FIFO error recovery | abort, buffer clear, `RXOVERFLOW` cleared, back to RX | equivalent (`force_off`, `service_overflow`) |
 | RX after TX and after a frame | back to RX | equivalent |
 | `FRC.WCNTCMP0` | fixed-length mode only | not applicable (802.15.4 length from the PHR) |
@@ -314,6 +314,20 @@ needed for this product).
 | IR calibration by measurement | `RAIL_CalibrateIr` | not applicable (the 2.4 GHz path uses the factory word) |
 
 Counts: 9 implemented, 18 equivalent, 7 not applicable, 1 not reproduced.
+
+**Robustness the sequencer gave for free.** RAIL's sequencer sends the
+Imm-Ack in hardware and asserts on a stuck state; this driver's CPU code
+does neither, so it adds: every MSC page erase and program burst first
+waits (at most 6 ms) until no Imm-Ack is in flight or about to start
+(`radio::ack_idle`, also the plain `fn() -> bool` a product gives its
+journal pre-erase scheduler), and a step of the ACK's transmit chain that
+an erase or burst delayed past its slot gives the ACK up instead of
+sending it late; frames that complete during the operation stay
+unacknowledged (the sender retries). The MAC backend re-initializes a
+radio that is on but deaf (state machine off for 100 ms, three hardware
+failures in a row, or 120 s of silence with eight unanswered acknowledged
+transmissions), at most once per back-off (10 s doubling to 16 min). The
+die temperature is not used before `EMU_STATUS.FIRSTTEMPDONE`.
 Timing: the PGA calibration runs once (about 40 µs), the crystal setting is
 one read-modify-write per state change, the LO delay one read-modify-write
 per warm-up when its band changed, CCA keeps its 128 µs window, and the
