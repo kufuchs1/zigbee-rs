@@ -291,6 +291,12 @@ pub trait Radio {
     /// with Frame Pending set, in microseconds.
     const POLL_RESPONSE_WAIT_US: u32 = 30_000;
 
+    /// The PHY can transmit without a clear-channel assessment
+    /// ([`Self::transmit_without_cca`]), so the software MAC can force a
+    /// frame out after failed CSMA-CA rounds
+    /// ([`crate::MacDriver::set_force_tx_after_failed_cca`]).
+    const TX_WITHOUT_CCA: bool = false;
+
     /// Transmit-path offload level: [`crate::SoftwareTx`] (software CSMA-CA,
     /// ACK wait and retries), [`crate::AckWaitTx`] or [`crate::FullTx`].
     ///
@@ -442,6 +448,23 @@ pub trait Radio {
         _ack_requested: bool,
         _params: TxParams,
     ) -> impl Future<Output = Result<Option<AckResult>, Error>> {
+        future::ready(Err(Error::Unsupported))
+    }
+
+    /// Transmit one MAC frame without a CCA (the software MAC's forced
+    /// transmission after failed CSMA-CA rounds, `EmberZNet`'s
+    /// `forceTxAfterFailedCca`). Only called when [`Self::TX_WITHOUT_CCA`].
+    ///
+    /// For a [`crate::AckWaitTx`] PHY and a frame that requests an ACK, as
+    /// [`Self::try_transmit_acknowledged`]: `Ok(Some(ack))` for the matching
+    /// ACK, `Ok(None)` when the window closed without one. Otherwise
+    /// `Ok(None)` once the frame was sent.
+    ///
+    /// # Errors
+    ///
+    /// The PHY's transmit failure; [`Error::Unsupported`] by default.
+    #[inline]
+    fn transmit_without_cca(&mut self, _frame: &[u8]) -> impl Future<Output = Result<Option<AckResult>, Error>> {
         future::ready(Err(Error::Unsupported))
     }
 

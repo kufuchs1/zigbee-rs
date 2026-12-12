@@ -98,6 +98,8 @@ pub struct Mac {
     command_queue:               Vec<MacCommandEvent, 8> = Vec::new(),
     /// `macDSN`.
     dsn:                         u8 = 0,
+    /// [`MacDriver::set_force_tx_after_failed_cca`] as set.
+    force_tx_after_failed_cca:   u8 = 0,
     /// `macExtendedAddress`.
     ieee_address:                IeeeAddress,
     /// Recorded Frame Pending updates.
@@ -241,6 +243,12 @@ impl Mac {
     /// Enqueue a frame that will be delivered via `mcps_data_indication`.
     #[inline]
     pub fn enqueue_rx(&mut self, ind: McpsDataIndication) { push_or_drop(&mut self.rx_queue, ind); }
+
+    /// [`MacDriver::set_force_tx_after_failed_cca`] as last set (the mock
+    /// never assesses the channel).
+    #[inline]
+    #[must_use = "the count is only read"]
+    pub const fn force_tx_after_failed_cca(&self) -> u8 { self.force_tx_after_failed_cca }
 
     /// Every Frame Pending update this MAC was asked to make.
     #[inline]
@@ -767,6 +775,15 @@ impl MacDriver for Mac {
 
     #[inline]
     fn rx_retransmissions_rejected(&self) -> Option<u32> { self.rx_retransmissions_rejected }
+
+    #[inline]
+    fn set_force_tx_after_failed_cca(&mut self, csma_attempts: u8) -> Result<(), MacError> {
+        if csma_attempts > crate::MAX_FORCE_TX_AFTER_FAILED_CCA {
+            return Err(MacError::InvalidParameter);
+        }
+        self.force_tx_after_failed_cca = csma_attempts;
+        Ok(())
+    }
 
     #[inline]
     fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {

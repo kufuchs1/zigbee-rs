@@ -37,6 +37,11 @@
 //!   RX buffer drained between receive windows.
 //! - **AES** — software AES (`zigbee-crypto`) until a Secure Engine backend is
 //!   hardware-proven.
+//! - **Supervision** — the CPU replaces RAIL's sequencer, so a radio that looks
+//!   on but stays deaf, or keeps failing in hardware, re-initializes itself
+//!   ([`Liveness`]): the PHY is reprogrammed (`Radio::resume`, which keeps the
+//!   channel, TX power and VCO codes) and the receiver restarted, at most once
+//!   per back-off interval. Nothing persistent is touched.
 //!
 //! The board/product selects the default `phyTransmitPower` with the const
 //! parameter of [`Phy`] (e.g. a 20 dBm-capable module that is
@@ -93,6 +98,54 @@ const _: () = assert!(radio::MAX_FRAME == MAX_PHY_FRAME_LEN, "the HAL and the MA
 /// and neighbour traffic between runtime receive calls.
 pub const ROUTER_PENDING_RX: usize = 8;
 
+/// A receiver that is on while the radio state machine stays off this long
+/// is deaf ([`Liveness`]).
+const RSM_OFF_LIMIT_MS: u64 = 100;
+/// Consecutive hardware-level radio failures (synthesizer lock, TX timeout,
+/// state machine stuck) that make the radio re-initialize.
+const HARDWARE_FAILURE_LIMIT: u8 = 3;
+/// No frame and no ACK heard for this long ...
+const DEAF_SILENCE_MS: u64 = 120_000;
+/// ... while this many acknowledged transmissions went unanswered: a deaf
+/// receiver (a formed network's routers send a Link Status every 15 s).
+const DEAF_UNANSWERED: u16 = 8;
+/// First interval between two re-initializations; it doubles after each
+/// one up to [`RECOVERY_BACKOFF_MAX_MS`] and starts again once the radio
+/// hears a frame.
+const RECOVERY_BACKOFF_MIN_MS: u64 = 10_000;
+/// Longest interval between two re-initializations.
+const RECOVERY_BACKOFF_MAX_MS: u64 = 960_000;
+
+/// Supervision of the CPU-driven radio: what RAIL's sequencer asserts and
+/// `EmberZNet`'s reset on an assert would catch.
+///
+/// The radio re-initializes ([`Phy`]'s `supervise`) when
+/// - the receiver is on but the radio state machine has been off for
+///   [`RSM_OFF_LIMIT_MS`] (an RX state the driver lost track of);
+/// - [`HARDWARE_FAILURE_LIMIT`] radio operations in a row failed in hardware;
+/// - nothing was heard for [`DEAF_SILENCE_MS`] while [`DEAF_UNANSWERED`]
+///   acknowledged transmissions got no ACK (a deaf receiver: the transmissions
+///   go out, the ACKs are not heard).
+///
+/// Re-initializations are bounded: after one, the next waits a back-off that
+/// doubles from [`RECOVERY_BACKOFF_MIN_MS`] to [`RECOVERY_BACKOFF_MAX_MS`],
+/// and the conditions start afresh. A heard frame resets the back-off.
+#[derive(Debug, Clone, Copy)]
+struct Liveness {
+    /// The current back-off between re-initializations.
+    backoff_ms:    u64,
+    /// Consecutive hardware-level failures.
+    failures:      u8,
+    /// When the last frame or ACK was heard (or supervision restarted).
+    heard_ms:      u64,
+    /// No re-initialization before this time.
+    not_before_ms: u64,
+    /// Since when the receiver is on with the state machine off.
+    off_since_ms:  Option<u64>,
+    /// Acknowledged transmissions without an ACK since [`Self::heard_ms`].
+    unanswered:    u16,
+}
+
 /// EFR32 Series 2 radio adapted to [`RadioPhy`].
 ///
 /// `DEFAULT_TX_DBM` is the product's `phyTransmitPower` after construction
@@ -106,6 +159,8 @@ pub struct Phy<const DEFAULT_TX_DBM: i8 = 0> {
     ieee:            IeeeAddress,
     /// Most recent HAL error other than `NoAck`/`ChannelBusy` (diagnostics).
     last_error:      Option<radio::Error>,
+    /// The supervision of the radio ([`Liveness`]).
+    liveness:        Liveness,
     /// The HAL radio.
     radio:           Radio,
     /// `macRxOnWhenIdle`: the receiver stays on between operations.
@@ -131,6 +186,33 @@ impl<const D: i8> Phy<D> {
     #[inline]
     #[must_use = "the counters are only read"]
     pub fn ack_stats(&self) -> radio::AckStats { self.radio.ack_stats() }
+
+    /// The MAC's view of an acknowledged transmission's `result`: the ACK,
+    /// `None` without one, or the PHY error. The receiver stays on after an
+    /// ACK with Frame Pending (a receive window follows), else settles.
+    fn acknowledged(&mut self, result: Result<radio::TxOutcome, radio::Error>) -> Result<Option<AckResult>, PhyError> {
+        match result {
+            Ok(outcome) => {
+                let ack = outcome.ack_frame_pending.map(|frame_pending| AckResult { frame_pending });
+                self.liveness.sent(ack.is_some(), now_ms());
+                // A Frame Pending ACK is followed by a receive window: keep
+                // the receiver on so the indirect frame is not missed.
+                if !matches!(ack, Some(AckResult { frame_pending: true })) {
+                    self.settle();
+                }
+                Ok(ack)
+            },
+            Err(radio::Error::NoAck) => {
+                self.liveness.unanswered();
+                self.settle();
+                Ok(None)
+            },
+            Err(error) => {
+                self.settle();
+                Err(self.fail(error))
+            },
+        }
+    }
 
     /// Switch the receiver on unless it is.
     fn ensure_rx(&mut self) -> Result<(), PhyError> {
@@ -197,12 +279,22 @@ impl<const D: i8> Phy<D> {
     #[inline]
     pub fn new(token: radio::Token) -> Result<Self, PhyError> {
         let radio = token.init().map_err(map_radio_error)?;
-        Ok(Self { asleep: false, ieee: factory_ieee(), last_error: None, radio, rx_on_when_idle: false })
+        Ok(Self {
+            asleep: false,
+            ieee: factory_ieee(),
+            last_error: None,
+            liveness: Liveness::new(now_ms()),
+            radio,
+            rx_on_when_idle: false,
+        })
     }
 
     /// Keep a hardware-level `error` (not `NoAck`/`ChannelBusy`) for
     /// [`Self::last_error`] and log it.
     fn note(&mut self, error: radio::Error) {
+        if matches!(error, radio::Error::SynthLock | radio::Error::TxTimeout | radio::Error::Shutdown) {
+            self.liveness.failed();
+        }
         if !matches!(error, radio::Error::NoAck | radio::Error::ChannelBusy) {
             self.last_error = Some(error);
             log::warn!("efr32s2: {:?} (rac {:?}, synth {:?})", error, self.radio.rac_state(), radio::synth_diag());
@@ -219,6 +311,27 @@ impl<const D: i8> Phy<D> {
         if !self.rx_on_when_idle {
             self.radio.idle();
         }
+    }
+
+    /// Re-initialize the radio when [`Liveness`] says it is deaf or stuck:
+    /// reprogram the PHY (`Radio::resume`, keeping channel, TX power and VCO
+    /// codes) and restart the receiver if it is to be on. Called before every
+    /// receive window.
+    fn supervise(&mut self) -> Result<(), PhyError> {
+        let now = now_ms();
+        let rsm_off = matches!(
+            self.radio.rac_state(),
+            radio::RacState::Off | radio::RacState::Shutdown | radio::RacState::Unknown(_)
+        );
+        self.liveness.receiver(self.radio.is_rx_on() && rsm_off, now);
+        if !self.liveness.due(now) {
+            return Ok(());
+        }
+        self.radio.resume().map_err(map_radio_error)?;
+        if self.rx_on_when_idle {
+            self.radio.rx_on().map_err(map_radio_error)?;
+        }
+        Ok(())
     }
 }
 
@@ -241,6 +354,9 @@ impl<const D: i8> RadioPhy for Phy<D> {
     /// `EmberZNet` parents may hold the indirect frame behind other traffic;
     /// same value as the hardware-proven nRF and `PHY62x2` backends.
     const POLL_RESPONSE_WAIT_US: u32 = 1_500_000;
+    /// The HAL transmits without CCA (`Radio::transmit_without_cca`): the
+    /// MAC's forced transmission after failed CSMA-CA rounds.
+    const TX_WITHOUT_CCA: bool = true;
 
     #[inline]
     fn capabilities(&self) -> PhyCapabilities {
@@ -276,12 +392,14 @@ impl<const D: i8> RadioPhy for Phy<D> {
         if let Err(error) = self.radio.calibrate_temperature() {
             self.note(error);
         }
+        self.supervise()?;
         self.ensure_rx()?;
         let deadline = Instant::now().saturating_add(Duration::from_micros(u64::from(timeout_us)));
         let Some(rx) = self.radio.receive_until(frame.buffer_mut(), deadline).await else {
             self.settle();
             return Ok(false);
         };
+        self.liveness.heard(now_ms());
         frame.set_len(rx.len, rx.lqi)?;
         // The HAL's per-frame RSSI (the RX trailer, dBm): reported to a ZRHP
         // host with every indication (`rx-rssi`).
@@ -376,30 +494,22 @@ impl<const D: i8> RadioPhy for Phy<D> {
         // the software MAC calls this path for frames that do not.
         let result = self.radio.transmit_cca(frame).await.map(|_outcome| ());
         self.settle();
+        if result.is_ok() {
+            self.liveness.sent(false, now_ms());
+        }
         result.map_err(|error| self.fail(error))
     }
 
     #[inline]
+    async fn transmit_without_cca(&mut self, frame: &[u8]) -> Result<Option<AckResult>, PhyError> {
+        let outcome = self.radio.transmit_without_cca(frame).await;
+        self.acknowledged(outcome)
+    }
+
+    #[inline]
     async fn try_transmit_acknowledged(&mut self, frame: &[u8]) -> Result<Option<AckResult>, PhyError> {
-        match self.radio.transmit_cca(frame).await {
-            Ok(outcome) => {
-                let ack = outcome.ack_frame_pending.map(|frame_pending| AckResult { frame_pending });
-                // A Frame Pending ACK is followed by a receive window: keep
-                // the receiver on so the indirect frame is not missed.
-                if !matches!(ack, Some(AckResult { frame_pending: true })) {
-                    self.settle();
-                }
-                Ok(ack)
-            },
-            Err(radio::Error::NoAck) => {
-                self.settle();
-                Ok(None)
-            },
-            Err(error) => {
-                self.settle();
-                Err(self.fail(error))
-            },
-        }
+        let outcome = self.radio.transmit_cca(frame).await;
+        self.acknowledged(outcome)
     }
 
     /// Re-initialize the radio after [`RadioPhy::sleep`] (`Radio::resume`,
@@ -437,6 +547,81 @@ impl<const D: i8> PlatformServices for Phy<D> {
     #[inline]
     fn monotonic_micros(&self) -> u32 { Instant::now().as_micros().truncate() }
 }
+
+impl Liveness {
+    /// Whether the radio is due for a re-initialization at `now` (ms). A due
+    /// one starts the back-off and the conditions afresh.
+    const fn due(&mut self, now: u64) -> bool {
+        if now < self.not_before_ms {
+            return false;
+        }
+        let rsm_off = match self.off_since_ms {
+            Some(since) => now.saturating_sub(since) >= RSM_OFF_LIMIT_MS,
+            None => false,
+        };
+        let deaf = self.unanswered >= DEAF_UNANSWERED && now.saturating_sub(self.heard_ms) >= DEAF_SILENCE_MS;
+        if !rsm_off && !deaf && self.failures < HARDWARE_FAILURE_LIMIT {
+            return false;
+        }
+        self.not_before_ms = now.saturating_add(self.backoff_ms);
+        self.backoff_ms = self.backoff_ms.saturating_mul(2).min(RECOVERY_BACKOFF_MAX_MS);
+        self.failures = 0;
+        self.unanswered = 0;
+        self.heard_ms = now;
+        self.off_since_ms = None;
+        true
+    }
+
+    /// A radio operation failed in hardware.
+    const fn failed(&mut self) { self.failures = self.failures.saturating_add(1); }
+
+    /// A frame (or an ACK) was heard at `now`: the receiver works.
+    const fn heard(&mut self, now: u64) {
+        self.heard_ms = now;
+        self.unanswered = 0;
+        self.failures = 0;
+        self.backoff_ms = RECOVERY_BACKOFF_MIN_MS;
+    }
+
+    /// Supervision from `now` on: nothing heard yet, no failure.
+    const fn new(now: u64) -> Self {
+        Self {
+            backoff_ms:    RECOVERY_BACKOFF_MIN_MS,
+            failures:      0,
+            heard_ms:      now,
+            not_before_ms: 0,
+            off_since_ms:  None,
+            unanswered:    0,
+        }
+    }
+
+    /// The receiver is on with the radio state machine off (`stuck`) at
+    /// `now`, or not.
+    const fn receiver(&mut self, stuck: bool, now: u64) {
+        self.off_since_ms = match (stuck, self.off_since_ms) {
+            (false, _) => None,
+            (true, None) => Some(now),
+            (true, since @ Some(_)) => since,
+        };
+    }
+
+    /// A transmission went out at `now`; `acknowledged`: its ACK was heard.
+    const fn sent(&mut self, acknowledged: bool, now: u64) {
+        self.failures = 0;
+        if acknowledged {
+            self.heard(now);
+        }
+    }
+
+    /// An acknowledged transmission went out without an ACK.
+    const fn unanswered(&mut self) {
+        self.failures = 0;
+        self.unanswered = self.unanswered.saturating_add(1);
+    }
+}
+
+/// The time driver's milliseconds.
+fn now_ms() -> u64 { Instant::now().as_millis() }
 
 /// The HAL's ACK filter for the PHY's address filter; `None` acknowledges
 /// nothing.
@@ -550,6 +735,82 @@ mod tests {
         {
         }
         parent::<RouterMac<10>>();
+    }
+
+    #[test]
+    fn a_receiver_on_with_the_state_machine_off_reinitializes() {
+        let mut liveness = Liveness::new(0);
+        liveness.receiver(true, 1_000);
+        assert!(!liveness.due(1_050), "a moment off is a warm-up");
+        liveness.receiver(true, 1_050);
+        assert!(liveness.due(1_100), "off for 100 ms");
+        // Back off: still stuck, but the next one waits 10 s.
+        liveness.receiver(true, 1_200);
+        assert!(!liveness.due(1_300 + RSM_OFF_LIMIT_MS));
+        liveness.receiver(true, 11_100);
+        assert!(liveness.due(11_100 + RSM_OFF_LIMIT_MS));
+        // Then 20 s, 40 s, ... up to the cap.
+        assert_eq!(liveness.backoff_ms, 4 * RECOVERY_BACKOFF_MIN_MS);
+        // A state machine that is on again clears the condition.
+        let mut recovered = Liveness::new(0);
+        recovered.receiver(true, 0);
+        recovered.receiver(false, 50);
+        assert!(!recovered.due(500));
+    }
+
+    #[test]
+    fn repeated_hardware_failures_reinitialize() {
+        let mut liveness = Liveness::new(0);
+        liveness.failed();
+        liveness.failed();
+        assert!(!liveness.due(10));
+        // A transmission in between breaks the run.
+        liveness.sent(false, 10);
+        liveness.failed();
+        liveness.failed();
+        assert!(!liveness.due(20));
+        liveness.failed();
+        assert!(liveness.due(30));
+        assert_eq!(liveness.failures, 0);
+    }
+
+    #[test]
+    fn a_deaf_receiver_is_silence_and_unanswered_transmissions_together() {
+        let mut liveness = Liveness::new(0);
+        // Silence alone (no neighbour) is no fault.
+        assert!(!liveness.due(10 * DEAF_SILENCE_MS));
+        // Unanswered transmissions with recent traffic are no fault either.
+        let mut busy = Liveness::new(0);
+        busy.heard(DEAF_SILENCE_MS);
+        for _ in 0..DEAF_UNANSWERED {
+            busy.unanswered();
+        }
+        assert!(!busy.due(DEAF_SILENCE_MS + 1_000));
+        // Both: deaf.
+        assert!(busy.due(2 * DEAF_SILENCE_MS));
+        // An ACK heard ends it and resets the back-off.
+        busy.sent(true, 3 * DEAF_SILENCE_MS);
+        assert_eq!((busy.unanswered, busy.backoff_ms), (0, RECOVERY_BACKOFF_MIN_MS));
+    }
+
+    #[test]
+    fn reinitializations_back_off_to_a_bounded_rate() {
+        let mut liveness = Liveness::new(0);
+        let mut now = 0_u64;
+        let mut recoveries = 0_u32;
+        // A radio that fails every operation for a day.
+        while now < 86_400_000 {
+            liveness.failed();
+            if liveness.due(now) {
+                recoveries += 1;
+            }
+            now += 100;
+        }
+        // 10 s, 20 s, ... 960 s, then every 16 minutes.
+        // 7 back-offs up to 960 s (1270 s), then one every 960 s: 97.
+        assert!(recoveries <= 97, "{recoveries}");
+        assert!(recoveries >= 90, "{recoveries}");
+        assert_eq!(liveness.backoff_ms, RECOVERY_BACKOFF_MAX_MS);
     }
 
     #[test]

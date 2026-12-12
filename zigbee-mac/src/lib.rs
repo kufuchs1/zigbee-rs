@@ -98,6 +98,10 @@ pub use soft_mac::{AckWaitTx, Core as SoftMacCore, EndDevice, FullTx, MacRole, P
 pub use zigbee_crypto::ForwardAesProvider;
 use zigbee_types::{MacAddress, TxPower};
 
+/// Largest count of [`MacDriver::set_force_tx_after_failed_cca`]
+/// (`EmberZNet`'s `forceTxAfterFailedCca` limit).
+pub const MAX_FORCE_TX_AFTER_FAILED_CCA: u8 = 3;
+
 // ── Error types ─────────────────────────────────────────────────
 
 /// MAC layer error.
@@ -321,6 +325,30 @@ pub trait MacDriver: PlatformServices {
     /// `None` when the backend does not detect them.
     #[inline]
     fn rx_retransmissions_rejected(&self) -> Option<u32> { None }
+
+    /// Force a frame out without a clear-channel assessment after
+    /// `csma_attempts` consecutive CSMA-CA failures (each one
+    /// `macMaxCSMABackoffs` + 1 busy assessments): the frame is then sent with
+    /// CCA off, with the usual `macMaxFrameRetries`. `0` (the default) never
+    /// forces a frame out: a busy channel ends in `ChannelAccessFailure`.
+    /// The setting holds for every later frame, across MLME-RESET.
+    ///
+    /// `EmberZNet`'s `forceTxAfterFailedCca` (`EZSP` value
+    /// `FORCE_TX_AFTER_FAILED_CCA_ATTEMPTS`), which bellows sets to 1.
+    ///
+    /// # Errors
+    ///
+    /// [`MacError::InvalidParameter`] above 3 (`EmberZNet`'s limit);
+    /// [`MacError::Unsupported`] for a non-zero count on a backend that
+    /// cannot transmit without CCA.
+    #[inline]
+    fn set_force_tx_after_failed_cca(&mut self, csma_attempts: u8) -> Result<(), MacError> {
+        match csma_attempts {
+            0 => Ok(()),
+            1..=MAX_FORCE_TX_AFTER_FAILED_CCA => Err(MacError::Unsupported),
+            _ => Err(MacError::InvalidParameter),
+        }
+    }
 
     /// Configure whether ACKs to Data Requests from `child` carry the Frame
     /// Pending bit.

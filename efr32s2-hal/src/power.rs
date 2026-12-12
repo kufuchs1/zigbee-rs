@@ -32,6 +32,11 @@ use cortex_m::{interrupt, register::primask};
 const EMU_CTRL: Register = Register::new(base::EMU + 0x074);
 /// `EMU_CTRL.EM2DBGEN`: keeps the debug interface alive in EM2.
 const EMU_CTRL_EM2DBGEN: u32 = 1 << 0;
+/// `EMU_STATUS` (offset 0x84, GSDK `efr32mg24_emu.h`).
+const EMU_STATUS: Register = Register::new(base::EMU + 0x084);
+/// `EMU_STATUS.FIRSTTEMPDONE`: the sensor finished its first conversion
+/// since reset; `EMU_TEMP` reads 0 (0 K) before.
+const EMU_STATUS_FIRSTTEMPDONE: u32 = 1 << 1;
 /// `EMU_TEMP` (offset 0x88 on xG21 and xG22): die temperature in quarter
 /// kelvin in `TEMP[10:2]:TEMPLSB[1:0]`, updated by hardware in EM0-EM2.
 const EMU_TEMP: Register = Register::new(base::EMU + 0x088);
@@ -154,9 +159,13 @@ where
 /// GSDK `EMU_TemperatureGet` (devices with `_EMU_TEMP_TEMPLSB_MASK`):
 /// `(TEMP & 0x7FF) / 4 - 273.15`. This is the chip temperature, not an
 /// ambient measurement.
+///
+/// `None` until the sensor's first conversion after reset is done
+/// (`EMU_STATUS.FIRSTTEMPDONE`): `EMU_TEMP` reads 0, i.e. -273.15 °C, before
+/// it, which is no temperature (GSDK `EMU_TemperatureReady`).
 #[inline]
 #[must_use = "the temperature is only read"]
-pub fn die_temperature_centi_celsius() -> i16 { quarter_kelvin_to_centi_celsius(EMU_TEMP.read()) }
+pub fn die_temperature_centi_celsius() -> Option<i16> { temperature_reading(EMU_STATUS.read(), EMU_TEMP.read()) }
 
 /// `WFI` executed from SRAM (GSDK xG22 `ramWFI`), plus the post-wake
 /// settle loop GSDK runs when `DHCSR.C_DEBUGEN` is set.
@@ -218,6 +227,12 @@ fn restore_interrupts(was_active: bool) {
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
 const fn restore_interrupts(_was_active: bool) {}
 
+/// The die temperature from `EMU_STATUS` and `EMU_TEMP`: `None` before
+/// the first conversion.
+const fn temperature_reading(status: u32, temp: u32) -> Option<i16> {
+    if status & EMU_STATUS_FIRSTTEMPDONE == 0 { None } else { Some(quarter_kelvin_to_centi_celsius(temp)) }
+}
+
 /// The `EMU_TEMP` reading `raw` in 0.01 °C: `(raw & 0x7FF) * 25 - 27315`.
 const fn quarter_kelvin_to_centi_celsius(raw: u32) -> i16 {
     let quarter_kelvin: u16 = (raw & EMU_TEMP_MASK).truncate();
@@ -227,7 +242,17 @@ const fn quarter_kelvin_to_centi_celsius(raw: u32) -> i16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{EMU_CTRL, EMU_CTRL_EM2DBGEN, EMU_TEMP, enter_em2_unless, quarter_kelvin_to_centi_celsius};
+    use super::{
+        EMU_CTRL,
+        EMU_CTRL_EM2DBGEN,
+        EMU_STATUS,
+        EMU_STATUS_FIRSTTEMPDONE,
+        EMU_TEMP,
+        die_temperature_centi_celsius,
+        enter_em2_unless,
+        quarter_kelvin_to_centi_celsius,
+        temperature_reading,
+    };
 
     #[test]
     fn emu_temp_conversion_matches_gsdk() {
@@ -236,6 +261,21 @@ mod tests {
         assert_eq!(quarter_kelvin_to_centi_celsius(1193), 2_510, "room temperature");
         assert_eq!(quarter_kelvin_to_centi_celsius(0), -27_315, "zero kelvin");
         assert_eq!(quarter_kelvin_to_centi_celsius(0x7FF), 23_860, "largest reading");
+    }
+
+    #[test]
+    fn no_temperature_before_the_first_conversion() {
+        // efr32mg24_emu.h: offsetof(EMU_TypeDef, STATUS) = 0x84,
+        // EMU_STATUS_FIRSTTEMPDONE bit 1.
+        assert_eq!(EMU_STATUS.address(), 0x4000_4084, "EMU_STATUS");
+        assert_eq!(EMU_STATUS_FIRSTTEMPDONE, 0x2, "FIRSTTEMPDONE");
+        // Before the first conversion `EMU_TEMP` reads 0 (0 K): no reading,
+        // whatever the register holds.
+        assert_eq!(temperature_reading(0, 0), None);
+        assert_eq!(temperature_reading(!EMU_STATUS_FIRSTTEMPDONE, 1193), None);
+        assert_eq!(temperature_reading(EMU_STATUS_FIRSTTEMPDONE, 1193), Some(2_510));
+        // The host's registers read 0: no conversion done.
+        assert_eq!(die_temperature_centi_celsius(), None);
     }
 
     #[test]

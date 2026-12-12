@@ -164,19 +164,22 @@ pub struct AckWaitTx;
 /// * `RX` — how many received frames may be retained while the MAC waits for an
 ///   ACK, poll response or association response.
 pub struct Core<P: RadioPhy, R: MacRole = EndDevice, const RX: usize = DEFAULT_PENDING_RX> {
+    /// Failed CSMA-CA rounds after which a frame goes out without CCA
+    /// ([`MacDriver::set_force_tx_after_failed_cca`]); 0 never.
+    force_tx_after: u8,
     /// An error of a receive that ran on behind a returned result (the
     /// post-association capture), reported by the next poll or receive.
-    pending_error: Option<MacError>,
+    pending_error:  Option<MacError>,
     /// Received frames retained for a later receive or poll.
-    pending_rx:    RxQueue<RX>,
+    pending_rx:     RxQueue<RX>,
     /// The radio.
-    phy:           P,
+    phy:            P,
     /// The MAC PIB.
-    pib:           MacPib,
+    pib:            MacPib,
     /// The state of the CSMA-CA backoff's xorshift generator (never 0).
-    random_state:  u32,
+    random_state:   u32,
     /// The role's state.
-    role:          R,
+    role:           R,
 }
 
 /// End-device / sleepy-end-device role: no parent state at all.
@@ -452,8 +455,9 @@ impl TxOffload for AckWaitTx {
             if !valid {
                 return Err(MacError::InvalidParameter);
             }
+            let mut failed_rounds = 0_u8;
             for _ in 0..=retries {
-                if let Some(ack) = core.csma(frame, ack_requested).await? {
+                if let Some(ack) = core.csma(frame, ack_requested, &mut failed_rounds).await? {
                     return Ok(ack);
                 }
             }
@@ -606,7 +610,15 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
     pub fn new_custom(mut phy: P, pib: MacPib) -> Result<Self, MacError> {
         Self::apply_full_config(&mut phy, &pib)?;
         let random_state = random_seed(&pib);
-        Ok(Self { pending_error: None, pending_rx: RxQueue::new(), phy, pib, random_state, role: R::new_role() })
+        Ok(Self {
+            force_tx_after: 0,
+            pending_error: None,
+            pending_rx: RxQueue::new(),
+            phy,
+            pib,
+            random_state,
+            role: R::new_role(),
+        })
     }
 
     /// The radio.
@@ -913,22 +925,37 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
     /// Unslotted CSMA-CA around one PHY transmit attempt. With `ack_wait`
     /// (only for an [`AckWaitTx`] PHY) the attempt includes the PHY's
     /// hardware ACK wait; otherwise a sent frame reports a default ACK.
+    ///
+    /// `failed_rounds` counts this frame's CSMA-CA rounds that ended on a busy
+    /// channel, across its retransmissions. Once it reaches
+    /// [`Self::force_tx_after`] (when set), the frame goes out without CCA
+    /// and without backoff, as `EmberZNet`'s `forceTxAfterFailedCca`; until
+    /// then a failed round starts the next one.
     fn csma<'core>(
         &'core mut self,
         frame: &'core [u8],
         ack_wait: bool,
+        failed_rounds: &'core mut u8,
     ) -> impl Future<Output = Result<Option<AckResult>, MacError>> + 'core {
         let mut backoff_exponent = self.pib.min_be();
         async move {
             let mut backoff_count = 0_u8;
 
             loop {
+                let forced = self.force_tx_after != 0 && *failed_rounds >= self.force_tx_after;
                 let slots = csma_backoff_slots(self.next_random_u32(), backoff_exponent);
-                if slots != 0 {
+                if slots != 0 && !forced {
                     self.phy.delay_micros(u32::from(slots).strict_mul(UNIT_BACKOFF_PERIOD_US)).await;
                 }
 
-                let result = if <P::Tx as TxOffload>::ACK_WAIT && ack_wait {
+                let result = if forced {
+                    let sent = self.phy.transmit_without_cca(frame).await;
+                    if <P::Tx as TxOffload>::ACK_WAIT && ack_wait {
+                        sent
+                    } else {
+                        sent.map(|_| Some(AckResult::default()))
+                    }
+                } else if <P::Tx as TxOffload>::ACK_WAIT && ack_wait {
                     self.phy.try_transmit_acknowledged(frame).await
                 } else {
                     self.phy.try_transmit(frame).await.map(|()| Some(AckResult::default()))
@@ -938,6 +965,13 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
                     Err(PhyError::ChannelBusy) if backoff_count < self.pib.max_csma_backoffs() => {
                         backoff_count = backoff_count.saturating_add(1);
                         backoff_exponent = backoff_exponent.saturating_add(1).min(self.pib.max_be());
+                    },
+                    Err(PhyError::ChannelBusy) if self.force_tx_after != 0 && !forced => {
+                        // A failed round: the next one, or the forced
+                        // transmission once enough rounds failed.
+                        *failed_rounds = failed_rounds.saturating_add(1);
+                        backoff_count = 0;
+                        backoff_exponent = self.pib.min_be();
                     },
                     Err(error) => return Err(phy_error(error)),
                 }
@@ -1663,6 +1697,18 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
     fn rx_retransmissions_rejected(&self) -> Option<u32> { self.role.retransmissions_rejected() }
 
     #[inline]
+    fn set_force_tx_after_failed_cca(&mut self, csma_attempts: u8) -> Result<(), MacError> {
+        if csma_attempts > crate::MAX_FORCE_TX_AFTER_FAILED_CCA {
+            return Err(MacError::InvalidParameter);
+        }
+        if csma_attempts != 0 && !P::TX_WITHOUT_CCA {
+            return Err(MacError::Unsupported);
+        }
+        self.force_tx_after = csma_attempts;
+        Ok(())
+    }
+
+    #[inline]
     fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {
         R::set_frame_pending(self, child, pending)
     }
@@ -2022,8 +2068,9 @@ impl TxOffload for SoftwareTx {
         let retries = core.pib.max_frame_retries();
         async move {
             let sequence = ack_sequence?;
+            let mut failed_rounds = 0_u8;
             for _ in 0..=retries {
-                core.csma(frame, false).await?;
+                core.csma(frame, false, &mut failed_rounds).await?;
                 if !ack_requested {
                     return Ok(AckResult::default());
                 }

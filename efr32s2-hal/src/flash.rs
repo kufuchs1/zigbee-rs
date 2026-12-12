@@ -11,12 +11,43 @@
 //! programmed burst is read back and compared, so a silently dropped word
 //! is still reported. Hardware-proven on EFR32MG22 (BRD4183A) by the
 //! security journal of `examples/efr32mg22-sensor`.
+//!
+//! # The radio's Imm-Ack
+//!
+//! An erase or a program burst holds every instruction fetch from flash
+//! until the MSC is done (milliseconds; interrupts stay enabled, but their
+//! vectors and handlers are in flash). With `isr-ack` the radio sends its
+//! Imm-Acks from the `FRC` and `TIMER0` handlers, so an operation that
+//! started while an ACK was in flight would put it on air late, or leave the
+//! PA ramped in the held `TXPD` for the whole stall. Each operation therefore
+//! first waits, interrupts on, until the radio's ACK path is quiet
+//! ([`crate::radio::ack_idle`]), at most [`RADIO_QUIET_US`]; it then checks
+//! again with interrupts masked and issues the MSC command before it
+//! unmasks them, so no ACK can start in between. Frames that complete
+//! during the operation are aged from its start and left unacknowledged
+//! (the sender retries) instead of being acknowledged late.
 
 #[cfg(feature = "efr32mg24")]
 use crate::chip::FLASH_SIZE;
-use crate::{chip::FLASH_BASE, mmio::Register};
-use core::ptr;
+use crate::{chip::FLASH_BASE, delay::Deadline, mmio::Register, radio};
+use core::{hint, ptr};
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+use cortex_m::{interrupt, register::primask};
 use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
+
+/// `CPSIE I` inside a RAM-resident MSC routine: written in place, so no
+/// flash code runs once the MSC is busy.
+macro_rules! unmask_interrupts_in_ram {
+    () => {
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        // SAFETY: ends the masked section `mask_when` opened with interrupts
+        // enabled before it (the caller passed `unmask`); no memory is
+        // touched.
+        unsafe {
+            core::arch::asm!("cpsie i", options(nostack, preserves_flags));
+        }
+    };
+}
 
 /// EFR32MG24: the smallest part (F768), [`crate::chip::FLASH_SIZE`].
 #[cfg(feature = "efr32mg24")]
@@ -32,6 +63,11 @@ const DEVINFO_MSIZE: Register = Register::new(0x0FE0_800C);
 const MSIZE_FLASH_MASK: u32 = 0xFFFF;
 /// Bound on every MSC wait.
 const PROGRAM_TIMEOUT: u32 = 100_000;
+/// Longest wait for the radio's interrupt Imm-Ack path to go quiet before an
+/// MSC operation ([`radio::ack_idle`]): a maximum-length frame still
+/// arriving (4.3 ms), its turnaround and ACK (0.5 ms) and the receiver's
+/// restart. The operation then starts anyway.
+const RADIO_QUIET_US: u32 = 6_000;
 
 /// The MSC (secure alias).
 const MSC_BASE: u32 = 0x4003_0000;
@@ -168,7 +204,7 @@ impl NorFlash for Flash {
         Self::validate_range(from, to.strict_sub(from).saturating_cast())?;
 
         for page in (from..to).step_by(FLASH_PAGE_SIZE) {
-            erase_page_ram(page)?;
+            radio_quiet(|unmask| erase_page_ram(page, unmask))?;
         }
         Ok(())
     }
@@ -188,7 +224,7 @@ impl NorFlash for Flash {
             let page_remaining =
                 FLASH_PAGE_SIZE.strict_sub(address.saturating_cast::<usize>().rem_euclid(FLASH_PAGE_SIZE));
             let (burst, rest) = remaining.split_at(remaining.len().min(page_remaining));
-            program_burst_ram(address, burst)?;
+            radio_quiet(|unmask| program_burst_ram(address, burst, unmask))?;
             verify(address, burst)?;
             address = address.strict_add(burst.len().saturating_cast());
             remaining = rest;
@@ -296,6 +332,67 @@ unsafe fn read_byte(address: u32) -> u8 {
     unsafe { byte.read_volatile() }
 }
 
+/// Run the MSC operation `operation` once the radio's Imm-Ack path is quiet
+/// (see the module documentation): wait for [`radio::ack_idle`] with
+/// interrupts on, at most [`RADIO_QUIET_US`], then mask interrupts and hand
+/// `operation` whether to unmask them once its MSC command is issued
+/// (`false` when the caller had them masked already). Frames that complete
+/// during the operation are aged from its start.
+fn radio_quiet<T>(operation: impl FnOnce(bool) -> T) -> T {
+    let unmask = mask_when(radio::ack_idle, RADIO_QUIET_US);
+    radio::msc_stall_begin();
+    let result = operation(unmask);
+    // The operation unmasks after its command; an early return (a refused
+    // address) has not.
+    restore_interrupts(unmask);
+    radio::msc_stall_end();
+    result
+}
+
+/// Mask interrupts once `idle` holds, checked with interrupts masked, or
+/// once `bound_us` passed; spin with interrupts enabled in between, so the
+/// radio's handlers finish what they do. Whether interrupts were enabled
+/// before (a caller that masked them cannot wait for handlers: it gets them
+/// masked at once).
+fn mask_when(mut idle: impl FnMut() -> bool, bound_us: u32) -> bool {
+    let deadline = Deadline::after_us(bound_us);
+    loop {
+        let enabled = disable_interrupts();
+        if !enabled || idle() || deadline.expired() {
+            return enabled;
+        }
+        restore_interrupts(enabled);
+        hint::spin_loop();
+    }
+}
+
+/// Mask interrupts (PRIMASK); whether they were enabled before.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+fn disable_interrupts() -> bool {
+    let active = primask::read().is_active();
+    interrupt::disable();
+    active
+}
+
+/// Off the target there are no interrupts to mask: report them enabled, so
+/// the host tests run the wait of [`mask_when`].
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+const fn disable_interrupts() -> bool { true }
+
+/// Unmask interrupts again if [`disable_interrupts`] found them enabled.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+fn restore_interrupts(was_active: bool) {
+    if was_active {
+        // SAFETY: interrupts were enabled when `disable_interrupts` masked
+        // them; this ends that masked section and no other.
+        unsafe { interrupt::enable() }
+    }
+}
+
+/// Off the target there are no interrupts to unmask.
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+const fn restore_interrupts(_was_active: bool) {}
+
 /// Read back a programmed burst.
 fn verify(offset: u32, bytes: &[u8]) -> Result<(), Error> {
     let matches = bytes.iter().zip(FLASH_BASE.strict_add(offset)..).all(|(&expected, address)| {
@@ -306,10 +403,11 @@ fn verify(offset: u32, bytes: &[u8]) -> Result<(), Error> {
     if matches { Ok(()) } else { Err(Error::Controller) }
 }
 
-/// Erase the page at flash offset `offset` (runs from RAM).
+/// Erase the page at flash offset `offset` (runs from RAM). With `unmask`,
+/// interrupts are unmasked right after the erase command ([`radio_quiet`]).
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", unsafe(link_section = ".data.ram_code"))]
-fn erase_page_ram(offset: u32) -> Result<(), Error> {
+fn erase_page_ram(offset: u32, unmask: bool) -> Result<(), Error> {
     let was_locked = MSC_STATUS.read() & MSC_STATUS_REGLOCK != 0;
     MSC_LOCK.write(MSC_LOCK_LOCKKEY_UNLOCK);
     MSC_WRITECTRL.write(MSC_WRITECTRL.read() | MSC_WRITECTRL_WREN);
@@ -319,6 +417,9 @@ fn erase_page_ram(offset: u32) -> Result<(), Error> {
         Err(Error::Controller)
     } else {
         MSC_WRITECMD.write(MSC_WRITECMD_ERASEPAGE);
+        if unmask {
+            unmask_interrupts_in_ram!();
+        }
         wait_series2_ready_ram()
     };
     if result.is_ok() {
@@ -333,10 +434,11 @@ fn erase_page_ram(offset: u32) -> Result<(), Error> {
 }
 
 /// Program `bytes` (whole words, within one page) at flash offset `offset`
-/// in one burst (runs from RAM).
+/// in one burst (runs from RAM). With `unmask`, interrupts are unmasked
+/// right after the first word started the burst ([`radio_quiet`]).
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", unsafe(link_section = ".data.ram_code"))]
-fn program_burst_ram(offset: u32, bytes: &[u8]) -> Result<(), Error> {
+fn program_burst_ram(offset: u32, bytes: &[u8], unmask: bool) -> Result<(), Error> {
     let was_locked = MSC_STATUS.read() & MSC_STATUS_REGLOCK != 0;
     MSC_LOCK.write(MSC_LOCK_LOCKKEY_UNLOCK);
     MSC_WRITECTRL.write(MSC_WRITECTRL.read() | MSC_WRITECTRL_WREN);
@@ -345,6 +447,7 @@ fn program_burst_ram(offset: u32, bytes: &[u8]) -> Result<(), Error> {
     let mut result = if MSC_STATUS.read() & MSC_STATUS_INVADDR != 0 { Err(Error::Controller) } else { Ok(()) };
 
     let (words, _partial) = bytes.as_chunks::<4>();
+    let mut masked = unmask;
     for word in words {
         if result.is_err() {
             break;
@@ -358,6 +461,10 @@ fn program_burst_ram(offset: u32, bytes: &[u8]) -> Result<(), Error> {
             break;
         }
         MSC_WDATA.write(u32::from_le_bytes(*word));
+        if masked {
+            unmask_interrupts_in_ram!();
+            masked = false;
+        }
     }
 
     MSC_WRITECMD.write(MSC_WRITECMD_WRITEEND);
@@ -394,7 +501,8 @@ fn wait_series2_ready_ram() -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Partition};
+    use super::{Error, Partition, RADIO_QUIET_US, mask_when, radio, radio_quiet};
+    use crate::delay::{Deadline, cycles_to_us};
     use embedded_storage::nor_flash::ReadNorFlash as _;
 
     type Window = Partition<0x000F_4000, 0x4000>;
@@ -408,5 +516,63 @@ mod tests {
         // SAFETY: host test; no MSC access is issued.
         let window = unsafe { Window::new_unchecked() };
         assert_eq!(window.capacity(), 0x4000, "the window's size");
+    }
+
+    #[test]
+    fn an_msc_operation_waits_for_the_ack_path_to_go_quiet() {
+        // An ACK in flight for three checks: the operation starts at the
+        // fourth, with interrupts masked (to be unmasked after its command).
+        let mut busy = 3_u32;
+        let mut checks = 0_u32;
+        let unmask = mask_when(
+            || {
+                checks += 1;
+                busy = busy.saturating_sub(1);
+                busy == 0
+            },
+            RADIO_QUIET_US,
+        );
+        assert!(unmask, "the caller had interrupts enabled");
+        assert_eq!(checks, 3);
+        // Quiet at once: one check.
+        checks = 0;
+        assert!(mask_when(
+            || {
+                checks += 1;
+                true
+            },
+            RADIO_QUIET_US
+        ));
+        assert_eq!(checks, 1);
+    }
+
+    #[test]
+    fn a_radio_that_never_goes_quiet_delays_the_operation_by_the_bound_only() {
+        let waited = Deadline::after_us(0);
+        let mut checks = 0_u32;
+        assert!(mask_when(
+            || {
+                checks += 1;
+                false
+            },
+            RADIO_QUIET_US
+        ));
+        let elapsed = cycles_to_us(waited.elapsed_cycles());
+        assert!(elapsed >= RADIO_QUIET_US, "waited the bound: {elapsed} us");
+        assert!(elapsed < RADIO_QUIET_US * 2, "and not much longer: {elapsed} us");
+        assert!(checks > 1, "checked while waiting");
+    }
+
+    #[test]
+    fn the_operation_runs_once_with_the_unmask_flag() {
+        // The host radio is never up: its ACK path is quiet.
+        assert!(radio::ack_idle());
+        let mut runs = 0_u32;
+        let result = radio_quiet(|unmask| {
+            runs += 1;
+            assert!(unmask, "the operation unmasks after its command");
+            Ok::<u32, Error>(7)
+        });
+        assert_eq!((result, runs), (Ok(7), 1));
     }
 }

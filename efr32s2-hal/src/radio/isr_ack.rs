@@ -95,6 +95,7 @@ use super::{
     FRC_CMD,
     FRC_CMD_RXABORT,
     FRC_IF,
+    FRC_IF_RXDONE,
     FRC_IF_TXABORTED,
     FRC_IF_TXDONE,
     FRC_IF_TXUF,
@@ -133,7 +134,7 @@ use super::{
     write,
 };
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-use super::{FRC_IEN, FRC_IF_RXDONE, FRC_IF_RXOF, RAC_CMD_CLEARRXOVERFLOW, service_sequencer};
+use super::{FRC_IEN, FRC_IF_RXOF, RAC_CMD_CLEARRXOVERFLOW, service_sequencer};
 use crate::delay::{Deadline, alarm, cycles, cycles_to_us, us_to_cycles};
 use core::{
     cell::UnsafeCell,
@@ -183,6 +184,13 @@ const HEADER_LEN: usize = 24;
 /// Grace for BUFC to store a frame the FRC already reported done (the
 /// interrupt waits only until the bytes are there).
 const BUFC_CATCH_UP_US: u32 = 40;
+/// A step of the ACK's transmit chain that runs this much after the planned
+/// TX start was stalled (an MSC erase or program burst holds instruction
+/// fetches from flash, where the handlers live, for milliseconds): the ACK
+/// is given up instead of going on air late. Well above the chain's own
+/// overrun (the 20 dBm PA's warm-up ends a few microseconds after the
+/// planned start) and the handler latency (about 8 us).
+const STALL_TOLERANCE_US: u32 = 40;
 
 /// `FRC` IRQ number per die (`chip::FRC_IRQN`: 34 on xG21/xG22, 33 on xG24).
 const FRC_IRQ_BIT: u32 = 1 << chip::FRC_IRQN.strict_sub(32);
@@ -217,7 +225,10 @@ const _: () = {
 const ACKED_RESERVE: usize = record_len(MAX_FRAME).strict_mul(2);
 
 /// The state of the Imm-Ack path ([`Shared`]).
-static SHARED: SharedCell = SharedCell(UnsafeCell::new(Shared {
+static SHARED: SharedCell = SharedCell(UnsafeCell::new(INITIAL));
+
+/// [`SHARED`] at reset: no ACK in flight, an empty table, no counts.
+const INITIAL: Shared = Shared {
     depth:        0,
     rx_armed:     false,
     channel:      11,
@@ -243,7 +254,7 @@ static SHARED: SharedCell = SharedCell(UnsafeCell::new(Shared {
         max_isr_us:         0,
     },
     ack:          InFlight::IDLE,
-}));
+};
 
 /// Set by the interrupt when it could not restart the receiver after an
 /// ACK; read without the lock by `Radio::is_rx_on`.
@@ -726,6 +737,40 @@ pub(super) fn unlock(radio: &Radio) {
 /// Whether the interrupt could not restart the receiver after an ACK.
 pub(super) fn rx_lost() -> bool { RX_LOST.load(Ordering::Relaxed) }
 
+/// No Imm-Ack is in flight or about to start (`super::ack_idle`): no step
+/// is pending, no completed frame waits for the `FRC` interrupt's ACK
+/// decision (`FRC.IF.RXDONE`), and the receiver is not inside a frame
+/// (`RXFRAME`), whose end may need an ACK.
+pub(super) fn idle() -> bool {
+    let quiet = with_lines_masked(|state| state.ack.step == Step::Idle);
+    quiet && frc_flags() & FRC_IF_RXDONE == 0 && rac_state_raw() != RacState::RxFrame
+}
+
+/// An MSC operation starts and stalls both handlers (they are fetched from
+/// flash): a frame that completes meanwhile is aged from now, as one that
+/// completes while the operation lock is held, so its ACK is never sent
+/// late.
+pub(super) fn stall_begin() {
+    with_lines_masked(|state| {
+        if !state.oldest_valid {
+            state.oldest = cycles();
+            state.oldest_valid = true;
+        }
+    });
+}
+
+/// The MSC operation of [`stall_begin`] ended. A frame that completed
+/// during it is still at the head of BUFC (and its `FRC` interrupt pending),
+/// so the interrupt ages it from the operation's start; otherwise the mark
+/// goes, as at the release of the operation lock.
+pub(super) fn stall_end() {
+    with_lines_masked(|state| {
+        if state.depth == 0 && !complete_frame_at_head() {
+            state.oldest_valid = false;
+        }
+    });
+}
+
 /// Arm (`pending`) or clear `address` in the Frame Pending table.
 pub(super) fn set_frame_pending(address: FpAddress, pending: bool) -> Result<(), FpError> {
     with_lines_masked(|state| state.table.set(address, pending))
@@ -856,6 +901,30 @@ const fn tx_start_due(ramp: u32, start: u32) -> u32 {
     later(ramp.wrapping_add(us_to_cycles(chip::PA_RAMP_LEAD_US)), margin)
 }
 
+/// Whether a step of the transmit chain of an ACK planned to start at
+/// `start` runs at `now` so late that a stall held it
+/// ([`STALL_TOLERANCE_US`]).
+const fn stalled(start: u32, now: u32) -> bool { after(now, start.wrapping_add(us_to_cycles(STALL_TOLERANCE_US))) }
+
+/// Give up the Imm-Ack in flight from the held `TXWARM`: ramp the PA down
+/// if it was ramped up (`ramped`), switch it off if its regulators were up
+/// (`powered`), release `TXWARM` so the RSM can be disabled, and leave the
+/// radio off. The frame stays unacknowledged (the sender retries) and
+/// counts as a failed ACK; the receiver restarts as after any ACK.
+fn abandon_ack(state: &mut Shared, powered: bool, ramped: bool) {
+    if ramped {
+        chip::pa_ramp_down();
+    }
+    if powered {
+        chip::tx_done();
+    }
+    // As `warm_up`: release the warm state so the RSM can be disabled.
+    release_warm(RacState::TxWarm, Warm::Tx);
+    rac_command(RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS);
+    radio_off();
+    end_ack(state, false, cycles());
+}
+
 /// Run the steps that are due and arm the alarm for the next one (disarm
 /// once the ACK is done). With `wait` (task, lines masked) wait for every
 /// step instead, so the ACK in flight is over when this returns.
@@ -878,13 +947,8 @@ fn step(state: &mut Shared) {
         Step::Idle => {},
         Step::TxSynth => {
             let [_, tx_fcal] = state.fcal.each_mut();
-            if start_synth(false, tx_fcal).is_err() {
-                // As `warm_up`: release the warm state so the RSM can be
-                // disabled.
-                release_warm(RacState::TxWarm, Warm::Tx);
-                rac_command(RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS);
-                radio_off();
-                end_ack(state, false, cycles());
+            if stalled(state.ack.start, cycles()) || start_synth(false, tx_fcal).is_err() {
+                abandon_ack(state, false, false);
                 return;
             }
             let ramp = ramp_at(state.ack.start);
@@ -897,18 +961,31 @@ fn step(state: &mut Shared) {
             }
         },
         Step::TxPrestage => {
+            if stalled(state.ack.start, cycles()) {
+                abandon_ack(state, false, false);
+                return;
+            }
             chip::pa_prestage();
             state.ack.step = Step::TxRamp;
             let settled = cycles().wrapping_add(us_to_cycles(chip::PA_PRESTAGE_US));
             state.ack.at = later(settled, ramp_at(state.ack.start));
         },
         Step::TxRamp => {
+            if stalled(state.ack.start, cycles()) {
+                abandon_ack(state, chip::PA_PRESTAGE_US != 0, false);
+                return;
+            }
             state.ack.ramp = cycles();
             chip::pa_ramp_start();
             state.ack.step = Step::TxStart;
             state.ack.at = tx_start_due(state.ack.ramp, state.ack.start);
         },
         Step::TxStart => {
+            // A stall after the ramp: never put the ACK on air late.
+            if stalled(state.ack.start, cycles()) {
+                abandon_ack(state, true, true);
+                return;
+            }
             chip::pa_ramp_finish(state.ack.ramp);
             while after(state.ack.start, cycles()) {}
             release_warm(RacState::TxWarm, Warm::Tx);
@@ -1309,26 +1386,40 @@ mod tests {
         FpError,
         FpTable,
         HEADER_LEN,
+        INITIAL,
+        InFlight,
         MAX_FRAME,
+        RAC_CMD_CLEARTXEN,
+        RAC_CMD_TXDIS,
+        REGS,
         RX_QUEUE_LEN,
         RxQueue,
+        STALL_TOLERANCE_US,
         START_MARGIN_US,
+        Step,
         Verdict,
         ack_start,
         admits,
         after,
         chip,
         classify,
+        cycles,
         data_request_source,
         foreign,
+        idle,
         later,
         le_u16,
         ramp_at,
         record_flags,
         record_len,
+        stall_begin,
+        stall_end,
+        stalled,
         tx_start_due,
         us_to_cycles,
+        with_lines_masked,
     };
+    use crate::radio::{BUF_STATUS, FRC_IF, FRC_IF_RXDONE, RAC_CMD, RAC_STATUS, buf, mock};
     use core::{
         array,
         sync::atomic::{AtomicUsize, Ordering},
@@ -1495,6 +1586,82 @@ mod tests {
             let long = entry.wrapping_sub(us_to_cycles(ACK_LATEST_US - ACK_START_US + 2));
             assert_eq!(ack_start(long, entry), None);
         }
+    }
+
+    #[test]
+    fn a_stall_is_a_step_well_past_its_planned_start() {
+        for start in [0_u32, 0x7FFF_FFF0, u32::MAX - 3] {
+            let tolerance = us_to_cycles(STALL_TOLERANCE_US);
+            assert!(!stalled(start, start.wrapping_sub(100)), "early");
+            assert!(!stalled(start, start), "on time");
+            assert!(!stalled(start, start.wrapping_add(tolerance)), "within the chain's overrun");
+            assert!(stalled(start, start.wrapping_add(tolerance + 1)), "stalled");
+            assert!(stalled(start, start.wrapping_add(us_to_cycles(12_000))), "an erase later");
+        }
+    }
+
+    #[test]
+    fn a_stalled_ack_is_abandoned_instead_of_sent_late() {
+        for step in [Step::TxSynth, Step::TxPrestage, Step::TxRamp, Step::TxStart] {
+            mock::reset();
+            let mut state = INITIAL;
+            let now = cycles();
+            // Planned 181 us after a frame 12 ms ago: an erase held the
+            // handler.
+            let start = now.wrapping_sub(us_to_cycles(12_000));
+            state.ack =
+                InFlight { step, at: start, start, base: start.wrapping_sub(us_to_cycles(181)), ..InFlight::IDLE };
+            super::step(&mut state);
+            assert_eq!(state.ack.step, Step::Queue, "{step:?}");
+            assert!(!state.ack.sent, "{step:?}: no ACK on air");
+            assert!(
+                mock::writes_to(REGS.rac + RAC_CMD).contains(&(RAC_CMD_CLEARTXEN | RAC_CMD_TXDIS)),
+                "{step:?}: the transmitter is disabled"
+            );
+        }
+        // On time, `TxStart` releases the ACK.
+        mock::reset();
+        let mut state = INITIAL;
+        let start = cycles().wrapping_add(us_to_cycles(5));
+        state.ack = InFlight { step: Step::TxStart, at: start, start, base: start, ..InFlight::IDLE };
+        super::step(&mut state);
+        assert_eq!(state.ack.step, Step::TxEnd);
+    }
+
+    #[test]
+    fn the_ack_path_is_idle_without_a_frame_to_acknowledge() {
+        mock::reset();
+        assert!(idle(), "nothing received, receiver searching");
+        // A frame whose `FRC` interrupt has not decided its ACK yet.
+        mock::preset(REGS.frc + FRC_IF, FRC_IF_RXDONE);
+        assert!(!idle());
+        mock::reset();
+        // The receiver inside a frame (`RXFRAME`), then searching again.
+        mock::preset(REGS.rac + RAC_STATUS, 3 << 24_u32);
+        assert!(!idle());
+        mock::preset(REGS.rac + RAC_STATUS, 2 << 24_u32);
+        assert!(idle());
+    }
+
+    #[test]
+    fn frames_completed_during_an_msc_operation_are_aged_from_its_start() {
+        mock::reset();
+        let before = cycles();
+        stall_begin();
+        let (marked, oldest) = with_lines_masked(|state| (state.oldest_valid, state.oldest));
+        assert!(marked && oldest.wrapping_sub(before) < us_to_cycles(10), "aged from the operation's start");
+        // A second operation before the interrupt ran keeps the older mark.
+        stall_begin();
+        assert_eq!(with_lines_masked(|state| state.oldest), oldest);
+        // A frame waits at the head of BUFC: the mark stays for its
+        // interrupt.
+        mock::preset(buf(1) + BUF_STATUS, 40);
+        stall_end();
+        assert!(with_lines_masked(|state| state.oldest_valid));
+        // Nothing completed: the mark goes, as at a lock release.
+        mock::reset();
+        stall_end();
+        assert!(!with_lines_masked(|state| state.oldest_valid));
     }
 
     #[test]

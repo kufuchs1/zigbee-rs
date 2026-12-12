@@ -70,6 +70,8 @@ struct TestPhy<T: TxOffload = SoftwareTx, const FALLBACK: bool = false, const PO
     fail_channel:       Option<u8>,
     /// The current address filter.
     filter:             Option<PhyAddressFilter>,
+    /// The number of `transmit_without_cca` calls.
+    forced_tx:          u8,
     /// Every `set_ack_frame_pending` call.
     hw_pending:         heapless::Vec<(MacAddress, bool), 8>,
     /// Whether `clear_ack_frame_pending` was called.
@@ -115,6 +117,7 @@ impl<T: TxOffload, const FALLBACK: bool, const POWER: i8, const REPORT: u8> Test
             energy:             Ok(0),
             fail_channel:       None,
             filter:             None,
+            forced_tx:          0,
             hw_pending:         heapless::Vec::new(),
             hw_pending_cleared: false,
             last_tx:            heapless::Vec::new(),
@@ -154,6 +157,7 @@ impl<T: TxOffload + 'static, const FALLBACK: bool, const POWER: i8, const REPORT
         _ => PollAckReport::Unknown,
     };
     const POLL_EXTENDED_FALLBACK: bool = FALLBACK;
+    const TX_WITHOUT_CCA: bool = true;
 
     fn capabilities(&self) -> PhyCapabilities { self.capabilities }
 
@@ -220,6 +224,15 @@ impl<T: TxOffload + 'static, const FALLBACK: bool, const POWER: i8, const REPORT
             self.offload_calls.push((ack_requested, params)).or(Err(PhyError::Hardware))?;
             self.offload_results.pop_front().unwrap_or(Ok(None))
         }))
+    }
+
+    fn transmit_without_cca(&mut self, frame: &[u8]) -> impl Future<Output = Result<Option<AckResult>, PhyError>> {
+        self.forced_tx = self.forced_tx.saturating_add(1);
+        future::ready(
+            self.record_tx(frame).and_then(|()| {
+                if T::ACK_WAIT { self.offload_results.pop_front().unwrap_or(Ok(None)) } else { Ok(None) }
+            }),
+        )
     }
 
     fn try_transmit(&mut self, frame: &[u8]) -> impl Future<Output = Result<(), PhyError>> {
@@ -1425,6 +1438,96 @@ fn ack_wait_offload_keeps_software_backoff_and_retries() {
     assert!(core.phy().delayed_us >= UNIT_BACKOFF_PERIOD_US);
     assert_eq!(core.phy().rx_frames.len(), 1);
     assert!(core.phy().offload_calls.is_empty());
+}
+
+#[test]
+fn a_busy_channel_fails_without_forced_transmission() {
+    let mut core = assert_some!(core_of::<AckWaitTx, false>());
+    for _ in 0..5_u8 {
+        assert_ok!(core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    }
+    assert_eq!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])), Err(MacError::ChannelAccessFailure));
+    // macMaxCSMABackoffs (4) + 1 assessments, nothing forced.
+    assert_eq!((core.phy().tx_attempts, core.phy().forced_tx), (5, 0));
+}
+
+#[test]
+fn a_frame_goes_out_without_cca_after_the_set_failed_rounds() {
+    // EmberZNet's forceTxAfterFailedCca(1), which bellows sets: one failed
+    // CSMA-CA round, then the frame without CCA and without backoff.
+    let mut core = assert_some!(core_of::<AckWaitTx, false>());
+    assert_ok!(core.set_force_tx_after_failed_cca(1));
+    for _ in 0..5_u8 {
+        assert_ok!(core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    }
+    assert_ok!(core.phy_mut().offload_results.push_back(Ok(Some(AckResult { frame_pending: true }))));
+    let delayed = core.phy().delayed_us;
+    let ack = assert_ok!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])));
+    assert!(ack.frame_pending);
+    assert_eq!((core.phy().tx_attempts, core.phy().forced_tx), (5, 1));
+    assert_eq!(core.phy().last_tx.as_slice(), [0x61, 0x88, 0x2A]);
+    assert!(core.phy().delayed_us > delayed, "the first round backed off");
+
+    // Two rounds (of two assessments each, macMaxCSMABackoffs 1).
+    let mut two_rounds = assert_some!(core_of::<AckWaitTx, false>());
+    assert_ok!(two_rounds.set_pib(pib::Attribute::MacMaxCsmaBackoffs, pib::Value::U8(1)));
+    assert_ok!(two_rounds.set_force_tx_after_failed_cca(2));
+    for _ in 0..4_u8 {
+        assert_ok!(two_rounds.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    }
+    assert_ok!(two_rounds.phy_mut().offload_results.push_back(Ok(Some(AckResult::default()))));
+    assert_ok!(block_on(two_rounds.transmit_acknowledged(&[0x61, 0x88, 0x2B])));
+    assert_eq!((two_rounds.phy().tx_attempts, two_rounds.phy().forced_tx), (4, 1));
+
+    // A clear channel never forces anything.
+    let mut clear = assert_some!(core_of::<AckWaitTx, false>());
+    assert_ok!(clear.set_force_tx_after_failed_cca(3));
+    assert_ok!(clear.phy_mut().offload_results.push_back(Ok(Some(AckResult::default()))));
+    assert_ok!(block_on(clear.transmit_acknowledged(&[0x61, 0x88, 0x2C])));
+    assert_eq!((clear.phy().tx_attempts, clear.phy().forced_tx), (1, 0));
+}
+
+#[test]
+fn a_forced_frame_keeps_its_retries_without_cca() {
+    let mut core = assert_some!(core_of::<AckWaitTx, false>());
+    assert_ok!(core.set_pib(pib::Attribute::MacMaxFrameRetries, pib::Value::U8(2)));
+    assert_ok!(core.set_force_tx_after_failed_cca(1));
+    for _ in 0..5_u8 {
+        assert_ok!(core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    }
+    // No ACK to any of the forced transmissions: macMaxFrameRetries more,
+    // all without CCA.
+    assert_eq!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])), Err(MacError::NoAck));
+    assert_eq!((core.phy().tx_attempts, core.phy().forced_tx), (5, 3));
+    // The next frame starts with CCA again.
+    assert_ok!(core.phy_mut().offload_results.push_back(Ok(Some(AckResult::default()))));
+    assert_ok!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2B])));
+    assert_eq!((core.phy().tx_attempts, core.phy().forced_tx), (6, 3));
+    // Without an ACK request (software ACK PHY): sent once, forced.
+    let mut software = assert_some!(core_of::<SoftwareTx, false>());
+    assert_ok!(software.set_force_tx_after_failed_cca(1));
+    for _ in 0..5_u8 {
+        assert_ok!(software.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    }
+    assert_ok!(block_on(software.transmit_csma(&[0x41, 0x88, 0x2D])));
+    assert_eq!((software.phy().tx_attempts, software.phy().forced_tx), (5, 1));
+}
+
+#[test]
+fn forced_transmission_counts_are_bounded() {
+    let mut core = assert_some!(core_of::<AckWaitTx, false>());
+    assert_eq!(core.set_force_tx_after_failed_cca(4), Err(MacError::InvalidParameter));
+    assert_ok!(core.set_force_tx_after_failed_cca(0));
+    assert_ok!(core.set_force_tx_after_failed_cca(3));
+    // A reset keeps the stack setting (it is no PIB attribute).
+    assert_ok!(core.mlme_reset(true));
+    for _ in 0..8_u8 {
+        assert_ok!(core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    }
+    assert_ok!(core.set_pib(pib::Attribute::MacMaxCsmaBackoffs, pib::Value::U8(1)));
+    assert_ok!(core.phy_mut().offload_results.push_back(Ok(Some(AckResult::default()))));
+    assert_ok!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])));
+    assert_eq!((core.phy().tx_attempts, core.phy().forced_tx), (6, 1));
 }
 
 #[test]

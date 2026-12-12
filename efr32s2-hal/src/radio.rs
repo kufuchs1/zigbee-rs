@@ -457,6 +457,10 @@ pub const FP_TABLE_LEN: usize = 32;
 
 /// BUFC buffer 0 (TX).
 static TX_RAM: TxRam = TxRam(UnsafeCell::new([0; 256]));
+/// Set once [`Token::init`] clocked and programmed the radio: only then are
+/// its registers readable ([`ack_idle`]).
+#[cfg(feature = "isr-ack")]
+static RADIO_UP: AtomicBool = AtomicBool::new(false);
 
 /// BUFC buffer 1 (RX).
 static RX_RAM: RxRam = RxRam(UnsafeCell::new([0; RX_BUF_BYTES]));
@@ -801,6 +805,8 @@ impl Token {
         apply_state(&chip::IDLE);
         #[cfg(feature = "isr-ack")]
         isr_ack::init();
+        #[cfg(feature = "isr-ack")]
+        RADIO_UP.store(true, Ordering::Release);
         radio.set_tx_power_ddbm(0);
         radio.set_channel(11)?;
         Ok(radio)
@@ -843,8 +849,9 @@ pub struct Radio {
     /// Last good `VCOTUNING` per channel, `[rx, tx]`; 0 = not calibrated.
     fcal:              [[u16; 2]; 16],
     /// The die temperature (0.01 °C) since which each direction of
-    /// [`Self::fcal`], `[rx, tx]`, has been filled ([`Radio::age_vco_codes`]).
-    fcal_centi_c:      [i16; 2],
+    /// [`Self::fcal`], `[rx, tx]`, has been filled ([`Radio::age_vco_codes`]);
+    /// `None` while the sensor had no reading yet.
+    fcal_centi_c:      [Option<i16>; 2],
     /// The die's 20 dBm LO delay at start-up, the base of RAIL's
     /// temperature bands (`chip::lo_delay`).
     lo_delay_base:     u8,
@@ -916,9 +923,7 @@ impl Radio {
         chip::seq_arm(Warm::TxPd);
         // SAFETY: `RAC.CMD`, a radio register.
         unsafe { write(REGS.rac + RAC_CMD, RAC_CMD_TXEN) }
-        let now = die_temperature_centi_celsius();
-        chip::set_lo_delay(self.lo_delay_base, now);
-        self.age_vco_codes(1, now);
+        self.follow_temperature(1, die_temperature_centi_celsius());
         let warmed = self
             .fcal_slot(1)
             .map_or(Err(Error::InvalidChannel), |slot| warm_up(RacState::TxWarm, Warm::Tx, false, slot, false));
@@ -961,8 +966,12 @@ impl Radio {
         if cfg!(feature = "no-temp-restart") {
             return Ok(false);
         }
-        let Some(&stamp) = self.fcal_centi_c.first() else { return Ok(false) };
-        let now = die_temperature_centi_celsius();
+        // Without a reading on either side (the sensor's first conversion
+        // after reset, or a receiver started before it) nothing is due: the
+        // next warm-up stamps the codes with the first reading.
+        let (Some(&Some(stamp)), Some(now)) = (self.fcal_centi_c.first(), die_temperature_centi_celsius()) else {
+            return Ok(false);
+        };
         if !rx_recal_due(self.is_rx_on(), stamp, now) {
             return Ok(false);
         }
@@ -971,7 +980,7 @@ impl Radio {
                 return Ok(false);
             }
             self.rx_enabled = false;
-            self.start_rx_at(now)?;
+            self.start_rx_at(Some(now))?;
             self.rx_enabled = true;
             Ok(true)
         })
@@ -986,6 +995,16 @@ impl Radio {
     /// -50 dBm over a -100 dBm floor is about -56 dBm: busy). With
     /// `peak-cca` the peak reading decides instead (the earlier rule, for
     /// an A/B comparison).
+    ///
+    /// As RAIL's CSMA ("busy if the radio is actively receiving"), the
+    /// channel is also busy while the receiver is inside a frame: the radio
+    /// state machine is in `RXFRAME` (sync word detected) when the window
+    /// opens or closes. A frame from a weak neighbour below the threshold is
+    /// then left to end instead of being cut off by our transmission. The
+    /// window is shorter than any frame after its sync word (at least the
+    /// PHR and a 5-byte ACK, 192 us), so a frame whose sync word comes
+    /// inside the window is still arriving when it closes.
+    ///
     /// A busy-wait of [`CCA_US`], at most twice that while the AGC has no
     /// valid RSSI yet after the receiver started: too short to sleep
     /// through (four ticks of the 32 kHz time base).
@@ -1000,8 +1019,8 @@ impl Radio {
             // The AGC needs a few us after RX entry before RSSI is valid.
             let deadline = Deadline::after_us(CCA_US * 2);
             loop {
-                match cca_rssi(CCA_US) {
-                    Some(average) => return Ok(average < self.cca_threshold_dbm),
+                match cca_window(self.cca_threshold_dbm) {
+                    Some(clear) => return Ok(clear),
                     None if deadline.expired() => return Ok(false),
                     None => {},
                 }
@@ -1077,6 +1096,19 @@ impl Radio {
             self.stats.tx_frames = self.stats.tx_frames.wrapping_add(1);
         } else {
             self.stats.tx_failures = self.stats.tx_failures.wrapping_add(1);
+        }
+    }
+
+    /// RAIL's temperature rules at a warm-up in `direction` (0 RX, 1 TX)
+    /// with the die temperature `reading`: the 20 dBm LO delay of its band
+    /// (`chip::set_lo_delay`) and the ageing of that direction's VCO codes.
+    /// Without a reading (`None`: the sensor's first conversion after reset
+    /// is not done; `EMU_TEMP` would say -273 °C) the LO delay stays as it
+    /// is and the codes wait for the first reading.
+    fn follow_temperature(&mut self, direction: usize, reading: Option<i16>) {
+        if let Some(now) = reading {
+            chip::set_lo_delay(self.lo_delay_base, now);
+            self.age_vco_codes(direction, now);
         }
     }
 
@@ -1465,8 +1497,9 @@ impl Radio {
     /// Warm up RX search from `OFF`; the receiver is idle again on failure.
     fn start_rx(&mut self) -> Result<(), Error> { self.start_rx_at(die_temperature_centi_celsius()) }
 
-    /// [`Self::start_rx`] at the die temperature `now` (0.01 °C).
-    fn start_rx_at(&mut self, now: i16) -> Result<(), Error> {
+    /// [`Self::start_rx`] at the die temperature `now` (0.01 °C; `None`
+    /// before the sensor's first reading).
+    fn start_rx_at(&mut self, now: Option<i16>) -> Result<(), Error> {
         if rac_state_raw() != RacState::Off && !self.force_off() {
             self.stats.synth_failures = self.stats.synth_failures.wrapping_add(1);
             return Err(Error::SynthLock);
@@ -1475,8 +1508,7 @@ impl Radio {
         chip::seq_arm(Warm::Rx);
         // SAFETY: `RAC.RXENSRCEN`, a radio register.
         unsafe { write(REGS.rac + RAC_RXENSRCEN, RAC_SWRXEN) }
-        chip::set_lo_delay(self.lo_delay_base, now);
-        self.age_vco_codes(0, now);
+        self.follow_temperature(0, now);
         let pga_cal = self.pga_cal_due && !cfg!(feature = "no-pga-cal");
         let Some(slot) = self.fcal_slot(0) else { return Err(Error::InvalidChannel) };
         let result = warm_up(RacState::RxWarm, Warm::Rx, true, slot, pga_cal);
@@ -1545,11 +1577,12 @@ impl Radio {
     #[inline]
     pub async fn transmit_cca(&mut self, frame: &[u8]) -> Result<TxOutcome, Error> {
         let mut op = Op::begin(self);
-        op.radio().transmit_cca_locked(frame).await
+        op.radio().transmit_cca_locked(frame, true).await
     }
 
-    /// The body of [`Self::transmit_cca`], under the operation lock.
-    async fn transmit_cca_locked(&mut self, frame: &[u8]) -> Result<TxOutcome, Error> {
+    /// The body of [`Self::transmit_cca`] (with `cca`) and of
+    /// [`Self::transmit_without_cca`], under the operation lock.
+    async fn transmit_cca_locked(&mut self, frame: &[u8], cca: bool) -> Result<TxOutcome, Error> {
         if frame.len() > MAX_FRAME {
             return Err(Error::FrameTooLong);
         }
@@ -1557,7 +1590,7 @@ impl Radio {
         // (e.g. RREQ relay jitter). A receiver left in RXOVERFLOW has no
         // valid RSSI, so CCA would report a busy channel indefinitely.
         self.service_overflow();
-        if !self.cca()? {
+        if cca && !self.cca()? {
             return Err(Error::ChannelBusy);
         }
         let ack_requested = frame.len() >= 3 && frame.first().is_some_and(|&fcf0| fcf0 & 0x20 != 0);
@@ -1597,7 +1630,7 @@ impl Radio {
             let slots = op.radio().next_random() & 1_u32.strict_shl(u32::from(be)).strict_sub(1);
             op.radio().rx_on()?;
             Timer::after_micros(u64::from(slots.strict_mul(UNIT_BACKOFF_US))).await;
-            match op.radio().transmit_cca_locked(frame).await {
+            match op.radio().transmit_cca_locked(frame, true).await {
                 Err(Error::ChannelBusy) => {},
                 other => return other,
             }
@@ -1641,6 +1674,21 @@ impl Radio {
         };
         self.finish_tx(result.is_ok());
         result
+    }
+
+    /// [`Self::transmit_cca`] without the clear-channel assessment: transmit
+    /// `frame` at once (a frame still arriving is cut off) and, when it
+    /// requests an acknowledgement, wait macAckWaitDuration for it. The
+    /// MAC's forced transmission after failed CSMA-CA rounds (`EmberZNet`'s
+    /// `forceTxAfterFailedCca`, RAIL's transmission with CCA disabled).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::transmit_cca`], never [`Error::ChannelBusy`].
+    #[inline]
+    pub async fn transmit_without_cca(&mut self, frame: &[u8]) -> Result<TxOutcome, Error> {
+        let mut op = Op::begin(self);
+        op.radio().transmit_cca_locked(frame, false).await
     }
 
     /// The applied TX power in deci-dBm.
@@ -1883,6 +1931,57 @@ fn apply_state(state: &AnalogState) {
 #[inline]
 pub fn service_sequencer() { chip::seq_service(); }
 
+/// No interrupt-driven Imm-Ack (`isr-ack`) is in flight or about to start.
+///
+/// No ACK step is pending, no received frame waits for the `FRC`
+/// interrupt's ACK decision, and the receiver is not inside a frame whose
+/// end may need an ACK; also before the radio is initialized.
+///
+/// For work that stalls the radio's handlers, which run from flash: an MSC
+/// page erase or program burst holds every instruction fetch from flash for
+/// milliseconds. The flash driver waits for this before each operation
+/// (`flash::Flash`), and a product schedules its journal pre-erases with it
+/// (`ncp-core`'s `TcPort::set_radio_idle_check` in `kufuchs1/pmg24_rust`).
+/// Briefly masks the `FRC` and `TIMER0` lines; never waits.
+#[cfg(feature = "isr-ack")]
+#[inline]
+#[must_use = "the state is only read"]
+pub fn ack_idle() -> bool { !RADIO_UP.load(Ordering::Acquire) || isr_ack::idle() }
+
+/// No interrupt-driven Imm-Ack exists without `isr-ack`: the task sends its
+/// ACKs itself, so nothing acknowledges while the task is in an MSC
+/// operation.
+#[cfg(not(feature = "isr-ack"))]
+#[inline]
+#[must_use = "the state is only read"]
+pub const fn ack_idle() -> bool { true }
+
+/// An MSC operation starts that stalls the radio's handlers (see
+/// [`ack_idle`]): a frame that completes meanwhile is aged from now, so it
+/// is left unacknowledged rather than acknowledged late.
+#[cfg(feature = "isr-ack")]
+pub(crate) fn msc_stall_begin() {
+    if RADIO_UP.load(Ordering::Acquire) {
+        isr_ack::stall_begin();
+    }
+}
+
+/// An MSC operation starts: without `isr-ack` no handler acknowledges.
+#[cfg(not(feature = "isr-ack"))]
+pub(crate) const fn msc_stall_begin() {}
+
+/// The MSC operation of [`msc_stall_begin`] ended.
+#[cfg(feature = "isr-ack")]
+pub(crate) fn msc_stall_end() {
+    if RADIO_UP.load(Ordering::Acquire) {
+        isr_ack::stall_end();
+    }
+}
+
+/// The MSC operation ended: without `isr-ack` nothing to hand back.
+#[cfg(not(feature = "isr-ack"))]
+pub(crate) const fn msc_stall_end() {}
+
 /// Wait up to `us` for the RSM to reach `OFF`, servicing the sequencer and
 /// releasing the warm states [`service_sequencer`] holds, so a RSM parked
 /// in `RXWARM`/`TXWARM` can still be disabled.
@@ -2066,6 +2165,25 @@ fn cca_rssi(duration_us: u32) -> Option<i8> {
     Some(rssi_adjust(quarter >> 2_u32))
 }
 
+/// One CCA window of [`CCA_US`] with the receiver on: `Some(true)` for a
+/// clear channel, `Some(false)` for a busy one (the radio state machine in
+/// `RXFRAME` when the window opens or closes, or a mean energy at or above
+/// `threshold_dbm`), `None` without a valid RSSI reading.
+fn cca_window(threshold_dbm: i8) -> Option<bool> {
+    if receiving_frame() {
+        return Some(false);
+    }
+    let rssi = cca_rssi(CCA_US);
+    if receiving_frame() {
+        return Some(false);
+    }
+    rssi.map(|dbm| dbm < threshold_dbm)
+}
+
+/// The receiver is inside a frame: its sync word was detected
+/// (`RAC.STATUS` `RXFRAME`).
+fn receiving_frame() -> bool { rac_state_raw() == RacState::RxFrame }
+
 /// Whether `VCOTUNING` codes found at the die temperature `calibrated` are
 /// to be searched again at `now` (both in 0.01 °C, [`VCO_RECAL_CENTI_C`]).
 const fn vco_codes_stale(calibrated: i16, now: i16) -> bool { calibrated.abs_diff(now) >= VCO_RECAL_CENTI_C }
@@ -2073,16 +2191,23 @@ const fn vco_codes_stale(calibrated: i16, now: i16) -> bool { calibrated.abs_dif
 /// Age the cached `VCOTUNING` codes of one `direction` (0 RX, 1 TX) of
 /// `fcal` at die temperature `now`: when they are stale against that
 /// direction's stamp, every channel's code of that direction is dropped and
-/// the stamp restarts. The other direction is left alone.
-fn age_vco_direction(fcal: &mut [[u16; 2]; 16], stamps: &mut [i16; 2], direction: usize, now: i16) {
-    let Some(stamp) = stamps.get_mut(direction) else { return };
-    if vco_codes_stale(*stamp, now) {
+/// the stamp restarts. The other direction is left alone. A direction
+/// without a stamp (its codes were found before the sensor's first reading)
+/// takes `now` as its stamp and keeps its codes: they were found within one
+/// conversion period of it.
+fn age_vco_direction(fcal: &mut [[u16; 2]; 16], stamps: &mut [Option<i16>; 2], direction: usize, now: i16) {
+    let Some(slot) = stamps.get_mut(direction) else { return };
+    let Some(stamp) = *slot else {
+        *slot = Some(now);
+        return;
+    };
+    if vco_codes_stale(stamp, now) {
         for channel in fcal.iter_mut() {
             if let Some(code) = channel.get_mut(direction) {
                 *code = 0;
             }
         }
-        *stamp = now;
+        *slot = Some(now);
     }
 }
 
@@ -2768,18 +2893,35 @@ mod tests {
     }
 
     #[test]
+    fn codes_found_before_the_first_temperature_reading_are_kept() {
+        // The radio started before the sensor's first conversion: no
+        // stamps. The first reading stamps each direction on its next
+        // warm-up and drops nothing (EMU_TEMP's 0 K is never a reading).
+        let mut fcal = [[0x1234_u16, 0x5678]; 16];
+        let mut stamps = [None; 2];
+        age_vco_direction(&mut fcal, &mut stamps, 0, 2_500);
+        assert_eq!(stamps, [Some(2_500), None]);
+        age_vco_direction(&mut fcal, &mut stamps, 1, 2_600);
+        assert_eq!(stamps, [Some(2_500), Some(2_600)]);
+        assert!(fcal.iter().all(|&codes| codes == [0x1234, 0x5678]));
+        // From then on the codes age as usual.
+        age_vco_direction(&mut fcal, &mut stamps, 0, 3_000);
+        assert!(fcal.iter().all(|&[rx, tx]| rx == 0 && tx == 0x5678));
+    }
+
+    #[test]
     fn rx_ageing_leaves_the_tx_codes_for_the_imm_ack() {
         let mut fcal = [[0x1234_u16, 0x5678]; 16];
-        let mut stamps = [2_500_i16; 2];
+        let mut stamps = [Some(2_500_i16); 2];
         // An RX warm-up 5 °C later: the RX codes go, the TX codes the
         // interrupt's Imm-Ack uses stay.
         age_vco_direction(&mut fcal, &mut stamps, 0, 3_000);
         assert!(fcal.iter().all(|&[rx, tx]| rx == 0 && tx == 0x5678));
-        assert_eq!(stamps, [3_000, 2_500]);
+        assert_eq!(stamps, [Some(3_000), Some(2_500)]);
         // The task's own TX ages the TX codes.
         age_vco_direction(&mut fcal, &mut stamps, 1, 3_000);
         assert!(fcal.iter().all(|&[rx, tx]| rx == 0 && tx == 0));
-        assert_eq!(stamps, [3_000, 3_000]);
+        assert_eq!(stamps, [Some(3_000), Some(3_000)]);
         // Within 5 °C nothing is dropped.
         fcal = [[0x1111, 0x2222]; 16];
         age_vco_direction(&mut fcal, &mut stamps, 0, 3_499);
@@ -2788,7 +2930,7 @@ mod tests {
         // An unknown direction changes nothing.
         age_vco_direction(&mut fcal, &mut stamps, 2, -27_315);
         assert!(fcal.iter().all(|&codes| codes == [0x1111, 0x2222]));
-        assert_eq!(stamps, [3_000, 3_000]);
+        assert_eq!(stamps, [Some(3_000), Some(3_000)]);
     }
 
     #[test]
@@ -3179,6 +3321,69 @@ mod tests {
         assert_eq!(cca_rssi(CCA_US), None);
     }
 
+    /// `RAC.STATUS` in `RXFRAME` and `AGC.RSSI` at -100 dBm: a weak frame
+    /// is arriving.
+    fn weak_frame_arriving(address: u32, stored: u32) -> u32 {
+        if address == REGS.rac + RAC_STATUS {
+            3 << 24_u32
+        } else if address == 0xB800_C018 {
+            rssi_word(-100)
+        } else {
+            stored
+        }
+    }
+
+    /// `AGC.RSSI` at -100 dBm; `RAC.STATUS` reaches `RXFRAME` (a sync word)
+    /// after the first reading of the window.
+    fn sync_inside_the_window(address: u32, stored: u32) -> u32 {
+        if address == 0xB800_C018 {
+            RSSI_READS.set(RSSI_READS.get().strict_add(1));
+            rssi_word(-100)
+        } else if address == REGS.rac + RAC_STATUS && RSSI_READS.get() > 0 {
+            3 << 24_u32
+        } else if address == REGS.rac + RAC_STATUS {
+            2 << 24_u32
+        } else {
+            stored
+        }
+    }
+
+    /// `AGC.RSSI` at -100 dBm, `RAC.STATUS` in `RXSEARCH`: a quiet channel.
+    fn quiet_search(address: u32, stored: u32) -> u32 {
+        if address == REGS.rac + RAC_STATUS {
+            2 << 24_u32
+        } else if address == 0xB800_C018 {
+            rssi_word(-100)
+        } else {
+            stored
+        }
+    }
+
+    #[test]
+    fn cca_is_busy_while_a_frame_is_arriving() {
+        // RAIL's CSMA: busy while the radio is actively receiving, whatever
+        // the energy. A -100 dBm frame past its sync word is not cut off.
+        mock::reset();
+        mock::hook(weak_frame_arriving);
+        assert_eq!(cca_window(DEFAULT_CCA_THRESHOLD_DBM), Some(false));
+        // A sync word inside the window: busy at its end.
+        mock::reset();
+        RSSI_READS.set(0);
+        mock::hook(sync_inside_the_window);
+        assert_eq!(cca_window(DEFAULT_CCA_THRESHOLD_DBM), Some(false));
+        // The same energy while searching: clear.
+        mock::reset();
+        mock::hook(quiet_search);
+        assert_eq!(cca_window(DEFAULT_CCA_THRESHOLD_DBM), Some(true));
+        // Energy at the threshold while searching: busy, as before.
+        mock::hook(steady);
+        assert_eq!(cca_window(-60), Some(false));
+        assert_eq!(cca_window(-59), Some(true));
+        // No reading: undecided.
+        mock::hook(invalid);
+        assert_eq!(cca_window(DEFAULT_CCA_THRESHOLD_DBM), None);
+    }
+
     #[test]
     #[cfg(feature = "efr32mg24-pa20")]
     fn whole_dbm_requests_select_rail_s_pa_settings() {
@@ -3205,13 +3410,13 @@ mod tests {
         // The restart ages the RX codes with the temperature that made it
         // due: re-stamped, so the next check with that reading is not due.
         let mut fcal = [[0x55_u16; 2]; 16];
-        let mut stamps = [2_000_i16, 2_000];
+        let mut stamps = [Some(2_000_i16), Some(2_000)];
         let now = 2_600;
-        assert!(rx_recal_due(true, stamps[0], now));
+        assert!(rx_recal_due(true, 2_000, now));
         age_vco_direction(&mut fcal, &mut stamps, 0, now);
-        assert_eq!(stamps, [now, 2_000]);
+        assert_eq!(stamps, [Some(now), Some(2_000)]);
         assert!(fcal.iter().all(|codes| codes == &[0, 0x55]));
-        assert!(!rx_recal_due(true, stamps[0], now));
+        assert!(stamps[0].is_some_and(|stamp| !rx_recal_due(true, stamp, now)));
     }
 
     #[test]
