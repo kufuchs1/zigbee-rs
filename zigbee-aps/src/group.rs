@@ -4,8 +4,15 @@
 //! arrives addressed to a group, the APS layer delivers it to each endpoint
 //! that is a member of that group.
 
+/// Maximum number of groups in the table (coordinator NCP).
+///
+/// 26, the multicast table of the stock `EmberZNet` NCP
+/// (`SL_ZIGBEE_MULTICAST_TABLE_SIZE`), which a host fills with every group
+/// its coordinator endpoints belong to.
+#[cfg(feature = "ncp-capacity")]
+pub const MAX_GROUPS: usize = 26;
 /// Maximum number of groups in the table.
-#[cfg(feature = "router")]
+#[cfg(all(feature = "router", not(feature = "ncp-capacity")))]
 pub const MAX_GROUPS: usize = 16;
 /// Maximum number of groups in the table.
 #[cfg(not(feature = "router"))]
@@ -140,6 +147,10 @@ impl Table {
         }
         true
     }
+
+    /// Keep the first `len` groups and drop the rest.
+    #[inline]
+    pub fn truncate(&mut self, len: usize) { self.groups.truncate(len); }
 }
 
 impl Default for Table {

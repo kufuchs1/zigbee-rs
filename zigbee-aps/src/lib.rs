@@ -112,11 +112,26 @@ pub const PROFILE_WILDCARD: u16 = 0xFFFF;
 // ── Table sizes and timing ──────────────────────────────────────
 
 /// Maximum entries in APS duplicate rejection table.
-#[cfg(feature = "router")]
+///
+/// A coordinator NCP (`ncp-capacity`) accepts the transactions of a whole
+/// network inside one `apsDuplicateRejectionTimeout`: 64 entries, as the
+/// stock `EmberZNet` NCP (`SL_ZIGBEE_APS_DUPLICATE_REJECTION_MAX_ENTRIES`),
+/// so a retry whose acknowledgement was lost is still recognised after 63
+/// other transactions (12 bytes each).
+#[cfg(all(feature = "ncp-capacity", not(feature = "ncp-capacity-compact")))]
+const APS_DUP_TABLE_SIZE: usize = 64;
+/// Maximum entries in APS duplicate rejection table (compact coordinator
+/// NCP).
+#[cfg(feature = "ncp-capacity-compact")]
+const APS_DUP_TABLE_SIZE: usize = 32;
+/// Maximum entries in APS duplicate rejection table (router).
+#[cfg(all(feature = "router", not(feature = "ncp-capacity")))]
 const APS_DUP_TABLE_SIZE: usize = 16;
-/// Maximum entries in APS duplicate rejection table.
+/// Maximum entries in APS duplicate rejection table (end device).
 #[cfg(not(feature = "router"))]
 const APS_DUP_TABLE_SIZE: usize = 4;
+/// Entries of the APS duplicate-rejection table.
+pub const APS_DUP_TABLE_CAPACITY: usize = APS_DUP_TABLE_SIZE;
 
 /// Maximum entries in outbound APS ACK tracking table.
 ///

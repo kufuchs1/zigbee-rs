@@ -8023,6 +8023,30 @@ mod tests {
         assert!(!aps.is_aps_duplicate(0x1234, 1), "expired without age_dup_table");
     }
 
+    /// Every slot of the duplicate-rejection table holds a transaction until
+    /// it expires: the first of `APS_DUP_TABLE_CAPACITY` accepted
+    /// transactions is still rejected as a duplicate after all the others,
+    /// and one more evicts the oldest (64 on the coordinator NCP, as the
+    /// stock `EmberZNet` NCP).
+    #[test]
+    #[cfg(feature = "router")]
+    fn duplicate_table_remembers_its_full_capacity() {
+        let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
+        #[cfg(all(feature = "ncp-capacity", not(feature = "ncp-capacity-compact")))]
+        assert_eq!(crate::APS_DUP_TABLE_CAPACITY, 64);
+        let capacity = (0x1000_u16..).take(crate::APS_DUP_TABLE_CAPACITY);
+        for (source, counter) in capacity.clone().zip(0_u8..) {
+            assert!(!aps.is_aps_duplicate(source, counter));
+            advance_aps_clock(&mut aps, 1);
+        }
+        for (source, counter) in capacity.zip(0_u8..) {
+            assert!(aps.is_aps_duplicate(source, counter), "0x{source:04X} is remembered");
+        }
+        let next = assert_ok!(u16::try_from(crate::APS_DUP_TABLE_CAPACITY));
+        assert!(!aps.is_aps_duplicate(0x1000 + next, 0xEE), "a new transaction");
+        assert!(!aps.is_aps_duplicate(0x1000, 0), "the oldest entry made room");
+    }
+
     /// R22 §2.2.4.1.2: a group-addressed frame is discarded unless a local
     /// endpoint is a member; members are reported for fan-out.
     #[test]

@@ -41,12 +41,27 @@ pub(crate) const APPLICATION_KEY_RESERVATION: u32 = 0x400;
 /// [`Error::Full`].
 pub const MAX_PERSISTED_APPLICATION_KEYS: usize = ncp_capacity(MAX_KEY_TABLE_ENTRIES, 32);
 
+/// Groups one APS-table snapshot persists: the group table's capacity, at
+/// most 16.
+///
+/// The coordinator NCP's group table holds 26 (`zigbee_aps` `MAX_GROUPS`,
+/// the stock NCP's multicast table). Its record keeps the bound of 16 that
+/// every earlier image wrote and reads: 26 groups do not fit a 2 KiB slot
+/// next to 32 bindings and 32 application keys, and an earlier image refuses
+/// a record with more than 16 groups as corrupt, so going back to it must
+/// never find one. A capture therefore persists the first 16 groups and
+/// leaves the rest in RAM; an NCP's host subscribes all of its groups again
+/// after every reset (bellows: `setMulticastTableEntry` for each group of
+/// the coordinator's endpoints at start-up), so nothing depends on the rest
+/// surviving a reset.
+pub const MAX_PERSISTED_GROUPS: usize = if MAX_GROUPS < 16 { MAX_GROUPS } else { 16 };
+
 /// Largest encoded APS table snapshot for the selected role feature set.
 pub const MAX_ENCODED_APS_TABLES_LEN: usize = 8
     + 1
     + MAX_BINDING_ENTRIES * BINDING_ENTRY_LEN
     + 1
-    + MAX_GROUPS * GROUP_ENTRY_MAX_LEN
+    + MAX_PERSISTED_GROUPS * GROUP_ENTRY_MAX_LEN
     + 1
     + MAX_PERSISTED_APPLICATION_KEYS * APPLICATION_KEY_ENTRY_LEN;
 
@@ -90,7 +105,7 @@ const _: () = assert!(
 );
 const _: () = assert!(APS_TABLE_JOURNAL_SLOT_SIZE.is_multiple_of(READBACK_CHUNK), "chunks tile a slot");
 const _: () = assert!(
-    MAX_BINDING_ENTRIES <= 0xFF && MAX_GROUPS <= 0xFF && MAX_PERSISTED_APPLICATION_KEYS <= 0xFF,
+    MAX_BINDING_ENTRIES <= 0xFF && MAX_PERSISTED_GROUPS <= 0xFF && MAX_PERSISTED_APPLICATION_KEYS <= 0xFF,
     "the table counts fit their count bytes"
 );
 
@@ -201,6 +216,7 @@ impl PersistentApsTables {
         // GPEP memberships are owned and restored by the GP Proxy Table.
         #[cfg(feature = "green-power")]
         snapshot.groups.remove_all_groups(zigbee_gp::GP_ENDPOINT);
+        snapshot.groups.truncate(MAX_PERSISTED_GROUPS);
         snapshot.validate()?;
         Ok(snapshot)
     }
@@ -241,6 +257,7 @@ impl PersistentApsTables {
         // GPEP memberships are owned and restored by the GP Proxy Table.
         #[cfg(feature = "green-power")]
         self.groups.remove_all_groups(zigbee_gp::GP_ENDPOINT);
+        self.groups.truncate(MAX_PERSISTED_GROUPS);
         self.application_keys.clear();
         self.validate()?;
         for entry in security.key_table().iter().filter(|entry| entry.key_type == ApsKeyType::ApplicationLinkKey) {
@@ -298,7 +315,7 @@ impl PersistentApsTables {
         }
 
         let group_count = usize::from(reader.byte()?);
-        if group_count > MAX_GROUPS {
+        if group_count > MAX_PERSISTED_GROUPS {
             return Err(Error::Corrupt);
         }
         for _ in 0..group_count {
@@ -495,6 +512,9 @@ impl PersistentApsTables {
             }
         }
 
+        if self.groups.len() > MAX_PERSISTED_GROUPS {
+            return Err(Error::Corrupt);
+        }
         for group in self.groups.groups() {
             if group.endpoint_list.is_empty() {
                 return Err(Error::Corrupt);
@@ -1231,6 +1251,7 @@ mod tests {
         MAX_ENDPOINTS_PER_GROUP,
         MAX_GROUPS,
         MAX_PERSISTED_APPLICATION_KEYS,
+        MAX_PERSISTED_GROUPS,
         PersistentApplicationLinkKey,
         PersistentApsTables,
         RECORD_COMMIT,
@@ -1242,9 +1263,10 @@ mod tests {
         Ram,
         binding,
         crc32,
+        group,
     };
     #[cfg(feature = "green-power")]
-    use super::{group, security};
+    use super::security;
     use crate::flash_source_guard::StaticSourceGuard;
     use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
     use std::{env, fs};
@@ -1785,7 +1807,7 @@ mod tests {
             };
             assert_eq!(tables.bindings.add(entry), Ok(()));
         }
-        for (_, group) in (0..MAX_GROUPS).zip(0x2000_u16..) {
+        for (_, group) in (0..MAX_PERSISTED_GROUPS).zip(0x2000_u16..) {
             for (_, endpoint) in (0..MAX_ENDPOINTS_PER_GROUP).zip(1_u8..) {
                 assert!(tables.groups.add_group(group, endpoint));
             }
@@ -1806,6 +1828,36 @@ mod tests {
         }
         assert_eq!(tables.validate(), Ok(()));
         tables
+    }
+
+    /// A full group table (26 groups on the coordinator NCP) persists its
+    /// first 16 groups: the record is the one a 16-group table encodes, which
+    /// every earlier image reads, and it loads back as those 16 groups.
+    #[test]
+    fn a_capture_persists_at_most_sixteen_groups() {
+        assert_eq!(MAX_PERSISTED_GROUPS, MAX_GROUPS.min(16));
+        let mut live = group::Table::new();
+        let mut first = group::Table::new();
+        for (index, address) in (0..MAX_GROUPS).zip(0x3000_u16..) {
+            assert!(live.add_group(address, 1));
+            if index < MAX_PERSISTED_GROUPS {
+                assert!(first.add_group(address, 1));
+            }
+        }
+        let bindings = binding::Table::new();
+        let captured = assert_ok!(PersistentApsTables::capture(EPID, &bindings, &live));
+        let expected = assert_ok!(PersistentApsTables::capture(EPID, &bindings, &first));
+        assert_eq!(captured.groups().len(), MAX_PERSISTED_GROUPS);
+        let mut encoded = [0_u8; MAX_ENCODED_APS_TABLES_LEN];
+        let mut reference = [0_u8; MAX_ENCODED_APS_TABLES_LEN];
+        let len = captured.encode(&mut encoded);
+        assert_eq!(len, expected.encode(&mut reference));
+        assert_eq!(encoded, reference, "the record of the first 16 groups");
+        let stored = assert_some!(encoded.get(..len), "the record's payload");
+        assert_eq!(assert_ok!(PersistentApsTables::decode(stored)), expected);
+        let mut journal = open_journal(MockFlash::new());
+        assert_ok!(journal.store(&captured));
+        assert_eq!(assert_some!(assert_ok!(journal.load()), "a stored snapshot"), expected);
     }
 
     /// A default journal on `flash`.
