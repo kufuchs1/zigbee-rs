@@ -1428,6 +1428,14 @@ impl<M: MacDriver> ApsLayer<M> {
         false
     }
 
+    /// Whether an unfragmented transaction (`src_addr`, `aps_counter`) is
+    /// in the duplicate-rejection table, without recording it.
+    #[inline]
+    #[must_use = "the table is only read"]
+    pub fn is_known_duplicate(&self, src_addr: u16, aps_counter: u8) -> bool {
+        self.find_duplicate(src_addr, aps_counter, false).is_some()
+    }
+
     /// Inspect a received forwarding change without authorizing transmission.
     #[cfg(feature = "router")]
     #[inline]

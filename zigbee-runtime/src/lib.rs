@@ -4580,6 +4580,11 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
             self.complete_local_data_lifecycle_replay().await;
         }
 
+        // Back-pressure from the host queue: an acknowledged frame the queue
+        // could not take is left unacknowledged, so its sender retries it.
+        #[cfg(feature = "host-passthrough")]
+        self.host_passthrough_admits(aps_frame, src).then_some(())?;
+
         // APS decryption buffer (for APS-secured frames like Transport Key)
         // SAFETY: `&mut self` makes this receive the only user of the APS
         // decryption scratch.
@@ -4646,12 +4651,15 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
         // Attributes (e.g. Basic Manufacturer/Model) until the ZHA
         // interview times out, leaving the device as `unk_manufacturer /
         // unk_model` with empty endpoints. Spec: APS sub-layer ACKs precede any
-        // application-level response (ZB R22 §2.2.5.1).
-        self.send_pending_aps_ack_if_ready().await;
+        // application-level response (ZB R22 §2.2.5.1). A network
+        // co-processor acknowledges only what its host can take
+        // (`host_passthrough_deliver`).
         #[cfg(feature = "host-passthrough")]
-        if self.host_passthrough_capture(&aps_indication, indication, src, nwk_security) {
+        if self.host_passthrough_deliver(&aps_indication, indication, src, nwk_security).await {
             return None;
         }
+        #[cfg(not(feature = "host-passthrough"))]
+        self.send_pending_aps_ack_if_ready().await;
 
         if dst_ep == 0x00 {
             return self

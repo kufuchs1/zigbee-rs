@@ -1237,6 +1237,8 @@ fn stage_record(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "green-power")]
+    use super::security;
     use super::{
         APS_TABLE_JOURNAL_SECTOR_SIZE,
         APS_TABLE_JOURNAL_SLOT_SIZE,
@@ -1265,8 +1267,6 @@ mod tests {
         crc32,
         group,
     };
-    #[cfg(feature = "green-power")]
-    use super::security;
     use crate::flash_source_guard::StaticSourceGuard;
     use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
     use std::{env, fs};
