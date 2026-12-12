@@ -71,10 +71,16 @@ time-driver = ["dep:embassy-time-driver", "dep:embassy-time-queue-utils"]
 # interrupt handler, so firmware builds need `rt` too (host tests do not).
 # End-device images leave it off.
 isr-ack = []
-# Interrupt-driven USART0 host link (`usart::host`): receive and transmit
-# rings serviced by the `USART0_RX` / `USART0_TX` handlers, for network
-# co-processor images. Defines both handlers, so firmware builds need `rt`.
+# USART0 host link (`usart::host`) for network co-processor images: an
+# LDMA receiver (channel 0) and an LDMA transmitter (channel 1), woken by
+# the `USART0_RX` idle and `LDMA` handlers, with the host's XON/XOFF at a byte
+# boundary. Defines the `USART0_RX`, `USART0_TX` and `LDMA` handlers, so
+# firmware builds need `rt`.
 usart0-host = []
+# With `usart0-host`: the earlier interrupt-driven transmitter (one
+# `USART0_TX` interrupt per byte) instead of LDMA channel 1, as an A/B
+# fallback. XON/XOFF is honoured at a byte boundary either way.
+uart-tx-irq = ["usart0-host"]
 
 [dependencies]
 cortex-m = { workspace = true }

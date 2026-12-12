@@ -10,17 +10,19 @@
 //!
 //! Ownership: [`Ldma`] is the whole controller: 8 channels and the 8
 //! `SYNCTRIG` bits that SYNC descriptors and software share. Its only user
-//! is the host UART receiver (`usart::host`, feature
-//! `usart0-host`), which takes channel [`HOST_RX_CHANNEL`] and `SYNCTRIG`
-//! bits 0..=3. Another user would have to split the token first. The
-//! register map and the descriptor builders are only compiled for it (and
-//! for the tests).
+//! is the host UART (`usart::host`, feature `usart0-host`): the receiver
+//! takes channel [`HOST_RX_CHANNEL`] and `SYNCTRIG` bits 0..=3, the
+//! transmitter channel [`HOST_TX_CHANNEL`]. Another user would have to split
+//! the token first. The register map and the descriptor builders are only
+//! compiled for it (and for the tests).
 
 #[cfg(all(feature = "usart0-host", target_arch = "arm", target_os = "none"))]
 use core::ptr;
 
 /// The channel of the host UART receiver.
 pub const HOST_RX_CHANNEL: u32 = 0;
+/// The channel of the host UART transmitter (unused with `uart-tx-irq`).
+pub const HOST_TX_CHANNEL: u32 = 1;
 
 /// Secure-alias base of the LDMA (`LDMA_S_BASE`, all three dies).
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
@@ -89,6 +91,10 @@ pub(crate) const CH_LINK: u32 = 0x14;
 /// the same on the three dies.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const REQSEL_USART0_RXDATAV: u32 = 4 << 16;
+/// `LDMAXBAR_CH_REQSEL`: USART0 (`SOURCESEL` 4) `TXBL` (`SIGSEL` 2): the
+/// transmit buffer has room.
+#[cfg(any(test, all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")))]
+pub(crate) const REQSEL_USART0_TXBL: u32 = (4 << 16) | 2;
 
 /// `CTRL.STRUCTTYPE` SYNC.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
@@ -105,10 +111,16 @@ pub(crate) const MAX_XFER: usize = 2048;
 /// `CTRL.SRCINC` NONE: the source is a register.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_SRCINC_NONE: u32 = 3 << 24;
+/// `CTRL.DSTINC` NONE: the destination is a register.
+#[cfg(any(test, all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")))]
+const CTRL_DSTINC_NONE: u32 = 3 << 28;
 /// `CTRL.DONEIEN`: raise the channel's `IF.DONE` when the descriptor is
 /// done.
 #[cfg(all(feature = "usart0-host", any(test, all(target_arch = "arm", target_os = "none"))))]
-const CTRL_DONEIEN: u32 = 1 << 20;
+const CTRL_DONEIEN: u32 = CTRL_DONEIEN_BIT;
+/// The `CTRL.DONEIEN` bit (bit 20).
+#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+const CTRL_DONEIEN_BIT: u32 = 1 << 20;
 /// `LINK.LINK`: load the descriptor at the link address next.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const LINK_LINK: u32 = 1 << 1;
@@ -170,6 +182,17 @@ pub(crate) const fn p2m_bytes(src: u32, dst: u32, count: usize, link: u32) -> De
     assert!(count >= 1 && count <= MAX_XFER, "XFERCNT holds 1..=2048 transfers");
     let xfercnt: u32 = count.strict_sub(1).saturating_cast();
     [(xfercnt << CTRL_XFERCNT_SHIFT) | CTRL_SRCINC_NONE, src, dst, (link & !3) | LINK_LINK]
+}
+
+/// Memory-to-peripheral byte transfer with its done interrupt (GSDK
+/// `LDMA_DESCRIPTOR_SINGLE_M2P_BYTE`): `count` bytes from `src..` to the
+/// register `dst`, one byte per request (`BLOCKSIZE` UNIT1, `REQMODE`
+/// BLOCK), then stop (no link).
+#[cfg(any(test, all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")))]
+pub(crate) const fn m2p_bytes(src: u32, dst: u32, count: usize) -> Descriptor {
+    assert!(count >= 1 && count <= MAX_XFER, "XFERCNT holds 1..=2048 transfers");
+    let xfercnt: u32 = count.strict_sub(1).saturating_cast();
+    [(xfercnt << CTRL_XFERCNT_SHIFT) | CTRL_DSTINC_NONE | CTRL_DONEIEN_BIT, src, dst, 0]
 }
 
 /// `descriptor` with its done interrupt enabled (`CTRL.DONEIEN`): the
@@ -265,12 +288,14 @@ mod tests {
         LINKLOAD,
         REQDIS,
         REQSEL_USART0_RXDATAV,
+        REQSEL_USART0_TXBL,
         Register,
         SYNCHWEN,
         SYNCSWCLR,
         SYNCSWSET,
         ch,
         channel,
+        m2p_bytes,
         p2m_bytes,
         sync,
     };
@@ -299,8 +324,10 @@ mod tests {
         assert_eq!(xbar_reqsel(0), 0x4);
         #[cfg(feature = "efr32mg24")]
         assert_eq!(xbar_reqsel(1).strict_sub(xbar_reqsel(0)), 4);
-        // _LDMAXBAR_CH_REQSEL_SOURCESEL_USART0 = 4, SIGSEL_USART0RXDATAV = 0.
+        // _LDMAXBAR_CH_REQSEL_SOURCESEL_USART0 = 4, SIGSEL_USART0RXDATAV = 0,
+        // SIGSEL_USART0TXBL = 2 (efr32mg24_ldmaxbar_defines.h).
         assert_eq!(REQSEL_USART0_RXDATAV, 0x0004_0000);
+        assert_eq!(REQSEL_USART0_TXBL, 0x0004_0002);
     }
 
     #[test]
@@ -314,5 +341,9 @@ mod tests {
         // dies).
         let gate = sync(0, 0x08, 0x01, 0x01, 0x2000_0020);
         assert_eq!(gate, [0x9, 0x0800, 0x0101, 0x2000_0022]);
+        // LDMA_DESCRIPTOR_SINGLE_M2P_BYTE: xferCnt 99, doneIfs (bit 20),
+        // srcInc ONE (0), size BYTE (0), dstInc NONE (3 at bit 28), no link.
+        let transmit = m2p_bytes(0x2000_3000, 0x4005_C03C, 100);
+        assert_eq!(transmit, [0x3010_0630, 0x2000_3000, 0x4005_C03C, 0]);
     }
 }

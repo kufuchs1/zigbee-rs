@@ -143,9 +143,11 @@ fi
 # RAIL_OFF_*: the opt-outs of the RAIL run-time behaviours, alone and all.
 RAIL_OFF_A=efr32mg24-pa20,isr-ack,peak-cca,no-pga-cal,no-temp-restart
 RAIL_OFF_B=efr32mg24-pa20,hfxo-38m4hz,keep-lpmodedis,no-hfxo-tx,fixed-lo-delay
+# `uart-tx-irq`: the A/B fallback of the host link's LDMA transmitter.
 for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,gsdk450-agc efr32mg24-pa20,isr-ack \
     efr32mg24-pa20,hfxo-39mhz $RAIL_OFF_A $RAIL_OFF_B efr32mg24-pa20,gsdk450-agc,rail-runtime-off \
-    efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE"; do
+    efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE" \
+    efr32mg24-pa20,hfxo-38m4hz,uart-tx-irq; do
     run cargo test -p efr32s2-hal --features "$set"
 done
 # The MAC backend's host tests: ACK filter, error mapping, SE TRNG errors,
@@ -158,6 +160,7 @@ run cargo test -p zigbee-mac --features "efr32mg24,soft-aes,efr32s2-hal/efr32mg2
 
 # ---- EFR32MG24 on the target ----------------------------------------------
 run cargo build -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
+run cargo build -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,uart-tx-irq"
 run cargo build -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
 run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
 run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
@@ -178,11 +181,12 @@ done
 for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,gsdk450-agc efr32mg24-pa20,isr-ack \
     efr32mg24-pa20,hfxo-39mhz $RAIL_OFF_A $RAIL_OFF_B efr32mg24-pa20,gsdk450-agc,rail-runtime-off \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE" \
-    efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack efr32mg24-pa10,hfxo-39mhz; do
+    efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack efr32mg24-pa10,hfxo-39mhz efr32mg24-pa20,hfxo-38m4hz,uart-tx-irq; do
     run cargo clippy -p efr32s2-hal --all-targets --features "$set"
 done
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,gsdk450-agc"
+run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,uart-tx-irq"
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,rail-runtime-off"
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,gsdk450-agc,rail-runtime-off"
 run cargo clippy -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
