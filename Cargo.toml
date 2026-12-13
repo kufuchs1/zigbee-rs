@@ -138,5 +138,6 @@ single_call_fn = { level = "allow", priority = 2 }
 # AES-MMO big endian.
 little_endian_bytes = { level = "allow", priority = 2 }
 big_endian_bytes = { level = "allow", priority = 2 }
-# Fires in defmt's macro expansions.
+# Kept equal to nrf-ll's table, where it serves defmt's macro expansions;
+# inert here (no defmt, and indexing_slicing is denied).
 missing_asserts_for_indexing = { level = "allow", priority = 2 }
