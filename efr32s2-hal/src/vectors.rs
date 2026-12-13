@@ -22,10 +22,19 @@
 //! mask the deferred wake (`BASEPRI`), and the others never run while one is
 //! in progress unless something already failed.
 //!
-//! The copies are in writable SRAM and no MPU region protects them: a stray
-//! write from task code corrupts a handler or a vector silently (in flash it
-//! would have faulted). This is an accepted risk; an MPU region is not
-//! programmed until it is validated on silicon.
+//! The copies are in SRAM, which the program writes. Once `__pre_init` has
+//! made them, an image protects them with the MPU ([`crate::mpu`]): the RAM
+//! code and the vector copy become one read-only, executable region, every
+//! other RAM byte read-write and execute-never. A stray write to a handler or
+//! a vector then faults instead of corrupting it silently, and a jump into
+//! data RAM faults instead of running it. Nothing writes the vector copy
+//! after `__pre_init`: no handler is installed at run time (cortex-m-rt and
+//! the executor only read VTOR's table).
+//!
+//! With `flash-isr` the HAL's other RAM routines (the flash driver's erase
+//! and program loops, the sleep's `WFI`: `.ram_code`) still run from RAM,
+//! in a section of their own that this module's `__pre_init` copies too, so
+//! that the MPU can make them the only executable RAM there.
 //!
 //! [`active_table`] is the table VTOR must point at, for an image that sets
 //! VTOR itself (behind a bootloader).
@@ -61,6 +70,30 @@ unsafe extern "C" {
     /// The RAM copy of the vector table (`ram-isr.x`).
     static __ram_vector_table: u32;
 }
+
+// With `flash-isr`: runs from `Reset` before `.data`/`.bss` are
+// initialised, so it touches no static, and copies the HAL's RAM routines
+// (`.ram_code`, `__sicopy_code` to `__sram_code..__ecopy_code`) by words.
+#[cfg(all(ram_code, not(ram_isr)))]
+core::arch::global_asm!(
+    ".section .text.__pre_init,\"ax\",%progbits",
+    ".global __pre_init",
+    ".type __pre_init,%function",
+    ".thumb_func",
+    "__pre_init:",
+    "ldr r0, =__sram_code",
+    "ldr r1, =__ecopy_code",
+    "ldr r2, =__sicopy_code",
+    "0:",
+    "cmp r1, r0",
+    "beq 1f",
+    "ldm r2!, {{r3}}",
+    "stm r0!, {{r3}}",
+    "b 0b",
+    "1:",
+    "bx lr",
+    ".size __pre_init, . - __pre_init",
+);
 
 // Runs from `Reset` before `.data`/`.bss` are initialised, so it touches no
 // static: it copies `.ram_isr` (`__siram_isr` to `__sram_isr..__eram_isr`)

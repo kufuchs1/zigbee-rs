@@ -458,7 +458,8 @@ fn verify(offset: u32, bytes: &[u8]) -> Result<(), Error> {
 /// Erase the page at flash offset `offset` (runs from RAM). With `unmask`,
 /// interrupts are unmasked right after the erase command ([`radio_quiet`]).
 #[inline(never)]
-#[cfg_attr(target_arch = "arm", unsafe(link_section = ".data.ram_code"))]
+#[cfg_attr(ram_code, unsafe(link_section = ".ram_code"))]
+#[cfg_attr(all(target_arch = "arm", not(ram_code)), unsafe(link_section = ".data.ram_code"))]
 fn erase_page_ram(offset: u32, unmask: bool) -> Result<(), Error> {
     let was_locked = MSC_STATUS.read() & MSC_STATUS_REGLOCK != 0;
     MSC_LOCK.write(MSC_LOCK_LOCKKEY_UNLOCK);
@@ -489,7 +490,8 @@ fn erase_page_ram(offset: u32, unmask: bool) -> Result<(), Error> {
 /// in one burst (runs from RAM). With `unmask`, interrupts are unmasked
 /// right after the first word started the burst ([`radio_quiet`]).
 #[inline(never)]
-#[cfg_attr(target_arch = "arm", unsafe(link_section = ".data.ram_code"))]
+#[cfg_attr(ram_code, unsafe(link_section = ".ram_code"))]
+#[cfg_attr(all(target_arch = "arm", not(ram_code)), unsafe(link_section = ".data.ram_code"))]
 fn program_burst_ram(offset: u32, bytes: &[u8], unmask: bool) -> Result<(), Error> {
     let was_locked = MSC_STATUS.read() & MSC_STATUS_REGLOCK != 0;
     MSC_LOCK.write(MSC_LOCK_LOCKKEY_UNLOCK);
@@ -536,7 +538,8 @@ fn program_burst_ram(offset: u32, bytes: &[u8], unmask: bool) -> Result<(), Erro
 
 /// Wait until the MSC is idle; its error bits then (runs from RAM).
 #[inline(never)]
-#[cfg_attr(target_arch = "arm", unsafe(link_section = ".data.ram_code"))]
+#[cfg_attr(ram_code, unsafe(link_section = ".ram_code"))]
+#[cfg_attr(all(target_arch = "arm", not(ram_code)), unsafe(link_section = ".data.ram_code"))]
 fn wait_series2_ready_ram() -> Result<(), Error> {
     for _attempt in 0..PROGRAM_TIMEOUT {
         let status = MSC_STATUS.read();

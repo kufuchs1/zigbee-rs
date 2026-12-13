@@ -47,6 +47,7 @@ pub mod gpio;
 pub mod i2c;
 pub mod ldma;
 mod mmio;
+pub mod mpu;
 pub mod peripherals;
 pub mod power;
 pub mod radio;

@@ -1,6 +1,7 @@
 # The portable Zigbee PRO stack and its EFR32MG24 support. Every crate is a
 # member; the default members are the host-tested ones. `efr32s2-hal` needs
-# a chip feature and is checked on its own (ci/check.sh):
+# a chip feature and is checked on its own, `tools/qemu-mpu` is a
+# Cortex-M33 image for QEMU (ci/check.sh):
 #   cargo test -p efr32s2-hal --features efr32mg24-pa20,hfxo-38m4hz
 #   cargo clippy -p efr32s2-hal --target thumbv8m.main-none-eabihf --features ...
 # Test each package with its own feature set (`-p`, never several packages
@@ -24,6 +25,7 @@ members = [
     "tests",
     "efr32s2-hal",
     "tools/efr32-gbl",
+    "tools/qemu-mpu",
 ]
 default-members = [
     "zigbee-types",
@@ -52,6 +54,7 @@ repository = "https://github.com/kufuchs1/zigbee-rs"
 [workspace.dependencies]
 aes = { git = "https://github.com/RustCrypto/block-ciphers", branch = "master", default-features = false }
 cortex-m = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
+cortex-m-rt = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
 critical-section = { git = "https://github.com/rust-embedded/critical-section", branch = "main" }
 embassy-futures = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
 embassy-time = { git = "https://github.com/embassy-rs/embassy", branch = "main" }
@@ -87,6 +90,8 @@ inout = { git = "https://github.com/RustCrypto/utils", branch = "master" }
 typenum = { git = "https://github.com/paholg/typenum", branch = "main" }
 cortex-m = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
 cortex-m-macros = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
+cortex-m-rt = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
+cortex-m-rt-macros = { git = "https://github.com/rust-embedded/cortex-m", branch = "main" }
 critical-section = { git = "https://github.com/rust-embedded/critical-section", branch = "main" }
 embedded-hal = { git = "https://github.com/rust-embedded/embedded-hal", branch = "master" }
 embedded-hal-async = { git = "https://github.com/rust-embedded/embedded-hal", branch = "master" }

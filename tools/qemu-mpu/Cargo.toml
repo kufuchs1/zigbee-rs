@@ -1,0 +1,31 @@
+[package]
+name = "efr32s2-qemu-mpu"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "QEMU test image (mps2-an505, Cortex-M33) of efr32s2-hal's MPU protection of the RAM handlers and vector table"
+publish = false
+autobins = false
+
+# An image for thumbv8m.main-none-eabihf only (not a default member): the
+# HAL with `rt` (its `__pre_init`, `efr32s2-ram-isr.x` and vector table, as
+# the PMG24 image links them) on QEMU's Cortex-M33, whose MPU is the
+# ARMv8-M PMSAv8 one of the EFR32MG24. ci/check.sh builds and runs it:
+#   cargo build -p efr32s2-qemu-mpu --release --target thumbv8m.main-none-eabihf
+#   qemu-system-arm -machine mps2-an505 -cpu cortex-m33 -nographic \
+#     -semihosting-config enable=on,target=native -kernel <the ELF>
+[[bin]]
+name = "efr32s2-qemu-mpu"
+path = "src/main.rs"
+test = false
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The HAL's deferred wake (`SW0`) takes a critical section.
+cortex-m = { workspace = true, features = ["critical-section-single-core"] }
+cortex-m-rt = { workspace = true, features = ["device"] }
+efr32s2-hal = { path = "../../efr32s2-hal", features = ["efr32mg24-pa20", "rt"] }

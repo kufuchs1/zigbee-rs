@@ -170,7 +170,8 @@ pub fn die_temperature_centi_celsius() -> Option<i16> { temperature_reading(EMU_
 /// `WFI` executed from SRAM (GSDK xG22 `ramWFI`), plus the post-wake
 /// settle loop GSDK runs when `DHCSR.C_DEBUGEN` is set.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-#[unsafe(link_section = ".data.efr32s2_ram_wfi")]
+#[cfg_attr(ram_code, unsafe(link_section = ".ram_code"))]
+#[cfg_attr(not(ram_code), unsafe(link_section = ".data.efr32s2_ram_wfi"))]
 #[inline(never)]
 extern "C" fn ram_wfi() {
     // SAFETY: `DSB`, `WFI`, a load of the always-readable `DHCSR` and a

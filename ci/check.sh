@@ -11,7 +11,8 @@
 #
 # Every package takes the owner's lint table from the workspace through its
 # manifest ([lints] workspace = true); Clippy runs once per package in
-# OPTED_IN and again for the HAL's chip feature sets and the image target.
+# OPTED_IN and again for the HAL's chip feature sets and the image target
+# (and on the QEMU MPU test image, which only builds for it).
 # Like nrf-ll's ci/check.sh, it does not run `cargo update`: the repository
 # commits no Cargo.lock, so a fresh checkout (CI) resolves the newest commit
 # of every dependency's branch, and a local, git-ignored Cargo.lock keeps
@@ -169,6 +170,22 @@ run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,soft-aes"
 run cargo build -p zigbee-runtime --target $THUMB --no-default-features --features "$NCP_RUNTIME_ALL"
 run cargo build -p router-app --target $THUMB --no-default-features --features "$NCP_ROUTER"
 run cargo build -p router-app --target $THUMB --features router,green-power
+
+# ---- The MPU protection on a Cortex-M33 (QEMU mps2-an505) -----------------
+# The HAL's start-up copy, RAM handlers and MPU regions (efr32s2_hal::mpu) on
+# QEMU's Cortex-M33, whose MPU is the EFR32MG24's PMSAv8 one: writes to the
+# RAM code, the vector copy and flash fault, code in data RAM does not run,
+# the RAM handler still does. Without qemu-system-arm the image is only
+# built.
+run cargo clippy -p efr32s2-qemu-mpu --release --target $THUMB
+run cargo build -p efr32s2-qemu-mpu --release --target $THUMB
+if command -v qemu-system-arm >/dev/null 2>&1; then
+    QEMU_MPU="${CARGO_TARGET_DIR:-target}/$THUMB/release/efr32s2-qemu-mpu"
+    run timeout 120 qemu-system-arm -machine mps2-an505 -cpu cortex-m33 -nographic -monitor none -serial none \
+        -semihosting-config enable=on,target=native -kernel "$QEMU_MPU"
+else
+    echo "note  qemu-system-arm not installed: the MPU test image is built, not run (apt-get install qemu-system-arm)"
+fi
 
 # ---- Clippy ---------------------------------------------------------------
 # Every workspace package; each takes the owner's lint table ([lints] workspace = true).

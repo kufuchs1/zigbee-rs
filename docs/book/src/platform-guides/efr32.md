@@ -337,14 +337,25 @@ one ACK chain per operation and protects nothing that runs; it stays for a
 handler path that is not in RAM. The feature `flash-isr` keeps today's
 flash-resident handlers (an A/B fallback): there the second line is the
 only one, and frames that complete during the operation stay
-unacknowledged (the sender retries). Accepted risk of the RAM copy: the
-handlers' code and the immutable tables they read (`.ram_isr`, `.ram_isr.data`)
-and the vector table (`.ram_vectors`) are in writable SRAM without MPU
-protection, so a stray write from task code (an out-of-bounds write in
-`unsafe` code, a misprogrammed DMA descriptor) corrupts them silently,
-where in flash it would have faulted or done nothing. An MPU region over
-them is not programmed: it is not validated on silicon, and a wrong one
-faults every boot. The MAC backend re-initializes a
+unacknowledged (the sender retries). The RAM copy is protected by the MPU
+(`efr32s2_hal::mpu`, ARMv8-M PMSAv8), which an image programs after the
+copy and before it enables an interrupt: the handlers' code, the
+immutable tables they read (`.ram_isr`, `.ram_isr.data`), the flash
+driver's RAM loops (`.ram_code`) and the vector copy (`.ram_vectors`) form
+one read-only, executable region, rounded to the MPU's 32-byte granule
+(`__sram_code..__eram_code`); every other SRAM byte is read-write and
+execute-never, the application window in flash read-only and executable,
+the rest of flash (a bootloader, the NV journals) read-only and
+execute-never, and everything else keeps the default map
+(`PRIVDEFENA`; peripherals are execute-never there). A stray store from
+task code to a handler or a vector, or a jump into data RAM, then faults
+instead of corrupting or running it; DMA masters are not checked by the
+CPU's MPU. The MPU is turned on only if the core has the regions
+(`MPU_TYPE.DREGION`) and every register reads back as written, and stays
+off otherwise (fail open). `tools/qemu-mpu` runs the HAL's start-up copy
+and MPU code on QEMU's Cortex-M33 (mps2-an505) and proves the faults and
+that the RAM handlers still run; with the feature `flash-isr` only the RAM
+loops (`.ram_code`) form the executable RAM region. The MAC backend re-initializes a
 radio that is on but deaf (state machine off for 100 ms, three hardware
 failures in a row, or 120 s of silence with eight unanswered acknowledged
 transmissions), at most once per back-off (10 s doubling to 16 min). The
