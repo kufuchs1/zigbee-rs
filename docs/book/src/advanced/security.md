@@ -236,6 +236,19 @@ before sending it to the new device. Because the key is well-known, anyone
 within radio range can capture the network key during the join window. For
 production deployments, **install codes** provide per-device unique keys.
 
+### Hashed Trust Center link keys (restored EmberZNet networks)
+
+An EmberZNet Trust Center in hashed link-key mode keeps one 16-byte root
+(the `hashed_tclk` of a zigpy backup) and gives each device the keyed hash
+(HMAC with AES-MMO, Zigbee B.1.4) of its EUI-64 under that root:
+`zigbee_aps::security::derive_ezsp_hashed_link_key(root, eui64)`, with the
+root bytes as the backup stores them and the EUI-64 in over-the-air order
+(least-significant byte first, as EZSP carries it). The result is
+bit-identical to EmberZNet's: the zigbee-aps tests hold 13 keys that
+EmberZNet 8.2.2's own stack library (simplicity_sdk 2025.6.3, x86-64 and
+cortex-m33 builds) derived, among them all-zero and all-FF EUI-64s and
+roots. EmberZNet refuses an all-zero root as "no Trust Center link key".
+
 ### Distributed security
 
 A distributed PAN has no Trust Center:
