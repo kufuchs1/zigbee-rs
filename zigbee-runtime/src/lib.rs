@@ -105,8 +105,9 @@ mod network_key_forwarding;
 
 pub mod node;
 
-/// The CRC-32 of every NV journal (table driven).
-mod nv_crc;
+/// The CRC-32 of every NV journal (table driven, or the platform's CRC
+/// unit).
+pub mod nv_crc;
 
 pub mod nv_storage;
 

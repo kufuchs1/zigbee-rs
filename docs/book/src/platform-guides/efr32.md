@@ -115,6 +115,8 @@ A420F1536IM48) with `offsetof()` dumps from the headers.
 | TRNG | xG22 CRYPTOACC; xG21 none | Secure Engine mailbox `TRNG_GET_RANDOM` (`se`), wired to `PlatformServices::fill_random` on xG24 only |
 | AES (NWK/APS CCM*, MMO) | xG22 CRYPTOACC hardware; xG21 software | `radioaes`: the radio's BA411E AES block (`RADIOAES`, own fetcher/pusher DMA), one ECB block per request as GSDK's `sli_aes_crypt_ecb_radio`, behind the MAC's `ForwardAesProvider`; checked at start-up with `zigbee-crypto`'s known-answer suite, software AES for the run when it fails; `zigbee-mac` feature `soft-aes` keeps software AES (A/B) |
 | reset cause | — | `reset::take_reset_cause` (`EMU_RSTCAUSE`, same bits on all three dies) |
+| CRC | — | `gpcrc`: the GPCRC unit (`0x4008_8000`, `CLKEN0` bit 3) computes the NV journals' CRC-32 (zlib) and ASH's CRC-CCITT through hooks with the signature of the table CRCs (`crc32_update`, `crc16_ccitt_update`); self-test against zlib and CCITT known answers at start-up (word input, then byte input, else the tables for the run); thread mode only, inputs of 16 bytes and more |
+| interrupt handlers in RAM | — | with `rt` (unless `flash-isr`): the radio, host-link and time-base handlers and everything they reach, the memory functions of `compiler_builtins` included, in `.ram_isr`, and the vector table copied to RAM (`ram-isr.x`, which the image's `memory.x` includes; `__pre_init` copies both and sets VTOR); wakers run in the deferred wake (`SW0`, lowest priority, masked by `BASEPRI` while the MSC is busy) |
 
 The SE writes the TRNG output descriptor and buffer by DMA, possibly after
 the bounded wait gave up. Both live in a `static` area that only the holder
@@ -315,12 +317,26 @@ Counts: 9 implemented, 18 equivalent, 7 not applicable, 1 not reproduced.
 
 **Robustness the sequencer gave for free.** RAIL's sequencer sends the
 Imm-Ack in hardware and asserts on a stuck state; this driver's CPU code
-does neither, so it adds: every MSC page erase and program burst first
-waits (at most 6 ms) until no Imm-Ack is in flight or about to start
-(`radio::ack_idle`, also the plain `fn() -> bool` a product gives its
-journal pre-erase scheduler), and a step of the ACK's transmit chain that
-an erase or burst delayed past its slot gives the ACK up instead of
-sending it late; frames that complete during the operation stay
+does neither, so it adds two lines of defence against the MSC, which holds
+every fetch from flash for the milliseconds of a page erase or program
+burst. First, the radio's handlers (`FRC`, `TIMER0`, `RAC_RSM`), the host
+link's (`USART0_RX`, `USART0_TX`, `LDMA`) and the time base's (`SYSRTC_APP`)
+run from RAM with everything they call and the tables they read, and the
+vector table is a RAM copy, so the Imm-Ack chain, the UART's DMA chaining
+and the host's XON/XOFF keep running during the operation; a handler never
+calls a waker (code in flash) itself but marks it for the deferred wake
+(`SW0`, the lowest priority, masked while the MSC is busy), and pmg24's
+`tools/check-ram-isr.py` proves from the image's disassembly that nothing
+these handlers reach, code or data, is in flash. Second, every MSC page
+erase and program burst first waits (at most 6 ms) until no Imm-Ack is in
+flight or about to start (`radio::ack_idle`, also the plain `fn() -> bool`
+a product gives its journal pre-erase scheduler), and a step of the ACK's
+transmit chain that ran past its slot gives the ACK up instead of sending
+it late. With the handlers in RAM the second line costs at most the rest of
+one ACK chain per operation and protects nothing that runs; it stays for a
+handler path that is not in RAM. The feature `flash-isr` keeps today's
+flash-resident handlers (an A/B fallback): there the second line is the
+only one, and frames that complete during the operation stay
 unacknowledged (the sender retries). The MAC backend re-initializes a
 radio that is on but deaf (state machine off for 100 ms, three hardware
 failures in a row, or 120 s of silence with eight unanswered acknowledged

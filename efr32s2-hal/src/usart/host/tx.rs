@@ -87,6 +87,7 @@ impl Transmitter {
     /// The transfer in flight ended: its bytes leave the ring and the next
     /// transfer starts. The LDMA's done interrupt.
     #[cfg(any(test, not(feature = "uart-tx-irq")))]
+    #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
     pub(super) fn done<const N: usize>(&self, ring: &Ring<N>, channel: &mut impl Channel) {
         let sent = self.in_flight.swap(0, Ordering::AcqRel);
         ring.release(sent);
@@ -117,6 +118,7 @@ impl Transmitter {
     /// Start the next transfer of the ring unless one is in flight (the DMA
     /// transmitter). A held channel takes it and waits.
     #[cfg(any(test, not(feature = "uart-tx-irq")))]
+    #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
     pub(super) fn kick_dma<const N: usize>(&self, ring: &Ring<N>, channel: &mut impl Channel) {
         if self.in_flight.load(Ordering::Acquire) != 0 {
             return;

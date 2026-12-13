@@ -1,6 +1,8 @@
-//! The CRC-32 of every NV journal: IEEE 802.3 as zlib computes it
-//! (reflected polynomial `0xEDB8_8320`, initial value and final XOR
-//! `0xFFFF_FFFF`), one byte per step through a 256-entry table.
+//! The CRC-32 of every NV journal.
+//!
+//! IEEE 802.3 as zlib computes it (reflected polynomial `0xEDB8_8320`,
+//! initial value and final XOR `0xFFFF_FFFF`), one byte per step through a
+//! 256-entry table, or on the platform's CRC unit ([`install`]).
 //!
 //! Every journal (child table, APS tables, Green Power, reporting, settings,
 //! security, the Trust Center record and its streamed snapshot) checks its
@@ -14,16 +16,52 @@
 //! records, 4 KiB Trust Center stream slots, three passes per Trust Center
 //! store: the stream CRC, the chunk CRCs written and the chunk CRCs
 //! verified).
+//!
+//! # A hardware engine
+//!
+//! A platform with a CRC unit installs it once at start-up ([`install`]):
+//! [`crc32_update`] then hands every input to the engine first and takes
+//! the table only when the engine declines it (returns `None`: too short,
+//! busy, called from an interrupt). The engine must compute exactly this
+//! CRC, the running value in and out as [`crc32_update`] takes and returns
+//! it; the platform proves that before it installs the engine (the EFR32MG24
+//! image checks its GPCRC against [`table_crc32_update`] on known vectors
+//! at every start). Without an engine (the host tests, the simulator, an
+//! image built to keep the table) nothing changes.
+
+use core::{
+    ptr,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 
 /// Initial value of a streamed CRC: `!crc32_update(CRC_INIT, data)` equals
 /// `crc32(data)`, however `data` is split between the calls.
 pub const CRC_INIT: u32 = 0xFFFF_FFFF;
+/// The installed engine ([`install`]); null until then.
+static ENGINE: AtomicPtr<Engine> = AtomicPtr::new(ptr::null_mut());
 /// The reflected IEEE 802.3 polynomial.
 const POLYNOMIAL: u32 = 0xEDB8_8320;
 /// `TABLE[n]` is the CRC register after shifting the byte `n` through it
 /// eight times (no initial value, no final XOR). A `static`, so the image
 /// holds exactly one copy.
 static TABLE: [u32; 256] = table();
+
+/// A CRC-32 engine of the platform (a hardware CRC unit).
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Engine {
+    /// Continue the running value over the bytes, as [`crc32_update`]; or
+    /// `None`, and the table computes it.
+    pub update: fn(u32, &[u8]) -> Option<u32>,
+}
+
+impl Engine {
+    /// The engine whose running value `update` continues (`None`: the
+    /// table computes it).
+    #[inline]
+    #[must_use = "the engine is only built"]
+    pub const fn new(update: fn(u32, &[u8]) -> Option<u32>) -> Self { Self { update } }
+}
 
 /// The 256 entries of [`TABLE`].
 const fn table() -> [u32; 256] {
@@ -45,10 +83,33 @@ const fn table() -> [u32; 256] {
     table
 }
 
-/// Continue the CRC register `crc` over `data` (start from [`CRC_INIT`];
-/// the final XOR is the caller's).
+/// Install `engine` for every later [`crc32_update`] (and [`crc32`]).
+///
+/// The engine must compute this module's CRC bit for bit: the platform
+/// checks it against [`table_crc32_update`] first.
 #[inline]
-pub fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+pub fn install(engine: &'static Engine) { ENGINE.store(ptr::from_ref(engine).cast_mut(), Ordering::Release); }
+
+/// Continue the CRC register `crc` over `data` (start from [`CRC_INIT`]).
+///
+/// The final XOR is the caller's. On the installed engine, else (or when it
+/// declines) through the table. One copy in the image for the dozen journal
+/// call sites (`inline(never)`): a call costs a few cycles against hundreds
+/// per record.
+#[inline(never)]
+#[must_use = "the checksum is only computed"]
+pub fn crc32_update(crc: u32, data: &[u8]) -> u32 {
+    // SAFETY: `ENGINE` is null or was stored from a `&'static Engine` by
+    // `install`, and is never written through.
+    let installed = unsafe { ENGINE.load(Ordering::Acquire).as_ref() };
+    installed.and_then(|engine| (engine.update)(crc, data)).unwrap_or_else(|| table_crc32_update(crc, data))
+}
+
+/// [`crc32_update`] through the table only: the reference an engine must
+/// reproduce before it is installed.
+#[inline]
+#[must_use = "the checksum is only computed"]
+pub fn table_crc32_update(mut crc: u32, data: &[u8]) -> u32 {
     for byte in data {
         let [low, ..] = crc.to_le_bytes();
         // A `u8` index into a 256-entry table: never `None`, and the bound
@@ -66,9 +127,20 @@ pub fn crc32(data: &[u8]) -> u32 { !crc32_update(CRC_INIT, data) }
 
 #[cfg(test)]
 mod tests {
-    use super::{CRC_INIT, TABLE, crc32, crc32_update};
+    use super::{CRC_INIT, ENGINE, Engine, TABLE, crc32, crc32_update, install, table_crc32_update};
     use alloc::vec::Vec;
-    use core::iter;
+    use core::{
+        iter,
+        ptr,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    /// Calls the test engine took.
+    static TAKEN: AtomicUsize = AtomicUsize::new(0);
+    /// Inputs the test engine declined.
+    static DECLINED: AtomicUsize = AtomicUsize::new(0);
+    /// The engine.
+    static ENGINE_UNDER_TEST: Engine = Engine::new(engine_update);
 
     /// The bit-serial CRC-32 every journal used before the table: the
     /// reference the table must reproduce bit for bit.
@@ -168,5 +240,47 @@ mod tests {
         let (second, third) = rest.split_at(1800);
         let streamed = crc32_update(crc32_update(crc32_update(CRC_INIT, first), second), third);
         assert_eq!(!streamed, whole);
+    }
+
+    /// An engine as a hardware unit behaves: exact on inputs of 16 bytes
+    /// or more, declines shorter ones (the table is as cheap there).
+    fn engine_update(crc: u32, data: &[u8]) -> Option<u32> {
+        if data.len() < 16 {
+            DECLINED.fetch_add(1, Ordering::SeqCst);
+            return None;
+        }
+        TAKEN.fetch_add(1, Ordering::SeqCst);
+        // The bit-serial register, continued from `crc`.
+        let mut register = crc;
+        for byte in data {
+            register ^= u32::from(*byte);
+            for _ in 0_u8..8 {
+                let mask = 0_u32.wrapping_sub(register & 1);
+                register = (register >> 1_u32) ^ (0xEDB8_8320 & mask);
+            }
+        }
+        Some(register)
+    }
+
+    /// An installed engine computes what the table does, and the table
+    /// stands in for the inputs it declines; records written either way
+    /// read back either way. (The only test that installs an engine: the
+    /// others see the table, which equals the engine anyway.)
+    #[test]
+    fn an_installed_engine_gives_the_tables_crc() {
+        let data = noise(5000, 0x0BAD_CAFE);
+        let lengths = [0_usize, 1, 15, 16, 2036, 4096];
+        let before: Vec<u32> = lengths.iter().map(|&len| crc32(data.get(..len).unwrap_or_default())).collect();
+        install(&ENGINE_UNDER_TEST);
+        for (&len, &expected) in lengths.iter().zip(&before) {
+            let covered = data.get(..len).unwrap_or_default();
+            assert_eq!(crc32(covered), expected, "{len} bytes");
+            assert_eq!(!table_crc32_update(CRC_INIT, covered), expected, "{len} bytes, table");
+        }
+        let (head, tail) = data.split_at(1234);
+        assert_eq!(!crc32_update(crc32_update(CRC_INIT, head), tail), crc32(&data));
+        assert!(TAKEN.load(Ordering::SeqCst) >= 3, "the engine computed the long inputs");
+        assert!(DECLINED.load(Ordering::SeqCst) >= 3, "and declined the short ones");
+        ENGINE.store(ptr::null_mut(), Ordering::Release);
     }
 }

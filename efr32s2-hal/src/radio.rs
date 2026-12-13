@@ -465,6 +465,18 @@ static RADIO_UP: AtomicBool = AtomicBool::new(false);
 /// BUFC buffer 1 (RX).
 static RX_RAM: RxRam = RxRam(UnsafeCell::new([0; RX_BUF_BYTES]));
 
+/// [`RacState::from_raw`] of every 4-bit state code, in RAM with the
+/// handlers that decode the state (`crate::vectors`): the `match` would
+/// compile to a lookup table in flash.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+static RAC_STATES: [RacState; 16] = rac_states();
+
+/// The PA table (`chip::TX_POWER`, which const items read) in RAM: an ACK
+/// sets its TX power from the `FRC` handler, which runs from RAM
+/// (`crate::vectors`).
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+static TX_POWER_IN_RAM: [(i16, u8, u16); chip::TX_POWER.len()] = copied_table(chip::TX_POWER);
+
 /// The last calibration's [`SynthDiag`].
 static SYNTH_DIAG: DiagCell = DiagCell {
     cached: AtomicBool::new(false),
@@ -1812,7 +1824,23 @@ fn rac_state_code() -> u8 {
 }
 
 /// The radio state machine's state.
-fn rac_state_raw() -> RacState { RacState::from_raw(rac_state_code()) }
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
+fn rac_state_raw() -> RacState {
+    RAC_STATES.get(usize::from(rac_state_code())).copied().unwrap_or(RacState::Unknown(0xFF))
+}
+
+/// The table of [`RAC_STATES`].
+const fn rac_states() -> [RacState; 16] {
+    let mut states = [RacState::Off; 16];
+    let mut code = 0_u8;
+    let mut rest = states.as_mut_slice();
+    while let Some((slot, tail)) = rest.split_first_mut() {
+        *slot = RacState::from_raw(code);
+        code = code.wrapping_add(1);
+        rest = tail;
+    }
+    states
+}
 
 /// A non-zero seed for [`Radio::next_random`].
 fn seed() -> u32 {
@@ -1909,6 +1937,7 @@ fn enable_frc_interrupts() {
 }
 
 /// Write the analog values of `state`.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn apply_state(state: &AnalogState) {
     for (&address, &value) in state.regs.iter().zip(state.values.iter()) {
         // SAFETY: the per-state tables hold radio registers only.
@@ -1929,6 +1958,7 @@ fn apply_state(state: &AnalogState) {
 /// `warm_up` releases them. Bounded and idempotent: safe from the
 /// `RAC_RSM` interrupt and from thread context.
 #[inline]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 pub fn service_sequencer() { chip::seq_service(); }
 
 /// No interrupt-driven Imm-Ack (`isr-ack`) is in flight or about to start.
@@ -1959,32 +1989,36 @@ pub const fn ack_idle() -> bool { true }
 /// An MSC operation starts that stalls the radio's handlers (see
 /// [`ack_idle`]): a frame that completes meanwhile is aged from now, so it
 /// is left unacknowledged rather than acknowledged late.
-#[cfg(feature = "isr-ack")]
+#[cfg(all(feature = "isr-ack", not(ram_isr)))]
 pub(crate) fn msc_stall_begin() {
     if RADIO_UP.load(Ordering::Acquire) {
         isr_ack::stall_begin();
     }
 }
 
-/// An MSC operation starts: without `isr-ack` no handler acknowledges.
-#[cfg(not(feature = "isr-ack"))]
+/// An MSC operation starts: without `isr-ack` no handler acknowledges, and
+/// with the handlers in RAM (`crate::vectors`) none stalls, so a frame that
+/// completes meanwhile is acknowledged on time.
+#[cfg(any(not(feature = "isr-ack"), ram_isr))]
 pub(crate) const fn msc_stall_begin() {}
 
 /// The MSC operation of [`msc_stall_begin`] ended.
-#[cfg(feature = "isr-ack")]
+#[cfg(all(feature = "isr-ack", not(ram_isr)))]
 pub(crate) fn msc_stall_end() {
     if RADIO_UP.load(Ordering::Acquire) {
         isr_ack::stall_end();
     }
 }
 
-/// The MSC operation ended: without `isr-ack` nothing to hand back.
-#[cfg(not(feature = "isr-ack"))]
+/// The MSC operation ended: nothing to hand back without `isr-ack` or with
+/// the handlers in RAM.
+#[cfg(any(not(feature = "isr-ack"), ram_isr))]
 pub(crate) const fn msc_stall_end() {}
 
 /// Wait up to `us` for the RSM to reach `OFF`, servicing the sequencer and
 /// releasing the warm states [`service_sequencer`] holds, so a RSM parked
 /// in `RXWARM`/`TXWARM` can still be disabled.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn wait_off_releasing(us: u32) -> bool {
     let deadline = Deadline::after_us(us);
     loop {
@@ -2038,6 +2072,7 @@ fn warm_up(state: RacState, warm: Warm, rx_if: bool, cached: &mut u16, pga_cal: 
 /// Wait for the RSM to reach the held warm `state`; on timeout release it
 /// (so the RSM can be disabled) and record the stalled state. The
 /// synthesizer may start [`WARM_SETTLE_US`] after this returns.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn enter_warm(state: RacState, warm: Warm) -> Result<(), Error> {
     let deadline = Deadline::after_us(SYNTH_TIMEOUT_US);
     while rac_state_raw() != state {
@@ -2059,6 +2094,7 @@ fn enter_warm(state: RacState, warm: Warm) -> Result<(), Error> {
 /// Ramp the PA down in the held `TXPD` state, then let the RSM leave it.
 /// Waits at most [`TXPD_WAIT_US`] for the RSM to reach `TXPD` (an aborted
 /// transmission may never get there); the state is released either way.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn tx_power_down() {
     if !chip::PA_RAMP_IN_TXPD {
         return;
@@ -2090,9 +2126,15 @@ fn tx_result() -> Option<Result<(), Error>> {
     }
 }
 
+/// The deferred wake of the task that waits on the radio (the `SW0`
+/// handler, `crate::waker`).
+#[cfg(ram_isr)]
+pub(crate) fn service_deferred_wake() { op::service_deferred_wake(); }
+
 /// `RAC_RSM` interrupt: radio state change.
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 extern "C" fn RAC_RSM() {
     service_sequencer();
     // After the state change is serviced: the woken task sees it.
@@ -2102,12 +2144,14 @@ extern "C" fn RAC_RSM() {
 /// `FRC` interrupt: RX done / RX overflow; starts Imm-Acks (`isr-ack`).
 #[cfg(all(feature = "isr-ack", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 extern "C" fn FRC() { isr_ack::on_frc_interrupt(); }
 
 /// `TIMER0` interrupt: the next step of an Imm-Ack in flight (`isr-ack`,
 /// [`crate::delay::alarm`]).
 #[cfg(all(feature = "isr-ack", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 extern "C" fn TIMER0() { isr_ack::on_timer_interrupt(); }
 
 /// Whether a receiver that is on (`rx_on`) and whose VCO code was found at
@@ -2223,6 +2267,7 @@ pub(crate) const fn locnt_target(freq: u32, iffreq_reg: u32, rx_if: bool) -> u32
 }
 
 /// Count LO cycles over 2^NUMCYCLE reference periods.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn lo_count() -> Option<u32> {
     // SAFETY: the clear alias of `SYNTH.IF`, a radio register.
     unsafe { write(REGS.synth + SYNTH_IF + CLR, SYNTH_IF_LOCNTDONE) }
@@ -2301,6 +2346,7 @@ fn set_diag(diag: SynthDiag) {
 /// closed loop then counts within `LOCK_TOLERANCE` of the target; otherwise
 /// the full search runs. The cache cuts RX->TX turnaround (software ACK)
 /// by the ~11 search steps.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn start_synth(rx_if: bool, cached: &mut u16) -> Result<(), Error> {
     // SAFETY: `SYNTH.CMD`, a radio register.
     unsafe { write(REGS.synth + SYNTH_CMD, SYNTH_CMD_STOP) }
@@ -2384,6 +2430,7 @@ fn search_vco(target: u32, diag: &mut SynthDiag) -> Option<u32> {
 
 /// Program `tuning`, start the synthesizer loop and wait up to `timeout_us`
 /// for the LO count to settle within `LOCK_TOLERANCE` of `target`.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn close_loop(target: u32, tuning: u32, diag: &mut SynthDiag, timeout_us: u32) -> bool {
     // SAFETY: `SYNTH.VCOTUNING`, a radio register.
     unsafe { write(REGS.synth + SYNTH_VCOTUNING, VCAPSEL_DEFAULT | tuning) }
@@ -2417,8 +2464,21 @@ pub const fn synth_freq(channel: u8) -> Option<u32> {
 /// The highest PA table entry not above `ddbm` (the first entry below the
 /// table); the all-zero entry when the build has no PA table.
 fn tx_power_entry(ddbm: i16) -> (i16, u8, u16) {
-    let first = chip::TX_POWER.first().copied();
-    chip::TX_POWER.iter().copied().rfind(|entry| entry.0 <= ddbm).or(first).unwrap_or_default()
+    let first = TX_POWER_IN_RAM.first().copied();
+    TX_POWER_IN_RAM.iter().copied().rfind(|entry| entry.0 <= ddbm).or(first).unwrap_or_default()
+}
+
+/// `table` as an array of its length.
+const fn copied_table<const N: usize>(table: &[(i16, u8, u16)]) -> [(i16, u8, u16); N] {
+    let mut copy = [(0, 0, 0); N];
+    let mut rest = copy.as_mut_slice();
+    let mut source = table;
+    while let (Some((slot, tail)), Some((entry, more))) = (rest.split_first_mut(), source.split_first()) {
+        *slot = *entry;
+        rest = tail;
+        source = more;
+    }
+    copy
 }
 
 /// Decode `AGC.RSSI`/`AGC.FRAMERSSI` (`[15:6]`, signed quarter-dBm) into

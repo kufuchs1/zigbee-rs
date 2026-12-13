@@ -739,6 +739,7 @@ const fn reopen_gates(_gates: u32) {}
 
 /// Ring offset the LDMA writes next (`None`: channel state not readable).
 #[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn dma_head() -> Option<usize> {
     let (chain, ring) = (bus_address(RX_CHAIN.0.get()), bus_address(RX_BUFFER.0.get()));
     let (dst, link) = (channel(HOST_RX_CHANNEL, CH_DST), channel(HOST_RX_CHANNEL, CH_LINK));
@@ -859,6 +860,7 @@ const fn transmit_channel() -> TxIrq { TxIrq }
 /// Scan the bytes received since the last scan for the host's XON/XOFF
 /// and hold or release the transmitter ([`tx`]). Interrupts only.
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn scan_flow_control() {
     let Some(head) = dma_head() else { return };
     let from = RX_SCANNED.load(Ordering::Relaxed);
@@ -893,6 +895,7 @@ fn service_tx() {
 /// for the host's XON/XOFF in what arrived. Runs in both USART handlers:
 /// whichever line the flag raises, it is cleared.
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn service_rx_idle() {
     if INSTANCE.read(IF) & IF_TCMP1 != 0 {
         INSTANCE.write(IF_CLR, IF_TCMP1);
@@ -901,14 +904,20 @@ fn service_rx_idle() {
     }
 }
 
+/// The deferred wake of the reader (the `SW0` handler, `crate::waker`).
+#[cfg(ram_isr)]
+pub(crate) fn service_deferred_wake() { RX_WAKER.service(); }
+
 /// The `USART0_RX` interrupt handler: the receiver's idle line.
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 extern "C" fn USART0_RX() { service_rx_idle(); }
 
 /// The `USART0_TX` interrupt handler.
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 extern "C" fn USART0_TX() {
     #[cfg(feature = "uart-tx-irq")]
     service_tx();
@@ -920,6 +929,7 @@ extern "C" fn USART0_TX() {
 /// (release its bytes, start the next).
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none"))]
 #[unsafe(no_mangle)]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 extern "C" fn LDMA() {
     let rx = 1_u32 << HOST_RX_CHANNEL;
     #[cfg(not(feature = "uart-tx-irq"))]

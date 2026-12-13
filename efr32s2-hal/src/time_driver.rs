@@ -11,10 +11,14 @@
 //! The application must select `embassy-time-driver/tick-hz-32_768` and
 //! call [`init`] with the started [`Rtcc`] before using Embassy time.
 
+#[cfg(ram_isr)]
+use crate::waker::pend_deferred_wake;
 use crate::{
     rtcc::{self, Channel, Rtcc},
     vectors::Interrupt,
 };
+#[cfg(ram_isr)]
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::{cell::RefCell, task::Waker};
 use cortex_m::{
     interrupt::{self, Mutex},
@@ -29,6 +33,10 @@ const TIME_IRQ: Interrupt = Interrupt::SYSRTC_APP;
 
 const _: () =
     assert!(TICK_HZ == u64::from(rtcc::RTCC_HZ), "efr32s2-hal time-driver needs embassy-time-driver/tick-hz-32_768");
+
+/// The time base's interrupt asked for the queue to be walked.
+#[cfg(ram_isr)]
+static REARM: AtomicBool = AtomicBool::new(false);
 
 /// The Embassy driver: the timer queue, whose earliest deadline sits in CC0.
 struct RtccDriver {
@@ -94,6 +102,7 @@ pub fn init(_rtcc: Rtcc) {
 
 /// The time base's interrupt: overflow epoch, Embassy CC0 alarm, CC1 sleep
 /// wake.
+#[cfg(not(ram_isr))]
 fn service() {
     let flags = rtcc::take_flags();
     if flags.overflow {
@@ -104,7 +113,35 @@ fn service() {
     }
 }
 
+/// The time base's interrupt, in RAM: clears the flags and counts the
+/// overflow epoch at once; the timer queue, which wakes tasks through
+/// their wakers (code in flash), runs in the deferred wake
+/// ([`service_deferred_wake`], `crate::waker`).
+#[cfg(ram_isr)]
+#[inline]
+#[unsafe(link_section = ".ram_isr")]
+fn service() {
+    let flags = rtcc::take_flags();
+    if flags.overflow {
+        rtcc::note_overflow();
+    }
+    if flags.cc0 || flags.overflow {
+        REARM.store(true, Ordering::Release);
+        pend_deferred_wake();
+    }
+}
+
+/// The deferred part of the time base's interrupt (the `SW0` handler): wake
+/// the timers that expired and arm CC0 for the next one.
+#[cfg(ram_isr)]
+pub(crate) fn service_deferred_wake() {
+    if REARM.swap(false, Ordering::AcqRel) {
+        DRIVER.rearm();
+    }
+}
+
 /// SYSRTC0 application interrupt (xG24).
 #[cfg(feature = "efr32mg24")]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 #[unsafe(no_mangle)]
 extern "C" fn SYSRTC_APP() { service(); }

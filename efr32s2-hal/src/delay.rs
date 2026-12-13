@@ -204,11 +204,18 @@ pub const fn us_to_cycles(us: u32) -> u32 {
     u64::from(us).strict_mul(u64::from(CYCLES_PER_10_US)).div_ceil(10).saturating_cast()
 }
 
-/// Time-base cycles to whole microseconds.
+/// Time-base cycles to whole microseconds, rounded down.
+///
+/// `cycles * 10 / CYCLES_PER_10_US` in 32-bit arithmetic (`cycles = q *
+/// CYCLES_PER_10_US + r` gives `10 q + 10 r / CYCLES_PER_10_US`): the
+/// radio's handlers convert their stamps with it, and a 64-bit division
+/// would call `__aeabi_uldivmod`, code in flash (`crate::vectors`).
 #[inline]
 #[must_use = "the time is only converted"]
 pub const fn cycles_to_us(cycles: u32) -> u32 {
-    u64::from(cycles).strict_mul(10).div_euclid(u64::from(CYCLES_PER_10_US)).truncate()
+    let whole = cycles.div_euclid(CYCLES_PER_10_US);
+    let rest = cycles.rem_euclid(CYCLES_PER_10_US);
+    whole.strict_mul(10).strict_add(rest.strict_mul(10).div_euclid(CYCLES_PER_10_US))
 }
 
 /// Busy-wait for at least `cycles_to_wait` cycles.
@@ -251,5 +258,27 @@ mod tests {
         assert_eq!(us_to_cycles(192), 7373, "192 us, rounded up");
         assert_eq!(cycles_to_us(7373), 192, "7373 cycles, rounded down");
         assert_eq!(us_to_cycles(u32::MAX), u32::MAX, "saturates");
+    }
+
+    /// The 32-bit conversion equals the 64-bit `cycles * 10 / K` everywhere
+    /// it can differ: around every multiple of `K`, at the ends of the
+    /// range and on a sweep across it.
+    #[test]
+    fn cycles_to_us_is_the_64_bit_quotient() {
+        let reference =
+            |cycles: u32| -> u64 { u64::from(cycles).strict_mul(10).div_euclid(u64::from(CYCLES_PER_10_US)) };
+        let mut checked = 0_u32;
+        for cycles in (0..=u32::MAX).step_by(9_973).chain([0, 1, 383, 384, 385, u32::MAX - 1, u32::MAX]) {
+            for near in [cycles.saturating_sub(1), cycles, cycles.saturating_add(1)] {
+                assert_eq!(u64::from(cycles_to_us(near)), reference(near), "{near} cycles");
+                checked = checked.strict_add(1);
+            }
+        }
+        for multiple in (0..2_000_u32).map(|n| n.strict_mul(CYCLES_PER_10_US)) {
+            for near in [multiple.saturating_sub(1), multiple, multiple.strict_add(1)] {
+                assert_eq!(u64::from(cycles_to_us(near)), reference(near), "{near} cycles");
+            }
+        }
+        assert!(checked > 1_000_000, "the sweep ran: {checked}");
     }
 }

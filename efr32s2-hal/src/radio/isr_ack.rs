@@ -466,6 +466,7 @@ impl RxQueue {
     /// Append a record whose MPDU is `mpdu[0]` then `mpdu[1]` (a frame
     /// that wraps around the end of BUFC); the caller checked
     /// [`free`](Self::free).
+    #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
     fn push(&mut self, mpdu: [&[u8]; 2], rssi: u8, flags: u8) {
         let [first, second] = mpdu;
         let len: u8 = first.len().strict_add(second.len()).truncate();
@@ -750,6 +751,7 @@ pub(super) fn idle() -> bool {
 /// flash): a frame that completes meanwhile is aged from now, as one that
 /// completes while the operation lock is held, so its ACK is never sent
 /// late.
+#[cfg(any(test, not(ram_isr)))]
 pub(super) fn stall_begin() {
     with_lines_masked(|state| {
         if !state.oldest_valid {
@@ -763,6 +765,7 @@ pub(super) fn stall_begin() {
 /// during it is still at the head of BUFC (and its `FRC` interrupt pending),
 /// so the interrupt ages it from the operation's start; otherwise the mark
 /// goes, as at the release of the operation lock.
+#[cfg(any(test, not(ram_isr)))]
 pub(super) fn stall_end() {
     with_lines_masked(|state| {
         if state.depth == 0 && !complete_frame_at_head() {
@@ -811,6 +814,7 @@ fn complete_frame_at_head() -> bool {
 
 /// `FRC` interrupt body.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 pub(super) fn on_frc_interrupt() {
     let entry = cycles();
     // SAFETY: this is the `FRC` handler.
@@ -846,6 +850,7 @@ pub(super) fn on_frc_interrupt() {
 
 /// `TIMER0` interrupt body: the steps of the ACK in flight that are due.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 pub(super) fn on_timer_interrupt() {
     let entry = cycles();
     alarm::acknowledge();
@@ -911,6 +916,7 @@ const fn stalled(start: u32, now: u32) -> bool { after(now, start.wrapping_add(u
 /// (`powered`), release `TXWARM` so the RSM can be disabled, and leave the
 /// radio off. The frame stays unacknowledged (the sender retries) and
 /// counts as a failed ACK; the receiver restarts as after any ACK.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn abandon_ack(state: &mut Shared, powered: bool, ramped: bool) {
     if ramped {
         chip::pa_ramp_down();
@@ -928,6 +934,7 @@ fn abandon_ack(state: &mut Shared, powered: bool, ramped: bool) {
 /// Run the steps that are due and arm the alarm for the next one (disarm
 /// once the ACK is done). With `wait` (task, lines masked) wait for every
 /// step instead, so the ACK in flight is over when this returns.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn advance(state: &mut Shared, wait: bool) {
     while state.ack.step != Step::Idle {
         let at = state.ack.at;
@@ -1053,6 +1060,7 @@ fn classify(header: &[u8], stored: usize, filter: &AckFilter, table: &FpTable) -
 
 /// Examine the complete frames in BUFC, in order, until one needs an ACK:
 /// that one starts the ACK and stays at the head of BUFC.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn examine(state: &mut Shared, entry: u32, rx_done: bool) {
     // SAFETY: called by the handlers or under the lock.
     let rx_queue = unsafe { queue() };
@@ -1165,6 +1173,7 @@ fn examine(state: &mut Shared, entry: u32, rx_done: bool) {
 /// buffer, `TXEN`; the RSM then waits in the held `TXWARM` for the
 /// `TxSynth` step. `false` (RSM not off, or not in `TXWARM`) leaves the
 /// radio idle.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn start_ack(state: &mut Shared, sequence: u8, frame: Held, base: u32, start: u32) -> bool {
     state.ack = InFlight { step: Step::Idle, at: 0, start, ramp: 0, base, frame, ..InFlight::IDLE };
     receiver_off();
@@ -1206,6 +1215,7 @@ fn start_ack(state: &mut Shared, sequence: u8, frame: Held, base: u32, start: u3
 /// The ACK for the held frame is over (`sent`: it went on air) and the RSM
 /// is off: restart the receiver and queue the frame in the `Queue` step at
 /// `queue_at`.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn end_ack(state: &mut Shared, sent: bool, queue_at: u32) {
     state.ack.sent = sent;
     begin_rx(state);
@@ -1246,6 +1256,7 @@ fn receiver_off() {
 }
 
 /// Stop the synthesizer and park the analog front end (`Radio::idle`).
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn radio_off() {
     receiver_off();
     wait_off_releasing(200);
@@ -1626,6 +1637,54 @@ mod tests {
         state.ack = InFlight { step: Step::TxStart, at: start, start, base: start, ..InFlight::IDLE };
         super::step(&mut state);
         assert_eq!(state.ack.step, Step::TxEnd);
+    }
+
+    /// An erase (12 ms, a page) starts once the synthesizer of an Imm-Ack
+    /// locked. With the handlers in RAM (the default, `crate::vectors`) each
+    /// later step of the chain (PA pre-stage, ramp, TX start) still runs when
+    /// it is due and the ACK goes on air on time; with the handlers in flash
+    /// (`flash-isr`) every step waits for the end of the erase, and the
+    /// chain gives the ACK up instead of sending it late.
+    #[test]
+    fn an_erase_during_an_ack_chain_holds_only_flash_resident_handlers() {
+        for handlers_in_ram in [true, false] {
+            mock::reset();
+            let mut state = INITIAL;
+            let entry = cycles();
+            let start = entry.wrapping_add(us_to_cycles(ACK_START_US));
+            let (step, at) = if chip::PA_PRESTAGE_US == 0 {
+                (Step::TxRamp, ramp_at(start))
+            } else {
+                (Step::TxPrestage, ramp_at(start).wrapping_sub(us_to_cycles(chip::PA_PRESTAGE_US)))
+            };
+            state.ack = InFlight { step, at, start, base: entry, ..InFlight::IDLE };
+            let erase_end = entry.wrapping_add(us_to_cycles(12_000));
+            let mut on_air = false;
+            for _ in 0..8_u8 {
+                if !matches!(state.ack.step, Step::TxPrestage | Step::TxRamp | Step::TxStart) {
+                    break;
+                }
+                // The handler runs when its step is due, or once the erase
+                // releases the flash it is fetched from.
+                let runs_at = if handlers_in_ram { state.ack.at } else { later(state.ack.at, erase_end) };
+                while after(runs_at, cycles()) {}
+                let was = state.ack.step;
+                super::step(&mut state);
+                on_air |= was == Step::TxStart && state.ack.step == Step::TxEnd;
+            }
+            if handlers_in_ram {
+                assert!(on_air, "the ACK went on air during the erase");
+                assert!(
+                    state.stats.max_turnaround_us <= ACK_LATEST_US,
+                    "on time: {} us after the frame",
+                    state.stats.max_turnaround_us
+                );
+            } else {
+                assert!(!on_air, "no ACK on air after the erase");
+                assert_eq!(state.ack.step, Step::Queue, "the chain gave the ACK up");
+                assert!(!state.ack.sent);
+            }
+        }
     }
 
     #[test]

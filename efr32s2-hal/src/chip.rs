@@ -73,6 +73,9 @@ impl BusClock {
     pub const EUSART0: Self = Self::clken1(22);
     #[cfg(feature = "efr32mg24")]
     pub const EUSART1: Self = Self::clken1(23);
+    /// The general-purpose CRC unit (`_CMU_CLKEN0_GPCRC_SHIFT`).
+    #[cfg(feature = "efr32mg24")]
+    pub const GPCRC: Self = Self::clken0(3);
     #[cfg(feature = "efr32mg24")]
     pub const GPIO: Self = Self::clken0(26);
     #[cfg(feature = "efr32mg24")]
@@ -146,6 +149,9 @@ mod tests {
         // efr32mg24_cmu.h: CMU_CLKEN0_RADIOAES (0x1UL << 2).
         assert_eq!(BusClock::RADIOAES.mask(), 0x4);
         assert!(!BusClock::RADIOAES.in_clken1());
+        // efr32mg24_cmu.h: CMU_CLKEN0_GPCRC (0x1UL << 3).
+        assert_eq!(BusClock::GPCRC.mask(), 0x8);
+        assert!(!BusClock::GPCRC.in_clken1());
         assert_eq!(CLKEN1_RADIO_MASK & (1_u32 << 10_u32), 0, "SE mailbox is not radio");
     }
 }

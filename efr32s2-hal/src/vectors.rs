@@ -4,8 +4,109 @@
 //! `rt` feature: the build script then puts the matching `link/<chip>/device.x`
 //! on the linker's search path for cortex-m-rt's `link.x`. Handlers are
 //! overridden by defining an `extern "C"` function with the vector name.
+//!
+//! # Handlers in RAM
+//!
+//! An MSC erase or program burst holds every fetch from flash for
+//! milliseconds (`flash`). With `rt` on the target, unless the feature
+//! `flash-isr` is on, the image therefore keeps running its radio, host-link
+//! and time-base handlers during one: the build script puts
+//! `efr32s2-ram-isr.x` (`link/<chip>/ram-isr.x`) on the linker's search path,
+//! which the image's `memory.x` includes. It links the handlers and
+//! everything they call (`.ram_isr`) into RAM and reserves a RAM copy of the
+//! vector table (`.ram_vectors`). This module's `__pre_init`, which
+//! cortex-m-rt runs right after reset, before it initialises `.data` and
+//! `.bss`, copies both from flash, points VTOR at the copy and prepares the
+//! deferred wake (`SW0`, the lowest priority; `waker`). Every other handler
+//! (`HardFault`, `DefaultHandler`, `SW0`) stays in flash: the MSC operations
+//! mask the deferred wake (`BASEPRI`), and the others never run while one is
+//! in progress unless something already failed.
+//!
+//! [`active_table`] is the table VTOR must point at, for an image that sets
+//! VTOR itself (behind a bootloader).
 
 use cortex_m::interrupt::InterruptNumber;
+
+/// Words of the EFR32MG24 vector table: 16 exception vectors, then the
+/// external interrupts.
+#[cfg(feature = "efr32mg24")]
+pub const VECTOR_WORDS: usize = 16 + IRQ_COUNT;
+/// The priority of the deferred wake (`SW0`): the lowest, below every
+/// handler in RAM (they keep the reset value, 0). An MSC operation masks it
+/// with `BASEPRI` ([`MSC_BASEPRI`]).
+pub const DEFERRED_PRIORITY: u8 = 0xF0;
+/// `BASEPRI` while the MSC is busy: masks every priority but 0, the handlers
+/// in RAM keep running and the flash-resident deferred wake waits.
+pub const MSC_BASEPRI: u8 = 0x10;
+/// `SCB_VTOR`.
+#[cfg(ram_isr)]
+const SCB_VTOR: u32 = 0xE000_ED08;
+/// `NVIC_IPR` byte of `SW0` (IRQ 55).
+#[cfg(ram_isr)]
+const NVIC_IPR_SW0: u32 = 0xE000_E400 + 55;
+/// `NVIC_ISER1`: enables IRQs 32..=63.
+#[cfg(ram_isr)]
+const NVIC_ISER1: u32 = 0xE000_E104;
+/// `SW0` in `NVIC_ISER1`.
+#[cfg(ram_isr)]
+const SW0_BIT: u32 = 1 << (55 - 32);
+
+#[cfg(ram_isr)]
+unsafe extern "C" {
+    /// The RAM copy of the vector table (`ram-isr.x`).
+    static __ram_vector_table: u32;
+}
+
+// Runs from `Reset` before `.data`/`.bss` are initialised, so it touches no
+// static: it copies `.ram_isr` (`__siram_isr` to `__sram_isr..__eram_isr`)
+// and the vector table to RAM by words, points VTOR at the copy, and gives
+// `SW0` (the deferred wake) the lowest priority and enables it. Nothing
+// pends `SW0` before `main`.
+#[cfg(ram_isr)]
+core::arch::global_asm!(
+    ".section .text.__pre_init,\"ax\",%progbits",
+    ".global __pre_init",
+    ".type __pre_init,%function",
+    ".thumb_func",
+    "__pre_init:",
+    "ldr r0, =__sram_isr",
+    "ldr r1, =__eram_isr",
+    "ldr r2, =__siram_isr",
+    "0:",
+    "cmp r1, r0",
+    "beq 1f",
+    "ldm r2!, {{r3}}",
+    "stm r0!, {{r3}}",
+    "b 0b",
+    "1:",
+    "ldr r0, =__ram_vector_table",
+    "ldr r1, =__vector_table",
+    "movs r2, #{words}",
+    "2:",
+    "ldm r1!, {{r3}}",
+    "stm r0!, {{r3}}",
+    "subs r2, r2, #1",
+    "bne 2b",
+    "ldr r0, ={vtor}",
+    "ldr r1, =__ram_vector_table",
+    "str r1, [r0]",
+    "ldr r0, ={ipr}",
+    "movs r1, #{priority}",
+    "strb r1, [r0]",
+    "ldr r0, ={iser}",
+    "ldr r1, ={sw0}",
+    "str r1, [r0]",
+    "dsb",
+    "isb",
+    "bx lr",
+    ".size __pre_init, . - __pre_init",
+    words = const VECTOR_WORDS,
+    vtor = const SCB_VTOR,
+    ipr = const NVIC_IPR_SW0,
+    priority = const DEFERRED_PRIORITY,
+    iser = const NVIC_ISER1,
+    sw0 = const SW0_BIT,
+);
 
 /// Number of external interrupts on EFR32MG24 (IRQ 15 and 64 are reserved).
 #[cfg(feature = "efr32mg24")]
@@ -274,3 +375,18 @@ unsafe impl InterruptNumber for Interrupt {
     #[expect(clippy::as_conversions, reason = "the discriminant of a `repr(u16)` enum is only read with `as`")]
     fn number(self) -> u16 { self as u16 }
 }
+
+/// The vector table VTOR must point at, if not the image's own flash table
+/// (`__vector_table`): the RAM copy (`.ram_vectors`), which `__pre_init`
+/// filled, while the handlers are in RAM.
+#[cfg(ram_isr)]
+#[inline]
+#[must_use = "the address is only read"]
+pub fn active_table() -> Option<u32> { u32::try_from((&raw const __ram_vector_table).addr()).ok() }
+
+/// The vector table VTOR must point at, if not the image's own flash table:
+/// with the feature `flash-isr` (or off the target) it is the flash table.
+#[cfg(not(ram_isr))]
+#[inline]
+#[must_use = "the address is only read"]
+pub const fn active_table() -> Option<u32> { None }

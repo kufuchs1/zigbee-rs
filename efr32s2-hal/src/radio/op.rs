@@ -139,7 +139,14 @@ pub(super) async fn wait<T>(deadline: Instant, mut check: impl FnMut() -> Option
 /// Wake the task that waits on the radio (interrupt handlers, after they
 /// changed the radio's state).
 #[cfg(any(feature = "isr-ack", all(feature = "rt", target_arch = "arm", target_os = "none")))]
+#[inline]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 pub(super) fn wake() { RADIO.wake(); }
+
+/// The deferred wake of the task that waits on the radio
+/// (`crate::waker`, handlers in RAM).
+#[cfg(ram_isr)]
+pub(super) fn service_deferred_wake() { RADIO.service(); }
 
 /// Register `waker` as the task that waits on the radio (host tests of
 /// the hand-offs).

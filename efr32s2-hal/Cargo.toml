@@ -59,8 +59,18 @@ fixed-lo-delay = []
 # With `gsdk450-agc` too, the radio runs as with b8fdfc91's defaults.
 rail-runtime-off = ["fixed-lo-delay", "keep-lpmodedis", "no-hfxo-tx", "no-pga-cal", "no-temp-restart", "peak-cca"]
 # Provide `__INTERRUPTS` for cortex-m-rt's `device` feature; the build script
-# puts the chip's `link/<chip>/device.x` on the linker's search path.
+# puts the chip's `link/<chip>/device.x` on the linker's search path. On the
+# target it also runs the radio, host-link and time-base handlers from RAM,
+# so that they keep running while the flash is erased or programmed: the
+# image's `memory.x` must `INCLUDE efr32s2-ram-isr.x` (`link/<chip>/ram-isr.x`,
+# on the same search path), and the crate defines `__pre_init` (the copy to
+# RAM, VTOR) and the `SW0` handler (the deferred wake), see `vectors`.
 rt = []
+# With `rt`: keep every interrupt handler and the vector table in flash, as
+# before the handlers moved to RAM (an A/B fallback). `efr32s2-ram-isr.x` is
+# then an empty script; an MSC operation stalls the handlers, and the radio
+# ages the frames that complete during one.
+flash-isr = []
 # Embassy time driver on the RTCC (32,768 Hz, runs in EM2). Defines the
 # `RTCC` interrupt handler.
 time-driver = ["dep:embassy-time-driver", "dep:embassy-time-queue-utils"]

@@ -161,6 +161,7 @@ run cargo test -p zigbee-mac --features "efr32mg24,soft-aes,efr32s2-hal/efr32mg2
 # ---- EFR32MG24 on the target ----------------------------------------------
 run cargo build -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
 run cargo build -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,uart-tx-irq"
+run cargo build -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,flash-isr"
 run cargo build -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK
 run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE"
 run cargo build -p zigbee-mac --target $THUMB --features "$MAC_IMAGE,rx-retransmission-filter,rx-rssi"
@@ -187,6 +188,7 @@ done
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,gsdk450-agc"
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,uart-tx-irq"
+run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,flash-isr"
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,rail-runtime-off"
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE,gsdk450-agc,rail-runtime-off"
 run cargo clippy -p efr32s2-hal --target $THUMB --features efr32mg24-pa10,hfxo-39mhz,rt,time-driver,isr-ack,$TICK

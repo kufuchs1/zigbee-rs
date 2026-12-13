@@ -42,6 +42,7 @@ pub mod delay;
 pub mod devinfo;
 pub mod flash;
 pub mod gecko_bootloader;
+#[cfg(feature = "efr32mg24")] pub mod gpcrc;
 pub mod gpio;
 pub mod i2c;
 pub mod ldma;

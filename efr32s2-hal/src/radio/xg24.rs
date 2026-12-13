@@ -480,8 +480,11 @@ pub(super) const INIT: &[(u32, u32)] = &[
 pub(super) const STATE_REGS: usize = 14;
 
 /// RAC registers RAIL's sequencer rewrites on every state change (diff of
-/// the idle, RX-search and TX snapshots, identical on all channels).
-const RAC_STATE_REGS: [u32; STATE_REGS] = [
+/// the idle, RX-search and TX snapshots, identical on all channels). A
+/// static in RAM, as the states below, with the handlers that apply them
+/// (`crate::vectors`).
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+static RAC_STATE_REGS: [u32; STATE_REGS] = [
     0xB802_0098, // RAC.SYNTHENCTRL
     0xB802_00B8, // RAC.PAENCTRL
     0xB802_00E8, // RAC.IFADCDBG
@@ -522,7 +525,8 @@ const PAENCTRL_IDLE: u32 = 0x0001_0000;
 
 /// Idle: every RF block off.
 #[rustfmt::skip]
-pub(super) const IDLE: AnalogState = AnalogState {
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+pub(super) static IDLE: AnalogState = AnalogState {
     transmits: false,
     regs: &RAC_STATE_REGS,
     values: [
@@ -531,17 +535,23 @@ pub(super) const IDLE: AnalogState = AnalogState {
         0x0006_0000, 0x0001_0000, 0x0000_0002, 0x0000_0000,
         0x0000_1400, 0x3FFF_0000,
     ],
-    extra: &[
-        (SYNTH_VCDACCTRL, 0x25),
-        (SYNTH_VCORANGE, 0xC8),
-        (MODEM_IRCAL, 0),
-        (MODEM_PADEBUG, 0),
-    ],
+    extra: &IDLE_EXTRA,
 };
+
+/// The further writes of [`IDLE`].
+#[rustfmt::skip]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+static IDLE_EXTRA: [(u32, u32); 4] = [
+    (SYNTH_VCDACCTRL, 0x25),
+    (SYNTH_VCORANGE, 0xC8),
+    (MODEM_IRCAL, 0),
+    (MODEM_PADEBUG, 0),
+];
 
 /// RX search.
 #[rustfmt::skip]
-pub(super) const RX: AnalogState = AnalogState {
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+pub(super) static RX: AnalogState = AnalogState {
     transmits: false,
     regs: &RAC_STATE_REGS,
     values: [
@@ -550,13 +560,18 @@ pub(super) const RX: AnalogState = AnalogState {
         0x0006_013E, 0x0001_0000, 0x0000_077B, 0x0000_001E,
         0x0000_1400, 0x3FFF_0000,
     ],
-    extra: &[
-        (SYNTH_VCDACCTRL, 0xA9),
-        (SYNTH_VCORANGE, 0xC8),
-        (MODEM_IRCAL, 0x2001),
-        (MODEM_PADEBUG, 0),
-    ],
+    extra: &RX_EXTRA,
 };
+
+/// The further writes of [`RX`].
+#[rustfmt::skip]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+static RX_EXTRA: [(u32, u32); 4] = [
+    (SYNTH_VCDACCTRL, 0xA9),
+    (SYNTH_VCORANGE, 0xC8),
+    (MODEM_IRCAL, 0x2001),
+    (MODEM_PADEBUG, 0),
+];
 
 /// `RAC.TX` while the RSM warms up for TX: PA off (the idle value).
 /// [`pa_ramp_up`] powers the PA in RAIL's order once the synthesizer is
@@ -565,7 +580,8 @@ const TX_PA_BIAS: u32 = 0x0001_0000;
 
 /// TX, with the PA off until [`pa_ramp_up`].
 #[rustfmt::skip]
-pub(super) const TX: AnalogState = AnalogState {
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+pub(super) static TX: AnalogState = AnalogState {
     transmits: true,
     regs: &RAC_STATE_REGS,
     values: [
@@ -576,14 +592,19 @@ pub(super) const TX: AnalogState = AnalogState {
         // transmits (shared antenna path).
         0x0000_0003, PA.tx_agcoverwrite1,
     ],
-    extra: &[
-        (SYNTH_VCDACCTRL, 0xA5),
-        (SYNTH_VCORANGE, 0x158),
-        (MODEM_IRCAL, 0),
-        // HP: manual PA slice/power (`PADEBUG_MANUAL`) from `pa_ramp_up`.
-        (MODEM_PADEBUG, 0),
-    ],
+    extra: &TX_EXTRA,
 };
+
+/// The further writes of [`TX`].
+#[rustfmt::skip]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr.data"))]
+static TX_EXTRA: [(u32, u32); 4] = [
+    (SYNTH_VCDACCTRL, 0xA5),
+    (SYNTH_VCORANGE, 0x158),
+    (MODEM_IRCAL, 0),
+    // HP: manual PA slice/power (`PADEBUG_MANUAL`) from `pa_ramp_up`.
+    (MODEM_PADEBUG, 0),
+];
 
 // ---- PA power ---------------------------------------------------------------
 
@@ -1329,6 +1350,7 @@ pub(super) fn pa_ramp_down() {
 /// at the [`TX`] values draw more than the WSTK AEM's 95 mA range with the
 /// RSM off (measured on the BRD4187A), so the TX analog state must not
 /// outlive the transmission even when no RX or idle state follows.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 pub(super) fn tx_done() {
     seq_release(Warm::TxPd);
     // SAFETY: `RAC.TX`, a radio register.

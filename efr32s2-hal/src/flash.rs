@@ -12,25 +12,53 @@
 //! is still reported. Hardware-proven on EFR32MG22 (BRD4183A) by the
 //! security journal of `examples/efr32mg22-sensor`.
 //!
+//! # No DMA
+//!
+//! The LDMA could feed `MSC_WDATA` (GSDK `MSC_WriteWordDma`, request
+//! `LDMAXBAR_CH_REQSEL_SIGSEL_MSCWDATA`) or copy records, but neither helps
+//! here: the task waits for every operation (it verifies each burst before
+//! it goes on), so a DMA transfer only replaces the CPU's own wait. A word
+//! takes the MSC about 10 us to program against some 10 cycles (0.3 us) of
+//! the CPU's to hand it over; with the handlers in RAM a handler that runs
+//! during a CPU-fed burst only pauses the burst for its own run time (tens
+//! of microseconds; `STATUS.TIMEOUT` then starts the next word as a new
+//! burst, as above). A RAM-to-RAM or flash-to-RAM copy by the LDMA moves a
+//! word in about the bus cycles `memcpy`'s word loop takes, plus its set-up,
+//! so no record size (a 2 KiB child or APS record copies in about 40 us
+//! either way) makes it faster while the task waits. Channels 0 and 1 stay
+//! the host link's only DMA users.
+//!
 //! # The radio's Imm-Ack
 //!
-//! An erase or a program burst holds every instruction fetch from flash
-//! until the MSC is done (milliseconds; interrupts stay enabled, but their
-//! vectors and handlers are in flash). With `isr-ack` the radio sends its
-//! Imm-Acks from the `FRC` and `TIMER0` handlers, so an operation that
-//! started while an ACK was in flight would put it on air late, or leave the
-//! PA ramped in the held `TXPD` for the whole stall. Each operation therefore
-//! first waits, interrupts on, until the radio's ACK path is quiet
-//! ([`crate::radio::ack_idle`]), at most 6 ms; it then checks
-//! again with interrupts masked and issues the MSC command before it
-//! unmasks them, so no ACK can start in between. Frames that complete
-//! during the operation are aged from its start and left unacknowledged
-//! (the sender retries) instead of being acknowledged late.
+//! An erase or a program burst holds every instruction and data fetch from
+//! flash until the MSC is done (milliseconds; interrupts stay enabled).
+//! With `isr-ack` the radio sends its Imm-Acks from the `FRC` and `TIMER0`
+//! handlers. Two lines of defence keep them on time:
+//!
+//! 1. The handlers and the vector table are in RAM (the default with `rt`,
+//!    [`crate::vectors`]): the radio, host-link and time-base handlers keep
+//!    running through the operation, and an ACK chain that is in flight or
+//!    starts meanwhile completes on time. The only handler of theirs in flash,
+//!    the deferred wake (`SW0`, `waker`), is masked for the operation
+//!    (`BASEPRI`, [`crate::vectors::MSC_BASEPRI`]); the task it wakes is the
+//!    one running the operation.
+//! 2. Each operation first waits, interrupts on, until the radio's ACK path is
+//!    quiet ([`crate::radio::ack_idle`]), at most 6 ms; it then checks again
+//!    with interrupts masked and issues the MSC command before it unmasks them,
+//!    so no ACK can start in between. With the handlers in RAM this gate no
+//!    longer protects anything that runs, but it costs at most the rest of one
+//!    ACK chain and keeps the guarantee for a handler path that is not in RAM:
+//!    the image with the feature `flash-isr` (today's flash-resident handlers,
+//!    an A/B fallback), where frames that complete during the operation are
+//!    also aged from its start and left unacknowledged (the sender retries)
+//!    instead of being acknowledged late.
 
 #[cfg(feature = "efr32mg24")]
 use crate::chip::FLASH_SIZE;
+#[cfg(ram_isr)] use crate::vectors::MSC_BASEPRI;
 use crate::{chip::FLASH_BASE, delay::Deadline, mmio::Register, radio};
 use core::{hint, ptr};
+#[cfg(ram_isr)] use cortex_m::register::basepri;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use cortex_m::{interrupt, register::primask};
 use embedded_storage::nor_flash::{ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash};
@@ -341,12 +369,36 @@ unsafe fn read_byte(address: u32) -> u8 {
 fn radio_quiet<T>(operation: impl FnOnce(bool) -> T) -> T {
     let unmask = mask_when(radio::ack_idle, RADIO_QUIET_US);
     radio::msc_stall_begin();
+    #[cfg(ram_isr)]
+    let deferred = mask_deferred_wake();
     let result = operation(unmask);
     // The operation unmasks after its command; an early return (a refused
     // address) has not.
     restore_interrupts(unmask);
+    #[cfg(ram_isr)]
+    restore_deferred_wake(deferred);
     radio::msc_stall_end();
     result
+}
+
+/// Mask the deferred wake (`SW0`, in flash) for an MSC operation: raise
+/// `BASEPRI` to [`crate::vectors::MSC_BASEPRI`], so only the handlers in
+/// RAM (priority 0) run. The previous `BASEPRI`.
+#[cfg(ram_isr)]
+fn mask_deferred_wake() -> u8 {
+    let previous = basepri::read();
+    // SAFETY: raising `BASEPRI` only defers handlers below priority 0 until
+    // [`restore_deferred_wake`]; no critical section relies on them running.
+    unsafe { basepri::write(MSC_BASEPRI) }
+    previous
+}
+
+/// Restore the `BASEPRI` [`mask_deferred_wake`] found; a deferred wake
+/// pended meanwhile runs now.
+#[cfg(ram_isr)]
+fn restore_deferred_wake(previous: u8) {
+    // SAFETY: the value `mask_deferred_wake` read; the MSC is idle again.
+    unsafe { basepri::write(previous) }
 }
 
 /// Mask interrupts once `idle` holds, checked with interrupts masked, or
