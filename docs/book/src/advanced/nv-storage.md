@@ -111,6 +111,21 @@ required; the device resumes on the existing journal. Downgrading to an
 earlier image is harmless for NWK floors: it sees stale or no NWK records and
 re-learns them from traffic.
 
+The coordinator NCP (`ncp-capacity`) reuses kind 0 for one more record, the
+Trust Center's departure marker (`security_store::DepartedKey`): the EUI-64 of
+a device a parent reported gone under its own key (or that left as the
+coordinator's own child) in the source field, the departure order in the
+counter field, the fingerprint of the link key the device was kept with in the
+key-fingerprint field, and the selector `0xDE` in the key-sequence byte. The
+device itself stays in the Trust Center journal with its key (an encoding
+every image reads); the marker only says which such devices may be evicted,
+oldest departure first, at most eight. This image carries markers into every
+new generation and drops those that no longer name a device kept that way. An
+image that predates them decodes the entry like any kind-0 record, skips it,
+reads on (every APS floor after it in the same slot is restored) and leaves
+it out of its next generation; the device is then kept without a marker,
+which only means it is never evicted.
+
 Persisted rejoin keeps `rejoin_pending` set across both secure and centralized
 Trust Center attempts. When a Trust Center rejoin returns a current network
 key, the runtime replaces the durable key/sequence, reserves the next outgoing

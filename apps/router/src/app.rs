@@ -34,6 +34,8 @@ use zigbee_runtime::gp_store::{self, GpProxyStore, PersistentGpProxyTable};
 #[cfg(feature = "router")]
 use zigbee_runtime::role::{RelayRouter, Router};
 #[cfg(feature = "trust-center")]
+use zigbee_runtime::security_store;
+#[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_runtime::{self, NetworkKeyUpdateMethod, TrustCenterRuntime};
 #[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_store::TrustCenterDeviceStore;
@@ -3326,6 +3328,31 @@ where
         Ok(())
     }
 
+    /// Make the Trust Center's departure markers durable (after the
+    /// revocations above, which drop the marker of an evicted device first)
+    /// and drop the markers of devices it no longer keeps as departed.
+    fn service_trust_center_departed_keys(&mut self) -> Result<(), RouterAppError> {
+        while let Some(departed) = self.trust_center.pending_departed_key() {
+            match self.coordinator.node_mut().commit_departed_key(departed) {
+                Ok(()) => self.trust_center.complete_departed_key(departed),
+                // The marker of the departure it evicts is still to be
+                // tombstoned (a revocation was pending): it stays pending
+                // until that revocation, at a later poll, made room.
+                Err(node::Error::Persistence(security_store::Error::Full)) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if self.trust_center.departed_keys_to_retire() {
+            let trust_center = &self.trust_center;
+            let _: usize = self
+                .coordinator
+                .node_mut()
+                .retain_departed_keys(&|departed| trust_center.keeps_departed_key(departed))?;
+            self.trust_center.complete_departed_key_retirement();
+        }
+        Ok(())
+    }
+
     /// Retire the replay domains of revoked devices and of retired Trust Center
     /// link keys.
     fn service_trust_center_replay_retirements(&mut self) -> Result<(), RouterAppError> {
@@ -3334,7 +3361,7 @@ where
             self.trust_center.complete_pending_device_revocation(self.coordinator.node_mut().device_mut(), address)?;
         }
         self.coordinator.node_mut().tombstone_retired_trust_center_link_key_replay_counters()?;
-        Ok(())
+        self.service_trust_center_departed_keys()
     }
 
     /// Attach the product-owned durable Green Power Proxy Table store.

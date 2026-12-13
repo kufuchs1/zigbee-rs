@@ -86,8 +86,10 @@ use crate::{
     nv_crc::{crc32, crc32_for_store},
     security_store::{
         self,
+        DepartedKey,
         ENCODED_SECURITY_STATE_LEN,
         LEGACY_ENCODED_SECURITY_STATE_LEN,
+        MAX_PERSISTENT_DEPARTED_KEYS,
         MAX_PERSISTENT_REPLAY_COUNTERS,
         PersistentReplayCounter,
         PersistentSecurityState,
@@ -174,9 +176,25 @@ pub const SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT: usize =
     (SECURITY_JOURNAL_SLOT_SIZE - REPLAY_HEADER_LEN).div_euclid(REPLAY_ENTRY_LEN);
 /// Replay entries one record slot holds.
 const REPLAY_ENTRIES_PER_SLOT: usize = SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT;
-/// Replay slots of a snapshot of every supported replay domain.
+/// Replay slots of a snapshot of every supported replay domain and every
+/// departure marker.
 pub const SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS: usize =
-    MAX_PERSISTENT_REPLAY_COUNTERS.div_ceil(SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT);
+    (MAX_PERSISTENT_REPLAY_COUNTERS + MAX_PERSISTENT_DEPARTED_KEYS).div_ceil(SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT);
+/// Selector byte of a departure marker ([`DepartedKey`]) in the replay log.
+///
+/// A marker is an entry of kind 0, the kind of the NWK replay floors that
+/// earlier firmware journaled: the device's EUI-64 in the source field, the
+/// departure sequence in the counter field, the fingerprint of the link key
+/// it was kept with in the key-fingerprint field and this selector in the
+/// key-sequence byte. Every reader of the replay log since NWK floors became
+/// RAM-only decodes a kind-0 entry, skips it (never restores it, never
+/// copies it into a later generation) and goes on with the next entry, so an
+/// image that predates the markers keeps reading every APS floor of a log
+/// that holds them, and drops the markers at its next generation. A legacy
+/// NWK floor whose key sequence happens to equal the selector reads as a
+/// marker here; the Trust Center drops every marker that does not name a
+/// device it keeps with exactly that key.
+const DEPARTED_KEY_SELECTOR: u8 = 0xDE;
 /// Smallest logical sector that holds a full snapshot and its state record.
 pub const SECURITY_JOURNAL_MIN_SECTOR_SIZE: usize =
     (SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS + 1) * SECURITY_JOURNAL_SLOT_SIZE;
@@ -223,6 +241,9 @@ const _: () = assert!(
 pub struct SecurityStateJournal<S, const SECTOR_SIZE: usize = SECURITY_JOURNAL_SECTOR_SIZE> {
     /// The newest committed record, once scanned.
     cached:            Option<LocatedState>,
+    /// The departure markers of `replay_generation` (or of the snapshot being
+    /// staged), written after `cached_replay`.
+    cached_departed:   Vec<DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS>,
     /// The replay floors of `replay_generation` (or the snapshot being
     /// staged for a commit).
     cached_replay:     Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
@@ -296,6 +317,46 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         let first_replay_slot = state_slot.checked_add(1).ok_or(security_store::Error::Hardware)?;
         self.write_replay_snapshot(sector, first_replay_slot, generation)?;
         self.write_record(sector, state_slot, generation, state, tag)
+    }
+
+    /// Append (or roll over with) one departure marker.
+    fn append_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
+        let Some(located) = self.current()? else {
+            return Err(security_store::Error::NotFound);
+        };
+        if !located.state.commissioned {
+            return Err(security_store::Error::Corrupt);
+        }
+        self.ensure_replay_cache(&located)?;
+        let stored = self
+            .cached_departed
+            .iter()
+            .find(|stored| stored.address == departed.address && stored.key_fingerprint == departed.key_fingerprint);
+        if stored.is_some_and(|existing| existing.sequence >= departed.sequence) {
+            return Ok(());
+        }
+        if stored.is_none() && self.cached_departed.is_full() {
+            return Err(security_store::Error::Full);
+        }
+        if let Some((slot, index, initialize)) = self.find_replay_append_position(located.sector, located.generation)? {
+            let result = (|| {
+                if initialize {
+                    self.write_replay_header(located.sector, slot, located.generation)?;
+                }
+                self.write_replay_entry(located.sector, slot, index, Self::departed_entry(departed))
+            })();
+            if result.is_ok() {
+                let _: bool = Self::merge_departed(&mut self.cached_departed, departed);
+            } else {
+                self.cached_departed.clear();
+                self.cached_replay.clear();
+                self.replay_generation = None;
+            }
+            return result;
+        }
+        let generation = located.generation.checked_add(1).ok_or(security_store::Error::GenerationExhausted)?;
+        let _: bool = Self::merge_departed(&mut self.cached_departed, departed);
+        self.commit_generation(Some(located.sector), true, generation, &located.state)
     }
 
     /// Append (or roll over with) one durable APS replay floor.
@@ -479,6 +540,17 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         Some(replay)
     }
 
+    /// The replay-log entry of the departure marker `departed`
+    /// ([`DEPARTED_KEY_SELECTOR`]).
+    const fn departed_entry(departed: DepartedKey) -> PersistentReplayCounter {
+        PersistentReplayCounter::Nwk(NwkReplayCounter::new(
+            departed.sequence,
+            departed.key_fingerprint,
+            DEPARTED_KEY_SELECTOR,
+            departed.address,
+        ))
+    }
+
     /// The flash image of the replay entry `replay`, without its commit
     /// marker (erased).
     fn encode_replay_entry(replay: PersistentReplayCounter) -> [u8; REPLAY_ENTRY_LEN] {
@@ -511,6 +583,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             // generation claiming the partially rebuilt view.
             self.replay_generation = None;
             if let Err(error) = self.scan_replay_into_cache(located.sector, located.generation) {
+                self.cached_departed.clear();
                 self.cached_replay.clear();
                 return Err(error);
             }
@@ -606,9 +679,25 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     /// Forget every cached view so the next access rescans the flash.
     fn invalidate(&mut self) {
         self.cached = None;
+        self.cached_departed.clear();
         self.cached_replay.clear();
         self.replay_generation = None;
         self.scanned = false;
+    }
+
+    /// Merge `update` into `departed`: a newer marker of the same device and
+    /// key replaces the older one. Without room the marker is not kept (it
+    /// can only be a legacy NWK floor that looks like one: this journal never
+    /// writes more than [`MAX_PERSISTENT_DEPARTED_KEYS`]).
+    fn merge_departed(departed: &mut Vec<DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS>, update: DepartedKey) -> bool {
+        if let Some(stored) = departed
+            .iter_mut()
+            .find(|stored| stored.address == update.address && stored.key_fingerprint == update.key_fingerprint)
+        {
+            stored.sequence = stored.sequence.max(update.sequence);
+            return true;
+        }
+        departed.push(update).is_ok()
     }
 
     /// Merge `update` into `replay`: raise the floor of its domain, or add
@@ -642,6 +731,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         }
         Self {
             cached: None,
+            cached_departed: Vec::new(),
             cached_replay: Vec::new(),
             product_tag: None,
             replay_generation: None,
@@ -774,6 +864,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     /// Rebuild `cached_replay` for `generation` directly in place (HW-04: no
     /// by-value replay vector is returned through the stack).
     fn scan_replay_into_cache(&mut self, sector: usize, generation: u32) -> Result<(), security_store::Error> {
+        self.cached_departed.clear();
         self.cached_replay.clear();
         let mut record = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
         for slot in 0..Self::SLOTS_PER_SECTOR {
@@ -790,8 +881,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
                 };
                 // Incoming NWK floors are RAM-only. Entries written by older
                 // firmware are skipped: never restored, never re-snapshotted,
-                // so the next generation retires them in place.
-                if matches!(update, PersistentReplayCounter::Nwk(_)) {
+                // so the next generation retires them in place. A departure
+                // marker shares their kind ([`DEPARTED_KEY_SELECTOR`]).
+                if let PersistentReplayCounter::Nwk(nwk) = update {
+                    if nwk.key_sequence == DEPARTED_KEY_SELECTOR {
+                        let _: bool = Self::merge_departed(
+                            &mut self.cached_departed,
+                            DepartedKey::new(nwk.source, nwk.key_fingerprint, nwk.counter),
+                        );
+                    }
                     continue;
                 }
                 Self::merge_replay(&mut self.cached_replay, update)?;
@@ -886,7 +984,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         state: &PersistentSecurityState,
         tag: u16,
     ) -> Result<usize, security_store::Error> {
-        let needed = Self::replay_snapshot_slots(self.cached_replay.len())
+        let needed = Self::replay_snapshot_slots(self.cached_replay.len().saturating_add(self.cached_departed.len()))
             .checked_add(1)
             .filter(|needed| *needed <= Self::SLOTS_PER_SECTOR)
             .ok_or(security_store::Error::Full)?;
@@ -1017,8 +1115,13 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         first_slot: usize,
         generation: u32,
     ) -> Result<(), security_store::Error> {
-        for position in 0..self.cached_replay.len() {
-            let Some(update) = self.cached_replay.get(position).copied() else {
+        let replay_len = self.cached_replay.len();
+        for position in 0..replay_len.saturating_add(self.cached_departed.len()) {
+            let entry = match position.checked_sub(replay_len) {
+                None => self.cached_replay.get(position).copied(),
+                Some(departed) => self.cached_departed.get(departed).copied().map(Self::departed_entry),
+            };
+            let Some(update) = entry else {
                 break;
             };
             let slot = first_slot
@@ -1036,6 +1139,11 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityStateJournal<S, SECTOR_SIZE> {
     #[inline]
+    fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
+        self.append_departed_key(departed)
+    }
+
+    #[inline]
     fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         // Incoming NWK floors are RAM-only (the live NWK replay table is
         // their authority); persisting them wore out the journal.
@@ -1048,6 +1156,26 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
     #[inline]
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> {
         Ok(self.current()?.map(|located| located.state))
+    }
+
+    #[inline]
+    fn retain_departed_keys(&mut self, retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, security_store::Error> {
+        let Some(located) = self.current()? else {
+            return Ok(0);
+        };
+        self.ensure_replay_cache(&located)?;
+        // Compacted in place, as `retain_replay_counters` does.
+        let previous_len = self.cached_departed.len();
+        self.cached_departed.retain(|departed| retain(*departed));
+        let removed = previous_len.saturating_sub(self.cached_departed.len());
+        if removed == 0 {
+            return Ok(0);
+        }
+        let Some(generation) = located.generation.checked_add(1) else {
+            self.invalidate();
+            return Err(security_store::Error::GenerationExhausted);
+        };
+        self.commit_generation(Some(located.sector), false, generation, &located.state).map(|()| removed)
     }
 
     #[inline]
@@ -1092,6 +1220,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
         } else {
             // A new replay domain starts empty; the cleared cache no longer
             // describes any durable generation until the commit succeeds.
+            self.cached_departed.clear();
             self.cached_replay.clear();
             self.replay_generation = None;
         }
@@ -1106,9 +1235,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
         self.ensure_replay_cache(&located)?;
         // Compacted in place: the cache is only staged here and is
         // invalidated by every non-committing exit below.
-        let previous_len = self.cached_replay.len();
+        let previous_len = self.cached_replay.len().saturating_add(self.cached_departed.len());
         self.cached_replay.retain(|replay| !replay.matches_tombstone(tombstone));
-        if self.cached_replay.len() == previous_len {
+        self.cached_departed.retain(|departed| !departed.matches_tombstone(tombstone));
+        if self.cached_replay.len().saturating_add(self.cached_departed.len()) == previous_len {
             return Ok(());
         }
         let Some(generation) = located.generation.checked_add(1) else {
@@ -1116,6 +1246,18 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
             return Err(security_store::Error::GenerationExhausted);
         };
         self.commit_generation(Some(located.sector), false, generation, &located.state)
+    }
+
+    #[inline]
+    fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
+        let Some(located) = self.current()? else {
+            return Ok(());
+        };
+        self.ensure_replay_cache(&located)?;
+        for departed in self.cached_departed.iter().copied() {
+            visitor(departed);
+        }
+        Ok(())
     }
 
     #[inline]
@@ -2431,5 +2573,115 @@ mod tests {
         assert_eq!(new.retain_replay_counters(&|_| false), Ok(0));
         assert_eq!(new.storage_mut().programs, programs);
         assert_eq!(new.storage_mut().erases, erases);
+    }
+
+    /// The departure markers the journal holds.
+    #[cfg(feature = "ncp-capacity")]
+    fn restored_departed(journal: &mut TestJournal) -> Vec<DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS> {
+        let mut markers = Vec::new();
+        assert_eq!(journal.visit_departed_keys(&mut |marker| assert_eq!(markers.push(marker), Ok(()))), Ok(()));
+        markers
+    }
+
+    /// A departure marker is a kind-0 replay entry (the kind of the NWK
+    /// floors older firmware journaled): every image since NWK floors became
+    /// RAM-only decodes it, skips it and reads on, so an APS floor appended
+    /// after it in the same slot is restored as before, by this image and by
+    /// one that predates the markers alike. Only this image reports the
+    /// marker; it survives a reboot.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_departure_marker_is_an_entry_earlier_images_skip() {
+        let mut journal = test_journal(MockFlash::new());
+        assert_eq!(journal.store(&commissioned_state()), Ok(()));
+        let before = durable_replay(5);
+        let after = durable_replay_for([0x34; 8], key_fingerprint(&[6; 16]), 9);
+        let marker = DepartedKey::new([0x6D; 8], key_fingerprint(&[0x6D; 16]), 3);
+        assert_eq!(journal.commit_replay_counter(before), Ok(()));
+        assert_eq!(journal.commit_departed_key(marker), Ok(()));
+        assert_eq!(journal.commit_replay_counter(after), Ok(()));
+
+        // On flash: [floor, marker, floor] in one slot; the marker decodes as
+        // a kind-0 entry with the selector, source, counter and fingerprint.
+        let raw = raw_replay_entries(&mut journal);
+        assert_eq!(raw.len(), 3);
+        assert_eq!(
+            raw.get(1).copied(),
+            Some(PersistentReplayCounter::Nwk(NwkReplayCounter::new(
+                3,
+                key_fingerprint(&[0x6D; 16]),
+                DEPARTED_KEY_SELECTOR,
+                [0x6D; 8]
+            )))
+        );
+        let entry = TestJournal::encode_replay_entry(TestJournal::departed_entry(marker));
+        assert_eq!((entry[16], entry[17], &entry[18..20]), (0, DEPARTED_KEY_SELECTOR, &[0_u8, 0][..]));
+
+        let mut rebooted = test_journal(journal.into_storage());
+        let floors = restored_replay(&mut rebooted);
+        assert_eq!(floors.len(), 2);
+        assert!(floors.contains(&before) && floors.contains(&after));
+        assert_eq!(restored_departed(&mut rebooted).as_slice(), &[marker]);
+    }
+
+    /// Markers survive a rollover (they are part of the snapshot), a newer
+    /// marker of the same device and key replaces the older one, a device
+    /// tombstone drops its marker, `retain_departed_keys` drops the rejected
+    /// ones, and a full marker set refuses another device.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn departure_markers_survive_rollovers_and_go_with_their_device() {
+        let mut journal = test_journal(MockFlash::new());
+        assert_eq!(journal.store(&commissioned_state()), Ok(()));
+        let markers: Vec<DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS> = (0_u8..)
+            .take(MAX_PERSISTENT_DEPARTED_KEYS)
+            .map(|index| DepartedKey::new([0x60 | index; 8], key_fingerprint(&[index; 16]), u32::from(index)))
+            .collect();
+        for marker in &markers {
+            assert_eq!(journal.commit_departed_key(*marker), Ok(()));
+        }
+        let extra = DepartedKey::new([0x7F; 8], key_fingerprint(&[0x7F; 16]), 99);
+        assert_eq!(journal.commit_departed_key(extra), Err(security_store::Error::Full));
+        let first = *assert_some!(markers.first());
+        let renewed = DepartedKey::new(first.address, first.key_fingerprint, 50);
+        assert_eq!(journal.commit_departed_key(renewed), Ok(()));
+        assert_eq!(journal.commit_departed_key(first), Ok(()), "an older marker changes nothing");
+
+        // Fill the sector with floors until it rolls over.
+        let generation_before = assert_some!(generation(&mut journal));
+        let mut counter = 1;
+        while generation(&mut journal) == Some(generation_before) {
+            assert_eq!(journal.commit_replay_counter(durable_replay(counter)), Ok(()));
+            counter = counter.saturating_add(1);
+        }
+        let mut rebooted = test_journal(journal.into_storage());
+        let restored = restored_departed(&mut rebooted);
+        assert_eq!(restored.len(), MAX_PERSISTENT_DEPARTED_KEYS);
+        assert!(restored.contains(&renewed));
+        assert!(markers.iter().skip(1).all(|marker| restored.contains(marker)));
+
+        let second = *assert_some!(markers.get(1));
+        assert_eq!(rebooted.tombstone_replay_counters(ReplayCounterTombstone::Device(second.address)), Ok(()));
+        assert_eq!(rebooted.retain_departed_keys(&|marker| marker.address != renewed.address), Ok(1));
+        assert_eq!(rebooted.retain_departed_keys(&|_| true), Ok(0));
+        let mut again = test_journal(rebooted.into_storage());
+        let left = restored_departed(&mut again);
+        assert_eq!(left.len(), MAX_PERSISTENT_DEPARTED_KEYS - 2);
+        assert!(!left.iter().any(|marker| marker.address == second.address || marker.address == renewed.address));
+        assert_eq!(restored_replay(&mut again).as_slice(), &[durable_replay(counter.saturating_sub(1))]);
+    }
+
+    /// A new network starts without markers, as without replay floors.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_new_network_starts_without_departure_markers() {
+        let mut journal = test_journal(MockFlash::new());
+        assert_eq!(journal.store(&commissioned_state()), Ok(()));
+        assert_eq!(journal.commit_departed_key(DepartedKey::new([0x6D; 8], 1, 0)), Ok(()));
+        let mut other = commissioned_state();
+        other.extended_pan_id = [9; 8];
+        assert_eq!(journal.store(&other), Ok(()));
+        assert!(restored_departed(&mut journal).is_empty());
+        assert!(restored_departed(&mut test_journal(journal.into_storage())).is_empty());
     }
 }

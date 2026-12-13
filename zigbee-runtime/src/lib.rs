@@ -8841,6 +8841,7 @@ mod resume_tests {
         role::{self, EndDevice, Router},
         security_store::{
             self,
+            DepartedKey,
             PersistentReplayCounter,
             PersistentSecurityState,
             RamSecurityStateStore,
@@ -8959,6 +8960,10 @@ mod resume_tests {
     }
 
     impl SecurityStateStore for FailingReplayStore {
+        fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
+            self.inner.commit_departed_key(departed)
+        }
+
         fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
             self.replay_calls = self.replay_calls.saturating_add(1);
             if self.fail_replay {
@@ -8969,6 +8974,13 @@ mod resume_tests {
         }
 
         fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+        fn retain_departed_keys(
+            &mut self,
+            retain: &dyn Fn(DepartedKey) -> bool,
+        ) -> Result<usize, security_store::Error> {
+            self.inner.retain_departed_keys(retain)
+        }
 
         fn retain_replay_counters(
             &mut self,
@@ -9024,6 +9036,10 @@ mod resume_tests {
             } else {
                 self.inner.tombstone_replay_counters(tombstone)
             }
+        }
+
+        fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
+            self.inner.visit_departed_keys(visitor)
         }
 
         fn visit_replay_counters(
@@ -14649,6 +14665,7 @@ mod parent_router_tests {
         role::Router,
         security_store::{
             self,
+            DepartedKey,
             PersistentReplayCounter,
             PersistentSecurityState,
             RamSecurityStateStore,
@@ -14764,6 +14781,10 @@ mod parent_router_tests {
     }
 
     impl SecurityStateStore for KeyForwardingStore {
+        fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
+            self.inner.commit_departed_key(departed)
+        }
+
         fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
             let snapshot_committed = self.inner.load()?.is_some_and(|state| state.staged_network_key_present);
             check_replay_order(replay, snapshot_committed);
@@ -14777,6 +14798,13 @@ mod parent_router_tests {
         }
 
         fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+        fn retain_departed_keys(
+            &mut self,
+            retain: &dyn Fn(DepartedKey) -> bool,
+        ) -> Result<usize, security_store::Error> {
+            self.inner.retain_departed_keys(retain)
+        }
 
         fn retain_replay_counters(
             &mut self,
@@ -14812,6 +14840,10 @@ mod parent_router_tests {
         ) -> Result<(), security_store::Error> {
             // The trait's own answer: this store keeps no durable tombstones.
             Err(security_store::Error::Hardware)
+        }
+
+        fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
+            self.inner.visit_departed_keys(visitor)
         }
 
         fn visit_replay_counters(

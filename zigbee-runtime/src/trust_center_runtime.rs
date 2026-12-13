@@ -9,10 +9,11 @@
 //! * once per start (the restored reservations);
 //! * for each decision that changes a device: an admission (about five stores
 //!   for a join with the link-key exchange, one for a legacy join), a rejoin
-//!   that moves the device, a departure, a removal, the registration of a
-//!   router of a restored network that proved its derived key (once per router;
-//!   a router on the default global key is never stored, so a forged global-key
-//!   command stores nothing);
+//!   that moves the device, a departure (one store when the device is kept with
+//!   its key, two for a revocation), a removal, the registration of a router of
+//!   a restored network that proved its derived key (once per router; a router
+//!   on the default global key is never stored, so a forged global-key command
+//!   stores nothing);
 //! * once per outgoing APS reservation (1 024 APS-secured frames sent);
 //! * for APS counters that moved and nothing else stored, at most once per six
 //!   hours of polling (four a day): incoming floors are durable in the security
@@ -42,12 +43,51 @@
 //!   open (or with the explicit `bdbTrustCenterAllowRejoins`);
 //! * a departure reported under it (or under NWK security alone) keeps a device
 //!   whose key is secret with that key (only its location is forgotten), so a
-//!   forged one loses nothing;
+//!   forged one loses nothing, and never marks it departed, so it never makes
+//!   the device one to evict (see "Departed devices");
 //! * a command claiming the Trust Center's own address is dropped by the APS
 //!   layer.
+//!
+//! # Departed devices
+//!
+//! `EmberZNet`'s Trust Center takes no action when a device leaves: its
+//! key-table entry stays (in hashed-TCLK mode there is none, the key is
+//! derived again). A device with a key nobody can derive again (generated
+//! by this Trust Center, from an install code, provisioned) therefore stays
+//! in the journal with that key after any departure, only its location
+//! forgotten, its APS key and replay floors installed: it comes back with a
+//! secured or Trust Center rejoin under its own key, also after a restart,
+//! under the rejoin rules of any device the table holds a key for (only the
+//! same EUI-64; a Trust Center rejoin while joining is open or with the
+//! host's `ALLOW_UNSECURED_REJOINS`; no key is ever sent for it). A device
+//! on the global, a derived or an unknown key is revoked.
+//!
+//! With `ncp-capacity`, a departure reported by a parent under its own key
+//! (or of this Trust Center's own child) also marks the device departed: a
+//! [`security_store::DepartedKey`] in the security journal (one 28-byte
+//! replay-log entry that earlier images skip). At most
+//! `DEPARTED_KEYS` (8) devices are marked; the next trusted departure revokes
+//! the one that departed longest ago. A marker goes when its device is back
+//! (any rejoin that gives it a location), removed or re-keyed (one
+//! security-journal generation, at the owner's next service), and a marker that
+//! names no such device is dropped at start. Without a marker (a departure
+//! reported under the global key, or after a rollback to an image that drops
+//! markers) a kept device is never evicted. Without `ncp-capacity` a trusted
+//! departure revokes the device.
+//!
+//! NV budget of a departure: one snapshot store and one replay-log entry
+//! (a revocation took two snapshot stores and a security-journal
+//! generation); the eviction it may cause is one revocation; the device's
+//! return one store (as any rejoin that moves a device) and one
+//! security-journal generation. A departure needs a device on the network,
+//! so this is bounded by joins and rejoins; a repeated report of the same
+//! departure stores nothing. The kept devices add at most 8 × 75 bytes to the
+//! snapshot.
 
 #[cfg(test)]
 use crate::security_store::RamSecurityStateStore;
+#[cfg(feature = "ncp-capacity")]
+use crate::security_store::{DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS};
 use crate::{
     role::Router,
     security_store::{self, SecurityStateStore},
@@ -63,7 +103,7 @@ use crate::{
         TrustCenterDeviceStore,
     },
 };
-#[cfg(feature = "host-passthrough")]
+#[cfg(any(feature = "host-passthrough", feature = "ncp-capacity"))]
 use core::mem;
 #[cfg(feature = "host-passthrough")]
 use heapless::Deque;
@@ -80,6 +120,8 @@ use zigbee_bdb::{
     attributes,
     trust_center::{self, MAX_TRUST_CENTER_DEVICES},
 };
+#[cfg(feature = "ncp-capacity")]
+use zigbee_crypto::key_fingerprint;
 use zigbee_mac::MacDriver;
 use zigbee_nwk::{DeviceType, NwkStatus};
 use zigbee_types::{IeeeAddress, ShortAddress};
@@ -123,11 +165,13 @@ pub const APPLICATION_LINK_KEY_TIMEOUT_SECS: u32 = 60;
 /// the journal close to the live state: at most four stores a day for
 /// counter movement, against one per APS-secured frame before.
 const COUNTER_CHECKPOINT_INTERVAL_SECS: u64 = 6 * 60 * 60;
-/// Departed devices whose unique link key is kept in RAM, so a secured or
-/// Trust Center rejoin gets its own key back instead of an unknown or a
-/// derived one (`ncp-capacity`).
+/// Devices a parent reported gone under its own key (or children of this
+/// Trust Center that left) that stay in the journal with their unique link
+/// key (`ncp-capacity`): the oldest departure is evicted (revoked) to make
+/// room for a new one. Each is marked durably in the security journal
+/// ([`DepartedKey`]), so the bound and the order survive a restart.
 #[cfg(feature = "ncp-capacity")]
-const DEPARTED_KEYS: usize = 8;
+const DEPARTED_KEYS: usize = MAX_PERSISTENT_DEPARTED_KEYS;
 /// Devices admitted on the default global link key whose Request-Key for a
 /// Trust Center link key is still answered ([`GLOBAL_KEY_REQUEST_WINDOW_US`]):
 /// a burst of joins (several devices paired at once) fits.
@@ -250,12 +294,11 @@ pub struct TrustCenterRuntime<S> {
     /// ([`COUNTER_CHECKPOINT_INTERVAL_SECS`]); `None` while the journal holds
     /// them.
     counters_dirty_secs: Option<u64>,
-    /// Unique link keys of devices a parent reported gone (Update-Device
-    /// "device left") under its own key, most recent last: the device may
-    /// come back with a secured or Trust Center rejoin and still holds the
-    /// key (until this Trust Center restarts).
+    /// Devices a parent reported gone (Update-Device "device left") under
+    /// its own key, kept in the journal with their unique link key
+    /// ([`DEPARTED_KEYS`]), and the markers the owner has to make durable.
     #[cfg(feature = "ncp-capacity")]
-    departed_keys: Vec<trust_center::Device, DEPARTED_KEYS>,
+    departed_keys: DepartedKeys,
     /// Durable global APS reservations committed since construction.
     #[cfg(feature = "global-aps-counter")]
     global_aps_commits: u32,
@@ -316,6 +359,31 @@ struct HostAdmission {
     /// admitted are let in under their `EmberZNet` hashed link key (see
     /// [`TrustCenterRuntime::set_unsecured_rejoins`]).
     unsecured_rejoins: bool,
+}
+
+/// Devices kept in the journal with their unique link key after a parent
+/// reported them gone under its own key (`ncp-capacity`).
+#[cfg(feature = "ncp-capacity")]
+#[derive(Debug)]
+struct DepartedKeys {
+    /// The kept devices' markers, oldest departure first.
+    kept:          Vec<DepartedKey, DEPARTED_KEYS>,
+    /// The departure sequence of the next one.
+    next_sequence: u32,
+    /// The security store may hold markers no kept device has any more
+    /// (it rejoined, was removed or got another key).
+    retire:        bool,
+    /// Markers of `kept` the owner has to commit to the security store.
+    to_commit:     Vec<DepartedKey, DEPARTED_KEYS>,
+}
+
+#[cfg(feature = "ncp-capacity")]
+impl DepartedKeys {
+    /// Forget every kept device and pending marker.
+    fn clear(&mut self) { *self = Self::new(); }
+
+    /// None kept.
+    const fn new() -> Self { Self { kept: Vec::new(), next_sequence: 0, retire: false, to_commit: Vec::new() } }
 }
 
 /// State of the global outgoing APS counter for host checkpoints
@@ -661,6 +729,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
         // The stored snapshot carries every counter synced so far.
         self.counters_dirty_secs = None;
+        #[cfg(feature = "ncp-capacity")]
+        self.settle_departed_keys();
         Ok(())
     }
 
@@ -828,6 +898,29 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(true)
     }
 
+    /// The owner committed `departed` ([`Self::pending_departed_key`]).
+    #[cfg(feature = "ncp-capacity")]
+    #[inline]
+    pub fn complete_departed_key(&mut self, departed: security_store::DepartedKey) {
+        self.departed_keys.to_commit.retain(|pending| *pending != departed);
+    }
+
+    /// The owner committed `departed` ([`Self::pending_departed_key`]):
+    /// nothing to do without `ncp-capacity`, which marks no departure.
+    #[cfg(not(feature = "ncp-capacity"))]
+    #[inline]
+    pub const fn complete_departed_key(&mut self, _departed: security_store::DepartedKey) {}
+
+    /// The owner dropped the stale departure markers
+    /// ([`Self::departed_keys_to_retire`]).
+    #[inline]
+    pub const fn complete_departed_key_retirement(&mut self) {
+        #[cfg(feature = "ncp-capacity")]
+        {
+            self.departed_keys.retire = false;
+        }
+    }
+
     /// Queue acceptance (including a remote parent's Tunnel acceptance) is
     /// not delivery. Only authenticated child traffic closes the durable
     /// intent.
@@ -966,41 +1059,54 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(removed)
     }
 
-    /// A departure (Update-Device "device left") reported by a parent that
-    /// authenticated only with the default global link key or NWK security
-    /// (anyone holding the network key could send it, as a legacy router
-    /// honoured without a record): a device that holds a key nobody can
-    /// derive again (generated by this Trust Center, from an install code,
-    /// provisioned) stays in the journal with that key, its location unknown
-    /// ([`trust_center::Table::depart`]); its APS key and replay floors stay
-    /// installed, and it may come back with a secured or Trust Center rejoin
-    /// under that key, also after this Trust Center restarted (`EmberZNet`
-    /// keeps key-table entries on any departure). Such a report is no proof,
-    /// so it costs no key. A device on the global, a derived or an unknown
-    /// key is revoked as for an authenticated report (`false`), and so is
-    /// every device whose parent proved its own key or which was this Trust
-    /// Center's own child. Whether it was kept.
-    fn depart_keeping_key(&mut self, indication: &apsme::UpdateDeviceIndication) -> Result<bool, Error> {
+    /// A departure (Update-Device "device left") of a device that holds a
+    /// key nobody can derive again (generated by this Trust Center, from an
+    /// install code, provisioned): the device stays in the journal with that
+    /// key, its location unknown ([`trust_center::Table::depart`]); its APS
+    /// key and replay floors stay installed, and it may come back with a
+    /// secured or Trust Center rejoin under that key (only the same EUI-64,
+    /// under the rejoin rules of any device the table holds a key for), also
+    /// after this Trust Center restarted. `EmberZNet`'s Trust Center takes no
+    /// action on a departure: the device's key-table entry stays.
+    ///
+    /// * Reported by a parent that authenticated only with the default global
+    ///   link key or NWK security (anyone holding the network key could send
+    ///   it, as a legacy router honoured without a record): no proof, so it
+    ///   costs nothing, and such a device is never evicted.
+    /// * Reported by a parent under its own key, or by this Trust Center for
+    ///   its own child (`ncp-capacity`): the device is marked departed
+    ///   ([`DepartedKey`], durable once the owner commits it,
+    ///   [`Self::pending_departed_key`]); when [`DEPARTED_KEYS`] are kept
+    ///   already, the one that departed longest ago is revoked. Without
+    ///   `ncp-capacity` such a device is revoked (`false`).
+    ///
+    /// A device on the global, a derived or an unknown key is revoked
+    /// (`false`): there is nothing secret to keep. Whether it was kept.
+    fn depart_keeping_key<M>(
+        &mut self,
+        device: &mut ZigbeeDevice<M>,
+        indication: &apsme::UpdateDeviceIndication,
+    ) -> Result<bool, Error>
+    where
+        M: MacDriver,
+    {
         let address = indication.device_address;
+        let trusted = matches!(
+            indication.source_security,
+            apsme::UpdateDeviceSecurity::LinkKey | apsme::UpdateDeviceSecurity::Local
+        );
         if indication.status != ApsUpdateDeviceStatus::DeviceLeft
-            || matches!(
-                indication.source_security,
-                apsme::UpdateDeviceSecurity::LinkKey | apsme::UpdateDeviceSecurity::Local
-            )
+            || (trusted && !cfg!(feature = "ncp-capacity"))
+            || !self.table.device(&address).is_some_and(holds_secret_key)
         {
             return Ok(false);
         }
-        let keeps_key = self.table.device(&address).is_some_and(|entry| {
-            matches!(
-                entry.key_origin,
-                trust_center::KeyOrigin::GeneratedUnique
-                    | trust_center::KeyOrigin::InstallCode
-                    | trust_center::KeyOrigin::ApplicationProvisioned
-            ) && entry.link_key != DEFAULT_TC_LINK_KEY
-        });
-        if !keeps_key {
-            return Ok(false);
+        #[cfg(feature = "ncp-capacity")]
+        if trusted {
+            self.make_room_for_departure(device, address)?;
         }
+        #[cfg(not(feature = "ncp-capacity"))]
+        let _: &mut ZigbeeDevice<M> = device;
         let state = live_mut(&mut self.state, self.live)?;
         let stored = state.device_mut(&address).ok_or(trust_center::Error::DeviceNotFound)?;
         let departed = PersistentTrustCenterDevice {
@@ -1022,6 +1128,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             }
             self.commit()?;
         }
+        #[cfg(feature = "ncp-capacity")]
+        if trusted {
+            self.mark_departed(address);
+        }
         if self
             .pending_delivery
             .is_some_and(|pending| pending.address == address && pending.kind == TrustCenterDeliveryKind::ConfirmKey)
@@ -1032,6 +1142,21 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.global_key_admissions.retain(|admission| admission.0 != address);
         log::info!("[TC] {address:02X?} left; kept with its key");
         Ok(true)
+    }
+
+    /// Whether the security store may hold markers of departed devices
+    /// this Trust Center no longer keeps (the device rejoined, was removed
+    /// or holds another key): the owner then drops every marker
+    /// [`Self::keeps_departed_key`] rejects
+    /// ([`SecurityStateStore::retain_departed_keys`]) and calls
+    /// [`Self::complete_departed_key_retirement`].
+    #[inline]
+    #[must_use = "the flag is only read"]
+    pub const fn departed_keys_to_retire(&self) -> bool {
+        #[cfg(feature = "ncp-capacity")]
+        return self.departed_keys.retire;
+        #[cfg(not(feature = "ncp-capacity"))]
+        false
     }
 
     /// The link key the `EmberZNet` Trust Center of a restored network gave
@@ -1047,19 +1172,16 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         derive_ezsp_hashed_link_key_with(device.mac_mut(), &root, address)
     }
 
-    /// A device admitted with an unknown link key gets its key back: the
-    /// unique key it held when a parent reported it gone, while this Trust
-    /// Center still keeps it in RAM ([`Self::keep_departed_key`]: since its
-    /// last restart), else the key an `EmberZNet` Trust Center in hashed mode
-    /// gave it, when a restore kept that Trust Center's root
-    /// ([`Self::set_ezsp_hashed_link_key_root`]). The derived key is only a
-    /// guess for a device that was revoked before a restart (it may hold a
-    /// random key this Trust Center generated and no longer has), so it is
-    /// registered provisional and becomes verified once an APS frame under it
-    /// authenticates ([`Self::verify_proven_derived_keys`]). A departure
-    /// reported without a key of the parent's own keeps the device with its
-    /// key in the journal ([`Self::depart_keeping_key`]), so that device
-    /// never gets here.
+    /// A device admitted with an unknown link key gets the key an `EmberZNet`
+    /// Trust Center in hashed mode gave it, when a restore kept that Trust
+    /// Center's root ([`Self::set_ezsp_hashed_link_key_root`]). The derived
+    /// key is only a guess for a device that was revoked (removed, or evicted
+    /// as the departure longest ago: it may hold a random key this Trust
+    /// Center generated and no longer has), so it is registered provisional
+    /// and becomes verified once an APS frame under it authenticates
+    /// ([`Self::verify_proven_derived_keys`]). A departed device with a
+    /// secret key stays in the journal with it ([`Self::depart_keeping_key`]),
+    /// so that device never gets here.
     #[cfg(feature = "ncp-capacity")]
     fn derive_unknown_ezsp_key<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
@@ -1068,15 +1190,17 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let Some(entry) = self.table.device(&address).filter(|entry| !entry.link_key_known()).copied() else {
             return Ok(());
         };
-        let (key, origin, attributes) = if let Some(departed) = self.take_departed_key(address) {
-            (departed.link_key, departed.key_origin, departed.key_attributes)
-        } else if let Some(key) = self.derive_ezsp_link_key(device, &address) {
-            (key, trust_center::KeyOrigin::EzspHashed, trust_center::KeyAttributes::Provisional)
-        } else {
+        let Some(key) = self.derive_ezsp_link_key(device, &address) else {
             return Ok(());
         };
         let location = (entry.parent_address != [0; 8]).then_some((entry.parent_address, entry.short_address));
-        self.table.restore_link_key(address, key, origin, attributes, location)?;
+        self.table.restore_link_key(
+            address,
+            key,
+            trust_center::KeyOrigin::EzspHashed,
+            trust_center::KeyAttributes::Provisional,
+            location,
+        )?;
         // `restore_link_key` keeps the location only when given; restore the
         // join deadline as well (none for an admitted unknown key).
         if let Some(stored) = self.table.device_mut(&address) {
@@ -1256,8 +1380,6 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 self.defer_transport_error(result)?;
             },
             trust_center::Action::RevokeDevice { device_address } => {
-                #[cfg(feature = "ncp-capacity")]
-                self.keep_departed_key(device_address);
                 if let Some(stored) =
                     live_ref(&self.state, self.live).and_then(|state| state.device(&device_address)).copied()
                 {
@@ -1691,7 +1813,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     self.upsert_table_device(device, indication.device_address, false)?;
                 }
             },
-            trust_center::Action::RevokeDevice { device_address: _ } if self.depart_keeping_key(&indication)? => {},
+            trust_center::Action::RevokeDevice { device_address: _ }
+                if self.depart_keeping_key(device, &indication)? => {},
             other @ (trust_center::Action::ConfirmKey { device_address: _, status: _ }
             | trust_center::Action::GenerateApplicationLinkKey {
                 initiator_address: _,
@@ -1773,6 +1896,18 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         })
     }
 
+    /// Whether the table still keeps `departed` as departed: its device
+    /// stored without a location, with a secret key of that fingerprint.
+    #[cfg(feature = "ncp-capacity")]
+    fn holds_departed(&self, departed: &DepartedKey) -> bool {
+        self.table.device(&departed.address).is_some_and(|entry| {
+            entry.parent_address == [0_u8; 8]
+                && entry.short_address == ShortAddress::new(0xFFFF)
+                && holds_secret_key(entry)
+                && key_fingerprint(&entry.link_key) == departed.key_fingerprint
+        })
+    }
+
     /// Initialize with an empty replay log. Unit fixtures without an
     /// external replay log still use the very same initialization path; there
     /// is no journal-bypassing production API.
@@ -1804,6 +1939,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         R: SecurityStateStore,
     {
         self.restore_before_replay(device)?;
+        #[cfg(feature = "ncp-capacity")]
+        self.restore_departed_keys(replay_store)?;
         device.restore_incoming_replay_state(replay_store)?;
         if live_ref(&self.state, self.live).and_then(PersistentTrustCenterState::rotation).is_some_and(|rotation| {
             rotation.method == NetworkKeyUpdateMethod::Broadcast
@@ -1836,29 +1973,24 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     #[must_use = "the window is only read"]
     pub const fn join_window(&self) -> bool { self.host_admission.join_window }
 
-    /// Keep the unique key of `address`, which a parent reported gone, for
-    /// [`Self::derive_unknown_ezsp_key`] and [`Self::prepare_rejoin_key`]: a
-    /// key nobody can derive again (generated, install code, provisioned).
+    /// Whether `departed` names a device this Trust Center keeps as
+    /// departed, with the key the marker was made for.
     #[cfg(feature = "ncp-capacity")]
-    fn keep_departed_key(&mut self, address: IeeeAddress) {
-        let Some(departed) = self.table.device(&address).copied().filter(|entry| {
-            matches!(
-                entry.key_origin,
-                trust_center::KeyOrigin::GeneratedUnique
-                    | trust_center::KeyOrigin::InstallCode
-                    | trust_center::KeyOrigin::ApplicationProvisioned
-            )
-        }) else {
-            return;
-        };
-        self.departed_keys.retain(|kept| kept.ieee_address != address);
-        if self.departed_keys.is_full() {
-            self.departed_keys.remove(0);
-        }
-        if self.departed_keys.push(departed).is_err() {
-            log::warn!("[TC] Departed key of {address:02X?} not kept");
-        }
+    #[inline]
+    #[must_use = "the answer is only read"]
+    pub fn keeps_departed_key(&self, departed: security_store::DepartedKey) -> bool {
+        self.departed_keys
+            .kept
+            .iter()
+            .any(|kept| kept.address == departed.address && kept.key_fingerprint == departed.key_fingerprint)
     }
+
+    /// Whether `departed` names a device this Trust Center keeps as
+    /// departed: never without `ncp-capacity`, which marks no departure.
+    #[cfg(not(feature = "ncp-capacity"))]
+    #[inline]
+    #[must_use = "the answer is only read"]
+    pub const fn keeps_departed_key(&self, _departed: security_store::DepartedKey) -> bool { false }
 
     /// The transport failure that deferred a transaction during the last
     /// resumption, if any.
@@ -1888,6 +2020,53 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 self.commit_global_aps(device, counter.current, limit)
             },
             Some(_) => Ok(()),
+        }
+    }
+
+    /// Before a trusted departure of `address`: with [`DEPARTED_KEYS`]
+    /// devices kept already (and `address` not one of them), the one that
+    /// departed longest ago is revoked as a removal staged without its parent
+    /// (it is gone): its record, key and replay floors (and with them its
+    /// marker) are dropped as for any revocation.
+    #[cfg(feature = "ncp-capacity")]
+    fn make_room_for_departure<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
+    where
+        M: MacDriver,
+    {
+        if !self.departed_keys.kept.is_full() || self.departed_keys.kept.iter().any(|kept| kept.address == address) {
+            return Ok(());
+        }
+        let oldest = self.departed_keys.kept.remove(0);
+        self.departed_keys.to_commit.retain(|pending| pending.address != oldest.address);
+        log::info!("[TC] {:02X?} departed longest ago: revoked", oldest.address);
+        self.stage_removal(device, oldest.address, [0_u8; 8], ShortAddress::new(0xFFFF))?;
+        // Revoked locally (no parent to tell): the owner tombstones its replay
+        // floors and marker; another revocation still pending leaves it to
+        // the next poll's resumption.
+        if self.pending_device_replay_tombstone.is_none() {
+            self.pending_device_replay_tombstone = Some(oldest.address);
+        }
+        Ok(())
+    }
+
+    /// Mark `address`, just kept after a trusted departure, as departed
+    /// (most recent last), for the owner to commit.
+    #[cfg(feature = "ncp-capacity")]
+    fn mark_departed(&mut self, address: IeeeAddress) {
+        let Some(entry) = self.table.device(&address) else {
+            return;
+        };
+        let key_fingerprint = key_fingerprint(&entry.link_key);
+        if self.departed_keys.kept.iter().any(|kept| kept.address == address && kept.key_fingerprint == key_fingerprint)
+        {
+            return;
+        }
+        self.departed_keys.kept.retain(|kept| kept.address != address);
+        let marker = DepartedKey::new(address, key_fingerprint, self.departed_keys.next_sequence);
+        self.departed_keys.next_sequence = self.departed_keys.next_sequence.wrapping_add(1);
+        // `make_room_for_departure` left room in both.
+        if self.departed_keys.kept.push(marker).is_err() || self.departed_keys.to_commit.push(marker).is_err() {
+            log::warn!("[TC] {address:02X?} kept without a departure marker");
         }
     }
 
@@ -1925,7 +2104,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             last_transport_error: None,
             counters_dirty_secs: None,
             #[cfg(feature = "ncp-capacity")]
-            departed_keys: Vec::new(),
+            departed_keys: DepartedKeys::new(),
             global_key_admissions: Vec::new(),
             host_admission: HostAdmission { join_window: false, unsecured_rejoins: false },
             pending_delivery: None,
@@ -1991,6 +2170,24 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             Ok(0)
         }
     }
+
+    /// The markers of departed devices kept with their key (a departure
+    /// reported under the parent's own key) that the owner has yet to commit to
+    /// the security store ([`SecurityStateStore::commit_departed_key`]), one
+    /// at a time; [`Self::complete_departed_key`] once it is durable.
+    #[cfg(feature = "ncp-capacity")]
+    #[inline]
+    #[must_use = "the marker is only read"]
+    pub fn pending_departed_key(&self) -> Option<security_store::DepartedKey> {
+        self.departed_keys.to_commit.first().copied()
+    }
+
+    /// The departure marker the owner has yet to commit: none without
+    /// `ncp-capacity`, which marks no departure.
+    #[cfg(not(feature = "ncp-capacity"))]
+    #[inline]
+    #[must_use = "the marker is only read"]
+    pub const fn pending_departed_key(&self) -> Option<security_store::DepartedKey> { None }
 
     /// A device whose replay domains the caller must durably tombstone
     /// before [`Self::complete_pending_device_revocation`].
@@ -2148,10 +2345,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// refused. Whether a key was installed in the table (it is journalled
     /// only once the rejoin is admitted). A derived key is registered
     /// provisional, as for a secured rejoin
-    /// ([`Self::derive_unknown_ezsp_key`]).
-    ///
-    /// A MAC association (unsecured join) comes from a factory-new device:
-    /// its departed key is gone on its side, and is dropped here too.
+    /// ([`Self::derive_unknown_ezsp_key`]). A departed device kept with its
+    /// secret key ([`Self::depart_keeping_key`]) is one the table holds a
+    /// secret key for.
     #[cfg(feature = "ncp-capacity")]
     fn prepare_rejoin_key<M>(
         &mut self,
@@ -2163,10 +2359,6 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         M: MacDriver,
     {
         let address = indication.device_address;
-        if indication.status == ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin {
-            let _: Option<trust_center::Device> = self.take_departed_key(address);
-            return Ok(false);
-        }
         if indication.status != ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin
             || !self.host_admission.unsecured_rejoins
         {
@@ -2178,25 +2370,16 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             }
             return Ok(false);
         }
-        if let Some(departed) = self.take_departed_key(address) {
-            self.table.restore_link_key(
-                address,
-                departed.link_key,
-                departed.key_origin,
-                departed.key_attributes,
-                None,
-            )?;
-        } else if let Some(key) = self.derive_ezsp_link_key(device, &address) {
-            self.table.restore_link_key(
-                address,
-                key,
-                trust_center::KeyOrigin::EzspHashed,
-                trust_center::KeyAttributes::Provisional,
-                None,
-            )?;
-        } else {
+        let Some(key) = self.derive_ezsp_link_key(device, &address) else {
             return Ok(false);
-        }
+        };
+        self.table.restore_link_key(
+            address,
+            key,
+            trust_center::KeyOrigin::EzspHashed,
+            trust_center::KeyAttributes::Provisional,
+            None,
+        )?;
         policy.allow_rejoins = true;
         Ok(true)
     }
@@ -2469,6 +2652,35 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             device.aps().nwk().security().secondary_key().is_some().then_some(self.last_poll_us);
         self.last_transport_error = None;
         self.counters_dirty_secs = None;
+        Ok(())
+    }
+
+    /// Restore the departure markers of the security store: those that
+    /// still name a device the journal keeps without a location under the
+    /// same key, oldest first; any other (the device rejoined or was revoked
+    /// before its marker went) is dropped from the store.
+    #[cfg(feature = "ncp-capacity")]
+    fn restore_departed_keys<R>(&mut self, replay_store: &mut R) -> Result<(), Error>
+    where
+        R: SecurityStateStore,
+    {
+        self.departed_keys.clear();
+        let mut stale = false;
+        let mut restored: Vec<DepartedKey, DEPARTED_KEYS> = Vec::new();
+        replay_store.visit_departed_keys(&mut |departed| {
+            let fresh = self.holds_departed(&departed) && !restored.iter().any(|kept| kept.address == departed.address);
+            if !fresh || restored.push(departed).is_err() {
+                stale = true;
+            }
+        })?;
+        restored.sort_unstable_by_key(|departed| departed.sequence);
+        self.departed_keys.next_sequence = restored.last().map_or(0, |newest| newest.sequence.wrapping_add(1));
+        self.departed_keys.kept = restored;
+        if stale {
+            let kept = &self.departed_keys.kept;
+            let dropped = replay_store.retain_departed_keys(&|departed| kept.contains(&departed))?;
+            log::info!("[TC] {dropped} stale departure markers dropped");
+        }
         Ok(())
     }
 
@@ -3174,6 +3386,24 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(())
     }
 
+    /// Forget the departed devices the table no longer keeps as such (each
+    /// commit): one that rejoined (it has a location again), was revoked or
+    /// holds another key. The store's marker goes at the owner's next
+    /// retirement ([`Self::departed_keys_to_retire`]).
+    #[cfg(feature = "ncp-capacity")]
+    fn settle_departed_keys(&mut self) {
+        let before = self.departed_keys.kept.len();
+        let mut kept = mem::take(&mut self.departed_keys.kept);
+        kept.retain(|departed| self.holds_departed(departed));
+        let gone = kept.len() != before;
+        self.departed_keys.kept = kept;
+        if gone {
+            let departed_keys = &mut self.departed_keys;
+            departed_keys.to_commit.retain(|pending| departed_keys.kept.contains(pending));
+            departed_keys.retire = true;
+        }
+    }
+
     /// A link key [`Self::prepare_rejoin_key`] installed (`installed`) for a
     /// decision that did not admit the device with it leaves the table as the
     /// journal has it.
@@ -3382,13 +3612,6 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     #[inline]
     pub const fn table(&self) -> &trust_center::Table { &self.table }
 
-    /// The kept key of `address` ([`Self::keep_departed_key`]), forgotten.
-    #[cfg(feature = "ncp-capacity")]
-    fn take_departed_key(&mut self, address: IeeeAddress) -> Option<trust_center::Device> {
-        let index = self.departed_keys.iter().position(|kept| kept.ieee_address == address)?;
-        Some(self.departed_keys.remove(index))
-    }
-
     /// Durably store the policy table entry of `address` and install its
     /// key.
     fn upsert_table_device<M>(
@@ -3546,7 +3769,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         write_field!(last_transport_error, None);
         write_field!(counters_dirty_secs, None);
         #[cfg(feature = "ncp-capacity")]
-        write_field!(departed_keys, Vec::new());
+        write_field!(departed_keys, DepartedKeys::new());
         write_field!(global_key_admissions, Vec::new());
         write_field!(host_admission, HostAdmission { join_window: false, unsecured_rejoins: false });
         write_field!(live, false);
@@ -3739,6 +3962,18 @@ where
     Ok(key)
 }
 
+/// Whether `entry` holds a key nobody can derive again: generated by this
+/// Trust Center, from an install code, or provisioned (never the default
+/// global key).
+const fn holds_secret_key(entry: &trust_center::Device) -> bool {
+    matches!(
+        entry.key_origin,
+        trust_center::KeyOrigin::GeneratedUnique
+            | trust_center::KeyOrigin::InstallCode
+            | trust_center::KeyOrigin::ApplicationProvisioned
+    ) && entry.link_key != DEFAULT_TC_LINK_KEY
+}
+
 /// Install the stored key of a device in the APS key table.
 fn install_key<M>(device: &mut ZigbeeDevice<M>, stored: &PersistentTrustCenterDevice) -> Result<(), Error>
 where
@@ -3927,6 +4162,7 @@ mod tests {
         security_store::{RamSecurityStateStore, ReplayCounterTombstone},
         trust_center_store::{RamTrustCenterDeviceStore, TrustCenterDeviceStore},
     };
+    #[cfg(feature = "ncp-capacity")] use core::array;
     use core::{
         future::Future,
         mem::{self, MaybeUninit},
@@ -6801,41 +7037,298 @@ mod tests {
             apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(CHILD_B, child, CHILD_A, status))
         };
         assert_ok!(block_on(runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::DeviceLeft))));
-        let gone = assert_some!(runtime.pending_device_replay_tombstone());
-        assert_ok!(runtime.complete_pending_device_revocation(&mut device, gone));
-        assert!(runtime.table().device(&CHILD_B).is_none());
+        // Kept with its key (not revoked), its location forgotten, marked
+        // departed for the owner to make durable.
+        assert_eq!(runtime.pending_device_replay_tombstone(), None);
+        let gone = *assert_some!(runtime.table().device(&CHILD_B));
+        assert_eq!((gone.parent_address, gone.short_address.get(), gone.link_key), ([0; 8], 0xFFFF, random));
+        let marker = assert_some!(runtime.pending_departed_key());
+        assert_eq!(marker.address, CHILD_B);
+        assert!(runtime.keeps_departed_key(marker));
         assert_ok!(block_on(
             runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin))
         ));
         let back = *assert_some!(runtime.table().device(&CHILD_B));
         assert_eq!(back.link_key, random);
         assert_eq!(back.key_origin, trust_center::KeyOrigin::GeneratedUnique);
+        assert_eq!((back.parent_address, back.short_address), (CHILD_A, child));
         assert_eq!(
             assert_some!(device.aps().security().find_key(&CHILD_B, ApsKeyType::TrustCenterLinkKey)).key,
             random
         );
+        // Back on the network: no longer departed, its marker to retire.
+        assert!(!runtime.keeps_departed_key(marker));
+        assert_eq!(runtime.pending_departed_key(), None);
+        assert!(runtime.departed_keys_to_retire());
     }
 
-    /// A device paired with a random key (an earlier image's) that a parent
-    /// reported gone under the parent's own key is revoked; its key is kept
-    /// in RAM only, so after a restart its secured rejoin gets the key the
-    /// root derives, which it may not hold: registered provisional (not
-    /// verified, as the derivation is a guess), and it stays so while no APS
-    /// frame under it authenticates.
+    /// What the router app does with the Trust Center's durable work after
+    /// each indication and poll: tombstone and finish revocations, commit
+    /// departure markers, drop stale ones.
+    #[cfg(feature = "ncp-capacity")]
+    fn service_departed<S>(
+        runtime: &mut TrustCenterRuntime<S>,
+        device: &mut ZigbeeDevice<mock::Mac>,
+        security_store: &mut RamSecurityStateStore,
+    ) where
+        S: TrustCenterDeviceStore,
+    {
+        while let Some(address) = runtime.pending_device_replay_tombstone() {
+            assert_ok!(security_store.tombstone_replay_counters(ReplayCounterTombstone::Device(address)));
+            assert_ok!(runtime.complete_pending_device_revocation(device, address));
+        }
+        while let Some(departed) = runtime.pending_departed_key() {
+            assert_ok!(security_store.commit_departed_key(departed));
+            runtime.complete_departed_key(departed);
+        }
+        if runtime.departed_keys_to_retire() {
+            let kept = &*runtime;
+            let _: usize =
+                assert_ok!(security_store.retain_departed_keys(&|departed| kept.keeps_departed_key(departed)));
+            runtime.complete_departed_key_retirement();
+        }
+    }
+
+    /// The departure markers `security_store` holds.
+    #[cfg(feature = "ncp-capacity")]
+    fn stored_markers(security_store: &mut RamSecurityStateStore) -> Vec<DepartedKey, DEPARTED_KEYS> {
+        let mut markers = Vec::new();
+        let mut room = true;
+        assert_eq!(security_store.visit_departed_keys(&mut |departed| room &= markers.push(departed).is_ok()), Ok(()));
+        assert!(room, "more markers than the bound");
+        markers
+    }
+
+    /// The Update-Device of `status` for `address` (at `short`) from the
+    /// router `CHILD_A` (at `router_short`) under the router's own key.
+    #[cfg(feature = "ncp-capacity")]
+    fn router_reports(
+        address: IeeeAddress,
+        short: ShortAddress,
+        status: ApsUpdateDeviceStatus,
+        router_short: ShortAddress,
+    ) -> apsme::SecurityIndication {
+        apsme::SecurityIndication::UpdateDevice(
+            apsme::UpdateDeviceIndication::new(address, short, CHILD_A, status)
+                .with_source(apsme::UpdateDeviceSecurity::LinkKey, router_short),
+        )
+    }
+
+    /// A coordinator restart on the journals: the Trust Center journal of
+    /// `runtime`, the security journal `security_store` and the router
+    /// `CHILD_A` back in the child table at `router_short`.
+    #[cfg(feature = "ncp-capacity")]
+    fn restart(
+        runtime: &mut TrustCenterRuntime<RamTrustCenterDeviceStore>,
+        device: &mut ZigbeeDevice<mock::Mac>,
+        security_store: &mut RamSecurityStateStore,
+        router_short: ShortAddress,
+    ) {
+        let mut reboot_store = RamTrustCenterDeviceStore::new();
+        assert_ok!(reboot_store.store(&assert_some!(assert_ok!(runtime.store_mut().load()))));
+        *device = restored_coordinator(security_store);
+        lenient(device);
+        restore_child_at(device, CHILD_A, router_short);
+        *runtime = TrustCenterRuntime::new(reboot_store);
+        assert_ok!(block_on(runtime.initialize_with_security_store(device, security_store)));
+    }
+
+    /// A device paired with a random key (an earlier image's, in a network
+    /// that has a hashed-TCLK root since) that its parent reported gone under
+    /// the parent's own key stays in the journal with its key, marked
+    /// departed in the security journal. After a coordinator restart it comes
+    /// back with a secured rejoin, or with a Trust Center rejoin the host lets
+    /// in, under its own key: no derived (provisional) key, no re-pairing.
+    /// Without the host's consent and with joining closed its Trust Center
+    /// rejoin stays refused, as for any device the table holds a key for.
     #[cfg(feature = "ncp-capacity")]
     #[test]
-    fn after_a_restart_a_revoked_random_key_device_gets_a_provisional_derived_key() {
+    fn after_a_restart_a_departed_random_key_device_rejoins_under_its_own_key() {
+        let root = [0x3C; 16];
+        let random = [0x6D; 16];
+        for rejoin in
+            [ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin, ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin]
+        {
+            let (mut device, mut security_store) = coordinator_with_security_store();
+            lenient(&mut device);
+            let router_short = assert_some!(add_child(&mut device, CHILD_A));
+            let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+            assert_ok!(block_on(runtime.initialize_with_security_store(&mut device, &mut security_store)));
+            join(&mut runtime, &mut device, CHILD_A, router_short);
+            let child = ShortAddress::new(0x23D9);
+            assert_ok!(runtime.restore_link_key(
+                &mut device,
+                CHILD_B,
+                random,
+                trust_center::KeyOrigin::GeneratedUnique,
+                trust_center::KeyAttributes::Verified,
+                Some((CHILD_A, child))
+            ));
+            assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some(root)));
+            assert_ok!(block_on(runtime.handle_indication(
+                &mut device,
+                router_reports(CHILD_B, child, ApsUpdateDeviceStatus::DeviceLeft, router_short)
+            )));
+            assert_eq!(runtime.pending_device_replay_tombstone(), None, "not revoked");
+            service_departed(&mut runtime, &mut device, &mut security_store);
+            let markers = stored_markers(&mut security_store);
+            let marker = *assert_some!(markers.first());
+            assert_eq!((marker.address, marker.key_fingerprint), (CHILD_B, key_fingerprint(&random)));
+
+            restart(&mut runtime, &mut device, &mut security_store, router_short);
+            let rebooted = &mut device;
+            assert!(runtime.keeps_departed_key(marker), "the marker is restored");
+            assert_eq!(
+                assert_some!(rebooted.aps().security().find_key(&CHILD_B, ApsKeyType::TrustCenterLinkKey)).key,
+                random,
+                "its key is installed from the journal"
+            );
+            if rejoin == ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin {
+                // Joining closed, no consent: refused, nothing sent.
+                rebooted.bdb_mut().attributes_mut().trust_center_allow_joins = false;
+                rebooted.aps_mut().nwk_mut().nib_mut().permit_joining = false;
+                rebooted.mac_mut().clear_tx_history();
+                assert_ok!(block_on(
+                    runtime.handle_indication(rebooted, router_reports(CHILD_B, child, rejoin, router_short))
+                ));
+                assert!(rebooted.mac().tx_history().is_empty(), "no network key without the host's consent");
+                assert!(runtime.keeps_departed_key(marker), "still departed");
+                runtime.set_unsecured_rejoins(true);
+            }
+            rebooted.mac_mut().clear_tx_history();
+            assert_ok!(block_on(
+                runtime.handle_indication(rebooted, router_reports(CHILD_B, child, rejoin, router_short))
+            ));
+            if rejoin == ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin {
+                assert!(!rebooted.mac().tx_history().is_empty(), "the network key, tunnelled through the router");
+            }
+            let back = *assert_some!(runtime.table().device(&CHILD_B));
+            assert_eq!(
+                (back.link_key, back.key_origin, back.key_attributes),
+                (random, trust_center::KeyOrigin::GeneratedUnique, trust_center::KeyAttributes::Verified),
+                "{rejoin:?}"
+            );
+            assert_eq!((back.parent_address, back.short_address), (CHILD_A, child));
+            assert_eq!(
+                assert_some!(rebooted.aps().security().find_key(&CHILD_B, ApsKeyType::TrustCenterLinkKey)).key,
+                random
+            );
+            service_departed(&mut runtime, rebooted, &mut security_store);
+            assert!(stored_markers(&mut security_store).is_empty(), "back on the network: marker retired");
+        }
+    }
+
+    /// At most `DEPARTED_KEYS` devices stay departed with their key: the
+    /// trusted departure after them revokes the one that departed longest
+    /// ago (its record, key, replay floors and marker), never a device kept
+    /// after a departure reported under the global key. After a restart that
+    /// evicted device's secured rejoin gets the key the root derives, which it
+    /// may not hold: registered provisional (not verified, as the derivation
+    /// is a guess), and it stays so while no APS frame under it
+    /// authenticates; the others still get their own keys.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn the_departure_longest_ago_is_evicted_and_gets_a_provisional_derived_key_after_a_restart() {
         use zigbee_aps::security::derive_ezsp_hashed_link_key;
 
         let root = [0x3C; 16];
-        let mut device = coordinator();
+        let (mut device, mut security_store) = coordinator_with_security_store();
         lenient(&mut device);
-        let parent = assert_some!(add_child(&mut device, CHILD_A));
+        let router_short = assert_some!(add_child(&mut device, CHILD_A));
         let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
-        assert_ok!(block_on(runtime.initialize(&mut device)));
-        join(&mut runtime, &mut device, CHILD_A, parent);
-        let child = join_through_router(&mut runtime, &mut device);
+        assert_ok!(block_on(runtime.initialize_with_security_store(&mut device, &mut security_store)));
+        join(&mut runtime, &mut device, CHILD_A, router_short);
+        assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some(root)));
+        let departing: [(IeeeAddress, ShortAddress, [u8; 16]); DEPARTED_KEYS + 1] = array::from_fn(|slot| {
+            let index = u8::try_from(slot).unwrap_or(u8::MAX);
+            ([0x40 | index; 8], ShortAddress::new(0x3000 | u16::from(index)), [0x80 | index; 16])
+        });
+        let untrusted = ([0x5F; 8], ShortAddress::new(0x3FFF), [0x5F; 16]);
+        for &(address, short, key) in departing.iter().chain([&untrusted]) {
+            assert_ok!(runtime.restore_link_key(
+                &mut device,
+                address,
+                key,
+                trust_center::KeyOrigin::GeneratedUnique,
+                trust_center::KeyAttributes::Verified,
+                Some((CHILD_A, short))
+            ));
+        }
+        // A departure reported under the global key: kept, never marked.
+        assert_ok!(block_on(
+            runtime.handle_indication(
+                &mut device,
+                apsme::SecurityIndication::UpdateDevice(
+                    apsme::UpdateDeviceIndication::new(
+                        untrusted.0,
+                        untrusted.1,
+                        CHILD_A,
+                        ApsUpdateDeviceStatus::DeviceLeft
+                    )
+                    .with_source(apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey, router_short)
+                )
+            )
+        ));
+        assert_eq!(runtime.pending_departed_key(), None);
+
+        for &(address, short, _) in &departing {
+            assert_ok!(block_on(runtime.handle_indication(
+                &mut device,
+                router_reports(address, short, ApsUpdateDeviceStatus::DeviceLeft, router_short)
+            )));
+            service_departed(&mut runtime, &mut device, &mut security_store);
+        }
+        let &(evicted, evicted_short, evicted_key) = assert_some!(departing.first());
+        assert!(runtime.table().device(&evicted).is_none(), "the departure longest ago is revoked");
+        assert!(device.aps().security().find_key(&evicted, ApsKeyType::TrustCenterLinkKey).is_none());
+        let markers = stored_markers(&mut security_store);
+        assert_eq!(markers.len(), DEPARTED_KEYS);
+        assert!(
+            departing.iter().skip(1).all(|&(address, _, _)| markers.iter().any(|marker| marker.address == address))
+        );
+        let kept = *assert_some!(runtime.table().device(&untrusted.0));
+        assert_eq!((kept.link_key, kept.parent_address), (untrusted.2, [0; 8]), "the untrusted departure stays");
+
+        restart(&mut runtime, &mut device, &mut security_store, router_short);
+        let rebooted = &mut device;
+        assert_ok!(block_on(runtime.handle_indication(
+            rebooted,
+            router_reports(evicted, evicted_short, ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin, router_short)
+        )));
+        let back = *assert_some!(runtime.table().device(&evicted));
+        assert_ne!(back.link_key, evicted_key);
+        assert_eq!(back.link_key, derive_ezsp_hashed_link_key(&root, &evicted));
+        assert_eq!(back.key_origin, trust_center::KeyOrigin::EzspHashed);
+        assert_eq!(back.key_attributes, trust_center::KeyAttributes::Provisional);
+        run_seconds(&mut runtime, rebooted, 2);
+        assert_eq!(
+            assert_some!(runtime.table().device(&evicted)).key_attributes,
+            trust_center::KeyAttributes::Provisional
+        );
+        for &(address, short, key) in departing.iter().skip(1) {
+            assert_ok!(block_on(runtime.handle_indication(
+                rebooted,
+                router_reports(address, short, ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin, router_short)
+            )));
+            assert_eq!(assert_some!(runtime.table().device(&address)).link_key, key);
+        }
+    }
+
+    /// A marker the owner did not retire before a restart (the device had
+    /// rejoined) is dropped at start: that device is not departed, so a later
+    /// departure reported under the global key cannot make it one that a
+    /// trusted departure would evict.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_stale_departure_marker_is_dropped_at_start() {
         let random = [0x6D; 16];
+        let (mut device, mut security_store) = coordinator_with_security_store();
+        lenient(&mut device);
+        let router_short = assert_some!(add_child(&mut device, CHILD_A));
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize_with_security_store(&mut device, &mut security_store)));
+        join(&mut runtime, &mut device, CHILD_A, router_short);
+        let child = ShortAddress::new(0x23D9);
         assert_ok!(runtime.restore_link_key(
             &mut device,
             CHILD_B,
@@ -6844,31 +7337,33 @@ mod tests {
             trust_center::KeyAttributes::Verified,
             Some((CHILD_A, child))
         ));
-        assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some(root)));
-        let report = |status| {
-            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(CHILD_B, child, CHILD_A, status))
-        };
-        assert_ok!(block_on(runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::DeviceLeft))));
-        let gone = assert_some!(runtime.pending_device_replay_tombstone());
-        assert_ok!(runtime.complete_pending_device_revocation(&mut device, gone));
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            router_reports(CHILD_B, child, ApsUpdateDeviceStatus::DeviceLeft, router_short)
+        )));
+        service_departed(&mut runtime, &mut device, &mut security_store);
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            router_reports(CHILD_B, child, ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin, router_short)
+        )));
+        assert!(runtime.departed_keys_to_retire());
+        assert_eq!(stored_markers(&mut security_store).len(), 1, "not retired before the restart");
 
-        let saved = assert_some!(assert_ok!(runtime.store_mut().load()));
-        let mut reboot_store = RamTrustCenterDeviceStore::new();
-        assert_ok!(reboot_store.store(&saved));
-        runtime = TrustCenterRuntime::new(reboot_store);
-        assert_ok!(block_on(runtime.initialize(&mut device)));
+        restart(&mut runtime, &mut device, &mut security_store, router_short);
+        let rebooted = &mut device;
+        assert!(stored_markers(&mut security_store).is_empty(), "dropped at start");
         assert_ok!(block_on(
-            runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin))
+            runtime.handle_indication(
+                rebooted,
+                apsme::SecurityIndication::UpdateDevice(
+                    apsme::UpdateDeviceIndication::new(CHILD_B, child, CHILD_A, ApsUpdateDeviceStatus::DeviceLeft)
+                        .with_source(apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey, router_short)
+                )
+            )
         ));
-        let back = *assert_some!(runtime.table().device(&CHILD_B));
-        assert_eq!(back.link_key, derive_ezsp_hashed_link_key(&root, &CHILD_B));
-        assert_eq!(back.key_origin, trust_center::KeyOrigin::EzspHashed);
-        assert_eq!(back.key_attributes, trust_center::KeyAttributes::Provisional);
-        run_seconds(&mut runtime, &mut device, 2);
-        assert_eq!(
-            assert_some!(runtime.table().device(&CHILD_B)).key_attributes,
-            trust_center::KeyAttributes::Provisional
-        );
+        assert_eq!(runtime.pending_departed_key(), None);
+        let marker = DepartedKey::new(CHILD_B, key_fingerprint(&random), 0);
+        assert!(!runtime.keeps_departed_key(marker));
     }
 
     /// A departure reported by a router that authenticated only with the

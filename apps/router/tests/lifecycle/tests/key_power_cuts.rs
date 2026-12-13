@@ -97,6 +97,10 @@ impl<S> SecurityStateStore for CutStore<S>
 where
     S: SecurityStateStore,
 {
+    fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
+        self.inner.commit_departed_key(departed)
+    }
+
     fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         if self.cuts.borrow_mut().before_commit(Journal::Replay) {
             return Err(security_store::Error::Hardware);
@@ -105,6 +109,10 @@ where
     }
 
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+    fn retain_departed_keys(&mut self, retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, security_store::Error> {
+        self.inner.retain_departed_keys(retain)
+    }
 
     fn retain_replay_counters(
         &mut self,
@@ -125,6 +133,10 @@ where
             return Err(security_store::Error::Hardware);
         }
         self.inner.tombstone_replay_counters(tombstone)
+    }
+
+    fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
+        self.inner.visit_departed_keys(visitor)
     }
 
     fn visit_replay_counters(

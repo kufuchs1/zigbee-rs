@@ -937,6 +937,88 @@ fn verifying_the_current_key_again_keeps_its_origin() {
     }
 }
 
+/// A departed device kept with its unique key comes back only under the
+/// rules of any device the table holds a key for: a Trust Center rejoin is
+/// refused while neither joining nor rejoins are allowed, and admitted
+/// otherwise under the key it kept (never the global key); a secured rejoin
+/// needs the rejoin policy like that of any device whose admission is not
+/// complete; a MAC association (a factory-new device) falls back to the
+/// global key.
+#[test]
+fn a_departed_device_rejoins_only_under_the_rejoin_rules_and_its_own_key() {
+    let unique = [0x6D; 16];
+    let departed = || {
+        let mut table = Table::new();
+        let restored = table.restore_link_key(
+            DEVICE,
+            unique,
+            KeyOrigin::GeneratedUnique,
+            KeyAttributes::Verified,
+            Some((PARENT, ShortAddress::new(0x1234))),
+        );
+        assert!(restored.is_ok() && table.depart(&DEVICE));
+        table
+    };
+    let closed = Policy { allow_joins: false, allow_rejoins: false, admit_secured_rejoins: false, ..policy() };
+
+    let mut refused = departed();
+    assert_eq!(
+        assert_ok!(
+            refused.handle_update_device(closed, update(ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin))
+        ),
+        Action::RejectedWithoutCommand { device_address: DEVICE }
+    );
+    assert_eq!(assert_some!(refused.device(&DEVICE)).parent_address, [0; 8], "still departed");
+    assert_eq!(
+        assert_ok!(refused.handle_update_device(closed, update(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin))),
+        Action::RemoveDevice {
+            device_address:       DEVICE,
+            device_short_address: ShortAddress::new(0x1234),
+            parent_address:       PARENT,
+        }
+    );
+
+    let mut rejoined = departed();
+    let rejoins = Policy { allow_rejoins: true, ..closed };
+    let action = assert_ok!(
+        rejoined.handle_update_device(rejoins, update(ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin))
+    );
+    assert!(
+        matches!(
+            action,
+            Action::TransportNetworkKey {
+                device_address: DEVICE,
+                device_short_address: _,
+                link_key,
+                parent_address: PARENT,
+                require_link_key_update: _,
+            }
+                if link_key == unique
+        ),
+        "the network key under its own key: {action:?}"
+    );
+    let back = *assert_some!(rejoined.device(&DEVICE));
+    assert_eq!(
+        (back.link_key, back.key_origin, back.key_attributes),
+        (unique, KeyOrigin::GeneratedUnique, KeyAttributes::Verified)
+    );
+
+    let mut moved = departed();
+    let secured = Policy { admit_secured_rejoins: true, ..closed };
+    assert_eq!(
+        assert_ok!(moved.handle_update_device(secured, update(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin))),
+        Action::None
+    );
+    let located = *assert_some!(moved.device(&DEVICE));
+    assert_eq!((located.link_key, located.parent_address, located.join_timeout_remaining_secs), (unique, PARENT, 0));
+
+    let mut reset = departed();
+    let joins = Policy { allow_joins: true, ..closed };
+    let _: Action =
+        assert_ok!(reset.handle_update_device(joins, update(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin)));
+    assert_eq!(assert_some!(reset.device(&DEVICE)).link_key, DEFAULT_TC_LINK_KEY, "a factory-new device");
+}
+
 /// A departure keeps the device and its key with an unknown location; an
 /// unfinished replacement key is dropped, and a secured rejoin puts it back
 /// at its new location under the key it kept.

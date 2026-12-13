@@ -30,6 +30,13 @@ use zigbee_types::IeeeAddress;
 pub const MAX_PERSISTENT_REPLAY_COUNTERS: usize =
     MAX_FRAME_COUNTER_ENTRIES + MAX_KEY_TABLE_ENTRIES + MAX_GLOBAL_REPLAY_ENTRIES;
 
+/// Departure markers ([`DepartedKey`]) a store must hold.
+///
+/// The Trust Center's bound on devices it keeps with their unique key after
+/// a parent reported them gone under its own key (`ncp-capacity`; none
+/// otherwise).
+pub const MAX_PERSISTENT_DEPARTED_KEYS: usize = crate::ncp_capacity(0, 8);
+
 /// Encoded length of the current (version 8) record.
 ///
 /// Version 3 appended the R22 End Device Timeout negotiation result to the
@@ -272,6 +279,45 @@ pub enum ReplayCounterTombstone {
     /// Remove one exact replay domain while preserving another live domain
     /// that intentionally shares the same key material.
     ReplayDomain(PersistentReplayCounter),
+}
+
+/// A Trust Center's marker of a departed device kept with its key.
+///
+/// The device's parent reported it gone under its own key (or it was the
+/// Trust Center's own child that left), and its Trust Center record is kept
+/// with its unique link key. The marker only says which kept records may be
+/// evicted, oldest `sequence` first; the key itself stays in the Trust Center
+/// journal. A marker whose device record is gone, has a location again or holds
+/// another key (`key_fingerprint`) is stale and is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DepartedKey {
+    /// The departed device.
+    pub address:         IeeeAddress,
+    /// [`zigbee_crypto::key_fingerprint`] of the link key it was kept with.
+    pub key_fingerprint: u32,
+    /// Departure order: larger is more recent.
+    pub sequence:        u32,
+}
+
+impl DepartedKey {
+    /// Whether `tombstone` removes this marker: a device tombstone of its
+    /// device, or a key tombstone of its key.
+    pub(crate) const fn matches_tombstone(self, tombstone: ReplayCounterTombstone) -> bool {
+        match tombstone {
+            ReplayCounterTombstone::Device(address) => address == self.address,
+            ReplayCounterTombstone::KeyFingerprint(key_fingerprint) => key_fingerprint == self.key_fingerprint,
+            ReplayCounterTombstone::ReplayDomain(_) => false,
+        }
+    }
+
+    /// The marker of `address`, kept with the key of `key_fingerprint`, as
+    /// departure number `sequence`.
+    #[inline]
+    #[must_use = "the marker is only built"]
+    pub const fn new(address: IeeeAddress, key_fingerprint: u32, sequence: u32) -> Self {
+        Self { address, key_fingerprint, sequence }
+    }
 }
 
 /// Complete crash-safe state needed for secured rejoin.
@@ -806,6 +852,19 @@ impl Default for PersistentSecurityState {
 
 /// Atomic storage for complete security-state snapshots.
 pub trait SecurityStateStore {
+    /// Durably keep the departure marker `departed` (a newer marker of the
+    /// same device and key replaces an older one).
+    ///
+    /// A store without room for departed devices
+    /// ([`MAX_PERSISTENT_DEPARTED_KEYS`]) drops it: the Trust Center then
+    /// keeps the device's record (with its key) without ever evicting it.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the marker cannot be made durable;
+    /// [`Error::Full`] when the store holds its maximum of markers.
+    #[inline]
+    fn commit_departed_key(&mut self, _departed: DepartedKey) -> Result<(), Error> { Ok(()) }
     /// Durably commit an incoming replay floor before its frame has effects.
     ///
     /// The runtime only commits APS floors. Incoming NWK floors are RAM-only
@@ -831,6 +890,14 @@ pub trait SecurityStateStore {
     ///
     /// The store's error when the snapshot cannot be read or is corrupt.
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, Error>;
+    /// Durably remove every departure marker `retain` rejects; the number
+    /// removed.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when a removal cannot be made durable.
+    #[inline]
+    fn retain_departed_keys(&mut self, _retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, Error> { Ok(0) }
     /// Durably remove every replay floor `retain` rejects; the number
     /// removed.
     ///
@@ -874,6 +941,13 @@ pub trait SecurityStateStore {
         // unbounded stale replay domain.
         Err(Error::Hardware)
     }
+    /// Hand every durable departure marker to `visitor`.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the markers cannot be read.
+    #[inline]
+    fn visit_departed_keys(&mut self, _visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), Error> { Ok(()) }
     /// Hand every durable replay floor to `visitor`.
     ///
     /// # Errors
@@ -1062,17 +1136,19 @@ impl<S: SecurityStateStore> SecurityPersistence for CommissioningSecurityPersist
 
 /// In-memory store for tests.
 pub struct RamSecurityStateStore {
+    /// The departure markers.
+    departed: heapless::Vec<DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS>,
     /// The replay floors.
-    replay: heapless::Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
+    replay:   heapless::Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
     /// The snapshot.
-    state:  Option<PersistentSecurityState>,
+    state:    Option<PersistentSecurityState>,
 }
 
 impl RamSecurityStateStore {
     /// An empty store.
     #[must_use = "the store is only built"]
     #[inline]
-    pub const fn new() -> Self { Self { replay: heapless::Vec::new(), state: None } }
+    pub const fn new() -> Self { Self { departed: heapless::Vec::new(), replay: heapless::Vec::new(), state: None } }
 }
 
 impl Default for RamSecurityStateStore {
@@ -1081,6 +1157,22 @@ impl Default for RamSecurityStateStore {
 }
 
 impl SecurityStateStore for RamSecurityStateStore {
+    #[inline]
+    fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), Error> {
+        if !self.state.is_some_and(|state| state.commissioned) {
+            return Err(Error::Corrupt);
+        }
+        if let Some(stored) = self
+            .departed
+            .iter_mut()
+            .find(|stored| stored.address == departed.address && stored.key_fingerprint == departed.key_fingerprint)
+        {
+            stored.sequence = stored.sequence.max(departed.sequence);
+            return Ok(());
+        }
+        self.departed.push(departed).or(Err(Error::Full))
+    }
+
     #[inline]
     fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), Error> {
         if !self.state.is_some_and(|state| state.commissioned) {
@@ -1099,6 +1191,13 @@ impl SecurityStateStore for RamSecurityStateStore {
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, Error> { Ok(self.state) }
 
     #[inline]
+    fn retain_departed_keys(&mut self, retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, Error> {
+        let previous_len = self.departed.len();
+        self.departed.retain(|departed| retain(*departed));
+        Ok(previous_len.saturating_sub(self.departed.len()))
+    }
+
+    #[inline]
     fn retain_replay_counters(&mut self, retain: &dyn Fn(PersistentReplayCounter) -> bool) -> Result<usize, Error> {
         let previous_len = self.replay.len();
         self.replay.retain(|replay| retain(*replay));
@@ -1114,6 +1213,7 @@ impl SecurityStateStore for RamSecurityStateStore {
                 && current.ieee_address == state.ieee_address
         });
         if !preserve_replay {
+            self.departed.clear();
             self.replay.clear();
         }
         self.state = Some(*state);
@@ -1122,7 +1222,16 @@ impl SecurityStateStore for RamSecurityStateStore {
 
     #[inline]
     fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), Error> {
+        self.departed.retain(|departed| !departed.matches_tombstone(tombstone));
         self.replay.retain(|replay| !replay.matches_tombstone(tombstone));
+        Ok(())
+    }
+
+    #[inline]
+    fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), Error> {
+        for departed in self.departed.iter().copied() {
+            visitor(departed);
+        }
         Ok(())
     }
 

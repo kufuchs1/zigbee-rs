@@ -12,6 +12,7 @@ critical-section = { workspace = true, optional = true }
 embedded-storage = { workspace = true }
 heapless = { workspace = true }
 zigbee-types = { version = "0.1.0", path = "../zigbee-types" }
+zigbee-crypto = { version = "0.1.0", path = "../zigbee-crypto" }
 zigbee-mac = { version = "0.1.0", path = "../zigbee-mac" }
 zigbee-nwk = { version = "0.1.0", path = "../zigbee-nwk" }
 zigbee-aps = { version = "0.1.0", path = "../zigbee-aps" }

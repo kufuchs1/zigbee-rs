@@ -122,6 +122,7 @@ use zigbee_runtime::{
     role::{self, EndDevice, RelayRouter, Router},
     security_store::{
         self,
+        DepartedKey,
         PersistentReplayCounter,
         PersistentSecurityState,
         RamSecurityStateStore,
@@ -353,6 +354,10 @@ struct FailingApsReplayStore {
 }
 
 impl SecurityStateStore for FailingApsReplayStore {
+    fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
+        self.inner.commit_departed_key(departed)
+    }
+
     fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         if self.fail_next_aps_replay && matches!(replay, PersistentReplayCounter::Aps(_)) {
             self.fail_next_aps_replay = false;
@@ -362,6 +367,10 @@ impl SecurityStateStore for FailingApsReplayStore {
     }
 
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+    fn retain_departed_keys(&mut self, retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, security_store::Error> {
+        self.inner.retain_departed_keys(retain)
+    }
 
     fn retain_replay_counters(
         &mut self,
@@ -380,6 +389,10 @@ impl SecurityStateStore for FailingApsReplayStore {
             return Err(security_store::Error::Hardware);
         }
         self.inner.tombstone_replay_counters(tombstone)
+    }
+
+    fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
+        self.inner.visit_departed_keys(visitor)
     }
 
     fn visit_replay_counters(
@@ -643,12 +656,21 @@ struct OrderedResetSecurityStore {
 }
 
 impl SecurityStateStore for OrderedResetSecurityStore {
+    fn commit_departed_key(&mut self, _departed: DepartedKey) -> Result<(), security_store::Error> {
+        // Snapshot-only, as the trait's own default.
+        Ok(())
+    }
+
     fn commit_replay_counter(&mut self, _replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
         // Snapshot-only, as the trait's own default.
         Err(security_store::Error::Hardware)
     }
 
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { Ok(self.state) }
+
+    fn retain_departed_keys(&mut self, _retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, security_store::Error> {
+        Ok(0)
+    }
 
     fn retain_replay_counters(
         &mut self,
@@ -668,6 +690,10 @@ impl SecurityStateStore for OrderedResetSecurityStore {
     fn tombstone_replay_counters(&mut self, _tombstone: ReplayCounterTombstone) -> Result<(), security_store::Error> {
         // Snapshot-only, as the trait's own default.
         Err(security_store::Error::Hardware)
+    }
+
+    fn visit_departed_keys(&mut self, _visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
+        Ok(())
     }
 
     fn visit_replay_counters(
@@ -4281,6 +4307,13 @@ fn trust_center_replay_floor_is_reapplied_after_restoring_device_keys() {
 fn trust_center_local_device_left_store_failure_requeues_before_child_cleanup() {
     const CHILD_IEEE: [u8; 8] = [0x81; 8];
     const CHILD_SHORT: u16 = 0x4181;
+    // With `ncp-capacity` a departed device holding a secret key stays in
+    // the journal with it (zigbee-runtime trust_center_runtime, "Departed
+    // devices"); this test is about the revocation, which a device on the
+    // default global key gets in every build.
+    #[cfg(feature = "ncp-capacity")]
+    const CHILD_KEY: [u8; 16] = *b"ZigBeeAlliance09";
+    #[cfg(not(feature = "ncp-capacity"))]
     const CHILD_KEY: [u8; 16] = [0x91; 16];
 
     let mut table = PersistentChildTable::new(EXTENDED_PAN_ID);
@@ -4355,6 +4388,13 @@ fn trust_center_device_left_replay_failure_retries_ack_after_tc_commit() {
     const PARENT_KEY: [u8; 16] = [0x92; 16];
     const DEPARTED_IEEE: [u8; 8] = [0x83; 8];
     const DEPARTED_SHORT: u16 = 0x4383;
+    // With `ncp-capacity` a departed device holding a secret key stays in
+    // the journal with it (zigbee-runtime trust_center_runtime, "Departed
+    // devices"); this test is about the revocation, which a device on the
+    // default global key gets in every build.
+    #[cfg(feature = "ncp-capacity")]
+    const DEPARTED_KEY: [u8; 16] = *b"ZigBeeAlliance09";
+    #[cfg(not(feature = "ncp-capacity"))]
     const DEPARTED_KEY: [u8; 16] = [0x93; 16];
 
     let mut children = PersistentChildTable::new(EXTENDED_PAN_ID);
@@ -4430,10 +4470,18 @@ fn trust_center_app_handles_repeated_device_left_and_denied_unknown_secured_rejo
     const PARENT_SHORT: u16 = 0x4282;
     const PARENT_KEY: [u8; 16] = [0x5A; 16];
     const DEPARTED: [u8; 8] = [0x83; 8];
+    // With `ncp-capacity` a departed device holding a secret key stays in
+    // the journal with it (zigbee-runtime trust_center_runtime, "Departed
+    // devices"); this test is about the revocation, which a device on the
+    // default global key gets in every build.
+    #[cfg(feature = "ncp-capacity")]
+    const DEPARTED_KEY: [u8; 16] = *b"ZigBeeAlliance09";
+    #[cfg(not(feature = "ncp-capacity"))]
+    const DEPARTED_KEY: [u8; 16] = [0x93; 16];
     let mut tc_store = FaultTrustCenterStore::default();
     let mut security = RamSecurityStateStore::new();
     assert_ok!(security.store(&commissioned_coordinator_state()));
-    provision_trust_center_keys(&mut security, &tc_store, &[(PARENT, PARENT_KEY), (DEPARTED, [0x93; 16])]);
+    provision_trust_center_keys(&mut security, &tc_store, &[(PARENT, PARENT_KEY), (DEPARTED, DEPARTED_KEY)]);
     let mut snapshot = assert_some!(tc_store.state());
     let parent = &mut assert_some!(snapshot.device_mut(&PARENT)).device;
     parent.parent_address = LOCAL_IEEE;
@@ -4562,6 +4610,13 @@ fn remote_device_announce_closes_initial_key_intent_through_the_receive_path() {
 fn trust_center_local_device_left_cleanup_store_failure_retries_cleanup_only() {
     const CHILD_IEEE: [u8; 8] = [0x84; 8];
     const CHILD_SHORT: u16 = 0x4484;
+    // With `ncp-capacity` a departed device holding a secret key stays in
+    // the journal with it (zigbee-runtime trust_center_runtime, "Departed
+    // devices"); this test is about the revocation, which a device on the
+    // default global key gets in every build.
+    #[cfg(feature = "ncp-capacity")]
+    const CHILD_KEY: [u8; 16] = *b"ZigBeeAlliance09";
+    #[cfg(not(feature = "ncp-capacity"))]
     const CHILD_KEY: [u8; 16] = [0x94; 16];
 
     let mut table = PersistentChildTable::new(EXTENDED_PAN_ID);
@@ -4618,6 +4673,77 @@ fn trust_center_local_device_left_cleanup_store_failure_retries_cleanup_only() {
         0,
         "revoking the departed child must tombstone its durable NWK replay domain"
     );
+}
+
+/// `ncp-capacity`: the NCP's own child with a secret key leaves. A failed
+/// Trust Center store keeps the local departure journal and the device as
+/// it was; the retry keeps the device in the journal with its key, its
+/// location forgotten (not revoked), and the app commits its departure
+/// marker to the security journal.
+#[cfg(feature = "ncp-capacity")]
+#[test]
+fn trust_center_local_departure_of_a_secret_key_child_keeps_it_durably() {
+    const CHILD_IEEE: [u8; 8] = [0x85; 8];
+    const CHILD_SHORT: u16 = 0x4585;
+    const CHILD_KEY: [u8; 16] = [0x95; 16];
+
+    let mut trust_center_store = FaultTrustCenterStore::default();
+    let mut security = RamSecurityStateStore::new();
+    assert_ok!(security.store(&commissioned_coordinator_state()));
+    provision_trust_center_keys(&mut security, &trust_center_store, &[(CHILD_IEEE, CHILD_KEY)]);
+    let mut snapshot = assert_some!(trust_center_store.state());
+    let child = &mut assert_some!(snapshot.device_mut(&CHILD_IEEE)).device;
+    child.parent_address = LOCAL_IEEE;
+    child.short_address = ShortAddress::new(CHILD_SHORT);
+    assert_ok!(trust_center_store.store(&snapshot));
+    let mut table = PersistentChildTable::new(EXTENDED_PAN_ID);
+    assert_ok!(table.push(persistent_child(CHILD_IEEE, CHILD_SHORT, true)));
+    let child_store = FaultChildStore::with_table(table);
+    let mut test_profile = profile();
+    let mut device = coordinator_device(&test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
+    let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
+        node,
+        PersistentChildren::new(child_store.clone()),
+        trust_center_store.clone(),
+        &POLICY,
+        RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
+    ))
+    .with_test_gp_store();
+    assert_ok!(block_on(app.initialize()));
+    trust_center_store.fail_next_store();
+    let mac = app.node_mut().device_mut().mac_mut();
+    mac.set_rx_delay_us(0);
+    mac.enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        190,
+        child_leave_frame_to(CHILD_SHORT, CHILD_IEEE, ShortAddress::COORDINATOR, 85),
+        false,
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(CHILD_SHORT)),
+    ));
+
+    assert!(matches!(
+        block_on(app.step()),
+        Err(RouterAppError::TrustCenter(trust_center_runtime::Error::Store(trust_center_store::Error::Hardware)))
+    ));
+    assert!(assert_some!(child_store.table()).pending_departure().is_some(), "the departure journal is kept");
+    let unchanged = *assert_some!(assert_some!(trust_center_store.state()).device(&CHILD_IEEE));
+    assert_eq!(unchanged.device.parent_address, LOCAL_IEEE, "the failed store changed nothing durable");
+
+    app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
+    assert_ok!(block_on(app.step()));
+    assert!(assert_some!(child_store.table()).pending_departure().is_none());
+    let kept = *assert_some!(assert_some!(trust_center_store.state()).device(&CHILD_IEEE));
+    assert_eq!(
+        (kept.device.link_key, kept.device.parent_address, kept.device.short_address.get()),
+        (CHILD_KEY, [0; 8], 0xFFFF),
+        "kept with its key, its location forgotten"
+    );
+    assert!(!kept.removal_pending);
+    let mut markers = Vec::new();
+    assert_ok!(security.visit_departed_keys(&mut |departed| markers.push(departed)));
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers.first().map(|departed| departed.address), Some(CHILD_IEEE));
 }
 
 #[cfg(feature = "trust-center")]
