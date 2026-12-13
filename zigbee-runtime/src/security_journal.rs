@@ -83,7 +83,7 @@
 //! instead of downgrading.
 
 use crate::{
-    nv_crc::crc32,
+    nv_crc::{crc32, crc32_for_store},
     security_store::{
         self,
         ENCODED_SECURITY_STATE_LEN,
@@ -499,7 +499,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         entry[16] = kind;
         entry[17] = selector;
         entry[18..20].fill(0);
-        let crc = crc32(&entry[..20]);
+        let crc = crc32_for_store(&entry[..20]);
         entry[20..24].copy_from_slice(&crc.to_le_bytes());
         entry
     }
@@ -927,7 +927,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         let mut encoded_state = [0_u8; ENCODED_SECURITY_STATE_LEN];
         state.encode(&mut encoded_state);
         record[STATE_OFFSET..STATE_OFFSET + ENCODED_SECURITY_STATE_LEN].copy_from_slice(&encoded_state);
-        let crc = crc32(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot)?;
@@ -996,7 +996,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         header[6] = u8::try_from(REPLAY_ENTRIES_PER_SLOT).map_err(|_overflow| security_store::Error::Corrupt)?;
         header[7] = 0;
         header[GENERATION_OFFSET..GENERATION_OFFSET + 4].copy_from_slice(&generation.to_le_bytes());
-        let crc = crc32(&header[..12]);
+        let crc = crc32_for_store(&header[..12]);
         header[12..16].copy_from_slice(&crc.to_le_bytes());
         let address = self.slot_address(sector, slot)?;
         self.storage.write(address, &header).map_err(|_flash| security_store::Error::Hardware)?;

@@ -108,7 +108,7 @@ A420F1536IM48) with `offsetof()` dumps from the headers.
 | bus clocks | xG22 `CLKEN0/1` | `CLKEN0/1` at other bit positions (GPIO 26, HFXO0 20, USART0 9, LFRCO 22, SYSRTC0 30, MSC 16 in CLKEN1, SE mailbox 10) |
 | GPIO | ports at `+0x00` | ports at `+0x30`; USART0 route at `0x720` |
 | time base | RTCC | **SYSRTC0** group 0 (compare 0/1, OVF/CMP0/CMP1 at bits 0/1/2), same `rtcc` API and time driver (`SYSRTC_APP` IRQ 67) |
-| UART | USART0/1 | USART0 only (+ EUSART0/1, not supported); host link `usart::host` (feature `usart0-host`): LDMA receive into an 8 KiB ring with SYNC-gated quarters (no RX interrupt), LDMA transmit (channel 1 on `TXBL`) from a 2 KiB ring (`uart-tx-irq`: the interrupt transmitter, A/B), the host's XON/XOFF at a byte boundary from the receiver's interrupts (an XOFF holds at most 500 ms), overrun and framing counters |
+| UART | USART0/1 | USART0 only (+ EUSART0/1, not supported); host link `usart::host` (feature `usart0-host`): LDMA receive into an 8 KiB ring with SYNC-gated quarters (no RX interrupt), LDMA transmit (channel 1 on `TXBL`) from a 2 KiB ring (`uart-tx-irq`: the interrupt transmitter, A/B), the host's XON/XOFF at a byte boundary from the receiver's interrupts (seen when the host's line goes idle or a 2 KiB receive quarter fills: six to eight bytes after an XOFF the host pauses after, up to about 2 KB while it keeps sending; an XOFF holds at most 500 ms), overrun and framing counters |
 | LDMA | — | `ldma`: register map and descriptors (same on xG21/xG22/xG24 except the LDMAXBAR `REQSEL` offset); one user, the host UART: receiver on channel 0 (`SYNCTRIG` bits 0..=3), transmitter on channel 1 |
 | IRQs | 61 / 64 | 76 (15 and 64 reserved); FRC 33, RAC_RSM 36, USART0_RX/TX 9/10 |
 | WDOG0, I2C0 | `0x4A01_8000`, `0x4A01_0000` | `0x4B00_4000`, `0x4B00_0000` |
@@ -302,7 +302,7 @@ needed for this product).
 | auto-ACK, turnaround, Frame Pending | sequencer, 192 µs | equivalent (`isr-ack`, 192 µs) |
 | ACK wait | 672 µs to the ACK's sync word | equivalent: the driver's window is longer (864 µs + air time), never shorter |
 | address filtering | sequencer filter before the ACK decision | equivalent (`needs_ack`, `foreign`) |
-| CSMA-CA | min BE 3, max BE 5, 5 tries, -75 dBm; EmberZNet's `forceTxAfterFailedCca(n)` (bellows sets 1) sends a frame with CCA off after `n` failed CSMA rounds | equivalent (MAC): `MacDriver::set_force_tx_after_failed_cca`, the PHY's `transmit_without_cca` |
+| CSMA-CA | min BE 3, max BE 5, 5 tries, -75 dBm; EmberZNet's `forceTxAfterFailedCca(n)` (bellows sets 1) sends a frame with CCA off after `n` failed CSMA rounds, with its remaining MAC retries also without CCA (per packet, as the stack's API documents) | equivalent (MAC): `MacDriver::set_force_tx_after_failed_cca`, the PHY's `transmit_without_cca`; each forced (re)transmission still waits a random `macMinBE` backoff, so retries are not back to back |
 | FIFO error recovery | abort, buffer clear, `RXOVERFLOW` cleared, back to RX | equivalent (`force_off`, `service_overflow`) |
 | RX after TX and after a frame | back to RX | equivalent |
 | `FRC.WCNTCMP0` | fixed-length mode only | not applicable (802.15.4 length from the PHR) |
@@ -337,7 +337,14 @@ one ACK chain per operation and protects nothing that runs; it stays for a
 handler path that is not in RAM. The feature `flash-isr` keeps today's
 flash-resident handlers (an A/B fallback): there the second line is the
 only one, and frames that complete during the operation stay
-unacknowledged (the sender retries). The MAC backend re-initializes a
+unacknowledged (the sender retries). Accepted risk of the RAM copy: the
+handlers' code and the immutable tables they read (`.ram_isr`, `.ram_isr.data`)
+and the vector table (`.ram_vectors`) are in writable SRAM without MPU
+protection, so a stray write from task code (an out-of-bounds write in
+`unsafe` code, a misprogrammed DMA descriptor) corrupts them silently,
+where in flash it would have faulted or done nothing. An MPU region over
+them is not programmed: it is not validated on silicon, and a wrong one
+faults every boot. The MAC backend re-initializes a
 radio that is on but deaf (state machine off for 100 ms, three hardware
 failures in a row, or 120 s of silence with eight unanswered acknowledged
 transmissions), at most once per back-off (10 s doubling to 16 min). The

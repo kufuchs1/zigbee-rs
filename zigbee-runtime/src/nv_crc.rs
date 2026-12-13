@@ -28,6 +28,14 @@
 //! image checks its GPCRC against [`table_crc32_update`] on known vectors
 //! at every start). Without an engine (the host tests, the simulator, an
 //! image built to keep the table) nothing changes.
+//!
+//! What a journal writes never depends on the engine: a record's CRC is
+//! computed for a store with [`crc32_for_store`] (or, streamed,
+//! [`crc32_update_for_store`]), which takes the table's value and checks
+//! the engine against it on the same bytes. An engine that disagrees even
+//! once is uninstalled for the rest of the run, so the reads that follow
+//! use the table too. A misbehaving unit can therefore never write a record
+//! that an earlier image (which reads with the table) could not read.
 
 use core::{
     ptr,
@@ -125,9 +133,55 @@ pub fn table_crc32_update(mut crc: u32, data: &[u8]) -> u32 {
 #[must_use = "the checksum is only computed"]
 pub fn crc32(data: &[u8]) -> u32 { !crc32_update(CRC_INIT, data) }
 
+/// [`crc32`] of a record about to be written: the table's value, whatever
+/// the engine computes ([`crc32_update_for_store`]).
+#[inline]
+#[must_use = "the checksum is only computed"]
+pub fn crc32_for_store(data: &[u8]) -> u32 { !crc32_update_for_store(CRC_INIT, data) }
+
+/// [`crc32_update`] for bytes about to be written: the table's value.
+///
+/// The installed engine computes the same bytes as a check; if it disagrees
+/// it is uninstalled, so every later CRC (reads included) uses the table.
+/// One pass of each per store, against the milliseconds of the flash write.
+#[inline(never)]
+#[must_use = "the checksum is only computed"]
+pub fn crc32_update_for_store(crc: u32, data: &[u8]) -> u32 {
+    let current = ENGINE.load(Ordering::Acquire);
+    // SAFETY: `ENGINE` is null or was stored from a `&'static Engine` by
+    // `install`, and is never written through.
+    let installed = unsafe { current.as_ref() };
+    let (value, agrees) = checked_update(installed, crc, data);
+    // Only the engine that disagreed: a later `install` stands.
+    if !agrees && ENGINE.compare_exchange(current, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire).is_err() {
+        log::warn!("[NV] the CRC engine disagreed with the table and was replaced meanwhile");
+    }
+    value
+}
+
+/// The table's CRC of `data` continued from `crc`, and whether `engine`
+/// (when there is one and it takes the input) computes the same.
+fn checked_update(engine: Option<&Engine>, crc: u32, data: &[u8]) -> (u32, bool) {
+    let value = table_crc32_update(crc, data);
+    let agrees = engine.and_then(|unit| (unit.update)(crc, data)).is_none_or(|computed| computed == value);
+    (value, agrees)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CRC_INIT, ENGINE, Engine, TABLE, crc32, crc32_update, install, table_crc32_update};
+    use super::{
+        CRC_INIT,
+        ENGINE,
+        Engine,
+        TABLE,
+        checked_update,
+        crc32,
+        crc32_for_store,
+        crc32_update,
+        crc32_update_for_store,
+        install,
+        table_crc32_update,
+    };
     use alloc::vec::Vec;
     use core::{
         iter,
@@ -282,5 +336,34 @@ mod tests {
         assert!(TAKEN.load(Ordering::SeqCst) >= 3, "the engine computed the long inputs");
         assert!(DECLINED.load(Ordering::SeqCst) >= 3, "and declined the short ones");
         ENGINE.store(ptr::null_mut(), Ordering::Release);
+    }
+
+    /// An engine that is wrong on long inputs (a misbehaving unit).
+    fn wrong_update(crc: u32, data: &[u8]) -> Option<u32> {
+        (data.len() >= 16).then(|| table_crc32_update(crc, data) ^ 1)
+    }
+
+    /// A record about to be written gets the table's CRC whatever the engine
+    /// computes; a disagreeing engine is reported (and, installed, would be
+    /// uninstalled), an agreeing or declining one is not. Checked without
+    /// installing the wrong engine: the other tests run meanwhile.
+    #[test]
+    fn a_store_crc_is_the_tables_and_checks_the_engine() {
+        let wrong = Engine::new(wrong_update);
+        let data = noise(2036, 0x5EED_1234);
+        let expected = !table_crc32_update(CRC_INIT, &data);
+        let (value, agrees) = checked_update(Some(&wrong), CRC_INIT, &data);
+        assert_eq!((!value, agrees), (expected, false));
+        // Short inputs the engine declines are not a disagreement.
+        let short = data.get(..8).unwrap_or_default();
+        assert_eq!(checked_update(Some(&wrong), CRC_INIT, short), (table_crc32_update(CRC_INIT, short), true));
+        assert_eq!(checked_update(Some(&ENGINE_UNDER_TEST), CRC_INIT, &data), (!expected, true));
+        assert_eq!(checked_update(None, CRC_INIT, &data), (!expected, true));
+        // Without an engine (or with the correct one), the store CRC is the
+        // CRC, streamed or not.
+        assert_eq!(crc32_for_store(&data), expected);
+        let (head, tail) = data.split_at(700);
+        assert_eq!(!crc32_update_for_store(crc32_update_for_store(CRC_INIT, head), tail), expected);
+        assert_eq!(crc32(&data), expected);
     }
 }

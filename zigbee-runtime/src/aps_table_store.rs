@@ -5,7 +5,10 @@
 //! extended PAN ID, so stale bindings from a previous network are never
 //! restored into a newly commissioned one.
 
-use crate::{ncp_capacity, nv_crc::crc32};
+use crate::{
+    ncp_capacity,
+    nv_crc::{crc32, crc32_for_store},
+};
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use zigbee_aps::{
@@ -1230,7 +1233,7 @@ fn stage_record(
     header.byte(0)?;
     header.put(&generation.to_le_bytes())?;
 
-    let crc = crc32(record.get(..RECORD_CRC_OFFSET)?);
+    let crc = crc32_for_store(record.get(..RECORD_CRC_OFFSET)?);
     let (_, crc_onwards) = record.split_at_mut(RECORD_CRC_OFFSET);
     Writer::new(crc_onwards).put(&crc.to_le_bytes())
 }

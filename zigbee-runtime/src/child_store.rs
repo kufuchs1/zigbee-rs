@@ -81,7 +81,10 @@
 
 #[cfg(feature = "journal-pre-erase")]
 use crate::spare_erase::SpareErase;
-use crate::{ncp_capacity, nv_crc::crc32};
+use crate::{
+    ncp_capacity,
+    nv_crc::{crc32, crc32_for_store},
+};
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use zigbee_aps::ApsStatus;
@@ -1315,7 +1318,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         record[5..7].copy_from_slice(&encoded_len.to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
-        let crc = crc32(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot, CHILD_JOURNAL_SLOT_SIZE)?;

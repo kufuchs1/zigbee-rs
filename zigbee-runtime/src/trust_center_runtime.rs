@@ -10,7 +10,9 @@
 //! * for each decision that changes a device: an admission (about five stores
 //!   for a join with the link-key exchange, one for a legacy join), a rejoin
 //!   that moves the device, a departure, a removal, the registration of a
-//!   router of a restored network (once per router);
+//!   router of a restored network that proved its derived key (once per router;
+//!   a router on the default global key is never stored, so a forged global-key
+//!   command stores nothing);
 //! * once per outgoing APS reservation (1 024 APS-secured frames sent);
 //! * for APS counters that moved and nothing else stored, at most once per six
 //!   hours of polling (four a day): incoming floors are durable in the security
@@ -24,6 +26,25 @@
 //! devices (two slots) every 8, up to 152 every 4: 160 000, 80 000 and
 //! 40 000 stores over the pages' life, so 100 stores a day last about 4,
 //! 2 and 1 years, and 40 a day 11, 5 and 2.7 years.
+//!
+//! # What the default global link key proves
+//!
+//! Nothing beyond the network key: anyone holding the network key can secure
+//! an APS command with `ZigBeeAlliance09` in any device's name. So a command
+//! under it changes no stored key and hands out no secret outside a device's
+//! own join:
+//!
+//! * an Update-Device of a router not in the table is honoured for its one
+//!   decision, without a record or key pair for the router;
+//! * a Request-Key under it is answered only within 60 s of the device's
+//!   admission on that key (`GLOBAL_KEY_REQUEST_WINDOW_US`);
+//! * a Trust Center rejoin of a device on it is admitted only while joining is
+//!   open (or with the explicit `bdbTrustCenterAllowRejoins`);
+//! * a departure reported under it (or under NWK security alone) keeps a device
+//!   whose key is secret with that key (only its location is forgotten), so a
+//!   forged one loses nothing;
+//! * a command claiming the Trust Center's own address is dropped by the APS
+//!   layer.
 
 #[cfg(test)]
 use crate::security_store::RamSecurityStateStore;
@@ -107,6 +128,23 @@ const COUNTER_CHECKPOINT_INTERVAL_SECS: u64 = 6 * 60 * 60;
 /// derived one (`ncp-capacity`).
 #[cfg(feature = "ncp-capacity")]
 const DEPARTED_KEYS: usize = 8;
+/// Devices admitted on the default global link key whose Request-Key for a
+/// Trust Center link key is still answered ([`GLOBAL_KEY_REQUEST_WINDOW_US`]):
+/// a burst of joins (several devices paired at once) fits.
+const GLOBAL_KEY_ADMISSIONS: usize = crate::ncp_capacity(4, 32);
+/// How long after its admission on the default global link key (an
+/// unsecured join, or a Trust Center rejoin under that key while joining is
+/// open) a device's Request-Key for a Trust Center link key is answered.
+/// Such a request is secured with the global key, and so is the
+/// Transport-Key that answers it (its key-load key is derived from the
+/// global key): anyone holding the network key could ask in the device's
+/// name and read the answer, so it is answered only during the device's own
+/// join, as BDB's link-key exchange runs right after it. 60 s covers the
+/// joiner's whole exchange (`bdbTCLinkKeyExchangeAttemptsMax` attempts of
+/// `bdbcTCLinkKeyExchangeTimeout`, 3 x 5 s, after its announcement) with
+/// room for a sleepy child's polls. A device on the global key that asks
+/// later keeps the global key (as a legacy device does).
+const GLOBAL_KEY_REQUEST_WINDOW_US: u32 = 60 * 1_000_000;
 /// Pending-transaction flag of one device in `resume_pending`: a removal.
 const PENDING_REMOVAL: u8 = 0x01;
 /// Pending-transaction flag: the network key transport.
@@ -213,13 +251,18 @@ pub struct TrustCenterRuntime<S> {
     /// them.
     counters_dirty_secs: Option<u64>,
     /// Unique link keys of devices a parent reported gone (Update-Device
-    /// "device left"), most recent last: the device may come back with a
-    /// secured or Trust Center rejoin and still holds the key.
+    /// "device left") under its own key, most recent last: the device may
+    /// come back with a secured or Trust Center rejoin and still holds the
+    /// key (until this Trust Center restarts).
     #[cfg(feature = "ncp-capacity")]
     departed_keys: Vec<trust_center::Device, DEPARTED_KEYS>,
     /// Durable global APS reservations committed since construction.
     #[cfg(feature = "global-aps-counter")]
     global_aps_commits: u32,
+    /// Devices admitted on the default global link key, with the monotonic
+    /// time of their admission, whose Request-Key is still answered
+    /// ([`GLOBAL_KEY_REQUEST_WINDOW_US`]).
+    global_key_admissions: Vec<(IeeeAddress, u32), GLOBAL_KEY_ADMISSIONS>,
     /// What an NCP host lets in beyond the coordinator's own permit.
     host_admission: HostAdmission,
     /// Decisions reported to a network co-processor host.
@@ -417,11 +460,14 @@ impl<S> TrustCenterRuntime<S> {
 impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Whether the sender of `indication` is a parent this Trust Center
     /// takes Update-Devices from: itself, a device it holds a known key for,
-    /// or a router of a restored network it registers now
-    /// ([`Self::register_forwarding_parent`]). Possession of the network key
-    /// alone (a NWK-only command) does not make an unregistered forwarder an
-    /// authoritative parent, nor does a registration with an unknown key
-    /// (anyone holding the network key can get one with a secured rejoin).
+    /// or a router of a restored network ([`Self::register_forwarding_parent`]:
+    /// registered when it proved its derived key, honoured for this one
+    /// decision when it used the default global key). Possession of the
+    /// network key alone (a NWK-only command) does not make an unregistered
+    /// forwarder an authoritative parent, nor does a registration with an
+    /// unknown key (anyone holding the network key can get one with a
+    /// secured rejoin). A claim of this Trust Center's own address never
+    /// arrives here: the APS layer drops it.
     fn accepts_parent<M>(
         &mut self,
         device: &mut ZigbeeDevice<M>,
@@ -496,6 +542,22 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Err(error.into());
         }
         self.commit()
+    }
+
+    /// Whether a Trust Center link key request of `address` is answered: it
+    /// holds a key of its own, or it holds the default global key and was
+    /// admitted on it within [`GLOBAL_KEY_REQUEST_WINDOW_US`] (its join).
+    fn answers_global_key_request<M>(&self, device: &ZigbeeDevice<M>, address: IeeeAddress) -> bool
+    where
+        M: MacDriver,
+    {
+        if self.table.device(&address).is_none_or(|entry| entry.link_key != DEFAULT_TC_LINK_KEY) {
+            return true;
+        }
+        let now = device.mac().monotonic_micros();
+        self.global_key_admissions
+            .iter()
+            .any(|&(admitted, at)| admitted == address && now.wrapping_sub(at) < GLOBAL_KEY_REQUEST_WINDOW_US)
     }
 
     /// Forget the in-flight delivery marker.
@@ -576,6 +638,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.counters_dirty_secs = None;
         #[cfg(feature = "ncp-capacity")]
         self.departed_keys.clear();
+        self.global_key_admissions.clear();
         self.host_admission.join_window = false;
         self.pending_device_replay_tombstone = None;
         self.initialization_pending = false;
@@ -903,6 +966,74 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(removed)
     }
 
+    /// A departure (Update-Device "device left") reported by a parent that
+    /// authenticated only with the default global link key or NWK security
+    /// (anyone holding the network key could send it, as a legacy router
+    /// honoured without a record): a device that holds a key nobody can
+    /// derive again (generated by this Trust Center, from an install code,
+    /// provisioned) stays in the journal with that key, its location unknown
+    /// ([`trust_center::Table::depart`]); its APS key and replay floors stay
+    /// installed, and it may come back with a secured or Trust Center rejoin
+    /// under that key, also after this Trust Center restarted (`EmberZNet`
+    /// keeps key-table entries on any departure). Such a report is no proof,
+    /// so it costs no key. A device on the global, a derived or an unknown
+    /// key is revoked as for an authenticated report (`false`), and so is
+    /// every device whose parent proved its own key or which was this Trust
+    /// Center's own child. Whether it was kept.
+    fn depart_keeping_key(&mut self, indication: &apsme::UpdateDeviceIndication) -> Result<bool, Error> {
+        let address = indication.device_address;
+        if indication.status != ApsUpdateDeviceStatus::DeviceLeft
+            || matches!(
+                indication.source_security,
+                apsme::UpdateDeviceSecurity::LinkKey | apsme::UpdateDeviceSecurity::Local
+            )
+        {
+            return Ok(false);
+        }
+        let keeps_key = self.table.device(&address).is_some_and(|entry| {
+            matches!(
+                entry.key_origin,
+                trust_center::KeyOrigin::GeneratedUnique
+                    | trust_center::KeyOrigin::InstallCode
+                    | trust_center::KeyOrigin::ApplicationProvisioned
+            ) && entry.link_key != DEFAULT_TC_LINK_KEY
+        });
+        if !keeps_key {
+            return Ok(false);
+        }
+        let state = live_mut(&mut self.state, self.live)?;
+        let stored = state.device_mut(&address).ok_or(trust_center::Error::DeviceNotFound)?;
+        let departed = PersistentTrustCenterDevice {
+            confirm_key_pending: None,
+            network_key_pending: false,
+            pending_link_key: None,
+            removal_pending: false,
+            device: stored
+                .device
+                .with_parent_address([0_u8; 8])
+                .with_short_address(ShortAddress::new(0xFFFF))
+                .with_join_timeout_remaining_secs(0),
+            ..*stored
+        };
+        if *stored != departed {
+            *stored = departed;
+            if !self.table.depart(&address) {
+                log::warn!("[TC] {address:02X?} left without a policy table entry");
+            }
+            self.commit()?;
+        }
+        if self
+            .pending_delivery
+            .is_some_and(|pending| pending.address == address && pending.kind == TrustCenterDeliveryKind::ConfirmKey)
+        {
+            self.cancel_delivery();
+        }
+        self.initial_key_attempts.retain(|attempt| attempt.0 != address);
+        self.global_key_admissions.retain(|admission| admission.0 != address);
+        log::info!("[TC] {address:02X?} left; kept with its key");
+        Ok(true)
+    }
+
     /// The link key the `EmberZNet` Trust Center of a restored network gave
     /// `address`, derived with the platform AES engine; `None` without a
     /// root or on an AES failure.
@@ -917,11 +1048,18 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// A device admitted with an unknown link key gets its key back: the
-    /// unique key it held when a parent reported it gone (it rejoined with
-    /// the network key it kept, and still holds that key: a random key this
-    /// Trust Center generated is never replaced by a derived one), else the
-    /// key an `EmberZNet` Trust Center in hashed mode gave it, when a restore
-    /// kept that Trust Center's root ([`Self::set_ezsp_hashed_link_key_root`]).
+    /// unique key it held when a parent reported it gone, while this Trust
+    /// Center still keeps it in RAM ([`Self::keep_departed_key`]: since its
+    /// last restart), else the key an `EmberZNet` Trust Center in hashed mode
+    /// gave it, when a restore kept that Trust Center's root
+    /// ([`Self::set_ezsp_hashed_link_key_root`]). The derived key is only a
+    /// guess for a device that was revoked before a restart (it may hold a
+    /// random key this Trust Center generated and no longer has), so it is
+    /// registered provisional and becomes verified once an APS frame under it
+    /// authenticates ([`Self::verify_proven_derived_keys`]). A departure
+    /// reported without a key of the parent's own keeps the device with its
+    /// key in the journal ([`Self::depart_keeping_key`]), so that device
+    /// never gets here.
     #[cfg(feature = "ncp-capacity")]
     fn derive_unknown_ezsp_key<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
@@ -933,7 +1071,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let (key, origin, attributes) = if let Some(departed) = self.take_departed_key(address) {
             (departed.link_key, departed.key_origin, departed.key_attributes)
         } else if let Some(key) = self.derive_ezsp_link_key(device, &address) {
-            (key, trust_center::KeyOrigin::EzspHashed, trust_center::KeyAttributes::Verified)
+            (key, trust_center::KeyOrigin::EzspHashed, trust_center::KeyAttributes::Provisional)
         } else {
             return Ok(());
         };
@@ -949,17 +1087,18 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// The stored short address of `address`, or, for a device stored
     /// without a location (a router registered when it forwarded a join, whose
-    /// parent is unknown), the one the NWK layer knows it by.
+    /// parent is unknown, or a device that departed) and for a router that is
+    /// not stored (a legacy router on the default global key, honoured as a
+    /// parent without a record), the one the NWK layer knows it by.
     fn device_short<M>(&self, device: &ZigbeeDevice<M>, address: IeeeAddress) -> Result<ShortAddress, Error>
     where
         M: MacDriver,
     {
         let stored = live_ref(&self.state, self.live)
             .and_then(|state| state.device(&address))
-            .map(|stored| stored.device.short_address)
-            .ok_or(trust_center::Error::DeviceNotFound)?;
-        if stored.get() <= 0xFFF7 {
-            return Ok(stored);
+            .map(|stored| stored.device.short_address);
+        if let Some(short) = stored.filter(|short| short.get() <= 0xFFF7) {
+            return Ok(short);
         }
         device.aps().nwk().find_short_by_ieee(&address).ok_or_else(|| trust_center::Error::DeviceNotFound.into())
     }
@@ -1364,6 +1503,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             // procedure here.
             _unknown => log::warn!("[TC] Ignoring an unknown APSME security indication"),
         }
+        #[cfg(feature = "ncp-capacity")]
+        self.verify_proven_derived_keys(device)?;
         self.checkpoint_live_counters(device)?;
         Ok(())
     }
@@ -1378,6 +1519,15 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     where
         M: MacDriver,
     {
+        if indication.key_type == ApsRequestKeyType::TrustCenterLink
+            && !self.answers_global_key_request(device, indication.source_address)
+        {
+            log::warn!(
+                "[TC] Ignoring Request-Key under the global key from {:02X?} outside its join",
+                indication.source_address
+            );
+            return Ok(());
+        }
         if indication.key_type == ApsRequestKeyType::TrustCenterLink
             && live_ref(&self.state, self.live)
                 .and_then(|state| state.device(&indication.source_address))
@@ -1525,6 +1675,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             } => {
                 forget_earlier_nwk_floor(device, &indication);
                 self.upsert_table_device(device, device_address, true)?;
+                self.note_global_key_admission(device, device_address);
                 let result = self.resume_network_key(device, device_address).await;
                 self.defer_transport_error(result)?;
             },
@@ -1540,6 +1691,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     self.upsert_table_device(device, indication.device_address, false)?;
                 }
             },
+            trust_center::Action::RevokeDevice { device_address: _ } if self.depart_keeping_key(&indication)? => {},
             other @ (trust_center::Action::ConfirmKey { device_address: _, status: _ }
             | trust_center::Action::GenerateApplicationLinkKey {
                 initiator_address: _,
@@ -1774,6 +1926,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             counters_dirty_secs: None,
             #[cfg(feature = "ncp-capacity")]
             departed_keys: Vec::new(),
+            global_key_admissions: Vec::new(),
             host_admission: HostAdmission { join_window: false, unsecured_rejoins: false },
             pending_delivery: None,
             pending_device_replay_tombstone: None,
@@ -1785,6 +1938,28 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             global_aps_commits: 0,
             #[cfg(feature = "host-passthrough")]
             host_events: HostEvents::new(),
+        }
+    }
+
+    /// Note that `address` was just admitted (the network key is on its
+    /// way), when that was on the default global key: its Request-Key is
+    /// answered for [`GLOBAL_KEY_REQUEST_WINDOW_US`]. The oldest admission
+    /// makes room for a new one.
+    fn note_global_key_admission<M>(&mut self, device: &ZigbeeDevice<M>, address: IeeeAddress)
+    where
+        M: MacDriver,
+    {
+        if self.table.device(&address).is_none_or(|entry| entry.link_key != DEFAULT_TC_LINK_KEY) {
+            return;
+        }
+        let now = device.mac().monotonic_micros();
+        self.global_key_admissions
+            .retain(|&(admitted, at)| admitted != address && now.wrapping_sub(at) < GLOBAL_KEY_REQUEST_WINDOW_US);
+        if self.global_key_admissions.is_full() {
+            self.global_key_admissions.remove(0);
+        }
+        if self.global_key_admissions.push((address, now)).is_err() {
+            log::warn!("[TC] Admission of {address:02X?} on the global key not noted");
         }
     }
 
@@ -1879,6 +2054,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         let now = device.mac().monotonic_micros();
         let delta = u64::from(now.wrapping_sub(self.last_poll_us));
         self.last_poll_us = now;
+        // Expired before the monotonic clock could wrap back into the window.
+        self.global_key_admissions.retain(|&(_, at)| now.wrapping_sub(at) < GLOBAL_KEY_REQUEST_WINDOW_US);
         if self.network_key_cooldown_started.is_some_and(|started| {
             now.wrapping_sub(started) >= u32::from(device.aps().nwk().nib().broadcast_delivery_time) * 1_000_000
         }) {
@@ -1900,6 +2077,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             let action = self.table.tick(policy, elapsed_secs);
             self.execute_action(device, action).await?;
             self.discard_abandoned_link_keys()?;
+            #[cfg(feature = "ncp-capacity")]
+            self.verify_proven_derived_keys(device)?;
             self.checkpoint_table(device)?;
         }
         Ok(())
@@ -1959,12 +2138,17 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// Install the link key a Trust Center rejoin of `indication` needs,
     /// before the policy table decides on it, when the host lets unsecured
     /// rejoins in ([`Self::set_unsecured_rejoins`]): a device the table holds
-    /// no key for gets its departed key back, else (with a root) the key an
-    /// `EmberZNet` Trust Center in hashed mode gave it; the rejoin is then
-    /// admitted under that key, through any registered parent. Without the
-    /// host's consent, or without a key for the device, nothing changes and
-    /// such a rejoin stays refused. Whether a key was installed in the table
-    /// (it is journalled only once the rejoin is admitted).
+    /// a secret key for is let in under it, and one it holds no key for gets
+    /// (with a root) the key an `EmberZNet` Trust Center in hashed mode gave
+    /// it; the rejoin is then admitted under that key, through any accepted
+    /// parent. A device on the default global key is not let in here: the
+    /// network key would go out under a key everyone knows (the policy table
+    /// admits it only while joining is open). Without the host's consent, or
+    /// without a key for the device, nothing changes and such a rejoin stays
+    /// refused. Whether a key was installed in the table (it is journalled
+    /// only once the rejoin is admitted). A derived key is registered
+    /// provisional, as for a secured rejoin
+    /// ([`Self::derive_unknown_ezsp_key`]).
     ///
     /// A MAC association (unsecured join) comes from a factory-new device:
     /// its departed key is gone on its side, and is dropped here too.
@@ -1988,8 +2172,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         {
             return Ok(false);
         }
-        if self.table.device(&address).is_some_and(trust_center::Device::link_key_known) {
-            policy.allow_rejoins = true;
+        if let Some(entry) = self.table.device(&address).filter(|entry| entry.link_key_known()) {
+            if entry.link_key != DEFAULT_TC_LINK_KEY {
+                policy.allow_rejoins = true;
+            }
             return Ok(false);
         }
         if let Some(departed) = self.take_departed_key(address) {
@@ -2005,7 +2191,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 address,
                 key,
                 trust_center::KeyOrigin::EzspHashed,
-                trust_center::KeyAttributes::Verified,
+                trust_center::KeyAttributes::Provisional,
                 None,
             )?;
         } else {
@@ -2095,13 +2281,19 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     ///   (the APS layer verified the command with the key the root derives for
     ///   it, `ncp-capacity`): registered with that key, verified;
     /// * with the default global link key (a legacy router, or one that never
-    ///   asked for a key of its own; it holds the current network key):
-    ///   registered on the global key, provisional, as a legacy device joins.
+    ///   asked for a key of its own; it holds the current network key): its
+    ///   Update-Device is honoured for this one decision, as `EmberZNet` does,
+    ///   but it is not registered. The global key proves nothing beyond the
+    ///   network key, so a record (or an APS key pair) for it would let anyone
+    ///   holding the network key claim any address as a router of the network:
+    ///   lock the real router out of its own key, fill the table, and ask for
+    ///   that router's key in its name.
     ///
-    /// Its parent stays unknown, so it is stored without a location; its
-    /// network address is kept in the NWK address map. A NWK-only command, a
-    /// router whose key is unknown and one without a unicast address are not
-    /// registered. Whether it was.
+    /// A registered router's parent stays unknown, so it is stored without a
+    /// location. Either way its network address is kept in the NWK address
+    /// map, where `device_short` finds it. A NWK-only command, a router whose
+    /// key is unknown and one without a unicast address are not accepted.
+    /// Whether it was.
     fn register_forwarding_parent<M>(
         &mut self,
         device: &mut ZigbeeDevice<M>,
@@ -2115,10 +2307,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         if self.table.device(&router).is_some() || short.get() > 0xFFF7 || short == ShortAddress::COORDINATOR {
             return Ok(false);
         }
-        match indication.source_security {
-            apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey => {
-                self.table.provision_link_key(router, DEFAULT_TC_LINK_KEY, trust_center::KeyOrigin::DefaultGlobal)?;
-            },
+        let registered = match indication.source_security {
+            apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey => false,
             #[cfg(feature = "ncp-capacity")]
             apsme::UpdateDeviceSecurity::LinkKey => {
                 let Some(key) = self.derive_ezsp_link_key(device, &router) else {
@@ -2139,19 +2329,24 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                     trust_center::KeyAttributes::Verified,
                     None,
                 )?;
+                true
             },
             _ => return Ok(false),
-        }
+        };
         // The journal keeps a device either with its location (parent and
         // address) or with none; the router's parent is unknown, so its
         // address goes to the NWK address map, where `device_short` finds it.
         device.aps_mut().nwk_mut().update_address_map(short, router);
-        self.upsert_table_device(device, router, false)?;
-        log::info!(
-            "[TC] Registered router {router:02X?} (0x{:04X}) as a parent: {:?}",
-            short.get(),
-            indication.source_security
-        );
+        if registered {
+            self.upsert_table_device(device, router, false)?;
+            log::info!(
+                "[TC] Registered router {router:02X?} (0x{:04X}) as a parent: {:?}",
+                short.get(),
+                indication.source_security
+            );
+        } else {
+            log::info!("[TC] Update-Device of legacy router {router:02X?} (0x{:04X}) honoured", short.get());
+        }
         Ok(true)
     }
 
@@ -2768,9 +2963,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
         self.ensure_counter_available(device, address)?;
         let local_ieee = device.aps().nwk().nib().ieee_address;
+        // Its own address (stored, or the NWK layer's for a device stored
+        // without a location); the stored broadcast only when neither knows
+        // one (a record restored from a backup, not heard from yet). The
+        // key-load key protects the key either way.
+        let destination = self.device_short(device, address).unwrap_or(stored.device.short_address);
         device
             .aps_mut()
-            .send_transport_key(stored.device.short_address, &address, 0x04, &pending.key, 0, &local_ieee)
+            .send_transport_key(destination, &address, 0x04, &pending.key, 0, &local_ieee)
             .await
             .map_err(Error::Aps)?;
 
@@ -3269,6 +3469,44 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.install_live_key(device, address)
     }
 
+    /// Verify the derived keys registered provisional (a secured or Trust
+    /// Center rejoin of a device of a restored network,
+    /// [`Self::derive_unknown_ezsp_key`]) that an APS frame from the device
+    /// has authenticated since: the live key has a valid incoming counter
+    /// only after one did (a new key starts without one). Commits once.
+    #[cfg(feature = "ncp-capacity")]
+    fn verify_proven_derived_keys<M>(&mut self, device: &ZigbeeDevice<M>) -> Result<(), Error>
+    where
+        M: MacDriver,
+    {
+        let security = device.aps().security();
+        let mut proven = Vec::<IeeeAddress, MAX_TRUST_CENTER_DEVICES>::new();
+        for entry in self.table.devices().filter(|entry| {
+            entry.key_origin == trust_center::KeyOrigin::EzspHashed
+                && entry.key_attributes == trust_center::KeyAttributes::Provisional
+        }) {
+            let authenticated = security
+                .find_key(&entry.ieee_address, ApsKeyType::TrustCenterLinkKey)
+                .is_some_and(|live| live.key == entry.link_key && live.incoming_frame_counter_valid);
+            if authenticated && proven.push(entry.ieee_address).is_err() {
+                break;
+            }
+        }
+        if proven.is_empty() {
+            return Ok(());
+        }
+        let state = live_mut(&mut self.state, self.live)?;
+        for address in &proven {
+            if let Some(entry) = self.table.device_mut(address) {
+                entry.key_attributes = trust_center::KeyAttributes::Verified;
+            }
+            if let Some(stored) = state.device_mut(address) {
+                stored.device.key_attributes = trust_center::KeyAttributes::Verified;
+            }
+        }
+        self.commit()
+    }
+
     /// [`Self::new`] directly into caller-provided (normally static)
     /// storage: the device table and the persisted state (about 40 KiB
     /// together with `ncp-capacity`) are initialized in place instead of
@@ -3309,6 +3547,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         write_field!(counters_dirty_secs, None);
         #[cfg(feature = "ncp-capacity")]
         write_field!(departed_keys, Vec::new());
+        write_field!(global_key_admissions, Vec::new());
         write_field!(host_admission, HostAdmission { join_window: false, unsecured_rejoins: false });
         write_field!(live, false);
         write_field!(network_key_cooldown_started, None);
@@ -4051,6 +4290,7 @@ mod tests {
                 departed_keys: _,
             #[cfg(feature = "global-aps-counter")]
                 global_aps_commits: _,
+            global_key_admissions: _,
             host_admission: _,
             #[cfg(feature = "host-passthrough")]
                 host_events: _,
@@ -5659,7 +5899,10 @@ mod tests {
 
     /// With the root of a restored `EmberZNet` network, a device admitted by a
     /// secured rejoin gets the key that Trust Center gave it, installed for
-    /// APS, and the root survives a reboot with the table.
+    /// APS, and the root survives a reboot with the table. The key is a
+    /// guess until the device proves it (it may hold a random key an earlier
+    /// image generated): provisional until an APS frame under it
+    /// authenticates, then verified, in the table and the journal.
     #[cfg(feature = "ncp-capacity")]
     #[test]
     fn an_admitted_device_gets_its_ezsp_hashed_key_from_the_restored_root() {
@@ -5683,7 +5926,7 @@ mod tests {
         let expected = derive_ezsp_hashed_link_key(&root, &CHILD_A);
         let entry = *assert_some!(runtime.table().device(&CHILD_A));
         assert_eq!(entry.key_origin, trust_center::KeyOrigin::EzspHashed);
-        assert_eq!(entry.key_attributes, trust_center::KeyAttributes::Verified);
+        assert_eq!(entry.key_attributes, trust_center::KeyAttributes::Provisional);
         assert_eq!(entry.link_key, expected);
         assert_eq!((entry.parent_address, entry.short_address), (TC, short));
         assert_eq!(entry.join_timeout_remaining_secs, 0);
@@ -5695,6 +5938,26 @@ mod tests {
         assert_eq!(stored.ezsp_hashed_link_key_root(), Some(root));
         assert_eq!(assert_some!(stored.device(&CHILD_A)).device.link_key, expected);
         assert_eq!(runtime.derive_ezsp_link_key(&mut device, &CHILD_A), Some(expected));
+
+        // Nothing authenticated under it yet: a poll leaves it provisional.
+        run_seconds(&mut runtime, &mut device, 1);
+        assert_eq!(
+            assert_some!(runtime.table().device(&CHILD_A)).key_attributes,
+            trust_center::KeyAttributes::Provisional
+        );
+        // An APS frame of the device under the key authenticated (the APS
+        // layer commits its counter): verified at the next poll, durably.
+        device.aps_mut().security_mut().commit_frame_counter(&CHILD_A, ApsKeyType::TrustCenterLinkKey, 5);
+        run_seconds(&mut runtime, &mut device, 1);
+        assert_eq!(
+            assert_some!(runtime.table().device(&CHILD_A)).key_attributes,
+            trust_center::KeyAttributes::Verified
+        );
+        let verified = assert_some!(assert_ok!(runtime.store_mut().load()));
+        assert_eq!(
+            assert_some!(verified.device(&CHILD_A)).device.key_attributes,
+            trust_center::KeyAttributes::Verified
+        );
     }
 
     #[test]
@@ -6158,8 +6421,10 @@ mod tests {
 
     /// A legacy router (it holds the network key and only the global link
     /// key) forwards joins with a global-key Update-Device, as `EmberZNet`
-    /// accepts: registered on the global key. A NWK-only Update-Device of an
-    /// unregistered router stays ignored.
+    /// accepts: honoured, the network key goes out through it, but it is not
+    /// registered (no record, no APS key pair: the global key proves nothing
+    /// beyond the network key). Its next Update-Device is honoured the same
+    /// way. A NWK-only Update-Device of an unregistered router stays ignored.
     #[test]
     fn a_legacy_router_on_the_global_key_forwards_joins_and_a_nwk_only_one_does_not() {
         let mut device = coordinator();
@@ -6180,6 +6445,7 @@ mod tests {
         assert!(runtime.table().device(&CHILD_A).is_none());
         assert!(runtime.table().device(&CHILD_B).is_none());
 
+        device.mac_mut().clear_tx_history();
         assert_ok!(block_on(runtime.handle_indication(
             &mut device,
             update_through(
@@ -6188,14 +6454,216 @@ mod tests {
                 router_short
             ),
         )));
-        let router = *assert_some!(runtime.table().device(&CHILD_A));
-        assert_eq!(router.key_origin, trust_center::KeyOrigin::DefaultGlobal);
-        assert_eq!(router.key_attributes, trust_center::KeyAttributes::Provisional);
+        assert!(runtime.table().device(&CHILD_A).is_none());
+        assert!(stored_device(runtime.store_mut(), CHILD_A).is_none());
+        assert!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).is_none());
         assert_eq!(device.aps().nwk().find_short_by_ieee(&CHILD_A), Some(router_short));
         assert_eq!(assert_some!(runtime.table().device(&CHILD_B)).parent_address, CHILD_A);
+        let tunnel = assert_some!(device.mac().tx_history().first());
+        assert!(
+            matches!(tunnel.dst, zigbee_types::MacAddress::Short(_, short) if short == router_short),
+            "the network key goes out through the router"
+        );
+
+        // Its report of the joiner's departure is honoured as well.
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            update_through(
+                ApsUpdateDeviceStatus::DeviceLeft,
+                apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey,
+                router_short
+            ),
+        )));
+        assert_eq!(runtime.pending_device_replay_tombstone(), Some(CHILD_B));
+        assert!(runtime.table().device(&CHILD_A).is_none());
+    }
+
+    /// Anyone holding the network key can secure an APS command with the
+    /// default global key in a router's name. Such an Update-Device naming a
+    /// router of the restored network (one that holds its `EmberZNet` hashed
+    /// key) registers nothing and stores nothing, however often it comes; a
+    /// Request-Key in that router's name then stages and sends nothing (no
+    /// key under a key-load key derived from the global key), while the
+    /// router's own Update-Device under its hashed key still authenticates
+    /// and registers it. No join window is open and joining is not permitted.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_forged_global_key_router_gets_no_record_and_no_key() {
+        use zigbee_aps::security::derive_ezsp_hashed_link_key;
+
+        let mut device = coordinator();
+        lenient(&mut device);
+        device.bdb_mut().attributes_mut().trust_center_link_key_request_policy =
+            attributes::TrustCenterLinkKeyRequestPolicy::AnyDevice;
+        device.aps_mut().nwk_mut().nib_mut().permit_joining = false;
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        let root = [0x3C; 16];
+        assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some(root)));
+        let router_short = ShortAddress::new(0x4C21);
+        let journal = assert_ok!(runtime.store_mut().load());
+        device.mac_mut().clear_tx_history();
+
+        let statuses = [ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin, ApsUpdateDeviceStatus::DeviceLeft];
+        for status in statuses.into_iter().cycle().take(20) {
+            assert_ok!(block_on(runtime.handle_indication(
+                &mut device,
+                update_through(status, apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey, router_short),
+            )));
+        }
+        assert!(runtime.table().device(&CHILD_A).is_none());
+        assert!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey).is_none());
+        assert_eq!(assert_ok!(runtime.store_mut().load()), journal, "nothing was stored");
+
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
+        )));
+        assert!(stored_device(runtime.store_mut(), CHILD_A).is_none());
+        assert!(device.mac().tx_history().is_empty(), "no Transport-Key");
+
+        // The real router, under the key the root derives for it.
+        let router_key = derive_ezsp_hashed_link_key(&root, &CHILD_A);
+        let proven = ApsLinkKeyEntry::new(9, true, router_key, ApsKeyType::TrustCenterLinkKey, 0, 0, CHILD_A);
+        assert_ok!(device.aps_mut().security_mut().add_key(proven));
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            update_through(
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                apsme::UpdateDeviceSecurity::LinkKey,
+                router_short
+            ),
+        )));
+        let router = *assert_some!(runtime.table().device(&CHILD_A));
+        assert_eq!((router.link_key, router.key_origin), (router_key, trust_center::KeyOrigin::EzspHashed));
         assert_eq!(
             assert_some!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey)).key,
-            DEFAULT_TC_LINK_KEY
+            router_key
+        );
+    }
+
+    /// A device admitted on the default global key may ask for a Trust
+    /// Center link key during its join, and is answered; once the window
+    /// has passed, a Request-Key in its name (secured with the global key,
+    /// which anyone holding the network key can do) stages and sends
+    /// nothing, and the device stays on the global key.
+    #[test]
+    fn a_request_key_under_the_global_key_is_answered_only_during_the_join() {
+        for late in [false, true] {
+            let mut device = coordinator();
+            lenient(&mut device);
+            device.bdb_mut().attributes_mut().trust_center_link_key_request_policy =
+                attributes::TrustCenterLinkKeyRequestPolicy::AnyDevice;
+            let parent = assert_some!(add_child(&mut device, CHILD_A));
+            let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+            assert_ok!(block_on(runtime.initialize(&mut device)));
+            join(&mut runtime, &mut device, CHILD_A, parent);
+            assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).link_key, DEFAULT_TC_LINK_KEY);
+            if late {
+                run_seconds(&mut runtime, &mut device, 61);
+            }
+            device.mac_mut().clear_tx_history();
+            assert_ok!(block_on(runtime.handle_indication(
+                &mut device,
+                apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                    ApsRequestKeyType::TrustCenterLink,
+                    None,
+                    CHILD_A
+                )),
+            )));
+            let staged = assert_some!(stored_device(runtime.store_mut(), CHILD_A)).pending_link_key;
+            assert_eq!(staged.is_some(), !late, "late: {late}");
+            assert_eq!(device.mac().tx_history().is_empty(), late, "late: {late}");
+            assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).link_key, DEFAULT_TC_LINK_KEY);
+        }
+    }
+
+    /// A device on the default global key (a legacy device that never asked
+    /// for a key of its own) that Trust-Center-rejoins would get the network
+    /// key under a key everyone knows, so anyone claiming its address would:
+    /// refused while joining is closed, whatever the host's rejoin policy
+    /// (`EmberZNet` refuses such rejoins unless its time-limited well-known-key
+    /// policy is on); admitted while the host's join window is open. The
+    /// device keeps its entry either way.
+    #[test]
+    fn a_trust_center_rejoin_on_the_global_key_needs_joining_open() {
+        for (unsecured_rejoins, window) in [(false, false), (true, false), (true, true)] {
+            let mut device = coordinator();
+            lenient(&mut device);
+            let parent = assert_some!(add_child(&mut device, CHILD_A));
+            let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+            assert_ok!(block_on(runtime.initialize(&mut device)));
+            join(&mut runtime, &mut device, CHILD_A, parent);
+            assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).link_key, DEFAULT_TC_LINK_KEY);
+            device.aps_mut().nwk_mut().nib_mut().permit_joining = false;
+            runtime.set_unsecured_rejoins(unsecured_rejoins);
+            runtime.set_join_window(window);
+            device.mac_mut().clear_tx_history();
+            assert_ok!(block_on(runtime.handle_indication(
+                &mut device,
+                apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                    CHILD_A,
+                    parent,
+                    TC,
+                    ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin
+                )),
+            )));
+            assert_eq!(device.mac().tx_history().is_empty(), !window, "rejoins {unsecured_rejoins}, window {window}");
+            assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).link_key, DEFAULT_TC_LINK_KEY);
+        }
+    }
+
+    /// A Trust Center link key for a router stored without a location (it
+    /// proved its hashed key when it forwarded a join) is unicast to the
+    /// address the NWK layer knows it by, not broadcast.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_link_key_for_a_router_without_a_location_is_unicast() {
+        use zigbee_aps::security::derive_ezsp_hashed_link_key;
+
+        let mut device = coordinator();
+        device.bdb_mut().attributes_mut().trust_center_link_key_request_policy =
+            attributes::TrustCenterLinkKeyRequestPolicy::AnyDevice;
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        let root = [0x3C; 16];
+        assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some(root)));
+        let router_key = derive_ezsp_hashed_link_key(&root, &CHILD_A);
+        let router_short = ShortAddress::new(0x4C21);
+        device.aps_mut().nwk_mut().update_neighbor_address(router_short, CHILD_A);
+        let proven = ApsLinkKeyEntry::new(7, true, router_key, ApsKeyType::TrustCenterLinkKey, 0, 0, CHILD_A);
+        assert_ok!(device.aps_mut().security_mut().add_key(proven));
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            update_through(
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+                apsme::UpdateDeviceSecurity::LinkKey,
+                router_short
+            ),
+        )));
+        assert_eq!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).device.short_address.get(), 0xFFFF);
+        device.mac_mut().clear_tx_history();
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
+        )));
+        assert_eq!(
+            assert_some!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).pending_link_key).key,
+            router_key
+        );
+        let sent = assert_some!(device.mac().tx_history().first());
+        assert!(
+            matches!(sent.dst, zigbee_types::MacAddress::Short(_, short) if short == router_short),
+            "unicast to the router, not {:?}",
+            sent.dst
         );
     }
 
@@ -6341,6 +6809,120 @@ mod tests {
             assert_some!(device.aps().security().find_key(&CHILD_B, ApsKeyType::TrustCenterLinkKey)).key,
             random
         );
+    }
+
+    /// A device paired with a random key (an earlier image's) that a parent
+    /// reported gone under the parent's own key is revoked; its key is kept
+    /// in RAM only, so after a restart its secured rejoin gets the key the
+    /// root derives, which it may not hold: registered provisional (not
+    /// verified, as the derivation is a guess), and it stays so while no APS
+    /// frame under it authenticates.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn after_a_restart_a_revoked_random_key_device_gets_a_provisional_derived_key() {
+        use zigbee_aps::security::derive_ezsp_hashed_link_key;
+
+        let root = [0x3C; 16];
+        let mut device = coordinator();
+        lenient(&mut device);
+        let parent = assert_some!(add_child(&mut device, CHILD_A));
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        join(&mut runtime, &mut device, CHILD_A, parent);
+        let child = join_through_router(&mut runtime, &mut device);
+        let random = [0x6D; 16];
+        assert_ok!(runtime.restore_link_key(
+            &mut device,
+            CHILD_B,
+            random,
+            trust_center::KeyOrigin::GeneratedUnique,
+            trust_center::KeyAttributes::Verified,
+            Some((CHILD_A, child))
+        ));
+        assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some(root)));
+        let report = |status| {
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(CHILD_B, child, CHILD_A, status))
+        };
+        assert_ok!(block_on(runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::DeviceLeft))));
+        let gone = assert_some!(runtime.pending_device_replay_tombstone());
+        assert_ok!(runtime.complete_pending_device_revocation(&mut device, gone));
+
+        let saved = assert_some!(assert_ok!(runtime.store_mut().load()));
+        let mut reboot_store = RamTrustCenterDeviceStore::new();
+        assert_ok!(reboot_store.store(&saved));
+        runtime = TrustCenterRuntime::new(reboot_store);
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        assert_ok!(block_on(
+            runtime.handle_indication(&mut device, report(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin))
+        ));
+        let back = *assert_some!(runtime.table().device(&CHILD_B));
+        assert_eq!(back.link_key, derive_ezsp_hashed_link_key(&root, &CHILD_B));
+        assert_eq!(back.key_origin, trust_center::KeyOrigin::EzspHashed);
+        assert_eq!(back.key_attributes, trust_center::KeyAttributes::Provisional);
+        run_seconds(&mut runtime, &mut device, 2);
+        assert_eq!(
+            assert_some!(runtime.table().device(&CHILD_B)).key_attributes,
+            trust_center::KeyAttributes::Provisional
+        );
+    }
+
+    /// A departure reported by a router that authenticated only with the
+    /// default global key (anyone holding the network key can send that, in
+    /// a legacy router's name) revokes nothing secret: a device with a random
+    /// key stays in the journal with it, its location forgotten, its key
+    /// installed; after a restart its secured rejoin finds its own key. A
+    /// device on the global key is revoked as before.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_departure_reported_under_the_global_key_keeps_a_secret_key() {
+        let mut device = coordinator();
+        lenient(&mut device);
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some([0x3C; 16])));
+        let router_short = ShortAddress::new(0x4C21);
+        let child = ShortAddress::new(0x23D9);
+        device.aps_mut().nwk_mut().update_neighbor_address(router_short, CHILD_A);
+        let random = [0x6D; 16];
+        assert_ok!(runtime.restore_link_key(
+            &mut device,
+            CHILD_B,
+            random,
+            trust_center::KeyOrigin::GeneratedUnique,
+            trust_center::KeyAttributes::Verified,
+            Some((CHILD_A, child))
+        ));
+        let forged = |status| {
+            apsme::SecurityIndication::UpdateDevice(
+                apsme::UpdateDeviceIndication::new(CHILD_B, child, CHILD_A, status)
+                    .with_source(apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey, router_short),
+            )
+        };
+        assert_ok!(block_on(runtime.handle_indication(&mut device, forged(ApsUpdateDeviceStatus::DeviceLeft))));
+        assert_eq!(runtime.pending_device_replay_tombstone(), None);
+        let kept = assert_some!(stored_device(runtime.store_mut(), CHILD_B));
+        assert_eq!((kept.device.link_key, kept.device.key_origin), (random, trust_center::KeyOrigin::GeneratedUnique));
+        assert_eq!((kept.device.parent_address, kept.device.short_address.get()), ([0; 8], 0xFFFF));
+        assert_eq!(
+            assert_some!(device.aps().security().find_key(&CHILD_B, ApsKeyType::TrustCenterLinkKey)).key,
+            random
+        );
+
+        // A restart, then the device's secured rejoin: its own key.
+        let saved = assert_some!(assert_ok!(runtime.store_mut().load()));
+        let mut reboot_store = RamTrustCenterDeviceStore::new();
+        assert_ok!(reboot_store.store(&saved));
+        runtime = TrustCenterRuntime::new(reboot_store);
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        assert_ok!(block_on(
+            runtime.handle_indication(&mut device, forged(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin))
+        ));
+        let back = *assert_some!(runtime.table().device(&CHILD_B));
+        assert_eq!(
+            (back.link_key, back.key_origin, back.key_attributes),
+            (random, trust_center::KeyOrigin::GeneratedUnique, trust_center::KeyAttributes::Verified)
+        );
+        assert_eq!((back.parent_address, back.short_address), (CHILD_A, child));
     }
 
     /// `ALLOW_UNSECURED_REJOINS` with a root: a device of the restored

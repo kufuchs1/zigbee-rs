@@ -1,6 +1,6 @@
 //! Network-bound, crash-safe Trust Center device/key persistence.
 
-use crate::nv_crc::crc32;
+use crate::nv_crc::{crc32, crc32_for_store};
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
 use zigbee_bdb::{
@@ -1452,7 +1452,7 @@ impl<S: NorFlash> TrustCenterDeviceJournal<S> {
         record[5..7].copy_from_slice(&u16::try_from(encoded_len).map_err(|_overflow| Error::Full)?.to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
-        let crc = crc32(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot)?;

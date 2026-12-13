@@ -494,7 +494,28 @@ fn a_legacy_join_without_a_required_exchange_has_no_deadline() {
     assert_eq!(device.key_attributes, KeyAttributes::Provisional);
 
     // A Trust Center rejoin (it missed a network-key switch) gets the
-    // network key under the global key it holds.
+    // network key under the global key it holds, while joining is open or
+    // with the explicit rejoin policy; otherwise anyone claiming its address
+    // would get it, and it is refused (kept in the table).
+    let mut closed = lenient();
+    closed.allow_joins = false;
+    assert_eq!(
+        assert_ok!(table.handle_update_device(closed, update(ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin))),
+        Action::RejectedWithoutCommand { device_address: DEVICE }
+    );
+    assert_eq!(table.device(&DEVICE), Some(&device));
+    let mut rejoins = closed;
+    rejoins.allow_rejoins = true;
+    assert!(matches!(
+        assert_ok!(table.handle_update_device(rejoins, update(ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin))),
+        Action::TransportNetworkKey {
+            link_key:                DEFAULT_TC_LINK_KEY,
+            require_link_key_update: false,
+            parent_address:          _,
+            device_address:          _,
+            device_short_address:    _,
+        }
+    ));
     assert!(matches!(
         assert_ok!(
             table.handle_update_device(lenient(), update(ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin))
@@ -914,4 +935,37 @@ fn verifying_the_current_key_again_keeps_its_origin() {
         assert_eq!(device.link_key, key);
         assert_eq!(device.key_attributes, KeyAttributes::Verified);
     }
+}
+
+/// A departure keeps the device and its key with an unknown location; an
+/// unfinished replacement key is dropped, and a secured rejoin puts it back
+/// at its new location under the key it kept.
+#[test]
+fn a_departed_device_keeps_its_key_and_rejoins_under_it() {
+    let mut table = Table::new();
+    let unique = [0x6D; 16];
+    assert_ok!(table.restore_link_key(
+        DEVICE,
+        unique,
+        KeyOrigin::GeneratedUnique,
+        KeyAttributes::Verified,
+        Some((PARENT, ShortAddress::new(0x1234))),
+    ));
+    assert_ok!(table.install_generated_trust_center_link_key(DEVICE, [0x77; 16], 15));
+    assert!(table.depart(&DEVICE));
+    assert!(!table.depart(&PARTNER));
+    let kept = *assert_some!(table.device(&DEVICE));
+    assert_eq!(
+        (kept.link_key, kept.key_origin, kept.key_attributes),
+        (unique, KeyOrigin::GeneratedUnique, KeyAttributes::Verified)
+    );
+    assert_eq!((kept.parent_address, kept.short_address), ([0; 8], ShortAddress::new(0xFFFF)));
+    assert_eq!(kept.join_timeout_remaining_secs, 0);
+    assert!(!table.has_pending_link_key_for(&DEVICE));
+    assert_eq!(
+        assert_ok!(table.handle_update_device(policy(), update(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin))),
+        Action::None
+    );
+    let back = *assert_some!(table.device(&DEVICE));
+    assert_eq!((back.link_key, back.parent_address, back.short_address), (unique, PARENT, ShortAddress::new(0x1234)));
 }

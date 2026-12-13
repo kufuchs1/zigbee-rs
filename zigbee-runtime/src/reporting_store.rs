@@ -23,7 +23,11 @@
 //! Reporting timers and last reported values are not persisted: a restored
 //! configuration starts a fresh minimum/maximum interval.
 
-use crate::{ZigbeeDevice, nv_crc::crc32, role};
+use crate::{
+    ZigbeeDevice,
+    nv_crc::{crc32, crc32_for_store},
+    role,
+};
 use core::fmt::{self, Debug, Formatter};
 use embedded_storage::nor_flash::NorFlash;
 use zigbee_mac::MacDriver;
@@ -521,7 +525,7 @@ where
             .get_mut(..payload.len())
             .ok_or(Error::Corrupt)?
             .copy_from_slice(payload);
-        let crc = crc32(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot)?;

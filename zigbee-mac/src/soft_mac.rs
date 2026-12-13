@@ -928,8 +928,13 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
     ///
     /// `failed_rounds` counts this frame's CSMA-CA rounds that ended on a busy
     /// channel, across its retransmissions. Once it reaches
-    /// [`Self::force_tx_after`] (when set), the frame goes out without CCA
-    /// and without backoff, as `EmberZNet`'s `forceTxAfterFailedCca`; until
+    /// [`Self::force_tx_after`] (when set), the frame goes out without CCA,
+    /// and so do its remaining retransmissions: the Silicon Labs stack
+    /// documents `forceTxAfterFailedCca` per packet (after the set number of
+    /// consecutive CSMA failures, the packet is sent with the standard number
+    /// of MAC retries and CCA off). Each forced transmission still waits its
+    /// random backoff (`macMinBE`), so retransmissions of a forced frame are
+    /// not sent back to back and do not line up with another node's. Until
     /// then a failed round starts the next one.
     fn csma<'core>(
         &'core mut self,
@@ -944,7 +949,7 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
             loop {
                 let forced = self.force_tx_after != 0 && *failed_rounds >= self.force_tx_after;
                 let slots = csma_backoff_slots(self.next_random_u32(), backoff_exponent);
-                if slots != 0 && !forced {
+                if slots != 0 {
                     self.phy.delay_micros(u32::from(slots).strict_mul(UNIT_BACKOFF_PERIOD_US)).await;
                 }
 

@@ -926,7 +926,10 @@ impl<M: MacDriver> ApsLayer<M> {
 
     /// The authenticated end-to-end source of a Trust Center or parent
     /// command, `None` (and the command counted as ignored) when there is
-    /// none.
+    /// none. A command that claims this device's own address as its source
+    /// is never one it sent (its own reports never go over the air): anyone
+    /// holding the network key or the default global link key could forge
+    /// one, so it is dropped.
     const fn authenticated_command_source(&mut self, security: IncomingCommandSecurity) -> Option<IeeeAddress> {
         // APS security authenticates the end-to-end command originator. NWK
         // security only proves that the last relay holds the network key, so
@@ -937,7 +940,7 @@ impl<M: MacDriver> ApsLayer<M> {
             self.ignore_security_command();
             return None;
         };
-        if !security.nwk_authenticated() || !is_device_ieee(source) {
+        if !security.nwk_authenticated() || !is_device_ieee(source) || source == self.nwk.nib().ieee_address {
             self.ignore_security_command();
             return None;
         }
@@ -1802,7 +1805,7 @@ impl<M: MacDriver> ApsLayer<M> {
             self.ignore_security_command();
             return;
         };
-        if !is_device_ieee(declared_source) {
+        if !is_device_ieee(declared_source) || declared_source == self.nwk.nib().ieee_address {
             self.ignore_security_command();
             return;
         }
@@ -5701,6 +5704,71 @@ mod tests {
         // `clear_keys` (the network is left) forgets the root.
         hashed.security_mut().clear_keys();
         assert!(hashed.security().ezsp_hashed_link_key_root().is_none());
+    }
+
+    /// A security command that names this Trust Center's own address as
+    /// its source is a forgery (its own reports never go over the air):
+    /// under the default global key or NWK security alone it produces no
+    /// indication, and a Remove-Device naming the coordinator itself does
+    /// not make it leave.
+    #[test]
+    #[cfg(feature = "router")]
+    fn security_commands_from_the_own_address_are_dropped() {
+        const ROUTER_SHORT: ShortAddress = ShortAddress::new(0x4455);
+        let mut update = [0_u8; 12];
+        update[0] = u8::from(ApsCommandId::UpdateDevice);
+        update[1..9].copy_from_slice(&CHILD_IEEE);
+        update[9..11].copy_from_slice(&CHILD_SHORT.get().to_le_bytes());
+        update[11] = u8::from(ApsUpdateDeviceStatus::DeviceLeft);
+        let request = [u8::from(ApsCommandId::RequestKey), 0x04];
+        let mut remove = [0_u8; 9];
+        remove[0] = u8::from(ApsCommandId::RemoveDevice);
+        remove[1..9].copy_from_slice(&LOCAL_IEEE);
+        for command in [&update[..], &request[..], &remove[..]] {
+            let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+            aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
+            let global = *aps.security().default_tc_link_key();
+            let mut frame = [0_u8; 80];
+            let written = assert_some!(build_tc_secured_command_frame(
+                aps.security(),
+                &SecuredCommand {
+                    ack_request: false,
+                    aps_counter: 3,
+                    command,
+                    frame_counter: 10,
+                    key_identifier: KEY_ID_DATA_KEY,
+                    link_key: &global,
+                    src_ieee: LOCAL_IEEE,
+                },
+                &mut frame,
+            ));
+            let ignored = aps.security_handshake_stats().security_commands_ignored;
+            let mut scratch = ApsFrameBuffer::new();
+            aps.process_incoming_aps_frame(
+                assert_some!(frame.get(..written)),
+                ROUTER_SHORT,
+                ShortAddress::COORDINATOR,
+                200,
+                IncomingNwkSecurity::new(true, Some(LOCAL_IEEE)),
+                &mut scratch,
+            );
+            assert!(aps.take_pending_security_indication().is_none());
+            assert!(!aps.take_local_remove_device());
+            assert_eq!(aps.security_handshake_stats().security_commands_ignored, ignored + 1);
+
+            // NWK security alone, from a frame whose NWK source claims it.
+            let plain = assert_some!(unsecured_command_frame(command, 4));
+            aps.process_incoming_aps_frame(
+                &plain,
+                ROUTER_SHORT,
+                ShortAddress::COORDINATOR,
+                200,
+                IncomingNwkSecurity::new(true, Some(LOCAL_IEEE)),
+                &mut scratch,
+            );
+            assert!(aps.take_pending_security_indication().is_none());
+            assert!(!aps.take_local_remove_device());
+        }
     }
 
     #[test]

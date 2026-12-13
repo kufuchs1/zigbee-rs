@@ -64,6 +64,8 @@ struct TestPhy<T: TxOffload = SoftwareTx, const FALLBACK: bool = false, const PO
     channel:            u8,
     /// Time spent in `delay_micros`.
     delayed_us:         u32,
+    /// The number of `delay_micros` calls.
+    delays:             u8,
     /// The result of every `energy_detect`.
     energy:             Result<u8, PhyError>,
     /// A channel `set_channel` refuses.
@@ -114,6 +116,7 @@ impl<T: TxOffload, const FALLBACK: bool, const POWER: i8, const REPORT: u8> Test
             capabilities:       PhyCapabilities { tx_power_min: -8, tx_power_max: 4, ..Default::default() },
             channel:            0,
             delayed_us:         0,
+            delays:             0,
             energy:             Ok(0),
             fail_channel:       None,
             filter:             None,
@@ -261,6 +264,7 @@ impl<T: TxOffload + 'static, const FALLBACK: bool, const POWER: i8, const REPORT
 {
     fn delay_micros(&mut self, duration_us: u32) -> impl Future<Output = ()> {
         self.delayed_us = self.delayed_us.saturating_add(duration_us);
+        self.delays = self.delays.saturating_add(1);
         future::ready(())
     }
 
@@ -1454,7 +1458,7 @@ fn a_busy_channel_fails_without_forced_transmission() {
 #[test]
 fn a_frame_goes_out_without_cca_after_the_set_failed_rounds() {
     // EmberZNet's forceTxAfterFailedCca(1), which bellows sets: one failed
-    // CSMA-CA round, then the frame without CCA and without backoff.
+    // CSMA-CA round, then the frame without CCA (after its random backoff).
     let mut core = assert_some!(core_of::<AckWaitTx, false>());
     assert_ok!(core.set_force_tx_after_failed_cca(1));
     for _ in 0..5_u8 {
@@ -1511,6 +1515,25 @@ fn a_forced_frame_keeps_its_retries_without_cca() {
     }
     assert_ok!(block_on(software.transmit_csma(&[0x41, 0x88, 0x2D])));
     assert_eq!((software.phy().tx_attempts, software.phy().forced_tx), (5, 1));
+}
+
+/// Retransmissions of a forced frame go out without CCA (the frame's whole
+/// retry budget, as the Silicon Labs stack documents) but each after its own
+/// random backoff, never back to back.
+#[test]
+fn forced_retransmissions_keep_their_random_backoff() {
+    let mut core = assert_some!(core_of::<AckWaitTx, false>());
+    assert_ok!(core.set_pib(pib::Attribute::MacMaxFrameRetries, pib::Value::U8(3)));
+    assert_ok!(core.set_pib(pib::Attribute::MacMaxCsmaBackoffs, pib::Value::U8(0)));
+    assert_ok!(core.set_force_tx_after_failed_cca(1));
+    assert_ok!(core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    assert_eq!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])), Err(MacError::NoAck));
+    // One assessment (the failed round), then four transmissions without CCA.
+    assert_eq!((core.phy().tx_attempts, core.phy().forced_tx), (1, 4));
+    // A backoff before the assessment and before each forced transmission
+    // (the deterministic generator draws no zero slot count here).
+    assert_eq!(core.phy().delays, 5);
+    assert!(core.phy().delayed_us >= u32::from(core.phy().delays - 1) * UNIT_BACKOFF_PERIOD_US);
 }
 
 #[test]

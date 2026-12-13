@@ -1967,11 +1967,16 @@ pub fn service_sequencer() { chip::seq_service(); }
 /// interrupt's ACK decision, and the receiver is not inside a frame whose
 /// end may need an ACK; also before the radio is initialized.
 ///
-/// For work that stalls the radio's handlers, which run from flash: an MSC
-/// page erase or program burst holds every instruction fetch from flash for
-/// milliseconds. The flash driver waits for this before each operation
-/// (`flash::Flash`), and a product schedules its journal pre-erases with it
-/// (`ncp-core`'s `TcPort::set_radio_idle_check` in `kufuchs1/pmg24_rust`).
+/// For work that may stall the radio's handlers: an MSC page erase or
+/// program burst holds every instruction fetch from flash for milliseconds.
+/// With the default `rt` build the handlers run from RAM (`ram_isr`) and keep
+/// running through it; the gate then keeps the ACK chain clear of the MSC
+/// operation (the flash driver masks the flash-resident software interrupt
+/// meanwhile) and is the second line of defence. With `flash-isr` the
+/// handlers run from flash and this gate is the only protection. The flash
+/// driver waits for it before each operation (`flash::Flash`), and a product
+/// schedules its journal pre-erases with it (`ncp-core`'s
+/// `TcPort::set_radio_idle_check` in `kufuchs1/pmg24_rust`).
 /// Briefly masks the `FRC` and `TIMER0` lines; never waits.
 #[cfg(feature = "isr-ack")]
 #[inline]

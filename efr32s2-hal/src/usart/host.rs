@@ -38,10 +38,15 @@
 //! the output at a byte boundary: the receiver's interrupts (the idle line
 //! and each receive quarter) scan the new bytes for 0x11/0x13, which ASH
 //! only sends as flow control, and an XOFF disables the transmit channel's
-//! requests (`LDMA_REQDIS`) until XON, or [`XOFF_LIMIT_US`] at most. At
-//! 921 600 Bd at most six to eight bytes follow an XOFF; while an MSC page
-//! erase stalls those interrupts (12 to 30 ms) the LDMA keeps sending, up to
-//! about 1.1 to 2.8 KB, which ASH recovers if the host drops them.
+//! requests (`LDMA_REQDIS`) until XON, or [`XOFF_LIMIT_US`] at most. The
+//! scan runs when the host's line goes idle (40 bit times after its last
+//! byte; every new byte restarts the detector) or a receive quarter (2 KiB)
+//! fills. At 921 600 Bd at most six to eight bytes follow an XOFF after which
+//! the host pauses; if the host keeps sending after its XOFF, the XOFF is
+//! seen at the next idle gap or quarter boundary, up to about 22 ms (about
+//! 2 KB of output) later. While an MSC page erase stalls those interrupts (12
+//! to 30 ms) the LDMA keeps sending, up to about 1.1 to 2.8 KB. ASH recovers
+//! what the host drops in either case.
 //!
 //! Status: the receiver and the interrupt transmitter are hardware-proven on
 //! the BRD4187A (EFR32MG24, WSTK VCOM at 115 200) against a ZRHP host: a

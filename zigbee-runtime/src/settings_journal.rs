@@ -19,7 +19,7 @@
 //! [`SettingsStore`] abstracts the journal for host tests
 //! ([`RamSettingsStore`]).
 
-use crate::nv_crc::crc32;
+use crate::nv_crc::{crc32, crc32_for_store};
 use core::fmt::{self, Debug, Formatter};
 use embedded_storage::nor_flash::NorFlash;
 
@@ -333,7 +333,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4].copy_from_slice(&generation.to_le_bytes());
         // The record's bytes past its length are zero.
         slot[RECORD_PAYLOAD_OFFSET..RECORD_CRC_OFFSET].copy_from_slice(&record.bytes);
-        let crc = crc32(&slot[..RECORD_CRC_OFFSET]);
+        let crc = crc32_for_store(&slot[..RECORD_CRC_OFFSET]);
         slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, index)?;

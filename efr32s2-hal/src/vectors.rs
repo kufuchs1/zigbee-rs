@@ -22,6 +22,11 @@
 //! mask the deferred wake (`BASEPRI`), and the others never run while one is
 //! in progress unless something already failed.
 //!
+//! The copies are in writable SRAM and no MPU region protects them: a stray
+//! write from task code corrupts a handler or a vector silently (in flash it
+//! would have faulted). This is an accepted risk; an MPU region is not
+//! programmed until it is validated on silicon.
+//!
 //! [`active_table`] is the table VTOR must point at, for an image that sets
 //! VTOR itself (behind a bootloader).
 

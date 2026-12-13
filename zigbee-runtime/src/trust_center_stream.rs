@@ -71,7 +71,7 @@
 #[cfg(feature = "journal-pre-erase")]
 use crate::spare_erase::SpareErase;
 use crate::{
-    nv_crc::{CRC_INIT, crc32, crc32_update},
+    nv_crc::{CRC_INIT, crc32, crc32_for_store, crc32_update, crc32_update_for_store},
     trust_center_store::{
         self,
         MAX_ENCODED_TRUST_CENTER_STATE_LEN,
@@ -729,7 +729,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterDeviceStore for Journal<S
 
 impl SnapshotSink for CrcSink {
     fn put(&mut self, bytes: &[u8]) -> Result<(), trust_center_store::Error> {
-        self.0 = crc32_update(self.0, bytes);
+        self.0 = crc32_update_for_store(self.0, bytes);
         Ok(())
     }
 }
@@ -758,7 +758,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkWriter<'_, S, SECTOR_SIZE> {
         buffer[16..18].copy_from_slice(&fill.to_le_bytes());
         buffer[18..20].fill(0);
         buffer[STREAM_CRC_OFFSET..STREAM_CRC_OFFSET + 4].copy_from_slice(&self.stream.crc.to_le_bytes());
-        let crc = crc32(&buffer[..CHUNK_CRC_OFFSET]);
+        let crc = crc32_for_store(&buffer[..CHUNK_CRC_OFFSET]);
         buffer[CHUNK_CRC_OFFSET..CHUNK_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         if self.verify {
             if last {

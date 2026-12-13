@@ -34,7 +34,12 @@
 
 #[cfg(feature = "green-power-sink")]
 use crate::green_power::GP_SINK_TABLE_ENTRIES;
-use crate::{ZigbeeDevice, green_power::GP_PROXY_TABLE_ENTRIES, nv_crc::crc32, role};
+use crate::{
+    ZigbeeDevice,
+    green_power::GP_PROXY_TABLE_ENTRIES,
+    nv_crc::{crc32, crc32_for_store},
+    role,
+};
 use core::{fmt, iter, ops::Range};
 use embedded_storage::nor_flash::NorFlash;
 use zigbee_gp::proxy::{self, MAX_ENTRY_ENCODED_LEN};
@@ -1319,7 +1324,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         unit[8..12].copy_from_slice(&base.generation.to_le_bytes());
         unit[12..16].copy_from_slice(&tag.to_le_bytes());
         unit[16..20].copy_from_slice(&counter.to_le_bytes());
-        let crc = crc32(&unit[..COUNTER_CRC_OFFSET]);
+        let crc = crc32_for_store(&unit[..COUNTER_CRC_OFFSET]);
         unit[COUNTER_CRC_OFFSET..COUNTER_COMMIT_OFFSET].copy_from_slice(&crc.to_le_bytes());
         self.storage.write(address, &unit[..COUNTER_COMMIT_OFFSET]).map_err(|_flash| Error::Hardware)?;
         unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
@@ -1362,7 +1367,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             .ok_or(Error::Corrupt)?;
         payload_area.copy_from_slice(payload);
         tail_area.get_mut(..tail.len()).ok_or(Error::Corrupt)?.copy_from_slice(tail);
-        let crc = crc32(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         let address = self.slot_address(sector, slot)?;
         self.storage.write(address, &record[..RECORD_COMMIT_OFFSET]).map_err(|_flash| Error::Hardware)?;

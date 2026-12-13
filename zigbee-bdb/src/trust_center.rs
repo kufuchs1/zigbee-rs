@@ -400,6 +400,28 @@ impl Table {
         clear_pending(&mut self.pending_link_keys, &mut self.pending_link_key_mask, index);
     }
 
+    /// Note that the device `address` left its parent (an Update-Device
+    /// "device left") while keeping it with its key: its location becomes
+    /// unknown (no parent, short `0xFFFF`), and an unfinished replacement key
+    /// and join deadline are dropped (it still holds the key it had). It may
+    /// come back with a secured or Trust Center rejoin under that key, as on
+    /// `EmberZNet`, which keeps key-table entries on a departure. `false` if
+    /// it was not admitted.
+    #[inline]
+    pub fn depart(&mut self, address: &IeeeAddress) -> bool {
+        let Some(index) = self.device_index(*address) else {
+            return false;
+        };
+        let Ok(device) = self.device_at_mut(index) else {
+            return false;
+        };
+        device.parent_address = [0_u8; 8];
+        device.short_address = ShortAddress::new(0xFFFF);
+        device.join_timeout_remaining_secs = 0;
+        self.clear_pending_link_key(index);
+        true
+    }
+
     /// The admitted device with IEEE address `address`.
     #[inline]
     #[must_use = "the device is only read"]
@@ -556,8 +578,18 @@ impl Table {
                 if self.device(&indication.device_address).is_some_and(|device| !device.link_key_known()) {
                     return Ok(Action::RejectedWithoutCommand { device_address: indication.device_address });
                 }
+                // A device on the default global key would get the network
+                // key under a key everyone knows, so anyone who claims its
+                // address would: only while joining is open (it could join
+                // as a new device then), or with the explicit rejoin policy
+                // (`EmberZNet` refuses Trust Center rejoins under the
+                // well-known key unless its time-limited policy is on).
+                let global_key = self
+                    .device(&indication.device_address)
+                    .is_some_and(|device| device.link_key == DEFAULT_TC_LINK_KEY);
                 if !self.install_code_policy_allows_admission(policy, indication.device_address)
                     || (!known_admitted && !policy.allow_rejoins)
+                    || (global_key && !policy.allow_joins && !policy.allow_rejoins)
                 {
                     return Ok(Action::RejectedWithoutCommand { device_address: indication.device_address });
                 }
