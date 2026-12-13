@@ -5924,6 +5924,11 @@ mod tests {
             )),
         )));
         let expected = derive_ezsp_hashed_link_key(&root, &CHILD_A);
+        // The key EmberZNet 8.2.2's own stack library derives for this root
+        // and device (zigbee-aps `EMBERZNET_HASHED_TCLK`).
+        assert_eq!(expected, [
+            0xD4, 0x77, 0x17, 0x7C, 0x1E, 0x27, 0xFA, 0x01, 0x93, 0xBF, 0x03, 0xB7, 0xFC, 0x68, 0x13, 0xAE
+        ]);
         let entry = *assert_some!(runtime.table().device(&CHILD_A));
         assert_eq!(entry.key_origin, trust_center::KeyOrigin::EzspHashed);
         assert_eq!(entry.key_attributes, trust_center::KeyAttributes::Provisional);
