@@ -37,7 +37,7 @@ use crate::green_power::GP_SINK_TABLE_ENTRIES;
 use crate::{
     ZigbeeDevice,
     green_power::GP_PROXY_TABLE_ENTRIES,
-    nv_crc::{crc32, crc32_for_store},
+    nv_crc::{crc32_checked, crc32_matches},
     role,
 };
 use core::{fmt, iter, ops::Range};
@@ -658,7 +658,7 @@ impl EntryLayout {
             let len = usize::from(*length);
             let entry = rest.get(..len).ok_or(Error::Corrupt)?;
             let (id, counter) = locate(entry).map_err(|_locate| Error::Corrupt)?;
-            *tag = crc32(entry.get(id).ok_or(Error::Corrupt)?);
+            *tag = crc32_checked(entry.get(id).ok_or(Error::Corrupt)?);
             if let Some(offset) = counter {
                 let field = at.checked_add(1).and_then(|body| body.checked_add(offset)).ok_or(Error::Corrupt)?;
                 *counter_at = u16::try_from(field).map_err(|_overflow| Error::Corrupt)?;
@@ -939,7 +939,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         let valid = unit[0..4] == COUNTER_MAGIC
             && unit[4] == COUNTER_VERSION
             && unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4] == RECORD_COMMIT
-            && le_u32(unit, COUNTER_CRC_OFFSET) == Some(crc32(&unit[..COUNTER_CRC_OFFSET]))
+            && le_u32(unit, COUNTER_CRC_OFFSET).is_some_and(|crc| crc32_matches(&unit[..COUNTER_CRC_OFFSET], crc))
             && le_u32(unit, 8) == Some(generation);
         if !valid {
             return None;
@@ -1072,7 +1072,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             record[RECORD_CRC_OFFSET + 2],
             record[RECORD_CRC_OFFSET + 3],
         ]);
-        if crc32(&record[..RECORD_CRC_OFFSET]) != crc {
+        if !crc32_matches(&record[..RECORD_CRC_OFFSET], crc) {
             return None;
         }
         Some((u32::from_le_bytes([record[8], record[9], record[10], record[11]]), len))
@@ -1324,7 +1324,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
         unit[8..12].copy_from_slice(&base.generation.to_le_bytes());
         unit[12..16].copy_from_slice(&tag.to_le_bytes());
         unit[16..20].copy_from_slice(&counter.to_le_bytes());
-        let crc = crc32_for_store(&unit[..COUNTER_CRC_OFFSET]);
+        let crc = crc32_checked(&unit[..COUNTER_CRC_OFFSET]);
         unit[COUNTER_CRC_OFFSET..COUNTER_COMMIT_OFFSET].copy_from_slice(&crc.to_le_bytes());
         self.storage.write(address, &unit[..COUNTER_COMMIT_OFFSET]).map_err(|_flash| Error::Hardware)?;
         unit[COUNTER_COMMIT_OFFSET..COUNTER_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
@@ -1367,7 +1367,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> GpProxyJournal<S, SECTOR_SIZE> {
             .ok_or(Error::Corrupt)?;
         payload_area.copy_from_slice(payload);
         tail_area.get_mut(..tail.len()).ok_or(Error::Corrupt)?.copy_from_slice(tail);
-        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         let address = self.slot_address(sector, slot)?;
         self.storage.write(address, &record[..RECORD_COMMIT_OFFSET]).map_err(|_flash| Error::Hardware)?;
@@ -1969,7 +1969,7 @@ pub(crate) mod tests {
         record[8..12].copy_from_slice(&generation.to_le_bytes());
         record[12..20].copy_from_slice(&snapshot.extended_pan_id());
         record.get_mut(20..)?.get_mut(..payload.len())?.copy_from_slice(payload);
-        let crc = crc32(&record[..1012]);
+        let crc = crc32_checked(&record[..1012]);
         record[1012..1016].copy_from_slice(&crc.to_le_bytes());
         record[1016..1020].copy_from_slice(b"CMIT");
         Some(record)
@@ -2161,7 +2161,7 @@ pub(crate) mod tests {
         let mut record = [0_u8; SLOT];
         record.copy_from_slice(&journal.storage.data[..SLOT]);
         record[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-        let crc = crc32(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         journal.storage.data[..SLOT].copy_from_slice(&record);
         journal = assert_some!(reopen(journal));
@@ -2274,7 +2274,7 @@ pub(crate) mod tests {
         assert_ok!(store(&mut journal, &[entry(1, 100), entry(2, 200)]));
         let mut base = assert_some!(journal.current);
         // Wrong GPD tag for entry 0.
-        let tag = crc32(&1_u32.to_le_bytes());
+        let tag = crc32_checked(&1_u32.to_le_bytes());
         assert_eq!(journal.write_counter_record(&base, 0, tag ^ 1, (999, false)), Ok(true));
         assert_ok!(base.advance());
         // Entry index past the table.
@@ -2454,7 +2454,7 @@ pub(crate) mod tests {
         let proxy_record = assert_some!(legacy_record(7, &proxy));
         let mut sink_like = proxy_record;
         sink_like[0..4].copy_from_slice(b"ZBGS");
-        let crc = crc32(&sink_like[..1012]);
+        let crc = crc32_checked(&sink_like[..1012]);
         sink_like[1012..1016].copy_from_slice(&crc.to_le_bytes());
         let mut flash = MockFlash::new();
         flash.data[..SLOT].copy_from_slice(&sink_like);

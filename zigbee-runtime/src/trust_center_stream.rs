@@ -71,7 +71,16 @@
 #[cfg(feature = "journal-pre-erase")]
 use crate::spare_erase::SpareErase;
 use crate::{
-    nv_crc::{CRC_INIT, crc32, crc32_for_store, crc32_update, crc32_update_for_store},
+    nv_crc::{
+        CRC_INIT,
+        confirm_mismatch,
+        crc32_checked,
+        crc32_matches,
+        crc32_update,
+        crc32_update_checked,
+        engine_installed,
+        table_crc32_update,
+    },
     trust_center_store::{
         self,
         MAX_ENCODED_TRUST_CENTER_STATE_LEN,
@@ -385,20 +394,19 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> Journal<S, SECTOR_SIZE> {
         if slot.saturating_add(stream.chunks) > Self::SLOTS_PER_SECTOR {
             return Ok(None);
         }
-        let mut crc = CRC_INIT;
-        for chunk in 0..stream.chunks {
-            if chunk != 0 {
-                self.read_slot(sector, slot.saturating_add(chunk), &mut buffer)?;
-            }
-            if !chunk_matches(&buffer, &stream, chunk) {
-                return Ok(None);
-            }
-            let Some(payload) = payload(&buffer, stream.payload_len(chunk)) else {
-                return Ok(None);
-            };
-            crc = crc32_update(crc, payload);
-        }
+        let Some(crc) = self.stream_crc(sector, slot, &stream, &mut buffer, crc32_update)? else {
+            return Ok(None);
+        };
         if !crc != stream.crc {
+            // The table decides whether the snapshot is corrupt or the CRC
+            // engine wrong (`nv_crc::confirm_mismatch` ends the run then):
+            // the chunks again, through the table.
+            if engine_installed() {
+                self.read_slot(sector, slot, &mut buffer)?;
+                if let Some(table) = self.stream_crc(sector, slot, &stream, &mut buffer, table_crc32_update)? {
+                    confirm_mismatch(crc, table);
+                }
+            }
             return Ok(None);
         }
         Ok(Some(Located { generation: stream.generation, sector, slot, slots: stream.chunks }))
@@ -543,6 +551,33 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> Journal<S, SECTOR_SIZE> {
         #[cfg(feature = "journal-pre-erase")]
         self.set_verified(true);
         Ok(())
+    }
+
+    /// The running CRC (`update`, from `CRC_INIT`) over the payloads of the
+    /// snapshot's chunks starting at `(sector, slot)`, `buffer` holding the
+    /// first chunk: `Ok(None)` if a chunk does not belong to `stream`.
+    fn stream_crc(
+        &mut self,
+        sector: usize,
+        slot: usize,
+        stream: &Stream,
+        buffer: &mut [u8; SLOT],
+        update: fn(u32, &[u8]) -> u32,
+    ) -> Result<Option<u32>, trust_center_store::Error> {
+        let mut crc = CRC_INIT;
+        for chunk in 0..stream.chunks {
+            if chunk != 0 {
+                self.read_slot(sector, slot.saturating_add(chunk), buffer)?;
+            }
+            if !chunk_matches(buffer, stream, chunk) {
+                return Ok(None);
+            }
+            let Some(payload) = payload(buffer, stream.payload_len(chunk)) else {
+                return Ok(None);
+            };
+            crc = update(crc, payload);
+        }
+        Ok(Some(crc))
     }
 
     /// Geometry and CRC of the snapshot of `state` as `generation`.
@@ -729,7 +764,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> TrustCenterDeviceStore for Journal<S
 
 impl SnapshotSink for CrcSink {
     fn put(&mut self, bytes: &[u8]) -> Result<(), trust_center_store::Error> {
-        self.0 = crc32_update_for_store(self.0, bytes);
+        self.0 = crc32_update_checked(self.0, bytes);
         Ok(())
     }
 }
@@ -758,7 +793,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChunkWriter<'_, S, SECTOR_SIZE> {
         buffer[16..18].copy_from_slice(&fill.to_le_bytes());
         buffer[18..20].fill(0);
         buffer[STREAM_CRC_OFFSET..STREAM_CRC_OFFSET + 4].copy_from_slice(&self.stream.crc.to_le_bytes());
-        let crc = crc32_for_store(&buffer[..CHUNK_CRC_OFFSET]);
+        let crc = crc32_checked(&buffer[..CHUNK_CRC_OFFSET]);
         buffer[CHUNK_CRC_OFFSET..CHUNK_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         if self.verify {
             if last {
@@ -923,7 +958,7 @@ fn chunk_matches(slot: &[u8; SLOT], stream: &Stream, index: usize) -> bool {
         && slot
             .get(HEADER_LEN.saturating_add(payload_len)..STREAM_CRC_OFFSET)
             .is_some_and(|erased| erased.iter().all(|byte| *byte == 0xFF))
-        && chunk_crc == crc32(&slot[..CHUNK_CRC_OFFSET])
+        && crc32_matches(&slot[..CHUNK_CRC_OFFSET], chunk_crc)
         && (!last || slot[COMMIT_OFFSET..COMMIT_OFFSET + 4] == COMMIT)
 }
 
@@ -1383,11 +1418,49 @@ mod tests {
         let mut spliced = MockFlash { bytes: flash.bytes.clone(), ..MockFlash::new() };
         let foreign = assert_some!(chunk(&mut spliced, slot, 1));
         *assert_some!(foreign.get_mut(8)) ^= 0x01;
-        let crc = crc32(assert_some!(foreign.get(..CHUNK_CRC_OFFSET)));
+        let crc = crc32_checked(assert_some!(foreign.get(..CHUNK_CRC_OFFSET)));
         assert_some!(foreign.get_mut(CHUNK_CRC_OFFSET..CHUNK_CRC_OFFSET + 4)).copy_from_slice(&crc.to_le_bytes());
         assert_eq!(journal_load(spliced), Ok(Some(older)));
         // Intact flash loads the newest.
         assert_eq!(journal_load(flash), Ok(Some(newer)));
+    }
+
+    /// A CRC unit that miscomputes a snapshot's stream CRC (its chunks are
+    /// right) does not make the journal pass over it to the older snapshot:
+    /// the table finds the stream intact, and the unit's disagreement ends
+    /// the run.
+    #[test]
+    fn a_stream_the_crc_unit_miscomputes_ends_the_run() {
+        use crate::nv_crc::testing::{Disagreed, MARKER, WRONG_ON_LEADING_MARKER, with_engine, without_engine};
+        let older = state(3, 1, false);
+        let newer = state(3, 2, false);
+        let mut journal = journal(MockFlash::new());
+        assert_ok!(journal.store(&older));
+        assert_ok!(journal.store(&newer));
+        let located = assert_some!(journal.current);
+        assert_eq!(located.slots, 1, "one chunk");
+        let mut flash = journal.into_storage();
+        // The newest snapshot's payload starts with the marker, its stream
+        // and chunk CRCs sealed again (on the table): an intact stream the
+        // unit computes wrong, on chunks it computes right.
+        let slot = assert_some!(chunk(&mut flash, first_slot(located), 0));
+        assert_some!(slot.get_mut(HEADER_LEN..HEADER_LEN + MARKER.len())).copy_from_slice(&MARKER);
+        let total = usize::from(u16::from_le_bytes(*assert_some!(slot.get(16..).and_then(<[u8]>::first_chunk))));
+        let payload = assert_some!(slot.get(HEADER_LEN..HEADER_LEN.saturating_add(total)));
+        let stream_crc = without_engine(|| crc32_checked(payload));
+        assert_some!(slot.get_mut(STREAM_CRC_OFFSET..STREAM_CRC_OFFSET + 4)).copy_from_slice(&stream_crc.to_le_bytes());
+        let covered = assert_some!(slot.get(..CHUNK_CRC_OFFSET));
+        let chunk_crc = without_engine(|| crc32_checked(covered));
+        assert_some!(slot.get_mut(CHUNK_CRC_OFFSET..CHUNK_CRC_OFFSET + 4)).copy_from_slice(&chunk_crc.to_le_bytes());
+        let mut table = self::journal(MockFlash { bytes: flash.bytes.clone(), ..MockFlash::new() });
+        let framed = assert_ok!(without_engine(|| table.frame_snapshot(located.sector, located.slot)));
+        assert_eq!(framed.map(|found| found.generation), Some(located.generation), "intact on the table");
+        let mut wrong = self::journal(MockFlash { bytes: flash.bytes.clone(), ..MockFlash::new() });
+        assert_eq!(
+            with_engine(&WRONG_ON_LEADING_MARKER, || wrong.frame_snapshot(located.sector, located.slot)),
+            Err(Disagreed)
+        );
+        assert_eq!(with_engine(&WRONG_ON_LEADING_MARKER, || journal_load(flash)), Err(Disagreed));
     }
 
     #[test]
@@ -1486,7 +1559,7 @@ mod tests {
             .collect();
         let (head, tail) = assert_some!(data.split_at_checked(1234));
         let crc = crc32_update(crc32_update(CRC_INIT, head), tail);
-        assert_eq!(!crc, crc32(&data));
+        assert_eq!(!crc, crc32_checked(&data));
     }
 
     /// Firmware before the hashed link-key root wrote version-6 chunks: an
@@ -1514,9 +1587,9 @@ mod tests {
         slot[16..18].copy_from_slice(&assert_ok!(u16::try_from(payload.len())).to_le_bytes());
         slot[18..20].fill(0);
         assert_some!(slot.get_mut(HEADER_LEN..payload_end)).copy_from_slice(payload);
-        let stream_crc = crc32(payload);
+        let stream_crc = crc32_checked(payload);
         slot[STREAM_CRC_OFFSET..STREAM_CRC_OFFSET + 4].copy_from_slice(&stream_crc.to_le_bytes());
-        let chunk_crc = crc32(&slot[..CHUNK_CRC_OFFSET]);
+        let chunk_crc = crc32_checked(&slot[..CHUNK_CRC_OFFSET]);
         slot[CHUNK_CRC_OFFSET..CHUNK_CRC_OFFSET + 4].copy_from_slice(&chunk_crc.to_le_bytes());
         slot[COMMIT_OFFSET..COMMIT_OFFSET + 4].copy_from_slice(&COMMIT);
         let mut flash = MockFlash::new();

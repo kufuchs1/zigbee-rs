@@ -7,7 +7,7 @@
 
 use crate::{
     ncp_capacity,
-    nv_crc::{crc32, crc32_for_store},
+    nv_crc::{crc32_checked, crc32_matches},
 };
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
@@ -1166,7 +1166,7 @@ fn legacy_record_header(record: &[u8]) -> Option<(u32, usize)> {
         return None;
     }
     let expected_crc = u32::from_le_bytes(field(record, LEGACY_CRC_OFFSET)?);
-    if crc32(record.get(..LEGACY_CRC_OFFSET)?) != expected_crc {
+    if !crc32_matches(record.get(..LEGACY_CRC_OFFSET)?, expected_crc) {
         return None;
     }
     let generation = u32::from_le_bytes(field(record, 8)?);
@@ -1202,7 +1202,7 @@ fn record_header(record: &[u8; APS_TABLE_JOURNAL_SLOT_SIZE]) -> Option<(u32, usi
         return None;
     }
     let expected_crc = u32::from_le_bytes(field(record, RECORD_CRC_OFFSET)?);
-    if crc32(record.get(..RECORD_CRC_OFFSET)?) != expected_crc {
+    if !crc32_matches(record.get(..RECORD_CRC_OFFSET)?, expected_crc) {
         return None;
     }
     let generation = u32::from_le_bytes(field(record, 8)?);
@@ -1233,7 +1233,7 @@ fn stage_record(
     header.byte(0)?;
     header.put(&generation.to_le_bytes())?;
 
-    let crc = crc32_for_store(record.get(..RECORD_CRC_OFFSET)?);
+    let crc = crc32_checked(record.get(..RECORD_CRC_OFFSET)?);
     let (_, crc_onwards) = record.split_at_mut(RECORD_CRC_OFFSET);
     Writer::new(crc_onwards).put(&crc.to_le_bytes())
 }
@@ -1267,7 +1267,7 @@ mod tests {
         RECORD_VERSION,
         Ram,
         binding,
-        crc32,
+        crc32_checked,
         group,
     };
     use crate::flash_source_guard::StaticSourceGuard;
@@ -1763,7 +1763,7 @@ mod tests {
         let payload_end = assert_some!(RECORD_ENCODED_OFFSET.checked_add(legacy_len), "the payload fits");
         assert_some!(record.get_mut(RECORD_ENCODED_OFFSET..payload_end), "the payload fits")
             .copy_from_slice(legacy_payload);
-        let crc = crc32(&record[..LEGACY_CRC_OFFSET]);
+        let crc = crc32_checked(&record[..LEGACY_CRC_OFFSET]);
         record[LEGACY_CRC_OFFSET..LEGACY_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         record[LEGACY_COMMIT_OFFSET..LEGACY_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
 
@@ -1894,7 +1894,7 @@ mod tests {
         {
             stored.copy_from_slice(payload);
         }
-        let crc = crc32(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         record

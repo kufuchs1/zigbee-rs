@@ -19,7 +19,7 @@
 //! [`SettingsStore`] abstracts the journal for host tests
 //! ([`RamSettingsStore`]).
 
-use crate::nv_crc::{crc32, crc32_for_store};
+use crate::nv_crc::{crc32_checked, crc32_matches};
 use core::fmt::{self, Debug, Formatter};
 use embedded_storage::nor_flash::NorFlash;
 
@@ -202,7 +202,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         }
         let mut crc = [0_u8; 4];
         crc.copy_from_slice(&slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4]);
-        if crc32(&slot[..RECORD_CRC_OFFSET]) != u32::from_le_bytes(crc) {
+        if !crc32_matches(&slot[..RECORD_CRC_OFFSET], u32::from_le_bytes(crc)) {
             return None;
         }
         // A length beyond the payload area is rejected.
@@ -333,7 +333,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4].copy_from_slice(&generation.to_le_bytes());
         // The record's bytes past its length are zero.
         slot[RECORD_PAYLOAD_OFFSET..RECORD_CRC_OFFSET].copy_from_slice(&record.bytes);
-        let crc = crc32_for_store(&slot[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&slot[..RECORD_CRC_OFFSET]);
         slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, index)?;
@@ -567,7 +567,7 @@ mod tests {
         slot.copy_from_slice(&overlong_flash.data[..SETTINGS_SLOT_SIZE]);
         slot[5] = assert_some!(assert_ok!(u8::try_from(MAX_SETTINGS_PAYLOAD)).checked_add(1));
         slot[RECORD_GENERATION_OFFSET] = 9;
-        let crc = crc32(&slot[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&slot[..RECORD_CRC_OFFSET]);
         slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         overlong_flash.data[..SETTINGS_SLOT_SIZE].copy_from_slice(&slot);
         let mut overlong = journal(overlong_flash);
@@ -583,13 +583,39 @@ mod tests {
         let mut slot = [0_u8; SETTINGS_SLOT_SIZE];
         slot.copy_from_slice(&flash.data[..SETTINGS_SLOT_SIZE]);
         slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        let crc = crc32(&slot[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&slot[..RECORD_CRC_OFFSET]);
         slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         flash.data[..SETTINGS_SLOT_SIZE].copy_from_slice(&slot);
         let mut exhausted = journal(flash);
         assert_eq!(exhausted.load(), Ok(Some(record(1))));
         assert_eq!(exhausted.store(&record(2)), Err(SettingsError::GenerationExhausted));
         assert_eq!(exhausted.load(), Ok(Some(record(1))));
+    }
+
+    /// A CRC unit that miscomputes the newest record does not make the
+    /// journal pass over it to the older one (the identity record: the
+    /// factory address would then replace the restored one and the
+    /// network's keys be wiped); its disagreement with the table ends the
+    /// run instead.
+    #[test]
+    fn a_record_the_crc_unit_miscomputes_ends_the_run() {
+        use crate::nv_crc::testing::{Disagreed, MARKER, WRONG_ON_MARKED, with_engine, without_engine};
+        let marked = assert_ok!(SettingsRecord::new(&MARKER));
+        let flash = without_engine(|| {
+            let mut j = journal(MockFlash::new());
+            assert_eq!(j.store(&record(1)), Ok(()));
+            assert_eq!(j.store(&marked), Ok(()));
+            let mut table = journal(j.into_storage());
+            assert_eq!(table.load(), Ok(Some(marked.clone())), "intact on the table");
+            table.into_storage()
+        });
+        let mut wrong = journal(flash);
+        assert_eq!(with_engine(&WRONG_ON_MARKED, || wrong.load()), Err(Disagreed));
+        // A unit that is right on every record reads the newest.
+        let mut unmarked = journal(MockFlash::new());
+        assert_eq!(unmarked.store(&record(1)), Ok(()));
+        assert_eq!(unmarked.store(&record(2)), Ok(()));
+        assert_eq!(with_engine(&WRONG_ON_MARKED, || unmarked.load()), Ok(Ok(Some(record(2)))));
     }
 
     #[test]

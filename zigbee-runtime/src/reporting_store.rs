@@ -25,7 +25,7 @@
 
 use crate::{
     ZigbeeDevice,
-    nv_crc::{crc32, crc32_for_store},
+    nv_crc::{crc32_checked, crc32_matches},
     role,
 };
 use core::fmt::{self, Debug, Formatter};
@@ -176,7 +176,7 @@ impl PersistentReporting {
         if let Some(target) = rest.get_mut(..payload.len()) {
             target.copy_from_slice(payload);
         }
-        crc32(prefixed.get(..payload.len().saturating_add(8)).unwrap_or_default())
+        crc32_checked(prefixed.get(..payload.len().saturating_add(8)).unwrap_or_default())
     }
 
     /// Decode every record, failing on any malformed or trailing byte other
@@ -427,7 +427,7 @@ where
         }
         let mut crc = [0_u8; 4];
         crc.copy_from_slice(&record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4]);
-        if crc32(&record[..RECORD_CRC_OFFSET]) != u32::from_le_bytes(crc) {
+        if !crc32_matches(&record[..RECORD_CRC_OFFSET], u32::from_le_bytes(crc)) {
             return None;
         }
         let mut generation = [0_u8; 4];
@@ -525,7 +525,7 @@ where
             .get_mut(..payload.len())
             .ok_or(Error::Corrupt)?
             .copy_from_slice(payload);
-        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot)?;

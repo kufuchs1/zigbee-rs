@@ -83,7 +83,7 @@
 use crate::spare_erase::SpareErase;
 use crate::{
     ncp_capacity,
-    nv_crc::{crc32, crc32_for_store},
+    nv_crc::{crc32_checked, crc32_matches},
 };
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
@@ -1318,7 +1318,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         record[5..7].copy_from_slice(&encoded_len.to_le_bytes());
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
-        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot, CHILD_JOURNAL_SLOT_SIZE)?;
@@ -1455,7 +1455,7 @@ fn record_header(record: &[u8]) -> Option<(u32, u8, usize)> {
         return None;
     }
     let expected_crc = u32::from_le_bytes(*record.get(crc_offset..)?.first_chunk::<4>()?);
-    if crc32(record.get(..crc_offset)?) != expected_crc {
+    if !crc32_matches(record.get(..crc_offset)?, expected_crc) {
         return None;
     }
     let generation = u32::from_le_bytes(*record.get(8..)?.first_chunk::<4>()?);
@@ -1484,7 +1484,7 @@ mod tests {
         RECORD_VERSION,
         RamChildTableStore,
         TABLE_HEADER_LEN,
-        crc32,
+        crc32_checked,
     };
     use crate::flash_source_guard::StaticSourceGuard;
     use core::{ops::Range, str::from_utf8};
@@ -2010,7 +2010,7 @@ mod tests {
         flash.data[RECORD_ENCODED_OFFSET + 8] = count;
         flash.data[RECORD_ENCODED_OFFSET + LEGACY_LEN..RECORD_ENCODED_OFFSET + 10 + CHILD_ENTRY_LEN].fill(0xFF);
         flash.data[4] = 2;
-        let crc = crc32(&flash.data[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&flash.data[..RECORD_CRC_OFFSET]);
         flash.data[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let mut reopened = journal(flash);
@@ -2091,7 +2091,7 @@ mod tests {
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
         record.get_mut(RECORD_ENCODED_OFFSET..)?.get_mut(..encoded_len)?.copy_from_slice(encoded.get(..encoded_len)?);
-        let crc = crc32(&record[..LEGACY_SLOT - 12]);
+        let crc = crc32_checked(&record[..LEGACY_SLOT - 12]);
         record[LEGACY_SLOT - 12..LEGACY_SLOT - 8].copy_from_slice(&crc.to_le_bytes());
         record[LEGACY_SLOT - 8..LEGACY_SLOT - 4].copy_from_slice(&RECORD_COMMIT);
         Some(record)
@@ -2286,7 +2286,7 @@ mod tests {
         record[7] = 0;
         record[8..12].copy_from_slice(&generation.to_le_bytes());
         record[RECORD_ENCODED_OFFSET..].get_mut(..encoded.len())?.copy_from_slice(encoded);
-        let crc = crc32(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         record[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4].copy_from_slice(&RECORD_COMMIT);
         Some(record)

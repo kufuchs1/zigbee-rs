@@ -49,7 +49,7 @@ use super::{
     link_from_lqi,
     parse_zcl,
 };
-use crate::{ZigbeeDevice, host_passthrough, nv_crc::crc32, role};
+use crate::{ZigbeeDevice, host_passthrough, nv_crc::crc32_checked, role};
 use core::cell::RefCell;
 use critical_section::{CriticalSection, Mutex};
 use heapless::{Deque, Vec};
@@ -488,7 +488,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
                 return Some(tx);
             }
             let own_nwk = self.bdb.zdo().nwk().nib().network_address.get();
-            let key = (command, crc32(payload));
+            let key = (command, crc32_checked(payload));
             if with(|state| state.last_local.replace(key)) != Some(key) {
                 let (dst_mode, dst) = match tx.dest {
                     DestAddr::Group(group) => (0x01, group),

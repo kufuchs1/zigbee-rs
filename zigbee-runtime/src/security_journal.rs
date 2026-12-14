@@ -83,7 +83,7 @@
 //! instead of downgrading.
 
 use crate::{
-    nv_crc::{crc32, crc32_for_store},
+    nv_crc::{crc32_checked, crc32_matches},
     security_store::{
         self,
         DepartedKey,
@@ -469,7 +469,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             _ => return None,
         };
         let (covered, crc) = record.split_at_checked(crc_offset)?;
-        if crc32(covered) != u32::from_le_bytes(*crc.first_chunk()?) {
+        if !crc32_matches(covered, u32::from_le_bytes(*crc.first_chunk()?)) {
             return None;
         }
 
@@ -502,7 +502,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             return None;
         }
         let expected_crc = u32::from_le_bytes([entry[20], entry[21], entry[22], entry[23]]);
-        if crc32(&entry[..20]) != expected_crc || entry[18..20] != [0, 0] {
+        if !crc32_matches(&entry[..20], expected_crc) || entry[18..20] != [0, 0] {
             return None;
         }
         let mut source = [0_u8; 8];
@@ -571,7 +571,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         entry[16] = kind;
         entry[17] = selector;
         entry[18..20].fill(0);
-        let crc = crc32_for_store(&entry[..20]);
+        let crc = crc32_checked(&entry[..20]);
         entry[20..24].copy_from_slice(&crc.to_le_bytes());
         entry
     }
@@ -803,7 +803,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             return None;
         }
         let expected_crc = u32::from_le_bytes([record[12], record[13], record[14], record[15]]);
-        if crc32(&record[..12]) != expected_crc {
+        if !crc32_matches(&record[..12], expected_crc) {
             return None;
         }
         Some(u32::from_le_bytes([
@@ -1025,7 +1025,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         let mut encoded_state = [0_u8; ENCODED_SECURITY_STATE_LEN];
         state.encode(&mut encoded_state);
         record[STATE_OFFSET..STATE_OFFSET + ENCODED_SECURITY_STATE_LEN].copy_from_slice(&encoded_state);
-        let crc = crc32_for_store(&record[..RECORD_CRC_OFFSET]);
+        let crc = crc32_checked(&record[..RECORD_CRC_OFFSET]);
         record[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
 
         let address = self.slot_address(sector, slot)?;
@@ -1094,7 +1094,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         header[6] = u8::try_from(REPLAY_ENTRIES_PER_SLOT).map_err(|_overflow| security_store::Error::Corrupt)?;
         header[7] = 0;
         header[GENERATION_OFFSET..GENERATION_OFFSET + 4].copy_from_slice(&generation.to_le_bytes());
-        let crc = crc32_for_store(&header[..12]);
+        let crc = crc32_checked(&header[..12]);
         header[12..16].copy_from_slice(&crc.to_le_bytes());
         let address = self.slot_address(sector, slot)?;
         self.storage.write(address, &header).map_err(|_flash| security_store::Error::Hardware)?;
@@ -1403,7 +1403,7 @@ mod tests {
     /// Recompute the CRC of the state record at the start of `data`, which
     /// ends at `crc_offset`.
     fn reseal_record(data: &mut [u8; SECURITY_JOURNAL_SECTOR_SIZE * 2], crc_offset: usize) {
-        let crc = crc32(assert_some!(data.get(..crc_offset)));
+        let crc = crc32_checked(assert_some!(data.get(..crc_offset)));
         *assert_some!(data.get_mut(crc_offset..).and_then(<[u8]>::first_chunk_mut)) = crc.to_le_bytes();
     }
 

@@ -31,11 +31,25 @@ unknown-version slots and selects the newest valid generation.
 Every journal's CRC is zlib's CRC-32 (`zigbee_runtime::nv_crc`), through a
 256-entry table or, on a platform that installs one at start-up, a hardware
 CRC engine (`nv_crc::install`; the EFR32MG24's GPCRC). An installed engine
-computes every CRC; no table answers in its place. A record about to be
-written gets the table's CRC, which the engine must compute alike: an
-engine that disagrees ends the run through its `disagreed` hook (the PMG24
-NCP records a fatal reset) before the record is written, so no record
-reaches flash that a table-only image could not read.
+computes every CRC a read checks; no table answers in its place. The table
+is its check on every path, and an engine that disagrees with it even once
+ends the run through its `disagreed` hook (the PMG24 NCP records a fatal
+reset):
+
+- a value that is written or remembered (`nv_crc::crc32_checked`: a
+  record's CRC about to be stored, the Green Power counter records' GPD
+  tag, the reporting fingerprint that decides whether a store is due) is
+  the table's, and the engine computes the same bytes alike, so no record
+  reaches flash that a table-only image could not read and no store is
+  skipped on a wrong value;
+- a read (`nv_crc::crc32_matches`, and for the Trust Center stream's
+  whole-snapshot CRC `nv_crc::confirm_mismatch`) runs on the engine alone;
+  a record whose CRC does not match is computed again by the table, which
+  decides: corrupt when the table agrees with the engine, a failed engine
+  when it does not. So a failing unit can never make a journal pass over an
+  intact record to an older generation, or to none (for the identity
+  record, that would put the factory EUI-64 in place of the restored one
+  and wipe the network's keys).
 
 Outgoing counters are reserved ahead in durable storage, in blocks of
 `FRAME_COUNTER_RESERVATION_SIZE` (`0x400`, `zigbee-bdb`). After a crash, the
