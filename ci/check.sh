@@ -144,11 +144,12 @@ fi
 # RAIL_OFF_*: the opt-outs of the RAIL run-time behaviours, alone and all.
 RAIL_OFF_A=efr32mg24-pa20,isr-ack,peak-cca,no-pga-cal,no-temp-restart
 RAIL_OFF_B=efr32mg24-pa20,hfxo-38m4hz,keep-lpmodedis,no-hfxo-tx,fixed-lo-delay
-# `uart-tx-irq`: the A/B fallback of the host link's LDMA transmitter.
+# `uart-tx-irq`: the A/B fallback of the host link's LDMA transmitter;
+# `link-model`: the transmitter's model a product's host tests drive.
 for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,gsdk450-agc efr32mg24-pa20,isr-ack \
     efr32mg24-pa20,hfxo-39mhz $RAIL_OFF_A $RAIL_OFF_B efr32mg24-pa20,gsdk450-agc,rail-runtime-off \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE" \
-    efr32mg24-pa20,hfxo-38m4hz,uart-tx-irq; do
+    efr32mg24-pa20,hfxo-38m4hz,uart-tx-irq efr32mg24-pa20,hfxo-38m4hz,link-model; do
     run cargo test -p efr32s2-hal --features "$set"
 done
 # The MAC backend's host tests: ACK filter, error mapping, SE TRNG errors,
@@ -199,7 +200,8 @@ done
 for set in efr32mg24-pa20,hfxo-38m4hz,usart0-host efr32mg24-pa20,gsdk450-agc efr32mg24-pa20,isr-ack \
     efr32mg24-pa20,hfxo-39mhz $RAIL_OFF_A $RAIL_OFF_B efr32mg24-pa20,gsdk450-agc,rail-runtime-off \
     efr32mg24-pa10,hfxo-39mhz,usart0-host efr32mg24-pa10,hfxo-39mhz,isr-ack "$HAL_IMAGE" \
-    efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack efr32mg24-pa10,hfxo-39mhz efr32mg24-pa20,hfxo-38m4hz,uart-tx-irq; do
+    efr32mg24-pa20,hfxo-38m4hz,usart0-host,isr-ack efr32mg24-pa10,hfxo-39mhz efr32mg24-pa20,hfxo-38m4hz,uart-tx-irq \
+    efr32mg24-pa20,hfxo-38m4hz,link-model efr32mg24-pa20,hfxo-38m4hz,link-model,uart-tx-irq; do
     run cargo clippy -p efr32s2-hal --all-targets --features "$set"
 done
 run cargo clippy -p efr32s2-hal --target $THUMB --features "$HAL_IMAGE"
@@ -274,5 +276,6 @@ run cargo clippy -p zigbee-runtime --target $THUMB --no-default-features --featu
 run cargo fmt --all --check
 run cargo doc --no-deps
 run cargo doc --no-deps -p efr32s2-hal --features "$HAL_IMAGE"
+run cargo doc --no-deps -p efr32s2-hal --features efr32mg24-pa20,hfxo-38m4hz,link-model
 run cargo doc --no-deps -p zigbee-mac --features "$MAC_IMAGE,mock"
 exit $FAILED

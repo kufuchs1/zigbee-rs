@@ -44,34 +44,77 @@ pub(crate) const SYNCSWCLR: Register = Register(0x014);
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const SYNCHWEN: Register = Register(0x018);
 /// `LDMA_CHDIS`: disables channels.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CHDIS: Register = Register(0x028);
+/// `LDMA_CHSTATUS`: channels enabled. A channel stays enabled after its last
+/// descriptor is done, with its `CHDONE` bit set, until `CHDIS` disables it
+/// (GSDK's Gecko bootloader UART driver checks both before it reloads its
+/// transmit channel).
+#[cfg(any(
+    test,
+    feature = "link-model",
+    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
+))]
+pub(crate) const CHSTATUS: Register = Register(0x02C);
+/// `LDMA_STATUS`: `CHERROR` (bits 12:8) names the channel of the last error.
+#[cfg(any(
+    test,
+    feature = "link-model",
+    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
+))]
+pub(crate) const STATUS: Register = Register(0x00C);
+/// `LDMA_STATUS.CHERROR`: shift of the channel of the last error.
+#[cfg(any(
+    test,
+    feature = "link-model",
+    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
+))]
+pub(crate) const STATUS_CHERROR_SHIFT: u32 = 8;
+/// `LDMA_STATUS.CHERROR`: its mask once shifted down.
+#[cfg(any(
+    test,
+    feature = "link-model",
+    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
+))]
+pub(crate) const STATUS_CHERROR_MASK: u32 = 0x1F;
+/// `LDMA_IF.ERROR`/`LDMA_IEN.ERROR` (bit 31): a bus or descriptor error
+/// stopped a channel.
+#[cfg(any(
+    test,
+    feature = "link-model",
+    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
+))]
+pub(crate) const IF_ERROR: u32 = 1 << 31;
 /// `LDMA_CHBUSY`: channels still transferring.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CHBUSY: Register = Register(0x030);
 /// `LDMA_CHDONE`: channels that finished.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CHDONE: Register = Register(0x034);
 /// `LDMA_DBGHALT`: channels halted while the core is.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const DBGHALT: Register = Register(0x038);
 /// `LDMA_REQDIS`: channels whose requests are ignored.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const REQDIS: Register = Register(0x040);
 /// `LDMA_LINKLOAD`: loads each channel's descriptor at its `LINK`.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const LINKLOAD: Register = Register(0x048);
 /// `LDMA_IF`: the channels' done flags.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const IF: Register = Register(0x050);
 /// `LDMA_IEN`: the channels' interrupt enables.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const IEN: Register = Register(0x054);
 /// Clear alias of the Series 2 register blocks.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CLR: u32 = 0x2000;
 /// Set alias of the Series 2 register blocks.
-#[cfg(all(feature = "usart0-host", target_arch = "arm", target_os = "none"))]
+#[cfg(any(
+    all(test, feature = "usart0-host"),
+    feature = "link-model",
+    all(feature = "usart0-host", target_arch = "arm", target_os = "none")
+))]
 const SET: u32 = 0x1000;
 
 /// `CH[n].CFG`, relative to the channel's group ([`channel`]).
@@ -80,11 +123,19 @@ pub(crate) const CH_CFG: u32 = 0x00;
 /// `CH[n].LOOP`: the loop counter.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CH_LOOP: u32 = 0x04;
+/// `CH[n].SRC`: the source of the next transfer (it advances with each
+/// unit the channel moves).
+#[cfg(any(
+    test,
+    feature = "link-model",
+    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
+))]
+pub(crate) const CH_SRC: u32 = 0x0C;
 /// `CH[n].DST`: the destination of the next transfer.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CH_DST: u32 = 0x10;
 /// `CH[n].LINK`: the address of the next descriptor.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CH_LINK: u32 = 0x14;
 
 /// `LDMAXBAR_CH_REQSEL`: USART0 (`SOURCESEL` 4) `RXDATAV` (`SIGSEL` 0),
@@ -103,7 +154,7 @@ const CTRL_STRUCTTYPE_SYNC: u32 = 1;
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_STRUCTREQ: u32 = 1 << 3;
 /// `CTRL.XFERCNT`: transfers minus one.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_XFERCNT_SHIFT: u32 = 4;
 /// `XFERCNT` is 11 bits: at most 2048 transfers per descriptor.
 #[cfg(any(test, feature = "usart0-host"))]
@@ -112,14 +163,18 @@ pub(crate) const MAX_XFER: usize = 2048;
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_SRCINC_NONE: u32 = 3 << 24;
 /// `CTRL.DSTINC` NONE: the destination is a register.
-#[cfg(any(test, all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")))]
+#[cfg(any(
+    test,
+    feature = "link-model",
+    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
+))]
 const CTRL_DSTINC_NONE: u32 = 3 << 28;
 /// `CTRL.DONEIEN`: raise the channel's `IF.DONE` when the descriptor is
 /// done.
 #[cfg(all(feature = "usart0-host", any(test, all(target_arch = "arm", target_os = "none"))))]
 const CTRL_DONEIEN: u32 = CTRL_DONEIEN_BIT;
 /// The `CTRL.DONEIEN` bit (bit 20).
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 const CTRL_DONEIEN_BIT: u32 = 1 << 20;
 /// `LINK.LINK`: load the descriptor at the link address next.
 #[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
@@ -127,7 +182,7 @@ const LINK_LINK: u32 = 1 << 1;
 
 /// One descriptor in RAM: `CTRL`, `SRC` (SYNC: set/clear), `DST` (SYNC:
 /// match), `LINK`.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) type Descriptor = [u32; 4];
 
 /// Exclusive ownership of the LDMA controller and the LDMAXBAR.
@@ -139,7 +194,7 @@ pub struct Ldma {
 }
 
 /// A register of the LDMA, as its offset from [`LDMA`].
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Register(u32);
 
@@ -149,22 +204,26 @@ impl Ldma {
     pub(crate) const fn new() -> Self { Self { _private: () } }
 }
 
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 impl Register {
     /// The register's clear alias: writing ones clears those bits.
     pub(crate) const fn clear(self) -> Self { Self(self.0.strict_add(CLR)) }
 
     /// The register's set alias: writing ones sets those bits.
-    #[cfg(all(feature = "usart0-host", target_arch = "arm", target_os = "none"))]
+    #[cfg(any(
+        all(test, feature = "usart0-host"),
+        feature = "link-model",
+        all(feature = "usart0-host", target_arch = "arm", target_os = "none")
+    ))]
     pub(crate) const fn set(self) -> Self { Self(self.0.strict_add(SET)) }
 }
 
 /// `CH[n]` register group: `0x05C + 0x30 * n`.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const fn ch(n: u32) -> u32 { n.strict_mul(0x30).strict_add(0x05C) }
 
 /// The register at `offset` (`CH_*`) of channel `n`.
-#[cfg(any(test, all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const fn channel(n: u32, offset: u32) -> Register { Register(ch(n).strict_add(offset)) }
 
 /// `LDMAXBAR CH[n].REQSEL` (after `IPVERSION` on xG24).
@@ -188,7 +247,11 @@ pub(crate) const fn p2m_bytes(src: u32, dst: u32, count: usize, link: u32) -> De
 /// `LDMA_DESCRIPTOR_SINGLE_M2P_BYTE`): `count` bytes from `src..` to the
 /// register `dst`, one byte per request (`BLOCKSIZE` UNIT1, `REQMODE`
 /// BLOCK), then stop (no link).
-#[cfg(any(test, all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")))]
+#[cfg(any(
+    test,
+    feature = "link-model",
+    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
+))]
 pub(crate) const fn m2p_bytes(src: u32, dst: u32, count: usize) -> Descriptor {
     assert!(count >= 1 && count <= MAX_XFER, "XFERCNT holds 1..=2048 transfers");
     let xfercnt: u32 = count.strict_sub(1).saturating_cast();
@@ -276,13 +339,16 @@ mod tests {
         CH_DST,
         CH_LINK,
         CH_LOOP,
+        CH_SRC,
         CHBUSY,
         CHDIS,
         CHDONE,
+        CHSTATUS,
         DBGHALT,
         EN,
         IEN,
         IF,
+        IF_ERROR,
         LDMA,
         LDMAXBAR,
         LINKLOAD,
@@ -290,6 +356,9 @@ mod tests {
         REQSEL_USART0_RXDATAV,
         REQSEL_USART0_TXBL,
         Register,
+        STATUS,
+        STATUS_CHERROR_MASK,
+        STATUS_CHERROR_SHIFT,
         SYNCHWEN,
         SYNCSWCLR,
         SYNCSWSET,
@@ -316,6 +385,11 @@ mod tests {
         assert_eq!(channel(0, CH_LINK), Register(0x70));
         assert_eq!((CH_CFG, CH_LOOP), (0, 4));
         assert_eq!(IF.clear(), Register(0x2050));
+        // STATUS, CHSTATUS; CH[n].SRC; LDMA_IF_ERROR, _LDMA_STATUS_CHERROR_*.
+        assert_eq!((STATUS, CHSTATUS), (Register(0x0C), Register(0x2C)));
+        assert_eq!(channel(1, CH_SRC), Register(0x98));
+        assert_eq!(IF_ERROR, 0x8000_0000);
+        assert_eq!(STATUS_CHERROR_MASK << STATUS_CHERROR_SHIFT, 0x1F00);
     }
 
     #[test]

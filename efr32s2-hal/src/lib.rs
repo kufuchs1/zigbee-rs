@@ -33,6 +33,8 @@ compile_error!("efr32s2-hal: `hfxo-39mhz` is only supported on EFR32MG24");
 compile_error!("efr32s2-hal: `hfxo-38m4hz` selects the xG24 38.4 MHz radio PHY (EFR32MG24 only)");
 #[cfg(all(feature = "hfxo-38m4hz", feature = "hfxo-39mhz"))]
 compile_error!("efr32s2-hal: enable only one of `hfxo-38m4hz` / `hfxo-39mhz`");
+#[cfg(all(feature = "link-model", target_os = "none"))]
+compile_error!("efr32s2-hal: `link-model` is the host link's model for host tests, not for an image");
 #[cfg(all(feature = "usart0-host", not(feature = "rt"), target_os = "none"))]
 compile_error!("efr32s2-hal: `usart0-host` firmware needs the `rt` feature");
 

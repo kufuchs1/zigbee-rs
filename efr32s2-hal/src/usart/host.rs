@@ -52,10 +52,16 @@
 //! the BRD4187A (EFR32MG24, WSTK VCOM at 115 200) against a ZRHP host: a
 //! 35-minute soak with ZCL bursts and a leave/rejoin had no overrun and no
 //! framing error. The LDMA transmitter is host-tested against a model of the
-//! channel and the USART, not yet run on a unit. xG21/xG22 only build
-//! and host-test it (no image uses it there). The register sequence follows
-//! GSDK 4.5.0 `em_usart.c` / `em_ldma.c`.
+//! channel's registers and the USART (`tx::model`, exported as `model::Link`
+//! with the feature `link-model`), but has not run correctly on a unit: its
+//! first version (zigbee-rs a5d254ed) sent RAM instead of the second transfer
+//! on a SONOFF Dongle-PMG24, and the corrected start sequence (`tx::dma`) is
+//! not yet hardware-proven. `uart-tx-irq` is the hardware-proven transmitter.
+//! xG21/xG22 only build and host-test it (no image uses it there). The register
+//! sequence follows GSDK 4.5.0 `em_usart.c` / `em_ldma.c`.
 
+#[cfg(any(test, feature = "link-model"))]
+pub mod model;
 mod tx;
 
 #[cfg(all(feature = "rt", target_arch = "arm", target_os = "none", feature = "uart-tx-irq"))]
@@ -87,7 +93,7 @@ use super::{
     route_value,
 };
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq")))]
-use crate::ldma::REQSEL_USART0_TXBL;
+use crate::ldma::{Descriptor, IF_ERROR, REQSEL_USART0_TXBL};
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use crate::{
     chip::BusClock,
@@ -124,8 +130,12 @@ use core::{
 };
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use cortex_m::{asm, peripheral::NVIC};
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "uart-tx-irq"))]
+use tx::Channel;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-use tx::{Channel, Transmitter};
+use tx::Transmitter;
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq")))]
+use tx::dma::{self, Bus, Dma};
 
 /// The LDMA channel of the receiver.
 pub const HOST_RX_CHANNEL: u32 = ldma::HOST_RX_CHANNEL;
@@ -293,10 +303,10 @@ struct RxBuffer(UnsafeCell<[u8; RX_RING]>);
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 struct RxChain(UnsafeCell<[ldma::Descriptor; 8]>);
 
-/// The transmit channel ([`tx::Channel`]): LDMA channel
-/// [`HOST_TX_CHANNEL`].
+/// The LDMA's registers, the transmit descriptor and the ring as LDMA
+/// channel [`HOST_TX_CHANNEL`] uses them ([`tx::dma::Bus`]).
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq")))]
-struct TxDma;
+struct TxMmio;
 
 /// The transmit descriptor in RAM.
 #[repr(C, align(16))]
@@ -345,7 +355,7 @@ impl Uart {
         clock::enable_bus(instance.clock());
         TX.clear();
         #[cfg(all(target_arch = "arm", target_os = "none"))]
-        reset_transmitter();
+        reset_transmitter(baud);
         instance.write(EN, 1);
         instance.write(CMD, CMD_RXDIS | CMD_CLEARTX | CMD_CLEARRX);
         // Asynchronous mode, 16x oversampling.
@@ -452,6 +462,8 @@ impl Uart {
             }
         }
         INSTANCE.write(CLKDIV, clkdiv(PCLK_HZ, baud));
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        TRANSMITTER.set_rate(baud);
         self.baud = baud;
         Ok(())
     }
@@ -464,19 +476,41 @@ impl Uart {
         #[cfg(all(target_arch = "arm", target_os = "none"))]
         critical_section::with(|_cs| {
             let mut channel = transmit_channel();
-            TRANSMITTER.expire(cycles(), &mut channel);
             #[cfg(not(feature = "uart-tx-irq"))]
-            TRANSMITTER.kick_dma(&TX, &mut channel);
+            TRANSMITTER.queued(&TX, &mut channel, cycles());
             #[cfg(feature = "uart-tx-irq")]
-            TRANSMITTER.kick_irq(&TX, &mut channel);
+            {
+                TRANSMITTER.expire(cycles(), &mut channel);
+                TRANSMITTER.kick_irq(&TX, &mut channel);
+            }
         });
         count
     }
 
+    /// Transmit transfers given up on since boot (wrapping): an LDMA
+    /// channel that did not become idle, a transfer that did not end in
+    /// time, an LDMA error. Always 0 for the interrupt transmitter.
+    #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq")))]
+    #[inline]
+    #[must_use = "the count is only read"]
+    pub fn tx_faults(&self) -> u32 { TRANSMITTER.faults() }
+
+    /// Transmit transfers given up on since boot: the interrupt transmitter
+    /// (or no target) gives up on none.
+    #[cfg(not(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq"))))]
+    #[inline]
+    #[must_use = "the count is only read"]
+    pub const fn tx_faults(&self) -> u32 { 0 }
+
     /// Nothing queued and the shift register empty.
     #[inline]
     #[must_use = "the state is only read"]
-    pub fn tx_idle(&self) -> bool { TX.is_empty() && INSTANCE.read(STATUS) & STATUS_TXC != 0 }
+    pub fn tx_idle(&self) -> bool {
+        // A drain must not wait on a transfer that never ends.
+        #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq")))]
+        critical_section::with(|_cs| TRANSMITTER.watch(&TX, &mut transmit_channel(), cycles()));
+        TX.is_empty() && INSTANCE.read(STATUS) & STATUS_TXC != 0
+    }
 
     /// Bytes waiting in the transmit ring, those of the transfer in flight
     /// included (not counting the USART's two-byte buffer).
@@ -504,6 +538,15 @@ impl<const N: usize> Ring<N> {
     #[must_use = "the ring is only built"]
     pub const fn new() -> Self {
         Self { buf: [const { UnsafeCell::new(0) }; N], head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+    }
+
+    /// The byte at ring index `index` (modulo `N`), as the DMA reads it (the
+    /// transmitter's model).
+    #[cfg(any(test, feature = "link-model"))]
+    fn peek(&self, index: usize) -> u8 {
+        // SAFETY: the model is driven from one thread; the DMA reads only
+        // queued bytes of a correct transfer.
+        self.slot(index).map_or(0, |slot| unsafe { slot.get().read() })
     }
 
     /// Consumer side: take one byte.
@@ -555,7 +598,11 @@ impl<const N: usize> Ring<N> {
 
     /// Consumer side: the first `count` queued bytes were sent (by the
     /// DMA, which read them in place).
-    #[cfg(any(test, all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq"))))]
+    #[cfg(any(
+        test,
+        feature = "link-model",
+        all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq"))
+    ))]
     fn release(&self, count: usize) {
         let tail = self.tail.load(Ordering::Relaxed);
         self.tail.store(tail.wrapping_add(count.min(self.len())), Ordering::Release);
@@ -570,7 +617,11 @@ impl<const N: usize> Ring<N> {
     fn slot_address(&self, index: usize) -> u32 { bus_address(self.buf.as_ptr().wrapping_add(index).cast_mut()) }
 
     /// Free-running index of the next byte the consumer takes.
-    #[cfg(any(test, all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq"))))]
+    #[cfg(any(
+        test,
+        feature = "link-model",
+        all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq"))
+    ))]
     fn tail(&self) -> usize { self.tail.load(Ordering::Acquire) }
 }
 
@@ -620,42 +671,42 @@ unsafe impl Sync for RxBuffer {}
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 unsafe impl Sync for RxChain {}
 
-// SAFETY: written only by `TxDma::start`, which runs with the LDMA
-// interrupt held off (the task's critical section) or in the LDMA handler,
-// and only while the channel is idle.
+// SAFETY: written only by `tx::dma::Dma::start` through `TxMmio::store`,
+// which runs with the LDMA interrupt held off (the task's critical section)
+// or in the LDMA handler, and only once the channel is idle.
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq")))]
 unsafe impl Sync for TxDescriptor {}
 
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq")))]
-impl Channel for TxDma {
-    fn hold(&mut self, held: bool) {
-        let requests = if held { REQDIS.set() } else { REQDIS.clear() };
-        // SAFETY: holding or releasing the transmit channel's requests moves
-        // no byte the ring has not queued.
-        unsafe { ldma::write(requests, 1 << HOST_TX_CHANNEL) }
-    }
+impl Bus for TxMmio {
+    #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
+    fn read(&self, register: ldma::Register) -> u32 { ldma::read(register) }
 
-    fn start(&mut self, from: usize, count: usize) {
+    #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
+    fn source(&self, index: usize) -> u32 { TX.slot_address(index) }
+
+    #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
+    unsafe fn store(&mut self, words: Descriptor) -> u32 {
         let descriptor = TX_DESCRIPTOR.0.get();
-        let words = ldma::m2p_bytes(TX.slot_address(from), INSTANCE.address(TXDATA), count);
         let first = descriptor.cast::<u32>();
         for (index, &word) in words.iter().enumerate() {
-            // SAFETY: the channel is idle (no transfer in flight), so the
+            // SAFETY: the caller vouches that the channel is idle, so the
             // LDMA does not read the descriptor while it is written.
             unsafe { first.wrapping_add(index).write_volatile(word) }
         }
         // The descriptor and the queued bytes are in RAM before the channel
         // loads them.
         asm::dsb();
-        // SAFETY: the descriptor only reads queued bytes of the transmit
-        // ring into `TXDATA`; the ring's producer does not touch them until
-        // `Transmitter::done` releases them.
-        unsafe {
-            ldma::write_each(&[
-                (channel(HOST_TX_CHANNEL, CH_LINK), bus_address(descriptor)),
-                (LINKLOAD, 1 << HOST_TX_CHANNEL),
-            ]);
-        }
+        bus_address(descriptor)
+    }
+
+    #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
+    fn txdata(&self) -> u32 { INSTANCE.address(TXDATA) }
+
+    #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
+    unsafe fn write(&mut self, register: ldma::Register, value: u32) {
+        // SAFETY: the caller's contract is `ldma::write`'s.
+        unsafe { ldma::write(register, value) }
     }
 }
 
@@ -669,7 +720,10 @@ impl Channel for TxIrq {
         }
     }
 
-    fn start(&mut self, _from: usize, _count: usize) { INSTANCE.write(IEN_SET, IEN_TXBL); }
+    fn start(&mut self, _from: usize, _count: usize) -> bool {
+        INSTANCE.write(IEN_SET, IEN_TXBL);
+        true
+    }
 }
 
 /// The `SYNCTRIG` bit of the gate of quarter `quarter` (modulo 4).
@@ -815,11 +869,12 @@ fn start_rx_dma(rxdata: u32) -> Result<(), Error> {
 }
 
 /// Forget the transmitter's transfer and XOFF and the XON/XOFF scan's
-/// position (the link is opened), and start the XOFF limit's time base
-/// (idempotent).
+/// position (the link is opened at `baud`), and start the XOFF limit's time
+/// base (idempotent).
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-fn reset_transmitter() {
+fn reset_transmitter(baud: u32) {
     TRANSMITTER.reset();
+    TRANSMITTER.set_rate(baud);
     RX_SCANNED.store(0, Ordering::Relaxed);
     enable_cycle_counter();
 }
@@ -838,8 +893,10 @@ fn start_tx_dma() -> Result<(), Error> {
         }
     }
     let setup = [
-        (LDMA_IF.clear(), bit),
-        (LDMA_IEN.set(), bit),
+        (LDMA_IF.clear(), bit | IF_ERROR),
+        // The done interrupt, and the error interrupt: an LDMA error stops a
+        // channel, and the transmitter recovers from it (`tx::dma::service`).
+        (LDMA_IEN.set(), bit | IF_ERROR),
         (REQDIS.clear(), bit),
         (DBGHALT.clear(), bit),
         (channel(HOST_TX_CHANNEL, CH_LOOP), 0),
@@ -856,7 +913,7 @@ fn start_tx_dma() -> Result<(), Error> {
 
 /// The transmit channel of this build.
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "uart-tx-irq")))]
-const fn transmit_channel() -> TxDma { TxDma }
+const fn transmit_channel() -> Dma<TxMmio> { Dma::new(TxMmio) }
 
 /// The transmit channel of this build.
 #[cfg(all(target_arch = "arm", target_os = "none", feature = "uart-tx-irq"))]
@@ -938,18 +995,16 @@ extern "C" fn USART0_TX() {
 extern "C" fn LDMA() {
     let rx = 1_u32 << HOST_RX_CHANNEL;
     #[cfg(not(feature = "uart-tx-irq"))]
-    let channels = rx | (1_u32 << HOST_TX_CHANNEL);
+    let done = dma::service(&mut transmit_channel(), &TRANSMITTER, &TX, cycles(), rx);
     #[cfg(feature = "uart-tx-irq")]
-    let channels = rx;
-    let done = ldma::read(LDMA_IF) & channels;
-    if done != 0 {
-        // SAFETY: clearing the channels' done flags starts no transfer.
-        unsafe { ldma::write(LDMA_IF.clear(), done) }
-    }
-    #[cfg(not(feature = "uart-tx-irq"))]
-    if done & (1 << HOST_TX_CHANNEL) != 0 {
-        TRANSMITTER.done(&TX, &mut TxDma);
-    }
+    let done = {
+        let flags = ldma::read(LDMA_IF) & rx;
+        if flags != 0 {
+            // SAFETY: clearing the channel's done flag starts no transfer.
+            unsafe { ldma::write(LDMA_IF.clear(), flags) }
+        }
+        flags
+    };
     if done & rx != 0 {
         scan_flow_control();
         RX_WAKER.wake();

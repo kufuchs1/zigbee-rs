@@ -91,6 +91,11 @@ usart0-host = []
 # `USART0_TX` interrupt per byte) instead of LDMA channel 1, as an A/B
 # fallback. XON/XOFF is honoured at a byte boundary either way.
 uart-tx-irq = ["usart0-host"]
+# Off the target only: `usart::host::LinkModel`, the host link's transmitter
+# (the ring, the transmitter and both channels: LDMA channel 1 with a model
+# of its registers, or the `TXBL` interrupt) for the host tests of a
+# product's writer (the ASH link of an NCP image). Not for an image.
+link-model = ["usart0-host"]
 
 [dependencies]
 cortex-m = { workspace = true }
