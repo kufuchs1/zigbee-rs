@@ -44,7 +44,8 @@
 //!   start-up failure ([`StartError::Aes`]), never a reason to run on software
 //!   AES. A request that fails later is reported to its caller (the frame is
 //!   lost, as on a failed transmission) and the engine is checked again before
-//!   its next use; one that fails the check is retired
+//!   its next use (a run of the suite the engine reports an error in is
+//!   repeated once; a wrong result is not); one that fails the check is retired
 //!   (`efr32s2_hal::radioaes::RadioAes::retire`): every later request fails
 //!   ([`radioaes::Error::Retired`]) and `efr32s2_hal::radioaes::is_retired`
 //!   tells the product, which resets (the PMG24 coordinator NCP checks it after
@@ -147,6 +148,11 @@ const DEAF_UNANSWERED: u16 = 8;
 const RECOVERY_BACKOFF_MIN_MS: u64 = 10_000;
 /// Longest interval between two re-initializations.
 const RECOVERY_BACKOFF_MAX_MS: u64 = 960_000;
+
+/// How many runs of the known-answer suite a re-check takes at most while the
+/// engine reports errors ([`Aes::recheck`]).
+#[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+const RECHECK_RUNS: u32 = 2;
 
 /// Supervision of the CPU-driven radio: what RAIL's sequencer asserts and
 /// `EmberZNet`'s reset on an assert would catch.
@@ -685,13 +691,13 @@ impl<E: AesEngine> Aes<E> {
     }
 
     /// A cipher keyed with `key`. An engine that failed a request is checked
-    /// first, before any block of this call, and retired if it fails the
-    /// known answers: this call and every later one then fail.
+    /// first, before any block of this call ([`Self::recheck`]), and retired
+    /// if it fails the check: this call and every later one then fail.
     fn cipher(&mut self, key: &AesKey) -> PhyCipher<'_, E> {
         if let Self::Checked { ref mut engine, ref mut recheck } = *self
             && *recheck
         {
-            if kat::run_all(&mut EngineCheck { engine, failed: false }).is_ok() {
+            if Self::recheck(engine) {
                 *recheck = false;
             } else {
                 self.retire();
@@ -701,6 +707,22 @@ impl<E: AesEngine> Aes<E> {
             Self::Checked { ref mut engine, ref mut recheck } => PhyCipher::Engine { engine, key: *key, recheck },
             Self::Retired => PhyCipher::Retired,
         }
+    }
+
+    /// Whether `engine` passes the known-answer suite again. A run the
+    /// engine reports an error in (a bus error or a timeout, which may pass)
+    /// is repeated, up to [`RECHECK_RUNS`] runs; a wrong result fails the
+    /// check at once.
+    fn recheck(engine: &mut E) -> bool {
+        for _ in 0..RECHECK_RUNS {
+            let Err(failure) = kat::run_all(&mut EngineCheck { engine: &mut *engine, failed: false }) else {
+                return true;
+            };
+            if matches!(failure, kat::Failure::Mismatch(_)) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Give the engine up: [`Self::Retired`] from now on.
@@ -1163,6 +1185,38 @@ mod tests {
         assert!(state.requests.get() > before.strict_add(1), "the known answers ran again");
         assert!(matches!(provider.0, Aes::Checked { engine: _, recheck: false }));
         assert!(!state.retired.get());
+    }
+
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    #[test]
+    fn an_error_during_the_recheck_is_retried_a_wrong_result_is_not() {
+        // The request fails, and so does the first block of the re-check: the
+        // suite runs once more, passes, and the engine stays.
+        let state = ModelState::default();
+        let mut provider = Provider(assert_ok!(Aes::checked(Model(&state))));
+        state.fail_next.set(2);
+        assert_eq!(encrypt_through(&mut provider, &[4; 16], [6; 16]), Err(radioaes::Error::Bus));
+        assert_eq!(encrypt_through(&mut provider, &[4; 16], [6; 16]), Ok(software(&[4; 16], [6; 16])));
+        assert!(matches!(provider.0, Aes::Checked { engine: _, recheck: false }));
+        assert!(!state.retired.get());
+        // Errors in every run of the re-check retire the engine.
+        state.fail_next.set(1);
+        assert_eq!(encrypt_through(&mut provider, &[4; 16], [6; 16]), Err(radioaes::Error::Bus));
+        state.fail_next.set(RECHECK_RUNS);
+        assert_eq!(encrypt_through(&mut provider, &[4; 16], [6; 16]), Err(radioaes::Error::Retired));
+        assert!(state.retired.get());
+        // A wrong result in the re-check retires the engine at once, without a
+        // second run.
+        let wrong = ModelState::default();
+        let mut checked = Provider(assert_ok!(Aes::checked(Model(&wrong))));
+        let suite = wrong.requests.get();
+        wrong.fail_next.set(1);
+        assert_eq!(encrypt_through(&mut checked, &[4; 16], [6; 16]), Err(radioaes::Error::Bus));
+        wrong.corrupt.set(true);
+        let before = wrong.requests.get();
+        assert_eq!(encrypt_through(&mut checked, &[4; 16], [6; 16]), Err(radioaes::Error::Retired));
+        assert!(wrong.retired.get());
+        assert!(wrong.requests.get().strict_sub(before) < suite, "one run, stopped at the wrong block");
     }
 
     #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]

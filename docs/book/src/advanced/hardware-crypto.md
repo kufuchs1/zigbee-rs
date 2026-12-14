@@ -57,7 +57,7 @@ Verify-Key), interview, reports and reset/resume proven with this engine.
 
 | Platform | Engine | Ownership notes | Status |
 |---|---|---|---|
-| EFR32MG24 | RADIOAES (the radio's BA411E AES block, own fetcher/pusher DMA), `efr32s2_hal::radioaes` | singleton (`RadioAes::take`), owned by `efr32s2::Phy`; known answers at `Phy::new` (a missing or failing engine fails the start, `StartError::Aes`), again before the next use after a failed request; an engine that fails that check is retired (`radioaes::is_retired`) and the product resets | host (register model, KATs, retire/no-fallback tests), build, silicon (the PMG24 NCP runs on it); `zigbee-mac` feature `soft-aes` builds the software core in instead (A/B) |
+| EFR32MG24 | RADIOAES (the radio's BA411E AES block, own fetcher/pusher DMA), `efr32s2_hal::radioaes` | singleton (`RadioAes::take`), owned by `efr32s2::Phy`; known answers at `Phy::new` (a missing or failing engine fails the start, `StartError::Aes`), again before the next use after a failed request (a run the engine reports an error in is repeated once, a wrong result is not); an engine that fails that check is retired (`radioaes::is_retired`) and the product resets | host (register model, KATs, retire/no-fallback tests), build; the start-up KAT has not yet been observed passing on silicon (the earlier image fell back to software AES without a trace, so a dongle that ran it does not show it); `zigbee-mac` feature `soft-aes` builds the software core in instead (A/B) |
 | Mock simulators | software | host only | — |
 
 The engines and lab results of the removed chips (nRF52, ESP32, TLSR8258,
