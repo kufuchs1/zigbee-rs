@@ -2,6 +2,19 @@
 //! register with the register interface of `efr32mg24_gpcrc.h`, checked
 //! bit for bit against zlib's CRC-32 and UG101's CRC-CCITT computed bit by
 //! bit here.
+//!
+//! The model follows what GSDK and the reference manual document and
+//! nothing more. With a 16-bit polynomial the running value is 16 bits wide,
+//! in bits 15:0 of `DATA`, and `DATAREV` reverses bits 15:0 only (`em_gpcrc.h`
+//! and `sl_hal_gpcrc.h`, `DATAREV`), so the normal-order result is in its low
+//! half; `CMD.INIT` copies the 32-bit `INIT` to the running value (reference
+//! manual, GPCRC "Initialization"). What the upper halves of `DATA` and
+//! `DATAREV` hold in 16-bit mode is not documented: the model can fill them
+//! with noise, and it can reverse all 32 bits of `DATAREV` instead, so the
+//! driver is checked against every unit the documentation allows. An earlier
+//! model only reversed all 32 bits, which let a driver reading the CCITT
+//! result from `DATAREV` bits 31:16 pass here and fail on a unit that works
+//! as documented.
 
 extern crate alloc;
 extern crate std;
@@ -31,6 +44,10 @@ use super::{
 use alloc::vec::Vec;
 use core::iter;
 
+/// The upper half of `DATA` (and of `DATAREV` read as [`Datarev::Low16`])
+/// with a 16-bit polynomial, which no document gives: zeros, or noise.
+const UPPER_HALVES: [u16; 2] = [0, 0x5A3C];
+
 /// How a model departs from the unit as documented: the faults the
 /// self-test must catch.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,44 +61,95 @@ enum Quirk {
     None,
 }
 
+/// What `DATAREV` holds with a 16-bit polynomial.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Datarev {
+    /// All 32 bits of `DATA` reversed: the result in bits 31:16 (not
+    /// documented; the reading an earlier model took).
+    Full32,
+    /// As GSDK documents it: bits 15:0 of `DATA` reversed, in bits 15:0.
+    Low16,
+}
+
 /// The unit: a 32- or 16-bit reflected register.
 struct Model {
     /// `CTRL`.
-    ctrl:       u32,
+    ctrl:          u32,
+    /// What `DATAREV` holds with a 16-bit polynomial.
+    datarev:       Datarev,
+    /// Reads of `DATAREV`.
+    datarev_reads: usize,
     /// `EN`.
-    enabled:    bool,
+    enabled:       bool,
     /// `INIT`.
-    init:       u32,
+    init:          u32,
     /// `POLY` (16-bit mode).
-    poly:       u32,
+    poly:          u32,
     /// The model's fault.
-    quirk:      Quirk,
+    quirk:         Quirk,
     /// Register accesses the driver made that the unit does not have.
-    unexpected: usize,
-    /// The running value.
-    value:      u32,
+    unexpected:    usize,
+    /// The upper half of `DATA` in 16-bit mode (not documented).
+    upper:         u16,
+    /// The running value (bits 15:0 with a 16-bit polynomial).
+    value:         u32,
     /// Writes to `INPUTDATA`, the word input the driver never uses.
-    word_input: usize,
+    word_input:    usize,
     /// Register writes so far.
-    writes:     usize,
+    writes:        usize,
 }
 
 impl Model {
-    const fn new(quirk: Quirk) -> Self {
-        Self { ctrl: 0, enabled: false, init: 0, poly: 0, quirk, unexpected: 0, value: 0, word_input: 0, writes: 0 }
+    /// Whether a 16-bit polynomial is selected.
+    const fn crc16(&self) -> bool { self.ctrl & CTRL_POLYSEL_CRC16 != 0 }
+
+    /// `DATA` as the bus reads it.
+    fn data(&self) -> u32 {
+        if self.crc16() { (u32::from(self.upper) << 16_u32) | (self.value & 0xFFFF) } else { self.value }
     }
 
-    /// Shift `byte` through the register, least significant bit first.
+    /// `DATAREV` as the bus reads it.
+    fn data_reversed(&self) -> u32 {
+        let data = self.data();
+        if !self.crc16() || self.datarev == Datarev::Full32 {
+            return data.reverse_bits();
+        }
+        let [low, high, ..] = data.to_le_bytes();
+        (u32::from(self.upper) << 16_u32) | u32::from(u16::from_le_bytes([low, high]).reverse_bits())
+    }
+
+    /// The unit as documented, with zeros in the undocumented upper halves.
+    const fn new(quirk: Quirk) -> Self { Self::with(quirk, Datarev::Low16, 0) }
+
+    /// Shift `byte` through the register, least significant bit first; a
+    /// 16-bit polynomial shifts bits 15:0 only.
     fn shift(&mut self, input: u8) {
         let reverse = self.ctrl & CTRL_BITREVERSE != 0 && self.quirk != Quirk::NoBitReverse;
         let byte = if reverse { input.reverse_bits() } else { input };
-        let (polynomial, mask) =
-            if self.ctrl & CTRL_POLYSEL_CRC16 != 0 { (self.poly & 0xFFFF, 0xFFFF) } else { (0xEDB8_8320, u32::MAX) };
+        let (polynomial, mask) = if self.crc16() { (self.poly & 0xFFFF, 0xFFFF) } else { (0xEDB8_8320, u32::MAX) };
         let mut value = (self.value ^ u32::from(byte)) & mask;
         for _ in 0..8_u8 {
             value = if value & 1 != 0 { (value >> 1_u32) ^ polynomial } else { value >> 1_u32 };
         }
-        self.value = value;
+        self.value = (self.value & !mask) | value;
+    }
+
+    /// The unit with `datarev` and `upper` in the undocumented upper halves.
+    const fn with(quirk: Quirk, datarev: Datarev, upper: u16) -> Self {
+        Self {
+            ctrl: 0,
+            datarev,
+            datarev_reads: 0,
+            enabled: false,
+            init: 0,
+            poly: 0,
+            quirk,
+            unexpected: 0,
+            upper,
+            value: 0,
+            word_input: 0,
+            writes: 0,
+        }
     }
 }
 
@@ -89,8 +157,11 @@ impl Bus for &mut Model {
     fn read(&mut self, offset: u32) -> u32 {
         assert!(self.enabled, "read before EN");
         match offset {
-            DATA => self.value,
-            DATAREV => self.value.reverse_bits(),
+            DATA => self.data(),
+            DATAREV => {
+                self.datarev_reads = self.datarev_reads.strict_add(1);
+                self.data_reversed()
+            },
             _ => {
                 self.unexpected = self.unexpected.strict_add(1);
                 0
@@ -109,10 +180,8 @@ impl Bus for &mut Model {
             CTRL => self.ctrl = value,
             POLY => self.poly = value,
             INIT => self.init = value,
-            CMD if value & CMD_INIT != 0 => {
-                let mask = if self.ctrl & CTRL_POLYSEL_CRC16 != 0 { 0xFFFF } else { u32::MAX };
-                self.value = self.init & mask;
-            },
+            // The 32-bit INIT, unmasked (reference manual, "Initialization").
+            CMD if value & CMD_INIT != 0 => self.value = self.init,
             INPUTDATA => {
                 self.word_input = self.word_input.strict_add(1);
                 for byte in value.to_le_bytes() {
@@ -177,6 +246,60 @@ fn the_known_answers_are_zlib_and_ccitt() {
     assert_eq!(ccitt_update(CRC16_INIT, &erased), crc16);
     assert_eq!(ccitt_update(CRC16_INIT, b"123456789"), 0x29B1, "CRC-16/CCITT-FALSE check value");
     assert_eq!(zlib(b"123456789"), 0xCBF4_3926, "zlib check value");
+}
+
+/// The model lays out a 16-bit result as GSDK documents it: after
+/// CRC-CCITT("123456789") from `0xFFFF` (`0x29B1`), `DATA` bits 15:0 hold it
+/// mirrored (`0x8D94`) and `DATAREV` holds it in normal order in bits 15:0
+/// (`0x0000_29B1`), not in bits 31:16. These are also the raw values to
+/// expect from the unit on the dongle.
+#[test]
+fn the_model_puts_a_16_bit_result_in_the_low_halves() {
+    assert_eq!(ccitt_check_value(Model::new(Quirk::None)), (0x0000_8D94, 0x0000_29B1));
+    assert_eq!(
+        ccitt_check_value(Model::with(Quirk::None, Datarev::Full32, 0)),
+        (0x0000_8D94, 0x29B1_0000),
+        "the undocumented reading"
+    );
+}
+
+/// `DATA` and `DATAREV` after CRC-CCITT("123456789") from `0xFFFF`, fed to
+/// `model` register by register.
+fn ccitt_check_value(mut model: Model) -> (u32, u32) {
+    let mut bus = &mut model;
+    bus.write(EN, EN_EN);
+    bus.write(CTRL, CTRL_POLYSEL_CRC16 | CTRL_BITREVERSE);
+    bus.write(POLY, 0x8408);
+    bus.write(INIT, 0xFFFF);
+    bus.write(CMD, CMD_INIT);
+    for byte in b"123456789" {
+        bus.write(INPUTDATABYTE, u32::from(*byte));
+    }
+    (bus.read(DATA), bus.read(DATAREV))
+}
+
+/// The driver passes on every unit the documentation allows: `DATAREV`
+/// reversing bits 15:0 (as documented) or all 32, zeros or noise in the
+/// undocumented upper halves; it takes the CCITT result from `DATA` and
+/// never reads `DATAREV`.
+#[test]
+fn the_driver_does_not_depend_on_undocumented_bits() {
+    let data = noise(600, 0x0BAD_CAFE);
+    for datarev in [Datarev::Low16, Datarev::Full32] {
+        for upper in UPPER_HALVES {
+            let mut model = Model::with(Quirk::None, datarev, upper);
+            assert!(start(&mut model), "{datarev:?}, upper half {upper:#06X}");
+            let mut engine = Engine { bus: &mut model };
+            for len in [0, 1, 3, 9, 64, 600] {
+                let input = data.get(..len).unwrap_or_default();
+                assert_eq!(engine.crc16(CRC16_INIT, input), ccitt_update(CRC16_INIT, input), "{datarev:?}, {len}");
+                assert_eq!(engine.crc16(0x1234, input), ccitt_update(0x1234, input), "{datarev:?}, {len} from 0x1234");
+                assert_eq!(engine.crc32(CRC32_INIT, input), zlib_update(CRC32_INIT, input), "{datarev:?}, {len}");
+            }
+            assert_eq!(model.datarev_reads, 0, "the result comes from DATA");
+            assert_eq!(model.unexpected, 0, "only the unit's registers");
+        }
+    }
 }
 
 #[test]

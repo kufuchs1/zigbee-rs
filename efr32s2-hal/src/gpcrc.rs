@@ -20,8 +20,24 @@
 //! `DATA`). The CCITT CRC runs on the same register mirrored: the bits of
 //! every input byte reversed (`CTRL.BITREVERSE`), the polynomial bit-reversed
 //! in `POLY` (`0x8408`, as GSDK's `GPCRC_Init` writes it), the running value
-//! bit-reversed into `INIT` and out of `DATAREV`. Every byte goes in through
-//! `INPUTDATABYTE`.
+//! bit-reversed into `INIT`, and the result read from `DATA` bits 15:0 and
+//! bit-reversed in software. Every byte goes in through `INPUTDATABYTE`.
+//!
+//! With a 16-bit polynomial the unit's running value is 16 bits wide, in
+//! bits 15:0 of `DATA`; `DATAREV` then reverses bits 15:0 only, leaving the
+//! normal-order result in its low half as well (GSDK's `em_gpcrc.h` and
+//! `sl_hal_gpcrc.h`, `DATAREV`; the reference manual, GPCRC "Input and Output
+//! Specification"). What the upper halves of `DATA` and `DATAREV` hold in
+//! 16-bit mode is not documented, so the driver drops them. An earlier
+//! driver took the CCITT result from `DATAREV` bits 31:16, as if `DATAREV`
+//! reversed all 32 bits in 16-bit mode too; on the documented layout that
+//! misses the first CCITT known answer, so `take` refuses the unit; the
+//! drivers before it had the same read and fell back silently on every input
+//! path they tried. That is the likely cause of the dongle refusing the unit
+//! on every boot, not yet confirmed on silicon: PMG24's fatal reset there was
+//! `CrcUnitStart` or `CrcUnitRetired`, which its boot word does not tell
+//! apart. Reading `DATA` makes the result independent of how wide
+//! `DATAREV`'s reversal is.
 //!
 //! # The self-test
 //!
@@ -96,11 +112,13 @@ const INPUTDATA: u32 = 0x18;
 /// `GPCRC_INPUTDATABYTE`: 8 bits.
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const INPUTDATABYTE: u32 = 0x20;
-/// `GPCRC_DATA`: the running value.
+/// `GPCRC_DATA`: the running value (bits 15:0 with a 16-bit polynomial).
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const DATA: u32 = 0x24;
-/// `GPCRC_DATAREV`: the running value, bit-reversed.
-#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
+/// `GPCRC_DATAREV`: the running value bit-reversed, bits 31:0 with the
+/// 32-bit polynomial, bits 15:0 with a 16-bit one (GSDK). Never read: the
+/// driver reverses `DATA` itself (module documentation, "The unit").
+#[cfg(test)]
 const DATAREV: u32 = 0x28;
 
 /// `EN.EN`.
@@ -209,8 +227,11 @@ where
         self.bus.write(INIT, u32::from(crc.reverse_bits()));
         self.bus.write(CMD, CMD_INIT);
         self.input(data);
-        let [_, _, low, high] = self.bus.read(DATAREV).to_le_bytes();
-        u16::from_le_bytes([low, high])
+        // Bits 15:0 hold the running value, mirrored; the upper half is not
+        // documented in 16-bit mode and is dropped (module documentation,
+        // "The unit").
+        let [low, high, ..] = self.bus.read(DATA).to_le_bytes();
+        u16::from_le_bytes([low, high]).reverse_bits()
     }
 
     /// Continue the CRC-32 running value `crc` over `data`.
