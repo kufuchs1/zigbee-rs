@@ -35,6 +35,8 @@ use super::{
     TAG_CONFIG,
     TAG_LAST,
     TAG_OFFSET_KEY,
+    is_retired,
+    mark_retired,
 };
 use alloc::boxed::Box;
 use core::mem::offset_of;
@@ -461,4 +463,14 @@ fn a_block_costs_a_handful_of_register_accesses() {
 #[test]
 fn the_host_has_no_engine() {
     assert_eq!(RadioAes::take().err(), Some(Error::Unavailable));
+}
+
+#[test]
+fn a_retired_engine_stays_retired_until_the_reset() {
+    // The host has no engine to retire; `RadioAes::retire` sets the same
+    // flag. Nothing clears it: the product resets.
+    mark_retired();
+    assert!(is_retired());
+    mark_retired();
+    assert!(is_retired());
 }

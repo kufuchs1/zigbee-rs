@@ -446,6 +446,11 @@ const TXPD_WAIT_US: u32 = 100;
 /// (`isr-ack` feature) and supports the Frame Pending source-match table.
 pub const ISR_ACK: bool = cfg!(feature = "isr-ack");
 
+/// Whether this build turns every rebuilt RAIL run-time behaviour off
+/// (feature `rail-runtime-off`, an A/B build), so that an image can name
+/// the variant it is.
+pub const RAIL_RUNTIME_OFF: bool = cfg!(feature = "rail-runtime-off");
+
 /// Capacity of each Frame Pending source-match table (short and extended).
 ///
 /// The children with queued indirect data at once: 32, as many as a

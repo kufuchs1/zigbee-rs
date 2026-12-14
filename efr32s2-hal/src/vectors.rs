@@ -45,6 +45,11 @@ use cortex_m::interrupt::InterruptNumber;
 /// external interrupts.
 #[cfg(feature = "efr32mg24")]
 pub const VECTOR_WORDS: usize = 16 + IRQ_COUNT;
+/// Whether the handlers stay in flash (feature `flash-isr`, the A/B
+/// fallback of the RAM handlers), so that an image can name the variant it
+/// is.
+pub const FLASH_ISR: bool = cfg!(feature = "flash-isr");
+
 /// The priority of the deferred wake (`SW0`): the lowest, below every
 /// handler in RAM (they keep the reset value, 0). An MSC operation masks it
 /// with `BASEPRI` ([`MSC_BASEPRI`]).

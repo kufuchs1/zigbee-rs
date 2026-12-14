@@ -64,13 +64,14 @@
 //! bit 7). An image that disables the configurable fault handlers sees it
 //! escalate to the `HardFault`, with the `CFSR` bits as they were.
 //!
-//! # Fail open
+//! # Never a protection the hardware does not hold
 //!
 //! [`program`] writes the regions with the MPU off, reads every register
 //! back, and only then turns it on (and reads `MPU_CTRL` back). If the core
 //! has too few regions or any value does not read back, the MPU stays off
-//! for the run: the image runs as it did before this module, rather than
-//! with a protection the hardware does not hold.
+//! and [`program`] says so ([`Refused`]). What follows is the image's
+//! decision: the PMG24 coordinator NCP (`kufuchs1/pmg24_rust`) records a
+//! fatal error and resets, it never runs without the MPU.
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use crate::mmio::Register;
@@ -475,7 +476,9 @@ where
 ///
 /// # Errors
 ///
-/// [`Refused`], with the MPU off: the program runs unprotected.
+/// [`Refused`], with the MPU off. What follows is the caller's decision: the
+/// PMG24 coordinator NCP (`kufuchs1/pmg24_rust`) records a fatal error and
+/// resets, it never runs without the MPU.
 ///
 /// # Safety
 ///

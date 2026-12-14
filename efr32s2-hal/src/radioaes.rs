@@ -38,20 +38,21 @@
 //! reads, or
 //! that raises a fetcher or pusher error, is reported ([`Error`]) after a
 //! software reset of the block; a block that does not leave its reset is
-//! never used again ([`Error::Poisoned`]). The owner decides what follows
-//! (the MAC backend re-checks the engine and falls back to software AES for
-//! the rest of the run).
+//! never used again ([`Error::Poisoned`]). The owner decides what follows:
+//! the MAC backend (`zigbee-mac`'s EFR32 backend) re-checks the engine with
+//! the known-answer suite before its next use and, when it fails,
+//! [retires](RadioAes::retire) it. Nothing stands in for a retired engine (no
+//! software AES); [`is_retired`] reports it, and the product turns it into a
+//! reset, as it does a poisoned Secure Engine mailbox (the EFR32MG24
+//! coordinator NCP of `kufuchs1/pmg24_rust`, `products/pmg24/src/fatal.rs`).
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use crate::{chip::BusClock, clock};
+use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-use core::{cell::UnsafeCell, ptr, sync::atomic::AtomicBool};
+use core::{cell::UnsafeCell, ptr};
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
-use core::{
-    hint,
-    mem::offset_of,
-    sync::atomic::{self, Ordering},
-};
+use core::{hint, mem::offset_of, sync::atomic};
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use cortex_m::asm;
 
@@ -153,6 +154,9 @@ static AREA: AreaCell = AreaCell(UnsafeCell::new(Area::ZERO));
 /// Set by the first [`RadioAes::take`]; never cleared.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 static TAKEN: AtomicBool = AtomicBool::new(false);
+/// Set when the engine's owner retired it ([`RadioAes::retire`]); never
+/// cleared.
+static RETIRED: AtomicBool = AtomicBool::new(false);
 
 /// Why the engine refused or failed a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +170,9 @@ pub enum Error {
     /// The block did not leave its software reset: the engine is not used
     /// again.
     Poisoned,
+    /// The engine was retired ([`RadioAes::retire`]): nothing serves the
+    /// request until the next reset.
+    Retired,
     /// The engine was taken before.
     Taken,
     /// The request did not finish within the bounded status poll.
@@ -399,6 +406,21 @@ impl RadioAes {
         Err(Error::Unavailable)
     }
 
+    /// Retire the engine for the rest of the program.
+    ///
+    /// Its owner found it failing (the MAC backend: a re-check with the
+    /// known-answer suite after a failed request). The engine is gone with
+    /// it, nothing takes it again ([`Self::take`] answers [`Error::Taken`])
+    /// and [`is_retired`] says so until the next reset.
+    #[inline]
+    pub fn retire(self) {
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        let Self { engine: _ } = self;
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+        let Self { _private: () } = self;
+        mark_retired();
+    }
+
     /// Take the RADIOAES: open its clocks, write the DMA descriptor lists
     /// and check the core (AES-128 ECB built in, the FIPS-197 C.1 known
     /// answer). Once per program.
@@ -473,6 +495,15 @@ fn dma_fence() {
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const fn field<T>(area: *mut Area, offset: usize) -> *mut T { area.wrapping_byte_add(offset).cast() }
 
+/// Whether the engine's owner retired it ([`RadioAes::retire`]).
+///
+/// AES-128 on the RADIOAES is then unavailable until the next reset, and
+/// nothing stands in for it. The product decides what follows (the PMG24
+/// coordinator NCP resets).
+#[inline]
+#[must_use = "the state is only read"]
+pub fn is_retired() -> bool { RETIRED.load(Ordering::Acquire) }
+
 /// The block at byte `offset` of the area at `area`, read a volatile word at
 /// a time.
 ///
@@ -489,6 +520,9 @@ unsafe fn load(area: *mut Area, offset: usize) -> [u8; 16] {
     }
     block
 }
+
+/// Record that the engine was retired ([`RadioAes::retire`]).
+fn mark_retired() { RETIRED.store(true, Ordering::Release); }
 
 /// Write `values` from byte `offset` of the area at `area`, a volatile word
 /// at a time (the DMA reads them).

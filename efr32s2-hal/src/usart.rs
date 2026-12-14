@@ -9,6 +9,11 @@
 
 #[cfg(feature = "usart0-host")] pub mod host;
 
+/// Whether the host link's transmitter is the interrupt-driven one
+/// (feature `uart-tx-irq`, the A/B fallback of the LDMA transmitter), so that
+/// an image can name the variant it is.
+pub const HOST_TX_IRQ: bool = cfg!(feature = "uart-tx-irq");
+
 use crate::{
     chip::{BusClock, base, route},
     clock::{self, HFXO_HZ},

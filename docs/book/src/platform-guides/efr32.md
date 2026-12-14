@@ -113,7 +113,7 @@ A420F1536IM48) with `offsetof()` dumps from the headers.
 | IRQs | 61 / 64 | 76 (15 and 64 reserved); FRC 33, RAC_RSM 36, USART0_RX/TX 9/10 |
 | WDOG0, I2C0 | `0x4A01_8000`, `0x4A01_0000` | `0x4B00_4000`, `0x4B00_0000` |
 | TRNG | xG22 CRYPTOACC; xG21 none | Secure Engine mailbox `TRNG_GET_RANDOM` (`se`), wired to `PlatformServices::fill_random` on xG24 only |
-| AES (NWK/APS CCM*, MMO) | xG22 CRYPTOACC hardware; xG21 software | `radioaes`: the radio's BA411E AES block (`RADIOAES`, own fetcher/pusher DMA), one ECB block per request as GSDK's `sli_aes_crypt_ecb_radio`, behind the MAC's `ForwardAesProvider`; checked at start-up with `zigbee-crypto`'s known-answer suite, software AES for the run when it fails; `zigbee-mac` feature `soft-aes` keeps software AES (A/B) |
+| AES (NWK/APS CCM*, MMO) | xG22 CRYPTOACC hardware; xG21 software | `radioaes`: the radio's BA411E AES block (`RADIOAES`, own fetcher/pusher DMA), one ECB block per request as GSDK's `sli_aes_crypt_ecb_radio`, behind the MAC's `ForwardAesProvider`; checked at start-up with `zigbee-crypto`'s known-answer suite: a missing or failing engine fails the start (`efr32s2::StartError::Aes`); after a failed request it is checked again before its next use, and one that fails is retired (`radioaes::is_retired`) for the product to reset. Software AES never stands in at run time; `zigbee-mac` feature `soft-aes` builds it in instead (A/B, a build-time choice) |
 | reset cause | — | `reset::take_reset_cause` (`EMU_RSTCAUSE`, same bits on all three dies) |
 | CRC | — | `gpcrc`: the GPCRC unit (`0x4008_8000`, `CLKEN0` bit 3) computes the NV journals' CRC-32 (zlib) and ASH's CRC-CCITT through hooks with the signature of the table CRCs (`crc32_update`, `crc16_ccitt_update`); self-test against zlib and CCITT known answers at start-up (word input, then byte input, else the tables for the run); thread mode only, inputs of 16 bytes and more |
 | interrupt handlers in RAM | — | with `rt` (unless `flash-isr`): the radio, host-link and time-base handlers and everything they reach, the memory functions of `compiler_builtins` included, in `.ram_isr`, and the vector table copied to RAM (`ram-isr.x`, which the image's `memory.x` includes; `__pre_init` copies both and sets VTOR); wakers run in the deferred wake (`SW0`, lowest priority, masked by `BASEPRI` while the MSC is busy) |
@@ -351,8 +351,9 @@ execute-never, and everything else keeps the default map
 task code to a handler or a vector, or a jump into data RAM, then faults
 instead of corrupting or running it; DMA masters are not checked by the
 CPU's MPU. The MPU is turned on only if the core has the regions
-(`MPU_TYPE.DREGION`) and every register reads back as written, and stays
-off otherwise (fail open). `tools/qemu-mpu` runs the HAL's start-up copy
+(`MPU_TYPE.DREGION`) and every register reads back as written; otherwise it
+stays off and `mpu::enable` reports it (`Refused`), which the PMG24 image
+turns into a fatal reset: it never runs without the MPU. `tools/qemu-mpu` runs the HAL's start-up copy
 and MPU code on QEMU's Cortex-M33 (mps2-an505) and proves the faults and
 that the RAM handlers still run; with the feature `flash-isr` only the RAM
 loops (`.ram_code`) form the executable RAM region. The MAC backend re-initializes a

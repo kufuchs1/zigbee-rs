@@ -4,8 +4,9 @@ Zigbee security needs only the forward AES-128 block permutation: CCM\*
 (NWK/APS frames, Green Power), AES-MMO and HMAC-MMO (key-transport and
 key-load keys, Verify-Key hashes, install codes). Every production image runs
 these on the chip's AES engine. Software AES (the RustCrypto `aes` fixslice
-core behind `SoftwareAes128`) remains only for host tests and the mock
-simulators.
+core behind `SoftwareAes128`) remains only for host tests, the mock
+simulators and the explicit A/B build of the EFR32MG24 MAC (`zigbee-mac`
+feature `soft-aes`).
 
 ## One path for every AES user
 
@@ -35,7 +36,8 @@ Each backend follows the same rules:
   peripheral through a one-time token. The composition root constructs the
   engine and calls `install_aes_engine(..)`.
 - Installation runs a known-answer test. A failure stops the image before
-  Zigbee starts; there is no fall-back to software.
+  Zigbee starts; there is no fall-back to software, at start-up or later (an
+  engine that fails a later re-check is retired, never replaced).
 - Every hardware wait is bounded. Errors (timeout, engine error flag, lost
   clock, ownership conflict) propagate as `Err`; the stack drops the frame.
   Partial output is never published.
@@ -55,20 +57,21 @@ Verify-Key), interview, reports and reset/resume proven with this engine.
 
 | Platform | Engine | Ownership notes | Status |
 |---|---|---|---|
-| EFR32MG24 | Secure Engine (HSE) mailbox | mailbox and disable flag shared with the SE TRNG | **software AES on main** (`efr32s2::Phy` provides `SoftwareAes128`); engine on upstream branch `aes-hw-efr32mg24` (host, build), waiting for a hardware run |
+| EFR32MG24 | RADIOAES (the radio's BA411E AES block, own fetcher/pusher DMA), `efr32s2_hal::radioaes` | singleton (`RadioAes::take`), owned by `efr32s2::Phy`; known answers at `Phy::new` (a missing or failing engine fails the start, `StartError::Aes`), again before the next use after a failed request; an engine that fails that check is retired (`radioaes::is_retired`) and the product resets | host (register model, KATs, retire/no-fallback tests), build, silicon (the PMG24 NCP runs on it); `zigbee-mac` feature `soft-aes` builds the software core in instead (A/B) |
 | Mock simulators | software | host only | — |
 
 The engines and lab results of the removed chips (nRF52, ESP32, TLSR8258,
 BL702, EFR32MG1/MG21/MG22, STM32WB55, CC2340R5, CC26x2, PHY62x2) are in the
-history at commit `09c8223`. The EFR32MG24 image switches to its engine once
-the engine has passed a hardware run; until then it keeps the software core.
+history at commit `09c8223`. The EFR32MG24 backend runs on its engine; only
+the explicit build-time choice `soft-aes` runs the software core.
 
 ## CI symbol gates
 
 Upstream's build jobs ran `llvm-nm --demangle` on every image and failed when
 a hardware-AES image contained `aes::soft` or `SoftwareAes128`. This
-repository builds no image; the EFR32MG24 image in `kufuchs1/pmg24_rust`
-links the software core on purpose until the engine is proven.
+repository builds no image; `kufuchs1/pmg24_rust`'s CI runs the same gate on
+its EFR32MG24 images: the default image links no software AES core, the
+`soft-aes` image does.
 
 ## Size
 

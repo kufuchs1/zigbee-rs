@@ -68,13 +68,18 @@ _efr32s2 = ["dep:efr32s2-hal", "dep:embassy-time", "dep:embassy-futures", "dep:l
 # EFR32MG24: the board crate also selects the PA variant
 # (`efr32s2-hal/efr32mg24-pa10` or `-pa20`) and the crystal
 # (`efr32s2-hal/hfxo-39mhz` or `hfxo-38m4hz`). A build that names no crystal
-# makes `Efr32s2RadioPhy::new` return `PhyError::Hardware` (HAL
-# `RadioError::Unsupported`), while the stack above it builds and links. The
+# makes `efr32s2::Phy::new` return `StartError::Radio(PhyError::Unsupported)`
+# (HAL `radio::Error::Unsupported`), while the stack above it builds and
+# links. The
 # IEEE address follows EmberZNet's precedence on xG24 (`MFG_CUSTOM_EUI_64`
 # token, else DEVINFO).
 efr32mg24 = ["_efr32s2", "efr32s2-hal/efr32mg24", "zigbee-crypto/kat"]
 # EFR32 Series 2: CCM* and AES-MMO on the CPU (`SoftwareAes128`) instead of
-# the radio's AES block (RADIOAES), for an A/B comparison. Without it the
-# backend uses the RADIOAES once it passed `zigbee-crypto`'s known-answer
-# suite at start-up (the `kat` vectors; software AES when it fails).
+# the radio's AES block (RADIOAES), for an A/B comparison: a choice at build
+# time only. Without it the backend uses the RADIOAES once it passed
+# `zigbee-crypto`'s known-answer suite at start-up (the `kat` vectors); an
+# engine that is missing or fails makes `efr32s2::Phy::new` fail
+# (`StartError::Aes`), and one that fails its re-check after a failed request
+# is retired (`efr32s2_hal::radioaes::is_retired`) for the product to reset.
+# Software AES never stands in for it at run time.
 soft-aes = []

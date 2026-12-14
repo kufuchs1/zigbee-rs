@@ -37,16 +37,22 @@
 //!   RX buffer drained between receive windows.
 //! - **AES** — the radio's AES block (`efr32s2_hal::radioaes`, a BA411E with
 //!   its own DMA, the engine stock `EmberZNet` runs CCM* on) serves every CCM*
-//!   and AES-MMO call of NWK, APS and the Trust Center through
+//!   and AES-MMO call of NWK, APS, the Trust Center and Green Power through
 //!   [`ForwardAesProvider`]. [`Phy::new`] checks it with `zigbee-crypto`'s
 //!   known-answer suite (FIPS-197, IEEE 802.15.4 and Zigbee CCM*, AES-MMO)
-//!   before the stack starts; an engine that fails it, or is missing, leaves
-//!   software AES (`SoftwareAes128`) in place for the whole run. A request that
-//!   fails later is reported to its caller (the frame is lost, as on a failed
-//!   transmission) and the engine is checked again before its next use; one
-//!   that fails the check hands over to software AES for good. Every CCM* call
-//!   uses one engine from its first block to its last. Feature `soft-aes` keeps
-//!   software AES throughout, for an A/B comparison.
+//!   before the stack starts; an engine that is missing or fails it is a
+//!   start-up failure ([`StartError::Aes`]), never a reason to run on software
+//!   AES. A request that fails later is reported to its caller (the frame is
+//!   lost, as on a failed transmission) and the engine is checked again before
+//!   its next use; one that fails the check is retired
+//!   (`efr32s2_hal::radioaes::RadioAes::retire`): every later request fails
+//!   ([`radioaes::Error::Retired`]) and `efr32s2_hal::radioaes::is_retired`
+//!   tells the product, which resets (the PMG24 coordinator NCP checks it after
+//!   every main-loop step, as it checks the Secure Engine). Every CCM* call
+//!   uses one engine from its first block to its last. With the feature
+//!   `soft-aes` the image runs software AES (`SoftwareAes128`) throughout
+//!   instead: an explicit choice at build time (A/B), never a switch at run
+//!   time.
 //! - **Supervision** — the CPU replaces RAIL's sequencer, so a radio that looks
 //!   on but stays deaf, or keeps failing in hardware, re-initializes itself:
 //!   the PHY is reprogrammed (`Radio::resume`, which keeps the channel, TX
@@ -78,15 +84,23 @@ use crate::{
     pib,
 };
 use core::future::{self, Future};
-use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio};
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-use efr32s2_hal::radioaes::{self, RadioAes};
+use core::mem;
+use efr32s2_hal::radio::{self, AckFilter, FpAddress, FpError, Radio};
+#[cfg(feature = "efr32mg24")]
+use efr32s2_hal::radioaes;
+#[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+use efr32s2_hal::radioaes::RadioAes;
 #[cfg(feature = "efr32mg24")]
 use efr32s2_hal::{devinfo, se};
 use embassy_time::{Duration, Instant, Timer};
-use zigbee_crypto::{Aes128Forward, AesKey, ForwardAesProvider, SoftwareAes128};
+#[cfg(any(not(feature = "efr32mg24"), feature = "soft-aes"))]
+use zigbee_crypto::SoftwareAes128;
+#[cfg(feature = "efr32mg24")]
+use zigbee_crypto::kat;
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-use zigbee_crypto::{kat, zeroize_key};
+use zigbee_crypto::zeroize_key;
+use zigbee_crypto::{Aes128Forward, AesKey, ForwardAesProvider};
 use zigbee_types::{IeeeAddress, MacAddress};
 
 /// Initial PIB with the board TX power. A macro rather than a helper so the
@@ -111,6 +125,10 @@ const _: () = assert!(radio::MAX_FRAME == MAX_PHY_FRAME_LEN, "the HAL and the MA
 /// Retained-RX depth of an always-on EFR32 Series 2 router: it hears child
 /// and neighbour traffic between runtime receive calls.
 pub const ROUTER_PENDING_RX: usize = 8;
+
+/// Whether this build runs software AES instead of the RADIOAES (feature
+/// `soft-aes`, an A/B build), so that an image can name the variant it is.
+pub const SOFT_AES: bool = cfg!(feature = "soft-aes");
 
 /// A receiver that is on while the radio state machine stays off this long
 /// is deaf ([`Liveness`]).
@@ -160,51 +178,87 @@ struct Liveness {
     unanswered:    u16,
 }
 
+/// Why [`Phy::new`] failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StartError {
+    /// The radio's AES engine is missing or failed the known-answer suite
+    /// (module documentation). Nothing stands in for it: the product treats
+    /// it as a failed start (the PMG24 coordinator NCP records it and
+    /// resets). Never returned with the feature `soft-aes`.
+    #[cfg(feature = "efr32mg24")]
+    Aes(AesFault),
+    /// The radio did not come up: [`PhyError::Hardware`], or
+    /// [`PhyError::Unsupported`] for a build that names no crystal.
+    Radio(PhyError),
+}
+
+/// What is wrong with the radio's AES engine at start-up
+/// ([`StartError::Aes`]).
+#[cfg(feature = "efr32mg24")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AesFault {
+    /// The engine could not be taken (`RadioAes::take`: the core lacks
+    /// AES-128 ECB, its FIPS-197 answer was wrong, a request failed; the
+    /// host has no engine at all).
+    Engine(radioaes::Error),
+    /// The engine failed a vector of `zigbee-crypto`'s known-answer suite.
+    KnownAnswer(kat::Failure),
+}
+
+/// What the PHY needs of its AES engine: the RADIOAES (a model in the
+/// tests).
+#[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+trait AesEngine {
+    /// Encrypt `block` in place under `key`: one AES-128 forward block.
+    fn encrypt(&mut self, key: &AesKey, block: &mut [u8; 16]) -> Result<(), radioaes::Error>;
+
+    /// The engine failed its re-check: nothing uses it again
+    /// (`RadioAes::retire`).
+    fn give_up(self);
+}
+
 /// The AES engine of the PHY's [`ForwardAesProvider`].
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-enum Aes {
-    /// The RADIOAES; `recheck`: a request failed, so the known answers run
-    /// again before the next use.
-    Hardware {
+enum Aes<E = RadioAes> {
+    /// The engine, checked; `recheck`: a request failed, so the known answers
+    /// run again before the next use.
+    Checked {
         /// The engine.
-        engine:  RadioAes,
+        engine:  E,
         /// Re-run the known answers before the next use.
         recheck: bool,
     },
-    /// Software AES for the rest of the run.
-    Software,
+    /// The engine failed its re-check and was retired: every request fails
+    /// until the product resets. No software AES stands in.
+    Retired,
 }
 
 /// A keyed cipher of the PHY ([`ForwardAesProvider::forward_cipher`]): the
-/// RADIOAES or software AES, the same for every block of the call.
+/// engine, the same for every block of the call, or none once it was
+/// retired.
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-#[cfg_attr(
-    not(all(target_arch = "arm", target_os = "none")),
-    expect(
-        clippy::large_enum_variant,
-        reason = "only the host build of `aes` (64-bit fixslicing) has round keys this much larger than the hardware \
-                  variant; the cipher lives on the stack for one CCM* call, with no allocator to box it"
-    )
-)]
-enum PhyCipher<'engine> {
-    /// The RADIOAES with `key`; a failed block sets `recheck`.
-    Hardware {
+enum PhyCipher<'engine, E> {
+    /// The engine with `key`; a failed block sets `recheck`.
+    Engine {
         /// The engine.
-        engine:  &'engine mut RadioAes,
+        engine:  &'engine mut E,
         /// The key of every block (wiped when the cipher is dropped).
         key:     AesKey,
         /// Set when a block fails.
         recheck: &'engine mut bool,
     },
-    /// Software AES.
-    Software(SoftwareAes128),
+    /// The engine was retired: every block fails
+    /// ([`radioaes::Error::Retired`]).
+    Retired,
 }
 
-/// The RADIOAES as a [`ForwardAesProvider`], for its known-answer check.
+/// The engine as a [`ForwardAesProvider`], for its known-answer check.
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-struct EngineCheck<'engine> {
+struct EngineCheck<'engine, E> {
     /// The engine.
-    engine: &'engine mut RadioAes,
+    engine: &'engine mut E,
     /// A request failed (the suite reports it too).
     failed: bool,
 }
@@ -337,19 +391,22 @@ impl<const D: i8> Phy<D> {
     pub fn last_error(&self) -> (Option<radio::Error>, radio::RacState) { (self.last_error, self.radio.rac_state()) }
 
     /// Program the 802.15.4 PHY and take the radio's AES engine, checked
-    /// with the known-answer suite (software AES when it is missing or fails;
-    /// see the module documentation). The HFXO must already be running.
+    /// with the known-answer suite (see the module documentation). The HFXO
+    /// must already be running.
     ///
     /// # Errors
     ///
-    /// [`PhyError::Hardware`] if the radio does not come up,
-    /// [`PhyError::Unsupported`] for a build that names no crystal.
+    /// [`StartError::Radio`] with [`PhyError::Hardware`] if the radio does
+    /// not come up, with [`PhyError::Unsupported`] for a build that names no
+    /// crystal; [`StartError::Aes`] (not with the feature `soft-aes`) when
+    /// the RADIOAES is missing or fails the known-answer suite: no software
+    /// AES stands in for it.
     #[inline]
-    pub fn new(token: radio::Token) -> Result<Self, PhyError> {
-        let radio = token.init().map_err(map_radio_error)?;
+    pub fn new(token: radio::Token) -> Result<Self, StartError> {
+        let radio = token.init().map_err(|error| StartError::Radio(map_radio_error(error)))?;
         Ok(Self {
             #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-            aes: Aes::select(),
+            aes: Aes::select().map_err(StartError::Aes)?,
             asleep: false,
             ieee: factory_ieee(),
             last_error: None,
@@ -599,15 +656,16 @@ impl<const D: i8> RadioPhy for Phy<D> {
     }
 }
 
-/// The RADIOAES, checked at construction; software AES when it is missing
-/// or failed its check (see the module documentation).
+/// The RADIOAES, checked at construction and again after a failed request;
+/// retired, never replaced, when a check fails (see the module
+/// documentation).
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
 impl<const D: i8> ForwardAesProvider for Phy<D> {
     #[inline]
     fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ { self.aes.cipher(key) }
 }
 
-/// `soft-aes`: software AES throughout.
+/// `soft-aes`: software AES throughout, chosen at build time.
 #[cfg(any(not(feature = "efr32mg24"), feature = "soft-aes"))]
 impl<const D: i8> ForwardAesProvider for Phy<D> {
     #[inline]
@@ -615,75 +673,95 @@ impl<const D: i8> ForwardAesProvider for Phy<D> {
 }
 
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-impl Aes {
-    /// A cipher keyed with `key` from the engine in use. A hardware engine
-    /// that failed a request is checked first and, if it fails the known
-    /// answers, replaced by software AES for the rest of the run, before any
-    /// block of this call.
-    fn cipher(&mut self, key: &AesKey) -> PhyCipher<'_> {
-        if let Self::Hardware { ref mut engine, ref mut recheck } = *self
+impl<E: AesEngine> Aes<E> {
+    /// `engine` if it passes the known-answer suite.
+    ///
+    /// # Errors
+    ///
+    /// [`AesFault::KnownAnswer`] with the first vector it failed.
+    fn checked(mut engine: E) -> Result<Self, AesFault> {
+        kat::run_all(&mut EngineCheck { engine: &mut engine, failed: false }).map_err(AesFault::KnownAnswer)?;
+        Ok(Self::Checked { engine, recheck: false })
+    }
+
+    /// A cipher keyed with `key`. An engine that failed a request is checked
+    /// first, before any block of this call, and retired if it fails the
+    /// known answers: this call and every later one then fail.
+    fn cipher(&mut self, key: &AesKey) -> PhyCipher<'_, E> {
+        if let Self::Checked { ref mut engine, ref mut recheck } = *self
             && *recheck
         {
             if kat::run_all(&mut EngineCheck { engine, failed: false }).is_ok() {
                 *recheck = false;
             } else {
-                *self = Self::Software;
+                self.retire();
             }
         }
         match *self {
-            Self::Hardware { ref mut engine, ref mut recheck } => PhyCipher::Hardware { engine, key: *key, recheck },
-            Self::Software => PhyCipher::Software(SoftwareAes128::new(key)),
+            Self::Checked { ref mut engine, ref mut recheck } => PhyCipher::Engine { engine, key: *key, recheck },
+            Self::Retired => PhyCipher::Retired,
         }
     }
 
-    /// The RADIOAES if it is there and reproduces the known-answer suite,
-    /// else software AES.
-    fn select() -> Self { Self::with(RadioAes::take().ok()) }
-
-    /// `engine` if it is there and passes the known-answer suite, else
-    /// software AES.
-    fn with(engine: Option<RadioAes>) -> Self {
-        let Some(mut checked) = engine else { return Self::Software };
-        if kat::run_all(&mut EngineCheck { engine: &mut checked, failed: false }).is_ok() {
-            Self::Hardware { engine: checked, recheck: false }
-        } else {
-            Self::Software
+    /// Give the engine up: [`Self::Retired`] from now on.
+    fn retire(&mut self) {
+        if let Self::Checked { engine, recheck: _ } = mem::replace(self, Self::Retired) {
+            engine.give_up();
         }
     }
 }
 
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-impl Aes128Forward for PhyCipher<'_> {
+impl Aes {
+    /// The RADIOAES if it is there and reproduces the known-answer suite.
+    ///
+    /// # Errors
+    ///
+    /// [`AesFault::Engine`] when it cannot be taken, [`AesFault::KnownAnswer`]
+    /// when it fails the suite.
+    fn select() -> Result<Self, AesFault> { Self::checked(RadioAes::take().map_err(AesFault::Engine)?) }
+}
+
+#[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+impl AesEngine for RadioAes {
+    #[inline]
+    fn encrypt(&mut self, key: &AesKey, block: &mut [u8; 16]) -> Result<(), radioaes::Error> {
+        self.encrypt_block(key, block)
+    }
+
+    #[inline]
+    fn give_up(self) { self.retire(); }
+}
+
+#[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+impl<E: AesEngine> Aes128Forward for PhyCipher<'_, E> {
     type Error = radioaes::Error;
 
     #[inline]
     fn encrypt_block(&mut self, block: &mut [u8; 16]) -> Result<(), Self::Error> {
         match *self {
-            Self::Hardware { ref mut engine, key, ref mut recheck } => {
-                engine.encrypt_block(&key, block).inspect_err(|_| **recheck = true)
+            Self::Engine { ref mut engine, key, ref mut recheck } => {
+                engine.encrypt(&key, block).inspect_err(|_| **recheck = true)
             },
-            Self::Software(ref mut cipher) => {
-                let Ok(()) = cipher.encrypt_block(block);
-                Ok(())
-            },
+            Self::Retired => Err(radioaes::Error::Retired),
         }
     }
 }
 
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-impl Drop for PhyCipher<'_> {
+impl<E> Drop for PhyCipher<'_, E> {
     #[inline]
     fn drop(&mut self) {
-        if let Self::Hardware { engine: _, ref mut key, recheck: _ } = *self {
+        if let Self::Engine { engine: _, ref mut key, recheck: _ } = *self {
             zeroize_key(key);
         }
     }
 }
 
 #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-impl ForwardAesProvider for EngineCheck<'_> {
+impl<E: AesEngine> ForwardAesProvider for EngineCheck<'_, E> {
     fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ {
-        PhyCipher::Hardware { engine: self.engine, key: *key, recheck: &mut self.failed }
+        PhyCipher::Engine { engine: &mut *self.engine, key: *key, recheck: &mut self.failed }
     }
 }
 
@@ -845,17 +923,85 @@ const fn map_se_error(error: se::Error) -> MacError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    use core::cell::Cell;
     use efr32s2_hal::radio::needs_ack;
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    use zigbee_crypto::SoftwareAes128;
     use zigbee_types::{PanId, ShortAddress};
 
     /// The PHY's AES engine as a provider, as `Phy`'s implementation uses
     /// it.
     #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-    struct Provider(Aes);
+    struct Provider<'state>(Aes<Model<'state>>);
 
     #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
-    impl ForwardAesProvider for Provider {
+    impl ForwardAesProvider for Provider<'_> {
         fn forward_cipher(&mut self, key: &AesKey) -> impl Aes128Forward + '_ { self.0.cipher(key) }
+    }
+
+    /// How the engine [`Model`] behaves, shared with the test that owns it.
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    #[derive(Default)]
+    struct ModelState {
+        /// Every request computes a wrong block.
+        corrupt:   Cell<bool>,
+        /// The next this many requests fail.
+        fail_next: Cell<u32>,
+        /// Every request fails.
+        failing:   Cell<bool>,
+        /// Requests so far.
+        requests:  Cell<u32>,
+        /// The PHY gave the engine up (`RadioAes::retire`).
+        retired:   Cell<bool>,
+    }
+
+    /// An engine for the tests: software AES, failing as its state says.
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    struct Model<'state>(&'state ModelState);
+
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    impl AesEngine for Model<'_> {
+        fn encrypt(&mut self, key: &AesKey, block: &mut [u8; 16]) -> Result<(), radioaes::Error> {
+            let state = self.0;
+            state.requests.set(state.requests.get().strict_add(1));
+            if state.failing.get() {
+                return Err(radioaes::Error::Timeout);
+            }
+            if let Some(left) = state.fail_next.get().checked_sub(1) {
+                state.fail_next.set(left);
+                return Err(radioaes::Error::Bus);
+            }
+            let Ok(()) = SoftwareAes128::new(key).encrypt_block(block);
+            if state.corrupt.get()
+                && let Some(first) = block.first_mut()
+            {
+                *first ^= 1;
+            }
+            Ok(())
+        }
+
+        fn give_up(self) { self.0.retired.set(true); }
+    }
+
+    /// `block` under `key` through `provider`.
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    fn encrypt_through(
+        provider: &mut Provider<'_>,
+        key: &AesKey,
+        block: [u8; 16],
+    ) -> Result<[u8; 16], radioaes::Error> {
+        let mut out = block;
+        provider.0.cipher(key).encrypt_block(&mut out)?;
+        Ok(out)
+    }
+
+    /// `block` under `key` in software.
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    fn software(key: &AesKey, block: [u8; 16]) -> [u8; 16] {
+        let mut out = block;
+        let Ok(()) = SoftwareAes128::new(key).encrypt_block(&mut out);
+        out
     }
 
     fn filter(short: u16) -> AckFilter {
@@ -977,13 +1123,70 @@ mod tests {
 
     #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
     #[test]
-    fn without_the_engine_the_phy_keeps_software_aes() {
-        // The host has no RADIOAES: software AES for the whole run, and it
-        // passes the same suite the engine must pass at start-up.
-        let mut provider = Provider(Aes::select());
-        assert!(matches!(provider.0, Aes::Software));
-        assert_eq!(kat::run_all(&mut provider), Ok(()));
-        assert!(matches!(Aes::with(None), Aes::Software));
+    fn without_the_engine_the_phy_does_not_start() {
+        // The host has no RADIOAES: `Phy::new` fails with this, and no
+        // software AES stands in.
+        assert_eq!(Aes::select().err(), Some(AesFault::Engine(radioaes::Error::Unavailable)));
+    }
+
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    #[test]
+    fn an_engine_that_fails_the_known_answers_does_not_start() {
+        let wrong = ModelState::default();
+        wrong.corrupt.set(true);
+        assert!(matches!(Aes::checked(Model(&wrong)), Err(AesFault::KnownAnswer(kat::Failure::Mismatch(_)))));
+        let broken = ModelState::default();
+        broken.failing.set(true);
+        assert!(matches!(Aes::checked(Model(&broken)), Err(AesFault::KnownAnswer(kat::Failure::Engine(_)))));
+        assert!(!wrong.retired.get() && !broken.retired.get(), "the start-up failure is the product's to report");
+        // A sound engine starts, and nothing is checked again until a request
+        // fails.
+        let sound = ModelState::default();
+        let mut provider = Provider(assert_ok!(Aes::checked(Model(&sound))));
+        let suite = sound.requests.get();
+        assert!(suite > 0);
+        assert_eq!(encrypt_through(&mut provider, &[7; 16], [1; 16]), Ok(software(&[7; 16], [1; 16])));
+        assert_eq!(sound.requests.get(), suite.strict_add(1));
+    }
+
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    #[test]
+    fn a_failed_request_is_reported_and_the_engine_checked_before_its_next_use() {
+        let state = ModelState::default();
+        let mut provider = Provider(assert_ok!(Aes::checked(Model(&state))));
+        state.fail_next.set(1);
+        assert_eq!(encrypt_through(&mut provider, &[3; 16], [9; 16]), Err(radioaes::Error::Bus));
+        assert!(matches!(provider.0, Aes::Checked { engine: _, recheck: true }));
+        // The next call runs the suite first, which passes: the engine stays.
+        let before = state.requests.get();
+        assert_eq!(encrypt_through(&mut provider, &[3; 16], [9; 16]), Ok(software(&[3; 16], [9; 16])));
+        assert!(state.requests.get() > before.strict_add(1), "the known answers ran again");
+        assert!(matches!(provider.0, Aes::Checked { engine: _, recheck: false }));
+        assert!(!state.retired.get());
+    }
+
+    #[cfg(all(feature = "efr32mg24", not(feature = "soft-aes")))]
+    #[test]
+    fn an_engine_that_fails_its_recheck_is_retired_and_never_replaced() {
+        let state = ModelState::default();
+        let mut provider = Provider(assert_ok!(Aes::checked(Model(&state))));
+        state.failing.set(true);
+        assert_eq!(encrypt_through(&mut provider, &[5; 16], [2; 16]), Err(radioaes::Error::Timeout));
+        // The re-check fails: the engine is given up (the product resets on
+        // it), and this call fails before any block.
+        assert_eq!(encrypt_through(&mut provider, &[5; 16], [2; 16]), Err(radioaes::Error::Retired));
+        assert!(state.retired.get());
+        assert!(matches!(provider.0, Aes::Retired));
+        // Never software AES, not even once the engine would answer again:
+        // every request fails, CCM* and the suite with it.
+        state.failing.set(false);
+        let requests = state.requests.get();
+        assert_eq!(encrypt_through(&mut provider, &[5; 16], [2; 16]), Err(radioaes::Error::Retired));
+        let nonce = [0; zigbee_crypto::CCM_STAR_NONCE_LEN];
+        let sealed = zigbee_crypto::ccm_star_encrypt_with(&mut provider.0.cipher(&[5; 16]), &nonce, b"aad", b"frame");
+        assert!(matches!(sealed, Err(radioaes::Error::Retired)));
+        assert!(matches!(kat::run_all(&mut provider), Err(kat::Failure::Engine(_))));
+        assert_eq!(state.requests.get(), requests, "a retired engine is not used again");
     }
 
     #[test]
