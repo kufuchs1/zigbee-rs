@@ -684,7 +684,9 @@ of the platform monotonic clock, independent of how often you call
 
 When you send with `ack_request: true`, the APS layer:
 
-1. Registers the frame in the ACK table (8 slots with `router`, 4 otherwise),
+1. Registers the frame in the ACK table (8 slots with `router`, 4 otherwise;
+   36 with `ncp-capacity`, of which `APS_ACK_STACK_RESERVE` = 4 stay for the
+   stack's own frames, and 12 with `ncp-capacity-compact`),
    stamping it with the
    monotonic time of the transmission
 2. Starts a retry counter (default: 3 retries)

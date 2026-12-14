@@ -137,9 +137,12 @@ pub const APS_DUP_TABLE_CAPACITY: usize = APS_DUP_TABLE_SIZE;
 ///
 /// A coordinator NCP (`ncp-capacity`) tracks what its host may have in
 /// flight plus [`APS_ACK_STACK_RESERVE`] for the stack's own acknowledged
-/// frames (ZDO responses and the like): 20, or 12 on the compact tier.
+/// frames (ZDO responses and the like): 36, 32 for the host (the 32 frames
+/// an EZSP host such as bellows keeps in flight on a chip with 256 KiB of
+/// RAM), or 12 on the compact tier. Each entry holds a copy of its frame
+/// for the retries (about 170 bytes).
 #[cfg(all(feature = "ncp-capacity", not(feature = "ncp-capacity-compact")))]
-const APS_ACK_TABLE_SIZE: usize = 20;
+const APS_ACK_TABLE_SIZE: usize = 36;
 /// Maximum entries in outbound APS ACK tracking table (compact coordinator
 /// NCP).
 #[cfg(feature = "ncp-capacity-compact")]
