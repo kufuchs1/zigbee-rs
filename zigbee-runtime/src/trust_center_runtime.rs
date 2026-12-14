@@ -56,11 +56,16 @@
 //! by this Trust Center, from an install code, provisioned) therefore stays
 //! in the journal with that key after any departure, only its location
 //! forgotten, its APS key and replay floors installed: it comes back with a
-//! secured or Trust Center rejoin under its own key, also after a restart,
-//! under the rejoin rules of any device the table holds a key for (only the
-//! same EUI-64; a Trust Center rejoin while joining is open or with the
-//! host's `ALLOW_UNSECURED_REJOINS`; no key is ever sent for it). A device
-//! on the global, a derived or an unknown key is revoked.
+//! secured or Trust Center rejoin under its own key, also after a restart
+//! (only the same EUI-64; no key is ever sent for it). With its location
+//! unknown its admission is not complete, so the rules are stricter than for
+//! a device that never left (whose rejoins are admitted whatever the
+//! policy): a secured rejoin needs `bdbTrustCenterAdmitSecuredRejoins` (on by
+//! default) or the rejoin policy, and a Trust Center rejoin needs the rejoin
+//! policy (`bdbTrustCenterAllowRejoins`; on an NCP the host's
+//! `ALLOW_UNSECURED_REJOINS`, which bellows sets). Open joining alone does
+//! not admit its Trust Center rejoin. A device on the global, a derived or
+//! an unknown key is revoked.
 //!
 //! With `ncp-capacity`, a departure reported by a parent under its own key
 //! (or of this Trust Center's own child) also marks the device departed: a
@@ -1064,8 +1069,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// install code, provisioned): the device stays in the journal with that
     /// key, its location unknown ([`trust_center::Table::depart`]); its APS
     /// key and replay floors stay installed, and it may come back with a
-    /// secured or Trust Center rejoin under that key (only the same EUI-64,
-    /// under the rejoin rules of any device the table holds a key for), also
+    /// secured or Trust Center rejoin under that key (only the same EUI-64;
+    /// a Trust Center rejoin only under the rejoin policy, never because
+    /// joining is open, see "Departed devices" in the module docs), also
     /// after this Trust Center restarted. `EmberZNet`'s Trust Center takes no
     /// action on a departure: the device's key-table entry stays.
     ///
@@ -7139,8 +7145,9 @@ mod tests {
     /// departed in the security journal. After a coordinator restart it comes
     /// back with a secured rejoin, or with a Trust Center rejoin the host lets
     /// in, under its own key: no derived (provisional) key, no re-pairing.
-    /// Without the host's consent and with joining closed its Trust Center
-    /// rejoin stays refused, as for any device the table holds a key for.
+    /// Without the host's consent its Trust Center rejoin stays refused, with
+    /// joining closed and also while joining is open: its admission is not
+    /// complete, so only the rejoin policy admits it.
     #[cfg(feature = "ncp-capacity")]
     #[test]
     fn after_a_restart_a_departed_random_key_device_rejoins_under_its_own_key() {
@@ -7193,6 +7200,22 @@ mod tests {
                 ));
                 assert!(rebooted.mac().tx_history().is_empty(), "no network key without the host's consent");
                 assert!(runtime.keeps_departed_key(marker), "still departed");
+                // Joining open, still no consent: open joining admits new
+                // devices, not this rejoin.
+                rebooted.bdb_mut().attributes_mut().trust_center_allow_joins = true;
+                rebooted.aps_mut().nwk_mut().nib_mut().permit_joining = true;
+                assert_ok!(block_on(
+                    runtime.handle_indication(rebooted, router_reports(CHILD_B, child, rejoin, router_short))
+                ));
+                assert!(rebooted.mac().tx_history().is_empty(), "no network key while joining is open");
+                assert!(runtime.keeps_departed_key(marker), "still departed while joining is open");
+                assert_eq!(
+                    assert_some!(runtime.table().device(&CHILD_B)).link_key,
+                    random,
+                    "kept with its key while joining is open"
+                );
+                rebooted.bdb_mut().attributes_mut().trust_center_allow_joins = false;
+                rebooted.aps_mut().nwk_mut().nib_mut().permit_joining = false;
                 runtime.set_unsecured_rejoins(true);
             }
             rebooted.mac_mut().clear_tx_history();

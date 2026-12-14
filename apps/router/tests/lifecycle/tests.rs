@@ -339,12 +339,16 @@ impl ApsTableStore for FailingApsStore {
     }
 }
 
-/// A RAM security store whose next APS replay floor or tombstone, or every
-/// replay visit while armed, can be made to fail.
+/// A RAM security store whose next APS replay floor, departure marker or
+/// tombstone, or every replay visit while armed, can be made to fail.
 #[derive(Default)]
 struct FailingApsReplayStore {
+    /// The departure markers committed.
+    departed_commits:     usize,
     /// Fail the next APS replay floor commit.
     fail_next_aps_replay: bool,
+    /// Fail the next departure marker commit.
+    fail_next_departed:   bool,
     /// Fail the next tombstone.
     fail_next_tombstone:  bool,
     /// Fail every replay visit while set.
@@ -355,7 +359,13 @@ struct FailingApsReplayStore {
 
 impl SecurityStateStore for FailingApsReplayStore {
     fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
-        self.inner.commit_departed_key(departed)
+        if self.fail_next_departed {
+            self.fail_next_departed = false;
+            return Err(security_store::Error::Hardware);
+        }
+        self.inner.commit_departed_key(departed)?;
+        self.departed_commits = self.departed_commits.strict_add(1);
+        Ok(())
     }
 
     fn commit_replay_counter(&mut self, replay: PersistentReplayCounter) -> Result<(), security_store::Error> {
@@ -1821,6 +1831,19 @@ fn transport_key_frame() -> MacFrame {
     let mut frame = assert_some!(buffer.get(..header_len)).to_vec();
     frame.extend_from_slice(&aps);
     assert_some!(MacFrame::from_slice(&frame))
+}
+
+/// Queue `frame` from `source_short` to the coordinator for the next step.
+#[cfg(feature = "trust-center")]
+fn queue_from(mac: &mut mock::Mac, source_short: u16, frame: MacFrame) {
+    mac.set_rx_delay_us(0);
+    mac.enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        210,
+        frame,
+        false,
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(source_short)),
+    ));
 }
 
 /// An APS Update Device about `device_address` from the router
@@ -4744,6 +4767,403 @@ fn trust_center_local_departure_of_a_secret_key_child_keeps_it_durably() {
     assert_ok!(security.visit_departed_keys(&mut |departed| markers.push(departed)));
     assert_eq!(markers.len(), 1);
     assert_eq!(markers.first().map(|departed| departed.address), Some(CHILD_IEEE));
+}
+
+/// `ncp-capacity`: the keep-path counterpart of
+/// `trust_center_device_left_replay_failure_retries_ack_after_tc_commit`. A
+/// router reports under its own key that a device with a secret key left,
+/// and the APS replay floor (or the departure marker) commit fails. The Trust
+/// Center journal already keeps the device with its key, its location
+/// forgotten; the indication's durable commit stays open, so the retry
+/// commits the marker exactly once, then the replay floor, and sends the APS
+/// ACK once. The device's APS key stays installed, and the APS layer takes
+/// frames again (a later report from the router is handled).
+#[cfg(feature = "ncp-capacity")]
+#[test]
+fn trust_center_device_left_replay_or_marker_failure_keeps_a_secret_key_and_retries() {
+    const PARENT_IEEE: [u8; 8] = [0x86; 8];
+    const PARENT_SHORT: u16 = 0x4286;
+    const PARENT_KEY: [u8; 16] = [0x96; 16];
+    const DEPARTED_IEEE: [u8; 8] = [0x87; 8];
+    const DEPARTED_SHORT: u16 = 0x4387;
+    const DEPARTED_KEY: [u8; 16] = [0x97; 16];
+
+    for fail_marker in [false, true] {
+        let mut trust_center_store = FaultTrustCenterStore::default();
+        let mut ram = RamSecurityStateStore::new();
+        assert_ok!(ram.store(&commissioned_coordinator_state()));
+        provision_trust_center_keys(&mut ram, &trust_center_store, &[
+            (PARENT_IEEE, PARENT_KEY),
+            (DEPARTED_IEEE, DEPARTED_KEY),
+        ]);
+        let mut snapshot = assert_some!(trust_center_store.state());
+        let parent = &mut assert_some!(snapshot.device_mut(&PARENT_IEEE)).device;
+        parent.parent_address = LOCAL_IEEE;
+        parent.short_address = ShortAddress::new(PARENT_SHORT);
+        let departing = &mut assert_some!(snapshot.device_mut(&DEPARTED_IEEE)).device;
+        departing.parent_address = PARENT_IEEE;
+        departing.short_address = ShortAddress::new(DEPARTED_SHORT);
+        assert_ok!(trust_center_store.store(&snapshot));
+        let mut children = PersistentChildTable::new(EXTENDED_PAN_ID);
+        assert_ok!(children.push(persistent_child(PARENT_IEEE, PARENT_SHORT, true)));
+        let mut security = FailingApsReplayStore {
+            inner: ram,
+            fail_next_aps_replay: !fail_marker,
+            fail_next_departed: fail_marker,
+            ..Default::default()
+        };
+        let mut test_profile = profile();
+        let mut device = coordinator_device(&test_profile);
+        let node = node::Node::new(&mut device, &mut security, &mut test_profile);
+        let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
+            node,
+            PersistentChildren::new(CountingChildStore::with_table(children)),
+            trust_center_store.clone(),
+            &POLICY,
+            RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
+        ))
+        .with_test_gp_store();
+        assert_ok!(block_on(app.initialize()));
+        let report = |counter| {
+            update_device_frame(
+                ShortAddress::new(PARENT_SHORT),
+                PARENT_IEEE,
+                PARENT_KEY,
+                DEPARTED_IEEE,
+                ShortAddress::new(DEPARTED_SHORT),
+                counter,
+                ApsUpdateDeviceStatus::DeviceLeft,
+            )
+        };
+        queue_from(app.node_mut().device_mut().mac_mut(), PARENT_SHORT, report(86));
+        app.node_mut().device_mut().mac_mut().clear_tx_history();
+
+        assert!(
+            matches!(
+                block_on(app.step()),
+                Err(RouterAppError::Node(node::Error::Persistence(security_store::Error::Hardware)))
+            ),
+            "fail_marker {fail_marker}"
+        );
+        let kept = *assert_some!(assert_some!(trust_center_store.state()).device(&DEPARTED_IEEE));
+        assert_eq!(
+            (kept.device.link_key, kept.device.parent_address, kept.device.short_address.get()),
+            (DEPARTED_KEY, [0; 8], 0xFFFF),
+            "the TC journal keeps the device before the failed commit (fail_marker {fail_marker})"
+        );
+        assert!(!kept.removal_pending);
+        if !fail_marker {
+            assert_eq!(outbound_aps_ack_count(app.node().device().mac()), 0, "the ACK waits for the replay floor");
+        }
+
+        app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
+        assert_ok!(block_on(app.step()));
+        assert_ok!(block_on(app.step()));
+        assert_eq!(outbound_aps_ack_count(app.node().device().mac()), 1, "fail_marker {fail_marker}");
+        assert!(!app.node().device().security_indication_persistence_pending(), "fail_marker {fail_marker}");
+        // The APS layer takes frames again: the router's next report about
+        // the departed device is handled (and changes nothing).
+        queue_from(app.node_mut().device_mut().mac_mut(), PARENT_SHORT, report(87));
+        let events = assert_ok!(block_on(app.step()));
+        app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
+        assert!(
+            events.iter().any(|event| matches!(event, StackEvent::ApsSecurityIndication(_))),
+            "a later frame is dropped (fail_marker {fail_marker})"
+        );
+        assert_eq!(outbound_aps_ack_count(app.node().device().mac()), 2, "fail_marker {fail_marker}");
+        assert_eq!(
+            assert_some!(app.node().device().aps().security().find_key(&DEPARTED_IEEE, ApsKeyType::TrustCenterLinkKey))
+                .key,
+            DEPARTED_KEY,
+            "the kept device's APS key stays installed"
+        );
+        drop(app);
+        assert_eq!(security.departed_commits, 1, "the marker is committed exactly once (fail_marker {fail_marker})");
+        let mut markers = Vec::new();
+        assert_ok!(security.visit_departed_keys(&mut |departed| markers.push(departed.address)));
+        assert_eq!(markers, [DEPARTED_IEEE]);
+        assert_eq!(aps_replay_count(&mut security), 1);
+    }
+}
+
+/// A router's Update-Device whose Trust Center store fails is abandoned,
+/// not left open: no replay floor, no APS ACK, and the APS layer takes frames
+/// again at once. The router's APS retry (the same APS counter and APS frame
+/// counter in a new NWK frame) is then accepted and applied once, and
+/// acknowledged once. Left open, the APS layer dropped every later frame
+/// until a reboot while every step succeeded.
+#[cfg(feature = "trust-center")]
+#[test]
+fn trust_center_store_failure_abandons_the_update_device_for_the_routers_retry() {
+    const PARENT_IEEE: [u8; 8] = [0x8B; 8];
+    const PARENT_SHORT: u16 = 0x428B;
+    const PARENT_KEY: [u8; 16] = [0x9B; 16];
+    const DEPARTED_IEEE: [u8; 8] = [0x8C; 8];
+    const DEPARTED_SHORT: u16 = 0x438C;
+    const APS_COUNTER: u32 = 0x8C;
+
+    let mut trust_center_store = FaultTrustCenterStore::default();
+    let mut ram = RamSecurityStateStore::new();
+    assert_ok!(ram.store(&commissioned_coordinator_state()));
+    provision_trust_center_keys(&mut ram, &trust_center_store, &[
+        (PARENT_IEEE, PARENT_KEY),
+        (DEPARTED_IEEE, *b"ZigBeeAlliance09"),
+    ]);
+    let mut snapshot = assert_some!(trust_center_store.state());
+    let parent = &mut assert_some!(snapshot.device_mut(&PARENT_IEEE)).device;
+    parent.parent_address = LOCAL_IEEE;
+    parent.short_address = ShortAddress::new(PARENT_SHORT);
+    assert_ok!(trust_center_store.store(&snapshot));
+    let mut children = PersistentChildTable::new(EXTENDED_PAN_ID);
+    assert_ok!(children.push(persistent_child(PARENT_IEEE, PARENT_SHORT, true)));
+    let mut security = FailingApsReplayStore { inner: ram, ..Default::default() };
+    let mut test_profile = profile();
+    let mut device = coordinator_device(&test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
+    let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
+        node,
+        PersistentChildren::new(CountingChildStore::with_table(children)),
+        trust_center_store.clone(),
+        &POLICY,
+        RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
+    ))
+    .with_test_gp_store();
+    assert_ok!(block_on(app.initialize()));
+    app.node_mut().device_mut().mac_mut().clear_tx_history();
+    let mut command = vec![u8::from(ApsCommandId::UpdateDevice)];
+    command.extend_from_slice(&DEPARTED_IEEE);
+    command.extend_from_slice(&DEPARTED_SHORT.to_le_bytes());
+    command.push(u8::from(ApsUpdateDeviceStatus::DeviceLeft));
+    let transmission = |nwk_counter: u32| {
+        secured_aps_command_frame(
+            ShortAddress::new(PARENT_SHORT),
+            PARENT_IEEE,
+            ShortAddress::COORDINATOR,
+            PARENT_KEY,
+            (APS_COUNTER.truncate(), APS_COUNTER, nwk_counter),
+            &command,
+        )
+    };
+    trust_center_store.fail_next_store();
+    queue_from(app.node_mut().device_mut().mac_mut(), PARENT_SHORT, transmission(APS_COUNTER));
+    assert!(matches!(
+        block_on(app.step()),
+        Err(RouterAppError::TrustCenter(trust_center_runtime::Error::Store(trust_center_store::Error::Hardware)))
+    ));
+    app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
+    assert!(!app.node().device().security_indication_persistence_pending(), "the indication is left open");
+    assert!(assert_some!(trust_center_store.state()).device(&DEPARTED_IEEE).is_some(), "nothing was applied");
+    assert_ok!(block_on(app.step()));
+    assert_eq!(outbound_aps_ack_count(app.node().device().mac()), 0, "an abandoned indication is not acknowledged");
+    assert_eq!(aps_replay_count(app.node_mut().device_and_security_store_mut().1), 0, "no replay floor");
+
+    queue_from(app.node_mut().device_mut().mac_mut(), PARENT_SHORT, transmission(APS_COUNTER.strict_add(0x100)));
+    let events = assert_ok!(block_on(app.step()));
+    app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
+    assert!(
+        events.iter().any(|event| matches!(event, StackEvent::ApsSecurityIndication(_))),
+        "the router's retry is dropped"
+    );
+    assert!(
+        assert_some!(trust_center_store.state()).device(&DEPARTED_IEEE).is_none(),
+        "the retry is applied: the device on the global key is revoked"
+    );
+    assert_ok!(block_on(app.step()));
+    assert_eq!(outbound_aps_ack_count(app.node().device().mac()), 1, "the retry is acknowledged once");
+    assert!(!app.node().device().security_indication_persistence_pending());
+    drop(app);
+    assert_eq!(aps_replay_count(&mut security), 1);
+}
+
+/// `ncp-capacity`: the keep-path counterpart of
+/// `trust_center_local_device_left_cleanup_store_failure_retries_cleanup_only`.
+/// The NCP's own child with a secret key leaves and the child-table cleanup
+/// fails after the Trust Center journal kept the device: the retry repeats
+/// only the cleanup, the device stays with its key and its location
+/// forgotten, and its marker is committed exactly once.
+#[cfg(feature = "ncp-capacity")]
+#[test]
+fn trust_center_local_device_left_cleanup_store_failure_keeps_a_secret_key() {
+    const CHILD_IEEE: [u8; 8] = [0x88; 8];
+    const CHILD_SHORT: u16 = 0x4488;
+    const CHILD_KEY: [u8; 16] = [0x98; 16];
+
+    let mut trust_center_store = FaultTrustCenterStore::default();
+    let mut ram = RamSecurityStateStore::new();
+    assert_ok!(ram.store(&commissioned_coordinator_state()));
+    provision_trust_center_keys(&mut ram, &trust_center_store, &[(CHILD_IEEE, CHILD_KEY)]);
+    let mut snapshot = assert_some!(trust_center_store.state());
+    let child = &mut assert_some!(snapshot.device_mut(&CHILD_IEEE)).device;
+    child.parent_address = LOCAL_IEEE;
+    child.short_address = ShortAddress::new(CHILD_SHORT);
+    assert_ok!(trust_center_store.store(&snapshot));
+    let mut table = PersistentChildTable::new(EXTENDED_PAN_ID);
+    assert_ok!(table.push(persistent_child(CHILD_IEEE, CHILD_SHORT, true)));
+    let child_store = FaultChildStore::with_table(table);
+    let mut security = FailingApsReplayStore { inner: ram, ..Default::default() };
+    let mut test_profile = profile();
+    let mut device = coordinator_device(&test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
+    let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
+        node,
+        PersistentChildren::new(child_store.clone()),
+        trust_center_store.clone(),
+        &POLICY,
+        RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
+    ))
+    .with_test_gp_store();
+    assert_ok!(block_on(app.initialize()));
+    child_store.fail_store_after(1);
+    let mac = app.node_mut().device_mut().mac_mut();
+    mac.set_rx_delay_us(0);
+    mac.enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        190,
+        child_leave_frame_to(CHILD_SHORT, CHILD_IEEE, ShortAddress::COORDINATOR, 88),
+        false,
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(CHILD_SHORT)),
+    ));
+    mac.clear_tx_history();
+
+    assert!(matches!(block_on(app.step()), Err(RouterAppError::ChildStore(child_store::Error::Hardware))));
+    let kept = *assert_some!(assert_some!(trust_center_store.state()).device(&CHILD_IEEE));
+    assert_eq!(
+        (kept.device.link_key, kept.device.parent_address, kept.device.short_address.get()),
+        (CHILD_KEY, [0; 8], 0xFFFF),
+        "child cleanup may fail only after the TC journal kept the device"
+    );
+    assert!(assert_some!(child_store.table()).pending_departure().is_some());
+    let trust_center_store_attempts = trust_center_store.store_attempts();
+
+    app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
+    assert_ok!(block_on(app.step()));
+    assert!(assert_some!(child_store.table()).pending_departure().is_none());
+    assert_eq!(
+        trust_center_store.store_attempts(),
+        trust_center_store_attempts,
+        "cleanup retry must not re-run an already durable TC departure"
+    );
+    let still = *assert_some!(assert_some!(trust_center_store.state()).device(&CHILD_IEEE));
+    assert_eq!((still.device.link_key, still.device.parent_address), (CHILD_KEY, [0; 8]));
+    assert_eq!(
+        assert_some!(app.node().device().aps().security().find_key(&CHILD_IEEE, ApsKeyType::TrustCenterLinkKey)).key,
+        CHILD_KEY,
+        "the kept device's APS key stays installed"
+    );
+    drop(app);
+    assert_eq!(security.departed_commits, 1, "the marker is committed exactly once");
+    let mut markers = Vec::new();
+    assert_ok!(security.visit_departed_keys(&mut |departed| markers.push(departed.address)));
+    assert_eq!(markers, [CHILD_IEEE]);
+}
+
+/// `ncp-capacity`: the keep-path counterpart of
+/// `trust_center_app_handles_repeated_device_left_and_denied_unknown_secured_rejoin`.
+/// A device with a secret key is reported gone twice by its router under the
+/// router's key: kept with its key and marked once, the second report changes
+/// nothing. Under the strict policy (`trust_center_admit_secured_rejoins`
+/// off, never the NCP's) its secured rejoin is denied with a Remove-Device to
+/// the router, which tells the device to leave: the Trust Center then drops
+/// it as it drops any device it removes (record, key and marker), and the
+/// router's confirmation changes nothing.
+#[cfg(feature = "ncp-capacity")]
+#[test]
+fn trust_center_app_keeps_a_secret_key_across_repeated_device_left_until_a_denied_rejoin() {
+    const PARENT: [u8; 8] = [0x89; 8];
+    const PARENT_SHORT: u16 = 0x4289;
+    // The key `outbound_aps_command_counters` decrypts with.
+    const PARENT_KEY: [u8; 16] = [0x5A; 16];
+    const DEPARTED: [u8; 8] = [0x8A; 8];
+    const DEPARTED_SHORT: u16 = 0x438A;
+    const DEPARTED_KEY: [u8; 16] = [0x9A; 16];
+
+    let mut tc_store = FaultTrustCenterStore::default();
+    let mut ram = RamSecurityStateStore::new();
+    assert_ok!(ram.store(&commissioned_coordinator_state()));
+    provision_trust_center_keys(&mut ram, &tc_store, &[(PARENT, PARENT_KEY), (DEPARTED, DEPARTED_KEY)]);
+    let mut snapshot = assert_some!(tc_store.state());
+    let parent = &mut assert_some!(snapshot.device_mut(&PARENT)).device;
+    parent.parent_address = LOCAL_IEEE;
+    parent.short_address = ShortAddress::new(PARENT_SHORT);
+    let departing = &mut assert_some!(snapshot.device_mut(&DEPARTED)).device;
+    departing.parent_address = PARENT;
+    departing.short_address = ShortAddress::new(DEPARTED_SHORT);
+    assert_ok!(tc_store.store(&snapshot));
+    let mut children = PersistentChildTable::new(EXTENDED_PAN_ID);
+    assert_ok!(children.push(persistent_child(PARENT, PARENT_SHORT, true)));
+    let mut security = FailingApsReplayStore { inner: ram, ..Default::default() };
+
+    let mut profile = profile();
+    let mut device = coordinator_device(&profile);
+    let node = node::Node::new(&mut device, &mut security, &mut profile);
+    let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
+        node,
+        PersistentChildren::new(CountingChildStore::with_table(children)),
+        tc_store.clone(),
+        &POLICY,
+        RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
+    ))
+    .with_test_gp_store();
+    assert_ok!(block_on(app.initialize()));
+    app.node_mut().device_mut().bdb_mut().attributes_mut().trust_center_admit_secured_rejoins = false;
+    app.node_mut().device_mut().mac_mut().clear_tx_history();
+    for (counter, status) in (1_u32..).zip([
+        ApsUpdateDeviceStatus::DeviceLeft,                  // keep the device, mark it
+        ApsUpdateDeviceStatus::DeviceLeft,                  // already departed: nothing changes
+        ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin, // denied by the strict policy
+        ApsUpdateDeviceStatus::DeviceLeft,                  // the router confirms the removal
+    ]) {
+        let mac = app.node_mut().device_mut().mac_mut();
+        mac.set_rx_delay_us(0);
+        mac.enqueue_rx(McpsDataIndication::new(
+            MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+            220,
+            update_device_frame(
+                ShortAddress::new(PARENT_SHORT),
+                PARENT,
+                PARENT_KEY,
+                DEPARTED,
+                ShortAddress::new(DEPARTED_SHORT),
+                counter,
+                status,
+            ),
+            false,
+            MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(PARENT_SHORT)),
+        ));
+        let events = assert_ok!(block_on(app.step()), "authenticated policy denial is not a fatal error");
+        assert!(events.iter().any(|event| matches!(event, StackEvent::ApsSecurityIndication(_))));
+        let mut markers = Vec::new();
+        assert_ok!(
+            app.node_mut()
+                .device_and_security_store_mut()
+                .1
+                .visit_departed_keys(&mut |departed| markers.push(departed.address))
+        );
+        if counter <= 2 {
+            let kept = *assert_some!(assert_some!(tc_store.state()).device(&DEPARTED), "{status:?} drops the device");
+            assert_eq!(
+                (kept.device.link_key, kept.device.parent_address, kept.device.short_address.get()),
+                (DEPARTED_KEY, [0; 8], 0xFFFF),
+                "{status:?} ({counter})"
+            );
+            assert!(!kept.removal_pending, "{status:?} ({counter})");
+            assert_eq!(assert_some!(app.trust_center().table().device(&DEPARTED)).link_key, DEPARTED_KEY);
+            assert_eq!(markers, [DEPARTED], "{status:?} ({counter})");
+        } else {
+            assert!(app.trust_center().table().device(&DEPARTED).is_none(), "{status:?} ({counter})");
+            assert!(assert_some!(tc_store.state()).device(&DEPARTED).is_none(), "{status:?} ({counter})");
+            assert_eq!(assert_some!(tc_store.state()).pending_unknown_removals(), []);
+            assert!(markers.is_empty(), "a removed device keeps its marker: {markers:?}");
+        }
+    }
+    assert_eq!(outbound_aps_ack_count(app.node().device().mac()), 4);
+    assert_eq!(
+        outbound_aps_command_counters(app.node().device().mac(), ApsCommandId::RemoveDevice, false).len(),
+        1,
+        "the denied rejoin submits one removal to the router"
+    );
+    drop(app);
+    assert_eq!(security.departed_commits, 1, "the repeated departure marks it once");
 }
 
 #[cfg(feature = "trust-center")]

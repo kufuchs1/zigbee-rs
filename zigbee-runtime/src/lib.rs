@@ -2083,6 +2083,16 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
     /// Abandons a staged NWK lifecycle transition whose persistence failed.
     fn abort_nwk_lifecycle_persistence(&mut self) { self.bdb.zdo_mut().nwk_mut().abort_lifecycle_persistence(); }
 
+    /// Abandon the durable commit of a security indication the Trust Center
+    /// could not apply: no replay floor, no APS ACK, so the sender's retry
+    /// delivers it again and other APS frames are processed again
+    /// ([`zigbee_aps::ApsLayer::abort_security_indication_persistence`]).
+    #[cfg(feature = "router")]
+    #[inline]
+    pub const fn abort_security_indication_persistence(&mut self) {
+        self.bdb.zdo_mut().aps_mut().abort_security_indication_persistence();
+    }
+
     /// Advance the event-driven unique Trust Center link-key exchange by one
     /// bounded step using the durable security store for persistence.
     ///

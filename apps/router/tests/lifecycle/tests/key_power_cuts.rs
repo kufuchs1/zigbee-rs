@@ -1,5 +1,6 @@
-//! Power cuts at every journal commit of a network-key rotation and of an
-//! initial-key completion.
+//! Power cuts at every journal commit of a network-key rotation, of an
+//! initial-key completion and (`ncp-capacity`) of a departure that keeps a
+//! secret key followed by the device's return.
 
 use super::*;
 
@@ -9,6 +10,29 @@ const CHILD: [u8; 8] = [0x76; 8];
 const MAX_POLL_US: u32 = 20_000_000;
 /// The short address of the sleepy child.
 const SHORT: u16 = 0x4376;
+
+/// The router child of the Trust Center that reports the departure and the
+/// return of [`DEPARTED`] under its own key.
+#[cfg(feature = "ncp-capacity")]
+const ROUTER: [u8; 8] = [0x52; 8];
+/// The link key of [`ROUTER`].
+#[cfg(feature = "ncp-capacity")]
+const ROUTER_KEY: [u8; 16] = [0x5B; 16];
+/// The short address of [`ROUTER`].
+#[cfg(feature = "ncp-capacity")]
+const ROUTER_SHORT: u16 = 0x4252;
+/// The device behind [`ROUTER`] that departs and returns.
+#[cfg(feature = "ncp-capacity")]
+const DEPARTED: [u8; 8] = [0x6E; 8];
+/// The secret (provisioned) link key of [`DEPARTED`].
+#[cfg(feature = "ncp-capacity")]
+const DEPARTED_KEY: [u8; 16] = [0x6F; 16];
+/// The short address of [`DEPARTED`] before it departs.
+#[cfg(feature = "ncp-capacity")]
+const DEPARTED_SHORT: u16 = 0x436E;
+/// The short address of [`DEPARTED`] after its return.
+#[cfg(feature = "ncp-capacity")]
+const RETURNED_SHORT: u16 = 0x446E;
 
 /// The journal commits the power cuts are placed at, in the order they
 /// happen.
@@ -98,6 +122,9 @@ where
     S: SecurityStateStore,
 {
     fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
+        if self.cuts.borrow_mut().before_commit(Journal::Departed) {
+            return Err(security_store::Error::Hardware);
+        }
         self.inner.commit_departed_key(departed)
     }
 
@@ -111,6 +138,9 @@ where
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
 
     fn retain_departed_keys(&mut self, retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, security_store::Error> {
+        if self.cuts.borrow_mut().before_commit(Journal::DepartedRetirement) {
+            return Err(security_store::Error::Hardware);
+        }
         self.inner.retain_departed_keys(retain)
     }
 
@@ -183,6 +213,10 @@ where
 enum Journal {
     /// The child table.
     Children,
+    /// A departure marker.
+    Departed,
+    /// The retirement of departure markers.
+    DepartedRetirement,
     /// An incoming replay floor.
     Replay,
     /// The security snapshot.
@@ -208,12 +242,15 @@ struct Stores {
 
 impl Stores {
     /// A commissioned coordinator with the sleepy child.
-    fn new() -> Self {
+    fn new() -> Self { Self::with_child(persistent_child(CHILD, SHORT, false)) }
+
+    /// A commissioned coordinator with the one child `child`.
+    fn with_child(child: PersistentChild) -> Self {
         let cuts = Rc::new(RefCell::new(Cuts::default()));
         let mut security = RamSecurityStateStore::new();
         assert_ok!(security.store(&commissioned_coordinator_state()));
         let mut children = PersistentChildTable::new(EXTENDED_PAN_ID);
-        assert_ok!(children.push(persistent_child(CHILD, SHORT, false)));
+        assert_ok!(children.push(child));
         Self {
             children: CutStore { cuts: Rc::clone(&cuts), inner: FaultChildStore::with_table(children) },
             security: CutStore { cuts: Rc::clone(&cuts), inner: security },
@@ -235,6 +272,20 @@ type CutApp<'app> = TrustCenterCoordinatorApp<
     TestSupervisor,
     NoDiagnostics,
 >;
+
+#[cfg(feature = "ncp-capacity")]
+#[test]
+fn a_kept_departure_and_its_return_recover_at_every_commit() {
+    let control = departure_cut(None);
+    assert!(control.contains(&Journal::TrustCenter), "the departure never commits the TC journal: {control:?}");
+    assert!(control.contains(&Journal::Departed), "the departure is never marked: {control:?}");
+    assert!(control.contains(&Journal::DepartedRetirement), "the marker is never retired: {control:?}");
+    assert!(!control.contains(&Journal::Tombstone), "a kept device is revoked: {control:?}");
+    assert!(control.len() <= 32, "keep the sweep bounded: {control:?}");
+    for index in 0..control.len() {
+        assert_eq!(departure_cut(Some(index)), assert_some!(control.get(..=index)), "cut {index}");
+    }
+}
 
 /// One boot of the Trust Center over `stores`.
 fn app<'app>(
@@ -283,12 +334,30 @@ fn assert_cut_rotation_state(
     Some(persisted)
 }
 
+/// Assert that [`DEPARTED`] is kept with its key, its location forgotten,
+/// and marked departed.
+#[cfg(feature = "ncp-capacity")]
+fn assert_departed_and_marked(app: &mut CutApp<'_>) {
+    assert_eq!(
+        departed_record(app),
+        (DEPARTED_KEY, [0; 8], 0xFFFF),
+        "the departure keeps the key and forgets the location"
+    );
+    assert_eq!(departure_markers(app).len(), 1, "the departure is not marked");
+}
+
 /// Assert that the network key went out to the polling child.
 fn assert_key_delivered(app: &CutApp<'_>) {
     assert!(
         app.node().device().mac().tx_history().iter().any(|frame| frame.indirect),
         "the key is not delivered on the poll"
     );
+}
+
+/// Assert that the return of [`DEPARTED`] retired its marker.
+#[cfg(feature = "ncp-capacity")]
+fn assert_marker_retired(app: &mut CutApp<'_>) {
+    assert!(departure_markers(app).is_empty(), "the return does not retire the marker");
 }
 
 /// Assert that the recovered rotation completed from `cut`.
@@ -357,6 +426,24 @@ fn cut_child_announcement(stores: &mut Stores, fail_at: Option<usize>) -> Vec<Jo
     trace
 }
 
+/// Run the departure and return with a power cut at `fail_at`; returns
+/// the journal trace.
+#[cfg(feature = "ncp-capacity")]
+fn cut_departure_and_return(stores: &mut Stores, fail_at: Option<usize>) -> Vec<Journal> {
+    let cuts = Rc::clone(&stores.cuts);
+    let mut test_profile = profile();
+    let mut device = coordinator_device(&test_profile);
+    let mut running = assert_some!(app(stores, &mut device, &mut test_profile));
+    assert_ok!(block_on(running.initialize()));
+    cuts.borrow_mut().arm(fail_at);
+    let result = depart_and_return(&mut running);
+    let trace = cuts.borrow_mut().finish(result);
+    let tc = take(running.trust_center_mut().store_mut());
+    drop(running);
+    stores.tc = tc;
+    trace
+}
+
 /// Run a sleepy network-key rotation with a power cut at `fail_at`, and
 /// assert what it left durable.
 fn cut_rotation(stores: &mut Stores, fail_at: Option<usize>) -> Option<CutRotation> {
@@ -376,6 +463,48 @@ fn cut_rotation(stores: &mut Stores, fail_at: Option<usize>) -> Option<CutRotati
     drop(running);
     stores.tc = tc;
     Some(CutRotation { initial, persisted, sent, trace })
+}
+
+/// [`DEPARTED`] departs (its marker committed) and returns with a secured
+/// rejoin (its marker retired), checked between the steps.
+#[cfg(feature = "ncp-capacity")]
+fn depart_and_return(app: &mut CutApp<'_>) -> Result<(), RouterAppError> {
+    router_reports(app, ApsUpdateDeviceStatus::DeviceLeft, DEPARTED_SHORT, 1)?;
+    assert_departed_and_marked(app);
+    router_reports(app, ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin, RETURNED_SHORT, 2)?;
+    block_on(app.step())?;
+    assert_marker_retired(app);
+    Ok(())
+}
+
+/// The link key, parent and short address of [`DEPARTED`] in the Trust
+/// Center journal of `app`.
+#[cfg(feature = "ncp-capacity")]
+fn departed_record(app: &mut CutApp<'_>) -> ([u8; 16], [u8; 8], u16) {
+    let state = assert_some!(assert_ok!(app.trust_center_mut().store_mut().load()));
+    let kept = assert_some!(state.device(&DEPARTED), "the device is not kept");
+    (kept.device.link_key, kept.device.parent_address, kept.device.short_address.get())
+}
+
+/// The journal trace of a departure and return with a power cut at
+/// `fail_at`, after checking the recovery.
+#[cfg(feature = "ncp-capacity")]
+fn departure_cut(fail_at: Option<usize>) -> Vec<Journal> {
+    let mut stores = Stores::with_child(persistent_child(ROUTER, ROUTER_SHORT, true));
+    provision_router_and_device(&mut stores);
+    let trace = cut_departure_and_return(&mut stores, fail_at);
+    recover_departure(&mut stores, fail_at);
+    trace
+}
+
+/// The departure markers in the security journal of `app`.
+#[cfg(feature = "ncp-capacity")]
+fn departure_markers(app: &mut CutApp<'_>) -> Vec<DepartedKey> {
+    let mut markers = Vec::new();
+    assert_ok!(app.node_mut().device_and_security_store_mut().1.visit_departed_keys(&mut |departed| {
+        markers.push(departed);
+    }));
+    markers
 }
 
 /// The journal trace of an initial-key completion with a power cut at
@@ -447,6 +576,30 @@ fn provision_pending_child(stores: &mut Stores) {
     stores.tc = tc;
 }
 
+/// The router child and the device behind it, both with secret keys, as
+/// the Trust Center journal holds them.
+#[cfg(feature = "ncp-capacity")]
+fn provision_router_and_device(stores: &mut Stores) {
+    let mut test_profile = profile();
+    let mut device = coordinator_device(&test_profile);
+    let mut running = assert_some!(app(stores, &mut device, &mut test_profile));
+    assert_ok!(block_on(running.initialize()));
+    assert_ok!(running.provision_trust_center_link_key(ROUTER, ROUTER_KEY));
+    assert_ok!(running.provision_trust_center_link_key(DEPARTED, DEPARTED_KEY));
+    let store = running.trust_center_mut().store_mut();
+    let mut snapshot = assert_some!(assert_ok!(store.load()));
+    let router = &mut assert_some!(snapshot.device_mut(&ROUTER)).device;
+    router.parent_address = LOCAL_IEEE;
+    router.short_address = ShortAddress::new(ROUTER_SHORT);
+    let departing = &mut assert_some!(snapshot.device_mut(&DEPARTED)).device;
+    departing.parent_address = ROUTER;
+    departing.short_address = ShortAddress::new(DEPARTED_SHORT);
+    assert_ok!(store.store(&snapshot));
+    let tc = take(store);
+    drop(running);
+    stores.tc = tc;
+}
+
 /// The child's `Device_annce` with the NWK frame counter `counter`, and one
 /// step.
 fn receive_announce(app: &mut CutApp<'_>, counter: u32) -> Result<(), RouterAppError> {
@@ -462,6 +615,42 @@ fn receive_announce(app: &mut CutApp<'_>, counter: u32) -> Result<(), RouterAppE
     let result = block_on(app.step()).map(|_| ());
     app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
     result
+}
+
+/// Restart after the cut at `fail_at`: the device is still kept with its
+/// key, at most one marker is left and none that names a device the Trust
+/// Center does not keep as departed (a stale one is dropped at start); the
+/// device's return then puts it back at its new location under its key and
+/// retires every marker.
+#[cfg(feature = "ncp-capacity")]
+fn recover_departure(stores: &mut Stores, fail_at: Option<usize>) {
+    let mut test_profile = profile();
+    let mut device = coordinator_device(&test_profile);
+    let mut recovered = assert_some!(app(stores, &mut device, &mut test_profile));
+    assert_ok!(block_on(recovered.initialize()));
+    let (key, parent, _) = departed_record(&mut recovered);
+    assert_eq!(key, DEPARTED_KEY, "cut {fail_at:?} loses the device's key");
+    let markers = departure_markers(&mut recovered);
+    assert!(markers.len() <= 1, "cut {fail_at:?} leaves {markers:?}");
+    for marker in &markers {
+        assert_eq!(marker.address, DEPARTED, "cut {fail_at:?}: a marker of another device");
+        assert_eq!(parent, [0; 8], "cut {fail_at:?}: a stale marker survives the start");
+        assert!(recovered.trust_center().keeps_departed_key(*marker), "cut {fail_at:?}: the marker is not restored");
+    }
+    assert_ok!(router_reports(&mut recovered, ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin, RETURNED_SHORT, 3));
+    assert_ok!(block_on(recovered.step()));
+    assert_eq!(
+        departed_record(&mut recovered),
+        (DEPARTED_KEY, ROUTER, RETURNED_SHORT),
+        "cut {fail_at:?}: the device is not back under its key"
+    );
+    assert!(departure_markers(&mut recovered).is_empty(), "cut {fail_at:?}: a marker outlives the return");
+    assert_eq!(
+        assert_some!(recovered.node().device().aps().security().find_key(&DEPARTED, ApsKeyType::TrustCenterLinkKey))
+            .key,
+        DEPARTED_KEY,
+        "cut {fail_at:?}: the APS key is not the kept key"
+    );
 }
 
 /// Restart after the cut: the intent survives exactly when the cut came
@@ -542,6 +731,37 @@ fn rotation_cut(fail_at: Option<usize>) -> Vec<Journal> {
     let cut = assert_some!(cut_rotation(&mut stores, fail_at));
     recover_rotation(&mut stores, &cut, fail_at);
     cut.trace
+}
+
+/// An Update-Device of `status` about [`DEPARTED`] at `short` from
+/// [`ROUTER`] under its key with the APS counter `counter`, and one step.
+#[cfg(feature = "ncp-capacity")]
+fn router_reports(
+    app: &mut CutApp<'_>,
+    status: ApsUpdateDeviceStatus,
+    short: u16,
+    counter: u32,
+) -> Result<(), RouterAppError> {
+    let mac = app.node_mut().device_mut().mac_mut();
+    mac.set_rx_delay_us(0);
+    mac.enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::COORDINATOR),
+        210,
+        update_device_frame(
+            ShortAddress::new(ROUTER_SHORT),
+            ROUTER,
+            ROUTER_KEY,
+            DEPARTED,
+            ShortAddress::new(short),
+            counter,
+            status,
+        ),
+        false,
+        MacAddress::Short(PanId::new(PAN_ID), ShortAddress::new(ROUTER_SHORT)),
+    ));
+    let result = block_on(app.step()).map(|_| ());
+    app.node_mut().device_mut().mac_mut().set_rx_delay_us(u32::MAX);
+    result
 }
 
 #[test]

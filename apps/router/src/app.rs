@@ -3072,17 +3072,20 @@ where
                 if let Err(error) =
                     self.trust_center.handle_indication(self.coordinator.node_mut().device_mut(), indication).await
                 {
+                    // Nothing of it is durable: abandon it (no replay floor,
+                    // no ACK), so the sender's APS retry (or the regenerated
+                    // local departure) delivers it again. Left open, the APS
+                    // layer would drop every later frame until a reboot.
                     self.coordinator.core.pending_commits.security_indication = false;
+                    self.coordinator.node_mut().device_mut().abort_security_indication_persistence();
                     return Err(error.into());
                 }
-                if let Err(error) = self.service_trust_center_replay_retirements() {
-                    self.coordinator.core.pending_commits.security_indication = false;
-                    return Err(error);
-                }
-                if let Err(error) = self.stage_pending_trust_center_child_removal() {
-                    self.coordinator.core.pending_commits.security_indication = false;
-                    return Err(error);
-                }
+                // The Trust Center journal holds it: a failed retirement or
+                // removal staging leaves its durable commit open, so the next
+                // step retries the retirement before it commits the replay
+                // floor and sends the ACK.
+                self.service_trust_center_replay_retirements()?;
+                self.stage_pending_trust_center_child_removal()?;
                 self.pending_local_child_departure_completion = local_child_departure;
                 self.complete_pending_security_indication_durability().await?;
             }

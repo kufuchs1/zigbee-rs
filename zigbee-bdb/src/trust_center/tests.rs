@@ -938,12 +938,12 @@ fn verifying_the_current_key_again_keeps_its_origin() {
 }
 
 /// A departed device kept with its unique key comes back only under the
-/// rules of any device the table holds a key for: a Trust Center rejoin is
-/// refused while neither joining nor rejoins are allowed, and admitted
-/// otherwise under the key it kept (never the global key); a secured rejoin
-/// needs the rejoin policy like that of any device whose admission is not
-/// complete; a MAC association (a factory-new device) falls back to the
-/// global key.
+/// rules of a device whose admission is not complete, which are stricter
+/// than those of a device that never left: a Trust Center rejoin is refused
+/// without the rejoin policy, also while joining is open, and admitted with
+/// it under the key it kept (never the global key); a secured rejoin needs
+/// the secured-rejoin or the rejoin policy; a MAC association (a factory-new
+/// device) falls back to the global key.
 #[test]
 fn a_departed_device_rejoins_only_under_the_rejoin_rules_and_its_own_key() {
     let unique = [0x6D; 16];
@@ -969,6 +969,17 @@ fn a_departed_device_rejoins_only_under_the_rejoin_rules_and_its_own_key() {
         Action::RejectedWithoutCommand { device_address: DEVICE }
     );
     assert_eq!(assert_some!(refused.device(&DEVICE)).parent_address, [0; 8], "still departed");
+    // Open joining admits new devices, not the Trust Center rejoin of a
+    // departed one: only the rejoin policy does.
+    let joining = Policy { allow_joins: true, ..closed };
+    assert_eq!(
+        assert_ok!(
+            refused.handle_update_device(joining, update(ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin))
+        ),
+        Action::RejectedWithoutCommand { device_address: DEVICE }
+    );
+    let still = *assert_some!(refused.device(&DEVICE));
+    assert_eq!((still.parent_address, still.link_key), ([0; 8], unique), "still departed with its key");
     assert_eq!(
         assert_ok!(refused.handle_update_device(closed, update(ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin))),
         Action::RemoveDevice {

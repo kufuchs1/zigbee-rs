@@ -734,6 +734,21 @@ struct SecuredPayload<'frame> {
 // The first `impl` block of `ApsLayer` (this module is declared first): the
 // later blocks of the other services expect `multiple_inherent_impl`.
 impl<M: MacDriver> ApsLayer<M> {
+    /// Abandon the durable commit of a security indication the upper layer
+    /// could not apply. Its replay floor is dropped uncommitted and its
+    /// acknowledgement is not sent (while the commit was open no other frame
+    /// was processed, so the pending acknowledgement is this frame's): the
+    /// sender's APS retry is accepted and dispatched again, as the only way
+    /// the indication can still be applied, and other frames are processed
+    /// again meanwhile instead of being dropped until a reboot.
+    #[cfg(feature = "router")]
+    #[inline]
+    pub const fn abort_security_indication_persistence(&mut self) {
+        self.pending_security_indication_replay = None;
+        self.pending_security_indication_persistence = false;
+        self.pending_aps_ack = None;
+    }
+
     /// Accept an incoming data frame for delivery and queue the
     /// acknowledgement it asked for.
     ///
@@ -5472,6 +5487,45 @@ mod tests {
             &mut scratch,
         );
         assert_eq!(supplied.take_pending_security_indication(), expected(UPDATE_ORIGINATOR));
+    }
+
+    /// An indication whose durable commit is open blocks every later frame;
+    /// abandoning it (the upper layer could not apply it) clears the block
+    /// and its acknowledgement, so the next frame is dispatched again.
+    #[test]
+    #[cfg(feature = "router")]
+    fn an_abandoned_security_indication_unblocks_reception() {
+        let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
+        aps.nwk_mut().update_neighbor_address(ShortAddress::new(0x4455), UPDATE_ORIGINATOR);
+        let mut command = [0_u8; 12];
+        command[0] = u8::from(ApsCommandId::UpdateDevice);
+        command[1..9].copy_from_slice(&CHILD_IEEE);
+        command[9..11].copy_from_slice(&CHILD_SHORT.get().to_le_bytes());
+        command[11] = u8::from(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
+        let mut scratch = ApsFrameBuffer::new();
+        let first = assert_some!(unsecured_command_frame(&command, 1));
+        let second = assert_some!(unsecured_command_frame(&command, 2));
+        let third = assert_some!(unsecured_command_frame(&command, 3));
+        let mut receive = |layer: &mut ApsLayer<_>, frame: &[u8]| {
+            layer.process_incoming_aps_frame(
+                frame,
+                ShortAddress::new(0x4455),
+                ShortAddress::COORDINATOR,
+                200,
+                IncomingNwkSecurity::new(true, Some(UPDATE_RELAY)),
+                &mut scratch,
+            );
+            layer.take_pending_security_indication().is_some()
+        };
+
+        assert!(receive(&mut aps, &first));
+        assert!(aps.security_indication_persistence_pending());
+        assert!(!receive(&mut aps, &second), "a frame is taken while the commit is open");
+        aps.abort_security_indication_persistence();
+        assert!(!aps.security_indication_persistence_pending());
+        assert!(aps.pending_aps_ack.is_none(), "an abandoned indication is acknowledged");
+        assert!(receive(&mut aps, &third), "reception stays blocked after the abandon");
     }
 
     #[test]
