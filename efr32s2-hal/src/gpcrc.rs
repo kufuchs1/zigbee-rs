@@ -5,8 +5,10 @@
 //! `nv_crc`) and the CRC-CCITT of the host link (polynomial `0x1021`, not
 //! reflected, initial value `0xFFFF`: the ASH frames of UG101). Both are
 //! offered as streaming functions with the signature of the table CRCs they
-//! stand in for ([`crc32_update`], [`crc16_ccitt_update`]), which the image
-//! installs as hooks; the host tests and the simulator keep the tables.
+//! are checked against (`Gpcrc::crc32_hook`, `Gpcrc::crc16_ccitt_hook`, on
+//! the target),
+//! which the image installs as hooks; the host tests and the simulator keep
+//! the tables.
 //!
 //! # The unit
 //!
@@ -18,47 +20,53 @@
 //! `DATA`). The CCITT CRC runs on the same register mirrored: the bits of
 //! every input byte reversed (`CTRL.BITREVERSE`), the polynomial bit-reversed
 //! in `POLY` (`0x8408`, as GSDK's `GPCRC_Init` writes it), the running value
-//! bit-reversed into `INIT` and out of `DATAREV`. Words go in through
-//! `INPUTDATA` (least significant byte first, which is the order of the
-//! bytes in memory), the tail through `INPUTDATABYTE`.
+//! bit-reversed into `INIT` and out of `DATAREV`. Every byte goes in through
+//! `INPUTDATABYTE`.
 //!
 //! # The self-test
 //!
 //! [`Gpcrc::take`] checks both CRCs against known answers before anything
 //! uses the unit: zlib's and CCITT's check values (`"123456789"`), erased
 //! flash (2 036 bytes of `0xFF`, a child or APS record's covered bytes),
-//! zeros, a byte ramp, ASH reference frames, and a streamed split. It tries
-//! word input first and byte input if that fails; if neither reproduces
-//! every answer, the unit is never used and both hooks answer `None` for the
-//! whole run, so the callers keep their tables. The image checks the unit
-//! against its own tables as well before it installs the hooks.
+//! zeros, a byte ramp, ASH reference frames, and a streamed split. A unit
+//! that misses one answer is refused ([`Error::Mismatch`]) and never used:
+//! nothing in this driver stands in for it, and the image decides what a
+//! refused unit means (the PMG24 NCP records a fatal reset; only an image
+//! built to keep the tables, PMG24's feature `table-crc`, never takes the
+//! unit). There is one input path, every byte through `INPUTDATABYTE` (as
+//! GSDK's bootloader feeds it, `btl_crc32.c`), so no second path is tried
+//! when the first fails.
 //!
 //! # Ownership
 //!
-//! The unit is shared by the two CRCs, which never run at the same time:
-//! both are computed in thread mode only (the NV journals inside the
-//! stack's step, the ASH codec in the host-link service), and each call
-//! programs the whole configuration, feeds its bytes and reads the result
-//! before it returns, keeping no state in the unit between calls. A call
-//! from an interrupt handler, a nested call or a short input (where the
-//! table is as cheap) gets `None`, and the caller uses its table; no
-//! interrupt handler uses the unit, so no handler can corrupt a CRC in
-//! progress.
+//! The hooks exist only on the token of a unit that passed the self-test
+//! (`Gpcrc::crc32_hook`, `Gpcrc::crc16_ccitt_hook`): no CRC reaches the
+//! unit before [`Gpcrc::take`] succeeded. The unit is shared by the two
+//! CRCs, which never run at the same time: both are computed in thread mode
+//! only (the NV journals inside the stack's step, the ASH codec in the
+//! host-link service), and each call programs the whole configuration,
+//! feeds its bytes and reads the result before it returns, keeping no state
+//! in the unit between calls. Thread mode is never preempted by another
+//! user of the unit: a hook called from an interrupt or exception handler
+//! panics before it touches the unit (a broken rule, which the image
+//! records as a fatal reset), so no handler can corrupt a CRC in progress
+//! and no call is ever answered by a table instead.
 //!
 //! # Cost
 //!
-//! Estimated from the bus, not measured on the dongle: a word store to the
-//! unit plus its load from RAM and the loop take about 6 cycles per 4
-//! bytes (1.5 cycles per byte), a byte about 4 cycles, against about 11
-//! cycles per byte for the 256-entry tables (measured in an emulator,
-//! `zigbee-runtime` `nv_crc`); each call adds about 30 cycles of set-up.
+//! Estimated from the bus, not measured on the dongle: a byte store to the
+//! unit plus its load from RAM and the loop take about 4 cycles, against
+//! about 11 cycles per byte for the 256-entry tables (measured in an
+//! emulator, `zigbee-runtime` `nv_crc`); each call adds about 30 cycles of
+//! set-up, which on the 1- to 3-byte ASH control frames costs a few dozen
+//! cycles more than the table would.
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use crate::{chip::BusClock, clock::enable_bus};
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use core::{
     ptr,
-    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use cortex_m::peripheral::{SCB, scb::VectActive};
@@ -82,8 +90,8 @@ const INIT: u32 = 0x10;
 /// `GPCRC_POLY`.
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const POLY: u32 = 0x14;
-/// `GPCRC_INPUTDATA`: 32 bits.
-#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
+/// `GPCRC_INPUTDATA`: 32 bits (never written: [`INPUTDATABYTE`] only).
+#[cfg(test)]
 const INPUTDATA: u32 = 0x18;
 /// `GPCRC_INPUTDATABYTE`: 8 bits.
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
@@ -111,36 +119,12 @@ const CMD_INIT: u32 = 1;
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const CCITT_POLY_REVERSED: u32 = 0x8408;
 
-/// Inputs shorter than this go to the caller's table.
-///
-/// The unit's set-up (about 30 cycles) costs as much as the table on a few
-/// bytes. ASH's short control frames stay on the table; data frames and NV
-/// records take the unit.
-pub const MIN_LEN: usize = 16;
-
 /// The running value a CRC-32 starts from (zlib: `!crc32_update(INIT,
 /// data)` is the CRC).
 pub const CRC32_INIT: u32 = 0xFFFF_FFFF;
 /// The running value a CRC-CCITT starts from (ASH).
 pub const CRC16_INIT: u16 = 0xFFFF;
 
-/// [`FEED`]: the unit was not taken, or failed its self-test.
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-const FEED_NONE: u8 = 0;
-/// [`FEED`]: words through `INPUTDATA`, the tail as bytes.
-#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
-const FEED_WORDS: u8 = 1;
-/// [`FEED`]: every byte through `INPUTDATABYTE`.
-#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
-const FEED_BYTES: u8 = 2;
-
-/// How the unit takes its input, once [`Gpcrc::take`] passed; never
-/// changes after that.
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-static FEED: AtomicU8 = AtomicU8::new(FEED_NONE);
-/// A call is using the unit (a nested call takes the table).
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-static BUSY: AtomicBool = AtomicBool::new(false);
 /// Set by the first [`Gpcrc::take`]; never cleared.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -163,12 +147,15 @@ const RAMP: [u8; 256] = ramp();
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 const ERASED: (usize, u32, u16) = (2_036, 0xEE24_012E, 0x33BB);
 
-/// Why the unit is not used.
+/// Why the unit cannot be taken.
+///
+/// None of them leaves a substitute behind: the caller has no unit, and
+/// what that means is the image's decision (the PMG24 NCP resets with a
+/// fatal reason of its own).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// The unit computed a wrong answer in its self-test, with word and with
-    /// byte input: the tables stay in use.
+    /// The unit computed a wrong answer in its self-test.
     Mismatch,
     /// The unit was taken before.
     Taken,
@@ -176,13 +163,18 @@ pub enum Error {
     Unavailable,
 }
 
-/// The unit, after its self-test passed: the hooks [`crc32_update`] and
-/// [`crc16_ccitt_update`] use it from then on.
+/// The unit, after its self-test passed: the only way to its hooks
+/// (`Gpcrc::crc32_hook`, `Gpcrc::crc16_ccitt_hook`, on the target).
 #[derive(Debug)]
 pub struct Gpcrc {
     /// Keeps the token from being built outside the crate.
     _private: (),
 }
+
+/// A CRC-CCITT hook: the running value continued over the bytes.
+pub type Crc16Hook = fn(u16, &[u8]) -> u16;
+/// A CRC-32 hook: the running value continued over the bytes.
+pub type Crc32Hook = fn(u32, &[u8]) -> u32;
 
 /// The registers of the unit (the target's MMIO, or a model in the host
 /// tests).
@@ -198,13 +190,11 @@ trait Bus {
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 struct Mmio;
 
-/// The unit with its input mode.
+/// The unit behind its registers.
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
 struct Engine<B> {
     /// The registers.
-    bus:  B,
-    /// [`FEED_WORDS`] or [`FEED_BYTES`].
-    feed: u8,
+    bus: B,
 }
 
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
@@ -232,13 +222,9 @@ where
         self.bus.read(DATA)
     }
 
-    /// Feed `data` in the engine's input mode.
+    /// Feed `data`, byte by byte.
     fn input(&mut self, data: &[u8]) {
-        let (words, tail) = if self.feed == FEED_WORDS { data.as_chunks::<4>() } else { (&[][..], data) };
-        for word in words {
-            self.bus.write(INPUTDATA, u32::from_le_bytes(*word));
-        }
-        for byte in tail {
+        for byte in data {
             self.bus.write(INPUTDATABYTE, u32::from(*byte));
         }
     }
@@ -272,9 +258,9 @@ where
 impl Bus for Mmio {
     fn read(&mut self, offset: u32) -> u32 {
         let address = ptr::with_exposed_provenance::<u32>(BASE.strict_add(offset).saturating_cast());
-        // SAFETY: a GPCRC register (mapped, its clock runs); only the call
-        // that holds `BUSY`, or the self-test before any call, touches the
-        // unit.
+        // SAFETY: a GPCRC register (mapped, its clock runs); only the
+        // self-test, then thread-mode calls that never overlap (`unit`),
+        // touch the unit.
         unsafe { address.read_volatile() }
     }
 
@@ -286,15 +272,33 @@ impl Bus for Mmio {
 }
 
 impl Gpcrc {
-    /// Take the unit: enable its clock, run the self-test (module
-    /// documentation) with word input, then with byte input, and keep the
-    /// first that passes for the run.
+    /// The CRC-CCITT hook (polynomial `0x1021`, not reflected; ASH starts
+    /// from [`CRC16_INIT`]): continue the running value `crc` over `data` on
+    /// the unit, for every length. Panics as [`Gpcrc::crc32_hook`]'s.
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    #[inline]
+    #[must_use = "the hook is only returned"]
+    pub const fn crc16_ccitt_hook(&self) -> Crc16Hook { crc16_ccitt_update }
+
+    /// The CRC-32 hook: continue the running value `crc` over `data` on the
+    /// unit, for every length.
+    ///
+    /// IEEE 802.3, reflected, as zlib: `!hook(CRC32_INIT, data)` is zlib's
+    /// CRC. The hook panics when it is called from an interrupt or exception
+    /// handler (module documentation, "Ownership").
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    #[inline]
+    #[must_use = "the hook is only returned"]
+    pub const fn crc32_hook(&self) -> Crc32Hook { crc32_update }
+
+    /// Take the unit: enable its clock and run the self-test (module
+    /// documentation).
     ///
     /// # Errors
     ///
     /// [`Error::Taken`] after the first call, [`Error::Mismatch`] when the
-    /// unit fails its self-test with both input modes (the hooks then answer
-    /// `None` for the whole run).
+    /// unit misses a known answer. Either way the caller has no unit and no
+    /// hook; nothing stands in for it.
     #[cfg(all(target_arch = "arm", target_os = "none"))]
     #[inline]
     pub fn take() -> Result<Self, Error> {
@@ -302,9 +306,7 @@ impl Gpcrc {
             return Err(Error::Taken);
         }
         enable_bus(BusClock::GPCRC);
-        let feed = start(Mmio).ok_or(Error::Mismatch)?;
-        FEED.store(feed, Ordering::Release);
-        Ok(Self { _private: () })
+        if start(Mmio) { Ok(Self { _private: () }) } else { Err(Error::Mismatch) }
     }
 
     /// Host build: there is no unit.
@@ -317,66 +319,41 @@ impl Gpcrc {
     pub const fn take() -> Result<Self, Error> { Err(Error::Unavailable) }
 }
 
-/// Enable the unit behind `bus` and find the input mode that passes the
-/// self-test (`None`: neither does).
+/// Enable the unit behind `bus` and run the self-test: whether every known
+/// answer of both CRCs comes out.
 #[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
-fn start<B>(mut bus: B) -> Option<u8>
+fn start<B>(mut bus: B) -> bool
 where
     B: Bus,
 {
     bus.write(EN, EN_EN);
-    let mut engine = Engine { bus, feed: FEED_WORDS };
-    [FEED_WORDS, FEED_BYTES].into_iter().find(|&feed| {
-        engine.feed = feed;
-        engine.passes()
-    })
+    Engine { bus }.passes()
 }
 
-/// Continue the CRC-32 running value `crc` over `data` on the unit.
+/// [`Gpcrc::crc32_hook`].
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(never)]
+fn crc32_update(crc: u32, data: &[u8]) -> u32 { unit().crc32(crc, data) }
+
+/// [`Gpcrc::crc16_ccitt_hook`].
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[inline(never)]
+fn crc16_ccitt_update(crc: u16, data: &[u8]) -> u16 { unit().crc16(crc, data) }
+
+/// The unit for one call, in thread mode only.
 ///
-/// IEEE 802.3, reflected, as zlib: `!crc32_update(CRC32_INIT, data)` is
-/// zlib's CRC. `None` when the caller must use its table: the unit is not
-/// taken or failed its self-test, the call comes from an interrupt handler
-/// or while another call uses the unit, or `data` is shorter than
-/// [`MIN_LEN`].
+/// Only a hook reaches here, and a hook exists only after the self-test
+/// passed ([`Gpcrc::take`]). Thread mode is never preempted by another user
+/// of the unit, so the call has it to itself; a call from a handler is a
+/// broken rule and panics before it touches the unit, instead of handing
+/// the CRC to a table.
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-#[inline]
-#[must_use = "the checksum is only computed"]
-pub fn crc32_update(crc: u32, data: &[u8]) -> Option<u32> { with_unit(data, |engine| engine.crc32(crc, data)) }
-
-/// Host build: there is no unit; the caller uses its table.
-#[cfg(not(all(target_arch = "arm", target_os = "none")))]
-#[inline]
-#[must_use = "the checksum is only computed"]
-pub const fn crc32_update(_crc: u32, _data: &[u8]) -> Option<u32> { None }
-
-/// Continue the CRC-CCITT (polynomial `0x1021`, not reflected; ASH starts
-/// from [`CRC16_INIT`]) running value `crc` over `data` on the unit. `None`
-/// as for [`crc32_update`].
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-#[inline]
-#[must_use = "the checksum is only computed"]
-pub fn crc16_ccitt_update(crc: u16, data: &[u8]) -> Option<u16> { with_unit(data, |engine| engine.crc16(crc, data)) }
-
-/// Host build: there is no unit; the caller uses its table.
-#[cfg(not(all(target_arch = "arm", target_os = "none")))]
-#[inline]
-#[must_use = "the checksum is only computed"]
-pub const fn crc16_ccitt_update(_crc: u16, _data: &[u8]) -> Option<u16> { None }
-
-/// Run `compute` on the unit for `data` if the module's rules allow it.
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-fn with_unit<T>(data: &[u8], compute: impl FnOnce(&mut Engine<Mmio>) -> T) -> Option<T> {
-    let feed = FEED.load(Ordering::Acquire);
-    if feed == FEED_NONE || data.len() < MIN_LEN || SCB::vect_active() != VectActive::ThreadMode {
-        return None;
-    }
-    if BUSY.swap(true, Ordering::Acquire) {
-        return None;
-    }
-    let result = compute(&mut Engine { bus: Mmio, feed });
-    BUSY.store(false, Ordering::Release);
-    Some(result)
+fn unit() -> Engine<Mmio> {
+    assert!(
+        SCB::vect_active() == VectActive::ThreadMode,
+        "the GPCRC is used from thread mode only (efr32s2_hal::gpcrc, Ownership)"
+    );
+    Engine { bus: Mmio }
 }
 
 /// Bytes 0..=255.

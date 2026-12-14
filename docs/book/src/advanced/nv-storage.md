@@ -28,6 +28,15 @@ Each record has a version, generation, CRC, read-back verification, and a
 commit marker written last. The scanner tolerates erased, torn, corrupt, and
 unknown-version slots and selects the newest valid generation.
 
+Every journal's CRC is zlib's CRC-32 (`zigbee_runtime::nv_crc`), through a
+256-entry table or, on a platform that installs one at start-up, a hardware
+CRC engine (`nv_crc::install`; the EFR32MG24's GPCRC). An installed engine
+computes every CRC; no table answers in its place. A record about to be
+written gets the table's CRC, which the engine must compute alike: an
+engine that disagrees ends the run through its `disagreed` hook (the PMG24
+NCP records a fatal reset) before the record is written, so no record
+reaches flash that a table-only image could not read.
+
 Outgoing counters are reserved ahead in durable storage, in blocks of
 `FRAME_COUNTER_RESERVATION_SIZE` (`0x400`, `zigbee-bdb`). After a crash, the
 runtime resumes above the reservation rather than reusing a secured frame

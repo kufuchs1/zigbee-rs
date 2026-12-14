@@ -21,8 +21,6 @@ use super::{
     EN_EN,
     ERASED,
     Engine,
-    FEED_BYTES,
-    FEED_WORDS,
     INIT,
     INPUTDATA,
     INPUTDATABYTE,
@@ -37,14 +35,13 @@ use core::iter;
 /// self-test must catch.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quirk {
-    /// `CTRL.BITREVERSE` has no effect: the CCITT CRC is wrong in either
-    /// input mode.
+    /// `INPUTDATABYTE` shifts the byte with its lowest bit flipped, while
+    /// `INPUTDATA` works: the input path the driver uses is broken.
+    ByteInputBroken,
+    /// `CTRL.BITREVERSE` has no effect: the CCITT CRC is wrong.
     NoBitReverse,
     /// As documented.
     None,
-    /// `INPUTDATA` takes its bytes most significant first: word input is
-    /// wrong, byte input right.
-    WordsBigEndian,
 }
 
 /// The unit: a 32- or 16-bit reflected register.
@@ -63,13 +60,15 @@ struct Model {
     unexpected: usize,
     /// The running value.
     value:      u32,
+    /// Writes to `INPUTDATA`, the word input the driver never uses.
+    word_input: usize,
     /// Register writes so far.
     writes:     usize,
 }
 
 impl Model {
     const fn new(quirk: Quirk) -> Self {
-        Self { ctrl: 0, enabled: false, init: 0, poly: 0, quirk, unexpected: 0, value: 0, writes: 0 }
+        Self { ctrl: 0, enabled: false, init: 0, poly: 0, quirk, unexpected: 0, value: 0, word_input: 0, writes: 0 }
     }
 
     /// Shift `byte` through the register, least significant bit first.
@@ -115,14 +114,14 @@ impl Bus for &mut Model {
                 self.value = self.init & mask;
             },
             INPUTDATA => {
-                let bytes = if self.quirk == Quirk::WordsBigEndian { value.to_be_bytes() } else { value.to_le_bytes() };
-                for byte in bytes {
+                self.word_input = self.word_input.strict_add(1);
+                for byte in value.to_le_bytes() {
                     self.shift(byte);
                 }
             },
             INPUTDATABYTE => {
                 let [byte, ..] = value.to_le_bytes();
-                self.shift(byte);
+                self.shift(if self.quirk == Quirk::ByteInputBroken { byte ^ 1 } else { byte });
             },
             _ => self.unexpected = self.unexpected.strict_add(1),
         }
@@ -181,55 +180,57 @@ fn the_known_answers_are_zlib_and_ccitt() {
 }
 
 #[test]
-fn a_unit_as_documented_passes_with_word_input() {
+fn a_unit_as_documented_passes_on_byte_input_alone() {
     let mut model = Model::new(Quirk::None);
-    assert_eq!(start(&mut model), Some(FEED_WORDS));
+    assert!(start(&mut model));
     assert!(model.enabled);
+    assert_eq!(model.word_input, 0, "the self-test never writes INPUTDATA");
+    assert_eq!(model.unexpected, 0, "only the unit's registers");
+}
+
+/// A unit whose byte input is broken fails, even though its word input
+/// would pass: there is one input path, and no second one is tried when it
+/// fails (an earlier driver tried word input, then byte input, and kept
+/// whichever passed, silently).
+#[test]
+fn a_broken_input_path_is_not_replaced_by_another() {
+    let mut model = Model::new(Quirk::ByteInputBroken);
+    assert!(!start(&mut model), "the unit is refused");
+    assert_eq!(model.word_input, 0, "word input is never tried");
 }
 
 #[test]
-fn word_input_in_the_wrong_order_falls_back_to_bytes() {
-    let mut model = Model::new(Quirk::WordsBigEndian);
-    assert_eq!(start(&mut model), Some(FEED_BYTES));
-    // And the byte mode computes both CRCs right.
-    let data = noise(777, 7);
-    let mut engine = Engine { bus: &mut model, feed: FEED_BYTES };
-    assert_eq!(engine.crc32(CRC32_INIT, &data), zlib_update(CRC32_INIT, &data));
-    assert_eq!(engine.crc16(CRC16_INIT, &data), ccitt_update(CRC16_INIT, &data));
-}
-
-#[test]
-fn a_unit_that_computes_a_wrong_crc_is_never_used() {
+fn a_unit_that_computes_a_wrong_crc_is_refused() {
     let mut model = Model::new(Quirk::NoBitReverse);
-    assert_eq!(start(&mut model), None, "the tables stay in use");
+    assert!(!start(&mut model), "nothing stands in for it");
 }
 
 /// Every length up to a 4 KiB Trust Center slot plus a little, at every
 /// alignment of the start, on random data, erased flash and zeros: the
-/// unit's CRCs are zlib's and UG101's bit for bit, in both input modes.
+/// unit's CRCs are zlib's and UG101's bit for bit, the 1- to 3-byte ASH
+/// control frames included (the unit computes every length).
 #[test]
 fn both_crcs_are_bit_identical_to_the_references_on_every_length() {
     let random = noise(4200, 0x1234_5678);
-    for feed in [FEED_WORDS, FEED_BYTES] {
-        let mut model = Model::new(Quirk::None);
-        assert!(start(&mut model).is_some());
-        let mut engine = Engine { bus: &mut model, feed };
-        for len in (0..=300).chain([1012, 2036, 2048, 4084, 4096]) {
-            for offset in 0..4_usize {
-                let data = random.get(offset..offset.strict_add(len)).unwrap_or_default();
-                assert_eq!(engine.crc32(CRC32_INIT, data), zlib_update(CRC32_INIT, data), "CRC-32, {len} at +{offset}");
-                assert_eq!(engine.crc16(CRC16_INIT, data), ccitt_update(CRC16_INIT, data), "CCITT, {len} at +{offset}");
-            }
-        }
-        for fill in [0x00_u8, 0xFF, 0x7E] {
-            let data = alloc::vec![fill; 4096];
-            for len in [1, 3, 16, 259, 2036, 4084] {
-                let covered = data.get(..len).unwrap_or_default();
-                assert_eq!(engine.crc32(CRC32_INIT, covered), zlib_update(CRC32_INIT, covered));
-                assert_eq!(engine.crc16(CRC16_INIT, covered), ccitt_update(CRC16_INIT, covered));
-            }
+    let mut model = Model::new(Quirk::None);
+    assert!(start(&mut model));
+    let mut engine = Engine { bus: &mut model };
+    for len in (0..=300).chain([1012, 2036, 2048, 4084, 4096]) {
+        for offset in 0..4_usize {
+            let data = random.get(offset..offset.strict_add(len)).unwrap_or_default();
+            assert_eq!(engine.crc32(CRC32_INIT, data), zlib_update(CRC32_INIT, data), "CRC-32, {len} at +{offset}");
+            assert_eq!(engine.crc16(CRC16_INIT, data), ccitt_update(CRC16_INIT, data), "CCITT, {len} at +{offset}");
         }
     }
+    for fill in [0x00_u8, 0xFF, 0x7E] {
+        let data = alloc::vec![fill; 4096];
+        for len in [1, 3, 16, 259, 2036, 4084] {
+            let covered = data.get(..len).unwrap_or_default();
+            assert_eq!(engine.crc32(CRC32_INIT, covered), zlib_update(CRC32_INIT, covered));
+            assert_eq!(engine.crc16(CRC16_INIT, covered), ccitt_update(CRC16_INIT, covered));
+        }
+    }
+    assert_eq!(model.word_input, 0, "byte input only");
 }
 
 /// The running value carries over any split, and the two CRCs interleave
@@ -238,8 +239,8 @@ fn both_crcs_are_bit_identical_to_the_references_on_every_length() {
 fn streaming_and_interleaving_keep_both_crcs_exact() {
     let data = noise(5000, 0xCAFE_F00D);
     let mut model = Model::new(Quirk::None);
-    assert!(start(&mut model).is_some());
-    let mut engine = Engine { bus: &mut model, feed: FEED_WORDS };
+    assert!(start(&mut model));
+    let mut engine = Engine { bus: &mut model };
     for split in [0, 1, 3, 5, 1234, 4084, 4999, 5000] {
         let (head, tail) = data.split_at(split);
         let crc32 = engine.crc32(CRC32_INIT, head);
@@ -250,22 +251,20 @@ fn streaming_and_interleaving_keep_both_crcs_exact() {
     }
 }
 
-/// Word input writes the unit about a quarter as often as byte input.
+/// One write per byte after the three set-up writes.
 #[test]
-fn word_input_writes_a_word_per_four_bytes() {
+fn byte_input_writes_each_byte_once() {
     let data = noise(2036, 3);
     let mut model = Model::new(Quirk::None);
-    assert!(start(&mut model).is_some());
+    assert!(start(&mut model));
     let before = model.writes;
-    let _crc = Engine { bus: &mut model, feed: FEED_WORDS }.crc32(CRC32_INIT, &data);
-    assert_eq!(model.writes.strict_sub(before), 3 + 509, "set-up plus one write per word (2036 = 4 x 509)");
+    let _crc = Engine { bus: &mut model }.crc32(CRC32_INIT, &data);
+    assert_eq!(model.writes.strict_sub(before), 3 + 2036, "set-up plus one write per byte");
     assert_eq!(model.unexpected, 0, "only the unit's registers");
 }
 
-/// Host build: the hooks always hand the CRC back to the tables.
+/// Host build: there is no unit, so there is no token and no hook.
 #[test]
 fn the_host_build_has_no_unit() {
     assert_eq!(super::Gpcrc::take().err(), Some(super::Error::Unavailable));
-    assert_eq!(super::crc32_update(CRC32_INIT, &[0; 64]), None);
-    assert_eq!(super::crc16_ccitt_update(CRC16_INIT, &[0; 64]), None);
 }
