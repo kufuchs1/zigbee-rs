@@ -2472,7 +2472,11 @@ pub const fn synth_freq(channel: u8) -> Option<u32> {
 }
 
 /// The highest PA table entry not above `ddbm` (the first entry below the
-/// table); the all-zero entry when the build has no PA table.
+/// table); the all-zero entry when the build has no PA table. In RAM with
+/// the handlers: an ACK takes its PA setting from here in the `TIMER0`
+/// handler (`isr_ack::start_ack`), and at `opt-level = 3` the function
+/// stays out of line.
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 fn tx_power_entry(ddbm: i16) -> (i16, u8, u16) {
     let first = TX_POWER_IN_RAM.first().copied();
     TX_POWER_IN_RAM.iter().copied().rfind(|entry| entry.0 <= ddbm).or(first).unwrap_or_default()

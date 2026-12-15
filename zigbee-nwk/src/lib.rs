@@ -2759,8 +2759,10 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Construct a NWK layer directly into caller-provided storage.
     ///
-    /// The tables are built one at a time ([`zigbee_types::init_field`],
-    /// [`neighbor::Table::write_empty`]), so no table leaves a
+    /// The tables are built one at a time ([`zigbee_types::init_field`]),
+    /// the neighbor and source route tables entry by entry
+    /// ([`neighbor::Table::write_empty`],
+    /// [`routing::SourceRouteTable::write_empty`]), so no table leaves a
     /// temporary in this frame: the composition roots build the stack in
     /// static storage at boot, under every frame above this one.
     ///
@@ -2837,7 +2839,11 @@ impl<M: MacDriver> NwkLayer<M> {
         write_field!(rx_on_when_idle, true);
         write_field!(rx_security_stats, NwkRxSecurityStats::default());
         init_field!(security, security::Context::new);
-        init_field!(source_route_table, routing::SourceRouteTable::new);
+        let source_routes =
+            field_ptr(slot, offset_of!(Self, source_route_table), |layer: &Self| &layer.source_route_table);
+        // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
+        // contract), so `source_routes` is valid and aligned for writes.
+        unsafe { routing::SourceRouteTable::write_empty(source_routes) }
         #[cfg(feature = "adaptive-policy")]
         write_field!(suspect_links, adaptive::LinkSuspicion::new());
         #[cfg(feature = "green-power")]

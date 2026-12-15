@@ -1,10 +1,14 @@
 //! NWK routing table and route discovery (AODV mesh routing).
 
+use crate::field_ptr;
 #[cfg(feature = "router")]
 use crate::neighbor::MAX_NEIGHBORS;
 #[cfg(feature = "router")]
 use crate::nlde::MAX_NWK_FRAME;
-use core::array;
+use core::{
+    array,
+    mem::{MaybeUninit, offset_of},
+};
 use zigbee_types::ShortAddress;
 
 /// Maximum relay hops in a source route (Zigbee spec limit).
@@ -321,6 +325,32 @@ impl SourceRouteTable {
                 entry.active = false;
                 on_removed(entry.destination);
             }
+        }
+    }
+
+    /// Construct an empty table in place, entry by entry, without a
+    /// table-sized temporary on the stack (the layers are built in static
+    /// storage at boot, see `NwkLayer::write_into`). Built with
+    /// [`Self::new`], even in a frame of its own
+    /// (`zigbee_types::init_field`), the table can be filled in a temporary
+    /// and copied: at `opt-level = 3` the frame holds all of it (7 KiB with
+    /// `ncp-capacity`, 256 entries), on the deepest path of the boot.
+    ///
+    /// # Safety
+    /// `slot` must be valid for writes and properly aligned. Any previous
+    /// value is overwritten without being dropped.
+    #[inline(never)]
+    pub unsafe fn write_empty(slot: *mut Self) {
+        let storage =
+            field_ptr(slot, offset_of!(Self, entries), |table: &Self| &table.entries)
+                .cast::<[MaybeUninit<SourceRouteEntry>; MAX_SOURCE_ROUTES]>();
+        // SAFETY: `slot` is valid, aligned storage for a table (the caller's
+        // contract), so `storage` is the valid, aligned storage of its
+        // entries, which nothing else borrows; `MaybeUninit` entries may be
+        // uninitialized.
+        let entries = unsafe { &mut *storage };
+        for entry in entries {
+            entry.write(SourceRouteEntry::empty());
         }
     }
 }
@@ -1332,4 +1362,27 @@ fn cskip_value(depth: u8, max_routers: u8, max_depth: u8) -> u16 {
         .and_then(|numerator| numerator.checked_div(rm.saturating_sub(1)))
         .and_then(|cskip| u16::try_from(cskip).ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::{boxed::Box, format};
+    use core::{mem::MaybeUninit, ptr::write_bytes};
+
+    #[test]
+    fn a_source_route_table_built_in_place_matches_new() {
+        let fresh = format!("{:?}", SourceRouteTable::new().entries);
+        let mut storage = Box::new(MaybeUninit::<SourceRouteTable>::uninit());
+        // Poisoned storage: an entry `write_empty` skipped would keep 0xA5.
+        // SAFETY: `storage` holds `size_of::<SourceRouteTable>()` writable
+        // bytes.
+        unsafe { write_bytes(storage.as_mut_ptr().cast::<u8>(), 0xA5, size_of::<SourceRouteTable>()) }
+        // SAFETY: `storage` is valid, aligned storage for a table.
+        unsafe { SourceRouteTable::write_empty(storage.as_mut_ptr()) }
+        // SAFETY: `write_empty` initialized every entry, the table's only
+        // field.
+        let table = unsafe { storage.assume_init_ref() };
+        assert_eq!(format!("{:?}", table.entries), fresh);
+    }
 }
