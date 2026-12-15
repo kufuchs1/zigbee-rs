@@ -16291,6 +16291,8 @@ mod parent_router_tests {
         let child = assert_some!(associate_sleepy_child(&mut device));
         assert_ok!(device.bdb_mut().zdo_mut().aps_mut().nwk_mut().enqueue_indirect_for_child(child, &[9]));
         let mut clusters: [ClusterRef<'_>; 0] = [];
+        // The transaction's 7.68 s run on the MAC's clock.
+        block_on(zigbee_mac::PlatformServices::delay_micros(device.mac_mut(), 8_000_000));
         block_on(device.tick(8, &mut clusters));
 
         assert!(!device.bdb().zdo().aps().nwk().indirect_queue().has_pending(child));
@@ -17234,6 +17236,8 @@ mod parent_router_tests {
                 assert_ok!(block_on(device.service_pending_child_removal(&mut store))),
                 ChildRemovalOutcome::Pending { child_address: CHILD_IEEE, short_address: CHILD.get(), attempts }
             );
+            // The Leave's 7.68 s in the indirect queue run on the MAC's clock.
+            block_on(zigbee_mac::PlatformServices::delay_micros(device.mac_mut(), 8_000_000));
             device.bdb_mut().zdo_mut().aps_mut().nwk_mut().tick_router_maintenance(8);
         }
         assert_eq!(

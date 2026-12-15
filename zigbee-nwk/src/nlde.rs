@@ -4006,7 +4006,8 @@ impl<M: MacDriver> NwkLayer<M> {
         if !rx_on_when_idle {
             // The response is keyed on the child's own short address so its
             // next poll retrieves it, exactly like the Rejoin Response path.
-            let Some(slot) = self.indirect.enqueue_with_slot(child, frame) else {
+            let now_us = self.mac.monotonic_micros();
+            let Some(slot) = self.indirect.enqueue_with_slot(child, frame, now_us) else {
                 return Err(NwkStatus::FrameNotBuffered);
             };
             if self.mac.set_indirect_data_pending(MacAddress::Short(self.nib.pan_id, child), true).is_err() {
@@ -4150,9 +4151,13 @@ impl<M: MacDriver> NwkLayer<M> {
             // Replace only a stale Rejoin Response and preserve unrelated
             // application or lifecycle data already queued for the child.
             self.indirect.remove_kind(request_address, IndirectFrameKind::RejoinResponse);
-            let Some(slot) =
-                self.indirect.enqueue_tagged_with_slot(request_address, frame, IndirectFrameKind::RejoinResponse)
-            else {
+            let now_us = self.mac.monotonic_micros();
+            let Some(slot) = self.indirect.enqueue_tagged_with_slot(
+                request_address,
+                frame,
+                IndirectFrameKind::RejoinResponse,
+                now_us,
+            ) else {
                 return Err(NwkStatus::FrameNotBuffered);
             };
             if self.mac.set_indirect_data_pending(MacAddress::Short(self.nib.pan_id, request_address), true).is_err() {
@@ -4886,8 +4891,6 @@ mod tests {
     use super::*;
     #[cfg(feature = "router")]
     use crate::frames::{PanIdConflictReport, PanIdUpdate};
-    #[cfg(feature = "adaptive-indirect")]
-    use crate::poll_estimate::{DEFAULT_HOLD_SECS, MAX_HOLD_SECS};
     #[cfg(feature = "router")]
     use crate::{
         ChildPoll,
@@ -4911,6 +4914,11 @@ mod tests {
         frames::{ED_TIMEOUT_ENUM_DEFAULT, ED_TIMEOUT_ENUM_REQUESTED},
         neighbor,
         security::MAX_FRAME_COUNTER_ENTRIES,
+    };
+    #[cfg(feature = "adaptive-indirect")]
+    use crate::{
+        indirect::{DEFAULT_HOLD_MS, MAX_INDIRECT},
+        poll_estimate::MAX_HOLD_SECS,
     };
     use alloc::vec;
     use core::{
@@ -11292,9 +11300,10 @@ mod tests {
         assert!(parent.has_pending_indirect_kind(ORIGIN, IndirectFrameKind::RejoinResponse));
         assert!(!parent.has_pending_indirect_kind(ORIGIN, IndirectFrameKind::Data));
 
-        parent.tick_router_maintenance(7);
+        // The default lifetime is 7.68 s on the MAC's clock.
+        pass_seconds(&mut parent, 7);
         assert!(parent.has_pending_indirect_kind(ORIGIN, IndirectFrameKind::RejoinResponse));
-        parent.tick_router_maintenance(1);
+        pass_seconds(&mut parent, 1);
         assert!(!parent.has_pending_indirect_kind(ORIGIN, IndirectFrameKind::RejoinResponse));
 
         assert_eq!(
@@ -11478,7 +11487,7 @@ mod tests {
         parent.nib.permit_joining = true;
         let child = assert_ok!(parent.handle_child_association(ORIGIN_IEEE, capability.to_byte()));
         assert!(parent.authorize_child(child));
-        assert!(parent.indirect.enqueue(child, &[0xAA]));
+        assert!(parent.indirect.enqueue(child, &[0xAA], 0));
         assert_ok!(parent.routing.update_route(child, child, 1));
         parent.security_mut().commit_frame_counter_for_key(&ORIGIN_IEEE, 0, 100);
         assert!(!parent.security().check_frame_counter_for_key(&ORIGIN_IEEE, 0, 0));
@@ -11538,7 +11547,7 @@ mod tests {
         victim.relationship = Relationship::Child;
         victim.rx_on_when_idle = false;
         let queued = encode(&frame(NwkFrameType::Data, OUR_ADDR, ORIGIN), &[0xAA, 0xBB]);
-        assert!(parent.indirect.enqueue(ORIGIN, &queued));
+        assert!(parent.indirect.enqueue(ORIGIN, &queued, 0));
 
         assert_eq!(
             block_on(parent.send_rejoin_response(ORIGIN, ORIGIN_IEEE, ShortAddress::new(0xFFFF), 0x02, false, false,)),
@@ -11558,10 +11567,31 @@ mod tests {
         assert_eq!(assert_some!(parent.mac.tx_history().get(1)).payload.as_slice(), queued.as_slice());
     }
 
+    /// `secs` seconds pass for `parent`: its clock moves on and its router
+    /// maintenance runs.
+    #[cfg(feature = "router")]
+    fn pass_seconds(parent: &mut NwkLayer<mock::Mac>, secs: u16) {
+        use zigbee_mac::PlatformServices as _;
+
+        block_on(parent.mac.delay_micros(u32::from(secs).saturating_mul(1_000_000)));
+        parent.tick_router_maintenance(secs);
+    }
+
+    /// One second of `parent`'s maintenance: its clock moves on a second
+    /// and its indirect queue ages; the children that lost a frame.
+    #[cfg(feature = "adaptive-indirect")]
+    fn age_one_second(parent: &mut NwkLayer<mock::Mac>) -> heapless::Vec<ShortAddress, { MAX_INDIRECT }> {
+        use zigbee_mac::PlatformServices as _;
+
+        block_on(parent.mac.delay_micros(1_000_000));
+        let now_us = parent.mac.monotonic_micros();
+        parent.indirect.age(now_us)
+    }
+
     /// `adaptive-indirect`: a child that long-polls every 30 s finds a frame
     /// queued right after its poll still waiting at the next one (the
-    /// default 8 s lifetime would have dropped it), and an unretrieved frame
-    /// is still released once the learned hold has passed.
+    /// default 7.68 s lifetime would have dropped it), and an unretrieved
+    /// frame is still released once the learned hold has passed.
     #[test]
     #[cfg(feature = "adaptive-indirect")]
     fn a_long_polling_child_keeps_its_frame_until_the_next_poll() {
@@ -11574,16 +11604,16 @@ mod tests {
         child.rx_on_when_idle = false;
         let poll =
             |nwk: &mut NwkLayer<mock::Mac>| block_on(nwk.service_child_data_request(MacAddress::Short(PAN, ORIGIN)));
-        assert_eq!(parent.sleepy_child_hold_secs(ORIGIN), Some(DEFAULT_HOLD_SECS));
-        assert_eq!(parent.sleepy_child_hold_secs(OUR_ADDR), None);
+        assert_eq!(parent.sleepy_child_hold_ms(ORIGIN), Some(u32::from(DEFAULT_HOLD_MS)));
+        assert_eq!(parent.sleepy_child_hold_ms(OUR_ADDR), None);
         assert_eq!(poll(&mut parent), Ok(ChildPollOutcome::NoData));
         block_on(parent.mac.delay_micros(30_000_000));
         assert_eq!(poll(&mut parent), Ok(ChildPollOutcome::NoData));
-        assert_eq!(parent.sleepy_child_hold_secs(ORIGIN), Some(38));
+        assert_eq!(parent.sleepy_child_hold_ms(ORIGIN), Some(38_000));
 
         assert_ok!(block_on(parent.nlde_data_request(ORIGIN, 1, &[0xAA], false, false)));
         for _ in 0_i32..30_i32 {
-            assert!(parent.indirect.age().is_empty());
+            assert!(age_one_second(&mut parent).is_empty());
         }
         assert_eq!(
             poll(&mut parent),
@@ -11596,9 +11626,9 @@ mod tests {
 
         assert_ok!(block_on(parent.nlde_data_request(ORIGIN, 1, &[0xBB], false, false)));
         for _ in 0_i32..37_i32 {
-            assert!(parent.indirect.age().is_empty());
+            assert!(age_one_second(&mut parent).is_empty());
         }
-        assert_eq!(parent.indirect.age().as_slice(), &[ORIGIN]);
+        assert_eq!(age_one_second(&mut parent).as_slice(), &[ORIGIN]);
         assert!(!parent.indirect.has_pending(ORIGIN));
     }
 
@@ -11606,22 +11636,22 @@ mod tests {
     /// restored sleepy child's polling, so its frames are held up to its End
     /// Device Timeout (capped at 64 s) until it is heard to long-poll again.
     /// A frame queued right after the restore (an NCP host's Leave, say)
-    /// waits for the child's 30 s poll instead of expiring after 8 s.
+    /// waits for the child's 30 s poll instead of expiring after 7.68 s.
     #[test]
     #[cfg(feature = "adaptive-indirect")]
     fn a_restored_sleepy_child_keeps_its_frame_until_its_next_long_poll() {
         let mut parent = node(DeviceType::Router, OUR_ADDR);
         assert!(parent.restore_child(ORIGIN_IEEE, ORIGIN, false, true, false, 14));
         assert!(parent.restore_child(RESTORED_CHILD_IEEE, RESTORED_CHILD, true, true, true, 8));
-        assert_eq!(parent.sleepy_child_hold_secs(ORIGIN), Some(MAX_HOLD_SECS));
-        assert_eq!(parent.sleepy_child_hold_secs(RESTORED_CHILD), None, "rx-on");
+        assert_eq!(parent.sleepy_child_hold_ms(ORIGIN), Some(u32::from(MAX_HOLD_SECS) * 1_000));
+        assert_eq!(parent.sleepy_child_hold_ms(RESTORED_CHILD), None, "rx-on");
         // A short End Device Timeout bounds the seed (enum 0 = 10 s).
         assert!(parent.restore_child([0x5A; 8], ShortAddress::new(0x0501), false, true, false, 0));
-        assert_eq!(parent.sleepy_child_hold_secs(ShortAddress::new(0x0501)), Some(10));
+        assert_eq!(parent.sleepy_child_hold_ms(ShortAddress::new(0x0501)), Some(10_000));
 
         assert_ok!(block_on(parent.nlde_data_request(ORIGIN, 1, &[0xAA], false, false)));
         for _ in 0_i32..30_i32 {
-            assert!(parent.indirect.age().is_empty());
+            assert!(age_one_second(&mut parent).is_empty());
         }
         assert_eq!(
             assert_ok!(block_on(parent.service_child_data_request(MacAddress::Short(PAN, ORIGIN)))),

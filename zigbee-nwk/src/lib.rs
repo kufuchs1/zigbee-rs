@@ -589,6 +589,8 @@ pub struct NwkLayer<M: MacDriver> {
     next_child_addr_offset: u16,
     /// The network information base.
     nib: nib::Nib,
+    /// The network manager's count of PAN identifier conflict reports.
+    pan_id_conflict_reports: conflict::PanIdConflictReports,
     /// Channel change accepted from the network manager's
     /// `Mgmt_NWK_Update_req` and waiting out `nwkNetworkBroadcastDeliveryTime`
     /// (R22 §2.4.3.3.9).
@@ -1304,12 +1306,13 @@ impl<M: MacDriver> NwkLayer<M> {
             log::debug!("[NWK] Indirect fair share of 0x{:04X} taken; frame not buffered", child.get());
             return Err(NwkStatus::FrameNotBuffered);
         }
-        let Some(slot) = self.indirect.enqueue_tagged_with_slot(child, frame, kind) else {
+        let now_us = self.mac.monotonic_micros();
+        let Some(slot) = self.indirect.enqueue_tagged_with_slot(child, frame, kind, now_us) else {
             return Err(NwkStatus::FrameNotBuffered);
         };
         #[cfg(feature = "adaptive-indirect")]
-        if let Some(hold) = self.sleepy_child_hold_secs(child) {
-            self.indirect.set_ttl(slot, hold);
+        if let Some(hold_ms) = self.sleepy_child_hold_ms(child) {
+            self.indirect.set_hold(slot, hold_ms);
         }
         if self.mac.set_indirect_data_pending(MacAddress::Short(self.nib.pan_id, child), true).is_err() {
             self.indirect.remove_slot(slot);
@@ -1544,6 +1547,14 @@ impl<M: MacDriver> NwkLayer<M> {
     #[inline]
     pub const fn indirect_queue(&self) -> &indirect::Queue { &self.indirect }
 
+    /// The shortest time a frame for a sleepy child waits for the child's
+    /// poll, ms (`EmberZNet`'s `INDIRECT_TRANSMISSION_TIMEOUT`): the indirect
+    /// queue's base lifetime. A child that polls slower has its frames held
+    /// longer (`adaptive-indirect`, `sleepy_child_hold_ms`).
+    #[inline]
+    #[must_use = "the timeout is only read"]
+    pub const fn indirect_transmission_timeout_ms(&self) -> u16 { self.indirect.hold_ms() }
+
     /// Whether `address` is a unicast device address other than this
     /// device's own, so a child may hold it.
     const fn is_assignable_child_address(&self, address: ShortAddress) -> bool {
@@ -1668,6 +1679,7 @@ impl<M: MacDriver> NwkLayer<M> {
             neighbors: neighbor::Table::new(),
             next_child_addr_offset: 1,
             nib: nib::Nib::new(),
+            pan_id_conflict_reports: conflict::PanIdConflictReports::new(),
             pending_channel_change: None,
             pending_conflicts: heapless::Vec::new(),
             pending_lifecycle_btr: None,
@@ -2357,6 +2369,19 @@ impl<M: MacDriver> NwkLayer<M> {
         Ok(ChildPollOutcome::Delivered { child, more_pending: remaining_pending, kind })
     }
 
+    /// Set [`Self::indirect_transmission_timeout_ms`] for the frames queued
+    /// from now on.
+    ///
+    /// # Errors
+    ///
+    /// [`NwkStatus::InvalidParameter`] for 0 or more than
+    /// [`indirect::MAX_HOLD_MS`] (30 s, `EmberZNet`'s bound); nothing
+    /// changes.
+    #[inline]
+    pub const fn set_indirect_transmission_timeout_ms(&mut self, timeout_ms: u16) -> Result<(), NwkStatus> {
+        if self.indirect.set_hold_ms(timeout_ms) { Ok(()) } else { Err(NwkStatus::InvalidParameter) }
+    }
+
     /// Set the joined flag (used during silent resume after NV restore).
     #[inline]
     pub const fn set_joined(&mut self, joined: bool) { self.joined = joined; }
@@ -2412,19 +2437,21 @@ impl<M: MacDriver> NwkLayer<M> {
         self.tx_alias = Some((alias_addr, alias_seq));
     }
 
-    /// Seconds a data frame for `child` stays queued (`adaptive-indirect`):
-    /// up to the child's next expected poll, bounded by its End Device
-    /// Timeout. `None` when `child` is not a sleepy child of this parent
-    /// (its frames are sent directly).
+    /// Milliseconds a data frame for `child` stays queued
+    /// (`adaptive-indirect`): up to the child's next expected poll, bounded
+    /// by its End Device Timeout, never shorter than the indirect queue's
+    /// base lifetime ([`Self::indirect_transmission_timeout_ms`]). `None`
+    /// when `child` is not a sleepy child of this parent (its frames are
+    /// sent directly).
     #[cfg(feature = "adaptive-indirect")]
     #[inline]
-    pub fn sleepy_child_hold_secs(&self, child: ShortAddress) -> Option<u8> {
+    pub fn sleepy_child_hold_ms(&self, child: ShortAddress) -> Option<u32> {
         let entry = self.neighbors.find_by_short(child).filter(|entry| {
             !entry.rx_on_when_idle
                 && matches!(entry.relationship, Relationship::Child | Relationship::UnauthenticatedChild)
         })?;
         let timeout_secs = frames::ed_timeout_enum_to_seconds(entry.end_device_timeout).unwrap_or(10);
-        Some(self.poll_estimates.hold_secs(child, timeout_secs))
+        Some(self.poll_estimates.hold_ms(child, timeout_secs, self.indirect.hold_ms()))
     }
 
     /// Read-only access to the source route table (the relay paths learned
@@ -2574,7 +2601,7 @@ impl<M: MacDriver> NwkLayer<M> {
             #[cfg(feature = "router")]
             self.rreq_records.age();
             self.neighbors.age_tick();
-            let expired_children = self.indirect.age();
+            let expired_children = self.indirect.age(self.mac.monotonic_micros());
             for child in expired_children {
                 if !self.indirect.has_pending(child) {
                     self.clear_frame_pending(child);
@@ -2816,6 +2843,7 @@ impl<M: MacDriver> NwkLayer<M> {
         unsafe { neighbor::Table::write_empty(neighbors) }
         write_field!(next_child_addr_offset, 1);
         write_field!(nib, nib::Nib::new());
+        write_field!(pan_id_conflict_reports, conflict::PanIdConflictReports::new());
         write_field!(pending_channel_change, None);
         write_field!(pending_conflicts, heapless::Vec::new());
         write_field!(pending_lifecycle_btr, None);
@@ -2942,9 +2970,9 @@ mod tests {
         fn the_indirect_queue_buffers_32_frames() {
             let mut queue = indirect::Queue::new();
             for index in (0_u16..).take(indirect::MAX_INDIRECT) {
-                assert!(queue.enqueue(ShortAddress::new(0x3000 + index), &[0x41, 0x88]));
+                assert!(queue.enqueue(ShortAddress::new(0x3000 + index), &[0x41, 0x88], 0));
             }
-            assert!(!queue.enqueue(ShortAddress::new(0x4000), &[0x41, 0x88]));
+            assert!(!queue.enqueue(ShortAddress::new(0x4000), &[0x41, 0x88], 0));
         }
     }
 

@@ -1018,8 +1018,8 @@ impl<M: MacDriver> ApsLayer<M> {
     #[cfg(feature = "adaptive-indirect")]
     fn ack_wait_us(&mut self, dst_addr: u16) -> u32 {
         let extended = mem::take(&mut self.next_ack.extended_timeout);
-        let hold_us = match self.nwk.sleepy_child_hold_secs(ShortAddress::new(dst_addr)) {
-            Some(hold_secs) => u32::from(hold_secs).saturating_mul(1_000_000),
+        let hold_us = match self.nwk.sleepy_child_hold_ms(ShortAddress::new(dst_addr)) {
+            Some(hold_ms) => hold_ms.saturating_mul(1_000),
             None if extended => REMOTE_INDIRECT_HOLD_US,
             None => 0,
         };

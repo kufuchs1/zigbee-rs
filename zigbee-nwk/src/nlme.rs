@@ -624,6 +624,9 @@ impl<M: MacDriver> NwkLayer<M> {
         self.pending_pan_id_update = None;
         self.pending_channel_change = None;
         self.pending_pan_id_broadcast = None;
+        // Reports counted towards the PAN identifier threshold too; the
+        // threshold itself is the application's and stays.
+        self.pan_id_conflict_reports.restart();
         self.abort_lifecycle_persistence();
         self.nib.device_announce_pending = false;
         self.nib.parent_link_provisional = false;

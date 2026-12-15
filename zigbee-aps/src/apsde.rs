@@ -7025,9 +7025,8 @@ mod tests {
         assert!(aps.nwk_mut().restore_child([0x60; 8], CHILD, false, true, false, 8));
         // A child restored after a reboot is held at the conservative bound
         // (its End Device Timeout, capped) until its long poll is relearned.
-        let hold_secs = assert_some!(aps.nwk().sleepy_child_hold_secs(CHILD));
-        assert_eq!(hold_secs, MAX_HOLD_SECS);
-        let hold_us = u32::from(hold_secs) * 1_000_000;
+        let hold_us = assert_some!(aps.nwk().sleepy_child_hold_ms(CHILD)) * 1_000;
+        assert_eq!(hold_us, u32::from(MAX_HOLD_SECS) * 1_000_000);
         assert!(aps.register_ack_pending(0x42, CHILD.get(), &[0xAA]).is_some(), "a free ACK slot");
         assert!(aps.register_ack_pending(0x43, 0x1234, &[0xBB]).is_some(), "a free ACK slot");
 

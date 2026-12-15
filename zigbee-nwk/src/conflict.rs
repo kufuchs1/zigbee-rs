@@ -73,6 +73,18 @@ pub const MAX_BROADCAST_JITTER_US: u32 = 64_000;
 /// announced it can still travel on the old PAN identifier (R22 §3.6.1.13.3).
 pub const NETWORK_BROADCAST_DELIVERY_TIME_US: u32 = 9_000_000;
 
+/// The default number of PAN identifier conflict reports that move the
+/// network: the first one (R22 §3.6.1.13.2).
+pub const DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD: u8 = 1;
+
+/// The largest PAN identifier conflict report threshold
+/// ([`NwkLayer::set_pan_id_conflict_report_threshold`], `EmberZNet`'s bound).
+pub const MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD: u8 = 63;
+
+/// How long the network manager adds up PAN identifier conflict reports
+/// from the first one it counted: one minute, as `EmberZNet` does.
+pub const PAN_ID_CONFLICT_REPORT_WINDOW_US: u32 = 60_000_000;
+
 /// The IEEE address that means "unknown" in an address map entry.
 const NULL_IEEE: IeeeAddress = [0_u8; 8];
 /// The IEEE address a device uses when it has to name an unknown destination.
@@ -94,6 +106,57 @@ pub enum AddressCheck {
     },
     /// The pairing agrees with the address map, or was recorded into it.
     Consistent,
+}
+
+/// What the network manager makes of a Network Report.
+enum NetworkReport {
+    /// Counted, below [`NwkLayer::pan_id_conflict_report_threshold`].
+    Counted,
+    /// Not acted on: malformed, for another network, not for this device,
+    /// an update already in flight, or no replacement PAN identifier.
+    Ignored,
+    /// The update to broadcast.
+    Update(PanIdUpdate),
+}
+
+/// The network manager's count of PAN identifier conflict reports: the
+/// reports within [`PAN_ID_CONFLICT_REPORT_WINDOW_US`] of the first one
+/// counted, against the threshold that moves the network.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PanIdConflictReports {
+    /// Reports counted in the current window.
+    count:           u8,
+    /// Reports that move the network (1 to
+    /// [`MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD`]).
+    threshold:       u8,
+    /// Monotonic time of the first report of the current window, µs.
+    window_start_us: u32,
+}
+
+impl PanIdConflictReports {
+    /// No report counted, the [`DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD`].
+    pub(crate) const fn new() -> Self {
+        Self { count: 0, threshold: DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD, window_start_us: 0 }
+    }
+
+    /// Count a report at `now_us`: whether it reaches the threshold, which
+    /// starts the count over. A report later than the window after the
+    /// first one counted starts a new window.
+    const fn note(&mut self, now_us: u32) -> bool {
+        if self.count == 0 || now_us.wrapping_sub(self.window_start_us) >= PAN_ID_CONFLICT_REPORT_WINDOW_US {
+            self.count = 0;
+            self.window_start_us = now_us;
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count < self.threshold {
+            return false;
+        }
+        self.count = 0;
+        true
+    }
+
+    /// Forget the reports counted so far.
+    pub(crate) const fn restart(&mut self) { self.count = 0; }
 }
 
 /// What resolving a conflict on this device's own address requires.
@@ -294,41 +357,19 @@ impl<M: MacDriver> NwkLayer<M> {
     /// `nwkNetworkBroadcastDeliveryTime` for the manager as well, so that the
     /// update broadcast can still reach the network on the old PAN identifier.
     ///
+    /// The manager acts once [`Self::pan_id_conflict_report_threshold`]
+    /// reports arrived within [`PAN_ID_CONFLICT_REPORT_WINDOW_US`] of the
+    /// first one counted (`EmberZNet`'s `PAN_ID_CONFLICT_REPORT_THRESHOLD`:
+    /// a corrupt beacon that passed its CRC check makes one router report a
+    /// conflict that is not there).
+    ///
     /// Returns the update to broadcast, which the async command path sends.
+    #[cfg(feature = "router")]
     pub(crate) fn handle_network_report(&mut self, payload: &[u8]) -> Option<PanIdUpdate> {
-        if !self.can_route() {
-            return None;
+        match self.network_report(payload) {
+            NetworkReport::Update(update) => Some(update),
+            NetworkReport::Counted | NetworkReport::Ignored => None,
         }
-        let Some(report) = PanIdConflictReport::parse(payload) else {
-            log::warn!("[NWK] Malformed Network Report");
-            return None;
-        };
-        if report.epid != self.nib.extended_pan_id {
-            log::debug!("[NWK] Network Report for another network ignored");
-            return None;
-        }
-        if self.nib.network_address != self.nib.nwk_manager_addr {
-            // Not the network manager: R22 §3.4.9.1 routes the report to the
-            // manager, and only the manager selects a new PAN identifier.
-            log::debug!("[NWK] Network Report ignored: this device is not the network manager");
-            return None;
-        }
-        if self.pending_pan_id_update.is_some() {
-            log::debug!("[NWK] PAN ID update already in flight; report ignored");
-            return None;
-        }
-
-        let new_pan_id = self.select_replacement_pan_id(&report.pan_ids)?;
-        let update_id = self.nib.nwk_update_id().unwrap_or(self.nib.update_id).wrapping_add(1);
-        self.nib.set_nwk_update_id(update_id);
-        self.arm_pan_id_update(new_pan_id);
-        log::warn!(
-            "[NWK] PAN ID conflict reported; moving 0x{:04X} -> 0x{:04X} (update_id={})",
-            self.nib.pan_id.get(),
-            new_pan_id.get(),
-            update_id,
-        );
-        Some(PanIdUpdate { epid: self.nib.extended_pan_id, update_id, new_pan_id })
     }
 
     /// Handle a received Network Status command with status code `0x0D`
@@ -459,6 +500,54 @@ impl<M: MacDriver> NwkLayer<M> {
         }
     }
 
+    /// [`Self::handle_network_report`], with why there is no update.
+    fn network_report(&mut self, payload: &[u8]) -> NetworkReport {
+        if !self.can_route() {
+            return NetworkReport::Ignored;
+        }
+        let Some(report) = PanIdConflictReport::parse(payload) else {
+            log::warn!("[NWK] Malformed Network Report");
+            return NetworkReport::Ignored;
+        };
+        if report.epid != self.nib.extended_pan_id {
+            log::debug!("[NWK] Network Report for another network ignored");
+            return NetworkReport::Ignored;
+        }
+        if self.nib.network_address != self.nib.nwk_manager_addr {
+            // Not the network manager: R22 §3.4.9.1 routes the report to the
+            // manager, and only the manager selects a new PAN identifier.
+            log::debug!("[NWK] Network Report ignored: this device is not the network manager");
+            return NetworkReport::Ignored;
+        }
+        if self.pending_pan_id_update.is_some() {
+            log::debug!("[NWK] PAN ID update already in flight; report ignored");
+            return NetworkReport::Ignored;
+        }
+        let now_us = self.mac.monotonic_micros();
+        if !self.pan_id_conflict_reports.note(now_us) {
+            log::info!(
+                "[NWK] PAN ID conflict reported; {} of {} reports within a minute",
+                self.pan_id_conflict_reports.count,
+                self.pan_id_conflict_reports.threshold,
+            );
+            return NetworkReport::Counted;
+        }
+
+        let Some(new_pan_id) = self.select_replacement_pan_id(&report.pan_ids) else {
+            return NetworkReport::Ignored;
+        };
+        let update_id = self.nib.nwk_update_id().unwrap_or(self.nib.update_id).wrapping_add(1);
+        self.nib.set_nwk_update_id(update_id);
+        self.arm_pan_id_update(new_pan_id);
+        log::warn!(
+            "[NWK] PAN ID conflict reported; moving 0x{:04X} -> 0x{:04X} (update_id={})",
+            self.nib.pan_id.get(),
+            new_pan_id.get(),
+            update_id,
+        );
+        NetworkReport::Update(PanIdUpdate { epid: self.nib.extended_pan_id, update_id, new_pan_id })
+    }
+
     /// Record an authenticated (short address, IEEE address) pairing and report
     /// any address conflict it reveals (R22 §3.6.1.9.1, §3.6.1.9.2).
     ///
@@ -531,6 +620,13 @@ impl<M: MacDriver> NwkLayer<M> {
             }
         }
     }
+
+    /// The PAN identifier conflict reports within one minute that make the
+    /// network manager move the network (`EmberZNet`'s
+    /// `PAN_ID_CONFLICT_REPORT_THRESHOLD`).
+    #[inline]
+    #[must_use = "the threshold is only read"]
+    pub const fn pan_id_conflict_report_threshold(&self) -> u8 { self.pan_id_conflict_reports.threshold }
 
     /// Whether this network manager still owes the corresponding update
     /// broadcast before applying the pending PAN identifier.
@@ -627,6 +723,10 @@ impl<M: MacDriver> NwkLayer<M> {
     /// `observed` is the list of PAN identifiers seen in the neighborhood,
     /// which R22 recommends building from an active scan.
     ///
+    /// The network manager counts its own report as one from a router
+    /// ([`Self::pan_id_conflict_report_threshold`]): below the threshold
+    /// nothing is sent.
+    ///
     /// # Errors
     ///
     /// [`NwkStatus::InvalidRequest`] when this device does not route, or when
@@ -646,10 +746,11 @@ impl<M: MacDriver> NwkLayer<M> {
             }
             let mut payload = [0_u8; 9 + 2 * MAX_PAN_ID_CONFLICT_REPORT];
             let len = report.serialize(&mut payload).ok_or(NwkStatus::FrameTooLong)?;
-            let Some(update) = self.handle_network_report(payload.get(..len).ok_or(NwkStatus::FrameTooLong)?) else {
-                return Err(NwkStatus::InvalidRequest);
+            return match self.network_report(payload.get(..len).ok_or(NwkStatus::FrameTooLong)?) {
+                NetworkReport::Update(update) => self.send_pan_id_update(update).await,
+                NetworkReport::Counted => Ok(()),
+                NetworkReport::Ignored => Err(NwkStatus::InvalidRequest),
             };
-            return self.send_pan_id_update(update).await;
         }
         self.send_pan_id_conflict_report(observed).await
     }
@@ -694,6 +795,23 @@ impl<M: MacDriver> NwkLayer<M> {
         }
         log::error!("[NWK] No replacement PAN ID found");
         None
+    }
+
+    /// Set [`Self::pan_id_conflict_report_threshold`]; the reports counted so
+    /// far start over.
+    ///
+    /// # Errors
+    ///
+    /// [`NwkStatus::InvalidParameter`] for 0 or more than
+    /// [`MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD`]; nothing changes.
+    #[inline]
+    pub const fn set_pan_id_conflict_report_threshold(&mut self, threshold: u8) -> Result<(), NwkStatus> {
+        if threshold == 0 || threshold > MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD {
+            return Err(NwkStatus::InvalidParameter);
+        }
+        self.pan_id_conflict_reports.threshold = threshold;
+        self.pan_id_conflict_reports.restart();
+        Ok(())
     }
 }
 
@@ -785,18 +903,30 @@ mod tests {
 
     /// Feed a NWK command frame in as if it arrived from `src`.
     fn deliver(nwk: &mut NwkLayer<mock::Mac>, src: ShortAddress, id: NwkCommandId, body: &[u8]) {
+        deliver_numbered(nwk, src, id, body, 9);
+    }
+
+    /// [`deliver`] with NWK sequence number `seq_number` (a broadcast with
+    /// a sequence number seen before is a duplicate).
+    fn deliver_numbered(
+        nwk: &mut NwkLayer<mock::Mac>,
+        src: ShortAddress,
+        id: NwkCommandId,
+        body: &[u8],
+        seq_number: u8,
+    ) {
         let header = NwkHeader {
-            frame_control:     NwkFrameControl::new()
+            frame_control: NwkFrameControl::new()
                 .with_frame_type(u8::from(NwkFrameType::Command))
                 .with_protocol_version(0x02),
-            dst_addr:          ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
-            src_addr:          src,
-            radius:            1,
-            seq_number:        9,
-            dst_ieee:          None,
-            src_ieee:          None,
+            dst_addr: ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
+            src_addr: src,
+            radius: 1,
+            seq_number,
+            dst_ieee: None,
+            src_ieee: None,
             multicast_control: None,
-            source_route:      None,
+            source_route: None,
         };
         let frame = frame(&header, &[u8::from(id)], body);
         assert!(block_on(nwk.process_incoming_nwk_frame(&frame, 200)).is_none());
@@ -1227,6 +1357,71 @@ mod tests {
         block_on(manager.process_pending_routing());
         assert_eq!(manager.nib().pan_id, new_pan_id);
         assert!(manager.pending_pan_id().is_none());
+    }
+
+    /// A network manager with a threshold of two (`EmberZNet`'s
+    /// `PAN_ID_CONFLICT_REPORT_THRESHOLD`, bellows writes 2) moves the
+    /// network at the second report within a minute of the first, not at
+    /// the first; reports further apart start the count over.
+    #[test]
+    #[cfg(feature = "router")]
+    fn the_manager_moves_the_network_at_the_threshold_within_a_minute() {
+        let mut manager = node(DeviceType::Coordinator);
+        manager.nib_mut().network_address = ShortAddress::COORDINATOR;
+        manager.nib_mut().set_nwk_update_id(1);
+        router_neighbour(&mut manager, PEER, PEER_IEEE);
+        assert_eq!(manager.pan_id_conflict_report_threshold(), DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD);
+        assert_eq!(manager.set_pan_id_conflict_report_threshold(2), Ok(()));
+        assert_eq!(manager.pan_id_conflict_report_threshold(), 2);
+        let report = assert_some!(pan_id_report(EPID, &[PAN]));
+
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 1);
+        assert!(manager.pending_pan_id_broadcast.is_none(), "one report is below the threshold");
+        assert!(manager.pending_pan_id().is_none());
+        assert_eq!(manager.nib().nwk_update_id(), Some(1));
+        // The second report a minute later starts a new count.
+        block_on(manager.mac_mut().delay_micros(PAN_ID_CONFLICT_REPORT_WINDOW_US));
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 2);
+        assert!(manager.pending_pan_id_broadcast.is_none(), "the first report's minute has passed");
+        // The third within its minute reaches the threshold.
+        block_on(manager.mac_mut().delay_micros(PAN_ID_CONFLICT_REPORT_WINDOW_US - 1));
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 3);
+        assert!(manager.pending_pan_id_broadcast.is_some(), "two reports within a minute");
+        assert!(manager.pending_pan_id().is_some());
+    }
+
+    /// The threshold takes 1 to 63 (`EmberZNet`'s bound); another value
+    /// changes nothing.
+    #[test]
+    fn the_pan_id_conflict_report_threshold_is_bounded() {
+        let mut manager = node(DeviceType::Coordinator);
+        assert_eq!(manager.set_pan_id_conflict_report_threshold(0), Err(NwkStatus::InvalidParameter));
+        assert_eq!(
+            manager.set_pan_id_conflict_report_threshold(MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD + 1),
+            Err(NwkStatus::InvalidParameter)
+        );
+        assert_eq!(manager.pan_id_conflict_report_threshold(), DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD);
+        assert_eq!(manager.set_pan_id_conflict_report_threshold(MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD), Ok(()));
+        assert_eq!(manager.pan_id_conflict_report_threshold(), MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD);
+    }
+
+    /// The network manager's own conflict report counts as one from a
+    /// router: below the threshold it is counted, nothing is sent and no
+    /// error is reported; the next one moves the network.
+    #[test]
+    #[cfg(feature = "router")]
+    fn the_manager_s_own_report_counts_towards_the_threshold() {
+        let mut manager = node(DeviceType::Coordinator);
+        manager.nib_mut().network_address = ShortAddress::COORDINATOR;
+        manager.nib_mut().set_nwk_update_id(1);
+        assert_eq!(manager.set_pan_id_conflict_report_threshold(2), Ok(()));
+        assert_eq!(block_on(manager.report_pan_id_conflict(&[PAN])), Ok(()));
+        assert!(manager.mac().tx_history().is_empty(), "below the threshold nothing is sent");
+        assert!(manager.pending_pan_id().is_none());
+        assert_eq!(block_on(manager.report_pan_id_conflict(&[PAN])), Ok(()));
+        let record = assert_some!(manager.mac().tx_history().first(), "the update is broadcast");
+        let (_, id, _) = assert_some!(parse_command(record.payload.as_slice()), "the frame parses");
+        assert_eq!(id, u8::from(NwkCommandId::NetworkUpdate));
     }
 
     /// A deferred PAN identifier switch and a queued conflict announcement both

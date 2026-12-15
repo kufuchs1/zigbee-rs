@@ -24,12 +24,16 @@
 //! poll (R21+ keepalive) or be aged out, so a frame held that long reaches
 //! a live child at its next poll. Without the seed every frame to a
 //! long-polling child after a parent restart expired after the default
-//! 8 s, and APS retries spaced by that hold all missed its 30 s polls.
+//! 7.68 s, and APS retries spaced by that hold all missed its 30 s polls.
+//!
+//! No hold is shorter than the indirect queue's base lifetime
+//! ([`crate::indirect::Queue::hold_ms`]), which an NCP host may set.
 
 use zigbee_types::ShortAddress;
 
-/// Hold used without an estimate: the spec default transaction lifetime,
-/// rounded up to whole seconds as the indirect queue ages in seconds.
+/// The longest hold a poll interval may call for and still count as a fast
+/// poll for a seeded child ([`PollEstimates::seed`]): the spec's default
+/// transaction lifetime (7.68 s), in whole seconds.
 pub const DEFAULT_HOLD_SECS: u8 = 8;
 /// Upper bound of an adaptive hold (one queue slot per frame, at most this
 /// long; the host's confirm timeout is derived from it, ZRHP 7.3).
@@ -74,17 +78,17 @@ impl PollEstimates {
     #[inline]
     pub fn forget(&mut self, child: ShortAddress) { self.entries.retain(|entry| entry.child != child); }
 
-    /// Seconds to hold an indirect frame for `child`: the estimated poll
-    /// interval plus a quarter and one second of margin, within
-    /// [`DEFAULT_HOLD_SECS`]..=[`MAX_HOLD_SECS`] and never longer than
-    /// `timeout_secs` (the child's End Device Timeout).
+    /// Milliseconds to hold an indirect frame for `child`: the estimated
+    /// poll interval plus a quarter and one second of margin (whole
+    /// seconds), at most [`MAX_HOLD_SECS`] and `timeout_secs` (the child's
+    /// End Device Timeout), and never less than `base_ms` (the indirect
+    /// queue's base lifetime).
     #[inline]
     #[must_use = "the hold is only computed"]
-    pub fn hold_secs(&self, child: ShortAddress, timeout_secs: u32) -> u8 {
+    pub fn hold_ms(&self, child: ShortAddress, timeout_secs: u32, base_ms: u16) -> u32 {
         let interval_ms = self.entries.iter().find(|entry| entry.child == child).map_or(0, |entry| entry.interval_ms);
-        let wanted = wanted_hold_secs(interval_ms);
-        let hold = wanted.min(timeout_secs).clamp(u32::from(DEFAULT_HOLD_SECS), u32::from(MAX_HOLD_SECS));
-        u8::try_from(hold).unwrap_or(MAX_HOLD_SECS)
+        let wanted_secs = wanted_hold_secs(interval_ms).min(timeout_secs).min(u32::from(MAX_HOLD_SECS));
+        wanted_secs.saturating_mul(1_000).max(u32::from(base_ms))
     }
 
     /// Track `estimate`, replacing the child heard from least recently when
@@ -173,13 +177,23 @@ const fn wanted_hold_secs(interval_ms: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indirect::DEFAULT_HOLD_MS;
 
     const CHILD: ShortAddress = ShortAddress::new(0x3D7A);
+    /// The default base lifetime, ms.
+    const BASE: u32 = DEFAULT_HOLD_MS.widen::<u32>();
+    /// [`MAX_HOLD_SECS`] in ms.
+    const MAX: u32 = MAX_HOLD_SECS.widen::<u32>() * 1_000;
+
+    /// The hold of `child` over the default base lifetime.
+    fn hold(estimates: &PollEstimates, child: ShortAddress, timeout_secs: u32) -> u32 {
+        estimates.hold_ms(child, timeout_secs, DEFAULT_HOLD_MS)
+    }
 
     #[test]
     fn an_unknown_child_gets_the_default_hold() {
         let estimates = PollEstimates::new();
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), DEFAULT_HOLD_SECS);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), BASE);
     }
 
     #[test]
@@ -188,11 +202,11 @@ mod tests {
         estimates.note_poll(CHILD, 1_000_000);
         estimates.note_poll(CHILD, 31_000_000);
         // 30 s + 7.5 s + 1 s.
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), 38);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), 38_000);
         // Bounded by the child's End Device Timeout and the global cap.
-        assert_eq!(estimates.hold_secs(CHILD, 20), 20);
+        assert_eq!(hold(&estimates, CHILD, 20), 20_000);
         estimates.note_poll(CHILD, 131_000_000);
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), MAX_HOLD_SECS);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), MAX);
     }
 
     #[test]
@@ -206,13 +220,13 @@ mod tests {
             now += 250_000;
             estimates.note_poll(CHILD, now);
         }
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), 38);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), 38_000);
         // Polling only fast for a whole window drops back to the default.
         while now < 30_000_000 + WINDOW_US + 1_000_000 {
             now += 250_000;
             estimates.note_poll(CHILD, now);
         }
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), DEFAULT_HOLD_SECS);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), BASE);
     }
 
     /// A child restored after a reboot is held up to its End Device Timeout
@@ -222,28 +236,28 @@ mod tests {
     fn a_restored_child_is_held_until_its_long_poll_is_relearned() {
         let mut estimates = PollEstimates::new();
         estimates.seed(CHILD, 5_000_000);
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), MAX_HOLD_SECS);
-        assert_eq!(estimates.hold_secs(CHILD, 20), 20, "End Device Timeout");
-        assert_eq!(estimates.hold_secs(CHILD, 2), DEFAULT_HOLD_SECS);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), MAX);
+        assert_eq!(hold(&estimates, CHILD, 20), 20_000, "End Device Timeout");
+        assert_eq!(hold(&estimates, CHILD, 2), BASE);
         // First poll 50 s after the restore: no interval measured from the
         // seeding time.
         let mut now = 55_000_000;
         estimates.note_poll(CHILD, now);
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), MAX_HOLD_SECS);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), MAX);
         // A fast-poll burst keeps the seed.
         for _ in 0_u32..20 {
             now += 250_000;
             estimates.note_poll(CHILD, now);
         }
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), MAX_HOLD_SECS);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), MAX);
         // The first 30 s long poll is learned.
         now += 30_000_000;
         estimates.note_poll(CHILD, now);
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), 38);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), 38_000);
         // From then on the usual window rules: a burst keeps 38 s.
         now += 250_000;
         estimates.note_poll(CHILD, now);
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), 38);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), 38_000);
     }
 
     #[test]
@@ -255,7 +269,7 @@ mod tests {
             now += 1_000_000;
             estimates.note_poll(CHILD, now);
         }
-        assert_eq!(estimates.hold_secs(CHILD, 60 << 14), DEFAULT_HOLD_SECS);
+        assert_eq!(hold(&estimates, CHILD, 60 << 14), BASE);
     }
 
     #[test]
@@ -266,8 +280,23 @@ mod tests {
         }
         estimates.note_poll(CHILD, 1_000);
         estimates.note_poll(CHILD, 40_001_000);
-        assert!(estimates.hold_secs(CHILD, 60 << 14) > DEFAULT_HOLD_SECS);
+        assert!(hold(&estimates, CHILD, 60 << 14) > BASE);
         // Child 1 (the least recent) was replaced.
-        assert_eq!(estimates.hold_secs(ShortAddress::new(1), 60 << 14), DEFAULT_HOLD_SECS);
+        assert_eq!(hold(&estimates, ShortAddress::new(1), 60 << 14), BASE);
+    }
+
+    /// The base lifetime an NCP host sets is the shortest hold: it lifts an
+    /// unknown child, a fast poller and a short End Device Timeout alike,
+    /// and a longer learned hold stays.
+    #[test]
+    fn the_base_lifetime_is_the_shortest_hold() {
+        let mut estimates = PollEstimates::new();
+        assert_eq!(estimates.hold_ms(CHILD, 60 << 14, 30_000), 30_000);
+        assert_eq!(estimates.hold_ms(CHILD, 60 << 14, 2_000), 2_000);
+        estimates.note_poll(CHILD, 1_000_000);
+        estimates.note_poll(CHILD, 31_000_000);
+        assert_eq!(estimates.hold_ms(CHILD, 60 << 14, 30_000), 38_000);
+        assert_eq!(estimates.hold_ms(CHILD, 20, 30_000), 30_000, "End Device Timeout below the base");
+        assert_eq!(estimates.hold_ms(CHILD, 20, 2_000), 20_000);
     }
 }

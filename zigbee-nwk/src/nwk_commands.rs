@@ -939,7 +939,8 @@ impl<M: MacDriver> NwkLayer<M> {
                 .is_some_and(|entry| entry.relationship == Relationship::Child && !entry.rx_on_when_idle);
         if sleepy_direct_child {
             let kind = if cmd_id == NwkCommandId::Leave { IndirectFrameKind::Leave } else { IndirectFrameKind::Data };
-            let Some(slot) = self.indirect.enqueue_tagged_with_slot(next_hop, frame, kind) else {
+            let now_us = self.mac.monotonic_micros();
+            let Some(slot) = self.indirect.enqueue_tagged_with_slot(next_hop, frame, kind, now_us) else {
                 return Err(NwkStatus::FrameNotBuffered);
             };
             if self.mac.set_indirect_data_pending(MacAddress::Short(self.nib.pan_id, next_hop), true).is_err() {
