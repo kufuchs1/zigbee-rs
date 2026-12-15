@@ -32,6 +32,11 @@ use zigbee_types::{ChannelMask, PanId, ShortAddress};
 const CHILD: [u8; 8] = [0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8];
 /// The short address the parent tests give `CHILD`.
 const CHILD_SHORT: ShortAddress = ShortAddress::new(0x4321);
+/// A Beacon Request (broadcast, no PAN): a frame a sniffer hears that this
+/// MAC would never indicate.
+const FOREIGN_FRAME_BEACON_REQUEST: &[u8] = &[0x03, 0x08, 0x55, 0xFF, 0xFF, 0xFF, 0xFF, 0x07];
+/// A data frame on another PAN, likewise.
+const FOREIGN_FRAME_DATA: &[u8] = &[0x41, 0x88, 0x10, 0x11, 0x11, 0x22, 0x22, 0x00, 0x00, 0xAB];
 /// The extended address of every core under test.
 const IEEE: [u8; 8] = [0x02, 1, 2, 3, 4, 5, 6, 7];
 /// The PAN of the parent tests.
@@ -2372,4 +2377,66 @@ fn rx_queue_receives_in_place_and_removes_in_order() {
     queue.remove(2);
     queue.remove(0);
     assert_eq!(assert_some!(tags(&mut queue)).as_slice(), [10]);
+}
+
+#[test]
+fn a_sniffer_receives_every_frame_as_heard_and_acknowledges_none() {
+    let mut core = assert_some!(core());
+    let mut frame = PhyRxFrame::EMPTY;
+    assert_eq!(block_on(core.raw_receive(1_000, &mut frame)), Err(MacError::InvalidParameter), "not promiscuous");
+    assert!(core.phy().rx_timeouts.is_empty(), "the radio was not asked");
+
+    assert_ok!(core.set_pib(pib::Attribute::MacPromiscuousMode, pib::Value::Bool(true)));
+    for (lqi, bytes) in [(180_u8, FOREIGN_FRAME_BEACON_REQUEST), (90, FOREIGN_FRAME_DATA)] {
+        assert_ok!(core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(bytes, lqi))))));
+        assert_eq!(block_on(core.raw_receive(1_000, &mut frame)), Ok(true));
+        assert_eq!((frame.as_slice(), frame.lqi()), (bytes, lqi));
+    }
+    assert_eq!(block_on(core.raw_receive(2_000, &mut frame)), Ok(false), "nothing heard");
+    assert_eq!(core.phy().rx_timeouts.as_slice(), [1_000, 1_000, 2_000]);
+    assert!(core.phy().sent_acks.is_empty());
+    assert_eq!(core.phy().last_tx.len(), 0, "nothing sent");
+}
+
+#[test]
+fn transmissions_are_counted_with_their_retries_and_busy_channels() {
+    let mut core = assert_some!(core());
+    assert_eq!(core.counters(), Some(MacCounters::new()));
+    // Acknowledged on the second attempt.
+    assert_ok!(core.phy_mut().rx_frames.push_back(Ok(None)));
+    assert_ok!(
+        core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&[0x02, 0x00, 0x2A], 255)))))
+    );
+    assert_ok!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2A])));
+    // Never acknowledged: three attempts.
+    assert_ok!(core.set_pib(pib::Attribute::MacMaxFrameRetries, pib::Value::U8(2)));
+    assert_eq!(block_on(core.transmit_acknowledged(&[0x61, 0x88, 0x2B])), Err(MacError::NoAck));
+    // Sent after two busy assessments, without an ACK request.
+    assert_ok!(core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    assert_ok!(core.phy_mut().tx_results.push_back(Err(PhyError::ChannelBusy)));
+    assert_ok!(block_on(core.transmit_csma(&[0x41, 0x88, 0x2C])));
+
+    let counted = assert_some!(core.counters());
+    assert_eq!(
+        (counted.tx_unicast_success, counted.tx_unicast_failed, counted.tx_unicast_retries),
+        (1, 1, 3),
+        "{counted:?}"
+    );
+    assert_eq!((counted.tx_broadcast, counted.cca_failures), (1, 2), "{counted:?}");
+}
+
+#[test]
+fn received_data_frames_are_counted_by_destination() {
+    let mut core = assert_some!(core());
+    assert_ok!(core.set_pib(pib::Attribute::MacPanId, pib::Value::PanId(PAN)));
+    assert_ok!(core.set_pib(pib::Attribute::MacShortAddress, pib::Value::ShortAddress(ShortAddress::new(0x0042))));
+    let [pan_low, pan_high] = PAN.get().to_le_bytes();
+    let broadcast = [0x41, 0x88, 1, pan_low, pan_high, 0xFF, 0xFF, 0x34, 0x12, 0xAA];
+    let unicast = [0x41, 0x88, 2, pan_low, pan_high, 0x42, 0x00, 0x34, 0x12, 0xBB];
+    for frame in [broadcast, unicast, broadcast] {
+        assert_ok!(core.phy_mut().rx_frames.push_back(Ok(Some(assert_ok!(PhyRxFrame::from_slice(&frame, 200))))));
+        assert_ok!(block_on(core.receive_data(1_000)));
+    }
+    let counted = assert_some!(core.counters());
+    assert_eq!((counted.rx_broadcast, counted.rx_unicast), (2, 1), "{counted:?}");
 }

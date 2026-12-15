@@ -2164,8 +2164,15 @@ impl<M: MacDriver> ApsLayer<M> {
         // Phase 1: APS security decryption.
         let aps = if header.frame_control.security() {
             let deferral = self.replay_deferral(header.frame_control.frame_type(), defer_data_replay);
-            let outcome =
-                self.decrypt_incoming(nwk_payload, consumed, nwk_src, deferral, decrypted_buf, replay_commit)?;
+            let Some(outcome) =
+                self.decrypt_incoming(nwk_payload, consumed, nwk_src, deferral, decrypted_buf, replay_commit)
+            else {
+                self.counters.decrypt_failures = self.counters.decrypt_failures.wrapping_add(1);
+                return None;
+            };
+            if outcome.replay_duplicate {
+                self.counters.replays = self.counters.replays.wrapping_add(1);
+            }
             self.pending_data_replay = outcome.deferred.data;
             Some(outcome)
         } else {
@@ -7003,6 +7010,7 @@ mod tests {
         assert_eq!(retransmissions.len(), 1);
         assert_eq!(assert_some!(retransmissions.first()).dst_addr, ShortAddress::new(0x1234));
         assert_eq!(assert_some!(retransmissions.first()).frame.as_slice(), &[0xAA, 0xBB, 0xCC]);
+        assert_eq!(aps.counters().tx_retries, 1);
     }
 
     /// `adaptive-indirect`: an acknowledged unicast to a sleepy child waits
@@ -7485,6 +7493,10 @@ mod tests {
         assert_eq!(aps.security_handshake_stats().confirm_key_received, 1);
         let unchanged = assert_some!(aps.security().find_key(&TC_IEEE, ApsKeyType::TrustCenterLinkKey));
         assert_eq!(unchanged.incoming_frame_counter, 0x0000_0100);
+        // The replay and the forgery are both counted.
+        assert_eq!((aps.counters().replays, aps.counters().decrypt_failures), (1, 1), "{:?}", aps.counters());
+        aps.clear_counters();
+        assert_eq!(aps.counters(), crate::ApsCounters::default());
     }
 
     #[test]

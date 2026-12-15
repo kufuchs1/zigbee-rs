@@ -94,3 +94,48 @@ fn timed_transmission_meets_its_instant_or_reports_it_missed() {
         "a radio that misses"
     );
 }
+
+#[test]
+fn the_sniffer_hears_the_queued_frames_in_promiscuous_mode_only() {
+    let mut mac = Mac::new([0xA0; 8]);
+    let mut frame = PhyRxFrame::EMPTY;
+    let beacon_request = [0x03, 0x08, 0x55, 0xFF, 0xFF, 0xFF, 0xFF, 0x07];
+    mac.enqueue_raw(PhyRxFrame::from_slice(&beacon_request, 200).unwrap_or(PhyRxFrame::EMPTY));
+    assert_eq!(ready(mac.raw_receive(1_000, &mut frame)), Some(Err(MacError::InvalidParameter)));
+
+    assert_eq!(ready(mac.mlme_set(pib::Attribute::MacPromiscuousMode, pib::Value::Bool(true))), Some(Ok(())));
+    assert!(mac.promiscuous());
+    assert_eq!(ready(mac.raw_receive(1_000, &mut frame)), Some(Ok(true)));
+    assert_eq!((frame.as_slice(), frame.lqi()), (&beacon_request[..], 200));
+    let before = mac.monotonic_micros();
+    assert_eq!(ready(mac.raw_receive(1_000, &mut frame)), Some(Ok(false)));
+    assert_eq!(mac.monotonic_micros().wrapping_sub(before), 1_000, "the timeout passed");
+    assert_eq!(mac.channel(), 11);
+}
+
+#[test]
+fn the_mock_counts_what_it_sends_and_hands_up() {
+    let mut mac = Mac::new([0xA0; 8]);
+    let request = |ack| McpsDataRequest {
+        dst_address:   MacAddress::Short(PanId::new(1), ShortAddress::new(if ack { 0x1234 } else { 0xFFFF })),
+        msdu_handle:   1,
+        payload:       &[1, 2, 3],
+        src_addr_mode: crate::AddressMode::Short,
+        tx_options:    crate::TxOptions::new().with_ack_tx(ack),
+    };
+    assert_eq!(ready(mac.mcps_data(request(true))).map(|sent| sent.is_ok()), Some(true));
+    assert_eq!(ready(mac.mcps_data(request(false))).map(|sent| sent.is_ok()), Some(true));
+    mac.set_tx_failures(1);
+    assert_eq!(ready(mac.mcps_data(request(true))).map(|sent| sent.is_ok()), Some(false));
+    mac.enqueue_rx(McpsDataIndication::new(
+        MacAddress::Short(PanId::new(1), ShortAddress::new(0xFFFF)),
+        200,
+        MacFrame::from_slice(&[1]).unwrap_or_default(),
+        false,
+        MacAddress::Short(PanId::new(1), ShortAddress::new(0x1234)),
+    ));
+    assert_eq!(ready(mac.mcps_data_indication()).map(|heard| heard.is_ok()), Some(true));
+    let counted = mac.counters().unwrap_or_default();
+    assert_eq!((counted.tx_unicast_success, counted.tx_broadcast, counted.tx_unicast_failed), (1, 1, 1));
+    assert_eq!((counted.rx_broadcast, counted.rx_unicast), (1, 0));
+}

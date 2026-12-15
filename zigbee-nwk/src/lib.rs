@@ -333,6 +333,33 @@ pub struct NwkRxSecurityStats {
     pub security_header_parse_failures: u32,
 }
 
+/// NWK events counted since the layer was built, each count wrapping: the
+/// NWK side of `EmberZNet`'s counters, for a host's diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct NwkCounters {
+    /// Address conflicts this device announced (Network Status 0x0D).
+    pub address_conflicts_sent: u32,
+    /// New broadcasts dropped because the broadcast transaction table was
+    /// full.
+    pub broadcast_table_full:   u32,
+    /// Children removed: aged out (End Device Timeout, a router child's
+    /// missing Link Status, an unauthenticated child's join window) or
+    /// evicted.
+    pub children_removed:       u32,
+    /// Neighbours entered into the neighbour table
+    /// ([`neighbor::Counts::added`]).
+    pub neighbors_added:        u32,
+    /// Neighbours removed from it ([`neighbor::Counts::removed`]).
+    pub neighbors_removed:      u32,
+    /// Router neighbours that turned stale ([`neighbor::Counts::stale`]).
+    pub neighbors_stale:        u32,
+    /// Unicast frames of other devices relayed onwards.
+    pub relayed_unicasts:       u32,
+    /// Route discoveries this device started (Route Requests originated).
+    pub route_discoveries:      u32,
+}
+
 /// Progress counters of the last rejoin attempt, for diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -534,6 +561,8 @@ pub struct NwkLayer<M: MacDriver> {
     child_countdown_mark_us: u32,
     /// Many-to-one routing state.
     concentrator: Concentrator,
+    /// NWK events counted for diagnostics.
+    counters: NwkCounters,
     /// The role this device has in the network.
     device_type: DeviceType,
     /// The broadcasts the host originated, and their threshold.
@@ -765,6 +794,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 }
             }
             for &short in &evicted {
+                self.counters.children_removed = self.counters.children_removed.wrapping_add(1);
                 self.neighbors.remove(short);
                 self.routing.remove_through(short);
                 self.source_route_table.remove(short);
@@ -1160,6 +1190,13 @@ impl<M: MacDriver> NwkLayer<M> {
         }
     }
 
+    /// Clear [`Self::counters`].
+    #[inline]
+    pub fn clear_counters(&mut self) {
+        self.counters = NwkCounters::default();
+        self.neighbors.clear_counts();
+    }
+
     /// Clear the MAC Frame Pending state for `child`. A failed update only
     /// costs the child one empty poll, so it is not reported.
     fn clear_frame_pending(&mut self, child: ShortAddress) {
@@ -1186,6 +1223,19 @@ impl<M: MacDriver> NwkLayer<M> {
     #[cfg(not(feature = "router"))]
     #[inline]
     pub const fn clear_parent_annce_pending(&mut self) {}
+
+    /// The NWK events counted since the layer was built (or the counts
+    /// last cleared, [`Self::clear_counters`]).
+    #[inline]
+    pub const fn counters(&self) -> NwkCounters {
+        let neighbors = self.neighbors.counts();
+        NwkCounters {
+            neighbors_added: neighbors.added,
+            neighbors_removed: neighbors.removed,
+            neighbors_stale: neighbors.stale,
+            ..self.counters
+        }
+    }
 
     /// Decrypt/verify a NWK frame with this layer's platform AES provider
     /// (the owned MAC), keyed by the caller-supplied network `key`.
@@ -1275,6 +1325,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// route or counter can outlive the child. Shared by End Device Timeout
     /// aging and Parent Announce pruning.
     fn evict_child(&mut self, short: ShortAddress, ieee: IeeeAddress) {
+        self.counters.children_removed = self.counters.children_removed.wrapping_add(1);
         self.indirect.remove_all(short);
         #[cfg(feature = "adaptive-indirect")]
         self.poll_estimates.forget(short);
@@ -1602,6 +1653,7 @@ impl<M: MacDriver> NwkLayer<M> {
             #[cfg(feature = "router")]
             child_countdown_mark_us: 0,
             concentrator: Concentrator::new(),
+            counters: NwkCounters::default(),
             device_type,
             #[cfg(feature = "adaptive-policy")]
             host_broadcasts: adaptive::HostBroadcasts::new(),
@@ -2375,6 +2427,11 @@ impl<M: MacDriver> NwkLayer<M> {
         Some(self.poll_estimates.hold_secs(child, timeout_secs))
     }
 
+    /// Read-only access to the source route table (the relay paths learned
+    /// from Route Records and set by the host).
+    #[inline]
+    pub const fn source_route_table(&self) -> &routing::SourceRouteTable { &self.source_route_table }
+
     /// Enable concentrator mode (periodic many-to-one RREQ broadcasts).
     ///
     /// Only valid for coordinators and routers. The interval is in seconds
@@ -2525,6 +2582,7 @@ impl<M: MacDriver> NwkLayer<M> {
             }
             let unauthorized = self.neighbors.expire_unauthenticated(UNAUTHENTICATED_CHILD_TIMEOUT_SECS);
             for child in unauthorized {
+                self.counters.children_removed = self.counters.children_removed.wrapping_add(1);
                 self.indirect.remove_all(child);
                 self.routing.remove(child);
                 self.clear_frame_pending(child);
@@ -2738,6 +2796,7 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "router")]
         write_field!(child_countdown_mark_us, 0);
         write_field!(concentrator, Concentrator::new());
+        write_field!(counters, NwkCounters::default());
         write_field!(device_type, device_type);
         #[cfg(feature = "adaptive-policy")]
         write_field!(host_broadcasts, adaptive::HostBroadcasts::new());

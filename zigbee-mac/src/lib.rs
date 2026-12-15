@@ -162,6 +162,12 @@ pub trait MacDriver: PlatformServices {
     /// Returns the hardware capabilities of this MAC backend.
     fn capabilities(&self) -> MacCapabilities;
 
+    /// What this MAC counted since it was built (each count wraps), for a
+    /// host's diagnostics; `None` when the backend counts nothing (the
+    /// default).
+    #[inline]
+    fn counters(&self) -> Option<MacCounters> { None }
+
     /// Receive the next MAC command event independently of MCPS data.
     ///
     /// Backends that do not expose command frames retain their existing
@@ -318,6 +324,30 @@ pub trait MacDriver: PlatformServices {
     /// beacons (router). End devices do not use this.
     fn mlme_start(&mut self, req: MlmeStartRequest) -> impl Future<Output = Result<(), MacError>>;
 
+    /// Sniffer receive: the next frame the radio hears on its channel before
+    /// `timeout_us` passes, whatever its type, PAN and addresses, written to
+    /// `frame` as received (the MPDU without its FCS, with its LQI).
+    /// `Ok(false)` when none came in time.
+    ///
+    /// For a host's packet capture (EZSP `mfglibRxHandler`) with
+    /// `macPromiscuousMode` set, in which the radio acknowledges nothing,
+    /// while no upper layer runs: a frame received here reaches nothing
+    /// else, and the MAC answers no frame meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// [`MacError::InvalidParameter`] without `macPromiscuousMode`;
+    /// [`MacError::Unsupported`] on a backend without a sniffer (the
+    /// default); the radio's error.
+    #[inline]
+    fn raw_receive(
+        &mut self,
+        _timeout_us: u32,
+        _frame: &mut PhyRxFrame,
+    ) -> impl Future<Output = Result<bool, MacError>> {
+        future::ready(Err(MacError::Unsupported))
+    }
+
     /// IEEE 802.15.4 retransmissions rejected since boot (wrapping): an
     /// acknowledged data frame to this device repeated by its sender with the
     /// same source address and DSN shortly after (the sender missed the ACK),
@@ -388,6 +418,70 @@ pub trait MacDriver: PlatformServices {
     #[inline]
     fn transmit_raw_at(&mut self, _frame: &[u8], _at_us: u32) -> impl Future<Output = Result<(), MacError>> {
         future::ready(Err(MacError::Unsupported))
+    }
+}
+
+// ── Counters ─────────────────────────────────────────────────────
+
+/// What a MAC counted since it was built, each count wrapping
+/// ([`MacDriver::counters`]): the MAC side of `EmberZNet`'s counters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MacCounters {
+    /// Clear-channel assessments that found the channel busy.
+    pub cca_failures:       u32,
+    /// Data frames received for a broadcast address (handed up).
+    pub rx_broadcast:       u32,
+    /// Data frames received for this device's own address (handed up).
+    pub rx_unicast:         u32,
+    /// Frames sent without an acknowledgement request (broadcasts).
+    pub tx_broadcast:       u32,
+    /// Frames with an acknowledgement request that failed: no ACK after
+    /// every retransmission, or no clear channel.
+    pub tx_unicast_failed:  u32,
+    /// Retransmissions of frames with an acknowledgement request.
+    pub tx_unicast_retries: u32,
+    /// Frames with an acknowledgement request that were acknowledged.
+    pub tx_unicast_success: u32,
+}
+
+impl MacCounters {
+    /// Nothing counted.
+    #[inline]
+    #[must_use = "the counters are only built"]
+    pub const fn new() -> Self {
+        Self {
+            cca_failures:       0,
+            rx_broadcast:       0,
+            rx_unicast:         0,
+            tx_broadcast:       0,
+            tx_unicast_failed:  0,
+            tx_unicast_retries: 0,
+            tx_unicast_success: 0,
+        }
+    }
+
+    /// Counts a data frame handed up for `destination`.
+    #[inline]
+    pub const fn received(&mut self, destination: &MacAddress) {
+        let broadcast = matches!(*destination, MacAddress::Short(_, address) if address.get() == 0xFFFF);
+        if broadcast {
+            self.rx_broadcast = self.rx_broadcast.wrapping_add(1);
+        } else {
+            self.rx_unicast = self.rx_unicast.wrapping_add(1);
+        }
+    }
+
+    /// Counts a frame sent with or without an acknowledgement request, and
+    /// whether it went out (and, with the request, was acknowledged).
+    #[inline]
+    pub const fn sent(&mut self, ack_requested: bool, delivered: bool) {
+        match (ack_requested, delivered) {
+            (true, true) => self.tx_unicast_success = self.tx_unicast_success.wrapping_add(1),
+            (true, false) => self.tx_unicast_failed = self.tx_unicast_failed.wrapping_add(1),
+            (false, true) => self.tx_broadcast = self.tx_broadcast.wrapping_add(1),
+            (false, false) => {},
+        }
     }
 }
 

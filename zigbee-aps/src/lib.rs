@@ -341,6 +341,21 @@ pub enum ApsAddress {
     Short(ShortAddress),
 }
 
+/// APS events counted since the layer was built, each count wrapping: the
+/// APS side of `EmberZNet`'s counters, for a host's diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ApsCounters {
+    /// APS-secured frames dropped because no key authenticated and
+    /// decrypted them (or their auxiliary header did not parse).
+    pub decrypt_failures: u32,
+    /// APS-secured frames dropped as replays: their frame counter was not
+    /// above the sender's floor.
+    pub replays:          u32,
+    /// Retransmissions of unicasts that waited for an APS ACK in vain.
+    pub tx_retries:       u32,
+}
+
 /// Counters and last values of the APS security handshakes (Verify-Key,
 /// Confirm-Key and the Trust Center commands), for diagnostics and the BDB
 /// key-exchange state machine.
@@ -849,6 +864,8 @@ pub struct ApsLayer<M: MacDriver> {
     binding_table: binding::Table,
     /// Unicasts without an APS ACK after every retry since the last ACK.
     consecutive_ack_failures: u8,
+    /// APS events counted for diagnostics.
+    counters: ApsCounters,
     /// APS duplicate rejection table.
     dup_table: [ApsDuplicateEntry; APS_DUP_TABLE_SIZE],
     /// Fragment reassembly buffer for incoming fragmented frames.
@@ -1083,6 +1100,7 @@ impl<M: MacDriver> ApsLayer<M> {
                         entry.retries,
                     );
                     *is_due = true;
+                    self.counters.tx_retries = self.counters.tx_retries.wrapping_add(1);
                 }
             }
         }
@@ -1228,6 +1246,10 @@ impl<M: MacDriver> ApsLayer<M> {
         }
     }
 
+    /// Clear [`Self::counters`].
+    #[inline]
+    pub fn clear_counters(&mut self) { self.counters = ApsCounters::default(); }
+
     /// Apply the application link key's deferred replay floor once the key is
     /// durably stored.
     #[inline]
@@ -1311,6 +1333,11 @@ impl<M: MacDriver> ApsLayer<M> {
     #[inline]
     #[must_use = "the count is only read"]
     pub const fn consecutive_ack_failures(&self) -> u8 { self.consecutive_ack_failures }
+
+    /// The APS events counted since the layer was built (or the counts last
+    /// cleared, [`Self::clear_counters`]).
+    #[inline]
+    pub const fn counters(&self) -> ApsCounters { self.counters }
 
     /// Whether `entry` holds a transaction accepted less than `timeout_us`
     /// before `now`.
@@ -1473,6 +1500,7 @@ impl<M: MacDriver> ApsLayer<M> {
             aps_counter: 0,
             binding_table: binding::Table::new(),
             consecutive_ack_failures: 0,
+            counters: ApsCounters::default(),
             dup_table: [ApsDuplicateEntry::empty(); APS_DUP_TABLE_SIZE],
             fragment_rx: fragment::Reassembly::new(),
             #[cfg(feature = "fragmentation")]
@@ -1818,6 +1846,7 @@ impl<M: MacDriver> ApsLayer<M> {
         write_field!(aps_counter, 0);
         write_field!(binding_table, binding::Table::new());
         write_field!(consecutive_ack_failures, 0);
+        write_field!(counters, ApsCounters::default());
         write_field!(dup_table, [ApsDuplicateEntry::empty(); APS_DUP_TABLE_SIZE]);
         init_field!(fragment_rx, fragment::Reassembly::new);
         #[cfg(feature = "fragmentation")]

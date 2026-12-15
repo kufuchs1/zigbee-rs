@@ -260,6 +260,10 @@ impl SourceRouteTable {
     #[must_use = "the table is only queried"]
     pub fn is_empty(&self) -> bool { self.len() == 0 }
 
+    /// The stored source routes, in table order.
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = &SourceRouteEntry> { self.entries.iter().filter(|entry| entry.active) }
+
     /// Number of active entries.
     #[inline]
     #[must_use = "the table is only queried"]

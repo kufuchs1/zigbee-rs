@@ -123,6 +123,13 @@ pub trait MacDriver {
 |--------|-------------|
 | `capabilities()` | Returns a `MacCapabilities` struct describing what this backend supports. |
 
+#### Diagnostics and packet capture (provided methods)
+
+| Method | Description |
+|--------|-------------|
+| `counters()` | `Some(MacCounters)` from a backend that counts (`SoftMacCore`, the mock), `None` by default: data frames handed up by destination (broadcast, own address), frames sent without an ACK request, frames with one acknowledged or not (after every retry, or no clear channel), their retransmissions, and busy clear-channel assessments; each count wraps. A host diagnostic (an NCP's `readCounters`) subtracts the counts it saw at its last reset. |
+| `raw_receive(timeout_us, frame)` | A sniffer's receive: the next frame heard on the channel, whatever its type, PAN and addresses, as received (MPDU without FCS, with its LQI); `Ok(false)` after `timeout_us` with nothing heard. Only with `macPromiscuousMode` set, in which the backend acknowledges nothing (`InvalidParameter` otherwise), and only while no upper layer runs: the frame reaches nothing else. `Unsupported` by default. An NCP's packet capture (EZSP `mfglibStart`) uses it. |
+
 ### `MacCapabilities`
 
 ```rust,ignore

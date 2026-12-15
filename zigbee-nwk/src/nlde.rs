@@ -3609,8 +3609,9 @@ impl<M: MacDriver> NwkLayer<M> {
         } else {
             self.relay_frame(header, payload.as_slice(), frame.previous_hop()).await
         };
-        if let Err(error) = relayed {
-            log::debug!("[NWK] Relay to 0x{:04X} failed: {:?}", header.dst_addr.get(), error);
+        match relayed {
+            Ok(()) => self.counters.relayed_unicasts = self.counters.relayed_unicasts.wrapping_add(1),
+            Err(error) => log::debug!("[NWK] Relay to 0x{:04X} failed: {:?}", header.dst_addr.get(), error),
         }
     }
 
@@ -3931,6 +3932,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 // R22 §3.6.5: without room to record the transaction the new
                 // broadcast is dropped; live entries are never evicted, or a
                 // still-circulating broadcast would be accepted again.
+                self.counters.broadcast_table_full = self.counters.broadcast_table_full.wrapping_add(1);
                 log::warn!(
                     "[NWK] Broadcast transaction table full — dropping src=0x{:04X} seq={}",
                     src.get(),
@@ -5976,6 +5978,24 @@ mod tests {
         assert_eq!(end_device.restore_route(FAR, NEXT_HOP, 0), Err(NwkStatus::InvalidRequest));
     }
 
+    /// The source route table lists its routes in table order with their
+    /// relays, for a host that reads it.
+    #[test]
+    #[cfg(feature = "router")]
+    fn the_source_route_table_lists_its_routes() {
+        let mut coordinator = node(DeviceType::Coordinator, CONCENTRATOR);
+        assert!(coordinator.source_route_table().iter().next().is_none());
+        assert_ok!(coordinator.set_source_route(FAR, &[NEXT_HOP]));
+        assert_ok!(coordinator.set_source_route(NEXT_HOP, &[]));
+        let listed: vec::Vec<(ShortAddress, vec::Vec<ShortAddress>)> = coordinator
+            .source_route_table()
+            .iter()
+            .map(|entry| (entry.destination, entry.relay_list.iter().copied().collect()))
+            .collect();
+        assert_eq!(listed, [(FAR, vec![NEXT_HOP]), (NEXT_HOP, vec![])]);
+        assert_eq!(coordinator.source_route_table().len(), 2);
+    }
+
     #[test]
     #[cfg(feature = "router")]
     fn startup_mtor_remains_pending_until_the_concentrator_is_joined() {
@@ -6270,6 +6290,11 @@ mod tests {
         assert_eq!(relayed.dst_addr, FAR);
         assert_eq!(relayed.src_addr, PEER, "relay must preserve the originator");
         assert_eq!(relayed.radius, 4);
+        assert_eq!(nwk.counters().relayed_unicasts, 1);
+        assert_ok!(nwk.neighbors.add_or_update(neighbor::Entry::new_from_annce(PEER, [0x5A; 8])));
+        assert_eq!(nwk.counters().neighbors_added, 1, "the neighbour table's counts");
+        nwk.clear_counters();
+        assert_eq!(nwk.counters(), crate::NwkCounters::default());
     }
 
     #[test]
@@ -6589,6 +6614,7 @@ mod tests {
         for seq in 0..MAX_BTR.truncate::<u8>() {
             assert!(router.btr.is_duplicate(ORIGIN, seq), "live transactions are never evicted");
         }
+        assert_eq!(router.counters().broadcast_table_full, 1);
     }
 
     #[test]
@@ -7972,6 +7998,7 @@ mod tests {
         let second = block_on(nwk.nlde_data_request(FAR, 30, &[0x03], false, true));
         assert_eq!(second.err(), Some(NwkStatus::RouteDiscoveryFailed));
         assert_eq!(nwk.mac.tx_history().len(), 1, "an outstanding discovery must not be restarted per frame");
+        assert_eq!(nwk.counters().route_discoveries, 1, "one discovery counted");
     }
 
     #[test]
@@ -9430,6 +9457,7 @@ mod tests {
         assert_eq!(aged_out.as_slice(), &[STALE_CHILD]);
         assert!(parent.neighbors.find_by_short(STALE_CHILD).is_none());
         assert_eq!(parent.routing.next_hop(BEYOND), None);
+        assert_eq!(parent.counters().children_removed, 1);
     }
 
     #[test]
@@ -12335,6 +12363,7 @@ mod tests {
         assert!(parent.neighbor_table().find_by_short(ORIGIN).is_none());
         assert!(!parent.indirect_queue().has_pending(ORIGIN));
         assert_eq!(parent.mac.indirect_pending_history().last(), Some(&(MacAddress::Short(PAN, ORIGIN), false)),);
+        assert_eq!(parent.counters().children_removed, 1);
     }
 
     #[test]

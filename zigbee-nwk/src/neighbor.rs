@@ -520,10 +520,30 @@ impl Entry {
     }
 }
 
+/// Neighbour table events counted since the table was built (or the counts
+/// last cleared, [`Table::clear_counts`]), each count wrapping: the
+/// neighbour side of `EmberZNet`'s counters, for a host's diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Counts {
+    /// Neighbours entered into a free or evicted slot.
+    pub added:   u32,
+    /// Neighbours removed: by address, an unauthenticated child's window
+    /// that ran out, an entry evicted for a new one, or a duplicate merged
+    /// into its twin. Emptying the whole table (NLME-RESET, leave) is not
+    /// counted.
+    pub removed: u32,
+    /// Router neighbours that turned stale: [`ROUTER_AGE_LIMIT`] Link Status
+    /// periods without one ([`Table::age_router_link_status`]).
+    pub stale:   u32,
+}
+
 /// NWK neighbor table.
 pub struct Table {
     /// Slots below this index may be occupied; every slot from it on is free.
     count:   usize,
+    /// What the table counted.
+    counts:  Counts,
     /// The slots, occupied or not ([`Entry::active`]).
     entries: [Entry; MAX_NEIGHBORS],
 }
@@ -539,6 +559,7 @@ impl Table {
         // Both addresses are unique identifiers. Merge any stale entries that
         // match either one so IEEE and short-address lookups cannot disagree.
         let mut existing = None;
+        let mut merged = 0_u32;
         for (index, slot) in self.occupied_mut().iter_mut().enumerate() {
             if slot.active && (slot.network_address == entry.network_address || slot.ieee_address == entry.ieee_address)
             {
@@ -546,9 +567,11 @@ impl Table {
                     existing = Some(index);
                 } else {
                     slot.active = false;
+                    merged = merged.wrapping_add(1);
                 }
             }
         }
+        self.counts.removed = self.counts.removed.wrapping_add(merged);
         if let Some(slot) = existing.and_then(|index| self.entries.get_mut(index)) {
             *slot = entry;
             slot.active = true;
@@ -560,6 +583,7 @@ impl Table {
             *slot = entry;
             slot.active = true;
             self.count = self.count.saturating_add(1).min(MAX_NEIGHBORS);
+            self.counts.added = self.counts.added.wrapping_add(1);
             return Ok(());
         }
         // Table full — evict only entries outside an active parent/child
@@ -573,6 +597,8 @@ impl Table {
             .ok_or(TableFull)?;
         *victim = entry;
         victim.active = true;
+        self.counts.removed = self.counts.removed.wrapping_add(1);
+        self.counts.added = self.counts.added.wrapping_add(1);
         Ok(())
     }
 
@@ -588,6 +614,7 @@ impl Table {
         for entry in self.entries.iter_mut().filter(|entry| entry.active && entry.is_router()) {
             entry.link_status_age = entry.link_status_age.saturating_add(1).min(ROUTER_AGE_LIMIT.saturating_add(1));
             if entry.link_status_age > ROUTER_AGE_LIMIT && entry.outgoing_cost != 0 {
+                self.counts.stale = self.counts.stale.wrapping_add(1);
                 log::debug!(
                     "[NWK] Router neighbor 0x{:04X} stale after {} missed link status frames",
                     entry.network_address.get(),
@@ -614,6 +641,16 @@ impl Table {
         })
     }
 
+    /// Clear [`Self::counts`].
+    #[inline]
+    pub fn clear_counts(&mut self) { self.counts = Counts::default(); }
+
+    /// What the table counted since it was built (or the counts last
+    /// cleared); emptying the table keeps them.
+    #[inline]
+    #[must_use = "the counts are only read"]
+    pub const fn counts(&self) -> Counts { self.counts }
+
     /// Remove provisional children that did not prove network-key possession.
     #[inline]
     pub fn expire_unauthenticated(&mut self, max_age: u16) -> Vec<ShortAddress, MAX_NEIGHBORS> {
@@ -625,6 +662,7 @@ impl Table {
             expired.push(entry.network_address).unwrap_or_else(drop);
             entry.active = false;
         }
+        self.counts.removed = self.counts.removed.wrapping_add(u32::try_from(expired.len()).unwrap_or(u32::MAX));
         expired
     }
 
@@ -686,7 +724,13 @@ impl Table {
     /// An empty table.
     #[inline]
     #[must_use = "the table is only built"]
-    pub const fn new() -> Self { Self { count: 0, entries: [const { Entry::empty() }; MAX_NEIGHBORS] } }
+    pub const fn new() -> Self {
+        Self {
+            count:   0,
+            counts:  Counts { added: 0, removed: 0, stale: 0 },
+            entries: [const { Entry::empty() }; MAX_NEIGHBORS],
+        }
+    }
 
     /// The slots that may be occupied.
     const fn occupied(&self) -> &[Entry] { self.entries.get(..self.count).unwrap_or(&[]) }
@@ -706,6 +750,7 @@ impl Table {
     pub fn remove(&mut self, addr: ShortAddress) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.active && entry.network_address == addr) {
             entry.active = false;
+            self.counts.removed = self.counts.removed.wrapping_add(1);
         }
     }
 
@@ -714,9 +759,11 @@ impl Table {
     /// tick's call chain).
     #[inline]
     pub fn reset(&mut self) {
+        let counts = self.counts;
         // SAFETY: `self` is valid and aligned; the entries own no resources
         // (plain data), so overwriting them without a drop leaks nothing.
         unsafe { Self::write_empty(self) }
+        self.counts = counts;
     }
 
     /// Collect this device's router neighbors, sorted ascending by network
@@ -770,6 +817,9 @@ impl Table {
         let count = field_ptr(slot, offset_of!(Self, count), |table: &Self| &table.count);
         // SAFETY: as above, for the count.
         unsafe { count.write(0) }
+        let counts = field_ptr(slot, offset_of!(Self, counts), |table: &Self| &table.counts);
+        // SAFETY: as above, for the counts.
+        unsafe { counts.write(Counts { added: 0, removed: 0, stale: 0 }) }
     }
 }
 
@@ -840,6 +890,7 @@ mod tests {
         let table = build_in_place(&mut storage);
         assert_eq!(format!("{:?}", table.entries), fresh, "built in place");
         assert!(table.is_empty(), "built empty");
+        assert_eq!(table.counts(), Counts::default(), "counts built in place");
 
         for index in 0..4 {
             assert_ok!(table.add_or_update(entry(index, Relationship::Child)));
@@ -848,6 +899,55 @@ mod tests {
         table.reset();
         assert_eq!(format!("{:?}", table.entries), fresh, "reset");
         assert!(table.is_empty(), "reset empty");
+        assert_eq!(table.counts().added, 4, "emptying the table keeps the counts");
+    }
+
+    #[test]
+    fn additions_removals_and_stale_routers_are_counted() {
+        let mut table = Table::new();
+        for index in 0..3 {
+            assert_ok!(table.add_or_update(entry(index, Relationship::Sibling)));
+        }
+        // An update is no addition; a duplicate merged into its twin is a
+        // removal.
+        assert_ok!(table.add_or_update(entry(0, Relationship::Sibling)));
+        let mut twin = entry(1, Relationship::Sibling);
+        twin.ieee_address = entry(2, Relationship::Sibling).ieee_address;
+        assert_ok!(table.add_or_update(twin));
+        assert_eq!((table.counts().added, table.counts().removed), (3, 1), "{:?}", table.counts());
+
+        table.remove(ShortAddress::new(1));
+        table.remove(ShortAddress::new(1));
+        assert_eq!(table.counts().removed, 2, "a missing address removes nothing");
+
+        assert_ok!(table.add_or_update(entry(4, Relationship::UnauthenticatedChild)));
+        assert_eq!(table.expire_unauthenticated(4).len(), 1);
+        assert_eq!((table.counts().added, table.counts().removed), (4, 3));
+
+        // A full table evicts a sibling for the new neighbour.
+        for index in (8..).take(MAX_NEIGHBORS.saturating_sub(table.len())) {
+            assert_ok!(table.add_or_update(entry(index, Relationship::Child)));
+        }
+        let before = table.counts();
+        assert_ok!(table.add_or_update(entry(0xF0, Relationship::Child)));
+        assert_eq!(
+            (table.counts().added, table.counts().removed),
+            (before.added.wrapping_add(1), before.removed.wrapping_add(1)),
+            "evicted"
+        );
+
+        // A router that misses its Link Status turns stale once.
+        let mut router = Table::new();
+        let mut neighbour = entry(0, Relationship::Sibling);
+        neighbour.device_type = DeviceType::Router;
+        neighbour.outgoing_cost = 3;
+        assert_ok!(router.add_or_update(neighbour));
+        for _ in 0..=ROUTER_AGE_LIMIT.saturating_add(2) {
+            router.age_router_link_status();
+        }
+        assert_eq!(router.counts().stale, 1);
+        router.clear_counts();
+        assert_eq!(router.counts(), Counts::default());
     }
 
     #[test]

@@ -38,6 +38,7 @@ use crate::{
     EdValue,
     MacCapabilities,
     MacCommandEvent,
+    MacCounters,
     MacDriver,
     MacError,
     MacFrame,
@@ -164,6 +165,8 @@ pub struct AckWaitTx;
 /// * `RX` — how many received frames may be retained while the MAC waits for an
 ///   ACK, poll response or association response.
 pub struct Core<P: RadioPhy, R: MacRole = EndDevice, const RX: usize = DEFAULT_PENDING_RX> {
+    /// What the MAC counted ([`MacDriver::counters`]).
+    counters:       MacCounters,
     /// Failed CSMA-CA rounds after which a frame goes out without CCA
     /// ([`MacDriver::set_force_tx_after_failed_cca`]); 0 never.
     force_tx_after: u8,
@@ -456,7 +459,10 @@ impl TxOffload for AckWaitTx {
                 return Err(MacError::InvalidParameter);
             }
             let mut failed_rounds = 0_u8;
-            for _ in 0..=retries {
+            for attempt in 0..=retries {
+                if attempt != 0 {
+                    core.counters.tx_unicast_retries = core.counters.tx_unicast_retries.wrapping_add(1);
+                }
                 if let Some(ack) = core.csma(frame, ack_requested, &mut failed_rounds).await? {
                     return Ok(ack);
                 }
@@ -611,6 +617,7 @@ impl<P: RadioPhy, R: MacRole, const RX: usize> Core<P, R, RX> {
         Self::apply_full_config(&mut phy, &pib)?;
         let random_state = random_seed(&pib);
         Ok(Self {
+            counters: MacCounters::new(),
             force_tx_after: 0,
             pending_error: None,
             pending_rx: RxQueue::new(),
@@ -965,6 +972,9 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
                 } else {
                     self.phy.try_transmit(frame).await.map(|()| Some(AckResult::default()))
                 };
+                if result == Err(PhyError::ChannelBusy) {
+                    self.counters.cca_failures = self.counters.cca_failures.wrapping_add(1);
+                }
                 match result {
                     Ok(ack) => return Ok(ack),
                     Err(PhyError::ChannelBusy) if backoff_count < self.pib.max_csma_backoffs() => {
@@ -1496,20 +1506,20 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> Core<P, R, RX>
         while let Some(frame) = self.pending_rx.front() {
             let indication = self.indication_from(frame);
             self.pending_rx.drop_front();
-            if indication.is_some() {
-                return indication;
+            if let Some(handed_up) = indication {
+                self.counters.received(&handed_up.dst_address);
+                return Some(handed_up);
             }
         }
         None
     }
 
-    /// Transmit `frame` through the backend's [`RadioPhy::Tx`] path.
-    fn transmit<'core>(
-        &'core mut self,
-        frame: &'core [u8],
-        ack_requested: bool,
-    ) -> impl Future<Output = Result<AckResult, MacError>> + 'core {
-        P::Tx::transmit(self, frame, ack_requested)
+    /// Transmit `frame` through the backend's [`RadioPhy::Tx`] path, and
+    /// count it.
+    async fn transmit(&mut self, frame: &[u8], ack_requested: bool) -> Result<AckResult, MacError> {
+        let sent = P::Tx::transmit(self, frame, ack_requested).await;
+        self.counters.sent(ack_requested, sent.is_ok());
+        sent
     }
 
     /// Transmit `frame` (ACK request set) with CSMA-CA, ACK wait and
@@ -1594,6 +1604,9 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
             tx_power_min:      TxPower::new(phy.tx_power_min),
         }
     }
+
+    #[inline]
+    fn counters(&self) -> Option<MacCounters> { Some(self.counters) }
 
     #[inline]
     fn mac_command_event(&mut self) -> impl Future<Output = Result<MacCommandEvent, MacError>> {
@@ -1696,6 +1709,14 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
     #[inline]
     fn mlme_start(&mut self, req: MlmeStartRequest) -> impl Future<Output = Result<(), MacError>> {
         future::ready(R::start(self, &req))
+    }
+
+    #[inline]
+    async fn raw_receive(&mut self, timeout_us: u32, frame: &mut PhyRxFrame) -> Result<bool, MacError> {
+        if !self.pib.promiscuous() {
+            return Err(MacError::InvalidParameter);
+        }
+        self.phy.receive(timeout_us, frame).await.map_err(phy_error)
     }
 
     #[inline]
@@ -2074,7 +2095,10 @@ impl TxOffload for SoftwareTx {
         async move {
             let sequence = ack_sequence?;
             let mut failed_rounds = 0_u8;
-            for _ in 0..=retries {
+            for attempt in 0..=retries {
+                if attempt != 0 {
+                    core.counters.tx_unicast_retries = core.counters.tx_unicast_retries.wrapping_add(1);
+                }
                 core.csma(frame, false, &mut failed_rounds).await?;
                 if !ack_requested {
                     return Ok(AckResult::default());

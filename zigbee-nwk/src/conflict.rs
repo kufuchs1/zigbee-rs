@@ -1112,6 +1112,7 @@ mod tests {
         );
         assert_eq!(id, u8::from(NwkCommandId::NetworkStatus));
         assert_eq!(payload.get(..3), Some(address_conflict_body(PEER).as_slice()));
+        assert_eq!(router.counters().address_conflicts_sent, 1);
     }
 
     #[test]

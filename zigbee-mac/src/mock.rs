@@ -14,6 +14,7 @@ use crate::{
     EdValue,
     MacCapabilities,
     MacCommandEvent,
+    MacCounters,
     MacDriver,
     MacError,
     MacFrame,
@@ -33,6 +34,7 @@ use crate::{
     PanDescriptor,
     PanDescriptorList,
     ParentMacDriver,
+    PhyRxFrame,
     PlatformServices,
     ScanType,
     frames,
@@ -96,6 +98,8 @@ pub struct Mac {
     channel:                     u8 = 11,
     /// MAC command events for [`MacDriver::mac_command_event`].
     command_queue:               Vec<MacCommandEvent, 8> = Vec::new(),
+    /// What the mock counted ([`MacDriver::counters`]).
+    counters:                    MacCounters = MacCounters::new(),
     /// `macDSN`.
     dsn:                         u8 = 0,
     /// [`MacDriver::set_force_tx_after_failed_cca`] as set.
@@ -122,6 +126,8 @@ pub struct Mac {
     promiscuous:                 bool = false,
     /// State of the entropy source (xorshift32, never 0).
     random_state:                u32,
+    /// Frames for [`MacDriver::raw_receive`] (a sniffer's).
+    raw_rx_queue:                Vec<PhyRxFrame, 8> = Vec::new(),
     /// Simulated delay before the next direct data indication.
     rx_delay_us:                 u32 = 0,
     /// `macRxOnWhenIdle`.
@@ -219,6 +225,11 @@ impl Mac {
     #[must_use = "the responses are only read"]
     pub fn beacon_responses(&self) -> &[MlmeBeaconResponse] { &self.beacon_responses }
 
+    /// `phyCurrentChannel`.
+    #[inline]
+    #[must_use = "the attribute is only read"]
+    pub const fn channel(&self) -> u8 { self.channel }
+
     /// Forget the recorded Frame Pending updates (a long run makes more of
     /// them than [`Self::indirect_pending_history`] holds, and a full history
     /// fails the next update with `MacError::TransactionOverflow`).
@@ -239,6 +250,11 @@ impl Mac {
     /// Enqueue a frame that will be returned by the next MLME-POLL.
     #[inline]
     pub fn enqueue_poll_response(&mut self, frame: MacFrame) { push_or_drop(&mut self.poll_queue, frame); }
+
+    /// Enqueue a frame for [`MacDriver::raw_receive`], as the radio hears it
+    /// on its channel (the MPDU without FCS).
+    #[inline]
+    pub fn enqueue_raw(&mut self, frame: PhyRxFrame) { push_or_drop(&mut self.raw_rx_queue, frame); }
 
     /// Enqueue a frame that will be delivered via `mcps_data_indication`.
     #[inline]
@@ -280,6 +296,11 @@ impl Mac {
     #[inline]
     #[must_use = "the count is only read"]
     pub const fn poll_count(&self) -> u32 { self.poll_count }
+
+    /// `macPromiscuousMode`.
+    #[inline]
+    #[must_use = "the attribute is only read"]
+    pub const fn promiscuous(&self) -> bool { self.promiscuous }
 
     /// Frames still queued for later MLME-POLLs (see
     /// [`Self::enqueue_poll_response`]).
@@ -487,10 +508,13 @@ impl Mac {
     /// MCPS-DATA: record the frame, or fail it while failures are pending.
     fn transmit(&mut self, req: &McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
         let payload = MacFrame::from_slice(req.payload).ok_or(MacError::FrameTooLong)?;
+        let ack_requested = req.tx_options.ack_tx();
         if let Some(remaining) = self.tx_failures.checked_sub(1) {
             self.tx_failures = remaining;
+            self.counters.sent(ack_requested, false);
             return Err(MacError::NoAck);
         }
+        self.counters.sent(ack_requested, true);
         push_or_drop(&mut self.tx_history, TxRecord {
             ack_requested: req.tx_options.ack_tx(),
             dst: req.dst_address,
@@ -565,6 +589,12 @@ impl MacDriver for Mac {
         }
     }
 
+    /// Frames sent through MCPS-DATA (a failure the mock was told to make
+    /// counts as unacknowledged) and data frames handed up; the mock has
+    /// no retransmissions and no clear-channel assessment.
+    #[inline]
+    fn counters(&self) -> Option<MacCounters> { Some(self.counters) }
+
     #[inline]
     fn mac_command_event(&mut self) -> impl Future<Output = Result<MacCommandEvent, MacError>> {
         future::ready(if self.command_queue.is_empty() {
@@ -602,6 +632,9 @@ impl MacDriver for Mac {
         });
         #[cfg(not(feature = "timed-tx"))]
         let delivered = queued;
+        if let Ok(indication) = delivered.as_ref() {
+            self.counters.received(&indication.dst_address);
+        }
         future::ready(delivered)
     }
 
@@ -771,6 +804,22 @@ impl MacDriver for Mac {
         self.pan_id = req.pan_id;
         self.channel = req.channel;
         future::ready(Ok(()))
+    }
+
+    /// The oldest frame [`Mac::enqueue_raw`] queued; with none, the mock
+    /// clock moves on by `timeout_us` and nothing was heard.
+    #[inline]
+    fn raw_receive(&mut self, timeout_us: u32, frame: &mut PhyRxFrame) -> impl Future<Output = Result<bool, MacError>> {
+        let heard = if !self.promiscuous {
+            Err(MacError::InvalidParameter)
+        } else if self.raw_rx_queue.is_empty() {
+            self.time_micros = self.time_micros.wrapping_add(timeout_us);
+            Ok(false)
+        } else {
+            *frame = self.raw_rx_queue.remove(0);
+            Ok(true)
+        };
+        future::ready(heard)
     }
 
     #[inline]

@@ -228,6 +228,7 @@ impl<M: MacDriver> NwkLayer<M> {
             log::warn!("[NWK] Route Request for 0x{:04X} not sent ({:?}); discovery withdrawn", dest.get(), error);
             return Err(error);
         }
+        self.counters.route_discoveries = self.counters.route_discoveries.wrapping_add(1);
         Ok(rreq_id)
     }
 
@@ -618,7 +619,9 @@ impl<M: MacDriver> NwkLayer<M> {
             NwkCommandId::NetworkStatus,
             written(&payload, len)?,
         )
-        .await
+        .await?;
+        self.counters.address_conflicts_sent = self.counters.address_conflicts_sent.wrapping_add(1);
+        Ok(())
     }
 
     /// Send an End Device Timeout Request (0x0B) to the current parent.

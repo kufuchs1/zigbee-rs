@@ -630,7 +630,20 @@ neighbors.add_or_update(entry)    // Insert or update
 neighbors.remove(addr)            // Remove by NWK address
 neighbors.age_tick()              // Increment all age counters
 neighbors.iter()                  // Iterate active entries
+neighbors.counts()                // Entries added and removed, routers turned stale
 ```
+
+**Counters:** `NwkLayer::counters()` returns what the layer counted for a
+host's diagnostics (`NwkCounters`, each count wrapping): route discoveries
+started, unicasts relayed, broadcasts dropped on a full broadcast
+transaction table, address conflicts announced, children removed, and the
+neighbour table's own counts (entries added and removed, router neighbours
+that missed `nwkRouterAgeLimit` Link Status periods). Emptying the table
+(NLME-RESET, leave) keeps them; `NwkLayer::clear_counters()` clears them.
+The APS layer counts likewise (`ApsLayer::counters()`: secured frames that
+did not decrypt, replays, retransmissions of unacknowledged unicasts), and
+`NwkLayer::source_route_table()` lists the source routes a concentrator
+holds.
 
 **Eviction policy:** When the table is full, the oldest entry that is not a
 parent, child or unauthenticated child is evicted; if none qualifies,
