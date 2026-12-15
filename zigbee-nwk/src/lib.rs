@@ -2155,6 +2155,39 @@ impl<M: MacDriver> NwkLayer<M> {
         installed
     }
 
+    /// Install a route to `destination` through the neighbour `next_hop` at
+    /// `path_cost`, as a host restores one from a backup of the routing
+    /// table: an active route, as a route discovery leaves one, in place of
+    /// the one the table holds for `destination`. It is aged and replaced
+    /// like a discovered route; a route to `destination` a later discovery
+    /// finds replaces it.
+    ///
+    /// # Errors
+    ///
+    /// [`NwkStatus::InvalidRequest`] on a device that does not route;
+    /// [`NwkStatus::InvalidParameter`] for a destination or next hop that is
+    /// not another device's unicast address;
+    /// [`NwkStatus::RouteError`] when the routing table is full (no entry is
+    /// free or may be reclaimed).
+    #[cfg(feature = "router")]
+    #[inline]
+    pub fn restore_route(
+        &mut self,
+        destination: ShortAddress,
+        next_hop: ShortAddress,
+        path_cost: u8,
+    ) -> Result<(), NwkStatus> {
+        if !self.can_route() {
+            return Err(NwkStatus::InvalidRequest);
+        }
+        let own = self.nib.network_address;
+        let valid = |address: ShortAddress| nlde::is_unicast_address(address) && address != own;
+        if !valid(destination) || !valid(next_hop) {
+            return Err(NwkStatus::InvalidParameter);
+        }
+        self.routing.update_route(destination, next_hop, path_cost).map_err(|_full| NwkStatus::RouteError)
+    }
+
     /// Read-only access to the routing table.
     #[inline]
     pub const fn routing_table(&self) -> &routing::Table { &self.routing }

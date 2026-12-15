@@ -5945,6 +5945,37 @@ mod tests {
         assert_eq!(end_device.set_source_route(FAR, &[]), Err(NwkStatus::InvalidRequest));
     }
 
+    /// A route a host restores is used for the next frame to its
+    /// destination; invalid ones are refused, and a full table refuses
+    /// more without evicting the routes just restored.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_restored_route_is_used_for_the_next_frame() {
+        let mut coordinator = node(DeviceType::Coordinator, CONCENTRATOR);
+        assert_ok!(coordinator.restore_route(FAR, NEXT_HOP, 3));
+        let route = assert_some!(coordinator.routing.get_entry(FAR));
+        assert_eq!((route.next_hop, route.path_cost, route.status), (NEXT_HOP, 3, routing::RouteStatus::Active));
+        assert_ok!(block_on(coordinator.nlde_data_request(FAR, 5, &[0xAB], false, false)));
+        assert_eq!(tx_short_dst(assert_some!(coordinator.mac.tx_history().first())), Some(NEXT_HOP));
+        assert_ok!(coordinator.restore_route(FAR, OUR_ADDR, 1));
+        assert_eq!(assert_some!(coordinator.routing.get_entry(FAR)).next_hop, OUR_ADDR, "replaced");
+
+        assert_eq!(coordinator.restore_route(FAR, CONCENTRATOR, 0), Err(NwkStatus::InvalidParameter));
+        assert_eq!(coordinator.restore_route(CONCENTRATOR, NEXT_HOP, 0), Err(NwkStatus::InvalidParameter));
+        assert_eq!(coordinator.restore_route(ShortAddress::BROADCAST, NEXT_HOP, 0), Err(NwkStatus::InvalidParameter));
+        assert_eq!(coordinator.restore_route(FAR, ShortAddress::BROADCAST, 0), Err(NwkStatus::InvalidParameter));
+
+        let mut full = node(DeviceType::Coordinator, CONCENTRATOR);
+        for index in 0..MAX_ROUTES.truncate::<u16>() {
+            assert_ok!(full.restore_route(ShortAddress::new(0x1000 + index), NEXT_HOP, 0));
+        }
+        assert_eq!(full.restore_route(FAR, NEXT_HOP, 0), Err(NwkStatus::RouteError));
+        assert_eq!(full.routing.len(), MAX_ROUTES);
+
+        let mut end_device = node(DeviceType::EndDevice, OUR_ADDR);
+        assert_eq!(end_device.restore_route(FAR, NEXT_HOP, 0), Err(NwkStatus::InvalidRequest));
+    }
+
     #[test]
     #[cfg(feature = "router")]
     fn startup_mtor_remains_pending_until_the_concentrator_is_joined() {
