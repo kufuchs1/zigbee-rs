@@ -758,9 +758,12 @@ impl<M: MacDriver> ApsLayer<M> {
     fn accept_data_frame(&mut self, frame: &ReceivedFrame<'_>, decrypted_buf: &mut ApsFrameBuffer) -> Option<bool> {
         let header = frame.header;
         // R22 §2.2.4.1.2: a group-addressed frame is only for this device when
-        // at least one local endpoint is a member.
+        // at least one local endpoint is a member (or the layer delivers every
+        // group, `set_member_of_all_groups`).
         if header.frame_control.delivery_mode() == u8::from(ApsDeliveryMode::Group)
-            && header.group_address.is_none_or(|group| self.group_table.find(group).is_none())
+            && header
+                .group_address
+                .is_none_or(|group| !self.member_of_all_groups && self.group_table.find(group).is_none())
         {
             log::debug!("[APS] dropping group frame for non-member group {:?}", header.group_address);
             return None;
@@ -8372,6 +8375,58 @@ mod tests {
         assert_eq!(indication.dst_address, ApsAddress::Group(0x4321));
         assert_eq!(indication.dst_endpoint, 0xFF);
         assert_eq!(aps.group_member_endpoints(0x4321), &[3, 5]);
+    }
+
+    /// With `set_member_of_all_groups` a frame for a group no local endpoint
+    /// is a member of is delivered to the broadcast endpoint; turned off
+    /// again, membership counts again.
+    #[test]
+    #[cfg(feature = "router")]
+    fn member_of_all_groups_delivers_every_group_frame() {
+        let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
+        assert!(!aps.member_of_all_groups(), "off by default");
+        let frame_for = |group: u16, counter: u8| {
+            let header = ApsHeader {
+                frame_control:   ApsFrameControl::new()
+                    .with_frame_type(u8::from(ApsFrameType::Data))
+                    .with_delivery_mode(u8::from(ApsDeliveryMode::Group)),
+                dst_endpoint:    None,
+                group_address:   Some(group),
+                cluster_id:      Some(0x0006),
+                profile_id:      Some(0x0104),
+                src_endpoint:    Some(0x01),
+                aps_counter:     counter,
+                extended_header: None,
+            };
+            let mut frame = [0_u8; 16];
+            let len = header.serialize(&mut frame);
+            if let Some(payload) = frame.get_mut(len) {
+                *payload = 0x01;
+            }
+            (frame, len)
+        };
+        aps.set_member_of_all_groups(true);
+        assert!(aps.member_of_all_groups());
+        let (frame, len) = frame_for(0x7777, 1);
+        let mut buf = ApsFrameBuffer::new();
+        let indication = assert_some!(
+            aps.process_incoming_aps_frame(
+                assert_some!(frame.get(..=len)),
+                PEER_SHORT,
+                ShortAddress::new(0xFFFF),
+                200,
+                IncomingNwkSecurity::new(true, Some(PARENT_IEEE)),
+                &mut buf,
+            ),
+            "a frame for any group is delivered"
+        );
+        assert_eq!(indication.dst_address, ApsAddress::Group(0x7777));
+        assert_eq!(indication.dst_endpoint, 0xFF);
+        assert_eq!(aps.group_member_endpoints(0x7777), []);
+
+        aps.set_member_of_all_groups(false);
+        let (other, other_len) = frame_for(0x7778, 2);
+        assert!(deliver(&mut aps, assert_some!(other.get(..=other_len))).is_none(), "not a member again");
     }
 
     // ── Network co-processor receive metadata (`host-passthrough`) ─────

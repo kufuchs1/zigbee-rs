@@ -69,6 +69,7 @@ let aps_mut = bdb.zdo_mut().aps_mut();
 | `aps.binding_table_mut()` | `&mut binding::Table` | Add/remove bindings |
 | `aps.group_table()` | `&group::Table` | Inspect group memberships |
 | `aps.group_table_mut()` | `&mut group::Table` | Add/remove groups |
+| `aps.set_member_of_all_groups(true)` | — | Deliver every group frame, member or not |
 | `aps.security()` | `&security::Context` | Inspect link keys |
 | `aps.security_mut()` | `&mut security::Context` | Add/remove link keys |
 | `aps.fragment_rx()` | `&fragment::Reassembly` | Inspect reassembly state |
@@ -183,6 +184,12 @@ let req = apsde::DataRequest {
     ..
 };
 ```
+
+On receive, a group frame is delivered (to the broadcast endpoint 0xFF) only
+when a local endpoint is a member of its group (R22 §2.2.4.1.2). A network
+co-processor whose host keeps the group memberships itself (bellows'
+`MEMBER_OF_ALL_GROUPS`) calls `aps.set_member_of_all_groups(true)`: every group
+frame then reaches the host, which decides what it belongs to.
 
 ### Broadcast
 

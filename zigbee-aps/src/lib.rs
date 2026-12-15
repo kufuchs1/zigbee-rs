@@ -863,6 +863,9 @@ pub struct ApsLayer<M: MacDriver> {
     /// APS security of the last data frame delivered upward
     /// (`host-passthrough`).
     host_rx: HostRxSecurity,
+    /// Deliver every group-addressed data frame, whatever group it is for
+    /// ([`Self::set_member_of_all_groups`]).
+    member_of_all_groups: bool,
     /// Network-Key forwarding change awaiting a durable snapshot.
     #[cfg(feature = "router")]
     network_key_forwarding_intent: Option<NetworkKeyForwardingIntent>,
@@ -1439,6 +1442,12 @@ impl<M: MacDriver> ApsLayer<M> {
         self.find_duplicate(src_addr, aps_counter, false).is_some()
     }
 
+    /// Every group-addressed data frame is delivered upward
+    /// ([`Self::set_member_of_all_groups`]).
+    #[inline]
+    #[must_use = "the setting is only read"]
+    pub const fn member_of_all_groups(&self) -> bool { self.member_of_all_groups }
+
     /// Inspect a received forwarding change without authorizing transmission.
     #[cfg(feature = "router")]
     #[inline]
@@ -1471,6 +1480,7 @@ impl<M: MacDriver> ApsLayer<M> {
             fragment_tx_confirm: None,
             group_table: group::Table::new(),
             host_rx: HostRxSecurity::new(),
+            member_of_all_groups: false,
             #[cfg(feature = "router")]
             network_key_forwarding_intent: None,
             network_key_join_method: None,
@@ -1714,6 +1724,15 @@ impl<M: MacDriver> ApsLayer<M> {
     #[inline]
     pub const fn set_extended_timeout(&mut self, extended: bool) { self.next_ack.extended_timeout = extended; }
 
+    /// Deliver every group-addressed data frame upward (`true`), whatever
+    /// group it is for, instead of only those for a group a local endpoint
+    /// is a member of (R22 §2.2.4.1.2, `false`, the default). A network
+    /// co-processor sets it when its host keeps the group memberships itself
+    /// (bellows' `MEMBER_OF_ALL_GROUPS`); the frames of a group no endpoint
+    /// is a member of reach the broadcast endpoint, as every group frame does.
+    #[inline]
+    pub const fn set_member_of_all_groups(&mut self, all: bool) { self.member_of_all_groups = all; }
+
     /// Enable or disable the durable snapshot of a network key installed by
     /// Transport-Key; disabling drops a pending one and its replay floor.
     #[inline]
@@ -1806,6 +1825,7 @@ impl<M: MacDriver> ApsLayer<M> {
         write_field!(fragment_tx_confirm, None);
         write_field!(group_table, group::Table::new());
         write_field!(host_rx, HostRxSecurity::new());
+        write_field!(member_of_all_groups, false);
         #[cfg(feature = "router")]
         write_field!(network_key_forwarding_intent, None);
         write_field!(network_key_join_method, None);
