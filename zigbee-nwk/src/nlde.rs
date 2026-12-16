@@ -6165,7 +6165,7 @@ mod tests {
     /// retired after `ROUTE_EXPIRY_SECS` so a device that left stops holding
     /// an entry.
     #[test]
-    #[cfg(feature = "router")]
+    #[cfg(all(feature = "router", not(feature = "ncp-capacity")))]
     fn idle_source_routes_expire_while_used_or_rerecorded_ones_stay() {
         use crate::routing::ROUTE_EXPIRY_SECS;
         const RERECORDED: ShortAddress = ShortAddress::new(0x5A5A);
@@ -6198,6 +6198,42 @@ mod tests {
 
         concentrator.tick_router_maintenance(ROUTE_EXPIRY_SECS + 1);
         assert!(concentrator.source_route_table.is_empty());
+    }
+
+    /// The coordinator NCP (`ncp-capacity`) keeps an idle route and an idle
+    /// source route as `EmberZNet` does: a device the host talks to a few
+    /// times a day is still routed without a Route Request. Their ages only
+    /// choose what a full table gives up: the least recently used.
+    #[test]
+    #[cfg(feature = "ncp-capacity")]
+    fn the_coordinator_ncp_keeps_idle_routes_until_a_full_table_needs_room() {
+        let mut coordinator = node(DeviceType::Coordinator, CONCENTRATOR);
+        coordinator.start_concentrator(ConcentratorType::LowRam, 0, 5);
+        neighbour_with_cost(&mut coordinator, NEXT_HOP, 1);
+        assert_ok!(coordinator.routing.update_route(FAR, NEXT_HOP, 2));
+        coordinator.source_route_table.insert(PEER, &[NEXT_HOP]);
+        assert_eq!(routing::ROUTE_IDLE_EXPIRY_SECS, None);
+
+        // Ten hours without a frame.
+        for _ in 0..10_u8 {
+            coordinator.tick_router_maintenance(3_600);
+        }
+        assert_eq!(coordinator.routing.next_hop(FAR), Some(NEXT_HOP), "an idle route stays");
+        assert_eq!(coordinator.source_route_table.lookup(PEER), Some(&[NEXT_HOP][..]), "an idle source route stays");
+        assert_eq!(assert_some!(coordinator.routing.get_entry(FAR)).age, 36_000, "it keeps ageing");
+
+        // The routes used since are kept; the idle one makes room.
+        for index in 1..MAX_ROUTES.truncate::<u16>() {
+            assert_ok!(coordinator.routing.update_route(ShortAddress::new(0x1000 + index), NEXT_HOP, 1));
+        }
+        coordinator.tick_router_maintenance(ROUTE_EVICTION_MIN_AGE_SECS);
+        assert_ok!(coordinator.routing.update_route(BEYOND, NEXT_HOP, 1), "a full table gives up a route");
+        assert_eq!(coordinator.routing.next_hop(FAR), None, "the least recently used one");
+        assert_eq!(coordinator.routing.len(), MAX_ROUTES);
+        for index in 0..routing::MAX_SOURCE_ROUTES.truncate::<u16>() {
+            coordinator.source_route_table.insert(ShortAddress::new(0x3000 + index), &[NEXT_HOP]);
+        }
+        assert_eq!(coordinator.source_route_table.lookup(PEER), None, "the oldest source route made room");
     }
 
     #[test]
@@ -9357,11 +9393,15 @@ mod tests {
             router.routing.get_entry(CONCENTRATOR).is_some(),
             "nor expired: only the concentrator's next MTOR refreshes it"
         );
-        assert_eq!(router.routing.len(), 1, "every idle normal route expired");
+        if routing::ROUTE_IDLE_EXPIRY_SECS.is_some() {
+            assert_eq!(router.routing.len(), 1, "every idle normal route expired");
+        } else {
+            assert_eq!(router.routing.len(), MAX_ROUTES, "no route expires for being idle");
+        }
     }
 
     #[test]
-    #[cfg(feature = "router")]
+    #[cfg(all(feature = "router", not(feature = "ncp-capacity")))]
     fn idle_routes_expire_while_routes_carrying_traffic_stay() {
         let mut router = node(DeviceType::Router, OUR_ADDR);
         neighbour_with_cost(&mut router, NEXT_HOP, 1);

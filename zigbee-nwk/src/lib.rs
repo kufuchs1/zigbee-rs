@@ -2634,18 +2634,20 @@ impl<M: MacDriver> NwkLayer<M> {
 
         // Route ages are wall-clock seconds, not maintenance-call counts.
         self.routing.age_by(elapsed_secs);
-        #[cfg(not(feature = "router"))]
-        self.source_route_table.age_by(elapsed_secs);
-        // Unused routes are retired so destinations that left or moved stop
-        // occupying the table; routes in use are refreshed on every
-        // acknowledged hop (`routing::Table::note_used`). Source routes follow
-        // the same policy, refreshed by each Route Record and each frame they
-        // carry (`SourceRouteTable::note_used`).
-        #[cfg(feature = "router")]
-        {
-            self.routing.expire_stale(routing::ROUTE_EXPIRY_SECS);
-            self.source_route_table.age_and_expire(elapsed_secs, routing::ROUTE_EXPIRY_SECS);
-        };
+        // Where routes expire (`routing::ROUTE_IDLE_EXPIRY_SECS`), unused ones
+        // are retired so destinations that left or moved stop occupying the
+        // table; routes in use are refreshed on every acknowledged hop
+        // (`routing::Table::note_used`). Source routes follow the same
+        // policy, refreshed by each Route Record and each frame they carry
+        // (`SourceRouteTable::note_used`). Without an expiry the ages only
+        // choose the entry a full table gives up.
+        match routing::ROUTE_IDLE_EXPIRY_SECS {
+            Some(max_idle) if cfg!(feature = "router") => {
+                self.routing.expire_stale(max_idle);
+                self.source_route_table.age_and_expire(elapsed_secs, max_idle);
+            },
+            _ => self.source_route_table.age_by(elapsed_secs),
+        }
 
         // Fail route discoveries that never produced a Route Reply so a later
         // data request may retry instead of being suppressed forever.
@@ -2798,8 +2800,8 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Construct a NWK layer directly into caller-provided storage.
     ///
     /// The tables are built one at a time ([`zigbee_types::init_field`]),
-    /// the neighbor and source route tables entry by entry
-    /// ([`neighbor::Table::write_empty`],
+    /// the neighbor, routing and source route tables entry by entry
+    /// ([`neighbor::Table::write_empty`], [`routing::Table::write_empty`],
     /// [`routing::SourceRouteTable::write_empty`]), so no table leaves a
     /// temporary in this frame: the composition roots build the stack in
     /// static storage at boot, under every frame above this one.
@@ -2871,7 +2873,10 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "adaptive-indirect")]
         init_field!(poll_estimates, poll_estimate::PollEstimates::new);
         write_field!(rejoin_diagnostics, RejoinDiagnostics::default());
-        write_field!(routing, routing::Table::new());
+        let routing = field_ptr(slot, offset_of!(Self, routing), |layer: &Self| &layer.routing);
+        // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
+        // contract), so `routing` is valid and aligned for writes.
+        unsafe { routing::Table::write_empty(routing) }
         #[cfg(feature = "router")]
         init_field!(rreq_records, routing::RreqRecordTable::new);
         write_field!(rx_frame, RxFrame::new());
@@ -2931,6 +2936,8 @@ mod tests {
             assert_eq!(neighbor::MAX_NEIGHBORS, 160);
             assert_eq!(address_map::MAX_ADDRESS_MAP_ENTRIES, 512);
             assert_eq!(routing::MAX_SOURCE_ROUTES, 256);
+            // The stock xG24 NCP's `SL_ZIGBEE_ROUTE_TABLE_SIZE`.
+            assert_eq!(routing::MAX_ROUTES, 254);
             assert_eq!(indirect::MAX_INDIRECT, 32);
             assert_eq!(routing::MAX_BTR, 32);
             assert_eq!(security::MAX_FRAME_COUNTER_ENTRIES, 192);
@@ -2998,6 +3005,7 @@ mod tests {
             assert_eq!(neighbor::MAX_NEIGHBORS, 64);
             assert_eq!(address_map::MAX_ADDRESS_MAP_ENTRIES, 256);
             assert_eq!(routing::MAX_SOURCE_ROUTES, 64);
+            assert_eq!(routing::MAX_ROUTES, 64);
             assert_eq!(indirect::MAX_INDIRECT, 16);
             assert_eq!(security::MAX_FRAME_COUNTER_ENTRIES, 96);
             // 32 children plus 32 router neighbors; every neighbor (and a

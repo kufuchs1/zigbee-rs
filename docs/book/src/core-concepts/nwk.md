@@ -320,7 +320,8 @@ installed route behaves like a discovered one:
 - a MAC failure toward the parent drops it;
 - a Network Status (no route, link failure) drops it;
 - a Route Reply or a later Update-Device replaces it;
-- it ages out after `ROUTE_EXPIRY_SECS` without traffic.
+- in a router image it ages out after `ROUTE_EXPIRY_SECS` without traffic
+  (the coordinator NCP keeps it, see "The Route Table").
 
 ### Next-hop selection (router builds, R22 §3.6.3.3)
 
@@ -426,7 +427,7 @@ parent".
 
 ```rust,ignore
 pub struct routing::Table {
-    routes: [RouteEntry; MAX_ROUTES],          // 32 entries
+    routes: [RouteEntry; MAX_ROUTES],          // 32; 254 with ncp-capacity (64 compact)
     discoveries: [RouteDiscovery; MAX_ROUTE_DISCOVERIES],  // 8 pending
 }
 ```
@@ -472,16 +473,32 @@ routing.expire_stale(max_age)                     // Drop aged-out routes
 routing.mark_discovery(destination)               // Mark as discovering
 ```
 
-When the route table is full, the oldest entry whose status is not `Active`
-is evicted; if every entry is `Active`, `update_route` fails.
+When the route table is full, a free entry is taken first, then the oldest
+entry whose status is not `Active`, then the least recently used `Active`
+normal route idle for at least `ROUTE_EVICTION_MIN_AGE_SECS`; an `Active`
+many-to-one route is never given up. With nothing to give up,
+`update_route` fails.
 
-A concentrator's source routes (one relay list per destination, learned from
-Route Record) follow the same idle-expiry policy as routes: each maintenance
-pass ages them by elapsed seconds, and one unused for longer than
-`ROUTE_EXPIRY_SECS` (600 s) is retired. Each Route Record from the
-destination and each frame sent successfully along the source route restarts
-the age (`SourceRouteTable::note_used`). A MAC failure on a source-routed
-frame still drops the source route at once.
+Whether an idle route expires is `routing::ROUTE_IDLE_EXPIRY_SECS`:
+
+- **Router images:** `ROUTE_EXPIRY_SECS` (600 s). Each maintenance pass ages
+  routes and a concentrator's source routes (one relay list per destination,
+  learned from Route Record) by elapsed seconds, and one unused for longer is
+  retired. Each acknowledged hop (`Table::note_used`), each Route Record from
+  the destination and each frame sent successfully along a source route
+  (`SourceRouteTable::note_used`) restarts the age.
+- **The coordinator NCP (`ncp-capacity`):** none, as in `EmberZNet`, whose
+  route ages only choose the victim of a full table. A host that does not
+  source route (ZHA's default) needs a route for every unicast it sends, and
+  most devices it talks to are quiet for longer than ten minutes: with the
+  expiry, the next command to a light or a plug started with a network-wide
+  Route Request (a 20-light scene with 20 of them). The ages still run and
+  choose what a full table (254 routes, 256 source routes) gives up.
+
+Either way a route goes when it fails: a next hop that does not acknowledge
+(after the NWK retries, see "NWK retry queue"), a Network Status (no route,
+link or source route failure), a newer Route Reply or Route Record, the
+device leaving. A MAC failure on a source-routed frame drops the source route.
 
 ## Neighbor Table
 
