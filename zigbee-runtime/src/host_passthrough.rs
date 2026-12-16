@@ -19,7 +19,9 @@
 //! retries it (or reports the failure) while the host drains the queue.
 //! Frames without an acknowledgement (broadcast, group, unicast without the
 //! ACK request) that find the queue full are dropped and counted
-//! ([`take_dropped`]).
+//! ([`take_dropped`]); acknowledged frames left unacknowledged are counted
+//! apart ([`take_refused`]), once per arrival (a sender's retries count
+//! again), for a host's diagnostics.
 //!
 //! An ASDU longer than one record ([`MAX_HOST_ASDU`]: a reassembled
 //! APS-fragmented transaction) is queued as consecutive pieces
@@ -86,8 +88,12 @@ const DST_MODE_BROADCAST: u8 = 0x0F;
 const NO_SHORT_ADDRESS: u16 = 0xFFFF;
 
 /// The process-wide host queue.
-static STATE: Mutex<RefCell<State>> =
-    Mutex::new(RefCell::new(State { dropped: 0, max_asdu: APS_MAX_FRAGMENTED_ASDU, queue: Deque::new() }));
+static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
+    dropped:  0,
+    max_asdu: APS_MAX_FRAGMENTED_ASDU,
+    queue:    Deque::new(),
+    refused:  0,
+}));
 
 /// One received APS data frame for the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +161,9 @@ struct State {
     max_asdu: usize,
     /// Queued indications, oldest first.
     queue:    Deque<HostIndication, HOST_QUEUE_LEN>,
+    /// Acknowledged frames left unacknowledged for lack of room since the
+    /// last [`take_refused`].
+    refused:  u32,
 }
 
 /// Why a host endpoint was refused.
@@ -194,9 +203,7 @@ where
         let Some((records, aps_counter)) = records_needed(aps_frame) else {
             return true;
         };
-        // A retry of a delivered transaction is acknowledged and dropped.
-        records == 1 && self.bdb.zdo().aps().is_known_duplicate(nwk_source.get(), aps_counter)
-            || free_records() >= records
+        admit(records, || self.bdb.zdo().aps().is_known_duplicate(nwk_source.get(), aps_counter))
     }
 
     /// Hand an APS data indication to the host queue; `true` = consumed.
@@ -366,6 +373,30 @@ pub fn free_records() -> usize {
 #[must_use = "the count is reset"]
 pub fn take_dropped() -> u32 { with(|cs| mem::take(&mut STATE.borrow_ref_mut(cs).dropped)) }
 
+/// Whether an acknowledged frame that needs `records` queue records may be
+/// acknowledged: there is room for it, or it is the retry of a delivered
+/// transaction (`known_duplicate`, asked only for a frame of one record),
+/// which the APS layer acknowledges again and drops. A refusal is counted
+/// ([`take_refused`]).
+fn admit(records: usize, known_duplicate: impl FnOnce() -> bool) -> bool {
+    // A retry of a delivered transaction is acknowledged and dropped.
+    let admitted = records == 1 && known_duplicate() || free_records() >= records;
+    if !admitted {
+        with(|cs| {
+            let mut state = STATE.borrow_ref_mut(cs);
+            state.refused = state.refused.saturating_add(1);
+        });
+    }
+    admitted
+}
+
+/// Acknowledged frames left unacknowledged for lack of room since the last
+/// call ([`ZigbeeDevice::host_passthrough_admits`]); each arrival counts,
+/// a sender's retry too.
+#[inline]
+#[must_use = "the count is reset"]
+pub fn take_refused() -> u32 { with(|cs| mem::take(&mut STATE.borrow_ref_mut(cs).refused)) }
+
 /// Empty the queue (network left or reset).
 #[inline]
 pub fn clear() { with(|cs| STATE.borrow_ref_mut(cs).queue.clear()); }
@@ -476,6 +507,7 @@ pub(crate) mod tests {
         HostFragment,
         MAX_HOST_ASDU,
         MAX_HOST_PIECES,
+        admit,
         capture,
         clear,
         free_records,
@@ -484,6 +516,7 @@ pub(crate) mod tests {
         set_max_asdu,
         take,
         take_dropped,
+        take_refused,
     };
     use core::{array, cell::Cell};
     use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -628,6 +661,26 @@ pub(crate) mod tests {
         assert_eq!(take_dropped(), 1, "no piece was queued");
         assert_eq!(free_records(), 1);
         clear();
+    }
+
+    /// An acknowledged frame the queue has no room for is refused and
+    /// counted, each arrival again; a retry of a delivered transaction and a
+    /// frame with room are admitted and not counted.
+    #[test]
+    fn refused_acknowledged_frames_are_counted() {
+        let _queue = own_queue();
+        clear();
+        ROOM.with(|room| room.set(Some(1)));
+        let _earlier = take_refused();
+        assert!(admit(1, || false), "one record fits");
+        assert!(!admit(2, || true), "two records do not, duplicate or not");
+        assert!(!admit(2, || false));
+        ROOM.with(|room| room.set(Some(0)));
+        assert!(admit(1, || true), "a delivered transaction's retry is acknowledged again");
+        assert!(!admit(1, || false));
+        ROOM.with(|room| room.set(None));
+        assert_eq!(take_refused(), 3);
+        assert_eq!(take_refused(), 0, "taking the count clears it");
     }
 
     /// The room a test sets limits what the queue reports free, never more
