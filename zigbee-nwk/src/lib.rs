@@ -79,6 +79,7 @@ pub mod nlme;
 pub mod nwk_commands;
 #[cfg(feature = "adaptive-indirect")]
 pub mod poll_estimate;
+#[cfg(feature = "router")] pub mod retry;
 pub mod routing;
 pub mod security;
 
@@ -356,6 +357,9 @@ pub struct NwkCounters {
     pub neighbors_stale:        u32,
     /// Unicast frames of other devices relayed onwards.
     pub relayed_unicasts:       u32,
+    /// Unicasts the full NWK retry queue could not keep for a
+    /// retransmission (`EmberZNet`'s `NWK_RETRY_OVERFLOW`; [`retry`]).
+    pub retry_overflows:        u32,
     /// Route discoveries this device started (Route Requests originated).
     pub route_discoveries:      u32,
 }
@@ -645,6 +649,10 @@ pub struct NwkLayer<M: MacDriver> {
     poll_estimates: poll_estimate::PollEstimates,
     /// Progress counters of the last rejoin attempt.
     rejoin_diagnostics: RejoinDiagnostics,
+    /// Unicasts waiting for a retransmission to the next hop that did not
+    /// acknowledge them ([`retry`]).
+    #[cfg(feature = "router")]
+    retries: retry::RetryQueue,
     /// The routing table.
     routing: routing::Table,
     /// Route requests already acted upon, keyed by originator and request ID.
@@ -1696,6 +1704,8 @@ impl<M: MacDriver> NwkLayer<M> {
             #[cfg(feature = "adaptive-indirect")]
             poll_estimates: poll_estimate::PollEstimates::new(),
             rejoin_diagnostics: RejoinDiagnostics::default(),
+            #[cfg(feature = "router")]
+            retries: retry::RetryQueue::new(),
             routing: routing::Table::new(),
             #[cfg(feature = "router")]
             rreq_records: routing::RreqRecordTable::new(),
@@ -2873,6 +2883,8 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "adaptive-indirect")]
         init_field!(poll_estimates, poll_estimate::PollEstimates::new);
         write_field!(rejoin_diagnostics, RejoinDiagnostics::default());
+        #[cfg(feature = "router")]
+        write_field!(retries, retry::RetryQueue::new());
         let routing = field_ptr(slot, offset_of!(Self, routing), |layer: &Self| &layer.routing);
         // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
         // contract), so `routing` is valid and aligned for writes.

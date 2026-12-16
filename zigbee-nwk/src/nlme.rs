@@ -620,7 +620,10 @@ impl<M: MacDriver> NwkLayer<M> {
         // whatever network it joins next (R22 §3.6.1.9.3, §3.6.1.13.3).
         self.pending_conflicts.clear();
         #[cfg(feature = "router")]
-        self.broadcast_tx.clear();
+        {
+            self.broadcast_tx.clear();
+            self.retries.clear();
+        };
         self.pending_pan_id_update = None;
         self.pending_channel_change = None;
         self.pending_pan_id_broadcast = None;
@@ -1230,7 +1233,10 @@ impl<M: MacDriver> NwkLayer<M> {
             self.joined = false;
             self.pending_conflicts.clear();
             #[cfg(feature = "router")]
-            self.broadcast_tx.clear();
+            {
+                self.broadcast_tx.clear();
+                self.retries.clear();
+            };
             self.pending_pan_id_update = None;
             self.pending_channel_change = None;
             self.pending_pan_id_broadcast = None;

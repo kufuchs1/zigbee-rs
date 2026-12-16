@@ -725,9 +725,10 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
             // Broadcasting it instead would flood the network with a frame
             // only one device expects, and the acknowledgement being waited
             // for would still never arrive.
+            // Its APS ACK is waited for: it may wait in the NWK retry queue.
             if let Err(status) = aps
                 .nwk_mut()
-                .nlde_data_request(retransmission.dst_addr, radius, &retransmission.frame, true, true)
+                .nlde_data_request_retrying(retransmission.dst_addr, radius, &retransmission.frame, true, true)
                 .await
             {
                 log::warn!(

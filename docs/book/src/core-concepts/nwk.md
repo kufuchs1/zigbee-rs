@@ -500,6 +500,44 @@ Either way a route goes when it fails: a next hop that does not acknowledge
 link or source route failure), a newer Route Reply or Route Record, the
 device leaving. A MAC failure on a source-routed frame drops the source route.
 
+### NWK retry queue (coordinator NCP)
+
+A unicast whose next hop did not acknowledge it after the MAC's own retries
+(`NoAck`), or that found no clear channel, waits in `zigbee_nwk::retry` and
+goes to the same next hop again after a random 50 to 300 ms, twice at most
+(`NWK_RETRIES`). Only when every retransmission failed is the link judged
+(R22 §3.6.3.7 leaves the per-neighbour failure scheme to the implementer):
+the routing-table alternative gets the frame once, the route is removed, the
+link's outgoing cost is cleared until its next Link Status, a relay sends its
+Network Status, and a source route failure counts towards the link suspicion
+of `adaptive-policy`. Before, one burst of interference cost a deleted route,
+a router link ignored for up to 15 s and the next frame's Route Request.
+`EmberZNet` keeps such a queue too (16 frames by default).
+
+- **Size:** `MAX_RETRY_QUEUE`: 16 with `ncp-capacity` (8 compact), none in a
+  router image, which keeps judging a link on its first failed MAC sequence.
+  A frame the full queue cannot keep is handled at once and counted
+  (`NwkCounters::retry_overflows`, `EmberZNet`'s `NWK_RETRY_OVERFLOW`).
+- **What waits:** every unicast this device relays (a source-routed one too;
+  a many-to-one route failure status keeps its own path), and the unicasts it
+  originates through `nlde_data_request_retrying`: APS data that asks for an
+  APS ACK, its fragments and its APS retransmissions, whose outcome the APS
+  ACK reports. Their NWK confirm says "accepted", as for a frame queued for a
+  sleepy child. `nlde_data_request` keeps the confirm of the first
+  transmission: an NCP host's unicast without an APS ACK reports it
+  (`messageSentHandler`), and an APS ACK this device sends stays pending until
+  it went out. Never a broadcast or a frame for a sleepy child.
+- **Security:** each retransmission secures the frame afresh, with a new NWK
+  frame counter and the frame's own NWK sequence number. The next hop keeps one
+  replay floor per sender, which any newer frame of ours it heard in between
+  (a Link Status, a broadcast, another unicast) has raised above the first
+  copy's counter. When only the MAC ACK was lost, the destination gets the
+  frame twice and its APS duplicate rejection drops the copy.
+- **Timing:** the retransmissions run from `process_pending_routing`, like the
+  broadcast schedule, so the receive loop keeps running in between; the whole
+  span stays well inside the 1.5 s an APS sender waits for its ACK. A leave
+  or reset drops the waiting frames.
+
 ## Neighbor Table
 
 The neighbor table tracks all known nearby devices:
