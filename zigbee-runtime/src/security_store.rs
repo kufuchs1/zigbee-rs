@@ -37,6 +37,10 @@ pub const MAX_PERSISTENT_REPLAY_COUNTERS: usize =
 /// otherwise).
 pub const MAX_PERSISTENT_DEPARTED_KEYS: usize = crate::ncp_capacity(0, 8);
 
+/// Devices a store keeps refused ([`DeniedDevice`]): the Trust Center's deny
+/// list and removal tombstones (`ncp-capacity`; none otherwise).
+pub const MAX_PERSISTENT_DENIED_DEVICES: usize = crate::ncp_capacity(0, 16);
+
 /// Encoded length of the current (version 8) record.
 ///
 /// Version 3 appended the R22 End Device Timeout negotiation result to the
@@ -318,6 +322,68 @@ impl DepartedKey {
     pub const fn new(address: IeeeAddress, key_fingerprint: u32, sequence: u32) -> Self {
         Self { address, key_fingerprint, sequence }
     }
+}
+
+/// Why the Trust Center refuses a device ([`DeniedDevice`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DenyKind {
+    /// The owner blocked it: it is refused until the owner clears the entry.
+    Blocked,
+    /// It was removed: it is refused until it joins afresh (a MAC
+    /// association) while the host has joining open, which clears the
+    /// tombstone.
+    Removed,
+}
+
+impl DenyKind {
+    /// Its code: 1 blocked, 2 removed.
+    #[inline]
+    #[must_use = "the code is only read"]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Blocked => 1,
+            Self::Removed => 2,
+        }
+    }
+
+    /// The kind of `code`, `None` for an unknown one.
+    #[inline]
+    #[must_use = "the kind is only read"]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Blocked),
+            2 => Some(Self::Removed),
+            _ => None,
+        }
+    }
+}
+
+/// One device the Trust Center refuses: an entry of its deny list, or the
+/// tombstone of a removed device.
+///
+/// A join or Trust Center rejoin of the device is refused without a command,
+/// a secured rejoin answered with a Remove-Device to its parent, and its
+/// Request-Key and Verify-Key ignored. It cannot take back a network key the
+/// device already holds. The entry is kept in the security journal (one
+/// replay-log entry that earlier images skip, as a departure marker).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeniedDevice {
+    /// The device.
+    pub address:  IeeeAddress,
+    /// Why it is refused.
+    pub kind:     DenyKind,
+    /// Order of the entries: larger is more recent (the oldest tombstone
+    /// makes room for a new entry).
+    pub sequence: u32,
+}
+
+impl DeniedDevice {
+    /// The entry of `address`, refused as `kind`, number `sequence`.
+    #[inline]
+    #[must_use = "the entry is only built"]
+    pub const fn new(address: IeeeAddress, kind: DenyKind, sequence: u32) -> Self { Self { address, kind, sequence } }
 }
 
 /// Complete crash-safe state needed for secured rejoin.
@@ -852,6 +918,18 @@ impl Default for PersistentSecurityState {
 
 /// Atomic storage for complete security-state snapshots.
 pub trait SecurityStateStore {
+    /// Durably keep `denied` (it replaces the entry of the same device).
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the entry cannot be made durable;
+    /// [`Error::Full`] when the store holds its maximum of entries
+    /// ([`MAX_PERSISTENT_DENIED_DEVICES`]); [`Error::Hardware`] from a store
+    /// that keeps no deny list (the default: the entry is refused, never
+    /// silently dropped).
+    #[inline]
+    fn commit_denied_device(&mut self, _denied: DeniedDevice) -> Result<(), Error> { Err(Error::Hardware) }
+
     /// Durably keep the departure marker `departed` (a newer marker of the
     /// same device and key replaces an older one).
     ///
@@ -890,6 +968,15 @@ pub trait SecurityStateStore {
     ///
     /// The store's error when the snapshot cannot be read or is corrupt.
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, Error>;
+    /// Durably remove every deny-list entry `retain` rejects; the number
+    /// removed.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when a removal cannot be made durable.
+    #[inline]
+    fn retain_denied_devices(&mut self, _retain: &dyn Fn(DeniedDevice) -> bool) -> Result<usize, Error> { Ok(0) }
+
     /// Durably remove every departure marker `retain` rejects; the number
     /// removed.
     ///
@@ -941,6 +1028,14 @@ pub trait SecurityStateStore {
         // unbounded stale replay domain.
         Err(Error::Hardware)
     }
+    /// Hand every durable deny-list entry to `visitor`.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when the entries cannot be read.
+    #[inline]
+    fn visit_denied_devices(&mut self, _visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), Error> { Ok(()) }
+
     /// Hand every durable departure marker to `visitor`.
     ///
     /// # Errors
@@ -1136,6 +1231,8 @@ impl<S: SecurityStateStore> SecurityPersistence for CommissioningSecurityPersist
 
 /// In-memory store for tests.
 pub struct RamSecurityStateStore {
+    /// The deny-list entries.
+    denied:   heapless::Vec<DeniedDevice, MAX_PERSISTENT_DENIED_DEVICES>,
     /// The departure markers.
     departed: heapless::Vec<DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS>,
     /// The replay floors.
@@ -1148,7 +1245,14 @@ impl RamSecurityStateStore {
     /// An empty store.
     #[must_use = "the store is only built"]
     #[inline]
-    pub const fn new() -> Self { Self { departed: heapless::Vec::new(), replay: heapless::Vec::new(), state: None } }
+    pub const fn new() -> Self {
+        Self {
+            denied:   heapless::Vec::new(),
+            departed: heapless::Vec::new(),
+            replay:   heapless::Vec::new(),
+            state:    None,
+        }
+    }
 }
 
 impl Default for RamSecurityStateStore {
@@ -1157,6 +1261,18 @@ impl Default for RamSecurityStateStore {
 }
 
 impl SecurityStateStore for RamSecurityStateStore {
+    #[inline]
+    fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), Error> {
+        if !self.state.is_some_and(|state| state.commissioned) {
+            return Err(Error::Corrupt);
+        }
+        if let Some(stored) = self.denied.iter_mut().find(|stored| stored.address == denied.address) {
+            *stored = denied;
+            return Ok(());
+        }
+        self.denied.push(denied).or(Err(Error::Full))
+    }
+
     #[inline]
     fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), Error> {
         if !self.state.is_some_and(|state| state.commissioned) {
@@ -1191,6 +1307,13 @@ impl SecurityStateStore for RamSecurityStateStore {
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, Error> { Ok(self.state) }
 
     #[inline]
+    fn retain_denied_devices(&mut self, retain: &dyn Fn(DeniedDevice) -> bool) -> Result<usize, Error> {
+        let previous_len = self.denied.len();
+        self.denied.retain(|denied| retain(*denied));
+        Ok(previous_len.saturating_sub(self.denied.len()))
+    }
+
+    #[inline]
     fn retain_departed_keys(&mut self, retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, Error> {
         let previous_len = self.departed.len();
         self.departed.retain(|departed| retain(*departed));
@@ -1213,6 +1336,7 @@ impl SecurityStateStore for RamSecurityStateStore {
                 && current.ieee_address == state.ieee_address
         });
         if !preserve_replay {
+            self.denied.clear();
             self.departed.clear();
             self.replay.clear();
         }
@@ -1224,6 +1348,14 @@ impl SecurityStateStore for RamSecurityStateStore {
     fn tombstone_replay_counters(&mut self, tombstone: ReplayCounterTombstone) -> Result<(), Error> {
         self.departed.retain(|departed| !departed.matches_tombstone(tombstone));
         self.replay.retain(|replay| !replay.matches_tombstone(tombstone));
+        Ok(())
+    }
+
+    #[inline]
+    fn visit_denied_devices(&mut self, visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), Error> {
+        for denied in self.denied.iter().copied() {
+            visitor(denied);
+        }
         Ok(())
     }
 

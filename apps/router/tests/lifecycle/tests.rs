@@ -122,6 +122,7 @@ use zigbee_runtime::{
     role::{self, EndDevice, RelayRouter, Router},
     security_store::{
         self,
+        DeniedDevice,
         DepartedKey,
         PersistentReplayCounter,
         PersistentSecurityState,
@@ -358,6 +359,10 @@ struct FailingApsReplayStore {
 }
 
 impl SecurityStateStore for FailingApsReplayStore {
+    fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), security_store::Error> {
+        self.inner.commit_denied_device(denied)
+    }
+
     fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
         if self.fail_next_departed {
             self.fail_next_departed = false;
@@ -377,6 +382,10 @@ impl SecurityStateStore for FailingApsReplayStore {
     }
 
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+    fn retain_denied_devices(&mut self, retain: &dyn Fn(DeniedDevice) -> bool) -> Result<usize, security_store::Error> {
+        self.inner.retain_denied_devices(retain)
+    }
 
     fn retain_departed_keys(&mut self, retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, security_store::Error> {
         self.inner.retain_departed_keys(retain)
@@ -399,6 +408,10 @@ impl SecurityStateStore for FailingApsReplayStore {
             return Err(security_store::Error::Hardware);
         }
         self.inner.tombstone_replay_counters(tombstone)
+    }
+
+    fn visit_denied_devices(&mut self, visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), security_store::Error> {
+        self.inner.visit_denied_devices(visitor)
     }
 
     fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
@@ -666,6 +679,11 @@ struct OrderedResetSecurityStore {
 }
 
 impl SecurityStateStore for OrderedResetSecurityStore {
+    fn commit_denied_device(&mut self, _denied: DeniedDevice) -> Result<(), security_store::Error> {
+        // Snapshot-only, as the trait's own default.
+        Err(security_store::Error::Hardware)
+    }
+
     fn commit_departed_key(&mut self, _departed: DepartedKey) -> Result<(), security_store::Error> {
         // Snapshot-only, as the trait's own default.
         Ok(())
@@ -677,6 +695,13 @@ impl SecurityStateStore for OrderedResetSecurityStore {
     }
 
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { Ok(self.state) }
+
+    fn retain_denied_devices(
+        &mut self,
+        _retain: &dyn Fn(DeniedDevice) -> bool,
+    ) -> Result<usize, security_store::Error> {
+        Ok(0)
+    }
 
     fn retain_departed_keys(&mut self, _retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, security_store::Error> {
         Ok(0)
@@ -700,6 +725,10 @@ impl SecurityStateStore for OrderedResetSecurityStore {
     fn tombstone_replay_counters(&mut self, _tombstone: ReplayCounterTombstone) -> Result<(), security_store::Error> {
         // Snapshot-only, as the trait's own default.
         Err(security_store::Error::Hardware)
+    }
+
+    fn visit_denied_devices(&mut self, _visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), security_store::Error> {
+        Ok(())
     }
 
     fn visit_departed_keys(&mut self, _visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {

@@ -8869,6 +8869,7 @@ mod resume_tests {
         role::{self, EndDevice, Router},
         security_store::{
             self,
+            DeniedDevice,
             DepartedKey,
             PersistentReplayCounter,
             PersistentSecurityState,
@@ -8988,6 +8989,10 @@ mod resume_tests {
     }
 
     impl SecurityStateStore for FailingReplayStore {
+        fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), security_store::Error> {
+            self.inner.commit_denied_device(denied)
+        }
+
         fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
             self.inner.commit_departed_key(departed)
         }
@@ -9002,6 +9007,13 @@ mod resume_tests {
         }
 
         fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+        fn retain_denied_devices(
+            &mut self,
+            retain: &dyn Fn(DeniedDevice) -> bool,
+        ) -> Result<usize, security_store::Error> {
+            self.inner.retain_denied_devices(retain)
+        }
 
         fn retain_departed_keys(
             &mut self,
@@ -9064,6 +9076,10 @@ mod resume_tests {
             } else {
                 self.inner.tombstone_replay_counters(tombstone)
             }
+        }
+
+        fn visit_denied_devices(&mut self, visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), security_store::Error> {
+            self.inner.visit_denied_devices(visitor)
         }
 
         fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
@@ -14693,6 +14709,7 @@ mod parent_router_tests {
         role::Router,
         security_store::{
             self,
+            DeniedDevice,
             DepartedKey,
             PersistentReplayCounter,
             PersistentSecurityState,
@@ -14809,6 +14826,10 @@ mod parent_router_tests {
     }
 
     impl SecurityStateStore for KeyForwardingStore {
+        fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), security_store::Error> {
+            self.inner.commit_denied_device(denied)
+        }
+
         fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
             self.inner.commit_departed_key(departed)
         }
@@ -14826,6 +14847,13 @@ mod parent_router_tests {
         }
 
         fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+        fn retain_denied_devices(
+            &mut self,
+            retain: &dyn Fn(DeniedDevice) -> bool,
+        ) -> Result<usize, security_store::Error> {
+            self.inner.retain_denied_devices(retain)
+        }
 
         fn retain_departed_keys(
             &mut self,
@@ -14868,6 +14896,10 @@ mod parent_router_tests {
         ) -> Result<(), security_store::Error> {
             // The trait's own answer: this store keeps no durable tombstones.
             Err(security_store::Error::Hardware)
+        }
+
+        fn visit_denied_devices(&mut self, visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), security_store::Error> {
+            self.inner.visit_denied_devices(visitor)
         }
 
         fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {

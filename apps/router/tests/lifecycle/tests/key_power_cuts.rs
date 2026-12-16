@@ -121,6 +121,10 @@ impl<S> SecurityStateStore for CutStore<S>
 where
     S: SecurityStateStore,
 {
+    fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), security_store::Error> {
+        self.inner.commit_denied_device(denied)
+    }
+
     fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
         if self.cuts.borrow_mut().before_commit(Journal::Departed) {
             return Err(security_store::Error::Hardware);
@@ -136,6 +140,10 @@ where
     }
 
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+    fn retain_denied_devices(&mut self, retain: &dyn Fn(DeniedDevice) -> bool) -> Result<usize, security_store::Error> {
+        self.inner.retain_denied_devices(retain)
+    }
 
     fn retain_departed_keys(&mut self, retain: &dyn Fn(DepartedKey) -> bool) -> Result<usize, security_store::Error> {
         if self.cuts.borrow_mut().before_commit(Journal::DepartedRetirement) {
@@ -163,6 +171,10 @@ where
             return Err(security_store::Error::Hardware);
         }
         self.inner.tombstone_replay_counters(tombstone)
+    }
+
+    fn visit_denied_devices(&mut self, visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), security_store::Error> {
+        self.inner.visit_denied_devices(visitor)
     }
 
     fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {

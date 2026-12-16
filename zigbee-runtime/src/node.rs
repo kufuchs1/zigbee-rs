@@ -14,6 +14,7 @@ use crate::{
     role::{self, EndDevice},
     security_store::{
         self,
+        DeniedDevice,
         DepartedKey,
         PersistentReplayCounter,
         PersistentSecurityState,
@@ -86,6 +87,17 @@ where
     #[inline]
     pub fn checkpoint_security(&mut self) -> Result<bool, security_store::Error> {
         self.device.refresh_security_state(&mut *self.security_store)
+    }
+
+    /// Durably keep the Trust Center's deny-list entry `denied` in the
+    /// journal (`SecurityStateStore::commit_denied_device`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Persistence`] if the journal cannot be updated.
+    #[inline]
+    pub fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), Error> {
+        self.security_store.commit_denied_device(denied).map_err(Error::Persistence)
     }
 
     /// Durably keep the Trust Center's departure marker `departed` in the
@@ -404,6 +416,17 @@ where
     #[inline]
     pub fn restore_replay_state(&mut self) -> Result<usize, security_store::Error> {
         self.device.restore_incoming_replay_state(&mut *self.security_store)
+    }
+
+    /// Drop every deny-list entry `retain` rejects from the journal; the
+    /// number removed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Persistence`] if the journal cannot be updated.
+    #[inline]
+    pub fn retain_denied_devices(&mut self, retain: &dyn Fn(DeniedDevice) -> bool) -> Result<usize, Error> {
+        self.security_store.retain_denied_devices(retain).map_err(Error::Persistence)
     }
 
     /// Drop every departure marker `retain` rejects from the journal; the

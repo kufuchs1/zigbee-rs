@@ -34,7 +34,7 @@ use zigbee_runtime::gp_store::{self, GpProxyStore, PersistentGpProxyTable};
 #[cfg(feature = "router")]
 use zigbee_runtime::role::{RelayRouter, Router};
 #[cfg(feature = "trust-center")]
-use zigbee_runtime::security_store;
+use zigbee_runtime::security_store::{self, DeniedDevice, DenyKind};
 #[cfg(feature = "trust-center")]
 use zigbee_runtime::trust_center_runtime::{self, NetworkKeyUpdateMethod, TrustCenterRuntime};
 #[cfg(feature = "trust-center")]
@@ -2979,6 +2979,22 @@ where
     O: RouterObserver<M, Router>,
     A: ApsTableLifecycle<M, S, P, Router>,
 {
+    /// Stop refusing `address`: drop its deny-list entry or removal
+    /// tombstone from the security store, then from the Trust Center.
+    /// Whether there was one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the security store's error; nothing changes then.
+    #[inline]
+    pub fn allow_device(&mut self, address: [u8; 8]) -> Result<bool, RouterAppError> {
+        if !self.trust_center.denied_devices().iter().any(|entry| entry.address == address) {
+            return Ok(false);
+        }
+        let _: usize = self.coordinator.node_mut().retain_denied_devices(&|entry| entry.address != address)?;
+        Ok(self.trust_center.forget_denied_device(&address))
+    }
+
     /// See [`CoordinatorApp::awaiting_commissioning_request`].
     #[inline]
     pub const fn awaiting_commissioning_request(&self) -> bool { self.coordinator.awaiting_commissioning_request() }
@@ -3025,6 +3041,37 @@ where
     #[inline]
     pub const fn coordinator_mut(&mut self) -> &mut CoordinatorApp<'node, M, S, P, C, St, Sv, D, O, A> {
         &mut self.coordinator
+    }
+
+    /// The devices the Trust Center refuses
+    /// ([`TrustCenterRuntime::denied_devices`]).
+    #[inline]
+    #[must_use = "the list is only read"]
+    pub fn denied_devices(&self) -> &[DeniedDevice] { self.trust_center.denied_devices() }
+
+    /// Refuse `address` from now on as `kind` (the owner's deny list, or the
+    /// tombstone of a removed device), durably first: the security store
+    /// keeps the entry (dropping the oldest tombstone when the list is full)
+    /// before the Trust Center applies it. A device on the list cannot take
+    /// back a network key it already holds; its joins and rejoins are refused
+    /// and its key requests ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Trust Center's error for an invalid address or a list
+    /// full of blocked devices, and the security store's error; nothing
+    /// changes then (an evicted tombstone may be gone from the store).
+    #[inline]
+    pub fn deny_device(&mut self, address: [u8; 8], kind: DenyKind) -> Result<(), RouterAppError> {
+        let (entry, evicted) =
+            self.trust_center.stage_denied_device(self.coordinator.node().device(), address, kind)?;
+        if let Some(gone) = evicted {
+            let _: usize = self.coordinator.node_mut().retain_denied_devices(&|kept| kept.address != gone)?;
+            let _: bool = self.trust_center.forget_denied_device(&gone);
+        }
+        self.coordinator.node_mut().commit_denied_device(entry)?;
+        self.trust_center.complete_denied_device(entry, evicted);
+        Ok(())
     }
 
     /// Initialize the Trust Center once the coordinator is joined (retried
@@ -3331,6 +3378,16 @@ where
         Ok(())
     }
 
+    /// Drop from the security store the removal tombstones that a fresh
+    /// association cleared ([`TrustCenterRuntime::pending_denied_clearance`]).
+    fn service_trust_center_denied_clearances(&mut self) -> Result<(), RouterAppError> {
+        while let Some(address) = self.trust_center.pending_denied_clearance() {
+            let _: usize = self.coordinator.node_mut().retain_denied_devices(&|entry| entry.address != address)?;
+            self.trust_center.complete_denied_clearance(&address);
+        }
+        Ok(())
+    }
+
     /// Make the Trust Center's departure markers durable (after the
     /// revocations above, which drop the marker of an evicted device first)
     /// and drop the markers of devices it no longer keeps as departed.
@@ -3364,6 +3421,7 @@ where
             self.trust_center.complete_pending_device_revocation(self.coordinator.node_mut().device_mut(), address)?;
         }
         self.coordinator.node_mut().tombstone_retired_trust_center_link_key_replay_counters()?;
+        self.service_trust_center_denied_clearances()?;
         self.service_trust_center_departed_keys()
     }
 
