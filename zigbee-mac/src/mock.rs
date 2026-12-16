@@ -162,6 +162,9 @@ pub struct Mac {
     tx_history_before_reset:     Vec<TxRecord, 16> = Vec::new(),
     /// `phyTransmitPower` in dBm.
     tx_power:                    i8 = 0,
+    /// A short address whose next acknowledged frames get no ACK, and how
+    /// many ([`Mac::set_tx_failures_to`]).
+    unacknowledged:              Option<(ShortAddress, u32)> = None,
 }
 
 /// A frame sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
@@ -485,6 +488,16 @@ impl Mac {
     #[inline]
     pub const fn set_tx_failures(&mut self, count: u32) { self.tx_failures = count; }
 
+    /// Fail the next `count` acknowledged MCPS-DATA transmissions to `dst`
+    /// with `MacError::NoAck`; frames to other devices go out.
+    ///
+    /// Models a neighbour that misses a few frames (interference, a busy
+    /// receiver) while the rest of the network is heard.
+    #[inline]
+    pub const fn set_tx_failures_to(&mut self, dst: ShortAddress, count: u32) {
+        self.unacknowledged = if count == 0 { None } else { Some((dst, count)) };
+    }
+
     /// The recorded MLME-ASSOCIATE.responses, oldest first, which the MAC
     /// then forgets: a run with more joins than
     /// [`Self::association_responses`] holds takes them as they come, as a
@@ -522,6 +535,14 @@ impl Mac {
         let ack_requested = req.tx_options.ack_tx();
         if let Some(remaining) = self.tx_failures.checked_sub(1) {
             self.tx_failures = remaining;
+            self.counters.sent(ack_requested, false);
+            return Err(MacError::NoAck);
+        }
+        if let Some((dst, count)) = self.unacknowledged
+            && ack_requested
+            && matches!(req.dst_address, MacAddress::Short(_, short) if short == dst)
+        {
+            self.unacknowledged = count.checked_sub(1).filter(|left| *left > 0).map(|left| (dst, left));
             self.counters.sent(ack_requested, false);
             return Err(MacError::NoAck);
         }

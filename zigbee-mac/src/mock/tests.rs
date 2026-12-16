@@ -139,3 +139,25 @@ fn the_mock_counts_what_it_sends_and_hands_up() {
     assert_eq!((counted.tx_unicast_success, counted.tx_broadcast, counted.tx_unicast_failed), (1, 1, 1));
     assert_eq!((counted.rx_broadcast, counted.rx_unicast), (1, 0));
 }
+
+/// `set_tx_failures_to` fails only the acknowledged frames to the one
+/// device, as many as asked, and counts them as failed unicasts.
+#[test]
+fn a_device_misses_only_its_own_frames() {
+    let mut mac = Mac::new([0xA0; 8]);
+    let to = |short: u16| McpsDataRequest {
+        dst_address:   MacAddress::Short(PanId::new(1), ShortAddress::new(short)),
+        msdu_handle:   1,
+        payload:       &[0x41],
+        src_addr_mode: crate::AddressMode::Short,
+        tx_options:    crate::TxOptions::new().with_ack_tx(short != 0xFFFF),
+    };
+    mac.set_tx_failures_to(ShortAddress::new(0x1234), 2);
+    assert_eq!(ready(mac.mcps_data(to(0x5678))).map(|sent| sent.is_ok()), Some(true), "another device");
+    assert_eq!(ready(mac.mcps_data(to(0xFFFF))).map(|sent| sent.is_ok()), Some(true), "a broadcast");
+    for _ in 0..2_u8 {
+        assert_eq!(ready(mac.mcps_data(to(0x1234))).map(Result::err), Some(Some(MacError::NoAck)));
+    }
+    assert_eq!(ready(mac.mcps_data(to(0x1234))).map(|sent| sent.is_ok()), Some(true), "the third gets through");
+    assert_eq!(mac.counters().unwrap_or_default().tx_unicast_failed, 2);
+}
